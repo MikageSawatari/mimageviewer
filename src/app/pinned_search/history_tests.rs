@@ -148,6 +148,428 @@ fn executed(app: &mut App, ctx: &egui::Context, kind: Kind, query: &str) {
     assert!(app.edit_owner(kind));
 }
 
+fn persisted_history(directory: &std::path::Path) -> crate::settings::SearchInputHistory {
+    crate::settings_db::SettingsDb::open(directory)
+        .unwrap()
+        .load_into_settings()
+        .unwrap()
+        .search_input_history
+}
+
+#[test]
+fn section11074_history_delete_active_query_survives_departure_and_persistence_all_surfaces() {
+    for pinned in [false, true] {
+        for kind in Kind::ALL {
+            let mut app = crate::app::setup_app_for_test();
+            configure_surface(&mut app, pinned);
+            let ctx = context();
+            executed(&mut app, &ctx, kind, "deleted query");
+            for other_kind in Kind::ALL {
+                app.settings
+                    .search_input_history
+                    .record(other_kind, "other query");
+                app.settings
+                    .search_input_history
+                    .record(other_kind, "deleted query");
+            }
+            let field = input(kind, pinned);
+            remember_focused(&mut app, &ctx, field);
+            let draft = app.search_draft(kind).to_owned();
+            let toast_count = app.feedback_toasts_for_test.len();
+            if pinned {
+                app.handle_pinned_search_actions(
+                    &ctx,
+                    vec![Action::DeleteHistory(kind, "deleted query".into())],
+                );
+            } else {
+                app.remove_search_input_history_entry(kind, "deleted query");
+            }
+            assert_eq!(app.search_draft(kind), draft);
+            assert!(app.edit_owner(kind));
+            assert_eq!(app.search_history_departure_hold, Some((kind, draft)));
+            assert_eq!(app.feedback_toasts_for_test.len(), toast_count);
+            // A second deletion must preserve the hold for the current draft.
+            app.remove_search_input_history_entry(kind, "other query");
+            depart(&mut app, &ctx, field, false);
+            assert!(app.settings.search_input_history.entries(kind).is_empty());
+            assert!(persisted_history(app.tmp.path()).entries(kind).is_empty());
+            for other_kind in Kind::ALL.into_iter().filter(|other| *other != kind) {
+                assert_eq!(
+                    app.settings.search_input_history.entries(other_kind),
+                    ["deleted query", "other query"]
+                );
+            }
+            let generation = crate::settings::save_generation();
+            app.remove_search_input_history_entry(kind, "deleted query");
+            assert_eq!(crate::settings::save_generation(), generation);
+        }
+    }
+}
+
+#[test]
+fn section11074_history_delete_other_query_preserves_normal_departure_all_surfaces() {
+    for pinned in [false, true] {
+        for kind in Kind::ALL {
+            let mut app = crate::app::setup_app_for_test();
+            configure_surface(&mut app, pinned);
+            let ctx = context();
+            executed(&mut app, &ctx, kind, "executed query");
+            app.settings
+                .search_input_history
+                .record(kind, "removed other");
+            app.remove_search_input_history_entry(kind, "removed other");
+            assert!(app.search_history_departure_hold.is_none());
+            let field = input(kind, pinned);
+            remember_focused(&mut app, &ctx, field);
+            depart(&mut app, &ctx, field, false);
+            assert_eq!(
+                app.settings.search_input_history.entries(kind),
+                ["executed query"]
+            );
+        }
+    }
+}
+
+#[test]
+fn section11074_history_delete_hold_is_kind_scoped_and_ignores_idle_pinned_drafts() {
+    let mut app = crate::app::setup_app_for_test();
+    configure_surface(&mut app, true);
+    let ctx = context();
+    executed(&mut app, &ctx, Kind::Local, "current");
+    app.global_search.everything_draft = "idle".into();
+    app.settings
+        .search_input_history
+        .record(Kind::Local, "current");
+    app.settings
+        .search_input_history
+        .record(Kind::Everything, "idle");
+    app.remove_search_input_history_entry(Kind::Local, "current");
+    app.remove_search_input_history_entry(Kind::Everything, "idle");
+    assert_eq!(
+        app.search_history_departure_hold,
+        Some((Kind::Local, "current".into()))
+    );
+    app.handle_pinned_search_actions(&ctx, vec![Action::Edited(Kind::Everything)]);
+    assert_eq!(
+        app.search_history_departure_hold,
+        Some((Kind::Local, "current".into()))
+    );
+    app.record_search_input_history(Kind::Everything);
+    assert_eq!(
+        app.search_history_departure_hold,
+        Some((Kind::Local, "current".into()))
+    );
+    app.clear_search_draft_on_end(Kind::Everything);
+    assert_eq!(
+        app.search_history_departure_hold,
+        Some((Kind::Local, "current".into()))
+    );
+    app.clear_search_draft_on_end(Kind::Local);
+    assert!(app.search_history_departure_hold.is_none());
+    assert_eq!(
+        app.search_draft(Kind::Local),
+        "current",
+        "pinned draft remains"
+    );
+}
+
+#[test]
+fn section11074_history_delete_hold_releases_on_explicit_submit_edit_and_search_end() {
+    for pinned in [false, true] {
+        for kind in Kind::ALL {
+            for release in ["submit", "edit", "end"] {
+                let mut app = crate::app::setup_app_for_test();
+                configure_surface(&mut app, pinned);
+                let ctx = context();
+                // Admission records explicit submissions even when transport
+                // validation rejects them; keep Everything away from real IPC.
+                let query = if kind == Kind::Everything {
+                    "deleted query\0"
+                } else {
+                    "deleted query"
+                };
+                executed(&mut app, &ctx, kind, query);
+                app.settings.search_input_history.record(kind, query);
+                app.remove_search_input_history_entry(kind, query);
+                match release {
+                    "submit" => {
+                        begin(&mut app, &ctx, Default::default());
+                        assert!(app.submit_search_input(&ctx, kind, input(kind, pinned).id()));
+                        end(&ctx);
+                        assert_eq!(app.settings.search_input_history.entries(kind), [query]);
+                    }
+                    "edit" => {
+                        *app.search_draft_mut(kind) = "different query".into();
+                        if pinned {
+                            app.handle_pinned_search_actions(&ctx, vec![Action::Edited(kind)]);
+                        } else {
+                            app.release_search_history_departure_hold(kind);
+                        }
+                        *app.search_draft_mut(kind) = query.into();
+                        executed(&mut app, &ctx, kind, query);
+                    }
+                    "end" => {
+                        app.end_search_input(&ctx, kind);
+                        executed(&mut app, &ctx, kind, query);
+                    }
+                    _ => unreachable!(),
+                }
+                assert!(
+                    app.search_history_departure_hold.is_none(),
+                    "{kind:?}/{pinned}/{release}"
+                );
+                let field = input(kind, pinned);
+                remember_focused(&mut app, &ctx, field);
+                depart(&mut app, &ctx, field, false);
+                assert_eq!(app.settings.search_input_history.entries(kind), [query]);
+            }
+        }
+    }
+}
+
+#[test]
+fn section11074_history_delete_hold_clear_input_and_save_off_release() {
+    for kind in Kind::ALL {
+        let mut app = crate::app::setup_app_for_test();
+        configure_surface(&mut app, true);
+        let ctx = context();
+        executed(&mut app, &ctx, kind, "deleted query");
+        app.settings
+            .search_input_history
+            .record(kind, "deleted query");
+        app.remove_search_input_history_entry(kind, "deleted query");
+        app.search_draft_mut(kind).clear();
+        app.handle_pinned_search_actions(&ctx, vec![Action::ClearInput(kind)]);
+        assert!(app.search_history_departure_hold.is_none());
+        app.search_history_departure_hold = Some((kind, "deleted query".into()));
+        let mut settings = (*app.settings).clone();
+        settings.save_search_input_history = false;
+        app.install_preferences_settings(settings);
+        assert!(app.search_history_departure_hold.is_none());
+    }
+}
+
+#[test]
+fn section11074_history_delete_hold_trims_draft_and_preserves_quiet_reservation() {
+    for kind in [Kind::Container, Kind::Metadata] {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = context();
+        executed(&mut app, &ctx, kind, "  deleted query  ");
+        app.settings
+            .search_input_history
+            .record(kind, "deleted query");
+        let quiet = Some(crate::search_input_quiet::SearchInputQuietReservation::arm(
+            std::time::Duration::from_secs(100),
+        ));
+        match kind {
+            Kind::Container => app.favsearch.input_quiet = quiet,
+            _ => app.global_search.input_quiet = quiet,
+        }
+        app.remove_search_input_history_entry(kind, "deleted query");
+        assert_eq!(
+            app.search_history_departure_hold,
+            Some((kind, "deleted query".into()))
+        );
+        let field = input(kind, false);
+        remember_focused(&mut app, &ctx, field);
+        depart(&mut app, &ctx, field, false);
+        assert!(app.settings.search_input_history.entries(kind).is_empty());
+        assert_eq!(
+            match kind {
+                Kind::Container => app.favsearch.input_quiet,
+                _ => app.global_search.input_quiet,
+            },
+            quiet
+        );
+    }
+}
+
+#[test]
+fn section11074_history_delete_hold_releases_in_both_global_source_switch_directions() {
+    for kind in [Kind::Metadata, Kind::Everything] {
+        let mut app = crate::app::setup_app_for_test();
+        configure_surface(&mut app, true);
+        let ctx = context();
+        executed(&mut app, &ctx, kind, "deleted query");
+        app.settings
+            .search_input_history
+            .record(kind, "deleted query");
+        app.remove_search_input_history_entry(kind, "deleted query");
+        let other = if kind == Kind::Metadata {
+            Kind::Everything
+        } else {
+            Kind::Metadata
+        };
+        app.ensure_search_session(other);
+        assert!(app.search_history_departure_hold.is_none());
+        assert_eq!(app.search_draft(kind), "deleted query");
+    }
+}
+
+#[test]
+fn section11074_history_delete_save_failure_warns_without_restoring_memory() {
+    let mut app = crate::app::setup_app_for_test();
+    let ctx = context();
+    executed(&mut app, &ctx, Kind::Local, "private query");
+    app.settings
+        .search_input_history
+        .record(Kind::Local, "private query");
+    assert!(app.settings.save_checked());
+    let generation = crate::settings::save_generation();
+    crate::settings_db::set_save_suppressed(true);
+    app.remove_search_input_history_entry(Kind::Local, "private query");
+    crate::settings_db::set_save_suppressed(false);
+    assert!(
+        app.settings
+            .search_input_history
+            .entries(Kind::Local)
+            .is_empty()
+    );
+    assert_eq!(
+        app.search_history_departure_hold,
+        Some((Kind::Local, "private query".into()))
+    );
+    assert_eq!(crate::settings::save_generation(), generation);
+    assert_eq!(
+        app.fs_feedback_toast.as_ref().unwrap().0,
+        "検索欄の入力履歴の削除を保存できませんでした"
+    );
+    assert_eq!(
+        persisted_history(app.tmp.path()).entries(Kind::Local),
+        ["private query"]
+    );
+}
+
+#[test]
+fn section11074_history_delete_click_routes_to_shared_owner_in_all_search_surfaces() {
+    use std::{cell::RefCell, rc::Rc};
+
+    for pinned in [false, true] {
+        for kind in Kind::ALL {
+            let mut env = crate::app::setup_app_for_test();
+            configure_surface(&mut env, pinned);
+            let ctx = context();
+            executed(&mut env, &ctx, kind, "executed query");
+            env.search_focus_request = false;
+            env.favsearch.focus_request = false;
+            env.global_search.focus_request = false;
+            // A bad Everything submission remains local even if this regresses.
+            let draft = if kind == Kind::Everything {
+                "untouched\0"
+            } else {
+                "untouched"
+            };
+            *env.search_draft_mut(kind) = draft.into();
+            for other in Kind::ALL {
+                env.settings
+                    .search_input_history
+                    .record(other, "keep query");
+                env.settings
+                    .search_input_history
+                    .record(other, if other == kind { draft } else { "delete query" });
+            }
+            let env = Rc::new(RefCell::new(env));
+            let drawn = Rc::clone(&env);
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(800.0, 400.0))
+                .with_context_setup(|ctx| {
+                    crate::ime_focus::install_ime_input_policy(ctx);
+                    crate::ui_fonts::configure_fonts(ctx);
+                })
+                .build_ui(move |root| {
+                    let mut env = drawn.borrow_mut();
+                    env.update_ime_state(root.ctx());
+                    crate::test_ui::full_viewport_ui(root, |root| {
+                        if pinned {
+                            egui::CentralPanel::default().show(root, |ui| {
+                                let output = env.draw_pinned_search_section(ui, kind);
+                                env.handle_pinned_search_actions(ui.ctx(), output.inner.actions);
+                            });
+                        } else {
+                            match kind {
+                                Kind::Local => env.render_search_bar(root),
+                                Kind::Container => env.render_favsearch_bar(root),
+                                Kind::Metadata | Kind::Everything => {
+                                    env.render_global_search_bar(root)
+                                }
+                            }
+                        }
+                    });
+                    env.settle_search_input_departure(root.ctx(), false);
+                    env.record_search_input_focus(root.ctx());
+                });
+            harness.run_steps(3);
+            let field = input(kind, pinned).id();
+            let click = |pos| {
+                [
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            let arrow = crate::ui_history_field::arrow_rect_for_test(&harness.ctx, field).center();
+            harness.input_mut().events.extend(click(arrow));
+            harness.step();
+            harness.run_steps(3);
+            let delete = crate::ui_history_field::delete_rect_for_test(&harness.ctx, field, 0)
+                .expect("visible search history delete button");
+            harness.input_mut().events.extend(click(delete.center()));
+            harness.step();
+            harness.step();
+            assert!(crate::ui_history_field::is_open_for(&harness.ctx, field));
+            assert!(harness.ctx.memory(|memory| memory.has_focus(field)));
+            {
+                let env = env.borrow();
+                assert_eq!(env.search_draft(kind), draft, "{kind:?}/{pinned}");
+                assert_eq!(
+                    env.settings.search_input_history.entries(kind),
+                    ["keep query"]
+                );
+                assert_eq!(
+                    persisted_history(env.tmp.path()).entries(kind),
+                    ["keep query"]
+                );
+                assert_eq!(
+                    env.search_history_departure_hold,
+                    Some((kind, draft.into()))
+                );
+                for other in Kind::ALL.into_iter().filter(|other| *other != kind) {
+                    assert_eq!(
+                        env.settings.search_input_history.entries(other),
+                        ["delete query", "keep query"]
+                    );
+                }
+                assert!(
+                    !env.settings
+                        .search_input_history
+                        .entries(kind)
+                        .iter()
+                        .any(|query| query == draft)
+                );
+            }
+            // Exercise each renderer's actual draft-change notification, including
+            // temporary Local/Everything and the otherwise idle pinned Everything.
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text("x".into()));
+            harness.step();
+            assert_ne!(env.borrow().search_draft(kind), draft);
+            assert!(env.borrow().search_history_departure_hold.is_none());
+        }
+    }
+}
+
 fn render_search(app: &mut App, ctx: &egui::Context, kind: Kind, pinned: bool) {
     ctx.root_ui(|root| {
         if pinned {
@@ -1038,6 +1460,8 @@ fn history_pointer_case(
                 widget.id != layer.id.with("move")
                     && widget.sense.senses_click()
                     && !widget.sense.senses_drag()
+                    && !(0usize..20)
+                        .any(|index| widget.id == field.with(("history_row_delete", index)))
             })
             .copied()
             .collect()

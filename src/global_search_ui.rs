@@ -4979,7 +4979,17 @@ impl App {
                     &mut output,
                     &mut self.global_search.metadata_draft,
                 );
-                let picked = history_output.picked;
+                let picked = match history_output.action {
+                    crate::ui_history_field::HistoryFieldAction::Pick(index) => Some(index),
+                    crate::ui_history_field::HistoryFieldAction::Delete(index) => {
+                        if let Some(query) = self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Metadata).get(index).cloned() {
+                            self.remove_search_input_history_entry(crate::ui_pinned_search::PinnedSearchKind::Metadata, &query);
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                let deleted = matches!(history_output.action, crate::ui_history_field::HistoryFieldAction::Delete(_));
                 if let Some(index) = picked {
                     if let Some(query) = self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Metadata).get(index).cloned() {
                         self.global_search.metadata_draft = query;
@@ -4988,10 +4998,11 @@ impl App {
                 let response = output.response;
                 self.global_search.has_focus |= response.has_focus();
                 if response.changed() || menu_changed {
+                    self.release_search_history_departure_hold(crate::ui_pinned_search::PinnedSearchKind::Metadata);
                     query_changed = true;
                 }
-                if !history_output.clear_interacting
-                    && (picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed)) {
+                if !deleted && !history_output.clear_interacting
+                    && (picked.is_some() || matches!(history_output.action, crate::ui_history_field::HistoryFieldAction::Submit) || (response.lost_focus() && enter_pressed)) {
                     submit_requested = true;
                 }
                 if ui.small_button("閉じる").on_hover_text("検索を閉じる").clicked() {

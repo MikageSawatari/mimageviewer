@@ -135,6 +135,13 @@ impl SearchInputHistory {
         entries.truncate(20);
     }
 
+    pub fn remove(&mut self, kind: crate::ui_pinned_search::PinnedSearchKind, text: &str) -> bool {
+        let entries = self.entries_mut(kind);
+        let previous_len = entries.len();
+        entries.retain(|entry| entry != text);
+        entries.len() != previous_len
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }
@@ -24628,6 +24635,28 @@ impl<'de> serde::Deserialize<'de> for Settings {
 mod search_input_history_tests {
     use super::*;
     use crate::ui_pinned_search::PinnedSearchKind as Kind;
+
+    #[test]
+    fn search_input_history_remove_matches_exact_value_and_preserves_other_kinds_and_order() {
+        let mut history = SearchInputHistory::default();
+        for kind in Kind::ALL {
+            history.record(kind, "oldest");
+            history.record(kind, "Cat");
+            history.record(kind, "cat");
+            history.record(kind, "newest");
+        }
+        for kind in Kind::ALL {
+            assert!(!history.remove(kind, " Cat "));
+            assert!(history.remove(kind, "Cat"));
+            assert!(!history.remove(kind, "Cat"));
+            assert_eq!(history.entries(kind), ["newest", "cat", "oldest"]);
+        }
+        assert!(history.remove(Kind::Local, "cat"));
+        assert_eq!(history.entries(Kind::Local), ["newest", "oldest"]);
+        for kind in [Kind::Container, Kind::Metadata, Kind::Everything] {
+            assert_eq!(history.entries(kind), ["newest", "cat", "oldest"]);
+        }
+    }
 
     #[test]
     fn search_input_history_records_normalized_recent_queries_per_kind() {

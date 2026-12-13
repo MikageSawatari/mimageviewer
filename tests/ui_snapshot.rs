@@ -1180,6 +1180,39 @@ fn search_history_popup_light() {
     );
 }
 
+#[test]
+fn search_history_popup_delete_hover_light() {
+    use std::{cell::Cell, rc::Rc};
+    let delete_rect = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let drawn = delete_rect.clone();
+    snapshot_with_theme_contrast_and_size_with_interaction(
+        "search_history_popup_delete_hover_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(440.0, 240.0),
+        move |ui| {
+            drawn.set(
+                mimageviewer::ui_history_field::draw_history_field_delete_hover_snapshot_fixture(
+                    ui,
+                ),
+            );
+        },
+        move |harness| {
+            harness.run_steps(3);
+            let rect = delete_rect.get();
+            assert!(rect.is_positive());
+            assert!(harness.ctx.content_rect().contains_rect(rect));
+            harness.event(egui::Event::PointerMoved(rect.center()));
+            harness.run_steps(3);
+            assert!(
+                delete_rect
+                    .get()
+                    .contains(harness.ctx.pointer_hover_pos().unwrap())
+            );
+        },
+    );
+}
+
 fn search_field_suffix_hover_snapshot(name: &str, theme: mimageviewer::os_theme::ResolvedTheme) {
     // The field starts at (8, 8), is 320pt wide, and has 8pt right padding.
     // From the right: history 22pt + gap 4pt + half the clear atom 11pt.
@@ -1241,6 +1274,65 @@ fn folder_address_breadcrumb_history_dark() {
     breadcrumb_history_snapshot(
         "folder_address_breadcrumb_history_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
+    );
+}
+
+#[test]
+fn folder_address_breadcrumb_history_menu_light() {
+    breadcrumb_history_menu_snapshot(
+        "folder_address_breadcrumb_history_menu_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        false,
+    );
+}
+
+#[test]
+fn folder_address_breadcrumb_history_menu_dark() {
+    breadcrumb_history_menu_snapshot(
+        "folder_address_breadcrumb_history_menu_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        false,
+    );
+}
+
+#[test]
+fn folder_address_breadcrumb_history_delete_hover_light() {
+    breadcrumb_history_menu_snapshot(
+        "folder_address_breadcrumb_history_delete_hover_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        true,
+    );
+}
+
+fn breadcrumb_history_menu_snapshot(
+    name: &str,
+    theme: mimageviewer::os_theme::ResolvedTheme,
+    delete_hover: bool,
+) {
+    snapshot_with_theme_contrast_and_size_with_interaction(
+        name,
+        theme,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(700.0, 240.0),
+        mimageviewer::draw_address_breadcrumb_history_snapshot_fixture,
+        move |harness| {
+            harness.get_by_label("入力履歴").click();
+            harness.run_steps(4);
+            assert_breadcrumb_history_suffix(harness);
+            assert_eq!(harness.get_all_by_label("履歴から削除").count(), 2);
+            let delete_rect = harness.get_all_by_label("履歴から削除").next().unwrap().rect();
+            assert!(harness.ctx.content_rect().contains_rect(delete_rect));
+            if delete_hover {
+                harness.event(egui::Event::PointerMoved(delete_rect.center()));
+            } else {
+                harness.event(egui::Event::PointerGone);
+            }
+            harness.run_steps(3);
+            assert_eq!(
+                harness.get_all_by_label("履歴から削除").next().unwrap().rect(),
+                delete_rect
+            );
+        },
     );
 }
 

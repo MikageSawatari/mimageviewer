@@ -18824,6 +18824,9 @@ pub struct App {
     pub(crate) search_focus_request: bool,
     /// 検索バーの TextEdit がフォーカスを持っているか（毎フレーム更新）
     pub(crate) search_has_focus: bool,
+    /// A deleted active draft is not recorded again by ordinary focus departure.
+    pub(crate) search_history_departure_hold:
+        Option<(crate::ui_pinned_search::PinnedSearchKind, String)>,
     /// Ctrl+F の「検索対象」ドロップダウン選択 (§19.7)。既定は全ソース OR。
     pub(crate) search_target: crate::fts_index::SearchTarget,
     /// Ctrl+F の OR 検索モード (docs §20)。`true` で include トークンを OR 結合 (NOT は AND)。
@@ -22702,6 +22705,7 @@ impl App {
             last_stuck_scan_at: std::time::Instant::now(),
             search_focus_request: false,
             search_has_focus: false,
+            search_history_departure_hold: None,
             search_target: crate::fts_index::SearchTarget::All,
             search_or_mode: false,
             rotation_db,
@@ -28067,6 +28071,28 @@ impl App {
         }
         self.recent_folders.clear();
         self.sync_quick_folder_settings();
+    }
+
+    /// Remove from the same owner that supplies the visible history menu.
+    pub(crate) fn remove_recent_folder_entry(&mut self, path: &Path) {
+        if !self.main_folder_history_available() {
+            return;
+        }
+        let entries = if let Some(workspace) = self.active_quick_folder_workspace_mut() {
+            &mut workspace.recent_folders
+        } else {
+            &mut self.recent_folders
+        };
+        let previous_len = entries.len();
+        entries.retain(|entry| !crate::folder_tree::path_eq(entry, path));
+        if entries.len() == previous_len {
+            return;
+        }
+        self.sync_quick_folder_settings();
+        if !self.settings.save_checked() {
+            crate::logger::log("[recent_folders] entry deletion could not be saved");
+            self.show_feedback_warning("最近開いたフォルダ履歴の削除を保存できませんでした".into());
+        }
     }
 
     /// フォルダバーのメニュー・キー・リングから共有する最近開いたフォルダ履歴クリア入口。

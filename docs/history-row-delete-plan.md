@@ -357,7 +357,7 @@ CLAUDE.md のテストの段階分けでは「`src/app.rs` への機能追加は
 - `docs/detached-rework-plan.md` §11: 新しい最近のフォルダの変更入口を既存の `main_folder_history_available()` に
   接続したこと (述語の定義・viewport の経路は変えない) を短く記録する。独立レビューは、これを症状パッチではなく
   所有境界への構造的な接続と判断した (AGREE、§11)。
-- `docs/keymap-spec.md`: キーを付けないので変更なし。
+- `docs/keymap-spec.md`: 固定入力の表に × の行を足し、行を消すキーを付けない理由 (§3.2) を書く (CLAUDE.md「固定扱いにする入力は、固定である理由を keymap-spec.md に残す」)。
 - `docs/README.md` の索引に本書を足す (済み)。
 - 更新履歴はリリース作業 (Phase 0) で書く。
 

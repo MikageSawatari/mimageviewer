@@ -52,6 +52,8 @@ pub(super) struct EverythingControls {
     pub(super) lost_focus: bool,
     pub(super) focus_requested: bool,
     pub(super) clear_interacting: bool,
+    pub(super) delete_history: Option<String>,
+    pub(super) draft_changed: bool,
 }
 
 pub(super) fn draw_everything_controls(
@@ -105,7 +107,10 @@ pub(super) fn draw_everything_controls(
         let mut output = history_output.text;
         controls.focus_requested = history_output.focus_requested;
         controls.clear_interacting = history_output.clear_interacting;
-        controls.send = history_output.submit_requested;
+        controls.send = matches!(
+            history_output.action,
+            crate::ui_history_field::HistoryFieldAction::Submit
+        );
         if select_query {
             let range = egui::text::CCursorRange::two(
                 egui::text::CCursor::new(0),
@@ -116,15 +121,34 @@ pub(super) fn draw_everything_controls(
             output.cursor_range = Some(range);
             ui.ctx().request_repaint();
         }
-        crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, query);
+        let menu_changed =
+            crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, query);
+        controls.draft_changed = output.response.changed() || menu_changed;
         controls.has_focus = output.response.has_focus();
-        controls.lost_focus = history_output.picked.is_none() && output.response.lost_focus();
-        if let Some(query_from_history) = history_output.picked.and_then(|i| history?.get(i)) {
-            *query = query_from_history.clone();
-            controls.send = true;
+        let history_action = history_output.action;
+        controls.lost_focus = !matches!(
+            history_action,
+            crate::ui_history_field::HistoryFieldAction::Pick(_)
+                | crate::ui_history_field::HistoryFieldAction::Delete(_)
+        ) && output.response.lost_focus();
+        match history_action {
+            crate::ui_history_field::HistoryFieldAction::Pick(index) => {
+                if let Some(query_from_history) = history.and_then(|entries| entries.get(index)) {
+                    *query = query_from_history.clone();
+                    controls.send = true;
+                }
+            }
+            crate::ui_history_field::HistoryFieldAction::Delete(index) => {
+                controls.delete_history = history.and_then(|entries| entries.get(index)).cloned();
+            }
+            _ => {}
         }
         controls.send |= ui.button("検索").clicked();
-        controls.send &= !controls.clear_interacting;
+        controls.send &= !controls.clear_interacting
+            && !matches!(
+                history_action,
+                crate::ui_history_field::HistoryFieldAction::Delete(_)
+            );
         controls.close = ui
             .small_button("閉じる")
             .on_hover_text("検索を閉じる")
@@ -250,6 +274,60 @@ pub fn draw_everything_progress_snapshot_fixture(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn section11074_everything_history_delete_returns_value_without_send_or_draft_edit() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ime_focus::install_ime_input_policy(ctx);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
+            .with_size(egui::vec2(700.0, 240.0))
+            .build_ui_state(
+                |ui, state: &mut (String, Option<String>, bool, bool, bool)| {
+                    let controls = super::draw_everything_controls(
+                        ui,
+                        &mut state.0,
+                        &mut state.4,
+                        Some(&["first history".into(), "delete this value".into()]),
+                        Ok(()),
+                        false,
+                    );
+                    if controls.delete_history.is_some() {
+                        state.1 = controls.delete_history;
+                        assert!(!controls.lost_focus);
+                    }
+                    state.2 |= controls.send;
+                    state.3 |= controls.draft_changed;
+                },
+                ("unchanged draft".to_owned(), None, false, false, true),
+            );
+        harness.run();
+        harness.get_by_label("入力履歴").click();
+        harness.run();
+        let rect = harness
+            .get_all_by_label("履歴から削除")
+            .nth(1)
+            .unwrap()
+            .rect();
+        harness.event(egui::Event::PointerMoved(rect.center()));
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        harness.run();
+        assert_eq!(harness.state().0, "unchanged draft");
+        assert_eq!(harness.state().1.as_deref(), Some("delete this value"));
+        assert!(!harness.state().2);
+        assert!(!harness.state().3);
+        assert_eq!(harness.get_all_by_label("履歴から削除").count(), 2);
+    }
 
     #[test]
     fn everything_status_reports_outside_separately_from_duplicates_and_uses_items() {

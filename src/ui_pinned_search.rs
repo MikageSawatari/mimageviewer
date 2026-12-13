@@ -59,7 +59,7 @@ pub enum PinnedSearchState {
     Running,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PinnedSearchAction {
     Edited(PinnedSearchKind),
     Submit(PinnedSearchKind),
@@ -67,6 +67,7 @@ pub enum PinnedSearchAction {
     ClearInput(PinnedSearchKind),
     Focused(PinnedSearchKind),
     Picked(PinnedSearchKind, usize),
+    DeleteHistory(PinnedSearchKind, String),
     RequestFocus(PinnedSearchKind),
 }
 
@@ -262,7 +263,10 @@ pub fn draw_pinned_search(
                                             &mut output,
                                             draft,
                                         );
-                                    if history_output.clear_clicked {
+                                    if matches!(
+                                        history_output.action,
+                                        crate::ui_history_field::HistoryFieldAction::ClearInput
+                                    ) {
                                         actions.push(PinnedSearchAction::ClearInput(kind));
                                     } else if output.response.changed() || changed {
                                         actions.push(PinnedSearchAction::Edited(kind));
@@ -272,12 +276,39 @@ pub fn draw_pinned_search(
                                     }
                                     if history_output.clear_interacting {
                                         // Clearing is an edit, including a batched Enter.
-                                    } else if let Some(index) = history_output.picked {
-                                        actions.push(PinnedSearchAction::Picked(kind, index));
-                                    } else if history_output.submit_requested
-                                        || owns_submit && output.response.lost_focus() && enter
-                                    {
-                                        actions.push(PinnedSearchAction::Submit(kind));
+                                    } else {
+                                        match history_output.action {
+                                            crate::ui_history_field::HistoryFieldAction::Delete(
+                                                index,
+                                            ) => {
+                                                if let Some(query) =
+                                                    history.and_then(|entries| entries.get(index))
+                                                {
+                                                    actions.push(
+                                                        PinnedSearchAction::DeleteHistory(
+                                                            kind,
+                                                            query.clone(),
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            crate::ui_history_field::HistoryFieldAction::Pick(
+                                                index,
+                                            ) => {
+                                                actions
+                                                    .push(PinnedSearchAction::Picked(kind, index));
+                                            }
+                                            crate::ui_history_field::HistoryFieldAction::Submit => {
+                                                actions.push(PinnedSearchAction::Submit(kind));
+                                            }
+                                            _ if owns_submit
+                                                && output.response.lost_focus()
+                                                && enter =>
+                                            {
+                                                actions.push(PinnedSearchAction::Submit(kind));
+                                            }
+                                            _ => {}
+                                        }
                                     }
                                     output.response.response
                                 })
@@ -328,6 +359,21 @@ pub fn draw_pinned_search(
                     }
                     if width.stacked {
                         input = Some(draw_input(ui, &mut actions));
+                    }
+                    // Deleting a history row owns submission for this pass,
+                    // including a Search click drawn before the input in stacked layout.
+                    if actions.iter().any(|action| {
+                        matches!(
+                            action,
+                            PinnedSearchAction::DeleteHistory(owner, _) if *owner == kind
+                        )
+                    }) {
+                        actions.retain(|action| {
+                            !matches!(
+                                action,
+                                PinnedSearchAction::Submit(owner) if *owner == kind
+                            )
+                        });
                     }
                     SearchFieldResponse {
                         label: label.unwrap(),
@@ -413,6 +459,96 @@ pub fn draw_pinned_search_snapshot_fixture(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section11074_pinned_history_delete_returns_value_without_submit_or_draft_edit() {
+        use egui_kittest::kittest::Queryable;
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for kind in PinnedSearchKind::ALL {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ime_focus::install_ime_input_policy(ctx);
+                    crate::ui_fonts::configure_fonts(ctx);
+                })
+                .with_size(egui::vec2(620.0, 240.0))
+                .build_ui_state(
+                    move |ui, state: &mut (String, Vec<PinnedSearchAction>, bool)| {
+                        let focus = std::mem::take(&mut state.2);
+                        let field = draw_pinned_search(
+                            ui,
+                            kind,
+                            &mut state.0,
+                            PinnedSearchState::Applied,
+                            Ok(()),
+                            focus,
+                            true,
+                            false,
+                            Some(&["first history".into(), "delete this value".into()]),
+                            false,
+                        )
+                        .inner;
+                        state.1.extend(field.actions);
+                    },
+                    ("unchanged draft".to_owned(), Vec::new(), true),
+                );
+            harness.run();
+            harness.get_by_label("入力履歴").click();
+            harness.run();
+            let rect = harness
+                .get_all_by_label("履歴から削除")
+                .nth(1)
+                .unwrap()
+                .rect();
+            harness.state_mut().1.clear();
+            harness.event(egui::Event::PointerMoved(rect.center()));
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos: rect.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            harness.run();
+            assert_eq!(harness.state().0, "unchanged draft", "{kind:?}");
+            assert_eq!(
+                harness
+                    .state()
+                    .1
+                    .iter()
+                    .filter(|action| matches!(action, PinnedSearchAction::DeleteHistory(..)))
+                    .count(),
+                1,
+                "{kind:?}"
+            );
+            assert!(
+                harness
+                    .state()
+                    .1
+                    .contains(&PinnedSearchAction::DeleteHistory(
+                        kind,
+                        "delete this value".into()
+                    )),
+                "{kind:?}"
+            );
+            assert!(
+                !harness.state().1.iter().any(|action| matches!(
+                    action,
+                    PinnedSearchAction::Submit(_)
+                        | PinnedSearchAction::Picked(..)
+                        | PinnedSearchAction::Edited(_)
+                        | PinnedSearchAction::ClearInput(_)
+                )),
+                "{kind:?}"
+            );
+            assert_eq!(
+                harness.get_all_by_label("履歴から削除").count(),
+                2,
+                "popup remains open: {kind:?}"
+            );
+        }
+    }
 
     #[test]
     fn section1450_label_drag_does_not_select_text_and_preserves_gestures() {

@@ -3003,6 +3003,11 @@ impl App {
         );
         self.ai_runtime_init
             .set_upscale_resident_limit(settings.ai_upscale_resident_limit);
+        if !settings.save_search_input_history
+            && let Some((kind, _)) = self.search_history_departure_hold.as_ref()
+        {
+            self.release_search_history_departure_hold(*kind);
+        }
         *self.settings = settings;
         self.ref_board_service
             .set_notification_duration(self.settings.notification_duration);

@@ -1390,3 +1390,213 @@ fn breadcrumb_input_band_padding_activates_the_editor_contract() {
     h.assert_focus_contract();
     h.assert_all_selected();
 }
+
+#[test]
+fn section11074_folder_history_delete_visible_rows_in_breadcrumb_and_editor() {
+    for editing in [false, true] {
+        let mut h = Frames::new();
+        let current = h.env.effective_folder().unwrap();
+        let first = h.env.tmp.path().join("delete-history-first");
+        let second = h.env.tmp.path().join("delete-history-second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        h.env.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+        h.env.quick_folder_workspaces[0].recent_folders =
+            vec![current.clone(), first.clone(), second.clone()];
+        h.env.settings.show_address_bar_history_menu = true;
+        h.tick(Vec::new());
+        if editing {
+            let pos = h.rect(activation_id()).unwrap().center();
+            h.tick(click(pos, egui::PointerButton::Primary));
+            h.tick(Vec::new());
+        }
+        let arrow = crate::ui_history_field::arrow_rect_for_test(&h.ctx, address_id());
+        h.tick(click(arrow.center(), egui::PointerButton::Primary));
+        h.tick(Vec::new());
+        let selected = h.env.selected;
+        let generation = h.env.items_generation;
+        let delete = crate::ui_history_field::delete_rect_for_test(&h.ctx, address_id(), 0)
+            .expect("first visible row has a delete button");
+        h.tick(click(delete.center(), egui::PointerButton::Primary));
+        h.tick(Vec::new());
+        assert_eq!(
+            h.env.quick_folder_workspaces[0].recent_folders,
+            [current.clone(), second.clone()],
+            "visible index zero excludes current folder: editing={editing}"
+        );
+        assert_eq!(h.env.effective_folder(), Some(current));
+        assert_eq!(h.env.selected, selected);
+        assert_eq!(h.env.items_generation, generation);
+        assert_eq!(h.env.address_breadcrumb_edit.is_some(), editing);
+        if editing {
+            assert!(crate::ui_history_field::is_open_for(&h.ctx, address_id()));
+            assert!(h.ctx.memory(|memory| memory.has_focus(address_id())));
+        } else {
+            assert!(egui::Popup::is_any_open(&h.ctx));
+        }
+        let loaded = crate::settings_db::SettingsDb::open(h.env.tmp.path())
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert_eq!(
+            loaded.quick_folder_recent_folders[0],
+            h.env.quick_folder_workspaces[0].recent_folders
+        );
+        assert!(first.is_dir(), "deleting history must preserve the folder");
+    }
+}
+
+#[test]
+fn section11074_folder_history_delete_scopes_owner_and_preserves_navigation_and_favorites() {
+    let mut app = setup_app();
+    let first = app.tmp.path().join("recent-first");
+    let second = app.tmp.path().join("recent-second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    app.settings
+        .add_favorite("keep favorite".into(), first.clone());
+    app.quick_folder_workspaces[0].recent_folders = vec![first.clone(), second.clone()];
+    app.quick_folder_workspaces[1].recent_folders = vec![second.clone(), first.clone()];
+    app.quick_folder_workspaces[0].target = Some(first.clone());
+    app.quick_folder_workspaces[1].target = Some(second.clone());
+    app.quick_folder_workspaces[1]
+        .history
+        .back_stack
+        .push(FolderNavHistoryTarget::Path(first.clone()).into());
+    app.quick_folder_workspaces[1]
+        .history
+        .forward_stack
+        .push(FolderNavHistoryTarget::Path(second.clone()).into());
+    app.active_quick_folder_slot = Some(QuickFolderSlotId::B);
+    let histories =
+        std::array::from_fn::<_, 2, _>(|index| app.quick_folder_workspaces[index].history.clone());
+    let targets =
+        std::array::from_fn::<_, 2, _>(|index| app.quick_folder_workspaces[index].target.clone());
+    let favorites = serde_json::to_value(&app.settings.favorites).unwrap();
+    app.remove_recent_folder_entry(&first);
+    assert_eq!(
+        app.quick_folder_workspaces[0].recent_folders,
+        [first.clone(), second.clone()]
+    );
+    assert_eq!(
+        app.quick_folder_workspaces[1].recent_folders,
+        [second.clone()]
+    );
+    for index in 0..2 {
+        assert_eq!(app.quick_folder_workspaces[index].history, histories[index]);
+        assert_eq!(app.quick_folder_workspaces[index].target, targets[index]);
+    }
+    assert_eq!(
+        serde_json::to_value(&app.settings.favorites).unwrap(),
+        favorites
+    );
+    let loaded = crate::settings_db::SettingsDb::open(app.tmp.path())
+        .unwrap()
+        .load_into_settings()
+        .unwrap();
+    assert_eq!(
+        loaded.quick_folder_recent_folders[0],
+        [first.clone(), second.clone()]
+    );
+    assert_eq!(loaded.quick_folder_recent_folders[1], [second.clone()]);
+    assert_eq!(loaded.recent_folders, loaded.quick_folder_recent_folders[0]);
+    let generation = crate::settings::save_generation();
+    app.remove_recent_folder_entry(&first);
+    assert_eq!(crate::settings::save_generation(), generation);
+    app.remember_recent_folder(&first);
+    assert_eq!(
+        app.quick_folder_workspaces[1].recent_folders,
+        [first.clone(), second]
+    );
+    assert!(first.is_dir());
+}
+
+#[test]
+fn section11074_folder_history_delete_last_a_entry_cannot_migrate_back_on_restart() {
+    let mut app = setup_app();
+    let first = app.tmp.path().join("last-a-entry");
+    app.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+    app.quick_folder_workspaces[0].recent_folders = vec![first.clone()];
+    app.quick_folder_workspaces[1].recent_folders.clear();
+    app.settings.recent_folders = vec![first.clone()];
+    app.remove_recent_folder_entry(&first);
+    let loaded = crate::settings_db::SettingsDb::open(app.tmp.path())
+        .unwrap()
+        .load_into_settings()
+        .unwrap();
+    assert!(loaded.recent_folders.is_empty());
+    assert!(loaded.quick_folder_recent_folders.iter().all(Vec::is_empty));
+    app.replace_app_from_settings(loaded, super::AiRuntimeFixture::NotStarted);
+    assert!(app.recent_folder_entries().is_empty());
+    assert!(
+        app.quick_folder_workspaces
+            .iter()
+            .all(|workspace| workspace.recent_folders.is_empty())
+    );
+}
+
+#[test]
+fn section11074_folder_history_delete_none_owner_keeps_ab_and_legacy_copy() {
+    let mut app = setup_app();
+    let first = app.tmp.path().join("fallback-recent");
+    let other = app.tmp.path().join("ab-recent");
+    app.active_quick_folder_slot = None;
+    app.recent_folders = vec![first.clone(), other.clone()];
+    app.quick_folder_workspaces[0].recent_folders = vec![first.clone()];
+    app.quick_folder_workspaces[1].recent_folders = vec![other.clone()];
+    app.remove_recent_folder_entry(&first);
+    assert_eq!(app.recent_folders, [other.clone()]);
+    assert_eq!(
+        app.quick_folder_workspaces[0].recent_folders,
+        [first.clone()]
+    );
+    assert_eq!(app.quick_folder_workspaces[1].recent_folders, [other]);
+    let loaded = crate::settings_db::SettingsDb::open(app.tmp.path())
+        .unwrap()
+        .load_into_settings()
+        .unwrap();
+    assert_eq!(loaded.active_quick_folder_slot, None);
+    assert_eq!(loaded.recent_folders, [first]);
+}
+
+#[test]
+fn section11074_folder_history_delete_detached_projection_is_noop() {
+    let mut app = setup_app();
+    let first = app.tmp.path().join("main-recent");
+    app.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+    app.quick_folder_workspaces[0].recent_folders = vec![first.clone()];
+    let sibling = app.build_window_context_for_test(110740, |_| {});
+    let generation = crate::settings::save_generation();
+    app.with_window_context_for_test(sibling, |owner| {
+        assert!(!owner.main_folder_history_available());
+        owner.remove_recent_folder_entry(&first);
+    });
+    assert_eq!(app.quick_folder_workspaces[0].recent_folders, [first]);
+    assert_eq!(crate::settings::save_generation(), generation);
+}
+
+#[test]
+fn section11074_folder_history_delete_save_failure_preserves_memory_deletion_and_warns() {
+    let mut app = setup_app();
+    let first = app.tmp.path().join("private-folder");
+    app.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+    app.quick_folder_workspaces[0].recent_folders = vec![first.clone()];
+    app.sync_quick_folder_settings();
+    assert!(app.settings.save_checked());
+    let generation = crate::settings::save_generation();
+    crate::settings_db::set_save_suppressed(true);
+    app.remove_recent_folder_entry(&first);
+    crate::settings_db::set_save_suppressed(false);
+    assert!(app.recent_folder_entries().is_empty());
+    assert!(app.settings.recent_folders.is_empty());
+    assert_eq!(crate::settings::save_generation(), generation);
+    assert_eq!(
+        app.fs_feedback_toast.as_ref().unwrap().0,
+        "最近開いたフォルダ履歴の削除を保存できませんでした"
+    );
+    let loaded = crate::settings_db::SettingsDb::open(app.tmp.path())
+        .unwrap()
+        .load_into_settings()
+        .unwrap();
+    assert_eq!(loaded.quick_folder_recent_folders[0], [first]);
+}
