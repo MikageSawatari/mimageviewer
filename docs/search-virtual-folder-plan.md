@@ -1,6 +1,6 @@
 # 検索を仮想の結果フォルダとして扱う設計 (§1.1080)
 
-作成: 2026-12-13 (設計担当 ClaudeCode Opus 5.5)。状態: **設計の確定待ち。独立レビュー 3 回目は Codex・agy とも ACCEPT_WITH_CHANGES (P1 なし) で、その P2 を反映した第 4 版**。残りは実装の段で扱う細部 (§12.3)。
+作成: 2026-12-13 (設計担当 ClaudeCode Opus 5.5)。状態: **設計の確定待ち。独立レビュー 3 回目は Codex・agy とも ACCEPT_WITH_CHANGES (P1 なし)、第 4 版の確認 (Codex) も ACCEPT_WITH_CHANGES (P1 なし) で、その P2 まで反映済み**。残りは実装の段で扱う細部 (§12.3・§12.4)。
 実装は v6.2 の公開 (2026-12-16) の後、この設計書が固まってから別に始める。
 
 - 出発点: [今の挙動の整理](search-filter-behavior-overview.md) (以下「整理」)、[backlog §1.1080](next-release-backlog.md)・§1.1053。
@@ -387,7 +387,9 @@ enum LocalSearchRelation { Continued, Independent }
   - 根での更新・並べ替えは run が進んでもセッション番号は同じなので、根の条件が残る (2 回目のレビューの P1 への答え)。
 - **関係は採用の要求と一緒に運び、採用が成功したときに 1 回だけ当てる** (3 回目の Codex の指摘)。取消・拒否・古くなった要求では当てない。
   共有の作り直しの関数 (ZIP の `zip_nav_show_current_level`、Ctrl+G の検索の画面の準備: Codex の読み `src/app.rs:45282`・`45298`・`45339`、`src/global_search_ui.rs:4322`、未照合) の中では決めない。
-  Ctrl+G の後から届く batch の再投影は一覧の採用ではないので、積んだ条件に触れない。包含の規則は同じ場所に何度当てても同じ結果になるので、二重に当たっても条件は変わらない。
+  Ctrl+G の後から届く batch の再投影は、積んだ条件 (stack) を変えず、関係も当て直さない。包含の規則は同じ場所に何度当てても同じ結果になるので、二重に当たっても条件は変わらない。
+  ただし今の再投影は採用の経路を通り、前の Ctrl+F の要求を取り消して items の世代を進める (Codex の読み `src/global_search_ui.rs:4279`・`2598`、`src/app.rs:50304`、未照合)。
+  そのため、行を差し替えた後は、今の一覧の条件を新しい行へ `Retain` で掛け直す (古い index の絞り込み結果や取り消した要求を使わない。4 回目の Codex の指摘)。
 - 採用が成功したら、関係が独立ならすべて外す。続きなら、着いた場所の祖先か同じ一覧でない entry を外す。その後、着いた一覧の entry があれば掛け直す。
 - 掛け直しの順序は「facet の採用 → install → Ctrl+F の掛け直し」の 1 か所。掛け直しは今の `start_submitted_local_search_with_cursor` (`src/app.rs:83932`) を
   **`LocalSearchCursorPolicy::Retain`** で呼ぶ。今の typed replay (`apply_local_search_replay`、`src/app.rs:83876` 付近) の既定は `Reset` で、
@@ -628,3 +630,8 @@ enum LocalSearchRelation { Continued, Independent }
 
 再レビューについて: agy は「再レビューなしで実装へ進められる」と判断した。Codex は P2 を段 7 の入口一覧・実装の指示書・回帰テストで具体化できるとした。
 第 4 版の変更 (包含の規則) は両方の P2 の案に沿ったもので、実装の段 7 の前の独立レビュー (§7) で改めて確かめる。
+
+### 12.4 第 4 版の確認 (2026-12-13、Codex だけ。同じ会話で継続)
+
+- Codex: **ACCEPT_WITH_CHANGES** (P1 なし・P2 1 件・P3 なし)。前回の P2 2 件は閉じたとの判断。包含の規則で、深い着地・ZIP の省略した階層・コレクションの重複登録を扱えるとした。
+- P2: Ctrl+G の後の batch の再投影で、積んだ条件を保つことと、絞り込みの結果を作り直すことを分けて書く。行は未照合。§4.4 に「行の差し替えの後は `Retain` で掛け直す」を足した。
