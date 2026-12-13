@@ -1063,6 +1063,32 @@ mod tests {
                 pct(&mut ok_ms.clone(), 0.95),
                 pct(&mut ok_ms, 1.0),
             );
+            // keyframe-only: adopt whatever keyframe the backward seek lands on
+            // (tolerance = target), i.e. seek + one decoded frame per bucket.
+            let mut ok_ms = Vec::new();
+            let mut fails = 0;
+            let mut distinct = std::collections::BTreeSet::new();
+            for b in order.iter() {
+                let target = (*b as f64 + 0.5) * duration / BUCKETS as f64;
+                let req = ThumbnailRequest::new(target, target, target + 1.0).unwrap();
+                let t = std::time::Instant::now();
+                let out = decoder.decode_thumbnail(req, &requests, &cancel);
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if let Ok(DecodeOutcome::Ready(img)) = out {
+                    distinct.insert(pts_key(img.target_secs));
+                    ok_ms.push(ms);
+                } else {
+                    fails += 1;
+                }
+            }
+            eprintln!(
+                "PROBE keyframe {name} hw={hw} ok={} fail={fails} distinct_frames={} p50={:.1} p95={:.1} max={:.1}",
+                ok_ms.len(),
+                distinct.len(),
+                pct(&mut ok_ms.clone(), 0.5),
+                pct(&mut ok_ms.clone(), 0.95),
+                pct(&mut ok_ms, 1.0),
+            );
             drop(decoder);
             // through the worker: spawn -> first request -> nearest() Some
             let wake = Arc::new(crate::video::VideoUiWake::default());
