@@ -9774,3 +9774,26 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
 - 設計担当の追記: コミット `2935fb2a8`。共有 runner で関連 965 件成功。独立再レビュー r3 (会話 `01a26ed7-5f37-7003-a894-beac09cfbd55`、Sol / xhigh、read-only) は ACCEPT。
   レビュー担当の言葉:「前回の AGREE は ROOT 側の描画を見落とした判断だったため、撤回します。」「前回 AGREE の対象だった描画先変更は残っていません。」
   cargo・製品起動・禁止 git 操作は未実施。修正後のコンパイル・テスト・実機・独立レビューは未確認。
+
+### 2026-12-13: agy の F1・F2、従来 Collection 変換確認の移動 lock 終端（実装・未検証）
+
+- 範囲: `app.rs` の分類後 Physical 開始拒否と分類拒否の共通終端、
+  `app/collection_navigation.rs` の ConvertibleArchive 従来経路の OuterFullscreen / Slideshow。
+  F2 は main の履歴を持たない独立した CollectionRoot の context を含む。
+- 判断: **既存の兄弟の分岐と同じ解放の終端に揃える構造的修正**。
+  分類後の開始が受理されなかった F1 と、確認のため再開予約を付けなかった F2 は、後継の解放 owner を持たない。
+  owner が終わる地点で既存の `clear_pending_folder_nav_steps` / `release_fs_nav_lock` へ接続する。
+  F2 の attach=false は無条件解放にし、Ignored / Refused も v6.1 出荷済みの無条件解放へ戻す。
+  同じ分岐と §1.1067 の `finish_collection_fullscreen_navigation`、
+  `finish_collection_navigation_without_target(_no_context)` と同じ終端に揃え、この経路だけに所有条件を足さない。
+  非所有テストは `promote_collection_slideshow_to_outer` の後に action を `outer: false` へ書き換えていた。
+  外側の容器へ移る前に昇格して lock と holdover を取るため通常の操作では起きず、テストとその専用分岐を削除した。
+  これを根拠とした helper の別所有者の lock に関する所見も撤回する。
+- viewport の生成・破棄・描画先・mount / swap・寿命の判定は変更しない。既存 modal のまま終端を揃え、
+  guard / delay / retry / 追加 repaint / 一括 reset / silent fallback / 寿命フラグは追加しない。
+- `collection_pdf_navigation_1067_tests.rs` に独立 CollectionRoot の実入力 Esc 取消・次 Ctrl 移動・
+  outer slideshow・main / 兄弟の lock / 予約 / items 不変を検査する2件を追加。
+  F1 の開始拒否は分類自身の EPUB read lease と既存テスト境界の制約で直接回帰を追加できず、指示の停止条件として記録。
+  詳細・全名・修正前に落ちる理由・nextest filter は `boundary-advance-1023-plan.md` の「agy の第 3 の意見への対応」。
+- **双方の合意は実装レビューで取る (未受領)**。設計担当の限定指示に基づく実装記録であり、独立レビューの結果を先取りしない。
+  cargo・コンパイル・テスト・mutation・確認ビルド・実機確認は未実施。

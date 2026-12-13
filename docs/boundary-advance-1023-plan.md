@@ -1970,3 +1970,197 @@ r6 の cargo（fmt を含む）・コンパイル・テスト・確認ビルド�
 対象 2 関数のブロックは `b03e5e04c` と一致することを静的に確認した。
 cargo を介さない変更 Rust 3 ファイルの `rustfmt --check`（`skip_children=true`）と
 `git diff --check` は成功。コンパイル・回帰テストの実行結果ではない。
+
+## agy の第 3 の意見への対応 (F1・F2、2026-12-13)
+
+実装対象は `3e4751fb1` の F1・F2。設計担当の限定指示に従う変更で、独立レビューは別担当へ引き渡す。
+今回の cargo（fmt / check / test / build を含む）・コンパイル・テスト・mutation・確認ビルド・製品起動・
+commit / ブランチ切り替え / stash / reset は実施していない。以下の実行時の期待はコード読みと追加テストの検査内容であり、成功の報告ではない。
+
+### 経路・不変条件・変更
+
+- F1: `poll_open_path_classification` の Physical 継続は、`candidate.continuation.take()` の後に
+  `start_physical_history_transition_classified_with_search_origin` を呼ぶ。開始が false なら、受理済みの後継 owner は無い。
+  移動を所有する `dfs_continuation.is_some()` を move 前に記憶し、拒否時に既存の分類拒否と同じ
+  `clear_pending_folder_nav_steps()` + `release_fs_nav_lock()` へ到達させる。
+  この終端は `finish_rejected_classified_folder_navigation` 一つへ抽出した。
+  SnapshotArchiveCacheOnly の既存拒否もこの helper を通る。DFS を持たない Physical の拒否は解放しない。
+- F1 の前提確認: false は navigation の current 判定、EPUB 設定による拒否、`LeasedEpubPath::try_new` の拒否、
+  preflight worker の spawn 失敗で返る。すべて `admit_physical_history_phase` より前。
+  admission は既存 owner の退役・新要求の設置を終えて常に true を返す。
+- F2: `commit_collection_navigation` の ConvertibleArchive の従来経路（main navigation を持たない側）の
+  OuterFullscreen / Slideshow を一つの match arm に揃えた。
+  Loaded は同じ ContextContinuation の reopen、Classifying / ConversionDialogOpened は同じ attach を使う。
+  attach=false のときは無条件に `release_fs_nav_lock()` を呼ぶ。
+  Ignored / Refused も元の無条件解放へ戻し、v6.1 で出荷済みの挙動を変えない。
+  既存の `history_trigger` はこの分岐の前で `action.history_trigger()` から取得済み。
+  `action.resume_slideshow()` は OuterFullscreen のフィールド値 / Slideshow の true と一致する。
+- `finish_collection_fullscreen_navigation` へ統合しなかった理由: 既存 helper は Classifying を Finished にする一方、
+  従来経路は attach を試す。既存の終端をそのまま使い、Classifying の扱いを変えない。
+- 確認が必要な 7z は `!suppress_confirm && !allow_direct_read` により attach=false、再開予約なし。
+  既存 modal と既存終端で処理でき、rollback / retry / 寿命フラグなどの組み合わせ管理は不要。
+  確認の描画先（独立 context は ROOT）・確認後の変換と着地・自動変換 / RAR 直接閲覧の attach=true は変更しない。
+  変更対象は投影中の所有者の lock / holdover の終端だけで、main / 兄弟 context へ解放を配送しない。
+
+### F2 の解放条件と非所有テストの撤去（設計担当の判断）
+
+撤去した非所有テストは、`promote_collection_slideshow_to_outer` による昇格の後に
+action を `Slideshow { outer: false }` へ書き換えた状態を検査していた。
+外側の容器へ移る前にスライドショーは昇格して lock と holdover を取得するので、通常の操作では起きない状態である。
+この注入を根拠とした別所有者の lock の所見は撤回し、テストと `NonOwningSlideshow` の分岐を削除した。
+
+attach=false を無条件解放にすると、同じ分岐の Ignored / Refused、§1.1067 の
+`finish_collection_fullscreen_navigation`、`finish_collection_navigation_without_target(_no_context)` と同じ終端になる。
+この経路にだけ `action.owns_fs_navigation_lock()` の条件を足さない。helper 自体は変更しない。
+
+### 追加テスト（全名、未実行）
+
+- `app::collection_navigation::pdf_navigation_1067_tests::agy_f2_legacy_collection_archive_confirmation_cancel_unlocks_next_ctrl_navigation`
+- `app::collection_navigation::pdf_navigation_1067_tests::agy_f2_legacy_collection_archive_slideshow_confirmation_cancel_unlocks_next_ctrl_navigation`
+
+既存の `start_ready_app` / Collection actor / prepare fixture / 実 7z writer / 実 scan worker を使う。
+CollectionRoot の独立窓から実 Ctrl 移動 handler または slideshow handler で開始し、実 preflight reply を再配送する。
+`request.navigation.is_none()` を確認して従来経路を固定する。外側 preflight 到達時の lock / texture を検査し、
+attach 終端直後と確認取消後の lock / holdover、元 items / 世代 / fullscreen / 選択を検査する。
+確認は既存 ROOT の `render_main_conversion_dialogs` に egui の Escape イベントを送って取り消す。
+通常 / outer slideshow は取消後に同じ Ctrl 移動 handler が新要求と lock を取得することを検査する。
+main と兄弟には別の lock / holdover / PDF 再開予約 / queued steps を置き、items・予約・lock・texture・窓 binding の不変を比較する。
+既存テストの期待値は変更していない。
+
+F2 の修正前に落ちる理由（mutation 実行は未実施）: 7z の attach=false を捨てるため、
+解放直後を検査する通常 / outer slideshow の `fs_nav_is_locked()==false` と holdover=None が失敗する。
+確認を Esc で取り消しても deferred が無いため dialog の終端は解放せず、次の Ctrl 移動 handler も古い lock で拒否される。
+
+### F1 の回帰テストを追加しなかった理由（指示の停止条件）
+
+EPUB の削除範囲を取得する既存 API `acquire_epub_delete_coverage` は見つかったが、
+分類要求の `OpenPathClassification.path` 自体が `LeasedEpubPath` の read lease を取得・保持している。
+その寿命は分類完了の開始呼び出しをまたぐため、その間に同一 EPUB の削除範囲を取得することは拒否される。
+分類受付前に削除範囲を持てば、分類開始自体が拒否されて F1 の分岐へ到達しない。
+`settle_open_path_classification_for_test`、preflight の `controlled_for_test` は既存だが、後者は admission 後の非同期 reply の制御であり、
+今回の開始関数の false は作れない。current / 設定の再判定は同じ UI 呼び出し内で、worker spawn の失敗注入も無い。
+製品の開始経路へテスト用の分岐や lease を外す仕組みは追加せず、F1 の false → 解放 → 次移動 / 兄弟不変の
+直接回帰は未追加として設計担当へ引き渡す。関連する既存テストは下記で、F1 の false 分岐を直接覆うとは主張しない。
+コード上の修正前の欠陥は、continuation を取り出した後の false でログだけを出し、queued steps と lock / holdover の終端に到達しないこと。
+この時点で `finish_rejected_open_path_classification(&candidate)` を呼ぶだけでは continuation=None なので解放されない。
+
+### 呼び出し元から選んだ既存関連テスト（全名、期待値変更なし）
+
+分類拒否は poll / Snapshot 退役、attach は DFS / reopen / Collection、Collection helper は prepared completion / 従来 PDF、
+archive cancel は所有要求の置換 / Collection cancel / 確認 UI の同等終端を追った。
+以下は実装時にソースで選んだ回帰候補であり、今回未実行。
+
+`src/app/tests/manual_nav_wrap.rs`:
+
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_folder_and_zip_preserve_source_until_adoption`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_confirmation_success_preserves_released_stack`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_confirmation_cancel_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_f12_cancel_preserves_window_and_sibling`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_physical_staged_f12_confirmation_uses_root`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_password_cancel_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_preflight_failure_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_superseded_preflight_cannot_clear_stack`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_refused_preparation_keeps_source_and_unlocks`
+
+`src/app/tests/snapshot_zip_fullscreen_repro.rs`:
+
+- `app::snapshot_ops::zip_fullscreen_repro::section1940_epub_classification_completion_rechecks_visibility_and_finishes_refusal`
+- `app::snapshot_ops::zip_fullscreen_repro::section1940_epub_ignore_setting_keeps_existing_classifier_refusal`
+- `app::snapshot_ops::zip_fullscreen_repro::section1940_opened_here_binds_new_page_and_refused_releases_lock`
+- `app::snapshot_ops::zip_fullscreen_repro::section1940_unfix_during_classification_or_preflight_retires_reopen`
+
+`src/app/collection_pdf_navigation_1067_tests.rs`:
+
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_common_pdf_outer_fullscreen_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_common_pdf_slideshow_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_pdf_outer_fullscreen_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_pdf_slideshow_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_cached_epub_common_and_legacy_keep_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_typed_epub_outer_fullscreen_keeps_holdover_after_hydration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_typed_epub_slideshow_keeps_holdover_after_hydration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_epub_conversion_transfers_reopen_to_enumeration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_epub_cancel_and_error_close_release_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_epub_enumerate_failure_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_pdf_true_close_consumes_reopen`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_pdf_uses_legacy_owner_and_preserves_other_contexts`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_pdf_reservation_password_prompt_and_cancel_release_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_unaccepted_or_unattached_reopen_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_epub_reopen_query_tracks_context_owner_and_true_close`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_pdf_saved_landing_waits_for_hydration_resume_fence`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_cached_epub_saved_landing_waits_for_hydration_resume_fence`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_saved_hydration_true_close_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_saved_hydration_replacement_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_saved_hydration_preserves_queued_collection_navigation`
+
+`src/app/collection_archive_dialog_1046_tests.rs`:
+
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_keeps_fullscreen_and_holdover`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_keeps_linked_f12`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_resumes_slideshow`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_true_close_consumes_reopen`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_request_survives_next_frame_and_lands`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_explicit_cancel_retires_transferred_request`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_password_survives_next_frame_and_lands`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_password_cancel_retires_transferred_request`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_confirm_cancel_unlocks_and_accepts_next_book`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_still_collection_dialog_cancel_unlocks_and_accepts_next_book`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_collection_failure_and_stale_release_owned_lock`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_collection_replacement_keeps_new_lock_and_ignores_old_completion`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_collection_slideshow_dialog_cancel_unlocks_and_accepts_next_book`
+
+`src/app/collection_navigation.rs`:
+
+- `app::collection_navigation::tests::collection_slideshow_cancel_retires_same_context_archive_despite_stale_generation`
+
+`src/app/tests.rs`:
+
+- `app::tests::favorite_adjustment_defaults_tests::archive_convert_deferred_fullscreen_attaches_for_suppressed_or_direct_read`
+- `app::tests::favorite_adjustment_defaults_tests::archive_convert_password_prompt_clears_deferred_fullscreen_nav`
+- `app::tests::favorite_adjustment_defaults_tests::archive_convert_missing_cached_zip_clears_deferred_fullscreen_nav`
+
+`src/app/tests.rs`:
+
+- `app::tests::phase_c_folder_nav_history_tests::cancelled_history_navigation_to_unconverted_archive_preserves_stacks`
+- `app::tests::phase_c_folder_nav_history_tests::cancelled_conversion_preserves_favsearch_nav_stack`
+- `app::tests::phase_c_folder_nav_history_tests::archive_cancellation_cannot_overwrite_later_committed_history`
+
+`src/app/list_order_virtual_tests.rs`:
+
+- `app::list_order_virtual_tests::book_1040_last_conversion_owner_preserves_position_and_retires_it`
+
+`src/app/list_order_everything_tests.rs`:
+
+- `app::list_order_tests::everything::list_order_everything_conversion_confirmation_resumes_original_owner_or_cancels`
+
+`src/app/rar_archive_cache_tests.rs`:
+
+- `app::rar_archive_cache_tests::rar_archive_cache_completed_probe_cancelled_before_adoption_keeps_new_folder`
+
+`src/app/tests/startup_notices.rs`:
+
+- `app::tests::startup_notices::startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reopen`
+
+### 設計担当用の nextest filter
+
+追加2件だけ:
+
+```text
+test(agy_f2_legacy_collection_archive_)
+```
+
+既存関連を含む範囲（共有 runner の既存手順で実行。実装担当では実行しない）:
+
+```text
+test(agy_f2_) | test(section1067_) | test(section1046_) | test(section1062_collection_archive_) | test(boundary_advance_1023_section1066_) | test(section1940_epub_) | test(section1940_opened_here_binds_) | test(section1940_unfix_) | test(collection_slideshow_cancel_) | test(archive_convert_) | test(cancelled_history_navigation_to_unconverted_archive_) | test(cancelled_conversion_preserves_favsearch_) | test(archive_cancellation_cannot_overwrite_) | test(book_1040_last_conversion_owner_) | test(list_order_everything_conversion_confirmation_) | test(rar_archive_cache_completed_probe_cancelled_) | test(startup_notices_archive_wait_)
+```
+
+F2 mutation は `collection_navigation.rs` の attach=false の解放だけを修正前へ戻して追加2件を選ぶ。
+F1 は上記の開始拒否を作る境界が無いため mutation の実行可能性も未確認。
+実行前に設計担当がコンパイル / 必要な full gate を行う。実機と独立レビューの結果は未受領。
+
+F2 の解放条件の再修正前の静的確認: cargo を介さない変更 Rust 3 ファイルの
+`rustfmt --check --edition 2024 --config skip_children=true` と `git diff --check` は成功。
+既存テスト本文が変更されておらず、テストファイルは import 追加と末尾追記だけであること、
+既存の計画2文書の本文を保存して末尾追記だけであることも HEAD と比較した。
+今回の再修正については cargo・コンパイル・テスト・mutation・確認ビルド・実機確認を実施しておらず、独立レビューも未受領。
+コンパイル・テスト・mutation の成功証拠ではない。HEAD は `3e4751fb1`、ブランチは `fix/book-nav-1064` のまま。

@@ -32601,6 +32601,8 @@ impl App {
             } => {
                 // A stale history head is intentionally discarded; lease refusal is reported
                 // by the classified transition before it returns false.
+                // The continuation has left candidate, so retain its lock ownership here.
+                let owns_fs_navigation_lock = dfs_continuation.is_some();
                 if !self.start_physical_history_transition_classified_with_search_origin(
                     intent,
                     path,
@@ -32615,6 +32617,9 @@ impl App {
                     MainListRequestStage::Continuation,
                     search_origin,
                 ) {
+                    if owns_fs_navigation_lock {
+                        self.finish_rejected_classified_folder_navigation();
+                    }
                     crate::logger::log("classified physical history: request not adopted");
                 }
             }
@@ -32679,9 +32684,13 @@ impl App {
         ) || matches!(candidate.continuation.as_deref(),
             Some(ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request)) if request.opens_entry())
         {
-            self.clear_pending_folder_nav_steps();
-            self.release_fs_nav_lock();
+            self.finish_rejected_classified_folder_navigation();
         }
+    }
+
+    fn finish_rejected_classified_folder_navigation(&mut self) {
+        self.clear_pending_folder_nav_steps();
+        self.release_fs_nav_lock();
     }
 
     #[cfg(test)]
