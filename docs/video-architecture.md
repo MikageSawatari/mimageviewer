@@ -2451,8 +2451,25 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
   - 出力テクスチャは新規作成 (リング管理は呼び出し側)
   - 中間 RT (NT shared なし) → CopyResource で NT/KM 付き共有テクスチャに転送 (NVIDIA driver 仕様)
   - blit 完了後に fence を Signal (= native presenter の wait 用)
+  - 入力 view は `OwnedVideoProcessorStream` が所有し、blit 成功・失敗のどちらでも Drop で解放する。
+    windows-rs の `ManuallyDrop<Option<I*>>` 内の COM 参照 (clone 時の AddRef を含む) は自動では Release されないため、stream の所有者が必ず戻す。
 - 色空間 hint (`SetStreamColorSpace1` / `SetOutputColorSpace1`) は SDR/HDR PQ/HLG を明示
   (HDR 表示は非対応。HDR/10-bit 入力も VPP が SDR BGRA8 として出力)
+
+§1.1075 の設計担当の漏れ注入実験では、input view を漏らしても入力 texture の公開 COM 参照数と
+PDH dedicated は増えず、従来の texture 参照数の判定では漏れを検出できなかった。
+`input_view_stream_owns_and_releases_one_reference` は view 自身の参照数で通常 Drop・早期 return の解放を確認し、
+生の `ManuallyDrop` が参照を残す対照も置く。120 frame の `nv12_blit_memory_diagnostic` は PDH / DXGI の記録だけに使う。
+`native_presenter/render_core.rs` の `shared_texture_lru_memory_diagnostic` は、製品と共通の
+`open_shared_texture_cached` を使い、別 device で 12 slot を 300 frame 周回した容量 8 / 12 の増分を記録する。
+2026-12-13 に設計担当 (ClaudeCode) がメイン PC (RTX 4090、driver 32.0.16.2147) で GPU テストとして流した結果:
+容量 8 では 300 frame すべて miss し、PDH dedicated が 2,432 MiB (miss 1 回あたり約 8.1 MiB、1080p BGRA 1 枚分) 増えた。
+DXGI local current の増加は 168 MiB にとどまった。容量 8 の試行で device・slot・cache をすべて破棄した後も、
+次の試行の開始時点の PDH は戻っていなかった。容量 12 では miss は最初の 12 回だけで、増加は 144 MiB。
+利用者の perf ログでも 12 slot が周回して presenter の cache がほぼ毎 frame miss しており、
+§1.1075 の毎 frame 約 8 MiB の増加は、この cache の取りこぼしによる `OpenSharedResource1` の繰り返しと合う。
+開き直した割り当てが PDH の数え上げから戻らないことが driver の版に依存するかは未確認。
+製品の cache 容量・pool 容量・中間 RT の作成方法は、この段階ではまだ変えていない。
 
 #### `gpu_renderer/ffmpeg_d3d11.rs`
 - FFmpeg の `AVHWDeviceContext` (D3D11VA) を **mIV の D3D11 Device で初期化**
