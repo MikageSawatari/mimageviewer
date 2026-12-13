@@ -120,6 +120,15 @@ PNG は実装担当では生成・更新していない。設計担当の共有 
 
 # UI スナップショットテスト運用方針
 
+§1.1073 段2は lib の `ui_dialogs::preferences::upscale_select::tests::gpu_tests` に
+`upscale_select_preferences_size_small_light` / `upscale_select_preferences_image_type_small_dark`
+を追加する。1093×614 の枠編集と固定操作を描く。integration の
+`ui_snapshot::upscale_selection_menu_dark` は本番の共通モデル一覧で使用中の枠・空枠の省略・拡大なしの注記を描く。
+枠編集の見出しを「条件でモデルを選ぶ」へ揃え、境目の数値欄にラベルを加えたため、
+上記の枠編集2枚が期待画像の更新対象になる。モデル一覧の画像はこの変更の対象外。
+PNG の生成・目視・比較は設計担当待ち。実装担当は PNG を生成していない。
+通常の小画面スクロール・OK/Cancel・メニュー/巡回・受付の回帰は GPU を作らないテストで分ける。
+
 §1.999 は `tests/ui_snapshot.rs` の `folder_address_breadcrumb_light`（560×100）の1枚を追加する。
 製品と同じ階層ボタン・矢印・入力域の renderer に固定の実フォルダパスを渡し、App・実ファイル・worker は使わない。
 PNG の生成・目視・更新指定なしの比較は未実施で、設計担当の共有 runner へ引き継ぐ。

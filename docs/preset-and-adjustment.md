@@ -841,6 +841,15 @@ final composite の `params_hash` から `colorize` / `creative_lut` / `post_fil
 
 ## 3. キャッシュ構造 (フルスクリーン時)
 
+§1.1073 段2: `SelectSlot` の要求は App 共通 `UpscaleSelectionOwner` の Ready な
+`Arc<UpscaleSelectionSnapshot>` を受付で取り、要求に関係する規則とモデル利用可否の
+`selection_digest` を `AiSizeLimitKey` と同じ層に持つ。表示の color/AI hash、通常の保持、
+PDF の FinalAi 保持、実体化 fingerprint、Remote native cache、Remote 完了時 identity が
+同じ写しの値を使う。`None` / `Auto` / 同梱モデルは digest を足さず、既存の hash 列を保つ。
+準備中は final AI key を作らず、表示合成も暫定のままとする。
+PDF の選択寸法はラスタの native、ベクターは元のポイント値から 300 dpi 相当で求める。
+`PageDimsCache` と保持メタデータにその寸法を残し、丸め済みの catalog layout や表示ラスタから復元しない。
+
 | キャッシュ | 型 | 内容 |
 | --- | --- | --- |
 | `fs_cache` | `HashMap<idx, FsCacheEntry>` | 生デコード結果。Static / Animated / Failed |
@@ -1163,6 +1172,12 @@ Ctrl+E とキャプチャ保存は、補正レイヤーが有効なページで�
 ---
 
 ## 4. キャッシュ無効化ルール (早見表)
+
+選択の枠は環境設定の下書きで編集し、OK のときだけ共通 owner の写しを公開する。
+確定時は `apply_ai_size_limit_change` と同じ経路で投影中・非投影 context の final AI / pending /
+failed / composite と共通の AI 保持を失効させる。PDF の Raster 保持は残す。
+受け付け済みの要求が持つ写しは書き換えない。別枠・表示用の名前だけの変更は
+要求の digest に影響せず、実体化の同じ内容の再利用を妨げない。
 
 白黒漫画モデルの重ね方が有効な場合、導入状態の種別を共通color/AIハッシュと実体化指紋に含める。
 導入・削除予約で鍵が変わり、別contextを直接リセットしない。「使わない」の場合は導入状態を含めない。
@@ -1625,6 +1640,17 @@ MI-GAN / diffusion に渡す最終マスクと、オーバーレイ描画に使�
 ---
 
 ## 7. AI モジュールの構成
+
+§1.1073 段2 (実装担当の自己確認、コンパイル・テストは設計担当待ち):
+`ai::upscale_slots` が5枠の `Size` / `ImageType`、共通 owner、Ready/Preparing の受付、
+要求ごとの不変の写しと正準寸法を持つ。保存値は `select:1`〜`select:5` を追加するだけで、
+`AdjustParams.upscale_model: Option<String>` は変えない。範囲外・壊れた文字列は Unknown のまま保存する。
+有効番号の空枠、拡大しない指定、未登録・モード対象外のモデルは `upscale_unselected` を持つ正常な no-op。
+ページの情報欄は `AiResultInfo::note()`、通知は別の `toast_note()` を使う。
+通常の no-op は注記だけとし、選択の通知は未取得・スクリプト失敗だけに限定する。
+白黒漫画の従来の通知は維持する。HUD の矢印の右は枠の拡大結果だけを示し、ノイズ除去は別に併記する。
+選択は色調補正後の worker だけで行い、白黒漫画の重ね・実入力のサイズ上限を先に適用する。
+画像タイプは Auto と同じ画素・判別関数を使うので、経路や見開きの左右で結果が違い得る。
 
 §1.1073 段1: `ai::model_catalog` が通常の拡大5種とDeJPGの登録表を持ち、ID・表示名・倍率・精度・
 バックエンド別タイル・置き場・モード・常駐の組・TensorRT対象・メニュー順を共有する。

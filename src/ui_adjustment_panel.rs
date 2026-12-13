@@ -10711,6 +10711,7 @@ fn draw_sliders(
     cvd_sim_kind: &mut crate::cvd_sim::CvdSimKind,
     cvd_sim_severity_percent: &mut u8,
     ai_feature_mode: crate::settings::AiFeatureMode,
+    upscale_select_slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
     ai_denoise_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     ai_upscale_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     anime_upscale_disabled_limit: Option<([u32; 2], u32)>,
@@ -10972,7 +10973,8 @@ fn draw_sliders(
         let current_upscale_blocked = match params.upscale_request() {
             crate::ai::upscale_selection::UpscaleRequest::None
             | crate::ai::upscale_selection::UpscaleRequest::Unknown(_) => false,
-            crate::ai::upscale_selection::UpscaleRequest::Auto => {
+            crate::ai::upscale_selection::UpscaleRequest::Auto
+            | crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_) => {
                 ai_feature_mode == crate::settings::AiFeatureMode::Disabled
             }
             crate::ai::upscale_selection::UpscaleRequest::Model(kind) => {
@@ -11056,7 +11058,12 @@ fn draw_sliders(
                     .italics(),
                 );
             }
-            changed |= crate::ui_mangajanai::draw_base_models(ui, params, ai_feature_mode);
+            changed |= crate::ui_mangajanai::draw_base_models(
+                ui,
+                params,
+                ai_feature_mode,
+                upscale_select_slots,
+            );
 
             *manga_request = crate::ui_mangajanai::draw_controls(
                 ui,
@@ -18001,6 +18008,7 @@ impl App {
                             &mut self.settings.cvd_sim_kind,
                             &mut self.settings.cvd_sim_severity_percent,
                             self.settings.ai_feature_mode,
+                            &self.settings.upscale_select_slots,
                             ai_denoise_disabled_limit,
                             ai_upscale_disabled_limit,
                             anime_upscale_disabled_limit,

@@ -1270,6 +1270,7 @@ pub(crate) enum UiReadError {
 #[derive(Clone)]
 pub(crate) struct RemoteAiExecutionBridge {
     pub(crate) manga_source: crate::mangajanai_addon::SnapshotSource,
+    pub(crate) selection_owner: crate::ai::upscale_slots::UpscaleSelectionOwner,
     runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     manager: Arc<crate::ai::model_manager::ModelManager>,
     background_mode: Arc<AtomicU8>,
@@ -1285,14 +1286,32 @@ pub(crate) struct RemoteAiResources {
 }
 
 impl RemoteAiExecutionBridge {
+    #[cfg(test)]
     pub(crate) fn new(
         runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
         manager: Arc<crate::ai::model_manager::ModelManager>,
         background_mode: u8,
         manga_source: crate::mangajanai_addon::SnapshotSource,
     ) -> Self {
+        Self::new_with_selection(
+            runtime,
+            manager,
+            background_mode,
+            manga_source,
+            crate::ai::upscale_slots::UpscaleSelectionOwner::default(),
+        )
+    }
+
+    pub(crate) fn new_with_selection(
+        runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
+        manager: Arc<crate::ai::model_manager::ModelManager>,
+        background_mode: u8,
+        manga_source: crate::mangajanai_addon::SnapshotSource,
+        selection_owner: crate::ai::upscale_slots::UpscaleSelectionOwner,
+    ) -> Self {
         Self {
             manga_source,
+            selection_owner,
             runtime,
             manager,
             background_mode: Arc::new(AtomicU8::new(background_mode.min(2))),

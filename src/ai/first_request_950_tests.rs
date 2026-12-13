@@ -17,6 +17,11 @@ impl FinalAiProgressSink for LoadingProgress {
 
 fn selection(snapshot: Snapshot) -> FinalAiSelection {
     FinalAiSelection {
+        upscale: crate::ai::upscale_slots::AdmittedUpscaleSelection::builtin(
+            crate::ai::upscale_selection::UpscaleRequest::Model(
+                ModelKind::UpscaleRealEsrganAnime6B,
+            ),
+        ),
         params: crate::adjustment::AdjustParams {
             denoise_model: Some(ModelKind::DenoiseRealplksr.as_str().into()),
             upscale_model: Some(ModelKind::UpscaleRealEsrganAnime6B.as_str().into()),

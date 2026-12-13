@@ -708,10 +708,22 @@ pub(crate) fn remote_colorize_params(
     }
 }
 
+/// Tests without an App bridge intentionally cannot select a slot.
+#[cfg(test)]
+fn apply_remote_adjustment_values_without_slots_for_test(
+    params: crate::adjustment::AdjustParams,
+    values: &mimageviewer_ipc::RemoteAdjustmentValues,
+) -> Result<crate::adjustment::AdjustParams, &'static str> {
+    apply_remote_adjustment_values_with_selection(params, values, None)
+}
+
 /// 非公開の AI / filter 値を保った完全パラメータへ、remote 編集値を重ねる。
-pub(crate) fn apply_remote_adjustment_values(
+pub(crate) fn apply_remote_adjustment_values_with_selection(
     mut params: crate::adjustment::AdjustParams,
     values: &mimageviewer_ipc::RemoteAdjustmentValues,
+    // A bridge-less/headless caller can edit ordinary values, but cannot select
+    // slots. Never synthesize an owner that hides the App's definitions.
+    selection: Option<&crate::ai::upscale_slots::UpscaleSelectionAdmission>,
 ) -> Result<crate::adjustment::AdjustParams, &'static str> {
     let finite = [
         values.brightness,
@@ -823,9 +835,19 @@ pub(crate) fn apply_remote_adjustment_values(
     if let Some(ai) = values.ai.as_ref() {
         if let Some(key) = ai.upscale_model.as_deref()
             && key != "auto"
-            && !crate::ai::model_catalog::builtin_from_id(key).is_some_and(|entry| {
-                entry.purpose == crate::ai::model_catalog::ModelPurpose::Upscale
-            })
+            && !match crate::ai::upscale_selection::UpscaleRequest::from_saved(Some(key)) {
+                request @ crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_) => selection
+                    .and_then(|selection| selection.try_admit(request, None))
+                    .is_some_and(|admitted| {
+                        admitted
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|snapshot| snapshot.selectable(&admitted.request))
+                    }),
+                _ => crate::ai::model_catalog::builtin_from_id(key).is_some_and(|entry| {
+                    entry.purpose == crate::ai::model_catalog::ModelPurpose::Upscale
+                }),
+            }
         {
             return Err("AI アップスケールの選択値が不正です");
         }
@@ -865,7 +887,9 @@ mod adjustment_value_tests {
             let mut values = remote_adjustment_values(&base);
             values.brightness = 12.0;
             values.colorize.palette = mimageviewer_ipc::RemoteColorizePalette::LegacySkin;
-            let applied = apply_remote_adjustment_values(base.clone(), &values).unwrap();
+            let applied =
+                apply_remote_adjustment_values_without_slots_for_test(base.clone(), &values)
+                    .unwrap();
             assert_eq!(applied.colorize.method, method);
             assert_eq!(applied.colorize.ai_mix, base.colorize.ai_mix);
             assert_eq!(applied.colorize.ai_tags, base.colorize.ai_tags);
@@ -918,7 +942,8 @@ mod adjustment_value_tests {
             },
         ];
 
-        let applied = apply_remote_adjustment_values(base.clone(), &values).unwrap();
+        let applied =
+            apply_remote_adjustment_values_without_slots_for_test(base.clone(), &values).unwrap();
         assert_eq!(applied.manga_upscale.as_deref(), Some("future:8x"));
         assert_eq!(applied.manga_mono_tolerance, 28);
         assert_eq!(applied.manga_levels_strength, 45);
@@ -948,13 +973,17 @@ mod adjustment_value_tests {
             let wire = serde_json::to_value(&values).unwrap();
             assert!(wire.get("manga_mono_tolerance").is_none());
             assert!(wire["ai"].get("manga_mono_tolerance").is_none());
-            let applied = apply_remote_adjustment_values(base, &values).unwrap();
+            let applied =
+                apply_remote_adjustment_values_without_slots_for_test(base, &values).unwrap();
             assert_eq!(applied.manga_mono_tolerance, expected);
         }
         let mut values = remote_adjustment_values(&Default::default());
         for invalid in [0, 65, 255] {
             values.colorize.mono_tolerance = invalid;
-            assert!(apply_remote_adjustment_values(Default::default(), &values).is_err());
+            assert!(
+                apply_remote_adjustment_values_without_slots_for_test(Default::default(), &values)
+                    .is_err()
+            );
         }
     }
 
@@ -975,7 +1004,8 @@ mod adjustment_value_tests {
                 // the PC-only manga fields, even when editing a single slider.
                 wire["brightness"] = serde_json::json!(17.0);
                 let values = serde_json::from_value(wire).unwrap();
-                let applied = apply_remote_adjustment_values(base, &values).unwrap();
+                let applied =
+                    apply_remote_adjustment_values_without_slots_for_test(base, &values).unwrap();
                 assert_eq!(applied.manga_upscale.as_deref(), overlay);
                 assert_eq!(applied.manga_levels_strength, expected);
                 assert_eq!(applied.brightness, 17.0);
@@ -987,7 +1017,10 @@ mod adjustment_value_tests {
     fn remote_immediate_overlay_rejects_non_finite_values() {
         let mut values = remote_adjustment_values(&crate::adjustment::AdjustParams::default());
         values.gamma = f32::NAN;
-        assert!(apply_remote_adjustment_values(Default::default(), &values).is_err());
+        assert!(
+            apply_remote_adjustment_values_without_slots_for_test(Default::default(), &values)
+                .is_err()
+        );
     }
 
     #[test]
@@ -999,7 +1032,8 @@ mod adjustment_value_tests {
         };
         let mut values = remote_adjustment_values(&base);
         values.ai = None;
-        let applied = apply_remote_adjustment_values(base.clone(), &values).unwrap();
+        let applied =
+            apply_remote_adjustment_values_without_slots_for_test(base.clone(), &values).unwrap();
         assert_eq!(applied.upscale_model, base.upscale_model);
         assert_eq!(applied.denoise_model, base.denoise_model);
     }
@@ -1016,7 +1050,8 @@ mod adjustment_value_tests {
             serde_json::from_value(payload).unwrap();
         assert_eq!(values.post_filter, None);
 
-        let applied = apply_remote_adjustment_values(base.clone(), &values).unwrap();
+        let applied =
+            apply_remote_adjustment_values_without_slots_for_test(base.clone(), &values).unwrap();
         assert_eq!(applied.post_filter, base.post_filter);
     }
 
@@ -1024,7 +1059,10 @@ mod adjustment_value_tests {
     fn remote_post_filter_value_rejects_unknown_filter() {
         let mut values = remote_adjustment_values(&crate::adjustment::AdjustParams::default());
         values.post_filter = Some("future_filter".to_owned());
-        assert!(apply_remote_adjustment_values(Default::default(), &values).is_err());
+        assert!(
+            apply_remote_adjustment_values_without_slots_for_test(Default::default(), &values)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1074,22 +1112,34 @@ mod adjustment_value_tests {
     fn remote_ai_values_reject_unknown_or_wrong_kind_models() {
         let mut values = remote_adjustment_values(&crate::adjustment::AdjustParams::default());
         values.ai.as_mut().unwrap().upscale_model = Some("denoise_realplksr".to_owned());
-        assert!(apply_remote_adjustment_values(Default::default(), &values).is_err());
+        assert!(
+            apply_remote_adjustment_values_without_slots_for_test(Default::default(), &values)
+                .is_err()
+        );
 
         values.ai.as_mut().unwrap().upscale_model = Some("realcugan_4x".to_owned());
         values.ai.as_mut().unwrap().denoise_model = Some("realcugan_4x".to_owned());
-        assert!(apply_remote_adjustment_values(Default::default(), &values).is_err());
+        assert!(
+            apply_remote_adjustment_values_without_slots_for_test(Default::default(), &values)
+                .is_err()
+        );
     }
 
     #[test]
     fn remote_colorize_overlay_rejects_invalid_custom_control_points() {
         let mut values = remote_adjustment_values(&crate::adjustment::AdjustParams::default());
         values.colorize.control_points.truncate(1);
-        assert!(apply_remote_adjustment_values(Default::default(), &values).is_err());
+        assert!(
+            apply_remote_adjustment_values_without_slots_for_test(Default::default(), &values)
+                .is_err()
+        );
 
         let mut values = remote_adjustment_values(&crate::adjustment::AdjustParams::default());
         values.colorize.control_points[0].strength = f32::INFINITY;
-        assert!(apply_remote_adjustment_values(Default::default(), &values).is_err());
+        assert!(
+            apply_remote_adjustment_values_without_slots_for_test(Default::default(), &values)
+                .is_err()
+        );
     }
 
     #[test]

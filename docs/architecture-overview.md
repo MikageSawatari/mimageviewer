@@ -64,6 +64,13 @@ IPC は版 10 の追加欄で、版 9 の fixture を維持する。実装と未
 
 ## AI の要求経路 (§1.950、検証待ち)
 
+§1.1073 段2では `ai::upscale_slots::UpscaleSelectionOwner` を App 共通に一つ置く。
+5枠のかんたん設定、登録表と利用可否を不変の Arc にまとめ、`SelectSlot` の受付・要求鍵・
+worker での評価が同じ写しを見る。PDF の選択寸法は描画解像度と分離して保持する。
+環境設定の OK は写しを更新し、既存のサイズ上限変更の経路で全 context の AI 派生キャッシュを捨てる。
+Remote は同じ枠を選べ、結果の拡大なしも完了として返す。MCP は枠を読めるが、枠を含む書き込み要求は全体を拒否する。
+設定の書き出し・取り込みでは枠を移せる。コンパイル・テスト・実機確認は未実施。
+
 具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。
 §1.1073 段1では `ai::model_catalog` に通常の拡大5種とDeJPGの性質を集約し、保存文字列を
 `UpscaleRequest::{None, Auto, Model, Unknown}` として解釈する。`PreparedModel` が倍率・タイル・

@@ -199,7 +199,8 @@ impl App {
             ResidentFinalPrepareInput::AfterAi { .. } => return None,
         };
         let params = self.effective_params(idx);
-        if !params.is_color_identity()
+        if self.upscale_selection_pending(idx, params)
+            || !params.is_color_identity()
             || params.effective_smart_sharpen(false) != 0
             || params.colorize.is_enabled()
             || self.creative_lut_requires_final_effect(params)
@@ -390,6 +391,9 @@ impl App {
         Option<FinalAiStages>,
     )> {
         let params = self.effective_params(idx);
+        if self.upscale_selection_pending(idx, params) {
+            return None;
+        }
         let lut = self.resolved_creative_lut(params);
         let (edit_key, pixels) = match self.resident_final_prepare_input(idx)? {
             ResidentFinalPrepareInput::AfterAi {

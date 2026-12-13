@@ -409,6 +409,85 @@ pub fn upscale_model_label(key: Option<&str>) -> &'static str {
         .unwrap_or("不明")
 }
 
+/// Shared dynamic table for panel, U/Shift+U, ring and Remote. Saved values
+/// remain the released strings, while names belong to the current definitions.
+pub fn upscale_menu_items_for_selection(
+    mode: crate::settings::AiFeatureMode,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+) -> Vec<(String, Option<&'static str>)> {
+    let mut items: Vec<_> = upscale_menu_items_for_mode(mode)
+        .into_iter()
+        .map(|(label, key)| (label.to_owned(), key))
+        .collect();
+    if mode != crate::settings::AiFeatureMode::Disabled {
+        let used = slots.iter().enumerate().filter_map(|(index, slot)| {
+            Some((
+                slot.as_ref()?.label(index as u8 + 1),
+                Some(crate::ai::upscale_slots::SELECT_SLOT_KEYS[index]),
+            ))
+        });
+        items.splice(2..2, used);
+    }
+    items
+}
+
+pub fn upscale_selection_label(
+    key: Option<&str>,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+) -> String {
+    if let crate::ai::upscale_selection::UpscaleRequest::SelectSlot(number) =
+        crate::ai::upscale_selection::UpscaleRequest::from_saved(key)
+    {
+        return slots[usize::from(number) - 1]
+            .as_ref()
+            .map_or_else(|| format!("選択 {number}"), |slot| slot.label(number));
+    }
+    upscale_model_label(key).to_owned()
+}
+
+#[cfg(test)]
+mod upscale_slot_menu_tests {
+    use super::*;
+
+    #[test]
+    fn upscale_slot_menu_order_skips_empty_slots_and_keeps_released_models() {
+        use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+        let slot = UpscaleSelectSlot {
+            name: "写真".into(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::LongEdge,
+                threshold: 2048,
+                at_least: None,
+                below: None,
+            },
+        };
+        let slots = [Some(slot.clone()), None, Some(slot), None, None];
+        for mode in [
+            crate::settings::AiFeatureMode::Light,
+            crate::settings::AiFeatureMode::HighQuality,
+        ] {
+            let menu = upscale_menu_items_for_selection(mode, &slots);
+            assert_eq!(menu[0].1, None);
+            assert_eq!(menu[1].1, Some("auto"));
+            assert_eq!(menu[2].1, Some("select:1"));
+            assert_eq!(menu[3].1, Some("select:3"));
+            assert!(menu[2].0.contains("写真"));
+            assert_eq!(
+                menu[4..].iter().map(|item| item.1).collect::<Vec<_>>(),
+                upscale_menu_items_for_mode(mode)[2..]
+                    .iter()
+                    .map(|item| item.1)
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            upscale_menu_items_for_selection(crate::settings::AiFeatureMode::Disabled, &slots)
+                .len(),
+            1
+        );
+    }
+}
+
 /// ログ用の色調サマリ。`{:?}` は AI / カラー化 / ポストフィルタまで含んで長いので、
 /// スコープ間の値の食い違いを追うのに要る色調 8 項目だけを 1 行に畳む。
 pub fn color_log_summary(p: &AdjustParams) -> String {

@@ -124,6 +124,7 @@ pub(crate) fn select_final_ai_models(
     denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
     category_override: Option<crate::ai::ImageCategory>,
     snapshot: impl Into<crate::mangajanai_addon::MangaAdmitted>,
+    upscale: super::upscale_slots::AdmittedUpscaleSelection,
 ) -> Option<SelectedFinalAiModels> {
     let selection = FinalAiSelection {
         params: params.clone(),
@@ -132,6 +133,7 @@ pub(crate) fn select_final_ai_models(
         manga_upscale_limit,
         denoise_limit,
         snapshot: snapshot.into(),
+        upscale,
     };
     assert!(
         !selection.preparing(),
@@ -154,6 +156,7 @@ pub(crate) fn select_final_ai_models(
     (denoise.is_some()
         || info.upscale_model.is_some()
         || info.manga_unavailable.is_some()
+        || info.upscale_unselected.is_some()
         || info.upscale_size_limited)
         .then_some(SelectedFinalAiModels {
             denoise,
@@ -186,6 +189,7 @@ pub(crate) fn prepare_final_ai(
         selection.denoise_limit,
         None,
         selection.snapshot.clone(),
+        selection.upscale.clone(),
     )
     .unwrap_or_default();
     (source, models)
@@ -699,6 +703,9 @@ mod manga_levels_tests {
                     "pipeline fixture must match its intended monochrome/color classification",
                 );
                 let selection = FinalAiSelection {
+                    upscale: super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+                        UpscaleRequest::Model(BASE),
+                    ),
                     params: crate::adjustment::AdjustParams {
                         manga_upscale: Some(scope.into()),
                         upscale_model: Some(BASE.as_str().into()),

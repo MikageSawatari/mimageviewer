@@ -349,6 +349,7 @@ fn final_ai_status_stage_admission_is_shared_with_key_and_worker_selection() {
         app.settings.ai_denoise_limit(),
         None,
         app.mangajanai_addon.snapshot(),
+        crate::ai::upscale_slots::AdmittedUpscaleSelection::builtin(params.upscale_request()),
     )
     .unwrap();
     assert_eq!(
@@ -660,6 +661,7 @@ fn mangajanai_pdf_retained_restores_exact_result_info_and_actual_raster_size() {
         upscale_size_limited: false,
         upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
         manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        ..Default::default()
     };
     let pixels = Arc::new(egui::ColorImage::filled([4, 3522], egui::Color32::WHITE));
     assert!(app.insert_retained_pdf_final_ai_with_dimensions(
@@ -847,6 +849,9 @@ fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
             source,
             adjust_before_ai,
             selection: crate::ai::upscale_selection::FinalAiSelection {
+                upscale: crate::ai::upscale_slots::AdmittedUpscaleSelection::builtin(
+                    params.upscale_request(),
+                ),
                 params: params.clone(),
                 mode: app.settings.ai_feature_mode,
                 upscale_limit: app.settings.ai_upscale_limit(),
@@ -1179,6 +1184,9 @@ fn manga_size_limit_worker_rejection_is_ready_live_retained_and_stops_prefetch()
             source: source.clone(),
             adjust_before_ai: None,
             selection: FinalAiSelection {
+                upscale: crate::ai::upscale_slots::AdmittedUpscaleSelection::builtin(
+                    params.upscale_request(),
+                ),
                 params: params.clone(),
                 mode: app.settings.ai_feature_mode,
                 upscale_limit: app.settings.ai_upscale_limit(),

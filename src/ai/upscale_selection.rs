@@ -19,6 +19,7 @@ pub enum UpscaleRequest {
     None,
     Auto,
     Model(ModelKind),
+    SelectSlot(u8),
     Unknown(String),
 }
 
@@ -27,6 +28,9 @@ impl UpscaleRequest {
         match value {
             None => Self::None,
             Some("auto") => Self::Auto,
+            Some(value) if super::upscale_slots::SELECT_SLOT_KEYS.contains(&value) => {
+                Self::SelectSlot(value.as_bytes()[7] - b'0')
+            }
             Some(value) => ModelKind::from_str(value)
                 .map(Self::Model)
                 .unwrap_or_else(|| Self::Unknown(value.to_owned())),
@@ -34,13 +38,13 @@ impl UpscaleRequest {
     }
 
     pub fn is_requested(&self) -> bool {
-        matches!(self, Self::Auto | Self::Model(_))
+        matches!(self, Self::Auto | Self::Model(_) | Self::SelectSlot(_))
     }
 
     pub fn model_kind(&self) -> Option<ModelKind> {
         match self {
             Self::Model(kind) => Some(*kind),
-            Self::None | Self::Auto | Self::Unknown(_) => None,
+            Self::None | Self::Auto | Self::SelectSlot(_) | Self::Unknown(_) => None,
         }
     }
 }
@@ -185,11 +189,26 @@ fn effective_manga_size_limit(
 }
 
 /// Only request-relevant settings participate in shared caches and fingerprints.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct AiSizeLimitKey {
     pub(crate) upscale: Option<(u32, u32)>,
     pub(crate) manga_upscale: Option<(u32, u32)>,
     pub(crate) denoise: Option<(u32, u32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) selection_digest: Option<u64>,
+}
+
+impl std::hash::Hash for AiSizeLimitKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.upscale.hash(state);
+        self.manga_upscale.hash(state);
+        self.denoise.hash(state);
+        // Preserve the exact released hash stream for every existing request.
+        if let Some(digest) = self.selection_digest {
+            "upscale_selection".hash(state);
+            digest.hash(state);
+        }
+    }
 }
 
 pub(crate) fn relevant_size_limits(
@@ -221,6 +240,7 @@ pub(crate) fn relevant_size_limits(
         manga_upscale: (upscale && manga_possible).then(|| canonical(limits.upscale)),
         denoise: super::final_pipeline::effective_denoise_request(mode, params)
             .map(|_| canonical(limits.denoise)),
+        selection_digest: None,
     }
 }
 
@@ -238,9 +258,30 @@ pub struct AiResultInfo {
     pub upscale_size_limited: bool,
     pub upscale_model: Option<ModelKind>,
     pub manga_unavailable: Option<MangaUnavailable>,
+    pub upscale_unselected: Option<super::upscale_slots::UnselectedReason>,
+    pub selection_slot: Option<u8>,
 }
 impl AiResultInfo {
     pub fn note(self) -> Option<String> {
+        if let Some(reason) = self.upscale_unselected {
+            return Some(reason.note().to_owned());
+        }
+        self.manga_note()
+    }
+
+    /// Page annotations and notifications have different policies. Ordinary
+    /// selection no-ops remain visible in `note`, without warning on every page.
+    pub fn toast_note(self) -> Option<String> {
+        match self.upscale_unselected {
+            Some(
+                super::upscale_slots::UnselectedReason::NotDownloaded
+                | super::upscale_slots::UnselectedReason::ScriptFailed,
+            ) => self.note(),
+            _ => self.manga_note(),
+        }
+    }
+
+    fn manga_note(self) -> Option<String> {
         self.manga_unavailable.map(|_| match self.upscale_model {
             Some(kind) => format!(
                 "MangaJaNai が使えないため、通常のモデル ({}) で拡大しています",
@@ -319,6 +360,7 @@ pub(crate) struct FinalAiSelection {
     pub(crate) manga_upscale_limit: super::upscale::AiProcessSizeLimit,
     pub(crate) denoise_limit: super::upscale::AiProcessSizeLimit,
     pub(crate) snapshot: crate::mangajanai_addon::MangaAdmitted,
+    pub(crate) upscale: super::upscale_slots::AdmittedUpscaleSelection,
 }
 impl FinalAiSelection {
     pub(crate) fn preparing(&self) -> bool {
@@ -426,13 +468,52 @@ pub(crate) fn resolve_upscale(
         info.upscale_size_limited = true;
         return info;
     }
-    info.upscale_model = match super::final_pipeline::effective_base_upscale_request(mode, params) {
-        UpscaleRequest::Model(kind) => Some(kind),
+    info.upscale_model = match &selection.upscale.request {
+        UpscaleRequest::Model(kind) => mode.allows_upscale_model(*kind).then_some(*kind),
         UpscaleRequest::Auto => {
             let category = category.unwrap_or_else(|| {
                 super::classify::classify_heuristic(&crate::app::color_image_to_dynamic(image))
             });
             mode.auto_upscale_model(category)
+        }
+        UpscaleRequest::SelectSlot(number) => {
+            let snapshot = selection
+                .upscale
+                .snapshot
+                .as_ref()
+                .expect("slot evaluation must use the admitted Ready snapshot");
+            let category = if snapshot
+                .slot(*number)
+                .is_some_and(|slot| slot.rule.uses_category())
+            {
+                category.unwrap_or_else(|| {
+                    super::classify::classify_heuristic(&crate::app::color_image_to_dynamic(image))
+                })
+            } else {
+                super::ImageCategory::RealLife
+            };
+            let dims = selection.upscale.canonical_dims.unwrap_or([
+                u32::try_from(w).unwrap_or(u32::MAX),
+                u32::try_from(h).unwrap_or(u32::MAX),
+            ]);
+            info.selection_slot = Some(*number);
+            let result = snapshot.evaluate(*number, dims, category, mode);
+            let label = snapshot
+                .slot(*number)
+                .map_or_else(|| format!("選択 {number}"), |slot| slot.label(*number));
+            crate::logger::log(format!(
+                "[AI] {label} → {}",
+                result
+                    .as_ref()
+                    .map_or("拡大しない", |kind| kind.display_label())
+            ));
+            match result {
+                Ok(kind) => Some(kind),
+                Err(reason) => {
+                    info.upscale_unselected = Some(reason);
+                    None
+                }
+            }
         }
         UpscaleRequest::None | UpscaleRequest::Unknown(_) => None,
     };

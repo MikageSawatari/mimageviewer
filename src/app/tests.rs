@@ -58623,7 +58623,8 @@ mod pipeline_cache_refactor_tests {
             (None, None, false, false),
             (Some("auto"), None, true, true),
             (Some("unknown"), None, false, false),
-            (Some("select:1"), None, false, false),
+            (Some("select:1"), None, true, true),
+            (Some("select:6"), None, false, false),
             (
                 Some("realesr_general_v3"),
                 Some(ModelKind::UpscaleRealEsrGeneralV3),

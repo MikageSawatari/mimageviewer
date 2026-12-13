@@ -943,11 +943,12 @@ impl crate::app::App {
             snapshot.acquisition_sequence
         };
         self.remote_session_ui.last_control_return_sequence = snapshot.control_return_sequence;
-        handle.install_ai_bridge(super::session::RemoteAiExecutionBridge::new(
+        handle.install_ai_bridge(super::session::RemoteAiExecutionBridge::new_with_selection(
             std::sync::Arc::clone(&self.ai_runtime_init),
             std::sync::Arc::clone(&self.ai_model_manager),
             self.fs_transparent_bg_mode,
             self.mangajanai_addon.snapshot_source(),
+            self.upscale_selection.clone(),
         ));
         handle.install_archive_cache_db(self.archive_cache_db.clone());
         handle.install_spread_shift_service(self.spread_shift_service.clone());
@@ -3565,7 +3566,10 @@ impl crate::app::App {
                     .as_ref()
                     .map(super::remote_colorize_params)
             }),
-            ai_model_catalog: remote_ai_model_catalog(ai_mode),
+            ai_model_catalog: remote_ai_model_catalog_with_selection(
+                ai_mode,
+                &self.upscale_selection.capture(),
+            ),
             post_filter: super::remote_post_filter_state(effective.post_filter),
             effective_ai_enabled: crate::ai::upscale_selection::upscale_candidate(
                 ai_mode, &effective,
@@ -3589,10 +3593,10 @@ impl crate::app::App {
                         },
                     )
                 }),
-                upscale_label: crate::adjustment::upscale_model_label(
+                upscale_label: crate::adjustment::upscale_selection_label(
                     effective.upscale_model.as_deref(),
-                )
-                .to_string(),
+                    &self.settings.upscale_select_slots,
+                ),
                 denoise_label,
             },
         }
@@ -3627,7 +3631,11 @@ impl crate::app::App {
             RemoteAdjustmentScope::Page => self.effective_params_for_target(&target),
             RemoteAdjustmentScope::Standard => self.adjustment_standard_params_for_target(&target),
         };
-        let params = match super::apply_remote_adjustment_values(base, values) {
+        let params = match super::apply_remote_adjustment_values_with_selection(
+            base,
+            values,
+            Some(&self.upscale_selection.capture()),
+        ) {
             Ok(params) => params,
             Err(message) => return write_error(RemoteWriteErrorCode::BadRequest, message),
         };
@@ -4824,8 +4832,19 @@ struct RemoteRatingTarget {
     xmp_target: Option<std::path::PathBuf>,
 }
 
+#[cfg(test)]
 fn remote_ai_model_catalog(mode: crate::settings::AiFeatureMode) -> RemoteAiModelCatalog {
-    let upscale = crate::adjustment::upscale_menu_items()
+    remote_ai_model_catalog_with_selection(
+        mode,
+        &crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
+    )
+}
+
+fn remote_ai_model_catalog_with_selection(
+    mode: crate::settings::AiFeatureMode,
+    selection: &crate::ai::upscale_slots::UpscaleSelectionAdmission,
+) -> RemoteAiModelCatalog {
+    let mut upscale: Vec<_> = crate::adjustment::upscale_menu_items()
         .into_iter()
         .map(|(label, key)| RemoteAiModelOption {
             key: key.map(str::to_owned),
@@ -4838,6 +4857,25 @@ fn remote_ai_model_catalog(mode: crate::settings::AiFeatureMode) -> RemoteAiMode
             },
         })
         .collect();
+    if let Some(admitted) = selection.try_admit(
+        crate::ai::upscale_selection::UpscaleRequest::SelectSlot(1),
+        None,
+    ) && let Some(snapshot) = admitted.snapshot
+    {
+        let slots = snapshot
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                let number = (index + 1) as u8;
+                slot.as_ref().map(|slot| RemoteAiModelOption {
+                    key: Some(crate::ai::upscale_slots::SELECT_SLOT_KEYS[index].to_owned()),
+                    label: slot.label(number),
+                    selectable: mode != crate::settings::AiFeatureMode::Disabled,
+                })
+            });
+        upscale.splice(2..2, slots);
+    }
     let mut denoise = vec![RemoteAiModelOption {
         key: None,
         label: "なし".to_owned(),
@@ -7738,6 +7776,79 @@ mod tests {
         let high = remote_ai_model_catalog(crate::settings::AiFeatureMode::HighQuality);
         assert!(high.upscale.iter().all(|entry| entry.selectable));
         assert!(high.denoise.iter().all(|entry| entry.selectable));
+    }
+
+    #[test]
+    fn remote_slot_catalog_and_write_validation_share_the_definition_snapshot() {
+        use crate::ai::upscale_slots::{
+            SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot, UpscaleSelectionOwner,
+        };
+        let mut slots: crate::ai::upscale_slots::UpscaleSelectSlots = Default::default();
+        slots[2] = Some(UpscaleSelectSlot {
+            name: "size".to_owned(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::LongEdge,
+                threshold: 1024,
+                at_least: None,
+                below: None,
+            },
+        });
+        let owner = UpscaleSelectionOwner::new(slots);
+        let admitted = owner.capture();
+        let catalog = remote_ai_model_catalog_with_selection(
+            crate::settings::AiFeatureMode::Light,
+            &admitted,
+        );
+        assert_eq!(catalog.upscale[2].key.as_deref(), Some("select:3"));
+        assert!(catalog.upscale[2].label.contains("size"));
+        assert!(catalog.upscale[2].selectable);
+        assert!(
+            !catalog
+                .upscale
+                .iter()
+                .any(|entry| entry.key.as_deref() == Some("select:1"))
+        );
+        let mut values = super::super::remote_adjustment_values(&Default::default());
+        values.ai.as_mut().unwrap().upscale_model = Some("select:3".to_owned());
+        assert!(
+            super::super::apply_remote_adjustment_values_with_selection(
+                Default::default(),
+                &values,
+                None
+            )
+            .is_err(),
+            "a missing bridge must not invent a selection owner"
+        );
+        assert!(
+            super::super::apply_remote_adjustment_values_with_selection(
+                Default::default(),
+                &values,
+                Some(&admitted)
+            )
+            .is_ok()
+        );
+        owner.publish(Default::default());
+        assert!(
+            super::super::apply_remote_adjustment_values_with_selection(
+                Default::default(),
+                &values,
+                Some(&owner.capture())
+            )
+            .is_err()
+        );
+        assert!(
+            super::super::apply_remote_adjustment_values_with_selection(
+                Default::default(),
+                &values,
+                Some(&admitted)
+            )
+            .is_ok()
+        );
+        let disabled = remote_ai_model_catalog_with_selection(
+            crate::settings::AiFeatureMode::Disabled,
+            &admitted,
+        );
+        assert!(!disabled.upscale[2].selectable);
     }
 
     #[test]

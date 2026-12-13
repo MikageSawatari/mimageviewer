@@ -239,6 +239,9 @@ mod tests {
             source: Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE)),
             adjust_before_ai: None,
             selection: crate::ai::upscale_selection::FinalAiSelection {
+                upscale: crate::ai::upscale_slots::AdmittedUpscaleSelection::builtin(
+                    crate::ai::upscale_selection::UpscaleRequest::None,
+                ),
                 params: Default::default(),
                 mode: app.settings.ai_feature_mode,
                 upscale_limit: app.settings.ai_upscale_limit(),

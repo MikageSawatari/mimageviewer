@@ -2004,6 +2004,18 @@ pending 中は追加ホイール入力を捨て、queue も delta 累積もし�
 
 ### 3.2.1 final AI パイプライン (upscale/denoise) の単一ワーカー + 優先度キュー
 
+§1.1073 段2: `UpscaleSelectionOwner` は App/process 共通で、context bundle へ移さない。
+登録表・5枠・利用可否をまとめた一つの `Arc<UpscaleSelectionSnapshot>` を公開する。
+`SelectSlot` の表示と先読みは Preparing 中に enqueue/key 確定をせず、暫定合成を完成扱いにしない。
+公開時の repaint で既存受付へ入り直す。同梱だけの要求はこの準備を待たない。
+本・書き出し・実体化・Remote の worker は `Condvar` の cancel 可能な待ちで Ready を取り、
+鍵と選択材料を同じ写しから作る。実体化は材料を Ready へ固定して fingerprint と runner を共有する。
+表示も enqueue する写しから hash を作り直して要求鍵との一致を確かめる。
+Remote の完了時は受付時の期待 digest と現在の写しの digest を照合する。
+PDF は画素とは別に native / 元のポイントからの300dpi相当の選択寸法を持つ。
+段2の本番は設定のメモリ値から直ちに Ready。Preparing と取消はテストで強制する。
+コンパイル・自動テスト・snapshot比較は設計担当の runner で未実施。
+
 §1.950: 具体モデルの決定後、`PreparedModel { kind, path, route }` をモデルごとに作る。
 §1.1073 段1では登録表から倍率・バックエンド別タイル・入出力精度もこの値に固定する。
 TRT workerは既存の固定モデルのIPCを維持し、同じ登録表からworker側の準備時に契約を確定して出力を検査する。

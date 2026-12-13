@@ -711,6 +711,44 @@ fn agent_settings_invalid_and_excluded_keys_refuse_the_whole_request() {
 }
 
 #[test]
+fn agent_settings_upscale_select_slots_read_and_mixed_write_refusal() {
+    use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.upscale_select_slots[2] = Some(UpscaleSelectSlot {
+        name: "写真の条件".into(),
+        rule: UpscaleSelectRule::Size {
+            metric: SelectionSizeMetric::ShortEdge,
+            threshold: 1080,
+            at_least: Some("missing-model".into()),
+            below: None,
+        },
+    });
+    let expected = app.settings.upscale_select_slots.clone();
+    assert_eq!(detail(&app, "upscale_select_slots").value, json!(expected));
+    let before = app.settings.preferences_snapshot();
+    let generation = crate::settings::save_generation();
+    let request = changes(json!({
+        "upscale_select_slots": [null, null, null, null, null],
+        "fullscreen_wheel_action": "InPageScroll"
+    }));
+    let error = app
+        .agent_set_settings(&request, "read-only-slots", &ctx)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::BadRequest);
+    assert!(error.message.contains("upscale_select_slots"));
+    assert!(error.message.contains("読み取り専用"));
+    assert_eq!(app.settings.upscale_select_slots, expected);
+    assert_eq!(
+        app.settings.fullscreen_wheel_action,
+        before.fullscreen_wheel_action
+    );
+    assert_eq!(crate::settings::save_generation(), generation);
+    assert!(app.pref_state.is_none());
+    assert_no_publication(&app);
+}
+
+#[test]
 fn agent_settings_oversized_external_tool_response_is_refused_before_commit() {
     let ctx = egui::Context::default();
     let mut app = fixture(&ctx);

@@ -61,6 +61,8 @@ mod ai_colorize_frozen_tests;
 pub(crate) mod canonical_demand;
 mod compare_original;
 mod spread_step;
+#[cfg(test)]
+mod upscale_slot_input_tests;
 use crate::app::operation_script_runtime::ScriptFeedback;
 use crate::app::spread_shift_owner::retire_spread_step;
 #[cfg(windows)]
@@ -164,6 +166,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::adjustment::PostFilter;
+#[cfg(test)]
 use crate::ai::ModelKind;
 #[cfg(windows)]
 use crate::app::DetachedSessionContentPhase;
@@ -35079,7 +35082,26 @@ impl App {
             }
             _ => crate::ai::upscale_selection::UpscaleRequest::None,
         };
-        Some((self.ai_request_label(idx, denoise, upscale, false), state))
+        let mut label = self.ai_request_label(idx, denoise, upscale, false);
+        if let crate::app::DisplayedFinalAiState::Applied { stages, .. } = state
+            && let Some(number) = stages.info.selection_slot
+        {
+            let slot_label = crate::adjustment::upscale_selection_label(
+                Some(crate::ai::upscale_slots::SELECT_SLOT_KEYS[usize::from(number) - 1]),
+                &self.settings.upscale_select_slots,
+            );
+            label = format!(
+                "{slot_label} → {}",
+                stages
+                    .info
+                    .upscale_model
+                    .map_or("拡大しない", |kind| kind.display_label())
+            );
+            if let Some(denoise) = denoise {
+                label = format!("{} + {label}", denoise.display_label());
+            }
+        }
+        Some((label, state))
     }
 
     /// フルスクリーンビューポートの ViewportBuilder を構築する。
@@ -37094,7 +37116,7 @@ impl App {
         &mut self,
         fs_idx: usize,
         model_key: Option<&'static str>,
-        label: &'static str,
+        label: &str,
         shortcut_label: &'static str,
     ) {
         let allowed = match model_key {
@@ -37103,8 +37125,18 @@ impl App {
                 self.settings.ai_feature_mode,
                 crate::settings::AiFeatureMode::Disabled
             ),
-            Some(key) => ModelKind::from_str(key)
-                .is_some_and(|kind| self.settings.ai_feature_mode.allows_upscale_model(kind)),
+            Some(key) => {
+                match crate::ai::upscale_selection::UpscaleRequest::from_saved(Some(key)) {
+                    crate::ai::upscale_selection::UpscaleRequest::SelectSlot(number) => {
+                        self.settings.ai_feature_mode != crate::settings::AiFeatureMode::Disabled
+                            && self.settings.upscale_select_slots[usize::from(number) - 1].is_some()
+                    }
+                    crate::ai::upscale_selection::UpscaleRequest::Model(kind) => {
+                        self.settings.ai_feature_mode.allows_upscale_model(kind)
+                    }
+                    _ => false,
+                }
+            }
         };
         if !allowed {
             self.show_feedback_warning(format!(
@@ -40660,8 +40692,10 @@ impl App {
         } else if key_u_alt {
             self.reset_fullscreen_ai_models(fs_idx);
         } else if key_u || key_u_shift {
-            let items =
-                crate::adjustment::upscale_menu_items_for_mode(self.settings.ai_feature_mode);
+            let items = crate::adjustment::upscale_menu_items_for_selection(
+                self.settings.ai_feature_mode,
+                &self.settings.upscale_select_slots,
+            );
             let cur = items.iter().position(|(_, k)| {
                 match (k, self.effective_params(fs_idx).upscale_model.as_deref()) {
                     (None, None) => true,
@@ -40686,8 +40720,8 @@ impl App {
                 } else {
                     (cur + 1) % items.len()
                 };
-                let (label, key) = items[next];
-                self.apply_fullscreen_ai_model_selection(fs_idx, key, label, "U");
+                let (label, key) = &items[next];
+                self.apply_fullscreen_ai_model_selection(fs_idx, *key, label, "U");
             }
         }
 
@@ -60860,6 +60894,17 @@ impl App {
     /// 重ね選択ありでは未確定の候補名として、自動選択であることを常に明記する。
     fn ai_model_label(&self, fs_idx: usize, show_auto_prefix: bool) -> String {
         let params = self.effective_params(fs_idx);
+        if matches!(
+            params.upscale_request(),
+            crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
+        ) {
+            return self.ai_request_label(
+                fs_idx,
+                self.effective_denoise_request(params),
+                params.upscale_request(),
+                show_auto_prefix,
+            );
+        }
         if params.manga_overlay().is_some() {
             return self.ai_overlay_pending_label(
                 fs_idx,
@@ -60933,6 +60978,12 @@ impl App {
             labels.push(kind.display_label().to_string());
         }
         match upscale {
+            crate::ai::upscale_selection::UpscaleRequest::SelectSlot(number) => {
+                labels.push(crate::adjustment::upscale_selection_label(
+                    Some(crate::ai::upscale_slots::SELECT_SLOT_KEYS[usize::from(number) - 1]),
+                    &self.settings.upscale_select_slots,
+                ));
+            }
             crate::ai::upscale_selection::UpscaleRequest::Model(kind) => {
                 labels.push(kind.display_label().to_string());
             }
@@ -63454,10 +63505,11 @@ impl App {
             materials.policy.feature_mode,
         ) {
             self.ensure_ai_runtime();
-            Some(crate::books::book_ai_snapshot(
+            Some(crate::books::book_ai_snapshot_for_source(
                 materials,
                 Arc::clone(&self.ai_runtime_init),
                 params.clone(),
+                idx.and_then(|idx| self.composite_source_for_idx(idx)),
             ))
         } else {
             None
@@ -79317,6 +79369,7 @@ mod tests {
             FsCacheEntry::Static {
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: Some(crate::app::PdfPageMetadataSnapshot {
+                    selection_dims: None,
                     layout_dims: (500, 1000),
                     content_type: crate::pdf_loader::PdfPageContentType::Vector,
                 }),
@@ -101988,6 +102041,7 @@ mod tests {
             upscale_size_limited: false,
             upscale_model: Some(model),
             manga_unavailable: None,
+            ..Default::default()
         };
         let pixels = Arc::new(egui::ColorImage::filled([4, 4], egui::Color32::WHITE));
         let texture = ctx.load_texture(
@@ -102028,6 +102082,7 @@ mod tests {
             upscale_size_limited: false,
             upscale_model: Some(base),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
+            ..Default::default()
         };
         app.final_composite_cache.insert(missing_key, entry);
         let (label, state) = app
@@ -102038,6 +102093,80 @@ mod tests {
             panic!("completed result");
         };
         assert!(stages.info.note().unwrap().contains(base.display_label()));
+    }
+
+    #[test]
+    fn upscale_slot_top_bar_keeps_denoise_separate_from_the_selected_upscale_result() {
+        use crate::ai::upscale_slots::{
+            SelectionSizeMetric, UnselectedReason, UpscaleSelectRule, UpscaleSelectSlot,
+        };
+        for denoise in [false, true] {
+            for model in [None, Some(ModelKind::UpscaleRealEsrGeneralV3)] {
+                let ctx = egui::Context::default();
+                let mut app = setup_navigation_readiness_app(1);
+                app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+                app.settings.upscale_select_slots[0] = Some(UpscaleSelectSlot {
+                    name: "写真".into(),
+                    rule: UpscaleSelectRule::Size {
+                        metric: SelectionSizeMetric::LongEdge,
+                        threshold: 2048,
+                        at_least: None,
+                        below: None,
+                    },
+                });
+                app.upscale_selection
+                    .publish(app.settings.upscale_select_slots.clone());
+                app.settings.global_preset.upscale_model = Some("select:1".into());
+                app.settings.global_preset.denoise_model =
+                    denoise.then(|| ModelKind::DenoiseRealplksr.as_str().into());
+                insert_navigation_original_page(&mut app, &ctx, 0);
+                let key = app.final_composite_key_for_pixels(
+                    app.current_edit_result_key(0),
+                    [2, 2],
+                    app.effective_params(0),
+                );
+                let pixels = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
+                let texture = ctx.load_texture(
+                    "selection-hud",
+                    pixels.clone(),
+                    crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                );
+                app.bind_display_texture_identity(&texture, key.edit_key.item_id);
+                let mut entry = crate::app::FinalCompositeEntry::raster(
+                    None,
+                    [2, 2],
+                    pixels,
+                    texture,
+                    crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                    true,
+                );
+                entry.ai_applied = Some(crate::app::FinalAiStages {
+                    denoise,
+                    upscale: model.is_some(),
+                    info: crate::ai::upscale_selection::AiResultInfo {
+                        selection_slot: Some(1),
+                        upscale_model: model,
+                        upscale_unselected: model.is_none().then_some(UnselectedReason::NoUpscale),
+                        ..Default::default()
+                    },
+                });
+                app.final_composite_cache.insert(key, entry);
+                let (label, _) = app
+                    .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
+                    .unwrap();
+                let result = model.map_or("拡大しない", |kind| kind.display_label());
+                let selection_label = format!("選択 1「写真」 → {result}");
+                let expected = if denoise {
+                    format!(
+                        "{} + {selection_label}",
+                        ModelKind::DenoiseRealplksr.display_label()
+                    )
+                } else {
+                    selection_label
+                };
+                assert_eq!(label, expected);
+            }
+        }
     }
 
     fn ai_status_text_lines(shape: &egui::Shape, lines: &mut Vec<String>) {
@@ -102936,6 +103065,7 @@ mod specified_scale_consumer_tests {
         }) = app.items.get(idx)
         {
             let metadata = crate::app::PdfPageMetadataSnapshot {
+                selection_dims: None,
                 layout_dims: dims,
                 content_type: *content_type,
             };
@@ -102976,6 +103106,7 @@ mod specified_scale_consumer_tests {
                 FsCacheEntry::Static {
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: Some(crate::app::PdfPageMetadataSnapshot {
+                        selection_dims: None,
                         layout_dims: (600_000, 900_000),
                         content_type: PdfPageContentType::Vector,
                     }),

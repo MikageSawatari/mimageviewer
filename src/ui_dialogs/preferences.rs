@@ -191,6 +191,7 @@ mod pages;
 mod ref_board_tests;
 mod search_index;
 mod transfer;
+mod upscale_select;
 
 #[doc(hidden)]
 pub fn draw_folder_cell_background_settings_snapshot_fixture(ui: &mut egui::Ui) {
@@ -2597,6 +2598,7 @@ fn preferences_change_book_append_write_settings(live: &Settings, edited: &Setti
             != crate::conceal::ConcealPreset::from_settings(edited)
         || live.erase_inpaint_mono_tolerance != edited.erase_inpaint_mono_tolerance
         || live.ai_feature_mode != edited.ai_feature_mode
+        || live.upscale_select_slots != edited.upscale_select_slots
         || live.ai_upscale_limit() != edited.ai_upscale_limit()
         || live.ai_denoise_limit() != edited.ai_denoise_limit()
         || live.manga_upscale_size_limit != edited.manga_upscale_size_limit
@@ -3003,6 +3005,8 @@ impl App {
         );
         self.ai_runtime_init
             .set_upscale_resident_limit(settings.ai_upscale_resident_limit);
+        self.upscale_selection
+            .publish(settings.upscale_select_slots.clone());
         *self.settings = settings;
         self.ref_board_service
             .set_notification_duration(self.settings.notification_duration);
@@ -3360,6 +3364,7 @@ impl App {
             // AI 処理サイズ上限の変更検出 (final AI cache / failed / pending の
             // 無効化トリガに使う)
             let old_ai_size_limits = preferences_ai_size_limits(&self.settings);
+            let old_upscale_select_slots = self.settings.upscale_select_slots.clone();
             let old_retained_final_ai_cache_budget = (
                 self.settings.retained_final_ai_cache_max_entries,
                 self.settings.retained_final_ai_cache_max_mib,
@@ -3640,7 +3645,9 @@ impl App {
                 self.apply_ai_feature_mode_change();
             }
             let new_ai_size_limits = preferences_ai_size_limits(&self.settings);
-            if old_ai_size_limits != new_ai_size_limits {
+            if old_ai_size_limits != new_ai_size_limits
+                || old_upscale_select_slots != self.settings.upscale_select_slots
+            {
                 self.apply_ai_size_limit_change();
             }
             let new_retained_final_ai_cache_budget = (
@@ -5777,6 +5784,69 @@ mod tests {
             Some(single_key.as_str())
         );
         assert!(request.auto_cover_crop.is_none());
+    }
+
+    #[test]
+    fn upscale_select_preferences_ok_publishes_and_cancel_leaves_owner_unchanged() {
+        use crate::ai::upscale_slots::{
+            SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot, UpscaleSelectionAdmission,
+        };
+        let mut app = crate::app::setup_app_for_test();
+        let slot = UpscaleSelectSlot {
+            name: "写真".into(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::LongEdge,
+                threshold: 2048,
+                at_least: Some("missing-model".into()),
+                below: None,
+            },
+        };
+        let UpscaleSelectionAdmission::Ready(initial) = app.upscale_selection.capture() else {
+            panic!("ready owner")
+        };
+        app.open_preferences_page(PreferencesPage::AiBackend);
+        app.ensure_preferences_state();
+        app.pref_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .upscale_select_slots[0] = Some(slot.clone());
+        app.discard_preferences_dialog();
+        assert!(app.settings.upscale_select_slots[0].is_none());
+        let UpscaleSelectionAdmission::Ready(after_cancel) = app.upscale_selection.capture() else {
+            panic!("ready owner")
+        };
+        assert_eq!(after_cancel.revision, initial.revision);
+        assert_eq!(after_cancel.slots, initial.slots);
+        app.open_preferences_page(PreferencesPage::AiBackend);
+        app.ensure_preferences_state();
+        app.pref_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .upscale_select_slots[0] = Some(slot.clone());
+        app.apply_preferences_dialog(&egui::Context::default());
+        assert_eq!(app.settings.upscale_select_slots[0], Some(slot));
+        let UpscaleSelectionAdmission::Ready(after_ok) = app.upscale_selection.capture() else {
+            panic!("ready owner")
+        };
+        assert_eq!(after_ok.slots, app.settings.upscale_select_slots);
+        assert_ne!(after_ok.revision, initial.revision);
+        assert_eq!(
+            Settings::load().upscale_select_slots,
+            app.settings.upscale_select_slots
+        );
+        app.open_preferences_page(PreferencesPage::AiBackend);
+        app.ensure_preferences_state();
+        assert_eq!(
+            app.pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .upscale_select_slots,
+            after_ok.slots
+        );
+        app.discard_preferences_dialog();
     }
 
     #[test]

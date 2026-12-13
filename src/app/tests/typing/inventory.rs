@@ -94,6 +94,12 @@ const INPUT_TESTS: &[Entry] = &[
 
 const EXEMPTIONS: &[Entry] = &[
     exempt(
+        "src/ui_dialogs/preferences/upscale_select.rs",
+        "add_singleline(ui, &mut slot.name,",
+        1,
+        "アップスケールの選択の型の名前。入力中は検索や再処理をせず、環境設定の OK でだけ確定する",
+    ),
+    exempt(
         "src/ui_dialogs/ref_board.rs",
         "show_singleline(ui, text,",
         1,

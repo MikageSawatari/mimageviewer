@@ -33,18 +33,19 @@ pub fn draw_base_models(
     ui: &mut egui::Ui,
     params: &mut crate::adjustment::AdjustParams,
     mode: AiFeatureMode,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
 ) -> bool {
     let mut changed = false;
     let blocked = match params.upscale_request() {
         UpscaleRequest::None | UpscaleRequest::Unknown(_) => false,
-        UpscaleRequest::Auto => mode == AiFeatureMode::Disabled,
+        UpscaleRequest::Auto | UpscaleRequest::SelectSlot(_) => mode == AiFeatureMode::Disabled,
         UpscaleRequest::Model(kind) => !mode.allows_upscale_model(kind),
     };
     if blocked {
         ui.label(
             egui::RichText::new(format!(
                 "（現在の選択「{}」は {} モードでは実行されません）",
-                crate::adjustment::upscale_model_label(params.upscale_model.as_deref()),
+                crate::adjustment::upscale_selection_label(params.upscale_model.as_deref(), slots),
                 mode.label()
             ))
             .size(11.0)
@@ -52,7 +53,7 @@ pub fn draw_base_models(
             .italics(),
         );
     }
-    for (label, value) in crate::adjustment::upscale_menu_items_for_mode(mode) {
+    for (label, value) in crate::adjustment::upscale_menu_items_for_selection(mode, slots) {
         let response = ui.radio(
             params.upscale_model.as_deref() == value,
             egui::RichText::new(label).color(ui.visuals().text_color()),
@@ -164,6 +165,13 @@ pub fn draw_controls(
 }
 
 pub fn draw_result(ui: &mut egui::Ui, info: AiResultInfo) {
+    if let Some(number) = info.selection_slot {
+        ui.label(format!(
+            "選択 {number} → {}",
+            info.upscale_model
+                .map_or("拡大しない", |kind| kind.display_label())
+        ));
+    }
     if let Some(model) = info.upscale_model {
         ui.label(format!("実際のモデル: {}", model.display_label()));
     }
@@ -265,6 +273,7 @@ mod tests {
                         ui,
                         &mut crate::adjustment::AdjustParams::default(),
                         AiFeatureMode::HighQuality,
+                        &Default::default(),
                     );
                 });
             harness.run();

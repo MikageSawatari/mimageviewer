@@ -4,6 +4,9 @@ use crate::ai::upscale::AiProcessSizeLimit;
 
 fn selection(value: Option<&str>, mode: AiFeatureMode, snapshot: Snapshot) -> FinalAiSelection {
     FinalAiSelection {
+        upscale: super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+            UpscaleRequest::None,
+        ),
         params: AdjustParams {
             manga_upscale: value.map(str::to_owned),
             ..Default::default()
@@ -92,7 +95,7 @@ fn upscale_request_decodes_released_literal_strings_without_rewriting_saved_valu
         "waifu2x_cunet",
         "AUTO",
         "none",
-        "select:1",
+        "select:6",
         "user:future-model",
         "user:00112233445566778899aabbccddeeff",
         "unknown",
@@ -158,7 +161,7 @@ fn upscale_request_admission_keeps_released_mode_overlay_and_size_key_semantics(
             false,
         ),
         (Some("waifu2x_cunet"), None, false, false),
-        (Some("select:1"), None, false, false),
+        (Some("select:6"), None, false, false),
         (Some("user:future-model"), None, false, false),
     ];
     let normal = AiProcessSizeLimit::square(2048);
@@ -236,9 +239,12 @@ fn upscale_request_worker_resolution_preserves_auto_models_and_unknown_noops() {
                 UpscaleRealEsrGeneralV3,
             ),
         ] {
-            for saved in [None, Some("auto"), Some("unknown"), Some("select:1")] {
+            for saved in [None, Some("auto"), Some("unknown"), Some("select:6")] {
                 let mut choice = selection(None, mode, missing());
                 choice.params.upscale_model = saved.map(str::to_owned);
+                choice.upscale = super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+                    choice.params.upscale_request(),
+                );
                 let actual = resolve_upscale(&image, &choice, Some(category));
                 let expected = (saved == Some("auto")).then_some(if mode == AiFeatureMode::Light {
                     light_kind
@@ -315,6 +321,9 @@ fn mangajanai_admission_and_resolution_matrix() {
                         },
                     );
                     choice.params.upscale_model = Some(base.as_str().to_owned());
+                    choice.upscale = super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+                        choice.params.upscale_request(),
+                    );
                     let preparing = value.is_some()
                         && mode == AiFeatureMode::HighQuality
                         && matches!(state, InstallationState::Checking);
@@ -385,6 +394,7 @@ fn mangajanai_two_phase_resolution_uses_adjusted_pixels_before_denoise_and_backg
         choice.denoise_limit,
         None,
         choice.snapshot.clone(),
+        choice.upscale.clone(),
     )
     .unwrap();
     assert_eq!(selected.info, models.info);
@@ -535,12 +545,14 @@ fn mangajanai_overlay_admission_and_note_counts_are_explicit() {
         upscale_size_limited: false,
         upscale_model: Some(ModelKind::UpscaleRealCugan4x),
         manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        ..Default::default()
     });
     counts.add(AiResultInfo {
         ai_colorize_skipped: false,
         upscale_size_limited: false,
         upscale_model: None,
         manga_unavailable: Some(MangaUnavailable::RemovalPending),
+        ..Default::default()
     });
     assert_eq!(counts.base_upscale, 1);
     assert_eq!(counts.no_upscale, 1);
@@ -639,6 +651,9 @@ fn manga_size_limit_worker_uses_actual_scope_and_retains_rejection_reason() {
                 );
                 choice.upscale_limit = AiProcessSizeLimit::square(2048);
                 choice.params.upscale_model = Some(ModelKind::UpscaleRealCugan4x.as_str().into());
+                choice.upscale = super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+                    choice.params.upscale_request(),
+                );
                 let image = if color {
                     multihue_image(height, 255)
                 } else {

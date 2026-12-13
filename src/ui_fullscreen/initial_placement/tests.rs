@@ -320,6 +320,7 @@ fn install_composition_switch_materials(app: &mut App, ctx: &egui::Context, land
     for idx in 0..app.items.len() {
         let pdf_metadata = matches!(app.items[idx], GridItem::PdfPage { .. }).then_some(
             crate::app::PdfPageMetadataSnapshot {
+                selection_dims: None,
                 layout_dims: (size[0] as u32, size[1] as u32),
                 content_type: crate::pdf_loader::PdfPageContentType::Vector,
             },

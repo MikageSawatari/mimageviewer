@@ -8158,6 +8158,9 @@ fn draw_ai_gpu_info(
     crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Asr);
 }
 
+/// The page owns the displayed title; the shared editor and fixtures reuse it.
+pub(super) const UPSCALE_SELECT_HEADING: &str = "条件でモデルを選ぶ";
+
 /// AI 推論バックエンド (DirectML / TensorRT) の選択ページ。
 ///
 /// Phase 3 アーキテクチャ:
@@ -8168,6 +8171,11 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     use crate::ai::AiBackend;
     use crate::gpu_info::GpuVendor;
 
+    anchored(ui, state, "ai-backend/upscale-select", |ui, state| {
+        super::upscale_select::draw(ui, &mut state.settings.upscale_select_slots);
+    });
+    ui.separator();
+    ui.add_space(8.0);
     ui.label(egui::RichText::new("AI 推論バックエンド").strong());
     ui.add_space(4.0);
     ui.label(

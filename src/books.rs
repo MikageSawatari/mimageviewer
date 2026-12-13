@@ -458,6 +458,8 @@ pub struct BookAiSnapshot {
 /// [`crate::ai::final_pipeline`] へ委ねる — 表示 / 単枚エクスポートと同じ 1 つの答えを使う。
 #[derive(Clone)]
 pub struct BookAiMaterials {
+    pub selection: crate::ai::upscale_slots::UpscaleSelectionAdmission,
+    pub canonical_dims: Option<[u32; 2]>,
     // 公開 snapshot は外部から None を指定できるが、サービスの操作は crate 内に限る。
     #[allow(private_interfaces)]
     pub sana: Option<Arc<crate::ai::sana_colorize::service::SanaColorizeService>>,
@@ -582,7 +584,47 @@ pub fn book_ai_snapshot(
     runtime_init: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     params: crate::adjustment::AdjustParams,
 ) -> BookAiSnapshot {
+    book_ai_snapshot_for_source(materials, runtime_init, params, None)
+}
+
+/// Capture the logical source without I/O. Slot requests resolve PDF selection
+/// dimensions on the composition worker, independently of render resolution.
+pub fn book_ai_snapshot_for_source(
+    materials: BookAiMaterials,
+    runtime_init: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
+    params: crate::adjustment::AdjustParams,
+    source: Option<CompositeSource>,
+) -> BookAiSnapshot {
     let run: BookAiRunner = Box::new(move |image, cancel| {
+        let request = params.upscale_request();
+        let canonical_dims = if matches!(
+            request,
+            crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
+        ) {
+            match (materials.canonical_dims, source.as_ref()) {
+                (Some(dims), _) => Some(dims),
+                (
+                    None,
+                    Some(CompositeSource::PdfPage {
+                        pdf_path,
+                        page_num,
+                        password,
+                    }),
+                ) => Some(crate::pdf_loader::page_upscale_selection_dims(
+                    pdf_path,
+                    *page_num,
+                    password.as_deref(),
+                    cancel,
+                )?),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let upscale = materials
+            .selection
+            .admit(request, canonical_dims, cancel)
+            .ok_or_else(materialization_cancelled_error)?;
         let snapshot = materials
             .manga
             .admit(&params, materials.policy.feature_mode, cancel)
@@ -596,6 +638,7 @@ pub fn book_ai_snapshot(
             materials.policy.denoise_limit,
             None,
             snapshot.clone(),
+            upscale,
         ) else {
             return Ok(BookAiResult {
                 image: image.clone(),
@@ -3595,6 +3638,8 @@ mod tests {
             crate::adjustment::default_manga_mono_tolerance()
         ));
         let materials = BookAiMaterials {
+            selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
+            canonical_dims: None,
             sana: None,
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 Arc::new(crate::mangajanai_addon::Snapshot::installed_for_test(1)).into(),
@@ -3664,6 +3709,9 @@ mod tests {
             for overlay in ["mono:2x", "all:2x"] {
                 for strength in [0, 50, 100] {
                     let materials = BookAiMaterials {
+                        selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default()
+                            .capture(),
+                        canonical_dims: None,
                         sana: None,
                         manga: AdmissionSnapshot::Ready(admitted.clone()),
                         manager: manager.clone(),
@@ -3745,6 +3793,8 @@ mod tests {
             crate::bake_stage::BakeStage::Ai
         ));
         let materials = BookAiMaterials {
+            selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
+            canonical_dims: None,
             sana: None,
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 Arc::new(crate::mangajanai_addon::Snapshot {
@@ -5243,6 +5293,8 @@ mod tests {
         let mut wants = crate::adjustment::AdjustParams::default();
         wants.upscale_model = Some("auto".to_string());
         let materials = BookAiMaterials {
+            selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
+            canonical_dims: None,
             sana: None,
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 std::sync::Arc::new(crate::mangajanai_addon::Snapshot {
@@ -5322,6 +5374,77 @@ mod tests {
         );
     }
 
+    #[test]
+    fn slot_noop_uses_canonical_dims_without_starting_runtime() {
+        use crate::ai::upscale_slots::{
+            SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot, UpscaleSelectionOwner,
+        };
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let mut slots: crate::ai::upscale_slots::UpscaleSelectSlots = Default::default();
+        slots[0] = Some(UpscaleSelectSlot {
+            name: "size".to_owned(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::LongEdge,
+                threshold: 100,
+                at_least: None,
+                below: Some(
+                    crate::ai::ModelKind::UpscaleRealEsrganX4Plus
+                        .as_str()
+                        .to_owned(),
+                ),
+            },
+        });
+        let owner = UpscaleSelectionOwner::new(slots);
+        let materials = BookAiMaterials {
+            selection: owner.capture(),
+            canonical_dims: Some([1200, 800]),
+            sana: None,
+            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
+                Arc::new(crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                })
+                .into(),
+            ),
+            manager: Arc::new(crate::ai::model_manager::ModelManager::new()),
+            policy: BookAiPolicy {
+                feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                transparent_bg_mode: 0,
+            },
+        };
+        let params = crate::adjustment::AdjustParams {
+            upscale_model: Some("select:1".to_owned()),
+            ..Default::default()
+        };
+        assert!(stage_requests_dimension_ai(
+            crate::bake_stage::BakeStage::Ai,
+            &params,
+            materials.policy.feature_mode
+        ));
+        let runtime = crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("must remain unused");
+        let runner = book_ai_snapshot_for_source(
+            materials,
+            runtime,
+            params,
+            Some(CompositeSource::PdfPage {
+                pdf_path: PathBuf::from("must-not-read.pdf"),
+                page_num: 0,
+                password: None,
+            }),
+        );
+        let input = egui::ColorImage::filled([2, 3], egui::Color32::WHITE);
+        let result = (runner.run)(&input, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(result.image.size, input.size);
+        assert!(!result.used_upscale);
+        assert_eq!(
+            result.info.upscale_unselected,
+            Some(crate::ai::upscale_slots::UnselectedReason::NoUpscale)
+        );
+    }
+
     /// AI 段の runner を **本番コードが作っている** こと。
     ///
     /// v3.5.0 まで `BookAiSnapshot` を組み立てるのはこのテストだけで、設定画面は
@@ -5335,7 +5458,8 @@ mod tests {
             let source = std::fs::read_to_string(path)
                 .unwrap_or_else(|error| panic!("{path} を読めない (cwd はクレート root): {error}"));
             assert!(
-                source.contains("book_ai_snapshot("),
+                source.contains("book_ai_snapshot(")
+                    || source.contains("book_ai_snapshot_for_source("),
                 "{path} が AI 段の runner を作っていない"
             );
             assert!(

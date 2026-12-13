@@ -803,6 +803,23 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "ai-backend/upscale-select",
+        AiBackend,
+        "条件でモデルを選ぶ",
+        [
+            "AI",
+            "モデル",
+            "条件",
+            "長辺",
+            "短辺",
+            "画素数",
+            "写真",
+            "イラスト",
+            "漫画",
+            "3D CG"
+        ]
+    ),
+    entry!(
         "ai-backend/backend",
         AiBackend,
         "バックエンド:",

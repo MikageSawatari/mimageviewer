@@ -1506,6 +1506,7 @@ fn retain_pdf_metadata_snapshot(app: &mut App, idx: usize) {
         crate::app::RetainedPdfPageEntry {
             canonical_dims: Some(CanonicalPageDimensions::new(600, 800)),
             metadata: Some(crate::app::PdfPageMetadataSnapshot {
+                selection_dims: None,
                 layout_dims: (600_000, 800_000),
                 content_type: crate::pdf_loader::PdfPageContentType::Vector,
             }),
