@@ -477,10 +477,8 @@ setup、build、upload の各入口でも同じ gate を通し、`INSTALL_OK` �
   - Package validation は「約 30 分」表示でも**実際は数時間〜翌朝**かかることがある。
   - 確定値 (Architecture / Language / App type / Installer parameters / 成功コード / 各 URL) は
     **CLAUDE.md Phase 5 を正**とする。ここには重複させない。
-- **X 告知**: リリース完了報告のタイミングで **X 投稿用の要約アナウンス案を提案**する
-  (1 行目 `mImageViewer vX.Y.Z リリースしました。` + 重要項目のみ箇条書き + 末尾に URL
-  `https://www.mikage.to/mimageviewer/`、280 文字以内、内部実装語を出さない、
-  目玉機能には利用シーンを 2〜3 個添える)。
+- **X 告知**: リリース完了報告のタイミングで **X 投稿用の告知案を提案**する。形式 (2 件のスレッド・
+  1 件目にハッシュタグ `#mImageViewer`・文字数の上限なし) は [release-checklist.md](release-checklist.md) の手順 19.5 が正本。
 
 ---
 
