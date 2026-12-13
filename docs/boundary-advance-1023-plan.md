@@ -2422,3 +2422,26 @@ cargo・コンパイル・テスト・mutation・確認ビルド・製品起動�
 設計担当の共有 runner の結果 (2026-12-14): `test(agy_f) | test(section1067_)` 31 件すべて成功。前回の広い filter (775 件) は 2 件失敗したが、拒否後に `fullscreen_idx=None` のまま全画面用 Ctrl handler を直接呼んだテストの誤りで、A を通常の API で開き直してから Ctrl 移動する形に直した (製品コードは変更なし)。mutation (同期 caller の `Err(reason) => Refused(Admission(reason))` を `Err(_) => Loaded` に置換) では `test(agy_f4_)` 7 件中、F4 本体 2 件と OuterGrid 1 件が失敗し、None 4 件は成功 (想定どおり、None 経路は新しい拒否へ到達しない)。ソースは修正後へ復元済み。独立レビューは未受領。
 
 F4 の独立レビュー (2026-12-14、`09a7266fb`、F1・F2 と同じレビュー担当の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`、Sol xhigh read-only): **ACCEPT** (P1〜P3 なし)。統括の確認 2 点について、prepared_pages=None の 3 か所と wrapper の入口は同期結果判定へ入らず、非所有の lock・pending を新たに解放・消去する経路は無い、各 caller に少なくとも 1 件の検査がある、と判定。「症状パッチではなく構造的修正である」に **AGREE**: 「採用拒否を発生元から所有者へ正確に返し、その所有者の既存終端で終了させる修正です。」 上記の「未受領」の記述はレビュー前の記録として残す。
+
+#### §1041b 系 repaint テストの metadata worker 完了待ち（2026-12-14、v6.2）
+
+テスト準備の前提を修正する。設計担当の計装では、32 並列 × 16 回の負荷で3回失敗し、
+計装できた2件とも `open_fullscreen` が起動した metadata worker の遅延が原因だった。
+worker は結果を送信した後に、測定対象と同じ Context の ROOT へ repaint を要求する。
+既存の settle / quiet / clear は worker の終了を待たず、その repaint が測定フレームに入り、
+無関係な owner は idle という検査が間欠的に失敗していた。製品では metadata_pending 中に
+毎フレーム repaint するため、今回の修正はテスト準備だけで、製品コードは変更しない。
+
+`manual_nav_wrap.rs` に `rar_boundary_finish_metadata_worker` を追加した。
+metadata_pending があれば30秒の recv_timeout で結果を待ち、同じ受信口の Disconnected で
+送信後の repaint まで終わったことを確認する。結果は新しい channel に戻し、通常の
+`poll_metadata_load` が取り込める状態を保つ。最初から Disconnected なら何もしない。
+Timeout と余分な結果は理由付きでテストを失敗させる。sleep・retry・既存アサートの緩和は加えない。
+呼び出しは `section1041b_repaint_chain` と `rar_boundary_repaint_fixture` の2か所で、
+どちらも DFS 結果の再配送後、準備の最後の `rar_boundary_clear_repaint` の直前に置く。
+後者を共有する DFS handoff と pending preflight のテストにも適用される。
+
+独立レビュー: 未受領。実装担当はコンパイル・テスト・cargo fmt を実行していない（今回の指示による）。
+設計担当の共有 runner（`manual_nav_wrap::` を 32 並列、2026-12-14）: 修正後は計 152 回の反復で元の失敗 0 回、呼び出し 2 行を外すと 16 回中 2 回が元の失敗（`section1041b_direct_repaint_chain_without_input`）。修正後の 72 回中 4 回、章のある B の最後から C へのホイール移動の段で別の間欠の失敗（全画面が閉じ lock が外れ、実行中の要求も通知も無いまま止まる）が出た。この修正が待つのは A の worker だけで、その段の原因は調査中。
+独立レビュー（2026-12-14、`d45464f2e`、レビュー担当の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`、Sol xhigh read-only）: **ACCEPT**（P1〜P3 なし）。既存アサートは維持、sleep・retry・失敗条件の緩和なし、sender の切断は repaint 要求の発行完了の証拠、結果の再投入で production の `poll_metadata_load` は不変、と判定。上の「独立レビュー: 未受領」はレビュー前の記録。
+確認対象の nextest filter: `test(section1041b_) | test(rar_preflight_repaint_)`。

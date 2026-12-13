@@ -4890,6 +4890,7 @@ mod rar_boundary_tests {
             let (tx, rx) = mpsc::channel();
             pending.rx = rx;
             tx.send(result).unwrap();
+            rar_boundary_finish_metadata_worker(app);
             rar_boundary_clear_repaint(&ctx);
             let (wake, woken) = mpsc::channel();
             ctx.set_request_repaint_callback(move |info| {
@@ -5079,6 +5080,37 @@ mod rar_boundary_tests {
         section1041b_worker_wakes(RarBoundaryBranchBook::Zip);
     }
 
+    fn rar_boundary_finish_metadata_worker(app: &mut App) {
+        let Some(pending) = app.metadata_pending.as_mut() else {
+            return;
+        };
+        // The worker requests ROOT repaint after sending, then drops its sender.
+        // Disconnection proves that repaint is done; wait at the end of setup,
+        // before clearing repaint debt for the measured frame.
+        let timeout = std::time::Duration::from_secs(30);
+        match pending.rx.recv_timeout(timeout) {
+            Ok(result) => {
+                match pending.rx.recv_timeout(timeout) {
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        panic!(
+                            "metadata worker did not finish its repaint and disconnect within 30s"
+                        );
+                    }
+                    Ok(_) => panic!("metadata worker sent more than one result"),
+                }
+                // Leave the result for the normal production poll_metadata_load.
+                let (tx, rx) = mpsc::channel();
+                tx.send(result).unwrap();
+                pending.rx = rx;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("metadata worker did not return a result or disconnect within 30s");
+            }
+        }
+    }
+
     fn rar_boundary_clear_repaint(ctx: &egui::Context) {
         // Remove ingress/first-pass repaint debt. Otherwise a previous wheel or
         // widget layout can make an unwoken worker handoff look correctly armed.
@@ -5171,6 +5203,7 @@ mod rar_boundary_tests {
                 .history_navigation_transition()
                 .is_none()
         );
+        rar_boundary_finish_metadata_worker(app);
         rar_boundary_clear_repaint(&ctx);
         (env, ctx, second)
     }
