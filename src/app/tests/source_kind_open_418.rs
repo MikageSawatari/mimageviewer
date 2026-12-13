@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn section1062_detached_epub_landing_keeps_original_source_classification() {
+fn section1064_detached_epub_landing_uses_dfs_file_proof() {
     for name in ["book.epub", "book.EPUB"] {
         for handling in [
             crate::settings::EpubFileHandling::Ask,
@@ -14,6 +14,15 @@ fn section1062_detached_epub_landing_keeps_original_source_classification() {
                 app.settings.follow_document_reading_direction = follow;
                 let path = app.tmp.path().join(name);
                 std::fs::write(&path, b"source classification fixture").unwrap();
+                let _pin = crate::pdf_loader::pin_epub_with_direction_for_test(
+                    &path,
+                    1064,
+                    64,
+                    crate::pdf_loader::PdfReadingDirection::R2L,
+                );
+                let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(
+                    &path.with_extension("generated.pdf"),
+                );
                 let landing = crate::folder_tree::resolve_folder_nav_landing(
                     &path,
                     crate::folder_tree::FolderTreeOptions::default(),
@@ -31,22 +40,58 @@ fn section1062_detached_epub_landing_keeps_original_source_classification() {
                         None,
                         StartupListIntent::PageContinuation,
                     ),
-                    FolderOpenOutcome::Classifying
+                    FolderOpenOutcome::Loaded
                 );
-                let candidate = app.top_level_grid_view.open_path_classification().unwrap();
-                assert_eq!(candidate.path.as_path(), path.as_path());
+                assert_epub_pending(&app, &path);
                 assert!(matches!(
-                    candidate.continuation.as_deref(),
-                    Some(ClassifiedOpenContinuation::DirectScan {
-                        source: ClassifiedScanSource::Physical { pre_scan: None, .. },
-                        owner: OpenRequestOwner::Navigation,
-                        ..
-                    })
+                    app.pdf_enumerate_pending.as_deref().unwrap().3.as_ref(),
+                    OpenRequestOwner::Navigation
                 ));
-                assert!(app.pdf_enumerate_pending.is_none());
                 assert!(app.epub_convert.is_none());
             }
         }
+    }
+}
+
+#[test]
+fn section1064_detached_epub_named_directory_keeps_directory_proof() {
+    for name in ["book.epub", "book.EPUB"] {
+        let mut app = phase_c_support::setup_app();
+        app.settings.auto_fullscreen_image_folders = false;
+        app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+        let path = app.tmp.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        let image = path.join("page.png");
+        image::RgbImage::new(8, 16).save(&image).unwrap();
+        let landing = crate::folder_tree::resolve_folder_nav_landing(
+            &path,
+            crate::folder_tree::FolderTreeOptions::default(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            landing.source_kind,
+            crate::folder_tree::FolderNavSourceKind::Directory
+        );
+        let scan = crate::app::folder_scan::scan_directory(&path);
+        assert_eq!(
+            app.load_folder_nav_target(
+                FolderNavRoute::Detached(landing),
+                Some(scan),
+                StartupListIntent::ExplicitList,
+            ),
+            FolderOpenOutcome::Loaded
+        );
+        app.finish_physical_navigation_for_test();
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        assert!(app.pdf_enumerate_pending.is_none());
+        assert!(app.epub_convert.is_none());
+        assert_eq!(
+            app.current_physical_source_kind(),
+            PhysicalSourceKind::Directory
+        );
+        assert_eq!(app.items, [GridItem::Image(image)]);
     }
 }
 

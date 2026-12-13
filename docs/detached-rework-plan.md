@@ -1464,6 +1464,35 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-13: §1.1064 A EPUB の DFS 種類証明を既存の列挙・変換 owner へ渡す（実装・未検証）
+
+- 触れた製品経路は `load_folder_nav_target_with_search_origin` の Detached /
+  Folder | NativeZipPdf だけ。§1.1062 r3 の EPUB 特例を外し、pre_scan / 採用済み Directory /
+  DFS の肯定的な `FolderNavSourceKind` を既存の優先順位で分類済み入口へ渡す。
+  main / 連動 F12 の physical-history、viewport / HWND / placement、Ask / Convert / Ignore は変更しない。
+- BA-7 に関連する構造的修正と判断する理由: 不要な再分類で全画面意図を失う入口を除き、
+  列挙予約 → `epub_convert.deferred_fullscreen` → 再列挙予約 → 表示完了という既存所有者の連鎖へ接続する。
+  新しい分類継続、App の bool / Option、時間窓、延命条件、追加 repaint、rollback は作らない。
+  既存の変換 modal を使い、複雑な interleaving の機構を増やさない。§2 の他の規則も維持する。
+- §1.1062 r3 の既存テストは暫定の EPUB 特例の途中経路（Classifying / 分類予約）を固定していた。
+  その先の閉窓は §1.1064 の不具合そのもので、守るべき出荷済み機能ではないと設計担当が判断した。
+  実装担当の停止報告の後、設計担当が期待値更新を許可し (統括が承認)、同じ入力の全組合せを残して改名・更新する。
+  Ask の確認・Convert・方向追従は既存 owner が保持する。Ignore・描画先・main / 連動 F12 の期待値は変更しない。
+- 非 main の独立物理 context で cached / Ask / Convert の最終着地、方向・保存済み見開き、
+  確認取消 / 変換取消、列挙 / 変換 / 再列挙中の true close と遅延完了を検査する回帰を追加。
+  main / sibling の予約・lock・items・generation・選択・全画面・binding の不変を要求する。
+  `epub_convert.rs` の worker 注入は path ごとの `cfg(test)` のみで、本番の変換処理は変えない。
+- 取消後の旧ページへの帰着、隠し画像だけ（+ RAR）の空の着地、B の分類継続は次の版。
+  取消後の閉窓をテストで固定しない。初期 pin なしの背景 admission・実 converter / PDFium・実機は未確認。
+  経路、テスト全名、filter、fixture と残件は `boundary-advance-1023-plan.md` §1.1064。
+- **構造的修正への双方の合意は実装レビューで取る。現時点で独立実装レビューの合意・成功結果は未受領**。
+  cargo（fmt 含む）・ビルド・テスト・製品起動・禁止 git 操作・vendor 変更は行わない。
+  変更した Rust ファイルだけを cargo を介さず整形し、静的確認を設計担当へ引き渡す。
+- 設計担当の追記: コミット `92f288826`。共有 runner (`--features test-script`) で関連 502 件成功。本番の変更だけを戻すと `section1064_` 7 件中 6 件が失敗。
+  合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、§1.1064 の設計レビューと同じ会話 `01a26e73-fed5-7f61-98f9-e1c68676869a`、実装者とは別) の双方が合意した。判定 ACCEPT (P1〜P3 なし)。
+  レビュー担当の言葉:「不要な再分類を除き、DFS の種類証明を既存の予約所有の連鎖へ渡す修正です。寿命フラグや延命条件を追加せず、§11 の記録とも一致しています。」
+  確認ダイアログの出る窓: レビュー担当の読み (コード) では、v6.1.0 でも分類・列挙・EPUB 変換の待ちの間は独立窓が保たれ、その callback が確認を描く構造で、対象の経路で確認が ROOT に出ていた根拠は無い。A は描画先を変えていない。設計担当の依頼書にあった「v6.1 では確認の前に窓が閉じ確認は出ない」という説明は誤りで、レビュー担当が訂正した。
+
 ### 2026-12-13: §1.1074 最近開いたフォルダの 1 件削除を既存の所有境界へ接続
 
 - 新しい `App::remove_recent_folder_entry` は、記録側の `remember_recent_folder` と同じ既存の

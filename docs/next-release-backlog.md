@@ -267,13 +267,15 @@
 - 範囲: 一つの窓では起きない。main 所有の経路は §1.1046 で `PreparedCollectionPhysicalNavigation` へ移り、取消後は `src/app.rs` 41226〜41234 → `fs_navigation_lock_owner` (1214) → `release_failed_physical_navigation_lock` (39953) で解放される。独立窓はこの所有者を通らない別の漏れで、§1.1046 が効いていないのではない。>>119 に当たるのは、報告者が複数ウィンドウでコレクションから読んでいた場合だけ。
 - 方針: 予約の失敗時に解放を足すだけでは、別の窓の要求を取り違える問題が残る。書庫の変換の要求をどの窓が所有するか (配送と取消の所有) を直す。detached 経路に触れるので detached-rework-plan.md §2 と §11 の手続きに従う。
 
-### 1.1064 複数ウィンドウの移動で次の本が EPUB だと窓が閉じる (種類の確認の所有者に全画面を続ける意図を持たせる設計が要る。隠し属性の画像だけのフォルダ + RAR の代替経路も同じ型) (v6.2 で検討) — 2026-12-12
+### 1.1064 複数ウィンドウの移動で次の本が EPUB だと窓が閉じる（A は成功時の修正、取消・空の着地・B は次の版）— 2026-12-12
 
-- 状態: **番号の確保のみ、未着手**。5ch >>119 の調査 (§1.1062 の同型経路の調べ、Codex xhigh と agy の突き合わせ) で見つかった。調査メモは共有メモ `5ch-119-boundary-advance-investigation.md`。v6.1 では §1.1062 (PDF) とコレクションの書庫移動の待ちだけを直し、これは v6.2 で扱う (統括の範囲判断、2026-12-12)。
+- 状態: **A (EPUB の成功時) をブランチ fix/book-nav-1064 で実装。取消時の帰着と隠し属性の件・B は次の版**。設計担当の共有 runner (`--features test-script`) で関連 502 件がすべて成功。本番の変更 (`app.rs` の EPUB の特例の削除) だけを戻すと `section1064_` 7 件中 6 件が失敗 (成功の 1 件は `.epub` 名の実ディレクトリの保護用)。独立実装レビュー (Sol xhigh) は ACCEPT (P1〜P3 なし、構造的修正に AGREE)。確認ダイアログの出る窓は v6.1 と同じ独立窓。利用者の実機確認待ち。5ch >>119 の調査で見つかった件で、v6.1 の §1.1062 からの残件。経路・テスト全名・設計担当用 filter は [boundary-advance-1023-plan.md §1.1064](boundary-advance-1023-plan.md)。
 - 原因 (コード(行番号は master ac338f208 時点。出どころは >>119 の調査で Codex xhigh と agy が読み取り専用でコードを読んだ結果と、設計担当によるコード確認。実行時の観測ではない)): 独立 detached の物理移動 (境界送り・Ctrl+↑↓・前後のフォルダ・スライドショーの次フォルダ) で次が EPUB のとき、`FolderNavRoute::Detached` の読み込みが `path_needs_open_classification` (`src/app.rs` 31921、呼び出し 33951) で必ず種類の確認へ入り `FolderOpenOutcome::Classifying` を返す。`apply_folder_nav_result` の全画面系 (68399〜68434) は継続を持たせずに `release_fs_nav_lock` し、確認の完了 (32515) は全画面の意図なしの通常読み込みに戻るため、`keep_alive_cleanup` (`src/ui_fullscreen.rs` 29116) で窓が閉じる。`epub_file_handling` が Ignore 以外ならキャッシュ・右開き指定に関係なく起きる。
-- 同じ型: 隠し属性の画像だけがあるフォルダ + 見える RAR。停止先の資格判定 (`src/folder_tree.rs` 571〜593) は隠し属性を見ないが、実際の走査 (`src/folder_scan.rs` 1861) は隠しの画像を除くため、代替経路で RAR の種類の確認に入り、`attach_inner_book_reading_continuation` (`src/app.rs` 68586) の main 限定の条件で継続を付けられない。
-- §1.1062 からの引き継ぎ: §1.1062 r2 で EPUB にも DFS の File 証明を渡したところ、キャッシュありでも keep-alive 中に `fs_nav_deferred_reopen_wait_active()` が偽になり、キャッシュなしは変換の受け付けが 30 秒で終わらなかった (設計担当の共有 runner、テスト 2 件失敗)。File 証明を渡すだけでは直らない。
-- 方針: keep-alive の延命条件を足すのではなく、種類の確認の所有者 (`ClassifiedOpenContinuation`) に全画面の移動意図を型として持たせ、確認・変換確認・変換の完了まで引き継ぐ。detached 経路に触れるので detached-rework-plan.md §2 と §11 の手続きに従う。
+- A の実装: §1.1062 r3 の EPUB 特例を外し、PDF / ZIP と同じく DFS の肯定的な種類証明を分類済み入口へ渡す。pre_scan / 採用済み Directory の優先を保ち、`.epub` 名の実ディレクトリも Directory のまま。列挙 → EPUB 変換予約 → 再列挙 → 同じ窓での表示は既存 owner の連鎖を使い、新しい分類継続・寿命フラグは足さない。main / 連動 F12、Ask / Convert / Ignore、方向取得は変更しない。
+- テスト更新の判断（設計担当、2026-12-13）: `section1062_detached_epub_landing_keeps_original_source_classification` は r2 の 2 件失敗後の暫定特例を固定するテスト。途中の Classifying / 分類予約を固定し、その先は不具合の閉窓なので、守るべき出荷済み機能ではない。停止報告後、利用者から更新許可を受領。同じ入力の全組合せを残して `section1064_detached_epub_landing_uses_dfs_file_proof` へ改名し、既存 owner への引き渡しを要求する。
+- §1.1062 r2 の失敗記録は維持する（設計担当の共有 runner、cached は待機照会 false、uncached は 30 秒で変換受付に達しなかった）。現行のテスト用入口は scoped pin を先に扱う。旧 uncached fixture は NotConverted 注入前に scoped な読取先が無かった。今回の fixture はこれを用意し、cached / Ask / Convert の最終着地まで要求する。旧失敗を根拠に A が構造上不可能とは扱わず、再実行は設計担当に引き渡す。
+- 次の版: (1) 未変換 EPUB の確認・変換取消では予約 / lock は解放するが旧ページへ戻らず閉窓し得る。A は成功時に限定し、閉窓をテストで固定しない。(2) 隠し画像だけ（+ RAR）は DetachedReadable で RAR も除外され、分類ではなく表示対象が空の着地から閉じる経路。次版で設計し直す。(3) B の context 所有の分類継続は、書庫処理への引き渡し後に context が失われる設計レビュー P1 も含めて再設計する。
+- detached-rework-plan.md §2 に従い、§11 に範囲と構造的修正の理由を記録。双方の合意は実装レビューで取る（合意済みとはしていない）。
 
 ### 1.1059 AI 着色の GPU メモリを減らす。専用メモリが少ない GPU に限り、省メモリの計算に切り替える (v6.2 で検討) — 2026-12-12
 
