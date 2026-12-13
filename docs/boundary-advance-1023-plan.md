@@ -2420,3 +2420,5 @@ cargo・コンパイル・テスト・mutation・確認ビルド・製品起動�
 独立レビューは未受領。前回の停止と未完了の記録はその時点の履歴として残し、今回の実装・検査範囲は本追補を正とする。
 
 設計担当の共有 runner の結果 (2026-12-14): `test(agy_f) | test(section1067_)` 31 件すべて成功。前回の広い filter (775 件) は 2 件失敗したが、拒否後に `fullscreen_idx=None` のまま全画面用 Ctrl handler を直接呼んだテストの誤りで、A を通常の API で開き直してから Ctrl 移動する形に直した (製品コードは変更なし)。mutation (同期 caller の `Err(reason) => Refused(Admission(reason))` を `Err(_) => Loaded` に置換) では `test(agy_f4_)` 7 件中、F4 本体 2 件と OuterGrid 1 件が失敗し、None 4 件は成功 (想定どおり、None 経路は新しい拒否へ到達しない)。ソースは修正後へ復元済み。独立レビューは未受領。
+
+F4 の独立レビュー (2026-12-14、`09a7266fb`、F1・F2 と同じレビュー担当の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`、Sol xhigh read-only): **ACCEPT** (P1〜P3 なし)。統括の確認 2 点について、prepared_pages=None の 3 か所と wrapper の入口は同期結果判定へ入らず、非所有の lock・pending を新たに解放・消去する経路は無い、各 caller に少なくとも 1 件の検査がある、と判定。「症状パッチではなく構造的修正である」に **AGREE**: 「採用拒否を発生元から所有者へ正確に返し、その所有者の既存終端で終了させる修正です。」 上記の「未受領」の記述はレビュー前の記録として残す。
