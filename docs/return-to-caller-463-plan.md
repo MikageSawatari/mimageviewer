@@ -1,6 +1,6 @@
 # §1.463 外部アプリから開いた閲覧を閉じたら、一覧を前に出さず元のアプリへ戻る — 設計
 
-状態: **設計の第 6 版 (2026-12-14)。独立レビュー第 1 回〜第 5 回 REVISE を反映、再レビュー待ち。利用者の判断待ちの点あり (§14、統括へ送付済み)。組み合わせを減らす代案を §16 に並べた (採用は未決)**。v6.3 向け。
+状態: **設計の第 7 版 (2026-12-14)。独立レビュー第 1 回〜第 6 回 REVISE を反映、再レビュー待ち。利用者の判断待ちの点あり (§14、統括へ送付済み)。組み合わせを減らす代案を §16 に並べた (採用は未決)**。v6.3 向け。
 担当: 設計 ClaudeCode Opus 5.5 / high。実装 Codex GPT-6.1 Sol / high。独立レビュー GPT-6.1 Sol / xhigh (実装者と別)。
 作業ブランチ: `feat/return-to-caller-463` (worktree `G:\home\mimageviewer-return463`、ローカル `master` の `a4f32e914` から)。
 関係する文書: [browser-to-miv-plan.md](browser-to-miv-plan.md) (ブラウザ連携の設計、§9・§13)、[browser-to-miv-impl-plan.md](browser-to-miv-impl-plan.md) (実装の段階 2〜5)、[detached-rework-plan.md](detached-rework-plan.md) §2・§11、[next-release-backlog.md](next-release-backlog.md) §1.463。
@@ -29,7 +29,7 @@
   - トレイ・最小化から受けたときは、メインと保持中の窓の表示を全部戻し、前面化だけを新しい窓に限る (`restore_for_browser_overlay`、`MainRestorePolicy::PreserveForeground`)。
   - 対象は静止画だけ (`viewer_item_supports_detached_still`、定義は [app.rs:70367](../src/app.rs)、表示先の決定での使用は [app.rs:78115](../src/app.rs))。
 - **トレイ常駐は既定で OFF** (`minimize_to_tray_on_close`、既定 false、[settings.rs:9355](../src/settings.rs))。トレイのアイコンは設定が ON のときだけある。
-- **変換の確認・パスワードの入力はメインの窓に出る** (RAR の変換の確認 [archive_convert.rs:1536](../src/ui_dialogs/archive_convert.rs)、EPUB の変換の確認 [epub_convert.rs:852](../src/ui_dialogs/epub_convert.rs))。どちらも最初のページを開く前。
+- **変換の確認・パスワードの入力は、要求を持つ context の窓に出る** (RAR の変換の確認 [archive_convert.rs:1536](../src/ui_dialogs/archive_convert.rs)、EPUB の変換の確認 [epub_convert.rs:852](../src/ui_dialogs/epub_convert.rs))。どれも最初のページを開く前。RAR の変換は App 共通の状態を ROOT の service で処理する ([archive_convert.rs:1010](../src/ui_dialogs/archive_convert.rs)) ので、いつもメインの窓に出る。EPUB の変換・PDF のパスワードは、要求がメインの context にあればメインの窓に、独立した物理 context にあればその窓に出る ([ui_fullscreen.rs:28893](../src/ui_fullscreen.rs)・[viewer_context_registry.rs:3092](../src/app/viewer_context_registry.rs))。外部の要求はメインの context で解決するので、その確認はメインの窓に出る (独立レビュー第 6 回 P3)。
 
 ### 1.3 足りないもの
 
@@ -146,14 +146,25 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 
 ### 5.5 メインの窓に確認が出るとき (RAR の変換・EPUB の変換・パスワード)
 
-- 確認はメインの窓に出る (§1.2)。トレイ・最小化のままでは確認が見えず進めない。そこで、**メインが持つ確認の状態へ遷移する時点で、メインがトレイに隠れている・最小化されているなら、要求の種類を問わずメインを前に出す** (`MainRestorePolicy::Activate`、トレイからは表示と同期も戻す。独立レビュー第 5 回 P1-2)。外部の要求に限らないのは、外部の窓を閉じてメインを戻した後に、一覧の操作 (お気に入り・履歴などからの移動、[app.rs:28947](../src/app.rs)・[app.rs:40349](../src/app.rs)) の非同期の preflight・scan の先で確認が出る経路があるため。要求の一覧の述語や新しい保留の状態は要らない。
+- メインの context が持つ確認はメインの窓に出る (§1.2)。トレイ・最小化のままでは確認が見えず進めない。そこで、**メインが持つ確認の状態へ遷移する時点で、メインがトレイに隠れている・最小化されているなら、要求の種類を問わずメインを前に出す** (`MainRestorePolicy::Activate`、トレイからは表示と同期も戻す。独立レビュー第 5 回 P1-2)。外部の要求に限らないのは、外部の窓を閉じてメインを戻した後に、一覧の操作 (お気に入り・履歴などからの移動、[app.rs:28947](../src/app.rs)・[app.rs:40349](../src/app.rs)) の非同期の preflight・scan の先で確認が出る経路があるため。要求の一覧の述語や新しい保留の状態は要らない。
   - **今の挙動の変更**: 今は、確認の前に利用者が mIV を最小化・トレイへ隠すと、確認は隠れたメインに出て、利用者が戻すまで見えない。これが、確認の時点でメインが前に出るように変わる。**利用者に決めてもらう点** (§14 Q8)。
 - 入口は、毎フレーム呼ばれる描画 (`show_*_dialog`) ではなく、**状態の遷移**にする (独立レビュー第 2 回 P1-3)。
-  - RAR: 変換の状態が `Confirm` / `PasswordRequired` へ移るところ ([archive_convert.rs:1752](../src/ui_dialogs/archive_convert.rs) 付近)。
-  - EPUB: 検査の結果から `Confirm` へ移るところ ([epub_convert.rs:785](../src/ui_dialogs/epub_convert.rs) 付近)。
-  - パスワード付きの PDF: 直接の open ([app.rs:47388](../src/app.rs)) は戻すための採用 (`PdfPasswordRequestOwner::Direct` の restore) から、段階の物理の経路 ([app.rs:41408](../src/app.rs)) は今の要求 ID と段階を照合して意図を取る。コレクション ([app.rs:41090](../src/app.rs)) は外部の要求が通らない (コレクションは外部から渡せない)。
+  入口の表 (独立レビュー第 6 回 P1-1・P2 で、所有 context と「実際に応答を待つ状態」を明記した):
+
+  | 確認 | 入口 (遷移) | 所有 context | 応答を待つ状態か |
+  |---|---|---|---|
+  | RAR の変換の確認 | scan の結果から `Confirm` へ移るところ ([archive_convert.rs:1752](../src/ui_dialogs/archive_convert.rs) 付近) | いつもメイン (App 共通の状態、ROOT の service、[archive_convert.rs:1010](../src/ui_dialogs/archive_convert.rs))。変換後の表示先が独立窓でも対象 | `suppress_confirm` (確認なしで自動で変換) のときは `Confirm` を一時的に通るだけで待たない ([archive_convert.rs:1752](../src/ui_dialogs/archive_convert.rs) の `start_convert_after_poll`)。**このときは前に出さない** |
+  | RAR のパスワード | scan の `PasswordRequired` ([archive_convert.rs:1760](../src/ui_dialogs/archive_convert.rs) 付近)、変換・兄弟の変換の後の `PasswordRequired` ([archive_convert.rs:1835](../src/ui_dialogs/archive_convert.rs))、誤ったパスワードの再入力 | いつもメイン | いつも待つ。**自動で変換する設定でも前に出す** |
+  | EPUB の変換の確認 | 検査の結果から `Confirm` へ移るところ ([epub_convert.rs:785](../src/ui_dialogs/epub_convert.rs) 付近) | 要求を持つ context。メインのときだけ対象 | 確認を出す設定のときだけ待つ。確認なしで変換する設定では前に出さない |
+  | PDF のパスワード (直接の open) | `pdf_password_request` を格納するところ ([app.rs:47388](../src/app.rs))。戻すための採用は `PdfPasswordRequestOwner::Direct` の restore | 要求を格納した context。メインのときだけ対象 | 待つ |
+  | PDF のパスワード (段階の物理の経路) | [app.rs:41408](../src/app.rs)。今の要求 ID と段階を照合する | 同上 | 待つ |
+  | PDF のパスワード (コレクションの移動) | `AwaitingPdfPassword` へ移るところ ([collection_navigation.rs:4389](../src/app/collection_navigation.rs))、検証後の再入力 ([collection_navigation.rs:3306](../src/app/collection_navigation.rs))、コレクションの open ([app.rs:41090](../src/app.rs)) | 同上 | 待つ |
+  | PDF のパスワード (Smart Folder) | child preflight が `PdfPassword` の phase へ移るところ ([smart_folder.rs:5275](../src/app/smart_folder.rs))。`pdf_password_request` を作らず、専用の phase を共通のダイアログが表示する ([smart_folder.rs:2006](../src/app/smart_folder.rs)・[update_phases.rs:2253](../src/app/update_phases.rs)) ので、`pdf_password_request` の代入だけでは届かない | メイン (Smart Folder の遷移は App が持つ) | 待つ |
+
+  - **判定は、要求・phase を格納・処理している context がメインかどうか**。独立した物理 context で EPUB の確認・PDF のパスワードが出るときは、メインを前に出さない (その窓に出るため)。描画の `ctx` が ROOT か、要求が外部のものか、では代用しない (独立レビュー第 6 回 P2)。
   - どれも、要求の種類ではなく、遷移の時点のメインの状態 (トレイに隠れている・最小化) で前に出すかを決める。遷移 1 回につき 1 回だけ。描画の繰り返しでは前に出さない。
-- 確認なしで自動で変換する設定 (確認を出さない) では前に出さない (トレイ・最小化のまま変換し、表示の窓で開く)。RAR の `Scanning` から `Confirm` / `PasswordRequired` へ移るところ ([archive_convert.rs:1756](../src/ui_dialogs/archive_convert.rs)) も、確認へ移る遷移として同じく扱う。
+  - 上の表にない、メインが持つ確認・パスワードの入口が見つかったら、実装担当は止めて設計担当へ返す。
+- 確認なしで自動で変換する設定では、確認を出さないので前に出さない (トレイ・最小化のまま変換し、表示の窓で開く)。ただし、パスワードの要求はこの設定でも前に出す (上の表)。
 - 確認の後に表示の窓を開いたときも、戻す先 (受付で決めた値) は変えない。閉じたら受付の前の状態へ戻す。確認のために前に出したメインも、トレイ・最小化だった場合は戻す。
 - 確認を取り消したときは §5.4 (一覧で終わる)。メインはすでに前に出ているので、そこでの前面化は重ねて害が無い。
 
@@ -200,7 +211,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 4. **判定は閉じる処理の外側で 1 回だけ**。1 回の閉じる操作で閉じた窓 (一括の終了なら全部) が退役した後、detached の context の投影 (`with_active_viewer_context`) を抜けてから、次の条件で 1 回だけメインを操作する。active・passive の終了の結果は値として外側へ返し、App に新しい pending を置かない。
    - 閉じ方が `User` (置き換え・設定の変更・Remote の取得・アプリの終了では戻さない)。
    - 閉じた窓の中に責任を持つ窓 (値が `Keep` でない) がある。通常の窓が混ざる一括の終了でも、責任を持つ窓が閉じたなら戻す (残る窓があれば 5 で最小化になる)。一括の終了では、閉じる値を集約してから、戻す操作と、通常の窓の既存のメインへの Focus ([ui_fullscreen.rs:26277](../src/ui_fullscreen.rs)・[app.rs:73332](../src/app.rs)) のどちらか一方だけを行う。**戻す batch では通常の Focus を出さない** (独立レビュー第 5 回 P2-3)。
-   - **メインに、利用者の応答を待つモーダルが出ていない** (既存の文書モーダルの判定 `document_open_modal_admission_blocked`、[app.rs:47535](../src/app.rs)。EPUB の変換・PDF のパスワードを含む。**RAR の変換の確認・パスワードはこの判定に入っていない**ので、RAR の変換の状態 (`archive_convert` の確認・パスワードの待ち) の既存の判定と合わせる。この判定はほかのモーダルな処理 (書庫化・結合など) の間も真になるが、その間も戻さないのは安全側なのでそのまま使う)。外部の要求か通常の要求かを問わない (独立レビュー第 3 回 P1-1。外部の窓 A を開いている間に、通常のパス指定で B の確認が出ているときに A を閉じても、確認中のメインを隠さない)。待ち・戻す予約は作らず、そのときは戻さない。
+   - **メインに、利用者の応答を待つモーダルが出ていない**。判定は、投影を抜けたメインの**既存の共通のモーダル判定**をメニューを除いて使う (`modal_dialog_block_reason_filtered(false, …)`、[app.rs:25572](../src/app.rs)。`common_modal_dialog_open` と同じ表、[app.rs:25430](../src/app.rs))。この表は RAR の変換 (`archive_convert_dialog_visible`)・EPUB の変換・PDF のパスワード・サブ展開と Smart Folder の 10 万件以上の「続行／中止」の確認 ([subfolder_expansion.rs:2238](../src/app/subfolder_expansion.rs)・[smart_folder.rs:10509](../src/app/smart_folder.rs)) を既に含む ([app.rs:25707](../src/app.rs) 付近)。第 6 版まで使っていた `document_open_modal_admission_blocked` ([app.rs:47535](../src/app.rs)) は、RAR と大量の結果の確認を含まないのでやめる (独立レビュー第 6 回 P1-2)。新しい状態や確認の列挙は足さない。表がほかのモーダル (書き出し・削除の確認など) の間も真になるが、その間も戻さないのは安全側なのでそのまま使う。外部の要求か通常の要求かを問わない (独立レビュー第 3 回 P1-1。外部の窓 A を開いている間に、通常のパス指定で B の確認が出ているときに A を閉じても、確認中のメインを隠さない)。待ち・戻す予約は作らず、そのときは戻さない。
    - 値は責任を持つ窓のもの (1 により 1 つだけ)。
 5. **トレイへ戻す条件** (独立レビュー第 2 回で、窓の ID の境目を持つ案から改めた): `hide_to_tray` はメインだけでなく、保持中の窓 (active・passive・ParkedLive) と、ID を持たないメインのメディアの面 (メイン・全画面の native presenter、[native_window.rs:1172](../src/video/native_window.rs)・[app.rs:72547](../src/app.rs)) も隠す ([tray_integration.rs:311](../src/tray_integration.rs))。外部から開いている間に開いた通常の窓まで隠さないための区別 (採番の境目・採番されない面の区別) は持たず、次の単純な条件にする。
    - **閉じた後に、mIV の表示の窓 (detached の runtime を持つ窓すべて、ParkedLive を含む) も、メインのメディアの再生 (音声モードを含む。今のトレイ退避が保持するメディアの session) も残っていないときだけ、トレイへ戻す**。残っているときは、トレイへ戻さず最小化にする。残っている窓は表示されたまま。
@@ -225,6 +236,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 ## 8. 既定の挙動を変えないこと
 
 - `--view` を付けない起動・2 重起動・関連付け・D&D・しおり・Remote の開く要求は、今のまま。**外部から開いた窓が開いている間に**これらが届いた場合も、今の動き (メインを前に出す等) から変えない。採用の確定点を通るものは、外部から開いた窓の戻す責任を外す (§6.3 の 1)。結果がトレイ・最小化に隠れることは無い。
+- **例外 (今の挙動の変更)**: メインがトレイ・最小化のときに、メインが持つ確認・パスワードの入力 (§5.5 の表) が出ると、要求の種類を問わずメインを前に出す。利用者の決定による (§14 Q8、独立レビュー第 6 回 P3)。
 - 変わるもの (ブラウザ連携):
   - F12 の拒否の文言 (「ブラウザから開いた窓では」→「外部から開いた窓では」)。
   - §6.4 (戻す先)。利用者の決定による。
@@ -281,6 +293,8 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 - 閉じ方: `User` 以外 (置き換え・設定の変更・Remote・終了) では戻さない。通常の窓が混ざる一括の終了で責任を持つ窓が閉じたら戻し、そのとき通常の窓のメインへの Focus は出さない。責任を持つ窓が含まれない一括の終了では、今の Focus のまま。
 - トレイへ戻す条件: ほかの表示の窓 (受付の後に開いた通常の窓・受けたときからの ParkedLive) やメインのメディアの再生が残ると、トレイへ戻さず最小化し、残った窓はそのまま (メディアの保持・sibling の資源・要求の世代が変わらない)。何も残らないときはトレイへ戻し、既存の退避と同じ保存が走る。
 - 確認中のモーダル: 外部の窓 A を開いている間に、通常のパス指定 (B) と外部の要求 (B') のそれぞれで RAR / EPUB の確認・PDF のパスワードを出し、A を × で閉じると戻さない。B' の窓を開いて閉じると A の値へ戻す。B' を取り消すとメインは前に出たまま。
+- 確認の入口 (§5.5 の表): 各行で、メインがトレイ・最小化のときに前面化が 1 回、表示中なら 0 回。独立した物理 context で EPUB の確認・PDF のパスワードを出すと 0 回。RAR を確認なしで自動で変換する設定で `Confirm` を一時的に通っても 0 回、その変換の後の `PasswordRequired` では 1 回。Smart Folder の child preflight のパスワード、コレクションの移動のパスワードと検証後の再入力で 1 回。
+- 確認中の × (独立レビュー第 6 回 P1-2): サブ展開・Smart Folder の 10 万件以上の「続行／中止」の確認を出した後に責任を持つ窓 A を × で閉じると、メインを戻さない。
 - 後から出る確認: 外部の窓 A を閉じてトレイ・最小化へ戻した後、お気に入り・履歴からの移動の preflight / RAR の scan の先で確認が出ると、メインを前に出す (A を閉じる前に一覧の操作を始め、その途中で A を閉じる順序を含む)。メインが表示中なら今と同じ (前面化の操作をしない)。
 - しおり: 複数ウィンドウで外部の窓 A を開いたまま、しおりから書庫・PDF を開き、分類の待ち・本の資格の確認の待ちのそれぞれで A を閉じても戻さない。
 - 途中の要求 (独立レビュー第 4 回の順序): 複数ウィンドウで、トレイから外部の窓 A を開いたまま隠し拡張子の画像 B を開き、B が `RequiredFullscreen` の待ちの間に A を閉じても戻さない (B が責任を持つ)。その後 B の窓が見え、閉じるとトレイへ戻す (A が残れば最小化)。A を開いている間に `--view` なしの 2 重起動で画像本でないフォルダ B を渡し、読み込みの間に A を閉じても戻さず、B の一覧が見える。
@@ -318,7 +332,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 - `src/app/detached_close.rs`: 閉じる値への写しと、閉じた後の判定。
 - `src/app/viewport_retirement.rs`・`src/ui_fullscreen.rs`: × の close hook と passive の一括の終了から、終了の結果を値として外側へ返す接続。
 - `src/app/native_video.rs`・`src/app/close_return.rs`・`src/app.rs` の `handle_fullscreen_close_request_immediate` (89524 付近): native の動画の閉じるイベント・Esc から、閉じる値を返し、native のイベント処理と投影の外側まで運ぶ接続 (§5.3)。
-- `src/ui_dialogs/archive_convert.rs`・`src/ui_dialogs/epub_convert.rs` (と PDF のパスワードの入口): 確認を出す時点の前面化。
+- `src/ui_dialogs/archive_convert.rs`・`src/ui_dialogs/epub_convert.rs`・`src/app/smart_folder.rs`・`src/app/collection_navigation.rs` (と `src/app.rs` の PDF のパスワードの入口): 確認を出す時点の前面化 (§5.5 の表)。所有 context の判定は `src/app/viewer_context_registry.rs` の既存の owner を読む。
 - `src/tray_integration.rs`・`src/window_activation.rs`・`src/tray.rs`: 既存の退避と、アクティブにしない最小化の呼び口。
 - 文書: マニュアル (`htdocs/mimageviewer/manual/browser-integration.html` の近く、または `external-tools.html` に「ほかのアプリから mIV で開く」の節。§13.1)、`docs/spec.md` の起動の節、`docs/keymap-spec.md` (F12 の拒否の文言)、`docs/browser-to-miv-plan.md` (一般化の注記)、この文書、`detached-rework-plan.md` §11、バックログ。
 
@@ -415,6 +429,19 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 | 3 | P2 | 通常の窓が混ざる一括の終了で、既存の Focus と競合する | §6.3 の 4: 閉じる値を集約し、戻す batch では通常の Focus を出さない |
 | P3 | — | 引数なしの 2 重起動には確定点が無い。§13 の「作るときだけ」が不一致 | §7・§13 を直した |
 
+### 第 6 回 (2026-12-14、同じ会話を継続、対象 `da228e078`) — REVISE
+
+しおり・一括の終了・P3 は解消、後から出る確認は部分解消との判定。
+
+| # | 重さ | 指摘 | 対応 |
+|---|---|---|---|
+| 1 | P1 | PDF のパスワードの入口が 3 つでは尽きない (Smart Folder の child preflight・コレクションの移動・検証後の再入力)。Smart Folder は `pdf_password_request` を作らない | §5.5 を入口の表にし、3 つを足した。表にない入口は実装担当が止めて返す |
+| 2 | P1 | `document_open_modal_admission_blocked` は、サブ展開・Smart Folder の 10 万件以上の確認を含まず、確認中のメインを隠せる | §6.3 の 4 を、メニューを除いた既存の共通のモーダル判定にした (RAR も含む)。§12 に確認中の × を足した |
+| 3 | P2 | 入口の関数は独立 context と共有。RAR の自動変換は `Confirm` を一時的に通る。変換後のパスワードの要求も入口 | §5.5 の表に所有 context と待つかどうかの列を足し、判定は要求を持つ context がメインか、とした。自動変換の `Confirm` は前に出さず、パスワードは前に出す。§12 に回数のテストを足した |
+| P3 | — | 「確認はメインの窓に出る」は無条件ではない。§8 に Q8 の例外が無い | §1.2・§5.5・§8 を直した |
+
+第 6 回の指摘は、どれも §5.5 (確認の前面化) と §6.3 の 4 (確認中は戻さない) にある。どちらも §6.3 の「閉じたら戻す」から出た部分で、§16 の代案 A では、§6.3 の 4 が無くなり、§5.5 は外部の要求そのものの確認 (RAR・EPUB・PDF の直接の open) だけになる (Smart Folder・コレクションは外部から通らない)。
+
 ## 16. 組み合わせそのものを減らす代案 (統括の依頼、2026-12-14)
 
 独立レビューが第 1 回〜第 5 回まで続けて REVISE で、そのたびに扱う組み合わせ (途中の要求・一覧の操作・確認の窓・トレイ・最小化の戻し) が増えた。CLAUDE.md の「状態の組み合わせを減らす」に従い、組み合わせそのものを減らす案を 2 つ並べる。**採用は決めていない**。利用者には今の案 (第 6 版、§2〜§15) と並べて示す。
@@ -430,6 +457,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 - §6.3 の全体: 戻す責任の値と運び方、採用の確定点・しおりの入口で `Keep` に下げる処理、外部の要求どうしの引き継ぎ、一括の終了での閉じる値の集約と通常の Focus との排他、トレイへ戻す条件 (残る窓・メディアの共通の問い合わせ)、アクティブにしない最小化と host が消える前の順序、native の動画の閉じる値を外側へ返す接続。
 - §6.3 の 4 の「メインにモーダルが出ているか」の判定と、§6.3 の 7 の制限 (一覧で触った結果もトレイへ戻る) と、その説明。
 - §5.5 の大部分: 確認を出す前にメインを前に出すのは、外部の要求そのものの確認だけで足りる (受けたときにメインの表示は戻っている)。第 5 回 P1-2 の「戻した後に一覧の操作の先で確認が出る」経路は、戻さないので起きない。**Q8 は不要** (今の挙動のまま)。
+- 第 6 回の P1-1 (Smart Folder・コレクションのパスワード) と P1-2 (確認中に戻さない判定) は、どちらもこの案では対象が無くなる。P2 のうち、外部の要求そのものの確認の所有 context・RAR の自動変換・変換後のパスワードは残る。
 - §6.4 (ブラウザ連携の挙動の変更)。**Q6 は不要**。**Q2 も不要** (未起動から起動したメインは表示したまま。ブラウザ連携と同じ)。
 - 閉じ方ごとの区別 (User・置き換え・Remote の取得・終了) は、今の `DetachedCloseFocus::Skip` の表のまま。新しい行は無い。
 
