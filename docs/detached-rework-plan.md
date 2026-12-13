@@ -9775,7 +9775,7 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
   レビュー担当の言葉:「前回の AGREE は ROOT 側の描画を見落とした判断だったため、撤回します。」「前回 AGREE の対象だった描画先変更は残っていません。」
   cargo・製品起動・禁止 git 操作は未実施。修正後のコンパイル・テスト・実機・独立レビューは未確認。
 
-### 2026-12-13: agy の F1・F2、従来 Collection 変換確認の移動 lock 終端（実装・未検証）
+### 2026-12-13: agy の F1・F2、従来 Collection 変換確認の移動 lock 終端（実装・独立レビュー ACCEPT）
 
 - 範囲: `app.rs` の分類後 Physical 開始拒否と分類拒否の共通終端、
   `app/collection_navigation.rs` の ConvertibleArchive 従来経路の OuterFullscreen / Slideshow。
@@ -9797,3 +9797,6 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
   詳細・全名・修正前に落ちる理由・nextest filter は `boundary-advance-1023-plan.md` の「agy の第 3 の意見への対応」。
 - **双方の合意は実装レビューで取る (未受領)**。設計担当の限定指示に基づく実装記録であり、独立レビューの結果を先取りしない。
   cargo・コンパイル・テスト・mutation・確認ビルド・実機確認は未実施。
+- 設計担当の追記: コミット `e68d55220`。共有 runner (`--features test-script`) で関連 628 件成功。F2 の attach=false の解放だけを戻すと `agy_f2_` 2 件が `!owner.fs_nav_is_locked()` で失敗。F1 は実装担当の記録どおり直接の回帰テストなし (独立レビュー担当も許容)。実機確認は未実施。
+  合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装者とは別の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`) の双方が合意した。r1 は製品コード ACCEPT・§1.1085 の文書の P3 で REVISE、`120257ce1` で訂正して r2 で ACCEPT、AGREE を維持。
+  レビュー担当の言葉:「後継の解放 owner が存在しない拒否・予約不成立の地点を既存の終端へ接続しており、§11 の記録どおり寿命フラグや症状を隠す処理を追加していません。」
