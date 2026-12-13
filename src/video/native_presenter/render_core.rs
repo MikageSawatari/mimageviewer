@@ -4213,14 +4213,6 @@ mod gpu_tests {
         released_to_reader: Arc<AtomicBool>,
     }
 
-    impl AccountingSlot {
-        fn raw_handle(&self) -> HANDLE {
-            match self.handle {
-                AccountingSlotHandle::Nt(handle) | AccountingSlotHandle::Legacy(handle) => handle,
-            }
-        }
-    }
-
     impl Drop for AccountingSlot {
         fn drop(&mut self) {
             if let AccountingSlotHandle::Nt(handle) = self.handle {
