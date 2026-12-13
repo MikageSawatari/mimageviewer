@@ -496,3 +496,51 @@ fn book_1040_last_matches_existing_end_with_spread_split_and_hidden() {
         }
     }
 }
+
+#[test]
+fn book_1053_ready_saved_landing_respects_hidden_pages_and_spread() {
+    use crate::app::{BookResumeRead, HistoryTrigger, ViewerOpenAdoption};
+    use crate::book_composition::{ReadingDirection as CompositionDirection, fixtures};
+    use crate::book_resume_db::{PageIdentity, ReadingPosition};
+
+    for direction in [CompositionDirection::Ltr, CompositionDirection::Rtl] {
+        for hidden in [false, true] {
+            let mut book = fixtures::four_page_book(direction);
+            if hidden {
+                book.hidden_pages = vec![fixtures::document_page(2)];
+            }
+            let mut app = super::book_composition_tests::composed_app(&book);
+            let source = app.current_folder.clone().unwrap();
+            let raw_page = crate::app::book_materialization::document_page_item(&source, 2);
+            let position = BookOpenPosition::Saved(BookResumeRead::Captured {
+                key: crate::book_resume_key::BookResumeKey::legacy(&source),
+                position: Some(ReadingPosition {
+                    page: 2,
+                    identity: PageIdentity::for_item(&raw_page, None),
+                }),
+            });
+            app.viewer_presentation = ViewerPresentation::MainWindow;
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.settings.page_turn_animation_enabled = false;
+            app.reading_flow = ReadingFlow::Paged;
+            app.fullscreen_idx = None;
+            let ctx = egui::Context::default();
+            assert_eq!(
+                app.reopen_fullscreen_after_folder_nav_load_at(
+                    &ctx,
+                    false,
+                    false,
+                    HistoryTrigger::UserChosen,
+                    ViewerOpenAdoption::ContextContinuation,
+                    position,
+                ),
+                "done"
+            );
+            let expected = if hidden { 0 } else { 2 };
+            assert_eq!(app.fullscreen_idx, Some(expected));
+            let landing = app.spread_display_composition_for_anchor(expected);
+            assert_eq!(landing.navigation_pages(), vec![expected, expected + 1]);
+            assert_eq!(app.reading_direction, composition_view_direction(direction));
+        }
+    }
+}

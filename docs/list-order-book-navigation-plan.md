@@ -220,6 +220,155 @@ Tag では `tag_view.nav_stack.first()` (結果から開いた根の行) と `pa
 - 採用前の失敗 (worker の cancel・走査失敗) は既存の準備経路で止まる。採用後のまれな失敗は既存のログ + 通知で割り切り、
   専用の巻き戻しは作らない。
 
+### 4.4 移動時の位置復元の共通化 (§1.1053、2026-12-12)
+
+状態: **実装済み・v6.2 に入れる (利用者決定 2026-12-13)**。ブランチ `feat/book-nav-resume-1053` で master に合わせた (下記 r4)。
+実機の確認は未実施。既定の「移動 = 先頭から」は変えず、「続きから」を選んだ人にだけ効く。
+r1〜r3 の記録は比較用ブランチ `agycmp/1053-b` での作業 (担当は cargo を実行せず、テストは統括の runner)。
+
+不変条件は「同じ本・同じ `BookOpenPosition` なら、列挙済みか列挙待ちかで着地を変えない」。
+修正前は `reopen_fullscreen_after_folder_nav_load_for_mode` が列挙待ちの場合だけ要求を保持し、
+列挙済みでは `find_fullscreen_nav_target_filtered_at` の先頭候補をそのまま開いていた
+(`src/app.rs:67709`、修正前)。Saved の指定は到達していたが、保存位置の解決を通らなかった。
+
+修正後は候補探索で ZIP/PDF のページへ着いた場合も既存 `DeferredFsReopen` を作り、
+`open_deferred_fullscreen_after_enumerate` (`src/app.rs:46339`) へ渡す。
+この関数だけが保存位置の捕捉、構成の待ち、実際のページ選択、表示許可、履歴を伴う open を担う。
+保存位置は既存 `capture_deferred_book_resume` (`src/app.rs:69910`) をそのまま使う。
+ZIP/PDF の Saved 要求は、hydration 中なら既存の `MainListAfterHydration::Dfs` に渡し、
+FIFO fence の結果を採用してから捕捉する。新しい同期 I/O・worker・blocking wait は追加しない。
+この完了境界への接続は r2 の修正。r1 (`fafa76422`) は Smart の列挙済み ZIP でこの境界を抜け、
+未採用の fence の代わりに同期 DB 読取を行い、古い位置 / 保存なしを固定し得た (下記の独立レビュー指摘)。
+
+入口の監査 (行番号は今回の実装時点。いずれも main の既存受付):
+
+| 入口 | 受付 / 再表示の箇所 | 読み込みとの関係・今回の対応 |
+| --- | --- | --- |
+| 通常の兄弟移動、Ctrl+PageUp/Down | `src/ui_fullscreen.rs:48806` → `src/app.rs:68444` | 列挙済みはその場、未列挙は後で。共通着地へ修正 |
+| Ctrl+↑↓ (物理 DFS、タグ結果では一覧順へ委譲) | `src/ui_fullscreen.rs:48614` → `src/app.rs:68444` | 同上。共通着地へ修正 |
+| FsListOrderPrev/Next (通常・Everything・タグ結果) | `src/ui_fullscreen.rs:48462` → `src/app.rs:68444` | 同上。共通着地へ修正 |
+| 画像の操作スクリプトの兄弟 / 一覧順 | `src/ui_fullscreen.rs:38407`、`:38413` → 上記受付 | 同じ位置付き要求。その場 / 後での両方を修正 |
+| ↓・ホイール・クリック等で本の末尾を越える | `src/ui_fullscreen.rs:48581` → Ctrl+↓ | 同じ経路を修正。先頭を越える逆送りは移動せず境界通知のまま |
+| お気に入り検索内・検索の前後 | `src/app.rs:68459`、`:68517` → `:67640` | その場 / staged 採用・hydration 後の再表示とも修正 |
+| Collection の本移動、スライドショーの外側移動 | `src/app/collection_navigation.rs:356`、`:4516`、`:4833`、`src/app.rs:68444` | その場の共通再表示を修正。列挙待ちの既存要求 (`collection_navigation.rs:338`、`:4681`、`:4816`) は維持 |
+| Smart の列挙済み本移動 | `src/app/smart_folder.rs:5379` → `src/app.rs:67677` | hydration 開始直後の再表示。r2 で Saved も既存 hydration 継続へ渡す |
+| 書庫変換・確認後の再表示 | `src/app/snapshot_ops.rs:2985`、`:3010` → `src/app.rs:67640` | 位置を保持する既存要求から、その場 / 後での両方を修正 |
+| ZIP 内部の本 DFS | `src/app.rs:45306`、`:45352` | 既存の索引完了後の `CurrentArchiveBook` 要求が Saved を運ぶ。変更なし |
+| FsSiblingPrevLast / FsListOrderPrevLast | `src/ui_fullscreen.rs:38419`、`:38425` | その場 / 後でとも既存の Last 要求。優先順位は変更なし |
+
+優先順位は既存 resolver のまま: Required / Preferred の明示 target、Last の末尾、Saved の有効な保存ページ、
+最後に先頭の表示可能ページ。構成で隠れた保存ページの拒否通知と先頭、見開き・分割・表紙の規則も既存処理に任せる。
+章へ新しく降りた場合は `entering_archive_book()` により Last は維持し、First / Saved は First にする。
+scope 非対応の章 (`FirstPage`) でも、共通処理へ渡す前に同じ切り替えを行い、外側の保存位置を再解決しない (§1.1047)。
+内部 DFS 自体の内部本への resume と、一覧から明示的に開く `book_open_resume` は変更しない。
+通常の画像フォルダのその場での表示、detached 固有の受付・述語・複数ウィンドウの所有経路、永続形式は変更しない。
+
+簡素化として既存の要求と解決の時点を共用した。入口ごとの DB 読み出しは重複と取りこぼしを生み、
+いったん先頭を開いてから保存ページへ飛ぶ案は表示・履歴に仮の着地を作るため採らない。
+別の pending / bool / Option、復元 worker、専用モーダル化も不要なので追加しない。
+まれな失敗は割り切り (既存のログ + 通知)。回復経路や再試行を増やさない。
+
+追加したテスト (すべて未実行):
+
+- `book_1053_ready_and_pending_zip_pdf_share_first_saved_and_last_landing`: ZIP・cold/warm PDF × 列挙済み/待ちで Saved / First / 保存なし / Last 優先を比較。実 open と履歴が最終ページの 1 回だけであることも確認する。
+- `book_1053_ctrl_sibling_list_order_and_script_restore_saved_page`: 4 入口から実 worker・採用・hydration を経て保存ページへ着く。
+- `book_1053_boundary_wheel_restores_saved_rar_page`: §1.1023 の実 RAR fixture と headless の実ホイール入力で、末尾を越えた先の本の保存ページへ着く。
+- `book_1053_ready_saved_landing_respects_hidden_pages_and_spread`: 採用済み構成の PDF で保存 identity・非表示時の先頭・左右の見開きを検査する。
+- `book_1053_smart_zip_saved_landing_waits_for_hydration_resume_fence`: r2。実 Smart root → source child → Ctrl+↓ → worker → ZIP 採用を通し、保存 worker を停止して新しい位置を未完了にする。古い位置 / 保存なしの両方で、hydration の要求保持と新しい保存位置への 1 回の open を検査する。
+
+修正前のコードの読みでは、1 本目の列挙済み Saved は期待 1 に対して 0、2 本目の各入口と 3 本目は期待 2 に対して 0、
+4 本目の非表示でない Saved は期待 2 に対して 0 となり落ちる。先頭指定・保存なし・末尾・非表示の例は維持を確かめる対照。
+修正前実行や変異試験の成功証拠ではない。統括 runner への nextest filter:
+
+```text
+test(/book_1053/)
+```
+
+既存の関連回帰を含める場合:
+
+```text
+test(/book_1053/) or test(/book_1040/) or test(/script_1040/) or test(/list_order_virtual/) or test(/boundary_advance_1023/) or test(/archive_inner_book_s2/)
+```
+
+マニュアル `settings.html#playback-resume` と `fullscreen.html` は移動時に続きからを選べる既存仕様を説明しており、
+今回の修正で偽になる説明はない。r4 で `settings.html#playback-resume` に、「移動」の設定が Ctrl+↑↓ 以外の入口
+(兄弟・一覧の表示順・末尾から次の本へ進む) にも効くことを 1 文足した。§1.1047 item 3 の独立窓の巻飛ばしは今回も対象外。
+
+#### r2: 独立レビュー P2 の確認と修正 (2026-12-12)
+
+統括がコミットした r1 `fafa76422` の独立 read-only レビューは REVISE。
+指摘は真: `smart_folder.rs:4169` の採用処理は hydration を開始し、`:5379` はその直後に
+再表示を呼ぶ。r1 の `app.rs:67674` は Last だけを hydration 継続へ渡し、Saved は
+`:67797` → `:46343` の捕捉に進む。`book_resume_position_for_key` の fence 未採用時の
+LegacyPath 分岐 (`r1 app.rs:69841`) は同期 DB を読むため、保存 worker に残る新しい記録を追い越す。
+そこで得た古い値 / None は Captured に固定され、後から来た正しい fence を使えない。
+r1 の「新しい同期 I/O を足さない」という記述はこの経路では成立していなかったため訂正した。
+
+修正は `app.rs:67677` の既存 hydration 配送の対象を、Last に加え ZIP/PDF の Saved に広げること。
+採用済みの `ProjectionRecipe::Book(Archive / Document)` で範囲を決め、普通の画像フォルダの
+即時経路は広げない。保存値の読取方法・新しい待機状態・retry は足さず、既存の
+`finish_main_list_after_hydration` (`app.rs:49932`) から同じ移動の再表示へ戻す。
+fence の採用 (`spread_shift_owner.rs:713`) より後に Saved を捕捉する。
+
+追加回帰は保存完了を待ってから移動する r1 の fixture と区別する。最初の古い値だけを確定し、
+既存 `BookResumeWriter::pause_for_test` で worker を止め、新位置 2 を記録してから実 Smart 移動を開始する。
+ZIP の列挙済み・hydration 未完了・fence 未採用の時点で、同じ hydration が Dfs を保持していることと
+未 open を検査する。worker 解放後には位置 2 のみを開く。
+`fafa76422` のコードの読みでは、Dfs 保持の assert が失敗し、後段の着地も 2 ではなく古い 0 となる。
+修正前実行・変異試験はしていない。追加回帰だけの nextest filter は
+`test(/book_1053_smart_zip_saved_landing_waits_for_hydration_resume_fence/)`、全 §1.1053 は上記と同じ。
+実装済み・統括のテストと独立レビュー待ち。cargo の build / check / test / nextest は未実行 (fmt のみ)、
+製品起動・担当による commit も未実施。まれな失敗は既定の割り切りのまま。
+
+#### r3: 回帰テストの型と fence 有効期間の修正 (2026-12-12)
+
+統括の r2 commit `f74c3b90b` への独立再レビューは REVISE (P1・P2)。
+前回の製品側 P2 は解消と判定された。今回の指摘は両方とも真で、製品コードは変更しない。
+
+- P1: `BookResumeWriter::record` の第 3 引数は `Option<ReadingMeterValue>`
+  (`book_resume_db.rs:934`)。identity は `record_identity` の第 4 引数 (`:938`) へ渡す。
+  回帰テストの新位置の記録を `record_identity(&book, 2, None, identity)` に修正した。
+- P2: hydration は継続を実行した後、`sidecar_restore.rs:3381` で
+  `finish_fenced_book_resume()` を呼び、fence を Unprepared に戻す
+  (`spread_shift_owner.rs:126`)。完了後に Some(2) を期待したテストは有効期間外の検査だった。
+  完了前の fence 未採用・hydration の要求保持の検査は残し、完了後の fence 検査を削除した。
+  完了後は着地 2 と open が `[2]` の 1 回だけであることを確認する。
+
+変更したテストは `book_1053_smart_zip_saved_landing_waits_for_hydration_resume_fence`。
+filter は r2 と同じ。実装済み・統括のテストと独立レビュー待ち。
+cargo の build / check / test / nextest は未実行 (fmt のみ)、製品起動・担当による commit も未実施。
+
+#### r4: master への取り込み (2026-12-13)
+
+利用者の決定で v6.2 に入れる。同じ課題の 2 つの実装 (どちらも Sol の ACCEPT 済み) のうち、製品コードの差分が小さい
+`agycmp/1053-b` を選んだ。基点 266eea04f の後の master 111d9d7dc (v6.1.0 と §1.1062 など 66 コミット) へ、
+`feat/book-nav-resume-1053` で取り込んだ (a8b40e883)。文字上の衝突は無い。§1.1062 は同じ移動の別の場所
+(detached の着地の分類、コレクションの外側移動の hydration を全画面の待ちに数える扱い) を変えたが、
+`reopen_fullscreen_after_folder_nav_load_for_mode` の変更とは文字上は重ならない。コレクションの外側移動の hydration は
+`MainListAfterHydration::CollectionNavigation` が持つので、今回 Saved にも広げた `Dfs` の配送 (`defer_main_list_action` は
+持ち主を上書きする) とぶつからないかを、統合後の独立レビューの重点にした (結果は下記)。
+
+文書: もう一方の実装のレビューで出た P3 (設計文書の説明が古い) を当てはめ、
+[フルスクリーン移動の一貫性](fullscreen-navigation-consistency.md) の Ctrl+↑↓ とスマートフォルダの行を、
+本は「移動」の値に従う形に直した。環境設定「履歴と復元」の説明 (`preferences/pages.rs` の `page_playback_resume`) は、
+移動の例に Ctrl+↑↓ と ↓↑・ホイールを挙げ、既定を「ZIP/PDF は移動 = 先頭から」としており、直した挙動と合うので変えない。
+
+残り (今回の対象外): Ctrl+G の検索結果の中の Ctrl+↑↓ (`global_search_ctrl_nav_fullscreen`) は、見つけた最初の
+画像を `open_fullscreen_from_fs_navigation` で直接開き、共通の着地を通らない。「続きから」でも先頭に着く。
+v6.0.0 からの挙動で、扱いは統括の判断待ち。
+
+テスト: 設計担当が共有 runner で、取り込み後の a8b40e883 に対し本体 lib の関連 nextest 316 件を流し、全件成功
+(filter は `book_1053|list_order_virtual_|book_1040_|boundary_advance_1023|manual_nav_wrap|section1675_inner_resume_|book_resume_meter|source_kind_open_418|collection_archive_dialog_1046|book_1047|1047_`)。
+lib 全件・実機の確認は未実施。
+
+独立レビュー (GPT-6.1 Sol / xhigh / read-only、新しい会話、`master...HEAD`): REVISE、P1・P2 なし。P3 は文書の 2 か所
+(`fullscreen-navigation-consistency.md` の Ctrl+↑↓ の注意書きと `keymap-spec.md` の Ctrl+PageUp/PageDown の行が先頭固定のままだった) で、直した。
+重点の判定: (1) hydration の持ち主の上書きは起きない。`CollectionNavigation` は `sidecar_restore.rs` で状態を `take()` した後に
+`owner.finish()` を呼ぶので、その再表示は消費中の持ち主を `Dfs` で上書きしない。`DirectMedia` / `RequiredFullscreen` は専用の
+完了経路を通る。(2) §1.1062・§1.1047 と意味の上でぶつかる所は無い。(3) Ctrl+G の結果の中の移動は ZIP にも着くので
+本へ移る経路ではあるが、一覧は検索ヒットの部分集合で、保存ページがヒットの外にある場合の扱いを別に決める必要があり、
+対象外として切り離すのは妥当。(4) 文書の説明は P3 を除きコードと合う。
+
 ## 5. 状態遷移
 
 列を書き換えるのは §3.3 の取得だけで、出来事ごとの保持・破棄の分岐は無い。使えるかどうかは §3.4 が毎回決める。
@@ -389,7 +538,8 @@ viewport から既存のナビゲーション dispatcher を通す。準備中�
 
 ### コードの前提と検証の限界
 
-- staged preflightで全ページを採用したZIP/PDFは、既存Fullscreenでも列挙pendingが残らず先頭へ再表示する。
+- 以下は 2026-10-26 の実装時の記録。位置復元の不整合は後続の §4.4 (§1.1053) で修正した。
+  staged preflightで全ページを採用したZIP/PDFは、当時の既存Fullscreenでも列挙pendingが残らず先頭へ再表示する。
   `book_nav_resume`を読むのは既存の列挙待ちDeferred経路。今回は両modeの同じ採用・再表示を共有し、
   既存Fullscreen自体の再開位置規則は変更しない。
 - Collection ownerは現行APIではCollection surfaceでのみ成立するため、Folder surfaceと同時の

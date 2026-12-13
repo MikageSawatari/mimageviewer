@@ -3445,6 +3445,40 @@ mod rar_boundary_tests {
         root
     }
 
+    #[test]
+    fn book_1053_boundary_wheel_restores_saved_rar_page() {
+        let (mut env, first, second) =
+            rar_boundary_subfolders_fixture(RarBoundaryBranchBook::DirectRar);
+        // Root pages, rather than chapters: this move must consume B's saved root position.
+        std::fs::copy(&first, &second).unwrap();
+        let app = &mut env.app;
+        app.settings.book_nav_resume = crate::settings::ResumeMode::Resume;
+        let writer = app.book_resume_writer.as_ref().unwrap();
+        assert!(writer.record(&second, 2, None));
+        let saved = writer
+            .read_position_after(
+                &crate::path_key::normalize(&second),
+                writer.watermarks().admitted,
+            )
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert!(saved.status.is_ok());
+        assert_eq!(saved.position.unwrap().page, 2);
+        let ctx = egui::Context::default();
+        assert_eq!(
+            app.load_folder_or_convert_archive_with_auto_fullscreen(first, false),
+            FolderOpenOutcome::Classifying,
+        );
+        rar_boundary_settle(app, &ctx);
+        rar_boundary_prepare_last(app, &ctx);
+        app.boundary_advance_rar_input_for_test(&ctx, "wheel");
+        rar_boundary_settle(app, &ctx);
+        assert_eq!(app.effective_folder().as_ref(), Some(&second));
+        assert_eq!(app.fullscreen_idx, Some(2));
+        assert_eq!(rar_boundary_landing(app).displayed, "page03.png");
+        rar_boundary_ready_page(app, &ctx, 2);
+    }
+
     fn section1047_favsearch_chain(kind: RarBoundaryBranchBook, queued: bool) {
         let (mut env, ctx, [first, second, third]) = section1041b_fixture(kind, false);
         let app = &mut env.app;

@@ -1,3 +1,4 @@
+use crate::video::gpu_renderer::OUTPUT_RING_SIZE;
 use crate::video::native_diagnostics::{
     DiagnosticClock, DiagnosticSample, DiagnosticSink, NativeDiagnostics,
 };
@@ -92,9 +93,47 @@ use self::surface_policy::{
 /// 2026-05-15 (Codex 助言): 旧 64 → 8 に縮小、SwitchSource ハンドラで `.clear()` も
 /// 追加。cap=64 は `OpenSharedResource1` の再呼び出しを減らすためだが、各エントリは
 /// D3D11 共有 texture を保持して adapter memory を圧迫していた (4K で 32 MB/枚)。
-/// 単一動画の通常再生では 1-3 個の slot が周回するのみで cap=8 で十分。動画切替
-/// (SwitchSource) ごとに clear して旧動画分のキャッシュを残さない。
-const SHARED_TEXTURE_CACHE_CAPACITY: usize = 8;
+/// §1.1075: 1 本の通常再生でも 12 slot 前後が周回する。cache が pool 上限より小さいと
+/// 周回のたびに追い出して毎 frame OpenSharedResource1 するため、上限を pool に揃える。
+/// 新 decoder の spawn → SwitchSource → render thread の clear の間に旧 cache が
+/// pool から退去した割り当てを保持すると、保持の上限は 4K BGRA で最大 約 256 MiB/core
+/// 増える。トレイ格納時の `GpuVideoDevice::release_idle_pools` も pool の未使用 slot だけを
+/// 退去し、この cache は消さないので、非表示中も最大で容量分の参照が残る。
+/// これらの有限の増加は設計担当が許容している (§1.1075 独立レビュー)。
+/// 動画切替 (SwitchSource) ごとに clear して旧動画分のキャッシュを残さない。
+const SHARED_TEXTURE_CACHE_CAPACITY: usize = OUTPUT_RING_SIZE;
+const _: () = assert!(SHARED_TEXTURE_CACHE_CAPACITY >= OUTPUT_RING_SIZE);
+
+/// 製品と GPU 診断で共用する共有 texture の LRU。先頭が最新、末尾が最古。
+/// HANDLE の再利用で別 texture を拾わないよう、世代もキーに含める。
+fn open_shared_texture_cached(
+    device: &ID3D11Device1,
+    cache: &mut Vec<((u64, u64), ID3D11Texture2D)>,
+    capacity: usize,
+    shared_handle: HANDLE,
+    shared_texture_gen: u64,
+) -> Result<(ID3D11Texture2D, bool), String> {
+    let cache_key = (shared_handle.0 as usize as u64, shared_texture_gen);
+    if let Some(pos) = cache.iter().position(|(key, _)| *key == cache_key) {
+        let texture = cache[pos].1.clone();
+        if pos != 0 {
+            let entry = cache.remove(pos);
+            cache.insert(0, entry);
+        }
+        return Ok((texture, true));
+    }
+
+    let texture: ID3D11Texture2D = unsafe {
+        device
+            .OpenSharedResource1(shared_handle)
+            .map_err(|e| format!("OpenSharedResource1 frame texture: {e:?}"))?
+    };
+    cache.insert(0, (cache_key, texture.clone()));
+    if cache.len() > capacity {
+        cache.pop();
+    }
+    Ok((texture, false))
+}
 
 const SEEK_STATUS_DELAY: Duration = Duration::from_millis(150);
 const SEEK_STATUS_MIN_VISIBLE: Duration = Duration::from_millis(300);
@@ -3848,9 +3887,274 @@ mod gpu_tests {
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT,
     };
+    use windows::Win32::Graphics::Dxgi::{
+        DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice,
+    };
 
     const SOURCE_WIDTH: u32 = 16;
     const SOURCE_HEIGHT: u32 = 8;
+    // §1.1075 より前の製品の値。容量変更後も毎 frame miss の再現対照として残す。
+    const PRE_1075_SHARED_TEXTURE_CACHE_CAPACITY: usize = 8;
+
+    struct DiagnosticSharedSlot {
+        texture: ID3D11Texture2D,
+        handle: HANDLE,
+        released_to_reader: Arc<AtomicBool>,
+    }
+
+    impl Drop for DiagnosticSharedSlot {
+        fn drop(&mut self) {
+            // 製品の pool と同じく、texture の COM 参照とは別に NT HANDLE を所有する。
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+
+    fn acquire_diagnostic_key(mutex: &IDXGIKeyedMutex, key: u64) {
+        // headless 診断なので実機の producer (0ms) / reader (10ms) より長く待つ。
+        // 成功扱いできるのは S_OK のみ。WAIT_TIMEOUT を取りこぼさない共通 helper を使う。
+        let result = crate::video::gpu_renderer::keyed_mutex::acquire_keyed_mutex(mutex, key, 1000);
+        if !crate::video::gpu_renderer::keyed_mutex::was_acquired(&result) {
+            panic!("shared texture diagnostic AcquireSync({key}): {result:?}");
+        }
+    }
+
+    fn diagnostic_memory_usage(adapter: &IDXGIAdapter3) -> (Option<u64>, Option<u64>) {
+        let dedicated = crate::gpu_info::query_current_process_gpu_process_memory_bytes()
+            .map(|memory| memory.dedicated_usage_bytes);
+        // global helper は最初の discrete adapter を選ぶため、ここでは device A が
+        // 実際に使う adapter を測る (UMA でも、別 adapter がある環境でも取り違えない)。
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        let local =
+            unsafe { adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }
+                .ok()
+                .map(|()| info.CurrentUsage);
+        (dedicated, local)
+    }
+
+    #[test]
+    fn shared_texture_cache_covers_output_pool_without_reopens() {
+        crate::test_gpu_group::assert_gpu_test_group();
+        let producer = crate::video::gpu_renderer::GpuVideoDevice::new()
+            .expect("cache regression producer device");
+        let slots: Vec<_> = (0..OUTPUT_RING_SIZE)
+            .map(|_| {
+                let (texture, handle) = producer
+                    .create_shared_output_for_test(16, 8)
+                    .expect("cache regression NT shared texture");
+                DiagnosticSharedSlot {
+                    texture,
+                    handle,
+                    released_to_reader: Arc::new(AtomicBool::new(false)),
+                }
+            })
+            .collect();
+        let (presenter, _context) =
+            create_present_d3d11_device().expect("cache regression presenter device");
+        let presenter: ID3D11Device1 = presenter.cast().expect("presenter Device1");
+        let mut cache = Vec::new();
+        let mut hits = 0;
+        let mut misses = 0;
+        // 開いて参照を保持するだけで、共有内容の読み書きや GPU command の発行はない。
+        // この cache 回帰には keyed mutex の取得も PDH の照会も必要ない。
+        for _ in 0..3 {
+            for (index, slot) in slots.iter().enumerate() {
+                let (_texture, cache_hit) = open_shared_texture_cached(
+                    &presenter,
+                    &mut cache,
+                    SHARED_TEXTURE_CACHE_CAPACITY,
+                    slot.handle,
+                    index as u64 + 1,
+                )
+                .expect("cache regression OpenSharedResource1");
+                if cache_hit {
+                    hits += 1;
+                } else {
+                    misses += 1;
+                }
+            }
+        }
+        assert_eq!(
+            misses, OUTPUT_RING_SIZE,
+            "only the first round may open textures"
+        );
+        assert_eq!(
+            hits,
+            2 * OUTPUT_RING_SIZE,
+            "later rounds must reuse every pool slot"
+        );
+    }
+
+    #[test]
+    fn shared_texture_lru_memory_diagnostic() {
+        crate::test_gpu_group::assert_gpu_test_group();
+        const SLOTS: usize = 12;
+        const FRAMES: usize = 300;
+        const WIDTH: u32 = 1920;
+        const HEIGHT: u32 = 1080;
+        const MIB: f64 = 1024.0 * 1024.0;
+
+        for capacity in [
+            PRE_1075_SHARED_TEXTURE_CACHE_CAPACITY,
+            SHARED_TEXTURE_CACHE_CAPACITY,
+        ] {
+            // 容量ごとに同じ条件の A/B を新規作成し、同一プロセス内の増分を比較する。
+            // HWND / swap chain は作らず、実共有テクスチャからの GPU copy を消費側とする。
+            let producer = crate::video::gpu_renderer::GpuVideoDevice::new()
+                .expect("diagnostic producer device A");
+            let producer1: ID3D11Device1 = producer.raw_device().cast().expect("producer Device1");
+            let dxgi: IDXGIDevice = producer.raw_device().cast().expect("producer DXGI device");
+            let adapter: IDXGIAdapter3 = unsafe { dxgi.GetAdapter() }
+                .expect("producer adapter")
+                .cast()
+                .expect("producer Adapter3");
+            let write_source = texture(
+                &producer1,
+                WIDTH,
+                HEIGHT,
+                D3D11_BIND_RENDER_TARGET.0 as u32,
+                false,
+            );
+            clear(
+                &producer1,
+                producer.raw_context(),
+                &write_source,
+                [0.1, 0.3, 0.6, 1.0],
+            );
+            let slots: Vec<_> = (0..SLOTS)
+                .map(|_| {
+                    let (texture, handle) = producer
+                        .create_shared_output_for_test(WIDTH, HEIGHT)
+                        .expect("diagnostic producer NT shared texture");
+                    DiagnosticSharedSlot {
+                        texture,
+                        handle,
+                        released_to_reader: Arc::new(AtomicBool::new(false)),
+                    }
+                })
+                .collect();
+            let (presenter, context) =
+                create_present_d3d11_device().expect("diagnostic presenter device B");
+            let presenter: ID3D11Device1 = presenter.cast().expect("presenter Device1");
+            let copy_target = texture(
+                &presenter,
+                WIDTH,
+                HEIGHT,
+                D3D11_BIND_RENDER_TARGET.0 as u32,
+                false,
+            );
+            let mut cache = Vec::new();
+            let mut hits = 0;
+            let mut misses = 0;
+            unsafe {
+                producer.raw_context().Flush();
+                context.Flush();
+            }
+            // device / 固定 texture の作成分が PDH に反映されるのを待ってから baseline。
+            // 次の容量の baseline には前ケースの残留値も含め、絶対値で判定しない。
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let before = diagnostic_memory_usage(&adapter);
+            eprintln!(
+                "shared texture LRU N={SLOTS} C={capacity} frames={FRAMES}: before PDH dedicated bytes={:?}, DXGI local current bytes={:?}",
+                before.0, before.1
+            );
+
+            for frame in 0..FRAMES {
+                let index = frame % SLOTS;
+                let slot = &slots[index];
+                let writer: IDXGIKeyedMutex = slot.texture.cast().expect("producer keyed mutex");
+                if slot.released_to_reader.load(Ordering::Acquire) {
+                    // GpuVideoDevice::recover_shared_output_keyed_mutex と同じ回収順。
+                    acquire_diagnostic_key(&writer, 1);
+                    unsafe { writer.ReleaseSync(0).expect("recover writer key 0") };
+                    slot.released_to_reader.store(false, Ordering::Release);
+                }
+                acquire_diagnostic_key(&writer, 0);
+                unsafe {
+                    producer
+                        .raw_context()
+                        .CopyResource(&slot.texture, &write_source);
+                    writer
+                        .ReleaseSync(1)
+                        .expect("producer release reader key 1");
+                    producer.raw_context().Flush();
+                }
+                slot.released_to_reader.store(true, Ordering::Release);
+
+                let (source, cache_hit) = open_shared_texture_cached(
+                    &presenter,
+                    &mut cache,
+                    capacity,
+                    slot.handle,
+                    index as u64 + 1,
+                )
+                .expect("diagnostic OpenSharedResource1");
+                if cache_hit {
+                    hits += 1;
+                } else {
+                    misses += 1;
+                }
+                let reader: IDXGIKeyedMutex = source.cast().expect("presenter keyed mutex");
+                acquire_diagnostic_key(&reader, 1);
+                let guard = KeyedMutexReadGuard {
+                    mutex: reader,
+                    released_to_reader: Some(Arc::clone(&slot.released_to_reader)),
+                    armed: true,
+                };
+                unsafe { context.CopyResource(&copy_target, &source) };
+                // 実 presenter と同じ guard で key=1 を返す。ここで 0 を返すと、
+                // producer による reader key の回収を通らず、製品経路の再現にならない。
+                guard
+                    .release_to_reader()
+                    .expect("presenter release reader key 1");
+                unsafe { context.Flush() };
+            }
+
+            let mut after = diagnostic_memory_usage(&adapter);
+            let mut maximum = after;
+            // 更新遅れを考慮して約 3 秒間再測定。cache / slots / devices は保持したまま。
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(250));
+                after = diagnostic_memory_usage(&adapter);
+                maximum.0 = maximum.0.max(after.0);
+                maximum.1 = maximum.1.max(after.1);
+            }
+            eprintln!(
+                "shared texture LRU N={SLOTS} C={capacity}: hits={hits}, misses={misses}, cache_len={}",
+                cache.len()
+            );
+            eprintln!(
+                "shared texture LRU C={capacity}: PDH dedicated bytes: before={:?}, after={:?}, maximum={:?}, maximum increase MiB={:?}",
+                before.0,
+                after.0,
+                maximum.0,
+                before
+                    .0
+                    .zip(maximum.0)
+                    .map(|(a, b)| (b as f64 - a as f64) / MIB)
+            );
+            eprintln!(
+                "shared texture LRU C={capacity}: DXGI local current bytes: before={:?}, after={:?}, maximum={:?}, maximum increase MiB={:?}",
+                before.1,
+                after.1,
+                maximum.1,
+                before
+                    .1
+                    .zip(maximum.1)
+                    .map(|(a, b)| (b as f64 - a as f64) / MIB)
+            );
+            if before.0.is_none() || maximum.0.is_none() {
+                eprintln!("shared texture LRU C={capacity}: PDH unavailable; no memory verdict");
+            }
+            if before.1.is_none() || maximum.1.is_none() {
+                eprintln!("shared texture LRU C={capacity}: DXGI local current unavailable");
+            }
+            // accounting は driver ごとに異なる。旧容量と製品容量の比較を記録し、合否には使わない。
+        }
+    }
 
     fn texture(
         device: &ID3D11Device1,
@@ -9924,32 +10228,13 @@ impl NativeRenderCore {
         shared_handle: HANDLE,
         shared_texture_gen: u64,
     ) -> Result<(ID3D11Texture2D, bool), String> {
-        let handle_key = shared_handle.0 as usize as u64;
-        let cache_key = (handle_key, shared_texture_gen);
-        if let Some(pos) = self
-            .shared_texture_cache
-            .iter()
-            .position(|(cached_key, _)| *cached_key == cache_key)
-        {
-            let texture = self.shared_texture_cache[pos].1.clone();
-            if pos != 0 {
-                let entry = self.shared_texture_cache.remove(pos);
-                self.shared_texture_cache.insert(0, entry);
-            }
-            return Ok((texture, true));
-        }
-
-        let texture: ID3D11Texture2D = unsafe {
-            self.d3d_device1
-                .OpenSharedResource1(shared_handle)
-                .map_err(|e| format!("OpenSharedResource1 frame texture: {e:?}"))?
-        };
-        self.shared_texture_cache
-            .insert(0, (cache_key, texture.clone()));
-        if self.shared_texture_cache.len() > SHARED_TEXTURE_CACHE_CAPACITY {
-            self.shared_texture_cache.pop();
-        }
-        Ok((texture, false))
+        open_shared_texture_cached(
+            &self.d3d_device1,
+            &mut self.shared_texture_cache,
+            SHARED_TEXTURE_CACHE_CAPACITY,
+            shared_handle,
+            shared_texture_gen,
+        )
     }
 
     /// `present_with_surface_swap` の `Commit` 直後に呼ぶ。content + transform の Commit が

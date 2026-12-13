@@ -19830,7 +19830,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                 }
                                                 self.address_has_focus = false;
                                                 input_response = Some(response);
-                                                if let Some(index) = crate::ui_history_field::show_button(
+                                                let history_action = crate::ui_history_field::show_button(
                                                     ui, address_id, &history_entries,
                                                     crate::ui_history_field::HistoryFieldOptions {
                                                         visible: history,
@@ -19841,8 +19841,19 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                         tooltip: "最近開いたフォルダ",
                                                         focus_pending: false,
                                                     },
-                                                ) && let Some(path) = history_paths.get(index).and_then(|path| resolve_folder_bar_nav_path(path)) {
-                                                    result = Some(AddressBarNav::RecentFolder(path));
+                                                );
+                                                match history_action {
+                                                    crate::ui_history_field::HistoryFieldAction::Pick(index) => {
+                                                        if let Some(path) = history_paths.get(index).and_then(|path| resolve_folder_bar_nav_path(path)) {
+                                                            result = Some(AddressBarNav::RecentFolder(path));
+                                                        }
+                                                    }
+                                                    crate::ui_history_field::HistoryFieldAction::Delete(index) => {
+                                                        if let Some(path) = history_paths.get(index) {
+                                                            self.remove_recent_folder_entry(path);
+                                                        }
+                                                    }
+                                                    _ => {}
                                                 }
                                                 return;
                                             }
@@ -19873,7 +19884,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                     ctx.cumulative_pass_nr(),
                                                 );
                                             }
-                                            let picked = field.picked;
+                                            let picked = match field.action {
+                                                crate::ui_history_field::HistoryFieldAction::Pick(index) => Some(index),
+                                                crate::ui_history_field::HistoryFieldAction::Delete(index) => {
+                                                    if let Some(path) = history_paths.get(index) {
+                                                        self.remove_recent_folder_entry(path);
+                                                    }
+                                                    None
+                                                }
+                                                _ => None,
+                                            };
+                                            let deleted = matches!(
+                                                field.action,
+                                                crate::ui_history_field::HistoryFieldAction::Delete(
+                                                    _
+                                                )
+                                            );
                                             let mut output = field.text;
                                             if !is_snap_active {
                                                 crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, &mut self.address);
@@ -19898,8 +19924,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                             );
                                             self.address_has_focus = resp.has_focus();
                                             if picked.is_none()
+                                                && !deleted
                                                 && !is_snap_active
-                                                && (field.submit_requested
+                                                && (matches!(field.action, crate::ui_history_field::HistoryFieldAction::Submit)
                                                     || resp.lost_focus() && enter_pressed)
                                             {
                                                 self.address_breadcrumb_edit = None;
@@ -20127,12 +20154,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 }
                 let mut output = history_output.text;
                 crate::search_request::apply_select_all(ui.ctx(), &self.search_query, focus_requested, &mut output);
-                let _menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
+                let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                     ui,
                     &mut output,
                     &mut self.search_query,
                 );
-                let picked = history_output.picked;
+                let picked = match history_output.action {
+                    crate::ui_history_field::HistoryFieldAction::Pick(index) => Some(index),
+                    crate::ui_history_field::HistoryFieldAction::Delete(index) => {
+                        if let Some(query) = self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Local).get(index).cloned() {
+                            self.remove_search_input_history_entry(crate::ui_pinned_search::PinnedSearchKind::Local, &query);
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                let deleted = matches!(history_output.action, crate::ui_history_field::HistoryFieldAction::Delete(_));
                 if let Some(index) = picked {
                     if let Some(query) = self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Local).get(index).cloned() {
                         self.search_query = query;
@@ -20141,10 +20178,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let response = output.response;
 
                 // フォーカス状態を追跡
+                if response.changed() || menu_changed {
+                    self.release_search_history_departure_hold(crate::ui_pinned_search::PinnedSearchKind::Local);
+                }
                 self.search_has_focus = response.has_focus();
 
                 // Enter で検索実行 (IME 変換確定の Enter は除外)
-                if !history_output.clear_interacting && (picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed)) {
+                if !deleted && !history_output.clear_interacting && (picked.is_some() || matches!(history_output.action, crate::ui_history_field::HistoryFieldAction::Submit) || (response.lost_focus() && enter_pressed)) {
                     self.submit_search_input(ctx, crate::ui_pinned_search::PinnedSearchKind::Local, response.id);
                 }
 
@@ -20338,7 +20378,29 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         &mut output,
                         &mut self.favsearch.query,
                     );
-                    let picked = history_output.picked;
+                    let picked = match history_output.action {
+                        crate::ui_history_field::HistoryFieldAction::Pick(index) => Some(index),
+                        crate::ui_history_field::HistoryFieldAction::Delete(index) => {
+                            if let Some(query) = self
+                                .settings
+                                .search_input_history
+                                .entries(crate::ui_pinned_search::PinnedSearchKind::Container)
+                                .get(index)
+                                .cloned()
+                            {
+                                self.remove_search_input_history_entry(
+                                    crate::ui_pinned_search::PinnedSearchKind::Container,
+                                    &query,
+                                );
+                            }
+                            None
+                        }
+                        _ => None,
+                    };
+                    let deleted = matches!(
+                        history_output.action,
+                        crate::ui_history_field::HistoryFieldAction::Delete(_)
+                    );
                     if let Some(index) = picked {
                         if let Some(query) = self
                             .settings
@@ -20355,12 +20417,19 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.favsearch.has_focus = response.has_focus();
 
                     if response.changed() || menu_changed {
+                        self.release_search_history_departure_hold(
+                            crate::ui_pinned_search::PinnedSearchKind::Container,
+                        );
                         self.favsearch_input_edited(ctx);
                     }
                     // Enter で確定的に再実行 (IME 変換確定の Enter は除外)
-                    if !history_output.clear_interacting
+                    if !deleted
+                        && !history_output.clear_interacting
                         && (picked.is_some()
-                            || history_output.submit_requested
+                            || matches!(
+                                history_output.action,
+                                crate::ui_history_field::HistoryFieldAction::Submit
+                            )
                             || (response.lost_focus() && enter_pressed))
                     {
                         submit_requested = true;

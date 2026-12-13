@@ -2871,7 +2871,7 @@ mod tests {
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| draw_menu_fixture(ui, fixture),
                             );
-                            let picked = crate::ui_history_field::show_button(
+                            let history_action = crate::ui_history_field::show_button(
                                 ui,
                                 egui::Id::unique("folder_address_input"),
                                 &entries,
@@ -2880,7 +2880,9 @@ mod tests {
                                     ..Default::default()
                                 },
                             );
-                            if let Some(row) = picked {
+                            if let crate::ui_history_field::HistoryFieldAction::Pick(row) =
+                                history_action
+                            {
                                 ui.ctx().data_mut(|data| {
                                     data.insert_temp(
                                         egui::Id::unique("wheel_test_history_pick"),

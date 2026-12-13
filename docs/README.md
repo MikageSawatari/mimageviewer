@@ -22,6 +22,7 @@
 | [metadata-panel-spread-target-plan.md](metadata-panel-spread-target-plan.md) | §1.712 情報タブの左右ページ選択。編集／読書位置から独立したcontext所有、全ページ情報の対象、末尾補助表紙と初期化規則、検証 |
 | [list-order-book-navigation-plan.md](list-order-book-navigation-plan.md) | §1.444 一覧の表示順で前後の本へ移る操作。凍結列の context 所有・都度位置解決・既存 fullscreen 採用経路・検証記録 |
 | [search-result-navigation-682-688-plan.md](search-result-navigation-682-688-plan.md) | §1.682 Everything の一覧順移動と §1.688 検索中の明示移動。追補 §12 の本・コレクション・フォルダを開く全入口、成功時だけの検索終了・失敗/取消保持、入口監査と検証記録 |
+| [search-filter-behavior-overview.md](search-filter-behavior-overview.md) | §1.1080 の土台。Ctrl+F/S/G/T・Everything・絞り込みバー・★フィルタ・内容の区分について、結果から本・フォルダへ入った後の条件・移動・戻りの今の挙動 (2026-12-13 のコード読み) と、そろっていない点・決めること |
 | [section445-stepped-slider-input.md](section445-stepped-slider-input.md) | §1.445、GPUメモリ上限などの手入力。eguiの編集状態とstep丸めの原因、共通修正、兄弟欄とheadless回帰・検証記録 |
 | [section443-font-color-fix.md](section443-font-color-fix.md) | §1.443、単色 EBDT 字形のカラー誤判定。epaint 0.37 の vendor 差分、実フォント・mesh 回帰と検証記録 |
 | [gpu-init-fallback-plan.md](gpu-init-fallback-plan.md) | §1.448 GPU 初期化と§12の§1.429 surface設定失敗。`--gpu-backend`、DX12 の FXC 固定、初回 device 作成だけの DX12 → Vulkan 有限選択、試行別診断と起動中だけの Error 保存。報告環境の原因や改善は未確認 |
@@ -150,6 +151,7 @@
 | [local-adjust-testing.md](local-adjust-testing.md) | 部分補正レイヤーの回帰テスト、合成順、キャッシュ無効化を検証するとき |
 | [search-architecture.md](search-architecture.md) | 検索 / インデクサ / タグを触るとき。**Ctrl+S/F/G/R の経路、Everythingの共通Search ownership、インデクサパイプライン + DB 責任分離** |
 | [search-input-history-plan.md](search-input-history-plan.md) | §1.756 検索欄の入力履歴。4 種類各 20 件、確定・実行済み語での離脱、設定の保存・オフと全件消去、フォルダバーと共有する▼・IME-safe な固定キー、ログ・Remote・MCP の非公開境界。実装中 |
+| [history-row-delete-plan.md](history-row-delete-plan.md) | §1.1074 入力欄の履歴 (フォルダバー・検索欄) を各行の × で 1 件ずつ消す。部品は消す行を返すだけで持ち主 (A/B のフォルダ履歴・検索の入力履歴) が値で消す。Shift+Delete の扱い。設計案 |
 | [search-consistency-1032-1033-plan.md](search-consistency-1032-1033-plan.md) | §1.1032・§1.1033 検索の入力・確定・開閉をそろえる方針案。Ctrl+F/S/G/T/R の今の動きの比較表、開始時点 (入力ごと/止まってから/Enter) をそろえる案 A〜C、入力を消すボタン・再押下の規則、§1.1028 後の worker で作る入力候補と部分一致。利用者の判断待ち・未実装 |
 | [search-from-item-plan.md](search-from-item-plan.md) | §1.690「名前で検索」。M1〜M8 が一覧1項目から既存3検索欄へ名前を入れる仕様・名前規則・受付・Enterまで待機する所有設計。付録Aは後の拡張案 |
 | [name-part-1000-plan.md](name-part-1000-plan.md) | §1.1000「名前の一部を使う…」。読み取り専用の名前の全文選択・任意範囲・語ボタン、既存3検索欄への入力だけの受け渡し、コピー、既存タグダイアログで利用者が確定する単一対象の受け渡し。対象制限・モーダルと選択の所有・既定未割り当ての GridUseNamePart |
