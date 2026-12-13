@@ -4160,7 +4160,8 @@ mod gpu_tests {
     //
     // 製品コードは変えない。各条件は別の #[test] なので、nextest では別プロセスになり、
     // PDH (プロセス別 dedicated) の baseline が前の条件に汚されない。合否は付けず記録だけ。
-    // 流し方: `cargo nextest run -p mimageviewer --lib --no-capture -j 1
+    // 1 条件で PDH を約 2.4 GB 動かす記録用なので、全件・test-full では流さない (#[ignore])。
+    // 流し方: `cargo nextest run -p mimageviewer --lib --no-capture --run-ignored only
     //   -E 'test(/shared_open_accounting_/)'` (run-heavy の -Gpu 経由)。
 
     /// 診断 1 条件の組み立て。各フラグは 1 つの要因だけを切り替える。
@@ -4559,6 +4560,7 @@ mod gpu_tests {
         ($($test:ident => $plan:expr;)*) => {
             $(
                 #[test]
+                #[ignore = "§1.1075 診断: --run-ignored で流す"]
                 fn $test() {
                     run_shared_open_accounting($plan);
                 }

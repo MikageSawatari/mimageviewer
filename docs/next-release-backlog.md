@@ -60,7 +60,7 @@
     - タスクトレイへの格納時。`release_idle_pools` は pool の未使用 slot を退去するが、presenter の cache は消さないので、非表示や一時停止の間も参照が残る (独立レビューの指摘)。
   - 残る別件: 新しい slot を開くたびに 1 回は PDH が増える (1080p の動画を開くたびに約 100 MiB)。動画をまたいだ開き直しを減らす構造 (cache を slot の寿命に対応させる) は今回の範囲外。
   - **残る別件の診断 (v6.3 向け、2026-12-13〜14)**: agy の第 3 の意見 (候補 1 = 同じプロセスで NT 共有を開くたびに PDH に 1 枚分が足される、候補 2 = keyed mutex を key=1 のまま捨てた残り) を、GPU テスト `shared_open_accounting_*` (`render_core.rs` の `gpu_tests`、製品コードは変えていない) で切り分けた。
-    - 測った人と条件: 設計担当 (ClaudeCode) がメイン PC (RTX 4090、ドライバ 32.0.16.2147) で、run-heavy の `-Gpu` を使って流した。1080p の BGRA (1 枚 約 7.9 MiB) を 300 回。条件ごとに別プロセスで測った。値は PDH のプロセス別 dedicated と、DXGI のプロセス別 local の増分。流し方は `cargo nextest run -p mimageviewer --lib --no-capture -E 'test(/shared_open_accounting_/)'`。
+    - 測った人と条件: 設計担当 (ClaudeCode) がメイン PC (RTX 4090、ドライバ 32.0.16.2147) で、run-heavy の `-Gpu` を使って流した。1080p の BGRA (1 枚 約 7.9 MiB) を 300 回。条件ごとに別プロセスで測った。値は PDH のプロセス別 dedicated と、DXGI のプロセス別 local の増分。流し方は `cargo nextest run -p mimageviewer --lib --no-capture --run-ignored only -E 'test(/shared_open_accounting_/)'`。合否の無い記録用で、1 条件で PDH を約 2.4 GB 動かすので、`#[ignore]` にして全件・test-full では流さない。
     - 開くだけでは増えない: 開くだけを 300 回しても、増分は 0 だった。NT 共有の 12 枚を順に開く場合 (a)、同じ 1 枚を開き直す場合 (b)、毎回新しい slot を作る場合 (b)、旧来の `MISC_SHARED`・`MISC_SHARED_KEYEDMUTEX` + `OpenSharedResource` (c) のどれでも同じ。keyed mutex を受け渡すだけ (copy なし) でも 0。
     - 増える条件: GPU が書いた (中身のある) 共有 texture を開き直すと、1 回につき 1 枚分 PDH が増える。同じ 1 枚を 300 回開き直すと約 +2.4 GB で、開いた texture・両方の device を捨てても約 +2.35 GB が残った。一方 DXGI は捨てると 0 に戻った。
       - 書いたのが producer の copy だけ (presenter は開いて key を受け渡すだけ) でも、presenter の copy だけでも、同じように増えた。
