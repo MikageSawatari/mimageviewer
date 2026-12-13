@@ -1247,4 +1247,177 @@ mod tests {
             dxgi()
         );
     }
+
+    /// §1.1079 v5 probe: sequential (playback-like) decode cost for an
+    /// in-cell muted preview. Decodes the first `MIV_HOVER_PLAY_SECS` media
+    /// seconds as fast as possible, scaling frames to 320x180 RGBA at most
+    /// 30 per media second, and reports the real-time factor and CPU seconds
+    /// per media second. `MIV_HOVER_PLAY_MODES` = comma list of sw1,sw2,sw4,hw.
+    #[test]
+    #[ignore]
+    fn grid_hover_playback_probe() {
+        use ffmpeg::format::Pixel;
+        use ffmpeg::software::scaling::{Context as ScaleContext, Flags as ScaleFlags};
+        use ffmpeg::util::frame::video::Video;
+        use ffmpeg_the_third as ffmpeg;
+
+        fn cpu_secs() -> f64 {
+            use windows::Win32::Foundation::FILETIME;
+            use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+            let (mut c, mut e, mut k, mut u) = (
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+            );
+            unsafe {
+                GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).unwrap();
+            }
+            let t =
+                |f: FILETIME| ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime));
+            (t(k) + t(u)) as f64 / 10_000_000.0
+        }
+
+        let Ok(dir) = std::env::var("MIV_HOVER_PROBE_DIR") else {
+            eprintln!("MIV_HOVER_PROBE_DIR not set");
+            return;
+        };
+        let play_secs: f64 = std::env::var("MIV_HOVER_PLAY_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8.0);
+        let modes = std::env::var("MIV_HOVER_PLAY_MODES").unwrap_or_else(|_| "sw1,sw2,sw4".into());
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file())
+            .collect();
+        paths.sort();
+        ffmpeg::init().unwrap();
+        for mode in modes.split(',') {
+            for path in &paths {
+                let name = path.file_name().unwrap().to_string_lossy().to_string();
+                let cpu0 = cpu_secs();
+                let t0 = std::time::Instant::now();
+                let mut input = ffmpeg::format::input(path).unwrap();
+                let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+                let stream_idx = stream.index();
+                let tb = stream.time_base();
+                let tb = tb.numerator() as f64 / tb.denominator() as f64;
+                let params =
+                    crate::video::decoder::clone_codec_parameters(&stream.parameters()).unwrap();
+                let codec_id = params.id();
+                let mut aux = None;
+                let mut sw = None;
+                if mode == "hw" {
+                    aux = Some(
+                        crate::video::decoder::open_aux_video_decoder_with_fallback(
+                            &params,
+                            codec_id,
+                            true,
+                            "hover-play-probe",
+                        )
+                        .unwrap(),
+                    );
+                } else {
+                    let n: usize = mode.trim_start_matches("sw").parse().unwrap();
+                    let mut ctx = ffmpeg::codec::context::Context::from_parameters(params).unwrap();
+                    ctx.set_threading(ffmpeg::codec::threading::Config {
+                        kind: ffmpeg::codec::threading::Type::Frame,
+                        count: n,
+                        ..Default::default()
+                    });
+                    sw = Some(ctx.decoder().video().unwrap());
+                }
+                let path_label = match &aux {
+                    Some(a) if a.hw_decode_active() => "hw_d3d11va",
+                    Some(_) => "sw_fallback",
+                    None => "sw",
+                };
+                let mut scaler: Option<(Pixel, ScaleContext)> = None;
+                let mut first_ms = f64::NAN;
+                let mut decoded = 0usize;
+                let mut scaled = 0usize;
+                let mut last_scaled_pts = f64::NEG_INFINITY;
+                let mut last_pts = 0.0f64;
+                let mut done = false;
+                let mut eof_sent = false;
+                let mut packets = input.packets();
+                while !done {
+                    let dec = match (&mut aux, &mut sw) {
+                        (Some(a), _) => a.decoder_mut(),
+                        (None, Some(d)) => d,
+                        _ => unreachable!(),
+                    };
+                    match packets.next() {
+                        Some(Ok((st, packet))) => {
+                            if st.index() != stream_idx {
+                                continue;
+                            }
+                            let _ = dec.send_packet(&packet);
+                        }
+                        _ => {
+                            if eof_sent {
+                                break;
+                            }
+                            let _ = dec.send_eof();
+                            eof_sent = true;
+                        }
+                    }
+                    let mut frame = Video::empty();
+                    while dec.receive_frame(&mut frame).is_ok() {
+                        decoded += 1;
+                        let pts = crate::video::decoder::video_frame_timestamp(&frame)
+                            .map(|p| p as f64 * tb)
+                            .unwrap_or(last_pts);
+                        last_pts = pts;
+                        if pts - last_scaled_pts >= 1.0 / 30.0 - 1e-6 {
+                            last_scaled_pts = pts;
+                            let mut holder = None;
+                            let f = crate::video::swscale_helpers::prepare_frame_for_swscale(
+                                &frame,
+                                &mut holder,
+                            )
+                            .unwrap();
+                            let fmt = f.format();
+                            if scaler.as_ref().map(|s| s.0) != Some(fmt) {
+                                scaler = Some((
+                                    fmt,
+                                    ScaleContext::get(
+                                        fmt,
+                                        f.width(),
+                                        f.height(),
+                                        Pixel::RGBA,
+                                        THUMB_W,
+                                        THUMB_H,
+                                        ScaleFlags::BILINEAR,
+                                    )
+                                    .unwrap(),
+                                ));
+                            }
+                            let mut rgba = Video::empty();
+                            scaler.as_mut().unwrap().1.run(f, &mut rgba).unwrap();
+                            scaled += 1;
+                            if scaled == 1 {
+                                first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                            }
+                        }
+                        if pts >= play_secs {
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                drop(packets);
+                let wall = t0.elapsed().as_secs_f64();
+                let cpu = cpu_secs() - cpu0;
+                let media = last_pts.max(1e-3);
+                eprintln!(
+                    "PLAYPROBE mode={mode} {name} path={path_label} first_ms={first_ms:.1} media_s={media:.2} decoded={decoded} scaled={scaled} wall_s={wall:.3} realtime_x={:.2} cpu_s={cpu:.3} cpu_per_media_s={:.3}",
+                    media / wall,
+                    cpu / media,
+                );
+            }
+        }
+    }
 }

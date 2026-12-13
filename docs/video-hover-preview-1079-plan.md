@@ -1,403 +1,576 @@
-# 一覧で動画のサムネイルにマウスを乗せて中身を見る (§1.1079) 設計
+# 一覧で動画のサムネイルにマウスを乗せると、音声なしで再生する (§1.1079) 設計
 
-状態: 設計案 第 4.1 版 (2026-12-14、設計担当 ClaudeCode Opus 5.5)。独立レビュー 1〜3 回目 (Sol / xhigh、1〜3 回目は REVISE、4 回目は ACCEPT WITH CHANGES) の指摘を反映 (§14)。
-利用者の判断待ちの点は §12。実装は後で Codex GPT-6.1 Sol / high。
+状態: 設計案 第 5 版 (2026-12-14、設計担当 ClaudeCode Opus 5.5)。利用者の判断 (12-14 朝、統括経由) で方式を替えた。
+第 1〜4 版 (マウスの位置でコマを選ぶ方式) の要約と計測は付録 A、そのレビューの記録は §15。第 4 版の全文は `0e4ec33cd`。
+利用者の判断待ちの点は §12。実装は v6.2 の公開の後、Codex GPT-6.1 Sol / high。
 正本の要望は [next-release-backlog.md §1.1079](next-release-backlog.md)。
 本書のコードに関する記述は master `a4f32e914` のコード読みによる (製品は起動していない)。
-時間・GPU メモリの数字は、設計担当が試作テスト (§10) で測ったもの。製品は起動せず、テストの中でデコーダだけを動かした。
+時間・CPU の数字は、設計担当が試作テスト (§10) で測ったもの。製品は起動せず、テストの中でデコーダだけを動かした。
+
+## 0. 利用者の判断 (12-14 朝、統括経由)
+
+利用者の言葉: 「コマをだすというよりは、動画を音声無しで再生するイメージでした。逆にマウス位置で動画の場所を
+移動する機能の方はなくてもよいかもしれません。mIV Remoteはなし、mIV前面にないときはプレビューしないでOKです。
+デフォルトはONにして、設定でOFFにできるようにしたいです」
+
+- 主な機能は、マウスを止めた動画のセルの中での**音声なしの再生**。
+- マウスの位置でコマを選ぶ方式は「なくてもよい」。最初の版では外す (§2.2、§12 の 2)。
+- 既定は **ON**、設定で OFF にできる。既定が ON なので、通常の一覧の操作を重くしないこと (§6) を確かめる。
+- Remote には入れない。mIV が前面にないときはプレビューしない。
 
 ## 1. 何を作るか
 
-一覧 (サムネイル表示) の動画のセルにマウスを置いて少し止めると、セルの画像が、マウスの左右の位置に当たる
-時刻のコマに替わる。セルの画像の幅を 16 の区間に分け、左の区間ほど先頭寄り、右の区間ほど終わり寄りの
-コマを出す (§3.1)。マウスを左右に動かすと、区間が替わるたびにコマが替わる。セルから外れると元のサムネイルに戻る。
-ホバー中は、前回の位置のメーターの場所に、いまのマウスの位置を示す線を出す (§4.4)。
+一覧 (サムネイル表示) の動画のセルにマウスを置いて少し止めると (300 ms、§4.3)、セルの画像の所で、その動画が
+**音声なしで**先頭から再生される。終わりまで行くと先頭に戻って繰り返す。セルから外れると、すぐに止まって元の
+サムネイルに戻る。再生中は、コマの画像の上端に、いまの再生位置を示す細い線を出す (§4.8)。
 
 - 対象: メインの窓 (ROOT) の一覧の、サムネイル表示 (`GridViewMode::Thumbnail`) の `GridItem::Video` のセルだけ。
   本棚・コレクション・検索結果・閲覧履歴なども同じ `render_grid_at` で描くので、同じく効く。
-- 対象外: 詳細表示 (`GridViewMode::Details`、プレビュー列のホバーは既存の別機能)、全画面のタイル・ストリップ
-  (既存)、detached viewer (リワーク中で凍結。detached の述語・mount・viewport 管理には触らない)、Remote (§9)。
-- クリック・ダブルクリック・右クリック・ドラッグは今までどおり。ホバー中の位置から再生を始める機能は付けない (§7)。
+- 対象外: 詳細表示 (`GridViewMode::Details`、プレビュー列のホバーは既存の別機能)、全画面のタイル・ストリップ (既存)、
+  detached viewer (リワーク中で凍結。detached の述語・mount・viewport 管理には触らない)、Remote (§9)。
+- クリック・ダブルクリック・右クリック・ドラッグは今までどおり。ボタンを押した時点でプレビューは止まる (§4.2)。
+  プレビューの位置から全画面の再生を始める機能は付けない (クリックの意味を状態で変えないため)。
+- 音声の stream は開かない。音量・音声の設定・音声の出力に触れない。
 - マウスカーソルの形は変えない。
 
-## 2. 方式: (1) 位置に当てたコマ を採る
+## 2. 方式
 
-バックログの 2 案のうち (1) を採る。(2) セルの中で無音で再生する案は採らない。
+### 2.1 既存の再生 (native presenter) は使わず、セル専用の軽い経路にする
 
-| | (1) 位置のコマ | (2) セル内で無音再生 |
+[動画の設計](video-architecture.md) の「採用アーキテクチャ」は、ローカル画面へ出す動画の再生を native presenter
+(独立した Win32 HWND + 自前の D3D11 swap chain + DirectComposition) に限っている。一覧のプレビューはこれを使わない。
+
+| | native presenter を使い回す | セル専用の軽い経路 (採る) |
 | --- | --- | --- |
-| デコード | 区間が替わったときに 1 枚。読み口はシークバーのプレビューと同じ (§3) | 毎秒 24〜60 枚を続けて |
-| GPU への送り込み | 区間が替わったときに 1 枚 (1 フレームに最大 1 枚) | 毎フレーム 1 枚が続く |
-| 状態 | 対象のセルと、いま出しているコマだけ | 再生・一時停止・終端・ループ・時計・音声の無効化 |
-| 本編の再生系との関係 | 補助デコーダだけ。本編の `VideoPlayer`・presenter・共有テクスチャを使わない | 共有テクスチャで滑らかに出すなら presenter の経路が要り、§1.1075 の数え方の問題と同じ所を通る |
-| 利用者が得るもの | 中身を素早く探せる (競合と同じ) | 雰囲気が分かる |
+| 画面への出し方 | egui の一覧の上に別の HWND を重ねる。一覧のスクロールの clip・メニュー・ツールチップ・ダイアログとの重なり順を、HWND の位置と可視で合わせ続ける必要がある | egui のテクスチャ 1 枚をセルの中に描く。clip・重なり順は egui がそのまま扱う |
+| 持ち主 | presenter は全画面・detached (凍結中)・動画→音声モードの placement の持ち主と、HUD・音声の時計 (`AvClock`) を持つ。一覧のプレビューを placement として足すと、所有の境界が全画面の再生と絡む | 一覧のプレビューの持ち主 (§4) が 1 本の thread を持つだけ。本編の `VideoPlayer`・presenter・音声には触れない |
+| GPU | 動画ごとに D3D11 の device・復号面・共有テクスチャ。§1.1075 の数え方の問題と同じ所を通る | GPU に作るのは egui のテクスチャ 1 枚 (最大 640×360、約 0.9 MiB) だけ (§6.3) |
+| 画質の要件 | 全画面の表示解像度・色・tearing の扱いのためのもの | セルの大きさ (最大 640×360) なので要らない |
 
-(2) は将来の別項目とし、本書では扱わない。
+- セル専用の経路は、全画面のシークバーのプレビュー (`src/video/thumbnail.rs`) とタイル (`tile_thumbnails.rs`) が既に使っている
+  「補助デコーダ + swscale で小さな RGBA」の部品を使う。新しいのは、1 枚ではなく続けて decode して時刻どおりに出すこと (§3)。
+- 旧 egui 描画パス (CPU readback + `ctx.load_texture` で再生) を撤去した理由は、全画面の大きさでの転送の重さと滑らかさ。
+  一覧のプレビューは最大 640×360・最大 30 fps なので、その理由に当たらない (§6)。
+- [動画の設計](video-architecture.md) の「ローカル画面へ出す動画再生は常に native presenter」の文に、例外として
+  「一覧のセルの中の音声なしのプレビュー (§1.1079)」を足す (例外は今、Remote の headless player だけ)。
 
-## 3. 読み口: シークバーのプレビューの worker を使い回す
+### 2.2 マウスの位置でコマを選ぶ方式は、最初の版では外す (§12 の 2)
 
-全画面のシークバーのホバー・プレビューの `ThumbnailWorker` (`src/video/thumbnail.rs`) を使う。
+利用者は「なくてもよい」と言った。残すかどうかを費用で比べた。
 
-- 読み方: 別の `ffmpeg::format::Input` を開き、`PacketReader` で目標の前の keyframe へ seek し、decode して、
-  320×180 の RGBA にする (`SeekThumbnailDecoder`)。MPEG-TS/PS の keyframe の確かめ・時刻の原点・stream の回転 (orientation)・
-  SAR はこの経路が既に扱っている ([動画の設計](video-architecture.md) の「読み口」の節)。
-- 要求: `ThumbnailRequestState` の latest-wins (最新の 1 件だけ残す)。マウスを動かし続けても、待ち行列は伸びない。
-  処理中の要求は、新しい要求が来ると `supersedes` で途中で捨てる (seek・packet ごとに確認)。
+| | 再生だけ (推奨) | 再生 + 位置で選ぶ |
+| --- | --- | --- |
+| worker | 続けて decode する 1 種類 (§3) | それに加えて、区間ごとの seek と 1 枚の取得 (付録 A の第 4 版の §3.1)。同じ thread で両方を扱うか、別の worker を持つ |
+| 状態 | 待ち → 再生 → 終わり | 待ち → 再生、マウスが動いたら位置へ (再生を止める? 位置から再生を続ける?)、止まったら再生へ戻る、の切り替えと、その間の seek の取り消し |
+| 入力の意味 | 止める・外れる だけ | セルの中の左右の動きが「位置の指定」になり、再生を見たいだけの人の小さな手の動きでも位置が飛ぶ |
+| 費用の見込み | — | 第 4 版の設計 (レビュー 4 回) の区間・置き場・要求の部分がそのまま加わり、さらに再生との切り替えの遷移とそのテスト |
 
-### 3.1 一覧の要求は「seek の着地後、最初に出せたコマ」
+- 推奨は「再生だけ」。位置で選ぶ要望が改めて出たら、別の項目として「Shift を押している間だけ位置で選ぶ」のように、
+  再生と入力を分けた形で足す。そのときは第 4 版の §3 (区間・置き場) をそのまま使える。
 
-既存の要求 (全画面・marker・Remote) は「目標の時刻に許容内で近いコマ」を返す。着地した keyframe が許容の外なら、
-目標まで decode を続ける。§10.3 の実測で、これが一覧のホバーの遅さの主因だった (GOP が長いと 1 区間に 1〜3 秒)。
+## 3. 再生の worker (`GridPreviewPlayer`)
 
-一覧では、目標の時刻を正確に当てる必要が無い。そこで、一覧の worker だけ別の選び方と、別の結果の置き場を使う。
+新しい `src/video/grid_preview.rs` に置く。1 つの動画を 1 本の thread で、開く → 続けて decode → 縮小 → 時刻どおりに公開、を行う。
 
 ```rust
-/// 一覧の 1 区間の取得結果。区間の目標時刻 (要求の鍵) ごとに 1 つ。
-enum ListFrameResult {
-    Frame(Arc<Thumbnail>),   // seek の着地後、最初に出力できたコマ
-    NoFrame,                 // 終端まで 1 枚も出なかった・読めなかった (再要求しない)
+/// 一覧のセルの中の音声なしのプレビュー。1 つの動画専用。drop が停止。
+pub(crate) struct GridPreviewPlayer {
+    shared: Arc<GridPreviewShared>,
+    stop_tx: crossbeam_channel::Sender<()>,   // drop で切れる。thread の待ちを即座に起こす
+    cancel: Arc<AtomicBool>,                  // drop で立てる。decode の packet ごとに見る
+}
+
+struct GridPreviewShared {
+    state: Mutex<GridPreviewState>,
+}
+
+struct GridPreviewState {
+    open: PreviewOpenState,                   // Opening / Ready { duration_secs: Option<f64> } / Failed
+    latest: Option<Arc<PreviewFrame>>,        // いま出すべき 1 枚だけ (待ち行列は持たない)
+    seq: u64,                                 // latest を替えるたびに +1
+}
+
+pub(crate) struct PreviewFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,                        // 向き (orientation)・SAR を済ませた画素
+    pub media_secs: f64,                      // このコマのメディア時刻 (位置の線に使う)
 }
 ```
 
-- **選び方 (1 つの規則)**: 共通の `PacketReader::seek` (目標の時刻、後ろ向き) で着地し、そこから decode して**最初に出力できた
-  コマ**を採る。EOF に達したら decoder を drain し、そこでも最初に出たコマを採る。1 枚も出なければ `NoFrame`。
-  PTS・許容の検査はしない。`PacketReader` は変えない。
-  - 「keyframe を採る」とは約束しない。`Verified` は保持列に条件を満たす key packet があることの保証で、最初の出力が
-    keyframe である保証ではない (`src/video/keyframe_seek.rs:329`・`338`)。open-GOP の先頭の B フレームのように、keyframe より
-    前の PTS の非 key フレームが最初に出ても、そのまま採る。`Unverified` は元の timestamp seek に戻るだけで、規則は同じ。
-  - MPEG-TS/PS では、確かめのために手前へ seek し直すことがあるので、出るコマは目標から keyframe の間隔より前にずれることがある。
-- **結果の置き場**: 一覧の worker は、既存の `Nearest` の `cache`・`resolved_requests`・`attempted_requests` を使わず、
-  `HashMap<u64 /* target の bits */, ListFrameResult>` に終わりの結果を直接置く。
-  - 範囲では引かない。範囲で引くと、前に開いた隣の区間のコマが当たってしまい、その区間を取りに行かなくなるため。
-  - 実 PTS をキーにしないので、負の PTS (preroll)・PTS 不明 (`video_frame_timestamp` が None) でも、区間どうしが上書きし合わない。
-    隣の区間が同じコマになっても重複をまとめない (最大 16 × 約 225 KiB = 約 3.6 MiB で足りる)。
-  - 事前の判定 (UI からの要求の受け付け、worker の取り出し時) も、この置き場だけを見る。
-  - 既存の `Nearest` の 3 つの集合と範囲検索は、一切変えない (既存の呼び出しは全部そのまま)。
-- 結果: 区間が keyframe の間隔より細かいと、隣り合う区間が同じコマになり、コマが替わらない (長い GOP の動画で起きる)。
-  許容と短い動画・低い frame rate・可変 frame rate の問題 (1 回目・2 回目のレビュー) は、許容の検査をしないので起きない。
+### 3.1 開く
 
-### 3.2 一覧用の作り方
+- `GridPreviewPlayer::spawn(path, out_size, wake: Arc<VideoUiWake>, permit)` で thread を作る。開くのは thread の中 (UI は待たない)。
+- **クラウドのファイルは開かない**: 開く前に thread の中でファイルの属性を読み、`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`
+  (0x00400000)・`FILE_ATTRIBUTE_RECALL_ON_OPEN` (0x00040000)・`FILE_ATTRIBUTE_OFFLINE` (0x00001000) のどれかがあれば
+  `Failed` にする。OneDrive の「オンライン専用」などを FFmpeg で開くと中身のダウンロードが始まるため。既定が ON なので、
+  ホバーだけでダウンロードが起きることは避ける (第 4 版では §12 で利用者に示すだけにしていた)。
+  属性を読むのも thread の中 (ネットワークの場所では属性の読みも待つことがある)。
+- SW デコード固定。HW は使わない (§6、§10.3: HW は開くのに 336〜842 ms、GPU からの転送で CPU も SW より多い)。
+- decoder は frame threading の **2 本**で開く (§10.3: 1 本でも 4K で実時間の約 3 倍の速さだが、2 本にすると CPU の合計は
+  ほぼ同じまま約 4.5 倍になり、遅い PC での余裕が増える)。今の補助デコーダの入口 (`open_aux_video_decoder_with_fallback`) は
+  thread の数を設定しない (FFmpeg の既定の 1 本)。SW の数を渡せる入口を足し、**既存の呼び出し (シークバー・タイル・marker) の
+  開き方は変えない**。
+- 開いた `Input` から長さ・時刻の原点 (`MediaTimeline`)・向き・SAR を取る。長さが不明でも再生はする (`duration_secs: None`、
+  位置の線を出さない)。映像の stream が無い・開けないは `Failed`。
+- 公開の順序: 状態を書いてから起こす (第 4 版と同じ)。
 
-`ThumbnailWorker::spawn_list_hover(path, wake, slot)` を足す。既存の `spawn` (lazy-open、要求が来てから開く) とは別の入口。
+### 3.2 縮小の大きさ
 
-- SW デコード固定 (`hw_decode = false`、§8)。
-- thread の中で直ちに開き、開いた結果を公開する。開く処理が戻れば、必ず `Ready` か `Failed` に着く。
-  止められない open の途中 (ネットワークが応答しない等) は `Opening` のまま残ってよい (§6 の上限で扱う)。
+- 出力の大きさは、session を作るときのセルの `inner` の物理 px (pt × `pixels_per_point`) に、動画の表示の縦横比 (SAR・向き込み、
+  `display_metadata::fit_display_within`) で収めたもの。上限は 640×360 (タイルの抽出幅 `VIDEO_TILE_EXTRACT_WIDTH` と同じ)。
+- session の途中でセルの大きさが変わっても、作り直さない (描画で縮尺する)。列数の変更はスクロールの意図 (§4.5) として止まる。
 
-  ```rust
-  enum WorkerOpenState { Opening, Ready { duration_secs: f64 }, Failed }
-  ```
+### 3.3 続けて decode して時刻どおりに出す
 
-  長さが 0・不明・有限でない、映像の stream が無い、開けないは `Failed`。
-- 公開の順序: 状態を書いてから起こす。thread の終わりでは、decoder・cache を手放し、生存数の枠 (§6) を返してから起こす。
-  thread の生成に失敗したら、その場で `Failed` にして枠を返す (今の `spawn` は生成失敗を `.ok()` で捨てている)。
-- 長さは一覧の詳細情報 (`details_lazy_meta` の `duration_secs`) からは取らない。そちらは「長さの表示」か「前回の位置」の
-  設定が ON のときしか取りに行かない (`thumbnail_media_fields_enabled`) うえ、取得の途中のこともある。worker が開いた
-  `Input` から取る 1 か所にまとめる。
-- **ROOT に結び付けた起こし手**: `VideoUiWake` は今、`VideoPlayer::tick` が初めて呼ばれたときに egui の context を結び付ける
-  (`src/video/mod.rs:153`)。結び付く前の `wake()` は何もしない。一覧には `VideoPlayer` が無いので、結び付けてから作る入口
-  `VideoUiWake::bound_to_root(ctx)` を足し、一覧用の worker にはそれを渡す。
+1. 先頭 (メディア時刻 0) から読み、映像の packet だけを decoder へ送る (音声・字幕の packet は捨てる)。
+2. decode したコマのメディア時刻を `MediaTimeline` で求める (PTS が無いコマは、前のコマ + stream の平均 frame rate の 1 コマ分)。
+3. **間引き**: 前に公開したコマから 1/30 秒未満のコマは、縮小せずに捨てる (60 fps の動画は 30 fps で出す。§10.3 の 4K60 で、
+   decode 481 枚のうち縮小 241 枚)。
+4. 公開の時刻 = 基準の時刻 + (このコマの時刻 − 基準のコマの時刻)。最初に公開するコマで基準を決める。
+   公開の時刻まで `stop_rx.recv_timeout(残り)` で待つ (sleep で回さない。drop で sender が切れると即座に戻り、thread が終わる)。
+5. 公開: 縮小 (swscale BILINEAR) → 向きの適用 (`orient_rgba`) → `latest` を差し替え、`seq` を +1 → 起こし手で ROOT を起こす。
+6. **遅れ**: 公開の時刻を 0.5 秒より過ぎていたら、待たずに公開し、基準をこのコマで置き直す (追いつこうとして decode を急がない。
+   遅い PC・重い動画では、遅めに再生されるだけになる)。コマの飛ばし (`skip_frame`) は最初の版では入れない (§10.3 で余裕があるため)。
+7. **終わり**: EOF で decoder を drain し、残りのコマも同じに出した後、`PacketReader::seek` でメディア時刻 0 へ戻し、decoder を
+   flush して 1 から繰り返す (基準も置き直す)。MPEG-TS/PS の seek の扱いは既存の `PacketReader` のまま。
+   seek に失敗したら繰り返さず、最後のコマを残したまま thread を終える (まれな失敗。ログ 1 行)。
+8. **1 枚も出ない** (decode の誤りが続く、終わりまでコマが無い): `Failed`。ログ 1 行。再試行しない。
+9. cancel は、packet ごと・コマごと・待ちの間に見る。止まったら decoder と `Input` を手放し、枠 (§6.4) を返してから ROOT を起こす。
 
-### 3.3 区間 (マウスの位置 → 時刻)
-
-セルの受付の矩形 (§4.1 の `inner ∩ clip`、コマの有無で変わらない) の幅を `N = 16` の区間に分ける (固定)。
-マウスの x が区間 `b` (0〜15) にあるとき、要求する時刻は区間の中央 `(b + 0.5) × 長さ / N`。
-
-- 区間に分ける理由: 1 物理 px ごとに要求すると、少し動かすだけで要求が変わる。区間なら要求の種類が最大 16 に限られ、
-  cache の上限 (§5) も 16 で決まる。競合のスプライト方式 (固定枚数) と同じ考え方。
-- 粗さ: 2 時間の動画では 1 区間が 7 分 30 秒。出るコマは区間の中央から seek して最初に出たコマで、多くは中央の前の keyframe
-  なので、さらにその分だけ前に寄る (MPEG-TS/PS ではもう少し前のこともある)。左端の区間のコマは多くは先頭そのもの、右端の区間は
-  終わりから 1/32 手前の前の keyframe 付近。
-  「区間 16」と「端の扱い」は方式の承認に含めて利用者に示す (§12)。細かくしたい要望が出たら設定を足す。
-- 線は、マウスの位置そのものを示す (見た目の追従のため)。コマの実時刻ではない。
+- 時計は壁時計だけ (音声が無いので `AvClock` は使わない)。一時停止・速度変更・seek の操作は無い。
+- インターレースの動画の bwdif、色調補正・HDR のトーンマップはしない (シークバーのプレビューと同じ画)。
 
 ## 4. 状態の持ち主と遷移
 
-App に、一覧のホバー・プレビューの持ち主を 1 つだけ置く。
+App に、一覧のプレビューの持ち主を 1 つだけ置く (第 4 版の構造を引き継ぐ。差は再生の worker と、開始にマウスの動きを要ること)。
 
 ```rust
-/// 一覧の動画ホバー・プレビューの持ち主。ROOT の一覧だけが所有する。
-struct ListVideoHoverOwner {
-    state: ListVideoHover,
+/// 一覧の動画プレビューの持ち主。ROOT の一覧だけが所有する。
+struct ListVideoPreviewOwner {
+    state: ListVideoPreview,
     last_service_pass: Option<u64>,   // service を呼んだ ROOT のパスの番号 (§4.1.1)
-    last_upload_frame: Option<u64>,   // ホバーのテクスチャを差し替えた ROOT のフレーム番号 (§4.6)
+    last_upload_frame: Option<u64>,   // テクスチャを差し替えた ROOT のフレーム番号 (§4.6)
 }
 
-enum ListVideoHover {
+enum ListVideoPreview {
     Idle,
-    /// 動画のセルにカーソルが乗った。待ち時間が過ぎ、thread の枠が空くまで worker を作らない。
+    /// 動画のセルの上でマウスが動いた。待ち時間が過ぎ、枠が空くまで worker を作らない。
     Dwelling { target: HoverTarget, since: Instant },
-    Active(ListVideoHoverSession),
+    Active(ListVideoPreviewSession),
 }
 
 /// 表示先の同一性。一覧の世代・位置・パスの 3 つが揃って同じセル。
 #[derive(Clone, PartialEq, Eq)]
 struct HoverTarget { items_generation: u64, idx: usize, path: PathBuf }
 
-struct ListVideoHoverSession {
+struct ListVideoPreviewSession {
     target: HoverTarget,
-    worker: ThumbnailWorker,          // この target 専用。drop が取り消し
-    shown: Option<ShownFrame>,        // いまセルに出しているコマ
+    player: GridPreviewPlayer,        // この target 専用。drop が停止
+    started: Instant,                 // 続けて再生する上限 (§4.3) の起点
+    shown: Option<ShownFrame>,
 }
 
 struct ShownFrame {
-    bucket: u8,                       // 出しているコマの区間 (0〜15)。差し替えの判定はこれで行う (実 PTS は使わない)
+    seq: u64,                         // 出しているコマの seq。差し替えの判定はこれで行う
+    media_secs: f64,
     texture: egui::TextureHandle,     // 1 枚を使い回し、替えるときは set()
 }
 ```
 
 ### 4.1 1 回の描画の順序: 入力の確定 → 遷移と採用 → 描画
 
-`render_grid_at` の中で、**セルを描く前に**次を行う。
+`render_grid_at` の中で、**セルを描く前に**次を行う (第 4 版 §4.1 と同じ)。
 
-1. **入力の確定**: 可視行のループと同じ式で各セルの `cell_rect` と id (`ui.scope_id().with(idx)`) を求め、
-   `ctx.read_response(id)` で、そのセルの `Response` を描く前に読む。egui はパスの始めに、前のパスの widget の矩形で
-   ヒット判定を済ませているので (`vendor/egui/src/context.rs:1791` の説明)、`hovered()` は層・clip・同じ層の手前の
-   widget (scrollbar など) を考慮した結果になる。セルを初めて描くフレームは `None` なので、ポインターがそのセルの
-   `inner ∩ clip` の中にあるときは ROOT の再描画を予約し、次のフレームで読む (ほかの完了通知やポインターの入力が無くても進むため)。
-   `hovered()` で、かつ条件 (§4.2) を満たすセルが高々 1 つあれば `ListVideoHoverInput { target, accept_rect, pointer_x }`
-   を作る。`accept_rect` はセルの `inner` (`rect.shrink(4.0)`) と content の `ui.clip_rect()` の共通部分で、
-   コマの有無・縦横比で変わらない (コマを出した後に受付の範囲が変わって、取り消しと開始を繰り返さないため)。
-   ポインターが `accept_rect` の外なら入力にしない。
-2. **遷移と採用**: `service_list_video_hover(ctx, Some(input) or None)` を呼ぶ。遷移 (§4.3) と、出せるコマの
-   テクスチャへの採用 (§4.4) をここで済ませ、このパスで service を呼んだ印 (パスの番号) を残す。
-3. **描画**: セルの描画は 2 の後の状態だけを見る。描くのは、`Active` の `target` と今の入力の `target` が同じで、
-   `shown` があるセルだけ。
-
-同じ path が一覧に 2 か所ある (検索結果など) 場合も、表示先は今の入力の `idx` だけ。
+1. **入力の確定**: ポインターの位置から、可視行のループと同じ式で、ポインターの下のセルを 1 つだけ求める (全部のセルを調べない)。
+   その id (`ui.scope_id().with(idx)`) で `ctx.read_response(id)` を描く前に読み、`hovered()` で、かつ条件 (§4.2) を満たせば
+   `ListVideoPreviewInput { target, accept_rect, pointer_moved }` を作る。
+   - egui はパスの始めに前のパスの矩形でヒット判定を済ませている (`vendor/egui/src/context.rs:1791`) ので、`hovered()` は層・clip・
+     同じ層の手前の widget (scrollbar など) を考慮した結果。
+   - セルを初めて描くフレームは `None` なので、ポインターがそのセルの `inner ∩ clip` の中にあるときは ROOT の再描画を予約する。
+   - `accept_rect` はセルの `inner` と content の `ui.clip_rect()` の共通部分で、コマの有無・縦横比で変わらない。
+   - `pointer_moved`: このパスの入力にポインターの移動があったか (`i.pointer.delta() != 0` または `PointerMoved` のイベント)。
+2. **遷移と採用**: `service_list_video_preview(ctx, input)` を呼ぶ (§4.3・§4.4)。このパスで service を呼んだ印 (パスの番号) を残す。
+3. **描画**: `Active` の `target` と今の入力の `target` が同じで、`shown` があるセルだけ、コマを描く。
 
 ### 4.1.1 一覧を描かなかったときの取り消し
 
-eframe は ROOT のフレームごとに `logic` → `ui` の順に呼ぶ。窓が見えないと `ui` を省いて `logic` だけを呼ぶ
-(`vendor/eframe/src/native/epi_integration.rs:486`・`wgpu_integration.rs:955`)。
+第 4 版 §4.1.1 と同じ。
 
-- **`ui` の外側の終わり** (`src/app.rs` の `update_frame` の直後、場所欄の一覧の後始末 `address_breadcrumb::cleanup` と同じ所):
-  このパスで service が呼ばれていなければ `Idle` にする (パスの番号で判定)。全画面・別の表示・一覧の外の画面・
-  早期 return で一覧を描かなかったパスは、ここで閉じる。複数のパス (描き直し) でも、各パスで service を呼べば維持される。
-- **`logic`**: `ui` が呼ばれないこと自体は判定しない (logic の時点では、そのフレームの一覧はまだ描かれていない)。
-  ROOT の受付の述語 `root_hover_eligible()` が偽なら `Idle` にする。
-- **ROOT の受付の述語は 1 つ**: `root_hover_eligible()` = トレイへの格納の処理の後の `self.window_visible` (トレイ格納の
-  `ShowWindow(SW_HIDE)` を直接表す既存の値、`src/tray_integration.rs:313`) が真、かつ `ViewportInfo` の `minimized` が真でない、
-  `visible()` が偽でない、`focused` が真。`logic` の取り消しと、`ui` での入力の受付 (§4.2) の両方がこの 1 つを使う。
-  Windows では最小化中も `ui` が走ることがある (`vendor/eframe/src/native/frame_output.rs:26`) ので、受付の側でも同じ述語で止める。
+- **`ui` の外側の終わり** (`update_frame` の直後、`address_breadcrumb::cleanup` と同じ所): このパスで service が呼ばれていなければ
+  `Idle` にする (`cumulative_pass_nr_for(ROOT)` で判定)。全画面・別の表示・早期 return で一覧を描かなかったパスはここで閉じる。
+- **`logic`** (`service_app_logic` の後): `root_hover_eligible()` が偽なら `Idle` にする。
+- **ROOT の受付の述語は 1 つ**: `root_hover_eligible()` = トレイ格納の処理の後の `self.window_visible`
+  (`src/tray_integration.rs:313`・`:410`) が真、かつ `ViewportInfo` の `minimized` が真でない、`visible()` が偽でない、`focused` が真。
+  `logic` の取り消しと、`ui` の入力の受付 (§4.2) の両方が、その時点の値で評価する。
 - 子の viewport の描画からは、この持ち主を変えない。
 
 ### 4.2 入力を作らない条件 (どれか 1 つで `None`)
 
-- 設定が OFF、表示が詳細表示、ポインターの下が動画のセルでない、ポインターが `accept_rect` の外、セルの `Response` が
-  `hovered()` でない (メニュー・ポップアップ・ダイアログ・scrollbar の下を含む)。
-- `root_hover_eligible()` が偽 (§4.1.1。トレイ格納・最小化・非表示・フォーカス無し)。フォーカスを失っても egui はポインターが
-  離れたと知らせない (`PointerGone` が出ない) ので、フォーカスで判定する。よって、mIV が前面でないときはプレビューしない (§12)。
-- `ctx.any_popup_open()` が真 (メニュー・コンボの最中)。モーダル (`any_dialog_open()`)。`grid_item_input_allowed()` が偽。
-- ツールチップは止める理由にしない。egui のツールチップは操作できない層で、ポインターの下を一覧へ通す
-  (`vendor/egui/src/containers/tooltip.rs:171`)。ツールチップがコマの上に重なっても害はない。
-- マウスのボタンがどれか押されている (OLE の D&D の開始・手動順の並べ替え・右ドラッグのジェスチャーを含む)。
-- 外から窓へファイルをドラッグしている最中。今の `main_drop.hover` は受け取れるフォルダの上だけを持ち、動画のセルの上では
-  `None` なので使えない。`MainDropTarget` が持つ OLE の drag session (`session: RefCell<Option<Rc<DragSession>>>`、
-  `src/main_drop_target/native.rs`) の有無を、`MainDropShared` に `external_drag_active: bool` として写す。
-  - 写す所は、session を `replace` / `take` する所と同じ 1 か所 (DragEnter / DragLeave / Drop)。別の所では書かない。
-  - 値が変わったら ROOT の再描画を要求する (今の `set_hover` は hover の値が変わったときだけ起こすので、動画の上の
-    `None → None` では起きない。それとは別に起こす)。
+第 4 版 §4.2 と同じ。
+
+- 設定が OFF、表示が詳細表示、ポインターの下が動画のセルでない、ポインターが `accept_rect` の外、`hovered()` でない
+  (メニュー・ポップアップ・ダイアログ・scrollbar の下を含む)。
+- `root_hover_eligible()` が偽 (トレイ格納・最小化・非表示・フォーカス無し)。よって mIV が前面でないときはプレビューしない。
+- `ctx.any_popup_open()`、モーダル (`any_dialog_open()`)、`grid_item_input_allowed()` が偽。ツールチップは止める理由にしない。
+- マウスのボタンがどれか押されている (クリック・OLE の D&D の開始・並べ替え・右ドラッグのジェスチャーを含む)。
+- 外から窓へファイルをドラッグしている最中 (`MainDropShared::external_drag_active`。写すのは OLE の drag session を
+  `replace` / `take` する 1 か所、変わったら ROOT の再描画を要求)。
 - 一覧のスクロールの意図がある (§4.5)。
-- 入力がタッチ由来 (`touch_derived_pointer_activity`)。タッチにはホバーが無い。ペンのホバーは Windows がマウスの
-  移動として送るので、マウスと同じに扱う (止めない)。
+- 入力がタッチ由来 (`touch_derived_pointer_activity`)。ペンのホバーはマウスと同じに扱う。
 
 ### 4.3 遷移
 
 | 今 | 入力 | 次 |
 | --- | --- | --- |
 | どれでも | `None` | `Idle` (session があれば drop) |
-| `Idle` | target T | `Dwelling { T, now }` |
+| `Idle` | target T、マウスが動いた | `Dwelling { T, now }` |
+| `Idle` | target T、マウスが動いていない | `Idle` のまま |
 | `Dwelling { T }` | 同じ T、待ち時間未満 | そのまま。残り時間で `request_repaint_after` |
-| `Dwelling { T }` | 同じ T、待ち時間以上 | 枠 (§6) が取れれば `Active` (worker を作る)。取れなければ `Dwelling` のまま |
-| `Dwelling` / `Active` | 別の target U | `Dwelling { U, now }` (前の session は drop) |
-| `Active { T }` | 同じ T | §4.4 |
+| `Dwelling { T }` | 同じ T、待ち時間以上 | 枠 (§6.4) が取れれば `Active` (player を作る)。取れなければ `Dwelling` のまま |
+| `Dwelling` / `Active` | 別の target U、マウスが動いた | `Dwelling { U, now }` (前の session は drop) |
+| `Dwelling` / `Active` | 別の target U、マウスが動いていない | `Idle` (前の session は drop) |
+| `Active { T }` | 同じ T、続けて再生した時間が上限未満 | §4.4 |
+| `Active { T }` | 同じ T、上限以上 | `Idle` (session を drop。マウスを動かすと待ちからやり直す) |
 
-- 待ち時間は 200 ms の定数 (設定にしない)。一覧の上をマウスで横切るだけで、セルごとに動画を開かないため。
-- target は一覧の世代 (`items_generation`) を含むので、一覧の読み直し・フォルダの移動・同じ path のファイルの
-  差し替え後の再読込では、同じ path でも別の target になり、`Dwelling` からやり直す (古い cache を使わない)。
-  一覧の描画の後に読み直しが走っても、次の描画の入力で新しい世代になる。
+- **開始にはマウスの動きを要る**。マウスを置いたまま、スクロール・一覧の読み直し・キー操作でセルがポインターの下へ来ただけでは
+  始まらない。既定が ON なので、意図せずに再生が始まることを避ける。これで、第 4 版にあった「スクロールが止まった後に
+  `Dwelling` を始めるための再描画の予約」が要らなくなる (状態が 1 つ減る)。
+- 待ち時間は 300 ms の定数 (設定にしない)。第 4 版の 200 ms より長くしたのは、一覧の上を横切るだけで動画を開かないため
+  (1 コマではなく再生なので、開いた後の費用が続く)。
+- **続けて再生する上限は 60 秒** (§12 の 3)。マウスを置いたまま別のことをしていても、再生が続かないため。上限の後は `Idle` で、
+  同じセルでもマウスを動かすまで始まらない (新しい状態を足さない。「開始にはマウスの動き」の規則で済む)。
+- target は `items_generation` を含むので、一覧の読み直し・フォルダの移動の後は、同じ path でも別の target。
 
 ### 4.4 Active の採用 (service の中、描画の前)
 
-1. `worker.open_state()` が `Opening` なら何もしない (元のサムネイルのまま)。`Failed` なら、その session ではコマを出さない
-   (元のサムネイルのまま)。もう一度要求しない。
-2. `Ready` なら、`pointer_x` から区間 `b` を出し、`worker.list_frame(target_b)` を引く (§3.1 の置き場だけを見る)。結果は 3 通り。
-   - `Some(Frame)`: `shown.bucket` と比べ、違えば `texture.set(...)` で差し替える (無ければ `ctx.load_texture`)。
-     このフレームで差し替え済み (owner の `last_upload_frame` が今のフレーム番号) なら差し替えを送り、**次のフレームの再描画を予約する**
-     (コマは既に cache にあり、worker の完了通知は来ないため)。
-   - `Some(NoFrame)`: `shown` を落とす (元のサムネイルに戻る)。再要求しない。
-   - `None` (まだ無い): `worker.request_list_frame(target_b)`。`shown` は前の区間のコマのまま保つ (区間を移るたびに元の
-     サムネイルが一瞬出てちらつかないため)。worker の完了は §3.2 の起こし手で ROOT を起こす。
+1. `player.open_state()` が `Opening` なら何もしない (元のサムネイルのまま)。`Failed` なら、その session ではコマを出さない
+   (元のサムネイルのまま)。session は残す (外れるまで開き直さない)。
+2. `Ready` なら、`player.latest()` の `seq` を `shown.seq` と比べ、違えば `texture.set(...)` で差し替える (無ければ `ctx.load_texture`)。
+   このフレームで差し替え済み (owner の `last_upload_frame` が今のフレーム番号) なら差し替えを送り、次のフレームの再描画を予約する。
+3. 次のコマの時刻は worker が知っているので、UI は再描画の時刻を求めない (worker が公開のたびに ROOT を起こす)。
 
 ### 4.5 スクロールの意図
 
-`last_scroll_event_at` (offset の差分から後で付く時計) だけでは、最初のスクロールのフレームや、offset が変わらない
-受理 (Ctrl+ホイールの列数変更、端でのホイール) を取りこぼす。次のどれかで「スクロール中」とする。
-
-- そのフレームに、一覧がホイール・タッチパッドの量を受けた (`process_scroll` が消費した量が 0 でない、Ctrl+ホイールを含む)。
-- 早期の入力意図の時計 `last_prefetch_scroll_at` (`detect_scroll_input_intent` がホイール・キー・タッチで付ける)、または
-  offset の差分の時計 `last_scroll_event_at` が 300 ms 以内。scrollbar のドラッグは offset の差分の時計に入る。
-- タッチのスクロール・慣性・端数のドラッグ・snap (`touch_scroll_active` / `snap_glide_active`)、ピンチ (`pinch_owns_scroll`)。
-
-スクロールが止まった後、カーソルを動かさなくても `Dwelling` が始まるよう、スクロール中にポインターが動画のセルの上に
-あるときは、300 ms の期限まで `request_repaint_after` を毎回予約し直す (新しいタイマーの状態は持たない。既存の時計から求める)。
+第 4 版 §4.5 の条件 (そのフレームにホイール・タッチパッドの量を受けた、`last_prefetch_scroll_at` か `last_scroll_event_at` が
+300 ms 以内、タッチのスクロール・慣性・snap・ピンチ) のどれかで `None`。スクロールが止まった後の再描画の予約は**しない**
+(§4.3 の「開始にはマウスの動き」で、止まった後はマウスを動かしたときに始まる)。
 
 ### 4.6 テクスチャの送り込みの予算
 
-一覧のサムネイルの送り込み (`poll_thumbnails` の `MAX_TEXTURES_PER_FRAME = 8`、`src/app.rs:61891`) は変えない。
-この関数は主の一覧だけでなく、detached の context の素材の採用にも使われる (`src/app.rs:109053`・`75276`) ので、
-数え方を変えると、凍結中の detached の経路に触れることになる。
-
-- ホバーのコマは、それとは別に **ROOT の 1 フレームに 1 枚まで** (owner の `last_upload_frame` を `ctx.cumulative_frame_nr()` と比べる。
-  session の外 (owner) に置くので、session を作り直しても「ROOT の 1 フレーム 1 枚」がそのまま成り立つ。
-  パスではなくフレームで数えるので、描き直しのパスが重なっても 1 枚)。320×180 の小さな画像で、一覧の 8 枚より後回しにならない。
-- 1 フレームに足されるのは最大 1 枚 (約 225 KiB)。
-- バックログ §1.1079 の「既存の 1 フレーム 1 枚の制限に乗せる」の言い方を、この内容 (一覧の 8 枚とは別に、ホバーは 1 フレーム 1 枚) に直す。
+- 一覧のサムネイルの送り込み (`poll_thumbnails` の 8 枚、detached の素材の採用にも使う) は変えない。
+- プレビューのコマは、それとは別に ROOT の 1 フレームに 1 枚まで (owner の `last_upload_frame` と `cumulative_frame_nr_for(ROOT)`)。
+  worker は最大 30 枚/秒しか公開しないので、実際は公開 1 回につき 1 枚。
+- 1 枚は最大 640×360 の RGBA (約 0.9 MiB)。`TextureHandle::set` で同じ handle を使い回す。
+- バックログ §1.1079 の「1 フレーム 1 枚の制限に乗せる」の言い方を、この内容に直す。
 
 ### 4.7 取り消しと世代: 新しい非同期の世代番号は持たない
 
-- session は target 専用の worker と、その結果 (cache) を丸ごと所有する。外れた・別のセルへ移った・一覧が変わった
-  → session を drop → `ThumbnailWorker::drop` が cancel を立てて thread を手放す (join しない、既存どおり)。
-  処理中の decode は、seek と packet ごとの `is_cancelled` で止まる。
-- 別のセルは必ず別の session (別の worker・別の cache) なので、前のセルのコマが後のセルに出る経路が構造上ない。
-  遅れて着いた結果は drop した worker の中に入るだけで、誰も読まない。drop した worker の thread が触るのは、
-  その worker の `Arc` の状態と、起こし手 (ROOT の再描画の要求) と、枠 (§6) だけ。
-- 一覧の同一性は既存の `items_generation` で足りる (§4.3)。要求の相関 ID・世代番号・「古い結果を捨てる」判定を足さない。
+- session は target 専用の player を丸ごと所有する。外れた・別のセルへ移った・一覧が変わった・上限に達した → session を drop →
+  player の drop が `cancel` を立て、`stop_tx` を落とす → thread は待ちから即座に戻るか、次の packet で止まり、自分で終わる
+  (UI は join しない)。
+- 別のセルは必ず別の player なので、前のセルのコマが後のセルに出る経路が構造上ない。drop した player の thread が触るのは、
+  その player の `Arc` の状態・起こし手・枠だけ。
+- 要求の相関 ID・世代番号・「古い結果を捨てる」判定を足さない。
 
 ### 4.8 描画
 
 `paint_cell` の `GridItem::Video` の枝で、§4.1 の 3 の条件を満たすセルだけ、`tex` の代わりに `shown.texture` を描く。
 
-- 矩形と縮尺は `draw_thumb_texture` と同じ (画像は `inner` に収める)。元のサムネイルが読み込み中 (`Pending`)・無し
-  (`NoArt` / `Failed`) のセルでも、コマが出ればコマを描く (Shell がサムネイルを作れない形式でも中身が見える)。
-- 回転: worker は stream の向き (orientation) を済ませた画素を返す。利用者が一覧で付けた回転 (`rotation`) は、元の
-  サムネイルと同じ値を描画で掛ける。二重にも漏れにもならない。
-- 切り取り中 (半透明) のセルは、既存の `content_painter` の不透明度をそのまま通す。
-- 再生アイコン: コマを出している間は描かない。再生アイコンは動画の枝 (`src/app/grid_paint.rs:1322` 付近) と、前回の位置の
-  メーターを出すときの後段 (同 1760 付近) の 2 か所で描いているので、両方を同じ条件で止める。
-- 位置の線: コマを出している間だけ、**コマの画像の上端の内側**に、高さ 2 pt の線を、左端からマウスの位置まで描く。
-  重ね表示 (左上の種類のアイコン・バッジ) より先に描くので、線はそれらの下になる。前回の位置のメーター (下端) とは重ならず、
-  メーターは隠さない。共通の配置 (`thumb_overlay_layout`) の下端の予約は変えない。色は `ui.visuals()` の強調色。
-- ほかの重ね表示 (左下の VIDEO 表示・長さ・★・タグ・チェック・前回の位置) はそのまま。
+- 矩形と縮尺は `draw_thumb_texture` と同じ (`inner` に収める)。元のサムネイルが `Pending` / `NoArt` / `Failed` のセルでも、
+  コマが出ればコマを描く。
+- 回転: worker は stream の向きを済ませる。利用者が一覧で付けた回転 (`rotation`) は、元のサムネイルと同じ値を描画で掛ける。
+- 切り取り中 (半透明) のセルは、既存の `content_painter` の不透明度を通す。
+- 再生アイコン: コマを出している間は描かない (動画の枝 `src/app/grid_paint.rs:1322` 付近と、前回の位置のメーターの後段 同 1760 付近の 2 か所)。
+- **再生位置の線**: 長さが分かるときだけ、コマの画像の上端の内側に、高さ 2 pt の線を、左端から `media_secs / 長さ` の位置まで描く。
+  重ね表示 (左上のアイコン・バッジ) より先に描く。前回の位置のメーター (下端) とは重ならず、メーターは隠さない。色は `ui.visuals()` の強調色。
+- ほかの重ね表示 (VIDEO 表示・長さ・★・タグ・チェック・前回の位置) はそのまま。
 
-## 5. コマの cache の上限
+## 5. 所有の境界 (誰が開き、誰が止め、誰が捨てるか)
 
-- cache は session の worker が持つ一覧の置き場 (§3.1 の `HashMap<区間の目標の鍵, ListFrameResult>`) で、session と一緒に消える。
-  一覧の要求は既存の `ThumbnailState` の `cache`・`resolved_requests`・`attempted_requests` に入れない。
-- session の中では、長さ・`N` が固定なので、要求は区間の中央の 16 種類。よって置き場は 16 件まで。RGBA は 320×180 で
-  1 枚約 225 KiB、合計約 3.6 MiB。
-- これとは別に、worker の decoder が元の解像度の作業用のフレームを持つ (SW の 4K で 1 枚約 12 MiB、FFmpeg の参照フレームを含めて数枚)。
+| もの | 作る | 止める | 捨てる・返す |
+| --- | --- | --- | --- |
+| session (`ListVideoPreviewSession`) | owner の service (`Dwelling` → `Active`、枠を取れたとき) | owner (入力 `None`・別の target・上限・パスの終わりで service が呼ばれていない・`logic` の述語が偽) | owner が drop (UI thread、待たない) |
+| player の thread | `GridPreviewPlayer::spawn` (枠を取ってから) | player の drop (`cancel` + `stop_tx` を落とす) | thread 自身: decoder・`Input` を手放し、枠を返し、ROOT を起こして終わる |
+| 最新のコマ (`Arc<PreviewFrame>`) | thread | — | 最後の参照 (thread か session) が落ちたとき |
+| egui のテクスチャ | owner (最初のコマの採用) | — | session の drop (`TextureHandle` の drop) |
+| 枠 (§6.4) | owner が spawn の前に取る | — | thread の終わり。spawn に失敗したらその場で返して `Failed` |
+| 起こし手 (`VideoUiWake::bound_to_root`) | owner が spawn のときに渡す | — | thread の終わりで最後の wake の後に手放す |
+
+- thread は App の状態に一切触れない。ROOT の context は起こし手の中の `request_repaint_of(ROOT)` だけで使う。
+- 持ち主は ROOT の一覧だけ。detached・子の viewport・Remote・全画面は持ち主を変えない。
+- 本編の `VideoPlayer`・presenter・音声の出力・`GpuVideoDevice`・`ThumbnailWorker` (シークバー) とは、部品 (補助デコーダの開き方・
+  `PacketReader`・`MediaTimeline`・`display_metadata`・swscale の助け) を共有するだけで、状態は共有しない。
+
+## 6. 通常の一覧の操作を重くしないか (既定 ON の確認)
+
+### 6.1 プレビューしていないとき
+
+- 毎パスの費用は、ポインターの下のセル 1 つの `read_response` と、条件の判定だけ。全セルを調べない。thread・テクスチャは無い。
+- 動画のセルの上を横切るだけ (300 ms 未満) では、何も開かない。
+
+### 6.2 プレビュー中の CPU
+
+メイン PC の試作 (§10.3、SW、frame threading 2 本、縮小は最大 30 枚/秒) で、再生 1 秒あたりの CPU 時間:
+
+| 動画 | CPU (再生 1 秒あたり) | 実時間に対する decode の速さ |
+| --- | --- | --- |
+| 1080p 30fps H.264 (5.7 Mbps) | 0.08〜0.09 秒 (1 コアの約 9%) | 約 22 倍 |
+| 4K 60fps H.264 (109 Mbps) | 0.38 秒 (1 コアの約 38%) | 約 4.3 倍 |
+| 4K 30fps HEVC (13 Mbps) | 0.38 秒 (1 コアの約 38%) | 約 4.9 倍 |
+
+- これに、UI の再描画が最大 30 回/秒加わる。利用者の perf ログ (メイン PC の mIV、`frame` の `root_outside`、描画したフレーム 28,479 件、
+  画面の種類は混ざっている) では、1 フレームの UI の処理 + GPU への送り出しが中央値 5.65 ms、p99 10.1 ms。30 回/秒で、UI thread の
+  約 17% (中央値から) に当たる。これはプレビュー中だけで、外れると止まる。
+- 続けて再生する上限 (60 秒、§4.3) で、マウスを置いたままの放置では CPU を使い続けない。
+- プレビューは同時に 1 本だけ (§6.4)。
+
+### 6.3 メモリと GPU 専用メモリ
+
+- GPU: egui のテクスチャ 1 枚 (最大 640×360 の RGBA、約 0.9 MiB) だけ。D3D11 の device・復号面・共有テクスチャを作らない
+  (SW 固定)。§1.1075 の経路 (presenter の共有出力) は通らない。第 4 版の計測で、SW の開閉 20 回の PDH の dedicated は 0 MiB のまま
+  (付録 A.2)。HW なら開くたびに最大 290 MiB だった。
+- CPU のメモリ: decoder の参照フレーム (4K の SW で 1 枚約 12 MiB、frame threading 2 本で数枚多い) と、公開用の RGBA 2〜3 枚 (各最大 0.9 MiB)。
   session と一緒に手放す。
-- 生きている worker は、Active の 1 本と、drop されて止まるまでの間の分を合わせて 2 本まで (§6)。
-  よって RGBA の cache は全体で約 7.2 MiB まで。
-- GPU 側はコマ 1 枚分のテクスチャ (`shown`) だけ。差し替えは同じ handle の `set` で、増えない。
-- ディスクへの保存 (WebP の永続 cache) はしない。次にホバーしたときは開き直す。保存すると、ホバーのたびに
-  DB へ書く経路と、動画の更新での失効が要るため (§7)。
 
-## 6. 遅い場所 (ネットワークドライブ) と worker の数
+### 6.4 同時に動く数
 
-- worker の中の `ffmpeg::format::input` (開く) と `av_read_frame` (1 回の読み) は止められない。ネットワークの
-  ドライブが遅い・応答しないと、drop した worker の thread がそこで止まったまま残る。
-- そのため、一覧のホバーの worker の thread は、**生きている数を 2 本まで**にする。Active の 1 本と、drop されて
-  まだ終わっていない分を合わせて数える。`AtomicUsize` の枠を、**thread を作る前に**取り (取れなければ `Dwelling` のまま)、
-  thread の終わり (decoder を手放した後) で返す。返したら起こし手で ROOT を起こし、`Dwelling` が進む。
-- ネットワークかどうかの判定は足さない。ローカルの遅いディスク (USB の HDD の起動待ち) も同じ形になり、
-  上の上限が両方を同じに扱う。UI スレッドは開く・読むを一切待たない。
-- 遅い場所での見え方は「コマがなかなか出ない (元のサムネイルのまま)」だけ。失敗の通知は出さない。
-- まれな失敗 (開けない・読めない・壊れた動画) は割り切る: `Failed` にしてコマを出さず、ログを 1 行残す。
-  再試行しない (CLAUDE.md の既定の割り切り)。開く処理が戻らないまま残った thread も割り切り、枠が埋まっている間は
-  プレビューが出ない。
-- 書庫の中の動画: 一覧に `GridItem::Video` として出るのは実フォルダの中の動画だけ ([仮想フォルダの設計](virtual-folders.md)
-  の `GridItem` の表)。ZIP / PDF の中は画像だけなので、書庫の中の動画のホバーは起きない。
-  コレクション・検索結果・本棚の動画も実ファイルのパスを持つ。
-- クラウドの「必要なときにダウンロード」のファイル (OneDrive のオンライン専用など): FFmpeg で開くと中身の取得が始まる。
-  一覧の長さの取得 (`probe_video_details`) も FFmpeg で開くが、それは長さの表示か前回の位置が ON のときだけで、
-  catalog に長さがあれば開かない。ホバーはそれとは別に読むので、ホバーで取得が始まることがある。
-  この負担は §12 で利用者に示す。ホバーだけで避ける判定は、最初の版には入れない。
+- 生きている player の thread は **2 本まで** (Active の 1 本と、drop されてまだ終わっていない分)。`AtomicUsize` の枠を spawn の前に取り、
+  thread の終わりで返す (第 4 版 §6 と同じ)。ネットワークが応答せず、止められない `open` / `read` で thread が残っても、増え続けない。
+- 再生しているのは常に 1 本 (Active だけ)。drop された thread は decode を止めて終わるだけ。
 
-## 7. 状態を減らす工夫 (検討した結果)
+## 7. 遅い場所・クラウド・書庫
 
-CLAUDE.md「状態の組み合わせを減らす」に沿って検討した。
+- **ネットワークドライブ**: 判定は足さず、ローカルと同じに再生する。読み込みは thread の中だけで、UI は待たない。遅い場所では
+  始まるまでが遅い・遅めに再生される (§3.3 の 6)。止められない `open` / `read` で残った thread は §6.4 の枠で扱う (§12 の 4)。
+- **クラウドの「必要なときにダウンロード」のファイル**: 開かない (§3.1)。元のサムネイルのまま。
+- **書庫の中の動画**: 一覧に `GridItem::Video` として出るのは実フォルダの中の動画だけ ([仮想フォルダの設計](virtual-folders.md) の
+  `GridItem` の表)。ZIP / PDF の中は画像だけなので、起きない。コレクション・検索結果・本棚の動画は実ファイルのパスを持つ。
+- まれな失敗 (開けない・読めない・壊れた動画・seek できない) は割り切る: コマを出さないか最後のコマで止め、ログを 1 行残す。再試行しない。
+
+## 8. 状態を減らす工夫 (検討した結果)
 
 | 工夫 | 採否 | 理由 |
 | --- | --- | --- |
-| session が worker と cache を丸ごと所有し、drop を取り消しにする | 採る | 世代番号・相関 ID・古い結果の破棄が要らない (§4.7) |
-| 持ち主を 1 つ (`ListVideoHover`) にし、描画の前の入力 1 つから遷移する | 採る | スクロール・D&D・モーダル・全画面などの入口ごとの「取り消し」を書かない。入力が `None` になれば戻る |
-| 一覧を描かなかったパスは `ui` の外側の終わりで、最小化・非表示・フォーカス無しは `logic` で `Idle` | 採る | 全画面・最小化・トレイを 2 つの規則で閉じる。入口ごとの取り消しを書かない (§4.1.1) |
-| 一覧の同一性は既存の `items_generation` | 採る | 新しい世代を作らない |
-| 長さは worker が開いた `Input` からだけ取る | 採る | 一覧の詳細情報と二重に持たない |
-| 区間を 16 に固定 | 採る | 要求・cache の上限が定数で決まる |
-| 一覧の要求は「seek の着地後、最初に出せたコマ」、結果は区間の鍵ごとの別の置き場 | 採る | 目標まで decode しないので速く (§10.3)、許容の検査・短い動画・可変 frame rate・負の PTS の扱いが要らない。既存の `Nearest` の集合に触らない (§3.1) |
-| ROOT の受付の述語を 1 つにし、logic と ui の両方で使う | 採る | 取り消しと受付の条件が分かれて、取り消した直後に作り直す組み合わせを作らない (§4.1.1) |
-| 受付の矩形はセルの `inner ∩ clip` に固定 | 採る | コマの有無で受付が変わり、取り消しと開始を繰り返す組み合わせを作らない (§4.1) |
-| ホバーのテクスチャは一覧の 8 枚と別に 1 フレーム 1 枚 | 採る | 共通の数え方を変えると detached の経路に触れる (§4.6) |
-| SW デコード固定 | 採る (§10.3 の近似の計測で実装方針として採用。受け入れは実装後の測り直し) | ホバーごとに D3D11 device と復号面を作らない (§8)。HW / SW の切り替えとその失敗の扱いを持ち込まない |
-| 前面にないときはプレビューしない | 採る | フォーカス喪失で離脱が知らされない問題を、条件 1 つで消す |
-| 残りのコマの先読み | 採らない (§10.3 の近似の計測による実装方針。受け入れは実装後の測り直し) | 先読みの順番・止め時・CPU の上限が増える。区間の取得が p95 66 ms 以下で要らない |
-| ディスクへの保存 | 採らない | 書き込み経路と失効が要る (§5) |
-| ホバー中の位置から再生 | 採らない | クリックの意味が状態で変わる。今のクリックの挙動を変えない |
-| 待ち時間を設定にする | 採らない | 定数で足りる。要望が出たら足す |
-| ネットワーク判定 | 採らない | worker の上限で同じに扱える (§6) |
+| 本編の再生 (native presenter) を使わず、セル専用の thread 1 本 | 採る | HWND の重なり・placement の持ち主・音声の時計・GPU の共有と組み合わさらない (§2.1) |
+| マウスの位置でコマを選ぶ方式を外す | 採る (§12 の 2) | 再生と位置の指定の切り替えの遷移が要らない (§2.2) |
+| 開始にマウスの動きを要る | 採る | 意図しない開始を防ぎ、スクロールの後の再開の予約・上限の後の「止めたまま」の状態が要らない (§4.3) |
+| session が player を丸ごと所有し、drop を停止にする | 採る | 世代番号・相関 ID・古い結果の破棄が要らない (§4.7) |
+| 持ち主を 1 つにし、描画の前の入力 1 つから遷移する | 採る | 入口ごとの取り消しを書かない |
+| 一覧を描かなかったパスは `ui` の外側の終わり、最小化・非表示・フォーカス無しは `logic` で `Idle` | 採る | 第 4 版と同じ |
+| 時計は壁時計だけ、一時停止・seek・速度は無し | 採る | 音声が無いので `AvClock` が要らない |
+| 遅れたら追いつかず、基準を置き直す | 採る | コマの飛ばし・追いつきの状態を持たない (§3.3 の 6) |
+| 公開は「最新の 1 枚」だけ (待ち行列なし) | 採る | UI が遅れても溜まらない |
+| SW 固定 | 採る (§10.3) | HW の開く時間・GPU のメモリ・D3D11 の device の扱いを持ち込まない |
+| ネットワーク判定 | 採らない | 枠 (§6.4) で同じに扱える |
+| クラウドのファイルの判定 | 採る | 既定が ON なので、ホバーだけでのダウンロードを避ける (§3.1) |
+| 再生位置・前回の位置からの開始 | 採らない (§12 の 1) | 先頭から。前回の位置を読む経路と結び付けない |
+| ディスクへの保存 | 採らない | 書き込み経路と失効が要る |
+| 待ち時間・上限・fps を設定にする | 採らない | 定数で足りる。要望が出たら足す |
 
-## 8. §1.1075 との関係 (デコーダの開き方と共有テクスチャ)
+## 9. Remote・detached・§1.1075
 
-- §1.1075 の残る別件は、presenter が decoder の共有出力の slot を `OpenSharedResource1` で新しく開くたびに、
-  プロセスの GPU 専用メモリの数え方 (PDH) が約 100 MiB 増えて戻らない件。
-- 一覧のホバーは presenter・共有テクスチャ・`GpuVideoDevice` を一切使わない。worker の出力は CPU の RGBA で、
-  egui のテクスチャ 1 枚にするだけ。よって §1.1075 の経路は通らない (独立レビューも同意)。
-- 補助デコーダを HW で開くと、FFmpeg が D3D11 の device と復号面を新しく作る (`av_hwdevice_ctx_create`)。
-  ホバーのたびに作って捨てたときに PDH が増えるかは、§1.1075 では調べていない。§10 で、開いて捨てるのを 20 回
-  繰り返し、HW と SW を別のプロセスで、PDH と DXGI の値を測る。
-- 方針: 一覧のホバーは SW で固定する。出力は 320×180 なので、HW の利点はデコードの速さだけ。§10.3 の実測で、SW は基準を満たし、
-  HW は開く処理 (364〜475 ms) で初回の基準を超えた。HW の開閉は PDH を一時的に上げるが、捨てると戻った。全画面のシークバーのプレビューの
-  HW / SW の扱いは変えない。
+- Remote には入れない (利用者の判断)。Web UI の一覧は変えない。
+- detached viewer の一覧からは持ち主を変えない (凍結中の経路に触れない)。
+- §1.1075 (presenter の共有出力の slot を開くたびに PDH が増えて戻らない件) の経路は通らない (§6.3)。
 
-## 9. Remote
+## 10. 試作の実測
 
-最初の版では Remote に入れない (推奨。§12 で利用者の判断。独立レビューも異論なし)。
+### 10.1 基準
 
-- Remote の主な端末はタッチで、ホバーが無い。
-- 入れるなら、Web UI の一覧の画像を差し替える新しい要求と、PC 側の worker の割り当て (端末ごとの上限・取り消し) が要り、
-  IPC の版も上がる ([Remote の設計](web-remote-plan.md))。デスクトップのブラウザから使う人だけの機能になる。
-
-## 10. 試作の実測と、判断の基準
-
-### 10.1 基準 (実測の前に決めた)
-
-独立レビューの案を採る。代表的な動画で:
-
-- **初回**: カーソルを止めてからコマが出るまで (待ち 200 ms + 開く + 1 枚) の p95 が 500 ms 以下。
-- **区間の移動**: cache に無い区間へ動かしてからコマが出るまでの p95 が 100 ms 以下。cache にある区間は次の描画で出る。
-- 成功率・p95・最大を、codec と解像度ごとに示す。失敗 (`NoFrame` 等) は時間の集計に混ぜない。
-
-判断:
-
-- SW の「区間の移動」が続けて 100 ms を超え、HW がそれを満たし、HW の開閉で PDH・DXGI が増えないなら、HW を再検討する。
-- 「区間の移動」は遅いが、一度出た区間は速く、実際の手の動きに先読みが間に合うなら、先読みを再検討する。
-  「初回」が開く処理で遅いのは、先読みでは直らない。
-- UI 側の費用 (テクスチャの `set`) は、実装後に perf の計装 (§13) で、通常のサムネイルの送り込みと同時に測る。
+- **始まるまで**: マウスを止めてから最初のコマが出るまで (待ち 300 ms + 開く + 最初のコマ) の p95 が 500 ms 以下。
+- **続けて再生できる**: 代表的な動画で、SW の decode が実時間の 2 倍以上の速さ (遅い PC での余裕)。
+- **CPU**: 1080p の再生で 1 コアの 20% 以下。4K で 1 コアの 50% 以下。
 
 ### 10.2 測り方
 
-`src/video/thumbnail.rs` の `#[ignore]` テスト 2 本で、設計担当が測る。
+`src/video/thumbnail.rs` の `#[ignore]` テスト `grid_hover_playback_probe` で、設計担当が測った。
 
-- `grid_hover_latency_probe`: 1 本の動画で、16 区間を左から右へ、その後に飛び飛びに 6 回。decoder を直接呼んだ時間 (`direct`) と、
-  `ThumbnailWorker` を通した時間 (`worker`、thread の受け渡しと開く処理を含む。最初の 1 回は開く処理を含む) を、成功だけで集計する。
-  `direct` は、既存の `Nearest` (区間の半分の許容) と、keyframe 方式の近似 (既存の `Nearest` に `tolerance = target`・
-  `lookup = target + 1` を渡し、着地したコマをほぼそのまま採らせる) の両方で測る。近似なので、負の PTS・目標より大きく後ろへの着地・
-  EOF の選び方は §3.1 の規則と違う。また、2 回目の測定では同じ decoder で `Nearest` を一周した後に測ったので、FFmpeg の索引が
-  暖まった状態の値である。実装の後、§3.1 の選び方そのものを、新しく開いた `Input` の最初の一周で測り直す。
-  decoder 直呼びは毎回 decode するので、keyframe 方式の `direct` の値が「cache に無い区間へ動かしたときの取得時間」に当たる。
-  `worker` は今の lazy-open の `spawn` と 1 ms ごとの確認で測った参考値で、起こし手・テクスチャの採用までの受け入れの証拠ではない。
-- `grid_hover_open_drop_pdh_probe`: 動画を開いて 3 区間を取り、捨てる、を 20 回。PDH の per-process dedicated と DXGI の local を毎回記録する。
-- HW と SW は環境変数で選び、別のプロセスで測る (`MIV_HOVER_PROBE_HW=0|1`)。
-- 環境: メイン PC (RTX 4090、Windows 11)、`cargo test` の debug ビルド (FFmpeg の DLL は配布物と同じ最適化済み、Rust 側だけ debug)。
-  動画は `ffmpeg` の `testsrc2` で作った試験用 (1080p H.264 GOP 250 / 600、4K HEVC GOP 250、4K 60fps H.264 GOP 300)。
-- 足りない点: メイン PC 1 台、試験用の絵柄だけ。実際の動画・ほかの PC (サブ PC・サブ PC2) での確認は、
-  実装後の perf の計装で、統括経由で頼む。
+- 各動画の先頭 8 秒を、時刻どおりに待たずに最速で decode し、最大 30 枚/秒を 320×180 の RGBA に縮小する。開く処理を含む最初の 1 枚までの時間、
+  かかった時間 (実時間に対する速さ)、プロセスの CPU 時間 (`GetProcessTimes`) を記録する。
+- SW の frame threading 1 / 2 / 4 本と HW (D3D11VA、GPU からの転送を含む) を、別のプロセスで測った (SW の 3 つは同じプロセスで順に)。
+- 環境: メイン PC (RTX 4090、Windows 11)、`cargo test` の debug ビルド (FFmpeg の DLL は配布物と同じ)。
+  動画は `ffmpeg` の `testsrc2` で作った試験用 (1080p 30fps H.264 GOP 250 / 600、4K 60fps H.264 GOP 300、4K 30fps HEVC GOP 250)。
+- 足りない点: メイン PC 1 台、試験用の絵柄だけ。縮小は 320×180 で測った (本番は最大 640×360 で、縮小の費用は少し増える)。
+  UI の再描画の費用は利用者の perf ログからの見積もり (§6.2)。実装後に perf の計装 (§13) で、ほかの PC (統括経由) でも取る。
 
-### 10.3 結果
+### 10.3 結果 (2026-12-14、設計担当が測った)
+
+| 動画 | 方式 | 最初の 1 枚 (開く込み) | 実時間に対する速さ | CPU (再生 1 秒あたり) |
+| --- | --- | --- | --- | --- |
+| 1080p H.264 GOP 250 | SW 1 本 | 105.9 ms (プロセスで最初の 1 本) | 10.4 倍 | 0.090 秒 |
+| | SW 2 本 | 16.5 ms | 22.2 倍 | 0.084 秒 |
+| | SW 4 本 | 14.1 ms | 35.7 倍 | 0.104 秒 |
+| | HW | 841.9 ms | 5.1 倍 | 0.172 秒 |
+| 1080p H.264 GOP 600 | SW 1 本 | 17.9 ms | 12.1 倍 | 0.082 秒 |
+| | SW 2 本 | 14.3 ms | 22.0 倍 | 0.086 秒 |
+| | SW 4 本 | 16.1 ms | 34.2 倍 | 0.098 秒 |
+| | HW | 336.3 ms | 7.4 倍 | 0.133 秒 |
+| 4K 60fps H.264 GOP 300 | SW 1 本 | 23.1 ms | 2.9 倍 | 0.334 秒 |
+| | SW 2 本 | 23.6 ms | 4.3 倍 | 0.377 秒 |
+| | SW 4 本 | 32.5 ms | 7.9 倍 | 0.420 秒 |
+| | HW | 337.0 ms | 1.9 倍 | 0.525 秒 |
+| 4K HEVC GOP 250 | SW 1 本 | 57.1 ms | 2.7 倍 | 0.371 秒 |
+| | SW 2 本 | 45.0 ms | 4.9 倍 | 0.381 秒 |
+| | SW 4 本 | 31.4 ms | 8.2 倍 | 0.383 秒 |
+| | HW | 337.4 ms | 3.6 倍 | 0.287 秒 |
+
+読み取りと判断:
+
+- SW はどの本数でも基準を満たす。始まるまでは、待ち 300 ms + 最初の 1 枚 14〜45 ms (2 本) で、約 350 ms 以下。
+- 本数を増やすと速さは上がるが、CPU の合計はほとんど変わらない (1080p で 0.08〜0.10 秒、4K で 0.33〜0.42 秒)。
+  **2 本を採る**: 1 本より遅い PC での余裕が大きく (4K で 2.7〜2.9 倍 → 4.3〜4.9 倍)、4 本より thread とメモリが少ない。
+- HW は採らない: 開くのに 336〜842 ms で「始まるまで 500 ms」を超え、GPU からの転送のために CPU も多くの場合 SW より多い
+  (4K HEVC だけ HW が少ない)。開くたびに D3D11 の device と復号面を作り、GPU 専用メモリも最大 290 MiB 使う (付録 A.2)。
+- 4K 60fps は decode 481 枚、縮小は 241 枚 (30 fps への間引きが効いている)。
+- 受け入れは、実装後に本番の経路 (時刻どおりの公開・640×360 の縮小・テクスチャの採用) を perf の計装で測り直して確かめる。
+
+## 11. 設定とマニュアル
+
+- 設定: `Settings::thumb_video_hover_preview: bool`、**既定 true**。新しい項目なので、`serde(default = ...)` で true を返す
+  関数を付ける (既存の設定ファイルには項目が無く、読み込むと true になる)。移行の処理は要らない。`settings_transfer.rs` の一覧にも足す。
+- 置き場所: 環境設定 → 表示 → サムネイル、「動画サムネイルの目印」(`thumbnail/video-indicator`) の直後。
+  文言案: 「動画のサムネイルにマウスを乗せると、音声なしで再生する」。
+- キー: 付けない。マウスのホバーだけの固定入力として [キー操作の仕様](keymap-spec.md) の固定入力の表に 1 行足す
+  (理由: ポインターが乗っていることそのものが入力)。
+- マニュアル: `htdocs/mimageviewer/manual/grid.html` の動画のサムネイルの段落 (「動画は既定で代表画像の中央に再生アイコン」の段落)
+  の後に 1 段落足す。書く内容: マウスを少し止めると音声なしで再生が始まること、離すと元に戻ること、しばらく再生すると止まり
+  マウスを動かすとまた始まること、クリックの動作は変わらないこと、詳細表示・タッチ・mIV が前面にないときは出ないこと、
+  クラウドの「オンライン専用」のファイルでは出ないこと、設定で止められること (場所)。版番号・実装用語 (worker・fps・秒数の内部値など)
+  は書かない ([公開文書の決まり](public-wording-policies.md))。`tut-video.html` から一覧の段落へリンクする。
+- 製品ページ (`index.html`): 動画のカードの本文に収まるなら一言足す (150 字の上限、`check_site_cards.py`)。
+  端末内で動画を読むだけで、通信・保存は増えない (クラウドのファイルはむしろ開かない) ので、privacy.html の変更は要らない。
+- [動画の設計](video-architecture.md): §2.1 の例外を足し、`grid_preview.rs` の責務を「モジュール構成」に足す。
+
+## 12. 利用者の判断が要る点
+
+1. **再生を始める位置**: 推奨は**先頭から** (終わったら先頭に戻って繰り返す)。
+   - 先頭の利点: 「動画を音声なしで再生する」に最も近く、毎回同じに見える。
+   - 先頭の欠点: 黒い画面・タイトルから始まる動画では、中身が見えるまで少しかかる。
+   - 別案: 長さの 10% 付近から (冒頭を飛ばせるが、短い動画では見たい所を過ぎることがある)。前回の位置からは推奨しない
+     (前回の位置の読み込みと結び付き、一覧の表示の設定によっては取れていない)。
+2. **マウスの位置でコマを選ぶ方式を、最初の版では入れない**でよいか (§2.2)。推奨は入れない。要望が出たら別の項目で、
+   「Shift を押している間だけ」など再生と入力を分けた形で足す。
+3. **続けて再生する上限**: 推奨は 60 秒で止めて元のサムネイルに戻す (マウスを動かすとまた始まる)。マウスを置いたまま別のことを
+   しているときに、CPU (1080p で 1 コアの約 9%、4K で約 38%、加えて UI の再描画) を使い続けないため。上限を置かない案もある。
+4. **ネットワークドライブの動画もプレビューする**でよいか。推奨はする (ローカルと同じ。始まるまでが遅いことがあるだけで、
+   UI は待たない)。クラウドの「オンライン専用」のファイルは、ホバーだけでダウンロードが始まらないよう、プレビューしない。
+
+既に決まっていること (利用者の判断): 既定は ON・設定で OFF、Remote なし、mIV が前面にないときはプレビューしない。
+
+## 13. テスト (実装時)
+
+状態遷移テスト (`ListVideoPreview` の純ロジックを、player の代わりの差し替えで駆動する):
+
+- 入力 `None` で、どの状態からも `Idle` になり、session が drop される (停止の数を数える)。
+- マウスが動いていない入力では `Idle` から `Dwelling` にならない (スクロール・一覧の読み直しでポインターの下に来たセル、上限の後の同じセル)。
+  動くと `Dwelling` になる。別の target へ動かずに替わったときは `Idle`。
+- `logic` → `ui` の実際の順で、通常の描画では session が保たれ、300 ms の待ちが成り立つ。描き直しのパスが 2 回あっても保たれる。
+  一覧を描かなかったパスでは `ui` の外側の終わりで `Idle` になる。`logic` だけのフレームでは、最小化・非表示・フォーカス無しで `Idle`。
+  `minimized = true / focused = true`、同じ logic の呼び出しの中のトレイ格納で、logic で `Idle` になり、同じフレームの `ui` でも `Dwelling` を作らない。
+- 待ち時間の前は player を作らない。待ち時間の後に 1 つだけ作る。枠 (2 本) が埋まっている間は `Dwelling` に留まり、1 本終わって起こされると進む。
+- 上限 (60 秒) で `Idle` になり、同じセルでマウスを動かすまで再び始まらない (時計は差し替えで進める)。
+- 別の target (別の idx・path・`items_generation`) へ移ると、前の session が drop され、前の player のコマが新しいセルに出ない。
+- `Failed` の session は開き直さない。外れて戻ると新しい session で開き直す。
+- テクスチャの差し替えは ROOT の 1 フレームに最大 1 回 (UI のパスを 2 回回しても同じ)。`poll_thumbnails` の 8 枚の数え方は変わらない。
+- 再描画の予約: セルの `Response` が初回で `None` のとき、差し替えを次のフレームへ送ったとき、次のフレームで進む。
+- `read_response` の `hovered()` が偽 (ポップアップ・scrollbar の下) のとき入力にならない。
+- 入力を作らない条件 (§4.2・§4.5) を handler-level で: スクロールの各種、ボタン押下、外からのドラッグ (印の更新と再描画の要求を含む)、
+  タッチ由来、モーダル、ポップアップ、フォーカス無し、最小化、詳細表示、設定 OFF。
+
+player のテスト (`grid_preview.rs`、試験用の小さな動画を作って):
+
+- 開いて `Ready`、コマが時刻どおり (壁時計の差し替えで) に公開され、`seq` が増える。30 fps を超える動画で間引かれる (60 fps → 公開は 30 枚/秒以下)。
+- 終わりで先頭に戻って繰り返す (メディア時刻が 0 付近に戻る)。seek に失敗する差し替えで、繰り返さずに止まる。
+- 遅れ (decode を遅くする差し替え) で、待たずに公開し、基準を置き直す (公開の待ち行列ができない)。
+- 開けない・映像なし・1 枚も出ないで `Failed`。クラウドの属性 (3 種) で、開く処理を呼ばずに `Failed` (属性の読みを差し替えて数える。
+  実のクラウドのファイルは使わない)。
+- drop で、待ちの最中でも thread が即座に終わり、枠が返り、ROOT が起こされる (順序: 手放す → 枠 → 起こす)。spawn の失敗で枠が返る。
+- 音声の stream を開かない (decoder を開く stream の種類を数える)。
+- 既存の補助デコーダの呼び出し (シークバー・タイル・marker) の開き方 (thread の数) が変わらない。
+- 向き (90° 回転の stream)・SAR (横長の画素) で、公開の画素の大きさが表示の縦横比になる。
+
+UI スナップショット: 動画のセルにコマと再生位置の線 (上端) を描いた状態と、元の状態 (再生アイコンあり) を、前回の位置のメーター ON / OFF、
+縦長の動画、小さいセル、利用者の回転あり、切り取り中 (半透明) で。設定画面の新しい項目。
+
+性能の計装: `perf::event("list_video_preview", ...)` に、`activate` (待ち時間・枠の待ち)・`open` (ms・成否・クラウドで止めたか)・
+`first_frame` (ms)・`progress` (数秒ごとに、公開した枚数・decode した枚数・遅れで基準を置き直した回数・CPU 時間)・
+`end` (理由: 外れた / 別のセル / スクロール / 押下 / 上限 / 非描画 / Failed) を記録する。
+
+## 14. 独立レビューの記録 (第 5 版、再生の方式)
+
+(この版のレビューの後に足す)
+
+## 15. 独立レビューの記録 (第 1〜4 版、旧方式)
+
+この節と付録 A.2 の「§」の番号は、第 4 版 (`0e4ec33cd`) の節を指す。
+
+### 1 回目 (2026-12-14、Sol / xhigh、基準 `e781e91b9`、判定 REVISE)
+
+| 指摘 | 対応 |
+| --- | --- |
+| P1 描画の終わりだけでは最小化・トレイで取り消せない。フォーカス喪失も知らされない | §4.1.1 (2 回目の P1 で直した形)、§4.2 にフォーカスの条件 |
+| P1 一覧用の worker の起こし手が結び付いていない。公開の順序と生成失敗の終わり方が未定義 | §3 の 1・2 (結び付けてから作る、公開 → wake、生成失敗は `Failed`) |
+| P2 入力・遷移・描画の順序と表示先の同一性 | §4.1 (描く前に確定)、`HoverTarget` に `items_generation`・idx |
+| P2 スクロールの時計だけでは開始と停止後の再開を満たさない | §4.5 |
+| P2 外からの D&D とツールチップの前提が誤り。ペンの扱い | §4.2 (OLE session の印を足す、ツールチップは止めない、ペンはマウス扱い) |
+| P2 短い動画で区間の中央の近くにコマが無い | 2 回目で §3.1 の keyframe 方式に替えて解消 |
+| P2 位置の線が前回の位置のメーターと重なる。再生アイコンが 2 か所 | §4.8 (2 回目で、線を上端へ移した) |
+| P2 テクスチャの予算の正本との不一致、pass と frame | §4.6 (2 回目で、一覧の 8 枚とは別にホバーは 1 フレーム 1 枚へ) |
+| P2 §10 の基準を先に決める。試作の集計の誤り | §10.1・§10.2、試作を直した |
+| P2 偽の worker のテストだけでは上限と lazy-open を固定できない。§5 の本数の説明 | §13、§5・§6 の説明を「合わせて 2 本」に |
+| P3 16 区間の粗さと読み込みの負担を公平に示す | §3.1、§6、§12 |
+
+### 2 回目 (2026-12-14、Sol / xhigh、基準 `dc2c56dc8`、判定 REVISE)
+
+| 指摘 | 対応 |
+| --- | --- |
+| P1 `logic` は `ui` より先に呼ばれるので、logic で「このフレームに service が呼ばれたか」を見ると毎回取り消す | §4.1.1: 一覧を描かなかったパスは `ui` の外側の終わり (パスの番号)、`logic` は最小化・非表示・フォーカス無しだけ |
+| P2 8 枚の予算を共通にすると detached の素材の採用に干渉する。ホバーが後回しになり続ける | §4.6: 一覧の 8 枚は変えず、ホバーは別に 1 フレーム 1 枚 |
+| P2 `layer_id_at` だけではセルの clip・同じ層の widget を判定できない | §4.1: `ctx.read_response(id)` の `hovered()` を描く前に読む (egui のヒット判定そのもの) + `inner ∩ clip` |
+| P2 受付の矩形がコマの縦横比に依存すると開始と取り消しを繰り返す | §4.1: 受付はセルの `inner ∩ clip` に固定 |
+| P2 平均の 1.5 コマでは可変 frame rate の `NoFrame` が残る | §3.1: 一覧の要求を「前の keyframe を 1 枚」(許容の検査なし、鍵だけで cache を引く) に替えた。§10.3 の実測で速さの面でも必要と分かった |
+| P2 OLE の印に起こす責任と更新箇所の限定が要る | §4.2: session の `replace` / `take` と同じ 1 か所で写し、変わったら再描画を要求 |
+| P2 メーターを隠すのは既存の情報を消す仕様変更。OFF のときの配置も残る | §4.8: 線をコマの上端 (重ね表示の下) に移し、メーターは隠さない。下端の予約は変えない |
+| P2 試作の worker の統計が未 cache の p95 を示していない | §10.3 で、keyframe 方式の decoder 直呼びの時間を未 cache の値として示し、worker の値は参考に留めた。受け入れの証拠は実装後の perf の計装 |
+| P3 「1 枚分だけ読む」は過小評価 | keyframe 方式で 1 枚の decode になった。§12 に MPEG-TS/PS の前後の読みを書いた |
+
+### 3 回目 (2026-12-14、Sol / xhigh、基準 `b6ae39cee`、判定 REVISE、P1 なし)
+
+| 指摘 | 対応 |
+| --- | --- |
+| P2 「seek 後の最初のコマ」と「目標以前の keyframe」が混ざっている。EOF の規則も分かれている | §3.1: 「seek の着地後、最初に出力できたコマ」1 つの規則に揃え、keyframe とは約束しない。EOF も最初。テストに `PacketReader` の各経路と open-GOP |
+| P2 許容の検査を外すと、負の PTS と cache の鍵 (`pts_key` が負を 0 に丸める) が壊れる | §3.1: 一覧は区間の鍵ごとの別の置き場 (`ListFrameResult`) にし、実 PTS をキーにしない。`Nearest` の 3 つの集合に触らない (レビューの単純化の案を採った)。差し替えの判定は区間の番号 |
+| P2 logic の取り消しと ui の受付の条件が分かれている。トレイ格納は `visible()` で表せない | §4.1.1: `root_hover_eligible()` 1 つ (`window_visible`・最小化・可視・フォーカス) を両方で使う |
+| P2 `NoFrame` の区間を空にする遷移が無い | §4.4: 3 通り (コマ / `NoFrame` で元へ戻す / 未取得は前のコマを保つ) |
+| P2 試作は方式そのものを測っていない (近似・索引が暖まった後) | §10.2・§10.3 に近似であることを書き、実装の後に方式そのものを新しい `Input` で測り直す |
+| P2 worker の完了に乗らない 2 つの経路の再描画の予約 | §4.1 (初回 `None`)・§4.4 (差し替えを送ったとき) に予約を書いた。テストを足した |
+| P3 フレームの記録は session の外へ | §4 の `ListVideoHoverOwner` に `last_service_pass`・`last_upload_frame` を置いた |
+
+### 4 回目 (2026-12-14、Sol / xhigh、基準 `20212d795`、判定 ACCEPT WITH CHANGES、P1/P2 なし)
+
+| 指摘 | 対応 |
+| --- | --- |
+| P3 計測の「確定」と受け入れの達成を区別する | §7・§10.3: 近似の計測による実装方針の採用とし、受け入れは実装後の測り直しと書いた |
+| P3 §13 の上限テストが旧 cache 名を見ている | §13: 一覧の置き場の 16 件上限、`Nearest` の 3 つの集合が変わらないこと、再 decode しないこと、supersede を `NoFrame` にしないこと |
+
+補足 (レビューの回答): `root_hover_eligible()` は logic と ui で同じ値である必要はなく、その時点で評価し直す (logic は
+`service_app_logic` の後、ui は入力の確定の直前)。パスの記録は `cumulative_pass_nr_for(ROOT)`、差し替えの記録は
+`cumulative_frame_nr_for(ROOT)` を使う。
+
+## 付録 A. 第 1〜4 版の方式 (マウスの位置でコマを選ぶ) の要約
+
+全文は `0e4ec33cd` の本書。§2.2 で「位置で選ぶ」を足すことになったときの出発点として残す。
+
+### A.1 要約
+
+- セルの受付の矩形の幅を 16 の区間に分け、マウスの x の区間の中央の時刻へ seek し、着地後に最初に出力できたコマを出す。
+  結果は区間の目標の鍵ごとの置き場 (`HashMap<u64, ListFrameResult>`、`Frame` / `NoFrame`) に置き、実 PTS をキーにしない。
+- worker は全画面のシークバーのプレビューの `ThumbnailWorker` に一覧用の入口 (`spawn_list_hover`、SW 固定・開いた結果を公開) を足したもの。
+- 持ち主・入力の確定・取り消し・入力を作らない条件・テクスチャの予算は、第 5 版の §4 と同じ構造 (第 5 版はここから引き継いだ)。
+- 独立レビュー 4 回 (§15)。4 回目は ACCEPT WITH CHANGES (P1/P2 なし)。
+
+### A.2 旧方式の計測 (2026-12-14、設計担当)
 
 #### 1 回目 (2026-12-14、設計担当が測った。試作の初版: SW と HW を同じプロセスで続けて、`Nearest` の区間の半分の許容で、失敗も集計に含む形)
 
@@ -477,142 +650,3 @@ FFmpeg の索引が冷えた状態の値。OS のファイル cache は前の計
 - 索引が冷えていても、開く + 最初の区間は 24〜76 ms で、待ち 200 ms を足して約 280 ms 以下。区間の取得は p95 75 ms 以下。
   2 回目 (索引が暖まった後) と同程度で、冷えた索引による大きな遅れは、この 4 本では出なかった。
 - 受け入れの判断は、引き続き実装後の §3.1 の規則そのものでの測り直しと perf の計装で行う。
-
-## 11. 設定とマニュアル
-
-- 設定: `Settings::thumb_video_hover_preview: bool`。新しい項目なので、`serde(default)` だけで移行は要らない。
-  `settings_transfer.rs` の一覧にも足す。
-- 置き場所: 環境設定 → 表示 → サムネイル、「動画サムネイルの目印」(`thumbnail/video-indicator`) の直後。
-  文言案: 「動画のサムネイルにマウスを乗せると、位置に合わせて中身を表示する」。
-- 既定値: §12 で利用者の判断。設計担当の推奨は **OFF**。
-- キー: 付けない。マウスのホバーだけの固定入力として [キー操作の仕様](keymap-spec.md) の固定入力の表に 1 行足す
-  (理由: ポインターの位置を連続量として使う操作)。
-- マニュアル: `htdocs/mimageviewer/manual/grid.html` の動画のサムネイルの段落 (「動画は既定で代表画像の中央に再生アイコン」
-  の段落) の後に 1 段落足す。書く内容: 設定の場所、マウスの左右の位置が動画の先頭寄りから終わり寄りに当たること、
-  少し止めると表示が始まること、離すと元に戻ること、クリックの動作は変わらないこと、詳細表示・タッチ・mIV が前面に
-  ないときは出ないこと、ネットワークやクラウドの場所では読み込みが起きること。版番号・実装用語 (worker・区間の数など) は
-  書かない ([公開文書の決まり](public-wording-policies.md))。`tut-video.html` のシークバーのプレビューの説明から、
-  一覧の段落へリンクする。
-- 製品ページ (`index.html`): 動画のカードの本文に収まるなら一言足す (150 字の上限、`check_site_cards.py`)。
-  通信・保存の性質は変わらない (端末内で動画を読むだけ、保存しない) ので、privacy.html の変更は要らない。
-
-## 12. 利用者の判断が要る点
-
-1. **既定の ON / OFF**。推奨は OFF。
-   - OFF の理由: 一覧の上でマウスを止めただけでセルの画像が替わるのは、使わない人には見た目の変化になる
-     (ツールバーのドラッグのカーソルを既定 OFF にしたのと同じ考え方)。ホバーのたびに動画を開いて読むので、
-     ネットワーク・クラウドの場所では読み込み (クラウドではダウンロード) が起きる。
-   - ON の利点: 再生せずに中身を探せることに、設定を探さずに気付ける。
-   - 負担の大きさ: 止めたセル 1 つにつき、動画を 1 回開き、マウスが通った区間ごとに、区間の中央から seek して、最初の 1 枚が
-     出るところまで読む (メイン PC の試作の近似で、開くのが 20〜56 ms、1 区間が 11〜66 ms。§10.3)。MPEG-TS/PS では keyframe を
-     確かめるために前後を読むことがある。
-2. **方式 (1) で進めてよいか** (§2)。区間は 16 に固定で、2 時間の動画では 1 区間が 7 分 30 秒。出すコマは区間の中央から seek して
-   最初に出せたコマ (多くは中央の前の keyframe) で、端の区間も先頭・終わりそのものではない (§3.3)。keyframe の間隔が区間より長い動画では、隣の区間で
-   コマが替わらない。(2) の無音再生は別の項目にする。
-3. **Remote は最初の版に入れない**でよいか (§9)。
-4. **mIV が前面にないとき (別の窓にフォーカスがあるとき) はプレビューしない**でよいか (§4.2)。
-
-## 13. テスト (実装時)
-
-状態遷移テスト (`ListVideoHover` の純ロジックを、worker の代わりの差し替えで駆動する):
-
-- 入力 `None` で、どの状態からも `Idle` になり、session が drop される (取り消しの数を数える)。
-- `logic` → `ui` の実際の順で、通常の描画では session が保たれ、200 ms の待ちが成り立つ。描き直しのパスが 2 回あっても保たれる。
-  一覧を描かなかったパスでは `ui` の外側の終わりで `Idle` になる。`logic` だけのフレーム (最小化・非表示) では、
-  最小化・非表示・フォーカス無しのどれかで `Idle` になる。
-- 待ち時間の前は worker を作らない。待ち時間の後に 1 つだけ作る。
-- 別の target (別の idx・別の path・別の `items_generation`) へ移ると、前の session が drop され、前の worker の結果
-  (遅れて着いたコマ) が新しいセルに出ない。同じ path・別の idx では、描くのは今の入力の idx だけ。
-- `Failed` の session は再要求しない。
-- テクスチャの差し替えは ROOT の 1 フレームに最大 1 回 (UI のパスを 2 回回しても同じ)。一覧の `poll_thumbnails` の 8 枚の数え方は変わらない。
-- `Pending` / `NoArt` のセルでコマを初めて採用した後、カーソルを動かさなくても session が保たれる (受付の矩形がコマの縦横比で変わらない)。
-- `read_response` の `hovered()` が偽 (ポップアップ・scrollbar の下) のとき、入力にならない。
-- 再描画の予約: セルの `Response` が初回で `None` のとき、テクスチャの差し替えを次のフレームへ送ったとき、ほかの完了通知もポインターの
-  入力も無いまま次のフレームで進む。
-- 表示の遷移: 成功の区間 → `NoFrame` の区間 → 成功の区間で、`NoFrame` の区間では元のサムネイルに戻り、未取得の区間では前のコマを保つ。
-- 受付の述語: `minimized = true / focused = true`、同じ logic の呼び出しの中のトレイ格納で、logic で `Idle` になり、同じフレームの
-  `ui` でも `Dwelling` を作らない。
-- 枠 (2 本) が埋まっている間は `Dwelling` に留まり、1 本終わって起こされると `Active` へ進む。
-- 入力を作らない条件 (§4.2・§4.5) を、それぞれ handler-level で: スクロールの各種 (ホイール・Ctrl+ホイール・端での
-  ホイール・キー・scrollbar・タッチ・ピンチ)、ボタン押下、外からのドラッグ、タッチ由来、モーダル、ポップアップ、
-  ほかの層の下、フォーカス無し、最小化、詳細表示、設定 OFF。スクロールが止まった後に再描画が予約されること。
-
-worker のテスト (`thumbnail.rs`、実の `ThumbnailState` / `ThumbnailRequestState` で):
-
-- 一覧用の入口で、要求なしに `Ready { duration }` になる。開けないファイル・長さ 0・映像なしで `Failed` になる。
-  thread の生成失敗を模したとき `Failed` になり、枠が返る。
-- 既存の `spawn` は、要求が無ければ開かず、最初の要求で 1 回だけ開く (開く処理の呼び出しを数える)。既存の lazy の
-  使い方の要求の可否が変わらない。
-- 16 区間を往復・supersede・失敗を混ぜて繰り返しても、一覧の置き場 (§3.1) が 16 件を超えず、一覧の処理で `Nearest` の
-  `cache`・`resolved_requests`・`attempted_requests` が変わらない。`Frame`・`NoFrame` のどちらの区間も再要求で decode し直さない。
-  supersede された要求は `NoFrame` として保存しない。
-- 一覧の要求 (§3.1): seek の着地後に最初に出力できたコマを返し、目標まで decode しない (fixture のコマの番号で、seek 後の最初の
-  出力であることを確かめる)。`PacketReader` の `Direct` / `Verified` / `StartOfStream` / `Unverified` の各経路、open-GOP の先頭の
-  非 key フレーム、EOF (drain の最初のコマ)、1 枚も出ない (`NoFrame`)。短い動画・低い frame rate・長いコマの保持を含む可変 frame rate・
-  負の PTS (preroll)・PTS 不明で、区間どうしが上書きし合わない。隣の区間を範囲で引かない (前の区間のコマが当たらない)。
-  一覧の置き場が `Nearest` の 3 つの集合に入らず、既存の `Nearest` の要求の結果が変わらない (既存のテスト + 同じ target で
-  種類・許容が違う要求と、片方だけ `NoFrame` の共存)。
-- 外からのドラッグの印: 動画の上・受け取れない位置での DragEnter / DragLeave / Drop で、印が session と同じに変わり、変わるたびに再描画を要求する (handler-level)。
-- 枠の数が、drop の後に thread が終わってから減る。公開 → wake の順序。
-
-UI スナップショット: 動画のセルに、コマと位置の線 (上端) を描いた状態と、元の状態 (再生アイコンあり) を、
-前回の位置のメーター ON / OFF、縦長の動画、小さいセル、利用者の回転あり、切り取り中 (半透明) で。
-
-性能の計装: `perf::event("list_video_hover", ...)` に、`activate` (待ち時間・枠の待ち)・`open` (ms・成否・長さ)・
-`frame` (区間・decode ms・cache hit・テクスチャの採用を送ったか)・`end` (理由: 外れた / 別のセル / スクロール / 押下 /
-非描画 / ...) を記録する。
-
-## 14. 独立レビューの記録
-
-### 1 回目 (2026-12-14、Sol / xhigh、基準 `e781e91b9`、判定 REVISE)
-
-| 指摘 | 対応 |
-| --- | --- |
-| P1 描画の終わりだけでは最小化・トレイで取り消せない。フォーカス喪失も知らされない | §4.1.1 (2 回目の P1 で直した形)、§4.2 にフォーカスの条件 |
-| P1 一覧用の worker の起こし手が結び付いていない。公開の順序と生成失敗の終わり方が未定義 | §3 の 1・2 (結び付けてから作る、公開 → wake、生成失敗は `Failed`) |
-| P2 入力・遷移・描画の順序と表示先の同一性 | §4.1 (描く前に確定)、`HoverTarget` に `items_generation`・idx |
-| P2 スクロールの時計だけでは開始と停止後の再開を満たさない | §4.5 |
-| P2 外からの D&D とツールチップの前提が誤り。ペンの扱い | §4.2 (OLE session の印を足す、ツールチップは止めない、ペンはマウス扱い) |
-| P2 短い動画で区間の中央の近くにコマが無い | 2 回目で §3.1 の keyframe 方式に替えて解消 |
-| P2 位置の線が前回の位置のメーターと重なる。再生アイコンが 2 か所 | §4.8 (2 回目で、線を上端へ移した) |
-| P2 テクスチャの予算の正本との不一致、pass と frame | §4.6 (2 回目で、一覧の 8 枚とは別にホバーは 1 フレーム 1 枚へ) |
-| P2 §10 の基準を先に決める。試作の集計の誤り | §10.1・§10.2、試作を直した |
-| P2 偽の worker のテストだけでは上限と lazy-open を固定できない。§5 の本数の説明 | §13、§5・§6 の説明を「合わせて 2 本」に |
-| P3 16 区間の粗さと読み込みの負担を公平に示す | §3.1、§6、§12 |
-
-### 2 回目 (2026-12-14、Sol / xhigh、基準 `dc2c56dc8`、判定 REVISE)
-
-| 指摘 | 対応 |
-| --- | --- |
-| P1 `logic` は `ui` より先に呼ばれるので、logic で「このフレームに service が呼ばれたか」を見ると毎回取り消す | §4.1.1: 一覧を描かなかったパスは `ui` の外側の終わり (パスの番号)、`logic` は最小化・非表示・フォーカス無しだけ |
-| P2 8 枚の予算を共通にすると detached の素材の採用に干渉する。ホバーが後回しになり続ける | §4.6: 一覧の 8 枚は変えず、ホバーは別に 1 フレーム 1 枚 |
-| P2 `layer_id_at` だけではセルの clip・同じ層の widget を判定できない | §4.1: `ctx.read_response(id)` の `hovered()` を描く前に読む (egui のヒット判定そのもの) + `inner ∩ clip` |
-| P2 受付の矩形がコマの縦横比に依存すると開始と取り消しを繰り返す | §4.1: 受付はセルの `inner ∩ clip` に固定 |
-| P2 平均の 1.5 コマでは可変 frame rate の `NoFrame` が残る | §3.1: 一覧の要求を「前の keyframe を 1 枚」(許容の検査なし、鍵だけで cache を引く) に替えた。§10.3 の実測で速さの面でも必要と分かった |
-| P2 OLE の印に起こす責任と更新箇所の限定が要る | §4.2: session の `replace` / `take` と同じ 1 か所で写し、変わったら再描画を要求 |
-| P2 メーターを隠すのは既存の情報を消す仕様変更。OFF のときの配置も残る | §4.8: 線をコマの上端 (重ね表示の下) に移し、メーターは隠さない。下端の予約は変えない |
-| P2 試作の worker の統計が未 cache の p95 を示していない | §10.3 で、keyframe 方式の decoder 直呼びの時間を未 cache の値として示し、worker の値は参考に留めた。受け入れの証拠は実装後の perf の計装 |
-| P3 「1 枚分だけ読む」は過小評価 | keyframe 方式で 1 枚の decode になった。§12 に MPEG-TS/PS の前後の読みを書いた |
-
-### 3 回目 (2026-12-14、Sol / xhigh、基準 `b6ae39cee`、判定 REVISE、P1 なし)
-
-| 指摘 | 対応 |
-| --- | --- |
-| P2 「seek 後の最初のコマ」と「目標以前の keyframe」が混ざっている。EOF の規則も分かれている | §3.1: 「seek の着地後、最初に出力できたコマ」1 つの規則に揃え、keyframe とは約束しない。EOF も最初。テストに `PacketReader` の各経路と open-GOP |
-| P2 許容の検査を外すと、負の PTS と cache の鍵 (`pts_key` が負を 0 に丸める) が壊れる | §3.1: 一覧は区間の鍵ごとの別の置き場 (`ListFrameResult`) にし、実 PTS をキーにしない。`Nearest` の 3 つの集合に触らない (レビューの単純化の案を採った)。差し替えの判定は区間の番号 |
-| P2 logic の取り消しと ui の受付の条件が分かれている。トレイ格納は `visible()` で表せない | §4.1.1: `root_hover_eligible()` 1 つ (`window_visible`・最小化・可視・フォーカス) を両方で使う |
-| P2 `NoFrame` の区間を空にする遷移が無い | §4.4: 3 通り (コマ / `NoFrame` で元へ戻す / 未取得は前のコマを保つ) |
-| P2 試作は方式そのものを測っていない (近似・索引が暖まった後) | §10.2・§10.3 に近似であることを書き、実装の後に方式そのものを新しい `Input` で測り直す |
-| P2 worker の完了に乗らない 2 つの経路の再描画の予約 | §4.1 (初回 `None`)・§4.4 (差し替えを送ったとき) に予約を書いた。テストを足した |
-| P3 フレームの記録は session の外へ | §4 の `ListVideoHoverOwner` に `last_service_pass`・`last_upload_frame` を置いた |
-
-### 4 回目 (2026-12-14、Sol / xhigh、基準 `20212d795`、判定 ACCEPT WITH CHANGES、P1/P2 なし)
-
-| 指摘 | 対応 |
-| --- | --- |
-| P3 計測の「確定」と受け入れの達成を区別する | §7・§10.3: 近似の計測による実装方針の採用とし、受け入れは実装後の測り直しと書いた |
-| P3 §13 の上限テストが旧 cache 名を見ている | §13: 一覧の置き場の 16 件上限、`Nearest` の 3 つの集合が変わらないこと、再 decode しないこと、supersede を `NoFrame` にしないこと |
-
-補足 (レビューの回答): `root_hover_eligible()` は logic と ui で同じ値である必要はなく、その時点で評価し直す (logic は
-`service_app_logic` の後、ui は入力の確定の直前)。パスの記録は `cumulative_pass_nr_for(ROOT)`、差し替えの記録は
-`cumulative_frame_nr_for(ROOT)` を使う。
