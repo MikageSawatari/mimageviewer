@@ -9665,8 +9665,17 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   受理済み一覧の世代置換、追加入力の完全な Collection 継続、Err 時の要求返却の回帰を追加した（未実行）。
   FromStart は維持。正本・テスト全名・filter は `boundary-advance-1023-plan.md` §1.1067 r4。
   cargo（fmt 含む）・ビルド・テスト・製品起動・git の禁止操作は未実施。新たなレビュー結果・実行時の成功は未受領。
+- 設計担当の追記: コミット `c871f9d58`。共有 runner で関連 698 件中 697 成功 (失敗 1 件は §1.1066 の描画先の変更による別件)。
+  独立再レビュー r2 (r1 と同じ会話 `01a26e6e-3a87-7ed2-be56-d64e781add27`、Sol / xhigh、read-only) は ACCEPT (P1〜P3 なし)。
+  レビュー担当の言葉:「構造的修正への AGREE は維持します。既存 hydration 所有者への継続追加であり、寿命フラグや時間条件による症状パッチではありません。」
+  設計担当 ClaudeCode も同意する。
 
 ### 2026-12-13: §1.1066 r3 staged 書庫ダイアログの要求所有と描画先（実装・未検証）
+
+**r6 訂正・取り下げ（2026-12-13）:** この変更は v6.1 の出荷挙動を変えていたため取り下げた。
+前提（ダイアログが描かれない）はテストの組み方からの誤認だった。連動 F12 でもメインの窓は見えており、
+ROOT の `render_main_conversion_dialogs` と update の早期 return で確認を描いていた。
+以下は当時の判断と実装の記録として残す。§1.1066 は r6 の後、detached の経路に触れない。
 
 - 設計担当の r2 runner は521件中519成功、linked F12 の確認本文 / ボタンの回帰2件が失敗した。
   `archive_convert_dialog_viewport` は main の Fullscreen だけを子へ配送し、main と連動した
@@ -9706,6 +9715,11 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
 
 ### 2026-12-13: §1.1066 独立レビュー r1 の合意 (設計担当の記録)
 
+**r6 の取り下げ注記（2026-12-13）:** 以下の合意は当時の記録として残す。
+対象の描画先の変更は v6.1 の出荷挙動を変えていたため r6 で取り下げた。
+前提（ダイアログが描かれない）は ROOT の描画を見落としたテストの組み方からの誤認だった。
+この合意と再レビュー r2 の ACCEPT は、r6 の修正へのレビュー結果ではない。
+
 - 対象 `e7a6e4f23` (§1.1066、描画先の変更を含む)。設計担当の共有 runner で関連 filter 596 件成功。
 - 合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と独立レビュー (GPT-6.1 Sol / xhigh、read-only、
   実装者とは別の会話 `01a26ed7-5f37-7003-a894-beac09cfbd55`) の双方が合意した。レビュー担当の言葉:
@@ -9713,3 +9727,19 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   判定は REVISE (P2 1 件、detached とは別の点)。P2 は修正前・通常の移動と同じ既存の挙動のため v6.2 では変えない
   (`boundary-advance-1023-plan.md` §1.1066 r5)。再レビューの結果は受領後に追記する。
 - 再レビュー r2 (同じ会話) は ACCEPT。描画先の変更への AGREE を維持。設計担当 ClaudeCode も構造的修正であることに同意する。
+
+### 2026-12-13: §1.1066 r6 描画先の変更を取り下げ、v6.1 の経路へ復帰（未検証）
+
+- 設計担当の runner で既存 `section1062_collection_archive_hydration_keeps_linked_f12` が失敗した。
+  同テストは連動 F12 の宛先を ROOT に固定し、ROOT フレームで `render_main_conversion_dialogs` を呼ぶ。
+  r3 が子 callback の宛先不一致を表示欠落と解釈したのは誤認だった。
+- `archive_convert_dialog_viewport` を `b03e5e04c` の形に戻した。連動 F12 は ROOT、
+  通常の全画面は fullscreen_viewport_id。`staged_history_archive_conversion_owner` も撤去し、
+  stale 破棄は同じ ID / source-current 判定を行う r3 前の match に戻した。
+- §1.1066 のテストは ROOT のメイン描画で本文・確認ボタンを検査し、同じ ROOT への実クリック / Esc で
+  確定・取消を通す。元の本・stack・子への texture 描画・同じ窓・兄弟不変の検査は維持する。
+  `uses_request_window` は `uses_root` に改名。詳細・全名・関連 filter は
+  `boundary-advance-1023-plan.md` §1.1066 r6。
+- §1.1066 は r6 の後、detached の経路に触れない。viewport の生成・破棄・入力処理・寿命や
+  registry / mount / swap の変更は追加しない。r5 の準備中 close の仕様判断も変えない。
+  cargo・製品起動・禁止 git 操作は未実施。修正後のコンパイル・テスト・実機・独立レビューは未確認。

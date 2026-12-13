@@ -723,6 +723,7 @@ mod rar_boundary_tests {
 
     struct Section1046FullscreenDriver {
         viewport: egui::ViewportId,
+        dialog_viewport: egui::ViewportId,
         input: std::rc::Rc<std::cell::RefCell<Vec<egui::Event>>>,
         paints: std::rc::Rc<
             std::cell::RefCell<Vec<(egui::ViewportId, Vec<egui::epaint::ClippedShape>)>>,
@@ -731,6 +732,14 @@ mod rar_boundary_tests {
 
     impl Section1046FullscreenDriver {
         fn new(ctx: &egui::Context, viewport: egui::ViewportId) -> Self {
+            Self::new_with_dialog_viewport(ctx, viewport, viewport)
+        }
+
+        fn new_with_dialog_viewport(
+            ctx: &egui::Context,
+            viewport: egui::ViewportId,
+            dialog_viewport: egui::ViewportId,
+        ) -> Self {
             // Match native startup and the manual_nav_wrap_book fixture: record
             // input at begin-pass for both ROOT and every immediate child pass.
             crate::ui_fullscreen::install_fs_navigator_input_tracking(ctx);
@@ -738,13 +747,14 @@ mod rar_boundary_tests {
             ctx.set_embed_viewports(false);
             let driver = Self {
                 viewport,
+                dialog_viewport,
                 input: Default::default(),
                 paints: Default::default(),
             };
             let input = driver.input.clone();
             let paints = driver.paints.clone();
-            // Execute the product's immediate callback with input addressed only
-            // to its actual child viewport. No OS window or desktop input is used.
+            // Execute the product's immediate callback. Linked F12 dialogs use
+            // the visible main window (ROOT); other fullscreen dialogs use the child.
             egui::Context::set_immediate_viewport_renderer(move |ctx, mut child| {
                 let mut output = crate::test_ui::headless_paint_output(
                     ctx.run_ui(
@@ -767,7 +777,7 @@ mod rar_boundary_tests {
                             ]
                             .into_iter()
                             .collect(),
-                            events: if child.ids.this == viewport {
+                            events: if child.ids.this == dialog_viewport {
                                 input.take()
                             } else {
                                 Vec::new()
@@ -788,8 +798,13 @@ mod rar_boundary_tests {
         fn frame(&self, app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> String {
             *self.input.borrow_mut() = events;
             self.paints.borrow_mut().clear();
-            let output = crate::test_ui::headless_paint_output(ctx.run_ui(
+            let mut output = crate::test_ui::headless_paint_output(ctx.run_ui(
                 egui::RawInput {
+                    events: if self.dialog_viewport == egui::ViewportId::ROOT {
+                        self.input.take()
+                    } else {
+                        Vec::new()
+                    },
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(1200.0, 800.0),
@@ -804,15 +819,26 @@ mod rar_boundary_tests {
                 },
             ));
             let root_text = section1046_shape_text(&output.shapes);
+            self.paints
+                .borrow_mut()
+                .push((egui::ViewportId::ROOT, std::mem::take(&mut output.shapes)));
             output.drop_without_applying_deltas();
             root_text
         }
 
         fn child_text(&self) -> String {
+            self.viewport_text(self.viewport)
+        }
+
+        fn dialog_text(&self) -> String {
+            self.viewport_text(self.dialog_viewport)
+        }
+
+        fn viewport_text(&self, viewport: egui::ViewportId) -> String {
             self.paints
                 .borrow()
                 .iter()
-                .filter(|(id, _)| *id == self.viewport)
+                .filter(|(id, _)| *id == viewport)
                 .map(|(_, shapes)| section1046_shape_text(shapes))
                 .collect()
         }
@@ -836,10 +862,10 @@ mod rar_boundary_tests {
                 .paints
                 .borrow()
                 .iter()
-                .filter(|(id, _)| *id == self.viewport)
+                .filter(|(id, _)| *id == self.dialog_viewport)
                 .flat_map(|(_, shapes)| shapes.iter())
                 .find_map(|shape| text_center(&shape.shape, "変換して開く"))
-                .expect("confirm button must be painted in the real fullscreen callback");
+                .expect("confirm button must be painted on the expected dialog surface");
             for pressed in [true, false] {
                 self.frame(
                     app,
@@ -860,7 +886,7 @@ mod rar_boundary_tests {
                     state.phase,
                     crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting { .. }
                 )),
-                "the child viewport's actual button must start conversion"
+                "the expected viewport's actual button must start conversion"
             );
         }
     }
@@ -3007,6 +3033,44 @@ mod rar_boundary_tests {
         assert!(app.fs_cache.contains_key(&source.fullscreen.unwrap()));
     }
 
+    fn section1066_expected_dialog_viewport(app: &App) -> egui::ViewportId {
+        // Released section1062 policy: linked F12 leaves the main window visible,
+        // and that window draws conversion dialogs. Ordinary fullscreen uses its child.
+        assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+        if app.viewer_presentation == ViewerPresentation::DetachedWindow {
+            egui::ViewportId::ROOT
+        } else {
+            app.fullscreen_viewport_id()
+        }
+    }
+
+    fn section1066_dialog_driver(app: &App, ctx: &egui::Context) -> Section1046FullscreenDriver {
+        Section1046FullscreenDriver::new_with_dialog_viewport(
+            ctx,
+            app.fullscreen_viewport_id(),
+            section1066_expected_dialog_viewport(app),
+        )
+    }
+
+    fn section1066_assert_dialog_surface(
+        app: &App,
+        driver: &Section1046FullscreenDriver,
+        root_text: &str,
+    ) {
+        assert_eq!(
+            app.archive_convert_dialog_viewport(),
+            Some(driver.dialog_viewport)
+        );
+        assert!(app.archive_convert_dialog_visible());
+        let other_text = if driver.dialog_viewport == egui::ViewportId::ROOT {
+            driver.child_text()
+        } else {
+            root_text.to_owned()
+        };
+        assert!(!other_text.contains("変換して開く"));
+        assert!(!other_text.contains("RAR を ZIP に変換"));
+    }
+
     fn section1066_wait_confirm(app: &mut App, ctx: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !app.archive_convert.as_ref().is_some_and(|state| {
@@ -3024,8 +3088,8 @@ mod rar_boundary_tests {
         }
         assert_eq!(
             app.archive_convert_dialog_viewport(),
-            Some(app.fullscreen_viewport_id()),
-            "the accepted request's confirmation must target its visible viewer: {:?}",
+            Some(section1066_expected_dialog_viewport(app)),
+            "confirmation must use the released main/fullscreen dialog surface: {:?}",
             app.viewer_presentation
         );
     }
@@ -3105,13 +3169,10 @@ mod rar_boundary_tests {
                     section1066_wait_confirm(app, &ctx);
                     section1066_assert_source(app, &source, &stack);
                     let texture = app.fs_holdover_tex.as_deref().unwrap().primary_texture_id();
-                    let driver =
-                        Section1046FullscreenDriver::new(&ctx, app.fullscreen_viewport_id());
+                    let driver = section1066_dialog_driver(app, &ctx);
                     for _ in 0..3 {
                         let root_text = driver.frame(app, &ctx, Vec::new());
-                        assert!(!root_text.contains("変換して開く"));
-                        assert_eq!(app.archive_convert_dialog_viewport(), Some(driver.viewport));
-                        assert!(app.archive_convert_dialog_visible());
+                        section1066_assert_dialog_surface(app, &driver, &root_text);
                         section1066_assert_texture_painted(&driver, &ctx, texture);
                         section1066_assert_source(app, &source, &stack);
                     }
@@ -3119,7 +3180,7 @@ mod rar_boundary_tests {
                     // in the section1046 dialog test, inspect text after these
                     // same three layout frames, not inside the first one.
                     assert!(
-                        driver.child_text().contains("RAR を ZIP に変換"),
+                        driver.dialog_text().contains("RAR を ZIP に変換"),
                         "linked_f12={linked_f12} outside={outside}: confirmation after layout"
                     );
                     driver.confirm(app, &ctx);
@@ -3164,19 +3225,16 @@ mod rar_boundary_tests {
                 section1066_dispatch(app, &ctx, &next, outside, forward);
                 section1066_assert_source(app, &source, &stack);
                 section1066_wait_confirm(app, &ctx);
-                app.with_viewer_context(sibling, |owner| {
-                    assert_eq!(owner.archive_convert_dialog_viewport(), None);
-                })
-                .unwrap();
                 let texture = app.fs_holdover_tex.as_deref().unwrap().primary_texture_id();
-                let driver = Section1046FullscreenDriver::new(&ctx, app.fullscreen_viewport_id());
+                let driver = section1066_dialog_driver(app, &ctx);
                 for _ in 0..3 {
                     let root_text = driver.frame(app, &ctx, Vec::new());
-                    assert!(!root_text.contains("変換して開く"));
+                    section1066_assert_dialog_surface(app, &driver, &root_text);
                     section1066_assert_source(app, &source, &stack);
                     section1066_assert_texture_painted(&driver, &ctx, texture);
                 }
-                assert!(driver.child_text().contains("RAR を ZIP に変換"));
+                assert!(driver.dialog_text().contains("RAR を ZIP に変換"));
+                assert!(driver.dialog_text().contains("変換して開く"));
                 driver.frame(
                     app,
                     &ctx,
@@ -3244,7 +3302,7 @@ mod rar_boundary_tests {
     }
 
     #[test]
-    fn boundary_advance_1023_section1066_physical_staged_f12_confirmation_uses_request_window() {
+    fn boundary_advance_1023_section1066_physical_staged_f12_confirmation_uses_root() {
         std::thread::spawn(|| {
             for cancel in [false, true] {
                 let (mut env, ctx, next) =
@@ -3272,19 +3330,18 @@ mod rar_boundary_tests {
                 );
                 section1066_wait_confirm(app, &ctx);
                 let texture = app.fs_holdover_tex.as_deref().unwrap().primary_texture_id();
-                let driver = Section1046FullscreenDriver::new(&ctx, app.fullscreen_viewport_id());
+                let driver = section1066_dialog_driver(app, &ctx);
                 for _ in 0..3 {
                     let root_text = driver.frame(app, &ctx, Vec::new());
-                    assert!(!root_text.contains("変換して開く"));
-                    assert_eq!(app.archive_convert_dialog_viewport(), Some(driver.viewport));
-                    assert!(app.archive_convert_dialog_visible());
+                    section1066_assert_dialog_surface(app, &driver, &root_text);
                     section1066_assert_texture_painted(&driver, &ctx, texture);
                     section1066_assert_source(app, &source, &[]);
                 }
                 assert!(
-                    driver.child_text().contains("RAR を ZIP に変換"),
+                    driver.dialog_text().contains("RAR を ZIP に変換"),
                     "linked_f12=true cancel={cancel}: confirmation after layout"
                 );
+                assert!(driver.dialog_text().contains("変換して開く"));
                 if cancel {
                     driver.frame(
                         app,

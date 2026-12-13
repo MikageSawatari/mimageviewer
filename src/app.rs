@@ -41514,29 +41514,17 @@ impl App {
         let Some(request_id) = request_id else {
             return false;
         };
-        self.staged_history_archive_conversion_owner(request_id)
-            .is_none()
-            && self.cancel_archive_convert_for_navigation("staged_history_owner_stale")
-    }
-
-    /// Conversion liveness and dialog placement resolve the same accepted owner.
-    /// Mounting authorizes drawing separately; it is not a new retirement rule.
-    fn staged_history_archive_conversion_owner(&self, request_id: u64) -> Option<ViewerContextId> {
-        match self.top_level_grid_view.history_navigation_transition() {
-            Some(HistoryNavigationTransition::Physical(request))
-                if request.request_id == request_id
-                    && self.physical_history_source_is_current(request) =>
-            {
-                Some(request.source_context)
+        let current = match self.top_level_grid_view.history_navigation_transition() {
+            Some(HistoryNavigationTransition::Physical(request)) => {
+                request.request_id == request_id && self.physical_history_source_is_current(request)
             }
-            Some(HistoryNavigationTransition::Collection(request))
-                if request.request_id == request_id
-                    && self.collection_history_source_is_current(request) =>
-            {
-                Some(request.source_context)
+            Some(HistoryNavigationTransition::Collection(request)) => {
+                request.request_id == request_id
+                    && self.collection_history_source_is_current(request)
             }
-            _ => None,
-        }
+            None => false,
+        };
+        !current && self.cancel_archive_convert_for_navigation("staged_history_owner_stale")
     }
 
     fn start_staged_archive_conversion(

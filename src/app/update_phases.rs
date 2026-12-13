@@ -2197,34 +2197,11 @@ impl App {
         }
     }
 
-    /// Staged archive phases use their accepted owner; other policies keep their routes.
+    /// One destination for every archive phase; detached routing is unchanged.
     /// None while native content-close is queued and ROOT is still covered.
     pub(crate) fn archive_convert_dialog_viewport(&self) -> Option<egui::ViewportId> {
         #[cfg(windows)]
         {
-            if let Some(
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
-                    request_id,
-                ),
-            ) = self.archive_convert.as_ref().map(|state| &state.completion)
-            {
-                let owner = self.staged_history_archive_conversion_owner(*request_id)?;
-                if self.mounted_viewer_context_id() != Some(owner) {
-                    return None;
-                }
-                if self.native_video_fullscreen_active_for_main_backdrop() {
-                    return None;
-                }
-                // A linked F12 viewer owns the same source context as main, but
-                // its published window binding owns the visible dialog surface.
-                // Ordinary physical_staged and search result moves share this owner.
-                if self.fullscreen_idx.is_some()
-                    && !self.fullscreen_embedded_still_active()
-                    && let Some(window_id) = self.viewer_context_window(owner)
-                {
-                    return Some(Self::detached_image_window_viewport_id(window_id));
-                }
-            }
             if self.projected_viewer_context_id() != self.viewer_context_main() {
                 return Some(egui::ViewportId::ROOT);
             }

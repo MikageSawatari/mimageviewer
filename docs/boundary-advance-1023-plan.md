@@ -1079,7 +1079,7 @@ r3 は cargo (fmt 含む)・ビルド・テスト・実機未実施、git の書
 
 ## §1.1067 Collection 外側移動の PDF / EPUB 再開所有（2026-12-13）
 
-状態: **ブランチ fix/book-nav-1064 で r4 実装、設計担当の共有 runner 検証・独立再レビュー待ち**。
+状態: **ブランチ fix/book-nav-1064 で r4 実装 (`c871f9d58`)、独立再レビュー r2 ACCEPT**。利用者の実機確認待ち。
 以下はコード追跡と未実行の回帰テストの記録。cargo（check / build / test / fmt を含む）、
 製品 exe、commit / stash / reset / checkout は実行していない。変更した Rust ファイルだけは
 cargo を介さない rustfmt で整形した。ビルド・テスト・実機の成功やレビュー受領を表す記録ではない。
@@ -1470,6 +1470,11 @@ Rust は cargo を介さない rustfmt で整形し、変更した Rust の `rus
 
 ## §1.1066 お気に入り検索の結果間移動を採用まで保留（2026-12-13）
 
+**r6 訂正（2026-12-13）:** r3 の「linked F12 に確認が描かれない本番の不具合」という判断は、
+ROOT のメインの描画を見落としたテストの組み方からの誤認だった。描画先の変更は v6.1 の出荷挙動を
+変えていたため取り下げ、連動 F12 は ROOT、通常の全画面は fullscreen_viewport_id へ戻す。
+以下の r3・r4・r5 は当時の経緯として残す。r6 の実装・未検証範囲は末尾参照。
+
 状態: **ブランチ fix/book-nav-1064 で実装**。設計担当の共有 runner 検証・独立レビュー待ち。
 着手時の HEAD は `b03e5e04c`。以下はコード追跡と未実行の回帰テストの記録であり、実機観測や
 レビュー受領ではない。cargo（check / build / test / fmt を含む）・製品起動・commit / stash /
@@ -1615,6 +1620,11 @@ test(boundary_advance_1023_section1046_dialog_phases_draw_only_in_fullscreen_cal
 
 ### r3: staged 書庫確認の描画先を要求の窓から導く（2026-12-13）
 
+**r6 で取り下げ:** 以下は当時の判断と実装の記録。連動 F12 のメインは別窓として見えており、
+ROOT の `render_main_conversion_dialogs` と update の早期 return 経路が確認を描く。
+子 callback が宛先不一致で描かないことは表示欠落の根拠にならない。
+描画先の変更と、子だけに本文・ボタンを期待したテストを r6 で訂正する。
+
 設計担当の r2 共有 runner 結果を受領: **521 件中 519 成功・2 失敗**。
 失敗は `favsearch_confirmation_success_preserves_released_stack` の確認ボタン描画と、
 `favsearch_f12_cancel_preserves_window_and_sibling` のダイアログ本文描画。
@@ -1622,7 +1632,7 @@ main の取消とフォルダ / ZIP の途中フレームは成功した。以�
 r3 の実行結果ではない。成功テストは main → linked F12 の順で回るため、この失敗報告だけから
 「main の全画面でも確認が見えない」とは扱わない。
 
-**結論: テストの回し方ではなく、linked F12 に実在する本番の描画先の問題。**
+**当時の結論（r6 で誤認と訂正・取り下げ）: テストの回し方ではなく、linked F12 に実在する本番の描画先の問題。**
 
 - r2 の `src/app/update_phases.rs:2202` の `archive_convert_dialog_viewport` は、
   main context でも `viewer_presentation == Fullscreen` の場合しか子 viewport を選ばず、
@@ -1680,6 +1690,7 @@ test(section1046_) | test(boundary_advance_1023_section1047_favsearch_) | test(a
 追加済み §1.1066 全体（初回8件 + r3追加1件）は `test(boundary_advance_1023_section1066_)`。
 r3 は cargo・コンパイル・テスト・確認ビルド・実機未実施。旧コードなら描画前の F12 宛先 assert が
 ROOT との不一致で落ちる。通常 staged F12 も同じ理由で落ちる（コード読み、mutation 未実行）。
+この assert は r6 で出荷挙動と異なる期待だったと確認したため、製品の不具合の証拠として扱わない。
 成功時 stack `[B]`、既存 Sibling の重複、物理移動の採用 / 取消 / lock の終端処理は変更しない。
 
 実装後の独立レビューは r3 の時点で未実施。
@@ -1768,3 +1779,58 @@ B の採用後に全画面が開き直る (`finish_fullscreen_navigation_for_tru
 A を一覧へ閉じ、その一覧の別の画像 C を Enter で開くと、分類要求は一覧 open の門 (`src/filename_stack_ui.rs` 2441、
 `src/app.rs` 3101) に含まれず、画像 open も B を退役させないため、C の表示が遅れて届く B に置き換わる余地がある。
 修正前も自動 close 後の一覧から同じ操作ができた。バックログ §1.1083 (v6.2 では直さない)。
+
+### r6: r3 の描画先変更の取り下げと出荷挙動に沿う回帰（2026-12-13）
+
+設計担当の共有 runner で既存
+`app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_keeps_linked_f12`
+が失敗したとの報告を受領した。既存 fixture は連動 F12 の宛先を ROOT に固定しており、
+`password_dialog_frame` は ROOT で `render_main_conversion_dialogs` を実行する。
+製品も ROOT の同 helper（`src/app/update_phases.rs`）と `src/app.rs` の早期 return 経路から
+`show_archive_convert_dialog` を呼ぶ。子の描画だけを期待した r2 のテストと r3 の診断が誤りだった。
+r4 の初回サイズ計測の訂正は残すが、それによって r3 の配送仕様の正当性は証明されない。
+596 件成功と描画先を戻すと新規 4 件が落ちた r5 の記録も、誤った宛先期待を含む検証だった。
+
+- `archive_convert_dialog_viewport` を `b03e5e04c` の形へ戻した。連動 F12 は ROOT、通常の全画面は
+  fullscreen_viewport_id。native backdrop の None、embedded / 非 main の ROOT も元のまま。
+- `staged_history_archive_conversion_owner` を撤去し、stale 破棄も r3 前の match に戻した。
+  Physical / Collection の request ID と各 source-current の論理条件は同一で、破棄対象は変わらない。
+- driver は viewer の子と確認の宛先を分け、連動 F12 では ROOT の実メイン描画から本文と確認ボタンを採取する。
+  確定クリック / Esc も ROOT に配送する。通常の全画面は従来の子 callback と入力経路を使う。
+  反対側への本文・ボタン非描画、各準備フレームで子への A の texture 描画と source / stack 不変、
+  採用時の `[B]`、取消時の解放・再入力・同じ F12 窓・兄弟 snapshot 不変は維持する。
+  r3 専用の「兄弟を mount すると宛先 None」の期待は撤去する。兄弟状態の比較は維持する。
+- r5 の準備中 close の仕様判断は変更しない。r6 の後、§1.1066 は detached の経路に触れない。
+  過去の独立レビューの合意は取り下げの注記付きで残し、r6 のレビュー結果とは扱わない。
+
+変更したテストの全名（4 件、最後の 1 件は `uses_request_window` から改名）:
+
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_confirmation_success_preserves_released_stack`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_confirmation_cancel_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_f12_cancel_preserves_window_and_sibling`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_physical_staged_f12_confirmation_uses_root`
+
+関連テストは関数の呼び出し元から選んだ。描画先は `show_archive_convert_dialog` → ROOT の
+`render_main_conversion_dialogs` / 子 callback、stale 破棄は `service_archive_convert` の回収前に使われる。
+既存 §1.1062 の連動 F12（上記全名）に加え、同 module の
+`section1062_collection_archive_hydration_keeps_fullscreen_and_holdover` / `resumes_slideshow` /
+`true_close_consumes_reopen`、同じ archive owner を固定する既存 §1.1046 の collection の取消・stale・
+置換、smart の ROOT、通常 fullscreen と native の None → ROOT の各テストを含める。
+特に `app::collection_navigation::archive_dialog_1046_tests::section1046_collection_failure_and_stale_release_owned_lock`
+と `app::collection_navigation::archive_dialog_1046_tests::section1046_collection_replacement_keeps_new_lock_and_ignores_old_completion`
+は stale / 置換終端の検査。Physical の Rating 経路の変換終端は
+`app::tests::phase_c_folder_nav_history_tests::staged_rating_converter_cancel_preserves_rating_and_history` と
+`app::tests::phase_c_folder_nav_history_tests::stale_rating_converter_completion_cannot_displace_a_winning_child`
+も選ぶ。共通 driver の既存 §1.1046 3 件と §1.1047 2 件も範囲に含める。
+
+設計担当が流す nextest filter:
+
+```text
+test(boundary_advance_1023_section1066_) | test(section1062_collection_archive_) | test(section1046_) | test(boundary_advance_1023_section1047_favsearch_) | test(staged_rating_converter_) | test(stale_rating_converter_)
+```
+
+r6 の cargo（fmt を含む）・コンパイル・テスト・確認ビルド・製品起動・禁止 git 操作は未実施。
+独立レビュー結果は未受領。新たな成功や合意を記録していない。
+対象 2 関数のブロックは `b03e5e04c` と一致することを静的に確認した。
+cargo を介さない変更 Rust 3 ファイルの `rustfmt --check`（`skip_children=true`）と
+`git diff --check` は成功。コンパイル・回帰テストの実行結果ではない。
