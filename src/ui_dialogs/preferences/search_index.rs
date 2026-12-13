@@ -799,7 +799,7 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "読み込み直し",
             "保持",
             "上限",
-            "すべて残す"
+            "最大 5 つ"
         ]
     ),
     entry!(
@@ -816,7 +816,9 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "写真",
             "イラスト",
             "漫画",
-            "3D CG"
+            "3D CG",
+            "2xNomosUni",
+            "2 倍"
         ]
     ),
     entry!(

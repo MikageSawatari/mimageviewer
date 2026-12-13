@@ -10,7 +10,7 @@ python tools/hq_model/build_hq_addon.py --verify-assets target/hq-addon
 python -m unittest discover -s tools/hq_model -p "test_*.py"
 ```
 
-空の出力先へ ONNX 4 本・`hq-model-index.json`・`LICENSE`・`NOTICE` の 7 資産を作る。
+空の出力先へ ONNX 5 本・`hq-model-index.json`・`LICENSE`・`NOTICE` の 8 資産を作る。
 作成前に vendor 原本のサイズと SHA-256 をコードの表と照合し、作成後にも全資産を照合する。
 本体・portable・TensorRT pack へこの組を入れない。公開は統括と利用者が別途行う。
 タグ案は `hq-model-v1`、prerelease、latest にしない。公開済み資産を上書き・削除しない。
@@ -23,9 +23,10 @@ python -m unittest discover -s tools/hq_model -p "test_*.py"
 1,519 bytes、SHA-256 `4a699ec4863d96a91fc265948a0c90033f7e8735d515524dcf3444736406e0c2`、
 BSD 3-Clause、Copyright (c) 2021, Xintao Wang。builder は原文の大きさと SHA-256 も固定照合する。
 `--realesrgan-license` は同じ原文の別の場所を指定する場合に使える。別の内容は受け付けない。
-2026-12-13 に `target/hq-addon` の7資産を生成し、`--verify-assets` を通した。公開は行っていない。
+2026-12-13 に `target/hq-addon` の8資産を生成し、`--verify-assets` を通した。公開は行っていない。
 生成先が既存の非空フォルダなら停止するので、作り直しは別の空の出力先を使う。
-来歴の未確認箇所も公開前に統括が確認する。NOTICE は「上流から変更なし」と断定しない。
+来歴の未確認箇所も公開前に統括が確認する。旧4本は上流から変更なしと断定しない。
+2xNomosUni は作者の ONNX の無変更コピーで、NOTICE にその違いを示す。
 
 ## 高画質の試験用モデルの準備
 

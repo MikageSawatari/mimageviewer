@@ -8151,11 +8151,10 @@ pub(super) fn page_gpu_memory(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     .labelled_by(label.id);
             });
             ui.label(
-            "写真・CG / イラスト・アニメ / 高速汎用 / 漫画 (トーン保持) / 写真 (質感保持) の \
-             5 つの拡大モデルを、使い終わった後も GPU メモリに残しておく数です。\n\
+            "拡大モデルを、使い終わった後も GPU メモリに残しておく数です。\n\
              少ないほど GPU メモリが空き、多いほどモデルを切り替えたときの読み込み直し \
              (1 回に 1 秒ほど) が減ります。3 なら、表示時の AI 処理の「自動」が使い分けるモデルが全部残ります。\n\
-             5 にするとすべて残します。白黒漫画モデルは別に 2 つまで残します。\n\
+             最大 5 つまで残せます。白黒漫画モデルは別に 2 つまで残します。\n\
              上限の変更は、次のモデル読み込みや処理の終了時に反映します。",
         );
         },
@@ -8164,7 +8163,7 @@ pub(super) fn page_gpu_memory(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
 fn upscale_resident_limit_label(limit: u32) -> String {
     if limit == 5 {
-        "5 (すべて残す)".to_owned()
+        "5 (上限)".to_owned()
     } else {
         limit.to_string()
     }
@@ -8234,7 +8233,11 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     use crate::gpu_info::GpuVendor;
 
     anchored(ui, state, "ai-backend/upscale-select", |ui, state| {
-        super::upscale_select::draw(ui, &mut state.settings.upscale_select_slots);
+        state.hq_model_setup_requested |= super::upscale_select::draw_with_actions(
+            ui,
+            &mut state.settings.upscale_select_slots,
+            state.settings.ai_feature_mode,
+        );
     });
     ui.separator();
     ui.add_space(8.0);
@@ -8248,8 +8251,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(4.0);
     ui.label(
         egui::RichText::new(
-            "※「高速汎用」モデルは TensorRT を選択しても DirectML で動作します \
-             (このモデルでは DirectML が最速のため)。",
+            "※「高速汎用」と 2 倍の写真モデルは TensorRT を選択しても DirectML で動作します。",
         )
         .size(12.0)
         .color(ui.visuals().weak_text_color()),

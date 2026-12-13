@@ -1,5 +1,107 @@
 use super::*;
 
+#[test]
+fn nomosuni_availability_and_request_keys_follow_the_same_snapshot() {
+    let kind = ModelKind::UpscaleNomosUni2x;
+    let slot = UpscaleSelectSlot {
+        name: "2倍".into(),
+        rule: UpscaleSelectRule::Size {
+            metric: SelectionSizeMetric::LongEdge,
+            threshold: 0,
+            at_least: Some(kind.as_str().into()),
+            below: None,
+        },
+    };
+    let definitions = slots(slot);
+    let owner = UpscaleSelectionOwner::new(definitions.clone());
+    let direct = UpscaleRequest::Model(kind);
+    let conditional = UpscaleRequest::SelectSlot(1);
+    let old_direct = owner.capture().try_admit(direct.clone(), None).unwrap();
+    let old_slot = owner
+        .capture()
+        .try_admit(conditional.clone(), None)
+        .unwrap();
+    let old = old_direct.snapshot.as_ref().unwrap();
+    assert_eq!(
+        old.evaluate_model(kind.as_str(), AiFeatureMode::HighQuality),
+        Err(UnselectedReason::NotDownloaded)
+    );
+    for mode in [AiFeatureMode::Light, AiFeatureMode::Disabled] {
+        assert_eq!(
+            old.evaluate_model(kind.as_str(), mode),
+            Err(UnselectedReason::ModeRestricted)
+        );
+        assert_eq!(
+            old.evaluate(1, [1, 1], ImageCategory::RealLife, mode),
+            Err(UnselectedReason::ModeRestricted)
+        );
+    }
+    assert_eq!(
+        old.evaluate(
+            1,
+            [1, 1],
+            ImageCategory::RealLife,
+            AiFeatureMode::HighQuality
+        ),
+        Err(UnselectedReason::NotDownloaded)
+    );
+    owner.publish_downloaded_pack(true);
+    owner.publish(definitions); // Editing slots must retain downloaded availability.
+    let new_direct = owner.capture().try_admit(direct, None).unwrap();
+    let new_slot = owner.capture().try_admit(conditional, None).unwrap();
+    assert_eq!(
+        new_direct
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .evaluate_model(kind.as_str(), AiFeatureMode::HighQuality),
+        Ok(kind)
+    );
+    assert_eq!(
+        new_slot.snapshot.as_ref().unwrap().evaluate(
+            1,
+            [1, 1],
+            ImageCategory::RealLife,
+            AiFeatureMode::HighQuality
+        ),
+        Ok(kind)
+    );
+    assert_ne!(old_direct.selection_digest(), new_direct.selection_digest());
+    assert_ne!(old_slot.selection_digest(), new_slot.selection_digest());
+    assert_eq!(
+        old.evaluate_model(kind.as_str(), AiFeatureMode::HighQuality),
+        Err(UnselectedReason::NotDownloaded)
+    );
+    for request in [
+        UpscaleRequest::Auto,
+        UpscaleRequest::Model(ModelKind::UpscaleNmkdSiax4x),
+    ] {
+        assert_eq!(
+            owner
+                .capture()
+                .try_admit(request, None)
+                .unwrap()
+                .selection_digest(),
+            None
+        );
+    }
+}
+
+#[test]
+fn nomosuni_preparing_waits_without_blocking_released_direct_models() {
+    let admission = UpscaleSelectionOwner::preparing_for_test().capture();
+    assert!(
+        admission
+            .try_admit(UpscaleRequest::Model(ModelKind::UpscaleNomosUni2x), None)
+            .is_none()
+    );
+    assert!(
+        admission
+            .try_admit(UpscaleRequest::Model(ModelKind::UpscaleNmkdSiax4x), None)
+            .is_some()
+    );
+}
+
 fn size_slot(metric: SelectionSizeMetric, threshold: u64) -> UpscaleSelectSlot {
     UpscaleSelectSlot {
         name: "写真".into(),

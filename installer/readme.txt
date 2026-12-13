@@ -303,6 +303,15 @@ https://mikage.to/mimageviewer/privacy.html
   https://creativecommons.org/licenses/by-nc/4.0/legalcode.ja
   https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja
 
+高画質の追加モデル（任意ダウンロード）:
+
+  - 2xNomosUni_esrgan_multijpg — Philip Hofmann (Phhofm)、CC BY 4.0
+    出典: https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg
+    ライセンス: https://creativecommons.org/licenses/by/4.0/
+    作者が配布した ONNX を変換・変更せずに使用しています。
+    写真を 2 倍に拡大します。ほかの高画質用モデルとまとめて取得します。
+    LICENSE と NOTICE はモデルと一緒に取得します。
+
 3D 写真の追加モデル（任意ダウンロード）:
 
   - Depth Anything 3 (DA3 Mono-Large、Apache-2.0) の派生物

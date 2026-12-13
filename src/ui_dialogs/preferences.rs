@@ -1350,6 +1350,8 @@ pub(crate) enum CommandAssignmentFilter {
 pub(crate) struct PreferencesState {
     /// 編集用の Settings 一時コピー
     pub settings: Settings,
+    /// One-shot command from the model picker; values remain in the OK/Cancel draft.
+    hq_model_setup_requested: bool,
     transfer_feedback: Option<PreferencesTransferFeedback>,
     /// Only UI OK asks about themes newly painted by this immutable draft.
     folder_background_confirmation: Option<Vec<bool>>,
@@ -1987,6 +1989,7 @@ impl PreferencesState {
     ) -> Self {
         Self {
             settings: s.preferences_snapshot(),
+            hq_model_setup_requested: false,
             transfer_feedback: None,
             folder_background_confirmation: None,
             operation_script_confirmation: None,
@@ -3331,6 +3334,11 @@ impl App {
                 state.settings.ai_feature_mode = self.settings.ai_feature_mode;
                 self.request_hq_model_setup(ctx);
             }
+            if crate::hq_model_addon::slots_use_extra_models(&state.settings.upscale_select_slots)
+                && state.settings.upscale_select_slots != self.settings.upscale_select_slots
+            {
+                self.request_extra_hq_model_setup(ctx);
+            }
             let old_dup = (
                 self.settings.same_name_folder_book,
                 self.settings.skip_archive_if_zip_exists,
@@ -4162,6 +4170,13 @@ impl App {
                     self.open_remote_connection_dialog()
                 }
             }
+        }
+        if self
+            .pref_state
+            .as_mut()
+            .is_some_and(|state| std::mem::take(&mut state.hq_model_setup_requested))
+        {
+            self.request_extra_hq_model_setup(ctx);
         }
         let external_launch = self
             .pref_state
@@ -5892,7 +5907,7 @@ mod tests {
             .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
             .click();
         harness.run_steps(2);
-        harness.get_by_label("5 (すべて残す)").click();
+        harness.get_by_label("5 (上限)").click();
         harness.run_steps(2);
         assert_eq!(
             harness
@@ -5920,7 +5935,7 @@ mod tests {
             .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
             .click();
         harness.run_steps(2);
-        harness.get_by_label("5 (すべて残す)").click();
+        harness.get_by_label("5 (上限)").click();
         harness.run_steps(2);
         // OK must publish without taking the GPU-session mutex.
         runtime.hold_sessions_for_test(|| {

@@ -27,6 +27,9 @@ fn expected_hash(path: &Path) -> Result<String, String> {
 #[test]
 fn hq_index_rejects_every_identity_and_member_mismatch() {
     let good = index();
+    assert_eq!(models().count(), 5);
+    assert_eq!(models().filter(|model| model.legacy).count(), 4);
+    assert_eq!(good.files.len(), 7);
     validate_index(&good).unwrap();
     for change in 0..12 {
         let mut bad = good.clone();
@@ -50,7 +53,8 @@ fn hq_index_rejects_every_identity_and_member_mismatch() {
     }
     assert_eq!(KIND.index_name(), "hq-model-index.json");
     assert!(KIND.default_base_url().ends_with("/hq-model-v1"));
-    assert_eq!(download_bytes(), 152_803_260);
+    assert_eq!(download_bytes(), 219_829_990);
+    assert_eq!(download_size_label(), "約 210 MB");
     assert!(mode_choice_label(AiFeatureMode::HighQuality).contains(&download_size_label()));
     assert_ne!(MODEL_ID, LOCAL_EXPECTATIONS_ID);
 }
@@ -121,6 +125,7 @@ fn hq_local_remembers_bad_hash_without_repeated_hashing_or_original_mutation() {
     let local = tmp.path().join("models");
     local_files(&local);
     let before: Vec<_> = models()
+        .filter(|model| model.legacy)
         .map(|model| (model.name, stamp(&local.join(model.name)).unwrap()))
         .collect();
     let calls = Cell::new(0);
@@ -204,18 +209,24 @@ fn hq_downloaded_precedes_local_and_sources_never_mix_and_manager_sees_later_ins
         .find(|entry| matches!(entry.location, ModelLocation::HqPack(_)))
         .unwrap();
     let name = models().next().unwrap().name;
+    let extra = crate::ai::ModelKind::UpscaleNomosUni2x;
+    assert!(manager.model_path(extra).is_none());
     assert_eq!(
         manager.model_path(first.kind),
         Some(local.canonicalize().unwrap().join(name))
     );
     let pack = downloaded(&root);
     assert_eq!(
+        manager.model_path(extra),
+        Some(pack.join("2xNomosUni_esrgan_multijpg_fp32_opset17.onnx"))
+    );
+    assert_eq!(
         manager.model_path(first.kind),
         Some(pack.join(name)),
         "same child manager, next LoadModel"
     );
     fs::remove_file(pack.join(name)).unwrap();
-    for model in models() {
+    for model in models().filter(|model| model.legacy) {
         assert_eq!(
             resolve(&root, &local).unwrap().root,
             local.canonicalize().unwrap()
@@ -393,7 +404,7 @@ fn hq_fake_server_cancellation_never_publishes_or_modifies_local_originals() {
     assert_eq!(requests.try_iter().count(), 2);
     assert_eq!(error, KIND.cancelled());
     assert!(!root.join("active.json").exists());
-    for model in models() {
+    for model in models().filter(|model| model.legacy) {
         assert_eq!(
             fs::metadata(local.join(model.name)).unwrap().len(),
             model.identity.bytes
@@ -407,7 +418,7 @@ fn hq_local_readonly_files_are_used_in_place_from_independent_data_roots() {
     let local = tmp.path().join("distribution/models");
     local_files(&local);
     let mut originals = Vec::new();
-    for model in models() {
+    for model in models().filter(|model| model.legacy) {
         let path = local.join(model.name);
         let mut permissions = fs::metadata(&path).unwrap().permissions();
         originals.push((path.clone(), permissions.clone()));
@@ -461,7 +472,7 @@ fn assert_incomplete_startup_preserves_saved_high_quality(read_failure: bool) {
         &mut app.settings.ai_feature_mode,
         &check
     ));
-    app.install_hq_startup(check.allows_high_quality(), check.startup_notice(false));
+    app.install_hq_startup(&check, check.startup_notice(false));
     app.feedback_toasts_for_test.clear();
     app.poll_hq_model_setup(&egui::Context::default());
     app.poll_hq_model_setup(&egui::Context::default());

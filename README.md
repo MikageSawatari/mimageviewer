@@ -163,6 +163,8 @@ RAR 展開には RARLAB UnRAR source code を利用します。UnRAR のライ�
 
 任意で追加できる白黒漫画モデル MangaJaNai（作者: the-database）は無変更で再配布します。作者の現在のライセンスは [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/legalcode.ja)、モデル公開時は [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja) です。利用の条件は本文をご確認ください。両本文と NOTICE はモデルと一緒に取得します。
 
+写真を 2 倍に拡大する追加モデル [2xNomosUni_esrgan_multijpg](https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg)（作者: Philip Hofmann / Phhofm）は [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) です。作者が配布した ONNX を変換・変更せずに使用します。高画質の追加モデルとまとめて取得できます。
+
 3D 写真の追加モデルは Depth Anything 3（DA3 Mono-Large、Apache-2.0）の派生物です。
 重みと内部計算を fp16 化し、入力を 1 枚・504 × 504 px に固定しています（再学習なし）。
 モデルと一緒に取得する LICENSE と NOTICE は、環境設定の「3D 写真の追加モデル」から

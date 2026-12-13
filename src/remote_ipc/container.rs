@@ -5919,10 +5919,10 @@ impl ContainerEngine {
             let materialized = self
                 .execute_remote_edits(source, prepared.edits.clone(), cancel)
                 .map_err(remote_ai_media_error)?;
-            // Wait only for slot requests, then derive the cache identity and
+            // Wait for slots/extra models, then derive the cache identity and
             // execution inputs from this one immutable definition snapshot.
             let request = prepared.params.upscale_request();
-            let upscale = if matches!(request, crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)) {
+            let upscale = if request.needs_selection_snapshot() {
                 self.session.as_ref().and_then(|session| session.ai_bridge())
                     .ok_or_else(|| RemoteAiRunError::Failed("AI owner is unavailable".to_owned()))?
                     .selection_owner.capture()
@@ -18473,6 +18473,29 @@ pub(super) mod tests {
 
     #[test]
     fn slot_remote_noop_completes_and_caches_without_runtime() {
+        remote_selection_noop_fixture(
+            "select:1",
+            None,
+            crate::ai::upscale_slots::UnselectedReason::NoUpscale,
+        );
+    }
+
+    #[test]
+    fn nomosuni_remote_direct_and_slot_noop_stop_reusing_the_cache_after_download() {
+        for request in ["nomosuni_2x", "select:1"] {
+            remote_selection_noop_fixture(
+                request,
+                Some("nomosuni_2x"),
+                crate::ai::upscale_slots::UnselectedReason::NotDownloaded,
+            );
+        }
+    }
+
+    fn remote_selection_noop_fixture(
+        requested: &str,
+        target: Option<&str>,
+        expected: crate::ai::upscale_slots::UnselectedReason,
+    ) {
         use crate::ai::upscale_slots::{
             SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot, UpscaleSelectionOwner,
         };
@@ -18486,8 +18509,8 @@ pub(super) mod tests {
             rule: UpscaleSelectRule::Size {
                 metric: SelectionSizeMetric::LongEdge,
                 threshold: 1024,
-                at_least: None,
-                below: None,
+                at_least: target.map(str::to_owned),
+                below: target.map(str::to_owned),
             },
         });
         let owner = UpscaleSelectionOwner::new(slots);
@@ -18501,7 +18524,7 @@ pub(super) mod tests {
             retained_final_ai_cache_max_mib: 8,
             ..Default::default()
         };
-        settings.global_preset.upscale_model = Some("select:1".to_owned());
+        settings.global_preset.upscale_model = Some(requested.to_owned());
         let session = super::super::session::SessionHandle::new();
         session.install_ai_bridge(
             super::super::session::RemoteAiExecutionBridge::new_with_selection(
@@ -18514,7 +18537,7 @@ pub(super) mod tests {
                     generation: 0,
                     state: crate::mangajanai_addon::InstallationState::Missing,
                 }),
-                owner,
+                owner.clone(),
             ),
         );
         let mut engine = ContainerEngine::new(settings);
@@ -18531,16 +18554,38 @@ pub(super) mod tests {
                 .unwrap();
             assert!(matches!(outcome.as_slice(),
                 [super::super::ai_job::RemoteAiPageExecutionOutcome::Ready(_, info)]
-                if info.upscale_unselected == Some(crate::ai::upscale_slots::UnselectedReason::NoUpscale)));
+                if info.upscale_unselected == Some(expected)));
             let cache = engine.remote_ai_native_cache.lock().unwrap();
             assert_eq!(cache.entries.len(), 1);
             assert!(!cache.entries[0].used_upscale);
             assert!(cache.entries[0].key.selection_digest.is_some());
         }
+        if target.is_some() {
+            owner.publish_downloaded_pack(true);
+            let outcome = engine.execute_remote_ai_inner(
+                "after-download",
+                &request,
+                &NoRemoteAiProgress,
+                &Arc::new(AtomicBool::new(false)),
+            );
+            assert!(
+                outcome.is_err(),
+                "downloaded selection must reach the unavailable fixture runtime, never reuse the old no-op"
+            );
+        }
     }
 
     #[test]
     fn upscale_slot_remote_write_and_preview_routes_use_the_app_owner() {
+        upscale_selection_remote_write_and_preview_fixture("select:3");
+    }
+
+    #[test]
+    fn nomosuni_remote_write_and_preview_use_the_same_unavailable_model_snapshot() {
+        upscale_selection_remote_write_and_preview_fixture("nomosuni_2x");
+    }
+
+    fn upscale_selection_remote_write_and_preview_fixture(saved: &str) {
         use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
         let mut app = crate::app::setup_app_for_test();
         initialize_remote_page_edit_databases();
@@ -18564,7 +18609,7 @@ pub(super) mod tests {
                     metric: SelectionSizeMetric::LongEdge,
                     threshold: 2048,
                     at_least: None,
-                    below: None,
+                    below: Some("nomosuni_2x".into()),
                 },
             }),
             None,
@@ -18572,7 +18617,7 @@ pub(super) mod tests {
         ]);
         let address = RemoteAddress::file(path.to_string_lossy().into_owned());
         let mut values = super::super::remote_adjustment_values(&Default::default());
-        values.ai.as_mut().unwrap().upscale_model = Some("select:3".into());
+        values.ai.as_mut().unwrap().upscale_model = Some(saved.into());
         let mut write = RemoteWriteRequest::SetAdjustment {
             address: address.clone(),
             scope: mimageviewer_ipc::RemoteAdjustmentScope::Page,
@@ -18602,7 +18647,7 @@ pub(super) mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(prepared.params.upscale_model.as_deref(), Some("select:3"));
+        assert_eq!(prepared.params.upscale_model.as_deref(), Some(saved));
         let request = PageRequest {
             job_id: "selection-preview".into(),
             display_request_id: None,
@@ -18621,6 +18666,10 @@ pub(super) mod tests {
         // The live owner also controls removal/empty-slot rejection on each
         // route, even after the successful preview populated a cache.
         app.upscale_selection.publish(Default::default());
+        if saved == "nomosuni_2x" {
+            assert!(engine.validate_write_request(&mut write).is_ok());
+            return;
+        }
         assert!(engine.validate_write_request(&mut write).is_err());
         assert!(
             engine

@@ -2396,7 +2396,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     Arc::clone(&raw_develop_executor),
                 )
             });
-            app.install_hq_startup(hq_mode_admitted, hq_startup_notice);
+            app.install_hq_startup(&hq_models, hq_startup_notice);
             app.depth_export_workers = Some(depth_export_workers);
             ref_board_service.set_repaint_context(cc.egui_ctx.clone());
             app.ref_board_service = ref_board_service;

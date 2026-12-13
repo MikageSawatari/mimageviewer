@@ -309,6 +309,10 @@ impl App {
                         ui.label("WTFPL — Nmkd");
                         ui.end_row();
 
+                        ui.label("2xNomosUni_esrgan_multijpg (追加取得)");
+                        ui.hyperlink_to("CC BY 4.0 — Philip Hofmann (Phhofm)", "https://creativecommons.org/licenses/by/4.0/");
+                        ui.end_row();
+
                         ui.label("MI-GAN");
                         ui.label("MIT");
                         ui.end_row();
@@ -328,6 +332,8 @@ impl App {
 
                 {
                     ui.label("Real-ESRGAN x4plus・Anime 6B は高画質モードの追加モデルです。取得するモデルのライセンスと来歴は、モデルに付属する LICENSE・NOTICE に記載しています。");
+                    ui.hyperlink_to("2xNomosUni の配布元 (Philip Hofmann / Phhofm)", "https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg");
+                    ui.label("2xNomosUni は作者が配布した ONNX を変換・変更せずに使用しています。");
                     ui.add_space(8.0);
                     draw_miv_sound_credits(ui);
                 }

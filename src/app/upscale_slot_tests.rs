@@ -1,5 +1,46 @@
 //! Selection admission and completed no-op results, without a GPU/model session.
 use super::tests::phase_c_support::setup_app;
+
+#[test]
+fn nomosuni_display_keys_change_on_download_for_direct_and_slot_requests() {
+    let mut app = setup_app();
+    let path = app.tmp.path().join("nomosuni.png");
+    std::fs::write(&path, b"keys only; no decoding").unwrap();
+    app.items = vec![GridItem::Image(path)];
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+    let mut definition = slot(1);
+    definition.rule = UpscaleSelectRule::Size {
+        metric: SelectionSizeMetric::LongEdge,
+        threshold: 0,
+        at_least: Some("nomosuni_2x".into()),
+        below: None,
+    };
+    app.upscale_selection
+        .publish([Some(definition), None, None, None, None]);
+    for saved in ["nomosuni_2x", "select:1"] {
+        let params = crate::adjustment::AdjustParams {
+            upscale_model: Some(saved.into()),
+            ..Default::default()
+        };
+        app.upscale_selection.publish_downloaded_pack(false);
+        let old = app
+            .final_ai_key_for_pixels(app.current_edit_result_key(0), [2, 3], &params)
+            .unwrap();
+        let old_composite =
+            app.final_composite_key_for_pixels(app.current_edit_result_key(0), [2, 3], &params);
+        let old_retained = app.retained_final_ai_key_for(0, old, [2, 3]).unwrap();
+        app.upscale_selection.publish_downloaded_pack(true);
+        let new = app
+            .final_ai_key_for_pixels(app.current_edit_result_key(0), [2, 3], &params)
+            .unwrap();
+        let new_composite =
+            app.final_composite_key_for_pixels(app.current_edit_result_key(0), [2, 3], &params);
+        let new_retained = app.retained_final_ai_key_for(0, new, [2, 3]).unwrap();
+        assert_ne!(old, new);
+        assert_ne!(old_composite, new_composite);
+        assert_ne!(old_retained, new_retained);
+    }
+}
 use super::*;
 use crate::ai::upscale_slots::{
     SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot, UpscaleSelectionOwner,

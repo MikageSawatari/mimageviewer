@@ -1,4 +1,4 @@
-//! Fixed properties of the five ordinary upscalers and DeJPG.
+//! Fixed properties of the ordinary upscalers and DeJPG.
 //! Distribution, feature eligibility, and session residency are independent properties.
 
 use super::{AiBackend, ImageCategory, ModelKind};
@@ -29,7 +29,6 @@ pub enum ModelPrecision {
 pub enum ModelLocation {
     Embedded(&'static str),
     HqPack(&'static str),
-    #[allow(dead_code)] // §1.1073 stage 3 / §1.1072: remove with extra models.
     HqPackExtra(&'static str),
     #[allow(dead_code)] // §1.1073 stage 3: remove with user registry resolution.
     User(UserModelId),
@@ -100,7 +99,7 @@ impl BuiltinModelDescriptor {
 const IMAGE: &str = "1920×1080 の画像での目安です。初回の準備の時間は含みません。";
 
 // Extraction order is preserved; menu_order independently preserves the UI order.
-pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
+pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 7] = [
     BuiltinModelDescriptor {
         kind: ModelKind::UpscaleRealEsrganX4Plus,
         purpose: ModelPurpose::Upscale,
@@ -172,7 +171,7 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         tiles: [512, 512, 512],
         location: ModelLocation::Embedded("realesr_general_x4v3.onnx"),
         download: None,
-        menu_order: Some(4),
+        menu_order: Some(5),
         allows_light: true,
         upscale_session: true,
         trt_worker: false,
@@ -245,6 +244,36 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 6] = [
         embedded_bytes: &[],
     },
     BuiltinModelDescriptor {
+        kind: ModelKind::UpscaleNomosUni2x,
+        purpose: ModelPurpose::Upscale,
+        id: "nomosuni_2x",
+        label: "写真 (2 倍)",
+        source: "Philip Hofmann (Phhofm) / 2xNomosUni_esrgan_multijpg",
+        license: "CC-BY-4.0",
+        scale: 2,
+        input_precision: ModelPrecision::Fp32,
+        output_precision: ModelPrecision::Fp32,
+        tiles: [192, 256, 192],
+        location: ModelLocation::HqPackExtra("2xNomosUni_esrgan_multijpg_fp32_opset17.onnx"),
+        download: Some(DownloadIdentity {
+            bytes: 67_026_730,
+            sha256: "9333285920b7c37469decca91418115c4aa4e7d13390a3dd604235240df82a66",
+        }),
+        menu_order: Some(4),
+        allows_light: false,
+        upscale_session: true,
+        trt_worker: false,
+        direct_action: None,
+        auto_light: &[],
+        auto_high_quality: &[],
+        // §10.1: peak 425 MiB; 1920×1080 estimate = x4plus 6817 ms × 3063/5946.
+        memory_mib: 425.0,
+        processing_ms: 3512.0,
+        footprint_conditions: IMAGE,
+        #[cfg(not(feature = "portable"))]
+        embedded_bytes: &[],
+    },
+    BuiltinModelDescriptor {
         kind: ModelKind::DenoiseRealplksr,
         purpose: ModelPurpose::Denoise,
         id: "denoise_realplksr",
@@ -283,8 +312,8 @@ pub fn builtin_from_id(id: &str) -> Option<&'static BuiltinModelDescriptor> {
     BUILTIN_MODELS.iter().find(|entry| entry.id == id)
 }
 
-const fn ordinary_models() -> [ModelKind; 5] {
-    let mut result = [ModelKind::UpscaleRealEsrganX4Plus; 5];
+const fn ordinary_models() -> [ModelKind; 6] {
+    let mut result = [ModelKind::UpscaleRealEsrganX4Plus; 6];
     let mut index = 0;
     while index < BUILTIN_MODELS.len() {
         if let Some(order) = BUILTIN_MODELS[index].menu_order {
@@ -295,7 +324,7 @@ const fn ordinary_models() -> [ModelKind; 5] {
     result
 }
 
-pub const UPSCALE_MODELS: [ModelKind; 5] = ordinary_models();
+pub const UPSCALE_MODELS: [ModelKind; 6] = ordinary_models();
 
 const fn denoise_models() -> [ModelKind; 1] {
     let mut result = [ModelKind::DenoiseRealplksr; 1];
@@ -358,6 +387,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nomosuni_catalog_contract_and_automatic_exclusion() {
+        let kind = ModelKind::UpscaleNomosUni2x;
+        let entry = builtin(kind).unwrap();
+        assert_eq!(kind.as_str(), "nomosuni_2x");
+        assert_eq!(ModelKind::from_str(kind.as_str()), Some(kind));
+        assert_eq!(kind.display_label(), entry.label);
+        assert_eq!(kind.pipeline_scale().unwrap(), 2);
+        assert_eq!(
+            entry.location,
+            ModelLocation::HqPackExtra("2xNomosUni_esrgan_multijpg_fp32_opset17.onnx")
+        );
+        let download = entry.download.unwrap();
+        assert_eq!(download.bytes, 67_026_730);
+        assert_eq!(
+            download.sha256,
+            "9333285920b7c37469decca91418115c4aa4e7d13390a3dd604235240df82a66"
+        );
+        assert_eq!(entry.input_precision, ModelPrecision::Fp32);
+        assert_eq!(entry.output_precision, ModelPrecision::Fp32);
+        assert_eq!(entry.tiles, [192, 256, 192]);
+        assert_eq!(entry.menu_order, Some(4));
+        assert_eq!((entry.memory_mib, entry.processing_ms), (425.0, 3512.0));
+        assert!(!entry.allows_light);
+        assert!(entry.upscale_session);
+        assert!(!entry.trt_worker);
+        assert!(entry.direct_action.is_none());
+        assert!(!TRT_WORKER_MODELS.contains(&kind));
+        for mode in [
+            AiFeatureMode::Disabled,
+            AiFeatureMode::Light,
+            AiFeatureMode::HighQuality,
+        ] {
+            for category in [
+                ImageCategory::RealLife,
+                ImageCategory::Illustration,
+                ImageCategory::Comic,
+                ImageCategory::ThreeD,
+            ] {
+                assert_ne!(auto_model(mode, category), Some(kind));
+            }
+        }
+    }
+
+    #[test]
     fn released_catalog_properties_are_literal_regression_expectations() {
         let expected = [
             (
@@ -397,7 +470,7 @@ mod tests {
                 "realesr_general_x4v3.onnx",
                 4,
                 [512, 512, 512],
-                Some(4),
+                Some(5),
                 true,
                 true,
                 false,
@@ -451,7 +524,7 @@ mod tests {
                 6182.0,
             ),
         ];
-        assert_eq!(BUILTIN_MODELS.len(), expected.len());
+        assert_eq!(BUILTIN_MODELS.len(), expected.len() + 1);
         for (
             kind,
             id,
@@ -546,6 +619,7 @@ mod tests {
                 UpscaleRealEsrganAnime6B,
                 UpscaleRealCugan4x,
                 UpscaleNmkdSiax4x,
+                UpscaleNomosUni2x,
                 UpscaleRealEsrGeneralV3
             ]
         );

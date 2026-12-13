@@ -79,6 +79,31 @@ fn prepare_selected(
 }
 
 #[test]
+fn nomosuni_selection_uses_local_route_without_starting_the_fake_trt_worker() {
+    let test_support::FakePipeline { owner, starts, .. } = test_support::fake_pipeline();
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("nomosuni.onnx");
+    std::fs::write(&path, b"route fixture only").unwrap();
+    let progress = LoadingProgress::default();
+    let local_loads = Mutex::new(Vec::new());
+    let prepared = prepare_selected(
+        ModelKind::UpscaleNomosUni2x,
+        path.clone(),
+        &owner,
+        &progress,
+        &local_loads,
+    );
+    assert_eq!(prepared.tensors.scale, 2);
+    assert!(!prepared.route.uses_worker());
+    assert_eq!(
+        *local_loads.lock().unwrap(),
+        vec![(ModelKind::UpscaleNomosUni2x, path)]
+    );
+    assert_eq!(starts.load(Ordering::Acquire), 0);
+    assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
+}
+
+#[test]
 fn first_request_950_denoise_and_manga_keep_distinct_model_paths_and_routes() {
     let test_support::FakePipeline {
         owner,

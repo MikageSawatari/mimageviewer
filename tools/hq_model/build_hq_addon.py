@@ -75,6 +75,7 @@ def license_text(original: Path = REALESRGAN_LICENSE) -> str:
             "4x-NMKD-Siax-200k - WTFPL (Nmkd)\n"
             "License: http://www.wtfpl.net/txt/copying/\n\n"
             "1xDeJPG_realplksr_otf - CC BY 4.0 (Phhofm)\n"
+            "2xNomosUni_esrgan_multijpg - CC BY 4.0 (Philip Hofmann / Phhofm)\n"
             "License: https://creativecommons.org/licenses/by/4.0/\n"
             "Legal code: https://creativecommons.org/licenses/by/4.0/legalcode\n")
 

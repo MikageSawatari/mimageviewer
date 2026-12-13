@@ -1,5 +1,6 @@
 //! App-owned cached HQ admission and modeless installation UI. No synchronous I/O.
 use crate::addon::{AddonEvent, AddonKind, AddonOperation, InstallProgress, ModelAddon};
+use crate::ai::upscale_selection::UpscaleRequest;
 use crate::app::App;
 use crate::hq_model_addon as hq;
 use crate::settings::AiFeatureMode;
@@ -16,16 +17,20 @@ enum Phase {
 
 pub(crate) struct HqSetup {
     addon: ModelAddon,
-    allows_high_quality: bool,
+    admission: hq::Admission,
     dialog: Option<Phase>,
     startup_notice: Option<&'static str>,
 }
+
+/// Shown when the user picks a direct model or slot that references an undownloaded extra model.
+pub(crate) const SELECTION_NOT_DOWNLOADED_GUIDANCE: &str =
+    "未取得の追加モデルがあります。環境設定の AI から取得できます";
 
 impl Default for HqSetup {
     fn default() -> Self {
         Self {
             addon: ModelAddon::new_for_kind(AddonKind::HqModels, hq::addon_root()),
-            allows_high_quality: false,
+            admission: hq::Admission::Missing,
             dialog: None,
             startup_notice: None,
         }
@@ -34,40 +39,112 @@ impl Default for HqSetup {
 
 impl HqSetup {
     pub(crate) fn allows_high_quality(&self) -> bool {
-        self.allows_high_quality
+        self.admission.allows_high_quality()
+    }
+
+    pub(crate) fn has_downloaded_pack(&self) -> bool {
+        self.admission.has_downloaded_pack()
     }
 
     #[cfg(test)]
     pub(crate) fn set_admitted_for_test(&mut self, admitted: bool) {
-        self.allows_high_quality = admitted;
+        self.admission = if admitted {
+            hq::Admission::Local
+        } else {
+            hq::Admission::Missing
+        };
     }
 
     #[cfg(test)]
     pub(crate) fn confirming_for_test(&self) -> bool {
         self.dialog == Some(Phase::Confirm)
     }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_open_for_test(&self) -> bool {
+        self.dialog.is_some()
+    }
 }
 
 impl App {
     pub(crate) fn install_hq_startup(
         &mut self,
-        allows_high_quality: bool,
+        check: &hq::StartupCheck,
         notice: Option<&'static str>,
     ) {
-        self.hq_setup.allows_high_quality = allows_high_quality;
+        self.publish_hq_admission(check.admission());
         self.hq_setup.startup_notice = notice;
+    }
+
+    fn publish_hq_admission(&mut self, admission: hq::Admission) {
+        self.hq_setup.admission = admission;
+        self.upscale_selection
+            .publish_downloaded_pack(admission.has_downloaded_pack());
+    }
+
+    // Selection-time text only: a slot may still upscale with its other side, so it must not
+    // claim "not upscaled" (that claim belongs to the execution-result note).
+    /// Selection-time feedback also applies when the size limit skips AI execution.
+    /// Read the execution owner's in-memory projection; never probe model files here.
+    pub(crate) fn upscale_model_selection_guidance(
+        &self,
+        request: UpscaleRequest,
+    ) -> Option<&'static str> {
+        let crate::ai::upscale_slots::UpscaleSelectionAdmission::Ready(snapshot) =
+            self.upscale_selection.capture()
+        else {
+            return None;
+        };
+        // Guidance covers every reference, without evaluating size/category rules.
+        let candidates: Vec<&str> = match request {
+            UpscaleRequest::Model(kind) => vec![kind.as_str()],
+            UpscaleRequest::SelectSlot(number) => snapshot
+                .slot(number)?
+                .rule
+                .candidates()
+                .into_iter()
+                .filter_map(|candidate| candidate.as_deref())
+                .collect(),
+            _ => return None,
+        };
+        let mode = self.settings.ai_feature_mode;
+        if let Some(guidance) = candidates
+            .iter()
+            .find_map(|id| crate::adjustment::upscale_model_mode_guidance(mode, Some(*id)))
+        {
+            return Some(guidance);
+        }
+        let reason = crate::ai::upscale_slots::UnselectedReason::NotDownloaded;
+        candidates
+            .iter()
+            .any(|id| snapshot.evaluate_model(id, mode) == Err(reason))
+            .then_some(SELECTION_NOT_DOWNLOADED_GUIDANCE)
     }
 
     pub(crate) fn request_hq_model_setup(&mut self, ctx: &egui::Context) {
         if self.hq_setup.allows_high_quality() {
             return;
         }
+        self.open_hq_model_setup(ctx);
+    }
+
+    pub(crate) fn request_extra_hq_model_setup(&mut self, ctx: &egui::Context) {
+        if !self.hq_setup.has_downloaded_pack() {
+            self.open_hq_model_setup(ctx);
+        }
+    }
+
+    fn open_hq_model_setup(&mut self, ctx: &egui::Context) {
+        self.offer_hq_model_setup();
+        ctx.request_repaint();
+    }
+
+    fn offer_hq_model_setup(&mut self) {
         self.hq_setup.dialog = Some(if self.hq_setup.addon.operation() != AddonOperation::None {
             Phase::Running
         } else {
             Phase::Confirm
         });
-        ctx.request_repaint();
     }
 
     /// Runs in the App-global logic service, including while windows are hidden.
@@ -87,7 +164,8 @@ impl App {
     fn accept_hq_model_event(&mut self, event: AddonEvent) {
         let phase = match event {
             AddonEvent::Installed { .. } if self.hq_setup.addon.status().is_installed() => {
-                self.hq_setup.allows_high_quality = true;
+                self.publish_hq_admission(hq::Admission::Downloaded);
+                self.apply_ai_size_limit_change();
                 Phase::Done
             }
             AddonEvent::Cancelled => {
@@ -137,6 +215,9 @@ impl App {
                     return;
                 }
                 self.settings.ai_feature_mode = AiFeatureMode::HighQuality;
+                if let Some(draft) = self.pref_state.as_mut() {
+                    draft.settings.ai_feature_mode = AiFeatureMode::HighQuality;
+                }
                 self.settings.save();
                 self.apply_ai_feature_mode_change();
                 self.hq_setup.dialog = None;
@@ -263,6 +344,232 @@ mod tests {
     use crate::app::tests::phase_c_support::setup_app;
     use crate::hq_model_addon::{Source, StartupCheck};
 
+    fn nomosuni_slots() -> crate::ai::upscale_slots::UpscaleSelectSlots {
+        use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+        [
+            Some(UpscaleSelectSlot {
+                name: "2倍".into(),
+                rule: UpscaleSelectRule::Size {
+                    metric: SelectionSizeMetric::LongEdge,
+                    threshold: 0,
+                    at_least: Some("nomosuni_2x".into()),
+                    below: None,
+                },
+            }),
+            None,
+            None,
+            None,
+            None,
+        ]
+    }
+
+    #[test]
+    fn nomosuni_slot_guidance_reads_all_snapshot_candidates_without_rule_evaluation() {
+        use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+        let mut app = setup_app();
+        // Settings deliberately disagree: only the published snapshot owns this decision.
+        app.settings.upscale_select_slots = Default::default();
+        for target in 0..6 {
+            let nomos = || "nomosuni_2x".to_owned();
+            let rule = if target < 2 {
+                UpscaleSelectRule::Size {
+                    metric: SelectionSizeMetric::LongEdge,
+                    threshold: u64::MAX,
+                    at_least: (target == 0).then(nomos),
+                    below: (target == 1).then(nomos),
+                }
+            } else {
+                UpscaleSelectRule::ImageType {
+                    photo: (target == 2).then(nomos),
+                    illustration: (target == 3).then(nomos),
+                    comic: (target == 4).then(nomos),
+                    three_d: (target == 5).then(nomos),
+                }
+            };
+            let mut slots = nomosuni_slots();
+            slots[0] = None;
+            slots[4] = Some(UpscaleSelectSlot {
+                name: "snapshot-only".into(),
+                rule,
+            });
+            app.upscale_selection.publish(slots);
+            for downloaded in [false, true] {
+                app.upscale_selection.publish_downloaded_pack(downloaded);
+                for mode in [AiFeatureMode::HighQuality, AiFeatureMode::Light] {
+                    app.settings.ai_feature_mode = mode;
+                    let direct = app.upscale_model_selection_guidance(UpscaleRequest::Model(
+                        crate::ai::ModelKind::UpscaleNomosUni2x,
+                    ));
+                    let expected = match mode {
+                        AiFeatureMode::HighQuality if !downloaded => {
+                            Some(SELECTION_NOT_DOWNLOADED_GUIDANCE)
+                        }
+                        AiFeatureMode::Light => Some("このモデルは高画質モードで使えます"),
+                        _ => None,
+                    };
+                    assert_eq!(direct, expected);
+                    assert_eq!(
+                        app.upscale_model_selection_guidance(UpscaleRequest::SelectSlot(5)),
+                        direct,
+                        "target={target}, mode={mode:?}, downloaded={downloaded}"
+                    );
+                    for request in [
+                        UpscaleRequest::None,
+                        UpscaleRequest::Auto,
+                        UpscaleRequest::Unknown("unknown".into()),
+                        UpscaleRequest::SelectSlot(1),
+                    ] {
+                        assert_eq!(app.upscale_model_selection_guidance(request), None);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nomosuni_local_preferences_save_selection_and_completion_changes_admission() {
+        use crate::ai::upscale_selection::UpscaleRequest;
+        use crate::ai::upscale_slots::UnselectedReason;
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        app.settings.ai_feature_mode = AiFeatureMode::HighQuality;
+        app.install_hq_startup(
+            &StartupCheck::Available(hq::InstalledModels {
+                source: Source::Local,
+                root: "unused".into(),
+            }),
+            None,
+        );
+        let mut candidate = app.settings.preferences_snapshot();
+        candidate.upscale_select_slots = nomosuni_slots();
+        app.install_headless_preferences_state(candidate);
+        app.commit_preferences_dialog(&ctx);
+        assert!(app.hq_setup.confirming_for_test());
+        assert_eq!(
+            crate::settings::Settings::load().upscale_select_slots,
+            nomosuni_slots()
+        );
+        assert_eq!(app.settings.ai_feature_mode, AiFeatureMode::HighQuality);
+        let request = UpscaleRequest::from_saved(Some("nomosuni_2x"));
+        assert_eq!(
+            app.upscale_model_selection_guidance(request.clone()),
+            Some(SELECTION_NOT_DOWNLOADED_GUIDANCE)
+        );
+        let old = app
+            .upscale_selection
+            .capture()
+            .try_admit(request.clone(), None)
+            .unwrap();
+        assert_eq!(
+            old.snapshot
+                .as_ref()
+                .unwrap()
+                .evaluate_model("nomosuni_2x", AiFeatureMode::HighQuality),
+            Err(UnselectedReason::NotDownloaded)
+        );
+        app.hq_setup.dialog = None;
+        app.request_extra_hq_model_setup(&ctx);
+        assert!(app.hq_setup.confirming_for_test());
+        app.hq_setup
+            .addon
+            .set_status_for_test(crate::addon::AddonStatus::Valid {
+                model_id: hq::MODEL_ID.into(),
+                bytes: hq::download_bytes(),
+                model_path: "unused/model.onnx".into(),
+                mmproj_path: None,
+            });
+        app.accept_hq_model_event(AddonEvent::Installed {
+            model_id: hq::MODEL_ID.into(),
+        });
+        assert_eq!(app.upscale_model_selection_guidance(request.clone()), None);
+        let new = app
+            .upscale_selection
+            .capture()
+            .try_admit(request, None)
+            .unwrap();
+        assert_ne!(old.selection_digest(), new.selection_digest());
+        assert_eq!(
+            new.snapshot
+                .as_ref()
+                .unwrap()
+                .evaluate_model("nomosuni_2x", AiFeatureMode::HighQuality),
+            Ok(crate::ai::ModelKind::UpscaleNomosUni2x)
+        );
+        assert_eq!(app.settings.ai_feature_mode, AiFeatureMode::HighQuality);
+    }
+
+    #[test]
+    fn nomosuni_startup_projection_distinguishes_downloaded_local_and_incomplete() {
+        use crate::ai::upscale_selection::UpscaleRequest;
+        use crate::ai::upscale_slots::UnselectedReason;
+        let mut app = setup_app();
+        for (check, expected) in [
+            (
+                StartupCheck::Available(hq::InstalledModels {
+                    source: Source::Downloaded,
+                    root: "unused".into(),
+                }),
+                Ok(crate::ai::ModelKind::UpscaleNomosUni2x),
+            ),
+            (
+                StartupCheck::Available(hq::InstalledModels {
+                    source: Source::Local,
+                    root: "unused".into(),
+                }),
+                Err(UnselectedReason::NotDownloaded),
+            ),
+            (
+                StartupCheck::Incomplete("injected".into()),
+                Err(UnselectedReason::NotDownloaded),
+            ),
+            (StartupCheck::Missing, Err(UnselectedReason::NotDownloaded)),
+        ] {
+            app.install_hq_startup(&check, None);
+            let admitted = app
+                .upscale_selection
+                .capture()
+                .try_admit(UpscaleRequest::from_saved(Some("nomosuni_2x")), None)
+                .unwrap();
+            assert_eq!(
+                admitted
+                    .snapshot
+                    .unwrap()
+                    .evaluate_model("nomosuni_2x", AiFeatureMode::HighQuality),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn nomosuni_explicit_enable_updates_the_open_preferences_draft() {
+        let mut app = setup_app();
+        app.settings.ai_feature_mode = AiFeatureMode::Light;
+        let mut candidate = app.settings.preferences_snapshot();
+        candidate.upscale_select_slots = nomosuni_slots();
+        app.install_headless_preferences_state(candidate);
+        app.publish_hq_admission(hq::Admission::Downloaded);
+        app.hq_setup.dialog = Some(Phase::Done);
+        app.apply_hq_model_action(Action::Enable);
+        assert_eq!(app.settings.ai_feature_mode, AiFeatureMode::HighQuality);
+        assert_eq!(
+            app.pref_state.as_ref().unwrap().settings.ai_feature_mode,
+            AiFeatureMode::HighQuality
+        );
+        assert_eq!(
+            app.pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .upscale_select_slots,
+            nomosuni_slots()
+        );
+        app.commit_preferences_dialog(&egui::Context::default());
+        assert_eq!(
+            crate::settings::Settings::load().ai_feature_mode,
+            AiFeatureMode::HighQuality
+        );
+    }
+
     #[test]
     fn hq_explicit_enable_retains_done_when_remote_owns_settings_admission() {
         let mut app = setup_app();
@@ -333,7 +640,10 @@ mod tests {
             .load_into_settings()
             .unwrap();
         assert_eq!(persisted.ai_feature_mode, AiFeatureMode::Light);
-        app.install_hq_startup(false, StartupCheck::Missing.startup_notice(true));
+        app.install_hq_startup(
+            &StartupCheck::Missing,
+            StartupCheck::Missing.startup_notice(true),
+        );
         app.feedback_toasts_for_test.clear();
         app.poll_hq_model_setup(&egui::Context::default());
         app.poll_hq_model_setup(&egui::Context::default());
@@ -370,7 +680,7 @@ mod tests {
             source: Source::Local,
             root: "unused".into(),
         });
-        app.install_hq_startup(check.allows_high_quality(), check.startup_notice(false));
+        app.install_hq_startup(&check, check.startup_notice(false));
         let mut candidate = app.settings.preferences_snapshot();
         candidate.ai_feature_mode = AiFeatureMode::HighQuality;
         app.install_headless_preferences_state(candidate);
@@ -385,7 +695,7 @@ mod tests {
         let mut app = setup_app();
         app.settings.ai_feature_mode = AiFeatureMode::Light;
         let check = StartupCheck::Incomplete("injected manifest read error".into());
-        app.install_hq_startup(check.allows_high_quality(), check.startup_notice(false));
+        app.install_hq_startup(&check, check.startup_notice(false));
         let mut candidate = app.settings.preferences_snapshot();
         candidate.ai_feature_mode = AiFeatureMode::HighQuality;
         app.install_headless_preferences_state(candidate);

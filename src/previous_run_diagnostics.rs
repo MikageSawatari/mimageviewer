@@ -537,6 +537,7 @@ fn diagnostic_model(value: Option<checkpoint::DiagnosticModel>) -> &'static str 
         Some(M::UpscaleRealEsrGeneralV3) => K::UpscaleRealEsrGeneralV3.display_label(),
         Some(M::UpscaleRealCugan4x) => K::UpscaleRealCugan4x.display_label(),
         Some(M::UpscaleNmkdSiax4x) => K::UpscaleNmkdSiax4x.display_label(),
+        Some(M::UpscaleNomosUni2x) => K::UpscaleNomosUni2x.display_label(),
         Some(M::DenoiseRealplksr) => K::DenoiseRealplksr.display_label(),
         Some(M::InpaintMiGan) => K::InpaintMiGan.display_label(),
         Some(M::SubjectMatte) => K::SubjectMatte.display_label(),

@@ -46,6 +46,21 @@ fn find_models_dir() -> PathBuf {
     directory
 }
 
+/// Explicit developer original, never a profile lookup or a missing-model skip.
+#[test]
+fn test_nomosuni_2x_real_model_dimensions() {
+    test_gpu_group::assert_gpu_test_group();
+    let path = find_models_dir().join("2xNomosUni_esrgan_multijpg_fp32_opset17.onnx");
+    assert!(path.is_file(), "Required development model missing: {}", path.display());
+    let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let prepared = PreparedModel::prepare(&runtime,
+        mimageviewer::ai::ModelKind::UpscaleNomosUni2x, path, &cancel).unwrap();
+    let input = get_test_image().resize_exact(70, 65, image::imageops::FilterType::Triangle);
+    let output = mimageviewer::ai::upscale::upscale(&runtime, prepared, &input, &cancel).unwrap();
+    assert_eq!(output.size, [140, 130]);
+}
+
 /// ONNX Runtime + DirectML で各モデルをロードし、タイル1枚で推論できるか確認。
 #[test]
 fn test_runtime_and_model_loading() {

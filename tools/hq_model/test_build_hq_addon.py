@@ -20,16 +20,16 @@ class BuildHqTests(unittest.TestCase):
         self.assertIn("tools/hq_model/NOTICE: eol: lf", result)
         self.assertNotIn(b"\r", (Path(__file__).parent / "NOTICE").read_bytes())
 
-    def test_catalog_reads_four_actual_identities_and_can_add_extra_row(self):
+    def test_catalog_reads_five_actual_identities_and_can_add_extra_row(self):
         rows = builder.catalog()
-        self.assertEqual(len(rows), 4)
-        self.assertEqual(sum(row[0] for row in rows.values()), 152803260)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(sum(row[0] for row in rows.values()), 219829990)
         source = (builder.REPO / "src/ai/model_catalog.rs").read_text(encoding="utf-8")
         source += '''    BuiltinModelDescriptor {
             license: "CC0", location: ModelLocation::HqPackExtra("extra.onnx"),
             download: Some(DownloadIdentity { bytes: 1, sha256: "''' + "0" * 64 + '''" }),
         }'''
-        self.assertEqual(len(builder.catalog(source)), 5)
+        self.assertEqual(len(builder.catalog(source)), 6)
 
     def test_build_checks_originals_and_rejects_changed_index_and_assets(self):
         with tempfile.TemporaryDirectory() as tmp:

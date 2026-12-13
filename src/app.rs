@@ -98035,10 +98035,7 @@ impl App {
         params: &crate::adjustment::AdjustParams,
     ) -> bool {
         self.settings.ai_feature_mode != crate::settings::AiFeatureMode::Disabled
-            && matches!(
-                params.upscale_request(),
-                crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
-            )
+            && params.upscale_request().needs_selection_snapshot()
             && self.admit_display_upscale(idx, params).is_none()
     }
 
@@ -98193,10 +98190,7 @@ impl App {
         // Overlay requests still need worker resolution: an unavailable overlay with no
         // base model can complete with a note and without using the runtime at all.
         if params.manga_overlay().is_none()
-            && !matches!(
-                selection.upscale.request,
-                crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
-            )
+            && !selection.upscale.request.needs_selection_snapshot()
             && matches!(
                 self.ai_runtime_init.snapshot(),
                 crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_)

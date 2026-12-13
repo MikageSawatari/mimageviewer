@@ -66,6 +66,15 @@ pub fn mode_requires_download(mode: AiFeatureMode, admitted: bool) -> bool {
     mode == AiFeatureMode::HighQuality && !admitted
 }
 
+pub fn slots_use_extra_models(slots: &crate::ai::upscale_slots::UpscaleSelectSlots) -> bool {
+    slots.iter().flatten().any(|slot| {
+        slot.rule.candidates().iter().any(|candidate| {
+            crate::ai::upscale_selection::UpscaleRequest::from_saved(candidate.as_deref())
+                .needs_selection_snapshot()
+        })
+    })
+}
+
 /// The only automatic rewrite of an existing, saved mode (G3). Caller saves before IPC.
 pub fn reconcile_startup_mode(mode: &mut AiFeatureMode, check: &StartupCheck) -> bool {
     if *mode == AiFeatureMode::HighQuality && check.is_missing() {
@@ -136,10 +145,40 @@ pub enum StartupCheck {
     Incomplete(String),
 }
 
+/// UI projection of startup verification; no path lookup or new verification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Admission {
+    #[default]
+    Missing,
+    Local,
+    Downloaded,
+    Incomplete,
+}
+
+impl Admission {
+    pub fn allows_high_quality(self) -> bool {
+        self != Self::Missing
+    }
+
+    pub fn has_downloaded_pack(self) -> bool {
+        self == Self::Downloaded
+    }
+}
+
 impl StartupCheck {
+    pub fn admission(&self) -> Admission {
+        match self {
+            Self::Available(models) => match models.source {
+                Source::Local => Admission::Local,
+                Source::Downloaded => Admission::Downloaded,
+            },
+            Self::Missing => Admission::Missing,
+            Self::Incomplete(_) => Admission::Incomplete,
+        }
+    }
     /// Admission deliberately accepts rare verification failures. Resolution does not.
     pub fn allows_high_quality(&self) -> bool {
-        !self.is_missing()
+        self.admission().allows_high_quality()
     }
 
     pub fn startup_notice(&self, downgraded: bool) -> Option<&'static str> {

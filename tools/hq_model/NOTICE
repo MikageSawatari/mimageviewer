@@ -1,8 +1,8 @@
 mImageViewer high-quality additional models
 
-These ONNX files are byte-for-byte copies of the legacy bundled files in
+These ONNX files are byte-for-byte copies of the development originals in
 mImageViewer's vendor/models. This pack builder performs NO conversion,
-optimization, quantization or training. This does not mean that the legacy
+optimization, quantization or training. This does not mean that the four legacy
 ONNX files were unmodified upstream originals.
 
 Real-ESRGAN x4plus - Xintao Wang / Real-ESRGAN - BSD-3-Clause
@@ -43,7 +43,15 @@ after the original download is unconfirmed; no assertion of an unmodified
 upstream original is made. The inspected artifact reports PyTorch 2.2.2,
 opset 17 and FP32 weights/input/output (with integer shape constants).
 
-mIV's scripts/convert-models-to-fp16.py can convert these ONNX files with
+2xNomosUni_esrgan_multijpg - Philip Hofmann (Phhofm) - CC BY 4.0
+Author release: https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg
+Source: https://github.com/Phhofm/models/releases/download/2xNomosUni_esrgan_multijpg/2xNomosUni_esrgan_multijpg_fp32_opset17.onnx
+License: https://creativecommons.org/licenses/by/4.0/
+Legal code: https://creativecommons.org/licenses/by/4.0/legalcode
+Changes: none. The author's distributed ONNX is used as-is, with its original
+filename. mIV performs no conversion, optimization, quantization or training.
+
+mIV's scripts/convert-models-to-fp16.py can convert the legacy ONNX files with
 keep_io_types=True, disable_shape_infer=True and FP32-protected producers
 of Resize parameters (commits f3dd93a48 / 25c5d1513). Its presence does not
 establish that it was applied to the four current artifacts. Re-running it

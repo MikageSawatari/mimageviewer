@@ -52,7 +52,7 @@ fn hq_incomplete_verification_admits_mcp_high_quality_and_unrelated_commits() {
     app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
     assert!(app.settings.save_checked());
     let check = crate::hq_model_addon::StartupCheck::Incomplete("injected I/O failure".into());
-    app.install_hq_startup(check.allows_high_quality(), check.startup_notice(false));
+    app.install_hq_startup(&check, check.startup_notice(false));
     let request = changes(json!({"notification_duration": "long"}));
     app.agent_set_settings(&request, "test", &ctx).unwrap();
     assert_eq!(
@@ -73,6 +73,37 @@ fn hq_incomplete_verification_admits_mcp_high_quality_and_unrelated_commits() {
 
 fn changes(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
+}
+
+#[test]
+fn nomosuni_mcp_uses_existing_non_settings_model_and_readonly_slot_rules() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let before = serde_json::to_value(app.settings.preferences_snapshot()).unwrap();
+    for field in ["upscale_model", "ai_upscale_model_override"] {
+        let mut request = changes(json!({"notification_duration": "long"}));
+        request.insert(field.into(), json!("nomosuni_2x"));
+        assert!(app.agent_set_settings(&request, "test", &ctx).is_err());
+        assert_eq!(
+            serde_json::to_value(app.settings.preferences_snapshot()).unwrap(),
+            before
+        );
+    }
+    let mut slots = serde_json::to_value(&app.settings.upscale_select_slots).unwrap();
+    slots[0] = json!({"name":"2x", "rule":{"kind":"size", "metric":"long_edge",
+        "threshold":0, "at_least":"nomosuni_2x", "below":null}});
+    let request = changes(json!({"upscale_select_slots":slots, "notification_duration":"long"}));
+    assert!(
+        app.agent_set_settings(&request, "test", &ctx)
+            .unwrap_err()
+            .message
+            .contains("upscale_select_slots")
+    );
+    assert_eq!(
+        serde_json::to_value(app.settings.preferences_snapshot()).unwrap(),
+        before
+    );
+    assert!(!app.hq_setup.confirming_for_test());
 }
 
 fn assert_final_budget(value: &impl serde::Serialize) {

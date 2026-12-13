@@ -251,7 +251,7 @@ mod tests {
             app.settings.first_setup_completed = false;
             app.settings.ai_feature_mode = initial;
             assert!(app.settings.save_checked());
-            app.install_hq_startup(available, check.startup_notice(false));
+            app.install_hq_startup(&check, check.startup_notice(false));
             let mut fonts_ready = false;
             let mut harness = crate::test_ui::builder()
                 .with_size(egui::vec2(1093.0, 900.0))

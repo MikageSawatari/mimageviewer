@@ -54,9 +54,14 @@ pub fn draw_base_models(
         );
     }
     for (label, value) in crate::adjustment::upscale_menu_items_for_selection(mode, slots) {
+        let guidance = crate::adjustment::upscale_model_mode_guidance(mode, value);
         let response = ui.radio(
             params.upscale_model.as_deref() == value,
-            egui::RichText::new(label).color(ui.visuals().text_color()),
+            egui::RichText::new(label).color(if guidance.is_some() {
+                ui.visuals().weak_text_color()
+            } else {
+                ui.visuals().text_color()
+            }),
         );
         let response = if let Some(kind) = value.and_then(crate::ai::ModelKind::from_str) {
             crate::ai::model_footprint::tooltip(
@@ -69,6 +74,9 @@ pub fn draw_base_models(
         if response.clicked() {
             params.upscale_model = value.map(str::to_owned);
             changed = true;
+        }
+        if let Some(guidance) = guidance {
+            ui.label(egui::RichText::new(guidance).weak());
         }
     }
     changed
@@ -246,6 +254,41 @@ pub(crate) fn draw_trt_engine_hint(ui: &mut egui::Ui, visible: bool) -> bool {
 mod tests {
     use super::*;
     use crate::mangajanai_addon::{InstallationState, Snapshot};
+
+    #[test]
+    fn nomosuni_light_base_picker_keeps_the_new_selection_and_high_quality_guidance() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(700.0, 600.0))
+            .build_ui_state(
+                |ui, params| {
+                    draw_base_models(ui, params, AiFeatureMode::Light, &Default::default());
+                },
+                crate::adjustment::AdjustParams::default(),
+            );
+        harness.run();
+        let kind = crate::ai::ModelKind::UpscaleNomosUni2x;
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::RadioButton, kind.display_label())
+            .click();
+        harness.run();
+        assert_eq!(
+            harness.state().upscale_model.as_deref(),
+            Some(kind.as_str())
+        );
+        assert!(
+            harness
+                .query_by_label(
+                    crate::adjustment::upscale_model_mode_guidance(
+                        AiFeatureMode::Light,
+                        Some(kind.as_str())
+                    )
+                    .unwrap()
+                )
+                .is_some()
+        );
+    }
 
     #[test]
     fn model_footprint_base_picker_tooltip_reads_shared_table() {

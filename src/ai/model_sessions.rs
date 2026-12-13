@@ -515,12 +515,13 @@ mod tests {
         assert_eq!(lifetime.borrow().live, 0);
     }
 
-    const ORDINARY: [ModelKind; 5] = [
+    const ORDINARY: [ModelKind; 6] = [
         ModelKind::UpscaleRealEsrganX4Plus,
         ModelKind::UpscaleRealEsrganAnime6B,
         ModelKind::UpscaleRealEsrGeneralV3,
         ModelKind::UpscaleRealCugan4x,
         ModelKind::UpscaleNmkdSiax4x,
+        ModelKind::UpscaleNomosUni2x,
     ];
 
     #[test]
@@ -629,8 +630,11 @@ mod tests {
         for model in crate::mangajanai_addon::MODELS {
             cache(&mut sessions, model.kind, &lifetime);
         }
-        for &kind in &ORDINARY[2..] {
+        for &kind in &ORDINARY[ORDINARY.len() - 3..] {
             assert!(sessions.contains_key(&kind));
+        }
+        for &kind in &ORDINARY[..ORDINARY.len() - 3] {
+            assert!(!sessions.contains_key(&kind));
         }
         assert_eq!(lifetime.borrow().peak, 5);
     }
@@ -802,14 +806,14 @@ mod tests {
     }
 
     #[test]
-    fn configured_five_keeps_all_ordinary_models_without_reloads() {
+    fn configured_five_keeps_five_released_ordinary_models_without_reloads() {
         let limit = Arc::new(AtomicU32::new(1));
         let mut sessions = ModelSessions::with_upscale_resident_limit(limit.clone());
         let lifetime = Rc::default();
         cache(&mut sessions, ORDINARY[0], &lifetime);
         limit.store(5, Ordering::Relaxed);
         for _ in 0..3 {
-            for &kind in &ORDINARY {
+            for &kind in &ORDINARY[..5] {
                 cache(&mut sessions, kind, &lifetime);
             }
         }

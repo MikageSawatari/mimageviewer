@@ -4433,6 +4433,66 @@ mod tests {
     }
 
     #[test]
+    fn nomosuni_materializer_fingerprint_changes_with_downloaded_availability() {
+        use crate::ai::upscale_slots::{
+            SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot, UpscaleSelectionOwner,
+        };
+        let owner = UpscaleSelectionOwner::new([
+            Some(UpscaleSelectSlot {
+                name: "2x".into(),
+                rule: UpscaleSelectRule::Size {
+                    metric: SelectionSizeMetric::LongEdge,
+                    threshold: 0,
+                    at_least: Some("nomosuni_2x".into()),
+                    below: None,
+                },
+            }),
+            None,
+            None,
+            None,
+            None,
+        ]);
+        for saved in ["nomosuni_2x", "select:1"] {
+            let params = crate::adjustment::AdjustParams {
+                upscale_model: Some(saved.into()),
+                ..Default::default()
+            };
+            let fingerprint = |downloaded| {
+                owner.publish_downloaded_pack(downloaded);
+                let selection = owner
+                    .capture()
+                    .try_admit(params.upscale_request(), None)
+                    .unwrap();
+                edit_fingerprint(
+                    &params,
+                    crate::rotation_db::Rotation::None,
+                    None,
+                    None,
+                    None,
+                    &crate::conceal::ConcealPreset::default(),
+                    None,
+                    None,
+                    0,
+                    None,
+                    crate::bake_stage::BakeStage::Ai,
+                    Some(crate::books::BookAiPolicy {
+                        feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                        upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                        manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                        denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                        transparent_bg_mode: 0,
+                    }),
+                    None,
+                    None,
+                    selection.selection_digest(),
+                )
+                .unwrap()
+            };
+            assert_ne!(fingerprint(false), fingerprint(true));
+        }
+    }
+
+    #[test]
     fn edit_fingerprint_covers_erase_tolerance_and_comic_source_dimensions() {
         let fingerprint = |tolerance, dimensions| {
             edit_fingerprint(

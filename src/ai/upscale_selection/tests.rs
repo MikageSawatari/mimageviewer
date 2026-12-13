@@ -2,6 +2,58 @@ use super::*;
 use crate::ai::final_pipeline::{prepare_final_ai, select_final_ai_models};
 use crate::ai::upscale::AiProcessSizeLimit;
 
+#[test]
+fn nomosuni_final_selection_returns_not_downloaded_or_mode_restricted_without_substitution() {
+    let owner = super::super::upscale_slots::UpscaleSelectionOwner::default();
+    for (downloaded, mode, expected) in [
+        (
+            false,
+            AiFeatureMode::HighQuality,
+            Err(super::super::upscale_slots::UnselectedReason::NotDownloaded),
+        ),
+        (
+            false,
+            AiFeatureMode::Light,
+            Err(super::super::upscale_slots::UnselectedReason::ModeRestricted),
+        ),
+        (
+            true,
+            AiFeatureMode::HighQuality,
+            Ok(ModelKind::UpscaleNomosUni2x),
+        ),
+    ] {
+        owner.publish_downloaded_pack(downloaded);
+        let mut choice = selection(
+            None,
+            mode,
+            Snapshot {
+                generation: 1,
+                state: InstallationState::Missing,
+            },
+        );
+        choice.params.upscale_model = Some("nomosuni_2x".into());
+        choice.upscale = owner
+            .capture()
+            .try_admit(choice.params.upscale_request(), None)
+            .unwrap();
+        let (_, result) = prepare_final_ai(
+            Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE)),
+            false,
+            &choice,
+        );
+        match expected {
+            Ok(kind) => {
+                assert_eq!(result.upscale, Some(kind));
+                assert_eq!(result.info.upscale_unselected, None);
+            }
+            Err(reason) => {
+                assert_eq!(result.upscale, None);
+                assert_eq!(result.info.upscale_unselected, Some(reason));
+            }
+        }
+    }
+}
+
 fn selection(value: Option<&str>, mode: AiFeatureMode, snapshot: Snapshot) -> FinalAiSelection {
     FinalAiSelection {
         upscale: super::super::upscale_slots::AdmittedUpscaleSelection::builtin(

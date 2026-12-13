@@ -22,6 +22,7 @@ fn environment() -> ort::environment::Environment {
 
 fn session(environment: &ort::environment::Environment, scale: u32) -> Session {
     let graph: &[u8] = match scale {
+        1 => include_bytes!("fixtures/resize_f32_1x.onnx"),
         2 => include_bytes!("fixtures/resize_f32_2x.onnx"),
         4 => include_bytes!("fixtures/resize_f32_4x.onnx"),
         _ => panic!("unsupported synthetic scale"),
@@ -103,6 +104,40 @@ fn pipeline(
         progress,
         &|_, _| panic!("PreparedModel must transfer its existing lease into the pipeline"),
     )
+}
+
+#[test]
+fn nomosuni_fixture_produces_two_times_dimensions_without_trt() {
+    if isolated("nomosuni_fixture_produces_two_times_dimensions_without_trt") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let prepared = prepare(
+        &runtime,
+        &environment,
+        ModelKind::UpscaleNomosUni2x,
+        model_path(&directory),
+    );
+    assert_eq!(prepared.tensors.scale, 2);
+    assert!(!prepared.route.uses_worker());
+    let (output, _) = upscale_with_timings_using(
+        &runtime,
+        prepared,
+        &input(),
+        &Arc::new(AtomicBool::new(false)),
+        Some(64),
+        None,
+        None,
+        &|_, _| panic!("fixture must retain its acquired lease"),
+    )
+    .unwrap();
+    assert_eq!(output.image.size, [140, 130]);
+    assert_eq!(
+        runtime.model_lease_count_for_test(ModelKind::UpscaleNomosUni2x),
+        0
+    );
 }
 
 #[test]
@@ -576,6 +611,13 @@ fn ordinary_prepared_requests_release_on_success_cancel_error_and_panic() {
         );
         assert_eq!(runtime.model_lease_count_for_test(kind), 0);
         // A deliberately wrong graph reaches real tile-output validation.
+        // A larger output is accepted/cropped; use a strictly smaller scale.
+        let wrong_scale = if kind.pipeline_scale().unwrap() == 2 {
+            1
+        } else {
+            2
+        };
+        assert!(wrong_scale < kind.pipeline_scale().unwrap());
         let bad_runtime = AiRuntime::empty_for_test();
         let prepared = PreparedModel::prepare_with(
             kind,
@@ -584,7 +626,7 @@ fn ordinary_prepared_requests_release_on_success_cancel_error_and_panic() {
             || Ok(TrtInferenceRoute::direct_ml()),
             |_| {
                 bad_runtime
-                    .acquire_model_with_for_test(kind, || Ok(session(&environment, 2)))
+                    .acquire_model_with_for_test(kind, || Ok(session(&environment, wrong_scale)))
                     .map(Some)
             },
         )
@@ -657,19 +699,18 @@ fn runtime_resident_limit_change_is_deferred_and_shared_with_request_release() {
     let environment = environment();
     let runtime = AiRuntime::empty_for_test();
     runtime.set_upscale_resident_limit(5);
-    for &kind in ModelKind::upscale_models() {
+    let released: Vec<_> = ModelKind::upscale_models()
+        .iter()
+        .copied()
+        .filter(|&kind| kind != ModelKind::UpscaleNomosUni2x)
+        .collect();
+    for &kind in &released {
         drop(acquire(&runtime, &environment, kind));
     }
-    assert!(
-        ModelKind::upscale_models()
-            .iter()
-            .all(|&kind| runtime.is_loaded(kind))
-    );
+    assert!(released.iter().all(|&kind| runtime.is_loaded(kind)));
     runtime.set_upscale_resident_limit(1);
     assert!(
-        ModelKind::upscale_models()
-            .iter()
-            .all(|&kind| runtime.is_loaded(kind)),
+        released.iter().all(|&kind| runtime.is_loaded(kind)),
         "setter must not evict"
     );
     let newest = *ModelKind::upscale_models().last().unwrap();

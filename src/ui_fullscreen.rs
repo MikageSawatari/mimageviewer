@@ -37132,7 +37132,10 @@ impl App {
                             && self.settings.upscale_select_slots[usize::from(number) - 1].is_some()
                     }
                     crate::ai::upscale_selection::UpscaleRequest::Model(kind) => {
-                        self.settings.ai_feature_mode.allows_upscale_model(kind)
+                        crate::adjustment::upscale_model_selectable_in_mode(
+                            self.settings.ai_feature_mode,
+                            kind,
+                        )
                     }
                     _ => false,
                 }
@@ -37149,6 +37152,11 @@ impl App {
         // サイズは書き込みによるキャッシュ失効より前に、対象それぞれで調べる。
         let pages = self.shortcut_adjust_pages(fs_idx);
         let mut warnings = Vec::new();
+        if let Some(guidance) = self.upscale_model_selection_guidance(
+            crate::ai::upscale_selection::UpscaleRequest::from_saved(model_key),
+        ) {
+            warnings.push(guidance.to_owned());
+        }
         if model_key.is_some() {
             let limit = self.settings.ai_upscale_limit();
             for page in &pages {

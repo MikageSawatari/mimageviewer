@@ -380,10 +380,32 @@ pub fn upscale_menu_items() -> Vec<(&'static str, Option<&'static str>)> {
     items
 }
 
-/// AI 利用範囲に合わせたアップスケールモデル UI メニュー。
-///
-/// 「なし」は常に表示する。AI 無効時は過去のページ設定を破棄しないための状態表示として
-/// 「自動」や個別モデルは隠し、実行時側でも同じ制限を掛ける。
+/// Extra models can be selected and saved in Light mode, independently of execution.
+pub fn upscale_model_selectable_in_mode(
+    mode: crate::settings::AiFeatureMode,
+    kind: crate::ai::ModelKind,
+) -> bool {
+    mode.allows_upscale_model(kind)
+        || (mode == crate::settings::AiFeatureMode::Light
+            && crate::ai::model_catalog::builtin(kind).is_some_and(|entry| {
+                matches!(
+                    entry.location,
+                    crate::ai::model_catalog::ModelLocation::HqPackExtra(_)
+                )
+            }))
+}
+
+/// Selection can be saved in Light mode; execution remains HighQuality-only.
+pub fn upscale_model_mode_guidance(
+    mode: crate::settings::AiFeatureMode,
+    value: Option<&str>,
+) -> Option<&'static str> {
+    let kind = crate::ai::ModelKind::from_str(value?)?;
+    (upscale_model_selectable_in_mode(mode, kind) && !mode.allows_upscale_model(kind))
+        .then_some("このモデルは高画質モードで使えます")
+}
+
+/// AI 無効時は「なし」だけ。旧5本のモード別の見え方は維持し、追加モデルは軽量でも出す。
 pub fn upscale_menu_items_for_mode(
     mode: crate::settings::AiFeatureMode,
 ) -> Vec<(&'static str, Option<&'static str>)> {
@@ -393,7 +415,7 @@ pub fn upscale_menu_items_for_mode(
     }
     items.push(("自動 (画像タイプ判別)", Some("auto")));
     for kind in crate::ai::ModelKind::upscale_models() {
-        if mode.allows_upscale_model(*kind) {
+        if upscale_model_selectable_in_mode(mode, *kind) {
             items.push((kind.display_label(), Some(kind.as_str())));
         }
     }
@@ -1857,6 +1879,52 @@ mod tests {
         // alpha は全画素で不変。
         for (i, px) in out.pixels.iter().enumerate() {
             assert_eq!(px.a(), src.pixels[i].a(), "alpha changed at {i}");
+        }
+    }
+
+    #[test]
+    fn nomosuni_light_menu_preserves_released_visibility_and_saves_restricted_selection() {
+        use crate::settings::AiFeatureMode;
+        let keys: Vec<_> = upscale_menu_items_for_mode(AiFeatureMode::Light)
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+        assert!(keys.contains(&Some("nomosuni_2x")));
+        assert_eq!(
+            keys.into_iter()
+                .filter(|key| *key != Some("nomosuni_2x"))
+                .collect::<Vec<_>>(),
+            vec![
+                None,
+                Some("auto"),
+                Some("realcugan_4x"),
+                Some("realesr_general_v3")
+            ]
+        );
+        let kind = crate::ai::ModelKind::UpscaleNomosUni2x;
+        assert!(upscale_model_selectable_in_mode(AiFeatureMode::Light, kind));
+        assert!(!AiFeatureMode::Light.allows_upscale_model(kind));
+        assert!(!upscale_model_selectable_in_mode(
+            AiFeatureMode::Disabled,
+            kind
+        ));
+        assert!(
+            upscale_model_mode_guidance(AiFeatureMode::Light, Some(kind.as_str()))
+                .unwrap()
+                .contains("高画質モードで使えます")
+        );
+        for released in crate::ai::ModelKind::upscale_models()
+            .iter()
+            .filter(|&&model| model != kind)
+        {
+            assert_eq!(
+                upscale_model_selectable_in_mode(AiFeatureMode::Light, *released),
+                AiFeatureMode::Light.allows_upscale_model(*released)
+            );
+            assert_eq!(
+                upscale_model_mode_guidance(AiFeatureMode::Light, Some(released.as_str())),
+                None
+            );
         }
     }
 

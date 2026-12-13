@@ -211,6 +211,7 @@ fn table(key: FootprintKey) -> ModelFootprint {
             | UpscaleRealEsrGeneralV3
             | UpscaleRealCugan4x
             | UpscaleNmkdSiax4x
+            | UpscaleNomosUni2x
             | DenoiseRealplksr => unreachable!("built-in catalog footprint"),
             UpscaleMangaJaNai2x1600p => image(1421.0, 1910.0, MANGA),
             UpscaleMangaJaNai4x1600p => image(1418.0, 7383.0, MANGA),
@@ -521,7 +522,7 @@ mod tests {
                     .map(|entry| entry.kind),
             )
             .collect::<Vec<_>>();
-        assert_eq!(models.len(), 23);
+        assert_eq!(models.len(), 24);
         for kind in models {
             let entry = lookup(kind);
             assert_eq!(entry.machine_label, "RTX 4060 Ti");

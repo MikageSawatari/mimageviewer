@@ -140,7 +140,7 @@ fn mangajanai_concrete_models_roundtrip_and_stay_out_of_the_menu_and_trt() {
             format!("{:?}", entry.kind)
         );
     }
-    assert_eq!(ModelKind::upscale_models().len(), 5);
+    assert_eq!(ModelKind::upscale_models().len(), 6);
     assert_eq!(
         crate::ai::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS,
         [

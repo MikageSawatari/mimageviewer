@@ -41,6 +41,12 @@ impl UpscaleRequest {
         matches!(self, Self::Auto | Self::Model(_) | Self::SelectSlot(_))
     }
 
+    pub fn needs_selection_snapshot(&self) -> bool {
+        matches!(self, Self::SelectSlot(_))
+            || matches!(self, Self::Model(kind) if super::model_catalog::builtin(*kind)
+                .is_some_and(|entry| matches!(entry.location, super::model_catalog::ModelLocation::HqPackExtra(_))))
+    }
+
     pub fn model_kind(&self) -> Option<ModelKind> {
         match self {
             Self::Model(kind) => Some(*kind),
@@ -469,6 +475,21 @@ pub(crate) fn resolve_upscale(
         return info;
     }
     info.upscale_model = match &selection.upscale.request {
+        UpscaleRequest::Model(kind) if selection.upscale.request.needs_selection_snapshot() => {
+            let result = selection
+                .upscale
+                .snapshot
+                .as_ref()
+                .expect("extra model requires the admitted Ready snapshot")
+                .evaluate_model(kind.as_str(), mode);
+            match result {
+                Ok(kind) => Some(kind),
+                Err(reason) => {
+                    info.upscale_unselected = Some(reason);
+                    None
+                }
+            }
+        }
         UpscaleRequest::Model(kind) => mode.allows_upscale_model(*kind).then_some(*kind),
         UpscaleRequest::Auto => {
             let category = category.unwrap_or_else(|| {

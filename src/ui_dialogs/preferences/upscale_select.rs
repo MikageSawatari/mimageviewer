@@ -28,7 +28,13 @@ fn model_label(model: &Option<String>) -> String {
     }
 }
 
-fn model_picker(ui: &mut egui::Ui, label: &str, model: &mut Option<String>) {
+fn model_picker(
+    ui: &mut egui::Ui,
+    label: &str,
+    model: &mut Option<String>,
+    mode: crate::settings::AiFeatureMode,
+) -> bool {
+    let mut requested = false;
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(label);
         let combo = egui::ComboBox::from_id_salt(label.id.with("model"))
@@ -37,7 +43,22 @@ fn model_picker(ui: &mut egui::Ui, label: &str, model: &mut Option<String>) {
             .show_ui(ui, |ui| {
                 ui.selectable_value(model, None, "拡大しない");
                 for kind in ModelKind::upscale_models() {
-                    ui.selectable_value(model, Some(kind.as_str().into()), kind.display_label());
+                    let guidance =
+                        crate::adjustment::upscale_model_mode_guidance(mode, Some(kind.as_str()));
+                    let label = egui::RichText::new(kind.display_label());
+                    let label = if guidance.is_some() {
+                        label.weak()
+                    } else {
+                        label
+                    };
+                    if ui
+                        .selectable_value(model, Some(kind.as_str().into()), label)
+                        .clicked()
+                        && crate::ai::upscale_selection::UpscaleRequest::Model(*kind)
+                            .needs_selection_snapshot()
+                    {
+                        requested = true;
+                    }
                 }
             });
         combo.response.labelled_by(label.id);
@@ -45,9 +66,23 @@ fn model_picker(ui: &mut egui::Ui, label: &str, model: &mut Option<String>) {
             crate::wheel_input::consume_popup_wheel_input(ui.ctx());
         }
     });
+    if let Some(guidance) = crate::adjustment::upscale_model_mode_guidance(mode, model.as_deref()) {
+        ui.label(egui::RichText::new(guidance).weak());
+    }
+    requested
 }
 
+#[cfg(test)]
 pub(super) fn draw(ui: &mut egui::Ui, slots: &mut UpscaleSelectSlots) {
+    draw_with_actions(ui, slots, crate::settings::AiFeatureMode::HighQuality);
+}
+
+pub(super) fn draw_with_actions(
+    ui: &mut egui::Ui,
+    slots: &mut UpscaleSelectSlots,
+    mode: crate::settings::AiFeatureMode,
+) -> bool {
+    let mut requested = false;
     ui.label(egui::RichText::new(super::pages::UPSCALE_SELECT_HEADING).strong());
     ui.label("元画像の大きさや画像タイプでモデルを切り替えます。5 枠まで登録でき、補正パネルの「自動」の下に並びます。");
     ui.label("変更は OK で反映します。キャンセルすると破棄します。");
@@ -125,8 +160,8 @@ pub(super) fn draw(ui: &mut egui::Ui, slots: &mut UpscaleSelectSlots) {
                             "px"
                         });
                     });
-                    model_picker(ui, "以上なら:", at_least);
-                    model_picker(ui, "未満なら:", below);
+                    requested |= model_picker(ui, "以上なら:", at_least, mode);
+                    requested |= model_picker(ui, "未満なら:", below, mode);
                 }
                 UpscaleSelectRule::ImageType {
                     photo,
@@ -134,21 +169,51 @@ pub(super) fn draw(ui: &mut egui::Ui, slots: &mut UpscaleSelectSlots) {
                     comic,
                     three_d,
                 } => {
-                    model_picker(ui, "写真:", photo);
-                    model_picker(ui, "イラスト:", illustration);
-                    model_picker(ui, "漫画:", comic);
-                    model_picker(ui, "3D CG:", three_d);
+                    requested |= model_picker(ui, "写真:", photo, mode);
+                    requested |= model_picker(ui, "イラスト:", illustration, mode);
+                    requested |= model_picker(ui, "漫画:", comic, mode);
+                    requested |= model_picker(ui, "3D CG:", three_d, mode);
                 }
             }
         });
     }
     ui.label(egui::RichText::new("使えないモデルを指す設定も残ります。そのモデルが選ばれた画像は拡大せず、理由を表示します。画像タイプによる判別は、表示・書き出しなどで異なる場合があります。").weak());
+    requested
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn nomosuni_picker_keeps_the_value_and_requests_the_existing_download_dialog() {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(700.0, 800.0))
+            .build_ui_state(
+                |ui, state: &mut (Option<String>, bool)| {
+                    state.1 |= model_picker(
+                        ui,
+                        "モデル:",
+                        &mut state.0,
+                        crate::settings::AiFeatureMode::Light,
+                    );
+                },
+                (None, false),
+            );
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "モデル:")
+            .click();
+        harness.run();
+        harness
+            .get_by_label(ModelKind::UpscaleNomosUni2x.display_label())
+            .click();
+        harness.run();
+        assert_eq!(harness.state().0.as_deref(), Some("nomosuni_2x"));
+        assert!(harness.state().1);
+    }
 
     #[test]
     fn upscale_select_preferences_edits_only_the_draft_and_cancel_discards_it() {
@@ -337,6 +402,46 @@ mod tests {
 
     mod gpu_tests {
         use super::*;
+
+        fn snapshot_model_picker(theme: crate::os_theme::ResolvedTheme, name: &str) {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(move |ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, theme);
+                })
+                .with_size(egui::vec2(546.5, 307.0))
+                .build_ui_state(
+                    move |ui, value| {
+                        // Re-apply per frame like the other snapshots: the harness
+                        // default visuals would otherwise win over the setup.
+                        crate::os_theme::apply_resolved(ui.ctx(), theme);
+                        model_picker(ui, "モデル:", value, crate::settings::AiFeatureMode::Light);
+                    },
+                    None::<String>,
+                );
+            harness.run();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "モデル:")
+                .click();
+            harness.run();
+            harness.snapshot(name);
+        }
+
+        #[test]
+        fn nomosuni_model_picker_options_light() {
+            snapshot_model_picker(
+                crate::os_theme::ResolvedTheme::Light,
+                "nomosuni_model_picker_options_light",
+            );
+        }
+
+        #[test]
+        fn nomosuni_model_picker_options_dark() {
+            snapshot_model_picker(
+                crate::os_theme::ResolvedTheme::Dark,
+                "nomosuni_model_picker_options_dark",
+            );
+        }
 
         fn snapshot(name: &str, image_type: bool, theme: crate::os_theme::ResolvedTheme) {
             let mut slots: UpscaleSelectSlots = Default::default();

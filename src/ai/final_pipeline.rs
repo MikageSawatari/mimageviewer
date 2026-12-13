@@ -91,7 +91,12 @@ pub(crate) fn effective_base_upscale_request(
         return UpscaleRequest::None;
     }
     match params.upscale_request() {
-        UpscaleRequest::Model(kind) if !mode.allows_upscale_model(kind) => UpscaleRequest::None,
+        UpscaleRequest::Model(kind)
+            if !mode.allows_upscale_model(kind)
+                && !UpscaleRequest::Model(kind).needs_selection_snapshot() =>
+        {
+            UpscaleRequest::None
+        }
         request => request,
     }
 }

@@ -171,6 +171,8 @@ pub enum ModelKind {
     UpscaleRealCugan4x,
     /// 4x-NMKD-Siax-200k（写真、質感・テクスチャ保持）
     UpscaleNmkdSiax4x,
+    /// 2xNomosUni ESRGAN multijpg (追加取得、fp32、2倍)
+    UpscaleNomosUni2x,
     /// JPEG ノイズ除去 (RealPLKSR)
     DenoiseRealplksr,
     /// MI-GAN Inpainting
@@ -229,6 +231,7 @@ impl ModelKind {
             | Self::UpscaleRealEsrGeneralV3
             | Self::UpscaleRealCugan4x
             | Self::UpscaleNmkdSiax4x
+            | Self::UpscaleNomosUni2x
             | Self::DenoiseRealplksr => unreachable!("built-in catalog entry"),
         }
     }
@@ -261,6 +264,7 @@ impl ModelKind {
             | ModelKind::UpscaleRealEsrGeneralV3
             | ModelKind::UpscaleRealCugan4x
             | ModelKind::UpscaleNmkdSiax4x
+            | ModelKind::UpscaleNomosUni2x
             | ModelKind::DenoiseRealplksr => unreachable!("built-in catalog entry"),
         }
     }
@@ -293,6 +297,7 @@ impl ModelKind {
             | ModelKind::UpscaleRealEsrGeneralV3
             | ModelKind::UpscaleRealCugan4x
             | ModelKind::UpscaleNmkdSiax4x
+            | ModelKind::UpscaleNomosUni2x
             | ModelKind::DenoiseRealplksr => unreachable!("built-in catalog entry"),
         }
     }
@@ -340,7 +345,7 @@ impl ModelKind {
     }
 
     /// アップスケール用モデル一覧（UI プルダウンに表示するもの）。
-    /// 順序は: 自動選択対象 3 モデル (写真/イラスト/漫画) → 補助 2 モデル (質感保持/高速汎用)
+    /// 順序は: 自動選択対象 3 モデル (写真/イラスト/漫画) → 補助モデル (質感保持/2倍/高速汎用)
     pub fn upscale_models() -> &'static [ModelKind] {
         &model_catalog::UPSCALE_MODELS
     }
@@ -383,9 +388,14 @@ mod pipeline_scale_tests {
 
     #[test]
     fn pipeline_scale_covers_bundled_upscale_and_denoise_models() {
-        assert_eq!(ModelKind::upscale_models().len(), 5);
+        assert_eq!(ModelKind::upscale_models().len(), 6);
         for &kind in ModelKind::upscale_models() {
-            assert_eq!(kind.pipeline_scale().unwrap(), 4, "{kind:?}");
+            let expected = if kind == ModelKind::UpscaleNomosUni2x {
+                2
+            } else {
+                4
+            };
+            assert_eq!(kind.pipeline_scale().unwrap(), expected, "{kind:?}");
         }
         assert_eq!(ModelKind::DenoiseRealplksr.pipeline_scale().unwrap(), 1);
     }

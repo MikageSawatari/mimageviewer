@@ -1504,6 +1504,7 @@ mod tests {
             ModelKind::UpscaleRealEsrGeneralV3,
             ModelKind::UpscaleRealCugan4x,
             ModelKind::UpscaleNmkdSiax4x,
+            ModelKind::UpscaleNomosUni2x,
         ]
         .into_iter()
         .chain(

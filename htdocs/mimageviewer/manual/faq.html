@@ -514,7 +514,7 @@
     <div class="table-wrap"><table>
       <thead><tr><th>機能</th><th>データフォルダから写す場所</th><th>注意</th></tr></thead>
       <tbody>
-        <tr><td>高画質モードの追加モデル</td><td><code>addons\hq-models\</code></td><td>この中にモデルが無い場合は、高画質を使えていても下の 4 ファイルを写します。写した後、環境設定で高画質を選びます</td></tr>
+        <tr><td>高画質モードの追加モデル（2 倍の写真モデルを含む）</td><td><code>addons\hq-models\</code></td><td>この中にモデルが無い場合、下の 4 ファイルでは 2 倍の写真モデルを使えません。オンラインの PC で追加モデルを取得してから、このフォルダを写します</td></tr>
         <tr><td>AI 説明文のモデル</td><td><code>addons\vlm\</code></td><td></td></tr>
         <tr><td>3D 写真の追加モデル</td><td><code>addons\depth\</code></td><td></td></tr>
         <tr><td>文字起こしのモデル</td><td><code>addons\asr\</code></td><td></td></tr>
@@ -530,6 +530,7 @@
     <code>realesrgan_x4plus.onnx</code>、<code>realesrgan_x4plus_anime_6b.onnx</code>、<code>4x_NMKD-Siax_200k.onnx</code>、<code>dejpg_realplksr_otf.onnx</code> です。
     写し先は通常版ではデータフォルダの <code>models\</code>、ポータブル版では本体と同じ場所の <code>models\</code> です。
     次の起動で内容を一度確認し、一致したものを元の場所から使います。前のポータブル版と別の場所へ展開した場合も、この方法を使えます。</p>
+    <p>2 倍の写真モデルも使う場合は、オンラインの PC の環境設定で AI の「条件でモデルを選ぶ」からそのモデルを選び、追加モデルを取得してから <code>addons\hq-models\</code> を写します。手元の 4 ファイルだけでは、このモデルを使えません。</p>
     <p>うまく読み込めない場合は、オンラインの PC で取得し直してから、もう一度写してください。</p>
 
     <h3 id="data-location">アプリのデータ保存場所を別ドライブに移したい</h3>

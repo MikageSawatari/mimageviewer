@@ -1,3 +1,9 @@
+§1.1072 の2倍の写真モデル追加は、§1.1051 の取得量・初回設定・高画質モード tooltip の既存画像を更新する。
+閉じた選択欄の画像では追加モデルの選択肢を確認できないため、環境設定と同じ model picker を開く
+`upscale_select::tests::gpu_tests::nomosuni_model_picker_options_light` / `_dark` の2枚を追加する。
+各テストは1枚だけ生成する。実装担当は画像を生成・更新していない。設計担当が共有runnerで生成し、
+小画面の選択肢・操作行・折り返しを目視して、更新指定なしの比較を行う。
+
 §1.1051 は `ui_snapshot::hq_model_download_light` / `hq_model_download_dark` / `hq_model_done_dark` の
 3 テスト (各 1 枚。kittest は 1 テストに 1 つの SnapshotResults を求める) を追加する。
 製品と同じ renderer を使い、App・実ファイル・通信なしで確認/完了の画面を描く。
