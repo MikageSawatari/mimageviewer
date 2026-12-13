@@ -25,7 +25,7 @@
 - **VirusTotal**: 省略。VST3 host と mIV Sound は v5.14.0 から変更なし (`git diff v6.0.0..HEAD -- crates/vst3-host vendor` は空、再署名のみ)。
 - **確認**: 利用者がインストーラ版で確認 (2026-12-13、利用者の言葉: 「確認した」)。
 - **公開後 (2026-12-13)**: タグ `v6.1.0` と `main` を 1 回の push で `c21084c37` へ (push 前の検査を通過、利用者了承「公開してよい」)。GitHub Release v6.1.0 を公開し、資産 4 点の digest が手元の SHA-256 と一致・latest・CI 成功 (Vector 用 zip `1798024c…b124a8`、286,700,140 bytes)。`releases/latest/download/` の 3 点は 200・大きさ一致。mikage.to に 27 ファイルを反映 (利用者了承「反映してよい」、サーバ側の SHA-256 一致)、verify-site 448/449 (`.htaccess` の 403 のみ)。Vector 申請と X の告知は利用者が実施 (利用者の言葉: 「XポストとVector申請しました。」)。X の告知の形式 (2 件のスレッド・1 件目に `#mImageViewer`) を手順 19.5 に書いた (`570014770`)。
-- **Microsoft Store**: 6.1.0 を申請する (v5.17.0 は審査を通って公開済み、v6.0.0 は申請を見送り)。Store 用 setup.exe を R2 `https://dl.mikage.jp/mimageviewer/v6.1.0/mImageViewer_setup.exe` に配置 (200・大きさ一致・配信 sha256 一致)。Sandbox の起動確認はサブ PC に依頼中。
+- **Microsoft Store**: 6.1.0 を申請する (v5.17.0 は審査を通って公開済み、v6.0.0 は申請を見送り)。Store 用 setup.exe を R2 `https://dl.mikage.jp/mimageviewer/v6.1.0/mImageViewer_setup.exe` に配置 (200・大きさ一致・配信 sha256 一致)。利用者が Partner Center でパッケージ URL を差し替え、Package validation を開始 (2026-12-13、利用者の言葉: 「Package validation を開始しました」)。クリーンな Windows での起動確認 (サブ PC の Claude が Windows Sandbox で、v5.15.0 と同じ wsb の版だけを変えて実行、2026-12-13 10:44〜10:52): install exit 0 (約 23 秒)、1 回目 300 秒・2 回目 120 秒とも窓が出て一覧のまま、responding=False 0 回、panic 無し。Sandbox は閉じた (vmmemWindowsSandbox 無し)。結果は `C:\home\mimageviewer-subpc\store610\results\`。
 
 ## v6.0.0 (2026-12-11)
 
