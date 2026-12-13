@@ -1,6 +1,7 @@
 # 入力欄の履歴を 1 件ずつ消す (§1.1074) 設計
 
-状態: 設計案 (2026-12-13、設計担当 ClaudeCode Opus 5.5)。独立レビュー前。実装は後で Codex GPT-6.1 Sol / high。
+状態: 設計案 (2026-12-13、設計担当 ClaudeCode Opus 5.5)。独立レビュー 1 回目 (Sol / xhigh) の指摘を反映済み (§11)。
+実装は後で Codex GPT-6.1 Sol / high。
 正本の要望は [next-release-backlog.md §1.1074](next-release-backlog.md)。共有部品の既存設計は
 [search-input-history-plan.md](search-input-history-plan.md) (§1.756)。本書はその部品に「行を消す」を足す差分の設計。
 本書のコードに関する記述は master `707442839` のコード読みによる (製品は起動していない)。
@@ -30,6 +31,7 @@
 | Everything 検索 (一時バー) | `global_search_ui/everything/ui.rs` (`everything.rs` から呼ぶ) | `show_singleline` | 同 `Everything` | 同上 |
 | 常設の検索欄 ×4 | `ui_pinned_search::draw_pinned_search` → `PinnedSearchAction` | `show_singleline` | 同 (種類ごと。一時バーと共有) | 同上 |
 
+呼び出し式はフォルダ 2・一時バー 4・常設 1 (4 種類で共通) の 7 本、操作面は 10 通り。
 対象外: タグビューの入力欄 (`visible: false` で履歴を出さない)、`ui_toolbar_layout.rs` と
 `address_breadcrumb.rs` のスナップショット用 fixture (§7 で × の見た目の確認に使う)。
 
@@ -40,8 +42,12 @@
 | フォルダ (A/B) | `settings.db` の `quick_folder_recent_folders` (A/B の 2 本)。旧形式の `recent_folders` は**スロット A の写し** (`sync_quick_folder_settings` が毎回 A の一覧を書く。旧版へ戻したとき用) | 保存しない設定は無い。`show_address_bar_history_menu` オフなら▼を出さない。検索中は▼が無効。detached の投影中 (`main_folder_history_available()` が false) は一覧が空 | `push_recent_folder_entry`: `path_eq` で重複を除き先頭へ | 20 (`MAX_RECENT_FOLDERS`) |
 | 検索 (4 種類) | `settings.db` の `search_input_history` (種類ごとの `Vec<String>`) | `save_search_input_history` オフなら記録せず、中身は空、▼も出さない (オフ = 空) | `SearchInputHistory::record`: 前後の空白を除き、完全一致の重複を除いて先頭へ | 種類ごとに 20 |
 
-読み込み時の旧形式の移行 (`App::new` 付近): A/B の一覧が両方空で旧 `recent_folders` が空でなければ、旧一覧を A へ
-入れる。消した後もこの移行が古い履歴を生き返らせないことを §7 で確かめる。
+読み込み時の旧形式の移行 (`App::new` 付近の `migrate_legacy_recents`): A/B の一覧が両方空で旧 `recent_folders` が
+空でなければ、旧一覧を A へ入れる。A/B が有効な通常の経路では、削除後の同期で旧形式も A と同じになるので、
+この移行が消した項目を生き返らせることはない (§7 で確かめる)。
+
+検索の入力履歴には「記録する時点」が 2 つある (§1.756 §5.2): 確定 (`submit_search_input`) と、実行済みの語のまま
+入力欄から通常に離れたとき (`settle_search_input_departure`)。後者が削除と組み合わさる問題を §3.6 で扱う。
 
 ## 3. 設計担当の推奨案
 
@@ -51,34 +57,31 @@
 
 - 各行の右端に × を置く。**押しても一覧を閉じず、その行を選んだことにもしない** (移動・検索はしない)。
 - **確認なしですぐ消す** (X と同じ。全件クリアも確認なしで、1 件ならなおさら)。元に戻す操作は付けない。
-  間違えて消しても、またその場所を開く・その語で検索すれば普通に履歴に入る。
+  間違えて消しても、またその場所を開く・その語で検索し直せば普通に履歴に入る。
 - 消したらその場で設定を保存する (§5.3)。トーストは出さない (行が消えることが結果の表示)。
 - 消した後の一覧は同じ位置に開いたまま、1 行減った形で描き直す。0 件になったら「履歴はありません」を出す。
+- 選択位置 (↑↓ で選んだ行) は同じ項目に残す。選択中の行を消したら同じ位置 (次の行)、末尾なら 1 つ上、
+  0 件なら選択なし。選択より上の行を消したら 1 つ上へずらす。
 
 ### 3.2 キーボード
 
-推奨: **一覧が開いていて行を選択しているとき (↑↓ で選んだ行がある) の <kbd>Shift</kbd>+<kbd>Delete</kbd> で、
-選択中の行を消す**。ブラウザのアドレス欄の候補を消す操作と同じ組み合わせ。
+推奨: **v1 では行を消すキーを付けない** (× のマウス・タッチだけ)。
 
-- keymap の対象にしない (固定)。履歴の一覧の中の ↑↓・Enter・Esc は「コンボボックスと同じ部品内操作」として
-  `KeyAction` の対象外 (keymap-spec.md の固定入力の表、§1.756 の行) で、行を消すキーも同じ部品内操作だから。
-  固定の理由を keymap-spec.md の同じ行に足す。
-- 修飾なしの <kbd>Delete</kbd> は今どおり入力欄の文字を消す (入力欄の編集なので一覧は閉じる)。
-  階層表示中のメニュー (入力欄が無い) でも、そろえるため Shift+Delete だけにする。
-- IME の変換中 (`ime_input_active`) は扱わない (他の履歴キーと同じ)。
-- 選択している行が無いとき (▼で開いただけ) は扱わず、今どおりに流す (入力欄なら切り取り)。
-- **Windows では Shift+Delete は「切り取り」でもある** (`crates/egui-ime/src/clipboard.rs` の
-  `winit_clipboard_command` が `Event::Cut` を作る)。行を消すと決めた押下では、その `Key` イベント・同じ押下から
-  作られた `Event::Cut`・native の key edge を全部消費し、入力欄の切り取りにも後段のショートカットにも渡さない。
-  今の `claim_history_key` は修飾なしの押下だけを消すので、Shift 付きの押下と `Event::Cut` を消す claim を足す。
-  **グリッドの `GridDelete` (既定 Delete = ごみ箱へ移動) などへ漏れると実ファイルに触れる**ので、§7 の検査を必須にする。
-- 消した後の選択位置: 消した行の位置に留まる (次の行が選択される)。末尾を消したら 1 つ上。0 件なら選択なし。
-  マウスの × で選択中より上の行を消したときは、選択が同じ項目に残るよう 1 つ上へずらす。
-- 同じ入力の束で Shift+Delete と Enter が両方来たら、消すほうだけを行い Enter は消費して確定しない
-  (まれ。どちらの順でも結果が 1 つに決まるように)。
-- × の tooltip に「履歴から削除 (Shift+Delete)」と書き、キーの存在を知らせる。
+最初の案は「選択中の行を Shift+Delete で消す」だった (ブラウザの候補を消す操作と同じ)。独立レビューの指摘で、
+次のとおり今の入力経路と大きく食い違うことが分かった (コードで確認):
 
-キーを付けない案 (マウス・タッチだけ) は §9 の比較を参照。
+- Windows では Shift+Delete は「切り取り」に変換され、egui へは `Event::Cut` **だけ**が届き、`Key(Delete)` は届かない
+  (`vendor/egui-winit/src/lib.rs` の clipboard の分岐が `Cut` を積んで return する。判定は
+  `crates/egui-ime/src/clipboard.rs` の `winit_clipboard_command`)。
+- 部品は `Cut` を入力欄の編集と判定し (`has_edit_intent`)、履歴のキー処理より先に一覧を閉じる。
+- したがって付けるには、編集判定より前に「Shift+Delete から来た Cut」を、同じ束の Ctrl+X の Cut と区別して
+  見分ける必要がある。今の claim (`claim_local_key`) ではその対応を復元できず、入力の生成元 (egui-winit の bridge と
+  native の key edge) まで手を入れることになる。消し漏れはグリッドの `GridDelete` (既定 Delete = ごみ箱へ移動) など
+  実ファイルに触れる操作へつながり得る。
+
+× による削除に対して範囲と危険が大きく広がるので、v1 では付けない。利用者がキーを望むなら (§10 の 1)、
+上の入力経路の設計を別に立て、独立レビューを受けてから行う。付ける場合も keymap の対象にはせず固定にする
+(履歴の一覧の中の ↑↓・Enter・Esc は「コンボボックスと同じ部品内操作」として `KeyAction` の対象外。keymap-spec.md の固定入力の表)。
 
 ### 3.3 履歴を保存しない設定のとき
 
@@ -96,41 +99,75 @@
   旧形式を別に消す処理は作らない。
 - 戻る/進む (←/→) の履歴、一覧位置の記憶 (`folder_history`)、お気に入り、A/B の記憶した場所、実フォルダは変えない。
 - 現在のフォルダは一覧に出ない (今の仕様) ので、今いる場所は消せない。別の場所へ移ると一覧に出て消せる。
+- **スロットが無い状態 (`active_quick_folder_slot == None`)**: 製品のコードは作らない状態で、設定に明示の `null` が
+  ある場合だけ起こる (folder-history-location-plan.md「None と互換性・簡素化」)。このとき一覧は `App::recent_folders` だが、
+  `sync_quick_folder_settings` はこれを保存せず A の一覧を旧形式へ書くので、**今の版でも、この状態で追加した履歴は
+  保存されない**。削除も同じ持ち主から消し、保存されないのは追加と同じ既存の挙動として扱う (None を A に読み替えたり、
+  見えていない A から消したりしない)。None の一覧の保存の正本は本項の範囲外で、別項目として報告する (§10 の後の補足)。
 
 ### 3.5 消した後にまた開いたら
 
 普通に履歴に入る (先頭へ)。「消した項目を二度と記録しない」除外リストは作らない。続けて使いたくない場所を
 抑える目的ではなく、一時的に開いた場所を一覧から除くための機能だから。続けて使う場所はお気に入りに残す (既存の案内どおり)。
 
-### 3.6 mIV Remote・AI 連携 (MCP)・診断ログ
+### 3.6 今の検索語を消したとき、欄を離れるだけでは戻さない
+
+問題 (独立レビューの指摘、コードで確認): 実行済みの検索語 "foo" が入力欄に残ったまま、▼の一覧で "foo" を × で
+消し、続けて結果をクリックすると、`settle_search_input_departure` が「実行済みの語のまま離れた」と判定して
+"foo" を記録し直す (`src/app/pinned_search.rs` の `executed` の判定。全 4 種類・常設欄と一時バーで同じ)。
+消した直後に普通の操作で戻るのは、通常の使い方で起きる組み合わせなので、構造で扱う。
+
+規則: **消した語は、明示の確定 (Enter・「検索」・履歴からの選択) か、その語を入力し直すまでは、離脱では記録しない**。
+
+- App に 1 つだけ値を置く: `search_history_departure_hold: Option<(PinnedSearchKind, String)>`。一覧は viewport に
+  1 つしか開かないので、同時に 2 つ持つ必要は無い。
+- **置くとき**: 検索の履歴を 1 件消し、その値がその種類の今の下書き (前後の空白を除いたもの) と同じとき。
+  違う語を消したときは置かない (前の値も消す)。
+- **使うとき**: `settle_search_input_departure` が記録する直前だけ。種類と、今の下書き (空白を除いたもの) が両方同じなら
+  記録しない。
+- **消すとき**: (1) `record_search_input_history` が記録したとき (明示の確定。どの種類でも)、(2) その種類の下書きが
+  編集されたとき、(3) その種類の検索が終わったとき (`edit_owner(kind)` が false)、(4) 履歴の保存がオフになったとき。
+  (2) の入口は、部品の出力 (`text.response.changed()`。履歴の選択・入力を消す × を含む) を各欄が既に見ている箇所に
+  そろえる。実装担当は 7 本の呼び出し式で変更を受ける共通の 1 か所 (App 側の関数) を作り、各欄からそれを呼ぶ。
+  使うときにも種類・下書き・`edit_owner` を確かめるので、消し忘れた古い値が別の語の記録を止めることはない。
+- 永続化しない (メモリ上だけ)。再起動・検索の終了で消える。除外リストではない (§3.5)。
+- フォルダの履歴には要らない: フォルダは「開いた」ときだけ記録し、離脱では記録しない。今いる場所は一覧に出ないので
+  消せない。
+
+### 3.7 mIV Remote・AI 連携 (MCP)・診断ログ
 
 - 検索の入力履歴は Remote・MCP・診断ログに渡さない設計 (§1.756 §8) で、フォルダの最近開いた場所も
   Remote・MCP・agent_ipc の応答には出ていない (`crates/remote-web`・`crates/mcp-server`・`src/remote_ipc`・
   `src/agent_ipc` に該当の参照が無いことを確認)。したがって **他の経路から見える一覧は無く、足す扱いも無い**。
-- 消した項目の中身 (検索語・パス) をログ・perf event に書かない。保存に失敗したときのログも件数・種類だけにする。
+- 消した項目の中身 (検索語・パス) をログ・perf event に書かない。保存に失敗したときのログも種類だけにする。
 
 ## 4. 状態の組み合わせを減らす検討 (CLAUDE.md の設計原則)
 
 - **部品は履歴を持たない・保存しない** (§1.756 §3.3 の契約を保つ)。部品は「この行を消す」と返すだけで、
   消すのは各持ち主。持ち主はフォルダ (App の A/B) と検索 (`SearchInputHistory`) の 2 つだけで、
-  6 つの描画箇所はこの 2 つの関数を呼ぶ。新しい状態・保留中の削除・取り消し用の控えは作らない。
+  7 本の呼び出し式はこの 2 つの関数を呼ぶ。保留中の削除・取り消し用の控えは作らない。増える状態は §3.6 の 1 つの値だけ。
+- **部品の結果を 1 つの型にまとめる** (§5.1)。今の `picked: Option<usize>`・`submit_requested: bool`・`clear_clicked: bool` に
+  `deleted` を足すと、互いに排他の結果を 4 つの値で表すことになる (CLAUDE.md「相互排他的な状態を複数の bool / `Option` で
+  表現している場合、単一の typed request への集約を検討する」)。1 つの enum にし、同じ pass に 2 つの結果が出ない形にする。
 - **一覧は毎 pass 持ち主から読み直す** (今の設計どおり、snapshot を持たない)。消した次の pass に 1 行減って描かれる。
   開いている間に中身が変わる要因は「記録」と「この削除」だけで、記録は確定・離脱 (どちらも一覧を閉じる) で起きる。
-  したがって「開いたまま別の理由で一覧が変わる」組み合わせは今と変わらない。
 - **消す対象は番号ではなく値で決める**。部品は描いた一覧の番号を返し、呼び出し側は**同じ pass に自分が渡した一覧から
   その場で値 (検索語・パス) に読み替えて**、持ち主から値で消す。フォルダは現在地を除いた一覧を渡しているので、
-  保存されている一覧の番号とずれる。値で消せば、このずれと、同じ値を 2 回消そうとした場合の両方を扱わずに済む
-  (同じ値の 2 回目は何もしない)。
-- **選択・確定・入力を消す (×)・行を消す は同じ pass で 1 つだけ**。Enter で選ぶと一覧は描く前に閉じるので、
-  同じ pass に行の × は押せない。行の × と入力欄の × は別の widget で、同じ押下を両方が取ることはない。
-  Shift+Delete と Enter の同時は §3.2 のとおり消すほうに決める。
+  保存されている一覧の番号とずれる。常設欄は描画中に値を `PinnedSearchAction` に入れ、Everything は
+  `EverythingControls` に値を入れて返すので、後段で処理するまでに別の行へずれない。値で消せば、同じ値を 2 回消そうと
+  した場合も 2 回目は何もしない。
+- **削除と確定は同じ pass に 1 つだけ**。部品は Enter を一覧の行を描く前に処理し、Enter が来た pass は (選択の有無に
+  かかわらず) 一覧を閉じるので、同じ pass に行の × は描かれない。それでも各欄は描画前に Enter を先読みし、
+  `lost_focus && enter` による独自の確定経路を持つ (`ui_main.rs` の一時バー・`ui_pinned_search.rs`・`everything.rs` 等)。
+  そこで呼び出し側の契約として、**部品の結果が `Delete` の pass では、その欄の従来の確定経路を実行しない**
+  (§1.756 §3.3 の `picked` と同じ契約を `Delete` にも広げる)。
 - egui の discard による同じ入力の再 pass: egui は 2 回目の pass に入力イベントを渡さない
   (`vendor/egui/src/context.rs` の `run_dyn` が `new_input.take()` でイベントを移す) ので、同じクリックで
   2 回消すことは起きない。値で消すのでもし起きても別の行は消えない。§7 で再 pass のテストを置く。
 - **モーダルにする・閉じて作り直す** は不要と判断した。削除は 1 回の押下で終わる同期の操作で、途中状態が無い。
-- **まれな失敗は割り切り**: 保存の失敗はログ (件数・種類だけ) と警告トーストで終え、再試行・取り消し・控えは作らない。
+- **まれな失敗は割り切り**: 保存の失敗はログ (種類だけ) と警告トーストで終え、再試行・取り消し・控えは作らない。
   メモリ上の一覧からは消えたままにする (次の保存で書かれる)。強制終了で保存前の削除が失われても、
-  また消せばよい (利用者のデータは失われない。履歴は作り直せる記録)。
+  また消せばよい (利用者が作ったデータではなく、作り直せる記録)。
 - 環境設定を開いている間: 検索欄は使えない (`pinned_search_availability` が Err) ので▼も開かない。
   フォルダバーで消した場合も、環境設定の OK は履歴を live 値から引き継ぐ
   (`Settings::overwrite_non_preferences_from` が `recent_folders`・`quick_folder_recent_folders`・`search_input_history`
@@ -141,97 +178,123 @@
 
 ### 5.1 部品 `src/ui_history_field.rs`
 
-- `HistoryFieldOutput` に `deleted: Option<usize>` を足す (渡された `entries` の番号)。`picked` と同じ pass に
-  両方 `Some` にならない。`deleted` が `Some` の pass では `submit_requested` も false。
-- `show_button` の戻り値を `Option<usize>` から、`picked` と `deleted` を持つ小さな struct に変える
+- `HistoryFieldOutput` の終端の結果を 1 つの enum にする:
+
+  ```rust
+  pub(crate) enum HistoryFieldAction {
+      None,
+      Pick(usize),   // 一覧の行を選んだ (渡された entries の番号)
+      Delete(usize), // 一覧の行の × を押した (同上)
+      Submit,        // 今の submit_requested (取得と確定が同じ pass)
+      ClearInput,    // 今の clear_clicked (入力を消す ×)
+  }
+  ```
+
+  `clear_interacting` (入力を消す × の押下から離しまでの操作中) は終端ではなく操作中の印なので、bool のまま残す。
+  `text`・`focus_requested` も今のまま。呼び出し側 7 本と部品のテストを新しい型に合わせる (挙動は変えない)。
+- `show_button` の戻り値を `Option<usize>` から、`Pick` / `Delete` を返す同じ enum (または同じ意味の小さな enum) に変える
   (呼び出し側はフォルダバー 1 か所と fixture 2 か所)。
 - 削除できるかの option は足さない。▼を出す欄 (`visible`) では常に × を出す。全部の欄を同じ UI にする利用者の決定に合わせ、
-  欄ごとに出し忘れる余地を作らない。呼び出し側が `deleted` を処理し忘れる余地は §7 の各欄のテストで塞ぐ。
+  欄ごとに出し忘れる余地を作らない。呼び出し側が `Delete` を処理し忘れる余地は §7 の各欄のテストで塞ぐ。
 - 選択位置 (`HistoryPopupState::highlight`、`show_button` では `HistoryButtonState::highlight`) は部品が持っているので、
-  §3.2 の選択位置の規則は部品が行う。
+  §3.1 の選択位置の規則は部品が行う。
 - `show_button` のメニューは今 `PopupCloseBehavior::CloseOnClick` (egui の menu の既定。中をクリックしても閉じる)。
-  × で閉じないよう、**この履歴メニューだけ** `CloseOnClickOutside` にする。行のクリックは今も自分で `ui.close()` を
-  呼んでいるので、選べば閉じる動きは変わらない。メニューの中の空白や「履歴はありません」のクリックでは閉じなくなる
-  (入力欄側の一覧と同じ動き。§1.756 の「空白・スクロールバーで離脱しない」とそろう)。他の階層メニューは変えない。
+  × で閉じないよう、**`show_button` の Popup だけ** `CloseOnClickOutside` にする。共通の `menu_config` は変えない。
+  行のクリックは今も自分で `ui.close()` を呼んでいるので、選べば閉じる動きは変わらない。メニューの中の空白や
+  「履歴はありません」のクリックでは閉じなくなる (入力欄側の一覧と同じ動き)。popup ID・`owns_root_popup`・
+  pass の入力所有・wheel の消費は変えない。
 - 入力欄側の一覧 (`Area`) は今の閉じる条件 (外側の押下・編集・フォーカス喪失) のままで、× は一覧の中なので閉じない。
-  × の押下も「一覧の layer の上」なので、今の `surrender_focus_on = Never` の判定で入力欄のフォーカスを保つ。
+  × の押下も「一覧の layer の上」なので、今の `surrender_focus_on = Never` の判定で入力欄のフォーカスを保ち、
+  離脱の記録にもならない。
 
 ### 5.2 呼び出し側
 
-各描画箇所で、`deleted` の番号を**自分が渡した一覧からその場で値に読み替え**、持ち主の関数を呼ぶ。
+各描画箇所で、`Delete(index)` を**自分が渡した一覧からその場で値に読み替え**、持ち主の関数を呼ぶ。
+`Delete` の pass では、その欄の従来の確定経路 (`lost_focus && enter`・`submit_requested`) を実行しない。
 
 | 描画箇所 | 読み替え | 呼ぶもの |
 | --- | --- | --- |
 | フォルダバー 2 経路 | `history_paths[index]` | `App::remove_recent_folder_entry(path)` (新規) |
-| 検索の一時バー 4 欄 | `search_input_history.entries(kind)[index]` | `App::remove_search_input_history_entry(kind, text)` (新規) |
-| 常設の検索欄 | 同上。`PinnedSearchAction::DeleteHistory(kind, String)` を足して App へ返す | 同上 |
-
-Everything の一時バーは `draw_everything_controls` が `EverythingControls` を返す形なので、そこに消す値を足す。
+| 検索の一時バー 3 欄 (現在地・コンテナ・アイテム) | `search_input_history.entries(kind)[index]` | `App::remove_search_input_history_entry(kind, text)` (新規) |
+| Everything の一時バー | 同上。`EverythingControls` に消す値を入れて返す | 同上 |
+| 常設の検索欄 | 同上。描画中に値を取り `PinnedSearchAction::DeleteHistory(kind, String)` で App へ返す | 同上 |
 
 ### 5.3 持ち主の関数 (新規 2 つ)
 
 - `SearchInputHistory::remove(kind, text) -> bool`: その種類の一覧から完全一致の値を除く (一覧は重複が無い)。
-- `App::remove_search_input_history_entry(kind, text)`: `remove` が true のときだけ `settings.save_checked()`。
-  失敗したら `execute_clear_search_input_history` と同じく、ログと警告トースト「検索欄の入力履歴の削除を保存できませんでした」。
+- `App::remove_search_input_history_entry(kind, text)`: `remove` が true のときだけ、§3.6 の値を置き (今の下書きと
+  同じ語なら)、`settings.save_checked()`。失敗したら `execute_clear_search_input_history` と同じく、
+  ログと警告トースト「検索欄の入力履歴の削除を保存できませんでした」。
 - `App::remove_recent_folder_entry(path)`: `main_folder_history_available()` が false なら何もしない。
-  `recent_folder_entries()` と同じ持ち主 (表示中のスロット、無ければ `App::recent_folders`) から `path_eq` で除き、
+  `recent_folder_entries()` と同じ持ち主 (表示中のスロット、無ければ `App::recent_folders`。§3.4) から `path_eq` で除き、
   除いたときだけ `sync_quick_folder_settings()` → `settings.save_checked()`。失敗時はログと警告トースト。
   既存の `forget_recent_folder` (変換キャッシュの ZIP を除く内部用) は `sync_quick_folder_settings()` を呼ばない。
   新しい関数はそれを流用せず、同期と保存までを 1 か所で行う。
-- 保存は UI スレッドの同期書き込みになる。既存の全件クリア (`execute_clear_recent_folders`・
-  `execute_clear_search_input_history`) と同じ経路で、利用者の操作 1 回につき 1 回だけ呼ぶ
-  (ui-responsiveness.md の「`settings.save()` は毎 frame ではなく、設定が変わる操作時だけ」)。毎 frame の経路には入れない。
+- 保存は UI スレッドの同期書き込みになる。ui-responsiveness.md は UI スレッドの同期 I/O を原則禁じ、`settings.save()` の
+  同期呼び出しは個別に理由を書いた例外として認めている (§2.5 の静止画シーク設定など)。本機能も**限定した例外**とし、
+  理由を ui-responsiveness.md に書き足す: (1) 既存の全件クリア (`execute_clear_recent_folders`・
+  `execute_clear_search_input_history`) と同じ経路・同じ保存順序で、他の Settings の保存と順序が食い違わない、
+  (2) 利用者の × の押下 1 回につき、一覧が実際に変わったときだけ 1 回で、毎 frame の経路やキーのリピートには入らない。
+  削除だけを worker へ移すと、他の Settings の保存との順序の問題が増えるので採らない。
 
 ## 6. UI の細部
 
-- **形**: 行は今の `Button::selectable` のまま。行の末尾に × の分の atom (`Atom::custom`、幅 `SUFFIX_WIDTH` = 22pt、
-  高さは行の高さ) を予約し、描いた後に `response.rect(<atom id>)` の位置へ枠なしの × ボタンを**行より後に**足す
+- **形**: 行は今の `Button::selectable` のまま。行の末尾に × の分の atom (`Atom::custom`、幅 `SUFFIX_WIDTH` = 22pt) を
+  予約する。atom の矩形は `Button::atom_ui` が返す `WidgetAtomResponse::rect(<atom id>)` で取る (普通の `Response` には
+  無い API)。atom の高さは**文字の内容の高さ**で予約し (今の行の高さは padding 込みなので、それを atom に使うと余白が
+  二重に足される)、× の当たり判定の矩形は行の外側の高さまで広げる。その矩形へ枠なしの × ボタンを**行より後に**足す
   (入力欄の × と▼と同じ方法。後に足した widget がヒットテストで手前になる)。文字は × の手前で省略する。
-  行の高さ・一覧の幅 (フォルダは `(content_rect.width * 0.72).clamp(560, 1100)`、検索は入力欄の幅以上) は変えない。
+  行の高さ・一覧の幅 (フォルダは `(content_rect.width * 0.72).clamp(560, 1100)`、検索は入力欄の幅以上) は変えない
+  (今の行の高さと比べるテストを置く)。
 - **× は常に表示する** (hover した行だけでなく)。X と同じで、どこを押せば消えるかがすぐ分かり、タッチでも使える。
   普段は弱い文字色、× の上に乗ったら入力欄の × と同じ hover の背景 (`suffix_button_background`) と通常の文字色。
-- **当たり判定**: × の矩形 (22pt × 行の高さ) の中の押下と離しは × だけのもので、行の選択にならない。それ以外は行。
-  押下と離しが × と行にまたがったら、どちらのクリックにもならない (egui の click の規則のまま)。
+- **当たり判定**: 押下の位置で決まる。× の矩形で押せば ×、それ以外の行の部分で押せば行。egui のクリックは
+  押した widget に属し、離すまでの移動が 6pt 以内なら、離した位置がその widget の外でもクリックになる
+  (`vendor/egui/src/interaction.rs` の `potential_click_id`、`max_click_dist`)。× と行の境界をまたいで少し動いても、
+  押した側の操作になる。これは mIV の他のボタンと同じ規則なので、× だけ特別な判定 (離した位置の再検査) は足さない
+  (§9)。押した位置で決まるので、× を押して行の上で離しても移動・検索はしない。
 - **強調表示**: ポインタが × の上にあるときも、その行の hover の強調を保つ (行の矩形にポインタがあるかで判定。
   後に足した × が hover を取るので、行の `hovered()` だけでは消えてしまう)。キーボードで選んだ行の強調は今のまま。
 - **スクロール**: 消しても今のスクロール位置を保つ (ScrollArea が内容の縮みに合わせて自動で詰める)。
-  `scroll_to_me` は今どおりキーボードで選択を動かしたときだけ。Shift+Delete の後は選択した行が見えるよう `scroll_to_me` する。
+  `scroll_to_me` は今どおりキーボードで選択を動かしたときだけ。
 - **一覧の高さ**: 1 行減ると Area / メニューの高さが変わる。今の再描画要求 (`layout_menu_contents` の request_repaint、
   Area の sizing) で次の frame に縮む。消した pass に `request_repaint` する。
 - **グリフ**: `×` (U+00D7)。入力欄の「入力を消す」と同じ字で、`scripts/check_ui_glyphs.py` の許可済み。
-- **読み上げ・tooltip**: × の `WidgetInfo` は「履歴から削除」。tooltip は「履歴から削除 (Shift+Delete)」(キーを付けない
-  なら「履歴から削除」)。行の tooltip (全文) は今のまま。
+- **読み上げ・tooltip**: × の `WidgetInfo` と tooltip は「履歴から削除」。行の tooltip (全文) は今のまま。
 - **IME とフォーカス**: × は入力欄の外 (一覧の中) なので、押しても入力欄のフォーカス・カーソル・下書きは変えない。
-  ポインタ操作は今の `surrender_focus_on = Never` の判定に入るので、フォーカスを失わず、離脱の記録
-  (`settle_search_input_departure`) にもならない。× は `ime_composition_unfinished` の間は無効
-  (入力欄の × と同じ規則。編集で一覧は閉じるので実際にはほぼ起きない)。
-  階層表示中のメニューでは、↓↑で行へ移したキーボードフォーカスを、消した後は新しい選択行へ移す。
+  ポインタ操作は今の `surrender_focus_on = Never` の判定に入るので、フォーカスを失わず、離脱の記録にもならない。
+  × は `ime_composition_unfinished` の間は無効 (入力欄の × と同じ規則。編集で一覧は閉じるので実際にはほぼ起きない)。
+  階層表示中のメニューで ↓↑ によって行へ移したキーボードフォーカスは、消した後は新しい選択行へ移す。
 - **色**: `os_theme` の popup の配色 (今の行と同じ) を使い、固定色を足さない。
 
 ## 7. テスト計画
 
 部品 (handler-level、egui_kittest。`src/ui_history_field.rs` の tests と `breadcrumb_button_tests`):
 
-- × のクリックで `deleted` が返り、`picked`・`submit_requested` は返らず、一覧は開いたまま、入力欄のフォーカスが残る。
+- × のクリックで `Delete` が返り、`Pick`・`Submit` は返らず、一覧は開いたまま、入力欄のフォーカスが残る。
   押下と離しを別の pass に分けても同じ。
-- × と行にまたがる押下・離しでは、何も選ばず何も消さない。行の × 以外の部分のクリックは今どおり選ぶ。
-- 同じ入力の再 pass (discard) で 2 回 `deleted` が返らない。
-- Shift+Delete: 選択中の行で `deleted`、選択なし・IME 変換中・修飾なし Delete では返らない。Shift+Delete の
-  `Key`・`Event::Cut`・native key edge が消費され、入力欄の文字が切り取られない。Enter と同じ束なら消すほうだけ。
-- 消した後の選択位置 (途中・末尾・最後の 1 件・選択より上をマウスで消す)。0 件で「履歴はありません」。
+- 境界から各 1pt の位置で押して反対側で離したとき、押した側の結果になる (同じ pass・別の pass の両方)。
+  × で押して行で離しても `Pick` にならない。行の × 以外の部分のクリックは今どおり `Pick`。
+- 同じ入力の再 pass (discard) で 2 回 `Delete` が返らない。
+- 消した後の選択位置 (途中・末尾・最後の 1 件・選択より上を消す)。0 件で「履歴はありません」。
 - `show_button` のメニュー: × で閉じない、行のクリックでは今どおり閉じる、外のクリックで閉じる、Esc で閉じる。
-- × の上の hover で行の強調が残る。
+- × の上の hover で行の強調が残る。行の高さが今と同じ。
+- 既存の部品テストを `HistoryFieldAction` に合わせて書き換え、結果が変わらないこと。
 
 各欄の状態遷移 (App テスト。`src/app/pinned_search/history_tests.rs`、`src/app/tests/address_breadcrumb_tests.rs` 付近):
 
-- 6 つの描画箇所それぞれで、× を押すとその持ち主の一覧から**その値だけ**が消え、settings.db に保存され、
+- 10 通りの操作面それぞれで、× を押すとその持ち主の一覧から**その値だけ**が消え、settings.db に保存され、
   再読み込みしても戻らない。検索は一時バーと常設欄で同じ種類の一覧が共有されること。他の種類は変わらない。
+- `Delete` の pass に先読みした Enter とフォーカスの移動が同じ束で来ても、その欄の確定経路が動かない。
+- §3.6: 全 4 種類・常設欄と一時バーで、実行済みの今の語を消す → 結果をクリックして離れる → 一覧を開き直しても無い →
+  保存・再読込しても無い。消した後に Enter で確定すると記録される。下書きを編集してその語に戻して実行し、離れると
+  記録される。検索を閉じて開き直し、同じ語を実行して離れると記録される。今の語と違う語を消したときは、今の語の
+  離脱の記録は今どおり。
 - フォルダ: 現在地を除いた一覧の n 番目を消したとき、保存されている一覧で正しいパスが消える (番号ずれの検査)。
   表示中が B なら A は変わらない。A の最後の 1 件まで消して再起動しても、旧形式 `recent_folders` から生き返らない。
   戻る/進む・お気に入り・A/B の場所は変わらない。detached の投影中は何もしない。消した後にまた開くと先頭に入る。
-- 削除が検索の確定・離脱の記録を起こさない (`settle_search_input_departure` が記録しない)。
-- **漏れの検査**: keymap で `GridDelete` を Shift+Delete に割り当てたテスト用 keymap で、一覧を開いて Shift+Delete を
-  押しても `GridDelete` が発火しない (検索欄・フォルダの入力欄・階層表示のメニューの 3 通り)。
+  スロットが None のときは `App::recent_folders` から消え、A/B の一覧は変わらない (保存されないのは既存の挙動と同じ)。
+- 削除が検索の確定の記録を起こさない。
 - 保存失敗の割り切り: 保存が失敗する状態で、警告が出て、メモリ上は消えたままであること (ログに値が出ないこと)。
 
 UI スナップショット ([ui-snapshot-policy.md](ui-snapshot-policy.md)):
@@ -248,27 +311,32 @@ UI スナップショット ([ui-snapshot-policy.md](ui-snapshot-policy.md)):
 ## 8. 公開文書・設計文書の更新
 
 - `htdocs/mimageviewer/manual/grid.html` の `#folder-address`: ▼の一覧の段落に「各行の右の × で、その場所だけを
-  一覧から消せます (確認なし。フォルダやお気に入りは変わりません。また開くと一覧に戻ります)。キーでは選択中の行を
-  Shift+Delete で消せます。」の趣旨を足す。A/B の一覧は別々であることも 1 句添える。
+  一覧から消せます (確認なし。フォルダやお気に入りは変わりません。また開くと一覧に戻ります)。」の趣旨を足す。
+  A/B の一覧は別々で、表示中の側から消えることも 1 句添える。
 - `htdocs/mimageviewer/manual/search.html` の `#search-input-history`: 同じ趣旨 (その語だけ消える・種類ごと・
-  常設欄と一時バーで共有・その場で保存)。
-- `htdocs/mimageviewer/manual/shortcuts.html` の「検索欄・アドレス欄の履歴」の表に Shift+Delete の行。
+  常設欄と一時バーで共有・その場で保存・入力欄に残っている語は確定するか入力し直すまで記録し直さない)。
+- `htdocs/mimageviewer/manual/shortcuts.html`: キーを付けないので変更なし (付ける判断なら表に行を足す)。
 - `htdocs/mimageviewer/privacy.html` と `index.html`: 保存する中身・通信は変わらないので文面の変更は不要。
   確かめた上で変えない (「〜だけ」の記述が偽にならないことの確認)。
-- `docs/keymap-spec.md` の固定入力の表 (§1.756 の行): Shift+Delete と、固定にする理由・Cut との関係を足す。
-- `docs/search-input-history-plan.md` §1 の「1 件ずつの削除は付けない」を改め、本書へ参照を張る。
-- `docs/README.md` の索引に本書を足す。
+- `docs/ui-responsiveness.md`: §5.3 の同期保存の限定した例外と理由。
+- `docs/search-input-history-plan.md` §1 の「1 件ずつの削除は付けない」を改め、§5.2 の離脱の記録に §3.6 の例外を足し、
+  本書へ参照を張る。
+- `docs/detached-rework-plan.md` §11: 新しい最近のフォルダの変更入口を既存の `main_folder_history_available()` に
+  接続したこと (述語の定義・viewport の経路は変えない) を短く記録する。独立レビューは、これを症状パッチではなく
+  所有境界への構造的な接続と判断した (AGREE、§11)。
+- `docs/keymap-spec.md`: キーを付けないので変更なし。
+- `docs/README.md` の索引に本書を足す (済み)。
 - 更新履歴はリリース作業 (Phase 0) で書く。
 
 ## 9. 規模の見積もりと、採らなかった案
 
 規模 (実装担当 1 人、Codex で 1〜2 往復の見込み):
 
-- 部品: × の描画・当たり判定・選択位置・`deleted`・`show_button` の戻り値と閉じ方。100〜200 行。
-- Shift+Delete の claim (Shift 付きの押下と `Event::Cut` と native edge)。30〜60 行。
-- 持ち主の関数 2 つと 6 か所の呼び出し・`PinnedSearchAction`・`EverythingControls`。80〜150 行。
-- テスト 400〜700 行、スナップショット 4〜6 枚、文書 6 ファイル。
-- Shift+Delete を付けない場合は claim とその漏れ検査が無くなり、2〜3 割小さくなる。
+- 部品: × の描画・当たり判定・選択位置・`HistoryFieldAction`・`show_button` の戻り値と閉じ方。150〜250 行
+  (enum へのまとめで既存の呼び出し側も少し書き換わる)。
+- 持ち主の関数 2 つと 7 本の呼び出し式・`PinnedSearchAction`・`EverythingControls`・§3.6 の値。120〜200 行。
+- テスト 500〜800 行、スナップショット 4〜6 枚、文書 7 ファイル。
+- キー (Shift+Delete) を付ける場合は、入力の生成元を含む別の設計が要り、これより大きくなる (§3.2)。
 
 採らなかった案:
 
@@ -281,20 +349,51 @@ UI スナップショット ([ui-snapshot-policy.md](ui-snapshot-policy.md)):
 | A/B の両方から消す | 一覧はスロットごとに分けて持つ設計。見えていない側が変わると驚く (§10 で確かめる) |
 | 部品に削除・保存の処理を持たせる (callback で持ち主を渡す) | 部品は履歴を知らない契約 (§1.756 §3.3)。持ち主が 2 つあり、保存と失敗の扱いは持ち主ごとに違う |
 | 消す対象を番号のまま持ち主へ渡す | フォルダは現在地を除いた一覧を渡すので番号がずれる。値で消せば同じ値の 2 回目も無害 |
+| 結果に `deleted: Option<usize>` を足すだけ | 排他の結果を 4 つの値で表すことになり、同じ pass に 2 つ出る組み合わせを作れてしまう。enum にまとめる |
+| × の当たり判定で、離した位置も × の中か確かめる | mIV の他のボタンと違う規則になる。egui の規則 (押した側の操作) で、× を押して離しても移動はしない |
+| v1 で Shift+Delete を付ける | Windows では Cut だけが届き、編集の判定より前に見分ける仕組みが要る。消し漏れが実ファイルの操作につながり得る (§3.2) |
+| 今の語を消しても離脱では記録し直す (何もしない) | 消した直後の普通の操作で戻り、壊れて見える。通常の操作の組み合わせなので構造で扱う (§3.6) |
+| 今の語を消したら入力欄も空にする | 一覧の行を消しただけで、表示中の検索と入力が変わると驚く |
 | 履歴の編集 (パスを書き換える)・固定 | バックログの検討項目だったが、利用者の案は × の削除。固定はお気に入りが担う。要望があれば別項目 |
-| 修飾なし Delete で行を消す | 入力欄では文字の削除。階層表示のメニューだけ Delete にすると欄で違う動きになる |
 | 消した後に元に戻す (Undo・トーストの「元に戻す」) | 状態と経路が増える。また開けば戻る記録なので割り切る |
 
-保存形式は変えない (どちらの一覧も今の形のまま値が 1 つ減るだけ)。移行は要らない。
+保存形式は変えない (どちらの一覧も今の形のまま値が 1 つ減るだけ)。移行は要らない。§3.6 の値は保存しない。
 
 ## 10. 利用者に確かめる点
 
-1. **キーボードで消すキーを付けるか** (推奨: 付ける)
-   - A. 付ける: 一覧で選んだ行を Shift+Delete で消す。固定のキー (操作カスタマイズの対象外)。ブラウザの候補を消す操作と同じ。
-   - B. 付けない: × (マウス・タッチ) だけ。実装は 2〜3 割小さい。
+1. **キーボードで消すキーを付けるか** (推奨: B)
+   - A. 付ける: 一覧で選んだ行を Shift+Delete で消す。固定のキー。ブラウザの候補を消す操作と同じ。ただし Windows では
+     Shift+Delete が「切り取り」として届くため、入力の仕組みに手を入れる別の設計とレビューが要り、v6.2 の範囲が広がる。
+   - B. 付けない: × (マウス・タッチ) だけ。X の一覧と同じ。
 2. **フォルダの一覧で、A と B のどちらから消すか** (推奨: A)
    - A. 今表示している側 (A か B) の一覧からだけ消す。もう片方は変えない。
    - B. A と B の両方から、その場所を消す。
 
 ほかの点 (確認なしですぐ消す・一覧を閉じない・また開けば入る・× を常に表示・保存しない設定では × が出ない・
-Remote/AI 連携は影響なし) は、利用者の案と既存の規則から決めた。違う考えがあれば知らせてほしい。
+今の検索語を消したら確定か入力し直すまで記録し直さない・Remote/AI 連携は影響なし) は、利用者の案と既存の規則から
+決めた。違う考えがあれば知らせてほしい。
+
+補足 (本項の範囲外の既存の問題): スロットが無い状態 (`active_quick_folder_slot == None`、設定に明示の `null` がある
+場合だけ) では、最近開いたフォルダの追加が保存されない (§3.4)。製品のコードはこの状態を作らないので、まれな状態として
+別項目で扱うかを統括が判断する。
+
+## 11. 独立レビューの記録
+
+### 1 回目 (2026-12-13、GPT-6.1 Sol / xhigh、read-only、対象 `001f2b429`)
+
+P1 なし。指摘はすべてコードで確かめ、正しいと判断した。
+
+| 指摘 | 確認 | 対応 |
+| --- | --- | --- |
+| P2: Windows の Shift+Delete は `Event::Cut` だけで `Key(Delete)` が来ない。`has_edit_intent` が Cut を編集として先に一覧を閉じる | `vendor/egui-winit/src/lib.rs` の clipboard 分岐が Cut を積んで return。`ui_history_field.rs` の `has_edit_intent` と判定順を確認 | 推奨を「v1 では付けない」に変更 (§3.2・§10) |
+| P2: 今の語を消すと、次の通常の離脱で記録し直される | `app/pinned_search.rs` の `settle_search_input_departure` の `executed` の判定を確認 | §3.6 の 1 つの値で、確定か入力し直すまで離脱では記録しない |
+| P2: × と行をまたぐと無操作、は egui の規則ではない | `vendor/egui/src/interaction.rs` は押下時の `potential_click_id` に click を出す。`max_click_dist` 6pt | 記述を「押した側の操作になる」に訂正。離した位置の再検査は足さない (mIV の他のボタンと同じ規則。§6・§9)。境界のテストは置く |
+| P2: スロットが None のときの削除は保存されない | `sync_quick_folder_settings` は `App::recent_folders` を保存しない。製品のコードは None を作らない | 追加も保存されない既存の挙動と同じ扱い。None の保存の正本は範囲外の補足として報告 (§3.4・§10) |
+| P2: 部品の `submit_requested = false` だけでは、呼び出し側の先読み Enter による確定と排他にならない | `ui_main.rs`・`ui_pinned_search.rs`・`everything.rs` の `lost_focus && enter` を確認 | 結果を `HistoryFieldAction` の enum にまとめ、`Delete` の pass では呼び出し側の確定経路を実行しない契約にした (§4・§5) |
+| P3: 同期保存の根拠の引用が広すぎる | ui-responsiveness.md §2.5 は静止画シーク設定の個別の例外 | 限定した例外として理由を書き、ui-responsiveness.md に足す (§5.3・§8) |
+| P3: `response.rect(atom_id)` は普通の `Response` に無い。行の高さは padding 込み | `Button::atom_ui` → `WidgetAtomResponse::rect` を確認 | §6 を訂正 |
+
+レビューが正しいと確認した点: 描画した一覧の番号をその場で値に読み替える方針、A/B が有効な通常の経路で旧形式から
+生き返らないこと、`show_button` の Popup だけの `CloseOnClickOutside`、一覧の中の × で今のフォーカス保護が効くこと、
+保存オフ時の空の履歴・環境設定の引き継ぎ・件数の更新、保存の失敗は既定の割り切りで閉じてよいこと、detached の述語・
+viewport の経路を変えず既存の `main_folder_history_available()` に接続するのは構造的な接続であること (AGREE)。
