@@ -42,6 +42,22 @@
 
 ### 1.1075 動画の再生中に GPU 専用メモリが 1 フレームごとに増え、終了まで戻らない (調査、早めに改善) — 2026-12-13
 
+- 状態: **原因は再現で確定・修正はブランチ `gpuleak-1075` で実装中、v6.2 で出す**。利用者決定 (2026-12-13、統括経由): 「今のところ数値上のものだけで、実際の動作には影響はなく、今まで問い合わせもなかったので、v6.2としたいとおもいます。既知の問題にのせて置ければと思います。」6.1.1 は出さない。既知の問題 (`htdocs/mimageviewer/manual/known-issues.html` の「動画」) には統括が掲載済みで、v6.2 の公開の作業で外す。
+- 原因 (確定): presenter の共有テクスチャ cache (`SHARED_TEXTURE_CACHE_CAPACITY = 8`、`src/video/native_presenter/render_core.rs`) が、decoder の共有出力 pool の周回より小さい。`MAX_NATIVE_SOURCE_QUEUE = 8` の先読みのため、1 本の通常再生でも 12 slot 前後が順に回り、LRU が毎フレーム外れて `OpenSharedResource1` で 1080p BGRA (約 8 MiB) を開き直していた。開き直すたびに PDH の per-process dedicated が増え、捨てても戻らない。DXGI の CurrentUsage と全体の GPU Adapter Memory は増えないので、実 VRAM を食い潰しているのではなく、プロセス別の数え上げが増える問題。2026-05-15 に容量を 64 → 8 に減らしたとき「通常再生では 1〜3 slot が周回する」と想定していた。
+- 根拠:
+  - 利用者の perf ログ (`perf_events.1.jsonl`、設計担当 = ClaudeCode が読んだ): `fullscreen_present` の標本 111 件中 110 件が `shared_cache_hit: false`・`queue_len: 7`。`shared_output_keyed_mutex_recovered` の handle は 12 種類が約 270 回ずつ回っている。
+  - 再現テスト `shared_texture_lru_memory_diagnostic` (12 slot × 300 フレーム、別 device で製品と同じ LRU):
+    - メイン PC (RTX 4090、driver 32.0.16.2147、設計担当が流した): 容量 8 で全 miss・PDH +2,432〜2,456 MiB、容量 12 で miss 12 回・+128〜144 MiB。
+    - サブ PC (RTX 4060 Ti、driver 32.0.16.1088、サブ PC 担当が流した): 容量 8 で全 miss・PDH +2,504 MiB で戻らず、容量 12 で miss 12 回・+200 MiB。全体の GPU Adapter Memory はテストの前後で 1,123 → 1,120 MiB。
+    - サブ PC2 (RTX 3080 Laptop、driver 32.0.15.7270 (2025-03)、電源接続、サブ PC2 担当が流した): 容量 8 で全 miss・PDH +2,504 MiB で戻らず、容量 12 で miss 12 回・+200 MiB。全体の GPU Adapter Memory は 948 → 949 MiB。
+    - **3 台・3 つのドライバの系統 (2147・1088・7270) で同じなので、ドライバの版に限った問題ではない。** mIV が毎フレーム開き直していたことによる。
+  - 最初の候補だった `blit_nv12_to_rgba` の input view の参照漏れ (`D3D11_VIDEO_PROCESSOR_STREAM.pInputSurface` が windows-rs で `ManuallyDrop`、v0.9.0 から) は本物の漏れで、ab2fe3414 で直した。ただし、設計担当が漏れを戻して流しても PDH は増えず、この件の主因ではない。中間 RT の毎フレーム作成も、診断では 120 フレームで +29 MiB にとどまり主因ではない。
+- 修正の方針 (設計レビュー Sol xhigh「修正して実装」を受けた):
+  - cache の容量を pool の上限 `OUTPUT_RING_SIZE` (16) から導き、下回らないことを const assert で検査する。`SwitchSource` での clear は残す。
+  - 回帰テスト `shared_texture_cache_covers_output_pool_without_reopens`: pool の上限枚数を 3 周し、miss が 1 周目だけであることを数で確かめる。
+  - 受け入れた制約: 動画の切り替えの間に、新しい source の slot と旧 cache が重なり得る。そのため保持の上限は、4K で最大 約 256 MiB / 再生窓 増える。有限の増加として許容する。
+  - 残る別件: 新しい slot を開くたびに 1 回は PDH が増える (1080p の動画を開くたびに約 100 MiB)。動画をまたいだ開き直しを減らす構造 (cache を slot の寿命に対応させる) は今回の範囲外。
+
 利用者の報告 (2026-12-13)。画像生成の担当が、9:57 に起動した mIV (v6.1.0 のインストーラ版) が GPU メモリを約 23.9GB 使い、ComfyUI が載り切らずに止まっていると知らせた。利用者が mIV を終了して解消した。
 
 統括が性能ログ (`perf_events.jsonl`、pid 61392、t=34〜2964 s) を読んだ結果:
@@ -54,7 +70,7 @@
 - コードの候補: `src/video/gpu_renderer/d3d11_device.rs` の `blit_nv12_to_rgba` が、毎フレーム出力の大きさの中間 RT (`create_intermediate_rt`、BGRA) と VideoProcessor の入力 view・出力 view を作り、関数の終わりで drop している (2026-04 から同じ形)。ここで持ち続ける参照は、統括が読んだ範囲では見つからなかった。D3D11 の遅延解放が進まないのか、ドライバ側の問題かは未確定。
 - GPU ドライバは 2026-12-09 22:06 に 32.0.16.2147 (ドライバの日付は 2026-11-28) へ更新されている。v6.0.0 の記録にある 2101 からの変化。v6.1 の動画の変更 (§1.1060・§1.1039) には、毎フレームのテクスチャに関わる変更はない。前のセッションのログには、動画再生中の GPU メモリの記録がないので、以前の版やドライバでは比べられていない。
 
-次に確かめること: 中間 RT を使い回す形にしたとき増え方が止まるか、ほかの拡大方式・別のドライバ (サブ PC) でも起きるか、v6.0.0 で同じか。ドライバが原因なら、既知の問題 (`known-issues.html`) に載せる (利用者 2026-12-13)。
+次に確かめること (統括が書いた当初の項目): 中間 RT を使い回す形にしたとき増え方が止まるか、ほかの拡大方式・別のドライバ (サブ PC) でも起きるか、v6.0.0 で同じか。ドライバが原因なら、既知の問題 (`known-issues.html`) に載せる (利用者 2026-12-13)。→ 上の「原因 (確定)」で決着。原因は拡大方式でもドライバでもなく、presenter の cache の大きさ。cache 容量 8 は 2026-05-15 (v0.9 系) からなので、v6.0.0 にも同じ形がある (コード読み、旧版での実測はなし)。
 
 ### 1.1074 フォルダバーの最近開いた場所を、必要な項目だけ残せるように整理する — 5ch 新スレ >>139 (2026-12-13)
 

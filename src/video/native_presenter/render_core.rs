@@ -1,3 +1,4 @@
+use crate::video::gpu_renderer::OUTPUT_RING_SIZE;
 use crate::video::native_diagnostics::{
     DiagnosticClock, DiagnosticSample, DiagnosticSink, NativeDiagnostics,
 };
@@ -92,10 +93,14 @@ use self::surface_policy::{
 /// 2026-05-15 (Codex 助言): 旧 64 → 8 に縮小、SwitchSource ハンドラで `.clear()` も
 /// 追加。cap=64 は `OpenSharedResource1` の再呼び出しを減らすためだが、各エントリは
 /// D3D11 共有 texture を保持して adapter memory を圧迫していた (4K で 32 MB/枚)。
-/// 当時は通常再生の周回を 1-3 slot と想定したが、§1.1075 では設計担当が利用者ログで
-/// 12 slot の周回と連続 miss を確認した。容量は変更せず、同じ LRU で比較診断する。
+/// §1.1075: 1 本の通常再生でも 12 slot 前後が周回する。cache が pool 上限より小さいと
+/// 周回のたびに追い出して毎 frame OpenSharedResource1 するため、上限を pool に揃える。
+/// 新 decoder の spawn → SwitchSource → render thread の clear の間に旧 cache が
+/// pool から退去した割り当てを保持すると、保持の上限は 4K BGRA で最大 約 256 MiB/core
+/// 増える。この有限の増加は設計担当が許容している。
 /// 動画切替 (SwitchSource) ごとに clear して旧動画分のキャッシュを残さない。
-const SHARED_TEXTURE_CACHE_CAPACITY: usize = 8;
+const SHARED_TEXTURE_CACHE_CAPACITY: usize = OUTPUT_RING_SIZE;
+const _: () = assert!(SHARED_TEXTURE_CACHE_CAPACITY >= OUTPUT_RING_SIZE);
 
 /// 製品と GPU 診断で共用する共有 texture の LRU。先頭が最新、末尾が最古。
 /// HANDLE の再利用で別 texture を拾わないよう、世代もキーに含める。
@@ -3886,6 +3891,8 @@ mod gpu_tests {
 
     const SOURCE_WIDTH: u32 = 16;
     const SOURCE_HEIGHT: u32 = 8;
+    // §1.1075 より前の製品の値。容量変更後も毎 frame miss の再現対照として残す。
+    const PRE_1075_SHARED_TEXTURE_CACHE_CAPACITY: usize = 8;
 
     struct DiagnosticSharedSlot {
         texture: ID3D11Texture2D,
@@ -3925,6 +3932,59 @@ mod gpu_tests {
     }
 
     #[test]
+    fn shared_texture_cache_covers_output_pool_without_reopens() {
+        crate::test_gpu_group::assert_gpu_test_group();
+        let producer = crate::video::gpu_renderer::GpuVideoDevice::new()
+            .expect("cache regression producer device");
+        let slots: Vec<_> = (0..OUTPUT_RING_SIZE)
+            .map(|_| {
+                let (texture, handle) = producer
+                    .create_shared_output_for_test(16, 8)
+                    .expect("cache regression NT shared texture");
+                DiagnosticSharedSlot {
+                    texture,
+                    handle,
+                    released_to_reader: Arc::new(AtomicBool::new(false)),
+                }
+            })
+            .collect();
+        let (presenter, _context) =
+            create_present_d3d11_device().expect("cache regression presenter device");
+        let presenter: ID3D11Device1 = presenter.cast().expect("presenter Device1");
+        let mut cache = Vec::new();
+        let mut hits = 0;
+        let mut misses = 0;
+        // 開いて参照を保持するだけで、共有内容の読み書きや GPU command の発行はない。
+        // この cache 回帰には keyed mutex の取得も PDH の照会も必要ない。
+        for _ in 0..3 {
+            for (index, slot) in slots.iter().enumerate() {
+                let (_texture, cache_hit) = open_shared_texture_cached(
+                    &presenter,
+                    &mut cache,
+                    SHARED_TEXTURE_CACHE_CAPACITY,
+                    slot.handle,
+                    index as u64 + 1,
+                )
+                .expect("cache regression OpenSharedResource1");
+                if cache_hit {
+                    hits += 1;
+                } else {
+                    misses += 1;
+                }
+            }
+        }
+        assert_eq!(
+            misses, OUTPUT_RING_SIZE,
+            "only the first round may open textures"
+        );
+        assert_eq!(
+            hits,
+            2 * OUTPUT_RING_SIZE,
+            "later rounds must reuse every pool slot"
+        );
+    }
+
+    #[test]
     fn shared_texture_lru_memory_diagnostic() {
         crate::test_gpu_group::assert_gpu_test_group();
         const SLOTS: usize = 12;
@@ -3933,7 +3993,10 @@ mod gpu_tests {
         const HEIGHT: u32 = 1080;
         const MIB: f64 = 1024.0 * 1024.0;
 
-        for capacity in [SHARED_TEXTURE_CACHE_CAPACITY, SLOTS] {
+        for capacity in [
+            PRE_1075_SHARED_TEXTURE_CACHE_CAPACITY,
+            SHARED_TEXTURE_CACHE_CAPACITY,
+        ] {
             // 容量ごとに同じ条件の A/B を新規作成し、同一プロセス内の増分を比較する。
             // HWND / swap chain は作らず、実共有テクスチャからの GPU copy を消費側とする。
             let producer = crate::video::gpu_renderer::GpuVideoDevice::new()
@@ -4087,7 +4150,7 @@ mod gpu_tests {
             if before.1.is_none() || maximum.1.is_none() {
                 eprintln!("shared texture LRU C={capacity}: DXGI local current unavailable");
             }
-            // accounting は driver ごとに異なる。容量の変更判断は設計担当が数値を見て行う。
+            // accounting は driver ごとに異なる。旧容量と製品容量の比較を記録し、合否には使わない。
         }
     }
 

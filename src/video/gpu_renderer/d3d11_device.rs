@@ -63,14 +63,15 @@ use super::ffmpeg_d3d11::HwFramesPool;
 /// (NT shared) を保持し、4K BGRA で約 32 MB / 1080p で約 8 MB を adapter memory に使う。
 ///
 /// 2026-05-15 (Codex 助言): 旧 24 → 16 に縮小。fast-swap 連発時に解像度違いで
-/// evict + grow が大量に走り、`shared_texture_cache` (presenter 側 cap=8) や
+/// evict + grow が大量に走り、`shared_texture_cache` (presenter 側、当時 cap=8) や
 /// `retired_video_surfaces` (depth=1) と合わせて adapter memory が枯渇 →
 /// `wgpu Out of Memory` panic を発生させていた。16 にすることで 4K で
 /// pool 単独最大 ~512 MB を上限化する。`source.queue` (`MAX_NATIVE_SOURCE_QUEUE=8`)
 /// + presenter 側で消費されるので 16 でも slot 枯渇は起きにくいが、pool exhausted
 /// 時は `GpuVideoError::ResourcePressure` で frame drop に落とす (CPU readback fallback
 /// は **しない** = pressure を悪化させる)。
-const OUTPUT_RING_SIZE: usize = 16;
+/// §1.1075: presenter の cache 上限もこの定数に連動させ、一周分の slot を保持する。
+pub(crate) const OUTPUT_RING_SIZE: usize = 16;
 
 /// 1 フレームの GPU 出力。
 ///

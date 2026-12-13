@@ -2461,15 +2461,31 @@ PDH dedicated は増えず、従来の texture 参照数の判定では漏れを
 `input_view_stream_owns_and_releases_one_reference` は view 自身の参照数で通常 Drop・早期 return の解放を確認し、
 生の `ManuallyDrop` が参照を残す対照も置く。120 frame の `nv12_blit_memory_diagnostic` は PDH / DXGI の記録だけに使う。
 `native_presenter/render_core.rs` の `shared_texture_lru_memory_diagnostic` は、製品と共通の
-`open_shared_texture_cached` を使い、別 device で 12 slot を 300 frame 周回した容量 8 / 12 の増分を記録する。
-2026-12-13 に設計担当 (ClaudeCode) がメイン PC (RTX 4090、driver 32.0.16.2147) で GPU テストとして流した結果:
+`open_shared_texture_cached` を使い、別 device で 12 slot (利用者ログの周回数) を 300 frame 周回した増分を記録する。
+比較は §1.1075 より前の製品容量 8 (`PRE_1075_SHARED_TEXTURE_CACHE_CAPACITY`) と製品容量とし、
+メモリ値では合否を判定しない。
+2026-12-13 に設計担当 (ClaudeCode) がメイン PC (RTX 4090、driver 32.0.16.2147) で、
+製品容量の変更前に容量 8 / 12 の比較を GPU テストとして流した結果:
 容量 8 では 300 frame すべて miss し、PDH dedicated が 2,432 MiB (miss 1 回あたり約 8.1 MiB、1080p BGRA 1 枚分) 増えた。
 DXGI local current の増加は 168 MiB にとどまった。容量 8 の試行で device・slot・cache をすべて破棄した後も、
 次の試行の開始時点の PDH は戻っていなかった。容量 12 では miss は最初の 12 回だけで、増加は 144 MiB。
 利用者の perf ログでも 12 slot が周回して presenter の cache がほぼ毎 frame miss しており、
 §1.1075 の毎 frame 約 8 MiB の増加は、この cache の取りこぼしによる `OpenSharedResource1` の繰り返しと合う。
-開き直した割り当てが PDH の数え上げから戻らないことが driver の版に依存するかは未確認。
-製品の cache 容量・pool 容量・中間 RT の作成方法は、この段階ではまだ変えていない。
+サブ PC 担当がサブ PC (RTX 4060 Ti、driver 32.0.16.1088) で同じ比較を流し、容量 8 では全 miss で
+PDH dedicated が約 2.4〜2.5 GB 増えて戻らず、容量 12 では miss が最初の 12 回だけになる同じ傾向を報告した。
+サブ PC2 担当もサブ PC2 (RTX 3080 Laptop、driver 32.0.15.7270) で同じ傾向を報告した (容量 8 で PDH +2,504 MiB)。
+3 つのドライバの系統で同じなので、driver の版に限った挙動ではない。
+メイン PC の設計担当・サブ PC 担当・サブ PC2 担当は、全体の GPU Adapter Memory は増えなかったと報告している。
+
+製品の `SHARED_TEXTURE_CACHE_CAPACITY` は共有出力 pool の上限 `OUTPUT_RING_SIZE` (現在 16) から導出し、
+pool 上限を下回らないことを const assert で検査する。容量より多い slot の周回で毎 frame 開き直す状態を防ぐ。
+`shared_texture_cache_covers_output_pool_without_reopens` は pool 上限枚数を 3 周し、miss が最初の 1 周分だけ、
+残りがすべて hit になることを、PDH に依存せず検査する。容量変更後に設計担当がメイン PC で流した診断では、
+旧容量 8 は全 miss で PDH +2,408 MiB、製品容量 16 は miss 12 回で +112 MiB だった。
+新 decoder の spawn → `SwitchSource` → render thread の clear の間に旧 cache が pool から退去した割り当てを
+保持すると、保持の上限は 4K BGRA 換算で最大 約 256 MiB/core 増える。この有限の増加を設計担当は許容している。
+`SwitchSource` の clear、pool の大きさ、中間 RT の作成方法は維持する。
+動画をまたいだ開き直しを減らすために cache を slot の寿命へ対応させる構造は、別件として残る。
 
 #### `gpu_renderer/ffmpeg_d3d11.rs`
 - FFmpeg の `AVHWDeviceContext` (D3D11VA) を **mIV の D3D11 Device で初期化**
