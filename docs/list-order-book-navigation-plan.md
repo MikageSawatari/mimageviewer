@@ -362,7 +362,7 @@ v6.0.0 からの挙動で、扱いは統括の判断待ち。
 lib 全件・実機の確認は未実施。
 
 独立レビュー (GPT-6.1 Sol / xhigh / read-only、新しい会話、`master...HEAD`): REVISE、P1・P2 なし。P3 は文書の 2 か所
-(この文書の Ctrl+↑↓ の注意書きと `keymap-spec.md` の Ctrl+PageUp/PageDown の行が先頭固定のままだった) で、直した。
+(`fullscreen-navigation-consistency.md` の Ctrl+↑↓ の注意書きと `keymap-spec.md` の Ctrl+PageUp/PageDown の行が先頭固定のままだった) で、直した。
 重点の判定: (1) hydration の持ち主の上書きは起きない。`CollectionNavigation` は `sidecar_restore.rs` で状態を `take()` した後に
 `owner.finish()` を呼ぶので、その再表示は消費中の持ち主を `Dfs` で上書きしない。`DirectMedia` / `RequiredFullscreen` は専用の
 完了経路を通る。(2) §1.1062・§1.1047 と意味の上でぶつかる所は無い。(3) Ctrl+G の結果の中の移動は ZIP にも着くので
