@@ -221,6 +221,160 @@ fn finish_reopen(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+fn book_1053_seed_resume(app: &App, target: &Path, page: Option<usize>) {
+    let writer = app.book_resume_writer.as_ref().unwrap();
+    if let Some(page) = page {
+        assert!(writer.record(target, page, None));
+    } else {
+        writer
+            .clear()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+    }
+    let saved = writer
+        .read_position_after(
+            &crate::path_key::normalize(target),
+            writer.watermarks().admitted,
+        )
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    assert!(saved.status.is_ok());
+    assert_eq!(saved.position.map(|position| position.page), page);
+}
+
+#[test]
+fn book_1053_ready_and_pending_zip_pdf_share_first_saved_and_last_landing() {
+    for kind in [TargetKind::Zip, TargetKind::ColdPdf, TargetKind::WarmPdf] {
+        for pending in [false, true] {
+            for (resume, saved, last, expected) in [
+                (true, Some(1), false, 1),
+                (false, Some(1), false, 0),
+                (true, None, false, 0),
+                (true, Some(1), true, 2),
+                (false, Some(1), true, 2),
+            ] {
+                let mut app = setup_app();
+                let (_, target, _) = configure_fixture(&mut app, kind);
+                app.settings.auto_fullscreen_zip_pdf = false;
+                app.settings.book_nav_resume = if resume {
+                    crate::settings::ResumeMode::Resume
+                } else {
+                    crate::settings::ResumeMode::FromStart
+                };
+                // Explicit grid open uses a different policy; it must not decide navigation.
+                app.settings.book_open_resume = if resume {
+                    crate::settings::ResumeMode::FromStart
+                } else {
+                    crate::settings::ResumeMode::Resume
+                };
+                app.settings.reading_history_enabled = true;
+                book_1053_seed_resume(&app, &target, saved);
+                let ctx = egui::Context::default();
+                app.close_fullscreen_for_folder_nav_reopen();
+                if matches!(kind, TargetKind::Zip) {
+                    app.load_zip_as_folder(target.clone(), StartupListIntent::PageContinuation);
+                    assert!(app.zip_enumerate_pending.is_some());
+                } else {
+                    let _ = app.load_pdf_as_folder_owned(
+                        target.clone(),
+                        OpenRequestOwner::Navigation,
+                        StartupListIntent::PageContinuation,
+                    );
+                    app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
+                        crate::pdf_loader::completed_enumerate_result_handle(&target, Ok(pages()));
+                }
+                if !pending {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while app.zip_enumerate_pending.is_some()
+                        || app.pdf_enumerate_pending.is_some()
+                        || app.sidecar_restore_active()
+                    {
+                        app.poll_zip_enumerate();
+                        app.poll_pdf_enumerate();
+                        app.poll_sidecar_restore(&ctx);
+                        assert!(
+                            Instant::now() < deadline,
+                            "ready destination did not settle"
+                        );
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    assert_eq!(app.normal_fullscreen_entry_candidate(true), Some(0));
+                }
+                assert!(app.fullscreen_idx.is_none());
+                app.fullscreen_open_events_for_test.clear();
+                let reason = if last {
+                    app.reopen_fullscreen_after_folder_nav_load_at(
+                        &ctx,
+                        false,
+                        false,
+                        HistoryTrigger::UserChosen,
+                        ViewerOpenAdoption::ContextContinuation,
+                        BookOpenPosition::Last,
+                    )
+                } else {
+                    app.reopen_fullscreen_after_folder_nav_load(
+                        &ctx,
+                        false,
+                        false,
+                        HistoryTrigger::UserChosen,
+                    )
+                };
+                assert_eq!(reason, if pending { "enumerate_defer" } else { "done" });
+                finish_reopen(&mut app, &ctx);
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(expected),
+                    "{kind:?}, pending={pending}, resume={resume}, saved={saved:?}, last={last}"
+                );
+                // No provisional first-page open, and history records the resolved landing.
+                assert_single_last_open(&app, &target, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn book_1053_ctrl_sibling_list_order_and_script_restore_saved_page() {
+    for input in ["ctrl", "sibling", "list-order", "script"] {
+        let mut app = setup_app();
+        let (_, target, _) = configure_fixture(&mut app, TargetKind::Zip);
+        app.settings.auto_fullscreen_zip_pdf = false;
+        app.settings.book_nav_resume = crate::settings::ResumeMode::Resume;
+        app.settings.book_open_resume = crate::settings::ResumeMode::FromStart;
+        let ctx = egui::Context::default();
+        match input {
+            "ctrl" => app.handle_fullscreen_ctrl_nav_context(&ctx, 0, true, false),
+            "sibling" => app.handle_fullscreen_sibling_nav_context(&ctx, 0, true, false),
+            "list-order" => app.handle_fullscreen_list_order_nav_context(&ctx, 0, true, false),
+            "script" => {
+                let (action, rejected, delegated) =
+                    app.execute_fullscreen_script_action(&ctx, KeyAction::FsListOrderNext);
+                assert!(!rejected && !delegated);
+                assert!(action.book_nav.is_some());
+                app.handle_fs_navigation_with_book_operation(
+                    &ctx,
+                    action.close,
+                    action.close_to_page_list,
+                    action.ctrl_nav,
+                    action.book_nav,
+                    action.mouse_nav,
+                    action.page_nav,
+                    action.jump_to,
+                    0,
+                    None,
+                );
+            }
+            _ => unreachable!(),
+        }
+        let result = wait_for_folder_result(&mut app, &ctx);
+        assert_eq!(result.target.as_ref().unwrap().logical_source(), target);
+        app.apply_folder_nav_result(&ctx, result);
+        finish_reopen(&mut app, &ctx);
+        assert_eq!(app.fullscreen_idx, Some(2), "{input}");
+    }
+}
+
 fn configure_previous_fixture(
     app: &mut AppTestEnv,
     kind: TargetKind,

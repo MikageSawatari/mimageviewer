@@ -67691,7 +67691,7 @@ impl App {
         resume_slideshow: bool,
         history_trigger: HistoryTrigger,
         viewer_adoption: ViewerOpenAdoption,
-        position: BookOpenPosition,
+        mut position: BookOpenPosition,
         mode: FolderNavMode,
     ) -> &'static str {
         // フォルダナビ経路は特定 leaf を持たない。書庫には既存 DFS の意図を保持する。
@@ -67718,7 +67718,20 @@ impl App {
         // 静止画のみに着地する。後者は移動先フォルダに動画が先に並んでいても
         // detached still session を media session へ昇格させない。
         let include_video = self.fullscreen_folder_navigation_includes_video(resume_slideshow);
-        if position.is_last() && self.sidecar_restore_active() {
+        // A prepared Smart ZIP can already have page rows while hydration still
+        // owns the FIFO resume read. Keep Saved at that boundary too: capturing
+        // it now would freeze a stale DB value before the fence is adopted.
+        if (position.is_last()
+            || (position.resumes()
+                && matches!(
+                    &self.projection_recipe,
+                    book_materialization::ProjectionRecipe::Book(
+                        book_materialization::BookScope::Archive { .. }
+                            | book_materialization::BookScope::Document(_)
+                    )
+                )))
+            && self.sidecar_restore_active()
+        {
             let owner = self.projected_viewer_context_id();
             let generation = self.items_generation;
             if let Some(state) = self.sidecar_restore.as_mut()
@@ -67754,7 +67767,11 @@ impl App {
             });
         let target_idx =
             match self.find_fullscreen_nav_target_filtered_at(include_video, entry, &position) {
-                Some(FullscreenNavTarget::Page(idx) | FullscreenNavTarget::FirstPage(idx)) => {
+                Some(FullscreenNavTarget::Page(idx)) => Some(idx),
+                Some(FullscreenNavTarget::FirstPage(idx)) => {
+                    // A scope-less chapter is a new book too (1.1047). Do not
+                    // pass the outer book's saved position to the shared landing.
+                    position = position.entering_archive_book();
                     Some(idx)
                 }
                 Some(FullscreenNavTarget::ArchiveBook(target)) => {
@@ -67820,7 +67837,16 @@ impl App {
             // continuation will reopen the viewer after that child becomes visible.
             return "smart_transition_defer";
         }
-        if position.is_last() {
+        if position.is_last()
+            || matches!(
+                target_idx.and_then(|idx| self.items.get(idx)),
+                Some(GridItem::ZipImage { .. } | GridItem::PdfPage { .. })
+            )
+        {
+            // Enumeration timing must not choose the landing policy (1.1053).
+            // The candidate above discovers the destination/level; the existing
+            // book request owns First/Saved/Last resolution, composition and
+            // permission just as it does after asynchronous enumeration.
             let deferred = self.fullscreen_folder_nav_reopen_request(
                 entry,
                 resume_slideshow,
@@ -68702,11 +68728,8 @@ impl App {
         entry: ArchiveBookEntry,
         position: &BookOpenPosition,
     ) -> Option<FullscreenNavTarget> {
-        // Ctrl+↑↓ は方向に関わらず常にフォルダ先頭の画像系アイテムへ着地する
-        // (= 一般的なビューワ慣習に合わせ、フォルダ識別性を優先)。後方ナビでも
-        // 先頭着地にすることで Ctrl+矢印の mental model が「フォルダにジャンプして
-        // 冒頭から見る」の 1 つに統一される。前ページ末尾を見たい場合は Ctrl+↑ で
-        // 戻った後 End キーで末尾に飛べる。
+        // Find an entry candidate, not the final book landing. The book request
+        // resolves First/Saved/Last after the destination and its level are known.
         if let Some(idx) = self.normal_fullscreen_entry_candidate(include_video) {
             return Some(FullscreenNavTarget::Page(idx));
         }

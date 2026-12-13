@@ -59,16 +59,16 @@ mainの一覧・可視順・選択・scroll・surface・bookmark状態・navigat
 | --- | --- |
 | ホイール / ↑↓ / 画像の ←→ | `visible_indices` 内の前後アイテムへ移動。通常の←→によるページ移動は、環境設定でページ表示 / 読み方向（既定）またはページシークバーの実効方向に合わせられる。縦連結ではホイール / ↑↓ / PageUp/PageDown は縦スクロールし、←→はこの設定に従って前後の静止画へ移動する。横連結ではホイール / ←→ / PageUp/PageDown は横スクロールし、↑↓ で前後の静止画へ移動する。どちらも途中の動画・音声は飛ばす。ページ単位表示では従来どおり動画・音声も前後移動の対象。独立 detached 静止画窓は、仮想一覧から開いても同じ実親または同じ ZIP / PDF を非同期に完全列挙した物理順を使い、検索で欠落した同一フォルダ画像も含める |
 | 同一一覧の先頭 / 末尾 | 既定は `FsBoundaryHint::Edge` を中央表示し、「先頭です」/「末尾です」と Home / End、Ctrl+↑↓ を案内。手動前後移動の実効設定が Wrap なら反対の端へ折り返し、別の表示単位へ動けない場合だけ従来の案内。AdvanceFolder なら末尾の「次」を既存 Ctrl+↓ へ渡し、先頭の「前」は案内 |
-| Ctrl+↑↓ | `FolderNavMode::Fullscreen` で DFS。現在は前後どちらの方向でも移動先フォルダの先頭 image-like に着地する。独立 detached 静止画窓では、その窓の `DetachedPhysical` bundle を起点に通常画像フォルダ / ZIP / CBZ / PDF だけを物理 DFS 順で移動し、main の検索・絞り込み・★固定を参照しない |
+| Ctrl+↑↓ | `FolderNavMode::Fullscreen` で DFS。通常の画像フォルダは前後どちらの方向でも移動先の先頭 image-like に着地する。ZIP / PDF / 変換アーカイブ (本) は、列挙済みか列挙待ちかに関わらず既存の本の要求 (`DeferredFsReopen`) で着地を決め、環境設定「履歴と復元」の「移動」の値 (既定は先頭から、「続きから」なら保存位置) に従う (§1.1053、[一覧順移動の計画 §4.4](list-order-book-navigation-plan.md#44-移動時の位置復元の共通化-110532026-12-12))。独立 detached 静止画窓では、その窓の `DetachedPhysical` bundle を起点に通常画像フォルダ / ZIP / CBZ / PDF だけを物理 DFS 順で移動し、main の検索・絞り込み・★固定を参照しない |
 | Ctrl+Shift+↑↓ | `FolderNavMode::ListOrder`。最後に main の通常フォルダ一覧から本を開く操作を受け付けた時点の、絞り込み・並べ替え後の列で前後の本へ移る。一覧の中だけを対象にし、サブフォルダへは降りない。移動先の停止条件・採用・再オープン・読書位置の復元は Ctrl+↑↓ と共有する。別窓・★固定中・列外では案内だけ出す |
 | Ctrl+PageUp/PageDown | `FolderNavMode::SiblingFullscreen` で同じ親の前後兄弟へ移動する。独立 detached 静止画窓でも同じ物理兄弟順を使うが、静止画を持たない兄弟と RAR/7z/LZH は開かず境界案内を出す |
 | スライドショー「次のフォルダへ進む」 | 通常 linked viewer では `FolderNavMode::SlideshowNext` で次の静止画フォルダへ進む。切り離した detached / always-new 窓ではフォルダ横断せず、現一覧内ループ扱い |
 | 移動先に画像 / 動画が見つからない | `FsBoundaryHint::NoImageFolder` を表示 |
 | 兄弟が無い | `FsBoundaryHint::NoSiblingFolder` を表示 |
-| Ctrl+G DrilledInto 中の Ctrl+↑↓ | `global_search_ctrl_nav_fullscreen` で検索結果スコープ内を移動し、先頭 / 末尾で `SearchEnd` を表示。移動先は方向に関わらず先頭 image-like |
-| スマートフォルダ scoped drill 中の Ctrl+↑↓ | `FolderNavMode::SmartFolder { fullscreen: true }`。entry scope 内または前後 entryへ移動し、方向に関わらず先頭 image-likeへ着地 |
+| Ctrl+G DrilledInto 中の Ctrl+↑↓ | `global_search_ctrl_nav_fullscreen` で検索結果スコープ内を移動し、先頭 / 末尾で `SearchEnd` を表示。移動先は方向・「履歴と復元」の「移動」の値に関わらず先頭 image-like (`open_fullscreen_from_fs_navigation` で直接開き、§1.1053 の共通着地を通らない。2026-12-13 時点で未対応) |
+| スマートフォルダ scoped drill 中の Ctrl+↑↓ | `FolderNavMode::SmartFolder { fullscreen: true }`。entry scope 内または前後 entryへ移動し、方向に関わらず先頭 image-likeへ着地。移動先が ZIP / PDF なら Ctrl+↑↓ と同じく「移動」の値に従い、hydration 中は fence の採用後に保存位置を読む (§1.1053) |
 
-注意: 以前の docs には「Ctrl+↑ は前フォルダの末尾画像へ」と書かれていたが、現在の実装は「方向に関わらず移動先の先頭」。
+注意: 以前の docs には「Ctrl+↑ は前フォルダの末尾画像へ」と書かれていたが、現在の実装は「方向に関わらず、通常の画像フォルダは移動先の先頭」。ZIP / PDF / 変換アーカイブ (本) は方向に関わらず「履歴と復元」の「移動」の値 (既定は先頭から、「続きから」なら保存位置) に従う (§1.1053)。
 
 一覧順移動は、worker 完了後の動画・音声の表示待ちを含め、準備が終わるまで Ctrl+↑↓・
 Ctrl+PageUp/PageDown・一覧順移動の追加押下を拒否する。受付方針は既存の表示待ち owner が保持する。
