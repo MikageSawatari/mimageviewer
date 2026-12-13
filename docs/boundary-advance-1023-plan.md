@@ -1079,7 +1079,7 @@ r3 は cargo (fmt 含む)・ビルド・テスト・実機未実施、git の書
 
 ## §1.1064 A 独立 detached の EPUB 物理移動の成功経路（2026-12-13）
 
-状態: **A をブランチ `fix/book-nav-1064` で実装。コンパイル・回帰テスト・実機・独立実装レビューは未確認**。
+状態: **A をブランチ `fix/book-nav-1064` で実装 (`92f288826`)。設計担当の共有 runner で関連 502 件成功、独立実装レビュー ACCEPT (構造的修正に AGREE、`detached-rework-plan.md` §11)**。確認ダイアログの出る窓は v6.1 と同じ独立窓 (レビュー担当のコード読み)。利用者の実機確認待ち。
 ビルドとテストは設計担当が共有 runner で行う。実装担当は cargo（fmt を含む）、製品起動、
 commit / stash / reset / checkout、vendor 変更を行わない。変更した Rust ファイルだけは cargo を介さない
 rustfmt（skip_children=true）で整形した。これは実行時の成功記録ではない。
