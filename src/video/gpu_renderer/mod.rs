@@ -44,6 +44,7 @@ mod d3d11_device;
 mod ffmpeg_d3d11;
 pub(crate) mod keyed_mutex;
 
+pub(crate) use d3d11_device::OUTPUT_RING_SIZE;
 pub use d3d11_device::{D3d11Frame, GpuVideoDevice, GpuVideoError, VideoColorHint};
 #[allow(unused_imports)]
 pub use ffmpeg_d3d11::create_ffmpeg_hw_device_ctx;
