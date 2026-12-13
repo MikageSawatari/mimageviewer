@@ -1026,6 +1026,31 @@ impl App {
         if self.settings.save_search_input_history {
             let query = self.search_draft(kind).to_owned();
             self.settings.search_input_history.record(kind, &query);
+            self.release_search_history_departure_hold(kind);
+        }
+    }
+
+    pub(crate) fn release_search_history_departure_hold(&mut self, kind: Kind) {
+        if self
+            .search_history_departure_hold
+            .as_ref()
+            .is_some_and(|(held_kind, _)| *held_kind == kind)
+        {
+            self.search_history_departure_hold = None;
+        }
+    }
+
+    pub(crate) fn remove_search_input_history_entry(&mut self, kind: Kind, text: &str) {
+        if !self.settings.search_input_history.remove(kind, text) {
+            return;
+        }
+        // Idle pinned drafts must not replace the active editor's departure hold.
+        if self.edit_owner(kind) && self.search_draft(kind).trim() == text {
+            self.search_history_departure_hold = Some((kind, text.to_owned()));
+        }
+        if !self.settings.save_checked() {
+            crate::logger::log("[search_input_history] entry deletion could not be saved");
+            self.show_feedback_warning("検索欄の入力履歴の削除を保存できませんでした".into());
         }
     }
 
@@ -1053,6 +1078,13 @@ impl App {
         }
         let kind = input.kind();
         let draft = self.search_draft(kind);
+        if self
+            .search_history_departure_hold
+            .as_ref()
+            .is_some_and(|(held_kind, held_text)| *held_kind == kind && held_text == draft.trim())
+        {
+            return;
+        }
         let executed = match kind {
             Kind::Local => self
                 .submitted_local_search()
@@ -1083,6 +1115,7 @@ impl App {
         }
     }
     pub(crate) fn clear_search_draft_on_end(&mut self, kind: Kind) {
+        self.release_search_history_departure_hold(kind);
         if !kind.pinned(&self.settings) {
             self.search_draft_mut(kind).clear();
         }
@@ -1260,20 +1293,24 @@ impl App {
         actions: Vec<Action>,
     ) {
         for action in actions {
-            let kind = match action {
+            let kind = match &action {
                 Action::Edited(kind)
                 | Action::ClearInput(kind)
                 | Action::Submit(kind)
                 | Action::Clear(kind)
                 | Action::Focused(kind)
                 | Action::RequestFocus(kind)
-                | Action::Picked(kind, _) => kind,
+                | Action::Picked(kind, _)
+                | Action::DeleteHistory(kind, _) => *kind,
             };
             if matches!(action, Action::Focused(_)) {
                 continue;
             }
             if self.pinned_search_availability(kind).is_err() {
                 continue;
+            }
+            if matches!(action, Action::Edited(_) | Action::ClearInput(_)) {
+                self.release_search_history_departure_hold(kind);
             }
             match action {
                 Action::Clear(_) => {
@@ -1283,6 +1320,9 @@ impl App {
                 Action::Edited(_) | Action::ClearInput(_) if kind == Kind::Everything => {}
                 Action::Submit(_) => {
                     self.submit_search_input(ctx, kind, kind.input_id());
+                }
+                Action::DeleteHistory(_, query) => {
+                    self.remove_search_input_history_entry(kind, &query);
                 }
                 Action::Picked(_, index) => {
                     if let Some(query) = self
