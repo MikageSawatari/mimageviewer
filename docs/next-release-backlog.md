@@ -57,7 +57,11 @@
 
 ### 1.1085 本の移動の lock が、完了時の採用の拒否や古い要求の解放で残る余地 (agy の第 3 の意見 F3・F4・#2・#6、v6.3) — 2026-12-13
 
-- 状態: **起票 (見出しのみ、本文は book-nav-1064 の担当が追記)**。v6.2 の差分への agy の第 3 の意見 (照合は agy-queue の担当) のうち、v6.2 で直す F1・F2 を除いた 4 件。
+- 状態: **起票、v6.3**。v6.2 の差分への agy の第 3 の意見 (照合は agy-queue の担当、コード読みで実行時の観測なし) のうち、v6.2 で直した F1・F2 (ブランチ `fix/book-nav-1064` の `e68d55220`、[boundary-advance-1023-plan.md](boundary-advance-1023-plan.md) の「agy の第 3 の意見への対応」) を除いた 4 件。どれも v6.2 の差分より前からあり、利用者からの報告は無い。照合の全文は統括の共有メモ `agy-v62/1a-booknav-report.md`。
+- F3 (P3): `src/app.rs` の PDF 列挙の完了で `adopt_direct_pdf_rows` が false (owner が古い、または `prepare_visible_install` の拒否 = sidecar の復元中・本の追加の取り消し中・EPUB の削除中) のとき、`fs_nav_after_pdf_enumerate` と lock を残したまま戻る。同じ関数のほかの失敗は両方を片付ける。v6.2 で直さない理由: owner が古い場合、`fs_nav_after_pdf_enumerate` は新しい要求のものかもしれず、F1 のように 1 行で消すと別の要求の再開を消すおそれがある。拒否の理由ごとに所有者を確かめてから片付ける形が要る。busy の門は dispatch の前にもあるので、起きるのは非同期の途中で状態が変わる場合に限られる。§1.1064 A で独立窓の EPUB もこの経路を通るようになった。
+- F4 (P3): §1.1067 の従来経路で、同期の PDF 採用が拒否されたとき (`finish_pdf_enumerate_success_inner` の `prepare_visible_install` の Err は黙って戻り、呼び出し側は Loaded を返す)、旧 items のまま再開を試み lock が残る筋道がある。変更前は Loaded で無条件に解放していた。同じ呼び出しの中で状態が変わるのは EPUB の削除の競合くらいで、まれ。F3 と同じく、完了時の拒否を型で返して所有者が終端を決める形で直す。
+- #2 (P2 候補、未確認): lock の解放の照合が要求ではなく (context, items の世代) だけ (`release_failed_physical_navigation_lock`、`fs_navigation_lock_owner`、v6.0.0 から)。同じ context・同じ世代で、要求 #1 の準備中に要求 #2 が受理されると、#1 の終了で #2 の lock と holdover を消す筋道がある。通常の操作でその順番が成り立つかは確かめていない (準備中の一覧の Enter・ダブルクリックは `LocationNavigation` の門で止まるはず。メイン窓の Ctrl+↓ の準備中に連動 F12 から外側移動した場合は未読)。直すなら lock を要求ごとの所有に変える構造の変更で、§1.1083・§1.1080 と同じ v6.3 の作業で扱う。
+- #6 (P3、未確認): 非同期の PDF 列挙の成功 (`finish_pdf_enumerate_success_inner`) は、`hydrate_installed_main_list` の直後に `defer_book_landing_after_hydration` を通さず `open_deferred_fullscreen_after_enumerate` を呼ぶ。同期の経路と §1.1067 の従来経路は通す。設計担当の判断: §1.1053 の対象外。§1.1053 が直したのは移動の前に中身を読み終えている「その場で開く」経路で、この非同期の経路は v6.1 から変わっておらず、`open_deferred_fullscreen_after_enumerate` の先頭 (`capture_deferred_book_resume`) で保存位置を取り込んでいる。hydration の前に着地が決まって困るという観測は無い。v6.3 で、hydration が隠すページと保存位置の関係を確かめてから判断する。
 
 ### 1.1084 mIV Remote で読んだ位置が、PC の mIV が同じ起動中に開いたことのある本では使われない — 宣伝動画 31 の録画から (2026-12-13)
 
