@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 use super::runtime::directml::{self, AdapterDisplayState, AdapterKind};
 use crate::gpu_info::DxgiVideoMemorySnapshot;
 
-pub(crate) const PRESSURE_LABEL: &str = "GPU メモリが足りず遅くなっています";
-pub(crate) const PRESSURE_NOTICE: &str = "GPU メモリが足りず、AI 処理が遅くなっています。ほかのアプリを閉じるか、同時に使う AI 処理を減らすと速くなることがあります";
+const PRESSURE_NOTICE: &str = "GPU メモリが足りず、AI 処理が遅くなっています。ほかのアプリを閉じるか、同時に使う AI 処理を減らすと速くなることがあります";
 const INTERVAL: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_secs(3);
 static MONITOR: OnceLock<PressureMonitor> = OnceLock::new();
@@ -29,18 +28,14 @@ pub(crate) fn install_repaint(ctx: &egui::Context) {
 
 fn repaint() {
     if let Some(ctx) = REPAINT.get() {
-        // Same all-announced-viewports mechanism as sync_cvd_sim_display. Release
-        // the input lock before requesting repaint; no detached-specific routing.
-        let viewports = ctx.input(|input| input.raw.viewports.keys().copied().collect::<Vec<_>>());
+        // Only ROOT polls for the process-wide toast; its existing delivery
+        // chooses the window. There is no pressure row to repaint elsewhere.
         ctx.request_repaint_of(egui::ViewportId::ROOT);
-        for viewport in viewports {
-            ctx.request_repaint_of(viewport);
-        }
     }
 }
 
 /// UI read only. Reading before the first inference never starts monitoring.
-pub(crate) fn gpu_memory_pressured() -> bool {
+fn gpu_memory_pressured() -> bool {
     #[cfg(test)]
     if let Some(value) = PRESSURE_OVERRIDE.with(|slot| slot.get()) {
         return value;
@@ -187,6 +182,14 @@ struct Inner {
     exit_notifications: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
+impl Inner {
+    // Monitoring is observational. A poisoned monitor mutex must never turn a
+    // guard's construction or Drop into a panic on the inference thread.
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
 #[derive(Clone)]
 struct PressureMonitor(Arc<Inner>);
 
@@ -223,7 +226,7 @@ impl PressureMonitor {
     }
 
     fn acquire(&self) -> GpuInferenceGuard {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_state();
         state.active += 1;
         if state.active == 1 {
             state.idle_since = None;
@@ -235,8 +238,28 @@ impl PressureMonitor {
                 match std::thread::Builder::new()
                     .name("gpu-pressure".into())
                     .spawn(move || {
-                        run(inner);
-                        // Sent after run returns and releases all its resources.
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            run(Arc::clone(&inner));
+                        }))
+                        .is_err()
+                        {
+                            let mut state = inner.lock_state();
+                            state.worker = Worker::Disabled;
+                            inner.pressured.store(false, Ordering::Release);
+                            #[cfg(test)]
+                            {
+                                state.exits += 1;
+                            }
+                            drop(state);
+                            inner.changed.notify_all();
+                            // Rare failure: disable permanently and log once.
+                            // Do not call the failed callback or publish a toast.
+                            crate::logger::log(
+                                "[GPU pressure] monitor disabled: worker panicked".to_owned(),
+                            );
+                        }
+                        drop(inner);
+                        // Sent after run and any panic cleanup release resources.
                         #[cfg(test)]
                         let _ = exited.send(());
                     }) {
@@ -270,7 +293,7 @@ impl GpuInferenceGuard {
 
 impl Drop for GpuInferenceGuard {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_state();
         state.active -= 1;
         if state.active == 0 {
             state.idle_since = Some(Instant::now());
@@ -323,7 +346,7 @@ fn run(inner: Arc<Inner>) {
     let mut decision = Decision::default();
     let mut next_sample = Instant::now();
     let mut failed = false;
-    let mut state = inner.state.lock().unwrap();
+    let mut state = inner.lock_state();
     loop {
         let now = Instant::now();
         if state.active == 0 {
@@ -344,7 +367,7 @@ fn run(inner: Arc<Inner>) {
                     {
                         decision.last = Some((snapshot, dedicated));
                     }
-                    state = inner.state.lock().unwrap();
+                    state = inner.lock_state();
                     if state.active != 0 || state.idle_since != Some(idle) {
                         continue;
                     }
@@ -357,7 +380,7 @@ fn run(inner: Arc<Inner>) {
                 // mutex (egui's input lock can be busy for a whole UI pass).
                 drop(state);
                 publish(&inner, previous, decision);
-                state = inner.state.lock().unwrap();
+                state = inner.lock_state();
                 if state.active != 0 || state.idle_since != Some(idle) {
                     // Resumed after the grace had expired, during publication.
                     // Reuse the still-living thread with a fresh start sample.
@@ -377,11 +400,18 @@ fn run(inner: Arc<Inner>) {
                 inner.changed.notify_all();
                 return;
             }
-            state = inner.changed.wait_timeout(state, remaining).unwrap().0;
+            state = inner
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|error| error.into_inner())
+                .0;
         } else if failed {
             // A query failure is terminal for this process's monitor. Keep the
             // last decision until guard lifetime/grace ends; no query retry.
-            state = inner.changed.wait(state).unwrap();
+            state = inner
+                .changed
+                .wait(state)
+                .unwrap_or_else(|error| error.into_inner());
         } else if now >= next_sample {
             drop(state); // Never hold the guard's mutex during DXGI/selection.
             let sample = read_sample(&inner, &mut failed);
@@ -389,12 +419,12 @@ fn run(inner: Arc<Inner>) {
             decision = decision.advance(Instant::now(), None, inner.grace, sample);
             publish(&inner, previous, decision);
             next_sample = Instant::now() + inner.interval;
-            state = inner.state.lock().unwrap();
+            state = inner.lock_state();
         } else {
             state = inner
                 .changed
                 .wait_timeout(state, next_sample.saturating_duration_since(now))
-                .unwrap()
+                .unwrap_or_else(|error| error.into_inner())
                 .0;
         }
     }
@@ -418,7 +448,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(crate) fn with_test_pressure<R>(pressured: bool, f: impl FnOnce() -> R) -> R {
+fn with_test_pressure<R>(pressured: bool, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<bool>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -430,7 +460,7 @@ pub(crate) fn with_test_pressure<R>(pressured: bool, f: impl FnOnce() -> R) -> R
 }
 
 #[cfg(test)]
-pub(crate) fn with_test_notice<R>(f: impl FnOnce() -> R) -> R {
+fn with_test_notice<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(Option<bool>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -542,15 +572,19 @@ mod tests {
         )
     }
 
-    fn wait_exits(monitor: &PressureMonitor, exits: usize) {
+    fn wait_returned(monitor: &PressureMonitor) {
         monitor
             .0
             .exit_notifications
             .lock()
-            .unwrap()
+            .unwrap_or_else(|error| error.into_inner())
             .recv_timeout(Duration::from_secs(3))
             .expect("monitor did not return from run before the deadline");
-        let state = monitor.0.state.lock().unwrap();
+    }
+
+    fn wait_exits(monitor: &PressureMonitor, exits: usize) {
+        wait_returned(monitor);
+        let state = monitor.0.lock_state();
         assert_eq!(state.exits, exits);
         assert_eq!(state.active, 0);
         assert_ne!(state.worker, Worker::Running);
@@ -564,19 +598,19 @@ mod tests {
         let second = monitor.acquire();
         let third = monitor.acquire();
         {
-            let state = monitor.0.state.lock().unwrap();
+            let state = monitor.0.lock_state();
             assert_eq!((state.active, state.starts, state.exits), (3, 1, 0));
             assert_eq!(state.worker, Worker::Running);
         }
         drop(first);
         drop(second);
-        assert_eq!(monitor.0.state.lock().unwrap().active, 1);
+        assert_eq!(monitor.0.lock_state().active, 1);
         drop(third);
         wait_exits(&monitor, 1);
         let fourth = monitor.acquire();
         let fifth = monitor.acquire();
         {
-            let state = monitor.0.state.lock().unwrap();
+            let state = monitor.0.lock_state();
             assert_eq!((state.active, state.starts, state.exits), (2, 2, 1));
         }
         drop(fourth);
@@ -593,7 +627,7 @@ mod tests {
             Ok(())
         };
         assert_eq!(fail(), Err("inference error"));
-        assert_eq!(monitor.0.state.lock().unwrap().active, 0);
+        assert_eq!(monitor.0.lock_state().active, 0);
         wait_exits(&monitor, 1);
         let monitor = self::monitor();
         let cancelled = || -> Option<()> {
@@ -602,7 +636,7 @@ mod tests {
             Some(())
         };
         assert_eq!(cancelled(), None);
-        assert_eq!(monitor.0.state.lock().unwrap().active, 0);
+        assert_eq!(monitor.0.lock_state().active, 0);
         wait_exits(&monitor, 1);
         let monitor = self::monitor();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -610,7 +644,7 @@ mod tests {
             panic!("fake inference panic");
         }));
         assert!(result.is_err());
-        assert_eq!(monitor.0.state.lock().unwrap().active, 0);
+        assert_eq!(monitor.0.lock_state().active, 0);
         wait_exits(&monitor, 1);
     }
 
@@ -634,10 +668,85 @@ mod tests {
         drop(guard);
         wait_exits(&monitor, 1);
         let guard = monitor.acquire();
-        assert_eq!(monitor.0.state.lock().unwrap().worker, Worker::Disabled);
+        assert_eq!(monitor.0.lock_state().worker, Worker::Disabled);
         drop(guard);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(monitor.0.state.lock().unwrap().starts, 1);
+        assert_eq!(monitor.0.lock_state().starts, 1);
+    }
+
+    #[test]
+    fn gpu_pressure_sampler_panic_disables_monitor_and_poison_never_panics_inference_guards() {
+        // Match existing catch_unwind fixtures: leave the process-wide panic
+        // hook alone. The product log hook is installed by run(), not lib tests.
+        for poison in [false, true] {
+            let owner = Arc::new(OnceLock::<std::sync::Weak<Inner>>::new());
+            let sample_owner = owner.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let sampled = calls.clone();
+            let notifications = Arc::new(AtomicUsize::new(0));
+            let notified = notifications.clone();
+            let monitor = PressureMonitor::new(
+                move || {
+                    sampled.fetch_add(1, Ordering::SeqCst);
+                    let inner = sample_owner.get().unwrap().upgrade().unwrap();
+                    let _held = poison.then(|| inner.lock_state());
+                    panic!("GPU pressure sample fixture unwind");
+                },
+                Duration::from_millis(10),
+                Duration::from_millis(40),
+                move || {
+                    notified.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+            assert!(owner.set(Arc::downgrade(&monitor.0)).is_ok());
+            // Exercise cleanup of an already-published pressure flag as well.
+            monitor.0.pressured.store(true, Ordering::Release);
+            let inference = monitor.acquire();
+            wait_returned(&monitor);
+            assert_eq!(monitor.0.state.is_poisoned(), poison);
+            assert_eq!(monitor.0.lock_state().worker, Worker::Disabled);
+            assert!(!monitor.0.pressured.load(Ordering::Acquire));
+            assert_eq!(notifications.load(Ordering::SeqCst), 0);
+            let inference_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let overlapping = monitor.acquire();
+                drop(inference);
+                drop(overlapping);
+                let restarted = monitor.acquire();
+                drop(restarted);
+            }));
+            assert!(
+                inference_result.is_ok(),
+                "monitor failure escaped into inference"
+            );
+            let state = monitor.0.lock_state();
+            assert_eq!((state.active, state.starts, state.exits), (0, 1, 1));
+            assert_eq!(state.worker, Worker::Disabled);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn gpu_pressure_repaint_callback_panic_clears_published_pressure_without_retry() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let notified = calls.clone();
+        let monitor = PressureMonitor::new(
+            || Ok(memory(950, 0)),
+            Duration::from_millis(10),
+            Duration::from_millis(40),
+            move || {
+                notified.fetch_add(1, Ordering::SeqCst);
+                panic!("GPU pressure callback fixture unwind");
+            },
+        );
+        let inference = monitor.acquire();
+        wait_returned(&monitor);
+        assert_eq!(monitor.0.lock_state().worker, Worker::Disabled);
+        assert!(!monitor.0.pressured.load(Ordering::Acquire));
+        drop(inference);
+        drop(monitor.acquire());
+        let state = monitor.0.lock_state();
+        assert_eq!((state.active, state.starts, state.exits), (0, 1, 1));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -664,7 +773,7 @@ mod tests {
         let resumed = monitor.acquire();
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(monitor.0.pressured.load(Ordering::Acquire));
-        assert_eq!(monitor.0.state.lock().unwrap().starts, 1);
+        assert_eq!(monitor.0.lock_state().starts, 1);
         drop(resumed);
         wait_exits(&monitor, 1);
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
