@@ -1,6 +1,6 @@
 # 入力欄の履歴を 1 件ずつ消す (§1.1074) 設計
 
-状態: 設計案 (2026-12-13、設計担当 ClaudeCode Opus 5.5)。独立レビュー 2 回 (Sol / xhigh) の指摘を反映済み (§11)。
+状態: 設計案 (2026-12-13、設計担当 ClaudeCode Opus 5.5)。独立レビュー 3 回 (Sol / xhigh) の指摘を反映済み (§11。3 回目の 2 件は提案どおりに直し、再確認はしていない)。
 実装は後で Codex GPT-6.1 Sol / high。
 正本の要望は [next-release-backlog.md §1.1074](next-release-backlog.md)。共有部品の既存設計は
 [search-input-history-plan.md](search-input-history-plan.md) (§1.756)。本書はその部品に「行を消す」を足す差分の設計。
@@ -136,7 +136,9 @@
 - (2) の編集の通知は今のコードでは欄ごとにそろっていないので、次を足す (独立レビューで確認):
   一時バーの現在地の絞り込みには App へ編集を渡す分岐が無いので足す。一時バーの Everything は `EverythingControls` に
   `draft_changed` を足して返す。常設欄は `PinnedSearchAction::Edited` / `ClearInput` の処理で、Everything の何もしない分岐より
-  **前**に共通の解除を呼ぶ。コンテナ検索・アイテム検索の一時バーは今の `query_changed` / `filter_changed` の箇所で呼ぶ。
+  **前**に共通の解除を呼ぶ。コンテナ検索の一時バーは今の `response.changed() || menu_changed` の分岐 (`favsearch_input_edited` を呼ぶ箇所)、
+  アイテム検索の一時バーは `query_changed` の箇所で呼ぶ。コンテナの `filter_changed` (種別・OR などの変更) には接続しない
+  (下書きの編集ではないため)。
   解除は App の 1 つの関数 (`release_search_history_departure_hold(kind)`) にまとめ、各欄はそれを呼ぶだけにする。
   使うときの値の照合だけでは「foo → bar → foo と入力し直した」を見分けられないので、編集の通知は省けない。
 - 使うときにも種類・下書き・`edit_owner` を確かめる。
@@ -272,8 +274,10 @@
   ポインタ位置で 1 回だけヒットテストする (`vendor/egui/src/context.rs` の `viewport.hits`)。× で押して行へ動かして離した
   束が行の `Pick` になり得る。そこで × と行の受け付けは、入力を消す × と同じく、イベントごとに押下先を解決した
   `ctx.pointer_button_targets()` で判定する (`clear_interaction_for` が既に使っている方法)。押下の所有者が ×
-  なら `Delete`、行なら `Pick` で、×を押して行の上で離しても移動・検索はしない。キーボード・読み上げ (AccessKit) の
-  起動は今どおり行の `clicked()` で受ける。
+  なら `Delete`、行なら `Pick` で、×を押して行の上で離しても移動・検索はしない。ただし `pointer_button_targets()` は
+  キャンセルされた離しも含む**所有の情報**なので、所有者だけで決めず、**その所有者で有効な primary の click が成立した**
+  ことも確かめる (所有の判定とクリック成立の判定を分ける)。キーボード・読み上げ (AccessKit) の起動は
+  `clicked_with_keyboard_or_accessibility()` で受ける (`clicked()` はポインタ入力も含むので使わない)。
 - **強調表示**: ポインタが × の上にあるときも、その行の hover の強調を保つ (行の矩形にポインタがあるかで判定。
   後に足した × が hover を取るので、行の `hovered()` だけでは消えてしまう)。キーボードで選んだ行の強調は今のまま。
 - **スクロール**: 消しても今のスクロール位置を保つ (ScrollArea が内容の縮みに合わせて自動で詰める)。
@@ -440,3 +444,13 @@ P1 なし。1 回目の指摘はすべて解消、または採らなかった理
 | P2: 階層表示のメニューは Enter で閉じた後も同じ pass で行を描く | `show_button` の Enter 処理の後に行のループがあることを確認 | Enter を受け付けた pass では行の選択・削除を受け付けない優先順位を明記し、テストを足した (§4・§7) |
 | P3: 編集の通知が欄ごとにそろっていない | 一時バーの現在地・Everything、常設の Everything の分岐を確認 | 足す箇所と共通の解除関数を明記 (§3.6) |
 | P3: テストの範囲の根拠が改訂前のまま | App に値を足すことを確認 | 「`src/app.rs` への機能追加」に当たるとして範囲を書き直した (§7) |
+
+### 3 回目 (2026-12-13、同じセッション、対象 `7500ba9f4`)
+
+2 回目の指摘のうち、値の所有・保持の条件、階層表示のメニューの Enter の優先、テストの範囲は解消と確認された。
+残った 2 件をコードで確かめ、正しいと判断して直した。ほかに改訂による新しい問題は無いとされた。
+
+| 指摘 | 確認 | 対応 |
+| --- | --- | --- |
+| P2: `pointer_button_targets()` はキャンセルされた離しも含む。行の `clicked()` はポインタ入力も含む | `ui_history_field.rs` の `clear_interaction_for` の注記と `vendor/egui/src/response.rs` の `clicked` / `clicked_with_keyboard_or_accessibility` を確認 | 所有の判定とクリック成立の判定を分け、キーボード・読み上げは `clicked_with_keyboard_or_accessibility()` で受ける (§6) |
+| P2: コンテナの `filter_changed` は種別・OR の変更で立ち、下書きの編集では立たない | `ui_main.rs` の favsearch バーの `filter_changed` と `response.changed() \|\| menu_changed` の分岐を確認 | 解除の接続先を `favsearch_input_edited` の分岐に訂正 (§3.6) |
