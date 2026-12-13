@@ -993,4 +993,121 @@ mod tests {
         assert!(!is_within_tolerance(10.0, 9.2, 0.5));
         assert!(is_within_tolerance(10.0, 9.2, 1.0));
     }
+
+    /// §1.1079 prototype: hover-to-frame latency of the seek-preview decoder.
+    /// Run with `MIV_HOVER_PROBE_DIR=<dir of videos>` and `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn grid_hover_latency_probe() {
+        let Ok(dir) = std::env::var("MIV_HOVER_PROBE_DIR") else {
+            eprintln!("MIV_HOVER_PROBE_DIR not set");
+            return;
+        };
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file())
+            .collect();
+        paths.sort();
+        let cancel = AtomicBool::new(false);
+        let requests = Mutex::new(ThumbnailRequestState::default());
+        const BUCKETS: usize = 16;
+        for path in paths {
+            for hw in [false, true] {
+                let t0 = std::time::Instant::now();
+                let mut decoder = match SeekThumbnailDecoder::open(&path, hw) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("PROBE {} hw={hw} open failed: {e}", path.display());
+                        continue;
+                    }
+                };
+                let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let duration = decoder.input.duration() as f64 / 1_000_000.0;
+                let tol = duration / BUCKETS as f64 / 2.0;
+                let mut times = Vec::new();
+                // Sweep left->right (typical hover), then a few random-ish jumps.
+                let order: Vec<usize> = (0..BUCKETS).chain([12, 3, 9, 0, 15, 6]).collect();
+                for (n, b) in order.iter().enumerate() {
+                    let target = (*b as f64 + 0.5) * duration / BUCKETS as f64;
+                    let req = ThumbnailRequest::new(target, tol, tol).unwrap();
+                    let t = std::time::Instant::now();
+                    let out = decoder.decode_thumbnail(req, &requests, &cancel);
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    let ok = matches!(out, Ok(DecodeOutcome::Ready(_)));
+                    times.push(ms);
+                    if n == 0 || !ok {
+                        eprintln!(
+                            "PROBE {} hw={hw} path={} first_or_fail n={n} target={target:.1} ms={ms:.1} ok={ok}",
+                            path.file_name().unwrap().to_string_lossy(),
+                            decoder.decode_path()
+                        );
+                    }
+                }
+                let mut sorted = times.clone();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let p50 = sorted[sorted.len() / 2];
+                let p90 = sorted[sorted.len() * 9 / 10];
+                let max = sorted[sorted.len() - 1];
+                eprintln!(
+                    "PROBE {} hw={hw} path={} dur={duration:.1}s open_ms={open_ms:.1} first_ms={:.1} p50={p50:.1} p90={p90:.1} max={max:.1}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    decoder.decode_path(),
+                    times[0]
+                );
+            }
+        }
+    }
+
+    /// §1.1079 prototype: does opening and dropping an auxiliary decoder per hover
+    /// grow the per-process dedicated GPU counter (PDH)? Mirrors hovering N cells.
+    #[test]
+    #[ignore]
+    fn grid_hover_open_drop_pdh_probe() {
+        let Ok(dir) = std::env::var("MIV_HOVER_PROBE_DIR") else {
+            eprintln!("MIV_HOVER_PROBE_DIR not set");
+            return;
+        };
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file())
+            .collect();
+        paths.sort();
+        let cancel = AtomicBool::new(false);
+        let requests = Mutex::new(ThumbnailRequestState::default());
+        let pdh = || {
+            crate::gpu_info::query_current_process_gpu_process_memory_bytes()
+                .map(|s| s.dedicated_usage_bytes as f64 / (1024.0 * 1024.0))
+                .unwrap_or(f64::NAN)
+        };
+        for hw in [false, true] {
+            let start = pdh();
+            let mut peak = start;
+            for round in 0..20 {
+                let path = &paths[round % paths.len()];
+                let Ok(mut decoder) = SeekThumbnailDecoder::open(path, hw) else {
+                    continue;
+                };
+                let duration = decoder.input.duration() as f64 / 1_000_000.0;
+                for b in [2usize, 8, 13] {
+                    let target = (b as f64 + 0.5) * duration / 16.0;
+                    let tol = duration / 32.0;
+                    let req = ThumbnailRequest::new(target, tol, tol).unwrap();
+                    let _ = decoder.decode_thumbnail(req, &requests, &cancel);
+                }
+                peak = peak.max(pdh());
+                drop(decoder);
+                eprintln!(
+                    "PDH_PROBE hw={hw} round={round} after_drop_mib={:.1}",
+                    pdh()
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            eprintln!(
+                "PDH_PROBE hw={hw} start_mib={start:.1} peak_mib={peak:.1} end_mib={:.1}",
+                pdh()
+            );
+        }
+    }
 }
