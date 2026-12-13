@@ -59,6 +59,24 @@
     - 動画の切り替えの間に、新しい source の slot と旧 cache が重なるとき。
     - タスクトレイへの格納時。`release_idle_pools` は pool の未使用 slot を退去するが、presenter の cache は消さないので、非表示や一時停止の間も参照が残る (独立レビューの指摘)。
   - 残る別件: 新しい slot を開くたびに 1 回は PDH が増える (1080p の動画を開くたびに約 100 MiB)。動画をまたいだ開き直しを減らす構造 (cache を slot の寿命に対応させる) は今回の範囲外。
+  - **残る別件の診断 (v6.3 向け、2026-12-13〜14)**: agy の第 3 の意見 (候補 1 = 同じプロセスで NT 共有を開くたびに PDH に 1 枚分が足される、候補 2 = keyed mutex を key=1 のまま捨てた残り) を、GPU テスト `shared_open_accounting_*` (`render_core.rs` の `gpu_tests`、製品コードは変えていない) で切り分けた。
+    - 測った人と条件: 設計担当 (ClaudeCode) がメイン PC (RTX 4090、ドライバ 32.0.16.2147) で、run-heavy の `-Gpu` を使って流した。1080p の BGRA (1 枚 約 7.9 MiB) を 300 回。条件ごとに別プロセスで測った。値は PDH のプロセス別 dedicated と、DXGI のプロセス別 local の増分。流し方は `cargo nextest run -p mimageviewer --lib --no-capture -E 'test(/shared_open_accounting_/)'`。
+    - 開くだけでは増えない: 開くだけを 300 回しても、増分は 0 だった。NT 共有の 12 枚を順に開く場合 (a)、同じ 1 枚を開き直す場合 (b)、毎回新しい slot を作る場合 (b)、旧来の `MISC_SHARED`・`MISC_SHARED_KEYEDMUTEX` + `OpenSharedResource` (c) のどれでも同じ。keyed mutex を受け渡すだけ (copy なし) でも 0。
+    - 増える条件: GPU が書いた (中身のある) 共有 texture を開き直すと、1 回につき 1 枚分 PDH が増える。同じ 1 枚を 300 回開き直すと約 +2.4 GB で、開いた texture・両方の device を捨てても約 +2.35 GB が残った。一方 DXGI は捨てると 0 に戻った。
+      - 書いたのが producer の copy だけ (presenter は開いて key を受け渡すだけ) でも、presenter の copy だけでも、同じように増えた。
+      - keyed mutex を使わない旧来の `MISC_SHARED` でも、旧来の keyed mutex でも、同じ量だった。
+    - 対照: producer が 12 枚に書くだけで開かない場合、PDH と DXGI はどちらも +96 MiB で、捨てると 0 に戻った。
+    - 1 回目に開いた分は一部しか残らない: 12 枚を 1 回ずつ開いて保持した場合 (製品の容量 16 と同じ形) は、全部捨てた後の残りが約 24 MiB (約 3 枚分) だった。毎回新しい slot に書いて開き、両方捨てる場合は、300 回で約 +550 MiB (1 回あたり約 1/4 枚分) が残った。
+    - 判断: 候補 2 (keyed mutex) ではない。keyed mutex を使わない旧来の共有でも同じ量が増える。NT 共有に固有でもない。候補 1 は「開くだけ」という形では成り立たない。正しくは「中身のある共有 texture を別の device で開き直すたびに、PDH の per-process dedicated に 1 枚分が足され、閉じても引かれない」。DXGI のプロセス別使用量は戻るので、実体の VRAM ではなく数え方の問題と見る (§1.1075 本体のサブ PC 2 台の adapter 全体の値とも合う)。ドライバか OS (dxgkrnl) かは、NVIDIA 以外で測っていないので切り分けていない。今回の切り分けはメイン PC だけで、サブ PC では流していない。
+    - 製品の経路 (統括の照合と、利用者の perf ログ `perf_events.2.jsonl` を設計担当が読んだ結果):
+      - 1 本開くたびの開き直しは、どちらの入口でも起きる。`SwitchSource` は `src/video/mod.rs:9103` で cache を消すが、pool は同じ大きさの slot を使い回すので、同じ slot を開き直す。`9099-9102` のコメントの「新 shared_handle で再キャッシュ」は、同じ解像度では成り立たない。
+      - 利用者のログでは `SwitchSource` は一度も通っていない。`native_presenter_started` が 7 回あり、動画を開くたびに native presenter (render core) が作り直されていた。pool の slot は使い回されている (2 本目・3 本目は `shared_output_pool_grow` なし)。
+      - render core は D3D11 device を毎回自前で作る (`NativeRenderPreparation::new`、`render_core.rs:2419`・`7088`)。新しい device の空の cache が、同じ slot をもう一度開く。約 100 MiB/本の主な入口はこちら。
+    - 直し方の案 (v6.3、設計は未レビュー):
+      1. cache を slot の寿命に対応させる。`SwitchSource` では消さず、pool から退去した slot (`shared_output_pool_evict`・`release_idle_pools`) の entry だけを落とす。presenter は pool の生きている (handle, gen) を知らないので、退去の通知か生存の照会が要る。トレイ格納時に退去した slot を cache が生かし続ける件 (上の受け入れた制約) も、これで同時に閉じる。
+      2. 1 だけでは、利用者のログの経路 (presenter の作り直し) が残る。presenter の device と cache を render core より長く生かす必要がある (overlay epoch と同じく process が持つ)。F12 の placement 切り替えも render core を作り直すので、detached viewer の凍結ルールに触れる。着手前に detached-rework-plan §2 と双方の合意が要る。
+      3. 解像度の切り替えなどで作り直される新しい slot は、最初に開くときに 1/4 枚分ほど残る。これは避けられない (上の数え方の問題そのもの)。
+      - 実害は数字だけ (v6.2 の判断どおり) なので、1・2 の費用に見合うかは統括と利用者が判断する。
 
 利用者の報告 (2026-12-13)。画像生成の担当が、9:57 に起動した mIV (v6.1.0 のインストーラ版) が GPU メモリを約 23.9GB 使い、ComfyUI が載り切らずに止まっていると知らせた。利用者が mIV を終了して解消した。
 

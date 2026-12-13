@@ -4156,6 +4156,464 @@ mod gpu_tests {
         }
     }
 
+    // ---- §1.1075 の残り (v6.3 向け診断): 開き直し 1 回ごとの PDH の増え方を切り分ける ----
+    //
+    // 製品コードは変えない。各条件は別の #[test] なので、nextest では別プロセスになり、
+    // PDH (プロセス別 dedicated) の baseline が前の条件に汚されない。合否は付けず記録だけ。
+    // 流し方: `cargo nextest run -p mimageviewer --lib --no-capture -j 1
+    //   -E 'test(/shared_open_accounting_/)'` (run-heavy の -Gpu 経由)。
+
+    /// 診断 1 条件の組み立て。各フラグは 1 つの要因だけを切り替える。
+    #[derive(Clone, Copy, Debug)]
+    struct OpenAccountingPlan {
+        name: &'static str,
+        kind: AccountingSlotKind,
+        /// 常駐させる slot の数 (0 なら毎 frame 新しい slot を作って捨てる)。
+        slots: usize,
+        open: AccountingOpen,
+        /// 製品と同じ keyed mutex の受け渡し (producer 0→1、reader 1→1、producer の回収 1→0)。
+        keyed: bool,
+        /// producer が毎 frame 共有 texture へ CopyResource する。
+        producer_copy: bool,
+        /// presenter が毎 frame 共有 texture から CopyResource する。
+        reader_copy: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum AccountingSlotKind {
+        /// 製品と同じ NT HANDLE + KEYEDMUTEX (`create_shared_output`)。
+        Nt,
+        /// 旧来の MISC_SHARED (keyed mutex なし) + GetSharedHandle + OpenSharedResource。
+        LegacyPlain,
+        /// 旧来の MISC_SHARED_KEYEDMUTEX (NT なし) + OpenSharedResource。
+        LegacyKeyed,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum AccountingOpen {
+        /// presenter で開かない。
+        Never,
+        /// 毎 frame 開き直し、その frame の終わりに捨てる (旧容量 8 の全 miss と同じ)。
+        EveryFrame,
+        /// 各 slot を最初の 1 回だけ開いて保持する (製品の容量 16 で全 hit と同じ)。
+        OnceAndKeep,
+    }
+
+    enum AccountingSlotHandle {
+        /// CreateSharedHandle の NT HANDLE。所有者が CloseHandle する。
+        Nt(HANDLE),
+        /// GetSharedHandle の旧来 handle。kernel object ではないので閉じない。
+        Legacy(HANDLE),
+    }
+
+    struct AccountingSlot {
+        texture: ID3D11Texture2D,
+        handle: AccountingSlotHandle,
+        released_to_reader: Arc<AtomicBool>,
+    }
+
+    impl AccountingSlot {
+        fn raw_handle(&self) -> HANDLE {
+            match self.handle {
+                AccountingSlotHandle::Nt(handle) | AccountingSlotHandle::Legacy(handle) => handle,
+            }
+        }
+    }
+
+    impl Drop for AccountingSlot {
+        fn drop(&mut self) {
+            if let AccountingSlotHandle::Nt(handle) = self.handle {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+    }
+
+    fn accounting_legacy_slot(
+        device: &ID3D11Device1,
+        width: u32,
+        height: u32,
+        keyed_mutex: bool,
+    ) -> AccountingSlot {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
+        };
+        use windows::Win32::Graphics::Dxgi::IDXGIResource;
+        let misc = if keyed_mutex {
+            D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 as u32
+        } else {
+            D3D11_RESOURCE_MISC_SHARED.0 as u32
+        };
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: misc,
+        };
+        let mut texture = None;
+        unsafe {
+            device
+                .CreateTexture2D(&desc, None, Some(&mut texture))
+                .expect("legacy shared texture");
+        }
+        let texture = texture.expect("legacy shared texture value");
+        let resource: IDXGIResource = texture.cast().expect("legacy IDXGIResource");
+        let handle = unsafe { resource.GetSharedHandle() }.expect("legacy GetSharedHandle");
+        AccountingSlot {
+            texture,
+            handle: AccountingSlotHandle::Legacy(handle),
+            released_to_reader: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn accounting_nt_slot(
+        producer: &crate::video::gpu_renderer::GpuVideoDevice,
+        width: u32,
+        height: u32,
+    ) -> AccountingSlot {
+        let (texture, handle) = producer
+            .create_shared_output_for_test(width, height)
+            .expect("accounting NT shared texture");
+        AccountingSlot {
+            texture,
+            handle: AccountingSlotHandle::Nt(handle),
+            released_to_reader: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn accounting_settle_and_measure(adapter: &IDXGIAdapter3) -> (Option<u64>, Option<u64>) {
+        // PDH の更新遅れを考慮して約 3 秒待ち、その間の最大値を返す。
+        let mut maximum = diagnostic_memory_usage(adapter);
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(250));
+            let sample = diagnostic_memory_usage(adapter);
+            maximum.0 = maximum.0.max(sample.0);
+            maximum.1 = maximum.1.max(sample.1);
+        }
+        maximum
+    }
+
+    fn accounting_delta_mib(base: Option<u64>, value: Option<u64>) -> Option<f64> {
+        base.zip(value)
+            .map(|(a, b)| (b as f64 - a as f64) / (1024.0 * 1024.0))
+    }
+
+    fn run_shared_open_accounting(plan: OpenAccountingPlan) {
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
+        crate::test_gpu_group::assert_gpu_test_group();
+        const FRAMES: usize = 300;
+        const WIDTH: u32 = 1920;
+        const HEIGHT: u32 = 1080;
+        let tag = plan.name;
+        assert!(
+            !(plan.keyed && plan.kind == AccountingSlotKind::LegacyPlain),
+            "{tag}: keyed mutex needs a keyed slot"
+        );
+        assert!(
+            !(plan.kind == AccountingSlotKind::Nt
+                && !plan.keyed
+                && (plan.producer_copy || plan.reader_copy)),
+            "{tag}: NT KEYEDMUTEX slots are only touched under the key"
+        );
+
+        let producer = crate::video::gpu_renderer::GpuVideoDevice::new()
+            .expect("accounting producer device A");
+        let producer1: ID3D11Device1 = producer.raw_device().cast().expect("producer Device1");
+        let dxgi: IDXGIDevice = producer.raw_device().cast().expect("producer DXGI device");
+        let adapter: IDXGIAdapter3 = unsafe { dxgi.GetAdapter() }
+            .expect("producer adapter")
+            .cast()
+            .expect("producer Adapter3");
+        let write_source = texture(
+            &producer1,
+            WIDTH,
+            HEIGHT,
+            D3D11_BIND_RENDER_TARGET.0 as u32,
+            false,
+        );
+        clear(
+            &producer1,
+            producer.raw_context(),
+            &write_source,
+            [0.1, 0.3, 0.6, 1.0],
+        );
+        let make_slot = || match plan.kind {
+            AccountingSlotKind::Nt => accounting_nt_slot(&producer, WIDTH, HEIGHT),
+            AccountingSlotKind::LegacyPlain => {
+                accounting_legacy_slot(&producer1, WIDTH, HEIGHT, false)
+            }
+            AccountingSlotKind::LegacyKeyed => {
+                accounting_legacy_slot(&producer1, WIDTH, HEIGHT, true)
+            }
+        };
+        let mut slots: Vec<AccountingSlot> = (0..plan.slots).map(|_| make_slot()).collect();
+        let (presenter0, context) =
+            create_present_d3d11_device().expect("accounting presenter device B");
+        let presenter: ID3D11Device1 = presenter0.cast().expect("presenter Device1");
+        let copy_target = texture(
+            &presenter,
+            WIDTH,
+            HEIGHT,
+            D3D11_BIND_RENDER_TARGET.0 as u32,
+            false,
+        );
+        let open = |slot: &AccountingSlot| -> ID3D11Texture2D {
+            match slot.handle {
+                AccountingSlotHandle::Nt(handle) => unsafe {
+                    presenter
+                        .OpenSharedResource1(handle)
+                        .expect("accounting OpenSharedResource1")
+                },
+                AccountingSlotHandle::Legacy(handle) => {
+                    let mut opened: Option<ID3D11Texture2D> = None;
+                    unsafe {
+                        presenter0
+                            .OpenSharedResource(handle, &mut opened)
+                            .expect("legacy OpenSharedResource");
+                    }
+                    opened.expect("legacy opened texture")
+                }
+            }
+        };
+        let mut kept: Vec<Option<ID3D11Texture2D>> = vec![None; plan.slots];
+        unsafe {
+            producer.raw_context().Flush();
+            context.Flush();
+        }
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let before = diagnostic_memory_usage(&adapter);
+        eprintln!(
+            "[open-accounting {tag}] plan={plan:?} before: PDH dedicated={:?} DXGI local={:?}",
+            before.0, before.1
+        );
+
+        let mut opens = 0usize;
+        for frame in 0..FRAMES {
+            let transient = (plan.slots == 0).then(&make_slot);
+            let index = if plan.slots == 0 {
+                0
+            } else {
+                frame % plan.slots
+            };
+            let slot = transient.as_ref().unwrap_or_else(|| &slots[index]);
+
+            // producer 側: 製品の書き込み (key 0 で書いて reader key 1 を渡す)。
+            if plan.keyed {
+                let writer: IDXGIKeyedMutex = slot.texture.cast().expect("producer keyed mutex");
+                if slot.released_to_reader.load(Ordering::Acquire) {
+                    // GpuVideoDevice::recover_shared_output_keyed_mutex と同じ回収順。
+                    acquire_diagnostic_key(&writer, 1);
+                    unsafe { writer.ReleaseSync(0).expect("recover writer key 0") };
+                    slot.released_to_reader.store(false, Ordering::Release);
+                }
+                acquire_diagnostic_key(&writer, 0);
+                if plan.producer_copy {
+                    unsafe {
+                        producer
+                            .raw_context()
+                            .CopyResource(&slot.texture, &write_source)
+                    };
+                }
+                unsafe {
+                    writer
+                        .ReleaseSync(1)
+                        .expect("producer release reader key 1");
+                    producer.raw_context().Flush();
+                }
+                slot.released_to_reader.store(true, Ordering::Release);
+            } else if plan.producer_copy {
+                unsafe {
+                    producer
+                        .raw_context()
+                        .CopyResource(&slot.texture, &write_source);
+                    producer.raw_context().Flush();
+                }
+            }
+
+            // presenter 側。
+            let source = match plan.open {
+                AccountingOpen::Never => None,
+                AccountingOpen::EveryFrame => {
+                    opens += 1;
+                    Some(open(slot))
+                }
+                AccountingOpen::OnceAndKeep => {
+                    assert!(plan.slots > 0, "{tag}: OnceAndKeep needs resident slots");
+                    if kept[index].is_none() {
+                        opens += 1;
+                        kept[index] = Some(open(slot));
+                    }
+                    kept[index].clone()
+                }
+            };
+            if let Some(source) = source.as_ref() {
+                if plan.keyed {
+                    let reader: IDXGIKeyedMutex = source.cast().expect("presenter keyed mutex");
+                    acquire_diagnostic_key(&reader, 1);
+                    let guard = KeyedMutexReadGuard {
+                        mutex: reader,
+                        released_to_reader: Some(Arc::clone(&slot.released_to_reader)),
+                        armed: true,
+                    };
+                    if plan.reader_copy {
+                        unsafe { context.CopyResource(&copy_target, source) };
+                    }
+                    guard
+                        .release_to_reader()
+                        .expect("presenter release reader key 1");
+                } else if plan.reader_copy {
+                    unsafe { context.CopyResource(&copy_target, source) };
+                }
+                unsafe { context.Flush() };
+            }
+            // EveryFrame はここで開いた texture を捨てる。OnceAndKeep は kept に残る。
+            drop(source);
+            drop(transient);
+        }
+
+        let after_loop = accounting_settle_and_measure(&adapter);
+        // 候補 3 の確認: presenter 側の状態を落として Flush・Trim しても戻るか。
+        kept.clear();
+        unsafe {
+            context.ClearState();
+            context.Flush();
+        }
+        if let Ok(device3) = presenter0.cast::<IDXGIDevice3>() {
+            unsafe { device3.Trim() };
+        }
+        let after_trim = accounting_settle_and_measure(&adapter);
+        drop(copy_target);
+        drop(context);
+        drop(presenter);
+        drop(presenter0);
+        let after_presenter_drop = accounting_settle_and_measure(&adapter);
+        slots.clear();
+        drop(write_source);
+        drop(producer1);
+        drop(dxgi);
+        drop(producer);
+        let after_all_drop = accounting_settle_and_measure(&adapter);
+
+        eprintln!(
+            "[open-accounting {tag}] opens={opens} frames={FRAMES} (1 slot = {:.1} MiB)",
+            (WIDTH as f64 * HEIGHT as f64 * 4.0) / (1024.0 * 1024.0)
+        );
+        for (label, value) in [
+            ("after_loop", after_loop),
+            ("after_clearstate_flush_trim", after_trim),
+            ("after_presenter_drop", after_presenter_drop),
+            ("after_all_drop", after_all_drop),
+        ] {
+            eprintln!(
+                "[open-accounting {tag}] {label}: PDH dedicated={:?} (+{:?} MiB) DXGI local={:?} (+{:?} MiB)",
+                value.0,
+                accounting_delta_mib(before.0, value.0),
+                value.1,
+                accounting_delta_mib(before.1, value.1),
+            );
+        }
+        if before.0.is_none() {
+            eprintln!("[open-accounting {tag}] PDH unavailable; no verdict");
+        }
+    }
+
+    const fn accounting_plan(
+        name: &'static str,
+        kind: AccountingSlotKind,
+        slots: usize,
+        open: AccountingOpen,
+        keyed: bool,
+        producer_copy: bool,
+        reader_copy: bool,
+    ) -> OpenAccountingPlan {
+        OpenAccountingPlan {
+            name,
+            kind,
+            slots,
+            open,
+            keyed,
+            producer_copy,
+            reader_copy,
+        }
+    }
+
+    use AccountingOpen::{EveryFrame, Never, OnceAndKeep};
+    use AccountingSlotKind::{LegacyKeyed, LegacyPlain, Nt};
+
+    // 1 回目 (2026-12-13、メイン PC): 開くだけの条件は NT・旧来とも 300 回で +0、
+    // key の受け渡し + 両側 copy の開き直しは 1 枚でも 12 枚でも約 +2.4 GB で、全部捨てても戻らない。
+    // 2 回目: key の受け渡し・producer copy・reader copy・NT かどうかを 1 つずつ外す。
+    macro_rules! open_accounting_tests {
+        ($($test:ident => $plan:expr;)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    run_shared_open_accounting($plan);
+                }
+            )*
+        };
+    }
+
+    open_accounting_tests! {
+        shared_open_accounting_no_open_control =>
+            accounting_plan("NoOpenControl", Nt, 12, Never, false, false, false);
+        // (a) 開くだけ。
+        shared_open_accounting_nt_open_only_rotating =>
+            accounting_plan("NtOpenOnlyRotating", Nt, 12, EveryFrame, false, false, false);
+        // (b) 同じ 1 枚 / 毎回新しい slot。
+        shared_open_accounting_nt_open_only_same_slot =>
+            accounting_plan("NtOpenOnlySameSlot", Nt, 1, EveryFrame, false, false, false);
+        shared_open_accounting_nt_open_only_new_slot_each =>
+            accounting_plan("NtOpenOnlyNewSlotEach", Nt, 0, EveryFrame, false, false, false);
+        shared_open_accounting_nt_create_only_new_slot_each =>
+            accounting_plan("NtCreateOnlyNewSlotEach", Nt, 0, Never, false, false, false);
+        // (c) 旧来の共有 (開くだけ)。
+        shared_open_accounting_legacy_misc_shared_rotating =>
+            accounting_plan("LegacyPlainOpenOnlyRotating", LegacyPlain, 12, EveryFrame, false, false, false);
+        shared_open_accounting_legacy_keyed_mutex_rotating =>
+            accounting_plan("LegacyKeyedOpenOnlyRotating", LegacyKeyed, 12, EveryFrame, false, false, false);
+        // 製品の形 (key の受け渡し + 両側 copy)。
+        shared_open_accounting_nt_keyed_copy_same_slot =>
+            accounting_plan("NtKeyedBothCopySameSlot", Nt, 1, EveryFrame, true, true, true);
+        shared_open_accounting_nt_keyed_copy_rotating =>
+            accounting_plan("NtKeyedBothCopyRotating", Nt, 12, EveryFrame, true, true, true);
+        shared_open_accounting_nt_keyed_copy_open_once =>
+            accounting_plan("NtKeyedBothCopyOpenOnce", Nt, 12, OnceAndKeep, true, true, true);
+        // 要因を 1 つずつ外す (すべて同じ 1 枚を毎回開き直す)。
+        shared_open_accounting_nt_keyed_no_copy_same_slot =>
+            accounting_plan("NtKeyedNoCopySameSlot", Nt, 1, EveryFrame, true, false, false);
+        shared_open_accounting_nt_keyed_reader_copy_same_slot =>
+            accounting_plan("NtKeyedReaderCopySameSlot", Nt, 1, EveryFrame, true, false, true);
+        shared_open_accounting_nt_keyed_producer_copy_same_slot =>
+            accounting_plan("NtKeyedProducerCopySameSlot", Nt, 1, EveryFrame, true, true, false);
+        // 解像度の切り替えなどで slot が作り直される形: 毎回新しい slot を書いて開き、両方捨てる。
+        shared_open_accounting_nt_keyed_copy_new_slot_each =>
+            accounting_plan("NtKeyedBothCopyNewSlotEach", Nt, 0, EveryFrame, true, true, true);
+        // 上の対照: producer が書くだけで presenter は開かない。
+        shared_open_accounting_nt_keyed_producer_copy_no_open =>
+            accounting_plan("NtKeyedProducerCopyNoOpen", Nt, 12, Never, true, true, false);
+        // 候補 2 の切り分け: keyed mutex なしで同じ copy をする。
+        shared_open_accounting_legacy_plain_copy_same_slot =>
+            accounting_plan("LegacyPlainBothCopySameSlot", LegacyPlain, 1, EveryFrame, false, true, true);
+        shared_open_accounting_legacy_plain_reader_copy_same_slot =>
+            accounting_plan("LegacyPlainReaderCopySameSlot", LegacyPlain, 1, EveryFrame, false, false, true);
+        // NT かどうかの切り分け: 旧来の keyed mutex で製品と同じ受け渡し + copy。
+        shared_open_accounting_legacy_keyed_copy_same_slot =>
+            accounting_plan("LegacyKeyedBothCopySameSlot", LegacyKeyed, 1, EveryFrame, true, true, true);
+    }
+
     fn texture(
         device: &ID3D11Device1,
         width: u32,
