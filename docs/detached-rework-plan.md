@@ -9742,4 +9742,6 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
   `boundary-advance-1023-plan.md` §1.1066 r6。
 - §1.1066 は r6 の後、detached の経路に触れない。viewport の生成・破棄・入力処理・寿命や
   registry / mount / swap の変更は追加しない。r5 の準備中 close の仕様判断も変えない。
+- 設計担当の追記: コミット `2935fb2a8`。共有 runner で関連 965 件成功。独立再レビュー r3 (会話 `01a26ed7-5f37-7003-a894-beac09cfbd55`、Sol / xhigh、read-only) は ACCEPT。
+  レビュー担当の言葉:「前回の AGREE は ROOT 側の描画を見落とした判断だったため、撤回します。」「前回 AGREE の対象だった描画先変更は残っていません。」
   cargo・製品起動・禁止 git 操作は未実施。修正後のコンパイル・テスト・実機・独立レビューは未確認。
