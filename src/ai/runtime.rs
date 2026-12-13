@@ -941,29 +941,35 @@ impl AiRuntime {
     }
 
     #[cfg(test)]
-    pub(crate) fn insert_cpu_session_for_test(&self, kind: ModelKind, session: Session) {
+    pub(crate) fn insert_session_for_test(
+        &self,
+        kind: ModelKind,
+        providers: SessionExecutionProviders,
+        session: Session,
+    ) {
         Self::require_shared_model(kind).expect("test fixtures must use the correct session owner");
         let mut sessions = self.sessions.lock().unwrap();
         sessions
             .acquire_with(kind, || {
-                Ok::<_, AiError>(ModelSession::new(
-                    session,
-                    SessionExecutionProviders::from_registered_backend(AiBackend::Cpu),
-                ))
+                Ok::<_, AiError>(ModelSession::new(session, providers))
             })
             .unwrap();
         sessions.release(kind);
     }
 
-    /// CPU session supplied by an isolated test's directly loaded vendor ORT.
+    /// CPU runtime supplied by an isolated test's directly loaded vendor ORT.
     /// Reuse the production cache entry construction without touching data_dir,
-    /// DLL extraction, ORT_INIT, or any GPU provider.
+    /// DLL extraction or ORT_INIT. The caller must describe its session's EPs.
     #[cfg(test)]
-    pub(crate) fn cpu_with_session_for_test(kind: ModelKind, session: Session) -> Self {
+    pub(crate) fn cpu_with_session_for_test(
+        kind: ModelKind,
+        providers: SessionExecutionProviders,
+        session: Session,
+    ) -> Self {
         let mut runtime = Self::empty_for_test();
         runtime.backend.requested = AiBackend::Cpu;
         runtime.backend.effective = AiBackend::Cpu;
-        runtime.insert_cpu_session_for_test(kind, session);
+        runtime.insert_session_for_test(kind, providers, session);
         runtime
     }
 
@@ -1188,17 +1194,13 @@ impl AiRuntime {
     pub(crate) fn acquire_model_with_for_test(
         &self,
         kind: ModelKind,
+        providers: SessionExecutionProviders,
         create: impl FnOnce() -> Result<Session, AiError>,
     ) -> Result<ModelLease, AiError> {
-        // These isolated fixtures supply CPU EP sessions, independent of the
-        // runtime's default backend. Record the same per-session fact as loading.
+        // Fixtures register CPU or DirectML independently of the runtime's
+        // default backend. Provider provenance is mandatory at every call site.
         self.acquire_model_with(kind, || {
-            create().map(|session| {
-                ModelSession::new(
-                    session,
-                    SessionExecutionProviders::from_registered_backend(AiBackend::Cpu),
-                )
-            })
+            create().map(|session| ModelSession::new(session, providers))
         })
     }
 

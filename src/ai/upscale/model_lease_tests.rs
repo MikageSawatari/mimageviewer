@@ -2,6 +2,7 @@
 //! Synthetic CPU graphs test ownership, not the real MangaJaNai model scale table.
 //! Each ORT test runs in a separate libtest process to isolate load-dynamic globals.
 use super::*;
+use crate::ai::runtime::SessionExecutionProviders;
 use crate::ai::trt_worker_lifecycle::TrtInferenceRoute;
 use ort::session::Session;
 use std::sync::atomic::AtomicUsize;
@@ -42,7 +43,9 @@ fn acquire(
     kind: ModelKind,
 ) -> ModelLease {
     runtime
-        .acquire_model_with_for_test(kind, || Ok(session(environment, kind.pipeline_scale()?)))
+        .acquire_model_with_for_test(kind, SessionExecutionProviders::WithoutDirectMl, || {
+            Ok(session(environment, kind.pipeline_scale()?))
+        })
         .unwrap()
 }
 
@@ -261,7 +264,11 @@ fn request_releases_lease_on_cancellation_tile_error_and_panic() {
         || Ok(TrtInferenceRoute::direct_ml()),
         |_| {
             runtime
-                .acquire_model_with_for_test(bad_kind, || Ok(session(&environment, 2)))
+                .acquire_model_with_for_test(
+                    bad_kind,
+                    SessionExecutionProviders::WithoutDirectMl,
+                    || Ok(session(&environment, 2)),
+                )
                 .map(Some)
         },
     )
@@ -305,7 +312,7 @@ fn failed_preparation_has_no_pin_and_two_prepared_requests_keep_two_pins() {
         || Ok(TrtInferenceRoute::direct_ml()),
         |_| {
             runtime
-                .acquire_model_with_for_test(X, || {
+                .acquire_model_with_for_test(X, SessionExecutionProviders::WithoutDirectMl, || {
                     Err(AiError::Ort("injected creation failure".into()))
                 })
                 .map(Some)
@@ -323,7 +330,9 @@ fn failed_preparation_has_no_pin_and_two_prepared_requests_keep_two_pins() {
         || Ok(TrtInferenceRoute::direct_ml()),
         |_| {
             runtime
-                .acquire_model_with_for_test(X, || panic!("same model must reuse session"))
+                .acquire_model_with_for_test(X, SessionExecutionProviders::WithoutDirectMl, || {
+                    panic!("same model must reuse session")
+                })
                 .map(Some)
         },
     )
@@ -374,7 +383,7 @@ fn session_callback_blocks_acquisition_and_eviction_until_it_returns() {
     let acquisition = std::thread::spawn(move || {
         started_tx.send(()).unwrap();
         acquisition_runtime
-            .acquire_model_with_for_test(Z, || {
+            .acquire_model_with_for_test(Z, SessionExecutionProviders::WithoutDirectMl, || {
                 created_tx.send(()).unwrap();
                 Ok(replacement)
             })
@@ -436,14 +445,18 @@ fn alternating_color_and_mono_pipeline_requests_create_each_session_once() {
             || Ok(TrtInferenceRoute::direct_ml()),
             |_| {
                 runtime
-                    .acquire_model_with_for_test(kind, || {
-                        if kind == color {
-                            color_creations.fetch_add(1, Ordering::Relaxed);
-                        } else {
-                            mono_creations.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Ok(session(&environment, kind.pipeline_scale()?))
-                    })
+                    .acquire_model_with_for_test(
+                        kind,
+                        SessionExecutionProviders::WithoutDirectMl,
+                        || {
+                            if kind == color {
+                                color_creations.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                mono_creations.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Ok(session(&environment, kind.pipeline_scale()?))
+                        },
+                    )
                     .map(Some)
             },
         )
@@ -607,7 +620,11 @@ fn ordinary_prepared_requests_release_on_success_cancel_error_and_panic() {
             || Ok(TrtInferenceRoute::direct_ml()),
             |_| {
                 bad_runtime
-                    .acquire_model_with_for_test(kind, || Ok(session(&environment, 2)))
+                    .acquire_model_with_for_test(
+                        kind,
+                        SessionExecutionProviders::WithoutDirectMl,
+                        || Ok(session(&environment, 2)),
+                    )
                     .map(Some)
             },
         )

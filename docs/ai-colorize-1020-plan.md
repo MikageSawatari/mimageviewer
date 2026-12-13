@@ -1455,7 +1455,7 @@ headless 回帰を追加した。cargo・製品 exe・commit/branch 操作は未
   `active_backend().effective` はセッション自身の EP と一致しない。DirectML の登録・作成失敗後の CPU fallback と、in-process TensorRT runtime の MangaJaNai (DirectML) が製品にもあるため、テストだけの変更では直さない。
   `ModelSession` が作成成功時の `SessionExecutionProviders` を保持し、同じ session ロックの下で `with_typed_session_and_providers` が推論へ渡す。
   監視に必要な分類は DirectML 登録あり／なしの 2 つだけとし、個々のノードの配置は判定しない。DML の成功した Selected／Default は DirectMl、CPU fallback・強制 CPU・TensorRT/CUDA の作成経路 (CPU fallback を含む) は WithoutDirectMl。
-  キャッシュ再利用は session と同じ分類を保持し、プロセス共通の表示値・直近の登録値は判定に使わない。CPU EP のテスト用取得口も同じ分類を記録する。guard を作るのは分類が DirectMl のときだけ。
+  キャッシュ再利用は session と同じ分類を保持し、プロセス共通の表示値・直近の登録値は判定に使わない。テスト用取得口・差し込み口も分類を必須引数とし、呼び出し側が CPU EP は WithoutDirectMl、DirectML 登録済みは DirectMl を明示する (既定値なし、独立レビュー P3 対応)。guard を作るのは分類が DirectMl のときだけ。
   T51 がローカルへ落ちた直後も、実際に取得した session の分類を読む。Sana の通常／profiled 作成はいずれも `create_without_cpu_fallback` を通り、Selected／Default の DirectML 以外へ落ちる経路は無いため `run_gpu_graph!` は変更しない (補助的な CPU ノードの使用は従来どおり許す)。
 - 推論の RAII guard の作成／Drop が同じ Mutex の件数を増減し、生存の印もその Mutex で保護する。
   0→1 で生存していない場合だけ 1 本起動。正常終了・エラー・取消・panic のいずれでも Drop で戻す。

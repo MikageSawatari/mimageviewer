@@ -3,6 +3,7 @@
 //! load-dynamic globals in a libtest child, following runtime::tests.
 use super::*;
 use crate::ai::AiBackend;
+use crate::ai::runtime::SessionExecutionProviders;
 use ort::session::Session;
 use ort::value::{TensorElementType, ValueType};
 use std::borrow::Cow;
@@ -117,7 +118,11 @@ fn synthetic_resize_cpu_tensor_processing() {
         } else {
             ModelKind::UpscaleMangaJaNai4x1200p
         };
-        let runtime = AiRuntime::cpu_with_session_for_test(kind, session);
+        let runtime = AiRuntime::cpu_with_session_for_test(
+            kind,
+            SessionExecutionProviders::WithoutDirectMl,
+            session,
+        );
         let mut route = runtime
             .trt_route_or_begin(kind, None, &AtomicBool::new(false))
             .unwrap();
@@ -225,10 +230,15 @@ fn assert_real_model_scale(
         .commit_from_file(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     // Reuse the production metadata owner and tensor conversion on the real graph.
-    let runtime = AiRuntime::cpu_with_session_for_test(kind, session);
+    let runtime = AiRuntime::cpu_with_session_for_test(
+        kind,
+        SessionExecutionProviders::WithoutDirectMl,
+        session,
+    );
     assert_eq!(runtime.active_backend().effective, AiBackend::Cpu);
     runtime
-        .with_typed_session(kind, |session, element_type| {
+        .with_typed_session_and_providers(kind, |session, element_type, providers| {
+            assert_eq!(providers, SessionExecutionProviders::WithoutDirectMl);
             let input = ndarray::Array4::from_elem((1, 3, input_size, input_size), 0.5_f32);
             let tensor = tile_input_tensor(input, element_type)?;
             let outputs = session.run(ort::inputs![tensor]).map_err(|error| {
@@ -323,7 +333,11 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
                         .commit_from_file(loaded_path)
                         .unwrap();
                     runtime
-                        .acquire_model_with_for_test(kind, || Ok(session))
+                        .acquire_model_with_for_test(
+                            kind,
+                            SessionExecutionProviders::WithoutDirectMl,
+                            || Ok(session),
+                        )
                         .map(Some)
                 },
             )
