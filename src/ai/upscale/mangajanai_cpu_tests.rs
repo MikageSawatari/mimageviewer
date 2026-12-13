@@ -3,6 +3,7 @@
 //! load-dynamic globals in a libtest child, following runtime::tests.
 use super::*;
 use crate::ai::AiBackend;
+use crate::ai::runtime::SessionExecutionProviders;
 use ort::session::Session;
 use ort::value::{TensorElementType, ValueType};
 use std::borrow::Cow;
@@ -117,7 +118,11 @@ fn synthetic_resize_cpu_tensor_processing() {
         } else {
             ModelKind::UpscaleMangaJaNai4x1200p
         };
-        let runtime = AiRuntime::cpu_with_session_for_test(kind, session);
+        let runtime = AiRuntime::cpu_with_session_for_test(
+            kind,
+            SessionExecutionProviders::WithoutDirectMl,
+            session,
+        );
         let mut route = runtime
             .trt_route_or_begin(kind, None, &AtomicBool::new(false))
             .unwrap();
@@ -244,10 +249,15 @@ fn assert_real_model_scale(
         .commit_from_file(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     // Reuse the production metadata owner and tensor conversion on the real graph.
-    let runtime = AiRuntime::cpu_with_session_for_test(kind, session);
+    let runtime = AiRuntime::cpu_with_session_for_test(
+        kind,
+        SessionExecutionProviders::WithoutDirectMl,
+        session,
+    );
     assert_eq!(runtime.active_backend().effective, AiBackend::Cpu);
     runtime
-        .with_typed_session(kind, |session, element_type| {
+        .with_typed_session_and_providers(kind, |session, element_type, providers| {
+            assert_eq!(providers, SessionExecutionProviders::WithoutDirectMl);
             let input = ndarray::Array4::from_elem((1, 3, input_size, input_size), 0.5_f32);
             let tensor = tile_input_tensor(input, element_type)?;
             let outputs = session.run(ort::inputs![tensor]).map_err(|error| {
@@ -317,37 +327,49 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
         assert!(!runtime.is_loaded(kind));
         let loads = std::sync::atomic::AtomicUsize::new(0);
         fail.store(true, Ordering::Release);
-        let (output, timings) = upscale_with_timings_using(
-            &runtime,
-            prepared,
-            &image::DynamicImage::new_rgb8(9, 7),
-            &cancel,
-            Some(8),
-            None,
-            Some(&|completed, _| {
-                if completed > 0 {
-                    assert_eq!(runtime.model_lease_count_for_test(kind), 1);
-                }
-            }),
-            &|loaded_kind, loaded_path| {
-                assert_eq!(loaded_kind, kind);
-                assert_eq!(loaded_path, path.as_path());
-                assert_eq!(loads.fetch_add(1, Ordering::AcqRel), 0);
-                assert!(!runtime.is_loaded(kind));
-                let session = Session::builder(&environment)
-                    .unwrap()
-                    .with_execution_providers([ort::ep::CPU::default().build().error_on_failure()])
-                    .unwrap()
-                    .with_intra_threads(1)
-                    .unwrap()
-                    .commit_from_file(loaded_path)
-                    .unwrap();
-                runtime
-                    .acquire_model_with_for_test(kind, || Ok(session))
-                    .map(Some)
-            },
-        )
-        .unwrap();
+        let (result, monitor_starts) = super::super::gpu_pressure::with_test_monitor(|| {
+            upscale_with_timings_using(
+                &runtime,
+                prepared,
+                &image::DynamicImage::new_rgb8(9, 7),
+                &cancel,
+                Some(8),
+                None,
+                Some(&|completed, _| {
+                    if completed > 0 {
+                        assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+                    }
+                }),
+                &|loaded_kind, loaded_path| {
+                    assert_eq!(loaded_kind, kind);
+                    assert_eq!(loaded_path, path.as_path());
+                    assert_eq!(loads.fetch_add(1, Ordering::AcqRel), 0);
+                    assert!(!runtime.is_loaded(kind));
+                    let session = Session::builder(&environment)
+                        .unwrap()
+                        .with_execution_providers([ort::ep::CPU::default()
+                            .build()
+                            .error_on_failure()])
+                        .unwrap()
+                        .with_intra_threads(1)
+                        .unwrap()
+                        .commit_from_file(loaded_path)
+                        .unwrap();
+                    runtime
+                        .acquire_model_with_for_test(
+                            kind,
+                            SessionExecutionProviders::WithoutDirectMl,
+                            || Ok(session),
+                        )
+                        .map(Some)
+                },
+            )
+        });
+        let (output, timings) = result.unwrap();
+        assert_eq!(
+            monitor_starts, 0,
+            "T51 CPU fallback must not start DXGI monitoring"
+        );
         assert_eq!(output.image.size, [36, 28]);
         assert_eq!(loads.load(Ordering::Acquire), 1);
         assert_eq!(infer_calls.load(Ordering::Acquire), 1);

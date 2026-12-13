@@ -288,7 +288,17 @@ impl PressureMonitor {
 pub(crate) struct GpuInferenceGuard(Arc<Inner>);
 
 impl GpuInferenceGuard {
+    pub(crate) fn for_session(
+        providers: super::runtime::SessionExecutionProviders,
+    ) -> Option<Self> {
+        (providers == super::runtime::SessionExecutionProviders::DirectMl).then(Self::new)
+    }
+
     pub(crate) fn new() -> Self {
+        #[cfg(test)]
+        if let Some(monitor) = MONITOR_OVERRIDE.with(|slot| slot.borrow().clone()) {
+            return monitor.acquire();
+        }
         global().acquire()
     }
 }
@@ -445,8 +455,50 @@ fn read_sample(inner: &Inner, failed: &mut bool) -> Option<Sample> {
 
 #[cfg(test)]
 thread_local! {
+    static MONITOR_OVERRIDE: std::cell::RefCell<Option<PressureMonitor>> = const { std::cell::RefCell::new(None) };
     static PRESSURE_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static NOTICE_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Isolate inference tests from DXGI while observing actual monitor starts.
+/// Tile inference runs on the caller; only blending uses a separate thread.
+#[cfg(test)]
+pub(crate) fn with_test_monitor<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    struct Restore(Option<PressureMonitor>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MONITOR_OVERRIDE.with(|slot| {
+                slot.replace(self.0.take());
+            });
+        }
+    }
+    let monitor = PressureMonitor::new(
+        || Ok(Sample::Integrated),
+        Duration::from_millis(10),
+        Duration::from_millis(40),
+        || {},
+    );
+    let _restore = Restore(MONITOR_OVERRIDE.with(|slot| slot.replace(Some(monitor.clone()))));
+    let result = f();
+    let starts = {
+        let state = monitor.0.lock_state();
+        assert_eq!(
+            state.active, 0,
+            "test must return after its inference guards drop"
+        );
+        state.starts
+    };
+    // Keep the fake monitor's workers inside the fixture's lifetime as well.
+    for _ in 0..starts {
+        monitor
+            .0
+            .exit_notifications
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .recv_timeout(Duration::from_secs(3))
+            .expect("fake monitor did not exit");
+    }
+    (result, starts)
 }
 
 #[cfg(test)]
@@ -477,6 +529,27 @@ fn with_test_notice<R>(f: impl FnOnce() -> R) -> R {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn gpu_pressure_session_provider_gates_cpu_tensorrt_and_directml_monitor_start() {
+        for backend in [
+            super::super::AiBackend::Cpu,
+            super::super::AiBackend::TensorRt,
+            super::super::AiBackend::DirectMl,
+        ] {
+            let expected = backend == super::super::AiBackend::DirectMl;
+            let ((), starts) = with_test_monitor(|| {
+                let providers =
+                    super::super::runtime::SessionExecutionProviders::from_registered_backend(
+                        backend,
+                    );
+                let inference = GpuInferenceGuard::for_session(providers);
+                assert_eq!(inference.is_some(), expected);
+                drop(inference);
+            });
+            assert_eq!(starts, usize::from(expected), "{backend:?}");
+        }
+    }
 
     fn memory(local: u64, nonlocal: u64) -> Sample {
         Sample::Memory {
