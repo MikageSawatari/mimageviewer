@@ -2,6 +2,7 @@
 //! Synthetic CPU graphs test ownership, not the real MangaJaNai model scale table.
 //! Each ORT test runs in a separate libtest process to isolate load-dynamic globals.
 use super::*;
+use crate::ai::runtime::SessionExecutionProviders;
 use crate::ai::trt_worker_lifecycle::TrtInferenceRoute;
 use ort::session::Session;
 use std::sync::atomic::AtomicUsize;
@@ -42,7 +43,9 @@ fn acquire(
     kind: ModelKind,
 ) -> ModelLease {
     runtime
-        .acquire_model_with_for_test(kind, || Ok(session(environment, kind.pipeline_scale()?)))
+        .acquire_model_with_for_test(kind, SessionExecutionProviders::WithoutDirectMl, || {
+            Ok(session(environment, kind.pipeline_scale()?))
+        })
         .unwrap()
 }
 
@@ -142,6 +145,42 @@ fn prepared_request_is_pinned_before_inference_and_through_last_tile() {
 }
 
 #[test]
+fn cpu_session_does_not_start_gpu_pressure_monitor_with_directml_or_trt_runtime() {
+    if isolated("cpu_session_does_not_start_gpu_pressure_monitor_with_directml_or_trt_runtime") {
+        return;
+    }
+    let environment = environment();
+    for runtime in [
+        AiRuntime::empty_for_test(),
+        AiRuntime::attached_trt_for_test(),
+    ] {
+        assert_ne!(
+            runtime.active_backend().effective,
+            super::super::AiBackend::Cpu
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let prepared = prepare(&runtime, &environment, X, model_path(&directory));
+        runtime
+            .with_typed_session_and_providers(X, |_, _, providers| {
+                assert_eq!(
+                    providers,
+                    super::super::runtime::SessionExecutionProviders::WithoutDirectMl
+                );
+                Ok(())
+            })
+            .unwrap();
+        let (result, starts) = super::super::gpu_pressure::with_test_monitor(|| {
+            pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None)
+        });
+        let (output, timings) = result.unwrap();
+        assert_eq!(output.image.size, [80, 74]);
+        assert!(!timings.tiles.is_empty());
+        assert_eq!(starts, 0, "actual CPU session must not query DXGI");
+        assert_eq!(runtime.model_lease_count_for_test(X), 0);
+    }
+}
+
+#[test]
 fn another_thread_can_evict_between_tiles_without_removing_request_model() {
     if isolated("another_thread_can_evict_between_tiles_without_removing_request_model") {
         return;
@@ -225,7 +264,11 @@ fn request_releases_lease_on_cancellation_tile_error_and_panic() {
         || Ok(TrtInferenceRoute::direct_ml()),
         |_| {
             runtime
-                .acquire_model_with_for_test(bad_kind, || Ok(session(&environment, 2)))
+                .acquire_model_with_for_test(
+                    bad_kind,
+                    SessionExecutionProviders::WithoutDirectMl,
+                    || Ok(session(&environment, 2)),
+                )
                 .map(Some)
         },
     )
@@ -269,7 +312,7 @@ fn failed_preparation_has_no_pin_and_two_prepared_requests_keep_two_pins() {
         || Ok(TrtInferenceRoute::direct_ml()),
         |_| {
             runtime
-                .acquire_model_with_for_test(X, || {
+                .acquire_model_with_for_test(X, SessionExecutionProviders::WithoutDirectMl, || {
                     Err(AiError::Ort("injected creation failure".into()))
                 })
                 .map(Some)
@@ -287,7 +330,9 @@ fn failed_preparation_has_no_pin_and_two_prepared_requests_keep_two_pins() {
         || Ok(TrtInferenceRoute::direct_ml()),
         |_| {
             runtime
-                .acquire_model_with_for_test(X, || panic!("same model must reuse session"))
+                .acquire_model_with_for_test(X, SessionExecutionProviders::WithoutDirectMl, || {
+                    panic!("same model must reuse session")
+                })
                 .map(Some)
         },
     )
@@ -338,7 +383,7 @@ fn session_callback_blocks_acquisition_and_eviction_until_it_returns() {
     let acquisition = std::thread::spawn(move || {
         started_tx.send(()).unwrap();
         acquisition_runtime
-            .acquire_model_with_for_test(Z, || {
+            .acquire_model_with_for_test(Z, SessionExecutionProviders::WithoutDirectMl, || {
                 created_tx.send(()).unwrap();
                 Ok(replacement)
             })
@@ -400,14 +445,18 @@ fn alternating_color_and_mono_pipeline_requests_create_each_session_once() {
             || Ok(TrtInferenceRoute::direct_ml()),
             |_| {
                 runtime
-                    .acquire_model_with_for_test(kind, || {
-                        if kind == color {
-                            color_creations.fetch_add(1, Ordering::Relaxed);
-                        } else {
-                            mono_creations.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Ok(session(&environment, kind.pipeline_scale()?))
-                    })
+                    .acquire_model_with_for_test(
+                        kind,
+                        SessionExecutionProviders::WithoutDirectMl,
+                        || {
+                            if kind == color {
+                                color_creations.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                mono_creations.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Ok(session(&environment, kind.pipeline_scale()?))
+                        },
+                    )
                     .map(Some)
             },
         )
@@ -571,7 +620,11 @@ fn ordinary_prepared_requests_release_on_success_cancel_error_and_panic() {
             || Ok(TrtInferenceRoute::direct_ml()),
             |_| {
                 bad_runtime
-                    .acquire_model_with_for_test(kind, || Ok(session(&environment, 2)))
+                    .acquire_model_with_for_test(
+                        kind,
+                        SessionExecutionProviders::WithoutDirectMl,
+                        || Ok(session(&environment, 2)),
+                    )
                     .map(Some)
             },
         )

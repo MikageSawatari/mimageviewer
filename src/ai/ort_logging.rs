@@ -119,6 +119,7 @@ mod tests {
 #[cfg(all(test, windows))]
 mod gpu_tests {
     use super::*;
+    use crate::ai::runtime::SessionExecutionProviders;
     use crate::ai::{AiError, ModelKind};
     use std::cell::Cell;
     use std::io::Read;
@@ -163,7 +164,8 @@ mod gpu_tests {
 
     fn run_tile(runtime: &super::super::AiRuntime, kind: ModelKind) {
         runtime
-            .with_session(kind, |session| {
+            .with_typed_session_and_providers(kind, |session, _, providers| {
+                assert_eq!(providers, SessionExecutionProviders::DirectMl);
                 let input = ort::value::Tensor::from_array(ndarray::Array4::from_elem(
                     (1, 3, 32, 32),
                     0.5_f32,
@@ -237,7 +239,7 @@ mod gpu_tests {
         let mut previous = (0, 0);
         report_count(&writer, "environment", &mut previous);
         let lease = runtime
-            .acquire_model_with_for_test(kinds[0], &create)
+            .acquire_model_with_for_test(kinds[0], SessionExecutionProviders::DirectMl, &create)
             .unwrap();
         report_count(&writer, "first-session-created", &mut previous);
         run_tile(&runtime, kinds[0]);
@@ -251,7 +253,9 @@ mod gpu_tests {
 
         for round in 1..=2 {
             for kind in kinds {
-                let lease = runtime.acquire_model_with_for_test(kind, &create).unwrap();
+                let lease = runtime
+                    .acquire_model_with_for_test(kind, SessionExecutionProviders::DirectMl, &create)
+                    .unwrap();
                 report_count(
                     &writer,
                     &format!("round-{round}-{kind:?}-prepared"),

@@ -1451,7 +1451,12 @@ headless 回帰を追加した。cargo・製品 exe・commit/branch 操作は未
 
 - 段 A の注記と独立した `ai::gpu_pressure::PressureMonitor` を追加。表示だけを足し、推論・タイル・モデル解放・先読み・設定・永続データを変えない。
   対象は Sana の各グラフ (準備時の試運転を含む) とアップスケール／ノイズ除去の本体内の `session.run` だけ。
-  テンソル作成・前処理・出力抽出は guard に含めない。実効 backend が CPU の経路、TensorRT の別プロセス、タグ付け・検出・消しゴム・深度などは対象外。
+  テンソル作成・前処理・出力抽出は guard に含めない。見張りは DirectML の推論だけが対象で、CPU と TensorRT (別プロセス・in-process の両方)、タグ付け・検出・消しゴム・深度などは対象外。
+  `active_backend().effective` はセッション自身の EP と一致しない。DirectML の登録・作成失敗後の CPU fallback と、in-process TensorRT runtime の MangaJaNai (DirectML) が製品にもあるため、テストだけの変更では直さない。
+  `ModelSession` が作成成功時の `SessionExecutionProviders` を保持し、同じ session ロックの下で `with_typed_session_and_providers` が推論へ渡す。
+  監視に必要な分類は DirectML 登録あり／なしの 2 つだけとし、個々のノードの配置は判定しない。DML の成功した Selected／Default は DirectMl、CPU fallback・強制 CPU・TensorRT/CUDA の作成経路 (CPU fallback を含む) は WithoutDirectMl。
+  キャッシュ再利用は session と同じ分類を保持し、プロセス共通の表示値・直近の登録値は判定に使わない。テスト用取得口・差し込み口も分類を必須引数とし、呼び出し側が CPU EP は WithoutDirectMl、DirectML 登録済みは DirectMl を明示する (既定値なし、独立レビュー P3 対応)。guard を作るのは分類が DirectMl のときだけ。
+  T51 がローカルへ落ちた直後も、実際に取得した session の分類を読む。Sana の通常／profiled 作成はいずれも `create_without_cpu_fallback` を通り、Selected／Default の DirectML 以外へ落ちる経路は無いため `run_gpu_graph!` は変更しない (補助的な CPU ノードの使用は従来どおり許す)。
 - 推論の RAII guard の作成／Drop が同じ Mutex の件数を増減し、生存の印もその Mutex で保護する。
   0→1 で生存していない場合だけ 1 本起動。正常終了・エラー・取消・panic のいずれでも Drop で戻す。
   件数 1 以上では 1 秒ごと、0 では最後の Drop から 3 秒を Condvar で待ち、再開がなければ判定を外して自分で終わる。UI の join は無い。
@@ -1479,3 +1484,5 @@ headless 回帰を追加した。cargo・製品 exe・commit/branch 操作は未
   独立レビュー P3 対応で、偽標本の panic (Mutex 毒化あり／なし) 後の Disabled・判定解除・guard 作成／Drop・再起動抑止と、再描画 callback の panic 後の判定解除・再試行なしのテストを追加。
   既存の catch_unwind テストと同様にプロセス共通の panic hook は変更しない。製品の hook は `run()` の起動経路で登録され、lib テスト自体の初期化では登録されないことをコードで確認した。
   P2／P3 修正後の cargo build/test・製品起動・commit は未実行。型検査とテスト実行は設計担当へ引き継ぐ。
+  統括が報告した lib 全件 (test-script) で CPU EP の推論テスト 8 件が GPU 監視を起動した問題に対し、CPU の実セッションを使う pipeline で監視起動 0、T51 の CPU fallback 後も起動 0、成功した DML／CPU 作成経路の分類、CPU／TensorRT／DirectML の監視起動数を検査する回帰を追加。監視の差し替えは thread_local の偽標本・起動数で行い、DXGI を呼ばない。テストの GPU group は変更しない。
+  検証: 既存の `model_lease_tests` 12 件と T51 (落ちた 8 件を含む 13 件) と新規 3 件の計 16 件 と、段 B の関連 110 件が成功 (2026-12-14、run-heavy の nextest、test-script)。

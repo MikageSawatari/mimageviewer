@@ -392,6 +392,15 @@ enum Target {
     Cpu,
 }
 
+impl Target {
+    fn session_providers(self) -> super::SessionExecutionProviders {
+        super::SessionExecutionProviders::from_registered_backend(match self {
+            Self::Selected(_) | Self::Default => super::AiBackend::DirectMl,
+            Self::Cpu => super::AiBackend::Cpu,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SessionSettings {
     intra_threads: usize,
@@ -528,7 +537,7 @@ pub(super) fn create_session(
     environment: &Environment,
     path: &Path,
     use_directml: bool,
-) -> Result<Session, AiError> {
+) -> Result<(Session, super::SessionExecutionProviders), AiError> {
     let observed = std::cell::Cell::new(Target::Cpu);
     let result = create_with_fallback(
         use_directml,
@@ -565,7 +574,9 @@ pub(super) fn create_session(
             Target::Cpu => RegistrationRoute::Cpu,
         });
     }
-    result
+    // The successful attempt owns this fact. CPU fallback must not inherit the
+    // runtime's DirectML preference, and another load cannot overwrite it.
+    result.map(|session| (session, observed.get().session_providers()))
 }
 
 /// A separate entry point for models which must never run in a CPU-only
@@ -1088,6 +1099,24 @@ mod tests {
                     .unwrap()
                     .contains(&format!("route={expected:?}"))
             );
+        }
+    }
+
+    #[test]
+    fn pressure_provider_follows_successful_directml_attempt_including_cpu_fallback() {
+        use super::super::SessionExecutionProviders as Providers;
+        for (use_directml, failures, expected) in [
+            (true, vec![], Providers::DirectMl),
+            (true, vec![Target::Selected(2)], Providers::DirectMl),
+            (
+                true,
+                vec![Target::Selected(2), Target::Default],
+                Providers::WithoutDirectMl,
+            ),
+            (false, vec![], Providers::WithoutDirectMl),
+        ] {
+            let (result, _, _, _) = fallback_case(&failures, None, false, use_directml, Some(2));
+            assert_eq!(result.unwrap().session_providers(), expected);
         }
     }
 
