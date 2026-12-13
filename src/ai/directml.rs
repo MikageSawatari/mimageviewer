@@ -71,6 +71,17 @@ fn select_adapter(
 
 static SELECTED_ADAPTER: OnceLock<Result<SelectedAdapter, String>> = OnceLock::new();
 
+/// Worker-only lookup. Shares inference's selection, without changing display state.
+pub(crate) fn selected_adapter_for_pressure() -> Option<((u32, i32), u64)> {
+    let selected = cached_adapter(&SELECTED_ADAPTER, enumerate_and_select)
+        .as_ref()
+        .ok()?;
+    Some((
+        (selected.luid.low, selected.luid.high),
+        selected.dedicated_bytes,
+    ))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdapterKind {
     Discrete,
