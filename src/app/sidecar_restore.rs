@@ -365,7 +365,8 @@ impl SidecarLoadContinuation {
             }
             Some(
                 super::MainListAfterHydration::DirectMedia { .. }
-                | super::MainListAfterHydration::RequiredFullscreen { .. },
+                | super::MainListAfterHydration::RequiredFullscreen { .. }
+                | super::MainListAfterHydration::DeferredReopen { .. },
             ) => true,
             _ => false,
         }
@@ -924,7 +925,22 @@ impl SidecarRestoreState {
         self.common.target_context == owner
             && matches!(&self.common.continuation, ContinuationOwner::Live(continuation)
                 if matches!(continuation.navigation_after_hydration,
-                    Some(super::MainListAfterHydration::Dfs { .. })))
+                    Some(super::MainListAfterHydration::Dfs { .. }
+                        | super::MainListAfterHydration::DeferredReopen { .. })))
+    }
+
+    #[cfg(test)]
+    pub(super) fn deferred_reopen_for_test(&self) -> Option<&super::DeferredFsReopen> {
+        match &self.common.continuation {
+            ContinuationOwner::Live(continuation) => match &continuation.navigation_after_hydration
+            {
+                Some(super::MainListAfterHydration::DeferredReopen { deferred, .. }) => {
+                    Some(deferred)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     #[cfg(test)]
@@ -957,8 +973,10 @@ impl SidecarRestoreState {
         action: super::MainListAfterHydration,
     ) -> Result<(), super::MainListAfterHydration> {
         if let ContinuationOwner::Live(continuation) = &mut self.common.continuation {
-            if matches!(&action, super::MainListAfterHydration::Dfs { continuation, .. }
+            if (matches!(&action, super::MainListAfterHydration::Dfs { continuation, .. }
                 if continuation.mode.book_position().is_some_and(super::BookOpenPosition::is_last))
+                || matches!(&action, super::MainListAfterHydration::DeferredReopen { deferred, .. }
+                    if deferred.position.is_last()))
                 && matches!(
                     continuation.first_display_action,
                     FirstDisplayAction::AutoFullscreenFolder | FirstDisplayAction::ArchiveBook(_)
@@ -6124,15 +6142,100 @@ mod tests {
     }
 
     #[test]
+    fn section1067_deferred_reopen_hydration_rejection_returns_complete_request() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("deferred-reopen-contract");
+        app.current_folder = Some(folder.clone());
+        app.items = vec![GridItem::Image(folder.join("page.jpg"))];
+        let _rx = app.activate_live_sidecar_restore_for_test(folder.clone());
+        app.set_live_sidecar_first_display_for_test(
+            FirstDisplayAction::None,
+            Some(MainListAfterHydration::RequiredFullscreen {
+                target: crate::snapshot::SnapshotTarget::Fs(folder.join("page.jpg")),
+                history_trigger: HistoryTrigger::AutoAdvance,
+                viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+            }),
+        );
+        let deferred = super::super::DeferredFsReopen {
+            viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+            history_trigger: HistoryTrigger::UserChosen,
+            resume_slideshow: true,
+            target: DeferredFsTarget::CollectionNavigation(
+                super::super::CollectionArchiveNavigationContinuation {
+                    steps: 2,
+                    fullscreen: true,
+                    resume_slideshow: true,
+                    native_toast: true,
+                },
+            ),
+            position: super::super::BookOpenPosition::Last,
+            from_explicit_open: false,
+            preserve_after_password_prompt: false,
+        };
+        // Live replaces its prior action, matching the existing DFS contract.
+        assert!(
+            app.defer_book_landing_after_hydration(
+                &deferred.position,
+                MainListAfterHydration::DeferredReopen {
+                    deferred: deferred.clone(),
+                    ctx: egui::Context::default(),
+                },
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            app.sidecar_restore
+                .as_ref()
+                .unwrap()
+                .deferred_reopen_for_test(),
+            Some(&deferred)
+        );
+        app.sidecar_restore
+            .as_mut()
+            .unwrap()
+            .common
+            .discard_target();
+        // A discarded/index-only owner has no live list tail. The helper returns
+        // the whole action to the caller's existing immediate completion path.
+        let result = app.defer_book_landing_after_hydration(
+            &deferred.position,
+            MainListAfterHydration::DeferredReopen {
+                deferred: deferred.clone(),
+                ctx: egui::Context::default(),
+            },
+        );
+        let Err(MainListAfterHydration::DeferredReopen {
+            deferred: returned, ..
+        }) = result
+        else {
+            panic!("unaccepted action must be returned unchanged");
+        };
+        assert_eq!(returned, deferred);
+    }
+
+    #[test]
     fn navigation_fullscreen_hydration_wait_requires_live_exact_continuation() {
-        for required in [false, true] {
+        for kind in ["dfs", "required", "deferred"] {
             let mut app = crate::app::setup_app_for_test();
             let folder = app.tmp.path().join("navigation-book");
             app.current_folder = Some(folder.clone());
             app.items = vec![GridItem::Image(folder.join("page.jpg"))];
             let _rx = app.activate_live_sidecar_restore_for_test(folder.clone());
             assert!(!app.sidecar_restore_navigation_fullscreen_wait_active());
-            let action = if required {
+            let action = if kind == "deferred" {
+                MainListAfterHydration::DeferredReopen {
+                    deferred: super::super::DeferredFsReopen {
+                        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+                        history_trigger: HistoryTrigger::UserChosen,
+                        resume_slideshow: false,
+                        target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
+                        position: true.into(),
+                        from_explicit_open: false,
+                        preserve_after_password_prompt: false,
+                    },
+                    ctx: egui::Context::default(),
+                }
+            } else if kind == "required" {
                 MainListAfterHydration::RequiredFullscreen {
                     viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                     target: crate::snapshot::SnapshotTarget::Fs(folder.join("page.jpg")),
@@ -6191,7 +6294,7 @@ mod tests {
             cancel.store(true, Ordering::Relaxed);
             assert!(!app.fs_nav_deferred_reopen_wait_active());
             cancel.store(false, Ordering::Relaxed);
-            if !required {
+            if kind == "dfs" {
                 let ContinuationOwner::Live(continuation) =
                     &mut app.sidecar_restore.as_mut().unwrap().common.continuation
                 else {

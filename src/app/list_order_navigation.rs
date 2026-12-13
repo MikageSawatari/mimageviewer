@@ -34,6 +34,8 @@ pub(crate) enum FavsearchNavAdmission {
     Descend,
     Back,
     Sibling,
+    /// Fullscreen DFS crossed a result boundary: clear, then the ordinary push.
+    ResultSibling,
 }
 
 /// Search-stack effects belong to the accepted navigation, across classification,

@@ -104,6 +104,20 @@ impl Drop for EpubConvertState {
 
 #[cfg(test)]
 impl EpubConvertState {
+    pub(crate) fn fake_inspected_sender_for_test(&mut self) -> impl FnOnce() + use<> {
+        let (tx, rx) = mpsc::channel();
+        self.rx = rx;
+        self.phase = EpubConvertPhase::Scanning;
+        move || {
+            let _ = tx.send(EpubConvertMsg::InspectDone(Ok(EpubInspectSummary {
+                layout: "reflow".into(),
+                direction: "ltr".into(),
+                spine_count: 1,
+                sibling_pdf_exists: false,
+            })));
+        }
+    }
+
     pub(crate) fn fake_published_sender_for_test(&mut self) -> impl FnOnce() + use<> {
         let (tx, rx) = mpsc::channel();
         self.rx = rx;
