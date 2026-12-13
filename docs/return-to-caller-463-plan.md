@@ -1,6 +1,6 @@
 # §1.463 外部アプリから開いた閲覧を閉じたら、一覧を前に出さず元のアプリへ戻る — 設計
 
-状態: **設計の第 7 版 (2026-12-14)。独立レビュー第 1 回〜第 6 回 REVISE を反映、再レビュー待ち。2026-12-14 朝、利用者は §16 の代案ではなく今の案 (閉じたらメインも戻す) を採った (統括経由)。§14 の Q1〜Q8 を推奨どおりでよいかは確認中**。v6.3 向け。
+状態: **設計の第 7 版 (2026-12-14)。独立レビュー第 1 回〜第 6 回 REVISE を反映、再レビュー待ち。2026-12-14 朝、利用者は §16 の代案ではなく今の案 (閉じたらメインも戻す) を採った (統括経由)。§14 は Q5 を除いて推奨どおりに決まった。Q5 (動画・音声) は未決**。v6.3 向け。
 担当: 設計 ClaudeCode Opus 5.5 / high。実装 Codex GPT-6.1 Sol / high。独立レビュー GPT-6.1 Sol / xhigh (実装者と別)。
 作業ブランチ: `feat/return-to-caller-463` (worktree `G:\home\mimageviewer-return463`、ローカル `master` の `a4f32e914` から)。
 関係する文書: [browser-to-miv-plan.md](browser-to-miv-plan.md) (ブラウザ連携の設計、§9・§13)、[browser-to-miv-impl-plan.md](browser-to-miv-impl-plan.md) (実装の段階 2〜5)、[detached-rework-plan.md](detached-rework-plan.md) §2・§11、[next-release-backlog.md](next-release-backlog.md) §1.463。
@@ -334,7 +334,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 - `src/app/native_video.rs`・`src/app/close_return.rs`・`src/app.rs` の `handle_fullscreen_close_request_immediate` (89524 付近): native の動画の閉じるイベント・Esc から、閉じる値を返し、native のイベント処理と投影の外側まで運ぶ接続 (§5.3)。
 - `src/ui_dialogs/archive_convert.rs`・`src/ui_dialogs/epub_convert.rs`・`src/app/smart_folder.rs`・`src/app/collection_navigation.rs` (と `src/app.rs` の PDF のパスワードの入口): 確認を出す時点の前面化 (§5.5 の表)。所有 context の判定は `src/app/viewer_context_registry.rs` の既存の owner を読む。
 - `src/tray_integration.rs`・`src/window_activation.rs`・`src/tray.rs`: 既存の退避と、アクティブにしない最小化の呼び口。
-- 文書: マニュアル (`htdocs/mimageviewer/manual/browser-integration.html` の近く、または `external-tools.html` に「ほかのアプリから mIV で開く」の節。§13.1)、`docs/spec.md` の起動の節、`docs/keymap-spec.md` (F12 の拒否の文言)、`docs/browser-to-miv-plan.md` (一般化の注記)、この文書、`detached-rework-plan.md` §11、バックログ。
+- 文書: マニュアル (`htdocs/mimageviewer/manual/browser-integration.html` の近く、または `external-tools.html` に「ほかのアプリから mIV で開く」の節。§13.1)、`docs/spec.md` の起動の節、`docs/keymap-spec.md` (F12 の拒否の文言)、`docs/browser-to-miv-plan.md` (一般化の注記)、`htdocs/mimageviewer/manual/browser-integration.html` (閉じたら元の状態へ戻るに改める。Q6)、`CHANGELOG.md` (ブラウザ連携の窓の閉じた後の変更を明記。Q6)、この文書、`detached-rework-plan.md` §11、バックログ。
 
 段階: CLI・wire・表示先・閉じ方 (A) と、本・フォルダ・確認 (B) に分ける。A で単体の画像が通り、B で本を足す。各段に独立レビュー。**A は内部の検証の区切りで、公開は A と B がそろってから** (独立レビュー第 3 回 P2-5。A だけでは、同じ `--view` が書庫などで部分的にしか効かない)。A と B の間に段階専用の製品の分岐は作らない。
 
@@ -346,7 +346,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 
 ## 14. 利用者に決めてもらう点
 
-2026-12-14 朝、案は今の案に決まった (§16)。次の Q1〜Q8 を推奨どおりでよいかは、統括が利用者に確認中。
+2026-12-14 朝、案は今の案に決まった (§16)。答え (統括経由): **Q1〜Q4・Q6・Q7・Q8 は推奨どおり**。Q6 はリリース済みの挙動の変更なので、マニュアルと更新履歴に書く (§13)。**Q5 は費用を見てから決める** (見積もりは統括へ送付済み。動画・音声を含めると §5.3 の振り分け 2 か所・動画の窓から静止画への窓の入れ替えでの引き継ぎ・音声モードの経路が増える。§6 の形は変わらず、§6.3 の 2 に値を変える場所が 1 つ増える)。
 
 | # | 点 | 推奨 |
 |---|---|---|
