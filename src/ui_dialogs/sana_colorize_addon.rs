@@ -396,8 +396,11 @@ fn draw_dialog(
                     Phase::Checking => { ui.label("モデルを確認中..."); },
                     Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
                     Phase::Confirm { bytes } => {
+                        #[cfg(not(test))]
+                        crate::ai::runtime::directml::request_adapter_display(ctx);
                         ui.label("漫画向けの AI 着色モデル Sana を追加します。");
                         draw_mode_guide(ui, mode);
+                        crate::ui_sana_colorize::draw_gpu_memory_note(ui);
                         ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9));
                         crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::SanaColorize);
                         draw_credits(ui);
@@ -457,6 +460,7 @@ pub(super) fn draw_preferences(
         }
         ui.label(egui::RichText::new(DIALOG_TITLE).strong());
         draw_mode_guide(ui, mode);
+        crate::ui_sana_colorize::draw_gpu_memory_note(ui);
         ui.label(&view.status);
         if let Some(bytes) = view.size {
             ui.label(format!("モデルの大きさ: {:.2} GB", bytes as f64 / 1e9));
@@ -509,6 +513,68 @@ mod tests {
             Path::new(FIXTURE_ROOT),
             AiFeatureMode::Light,
         )
+    }
+
+    #[test]
+    fn ai_colorize_gpu_memory_note_in_preferences_and_download_follows_adapter_display() {
+        use crate::ai::runtime::directml::{
+            AdapterDisplay, AdapterDisplayState, AdapterKind, directml_adapter_display,
+            with_test_adapter_display,
+        };
+        use egui_kittest::kittest::Queryable;
+
+        let ready = |dedicated_mib: u64| {
+            AdapterDisplayState::Ready(AdapterDisplay {
+                name: "test GPU".into(),
+                device_id: 0,
+                dedicated_bytes: dedicated_mib * 1024 * 1024,
+                shared_bytes: 0,
+                kind: AdapterKind::Discrete,
+            })
+        };
+        let note = "この GPU の専用メモリは 8.0 GB で、AI 着色の目安（約 10 GB）より少ないため、1 ページに時間がかかることがあります。";
+        let before = directml_adapter_display();
+        for (state, should_show) in [
+            (AdapterDisplayState::Checking, false),
+            (AdapterDisplayState::Unavailable, false),
+            (ready(0), false),
+            (ready(8192), true),
+            (ready(10240), false),
+        ] {
+            with_test_adapter_display(state, || {
+                for preferences in [false, true] {
+                    let mut harness = crate::test_ui::builder()
+                        .with_context_setup(crate::ui_fonts::configure_fonts)
+                        .with_size(egui::vec2(1093.0, 900.0))
+                        .build_ui(|ui| {
+                            if preferences {
+                                assert_eq!(
+                                    draw_preferences(
+                                        ui,
+                                        &PreferencesView::default(),
+                                        AiFeatureMode::Light
+                                    ),
+                                    (false, false, false)
+                                );
+                            } else {
+                                assert!(matches!(
+                                    draw_ai_colorize_download_fixture(
+                                        ui.ctx(),
+                                        &Phase::Confirm {
+                                            bytes: FIXTURE_BYTES
+                                        },
+                                    ),
+                                    Action::None
+                                ));
+                            }
+                        });
+                    harness.run();
+                    assert_eq!(harness.query_by_label(note).is_some(), should_show);
+                    harness.get_by_label("ダウンロード");
+                }
+            });
+            assert_eq!(directml_adapter_display(), before);
+        }
     }
 
     #[test]
@@ -666,6 +732,10 @@ mod tests {
 
         #[test]
         fn ai_colorize_download_snapshot_small_light() {
+            assert_eq!(
+                crate::ai::runtime::directml::directml_adapter_display(),
+                crate::ai::runtime::directml::AdapterDisplayState::Checking
+            );
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(|ctx| {
                     crate::ui_fonts::configure_fonts(ctx);
@@ -692,6 +762,10 @@ mod tests {
 
         #[test]
         fn ai_colorize_preferences_snapshot_dark() {
+            assert_eq!(
+                crate::ai::runtime::directml::directml_adapter_display(),
+                crate::ai::runtime::directml::AdapterDisplayState::Checking
+            );
             let view = PreferencesView {
                 status: "導入済みです".into(),
                 size: Some(FIXTURE_BYTES),

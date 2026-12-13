@@ -573,7 +573,7 @@ enum EntryAiColorize {
 ## 9. 公開文書・設計文書
 
 - マニュアル `manual/adjustment.html` のカラー化の節に「AI 着色」(方式・混ぜ具合・5 項目・白黒で見せてから色が付くこと・必要な VRAM の目安
-  (約 8GB 以上。測った条件を書く)・DirectML の GPU が必要・高画質モードだけ・リモートでは使えない)。「色は AI が推定したもので、作品の
+  (表示などの分を含め専用メモリ約 10GB 以上。増加量約 7.7GB と測った条件は残す。§1.1058 段 A)・DirectML の GPU が必要・高画質モードだけ・リモートでは使えない)。「色は AI が推定したもので、作品の
   正しい配色ではない」と処理内容で書く。`settings.html` に追加モデルの節とデータフォルダの表の行。
 - 製品ページ `index.html`: カラー化のカード (150 字以内、`check_site_cards.py`)・追加モデルのライセンスの節。
 - `privacy.html`: 「端末内に保存されるデータ」に `addons\sana-colorize\` と `cache\ai-colorize\` (着色結果の保存、上限 1GiB)。
@@ -1429,3 +1429,20 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 連結読みの非アンカーが完成済み注釈等を再利用するときも、既存のキャッシュ走査で表示単位の未通知 Failed を観測する。producer の開始・昇格条件は変えない。
 先読み後の表示・表示中の遷移・final effect の採用時の表示内外と起動元の組合せ・初期 Failed と snapshot・表示条件・連結読みの非アンカー・context 独立性の
 headless 回帰を追加した。cargo・製品 exe・commit/branch 操作は未実行、コンパイルとテストは共有 runner へ引き継ぐ。
+
+## §1.1058 段 A: 開始前の GPU メモリの目安の注記 (2026-12-13)
+
+- 段 A は段 B (実行中の検出) に依存しない。
+- `ai::model_footprint::ai_colorize_gpu_memory_note` は既存の非同期表示値 `AdapterDisplayState` だけを読み、
+  `Ready` かつ `0 < dedicated_bytes < しきい値` のときだけ文言を返す。`Checking`・`Unavailable`・0 では出さず、GPU の種類は問わない。
+- しきい値は同じ表の `FootprintKey::SanaColorize.gpu_memory_mib.max` に余裕 2048 MiB を足した値 (現在約 9.7 GB、表示は四捨五入して約 10 GB)。
+  モデルの増加量は RTX 4090 の計測、余裕は表示や他用途の分。サブ PC2 担当の記録 (RTX 3080 Laptop 16 GB、着色のみの最大 9079 MiB) も根拠とする。
+  8 GB 級には出し、10240 MiB 以上や 12 GB 級には出さない。8 GB 実機での遅さは未確認。
+- 補正パネルは既存の `draw_availability` の呼び出し条件を維持し、AI 方式では利用可能 (`Ready`) でも出す。
+  LUT 方式では従来と同じく AI を選べない場合だけ。環境設定のモデルページ・取得確認は `draw_mode_guide` の直後に出す。
+  周囲の補足文と同じ `.weak()` を使い、モード制限の警告色より目立たせない。
+  環境設定は `page_sana_colorize_addon` で `state.directml_display_starter` (DirectML の表示値だけ。vendor・ASR の検出は起こさない) を呼び、モデルページを直接開いた場合も非同期の表示値取得を要求する。
+  テストの既定の starter は no-op とし、GPU へ問い合わせない。取得確認は既存の非同期 `request_adapter_display` を要求し、テストでは要求しない。
+- D9 に従う表示だけの変更。推論・設定・取得手順・永続データ・detached の経路は変えない。
+  表示済みの印やトーストを持つ案を避け、毎フレーム表示値から導出するため、追加の状態や組み合わせを作らない。
+- 公開文書の目安は表示などの分を含め専用メモリ約 10 GB とし、モデルの計測の増加量約 7.7 GB は区別して記載する。
