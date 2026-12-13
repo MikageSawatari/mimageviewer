@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use super::runtime::directml::{self, AdapterDisplayState, AdapterKind};
 use crate::gpu_info::DxgiVideoMemorySnapshot;
 
-const PRESSURE_NOTICE: &str = "GPU メモリが足りず、AI 処理が遅くなっています。ほかのアプリを閉じるか、同時に使う AI 処理を減らすと速くなることがあります";
+// Feedback toasts are drawn at 18 pt without wrapping; keep this short enough to
+// fit a narrow window (test below). The advice lives in the manual.
+const PRESSURE_NOTICE: &str = "GPU メモリが足りず、AI 処理が遅くなっています";
 const INTERVAL: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_secs(3);
 static MONITOR: OnceLock<PressureMonitor> = OnceLock::new();
@@ -777,6 +779,26 @@ mod tests {
         drop(resumed);
         wait_exits(&monitor, 1);
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
+    }
+
+    #[test]
+    fn gpu_pressure_notice_fits_a_narrow_window_without_wrapping() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut width = 0.0;
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let galley = ui.painter().layout_no_wrap(
+                    PRESSURE_NOTICE.to_owned(),
+                    egui::FontId::proportional(18.0),
+                    egui::Color32::WHITE,
+                );
+                width = galley.size().x;
+            })
+            .drop_without_applying_deltas();
+        }
+        // Same font and 16 pt side padding as the feedback toast drawer.
+        assert!(width > 0.0 && width + 32.0 <= 640.0, "{width}");
     }
 
     #[test]
