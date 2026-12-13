@@ -42,7 +42,7 @@
 
 ### 1.1080 検索の結果から本・フォルダへ入った後の移動と絞り込みを、Ctrl+S・Ctrl+F・Ctrl+G・Ctrl+T でそろえる — §1.1053 の取り込みの調査から (2026-12-13)
 
-- 状態: **設計中 (設計書 [search-virtual-folder-plan.md](search-virtual-folder-plan.md) の第 2 版、独立レビュー 1 回目は Codex・agy とも REJECT で反映済み、再レビュー待ち)、収録版・時期未定**。利用者が起票を依頼 (2026-12-13)。v6.2 には入れない。★などの絞り込みの自動解除を含めた、検索・絞り込みの仕様の全体の整理と一緒に扱う。
+- 状態: **設計中 (設計書 [search-virtual-folder-plan.md](search-virtual-folder-plan.md) の第 3 版、独立レビュー 2 回目 [Codex REJECT・agy ACCEPT_WITH_CHANGES] を反映済み、3 回目のレビュー待ち)、収録版・時期未定**。利用者が起票を依頼 (2026-12-13)。v6.2 には入れない。★などの絞り込みの自動解除を含めた、検索・絞り込みの仕様の全体の整理と一緒に扱う。
 - 発端: §1.1053 (「移動: 続きから」が効かない移動) を master へ合わせる作業で、Ctrl+G の結果の中の Ctrl+↑↓ が共通の着地を通らず、「続きから」でも先頭のヒットに着くことが分かった (v6.0.0 から。§1.1053 の担当と Sol のコード読み)。
 - 現状 (統括が頼んだ調査役のコード読みと文書の確認。実機・テストでは確かめていない):
   - どの検索でも、本 (ZIP・PDF) の中に検索の条件は持ち込まない。アイテム索引は ZIP の中のエントリを索引せず、結果の行は本そのもの。本は `load_zip_as_folder` / `load_pdf_as_folder` で全ページを開く (`src/global_search_ui.rs` 4491〜4494、[search-architecture.md](search-architecture.md))。
