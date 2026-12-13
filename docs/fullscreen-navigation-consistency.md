@@ -68,7 +68,7 @@ mainの一覧・可視順・選択・scroll・surface・bookmark状態・navigat
 | Ctrl+G DrilledInto 中の Ctrl+↑↓ | `global_search_ctrl_nav_fullscreen` で検索結果スコープ内を移動し、先頭 / 末尾で `SearchEnd` を表示。移動先は方向・「履歴と復元」の「移動」の値に関わらず先頭 image-like (`open_fullscreen_from_fs_navigation` で直接開き、§1.1053 の共通着地を通らない。2026-12-13 時点で未対応) |
 | スマートフォルダ scoped drill 中の Ctrl+↑↓ | `FolderNavMode::SmartFolder { fullscreen: true }`。entry scope 内または前後 entryへ移動し、方向に関わらず先頭 image-likeへ着地。移動先が ZIP / PDF なら Ctrl+↑↓ と同じく「移動」の値に従い、hydration 中は fence の採用後に保存位置を読む (§1.1053) |
 
-注意: 以前の docs には「Ctrl+↑ は前フォルダの末尾画像へ」と書かれていたが、現在の実装は「方向に関わらず移動先の先頭」。
+注意: 以前の docs には「Ctrl+↑ は前フォルダの末尾画像へ」と書かれていたが、現在の実装は「方向に関わらず、通常の画像フォルダは移動先の先頭」。ZIP / PDF / 変換アーカイブ (本) は方向に関わらず「履歴と復元」の「移動」の値 (既定は先頭から、「続きから」なら保存位置) に従う (§1.1053)。
 
 一覧順移動は、worker 完了後の動画・音声の表示待ちを含め、準備が終わるまで Ctrl+↑↓・
 Ctrl+PageUp/PageDown・一覧順移動の追加押下を拒否する。受付方針は既存の表示待ち owner が保持する。
