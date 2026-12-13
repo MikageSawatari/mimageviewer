@@ -1077,6 +1077,142 @@ Ignore は B.epub を飛ばして C.pdf へ着地するため従来入口への�
 
 r3 は cargo (fmt 含む)・ビルド・テスト・実機未実施、git の書き込み・vendor 変更・exe 起動なし。
 
+## §1.1064 A 独立 detached の EPUB 物理移動の成功経路（2026-12-13）
+
+状態: **A をブランチ `fix/book-nav-1064` で実装。コンパイル・回帰テスト・実機・独立実装レビューは未確認**。
+ビルドとテストは設計担当が共有 runner で行う。実装担当は cargo（fmt を含む）、製品起動、
+commit / stash / reset / checkout、vendor 変更を行わない。変更した Rust ファイルだけは cargo を介さない
+rustfmt（skip_children=true）で整形した。これは実行時の成功記録ではない。
+
+### 経路・根本原因・所有の引き渡し
+
+独立物理 context の `spawn_folder_nav` → DFS の `FolderNavSourceKind` →
+`apply_folder_nav_result` → `load_folder_nav_target_with_search_origin` の Detached /
+Folder | NativeZipPdf が対象。境界送り、Ctrl+↑↓、前後のフォルダ、SlideshowNext がこの入口を共有する。
+§1.1062 r3 の EPUB 特例だけが種類証明を捨てて未分類入口へ戻し、`Classifying` を返す。
+全画面側はその分類要求へ継続を渡さず lock を解放するため、後の通常列挙には全画面の再開意図がない。
+分類・列挙自体は生存要求になるが、最後の keep-alive cleanup で窓が閉じる、というのがコード上の経路である。
+
+この特例を削除し、EPUB も PDF / ZIP と同じ分類済み入口へ渡す。
+種類の優先順位は **pre_scan → 採用済み Directory → DFS の肯定的な種類証明** のまま。
+拡張子から File を推測せず、`.epub` / `.EPUB` 名の実ディレクトリも Directory のまま扱う。
+main / 連動 F12 の physical-history、EPUB の論理パス、方向取得、Ask / Convert / Ignore の規則は変更しない。
+
+成功時の所有は既存の連鎖を使う。
+
+```text
+DFS File 証明 → 分類済みロード → PDF 列挙 + fs_nav_after_pdf_enumerate
+  ├─ 変換済み → 列挙採用・hydration → 同じ window / context の全画面
+  └─ NotConverted → epub_convert.deferred_fullscreen → Ask / Convert
+       → 変換成功 → fs_nav_after_pdf_enumerate → 再列挙・hydration → 同じ全画面
+```
+
+予約を保持する間は既存の lock / holdover / keep-alive 照会を使い、表示完了がその所有を終える。
+Ask 取消・変換取消は `finish_epub_convert`、true close は
+`finish_fullscreen_navigation_for_true_close` / `retire_viewer_reopen_requests` に任せる。
+新しい分類継続・pending・detached フラグ・延命条件・rollback は足さない。
+簡素化として不要な非同期分類そのものを除き、既存の変換 modal を再利用する。
+まれな I/O 失敗には既存の通知・終了を使い、回復機構は追加しない。
+
+### §1.1062 r3 テストの更新を認めた理由（設計担当の判断、統括が承認）
+
+`app::tests::source_kind_open_418::section1062_detached_epub_landing_keeps_original_source_classification`
+は、r2 で File 証明を渡した際の 2 件の失敗を受け、EPUB を従来入口へ残す暫定の特例を固定するために追加された。
+固定していたのは途中の `Classifying` / 分類予約 / 列挙未開始で、その先の利用者に見える結果は
+§1.1064 の不具合（独立窓が閉じる）そのもの。守るべき出荷済み機能ではない。
+A は統括が割り当てたこの不具合の修正であり、Ask の確認・Convert・右開きの扱いは既存 EPUB owner の連鎖で残る。
+実装担当はこの衝突を編集前に報告して停止し、設計担当による期待値更新の許可を受けて再開した。
+同じ入力の `book.epub` / `book.EPUB` × Ask / Convert × 方向追従 OFF / ON は維持し、
+下記 `section1064_detached_epub_landing_uses_dfs_file_proof` に改名して列挙 owner への引き渡しを要求する。
+Ignore、確認の描画先、main / 連動 F12 など、ほかの出荷済み挙動の期待値は変更しない。
+
+旧 cached テスト失敗については、§1.1067 後の scoped pin 優先のテスト入口が成立条件になる。
+旧 uncached fixture は NotConverted 注入前に scoped な読取先が無く、同じ入口を保証していなかった。
+今回の fixture は初めに pin と生成 PDF 用 pool を用意し、実列挙 job の結果として NotConverted を返す。
+本番の成功を再実行で確認した説明ではなく、旧 fixture の不足を除くための設計上の整理である。
+
+### 追加・更新した回帰テスト（全名、未実行）
+
+- 更新・改名: `app::tests::source_kind_open_418::section1064_detached_epub_landing_uses_dfs_file_proof`
+- 追加: `app::tests::source_kind_open_418::section1064_detached_epub_named_directory_keeps_directory_proof`
+- 追加: `app::tests::manual_nav_wrap::rar_boundary_tests::epub_navigation_1064::section1064_detached_epub_cached_lands_in_same_window`
+- 追加: `app::tests::manual_nav_wrap::rar_boundary_tests::epub_navigation_1064::section1064_detached_epub_ask_convert_lands_in_same_window`
+- 追加: `app::tests::manual_nav_wrap::rar_boundary_tests::epub_navigation_1064::section1064_detached_epub_direction_and_saved_spread_survive_landing`
+- 追加: `app::tests::manual_nav_wrap::rar_boundary_tests::epub_navigation_1064::section1064_detached_epub_cancel_releases_only_its_context`
+- 追加: `app::tests::manual_nav_wrap::rar_boundary_tests::epub_navigation_1064::section1064_detached_epub_true_close_rejects_late_completions`
+
+handler fixture は main とは別の独立物理 context で A の先頭から実 wheel で最後の表示単位へ進め、
+境界 wheel / Ctrl+↓ で EPUB B に移る。cached / Ask / Convert、R2L 文書、方向追従 OFF、保存済み見開きを覆う。
+列挙・確認・変換・再列挙の各待機で実 headless keep-alive child callback に旧 texture を描かせ、
+lock / holdover / 同じ再開要求を検査する。成功時は同じ window / context の B の先頭と表示後の解放まで要求する。
+取消は実 dialog の Escape、Ask の確定は Enter を使う。確認・変換 worker の境界だけを
+path ごとの `cfg(test)` scoped worker に置き換え、実 converter や PDFium の子プロセスは使わない。
+main / sibling に非 modal の列挙再開予約と lock を置き、items / generation / selected / fullscreen /
+予約 / lock / binding の不変を検査する（別窓に EPUB modal を置くと正しく全窓の入力を止めるため使わない）。
+取消後は実 keep-alive cleanup を通して解放だけを要求し、窓の閉鎖や旧ページへの復帰は期待値にしない。
+列挙待ち・変換待ち・再列挙待ちの true close 後に遅延完了を返しても、全画面を再開しないことを要求する。
+
+修正前に落ちる理由（コード読み。特例を戻す mutation 実行は設計担当へ引き渡す）:
+
+- `...uses_dfs_file_proof`: r3 では `Loaded` ではなく `Classifying` を返し、分類なし・列挙 owner の期待を満たさない。
+- `...cached_lands_in_same_window`: DFS 採用直後に分類が生成されるため、最初の分類なし assert が失敗する。
+- `...ask_convert_lands_in_same_window`: 同じ assert が失敗し、列挙予約から変換・再列挙への引き渡しへ到達しない。
+- `...direction_and_saved_spread_survive_landing`: 方向追従や保存状態にかかわらず EPUB 特例が先に種類証明を捨てるため、同じ assert が失敗する。
+- `...cancel_releases_only_its_context`: 同じ入口で失敗し、全画面再開予約を持つ変換取消の前提が成立しない。
+- `...true_close_rejects_late_completions`: 同じ入口で失敗し、各待機 owner に再開予約を持たせた true close の前提が成立しない。
+- `...named_directory_keeps_directory_proof`: 既存挙動の保護。修正前も成功することを期待し、EPUB 不具合の mutation 検出役にはしない。
+
+### 呼び出し元から選んだ既存関連回帰（期待値変更なし、全名）
+
+`apply_folder_nav_result` の Fullscreen / SiblingFullscreen / SlideshowNext / Grid、
+FullFeature の内側コンテナ入口を追い、同じ分類済みロード・列挙・EPUB modal・再開・取消・true close を使うテストを選んだ。
+
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_pdf_direction_without_saved_state`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_pdf_saved_or_direction_disabled`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_pdf_spread_continues_across_books`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1062_detached_epub_ignore_skips_cached_and_uncached`
+- `app::tests::source_kind_open_418::section1062_detached_landing_prescan_directory_overrides_older_file_proof`
+- `app::tests::source_kind_open_418::extension_named_directory_proof_wins_on_document_open_418`
+- `app::tests::test_script_counts_detached_proven_folder_nav_start_once_through_completion`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_cached_epub_common_and_legacy_keep_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_epub_conversion_transfers_reopen_to_enumeration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_epub_cancel_and_error_close_release_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_epub_reopen_query_tracks_context_owner_and_true_close`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_keeps_linked_f12`
+- `app::tests::startup_open_path_resolve_tests::detached_epub_conversion_is_serviced_in_active_viewport`
+- `app::tests::phase_c_folder_nav_history_tests::staged_epub_ask_stale_error_and_cancel_keep_old_location`
+- `app::tests::phase_c_folder_nav_history_tests::staged_epub_publication_resumes_same_request_and_adopts_once`
+- `app::tests::phase_c_folder_nav_history_tests::staged_epub_ignore_retires_only_request_and_convert_policy_has_typed_child`
+- `ui_dialogs::epub_convert::tests::every_conversion_phase_keeps_visible_modal_in_ask_and_convert_modes`
+- `ui_dialogs::epub_convert::tests::fake_worker_publication_reopens_logical_epub_with_same_owner`
+- `ui_dialogs::epub_convert::tests::epub_do_not_ask_again_changes_only_epub_policy`
+
+設計担当の焦点 nextest filter: `test(section1064_)`。
+既存関連回帰を含める filter（Windows / lib、test-script 有効。実行は設計担当）:
+
+```text
+test(section1064_) | test(manual_nav_wrap) | test(source_kind_open_418) | test(section1067_) | test(section1062_collection_archive_) | test(test_script_counts_detached_proven_folder_nav_start_once_through_completion) | test(detached_epub_conversion_is_serviced_in_active_viewport) | test(staged_epub_) | test(ui_dialogs::epub_convert::tests::)
+```
+
+### 範囲外・未確認
+
+1. **未変換 EPUB の確認・変換中の取消の帰着先**: 予約と lock は解放されるが、移動時点で旧全画面を閉じている。
+   取消後に旧ページへ戻らず、keep-alive cleanup で独立窓が閉じ得る。修正前は成功時も閉じており、
+   A では成功時の修正に限る。取消の帰着先は次の版で設計する。閉窓をテストで固定しない。
+2. **隠し属性の画像だけのフォルダ（+ RAR）**: 独立の実 DFS は DetachedReadable で RAR を列挙から除き、
+   隠し画像も除くため、分類継続の欠落ではなく表示対象が空の着地から閉じる経路。次の版で設計し直す。
+3. **B（context 所有の分類継続）**: 次の版で再設計する。設計レビューの P1 である
+   書庫処理への引き渡し後に context が失われる問題も含め、A には混ぜない。
+
+初期 pin なしの背景 admission は今回の lib fixture では検査しない。現在の非同期入口は process-global の
+`EPUB_GATE` を確認し、resolver は `data_dir::get()` と実キャッシュを使う。fixture だけの pin なし起動には
+起動 gate / データ場所の別の注入境界が必要で、既存 scoped pin だけでは本番の背景 admission を通せない。
+本番コードの変更範囲を広げず、未実施として引き渡す。実 converter / PDFium、OS の窓維持も未確認。
+検証ビルドは cargo 禁止により作成しない。独立実装レビューによる構造的修正への合意は未受領。
+静的確認: 変更した Rust 4 ファイルの直接の `rustfmt --check`（skip_children=true）と
+`git diff --check` は成功。上記の現行テスト全名 26 件について関数宣言の存在を照合した。
+型検査・テスト実行・修正前 mutation の実行結果ではない。
+
 ## §1.1067 Collection 外側移動の PDF / EPUB 再開所有（2026-12-13）
 
 状態: **ブランチ fix/book-nav-1064 で r4 実装 (`c871f9d58`)、独立再レビュー r2 ACCEPT**。利用者の実機確認待ち。
