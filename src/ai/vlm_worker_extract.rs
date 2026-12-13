@@ -23,23 +23,9 @@ fn prepare_serialized(data_dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 fn prepare(data_dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     use crate::video::dsp::extract::{ensure_bytes, plain_directory};
     let data_dir = std::path::absolute(data_dir)?;
-    // Check existing ancestors before creating anything through them. Each new
-    // directory and the destination file use the same checks as the VST3 host.
-    for path in data_dir.ancestors() {
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) => {
-                use std::os::windows::fs::MetadataExt;
-                if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
-                    return Err(io::Error::other(
-                        "VLM extraction rejects reparse directories",
-                    ));
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-        }
-    }
-    plain_directory(&data_dir)?;
+    // The data directory (and its parents) may be relocated through a junction.
+    // The worker-owned root starts at vlm; keep its existing plain-path checks.
+    std::fs::create_dir_all(&data_dir)?;
     let base = data_dir.join("vlm");
     plain_directory(&base)?;
     let workers = base.join("workers");
@@ -120,31 +106,36 @@ mod tests {
     }
 
     #[test]
-    fn extraction_rejects_junctions_before_writing_through_them() {
-        use std::os::windows::process::CommandExt;
-        let temp = tempfile::tempdir().unwrap();
-        let destination = temp.path().join("outside");
-        std::fs::create_dir(&destination).unwrap();
-        for nested in [false, true] {
+    fn extraction_allows_parent_junctions_but_rejects_worker_root_junctions() {
+        for location in ["parent", "data", "root"] {
+            let temp = tempfile::tempdir().unwrap();
+            let destination = temp.path().join("outside");
+            std::fs::create_dir(&destination).unwrap();
+            let nested = location == "root";
             let link = temp.path().join(if nested { "vlm" } else { "alias" });
-            let output = std::process::Command::new("cmd.exe")
-                .args(["/d", "/c", "mklink", "/J"])
-                .arg(&link)
-                .arg(&destination)
-                .creation_flags(0x08000000)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
+            let _junction = crate::addon::TestJunction::new(&link, &destination);
             let base = if nested {
                 temp.path().to_owned()
+            } else if location == "data" {
+                link.clone()
             } else {
                 link.join("new-data")
             };
             let result = prepare(&base, b"worker");
-            // Remove only the junction itself before TempDir's recursive cleanup.
-            std::fs::remove_dir(&link).unwrap();
-            assert!(result.is_err());
-            assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
+            if nested {
+                assert!(result.is_err());
+                assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
+            } else {
+                let executable = result.unwrap();
+                let relative = executable.strip_prefix(&base).unwrap();
+                assert_eq!(std::fs::read(&executable).unwrap(), b"worker");
+                let real_data = if location == "data" {
+                    destination.clone()
+                } else {
+                    destination.join("new-data")
+                };
+                assert_eq!(std::fs::read(real_data.join(relative)).unwrap(), b"worker");
+            }
         }
     }
 }

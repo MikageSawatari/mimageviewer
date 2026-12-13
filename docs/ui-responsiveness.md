@@ -830,6 +830,8 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+GPU メモリ不足の通知 (§1.1058 段 B) は、推論の guard が数える件数で遅延起動する `gpu-pressure` 1 本が選択 GPU の LUID を指定して DXGI を標本化し、件数 0 の 3 秒後に自分で終了する。標本の 1 秒待ちと終了猶予は Condvar、UI は起動中 1 回のトーストの判定だけで atomic を読み、DXGI・D3D12・PDH の問い合わせや終了 join を行わない。サムネイル列と重なる左下の警告行は採らない。監視自身の panic は捕捉して監視を無効化し、判定解除とログ 1 回だけで終える。Mutex・Condvar の毒化は無視し、推論側の guard に panic を波及させない。
+
 AI 着色 (§1.1020) の UI は導入 snapshot・利用可否・ticket の非待機の `state()` を読み、設定値を捕捉するだけにする。
 モデルのファイル確認・取得・全 hash 検証・削除はアドオン worker、`cache/ai-colorize/` の読書き・可逆 WebP 変換・容量退去・全削除は
 worker の共通 I/O mutex の内側で行う。`lookup_disk` を UI から呼ばない。`SanaInput` の輝度抽出・レベル補正・縮小・hash は

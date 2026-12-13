@@ -225,7 +225,7 @@ impl TrtEngineSnapshot {
 }
 fn marker(root: &Path) -> Result<PathBuf, String> {
     let path = root.join(REMOVE_PENDING);
-    crate::addon::reject_links_for_kind(AddonKind::MangaJaNaiTrt, &path)?;
+    crate::addon::reject_links_for_kind(AddonKind::MangaJaNaiTrt, root, &path)?;
     Ok(path)
 }
 fn pending(root: &Path) -> Result<bool, String> {
@@ -272,8 +272,8 @@ pub(crate) fn reserve_removal(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("Create MangaJaNai TensorRT directory: {e}"))?;
     std::fs::write(pending, b"1\n").map_err(|e| format!("Reserve MangaJaNai TensorRT removal: {e}"))
 }
-fn remove_file(path: &Path) -> Result<(), String> {
-    crate::addon::reject_links_for_kind(AddonKind::MangaJaNaiTrt, path)?;
+fn remove_file(root: &Path, path: &Path) -> Result<(), String> {
+    crate::addon::reject_links_for_kind(AddonKind::MangaJaNaiTrt, root, path)?;
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -281,7 +281,7 @@ fn remove_file(path: &Path) -> Result<(), String> {
     }
 }
 pub(crate) fn readd(root: &Path, cancel: &AtomicBool) -> Result<TrtEngineState, String> {
-    remove_file(&marker(root)?)?;
+    remove_file(root, &marker(root)?)?;
     require_usable(scan(root, cancel, PackVerification::Sha256))
 }
 pub(crate) fn require_usable(state: TrtEngineState) -> Result<TrtEngineState, String> {
@@ -292,15 +292,17 @@ pub(crate) fn require_usable(state: TrtEngineState) -> Result<TrtEngineState, St
     }
 }
 pub(crate) fn startup(root: &Path) -> TrtEngineState {
-    let result: Result<TrtEngineState, String> = (|| {
-        if pending(root)? {
+    let result: Result<TrtEngineState, crate::addon::StartupError> = (|| {
+        if pending(root).map_err(crate::addon::StartupError::Check)? {
             for name in ["active.json", "active.json.tmp"] {
-                remove_file(&root.join(name))?;
+                remove_file(root, &root.join(name)).map_err(crate::addon::StartupError::Removal)?;
             }
             for name in ["packs", "downloads"] {
-                crate::addon::remove_tree(AddonKind::MangaJaNaiTrt, &root.join(name))?;
+                crate::addon::remove_tree(AddonKind::MangaJaNaiTrt, root, &root.join(name))
+                    .map_err(crate::addon::StartupError::Removal)?;
             }
-            remove_file(&marker(root)?)?;
+            let pending = marker(root).map_err(crate::addon::StartupError::Removal)?;
+            remove_file(root, &pending).map_err(crate::addon::StartupError::Removal)?;
         }
         Ok(scan(
             root,
@@ -317,11 +319,19 @@ pub(crate) fn startup(root: &Path) -> TrtEngineState {
             }
             state
         }
-        Err(message) => {
+        Err(error) => {
+            let (reason, message) = match error {
+                crate::addon::StartupError::Check(message) => {
+                    (TrtEngineUnavailable::Corrupt(message.clone()), message)
+                }
+                crate::addon::StartupError::Removal(message) => {
+                    (TrtEngineUnavailable::RemovalPending, message)
+                }
+            };
             crate::logger::log(format!(
                 "[MangaJaNai TensorRT addon] Startup check: {message}"
             ));
-            TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending)
+            TrtEngineState::Unusable(reason)
         }
     }
 }

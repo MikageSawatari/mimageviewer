@@ -9774,3 +9774,45 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
 - 設計担当の追記: コミット `2935fb2a8`。共有 runner で関連 965 件成功。独立再レビュー r3 (会話 `01a26ed7-5f37-7003-a894-beac09cfbd55`、Sol / xhigh、read-only) は ACCEPT。
   レビュー担当の言葉:「前回の AGREE は ROOT 側の描画を見落とした判断だったため、撤回します。」「前回 AGREE の対象だった描画先変更は残っていません。」
   cargo・製品起動・禁止 git 操作は未実施。修正後のコンパイル・テスト・実機・独立レビューは未確認。
+
+### 2026-12-13: agy の F1・F2、従来 Collection 変換確認の移動 lock 終端（実装・独立レビュー ACCEPT）
+
+- 範囲: `app.rs` の分類後 Physical 開始拒否と分類拒否の共通終端、
+  `app/collection_navigation.rs` の ConvertibleArchive 従来経路の OuterFullscreen / Slideshow。
+  F2 は main の履歴を持たない独立した CollectionRoot の context を含む。
+- 判断: **既存の兄弟の分岐と同じ解放の終端に揃える構造的修正**。
+  分類後の開始が受理されなかった F1 と、確認のため再開予約を付けなかった F2 は、後継の解放 owner を持たない。
+  owner が終わる地点で既存の `clear_pending_folder_nav_steps` / `release_fs_nav_lock` へ接続する。
+  F2 の attach=false は無条件解放にし、Ignored / Refused も v6.1 出荷済みの無条件解放へ戻す。
+  同じ分岐と §1.1067 の `finish_collection_fullscreen_navigation`、
+  `finish_collection_navigation_without_target(_no_context)` と同じ終端に揃え、この経路だけに所有条件を足さない。
+  非所有テストは `promote_collection_slideshow_to_outer` の後に action を `outer: false` へ書き換えていた。
+  外側の容器へ移る前に昇格して lock と holdover を取るため通常の操作では起きず、テストとその専用分岐を削除した。
+  これを根拠とした helper の別所有者の lock に関する所見も撤回する。
+- viewport の生成・破棄・描画先・mount / swap・寿命の判定は変更しない。既存 modal のまま終端を揃え、
+  guard / delay / retry / 追加 repaint / 一括 reset / silent fallback / 寿命フラグは追加しない。
+- `collection_pdf_navigation_1067_tests.rs` に独立 CollectionRoot の実入力 Esc 取消・次 Ctrl 移動・
+  outer slideshow・main / 兄弟の lock / 予約 / items 不変を検査する2件を追加。
+  F1 の開始拒否は分類自身の EPUB read lease と既存テスト境界の制約で直接回帰を追加できず、指示の停止条件として記録。
+  詳細・全名・修正前に落ちる理由・nextest filter は `boundary-advance-1023-plan.md` の「agy の第 3 の意見への対応」。
+- **双方の合意は実装レビューで取る (未受領)**。設計担当の限定指示に基づく実装記録であり、独立レビューの結果を先取りしない。
+  cargo・コンパイル・テスト・mutation・確認ビルド・実機確認は未実施。
+- 設計担当の追記: コミット `e68d55220`。共有 runner (`--features test-script`) で関連 628 件成功。F2 の attach=false の解放だけを戻すと `agy_f2_` 2 件が `!owner.fs_nav_is_locked()` で失敗。F1 は実装担当の記録どおり直接の回帰テストなし (独立レビュー担当も許容)。実機確認は未実施。
+  合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装者とは別の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`) の双方が合意した。r1 は製品コード ACCEPT・§1.1085 の文書の P3 で REVISE、`120257ce1` で訂正して r2 で ACCEPT、AGREE を維持。
+  レビュー担当の言葉:「後継の解放 owner が存在しない拒否・予約不成立の地点を既存の終端へ接続しており、§11 の記録どおり寿命フラグや症状を隠す処理を追加していません。」
+
+- F4 追補（v6.2、今回の実装・独立レビュー未受領）: 同期の PDF 採用拒否を
+  `finish_pdf_enumerate_success_inner` / wrapper の `Result<(), OpenAdmissionRefusal>` で返し、
+  準備済みページの同期 caller が `Refused(Admission)` を返す。通知は inner 一回、隣接 PDF の先読みは従来どおり。
+  独立 CollectionRoot の従来 PdfPages 経路は既存 Loaded 条件から外れ、位置を確定せず、
+  ローカル deferred を捨て、`finish_collection_fullscreen_navigation` の既存 Finished 終端で
+  投影中の context の lock / holdover を解放する。成功時 Deferred と非同期側の終端は維持。
+  拒否という所有境界の事実を型で返す構造的修正で、採用の推測・guard・世代比較・新フラグは足さない。
+  ほかの製品 caller は prepared_pages=None 固定で新しい同期拒否へ到達せず、挙動は不変。
+  全画面の中身を閉じる既存の順序・viewport / mount / swap / 寿命の判定は変更しない。
+  通常 / outer slideshow の拒否・次 Ctrl 移動・main / 兄弟の不変を検査する `agy_f4_` 2件を追加。
+  全名・filter・呼び出し元の確認・修正前に落ちる理由は上記実装記録の F4 節を参照。
+  **双方の合意は実装レビューで取る (未受領)**。F1・F2 の上記合意はそのまま保持。
+  OuterGrid の拒否で、位置の確定先が B から A に変わる (v6.1 の食い違いの解消、統括判断)。追加テストは `agy_f4_` 3 件と None 経路 4 件。
+  設計担当の共有 runner で `test(agy_f) | test(section1067_)` 31 件成功、修正を外す mutation で F4 本体 2 件と OuterGrid 1 件が失敗 (2026-12-14)。実機確認は未実施。
+  独立レビュー (`09a7266fb`、レビュー担当の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`、Sol xhigh) は **ACCEPT**、構造的修正に **AGREE**: 「採用拒否を発生元から所有者へ正確に返し、その所有者の既存終端で終了させる修正です。」 設計担当 (ClaudeCode) も、拒否という所有境界の事実を型で返し既存の終端へ接続する構造的修正と判断し、合意する。上記の「未受領」はレビュー前の記録。

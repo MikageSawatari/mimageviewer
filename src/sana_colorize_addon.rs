@@ -202,23 +202,22 @@ fn scan(
 }
 fn marker(root: &Path) -> Result<PathBuf, String> {
     let path = root.join(REMOVE_PENDING);
-    crate::addon::reject_links_for_kind(KIND, &path)?;
+    crate::addon::reject_links_for_kind(KIND, root, &path)?;
     Ok(path)
 }
-fn remove_file(path: &Path) -> Result<(), String> {
-    crate::addon::reject_links_for_kind(KIND, path)?;
+fn remove_file(root: &Path, path: &Path) -> Result<(), String> {
+    crate::addon::reject_links_for_kind(KIND, root, path)?;
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("Remove Sana Colorize file: {e}")),
     }
 }
-fn startup(root: &Path) -> Result<InstallationState, String> {
-    let pending = marker(root)?;
-    if !pending
-        .try_exists()
-        .map_err(|e| format!("Check Sana Colorize removal: {e}"))?
-    {
+fn startup(root: &Path) -> Result<InstallationState, crate::addon::StartupError> {
+    let pending = marker(root).map_err(crate::addon::StartupError::Check)?;
+    if !pending.try_exists().map_err(|e| {
+        crate::addon::StartupError::Check(format!("Check Sana Colorize removal: {e}"))
+    })? {
         return Ok(
             scan(root, &AtomicBool::new(false), PackVerification::FileSizes).unwrap_or_else(
                 |message| {
@@ -231,12 +230,13 @@ fn startup(root: &Path) -> Result<InstallationState, String> {
         );
     }
     for name in ["active.json", "active.json.tmp"] {
-        remove_file(&root.join(name))?;
+        remove_file(root, &root.join(name)).map_err(crate::addon::StartupError::Removal)?;
     }
     for name in ["packs", "downloads"] {
-        crate::addon::remove_tree(KIND, &root.join(name))?;
+        crate::addon::remove_tree(KIND, root, &root.join(name))
+            .map_err(crate::addon::StartupError::Removal)?;
     }
-    remove_file(&pending)?;
+    remove_file(root, &pending).map_err(crate::addon::StartupError::Removal)?;
     Ok(InstallationState::Missing)
 }
 fn reserve_removal(root: &Path) -> Result<InstallationState, String> {
@@ -246,7 +246,7 @@ fn reserve_removal(root: &Path) -> Result<InstallationState, String> {
     Ok(InstallationState::RemovalPending)
 }
 fn readd(root: &Path, cancel: &AtomicBool) -> Result<InstallationState, String> {
-    remove_file(&marker(root)?)?;
+    remove_file(root, &marker(root)?)?;
     scan(root, cancel, PackVerification::Sha256)
 }
 #[derive(Clone, Copy)]
@@ -520,7 +520,7 @@ impl SanaColorizeAddon {
                 }
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    let state = if matches!(running.task, Task::Startup | Task::ReserveRemoval) {
+                    let state = if matches!(running.task, Task::ReserveRemoval) {
                         InstallationState::RemovalPending
                     } else {
                         InstallationState::Missing
@@ -555,7 +555,13 @@ fn run_task(
     progress: &dyn Fn(InstallProgress),
 ) -> (InstallationState, AddonEvent) {
     let result = match task {
-        Task::Startup => startup(root),
+        Task::Startup => match startup(root) {
+            Ok(state) => Ok(state),
+            Err(crate::addon::StartupError::Check(message)) => {
+                return (InstallationState::Missing, log_error(message));
+            }
+            Err(crate::addon::StartupError::Removal(message)) => Err(message),
+        },
         Task::Scan => scan(root, cancel, PackVerification::Sha256),
         Task::ReserveRemoval => reserve_removal(root),
         Task::Readd => readd(root, cancel),
@@ -841,5 +847,88 @@ mod tests {
         let mut owner = crate::addon::ModelAddon::new_for_kind(KIND, dir.path().to_owned());
         assert!(owner.start_remove().is_err());
         assert!(dir.path().join("active.json").exists());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn startup_parent_junction_allows_missing_installed_and_reserved_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("keep"), b"keep").unwrap();
+        let link = temp.path().join("link");
+        let _junction = crate::addon::TestJunction::new(&link, &real);
+        let root = link.join("data/addons/sana-colorize");
+        let cancel = AtomicBool::new(false);
+        let (state, event) = run_task(Task::Startup, &root, &cancel, &|_| {});
+        assert_eq!(state, InstallationState::Missing);
+        assert!(matches!(event, AddonEvent::StatusChanged));
+        let (_, pack) = write_pack(&root);
+        assert!(matches!(
+            startup(&root).unwrap(),
+            InstallationState::Installed(_)
+        ));
+        reserve_removal(&root).unwrap();
+        assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
+        assert!(!pack.exists());
+        assert!(!root.join(REMOVE_PENDING).exists());
+        assert_eq!(std::fs::read(real.join("keep")).unwrap(), b"keep");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_marker_check_failure_is_missing_but_failed_confirmed_removal_stays_pending() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data/addons/sana-colorize");
+        write_pack(&root);
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), b"keep").unwrap();
+        let cancel = AtomicBool::new(false);
+        {
+            let _junction = crate::addon::TestJunction::new(&root.join(REMOVE_PENDING), &outside);
+            assert!(matches!(
+                startup(&root),
+                Err(crate::addon::StartupError::Check(_))
+            ));
+            let (state, event) = run_task(Task::Startup, &root, &cancel, &|_| {});
+            assert_eq!(state, InstallationState::Missing);
+            assert!(matches!(event, AddonEvent::Error { .. }));
+            let (state, event) = run_task(Task::ReserveRemoval, &root, &cancel, &|_| {});
+            assert_eq!(state, InstallationState::RemovalPending);
+            assert!(matches!(event, AddonEvent::Error { .. }));
+        }
+        reserve_removal(&root).unwrap();
+        let _junction = crate::addon::TestJunction::new(&root.join("downloads"), &outside);
+        assert!(matches!(
+            startup(&root),
+            Err(crate::addon::StartupError::Removal(_))
+        ));
+        let (state, event) = run_task(Task::Startup, &root, &cancel, &|_| {});
+        assert_eq!(state, InstallationState::RemovalPending);
+        assert!(matches!(event, AddonEvent::Error { .. }));
+        assert!(root.join(REMOVE_PENDING).exists());
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn startup_disconnect_is_missing_and_reserve_removal_disconnect_stays_pending() {
+        for task in [Task::Startup, Task::ReserveRemoval] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut owner = SanaColorizeAddon::new(temp.path().to_owned());
+            let (tx, rx) = mpsc::sync_channel(8);
+            owner.worker = Worker::Running(Running {
+                task,
+                rx,
+                cancel: Arc::new(AtomicBool::new(false)),
+            });
+            drop(tx);
+            assert!(matches!(owner.poll(), Some(AddonEvent::Error { .. })));
+            let expected = if matches!(task, Task::Startup) {
+                InstallationState::Missing
+            } else {
+                InstallationState::RemovalPending
+            };
+            assert_eq!(owner.snapshot().state, expected);
+        }
     }
 }

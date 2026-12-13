@@ -687,7 +687,7 @@ fn section1936_zero_visible_pages_notice_is_initial_detached_only() {
                 from_explicit_open: true,
                 preserve_after_password_prompt: false,
             });
-            app.finish_pdf_enumerate_success(
+            let _ = app.finish_pdf_enumerate_success(
                 pdf.clone(),
                 None,
                 Vec::new().into(),
