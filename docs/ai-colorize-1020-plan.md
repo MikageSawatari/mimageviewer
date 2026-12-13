@@ -1432,7 +1432,7 @@ headless 回帰を追加した。cargo・製品 exe・commit/branch 操作は未
 
 ## §1.1058 段 A: 開始前の GPU メモリの目安の注記 (2026-12-13)
 
-- 実装済み (`fix/gpumem-1058`)、コンパイル・テストは未実行。段 B (実行中の検出) に依存しない。
+- 段 A は段 B (実行中の検出) に依存しない。
 - `ai::model_footprint::ai_colorize_gpu_memory_note` は既存の非同期表示値 `AdapterDisplayState` だけを読み、
   `Ready` かつ `0 < dedicated_bytes < しきい値` のときだけ文言を返す。`Checking`・`Unavailable`・0 では出さず、GPU の種類は問わない。
 - しきい値は同じ表の `FootprintKey::SanaColorize.gpu_memory_mib.max` に余裕 2048 MiB を足した値 (現在約 9.7 GB、表示は四捨五入して約 10 GB)。
@@ -1440,11 +1440,9 @@ headless 回帰を追加した。cargo・製品 exe・commit/branch 操作は未
   8 GB 級には出し、10240 MiB 以上や 12 GB 級には出さない。8 GB 実機での遅さは未確認。
 - 補正パネルは既存の `draw_availability` の呼び出し条件を維持し、AI 方式では利用可能 (`Ready`) でも出す。
   LUT 方式では従来と同じく AI を選べない場合だけ。環境設定のモデルページ・取得確認は `draw_mode_guide` の直後に出す。
-  周囲の補足文と同じ `.weak()` を使い、モード制限の警告色より目立たせない。確認画面でも既存の非同期 `request_adapter_display` を要求し、テストでは要求しない。
+  周囲の補足文と同じ `.weak()` を使い、モード制限の警告色より目立たせない。
+  環境設定は `page_sana_colorize_addon` で `state.directml_display_starter` (DirectML の表示値だけ。vendor・ASR の検出は起こさない) を呼び、モデルページを直接開いた場合も非同期の表示値取得を要求する。
+  テストの既定の starter は no-op とし、GPU へ問い合わせない。取得確認は既存の非同期 `request_adapter_display` を要求し、テストでは要求しない。
 - D9 に従う表示だけの変更。推論・設定・取得手順・永続データ・detached の経路は変えない。
   表示済みの印やトーストを持つ案を避け、毎フレーム表示値から導出するため、追加の状態や組み合わせを作らない。
-- 純関数は 8 GB の文言、10 GB・しきい値ちょうど・未確定・取得不可・0、GPU の種類、表の差し替えへの追従を検査する。
-  UI はスレッド内だけで有効な表示値の override (スコープ終了・panic 時に復元) で、補正パネル・環境設定・取得確認を検査する。
-  既存 `ai_colorize_download_snapshot_small_light`・`ai_colorize_preferences_snapshot_dark` は `Checking` の前提を明示し、PNG は変更しない。
-  `cargo fmt` 以外の cargo、製品バイナリ起動、コミットは行わず、コンパイル・回帰テスト・PNG 通常比較・グリフ検査は設計担当の共有 runner へ引き継ぐ。
-- 製品ページ `index.html` に AI 着色の必要メモリ量の記載は無いため変更しない。マニュアルの目安を約 10 GB に更新し、計測の増加量約 7.7 GB は維持する。
+- 公開文書の目安は表示などの分を含め専用メモリ約 10 GB とし、モデルの計測の増加量約 7.7 GB は区別して記載する。
