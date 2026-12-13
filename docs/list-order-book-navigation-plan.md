@@ -222,8 +222,9 @@ Tag では `tag_view.nav_stack.first()` (結果から開いた根の行) と `pa
 
 ### 4.4 移動時の位置復元の共通化 (§1.1053、2026-12-12)
 
-状態: **実装済み・統括のテストと独立レビュー待ち (agycmp/1053-b)**。
-cargo の build / check / test / nextest は担当への指示により未実行。fmt のみ実行し、製品起動・commit は行わない。
+状態: **実装済み・v6.2 に入れる (利用者決定 2026-12-13)**。ブランチ `feat/book-nav-resume-1053` で master に合わせた (下記 r4)。
+実機の確認は未実施。既定の「移動 = 先頭から」は変えず、「続きから」を選んだ人にだけ効く。
+r1〜r3 の記録は比較用ブランチ `agycmp/1053-b` での作業 (担当は cargo を実行せず、テストは統括の runner)。
 
 不変条件は「同じ本・同じ `BookOpenPosition` なら、列挙済みか列挙待ちかで着地を変えない」。
 修正前は `reopen_fullscreen_after_folder_nav_load_for_mode` が列挙待ちの場合だけ要求を保持し、
@@ -290,7 +291,8 @@ test(/book_1053/) or test(/book_1040/) or test(/script_1040/) or test(/list_orde
 ```
 
 マニュアル `settings.html#playback-resume` と `fullscreen.html` は移動時に続きからを選べる既存仕様を説明しており、
-今回の修正で偽になる説明はないため変更しない。§1.1047 item 3 の独立窓の巻飛ばしは今回も対象外。
+今回の修正で偽になる説明はない。r4 で `settings.html#playback-resume` に、「移動」の設定が Ctrl+↑↓ 以外の入口
+(兄弟・一覧の表示順・末尾から次の本へ進む) にも効くことを 1 文足した。§1.1047 item 3 の独立窓の巻飛ばしは今回も対象外。
 
 #### r2: 独立レビュー P2 の確認と修正 (2026-12-12)
 
@@ -335,6 +337,27 @@ ZIP の列挙済み・hydration 未完了・fence 未採用の時点で、同じ
 変更したテストは `book_1053_smart_zip_saved_landing_waits_for_hydration_resume_fence`。
 filter は r2 と同じ。実装済み・統括のテストと独立レビュー待ち。
 cargo の build / check / test / nextest は未実行 (fmt のみ)、製品起動・担当による commit も未実施。
+
+#### r4: master への取り込み (2026-12-13)
+
+利用者の決定で v6.2 に入れる。同じ課題の 2 つの実装 (どちらも Sol の ACCEPT 済み) のうち、製品コードの差分が小さい
+`agycmp/1053-b` を選んだ。基点 266eea04f の後の master 111d9d7dc (v6.1.0 と §1.1062 など 66 コミット) へ、
+`feat/book-nav-resume-1053` で取り込んだ (a8b40e883)。文字上の衝突は無い。§1.1062 は同じ移動の別の場所
+(detached の着地の分類、コレクションの外側移動の hydration を全画面の待ちに数える扱い) を変えたが、
+`reopen_fullscreen_after_folder_nav_load_for_mode` の変更とは文字上は重ならない。コレクションの外側移動の hydration は
+`MainListAfterHydration::CollectionNavigation` が持つので、今回 Saved にも広げた `Dfs` の配送 (`defer_main_list_action` は
+持ち主を上書きする) とぶつからないかを、統合後の独立レビューの重点にした (結果は下記)。
+
+文書: もう一方の実装のレビューで出た P3 (設計文書の説明が古い) を当てはめ、
+[フルスクリーン移動の一貫性](fullscreen-navigation-consistency.md) の Ctrl+↑↓ とスマートフォルダの行を、
+本は「移動」の値に従う形に直した。環境設定「履歴と復元」の説明 (`preferences/pages.rs` の `page_playback_resume`) は、
+移動の例に Ctrl+↑↓ と ↓↑・ホイールを挙げ、既定を「ZIP/PDF は移動 = 先頭から」としており、直した挙動と合うので変えない。
+
+残り (今回の対象外): Ctrl+G の検索結果の中の Ctrl+↑↓ (`global_search_ctrl_nav_fullscreen`) は、見つけた最初の
+画像を `open_fullscreen_from_fs_navigation` で直接開き、共通の着地を通らない。「続きから」でも先頭に着く。
+v6.0.0 からの挙動で、扱いは統括の判断待ち。
+
+{{R4RESULT}}
 
 ## 5. 状態遷移
 
