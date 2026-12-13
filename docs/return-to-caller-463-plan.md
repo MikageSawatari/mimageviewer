@@ -152,7 +152,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
   - RAR: 変換の状態が `Confirm` / `PasswordRequired` へ移るところ ([archive_convert.rs:1752](../src/ui_dialogs/archive_convert.rs) 付近)。
   - EPUB: 検査の結果から `Confirm` へ移るところ ([epub_convert.rs:785](../src/ui_dialogs/epub_convert.rs) 付近)。
   - パスワード付きの PDF: 直接の open ([app.rs:47388](../src/app.rs)) は戻すための採用 (`PdfPasswordRequestOwner::Direct` の restore) から、段階の物理の経路 ([app.rs:41408](../src/app.rs)) は今の要求 ID と段階を照合して意図を取る。コレクション ([app.rs:41090](../src/app.rs)) は外部の要求が通らない (コレクションは外部から渡せない)。
-  - どれも、その状態が持つ要求 (または要求を持つ continuation) で外部の要求かを判定する。遷移 1 回につき 1 回だけ。描画の繰り返しでは前に出さない。
+  - どれも、要求の種類ではなく、遷移の時点のメインの状態 (トレイに隠れている・最小化) で前に出すかを決める。遷移 1 回につき 1 回だけ。描画の繰り返しでは前に出さない。
 - 確認なしで自動で変換する設定 (確認を出さない) では前に出さない (トレイ・最小化のまま変換し、表示の窓で開く)。RAR の `Scanning` から `Confirm` / `PasswordRequired` へ移るところ ([archive_convert.rs:1756](../src/ui_dialogs/archive_convert.rs)) も、確認へ移る遷移として同じく扱う。
 - 確認の後に表示の窓を開いたときも、戻す先 (受付で決めた値) は変えない。閉じたら受付の前の状態へ戻す。確認のために前に出したメインも、トレイ・最小化だった場合は戻す。
 - 確認を取り消したときは §5.4 (一覧で終わる)。メインはすでに前に出ているので、そこでの前面化は重ねて害が無い。
