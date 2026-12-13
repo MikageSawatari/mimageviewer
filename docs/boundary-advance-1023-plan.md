@@ -1604,7 +1604,7 @@ B の採用後に全画面が開き直る (`finish_fullscreen_navigation_for_tru
   `section1940_esc_during_snapshot_preflight_matches_existing_reopen`、
   `section1940_zip_cbz_skip_classification_and_block_grid_enter_and_double_click`) を失敗させた。リリース済みの挙動を
   変えるため、相談なしに入れない。差分は採用せず作業ツリーから外した。
-- 「準備中に閉じたら移動をやめる」に変えるかは、通常の移動も含めた挙動の変更として統括へ提起する (別項目の候補)。
+- 「準備中に閉じたら移動をやめる」に変えるかは、通常の移動も含めた挙動の変更として統括へ提起した。統括が利用者に判断を仰いでいる (統括の推奨は v6.2 は今のまま、v6.3 で §1.1080 と一緒に)。r5 の差分は共有メモ `booknav-1066-r5-close-retires-preflight.patch` に保存。
 
 再レビュー r2 (同じ会話) の判定は **ACCEPT**。r1 の P2 は「既存仕様の確認が不足していました」として取り下げ、r5 案を採用しない判断を支持、
 描画先の変更への AGREE も維持された。レビュー担当の確認 (コード読み): preflight 中の一覧での Enter・ダブルクリックは既存の
@@ -1613,4 +1613,4 @@ B の採用後に全画面が開き直る (`finish_fullscreen_navigation_for_tru
 修正前からある別件 (レビュー担当の指摘、§1.1066 の退行ではない): 別窓の設定 OFF で、B の**種類の確認 (分類) 待ち**の間に
 A を一覧へ閉じ、その一覧の別の画像 C を Enter で開くと、分類要求は一覧 open の門 (`src/filename_stack_ui.rs` 2441、
 `src/app.rs` 3101) に含まれず、画像 open も B を退役させないため、C の表示が遅れて届く B に置き換わる余地がある。
-修正前も自動 close 後の一覧から同じ操作ができた。統括へ提起する (別項目の候補)。
+修正前も自動 close 後の一覧から同じ操作ができた。バックログ §1.1083 (v6.2 では直さない)。
