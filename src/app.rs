@@ -1292,6 +1292,10 @@ enum MainListAfterHydration {
         owner: Box<collection_navigation::PreparedCollectionPhysicalNavigation>,
         ctx: egui::Context,
     },
+    DeferredReopen {
+        deferred: DeferredFsReopen,
+        ctx: egui::Context,
+    },
     Dfs {
         continuation: PhysicalHistoryDfsContinuation,
         ctx: egui::Context,
@@ -50083,6 +50087,12 @@ impl App {
                 self.finish_jump_to_physical_folder_selection(selection)
             }
             MainListAfterHydration::CollectionNavigation { owner, ctx } => owner.finish(self, &ctx),
+            MainListAfterHydration::DeferredReopen {
+                deferred,
+                ctx: _ctx,
+            } => {
+                self.complete_deferred_book_composition_open(deferred);
+            }
             MainListAfterHydration::RequiredFullscreen {
                 target,
                 history_trigger,
@@ -67738,6 +67748,35 @@ impl App {
         )
     }
 
+    /// Keep a saved document/archive landing behind the same hydration owner that
+    /// adopts its page index and FIFO resume fence. Last retains its existing rule.
+    fn defer_book_landing_after_hydration(
+        &mut self,
+        position: &BookOpenPosition,
+        action: MainListAfterHydration,
+    ) -> Result<(), MainListAfterHydration> {
+        if (position.is_last()
+            || (position.resumes()
+                && matches!(
+                    &self.projection_recipe,
+                    book_materialization::ProjectionRecipe::Book(
+                        book_materialization::BookScope::Archive { .. }
+                            | book_materialization::BookScope::Document(_)
+                    )
+                )))
+            && self.sidecar_restore_active()
+        {
+            let owner = self.projected_viewer_context_id();
+            let generation = self.items_generation;
+            if let Some(state) = self.sidecar_restore.as_mut()
+                && state.target_matches(owner, generation)
+            {
+                return state.defer_main_list_action(action);
+            }
+        }
+        Err(action)
+    }
+
     fn reopen_fullscreen_after_folder_nav_load_for_mode(
         &mut self,
         ctx: &egui::Context,
@@ -67772,41 +67811,25 @@ impl App {
         // 静止画のみに着地する。後者は移動先フォルダに動画が先に並んでいても
         // detached still session を media session へ昇格させない。
         let include_video = self.fullscreen_folder_navigation_includes_video(resume_slideshow);
-        // A prepared Smart ZIP can already have page rows while hydration still
-        // owns the FIFO resume read. Keep Saved at that boundary too: capturing
-        // it now would freeze a stale DB value before the fence is adopted.
-        if (position.is_last()
-            || (position.resumes()
-                && matches!(
-                    &self.projection_recipe,
-                    book_materialization::ProjectionRecipe::Book(
-                        book_materialization::BookScope::Archive { .. }
-                            | book_materialization::BookScope::Document(_)
-                    )
-                )))
-            && self.sidecar_restore_active()
+        if self
+            .defer_book_landing_after_hydration(
+                &position,
+                MainListAfterHydration::Dfs {
+                    continuation: PhysicalHistoryDfsContinuation {
+                        queued_steps: 0,
+                        mode: mode.clone(),
+                        history_trigger,
+                        restore_video_tile,
+                        resume_slideshow,
+                        fullscreen: true,
+                        target: None,
+                    },
+                    ctx: ctx.clone(),
+                },
+            )
+            .is_ok()
         {
-            let owner = self.projected_viewer_context_id();
-            let generation = self.items_generation;
-            if let Some(state) = self.sidecar_restore.as_mut()
-                && state.target_matches(owner, generation)
-                && state
-                    .defer_main_list_action(MainListAfterHydration::Dfs {
-                        continuation: PhysicalHistoryDfsContinuation {
-                            queued_steps: 0,
-                            mode: mode.clone(),
-                            history_trigger,
-                            restore_video_tile,
-                            resume_slideshow,
-                            fullscreen: true,
-                            target: None,
-                        },
-                        ctx: ctx.clone(),
-                    })
-                    .is_ok()
-            {
-                return "hydration_defer";
-            }
+            return "hydration_defer";
         }
         let classification_before = self
             .top_level_grid_view

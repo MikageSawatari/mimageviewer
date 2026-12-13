@@ -4832,7 +4832,22 @@ impl App {
                     // location above must be committed before that owner's reopen runs;
                     // putting a reservation in the slot now would leave no consumer.
                     FolderOpenOutcome::Loaded => {
-                        self.complete_deferred_book_composition_open(deferred);
+                        let position = deferred.position.clone();
+                        match self.defer_book_landing_after_hydration(
+                            &position,
+                            super::MainListAfterHydration::DeferredReopen {
+                                deferred,
+                                ctx: ctx.clone(),
+                            },
+                        ) {
+                            Ok(()) => {}
+                            Err(super::MainListAfterHydration::DeferredReopen {
+                                deferred, ..
+                            }) => {
+                                self.complete_deferred_book_composition_open(deferred);
+                            }
+                            Err(_) => unreachable!("hydration returns the same unaccepted action"),
+                        }
                     }
                     FolderOpenOutcome::ConversionDialogOpened => {
                         if let Some(state) = self.epub_convert.as_mut() {

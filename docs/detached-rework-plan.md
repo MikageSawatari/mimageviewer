@@ -9641,6 +9641,31 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   設計担当の検収と独立レビューは未受領で、合意済み・ACCEPT とは記録しない。
   r2 のコンパイル・テスト・確認ビルド・実機は未実施。cargo、禁止された git 操作、製品 exe 起動は行わない。
 
+#### §1.1067 r4: Saved の fence と完全な hydration 継続（2026-12-13）
+
+- 受領した独立レビューは REVISE（P2 1 件、ロック終端に P1 なし、detached の構造的修正には合意）。
+  従来 PDF / cached EPUB が hydration の FIFO 読書位置 fence 採用前に Saved を Captured にする指摘は、
+  `collection_navigation.rs:4835` → `app.rs:46444` / `70002` のコード上で成立する。
+- 指定された §1.1053 の入口と `MainListAfterHydration::Dfs` を調査した。
+  Dfs の `target: Option<SnapshotTarget>` は、Collection の追加移動を持つ
+  `DeferredFsTarget::CollectionNavigation`（steps / fullscreen / resume_slideshow / native_toast）を保持できない。
+  Dfs の queued_steps は `chain_folder_nav_if_pending` → 物理 DFS 用であり、
+  `resume_collection_archive_navigation` → `AwaitingOuterContinuation` の代わりにはならない。
+- 最初は情報欠落時の停止指示に従って報告した。その後、設計担当が完全な DeferredFsReopen と ctx を運ぶ
+  variant 一つの追加を明示許可した。理由は、既存 hydration / first-display 所有者から index と resume fence の
+  採用後に実行し、Collection の追加継続を失わないため。独立再レビューの結果を受領したという意味ではない。
+- `MainListAfterHydration::DeferredReopen` を追加し、完了は既存 complete_deferred_book_composition_open を呼ぶだけ。
+  §1.1053 と Collection の従来 Loaded 経路は、Saved / Last・Book 投影・sidecar・target_matches の
+  同じ helper を使う。条件の二重化や別の pending、寿命 bool / Option、予約の二重所有は追加しない。
+  viewport の生成・geometry・context mount / swap / lifecycle は変更しない。
+- new variant は既存 sidecar の fullscreen 継続判定に含め、true close で同じ予約を消費する。
+  context の退役、index worker 失敗、別の generation の採用時は既存 Dfs / CollectionNavigation と同じ破棄・解放経路を通る。
+  lock / holdover の Deferred / Finished と既存の表示完了・ViewerExited の終端は維持する。
+- writer pause の独立 CollectionRoot PDF / cached EPUB、未採用 fence 中の main 不変、true close、
+  受理済み一覧の世代置換、追加入力の完全な Collection 継続、Err 時の要求返却の回帰を追加した（未実行）。
+  FromStart は維持。正本・テスト全名・filter は `boundary-advance-1023-plan.md` §1.1067 r4。
+  cargo（fmt 含む）・ビルド・テスト・製品起動・git の禁止操作は未実施。新たなレビュー結果・実行時の成功は未受領。
+
 ### 2026-12-13: §1.1066 r3 staged 書庫ダイアログの要求所有と描画先（実装・未検証）
 
 - 設計担当の r2 runner は521件中519成功、linked F12 の確認本文 / ボタンの回帰2件が失敗した。

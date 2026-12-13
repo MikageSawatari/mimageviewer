@@ -1079,7 +1079,7 @@ r3 は cargo (fmt 含む)・ビルド・テスト・実機未実施、git の書
 
 ## §1.1067 Collection 外側移動の PDF / EPUB 再開所有（2026-12-13）
 
-状態: **ブランチ fix/book-nav-1064 で実装、設計担当の共有 runner 検証・独立レビュー待ち**。
+状態: **ブランチ fix/book-nav-1064 で r4 実装、設計担当の共有 runner 検証・独立再レビュー待ち**。
 以下はコード追跡と未実行の回帰テストの記録。cargo（check / build / test / fmt を含む）、
 製品 exe、commit / stash / reset / checkout は実行していない。変更した Rust ファイルだけは
 cargo を介さない rustfmt で整形した。ビルド・テスト・実機の成功やレビュー受領を表す記録ではない。
@@ -1313,6 +1313,160 @@ UI の非同期入口を避けて `subscribe_known_enumeration` を直接呼ん�
 広い filter は上の関連回帰式に含む。r2 の 1385 件の成功は設計担当の結果として再利用する。
 r3 の cargo・コンパイル・テスト・確認ビルド・独立レビュー・実機は未実施。
 設計担当の PathBuf 修正を保持し、禁止 git 操作・vendor 変更・製品 exe 起動は行わない。
+
+### r4: 独立レビュー P2 と Saved の hydration 所有（2026-12-13）
+
+状態: **設計担当が完全な DeferredFsReopen を運ぶ variant の追加を許可し、実装・回帰追加。
+コンパイル・テスト・独立再レビュー・実機は未確認**。
+着手時 HEAD は `fe830eb65`、working tree は clean。
+`git log --oneline -8`、`f74c3b90b`、テスト修正 `45de4ded2` と現在のコードを読んだ。
+受領した独立レビューは REVISE（P2 1 件、ロック終端に P1 なし、detached の構造的修正には合意）。
+今回差分への再レビュー・ACCEPT を受領したという意味ではない。
+
+P2 の経路（修正前、着手時 HEAD の行番号）:
+
+- `collection_navigation.rs:4835` は従来 Loaded PDF / cached EPUB の Collection location を
+  確定した後、`complete_deferred_book_composition_open(deferred)` を直接呼ぶ。
+- `app.rs:46444` の `open_deferred_fullscreen_after_enumerate` 冒頭は
+  `capture_deferred_book_resume` (`app.rs:70002`) を呼び、Saved(AwaitingFence) を Captured にする。
+  hydration の FIFO read が未採用なら、古い DB 値 / 未登録の結果を固定し得る。
+- §1.1053 の `reopen_fullscreen_after_folder_nav_load_for_mode` (`app.rs:67741`) は
+  Saved + Book(Archive / Document) + sidecar_restore_active の判定を一か所に持ち、
+  `MainListAfterHydration::Dfs` へ渡してこの早期捕捉を避ける。
+
+既存 Dfs へそのまま載せ替えられない情報:
+
+- Collection の再開要求は `DeferredFsTarget::First(Activation)` だけとは限らない。
+  `collection_navigation.rs:4471` 付近は追加の OuterFullscreen 入力を `outer_continuation` にし、
+  `collection_pdf_fullscreen_reopen` (`1228`) が
+  `DeferredFsTarget::CollectionNavigation(CollectionArchiveNavigationContinuation)` に保持する。
+  payload は `steps / fullscreen / resume_slideshow / native_toast`（`app.rs:2271`）。
+  `CollectionNavigationPending::accumulate_outer` (`collection_navigation.rs:879`) が
+  preflight 中の追加入力を受け付けるため、これは通常使用で到達する。
+- `MainListAfterHydration::Dfs` の `PhysicalHistoryDfsContinuation` (`app.rs:1232`) は
+  `target: Option<SnapshotTarget>` だけを持ち、Collection の target / 継続を格納できない。
+  `queued_steps` へ数値だけ移しても、完了処理 (`app.rs:50095`) は
+  `chain_folder_nav_if_pending` (`65800`) → `spawn_folder_nav` へ進む。
+  本来の `resume_collection_archive_navigation` (`collection_navigation.rs:4140`) が作る
+  `AwaitingOuterContinuation` と異なり、Collection の表示順と native_toast を保持しない。
+- history_trigger / resume_slideshow は Dfs に格納できる。
+  Collection の viewer_adoption は元から ContextContinuation なので現在の Dfs tail と一致し、
+  context は既存 sidecar owner の照合を利用できる。
+  position は通常の Fullscreen / SlideshowNext mode に入れただけでは保持されず設定を読み直すが、
+  position を持つ既存 mode で明示保持する余地はある。
+  これらを解決しても、上の Collection target の欠落が残る。
+
+最初の指示の停止条件に従って上記を報告した後、設計担当から、完全な DeferredFsReopen と ctx を
+既存 MainListAfterHydration の variant 一つで運ぶことを明示的に許可された。
+理由は、完全な要求を既存 hydration / first-display 所有者へ渡し、index と resume fence の採用後に
+処理するためで、別の待機機構を作らず Collection の継続も保持できること。
+この設計担当の追加判断を実装根拠とし、独立再レビューの ACCEPT / AGREE とは扱わない。
+
+実装:
+
+- `MainListAfterHydration::DeferredReopen { deferred, ctx }` を追加。
+  `finish_main_list_after_hydration` は既存の `complete_deferred_book_composition_open(deferred)` を呼ぶだけ。
+  元の history_trigger / viewer_adoption / resume_slideshow / position / target と ctx をそのまま渡す。
+  context は既存の sidecar owner / generation / source / cancel の照合が所有する。
+- `App::defer_book_landing_after_hydration` に Last または Saved + Book(Archive / Document)、
+  sidecar_restore_active、target_matches(owner, generation) の判定と配送を集約。
+  §1.1053 の Dfs 入口と従来 Loaded Collection PDF / EPUB の両方がこの helper を使う。
+  Last の資格・既存 mode / Dfs completion は変更しない。
+- 従来 Collection location の確定後に新 variant を渡す。受理中は同じ
+  CollectionFullscreenCompletion::Deferred で、lock / holdover を Collection 側で解放しない。
+  FromStart または hydration 不要の経路は今までどおり直接完了する。
+- `defer_main_list_action` の実装を再確認した。既存 action があるだけでは Err にせず、Live の action を置換する。
+  IndexOnly / Discarded など Live tail がない場合に同じ action を Err で返す。
+  その場合は §1.1053 と同じ即時経路へ戻す。新たな待ち・retry・予約の再取り付けは足さない。
+
+終端のコード追跡（実行結果ではない）:
+
+- 待機: SidecarLoadContinuation::fullscreen_reopen_pending と folder_navigation_adoption_pending に新 variant を含める。
+  既存 sidecar_restore_navigation_fullscreen_wait_active が同じ context / generation / source / cancel / items を照合する。
+- 成功: poll_sidecar_restore の index と book_restore 完了、FIFO resume fence 採用 →
+  resume_loading_items_after_sidecar → finish_main_list_after_hydration の順で実行する。
+  Captured はこの時点で作られる。finish_fenced_book_resume はその後に fence を退役する。
+  表示素材の準備後は既存 poll_fs_nav_lock / observed-page の終端で解放する。
+- true close: cancel_sidecar_restore_fullscreen_reopen が new variant を消費し、
+  finish_fullscreen_navigation_for_true_close の ViewerExited が lock / holdover を解放する。
+  metadata hydration は継続しても再開要求は残らない。
+- 別の採用への置換: 既存 listing installer が generation を更新し、poll_sidecar_restore_projected の
+  context / generation / source 不一致で discard_target が継続を破棄する。
+  新しい表示要求のない状態では既存 poll_fs_nav_lock が進んだ generation と待機終了から旧 lock / holdover を解放する。
+  新しい navigation が所有権を取る場合は従来どおりその owner に帰属する。
+- index worker 切断・採用不能: cancel_unprepared_sidecar_display / poll_sidecar_restore_projected の既存終了が
+  finish_visible_container_fs_nav_failed から lock / holdover を解放する。新 variant だけを残す分岐はない。
+- context park / 退役: pause_mounted_background_work_keep_current_frame が mounted の nav field を退役し、
+  retired bundle の drop はその context の要求と旧 texture を捨てる。App-global sidecar は
+  poll_sidecar_restore の Retired / Unknown 分岐から discard され、兄弟を reset しない。
+  プロセス終了の resolve_sidecar_restore_for_exit は既存どおり continuation を破棄し、残る context resource は App の終了で drop する。
+  Dfs と異なる新しい終端処理や guard は不要で、追加していない。
+
+追加テスト全名（未実行）:
+
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_pdf_saved_landing_waits_for_hydration_resume_fence`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_cached_epub_saved_landing_waits_for_hydration_resume_fence`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_saved_hydration_true_close_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_saved_hydration_replacement_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_saved_hydration_preserves_queued_collection_navigation`
+- `app::sidecar_restore::tests::section1067_deferred_reopen_hydration_rejection_returns_complete_request`
+
+変更した既存テスト:
+
+- `app::sidecar_restore::tests::navigation_fullscreen_hydration_wait_requires_live_exact_continuation`:
+  新 variant も、source / generation / context / item数 / cancel / discard に対して既存 Dfs と同じ待機契約であることを要求する。
+
+PDF / cached EPUB の独立 CollectionRoot fixture で BookResumeWriter::pause_for_test を使い、
+stale=None / Some(0) と未完了の新位置2を作って実 preflight / 従来採用を通す。
+fence 未採用中は新 variant の Saved(AwaitingFence)、未 open、lock / 旧 texture、main snapshot 不変を要求する。
+writer 解放後は Accepted=[2] の一回だけで、表示素材と observed-page 通知後に lock / holdover の解放を要求する。
+queued case は実際の OuterFullscreen 追加入力を preflight 中に受理させ、
+steps=1 / fullscreen=true / resume_slideshow=true / native_toast=true が
+hydration 内の元 target と、完了後の AwaitingOuterContinuation の両方に残ることを検査する。
+既存 FromStart のケースはそのまま残す。fence は採用中だけ検査し、完了後の期限切れの値は検査しない。
+
+replacement fixture は modal 中の新しい UI open を許可するものではない。
+既に受理された producer の置換を共有 listing installer の generation 更新として配送し、
+古い sidecar の無効化・poll による解放・遅い完了で再開しないことを要求する。
+true close は既存の真の終了処理を配送する。Err fixture は Live での action 置換と、discard 後に
+完全な request が返ることを検査する。
+
+修正前の直接呼びでは fence 採用前に Saved が Captured へ固定されるため、
+hydration が完全な DeferredReopen を所有する assert が失敗する。後段も新位置2でなく古い0 / 先頭を選び得る。
+queued case は Dfs への不完全な変換なら target の同一性または AwaitingOuterContinuation の assert が失敗する。
+これはコード読みで、新テストの実行・mutation の成功証拠ではない。
+
+設計担当へ渡す filter:
+
+```text
+test(section1067_) | test(book_1053_) | test(navigation_fullscreen_hydration) | test(staged_fullscreen_hydration)
+```
+
+cargo（fmt 含む）・製品起動・確認ビルド・commit・ブランチ切替・stash・reset・外部取得は行っていない。
+Rust は cargo を介さない rustfmt で整形し、変更した Rust の `rustfmt --check` と `git diff --check` は成功した。
+これは型検証・実行結果ではない。コンパイル・テスト・実機・独立再レビューは未実施で、P2 の検収は未完了。
+
+#### r4 の設計担当の検収: Last と先頭の扱い、キャッシュ済み本の最初の表示 (2026-12-13)
+
+統括の確認依頼 (2026-09-27 に「開き終わるまで表示を変えない」案でキャッシュ済み PDF をすぐ表示する挙動を削った前例) に対する、
+設計担当のコードの読み (実行時の観測ではない):
+
+- **Last はこの経路に来ない**。コレクションの従来経路の予約は `collection_pdf_fullscreen_reopen`
+  (`collection_navigation.rs` 1243) が `position: (self.settings.book_nav_resume.resumes()).into()` で作り、
+  `From<bool> for BookOpenPosition` (`app.rs` 4854) は Saved (続きから) か First (先頭) だけを返す。
+  コレクションの外側移動は前後どちらでも Last を作らない (同ファイルに Last の構築なし)。
+  Ctrl+↑ の Last 着地は通常の DFS 経路で、そこでは v6.1 から `position.is_last() && self.sidecar_restore_active()`
+  で hydration を待っている (v6.1.0 の `app.rs` 67721)。r4 はこの条件を共通 helper
+  `defer_book_landing_after_hydration` に移しただけで、Last の扱いは v6.1 と同じ。
+- **先頭 (FromStart) は待たない**。helper は Saved / Last 以外では即 `Err` を返し、従来どおり
+  `complete_deferred_book_composition_open` を直接呼ぶ (`b03e5e04c` と同じ)。
+- **続きから (Saved) は保存位置の確定を待つ**。待つ理由は、hydration の FIFO fence の採用前に捕捉すると
+  古い位置 / 保存なしを固定するため (独立レビュー r1 の P2、§1.1053 r2 と同じ理由)。待つ間は前の本の画像 (holdover) と
+  ロックを保つ (新テストが texture の描画を検査)。
+- **v6.1 との比較**: v6.1.0 の従来経路は、準備済み (キャッシュ済み) の PDF / EPUB が Loaded になったあと
+  `fs_nav_after_pdf_enumerate` に予約を置き、その予約を消費する処理が無いままロックを解放していた
+  (§1.1067 の不具合そのもの。独立レビュー r1 も同じ読み)。この経路で全画面がすぐ開き直るリリース済みの挙動は無く、
+  r4 が削る既存の挙動は無い。
 
 ## §1.1066 お気に入り検索の結果間移動を採用まで保留（2026-12-13）
 
@@ -1604,7 +1758,7 @@ B の採用後に全画面が開き直る (`finish_fullscreen_navigation_for_tru
   `section1940_esc_during_snapshot_preflight_matches_existing_reopen`、
   `section1940_zip_cbz_skip_classification_and_block_grid_enter_and_double_click`) を失敗させた。リリース済みの挙動を
   変えるため、相談なしに入れない。差分は採用せず作業ツリーから外した。
-- 「準備中に閉じたら移動をやめる」に変えるかは、通常の移動も含めた挙動の変更として統括へ提起した。統括が利用者に判断を仰いでいる (統括の推奨は v6.2 は今のまま、v6.3 で §1.1080 と一緒に)。r5 の差分は共有メモ `booknav-1066-r5-close-retires-preflight.patch` に保存。
+- 「準備中に閉じたら移動をやめる」に変えるかは、通常の移動も含めた挙動の変更として統括へ提起した。利用者の決定 (統括経由、2026-12-13): v6.2 では「今のまま」(準備が終わると開き直す)。v6.3 で §1.1083・§1.1080 と一緒に扱う (master の §1.1083 に記録、28705736c)。r5 の差分は共有メモ `booknav-1066-r5-close-retires-preflight.patch` に保存。
 
 再レビュー r2 (同じ会話) の判定は **ACCEPT**。r1 の P2 は「既存仕様の確認が不足していました」として取り下げ、r5 案を採用しない判断を支持、
 描画先の変更への AGREE も維持された。レビュー担当の確認 (コード読み): preflight 中の一覧での Enter・ダブルクリックは既存の

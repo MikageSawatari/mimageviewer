@@ -30,6 +30,101 @@ enum Exit {
     TrueClose,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SavedHydrationExit {
+    Open,
+    TrueClose,
+    Replacement,
+    QueuedCollection,
+}
+
+#[derive(Clone, Copy)]
+struct SavedHydration {
+    stale: Option<usize>,
+    exit: SavedHydrationExit,
+}
+
+#[derive(Debug, PartialEq)]
+struct ViewerSnapshot {
+    folder: Option<std::path::PathBuf>,
+    items: Vec<GridItem>,
+    generation: u64,
+    selected: Option<usize>,
+    fullscreen: Option<usize>,
+    lock: Option<u64>,
+}
+
+fn viewer_snapshot(app: &mut App) -> ViewerSnapshot {
+    ViewerSnapshot {
+        folder: app.current_folder.clone(),
+        items: app.items.clone(),
+        generation: app.items_generation,
+        selected: app.selected,
+        fullscreen: app.fullscreen_idx,
+        lock: app.fs_nav_locked_gen,
+    }
+}
+
+fn assert_saved_hydration(
+    app: &mut App,
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    texture: egui::TextureId,
+    saved: SavedHydration,
+    main_before: &ViewerSnapshot,
+) {
+    let key = crate::book_resume_key::BookResumeKey::legacy(path);
+    assert!(app.sidecar_restore_active());
+    assert!(app.fenced_book_resume_key(&key).is_none());
+    let state = app.sidecar_restore.as_ref().unwrap();
+    assert!(state.folder_navigation_adoption_pending(app.projected_viewer_context_id()));
+    let deferred = state
+        .deferred_reopen_for_test()
+        .expect("the complete reopen must belong to hydration");
+    assert!(matches!(
+        deferred.position,
+        crate::app::BookOpenPosition::Saved(crate::app::BookResumeRead::AwaitingFence)
+    ));
+    assert_eq!(deferred.history_trigger, HistoryTrigger::UserChosen);
+    assert_eq!(
+        deferred.viewer_adoption,
+        crate::app::ViewerOpenAdoption::ContextContinuation
+    );
+    assert!(!deferred.from_explicit_open);
+    assert!(!deferred.preserve_after_password_prompt);
+    assert_eq!(
+        deferred.resume_slideshow,
+        saved.exit == SavedHydrationExit::QueuedCollection
+    );
+    if saved.exit == SavedHydrationExit::QueuedCollection {
+        assert_eq!(
+            deferred.target,
+            crate::app::DeferredFsTarget::CollectionNavigation(
+                crate::app::CollectionArchiveNavigationContinuation {
+                    steps: 1,
+                    fullscreen: true,
+                    resume_slideshow: true,
+                    native_toast: true,
+                },
+            )
+        );
+    } else {
+        assert_eq!(
+            deferred.target,
+            crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation)
+        );
+    }
+    assert!(app.fullscreen_idx.is_none());
+    assert!(app.fullscreen_open_events_for_test.is_empty());
+    assert_eq!(app.book_resume_db.as_ref().unwrap().get(path), saved.stale);
+    assert_wait(app, ctx, texture, "saved_hydration_fence");
+    let main = app.viewer_context_main();
+    assert_eq!(
+        &app.with_viewer_context(main, viewer_snapshot).unwrap(),
+        main_before
+    );
+}
+
 fn service_navigation(app: &mut App, ctx: &egui::Context) {
     app.poll_collection_ui(ctx);
     app.poll_collection_navigation(ctx);
@@ -76,6 +171,7 @@ fn drive(
     document: Document,
     slideshow: bool,
     exit: Exit,
+    saved: Option<SavedHydration>,
 ) {
     let index = 0;
     app.selected = Some(index);
@@ -84,12 +180,52 @@ fn drive(
     app.fs_viewport_presentation = Some(app.viewer_presentation);
     let texture = crate::app::source_texture_test_support::seed(app, ctx, index);
     app.record_page_dims_for_spread(index, (400, 600));
+    if saved.is_some() {
+        // The seeded source is an already displayed page, not an initial loading
+        // shell. Use the existing render notification before testing replacement.
+        app.mark_active_detached_viewport_rendered(ctx);
+    }
+    let main_before = saved.map(|_| {
+        let main = app.viewer_context_main();
+        app.with_viewer_context(main, viewer_snapshot).unwrap()
+    });
+    let saved_release = saved.map(|saved| {
+        let writer = app.book_resume_writer.as_ref().unwrap();
+        if let Some(page) = saved.stale {
+            assert!(writer.record(path, page, None));
+        }
+        let prior = writer
+            .read_position_after(
+                &crate::path_key::normalize(path),
+                writer.watermarks().admitted,
+            )
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert!(prior.status.is_ok());
+        assert_eq!(prior.position.map(|position| position.page), saved.stale);
+        let release = writer.pause_for_test();
+        let item = GridItem::PdfPage {
+            pdf_path: path.to_owned(),
+            page_num: 2,
+            content_type: None,
+        };
+        assert!(writer.record_identity(
+            path,
+            2,
+            None,
+            crate::book_resume_db::PageIdentity::for_item(&item, None)
+        ));
+        assert!(writer.watermarks().completed_through < writer.watermarks().admitted);
+        release
+    });
+    app.fullscreen_open_events_for_test.clear();
+    let queued = saved.is_some_and(|saved| saved.exit == SavedHydrationExit::QueuedCollection);
     if slideshow {
         app.slideshow_playing = true;
         app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
         assert!(app.start_collection_slideshow_navigation(ctx, index));
     } else {
-        assert!(app.start_collection_outer_fullscreen_navigation(ctx, index, true, false, false));
+        assert!(app.start_collection_outer_fullscreen_navigation(ctx, index, true, queued, queued));
     }
     let deadline = Instant::now() + Duration::from_secs(30);
     // Preserve the real worker boundary so both native owners can be selected without
@@ -99,10 +235,19 @@ fn drive(
             Instant::now() < deadline,
             "Collection preflight did not start"
         );
-        let pending = app
+        let mut pending = app
             .top_level_grid_view
             .take_collection_navigation_pending()
             .unwrap();
+        if queued && matches!(pending, CollectionNavigationPending::Preflighting { .. }) {
+            app.top_level_grid_view
+                .set_collection_navigation_pending(Some(pending));
+            assert!(app.start_collection_outer_fullscreen_navigation(ctx, index, true, true, true));
+            pending = app
+                .top_level_grid_view
+                .take_collection_navigation_pending()
+                .unwrap();
+        }
         if let CollectionNavigationPending::Preflighting {
             request,
             watch,
@@ -327,6 +472,113 @@ fn drive(
         }
     }
     assert!(app.sidecar_restore_active());
+    if let Some(saved) = saved {
+        let main_before = main_before.as_ref().unwrap();
+        for _ in 0..3 {
+            app.poll_sidecar_restore(ctx);
+            app.poll_book_composition_service_for_test(ctx);
+            app.poll_book_presentation_permission(ctx);
+            assert_saved_hydration(app, ctx, path, texture, saved, main_before);
+        }
+        match saved.exit {
+            SavedHydrationExit::TrueClose => {
+                app.finish_fullscreen_navigation_for_true_close();
+                assert!(
+                    app.sidecar_restore
+                        .as_ref()
+                        .unwrap()
+                        .deferred_reopen_for_test()
+                        .is_none()
+                );
+            }
+            SavedHydrationExit::Replacement => {
+                // Model the accepted replacement at the shared listing installer.
+                // A fresh UI open is modal-blocked during hydration; this exercises
+                // an already accepted producer replacing the generation instead.
+                let replacement = path.parent().unwrap().join("03-next/page.png");
+                app.install_new_items(vec![GridItem::Image(replacement)], vec![None]);
+                app.poll_sidecar_restore(ctx);
+                app.poll_fs_nav_lock(ctx);
+            }
+            SavedHydrationExit::Open | SavedHydrationExit::QueuedCollection => {}
+        }
+        if matches!(
+            saved.exit,
+            SavedHydrationExit::TrueClose | SavedHydrationExit::Replacement
+        ) {
+            assert!(!app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_none());
+            assert!(!app.fs_nav_deferred_reopen_wait_active());
+            assert!(app.fullscreen_open_events_for_test.is_empty());
+        }
+        saved_release.unwrap().send(()).unwrap();
+        let terminal = matches!(
+            saved.exit,
+            SavedHydrationExit::TrueClose | SavedHydrationExit::Replacement
+        );
+        while app.sidecar_restore_active()
+            || (!terminal
+                && (app.book_composition.is_pending()
+                    || app.book_composition_permission.pending()
+                    || app.fullscreen_idx.is_none()))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "saved Collection hydration did not finish"
+            );
+            app.poll_sidecar_restore(ctx);
+            app.poll_book_composition_service_for_test(ctx);
+            app.poll_book_presentation_permission(ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            &app.with_viewer_context(app.viewer_context_main(), viewer_snapshot)
+                .unwrap(),
+            main_before
+        );
+        if terminal {
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.fullscreen_open_events_for_test.is_empty());
+            assert!(!app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_none());
+            return;
+        }
+        assert_eq!(app.fullscreen_idx, Some(2));
+        assert_eq!(app.slideshow_playing, queued);
+        let opened = app
+            .fullscreen_open_events_for_test
+            .iter()
+            .filter_map(|event| match event {
+                crate::app::FullscreenOpenTestEvent::Accepted { index, .. } => Some(*index),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(opened, vec![2]);
+        if queued {
+            assert!(matches!(
+                app.top_level_grid_view
+                    .collection_navigation_pending_for_test(),
+                Some(CollectionNavigationPending::AwaitingOuterContinuation {
+                    steps: 1,
+                    fullscreen: true,
+                    resume_slideshow: true,
+                    native_toast: true,
+                })
+            ));
+        }
+        assert!(app.fs_nav_is_locked());
+        app.cancel_fs_page_load(2);
+        crate::app::source_texture_test_support::seed(app, ctx, 2);
+        app.record_page_dims_for_spread(2, (400, 600));
+        app.poll_fs_nav_lock(ctx);
+        if app.fs_navigation_sequence_blocks_new_target() {
+            assert!(app.fs_nav_holdover_for_draw().is_none());
+            app.observe_fs_navigation_pages_for_test(&[2]);
+        }
+        assert!(!app.fs_nav_is_locked());
+        assert!(app.fs_holdover_tex.is_none());
+        return;
+    }
     assert!(
         app.fs_nav_is_locked(),
         "adoption must not release the PDF owner's lock"
@@ -380,6 +632,16 @@ fn drive(
 }
 
 fn case(route: Route, document: Document, slideshow: bool, exit: Exit) {
+    case_with_saved(route, document, slideshow, exit, None);
+}
+
+fn case_with_saved(
+    route: Route,
+    document: Document,
+    slideshow: bool,
+    exit: Exit,
+    saved: Option<SavedHydration>,
+) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
@@ -425,7 +687,16 @@ fn case(route: Route, document: Document, slideshow: bool, exit: Exit) {
             app.settings.detached_viewer_enabled = false;
             app.settings.detached_viewer_open_images_in_window = false;
             app.settings.auto_fullscreen_zip_pdf = false;
-            app.settings.book_nav_resume = crate::settings::ResumeMode::FromStart;
+            app.settings.book_nav_resume = if saved.is_some() {
+                crate::settings::ResumeMode::Resume
+            } else {
+                crate::settings::ResumeMode::FromStart
+            };
+            if saved.is_some() {
+                app.settings.default_spread_mode = crate::settings::SpreadMode::Single;
+                app.settings.default_reading_flow = crate::settings::ReadingFlow::Paged;
+                app.spread_mode = crate::settings::SpreadMode::Single;
+            }
             app.settings.follow_document_reading_direction = true;
             app.settings.sidecar_backup_enabled = true;
             app.settings.tag_sidecar_backup_enabled = false;
@@ -516,7 +787,7 @@ fn case(route: Route, document: Document, slideshow: bool, exit: Exit) {
                 app.with_viewer_context(active, |owner| {
                     assert!(!owner.main_folder_history_available());
                     drive(
-                        owner, &ctx, &second, &pool, route, document, slideshow, exit,
+                        owner, &ctx, &second, &pool, route, document, slideshow, exit, saved,
                     );
                     assert_eq!(owner.projected_viewer_context_id(), active);
                     assert_eq!(owner.active_detached_window_id(), Some(106702));
@@ -525,7 +796,9 @@ fn case(route: Route, document: Document, slideshow: bool, exit: Exit) {
                 .unwrap();
                 assert_eq!(snapshot(app), main);
             } else {
-                drive(app, &ctx, &second, &pool, route, document, slideshow, exit);
+                drive(
+                    app, &ctx, &second, &pool, route, document, slideshow, exit, saved,
+                );
             }
             assert_eq!(app.with_viewer_context(sibling, snapshot).unwrap(), before);
             assert_eq!(app.viewer_context_window_binding_probe(106701), binding);
@@ -817,4 +1090,78 @@ fn section1067_epub_reopen_query_tracks_context_owner_and_true_close() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn section1067_collection_root_pdf_saved_landing_waits_for_hydration_resume_fence() {
+    for stale in [None, Some(0)] {
+        case_with_saved(
+            Route::CollectionRoot,
+            Document::Pdf,
+            false,
+            Exit::Open,
+            Some(SavedHydration {
+                stale,
+                exit: SavedHydrationExit::Open,
+            }),
+        );
+    }
+}
+
+#[test]
+fn section1067_collection_root_cached_epub_saved_landing_waits_for_hydration_resume_fence() {
+    for stale in [None, Some(0)] {
+        case_with_saved(
+            Route::CollectionRoot,
+            Document::CachedEpub,
+            false,
+            Exit::Open,
+            Some(SavedHydration {
+                stale,
+                exit: SavedHydrationExit::Open,
+            }),
+        );
+    }
+}
+
+#[test]
+fn section1067_collection_root_saved_hydration_true_close_releases_lock() {
+    case_with_saved(
+        Route::CollectionRoot,
+        Document::Pdf,
+        false,
+        Exit::Open,
+        Some(SavedHydration {
+            stale: Some(0),
+            exit: SavedHydrationExit::TrueClose,
+        }),
+    );
+}
+
+#[test]
+fn section1067_collection_root_saved_hydration_replacement_releases_lock() {
+    case_with_saved(
+        Route::CollectionRoot,
+        Document::Pdf,
+        false,
+        Exit::Open,
+        Some(SavedHydration {
+            stale: Some(0),
+            exit: SavedHydrationExit::Replacement,
+        }),
+    );
+}
+
+#[test]
+fn section1067_collection_root_saved_hydration_preserves_queued_collection_navigation() {
+    case_with_saved(
+        Route::CollectionRoot,
+        Document::Pdf,
+        false,
+        Exit::Open,
+        Some(SavedHydration {
+            stale: Some(0),
+            exit: SavedHydrationExit::QueuedCollection,
+        }),
+    );
 }
