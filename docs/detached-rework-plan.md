@@ -1464,6 +1464,17 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-13: §1.1074 最近開いたフォルダの 1 件削除を既存の所有境界へ接続
+
+- 新しい `App::remove_recent_folder_entry` は、記録側の `remember_recent_folder` と同じ既存の
+  `main_folder_history_available()` に接続する。detached の投影中は変更せず、利用可能な場合は
+  `recent_folder_entries()` と同じ持ち主 (表示中の A/B、スロット無しなら App) から値で消す。
+- 述語の定義・viewport の経路・context の交換・窓の寿命は変えない。もう片方の A/B の履歴、
+  戻る/進む、お気に入りも変更しない。新しい detached 用の状態や独自の判定は足さない。
+- 設計担当 ClaudeCode と独立レビュー (GPT-6.1 Sol / xhigh、2026-12-13) は、既存の所有境界への
+  構造的な接続であり、症状パッチではないことに合意した (AGREE)。根拠とレビュー記録は
+  [history-row-delete-plan.md §3.3・§5.3・§11](history-row-delete-plan.md) を参照。
+
 ### 2026-12-12: §1.1062 PDF landing の種類の証明と Collection の sidecar 待機（実装・未検証）
 
 - 触れた範囲: `folder_tree::FolderNavLanding` / `resolve_folder_nav_landing` の File / Directory 証明、

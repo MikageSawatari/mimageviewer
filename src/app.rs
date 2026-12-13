@@ -18829,6 +18829,9 @@ pub struct App {
     pub(crate) search_focus_request: bool,
     /// 検索バーの TextEdit がフォーカスを持っているか（毎フレーム更新）
     pub(crate) search_has_focus: bool,
+    /// A deleted active draft is not recorded again by ordinary focus departure.
+    pub(crate) search_history_departure_hold:
+        Option<(crate::ui_pinned_search::PinnedSearchKind, String)>,
     /// Ctrl+F の「検索対象」ドロップダウン選択 (§19.7)。既定は全ソース OR。
     pub(crate) search_target: crate::fts_index::SearchTarget,
     /// Ctrl+F の OR 検索モード (docs §20)。`true` で include トークンを OR 結合 (NOT は AND)。
@@ -22711,6 +22714,7 @@ impl App {
             last_stuck_scan_at: std::time::Instant::now(),
             search_focus_request: false,
             search_has_focus: false,
+            search_history_departure_hold: None,
             search_target: crate::fts_index::SearchTarget::All,
             search_or_mode: false,
             rotation_db,
@@ -28077,6 +28081,28 @@ impl App {
         }
         self.recent_folders.clear();
         self.sync_quick_folder_settings();
+    }
+
+    /// Remove from the same owner that supplies the visible history menu.
+    pub(crate) fn remove_recent_folder_entry(&mut self, path: &Path) {
+        if !self.main_folder_history_available() {
+            return;
+        }
+        let entries = if let Some(workspace) = self.active_quick_folder_workspace_mut() {
+            &mut workspace.recent_folders
+        } else {
+            &mut self.recent_folders
+        };
+        let previous_len = entries.len();
+        entries.retain(|entry| !crate::folder_tree::path_eq(entry, path));
+        if entries.len() == previous_len {
+            return;
+        }
+        self.sync_quick_folder_settings();
+        if !self.settings.save_checked() {
+            crate::logger::log("[recent_folders] entry deletion could not be saved");
+            self.show_feedback_warning("最近開いたフォルダ履歴の削除を保存できませんでした".into());
+        }
     }
 
     /// フォルダバーのメニュー・キー・リングから共有する最近開いたフォルダ履歴クリア入口。
@@ -67701,7 +67727,7 @@ impl App {
         resume_slideshow: bool,
         history_trigger: HistoryTrigger,
         viewer_adoption: ViewerOpenAdoption,
-        position: BookOpenPosition,
+        mut position: BookOpenPosition,
         mode: FolderNavMode,
     ) -> &'static str {
         // フォルダナビ経路は特定 leaf を持たない。書庫には既存 DFS の意図を保持する。
@@ -67728,7 +67754,20 @@ impl App {
         // 静止画のみに着地する。後者は移動先フォルダに動画が先に並んでいても
         // detached still session を media session へ昇格させない。
         let include_video = self.fullscreen_folder_navigation_includes_video(resume_slideshow);
-        if position.is_last() && self.sidecar_restore_active() {
+        // A prepared Smart ZIP can already have page rows while hydration still
+        // owns the FIFO resume read. Keep Saved at that boundary too: capturing
+        // it now would freeze a stale DB value before the fence is adopted.
+        if (position.is_last()
+            || (position.resumes()
+                && matches!(
+                    &self.projection_recipe,
+                    book_materialization::ProjectionRecipe::Book(
+                        book_materialization::BookScope::Archive { .. }
+                            | book_materialization::BookScope::Document(_)
+                    )
+                )))
+            && self.sidecar_restore_active()
+        {
             let owner = self.projected_viewer_context_id();
             let generation = self.items_generation;
             if let Some(state) = self.sidecar_restore.as_mut()
@@ -67764,7 +67803,11 @@ impl App {
             });
         let target_idx =
             match self.find_fullscreen_nav_target_filtered_at(include_video, entry, &position) {
-                Some(FullscreenNavTarget::Page(idx) | FullscreenNavTarget::FirstPage(idx)) => {
+                Some(FullscreenNavTarget::Page(idx)) => Some(idx),
+                Some(FullscreenNavTarget::FirstPage(idx)) => {
+                    // A scope-less chapter is a new book too (1.1047). Do not
+                    // pass the outer book's saved position to the shared landing.
+                    position = position.entering_archive_book();
                     Some(idx)
                 }
                 Some(FullscreenNavTarget::ArchiveBook(target)) => {
@@ -67830,7 +67873,16 @@ impl App {
             // continuation will reopen the viewer after that child becomes visible.
             return "smart_transition_defer";
         }
-        if position.is_last() {
+        if position.is_last()
+            || matches!(
+                target_idx.and_then(|idx| self.items.get(idx)),
+                Some(GridItem::ZipImage { .. } | GridItem::PdfPage { .. })
+            )
+        {
+            // Enumeration timing must not choose the landing policy (1.1053).
+            // The candidate above discovers the destination/level; the existing
+            // book request owns First/Saved/Last resolution, composition and
+            // permission just as it does after asynchronous enumeration.
             let deferred = self.fullscreen_folder_nav_reopen_request(
                 entry,
                 resume_slideshow,
@@ -68712,11 +68764,8 @@ impl App {
         entry: ArchiveBookEntry,
         position: &BookOpenPosition,
     ) -> Option<FullscreenNavTarget> {
-        // Ctrl+↑↓ は方向に関わらず常にフォルダ先頭の画像系アイテムへ着地する
-        // (= 一般的なビューワ慣習に合わせ、フォルダ識別性を優先)。後方ナビでも
-        // 先頭着地にすることで Ctrl+矢印の mental model が「フォルダにジャンプして
-        // 冒頭から見る」の 1 つに統一される。前ページ末尾を見たい場合は Ctrl+↑ で
-        // 戻った後 End キーで末尾に飛べる。
+        // Find an entry candidate, not the final book landing. The book request
+        // resolves First/Saved/Last after the destination and its level are known.
         if let Some(idx) = self.normal_fullscreen_entry_candidate(include_video) {
             return Some(FullscreenNavTarget::Page(idx));
         }

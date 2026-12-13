@@ -2700,7 +2700,11 @@ pub(super) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState
     }
 }
 
-fn command_filter_controls(ui: &mut egui::Ui, state: &mut PreferencesState) {
+fn command_filter_controls(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    assignment_filter_hover: Option<&str>,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.label("検索:");
         ui.label("操作");
@@ -2717,6 +2721,20 @@ fn command_filter_controls(ui: &mut egui::Ui, state: &mut PreferencesState) {
             state.command_filter.clear();
             state.command_key_filter.clear();
         }
+        if let Some(hover) = assignment_filter_hover {
+            let mut assigned = state.command_assignment_filter == CommandAssignmentFilter::Assigned;
+            if ui
+                .checkbox(&mut assigned, "割り当てのある操作だけ")
+                .on_hover_text(hover)
+                .changed()
+            {
+                state.command_assignment_filter = if assigned {
+                    CommandAssignmentFilter::Assigned
+                } else {
+                    CommandAssignmentFilter::All
+                };
+            }
+        }
     });
 }
 
@@ -2732,9 +2750,11 @@ struct CommandRowsInput {
     keymap: Arc<CommandKeymapCache>,
     raw_source: crate::keymap::KeymapSettings,
     ring: RingShortcutSettings,
+    gamepad_enabled: bool,
     context: Option<KeyContext>,
     filter: String,
     key_filter: String,
+    assignment_filter: CommandAssignmentFilter,
 }
 
 impl CommandRowsInput {
@@ -2742,9 +2762,11 @@ impl CommandRowsInput {
         Arc::ptr_eq(&self.keymap, keymap)
             && self.raw_source == state.settings.keymap
             && self.ring == state.settings.ring_shortcuts
+            && self.gamepad_enabled == state.settings.gamepad_enabled
             && self.context == state.operation_keyboard_context
             && self.filter == state.command_filter
             && self.key_filter == state.command_key_filter
+            && self.assignment_filter == state.command_assignment_filter
     }
 
     fn new(state: &PreferencesState, keymap: &Arc<CommandKeymapCache>) -> Self {
@@ -2752,9 +2774,11 @@ impl CommandRowsInput {
             keymap: Arc::clone(keymap),
             raw_source: state.settings.keymap.clone(),
             ring: state.settings.ring_shortcuts.clone(),
+            gamepad_enabled: state.settings.gamepad_enabled,
             context: state.operation_keyboard_context,
             filter: state.command_filter.clone(),
             key_filter: state.command_key_filter.clone(),
+            assignment_filter: state.command_assignment_filter,
         }
     }
 }
@@ -2910,7 +2934,13 @@ pub(super) fn page_command_overview(ui: &mut egui::Ui, state: &mut PreferencesSt
     command_conflict_summary(ui, state, &conflicts);
 
     ui.add_space(8.0);
-    command_filter_controls(ui, state);
+    command_filter_controls(
+        ui,
+        state,
+        Some(
+            "キー・右ドラッグ・マウス・ゲームパッドのどれかに割り当てがある操作だけを表示します。既定の割り当ても含みます。",
+        ),
+    );
 
     ui.add_space(12.0);
     #[cfg(test)]
@@ -3000,6 +3030,20 @@ struct OperationOverviewRow {
     target: OperationOverviewTarget,
 }
 
+fn assignments_have_values(groups: &[(&str, Vec<String>)]) -> bool {
+    groups.iter().any(|(_, values)| !values.is_empty())
+}
+
+fn command_row_matches_assignment_filter(
+    row: &OperationOverviewRow,
+    filter: CommandAssignmentFilter,
+) -> bool {
+    match filter {
+        CommandAssignmentFilter::All => true,
+        CommandAssignmentFilter::Assigned => assignments_have_values(&row.assignments),
+    }
+}
+
 #[cfg(test)]
 fn command_overview_rows(
     state: &PreferencesState,
@@ -3080,6 +3124,7 @@ fn command_overview_rows_with_overrides(
                 ));
                 let pad_for_context = gamepad_ring_assignment_labels(
                     &state.settings.ring_shortcuts,
+                    state.settings.gamepad_enabled,
                     context,
                     &ring_action,
                 );
@@ -3131,8 +3176,12 @@ fn command_overview_rows_with_overrides(
             }
             let ring = ring_assignment_labels(&state.settings.ring_shortcuts, context, &action);
             let mouse = mouse_assignment_labels(&state.settings.ring_shortcuts, context, &action);
-            let pad =
-                gamepad_ring_assignment_labels(&state.settings.ring_shortcuts, context, &action);
+            let pad = gamepad_ring_assignment_labels(
+                &state.settings.ring_shortcuts,
+                state.settings.gamepad_enabled,
+                context,
+                &action,
+            );
             let has_assignment = !ring.is_empty() || !mouse.is_empty() || !pad.is_empty();
             rows.push(OperationOverviewRow {
                 label,
@@ -3150,6 +3199,7 @@ fn command_overview_rows_with_overrides(
         }
     }
 
+    rows.retain(|row| command_row_matches_assignment_filter(row, state.command_assignment_filter));
     rows.sort_by(|a, b| {
         a.context
             .cmp(&b.context)
@@ -3332,7 +3382,7 @@ fn assignment_summary_with_measured_width(
     groups: &[(&str, Vec<String>)],
     column_width: f32,
 ) {
-    if groups.iter().all(|(_, values)| values.is_empty()) {
+    if !assignments_have_values(groups) {
         ui.label(egui::RichText::new("なし").weak());
         return;
     }
@@ -3366,7 +3416,11 @@ pub(super) fn page_command_settings(
     command_conflict_summary(ui, state, &conflicts);
 
     ui.add_space(10.0);
-    command_filter_controls(ui, state);
+    command_filter_controls(
+        ui,
+        state,
+        Some("キーの割り当てがある操作だけを表示します。既定の割り当ても含みます。"),
+    );
     ui.horizontal(|ui| {
         if ui.button("すべて既定に戻す").clicked() {
             state.settings.keymap.overrides.clear();
@@ -3985,7 +4039,7 @@ fn command_editor_source_chord_section(
         };
         ui.label(egui::RichText::new(heading).strong());
         ui.add_space(4.0);
-        command_filter_controls(ui, state);
+        command_filter_controls(ui, state, None);
         ui.add_space(4.0);
         let filter = state.command_filter.trim().to_string();
         let key_filter = state.command_key_filter.trim().to_string();
@@ -4826,9 +4880,13 @@ fn ring_assignment_labels(
 
 fn gamepad_ring_assignment_labels(
     settings: &RingShortcutSettings,
+    gamepad_enabled: bool,
     context: RingShortcutContext,
     action: &RingActionId,
 ) -> Vec<String> {
+    if !gamepad_enabled {
+        return Vec::new();
+    }
     settings
         .profile(context)
         .slots
@@ -4864,7 +4922,9 @@ fn mouse_assignment_labels(
     }
 
     for &right_drag_context in RightDragContext::all() {
-        if right_drag_context.gesture_action_context() != context {
+        if right_drag_context.gesture_action_context() != context
+            || settings.right_drag_mode(right_drag_context) != RightDragMode::MouseGesture
+        {
             continue;
         }
         let profile = settings.mouse_gesture_profile(right_drag_context);
@@ -5071,6 +5131,7 @@ fn command_list_rows(
                 target: OperationOverviewTarget::Key(action),
             }
         })
+        .filter(|row| command_row_matches_assignment_filter(row, state.command_assignment_filter))
         .collect()
 }
 
@@ -15269,6 +15330,583 @@ mod tests {
         state
     }
 
+    fn command_assignment_filter_state() -> PreferencesState {
+        let mut state = hover811_state(false);
+        for &context in RingShortcutContext::all() {
+            state
+                .settings
+                .ring_shortcuts
+                .profile_mut(context)
+                .slots
+                .fill(RingActionId::None);
+            let buttons = state
+                .settings
+                .ring_shortcuts
+                .mouse_button_profile_mut(context);
+            buttons.back = RingActionId::None;
+            buttons.forward = RingActionId::None;
+            buttons.middle = RingActionId::None;
+        }
+        for &context in RightDragContext::all() {
+            state
+                .settings
+                .ring_shortcuts
+                .mouse_gesture_profile_mut(context)
+                .bindings
+                .clear();
+            state
+                .settings
+                .ring_shortcuts
+                .set_right_drag_mode(context, RightDragMode::Disabled);
+        }
+        state
+    }
+
+    #[test]
+    fn command_assignment_filter_keeps_defaults_and_added_keys_but_removes_unassigned() {
+        use super::CommandAssignmentFilter;
+        for overview in [false, true] {
+            let mut state = command_assignment_filter_state();
+            assert_eq!(
+                CommandAssignmentFilter::default(),
+                CommandAssignmentFilter::All
+            );
+            assert_eq!(
+                state.command_assignment_filter,
+                CommandAssignmentFilter::All
+            );
+            assert!(state.settings.keymap.overrides.is_empty());
+            let assigned = KeyAction::FsZoomIn;
+            let unassigned = KeyAction::GridToggleStackMode;
+            let target = |action| super::OperationOverviewTarget::Key(action);
+            let snapshot = state.command_keymap();
+            let all = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert!(all.iter().any(|row| row.target == target(unassigned)));
+            state.command_assignment_filter = CommandAssignmentFilter::Assigned;
+            let rows = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert!(rows.iter().any(|row| row.target == target(assigned)));
+            assert!(!rows.iter().any(|row| row.target == target(unassigned)));
+
+            state
+                .settings
+                .keymap
+                .set_override_chords(unassigned, vec![Chord::key(KeyName::F24)]);
+            state.settings.keymap.set_override_chords(assigned, vec![]);
+            let snapshot = state.command_keymap();
+            let rows = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert!(rows.iter().any(|row| row.target == target(unassigned)));
+            assert!(!rows.iter().any(|row| row.target == target(assigned)));
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_preserves_row_order_and_combines_context_name_and_key_search() {
+        use super::CommandAssignmentFilter;
+        for overview in [false, true] {
+            let mut state = hover811_state(true);
+            let snapshot = state.command_keymap();
+            for context in hover811_contexts() {
+                state.operation_keyboard_context = context;
+                for (filter, key_filter) in
+                    [("", ""), ("コピー", ""), ("", "Ctrl+"), ("表示", "F11")]
+                {
+                    state.command_filter = filter.into();
+                    state.command_key_filter = key_filter.into();
+                    state.command_assignment_filter = CommandAssignmentFilter::All;
+                    let all = super::cached_command_rows(&mut state, &snapshot, overview);
+                    // Derive the expected subset from the displayed assignment column,
+                    // independently of the production filter helper.
+                    let expected: Vec<_> = all
+                        .iter()
+                        .filter(|row| row.assignments.iter().any(|(_, values)| !values.is_empty()))
+                        .cloned()
+                        .collect();
+                    state.command_assignment_filter = CommandAssignmentFilter::Assigned;
+                    let assigned = super::cached_command_rows(&mut state, &snapshot, overview);
+                    assert_eq!(
+                        &*assigned, &expected,
+                        "{overview}/{context:?}/{filter}/{key_filter}"
+                    );
+                }
+            }
+            // A nonempty intersection and independent rejection by each search condition.
+            let action = KeyAction::GridToggleStackMode;
+            state
+                .settings
+                .keymap
+                .set_override_chords(action, vec![Chord::key(KeyName::F24)]);
+            state.operation_keyboard_context = Some(KeyContext::Grid);
+            state.command_filter = "スタック".into();
+            state.command_key_filter = "F24".into();
+            let snapshot = state.command_keymap();
+            let rows = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].target, super::OperationOverviewTarget::Key(action));
+            for (context, filter, key_filter) in [
+                (KeyContext::Grid, "動画のミュート", "F24"),
+                (KeyContext::Grid, "スタック", "F23"),
+                (KeyContext::FsVideo, "スタック", "F24"),
+            ] {
+                state.operation_keyboard_context = Some(context);
+                state.command_filter = filter.into();
+                state.command_key_filter = key_filter.into();
+                assert!(super::cached_command_rows(&mut state, &snapshot, overview).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_keeps_each_input_source_and_shared_pad_when_ring_is_disabled() {
+        use super::CommandAssignmentFilter;
+        let context = RingShortcutContext::Grid;
+        // This action has no keyboard counterpart, so it exercises ring-only rows too.
+        let action = RingActionId::QuitApplication;
+        assert!(!super::ring_action_has_key_action(context, &action));
+        let target = super::OperationOverviewTarget::Ring {
+            context,
+            action: action.clone(),
+        };
+        for source in [
+            "ring",
+            "mouse_back",
+            "mouse_forward",
+            "mouse_middle",
+            "gesture",
+            "pad",
+        ] {
+            let mut state = command_assignment_filter_state();
+            state.command_assignment_filter = CommandAssignmentFilter::Assigned;
+            let snapshot = state.command_keymap();
+            assert!(
+                !super::cached_command_rows(&mut state, &snapshot, true)
+                    .iter()
+                    .any(|row| row.target == target)
+            );
+            match source {
+                "ring" | "pad" => {
+                    state.settings.ring_shortcuts.profile_mut(context).slots[0] = action.clone();
+                    if source == "ring" {
+                        state.settings.ring_shortcuts.set_right_drag_mode(
+                            RightDragContext::Grid,
+                            RightDragMode::RingShortcut,
+                        );
+                    }
+                }
+                "mouse_back" => {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_button_profile_mut(context)
+                        .back = action.clone()
+                }
+                "mouse_forward" => {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_button_profile_mut(context)
+                        .forward = action.clone()
+                }
+                "mouse_middle" => {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_button_profile_mut(context)
+                        .middle = action.clone()
+                }
+                "gesture" => {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .set_right_drag_mode(RightDragContext::Grid, RightDragMode::MouseGesture);
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile_mut(RightDragContext::Grid)
+                        .bindings
+                        .push(MouseGestureBinding::new(
+                            vec![MouseGestureDirection::Up],
+                            action.clone(),
+                        ));
+                }
+                _ => unreachable!(),
+            }
+            let rows = super::cached_command_rows(&mut state, &snapshot, true);
+            let row = rows.iter().find(|row| row.target == target).unwrap();
+            let groups: Vec<_> = row
+                .assignments
+                .iter()
+                .filter(|(_, values)| !values.is_empty())
+                .map(|(label, _)| *label)
+                .collect();
+            assert_eq!(
+                groups,
+                match source {
+                    "ring" => vec!["リング", "パッド"],
+                    "pad" => vec!["パッド"],
+                    _ => vec!["マウス"],
+                }
+            );
+            if source == "ring" {
+                // Ring and X+direction share slots: changing right-drag mode
+                // removes the ring label but cannot make the whole row unassigned.
+                state
+                    .settings
+                    .ring_shortcuts
+                    .set_right_drag_mode(RightDragContext::Grid, RightDragMode::Disabled);
+                let rows = super::cached_command_rows(&mut state, &snapshot, true);
+                let row = rows.iter().find(|row| row.target == target).unwrap();
+                assert!(row.assignments[0].1.is_empty());
+                assert!(!row.assignments[2].1.is_empty());
+            }
+        }
+    }
+
+    fn command_assignment_filter_non_key_targets()
+    -> [(RingActionId, super::OperationOverviewTarget); 2] {
+        [
+            (
+                RingActionId::OpenCollection1,
+                super::OperationOverviewTarget::Key(KeyAction::GridOpenCollection1),
+            ),
+            (
+                RingActionId::QuitApplication,
+                super::OperationOverviewTarget::Ring {
+                    context: RingShortcutContext::Grid,
+                    action: RingActionId::QuitApplication,
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn command_assignment_filter_gesture_mode_updates_rows_and_cache() {
+        for (action, target) in command_assignment_filter_non_key_targets() {
+            let mut state = command_assignment_filter_state();
+            state
+                .settings
+                .ring_shortcuts
+                .mouse_gesture_profile_mut(RightDragContext::Grid)
+                .bindings
+                .push(MouseGestureBinding::new(
+                    vec![MouseGestureDirection::Up],
+                    action,
+                ));
+            // Enabling another context must not enable this context's gesture.
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                RightDragContext::ImageFullscreen,
+                RightDragMode::MouseGesture,
+            );
+            let snapshot = state.command_keymap();
+            let all = super::cached_command_rows(&mut state, &snapshot, true);
+            let row = all.iter().find(|row| row.target == target).unwrap();
+            assert!(row.assignments.iter().all(|(_, values)| values.is_empty()));
+            state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+            assert!(
+                !super::cached_command_rows(&mut state, &snapshot, true)
+                    .iter()
+                    .any(|row| row.target == target)
+            );
+            let builds = super::COMMAND_ROW_BUILDS.with(|n| n.get());
+
+            state
+                .settings
+                .ring_shortcuts
+                .set_right_drag_mode(RightDragContext::Grid, RightDragMode::MouseGesture);
+            let enabled = super::cached_command_rows(&mut state, &snapshot, true);
+            let row = enabled.iter().find(|row| row.target == target).unwrap();
+            assert!(
+                row.assignments
+                    .iter()
+                    .any(|(label, values)| *label == "マウス" && values.len() == 1)
+            );
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+            assert!(Arc::ptr_eq(
+                &enabled,
+                &super::cached_command_rows(&mut state, &snapshot, true)
+            ));
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+
+            state
+                .settings
+                .ring_shortcuts
+                .set_right_drag_mode(RightDragContext::Grid, RightDragMode::Disabled);
+            assert!(
+                !super::cached_command_rows(&mut state, &snapshot, true)
+                    .iter()
+                    .any(|row| row.target == target)
+            );
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 2);
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_gamepad_enabled_updates_rows_and_cache() {
+        for (action, target) in command_assignment_filter_non_key_targets() {
+            for mode in [RightDragMode::Disabled, RightDragMode::MouseGesture] {
+                let mut state = command_assignment_filter_state();
+                state.settings.gamepad_enabled = false;
+                state
+                    .settings
+                    .ring_shortcuts
+                    .profile_mut(RingShortcutContext::Grid)
+                    .slots[0] = action.clone();
+                state
+                    .settings
+                    .ring_shortcuts
+                    .set_right_drag_mode(RightDragContext::Grid, mode);
+                let snapshot = state.command_keymap();
+                let all = super::cached_command_rows(&mut state, &snapshot, true);
+                let row = all.iter().find(|row| row.target == target).unwrap();
+                assert!(row.assignments.iter().all(|(_, values)| values.is_empty()));
+                state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+                assert!(
+                    !super::cached_command_rows(&mut state, &snapshot, true)
+                        .iter()
+                        .any(|row| row.target == target)
+                );
+                let builds = super::COMMAND_ROW_BUILDS.with(|n| n.get());
+
+                state.settings.gamepad_enabled = true;
+                let enabled = super::cached_command_rows(&mut state, &snapshot, true);
+                let row = enabled.iter().find(|row| row.target == target).unwrap();
+                assert!(
+                    row.assignments
+                        .iter()
+                        .any(|(label, values)| *label == "パッド" && values.len() == 1)
+                );
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+                assert!(Arc::ptr_eq(
+                    &enabled,
+                    &super::cached_command_rows(&mut state, &snapshot, true)
+                ));
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+
+                state.settings.gamepad_enabled = false;
+                assert!(
+                    !super::cached_command_rows(&mut state, &snapshot, true)
+                        .iter()
+                        .any(|row| row.target == target)
+                );
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 2);
+            }
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_cache_rebuilds_only_after_filter_or_assignments_change() {
+        use super::CommandAssignmentFilter;
+        for overview in [false, true] {
+            let mut state = command_assignment_filter_state();
+            let mut snapshot = state.command_keymap();
+            let all = super::cached_command_rows(&mut state, &snapshot, overview);
+            let builds = super::COMMAND_ROW_BUILDS.with(|n| n.get());
+            assert!(Arc::ptr_eq(
+                &all,
+                &super::cached_command_rows(&mut state, &snapshot, overview)
+            ));
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds);
+            state.command_assignment_filter = CommandAssignmentFilter::Assigned;
+            let assigned = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert!(assigned.len() < all.len());
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+            assert!(Arc::ptr_eq(
+                &assigned,
+                &super::cached_command_rows(&mut state, &snapshot, overview)
+            ));
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+            state.settings.keymap.set_override_chords(
+                KeyAction::GridToggleStackMode,
+                vec![Chord::key(KeyName::F24)],
+            );
+            snapshot = state.command_keymap();
+            let edited = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert_eq!(edited.len(), assigned.len() + 1);
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 2);
+            assert!(Arc::ptr_eq(
+                &edited,
+                &super::cached_command_rows(&mut state, &snapshot, overview)
+            ));
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 2);
+            if overview {
+                state
+                    .settings
+                    .ring_shortcuts
+                    .profile_mut(RingShortcutContext::Grid)
+                    .slots[0] = RingActionId::QuitApplication;
+                let ring = super::cached_command_rows(&mut state, &snapshot, overview);
+                assert_eq!(ring.len(), edited.len() + 1);
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 3);
+                state
+                    .settings
+                    .ring_shortcuts
+                    .profile_mut(RingShortcutContext::Grid)
+                    .slots[0] = RingActionId::None;
+                assert_eq!(
+                    &*super::cached_command_rows(&mut state, &snapshot, overview),
+                    &*edited
+                );
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 4);
+            }
+            state.command_assignment_filter = CommandAssignmentFilter::All;
+            let restored = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert_eq!(restored.len(), all.len());
+            let expected_builds = builds + if overview { 5 } else { 3 };
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), expected_builds);
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_keyboard_ignores_non_key_assignments() {
+        let mut state = command_assignment_filter_state();
+        state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+        state
+            .settings
+            .ring_shortcuts
+            .profile_mut(RingShortcutContext::Grid)
+            .slots[0] = RingActionId::OpenCollection1;
+        let snapshot = state.command_keymap();
+        let target = super::OperationOverviewTarget::Key(KeyAction::GridOpenCollection1);
+        let overview = super::cached_command_rows(&mut state, &snapshot, true);
+        assert!(overview.iter().any(|row| row.target == target));
+        let keyboard = super::cached_command_rows(&mut state, &snapshot, false);
+        assert!(!keyboard.iter().any(|row| row.target == target));
+    }
+
+    #[test]
+    fn command_assignment_filter_checkbox_changes_overview_rows_without_editing_settings() {
+        use egui_kittest::kittest::Queryable;
+        let state = command_assignment_filter_state();
+        let original_settings = serde_json::to_value(&state.settings).unwrap();
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(1000.0, 600.0))
+            .build_ui_state(
+                |ui, (state, fonts_ready)| {
+                    if !*fonts_ready {
+                        crate::ui_fonts::configure_fonts(ui.ctx());
+                        *fonts_ready = true;
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    super::page_command_overview(ui, state);
+                },
+                (state, false),
+            );
+        harness.run();
+        let all = harness
+            .state()
+            .0
+            .command_overview_cache
+            .as_ref()
+            .unwrap()
+            .rows
+            .len();
+        harness.get_by_label("割り当てのある操作だけ").click();
+        harness.run();
+        let state = &harness.state().0;
+        assert_eq!(
+            state.command_assignment_filter,
+            super::CommandAssignmentFilter::Assigned
+        );
+        assert!(state.command_overview_cache.as_ref().unwrap().rows.len() < all);
+        assert_eq!(
+            serde_json::to_value(&state.settings).unwrap(),
+            original_settings
+        );
+        harness.get_by_label("割り当てのある操作だけ").click();
+        harness.run();
+        assert_eq!(
+            harness.state().0.command_assignment_filter,
+            super::CommandAssignmentFilter::All
+        );
+        assert_eq!(
+            harness
+                .state()
+                .0
+                .command_overview_cache
+                .as_ref()
+                .unwrap()
+                .rows
+                .len(),
+            all
+        );
+    }
+
+    #[test]
+    fn command_assignment_filter_clear_preserves_checkbox_and_candidates_ignore_assignment_filter()
+    {
+        use egui_kittest::kittest::Queryable;
+        let action = KeyAction::GridToggleStackMode;
+        let mut state = command_assignment_filter_state();
+        state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+        state.operation_assignment_keyboard_context = Some(KeyContext::Grid);
+        state.command_filter = "スタック".into();
+        state.command_key_filter = "F24".into();
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(1000.0, 600.0))
+            .build_ui_state(|ui, (state, fonts_ready, candidates)| {
+                if !*fonts_ready {
+                    crate::ui_fonts::configure_fonts(ui.ctx());
+                    *fonts_ready = true;
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                if *candidates {
+                    let snapshot = state.command_keymap();
+                    super::command_editor_source_chord_section(ui, state, &snapshot.keymap, Chord::key(KeyName::F24));
+                } else {
+                    super::command_filter_controls(ui, state, Some("キーの割り当てがある操作だけを表示します。既定の割り当ても含みます。"));
+                }
+            }, (state, false, false));
+        harness.run();
+        harness.get_by_label("クリア").click();
+        harness.run();
+        assert!(harness.state().0.command_filter.is_empty());
+        assert!(harness.state().0.command_key_filter.is_empty());
+        assert_eq!(
+            harness.state().0.command_assignment_filter,
+            super::CommandAssignmentFilter::Assigned
+        );
+        harness.state_mut().0.command_filter = compact_key_action_label(action);
+        harness.state_mut().2 = true;
+        harness.run();
+        assert!(harness.query_by_label("割り当てのある操作だけ").is_none());
+        harness.get_by_label(&compact_key_action_label(action));
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "割り当て")
+            .click();
+        harness.run();
+        assert_eq!(harness.state().0.command_edit_loaded_for, Some(action));
+        assert!(
+            harness
+                .state()
+                .0
+                .command_chord_inputs
+                .iter()
+                .any(|label| label == "F24")
+        );
+    }
+
+    #[test]
+    fn command_filter_assigned_snapshot_dark() {
+        let mut state = command_assignment_filter_state();
+        state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+        let mut fonts_ready = false;
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(940.0, 80.0))
+            .build_ui(move |ui| {
+                crate::os_theme::apply_resolved(ui.ctx(), crate::os_theme::ResolvedTheme::Dark);
+                if !fonts_ready {
+                    crate::ui_fonts::configure_fonts(ui.ctx());
+                    fonts_ready = true;
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                super::command_filter_controls(ui, &mut state, Some("キー・右ドラッグ・マウス・ゲームパッドのどれかに割り当てがある操作だけを表示します。既定の割り当ても含みます。"));
+            });
+        harness.run();
+        harness.snapshot("command_filter_assigned_dark");
+    }
+
     #[test]
     fn hover811_rows_match_original_overview_and_list_for_all_contexts_and_filters() {
         let ctx = egui::Context::default();
@@ -16345,6 +16983,15 @@ mod tests {
                 vec![MouseGestureDirection::Up],
                 action.clone(),
             ));
+        assert_eq!(
+            mouse_assignment_labels(&settings, context, &action),
+            vec!["戻るボタン".to_string()],
+            "an inactive gesture must not hide the independent mouse button assignment"
+        );
+        settings.set_right_drag_mode(
+            RightDragContext::VideoFullscreen,
+            RightDragMode::MouseGesture,
+        );
         let labels = mouse_assignment_labels(&settings, context, &action);
         assert_eq!(labels.len(), 2);
         assert_eq!(labels[0], "戻るボタン");

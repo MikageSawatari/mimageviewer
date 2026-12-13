@@ -1,6 +1,6 @@
 //! A helper-managed single-line editor with history and search-input clearing.
 //!
-//! The caller owns the entries and submission. A `picked` result replaces the
+//! The caller owns the entries and submission. A `Pick` result replaces the
 //! caller's ordinary Enter handling and must use its normal submit/claim path.
 //! Clearing keeps the editor active and returns an exclusive edit gesture.
 
@@ -46,12 +46,20 @@ impl Default for HistoryFieldOptions {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HistoryFieldAction {
+    #[default]
+    None,
+    Pick(usize),
+    Delete(usize),
+    Submit,
+    ClearInput,
+}
+
 pub(crate) struct HistoryFieldOutput {
     pub text: TextEditOutput,
-    pub picked: Option<usize>,
+    pub action: HistoryFieldAction,
     pub focus_requested: bool,
-    pub submit_requested: bool,
-    pub clear_clicked: bool,
     /// Press, hold and release belong to editing, never submission or departure.
     pub clear_interacting: bool,
 }
@@ -75,11 +83,11 @@ pub(crate) fn show_button(
     owner: Id,
     entries: &[String],
     options: HistoryFieldOptions,
-) -> Option<usize> {
+) -> HistoryFieldAction {
     if !options.visible {
-        return None;
+        return HistoryFieldAction::None;
     }
-    let mut picked = None;
+    let mut action = HistoryFieldAction::None;
     let state_key = owner.with("breadcrumb_history_highlight");
     let config = crate::ui_main::address_breadcrumb::menu_config(ui);
     let response = ui
@@ -95,7 +103,7 @@ pub(crate) fn show_button(
                 let _ = crate::ui_main::address_breadcrumb::show_owned_menu(
                     egui::Popup::menu(&response)
                         .id(breadcrumb_popup_id(owner))
-                        .close_behavior(config.close_behavior)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .style(config.style),
                     |ui| {
                         let mut state = ui
@@ -129,11 +137,13 @@ pub(crate) fn show_button(
                                 };
                             }
                         }
-                        if plain_key(ui.ctx(), Key::Enter)
-                            && !crate::ime_focus::ime_input_active(ui.ctx())
-                        {
+                        let entered = plain_key(ui.ctx(), Key::Enter)
+                            && !crate::ime_focus::ime_input_active(ui.ctx());
+                        if entered {
                             consume_key(ui.ctx(), Key::Enter);
-                            picked = state.highlight;
+                            action = state
+                                .highlight
+                                .map_or(HistoryFieldAction::None, HistoryFieldAction::Pick);
                             ui.close();
                         }
                         if let Some(width) = options.min_popup_width {
@@ -162,32 +172,46 @@ pub(crate) fn show_button(
                             max_height,
                         )
                         .show(ui, |ui| {
+                            let mut row_ids = Vec::with_capacity(entries.len());
                             if entries.is_empty() {
                                 ui.weak("履歴はありません");
                             }
                             for (index, entry) in entries.iter().enumerate() {
-                                let text = if options.monospace {
-                                    egui::RichText::new(entry).monospace()
-                                } else {
-                                    egui::RichText::new(entry)
-                                };
-                                let response = ui
-                                    .add(
-                                        egui::Button::selectable(
-                                            state.highlight == Some(index),
-                                            text,
-                                        )
-                                        .min_size(egui::vec2(0.0, row_height))
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(entry);
+                                let (response, row_action) = history_row(
+                                    ui,
+                                    owner,
+                                    index,
+                                    entry,
+                                    options.monospace,
+                                    state.highlight == Some(index),
+                                    egui::vec2(0.0, row_height),
+                                );
+                                row_ids.push(response.id);
                                 if moved && state.highlight == Some(index) {
                                     response.request_focus();
                                     response.scroll_to_me(None);
                                 }
-                                if response.clicked() {
-                                    picked = Some(index);
-                                    ui.close();
+                                if !entered && action == HistoryFieldAction::None {
+                                    match row_action {
+                                        HistoryFieldAction::Pick(_) => {
+                                            action = row_action;
+                                            ui.close();
+                                        }
+                                        HistoryFieldAction::Delete(index) => {
+                                            action = row_action;
+                                            state.highlight = highlight_after_delete(
+                                                state.highlight,
+                                                index,
+                                                entries.len(),
+                                            );
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            if matches!(action, HistoryFieldAction::Delete(_)) {
+                                if let Some(id) = state.highlight.and_then(|row| row_ids.get(row)) {
+                                    ui.memory_mut(|memory| memory.request_focus(*id));
                                 }
                             }
                         });
@@ -244,13 +268,244 @@ pub(crate) fn show_button(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(options.tooltip)
         .on_disabled_hover_text(options.availability.err().unwrap_or(options.tooltip));
-    picked
+    action
 }
 
 #[cfg(test)]
 mod breadcrumb_button_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    struct MenuFixture {
+        entries: Vec<String>,
+        actions: Vec<HistoryFieldAction>,
+    }
+
+    fn menu_owner() -> Id {
+        Id::unique("delete_history_menu_test")
+    }
+
+    fn menu_harness() -> Harness<'static, MenuFixture> {
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(800.0, 360.0))
+            .with_context_setup(|ctx| {
+                crate::ime_focus::install_ime_input_policy(ctx);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
+            .build_ui_state(
+                |ui, fixture: &mut MenuFixture| {
+                    let action =
+                        show_button(ui, menu_owner(), &fixture.entries, Default::default());
+                    if action != HistoryFieldAction::None {
+                        fixture.actions.push(action);
+                        if let HistoryFieldAction::Delete(index) = action {
+                            fixture.entries.remove(index);
+                        }
+                    }
+                    ui.add_space(120.0);
+                    let _ = ui.button("Outside");
+                },
+                MenuFixture {
+                    entries: vec!["first".into(), "second".into(), "third".into()],
+                    actions: Vec::new(),
+                },
+            );
+        h.run_steps(3);
+        h.get_by_label("入力履歴").click();
+        h.run_steps(3);
+        h
+    }
+
+    fn menu_pointer(h: &mut Harness<'_, MenuFixture>, pos: egui::Pos2, pressed: bool) {
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+
+    #[test]
+    fn breadcrumb_history_delete_keeps_menu_and_row_pick_outside_escape_close_it() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for ending in [0, 1, 2] {
+            let mut h = menu_harness();
+            let (_, _, original_height) = h
+                .ctx
+                .data(|data| {
+                    data.get_temp::<(f32, egui::Rect, f32)>(
+                        menu_owner().with("breadcrumb_history_scroll_test"),
+                    )
+                })
+                .unwrap();
+            // Menu rows have zero inter-row spacing; the recorded stride is
+            // the existing text-plus-padding height, without suffix padding.
+            assert_eq!(h.get_by_label("first").rect().height(), original_height);
+            let rect = delete_rect_for_test(&h.ctx, menu_owner(), 0).unwrap();
+            menu_pointer(&mut h, rect.center(), true);
+            h.step();
+            menu_pointer(&mut h, rect.center(), false);
+            h.step();
+            h.run_steps(3);
+            assert_eq!(h.state().actions, [HistoryFieldAction::Delete(0)]);
+            assert_eq!(h.state().entries, ["second", "third"]);
+            assert!(egui::Popup::is_id_open(
+                &h.ctx,
+                breadcrumb_popup_id(menu_owner())
+            ));
+            match ending {
+                0 => h.get_by_label("second").click(),
+                1 => h.get_by_label("Outside").click(),
+                _ => h.key_press(Key::Escape),
+            }
+            h.run_steps(3);
+            assert!(!egui::Popup::is_id_open(
+                &h.ctx,
+                breadcrumb_popup_id(menu_owner())
+            ));
+            assert_eq!(h.state().actions.len(), if ending == 0 { 2 } else { 1 });
+            if ending == 0 {
+                assert_eq!(h.state().actions[1], HistoryFieldAction::Pick(0));
+            }
+        }
+    }
+
+    #[test]
+    fn breadcrumb_history_boundary_click_uses_press_owner() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for split in [false, true] {
+            for press_delete in [false, true] {
+                let mut h = menu_harness();
+                let rect = delete_rect_for_test(&h.ctx, menu_owner(), 0).unwrap();
+                let row = egui::pos2(rect.left() - 1.0, rect.center().y);
+                let delete = egui::pos2(rect.left() + 1.0, rect.center().y);
+                let (press, release) = if press_delete {
+                    (delete, row)
+                } else {
+                    (row, delete)
+                };
+                menu_pointer(&mut h, press, true);
+                if split {
+                    h.step();
+                }
+                menu_pointer(&mut h, release, false);
+                h.step();
+                h.run_steps(2);
+                assert_eq!(
+                    h.state().actions,
+                    [if press_delete {
+                        HistoryFieldAction::Delete(0)
+                    } else {
+                        HistoryFieldAction::Pick(0)
+                    }]
+                );
+                assert_eq!(
+                    egui::Popup::is_id_open(&h.ctx, breadcrumb_popup_id(menu_owner())),
+                    press_delete
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn breadcrumb_history_disabled_delete_does_not_pick_or_close_menu() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for split in [false, true] {
+            let mut h = menu_harness();
+            h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: "変換".into(),
+                active_range_chars: None,
+            }));
+            h.step();
+            assert!(crate::ime_focus::ime_composition_unfinished(&h.ctx));
+            let rect = delete_rect_for_test(&h.ctx, menu_owner(), 0).unwrap();
+            menu_pointer(&mut h, rect.center(), true);
+            if split {
+                h.step();
+                h.step();
+            }
+            menu_pointer(&mut h, rect.center(), false);
+            h.step();
+            h.run_steps(2);
+            assert!(h.state().actions.is_empty());
+            assert_eq!(h.state().entries.len(), 3);
+            assert!(egui::Popup::is_id_open(
+                &h.ctx,
+                breadcrumb_popup_id(menu_owner())
+            ));
+        }
+    }
+
+    #[test]
+    fn breadcrumb_history_enter_wins_over_delete_release_in_same_batch() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for selected in [false, true] {
+            let mut h = menu_harness();
+            if selected {
+                h.key_press(Key::ArrowDown);
+                h.step();
+                h.run_steps(2);
+            }
+            let rect = delete_rect_for_test(&h.ctx, menu_owner(), 0).unwrap();
+            menu_pointer(&mut h, rect.center(), true);
+            h.step();
+            h.key_press(Key::Enter);
+            menu_pointer(&mut h, rect.center(), false);
+            h.step();
+            h.run_steps(2);
+            assert_eq!(h.state().entries.len(), 3);
+            assert!(
+                !h.state()
+                    .actions
+                    .iter()
+                    .any(|action| matches!(action, HistoryFieldAction::Delete(_)))
+            );
+            assert_eq!(h.state().actions.len(), usize::from(selected));
+            if selected {
+                assert_eq!(h.state().actions[0], HistoryFieldAction::Pick(0));
+            }
+            assert!(!egui::Popup::is_id_open(
+                &h.ctx,
+                breadcrumb_popup_id(menu_owner())
+            ));
+        }
+    }
+
+    #[test]
+    fn breadcrumb_history_delete_moves_keyboard_focus_to_remaining_selection() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = menu_harness();
+        for _ in 0..2 {
+            h.key_press(Key::ArrowDown);
+            h.step();
+            h.run_steps(2);
+        }
+        let rect = delete_rect_for_test(&h.ctx, menu_owner(), 1).unwrap();
+        menu_pointer(&mut h, rect.center(), true);
+        menu_pointer(&mut h, rect.center(), false);
+        h.step();
+        h.run_steps(3);
+        let state = h
+            .ctx
+            .data(|data| {
+                data.get_temp::<HistoryButtonState>(
+                    menu_owner().with("breadcrumb_history_highlight"),
+                )
+            })
+            .unwrap();
+        assert_eq!(state.highlight, Some(1));
+        let focused = h.ctx.memory(|memory| memory.focused()).unwrap();
+        let row = h.ctx.read_response(focused).unwrap();
+        assert_eq!(row.rect, h.get_by_label("third").rect());
+    }
 
     #[test]
     fn breadcrumb_history_hover_uses_pointing_hand_cursor() {
@@ -506,8 +761,8 @@ mod breadcrumb_button_tests {
                         &["first".into(), "second".into()],
                         HistoryFieldOptions::default(),
                     );
-                    if choice.is_some() {
-                        *picked = choice;
+                    if let HistoryFieldAction::Pick(index) = choice {
+                        *picked = Some(index);
                     }
                 },
                 None,
@@ -766,6 +1021,175 @@ fn paint_clear_button(ui: &egui::Ui, response: &egui::Response, rect: egui::Rect
         galley,
         crate::ui_main::address_breadcrumb::cell_text_color(ui, response, false),
     );
+}
+
+/// Match ownership per edge, rather than the aggregate Response's final hit.
+/// A target is only a witness of capture: cancelled releases are not clicks.
+fn owned_primary_click(ctx: &Context, response: &egui::Response) -> bool {
+    if !response.enabled() {
+        return false;
+    }
+    let targets = ctx.pointer_button_targets();
+    ctx.input(|input| {
+        targets
+            .iter()
+            .filter(|(_, _, pressed, _, _)| !*pressed)
+            .zip(
+                input
+                    .pointer
+                    .button_edges()
+                    .filter(|edge| !edge.pressed && edge.pos.is_some()),
+            )
+            .any(|((pos, button, _, target, eligible), edge)| {
+                *button == egui::PointerButton::Primary
+                    && edge.button == *button
+                    && edge.pos == Some(*pos)
+                    && edge.click.is_some()
+                    && *eligible
+                    && *target == Some(response.id)
+            })
+    })
+}
+
+fn highlight_after_delete(highlight: Option<usize>, deleted: usize, len: usize) -> Option<usize> {
+    highlight.and_then(|row| {
+        if len <= 1 {
+            None
+        } else if row > deleted {
+            Some(row - 1)
+        } else {
+            Some(row.min(len - 2))
+        }
+    })
+}
+
+fn delete_button_id(owner: Id, index: usize) -> Id {
+    owner.with(("history_row_delete", index))
+}
+
+#[cfg(test)]
+pub(crate) fn delete_rect_for_test(ctx: &Context, owner: Id, index: usize) -> Option<egui::Rect> {
+    ctx.viewport(|viewport| {
+        viewport
+            .this_pass
+            .widgets
+            .get(delete_button_id(owner, index))
+            .or_else(|| {
+                viewport
+                    .prev_pass
+                    .widgets
+                    .get(delete_button_id(owner, index))
+            })
+            .map(|widget| widget.rect)
+    })
+}
+
+/// The owner supplies values every pass; this renderer only returns a row index.
+fn history_row(
+    ui: &mut egui::Ui,
+    owner: Id,
+    index: usize,
+    entry: &str,
+    monospace: bool,
+    selected: bool,
+    min_size: egui::Vec2,
+) -> (egui::Response, HistoryFieldAction) {
+    let text: egui::WidgetText = if monospace {
+        egui::RichText::new(entry).monospace().into()
+    } else {
+        egui::RichText::new(entry).into()
+    };
+    let content_height = text
+        .clone()
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .y;
+    let atom_id = egui::IdSalt::new("history_delete_atom");
+    // Paint below the selectable, using its full rect even when the suffix
+    // owns hover. No delayed hover state is needed for the overlaid button.
+    let hover_background = ui.painter().add(egui::Shape::Noop);
+    let row = egui::Button::selectable(
+        selected,
+        (
+            text,
+            egui::Atom::grow(),
+            egui::Atom::custom(atom_id, egui::vec2(SUFFIX_WIDTH, content_height)),
+        ),
+    )
+    .min_size(min_size)
+    .truncate()
+    .atom_ui(ui);
+    if !selected && ui.is_enabled() && ui.rect_contains_pointer(row.response.rect) {
+        let visuals = &ui.visuals().widgets.hovered;
+        ui.painter().set(
+            hover_background,
+            egui::Shape::rect_filled(
+                row.response.rect,
+                visuals.corner_radius,
+                visuals.weak_bg_fill,
+            ),
+        );
+    }
+    let mut action = HistoryFieldAction::None;
+    if let Some(atom_rect) = row.rect(atom_id) {
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(atom_rect.left(), row.response.rect.top()),
+            egui::pos2(atom_rect.right(), row.response.rect.bottom()),
+        );
+        let enabled = ui.is_enabled() && !crate::ime_focus::ime_composition_unfinished(ui.ctx());
+        if ui.is_enabled() && !enabled {
+            // egui removes CLICK from disabled widgets during hit testing.
+            // Keep this reserved region's pointer ownership separate from the
+            // disabled action, so its press cannot fall through to the row.
+            // CLICK without FOCUSABLE adds no keyboard/accessibility target.
+            let _ = ui.interact(
+                rect,
+                delete_button_id(owner, index).with("disabled_pointer_owner"),
+                egui::Sense::CLICK,
+            );
+        }
+        let mut delete_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        if !enabled {
+            delete_ui.disable();
+        }
+        let response = delete_ui
+            .interact(rect, delete_button_id(owner, index), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter()
+            .add(suffix_button_background(ui, &response, rect, false));
+        let color = if response.hovered() || response.has_focus() {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let mut glyph_ui = delete_ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        glyph_ui.visuals_mut().override_text_color = Some(color);
+        paint_clear_button(&glyph_ui, &response, rect);
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "履歴から削除"));
+        if enabled
+            && (owned_primary_click(ui.ctx(), &response)
+                || response.clicked_with_keyboard_or_accessibility())
+        {
+            action = HistoryFieldAction::Delete(index);
+            ui.ctx().request_repaint();
+        }
+        response
+            .on_hover_text("履歴から削除")
+            .on_disabled_hover_text("履歴から削除");
+    }
+    if action == HistoryFieldAction::None
+        && (owned_primary_click(ui.ctx(), &row.response)
+            || row.response.clicked_with_keyboard_or_accessibility())
+    {
+        action = HistoryFieldAction::Pick(index);
+    }
+    (row.response.on_hover_text(entry), action)
 }
 
 pub(crate) fn show_singleline(
@@ -1047,7 +1471,8 @@ pub(crate) fn show_singleline(
         }
     }
 
-    if let Some(open) = current {
+    let mut deleted = None;
+    if let Some(mut open) = current {
         let popup_width = options
             .min_popup_width
             .unwrap_or(output.response.rect.width())
@@ -1078,23 +1503,25 @@ pub(crate) fn show_singleline(
                                 ui.weak("履歴はありません");
                             }
                             for (index, entry) in entries.iter().enumerate() {
-                                let text = if options.monospace {
-                                    egui::RichText::new(entry).monospace()
-                                } else {
-                                    egui::RichText::new(entry)
-                                };
-                                let response = ui
-                                    .add_sized(
-                                        [ui.available_width(), ui.spacing().interact_size.y],
-                                        egui::Button::selectable(
-                                            open.highlight == Some(index),
-                                            (text, egui::Atom::grow()),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(entry);
-                                if response.clicked() {
-                                    picked = Some(index);
+                                let (response, action) = history_row(
+                                    ui,
+                                    id,
+                                    index,
+                                    entry,
+                                    options.monospace,
+                                    open.highlight == Some(index),
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                );
+                                match action {
+                                    HistoryFieldAction::Pick(index) if deleted.is_none() => {
+                                        picked = Some(index)
+                                    }
+                                    HistoryFieldAction::Delete(index)
+                                        if picked.is_none() && deleted.is_none() =>
+                                    {
+                                        deleted = Some(index);
+                                    }
+                                    _ => {}
                                 }
                                 if open.highlight == Some(index) && moved_highlight {
                                     response.scroll_to_me(None);
@@ -1103,6 +1530,11 @@ pub(crate) fn show_singleline(
                         });
                 });
             });
+        if let Some(index) = deleted {
+            open.highlight = highlight_after_delete(open.highlight, index, entries.len());
+            current = Some(open);
+            store(&ctx, open);
+        }
         let outside_press = ctx.input(|input| input.pointer.any_pressed())
             && pointer.is_some_and(|pos| {
                 !output.response.rect.contains(pos) && !popup.response.rect.contains(pos)
@@ -1144,10 +1576,18 @@ pub(crate) fn show_singleline(
     }
     HistoryFieldOutput {
         text: output,
-        picked,
+        action: if clear_clicked {
+            HistoryFieldAction::ClearInput
+        } else if let Some(index) = deleted {
+            HistoryFieldAction::Delete(index)
+        } else if let Some(index) = picked {
+            HistoryFieldAction::Pick(index)
+        } else if submit_requested {
+            HistoryFieldAction::Submit
+        } else {
+            HistoryFieldAction::None
+        },
         focus_requested,
-        submit_requested,
-        clear_clicked,
         clear_interacting: clear_interacting || clear_clicked,
     }
 }
@@ -1176,6 +1616,18 @@ pub fn draw_history_field_snapshot_fixture(ui: &mut egui::Ui, open: bool) {
         HistoryFieldOptions::default(),
         |edit| edit.desired_width(320.0).hint_text("検索語"),
     );
+}
+
+/// Open history with an unselected row, for the delete-hover snapshot.
+pub fn draw_history_field_delete_hover_snapshot_fixture(ui: &mut egui::Ui) -> egui::Rect {
+    draw_history_field_snapshot_fixture(ui, true);
+    ui.ctx().viewport(|viewport| {
+        viewport
+            .this_pass
+            .widgets
+            .get(delete_button_id(Id::unique("history_field_snapshot"), 1))
+            .map_or(egui::Rect::NOTHING, |widget| widget.rect)
+    })
 }
 
 /// Closed search field with both suffix buttons, shared by hover snapshots.
@@ -1225,6 +1677,7 @@ mod tests {
         options: HistoryFieldOptions,
         modal: bool,
         picked: Vec<usize>,
+        deleted: Vec<String>,
         submitted: usize,
         escapes: usize,
         history_escapes: usize,
@@ -1412,24 +1865,30 @@ mod tests {
                                     enter_before_field: enter,
                                     owned_before_field: clear_owned_before,
                                     field_interacting: output.clear_interacting,
-                                    clear_clicked: output.clear_clicked,
+                                    clear_clicked: output.action == HistoryFieldAction::ClearInput,
                                 });
                             }
                             state.rect = output.text.response.rect;
                             state.request_focus |= output.focus_requested;
-                            state.cleared += usize::from(output.clear_clicked);
+                            state.cleared +=
+                                usize::from(output.action == HistoryFieldAction::ClearInput);
                             if output.text.response.lost_focus() && !output.clear_interacting {
                                 state.departed += 1;
                             }
                             if output.clear_interacting {
                                 // Clear is ordinary editing, never a submit terminal.
-                            } else if let Some(index) = output.picked {
+                            } else if let HistoryFieldAction::Delete(index) = output.action {
+                                state.deleted.push(state.entries.remove(index));
+                                if state.discard_pick {
+                                    ctx.request_discard("exercise delete input re-pass");
+                                }
+                            } else if let HistoryFieldAction::Pick(index) = output.action {
                                 state.picked.push(index);
                                 crate::keyboard_input::claim_text_input_submit(&ctx, field_id());
                                 if state.discard_pick {
                                     ctx.request_discard("exercise same input re-pass");
                                 }
-                            } else if output.submit_requested
+                            } else if output.action == HistoryFieldAction::Submit
                                 || owned && enter && output.text.response.lost_focus()
                             {
                                 state.submitted += 1;
@@ -1463,6 +1922,7 @@ mod tests {
                     options: HistoryFieldOptions::default(),
                     modal: false,
                     picked: Vec::new(),
+                    deleted: Vec::new(),
                     submitted: 0,
                     escapes: 0,
                     history_escapes: 0,
@@ -1485,6 +1945,286 @@ mod tests {
     }
     fn popup(h: &Harness<'_, Fixture>) -> Option<HistoryPopupState> {
         state(&h.ctx)
+    }
+
+    #[test]
+    fn history_row_delete_keeps_popup_draft_and_focus() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for split in [false, true] {
+            let mut h = harness(true);
+            h.run_steps(3);
+            key(&mut h, Key::ArrowDown);
+            let rect = delete_rect_for_test(&h.ctx, field_id(), 0).unwrap();
+            if split {
+                pointer(&mut h, rect.center(), true);
+                assert!(h.state().deleted.is_empty());
+                pointer(&mut h, rect.center(), false);
+            } else {
+                queue_click(&mut h, rect.center(), rect.center());
+                h.step();
+            }
+            h.run_steps(3);
+            assert_eq!(h.state().deleted, ["first"]);
+            assert_eq!(h.state().entries, ["second", "third"]);
+            assert!(h.state().picked.is_empty());
+            assert_eq!(h.state().submitted, 0);
+            assert_eq!(h.state().departed, 0);
+            assert_eq!(h.state().text, "draft");
+            assert!(h.state().focused);
+            assert!(popup(&h).is_some());
+        }
+    }
+
+    fn queue_click(h: &mut Harness<'_, Fixture>, press: egui::Pos2, release: egui::Pos2) {
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(press),
+            egui::Event::PointerButton {
+                pos: press,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerMoved(release),
+            egui::Event::PointerButton {
+                pos: release,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+
+    #[test]
+    fn history_row_boundary_click_uses_press_owner_in_batched_and_split_passes() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for split in [false, true] {
+            for press_delete in [false, true] {
+                let mut h = harness(true);
+                h.run_steps(3);
+                key(&mut h, Key::ArrowDown);
+                let rect = delete_rect_for_test(&h.ctx, field_id(), 0).unwrap();
+                let row = egui::pos2(rect.left() - 1.0, rect.center().y);
+                let delete = egui::pos2(rect.left() + 1.0, rect.center().y);
+                let (press, release) = if press_delete {
+                    (delete, row)
+                } else {
+                    (row, delete)
+                };
+                if split {
+                    pointer(&mut h, press, true);
+                    pointer(&mut h, release, false);
+                } else {
+                    queue_click(&mut h, press, release);
+                    h.step();
+                }
+                h.run_steps(2);
+                assert_eq!(h.state().deleted.len(), usize::from(press_delete));
+                assert_eq!(h.state().picked.len(), usize::from(!press_delete));
+                assert_eq!(h.state().submitted, 0);
+                assert_eq!(popup(&h).is_some(), press_delete);
+            }
+        }
+    }
+
+    #[test]
+    fn history_row_cancelled_release_does_not_delete_or_pick() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.run_steps(3);
+        key(&mut h, Key::ArrowDown);
+        let rect = delete_rect_for_test(&h.ctx, field_id(), 0).unwrap();
+        pointer(&mut h, rect.center(), true);
+        pointer(&mut h, rect.center() - egui::vec2(40.0, 0.0), false);
+        assert!(h.state().deleted.is_empty());
+        assert!(h.state().picked.is_empty());
+        assert!(popup(&h).is_some());
+    }
+
+    #[test]
+    fn history_row_delete_is_not_replayed_after_discard() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.state_mut().discard_pick = true;
+        h.run_steps(3);
+        key(&mut h, Key::ArrowDown);
+        let rect = delete_rect_for_test(&h.ctx, field_id(), 0).unwrap();
+        queue_click(&mut h, rect.center(), rect.center());
+        h.step();
+        h.run_steps(3);
+        assert_eq!(h.state().deleted, ["first"]);
+        assert_eq!(h.state().entries.len(), 2);
+        assert!(popup(&h).is_some());
+    }
+
+    #[test]
+    fn history_row_delete_preserves_highlight_and_handles_empty_list() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for (highlight, deleted, expected) in [(1, 0, 0), (1, 1, 1), (2, 2, 1), (0, 2, 0)] {
+            let mut h = harness(true);
+            h.run_steps(3);
+            for _ in 0..=highlight {
+                key(&mut h, Key::ArrowDown);
+            }
+            let rect = delete_rect_for_test(&h.ctx, field_id(), deleted).unwrap();
+            queue_click(&mut h, rect.center(), rect.center());
+            h.step();
+            h.run_steps(2);
+            assert_eq!(popup(&h).unwrap().highlight, Some(expected));
+        }
+        let mut h = harness(true);
+        h.state_mut().entries.truncate(1);
+        h.run_steps(3);
+        key(&mut h, Key::ArrowDown);
+        let rect = delete_rect_for_test(&h.ctx, field_id(), 0).unwrap();
+        queue_click(&mut h, rect.center(), rect.center());
+        h.step();
+        h.run_steps(3);
+        assert_eq!(popup(&h).unwrap().highlight, None);
+        assert!(h.query_by_label("履歴はありません").is_some());
+    }
+
+    #[test]
+    fn history_row_delete_hover_keeps_row_highlight_and_original_height() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.run_steps(3);
+        h.get_by_label("入力履歴").click();
+        h.run_steps(3);
+        let rect = delete_rect_for_test(&h.ctx, field_id(), 0).unwrap();
+        let row = h.get_by_label("first").rect();
+        h.hover_at(rect.center());
+        h.run_steps(3);
+        assert_eq!(
+            suffix_background_fill(&h, row),
+            Some(h.ctx.global_style().visuals.widgets.hovered.weak_bg_fill)
+        );
+        assert_eq!(h.get_by_label("first").rect().height(), row.height());
+        // Compare the same selectable without a suffix under the same fonts,
+        // style and fixed row budget, rather than hardcoding a font metric.
+        let mut baseline = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, height: &mut f32| {
+                    *height = ui
+                        .add_sized(
+                            [280.0, ui.spacing().interact_size.y],
+                            egui::Button::selectable(false, ("first", egui::Atom::grow()))
+                                .truncate(),
+                        )
+                        .rect
+                        .height();
+                },
+                0.0,
+            );
+        baseline.run_steps(3);
+        assert_eq!(row.height(), *baseline.state());
+    }
+
+    #[test]
+    fn history_row_delete_is_disabled_while_ime_composition_is_unfinished() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for split in [false, true] {
+            let mut h = harness(true);
+            h.run_steps(3);
+            key(&mut h, Key::ArrowDown);
+            h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: "変換".into(),
+                active_range_chars: None,
+            }));
+            h.step();
+            assert!(
+                h.get_all_by_label("履歴から削除")
+                    .next()
+                    .unwrap()
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            let rect = delete_rect_for_test(&h.ctx, field_id(), 0).unwrap();
+            if split {
+                pointer(&mut h, rect.center(), true);
+                h.step();
+                pointer(&mut h, rect.center(), false);
+            } else {
+                queue_click(&mut h, rect.center(), rect.center());
+                h.step();
+            }
+            h.run_steps(2);
+            assert!(h.state().deleted.is_empty());
+            assert!(h.state().picked.is_empty());
+            assert_eq!(h.state().submitted, 0);
+            assert_eq!(h.state().entries.len(), 3);
+            assert!(popup(&h).is_some());
+            assert!(h.state().focused);
+        }
+    }
+
+    #[test]
+    fn history_row_disabled_delete_boundary_preserves_press_ownership() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for split in [false, true] {
+            for press_delete in [false, true] {
+                let mut h = harness(true);
+                h.run_steps(3);
+                key(&mut h, Key::ArrowDown);
+                h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+                    text: "変換".into(),
+                    active_range_chars: None,
+                }));
+                h.step();
+                let rect = delete_rect_for_test(&h.ctx, field_id(), 0).unwrap();
+                let body = egui::pos2(rect.left() - 1.0, rect.center().y);
+                let suffix = egui::pos2(rect.left() + 1.0, rect.center().y);
+                let (press, release) = if press_delete {
+                    (suffix, body)
+                } else {
+                    (body, suffix)
+                };
+                if split {
+                    pointer(&mut h, press, true);
+                    h.step();
+                    pointer(&mut h, release, false);
+                } else {
+                    queue_click(&mut h, press, release);
+                    h.step();
+                }
+                h.run_steps(2);
+                assert!(h.state().deleted.is_empty());
+                assert_eq!(h.state().picked.len(), usize::from(!press_delete));
+                assert_eq!(popup(&h).is_some(), press_delete);
+                assert_eq!(h.state().submitted, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn history_row_accessibility_delete_is_exclusive_and_keeps_popup() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(true);
+        h.run_steps(3);
+        key(&mut h, Key::ArrowDown);
+        h.event(egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node: delete_button_id(field_id(), 1).accesskit_id(),
+                target_tree: egui::accesskit::TreeId::ROOT,
+                data: None,
+            },
+        ));
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().deleted, ["second"]);
+        assert!(h.state().picked.is_empty());
+        assert_eq!(h.state().submitted, 0);
+        assert!(popup(&h).is_some());
     }
 
     fn pointer(h: &mut Harness<'_, Fixture>, pos: egui::Pos2, pressed: bool) {
@@ -1877,6 +2617,15 @@ mod tests {
 
     #[test]
     fn search_clear_behind_history_row_does_not_capture_its_split_press_release() {
+        history_row_over_rear_clear_split_press_release(false);
+    }
+
+    #[test]
+    fn search_clear_behind_history_delete_does_not_capture_its_split_press_release() {
+        history_row_over_rear_clear_split_press_release(true);
+    }
+
+    fn history_row_over_rear_clear_split_press_release(delete: bool) {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
         struct Overlap {
@@ -1884,6 +2633,7 @@ mod tests {
             rear: String,
             focus_front: bool,
             picked: Vec<usize>,
+            deleted: Vec<usize>,
             rear_claimed: bool,
             rear_focus_requested: bool,
             rear_changed: bool,
@@ -1908,9 +2658,12 @@ mod tests {
                         HistoryFieldOptions::default(),
                         |edit| edit.desired_width(280.0).hint_text("前面の入力欄"),
                     );
-                    if let Some(picked) = front.picked {
+                    if let HistoryFieldAction::Pick(picked) = front.action {
                         state.picked.push(picked);
                         crate::keyboard_input::claim_text_input_submit(ui.ctx(), front_id);
+                    }
+                    if let HistoryFieldAction::Delete(deleted) = front.action {
+                        state.deleted.push(deleted);
                     }
                     // App's focus/submit routing also asks before drawing this field.
                     state.rear_claimed |= clear_interaction_for(ui.ctx(), rear_id);
@@ -1925,11 +2678,15 @@ mod tests {
                             clear_input: true,
                             ..Default::default()
                         },
-                        |edit| edit.desired_width(280.0).hint_text("背面の入力欄"),
+                        |edit| {
+                            edit.desired_width(if delete { 280.0 } else { 240.0 })
+                                .hint_text("背面の入力欄")
+                        },
                     );
                     state.rear_claimed |= rear.clear_interacting;
                     state.rear_focus_requested |= rear.focus_requested;
-                    state.rear_changed |= rear.text.response.changed() || rear.clear_clicked;
+                    state.rear_changed |= rear.text.response.changed()
+                        || rear.action == HistoryFieldAction::ClearInput;
                     state.rear_focused |= rear.text.response.has_focus();
                 },
                 Overlap {
@@ -1937,6 +2694,7 @@ mod tests {
                     rear: "背面の下書き".into(),
                     focus_front: true,
                     picked: Vec::new(),
+                    deleted: Vec::new(),
                     rear_claimed: false,
                     rear_focus_requested: false,
                     rear_changed: false,
@@ -1947,6 +2705,7 @@ mod tests {
         h.key_press(Key::ArrowDown);
         h.run_steps(3);
         let row = h.get_by_label("履歴から選ぶ").rect();
+        let delete_rect = delete_rect_for_test(&h.ctx, front_id, 0).unwrap();
         let clear = clear_rect_for_test(&h.ctx, rear_id).unwrap();
         let overlap = row.intersect(clear);
         assert!(
@@ -1954,6 +2713,26 @@ mod tests {
             "history row must cover the rear clear button: {row:?} {clear:?}"
         );
         let pos = overlap.center();
+        // With equal field widths this overlap now lands on the new suffix.
+        // The shorter rear field keeps the original regression on the body.
+        assert_eq!(delete_rect.contains(pos), delete);
+        let row_id = h.ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .get_layer(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    popup_id(front_id),
+                ))
+                .find(|widget| widget.rect == row && widget.sense.senses_click())
+                .unwrap()
+                .id
+        });
+        let target_id = if delete {
+            delete_button_id(front_id, 0)
+        } else {
+            row_id
+        };
         assert_eq!(
             h.ctx.layer_id_at(pos),
             Some(egui::LayerId::new(
@@ -1969,6 +2748,14 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         h.step();
+        assert!(h.ctx.pointer_button_targets().iter().any(
+            |(_, button, pressed, target, allowed)| {
+                *button == egui::PointerButton::Primary
+                    && *pressed
+                    && *target == Some(target_id)
+                    && *allowed
+            }
+        ));
         assert!(is_open_for(&h.ctx, front_id));
         assert!(h.state().picked.is_empty());
         assert!(!h.state().rear_claimed && !h.state().rear_focused);
@@ -1981,9 +2768,32 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         h.step();
+        assert!(h.ctx.pointer_button_targets().iter().any(
+            |(_, button, pressed, target, allowed)| {
+                *button == egui::PointerButton::Primary
+                    && !*pressed
+                    && *target == Some(target_id)
+                    && *allowed
+            }
+        ));
+        assert!(
+            h.ctx
+                .input(|input| input.pointer.button_edges().any(|edge| {
+                    edge.button == egui::PointerButton::Primary
+                        && !edge.pressed
+                        && edge.click.is_some()
+                }))
+        );
         h.run_steps(2);
-        assert_eq!(h.state().picked, [0]);
-        assert!(!is_open_for(&h.ctx, front_id));
+        if delete {
+            assert!(h.state().picked.is_empty());
+            assert_eq!(h.state().deleted, [0]);
+            assert!(is_open_for(&h.ctx, front_id));
+        } else {
+            assert_eq!(h.state().picked, [0]);
+            assert!(h.state().deleted.is_empty());
+            assert!(!is_open_for(&h.ctx, front_id));
+        }
         assert_eq!(h.state().front, "前面の下書き");
         assert_eq!(h.state().rear, "背面の下書き");
         assert!(!h.state().rear_claimed);

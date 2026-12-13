@@ -106196,6 +106196,143 @@ mod smart_folder_transition_tests {
     }
 
     #[test]
+    fn book_1053_smart_zip_saved_landing_waits_for_hydration_resume_fence() {
+        use std::time::{Duration, Instant};
+
+        // Both a stale saved page and a stale unsaved result must remain unread
+        // until the destination hydration adopts the real writer's FIFO reply.
+        for stale in [None, Some(0)] {
+            let mut app = setup_app();
+            app.active_quick_folder_slot = None;
+            app.settings.sort_order = SortOrder::FileName;
+            app.settings.auto_fullscreen_zip_pdf = false;
+            app.settings.book_open_resume = crate::settings::ResumeMode::FromStart;
+            app.settings.book_nav_resume = crate::settings::ResumeMode::Resume;
+            app.settings.detached_viewer_enabled = false;
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.settings.page_turn_animation_enabled = false;
+            let root = app.tmp.path().join("book-1053-smart-fence");
+            let source = root.join("a-source");
+            let book = root.join("b-book.zip");
+            std::fs::create_dir_all(&source).unwrap();
+            image::RgbImage::new(2, 2)
+                .save(source.join("page.png"))
+                .unwrap();
+            let pixels = std::fs::read(source.join("page.png")).unwrap();
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&book).unwrap());
+            for name in ["001.png", "002.png", "003.png"] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                std::io::Write::write_all(&mut zip, &pixels).unwrap();
+            }
+            zip.finish().unwrap();
+            let definition = definition("Resume fence", root);
+            let id = definition.id;
+            app.settings.smart_folders = vec![definition];
+            let ctx = egui::Context::default();
+            app.open_smart_folder(id, false);
+            wait_for_smart_folder_idle(&mut app, &ctx, id);
+            app.open_staged_smart_folder_and_wait(&ctx, &source);
+            app.fullscreen_idx = Some(0);
+
+            let writer = app.book_resume_writer.as_ref().unwrap();
+            if let Some(page) = stale {
+                assert!(writer.record(&book, page, None));
+            }
+            let prior = writer
+                .read_position_after(
+                    &crate::path_key::normalize(&book),
+                    writer.watermarks().admitted,
+                )
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            assert!(prior.status.is_ok());
+            assert_eq!(prior.position.map(|position| position.page), stale);
+            let release = writer.pause_for_test();
+            let item = GridItem::ZipImage {
+                zip_path: book.clone(),
+                entry_name: "003.png".into(),
+            };
+            assert!(writer.record_identity(
+                &book,
+                2,
+                None,
+                crate::book_resume_db::PageIdentity::for_item(&item, None),
+            ));
+            assert!(writer.watermarks().completed_through < writer.watermarks().admitted);
+            app.fullscreen_open_events_for_test.clear();
+
+            // Real Smart Ctrl navigation -> worker -> ChildReady -> visible ZIP
+            // install. Deliberately do not complete hydration before reopening.
+            app.handle_fullscreen_ctrl_nav_context(&ctx, 0, true, false);
+            assert!(matches!(
+                app.folder_nav_pending.as_ref().map(|pending| &pending.mode),
+                Some(FolderNavMode::SmartFolder {
+                    fullscreen: true,
+                    ..
+                })
+            ));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.folder_nav_pending.is_some() || app.smart_folder_transition.is_some() {
+                if let Some(result) = app.poll_folder_nav() {
+                    app.apply_folder_nav_result(&ctx, result);
+                }
+                app.poll_smart_folder(&ctx);
+                assert!(
+                    Instant::now() < deadline,
+                    "Smart ZIP adoption did not finish"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(app.effective_folder().as_ref(), Some(&book));
+            assert!(app.zip_enumerate_pending.is_none());
+            assert!(app.sidecar_restore_active());
+            let key = crate::book_resume_key::BookResumeKey::legacy(&book);
+            assert!(app.fenced_book_resume_key(&key).is_none());
+            assert!(
+                app.sidecar_restore
+                    .as_ref()
+                    .unwrap()
+                    .folder_navigation_adoption_pending(app.projected_viewer_context_id()),
+                "Saved navigation must remain owned by destination hydration"
+            );
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.fullscreen_open_events_for_test.is_empty());
+            // The queued new position is still absent from SQLite at this point.
+            assert_eq!(app.book_resume_db.as_ref().unwrap().get(&book), stale);
+
+            release.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.sidecar_restore_active()
+                || app.book_composition.is_pending()
+                || app.book_composition_permission.pending()
+                || app.fullscreen_idx.is_none()
+            {
+                app.poll_sidecar_restore(&ctx);
+                app.poll_book_composition_service_for_test(&ctx);
+                app.poll_book_presentation_permission(&ctx);
+                assert!(
+                    Instant::now() < deadline,
+                    "Smart saved landing did not reopen"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(app.fullscreen_idx, Some(2), "stale={stale:?}");
+            // Hydration retires its fence before returning. Verify the consumed
+            // result through the landing and its single open, not an expired fence.
+            let opened = app
+                .fullscreen_open_events_for_test
+                .iter()
+                .filter_map(|event| match event {
+                    FullscreenOpenTestEvent::Accepted { index, .. } => Some(*index),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(opened, vec![2]);
+        }
+    }
+
+    #[test]
     fn boundary_advance_1023_staged_smart_drops_pages_but_ctrl_down_adds_one_book() {
         let mut app = setup_app();
         app.active_quick_folder_slot = None;

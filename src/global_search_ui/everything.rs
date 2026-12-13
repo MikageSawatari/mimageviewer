@@ -723,8 +723,14 @@ impl App {
                 if controls.focus_requested {
                     self.claim_pending_text_input_focus(ctx.viewport_id(), crate::ui_pinned_search::PinnedSearchKind::Everything.temporary_id(), ctx.cumulative_pass_nr());
                 }
+                if controls.draft_changed {
+                    self.release_search_history_departure_hold(crate::ui_pinned_search::PinnedSearchKind::Everything);
+                }
+                if let Some(query) = controls.delete_history.as_deref() {
+                    self.remove_search_input_history_entry(crate::ui_pinned_search::PinnedSearchKind::Everything, query);
+                }
                 self.global_search.has_focus |= controls.has_focus;
-                send = !controls.clear_interacting && (controls.send || controls.lost_focus && enter);
+                send = controls.delete_history.is_none() && !controls.clear_interacting && (controls.send || controls.lost_focus && enter);
                 close = controls.close;
                 } else { ui::draw_everything_hint(ui); }
                 if self.everything_has_physical_child() { back = ui.button("← 結果へ戻る").clicked(); }

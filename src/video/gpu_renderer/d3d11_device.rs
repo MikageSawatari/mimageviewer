@@ -63,14 +63,15 @@ use super::ffmpeg_d3d11::HwFramesPool;
 /// (NT shared) を保持し、4K BGRA で約 32 MB / 1080p で約 8 MB を adapter memory に使う。
 ///
 /// 2026-05-15 (Codex 助言): 旧 24 → 16 に縮小。fast-swap 連発時に解像度違いで
-/// evict + grow が大量に走り、`shared_texture_cache` (presenter 側 cap=8) や
+/// evict + grow が大量に走り、`shared_texture_cache` (presenter 側、当時 cap=8) や
 /// `retired_video_surfaces` (depth=1) と合わせて adapter memory が枯渇 →
 /// `wgpu Out of Memory` panic を発生させていた。16 にすることで 4K で
 /// pool 単独最大 ~512 MB を上限化する。`source.queue` (`MAX_NATIVE_SOURCE_QUEUE=8`)
 /// + presenter 側で消費されるので 16 でも slot 枯渇は起きにくいが、pool exhausted
 /// 時は `GpuVideoError::ResourcePressure` で frame drop に落とす (CPU readback fallback
 /// は **しない** = pressure を悪化させる)。
-const OUTPUT_RING_SIZE: usize = 16;
+/// §1.1075: presenter の cache 上限もこの定数に連動させ、一周分の slot を保持する。
+pub(crate) const OUTPUT_RING_SIZE: usize = 16;
 
 /// 1 フレームの GPU 出力。
 ///
@@ -180,6 +181,45 @@ impl Drop for D3d11Frame {
         }
         if let Some(notify) = self.shared_output_notify.take() {
             notify.notify_one();
+        }
+    }
+}
+
+/// VPP の単眼・前後フレームなしの入力 stream を所有する。
+/// windows-rs の `ManuallyDrop` 内の COM 参照は自動では Release されないため、
+/// `VideoProcessorBlt` の成功・`?` による早期 return のどちらでも Drop で戻す。
+struct OwnedVideoProcessorStream {
+    raw: D3D11_VIDEO_PROCESSOR_STREAM,
+}
+
+impl OwnedVideoProcessorStream {
+    fn new(input_view: ID3D11VideoProcessorInputView) -> Self {
+        Self {
+            raw: D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: true.into(),
+                OutputIndex: 0,
+                InputFrameOrField: 0,
+                PastFrames: 0,
+                FutureFrames: 0,
+                ppPastSurfaces: ptr::null_mut(),
+                pInputSurface: std::mem::ManuallyDrop::new(Some(input_view)),
+                ppFutureSurfaces: ptr::null_mut(),
+                ppPastSurfacesRight: ptr::null_mut(),
+                pInputSurfaceRight: std::mem::ManuallyDrop::new(None),
+                ppFutureSurfacesRight: ptr::null_mut(),
+            },
+        }
+    }
+}
+
+impl Drop for OwnedVideoProcessorStream {
+    fn drop(&mut self) {
+        // 入力 view の作成時の参照を所有権ごと受け取り、余分な clone (= AddRef) はしない。
+        // 右入力は None、pp*Surfaces は常に null で、配列の所有権は持たない。
+        // SAFETY: 両 ManuallyDrop はこの型だけが所有し、それぞれ一度だけ drop する。
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut self.raw.pInputSurface);
+            std::mem::ManuallyDrop::drop(&mut self.raw.pInputSurfaceRight);
         }
     }
 }
@@ -1114,22 +1154,15 @@ impl GpuVideoDevice {
         }
 
         // ストリームを構成して blit
-        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: true.into(),
-            OutputIndex: 0,
-            InputFrameOrField: 0,
-            PastFrames: 0,
-            FutureFrames: 0,
-            ppPastSurfaces: ptr::null_mut(),
-            pInputSurface: std::mem::ManuallyDrop::new(Some(in_view.clone())),
-            ppFutureSurfaces: ptr::null_mut(),
-            ppPastSurfacesRight: ptr::null_mut(),
-            pInputSurfaceRight: std::mem::ManuallyDrop::new(None),
-            ppFutureSurfacesRight: ptr::null_mut(),
-        };
+        let stream = OwnedVideoProcessorStream::new(in_view);
         unsafe {
             self.video_context
-                .VideoProcessorBlt(&state.processor, &out_view, 0, &[stream])
+                .VideoProcessorBlt(
+                    &state.processor,
+                    &out_view,
+                    0,
+                    std::slice::from_ref(&stream.raw),
+                )
                 .map_err(|e| {
                     crate::logger::log(format!(
                         "Blt FAIL: in {}x{} {:?} array={} sub={} -> out {}x{} {:?}: err={e:?}",
@@ -1696,6 +1729,17 @@ impl GpuVideoDevice {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn create_shared_output_for_test(
+        &self,
+        w: u32,
+        h: u32,
+    ) -> Result<(ID3D11Texture2D, HANDLE), GpuVideoError> {
+        // 診断も製品と同じ NT shared + KEYEDMUTEX の作成経路を使う。
+        // 返した HANDLE は呼び出し側が必ず CloseHandle する。
+        self.create_shared_output(w, h, DXGI_FORMAT_B8G8R8A8_UNORM)
+    }
+
     /// 2 段アーキ用 shared output (CopyResource の宛先)。
     /// vsr_probe の flags-probe で観測した driver 仕様:
     ///   - `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` 単独は CreateTexture2D で E_INVALIDARG
@@ -1821,6 +1865,226 @@ mod tests {
 
     mod gpu_tests {
         use super::*;
+        use windows::Win32::Graphics::Direct3D11::D3D11_BIND_DECODER;
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+
+        const NV12_ARRAY_SIZE: u32 = 4;
+
+        /// 観測用 AddRef を直ちに Release し、元の参照数を返す。
+        /// view は texture を内部参照で持つので、texture の公開参照数では漏れを検出できない。
+        fn input_view_ref_count(view: &ID3D11VideoProcessorInputView) -> u32 {
+            // SAFETY: view の vtable の先頭は IUnknown。view の借用中に
+            // 観測用参照を足して戻すだけなので、寿命も所有権も変更しない。
+            unsafe {
+                let vtable = view.assume_vtable::<windows::core::IUnknown>();
+                (vtable.AddRef)(view.as_raw());
+                (vtable.Release)(view.as_raw())
+            }
+        }
+
+        fn decoder_nv12_texture(device: &GpuVideoDevice) -> ID3D11Texture2D {
+            // FFmpeg D3D11VA と同じ decoder 出力用 NV12 配列。coded height の
+            // 16 px アラインと active height (1080) の差も製品経路と同じにする。
+            // MS の CreateVideoProcessorInputView の仕様では BIND_DECODER を含む
+            // bind flags、USAGE_DEFAULT、非 MSAA の組み合わせを入力に使える。
+            // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11videodevice-createvideoprocessorinputview
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: 1920,
+                Height: 1088,
+                MipLevels: 1,
+                ArraySize: NV12_ARRAY_SIZE,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_DECODER.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut input_texture = None;
+            unsafe {
+                device
+                    .device
+                    .CreateTexture2D(&desc, None, Some(&mut input_texture))
+                    .expect("decoder NV12 texture array");
+            }
+            input_texture.expect("non-null decoder NV12 texture array")
+        }
+
+        #[test]
+        fn input_view_stream_owns_and_releases_one_reference() {
+            crate::test_gpu_group::assert_gpu_test_group();
+            let device = GpuVideoDevice::new().expect("D3D11 video device");
+            let input_texture = decoder_nv12_texture(&device);
+            let state = device
+                .ensure_processor(
+                    1920,
+                    1088,
+                    DXGI_FORMAT_NV12,
+                    1920,
+                    1080,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    30,
+                    1,
+                )
+                .expect("NV12 video processor");
+            let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+                FourCC: 0,
+                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                    Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPIV {
+                        MipSlice: 0,
+                        ArraySlice: 0,
+                    },
+                },
+            };
+            let mut view = None;
+            unsafe {
+                device.video_device.CreateVideoProcessorInputView(
+                    &input_texture,
+                    &state.enumerator,
+                    &desc,
+                    Some(&mut view),
+                )
+            }
+            .expect("NV12 input view");
+            let view = view.expect("non-null NV12 input view");
+            let baseline = input_view_ref_count(&view);
+            {
+                let _stream = OwnedVideoProcessorStream::new(view.clone());
+                assert_eq!(input_view_ref_count(&view), baseline + 1);
+            }
+            assert_eq!(input_view_ref_count(&view), baseline);
+
+            fn fail_with_stream(view: ID3D11VideoProcessorInputView) -> Result<(), ()> {
+                let _stream = OwnedVideoProcessorStream::new(view);
+                Err::<(), ()>(())?;
+                Ok(())
+            }
+            assert!(fail_with_stream(view.clone()).is_err());
+            assert_eq!(
+                input_view_ref_count(&view),
+                baseline,
+                "early return must release view"
+            );
+
+            // 検出力の自己確認: 生の ManuallyDrop は scope を抜けても Release しない。
+            {
+                let _unreleased = std::mem::ManuallyDrop::new(Some(view.clone()));
+            }
+            let without_release = input_view_ref_count(&view);
+            // SAFETY: 上で意図的に残した clone の参照を所有し直して一度だけ戻す。
+            // assert より先に片付け、診断そのものでは view を漏らさない。
+            unsafe { drop(ID3D11VideoProcessorInputView::from_raw(view.as_raw())) };
+            assert_eq!(
+                without_release,
+                baseline + 1,
+                "probe must detect an unreleased view clone"
+            );
+            assert_eq!(input_view_ref_count(&view), baseline);
+        }
+
+        #[test]
+        fn nv12_blit_memory_diagnostic() {
+            crate::test_gpu_group::assert_gpu_test_group();
+            use std::time::Duration;
+
+            const FRAMES: u32 = 120;
+            const MIB: u64 = 1024 * 1024;
+
+            let device = GpuVideoDevice::new().expect("D3D11 video device");
+            let input_texture = decoder_nv12_texture(&device);
+            let dedicated_before =
+                crate::gpu_info::query_current_process_gpu_process_memory_bytes()
+                    .map(|memory| memory.dedicated_usage_bytes);
+            let dxgi_before = crate::gpu_info::query_dxgi_video_memory_snapshot()
+                .map(|s| s.local_current_usage_bytes);
+
+            for frame_index in 0..FRAMES {
+                let pts_secs = f64::from(frame_index) / 30.0;
+                let blit = unsafe {
+                    device.blit_nv12_to_rgba(
+                        &input_texture,
+                        frame_index % NV12_ARRAY_SIZE,
+                        1920,
+                        1080,
+                        1920,
+                        1080,
+                        false,
+                        VideoColorHint::Sdr,
+                        30,
+                        1,
+                        pts_secs,
+                    )
+                }
+                .unwrap_or_else(|error| panic!("NV12 blit frame {frame_index}: {error}"));
+                // decoder::try_gpu_blit_path と同じ所有権移譲。BlitOutput 自体には
+                // Drop がないので、そのまま捨てると pool の in_use が戻らない。
+                let frame = D3d11Frame {
+                    width: 1920,
+                    height: 1080,
+                    pts_secs,
+                    seek_serial: 0,
+                    shared_handle: blit.shared_handle,
+                    close_shared_handle_on_drop: blit.close_shared_handle_on_drop,
+                    shared_output_in_use: blit.shared_output_in_use,
+                    shared_output_notify: blit.shared_output_notify,
+                    shared_output_keyed_mutex: blit.shared_output_keyed_mutex,
+                    shared_output_released_to_reader: blit.shared_output_released_to_reader,
+                    ten_bit: false,
+                    fence_value: blit.fence_value,
+                    fence_shared_handle: device.fence_shared_handle(),
+                    fence_gen: device.fence_gen(),
+                    shared_texture_gen: blit.shared_texture_gen,
+                };
+                drop(blit.output_texture);
+                // 未提示 frame の破棄経路を使う。Drop は in_use=false と通知を戻し、
+                // reader key=1 は保持する (presenter の再読取後も同じ key=1)。
+                // 次回 acquire_shared_output が key=1 を回収して writer key=0 に
+                // 戻すため、ここで reader の AcquireSync/ReleaseSync は不要。
+                drop(frame);
+            }
+            unsafe { device.context.Flush() };
+            // PDH の更新遅れを考慮して、直後と約 3 秒間の最大 dedicated を記録する。
+            // 入力 view の寿命は別テストで測る。ここは漏れの合否判定には使わない。
+            let mut dedicated_after_max =
+                crate::gpu_info::query_current_process_gpu_process_memory_bytes()
+                    .map(|memory| memory.dedicated_usage_bytes);
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(250));
+                if let Some(memory) =
+                    crate::gpu_info::query_current_process_gpu_process_memory_bytes()
+                {
+                    dedicated_after_max = Some(
+                        dedicated_after_max
+                            .unwrap_or(0)
+                            .max(memory.dedicated_usage_bytes),
+                    );
+                }
+            }
+            eprintln!(
+                "NV12 blit PDH dedicated bytes: before={dedicated_before:?}, after_max={dedicated_after_max:?}"
+            );
+            // 診断用: アプリが作った資源の計上 (DXGI CurrentUsage) と並べて、
+            // PDH にだけ出る増加かを見分ける (§1.1075)。判定には使わない。
+            eprintln!(
+                "NV12 blit DXGI local current bytes: before={dxgi_before:?}, after={:?}",
+                crate::gpu_info::query_dxgi_video_memory_snapshot()
+                    .map(|s| s.local_current_usage_bytes)
+            );
+            if dedicated_before.is_none() || dedicated_after_max.is_none() {
+                eprintln!("PDH unavailable; NV12 blit diagnostic has no memory verdict");
+            }
+            if let (Some(before), Some(after)) = (dedicated_before, dedicated_after_max) {
+                let increase = after.saturating_sub(before);
+                eprintln!(
+                    "NV12 blit PDH dedicated increase: {:.2} MiB",
+                    increase as f64 / MIB as f64
+                );
+            }
+        }
 
         #[test]
         fn reader_ready_texture_times_out_for_writer_key() {

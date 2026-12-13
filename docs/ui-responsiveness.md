@@ -702,6 +702,19 @@ detached の述語・viewport routing・ジェスチャ・サムネイル要求�
 全 Settings writer の順序保証をまとめて扱う。「描画時の回転 read は非同期」と、
 「設定変更操作まで含めて一切同期 I/O がない」は区別する。
 
+### 2.5a 入力欄の履歴を 1 件ずつ消す操作の保存 (§1.1074)
+
+履歴の各行の × による削除は、UI スレッドの同期 I/O を避ける原則に対する限定した例外とする。
+`App::remove_recent_folder_entry` / `App::remove_search_input_history_entry` は、実際に一覧が変わった
+ときだけ `settings.save_checked()` を 1 回呼ぶ。フォルダは先に `sync_quick_folder_settings()` で
+表示側の変更を設定へ反映する。既存の全件クリア (`execute_clear_recent_folders` /
+`execute_clear_search_input_history`) と同じ経路・保存順序を使う。
+
+利用者の × の押下に限り、毎 frame の描画やキーのリピートでは保存しない。削除だけを worker へ移すと
+他の Settings の保存との順序が食い違うため、この操作の同期保存を認める。低速ディスクでの上限保証や
+設定保存全般の同期 I/O を認めるものではない。非同期化するなら Settings writer 全体の順序保証と
+まとめて扱う。設計は [history-row-delete-plan.md §5.3](history-row-delete-plan.md) を参照。
+
 ### 2.6 外部再走査: 実サブフォルダの mtime だけでは一覧を差し替えない (v4.3.0)
 
 利用者報告 (2026-10-01、[バックログ §1.314](next-release-backlog.md#1314-サブフォルダ内の一時ファイル作成削除で親一覧がちらつく--最小設計で修正-2026-10-01)):

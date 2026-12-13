@@ -1339,6 +1339,14 @@ struct CommandKeymapCache {
     conflicts: Vec<crate::keymap::BindingConflict>,
 }
 
+/// Dialog-only command list filter; independent of persisted assignments.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CommandAssignmentFilter {
+    #[default]
+    All,
+    Assigned,
+}
+
 pub(crate) struct PreferencesState {
     /// 編集用の Settings 一時コピー
     pub settings: Settings,
@@ -1459,6 +1467,7 @@ pub(crate) struct PreferencesState {
     keyboard_tooltip_cache: Option<pages::KeyboardTooltipCache>,
     pub command_filter: String,
     pub command_key_filter: String,
+    pub command_assignment_filter: CommandAssignmentFilter,
     pub command_selected: Option<crate::keymap::KeyAction>,
     pub command_edit_loaded_for: Option<crate::keymap::KeyAction>,
     pub command_chord_inputs: [String; 3],
@@ -2064,6 +2073,7 @@ impl PreferencesState {
             exif_add_tag_input: String::new(),
             command_filter: String::new(),
             command_key_filter: String::new(),
+            command_assignment_filter: CommandAssignmentFilter::All,
             command_selected: None,
             command_keymap_cache: None,
             command_overview_cache: None,
@@ -3007,6 +3017,11 @@ impl App {
             .set_upscale_resident_limit(settings.ai_upscale_resident_limit);
         self.upscale_selection
             .publish(settings.upscale_select_slots.clone());
+        if !settings.save_search_input_history
+            && let Some((kind, _)) = self.search_history_departure_hold.as_ref()
+        {
+            self.release_search_history_departure_hold(*kind);
+        }
         *self.settings = settings;
         self.ref_board_service
             .set_notification_duration(self.settings.notification_duration);
