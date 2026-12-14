@@ -21399,6 +21399,7 @@ pub(crate) enum FsKeyPageTransition {
     Rebased {
         idx: usize,
     },
+    /// This key pass accepted a terminal close; teardown may run in its terminal effect.
     Closed,
 }
 
@@ -21499,7 +21500,7 @@ impl FsKeyAction {
             self.page_transition = script.page_transition;
         }
         if self.page_transition == FsKeyPageTransition::Closed {
-            // Closed is an already-completed transition, never a second close request.
+            // An accepted terminal close is never a second close request.
             self.close = false;
             self.close_to_page_list = false;
             self.page_nav = FsPageNavRequest::default();
@@ -38822,6 +38823,18 @@ impl App {
             jump_to: None,
             music_ctrl_wheel_gate_reached: false,
         };
+
+        // Native and gamepad admission use this same terminal owner. A ring or
+        // pointer close accepted before this key pass must finish before this
+        // context can consume another key, even while its item index remains.
+        #[cfg(windows)]
+        if self
+            .video_presentation_transition
+            .has_pending_terminal_close()
+        {
+            action.page_transition = FsKeyPageTransition::Closed;
+            return action;
+        }
 
         // Current focus is not allowed to invalidate an already-routed edge.
         // Without either focus or a same-viewport KeyEdge there is no discrete
@@ -65678,8 +65691,6 @@ impl App {
             #[cfg(not(windows))]
             {
                 self.close_fullscreen_to_page_list();
-            }
-            if self.fullscreen_idx.is_none() {
                 key_action.page_transition = FsKeyPageTransition::Closed;
             }
             return key_action;

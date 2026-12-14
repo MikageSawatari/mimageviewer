@@ -13087,6 +13087,9 @@ impl App {
                         let close_owner = self.close_fullscreen_to_page_list_for_user();
                         accepted(FsKeyAction {
                             detached_close_owner: close_owner,
+                            // Acceptance ends this key pass even when teardown and
+                            // its return owner are deferred to the terminal effect.
+                            page_transition: crate::ui_fullscreen::FsKeyPageTransition::Closed,
                             ..Default::default()
                         })
                     }
@@ -22785,6 +22788,7 @@ mod section1463_close_route_tests {
             let effects = MainReturnEffectsGuard::install();
             let action = egui_close_key(&mut app, &ctx, fullscreen_handler);
             assert!(action.detached_close_owner.is_none());
+            assert!(action.navigation_already_accepted());
             assert!(app.fullscreen_idx.is_some());
             assert!(app.detached_window_manager.runtime(WINDOW).is_none());
             let mut results = app.finish_fullscreen_key_action(&ctx, 0, action);
@@ -22810,6 +22814,204 @@ mod section1463_close_route_tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn section1463_egui_close_and_rating_in_one_batch_preserve_accepted_close_and_return() {
+        use crate::app::detached_close::{MainReturnAction, MainReturnEffectsGuard};
+        let _input = crate::key_input::lock_test_input();
+        for transitioning in [false, true] {
+            // The rating-only control proves F4 reaches a real last-member exit.
+            for close_key in [false, true] {
+                let mut app = fixture();
+                app.items.truncate(1);
+                app.thumbnails.truncate(1);
+                app.image_metas.truncate(1);
+                app.visible_indices = vec![0];
+                app.settings.rating_filter = [false, false, false, true, false, false];
+                let rating_key = app.rating_path_key(0).unwrap();
+                app.rating_db.as_ref().unwrap().set(&rating_key, 3).unwrap();
+                app.rating_cache.insert(0, 3);
+                app.keymap =
+                    crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoCloseFullscreen = F16\n");
+                assert_eq!(app.get_nav_indices().as_slice(), &[0]);
+                assert_eq!(app.meta_undo.undo_len(), 0);
+                assert!(!app.fs_music_view_active(0));
+                let owner = expected_owner(&app);
+                if transitioning {
+                    app.video_presentation_transition.request_transition(
+                        ViewerPresentation::MainWindow,
+                        false,
+                        false,
+                        0,
+                        None,
+                        None,
+                    );
+                }
+                let ctx = egui::Context::default();
+                let effects = MainReturnEffectsGuard::install();
+                let mut action = None;
+                let keys = if close_key {
+                    vec![egui::Key::F16, egui::Key::F4]
+                } else {
+                    vec![egui::Key::F4]
+                };
+                ctx.run_pass(
+                    egui::RawInput {
+                        events: keys
+                            .into_iter()
+                            .map(|key| egui::Event::Key {
+                                key,
+                                physical_key: Some(key),
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            })
+                            .collect(),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let _ = app.keyboard_owner_for_pass(ctx);
+                        action = Some(app.handle_fs_key_input(ctx, 0, false));
+                    },
+                )
+                .drop_without_applying_deltas();
+                let action = action.expect("real fullscreen key handler ran");
+                assert_eq!(
+                    action.page_transition,
+                    crate::ui_fullscreen::FsKeyPageTransition::Closed
+                );
+                assert_eq!(
+                    app.rating_db.as_ref().unwrap().get(&rating_key),
+                    if close_key { 3 } else { 4 },
+                );
+                assert!(effects.actions().is_empty());
+                if !close_key {
+                    assert!(
+                        app.fullscreen_idx.is_none(),
+                        "F4 alone must remove the final reader member"
+                    );
+                    assert!(action.detached_close_owner.is_none());
+                    assert_eq!(app.meta_undo.undo_len(), 1);
+                    continue;
+                }
+                assert_eq!(
+                    app.meta_undo.undo_len(),
+                    0,
+                    "accepted close must preempt F4"
+                );
+                assert_eq!(
+                    action.detached_close_owner,
+                    (!transitioning).then_some(owner)
+                );
+                assert_eq!(app.fullscreen_idx.is_some(), transitioning);
+                let mut results = app.finish_fullscreen_key_action(&ctx, 0, action);
+                if transitioning {
+                    assert!(results.is_empty());
+                    let terminal = app.execute_video_presentation_transition_effects_owned(&ctx);
+                    assert_eq!(
+                        terminal.outcome,
+                        PresentationEffectsOutcome::ClosedFullscreen
+                    );
+                    results.detached.extend(terminal.detached_close_owner);
+                }
+                assert_eq!(results.detached, vec![owner]);
+                assert!(app.fullscreen_idx.is_none());
+                assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+                assert!(!app.pending_return_to_parent.is_pending());
+                assert!(effects.actions().is_empty());
+                assert!(app.apply_detached_close_batch(
+                    &ctx,
+                    &results.detached,
+                    "section1463_egui_close_rating_batch"
+                ));
+                assert_eq!(effects.actions(), vec![MainReturnAction::Minimize]);
+                assert!(
+                    app.execute_video_presentation_transition_effects_owned(&ctx)
+                        .detached_close_owner
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_egui_rating_after_same_frame_ring_close_keeps_the_terminal_owner() {
+        use crate::app::detached_close::{MainReturnAction, MainReturnEffectsGuard};
+        let _input = crate::key_input::lock_test_input();
+        let mut app = fixture();
+        app.items.truncate(1);
+        app.thumbnails.truncate(1);
+        app.image_metas.truncate(1);
+        app.visible_indices = vec![0];
+        app.settings.rating_filter = [false, false, false, true, false, false];
+        let rating_key = app.rating_path_key(0).unwrap();
+        app.rating_db.as_ref().unwrap().set(&rating_key, 3).unwrap();
+        app.rating_cache.insert(0, 3);
+        let owner = expected_owner(&app);
+        app.video_presentation_transition.request_transition(
+            ViewerPresentation::MainWindow,
+            false,
+            false,
+            0,
+            None,
+            None,
+        );
+        let ctx = egui::Context::default();
+        let effects = MainReturnEffectsGuard::install();
+        let mut action = None;
+        ctx.run_pass(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F4,
+                    physical_key: Some(egui::Key::F4),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                let _ = app.keyboard_owner_for_pass(ctx);
+                let ring = app.apply_ring_action(
+                    ctx,
+                    crate::ring_shortcut::RingShortcutContext::VideoFullscreen,
+                    crate::ring_shortcut::RingActionId::CloseFullscreen,
+                    "section1463_ring_before_egui_keys",
+                );
+                assert!(ring.close_results.is_empty());
+                assert!(
+                    app.video_presentation_transition
+                        .has_pending_terminal_close()
+                );
+                assert_eq!(app.fullscreen_idx, Some(0));
+                action = Some(app.handle_fs_key_input(ctx, 0, false));
+            },
+        )
+        .drop_without_applying_deltas();
+        let action = action.expect("real key handler after ring close");
+        assert_eq!(
+            action.page_transition,
+            crate::ui_fullscreen::FsKeyPageTransition::Closed
+        );
+        assert_eq!(app.rating_db.as_ref().unwrap().get(&rating_key), 3);
+        assert_eq!(app.meta_undo.undo_len(), 0);
+        assert!(app.finish_fullscreen_key_action(&ctx, 0, action).is_empty());
+        let terminal = app.execute_video_presentation_transition_effects_owned(&ctx);
+        assert_eq!(terminal.detached_close_owner, Some(owner));
+        assert!(app.fullscreen_idx.is_none());
+        assert!(effects.actions().is_empty());
+        assert!(app.apply_detached_close_batch(
+            &ctx,
+            &[owner],
+            "section1463_ring_before_egui_keys"
+        ));
+        assert_eq!(effects.actions(), vec![MainReturnAction::Minimize]);
+        assert!(
+            app.execute_video_presentation_transition_effects_owned(&ctx)
+                .detached_close_owner
+                .is_none()
+        );
     }
 
     #[test]
