@@ -1464,6 +1464,18 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1078 段1 修正8・backend close の lifetime 分類（テスト・文書、未実行）
+
+- 統括判断 12-15 の案1で、§1.1078 §4.4 の取消を `backend_detached` と `scale_detached` に適用する。
+  `direct=false/true` の双方で実際に owner context を退役するため、継続テストから既存の退役テストへ移した。
+  失うのは途中の変換だけで、次に開けば作り直せる。本番の lifetime を変更する案3は採らず、製品の処理は変更しない。
+- `backend_detached_mounted` 等の16形は context 保持。元 receiver と変換後の一覧採用・復帰なしを維持する。
+  mounted close 後の owner は AtRest に戻り、新 Main と別なので poll / 採用の検査を owner ID に合わせ、main の不変も検査する。
+- 退役側は main の一覧・選択・lock / holdover 不変、token / receiver の終了と既存の終端ログ理由を検査する。
+  logger の追加は test-only の本文 capture で、製品ログの形式・writer 設定・App field・viewport 経路は変更しない。
+  32継続＋8退役の40ケースと分類根拠、filter は正本 `archive-auto-cache-1078-plan.md` §9.11。
+  会話内の補助エージェントの source 分類は独立レビューではない。cargo・製品起動・commit・branch 切替・外部取得は未実施。
+
 ### 2026-12-15: §1.1078 段1 修正7・表示終了と要求取消の分離（実装・backend lifetime は設計確認待ち）
 
 - 基準 `c46561162`。設計担当の指摘 P1 / P2 と共有 runner の lib 2失敗を照合した。

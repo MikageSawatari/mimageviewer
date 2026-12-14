@@ -1383,7 +1383,7 @@ HEAD `96251e0b5`・ブランチ `feat/archive-auto-1078` は開始時のまま�
 基準 `c46561162`。設計担当の共有 runner は lib 26,210件中2件失敗、単独再実行も同じ失敗と報告した。
 以下は提供結果と source の照合。本差分のコンパイル・テスト・実機動作を実装者が観測したものではない。
 
-#### lib 失敗の原因と、設計確認が必要な境界
+#### lib 失敗の原因と、修正8の統括判断
 
 - **1(b) は本番の順序の退行。** direct load は modal 拒否前に Undo の退役と cursor 捕捉を実行していた。
   `capture_main_list_restore_cursor` → `restorable_current_main_list` → `is_synthetic_view_path` → `data_dir::get()` が
@@ -1395,11 +1395,40 @@ HEAD `96251e0b5`・ブランチ `feat/archive-auto-1078` は開始時のまま�
   `accept_viewport_close_request` → `accept_active_detached_window_close` → `take_and_close_context_with_cause` →
   `close_and_retire_context_with_close_owner` → `retire_context_with_close_owner` を通り、元の context 自体を破棄する。
   そこでの取消は §4.4 の規則どおりで、Collection の content teardown の取消とは別の原因だった。
-  「残る backend は表示だけの close」という今回の前提と実 lifetime が食い違うため設計担当へ照会した。
-  **回答待ちの間、この既存テストの期待値と context 退役時の取消は変更しない。**
-  actual context の取消検査へ分類するか、本当に context を保持する表示 close の fixture へ組み直すか、
-  backend の context lifetime 自体を改めるかの判断が必要。指示外のテスト変更は行わない。
-  以下の P1 修正をもって、この backend 失敗も解消したとは扱わない。
+  **修正8で判断済み（統括判断 2026-12-15、案1）。** §1.1078 §4.4 で変更、統括判断 12-15:
+  実際に owner context を破棄する形は変換を取り消す。失うのは途中の変換だけで、次に開けば作り直せる。
+  本番の寿命を変える案3は採らない。source を全経路で照合したところ `scale_detached` も同じ退役だったため、
+  両方を `section1078_startup_notices_archive_context_retirement_cancels_without_sibling_adoption` へ移した。
+  `direct=false`（Converting）と `direct=true`（Scanning）で分類は同じ。
+
+##### 修正8: 移した形・残した形（基準 `47589daef`）
+
+設計担当の共有 runner は関連421件中420件成功、残る失敗は上記1(a)と報告した。
+以下はコードで分類した結果であり、本修正後の実行結果ではない。
+
+| 分類 | close の形（両方の direct 値） | 実コード上の境界 |
+| --- | --- | --- |
+| **退役へ移す** | `backend_detached` | ROOT から active AtRest owner を close → `close_current_active_viewer_context` → `close_and_retire_context_with_close_owner` → `retire_context_with_close_owner`。取消理由 `close_active_viewer_context` |
+| **退役へ移す** | `scale_detached` | detached 登録で owner を stash → `set_ui_scale_factor` → `close_all_viewer_sessions_with_cause` → detached AtRest の close / retire。取消理由 `mode_change_close_all` |
+| 保持を維持 | `backend_detached_mounted` | owner を mount して backend close。`accept_active_detached_window_close` の Mounted 分岐は session / runtime / viewport と content を閉じるが context は退役しない |
+| 保持を維持 | `escape`, `ui_close` | embedded 待機面の終了 → `finish_fullscreen_navigation_for_true_close`。context は保持 |
+| 保持を維持 | `backend_fullscreen`, `internal_reopen_then_backend_fullscreen` | fullscreen binding の backend 分岐 → `close_fullscreen_to_completion`。内部 reopen の時点では予約保持、後の true close で復帰だけ退役 |
+| 保持を維持 | `scale_fullscreen`, `scale_embedded`, `bulk_font_embedded` | `close_all_viewer_sessions_with_cause` で Main presentation を終了。owner を stash しておらず Main context は退役しない |
+| 保持を維持 | `bulk_mode_fullscreen`, `bulk_mode_transition` | fullscreen 登録 / transition fixture は owner を stash しない。bulk close は Main presentation / effects を完遂し、Main context は保持 |
+| 保持を維持 | `direct_close`, `page_list`, `everything`, `tray_close` | 各入口から通常 true close。context retire はない |
+| 保持を維持 | `location_favorite`, `ring_location` | `apply_ring_favorite_slot` / `location_jump_nav` が表示を閉じ候補を返す。このテストでは候補を dispatch しないため要求置換は起きない |
+
+継続側 `startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reopen` は16形×direct 2値の32ケース。
+移動先の context 退役テストは、既存の `context_retire` / `retired_owner_at_completion` と上記2形の計4形×2値の8ケース。
+元の40ケースを欠落なく分け直した。`direct=true` の事前の無関係な sibling close の保持検査は継続側に残す。
+
+`backend_detached_mounted` の旧 owner は新 Main にはならず AtRest に戻るため、成功後の poll / 一覧採用を取得済み owner ID で検査する。
+変換継続・元 receiver・復帰なしという意味は維持し、新 Main の一覧・世代・選択・lock が変わらない検査も加えた。
+退役側は本物の backend / scale の入口を通し、owner 消失、token 取消、receiver 解放、遅い成功の拒否、
+ROOT service を重ねても main の一覧・lock・選択・holdover を変えないことを検査する。
+既存 `archive transition terminal reason=... source=...` の理由と source の一致、および終端1件を検査する。
+`logger.rs` の追加は `cfg(test)` の同一 thread の本文 capture だけで、通常の writer 設定や製品ログの形式は変更しない。
+本番の context / window lifetime は一切変更しない。単独 rustfmt と差分検査のみを実施し、cargo は実行しない。
 
 #### P1: 表示を終える操作と、要求を取り消す操作
 
@@ -1495,10 +1524,10 @@ disabled UI の enablement、history / detached の availability 照会、viewpo
 
 本書・detached §11・async architecture を更新。マニュアル・既定 Ask・読み口は変更していない。
 `CHANGELOG.md` は未編集。下書きで close を説明する場合は「表示 close は復帰だけ退役し変換継続」と
-「actual owner context 退役は取消」を区別する必要がある。backend fixture の扱いは判断待ちなので確定変更として書かない。
+「actual owner context 退役は取消」を区別する必要がある。backend fixture の分類は上記の修正8で判断済み。
 会話内の補助エージェントによる実装・source 照合は独立レビューではない。
 
-共有 runner ではまず以下を流す（1(a) の期待値は未変更で、解決済みとは扱わない）:
+共有 runner ではまず以下を流す（このコマンドは修正7の関連全体。修正8の最小 filter は下記）:
 
 ```powershell
 cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1078_main_collection_staged_archive_true_close_|section1078_collection_archive_response_wait_|section1078_visible_detached_grid_archive_refuses_|section1078_modal_refusal_|section1078_smart_input_boundaries_|section1078_smart_accepted_continuations_|section1078_snapshot_book_modal_refusal_|startup_notices_archive_wait_escape_and_close_|section1078_startup_notices_archive_context_retirement_/)'
@@ -1507,3 +1536,12 @@ cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fai
 続いて既報の §1.1046 / §1.1062 / §1.1064 / §1.1066 / §1.1067・archive_convert・slideshow・close_nav_801 を維持して広げる。
 変更した Rust 15ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と `git diff --check` は exit 0。
 HEAD `c46561162`・ブランチ `feat/archive-auto-1078` は開始時のまま。cargo・コンパイル・テスト・製品起動は未実施。
+
+修正8の最小 filter（継続32ケースと退役8ケースを持つ2テスト）:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reopen|section1078_startup_notices_archive_context_retirement_cancels_without_sibling_adoption/)'
+```
+
+修正8は Rust 2ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と `git diff --check` が exit 0。
+HEAD `47589daef`・ブランチ `feat/archive-auto-1078` は開始時のまま。cargo・コンパイル・テスト・製品起動は未実施。

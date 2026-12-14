@@ -81,6 +81,16 @@ pub(in crate::app) fn close_waiting_viewer_through_backend(
     mounted: bool,
 ) {
     let viewport_id = register_waiting_viewer(app, ctx, detached);
+    accept_waiting_viewer_backend_close(app, ctx, viewport_id, mounted);
+}
+
+#[cfg(windows)]
+fn accept_waiting_viewer_backend_close(
+    app: &mut App,
+    ctx: &egui::Context,
+    viewport_id: egui::ViewportId,
+    mounted: bool,
+) {
     let accept = |app: &mut App| {
         assert!(matches!(
             eframe::App::on_viewport_close_requested(app, ctx, viewport_id),
@@ -112,6 +122,12 @@ pub(in crate::app) const WAITING_SESSION_END_ROUTES: &[&str] = &[
     "location_favorite",
     "ring_location",
 ];
+
+// §1.1078 §4.4 で変更、統括判断 12-15: these real closes retire the
+// archive's context. Only unfinished conversion is lost; reopening rebuilds it.
+// The mounted backend variant and fullscreen/bulk variants do not retire it.
+#[cfg(windows)]
+const ARCHIVE_WAIT_RETIRING_CLOSE_ROUTES: &[&str] = &["backend_detached", "scale_detached"];
 
 #[cfg(windows)]
 pub(in crate::app) fn end_waiting_viewer(app: &mut App, ctx: &egui::Context, close: &str) {
@@ -470,12 +486,12 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
             "escape",
             "ui_close",
             "backend_fullscreen",
-            "backend_detached",
             "backend_detached_mounted",
             "internal_reopen_then_backend_fullscreen",
         ]
         .into_iter()
         .chain(WAITING_SESSION_END_ROUTES.iter().copied())
+        .filter(|close| !ARCHIVE_WAIT_RETIRING_CLOSE_ROUTES.contains(close))
         {
             let escape = close == "escape";
             let mut app = setup_app();
@@ -522,6 +538,7 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
                 suppress_confirm: true,
                 suppress_confirm_next_time: false,
             }));
+            let owner_context = app.archive_convert.as_ref().unwrap().completion.context();
             app.settings.auto_fullscreen_zip_pdf = true;
             app.fs_nav_locked_gen = Some(app.items_generation);
             app.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(
@@ -642,6 +659,25 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
             assert!(app.archive_convert.is_some());
             assert!(app.fs_holdover_tex.is_none());
             assert!(!app.fs_nav_is_locked());
+            assert!(
+                app.with_viewer_context_ref(owner_context, |_| ()).is_some(),
+                "{direct} {close}"
+            );
+            let list_state = |app: &App| {
+                (
+                    app.current_folder.clone(),
+                    app.address.clone(),
+                    app.items.clone(),
+                    app.items_generation,
+                    app.selected,
+                    app.visible_indices.clone(),
+                    app.fs_nav_locked_gen,
+                )
+            };
+            // A mounted detached close leaves its original owner AtRest, while
+            // the fresh main stays a sibling. Do not poll/adopt in that sibling.
+            let sibling_before =
+                (owner_context != app.projected_viewer_context_id()).then(|| list_state(&app));
 
             // Deliver the original lifecycle's success only AFTER the real close.
             // These presentation-close routes keep the list owner alive. Actual
@@ -672,18 +708,25 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
             // direct reads enter the ordinary ZIP receiver. Drive both existing owners.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
             loop {
-                app.poll_rar_archive_navigation_for_test(&ctx);
-                app.poll_zip_enumerate();
-                app.poll_sidecar_restore(&ctx);
-                if app.current_folder.as_ref() == Some(&backing)
-                    && app.zip_enumerate_pending.is_none()
-                    && app.top_level_grid_view.open_path_classification().is_none()
-                    && app
-                        .top_level_grid_view
-                        .history_navigation_transition()
-                        .is_none()
-                    && !app.sidecar_restore_active()
-                {
+                let settled = app
+                    .with_archive_convert_context(owner_context, |owner| {
+                        owner.poll_rar_archive_navigation_for_test(&ctx);
+                        owner.poll_zip_enumerate();
+                        owner.poll_sidecar_restore(&ctx);
+                        owner.current_folder.as_ref() == Some(&backing)
+                            && owner.zip_enumerate_pending.is_none()
+                            && owner
+                                .top_level_grid_view
+                                .open_path_classification()
+                                .is_none()
+                            && owner
+                                .top_level_grid_view
+                                .history_navigation_transition()
+                                .is_none()
+                            && !owner.sidecar_restore_active()
+                    })
+                    .expect("presentation close must keep its adoption context");
+                if settled {
                     break;
                 }
                 assert!(
@@ -692,15 +735,27 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
                 );
                 std::thread::yield_now();
             }
-            assert!(
-                app.items
-                    .iter()
-                    .any(|item| matches!(item, GridItem::ZipImage { .. }))
-            );
-            assert_eq!(app.current_folder.as_ref(), Some(&backing));
-            assert!(app.fullscreen_idx.is_none());
-            assert!(app.fs_nav_after_pdf_enumerate.is_none());
-            assert!(!app.pending_auto_fs_open);
+            app.with_archive_convert_context(owner_context, |owner| {
+                assert!(
+                    owner
+                        .items
+                        .iter()
+                        .any(|item| matches!(item, GridItem::ZipImage { .. }))
+                );
+                assert_eq!(owner.current_folder.as_ref(), Some(&backing));
+                assert!(owner.fullscreen_idx.is_none());
+                assert!(owner.fs_nav_after_pdf_enumerate.is_none());
+                assert!(!owner.pending_auto_fs_open);
+                assert!(!owner.fs_nav_is_locked());
+            })
+            .unwrap();
+            if let Some(before) = sibling_before {
+                assert_eq!(
+                    list_state(&app),
+                    before,
+                    "{direct} {close}: main sibling unchanged"
+                );
+            }
             assert!(app.whats_new_visible());
             assert_eq!(
                 app.settings.whats_new_acknowledged_version.as_deref(),
@@ -713,24 +768,29 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
 #[cfg(windows)]
 #[test]
 fn section1078_startup_notices_archive_context_retirement_cancels_without_sibling_adoption() {
+    let _input = crate::key_input::lock_test_input();
     use crate::ui_dialogs::archive_convert::{
         ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase,
         ArchiveConvertProgressShared, ArchiveConvertState, ArchiveScanOutcome,
     };
-    // §1.1078 §4.4 で変更 (統括の判断 2026-12-15): an owner that no
+    // §1.1078 §4.4 で変更、統括判断 12-15: an owner that no
     // longer exists cannot deliver its list into another context. Only unfinished,
     // rebuildable conversion is lost; a later open can create its cache again.
     for direct in [false, true] {
-        // false: context_retire; true: retired_owner_at_completion.
-        for late_owner_check in [false, true] {
+        for close in ["context_retire", "retired_owner_at_completion"]
+            .into_iter()
+            .chain(ARCHIVE_WAIT_RETIRING_CLOSE_ROUTES.iter().copied())
+        {
             let mut app = setup_app();
             request_whats_new(&mut app);
+            let ctx = egui::Context::default();
             let context = app.projected_viewer_context_id();
             let backing = app.tmp.path().join("retired-result.zip");
+            let source = app.tmp.path().join("retired-source.7z");
             let cancel = Arc::new(AtomicBool::new(false));
             let (deliver, rx) = mpsc::channel();
             app.archive_convert = Some(Box::new(ArchiveConvertState {
-                src_path: app.tmp.path().join("retired-source.7z"),
+                src_path: source.clone(),
                 input_seq: 1232,
                 format: if direct {
                     ArchiveFormat::Rar
@@ -769,11 +829,24 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
                 false,
                 HistoryTrigger::UserChosen
             ));
-            let retired = app.stash_mounted_as_active_for_test(1236);
-            assert_eq!(retired, context);
+            let viewport = if ARCHIVE_WAIT_RETIRING_CLOSE_ROUTES.contains(&close) {
+                Some(register_waiting_viewer(&mut app, &ctx, true))
+            } else {
+                assert_eq!(app.stash_mounted_as_active_for_test(1236), context);
+                None
+            };
+            let retired = context;
             // Keep the original receiver outside App only in the late-delivery
             // fixture, to exercise ROOT's owner lookup independently of eager cancel.
-            let delayed = late_owner_check.then(|| app.archive_convert.take().unwrap());
+            let delayed = (close == "retired_owner_at_completion")
+                .then(|| app.archive_convert.take().unwrap());
+            app.current_folder = Some(app.tmp.path().to_path_buf());
+            app.items = vec![
+                GridItem::Image(app.tmp.path().join("main-before-1.jpg")),
+                GridItem::Image(app.tmp.path().join("main-before-2.jpg")),
+            ];
+            app.visible_indices = vec![0, 1];
+            app.selected = Some(1);
             app.fs_nav_locked_gen = Some(app.items_generation);
             app.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(
                 None,
@@ -785,9 +858,28 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
                 app.items.clone(),
                 app.items_generation,
                 app.fullscreen_idx,
+                app.selected,
+                app.visible_indices.clone(),
+                app.fs_nav_locked_gen,
             );
-            app.retire_context(retired, "notice_test_source_retired", |_| ())
-                .unwrap();
+            let ((), mut logs) = crate::logger::capture_for_test(|| match close {
+                "backend_detached" => {
+                    accept_waiting_viewer_backend_close(&mut app, &ctx, viewport.unwrap(), false)
+                }
+                "scale_detached" => {
+                    let scale = app.settings.ui_scale_factor + 0.25;
+                    app.set_ui_scale_factor(&ctx, scale);
+                }
+                "context_retire" | "retired_owner_at_completion" => {
+                    app.retire_context(retired, "notice_test_source_retired", |_| ())
+                        .unwrap();
+                }
+                _ => unreachable!("classified context-retiring archive close"),
+            });
+            assert!(
+                app.with_viewer_context_ref(retired, |_| ()).is_none(),
+                "{direct} {close}"
+            );
             assert!(
                 app.fs_nav_is_locked(),
                 "sibling's lock must survive owner retirement"
@@ -808,7 +900,6 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
                     4,
                 )))
             };
-            let ctx = egui::Context::default();
             if let Some(state) = delayed {
                 assert!(!cancel.load(Ordering::Relaxed));
                 assert_eq!(
@@ -817,7 +908,9 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
                 );
                 app.archive_convert = Some(state);
                 deliver.send(message).unwrap();
-                app.service_archive_convert(&ctx);
+                let (_, late_logs) =
+                    crate::logger::capture_for_test(|| app.service_archive_convert(&ctx));
+                logs.extend(late_logs);
             } else {
                 assert!(cancel.load(Ordering::Relaxed));
                 assert!(
@@ -827,6 +920,24 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
             }
             assert!(cancel.load(Ordering::Relaxed));
             assert!(app.archive_convert.is_none());
+            let reason = match close {
+                "backend_detached" => "close_active_viewer_context",
+                "scale_detached" => "mode_change_close_all",
+                "context_retire" => "notice_test_source_retired",
+                "retired_owner_at_completion" => "archive_owner_context_closed",
+                _ => unreachable!(),
+            };
+            let expected = format!(
+                "archive transition terminal reason={reason} source={}",
+                source.display()
+            );
+            assert_eq!(
+                logs.iter()
+                    .filter(|line| line.starts_with("archive transition terminal reason="))
+                    .collect::<Vec<_>>(),
+                vec![&expected],
+                "{direct} {close}"
+            );
             for _ in 0..4 {
                 app.service_archive_convert(&ctx);
             }
@@ -837,6 +948,9 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
                     app.items.clone(),
                     app.items_generation,
                     app.fullscreen_idx,
+                    app.selected,
+                    app.visible_indices.clone(),
+                    app.fs_nav_locked_gen,
                 ),
                 sibling_before,
             );
