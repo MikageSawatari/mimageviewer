@@ -341,7 +341,7 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
                     }
                 }),
                 &|loaded_kind, loaded_path| {
-                    assert_eq!(loaded_kind, kind);
+                    assert_eq!(loaded_kind, kind.into());
                     assert_eq!(loaded_path, path.as_path());
                     assert_eq!(loads.fetch_add(1, Ordering::AcqRel), 0);
                     assert!(!runtime.is_loaded(kind));

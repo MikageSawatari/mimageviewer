@@ -1910,7 +1910,6 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     // G3: finish the saved-mode reconciliation before Remote/MCP/services start.
     let hq_mode_downgraded =
         hq_model_addon::reconcile_startup_mode(&mut saved.ai_feature_mode, &hq_models);
-    let hq_mode_admitted = hq_models.allows_high_quality();
     let hq_startup_notice = hq_models.startup_notice(hq_mode_downgraded);
     if hq_mode_downgraded && !saved.save_checked() {
         logger::log("[HQ models] Failed to save startup mode reconciliation");
@@ -1966,7 +1965,9 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     // Test-script overlays are also an admission boundary. Reject an unavailable
     // HQ request rather than publishing an invalid mode or saving the overlay.
     #[cfg(any(test, feature = "test-script"))]
-    if saved.ai_feature_mode == settings::AiFeatureMode::HighQuality && !hq_mode_admitted {
+    if saved.ai_feature_mode == settings::AiFeatureMode::HighQuality
+        && !hq_models.allows_high_quality()
+    {
         logger::log(format!(
             "[settings-override] {}",
             hq_model_addon::MODE_UNAVAILABLE

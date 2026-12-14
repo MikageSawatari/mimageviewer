@@ -3,6 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::ModelKind;
+use crate::ai::model_catalog::UpscaleModelRef;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
@@ -26,7 +27,10 @@ impl SessionGroup {
 }
 
 /// The sole group membership table, shared by main and TensorRT runtimes.
-pub(super) fn session_group(kind: ModelKind) -> Option<SessionGroup> {
+pub(super) fn session_group(kind: impl Into<UpscaleModelRef>) -> Option<SessionGroup> {
+    let UpscaleModelRef::Builtin(kind) = kind.into() else {
+        return Some(SessionGroup::Upscale);
+    };
     if let Some(entry) = super::super::model_catalog::builtin(kind) {
         return entry.upscale_session.then_some(SessionGroup::Upscale);
     }
@@ -34,7 +38,7 @@ pub(super) fn session_group(kind: ModelKind) -> Option<SessionGroup> {
 }
 
 struct SessionUse {
-    kind: ModelKind,
+    kind: UpscaleModelRef,
     pins: usize,
 }
 
@@ -42,7 +46,7 @@ struct SessionUse {
 /// Ungrouped sessions remain until explicitly removed. All creation/destruction
 /// and bookkeeping use the runtime's existing sessions mutex; no extra lock.
 pub(super) struct ModelSessions<S> {
-    sessions: HashMap<ModelKind, S>,
+    sessions: HashMap<UpscaleModelRef, S>,
     group_lru: [VecDeque<SessionUse>; 2],
     upscale_resident_limit: Arc<AtomicU32>,
 }
@@ -63,19 +67,26 @@ impl<S> ModelSessions<S> {
         }
     }
 
-    pub(super) fn contains_key(&self, kind: &ModelKind) -> bool {
-        self.sessions.contains_key(kind)
+    pub(super) fn contains_key(&self, kind: &(impl Copy + Into<UpscaleModelRef>)) -> bool {
+        let kind: UpscaleModelRef = (*kind).into();
+        self.sessions.contains_key(&kind)
     }
 
     /// Tile access does not change recency: the request acquisition owns it.
-    pub(super) fn get_mut(&mut self, kind: &ModelKind) -> Option<&mut S> {
-        self.sessions.get_mut(kind)
+    pub(super) fn get_mut(&mut self, kind: &(impl Copy + Into<UpscaleModelRef>)) -> Option<&mut S> {
+        let kind: UpscaleModelRef = (*kind).into();
+        self.sessions.get_mut(&kind)
     }
 
     /// Test fixtures for ungrouped sessions need no lease metadata.
     #[cfg(test)]
-    pub(super) fn insert(&mut self, kind: ModelKind, session: S) -> Option<S> {
-        assert_ne!(kind, ModelKind::SubjectMatte, "SubjectMatte is transient");
+    pub(super) fn insert(&mut self, kind: impl Into<UpscaleModelRef>, session: S) -> Option<S> {
+        let kind: UpscaleModelRef = kind.into();
+        assert_ne!(
+            kind,
+            UpscaleModelRef::Builtin(ModelKind::SubjectMatte),
+            "SubjectMatte is transient"
+        );
         assert!(
             session_group(kind).is_none(),
             "grouped models require acquire_with"
@@ -84,7 +95,8 @@ impl<S> ModelSessions<S> {
     }
 
     #[cfg(test)]
-    pub(super) fn lease_count(&self, kind: ModelKind) -> usize {
+    pub(super) fn lease_count(&self, kind: impl Into<UpscaleModelRef>) -> usize {
+        let kind: UpscaleModelRef = kind.into();
         session_group(kind)
             .and_then(|group| {
                 self.group_lru[group as usize]
@@ -95,26 +107,32 @@ impl<S> ModelSessions<S> {
     }
 
     /// Explicit unload must preserve a session still owned by a request.
-    pub(super) fn remove(&mut self, kind: &ModelKind) -> Option<S> {
-        if let Some(group) = session_group(*kind) {
+    pub(super) fn remove(&mut self, kind: &(impl Copy + Into<UpscaleModelRef>)) -> Option<S> {
+        let kind: UpscaleModelRef = (*kind).into();
+        if let Some(group) = session_group(kind) {
             let lru = &mut self.group_lru[group as usize];
-            if let Some(position) = lru.iter().position(|entry| entry.kind == *kind) {
+            if let Some(position) = lru.iter().position(|entry| entry.kind == kind) {
                 if lru[position].pins != 0 {
                     return None;
                 }
                 lru.remove(position);
             }
         }
-        self.sessions.remove(kind)
+        self.sessions.remove(&kind)
     }
 
     /// Acquire one request pin, loading only when the session is absent.
     pub(super) fn acquire_with<E>(
         &mut self,
-        kind: ModelKind,
+        kind: impl Into<UpscaleModelRef>,
         create: impl FnOnce() -> Result<S, E>,
     ) -> Result<(), E> {
-        assert_ne!(kind, ModelKind::SubjectMatte, "SubjectMatte is transient");
+        let kind: UpscaleModelRef = kind.into();
+        assert_ne!(
+            kind,
+            UpscaleModelRef::Builtin(ModelKind::SubjectMatte),
+            "SubjectMatte is transient"
+        );
         let group = session_group(kind);
         if self.sessions.contains_key(&kind) {
             if let Some(group) = group {
@@ -145,9 +163,10 @@ impl<S> ModelSessions<S> {
     /// The runtime rejects grouped models before this internal unleased path.
     pub(super) fn load_unleased_with<E>(
         &mut self,
-        kind: ModelKind,
+        kind: impl Into<UpscaleModelRef>,
         create: impl FnOnce() -> Result<S, E>,
     ) -> Result<(), E> {
+        let kind: UpscaleModelRef = kind.into();
         assert!(
             session_group(kind).is_none(),
             "grouped models require acquire_with"
@@ -156,7 +175,8 @@ impl<S> ModelSessions<S> {
     }
 
     /// Called by the request lease's Drop, including during unwinding.
-    pub(super) fn release(&mut self, kind: ModelKind) {
+    pub(super) fn release(&mut self, kind: impl Into<UpscaleModelRef>) {
+        let kind: UpscaleModelRef = kind.into();
         if let Some(group) = session_group(kind) {
             if let Some(entry) = self.group_lru[group as usize]
                 .iter_mut()
@@ -196,6 +216,34 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    #[test]
+    fn user_models_share_ordinary_lru_and_keep_request_pins_independent() {
+        use crate::ai::model_catalog::UserModelId;
+        let limit = Arc::new(AtomicU32::new(1));
+        let mut sessions = ModelSessions::with_upscale_resident_limit(limit);
+        let user = UpscaleModelRef::User(UserModelId([1; 16]));
+        let other = UpscaleModelRef::User(UserModelId([2; 16]));
+        let builtin = ModelKind::UpscaleRealEsrGeneralV3;
+        assert_eq!(session_group(user), session_group(builtin));
+        sessions.acquire_with(user, || Ok::<_, ()>(10)).unwrap();
+        sessions
+            .acquire_with(user, || -> Result<i32, ()> { panic!("reuse user session") })
+            .unwrap();
+        sessions.acquire_with(builtin, || Ok::<_, ()>(20)).unwrap();
+        sessions.release(builtin);
+        assert!(!sessions.contains_key(&builtin));
+        assert_eq!(sessions.lease_count(user), 2);
+        assert!(sessions.remove(&user).is_none());
+        sessions.release(user);
+        assert_eq!(sessions.lease_count(user), 1);
+        sessions.acquire_with(other, || Ok::<_, ()>(30)).unwrap();
+        sessions.release(user);
+        assert!(!sessions.contains_key(&user));
+        assert_eq!(sessions.get_mut(&other), Some(&mut 30));
+        sessions.release(other);
+        assert_eq!(sessions.lease_count(other), 0);
+    }
 
     const A: ModelKind = ModelKind::UpscaleMangaJaNai2x1200p;
     const B: ModelKind = ModelKind::UpscaleMangaJaNai2x1300p;

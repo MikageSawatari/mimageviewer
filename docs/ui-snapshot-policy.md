@@ -1,3 +1,11 @@
+§1.1073 段3は `ui_dialogs::user_upscale_models::tests::gpu_tests::user_upscale_list_light` /
+`user_upscale_list_dark` / `user_upscale_register_light` / `user_upscale_register_dark` の4枚を追加する。
+製品と同じ一覧・登録画面を使い、1093×614 の200%相当で描く。App・実ファイル・通信・モデル推論は起動しない。
+登録画面の操作行は別のheadless回帰で通常倍率/200%相当の押下を検査する。
+実装担当はPNGを生成していない。設計担当が共有runnerで生成し、明暗・注意書き・折り返し・操作行を目視後、
+更新指定なしで比較する。補正パネルに「モデルを管理…」が増え、AIバックエンドの設定ページに一覧が増えるため、
+既存の該当面も比較する。実施状況とfilterは [段3引き継ぎ](user-upscale-model-stage3-implementation.md) に記録する。
+
 §1.1072 の2倍の写真モデル追加は、§1.1051 の取得量・初回設定・高画質モード tooltip の既存画像を更新する。
 閉じた選択欄の画像では追加モデルの選択肢を確認できないため、環境設定と同じ model picker を開く
 `upscale_select::tests::gpu_tests::nomosuni_model_picker_options_light` / `_dark` の2枚を追加する。

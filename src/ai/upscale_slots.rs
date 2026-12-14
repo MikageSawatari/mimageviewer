@@ -8,7 +8,9 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use super::model_catalog::{UpscaleModelRef, UserModelId};
 use super::upscale_selection::UpscaleRequest;
+use super::user_upscale_registry::{RegistryPhase, UserRegistrySnapshot, UserUpscaleModel};
 use super::{ImageCategory, ModelKind};
 use crate::settings::AiFeatureMode;
 
@@ -144,7 +146,9 @@ pub struct UpscaleSelectionSnapshot {
     /// mode admission (HighQuality implies installed). Incomplete startup verification
     /// preserves the saved mode; it and rare file loss use the existing load error path.
     /// HqPackExtra entries use the startup/install projection, unlike these four.
-    models: BTreeMap<String, (ModelKind, bool)>,
+    models: BTreeMap<String, (UpscaleModelRef, bool)>,
+    /// None until the post-UI startup worker has validated the whole registry.
+    user_registry: Option<Arc<UserRegistrySnapshot>>,
 }
 
 impl UpscaleSelectionSnapshot {
@@ -156,6 +160,12 @@ impl UpscaleSelectionSnapshot {
         Self {
             revision,
             slots,
+            user_registry: Some(Arc::new(UserRegistrySnapshot {
+                revision: 0,
+                phase: RegistryPhase::Ready,
+                operation: super::user_upscale_registry::RegistryOperation::Idle,
+                items: Vec::new(),
+            })),
             models: super::model_catalog::BUILTIN_MODELS
                 .iter()
                 .filter(|entry| entry.purpose == super::model_catalog::ModelPurpose::Upscale)
@@ -164,7 +174,7 @@ impl UpscaleSelectionSnapshot {
                         entry.location,
                         super::model_catalog::ModelLocation::HqPackExtra(_)
                     ) || downloaded;
-                    (entry.id.to_owned(), (entry.kind, available))
+                    (entry.id.to_owned(), (entry.kind.into(), available))
                 })
                 .collect(),
         }
@@ -176,13 +186,77 @@ impl UpscaleSelectionSnapshot {
             .is_some_and(|(_, available)| *available)
     }
 
-    pub fn model_digest(&self, kind: ModelKind) -> u64 {
+    pub fn model_digest(&self, kind: impl Into<UpscaleModelRef>) -> u64 {
+        let kind = kind.into();
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.models
-            .get(kind.as_str())
+            .get(&kind.as_saved())
             .map(|(_, available)| *available)
             .hash(&mut hash);
+        if let UpscaleModelRef::User(id) = kind {
+            self.user_model(id)
+                .map(|model| {
+                    (
+                        model.tensors.scale,
+                        model.tensors.tile_size,
+                        model.tensors.input_precision,
+                        model.tensors.output_precision,
+                    )
+                })
+                .hash(&mut hash);
+        }
         hash.finish()
+    }
+
+    pub(crate) fn user_model(&self, id: UserModelId) -> Option<&UserUpscaleModel> {
+        self.user_registry
+            .as_ref()?
+            .items
+            .iter()
+            .find(|model| model.id == id)
+    }
+
+    pub fn model_label(&self, model: UpscaleModelRef) -> String {
+        match model {
+            UpscaleModelRef::Builtin(kind) => kind.display_label().to_owned(),
+            UpscaleModelRef::User(id) => self
+                .user_model(id)
+                .map(|model| model.name.clone())
+                .unwrap_or_else(|| "登録されていないモデル".to_owned()),
+        }
+    }
+
+    pub fn user_options(&self) -> impl Iterator<Item = (String, String, bool)> + '_ {
+        self.user_registry
+            .iter()
+            .flat_map(|registry| registry.items.iter())
+            .map(|model| {
+                (
+                    UpscaleModelRef::User(model.id).as_saved(),
+                    model.name.clone(),
+                    model.unavailable.is_none(),
+                )
+            })
+    }
+
+    fn request_ready(&self, request: &UpscaleRequest) -> bool {
+        let loaded = self
+            .user_registry
+            .as_ref()
+            .is_some_and(|registry| registry.phase != RegistryPhase::Loading);
+        loaded
+            || match request {
+                UpscaleRequest::Model(UpscaleModelRef::User(_)) => false,
+                UpscaleRequest::SelectSlot(number) => self.slot(*number).is_none_or(|slot| {
+                    !slot.rule.candidates().iter().any(|value| {
+                        matches!(
+                            UpscaleRequest::from_saved(value.as_deref()),
+                            UpscaleRequest::Model(UpscaleModelRef::User(_))
+                        )
+                    })
+                }),
+                _ => true,
+            }
     }
 
     pub fn slot(&self, number: u8) -> Option<&UpscaleSelectSlot> {
@@ -212,7 +286,11 @@ impl UpscaleSelectionSnapshot {
             for candidate in slot.rule.candidates() {
                 candidate
                     .as_ref()
-                    .map(|id| self.models.get(id).map(|(_, available)| *available))
+                    .map(|id| {
+                        self.models
+                            .get(id)
+                            .map(|(model, _)| self.model_digest(*model))
+                    })
                     .hash(&mut hash);
             }
         }
@@ -225,7 +303,7 @@ impl UpscaleSelectionSnapshot {
         dims: [u32; 2],
         category: ImageCategory,
         mode: AiFeatureMode,
-    ) -> Result<ModelKind, UnselectedReason> {
+    ) -> Result<UpscaleModelRef, UnselectedReason> {
         let slot = self.slot(number).ok_or(UnselectedReason::EmptySlot)?;
         let id = slot
             .rule
@@ -238,22 +316,26 @@ impl UpscaleSelectionSnapshot {
         &self,
         id: &str,
         mode: AiFeatureMode,
-    ) -> Result<ModelKind, UnselectedReason> {
+    ) -> Result<UpscaleModelRef, UnselectedReason> {
         let (kind, available) = self
             .models
             .get(id)
             .ok_or(UnselectedReason::ModelUnavailable)?;
-        if !mode.allows_upscale_model(*kind) {
+        if !kind.allows_upscale(mode) {
             return Err(UnselectedReason::ModeRestricted);
         }
         if !available {
             return Err(
-                if super::model_catalog::builtin(*kind).is_some_and(|entry| {
-                    matches!(
-                        entry.location,
-                        super::model_catalog::ModelLocation::HqPackExtra(_)
-                    )
-                }) {
+                if kind
+                    .builtin()
+                    .and_then(super::model_catalog::builtin)
+                    .is_some_and(|entry| {
+                        matches!(
+                            entry.location,
+                            super::model_catalog::ModelLocation::HqPackExtra(_)
+                        )
+                    })
+                {
                     UnselectedReason::NotDownloaded
                 } else {
                     UnselectedReason::ModelUnavailable
@@ -297,22 +379,59 @@ impl UpscaleSelectionOwner {
 
     pub fn capture(&self) -> UpscaleSelectionAdmission {
         match &*self.shared.0.lock().unwrap_or_else(|e| e.into_inner()) {
-            SelectionState::Ready(snapshot) => UpscaleSelectionAdmission::Ready(snapshot.clone()),
+            SelectionState::Ready(snapshot)
+                if snapshot
+                    .user_registry
+                    .as_ref()
+                    .is_some_and(|r| r.phase != RegistryPhase::Loading) =>
+            {
+                UpscaleSelectionAdmission::Ready(snapshot.clone())
+            }
+            SelectionState::Ready(_) => UpscaleSelectionAdmission::Preparing(self.clone()),
             SelectionState::Preparing => UpscaleSelectionAdmission::Preparing(self.clone()),
         }
     }
 
     pub fn publish(&self, slots: UpscaleSelectSlots) {
-        self.publish_projection(Some(slots), None);
+        self.publish_projection(Some(slots), None, None);
     }
 
     /// Projection of the existing startup result/install completion, never a new scan.
     pub fn publish_downloaded_pack(&self, downloaded: bool) {
-        self.publish_projection(None, Some(downloaded));
+        self.publish_projection(None, Some(downloaded), None);
     }
 
-    fn publish_projection(&self, slots: Option<UpscaleSelectSlots>, downloaded: Option<bool>) {
+    pub fn begin_user_loading(&self) {
+        self.publish_user_registry(Arc::new(UserRegistrySnapshot {
+            revision: 0,
+            phase: RegistryPhase::Loading,
+            operation: super::user_upscale_registry::RegistryOperation::Idle,
+            items: Vec::new(),
+        }));
+    }
+
+    pub(crate) fn publish_user_registry(&self, registry: Arc<UserRegistrySnapshot>) {
+        self.publish_projection(None, None, Some(registry));
+    }
+
+    pub fn current_snapshot(&self) -> Option<Arc<UpscaleSelectionSnapshot>> {
+        match &*self.shared.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            SelectionState::Ready(snapshot) => Some(snapshot.clone()),
+            SelectionState::Preparing => None,
+        }
+    }
+
+    fn publish_projection(
+        &self,
+        slots: Option<UpscaleSelectSlots>,
+        downloaded: Option<bool>,
+        registry: Option<Arc<UserRegistrySnapshot>>,
+    ) {
         let mut state = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        let user_registry = registry.or_else(|| match &*state {
+            SelectionState::Ready(snapshot) => snapshot.user_registry.clone(),
+            SelectionState::Preparing => None,
+        });
         let (slots, downloaded) = match &*state {
             SelectionState::Ready(snapshot) => (
                 slots.unwrap_or_else(|| snapshot.slots.clone()),
@@ -322,16 +441,31 @@ impl UpscaleSelectionOwner {
         };
         let revision = match &*state {
             SelectionState::Ready(snapshot)
-                if snapshot.slots == slots && snapshot.has_downloaded_pack() == downloaded =>
+                if snapshot.slots == slots
+                    && snapshot.has_downloaded_pack() == downloaded
+                    && match (&snapshot.user_registry, &user_registry) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    } =>
             {
                 return;
             }
             SelectionState::Ready(snapshot) => snapshot.revision.wrapping_add(1),
             SelectionState::Preparing => 1,
         };
-        *state = SelectionState::Ready(Arc::new(UpscaleSelectionSnapshot::with_downloaded_pack(
-            revision, slots, downloaded,
-        )));
+        let mut snapshot =
+            UpscaleSelectionSnapshot::with_downloaded_pack(revision, slots, downloaded);
+        snapshot.user_registry = user_registry;
+        if let Some(registry) = &snapshot.user_registry {
+            snapshot.models.extend(registry.items.iter().map(|model| {
+                (
+                    UpscaleModelRef::User(model.id).as_saved(),
+                    (UpscaleModelRef::User(model.id), model.unavailable.is_none()),
+                )
+            }));
+        }
+        *state = SelectionState::Ready(Arc::new(snapshot));
         self.shared.1.notify_all();
         drop(state);
         if let Some(ctx) = self
@@ -407,6 +541,14 @@ impl AdmittedUpscaleSelection {
 }
 
 impl UpscaleSelectionAdmission {
+    /// Presentation-only metadata. Admission must still use try_admit/admit.
+    pub fn current_snapshot(&self) -> Option<Arc<UpscaleSelectionSnapshot>> {
+        match self {
+            Self::Ready(snapshot) => Some(snapshot.clone()),
+            Self::Preparing(owner) => owner.current_snapshot(),
+        }
+    }
+
     pub fn try_admit(
         &self,
         request: UpscaleRequest,
@@ -420,18 +562,23 @@ impl UpscaleSelectionAdmission {
             });
         }
         match self {
-            Self::Ready(snapshot) => Some(AdmittedUpscaleSelection {
-                request,
-                snapshot: Some(snapshot.clone()),
-                canonical_dims,
-            }),
-            Self::Preparing(owner) => match owner.capture() {
-                Self::Ready(snapshot) => Some(AdmittedUpscaleSelection {
+            Self::Ready(snapshot) if snapshot.request_ready(&request) => {
+                Some(AdmittedUpscaleSelection {
                     request,
-                    snapshot: Some(snapshot),
+                    snapshot: Some(snapshot.clone()),
                     canonical_dims,
-                }),
-                Self::Preparing(_) => None,
+                })
+            }
+            Self::Ready(_) => None,
+            Self::Preparing(owner) => match owner.current_snapshot() {
+                Some(snapshot) if snapshot.request_ready(&request) => {
+                    Some(AdmittedUpscaleSelection {
+                        request,
+                        snapshot: Some(snapshot),
+                        canonical_dims,
+                    })
+                }
+                _ => None,
             },
         }
     }
@@ -457,7 +604,9 @@ impl UpscaleSelectionAdmission {
             if cancel.load(Ordering::Acquire) {
                 return None;
             }
-            if let SelectionState::Ready(snapshot) = &*state {
+            if let SelectionState::Ready(snapshot) = &*state
+                && snapshot.request_ready(&request)
+            {
                 return Some(AdmittedUpscaleSelection {
                     request,
                     snapshot: Some(snapshot.clone()),

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::model_catalog::ModelPrecision;
+use super::model_catalog::{ModelPrecision, UpscaleModelRef};
 use super::runtime::{AiRuntime, ModelLease};
 use super::{AiError, ModelKind};
 use crate::previous_run_diagnostics::checkpoint::{Dimensions, JobStage, JobUpdate};
@@ -17,7 +17,7 @@ use crate::previous_run_diagnostics::checkpoint::{Dimensions, JobStage, JobUpdat
 /// A concrete model and its request-owned route. Resolve after model selection,
 /// before local GPU preparation; the pipeline never acquires another route.
 pub struct PreparedModel {
-    pub kind: ModelKind,
+    pub kind: UpscaleModelRef,
     pub path: PathBuf,
     pub route: super::trt_worker_lifecycle::TrtInferenceRoute,
     pub tensors: TileTensorContract,
@@ -147,7 +147,7 @@ impl PreparedModel {
             load(&path)?
         };
         Ok(Self {
-            kind,
+            kind: kind.into(),
             path,
             route,
             tensors,
@@ -156,11 +156,37 @@ impl PreparedModel {
         })
     }
 
+    /// Worker-only: preserve the admitted file and tensor contract, then join the
+    /// ordinary upscale session group. User models never request a TRT route.
+    pub(crate) fn prepare_user(
+        runtime: &AiRuntime,
+        model: &super::user_upscale_registry::UserUpscaleModel,
+        cancel: &AtomicBool,
+    ) -> Result<Self, AiError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(AiError::Cancelled);
+        }
+        verify_prepared_file(&model.path, model.file_identity)?;
+        let kind = UpscaleModelRef::User(model.id);
+        let model_lease = Some(runtime.acquire_model(kind, &model.path)?);
+        if cancel.load(Ordering::Acquire) {
+            return Err(AiError::Cancelled);
+        }
+        Ok(Self {
+            kind,
+            path: model.path.clone(),
+            route: super::trt_worker_lifecycle::TrtInferenceRoute::direct_ml(),
+            tensors: model.tensors,
+            file_identity: Some(model.file_identity),
+            model_lease,
+        })
+    }
+
     /// Explicit local route for CPU-only fixtures.
     /// Product grouped-model requests must use prepare and acquire_model.
     pub fn local(kind: ModelKind, path: PathBuf) -> Result<Self, AiError> {
         Ok(Self {
-            kind,
+            kind: kind.into(),
             path,
             route: super::trt_worker_lifecycle::TrtInferenceRoute::direct_ml(),
             tensors: TileTensorContract::for_builtin(kind, super::AiBackend::Cpu)?,
@@ -168,6 +194,21 @@ impl PreparedModel {
             model_lease: None,
         })
     }
+}
+
+/// Managed model bytes are immutable for an ID. Reject a changed/missing file
+/// before even reusing a loaded session; never silently run different bytes.
+fn verify_prepared_file(path: &Path, identity: PreparedModelFileIdentity) -> Result<(), AiError> {
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file()
+        || metadata.len() != identity.size
+        || metadata.modified()? != identity.modified
+    {
+        return Err(AiError::ImageProcessing(
+            "モデルのファイルが変わりました。登録し直してください".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// デフォルトのタイルサイズ（入力ピクセル）。
@@ -662,7 +703,7 @@ fn upscale_with_timings_using(
     tile_size_override: Option<u32>,
     target_max_dim: Option<u32>,
     progress: Option<&dyn Fn(usize, usize)>,
-    load: &(dyn Fn(ModelKind, &Path) -> Result<Option<ModelLease>, AiError> + Sync),
+    load: &(dyn Fn(UpscaleModelRef, &Path) -> Result<Option<ModelLease>, AiError> + Sync),
 ) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
     let t_all = std::time::Instant::now();
     let t_prep = t_all;
@@ -676,8 +717,11 @@ fn upscale_with_timings_using(
         route: mut inference_route,
         mut model_lease,
         mut tensors,
-        file_identity: _,
+        file_identity,
     } = model;
+    if let Some(identity) = file_identity {
+        verify_prepared_file(&model_path, identity)?;
+    }
     if super::runtime::model_requires_lease(model_kind)
         && !inference_route.uses_worker()
         && model_lease.is_none()
@@ -804,7 +848,7 @@ struct PipelinePrep {
 fn run_tiled_pipeline(
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
-    model_kind: ModelKind,
+    model_kind: impl Into<UpscaleModelRef>,
     scale: u32,
     tile_size: u32,
     target_max_dim: Option<u32>,
@@ -822,6 +866,7 @@ fn run_tiled_pipeline(
     ) -> Result<(TileMessage, InferBreakdown), AiError>,
     before_blend: impl FnOnce(&'static str, usize),
 ) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
+    let model_kind = model_kind.into();
     let PipelinePrep {
         t_all,
         t_prep,
@@ -1534,7 +1579,7 @@ fn record_trt_timings(out: &mut InferBreakdown, trt: super::trt_worker_pool::Trt
 fn run_tile_inference(
     runtime: &AiRuntime,
     route: &mut super::trt_worker_lifecycle::TrtInferenceRoute,
-    model_kind: ModelKind,
+    model_kind: impl Into<UpscaleModelRef>,
     model_path: &Path,
     tensors: TileTensorContract,
     input: ndarray::Array4<f32>,
@@ -1542,9 +1587,10 @@ fn run_tile_inference(
     crop_h: usize,
     buffers: &mut TileBufferPool,
     mut observation: JobUpdate,
-    load: &dyn Fn(ModelKind, &Path) -> Result<Option<ModelLease>, AiError>,
+    load: &dyn Fn(UpscaleModelRef, &Path) -> Result<Option<ModelLease>, AiError>,
     model_lease: &mut Option<ModelLease>,
 ) -> Result<(TileMessage, InferBreakdown), AiError> {
+    let model_kind = model_kind.into();
     let mut breakdown = InferBreakdown {
         route: "dml",
         ..Default::default()
@@ -1555,7 +1601,10 @@ fn run_tile_inference(
         super::diagnostic_observation::publish(observation);
         let (mut raw, pool_wait_ms) = buffers.take()?;
         breakdown.pool_wait_ms = pool_wait_ms;
-        match route.infer(model_kind, &input, &mut raw, true) {
+        let builtin = model_kind.builtin().ok_or_else(|| {
+            AiError::ImageProcessing("Registered upscale models cannot use TensorRT".into())
+        })?;
+        match route.infer(builtin, &input, &mut raw, true) {
             Ok((shape, timings)) => {
                 record_trt_timings(&mut breakdown, timings);
                 breakdown.route = "trt";

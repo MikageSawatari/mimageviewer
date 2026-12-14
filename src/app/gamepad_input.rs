@@ -4449,9 +4449,10 @@ impl App {
             RingPickerRowId::ReadingDirection => picker.reading_direction.label().to_string(),
             RingPickerRowId::FitMode => picker.fit_mode.label().to_string(),
             RingPickerRowId::PostFilter => picker.post_filter.display_label().to_string(),
-            RingPickerRowId::UpscaleModel => crate::adjustment::upscale_selection_label(
+            RingPickerRowId::UpscaleModel => crate::adjustment::upscale_selection_label_with_users(
                 picker.upscale_model_key.as_deref(),
                 &picker.upscale_select_slots,
+                &picker.upscale_user_models,
             )
             .to_string(),
             RingPickerRowId::VideoVolume => format_video_volume_db(picker.video_volume),
@@ -5731,6 +5732,7 @@ impl App {
         };
         RingPickerState {
             upscale_select_slots: self.settings.upscale_select_slots.clone(),
+            upscale_user_models: self.upscale_user_options(),
             context,
             // **所有 context も開いた時点で固定する。** 確定時に引き直すと、リングを
             // 開いたまま前面の窓が変わったときに別ウィンドウのページへ書く (レビュー S01)。
@@ -6495,21 +6497,22 @@ impl App {
                 mark_picker_dirty(picker, row);
             }
             RingPickerRowId::UpscaleModel => {
-                let items = crate::adjustment::upscale_menu_items_for_selection(
+                let items = crate::adjustment::upscale_menu_items_with_users(
                     ai_mode,
                     &picker.upscale_select_slots,
+                    &picker.upscale_user_models,
                 );
                 if items.len() <= 1 {
                     return;
                 }
                 let current = items
                     .iter()
-                    .position(|(_, key)| *key == picker.upscale_model_key.as_deref());
+                    .position(|(_, key)| key.as_deref() == picker.upscale_model_key.as_deref());
                 let Some(current) = current else {
                     return;
                 };
                 let next = cycle_index(items.len(), current, delta);
-                picker.upscale_model_key = items[next].1.map(|s| s.to_string());
+                picker.upscale_model_key = items[next].1.clone();
                 mark_picker_dirty(picker, row);
             }
             RingPickerRowId::VideoVolume => {
@@ -7026,14 +7029,15 @@ impl App {
                     }
                 }
                 RingPickerRowId::UpscaleModel => {
-                    let items = crate::adjustment::upscale_menu_items_for_selection(
+                    let items = crate::adjustment::upscale_menu_items_with_users(
                         ai_mode,
                         &picker.upscale_select_slots,
+                        &picker.upscale_user_models,
                     );
                     if let Some((_, key)) = items.get(index)
-                        && picker.upscale_model_key.as_deref() != *key
+                        && picker.upscale_model_key.as_deref() != key.as_deref()
                     {
-                        picker.upscale_model_key = key.map(|s| s.to_string());
+                        picker.upscale_model_key = key.clone();
                         changed = true;
                     }
                 }
@@ -8333,10 +8337,7 @@ impl App {
             return;
         }
         let scope = self.resolve_adjust_scope(fs_idx);
-        let label = crate::adjustment::upscale_selection_label(
-            next.as_deref(),
-            &self.settings.upscale_select_slots,
-        );
+        let label = self.upscale_saved_label(next.as_deref());
         let mut params = old_params;
         params.upscale_model = next;
         let message = format!("[Picker: {}アップスケール {}]", scope.label(), label);
@@ -11838,11 +11839,15 @@ fn picker_restricted_upscale_index(
     if picker.drill?.mode != PickerListMode::RowValues(RingPickerRowId::UpscaleModel) {
         return None;
     }
-    crate::adjustment::upscale_menu_items_for_selection(mode, &picker.upscale_select_slots)
-        .iter()
-        .position(|(_, value)| {
-            crate::adjustment::upscale_model_mode_guidance(mode, *value).is_some()
-        })
+    crate::adjustment::upscale_menu_items_with_users(
+        mode,
+        &picker.upscale_select_slots,
+        &picker.upscale_user_models,
+    )
+    .iter()
+    .position(|(_, value)| {
+        crate::adjustment::upscale_model_mode_guidance(mode, value.as_deref()).is_some()
+    })
 }
 
 fn picker_list_len_for_state(
@@ -11873,9 +11878,10 @@ fn picker_row_value_len(
         RingPickerRowId::FitMode => {
             FullscreenFitMode::selectable_for_flow(picker.reading_flow).len()
         }
-        RingPickerRowId::UpscaleModel => crate::adjustment::upscale_menu_items_for_selection(
+        RingPickerRowId::UpscaleModel => crate::adjustment::upscale_menu_items_with_users(
             ai_mode,
             &picker.upscale_select_slots,
+            &picker.upscale_user_models,
         )
         .len(),
         RingPickerRowId::VideoPlaybackSpeed => crate::video::clock::PLAYBACK_SPEED_CHOICES.len(),
@@ -11909,9 +11915,10 @@ fn picker_row_value_labels(
             .iter()
             .map(|mode| mode.label().to_string())
             .collect(),
-        RingPickerRowId::UpscaleModel => crate::adjustment::upscale_menu_items_for_selection(
+        RingPickerRowId::UpscaleModel => crate::adjustment::upscale_menu_items_with_users(
             ai_mode,
             &picker.upscale_select_slots,
+            &picker.upscale_user_models,
         )
         .into_iter()
         .map(|(label, _)| label.to_string())
@@ -11953,12 +11960,13 @@ fn picker_row_value_index(
             let current = picker.fit_mode.effective_for_flow(picker.reading_flow);
             values.iter().position(|&mode| mode == current).unwrap_or(0)
         }
-        RingPickerRowId::UpscaleModel => crate::adjustment::upscale_menu_items_for_selection(
+        RingPickerRowId::UpscaleModel => crate::adjustment::upscale_menu_items_with_users(
             ai_mode,
             &picker.upscale_select_slots,
+            &picker.upscale_user_models,
         )
         .iter()
-        .position(|(_, key)| *key == picker.upscale_model_key.as_deref())
+        .position(|(_, key)| key.as_deref() == picker.upscale_model_key.as_deref())
         .unwrap_or(0),
         RingPickerRowId::VideoPlaybackSpeed => crate::video::clock::PLAYBACK_SPEED_CHOICES
             .iter()
@@ -15267,13 +15275,14 @@ mod next_input_tests {
             app.settings.ai_feature_mode = mode;
             app.hq_setup.set_admitted_for_test(true);
             let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
-            let menu = crate::adjustment::upscale_menu_items_for_selection(
+            let menu = crate::adjustment::upscale_menu_items_with_users(
                 mode,
                 &picker.upscale_select_slots,
+                &picker.upscale_user_models,
             );
             let index = menu
                 .iter()
-                .position(|(_, value)| *value == Some("nomosuni_2x"))
+                .position(|(_, value)| value.as_deref() == Some("nomosuni_2x"))
                 .unwrap();
             picker.drill = Some(PickerListState {
                 mode: PickerListMode::RowValues(RingPickerRowId::UpscaleModel),

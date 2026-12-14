@@ -1352,6 +1352,7 @@ pub(crate) struct PreferencesState {
     pub settings: Settings,
     /// One-shot command from the model picker; values remain in the OK/Cancel draft.
     hq_model_setup_requested: bool,
+    pub(crate) user_models: super::user_upscale_models::ModelManagementView,
     transfer_feedback: Option<PreferencesTransferFeedback>,
     /// Only UI OK asks about themes newly painted by this immutable draft.
     folder_background_confirmation: Option<Vec<bool>>,
@@ -2000,6 +2001,7 @@ impl PreferencesState {
         Self {
             settings: s.preferences_snapshot(),
             hq_model_setup_requested: false,
+            user_models: Default::default(),
             transfer_feedback: None,
             folder_background_confirmation: None,
             operation_script_confirmation: None,
@@ -3852,6 +3854,7 @@ impl App {
         }
 
         let registration_dialog_open = self.agent_registration_dialog_open();
+        let user_models_dialog_open = self.user_upscale_modal_open();
         let vlm_dialog_open = self.vlm_setup.modal_open();
         let tagger_dialog_open = self.tagger_setup.modal_open();
         let mut open = true;
@@ -3869,7 +3872,8 @@ impl App {
             .pref_state
             .as_ref()
             .is_some_and(|state| state.operation_script_confirmation.is_some());
-        if transfer_dialog_open
+        if user_models_dialog_open
+            || transfer_dialog_open
             || registration_dialog_open
             || vlm_dialog_open
             || tagger_dialog_open
@@ -3885,6 +3889,7 @@ impl App {
         let safe_rect = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::Vec2::ZERO);
         let enter_pressed = !transfer_dialog_open
+            && !user_models_dialog_open
             && !operation_script_confirm_open
             && !folder_background_confirm_open
             && !registration_dialog_open
@@ -3892,6 +3897,7 @@ impl App {
             && !tagger_dialog_open
             && self.dialog_enter_pressed(ctx);
         let escape_pressed = !transfer_dialog_open
+            && !user_models_dialog_open
             && !operation_script_confirm_open
             && !folder_background_confirm_open
             && !registration_dialog_open
@@ -3905,6 +3911,7 @@ impl App {
             .drag_area(egui::WindowDrag::Anywhere)
             .enabled(
                 !transfer_dialog_open
+                    && !user_models_dialog_open
                     && !operation_script_confirm_open
                     && !registration_dialog_open
                     && !vlm_dialog_open
@@ -4189,6 +4196,17 @@ impl App {
         {
             self.request_extra_hq_model_setup(ctx);
         }
+        if let Some(action) = self
+            .pref_state
+            .as_mut()
+            .and_then(|state| state.user_models.action.take())
+        {
+            self.apply_user_model_management(action);
+            open = true;
+            apply = false;
+            cancel = false;
+        }
+        self.show_user_upscale_models(ctx);
         let external_launch = self
             .pref_state
             .as_mut()
@@ -5836,10 +5854,21 @@ mod tests {
 
     #[test]
     fn upscale_select_preferences_ok_publishes_and_cancel_leaves_owner_unchanged() {
-        use crate::ai::upscale_slots::{
-            SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot, UpscaleSelectionAdmission,
-        };
+        use crate::ai::upscale_selection::UpscaleRequest;
+        use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
         let mut app = crate::app::setup_app_for_test();
+        app.upscale_selection.begin_user_loading();
+        let user_request = UpscaleRequest::Model(crate::ai::model_catalog::UpscaleModelRef::User(
+            crate::ai::model_catalog::UserModelId([1; 16]),
+        ));
+        let capture_slot = |app: &App| {
+            app.upscale_selection
+                .capture()
+                .try_admit(UpscaleRequest::SelectSlot(1), None)
+                .expect("non-user slot must not wait for the user registry")
+                .snapshot
+                .expect("slot admission captures its definitions")
+        };
         let slot = UpscaleSelectSlot {
             name: "写真".into(),
             rule: UpscaleSelectRule::Size {
@@ -5849,9 +5878,13 @@ mod tests {
                 below: None,
             },
         };
-        let UpscaleSelectionAdmission::Ready(initial) = app.upscale_selection.capture() else {
-            panic!("ready owner")
-        };
+        let initial = capture_slot(&app);
+        assert!(
+            app.upscale_selection
+                .capture()
+                .try_admit(user_request.clone(), None)
+                .is_none()
+        );
         app.open_preferences_page(PreferencesPage::AiBackend);
         app.ensure_preferences_state();
         app.pref_state
@@ -5861,9 +5894,7 @@ mod tests {
             .upscale_select_slots[0] = Some(slot.clone());
         app.discard_preferences_dialog();
         assert!(app.settings.upscale_select_slots[0].is_none());
-        let UpscaleSelectionAdmission::Ready(after_cancel) = app.upscale_selection.capture() else {
-            panic!("ready owner")
-        };
+        let after_cancel = capture_slot(&app);
         assert_eq!(after_cancel.revision, initial.revision);
         assert_eq!(after_cancel.slots, initial.slots);
         app.open_preferences_page(PreferencesPage::AiBackend);
@@ -5875,9 +5906,14 @@ mod tests {
             .upscale_select_slots[0] = Some(slot.clone());
         app.apply_preferences_dialog(&egui::Context::default());
         assert_eq!(app.settings.upscale_select_slots[0], Some(slot));
-        let UpscaleSelectionAdmission::Ready(after_ok) = app.upscale_selection.capture() else {
-            panic!("ready owner")
-        };
+        let after_ok = capture_slot(&app);
+        assert!(
+            app.upscale_selection
+                .capture()
+                .try_admit(user_request, None)
+                .is_none(),
+            "saving slot definitions must not finish registry loading"
+        );
         assert_eq!(after_ok.slots, app.settings.upscale_select_slots);
         assert_ne!(after_ok.revision, initial.revision);
         assert_eq!(

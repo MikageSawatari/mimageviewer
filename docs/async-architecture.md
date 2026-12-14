@@ -2004,6 +2004,24 @@ pending 中は追加ホイール入力を捨て、queue も delta 累積もし�
 
 ### 3.2.1 final AI パイプライン (upscale/denoise) の単一ワーカー + 優先度キュー
 
+§1.1073 段3 (実装済み・検証待ち): `UpscaleSelectionOwner` の公開は、取得状態・枠・持ち込み登録表の
+部分更新を合成する。起動後の worker が `models/user-upscale/registry.json` の読み込みと掃除を行い、
+持ち込み部分を Preparing から Ready へ進める。同梱・取得モデルだけの要求は待たせない。
+持ち込みを直接/枠から指す要求は Preparing 中に no-op や失敗を確定せず、鍵を作らず待つ。
+UI は完了の通知と不変 snapshot だけを扱い、worker の終了待ち・join・同期ファイル照合をしない。
+管理は一度に一件のモーダルで組み合わせを減らし、コピー・hash・protobuf 走査・CPU 検査推論・
+登録表の保存を worker に置く。追加・名前の変更・削除は環境設定の下書きと分離して、その操作で確定する。
+
+読めない/壊れた登録表は原本とファイルを保持し、持ち込みの変更を止め一回通知する。
+削除済み/孤児の物理削除は登録表全体の検証を通った起動だけで行う。削除を確定した起動ではファイルを消さず、
+旧 snapshot を持つ先読み・書き出し・Remote の処理を継続できる。新規受付では正常な no-op とする。
+削除は既存の全 context AI 派生キャッシュの失効と世代判定に乗せ、旧要求の遅い完了は採らない。
+追加・名前/メモの変更ではキャッシュを破棄しない。セッションの `UpscaleModelRef` 鍵は本体の通常拡大の
+lease/LRU に入り、持ち込みを TRT IPC や外部検出器の FIFO へ混ぜない。
+登録検査と推論に隔離やメモリ/実行時間の上限は無く、出力の一辺2048の検査は互換性だけの境界。
+設計は [§6.5.1](upscale-model-registry-plan.md)、未実施の Rust/スナップショットと runner の引き継ぎは
+[段3実装記録](user-upscale-model-stage3-implementation.md) を参照。
+
 §1.1073 段2: `UpscaleSelectionOwner` は App/process 共通で、context bundle へ移さない。
 登録表・5枠・利用可否をまとめた一つの `Arc<UpscaleSelectionSnapshot>` を公開する。
 `SelectSlot` の表示と先読みは Preparing 中に enqueue/key 確定をせず、暫定合成を完成扱いにしない。

@@ -16,7 +16,7 @@ mod ai_size_limit_context_tests {
             pixels: Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::GOLD)),
             used_upscale: true,
             info: crate::ai::upscale_selection::AiResultInfo {
-                upscale_model: Some(crate::ai::ModelKind::UpscaleMangaJaNai2x1200p),
+                upscale_model: Some(crate::ai::ModelKind::UpscaleMangaJaNai2x1200p.into()),
                 ..Default::default()
             },
         }
@@ -352,7 +352,7 @@ mod ai_size_limit_context_tests {
                 )
             };
             assert_eq!(evaluate(&main_admitted), Err(UnselectedReason::NoUpscale));
-            assert_eq!(evaluate(&window_admitted), Ok(model));
+            assert_eq!(evaluate(&window_admitted), Ok(model.into()));
             assert_eq!(evaluate(&current), Err(UnselectedReason::NoUpscale));
         }
     }

@@ -361,7 +361,7 @@ fn mangajanai_panel_dark() {
                 &mut false,
                 mimageviewer::settings::AiFeatureMode::HighQuality,
                 Some(AiResultInfo {
-                    upscale_model: Some(mimageviewer::ai::ModelKind::UpscaleRealCugan4x),
+                    upscale_model: Some(mimageviewer::ai::ModelKind::UpscaleRealCugan4x.into()),
                     manga_unavailable: Some(MangaUnavailable::NotInstalled),
                     ..Default::default()
                 }),

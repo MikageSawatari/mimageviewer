@@ -10,8 +10,11 @@ use std::sync::Mutex;
 struct LoadingProgress(Mutex<Vec<ModelKind>>);
 
 impl FinalAiProgressSink for LoadingProgress {
-    fn loading_model(&self, kind: ModelKind) {
-        self.0.lock().unwrap().push(kind);
+    fn loading_model(&self, kind: UpscaleModelRef) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(kind.builtin().expect("builtin route fixture"));
     }
 }
 
@@ -19,7 +22,7 @@ fn selection(snapshot: Snapshot) -> FinalAiSelection {
     FinalAiSelection {
         upscale: crate::ai::upscale_slots::AdmittedUpscaleSelection::builtin(
             crate::ai::upscale_selection::UpscaleRequest::Model(
-                ModelKind::UpscaleRealEsrganAnime6B,
+                ModelKind::UpscaleRealEsrganAnime6B.into(),
             ),
         ),
         params: crate::adjustment::AdjustParams {
@@ -115,7 +118,10 @@ fn first_request_950_denoise_and_manga_keep_distinct_model_paths_and_routes() {
     let choice = selection(Snapshot::installed_for_test(1));
     let (_, selected) = prepare_final_ai(source, false, &choice);
     assert_eq!(selected.denoise, Some(ModelKind::DenoiseRealplksr));
-    assert_eq!(selected.upscale, Some(ModelKind::UpscaleMangaJaNai2x1200p));
+    assert_eq!(
+        selected.upscale,
+        Some(ModelKind::UpscaleMangaJaNai2x1200p.into())
+    );
     assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
     assert_eq!(starts.load(Ordering::Acquire), 0);
 
@@ -134,17 +140,17 @@ fn first_request_950_denoise_and_manga_keep_distinct_model_paths_and_routes() {
         &local_loads,
     );
     let manga = prepare_selected(
-        selected.upscale.unwrap(),
+        selected.upscale.unwrap().builtin().unwrap(),
         manga_path.clone(),
         &owner,
         &progress,
         &local_loads,
     );
 
-    assert_eq!(denoise.kind, ModelKind::DenoiseRealplksr);
+    assert_eq!(denoise.kind, ModelKind::DenoiseRealplksr.into());
     assert_eq!(denoise.path, denoise_path);
     assert!(denoise.route.uses_worker());
-    assert_eq!(manga.kind, ModelKind::UpscaleMangaJaNai2x1200p);
+    assert_eq!(manga.kind, ModelKind::UpscaleMangaJaNai2x1200p.into());
     assert_eq!(manga.path, manga_path);
     assert!(!manga.route.uses_worker());
     assert_eq!(starts.load(Ordering::Acquire), 1);
@@ -176,7 +182,10 @@ fn first_request_950_missing_manga_resolves_to_trt_base_before_route_selection()
         state: InstallationState::Missing,
     });
     let (_, selected) = prepare_final_ai(source, false, &choice);
-    assert_eq!(selected.upscale, Some(ModelKind::UpscaleRealEsrganAnime6B));
+    assert_eq!(
+        selected.upscale,
+        Some(ModelKind::UpscaleRealEsrganAnime6B.into())
+    );
     assert_eq!(
         selected.info.manga_unavailable,
         Some(crate::ai::upscale_selection::MangaUnavailable::NotInstalled)
@@ -190,13 +199,13 @@ fn first_request_950_missing_manga_resolves_to_trt_base_before_route_selection()
     let progress = LoadingProgress::default();
     let local_loads = Mutex::new(Vec::new());
     let prepared = prepare_selected(
-        selected.upscale.unwrap(),
+        selected.upscale.unwrap().builtin().unwrap(),
         base_path.clone(),
         &owner,
         &progress,
         &local_loads,
     );
-    assert_eq!(prepared.kind, ModelKind::UpscaleRealEsrganAnime6B);
+    assert_eq!(prepared.kind, ModelKind::UpscaleRealEsrganAnime6B.into());
     assert_eq!(prepared.path, base_path);
     assert!(prepared.route.uses_worker());
     assert!(local_loads.lock().unwrap().is_empty());
@@ -238,12 +247,13 @@ fn first_request_950_admitted_manga_runs_cold_worker_without_parent_session() {
             FinalAiExecutionRequest {
                 source: Arc::new(egui::ColorImage::filled([2, 6], egui::Color32::WHITE)),
                 denoise_kind: None,
-                upscale_kind: Some(kind),
+                upscale_kind: Some(kind.into()),
+                upscale_snapshot: None,
                 background_mode: 0,
                 manga_levels_strength: 100,
                 snapshot: admitted.clone(),
                 info: AiResultInfo {
-                    upscale_model: Some(kind),
+                    upscale_model: Some(kind.into()),
                     ..Default::default()
                 },
             },

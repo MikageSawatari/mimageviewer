@@ -68,7 +68,7 @@ fn execute(
         .unwrap();
     assert!(matches!(outcomes.as_slice(),
         [super::super::ai_job::RemoteAiPageExecutionOutcome::Ready(_, info)]
-        if info.upscale_model == Some(KIND)));
+        if info.upscale_model == Some(KIND.into())));
 }
 
 fn spawn_request(

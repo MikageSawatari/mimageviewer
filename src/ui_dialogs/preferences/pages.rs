@@ -8232,11 +8232,29 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     use crate::ai::AiBackend;
     use crate::gpu_info::GpuVendor;
 
+    anchored(ui, state, "ai-backend/upscale-models", |ui, state| {
+        crate::ui_dialogs::user_upscale_models::draw_management(ui, &mut state.user_models);
+    });
+    ui.separator();
     anchored(ui, state, "ai-backend/upscale-select", |ui, state| {
+        let users: Vec<_> = state
+            .user_models
+            .snapshot
+            .iter()
+            .flat_map(|registry| registry.items.iter())
+            .map(|model| {
+                (
+                    crate::ai::model_catalog::UpscaleModelRef::User(model.id).as_saved(),
+                    model.name.clone(),
+                    model.unavailable.is_none(),
+                )
+            })
+            .collect();
         state.hq_model_setup_requested |= super::upscale_select::draw_with_actions(
             ui,
             &mut state.settings.upscale_select_slots,
             state.settings.ai_feature_mode,
+            &users,
         );
     });
     ui.separator();

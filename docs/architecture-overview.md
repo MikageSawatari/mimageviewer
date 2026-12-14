@@ -1,5 +1,28 @@
 # アーキテクチャ概観
 
+## 持ち込みアップスケールの登録表 (§1.1073 段3、実装済み・検証待ち)
+
+`ai::user_upscale_registry` が持ち込み ONNX の登録情報と管理ファイルの寿命を担う。
+`models/user-upscale/registry.json` は設定 DB と独立した schema 1 の正本で、モデルは
+`models/user-upscale/<id>/model.onnx`、検査中の写しは `staging/` へ置く。
+設定の書き出しは登録表やモデル本体を含めず、ページ・標準・プリセット・枠に残る `user:<id>` だけを保存する。
+別PCの未登録ID・論理削除済みIDは保存値を保持した正常な no-op と注記にする。再登録で旧参照は戻らない。
+
+App 共通の `UpscaleSelectionOwner` は取得状態・枠・持ち込みの部分を独立して更新し、一つの不変 snapshot へ合成する。
+起動後の worker が登録表全体の検証と掃除を行う間、持ち込みを参照する要求だけが Preparing として鍵の確定を待つ。
+読めない登録表は原本とファイルを保持して変更を止め、通知する。削除済み/孤児の掃除には進まない。
+管理は単一のモーダルで、コピー・検査・保存を worker に置き、追加・名前の変更・削除をその場で確定する。
+既存の環境設定の下書きや OK/キャンセルには戻さない。
+
+`UpscaleModelRef::{Builtin, User}` を要求・解決結果・準備済みモデル・セッション鍵/lease/LRU・結果情報・
+Remote の選択肢/結果照合・前回実行診断で共有し、`ModelKind` の固定表は保つ。
+持ち込みは高画質のみ、通常拡大の本体 DirectML/CPU と同じ常駐の組で使い、TRT IPC・自動選択・動画には渡さない。
+追加・名前/メモ変更では AI 結果を破棄せず、削除だけ既存の全 context 失効と世代照合に乗せる。
+論理削除しても旧 snapshot の受付済み処理はファイルを使える。ファイルは次回起動の公開前に worker が消す。
+登録検査は信頼できる配布元のモデルの互換性を対象にし、別プロセス隔離やメモリ/実行時間の上限は設けない。
+詳細は [モデル登録設計 §6.5.1](upscale-model-registry-plan.md)、未実施の Rust・UI スナップショットと
+runner の引き継ぎは [段3実装記録](user-upscale-model-stage3-implementation.md) を参照。
+
 ## AI 着色 (§1.1020)
 
 `ai::sana_colorize` が編集直後の輝度入力の内容アドレス、5 項目のタグ、決定的な Sana v1 サンプラー、alpha と規則 1 の輝度を保ち、明部の暗化を最大 64 階調・暗部の明化を最大 16 階調許す色差合成を持つ (段 I)。
@@ -1373,6 +1396,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `pdf_passwords` | PDF パスワード (DPAPI 暗号化) | `pdf_passwords.rs` |
 | `pdfium.dll` | 初回起動時に exe から展開 | `lib.rs` (`run`) |
 | `models/*.onnx` | 同梱の高速汎用・Real-CUGAN・MI-GAN・YuNet のみ初回に展開。旧高画質用 4 本は消さずその場で使用 | `ai/model_manager.rs` |
+| `models/user-upscale/` | 持ち込みONNXのコピー・登録情報・検査中のstaging。論理削除後の物理削除は次回起動のworker。設定の持ち運び対象外 (§1.1073 段3、検証待ち) | `ai/user_upscale_registry.rs` / `ai/user_upscale_registry/` |
 | `addons/hq-models/` | 高画質の固定バイト列の組。取得した pack を優先し、旧モデルは `local-verified.json` の期待値ID・絶対パス・サイズ・更新時刻・結果で認定する | `hq_model_addon.rs` |
 | `mimageviewer.log` | **常時記録** (旧 `--log` ゲートは撤廃、`--log` 引数は no-op)。起動ごとに truncate し、前回分を `mimageviewer.log.prev` に退避。実行中は 16 MiB 超で `mimageviewer.log.bak` にローテーション。非blocking facade、単一writerが各batchを直ちにflush | `logger.rs` / `log_writer.rs` |
 | `logs/panic.log` | Rust panic フックが backtrace 付きで append。セッションを跨いで蓄積するため 4 MiB 超で `panic.log.bak` に 1 世代退避 | `lib.rs` (`append_panic_log_entry`) |

@@ -383,8 +383,14 @@ pub fn upscale_menu_items() -> Vec<(&'static str, Option<&'static str>)> {
 /// Extra models can be selected and saved in Light mode, independently of execution.
 pub fn upscale_model_selectable_in_mode(
     mode: crate::settings::AiFeatureMode,
-    kind: crate::ai::ModelKind,
+    kind: impl Into<crate::ai::model_catalog::UpscaleModelRef>,
 ) -> bool {
+    let kind = match kind.into() {
+        crate::ai::model_catalog::UpscaleModelRef::Builtin(kind) => kind,
+        crate::ai::model_catalog::UpscaleModelRef::User(_) => {
+            return mode != crate::settings::AiFeatureMode::Disabled;
+        }
+    };
     mode.allows_upscale_model(kind)
         || (mode == crate::settings::AiFeatureMode::Light
             && crate::ai::model_catalog::builtin(kind).is_some_and(|entry| {
@@ -400,6 +406,13 @@ pub fn upscale_model_mode_guidance(
     mode: crate::settings::AiFeatureMode,
     value: Option<&str>,
 ) -> Option<&'static str> {
+    if matches!(
+        crate::ai::model_catalog::UpscaleModelRef::from_saved(value?),
+        Some(crate::ai::model_catalog::UpscaleModelRef::User(_))
+    ) {
+        return (mode == crate::settings::AiFeatureMode::Light)
+            .then_some("このモデルは高画質モードで使えます");
+    }
     let kind = crate::ai::ModelKind::from_str(value?)?;
     (upscale_model_selectable_in_mode(mode, kind) && !mode.allows_upscale_model(kind))
         .then_some("このモデルは高画質モードで使えます")
@@ -465,6 +478,43 @@ pub fn upscale_selection_label(
             .map_or_else(|| format!("選択 {number}"), |slot| slot.label(number));
     }
     upscale_model_label(key).to_owned()
+}
+
+/// User metadata is copied from the process owner at the same UI admission boundary.
+pub fn upscale_menu_items_with_users(
+    mode: crate::settings::AiFeatureMode,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    users: &[(String, String, bool)],
+) -> Vec<(String, Option<String>)> {
+    let mut items: Vec<_> = upscale_menu_items_for_selection(mode, slots)
+        .into_iter()
+        .map(|(label, key)| (label, key.map(str::to_owned)))
+        .collect();
+    if mode != crate::settings::AiFeatureMode::Disabled {
+        items.extend(
+            users
+                .iter()
+                .map(|(key, label, _)| (label.clone(), Some(key.clone()))),
+        );
+    }
+    items
+}
+
+pub fn upscale_selection_label_with_users(
+    key: Option<&str>,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    users: &[(String, String, bool)],
+) -> String {
+    if let Some(label) = users
+        .iter()
+        .find_map(|(id, label, _)| (Some(id.as_str()) == key).then_some(label))
+    {
+        return label.clone();
+    }
+    if key.is_some_and(|key| key.starts_with("user:")) {
+        return "登録されていないモデル".to_owned();
+    }
+    upscale_selection_label(key, slots)
 }
 
 #[cfg(test)]

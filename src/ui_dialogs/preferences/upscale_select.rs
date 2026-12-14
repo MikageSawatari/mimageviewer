@@ -28,17 +28,33 @@ fn model_label(model: &Option<String>) -> String {
     }
 }
 
+#[cfg(test)]
 fn model_picker(
     ui: &mut egui::Ui,
     label: &str,
     model: &mut Option<String>,
     mode: crate::settings::AiFeatureMode,
 ) -> bool {
+    model_picker_with_users(ui, label, model, mode, &[])
+}
+
+fn model_picker_with_users(
+    ui: &mut egui::Ui,
+    label: &str,
+    model: &mut Option<String>,
+    mode: crate::settings::AiFeatureMode,
+    users: &[(String, String, bool)],
+) -> bool {
     let mut requested = false;
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(label);
         let combo = egui::ComboBox::from_id_salt(label.id.with("model"))
-            .selected_text(model_label(model))
+            .selected_text(
+                users
+                    .iter()
+                    .find(|(id, _, _)| Some(id.as_str()) == model.as_deref())
+                    .map_or_else(|| model_label(model), |(_, name, _)| name.clone()),
+            )
             .width(200.0_f32.min(ui.available_width()))
             .show_ui(ui, |ui| {
                 ui.selectable_value(model, None, "拡大しない");
@@ -54,11 +70,20 @@ fn model_picker(
                     if ui
                         .selectable_value(model, Some(kind.as_str().into()), label)
                         .clicked()
-                        && crate::ai::upscale_selection::UpscaleRequest::Model(*kind)
+                        && crate::ai::upscale_selection::UpscaleRequest::Model((*kind).into())
                             .needs_selection_snapshot()
                     {
                         requested = true;
                     }
+                }
+                for (id, name, _) in users {
+                    let label = egui::RichText::new(name);
+                    let label = if mode != crate::settings::AiFeatureMode::HighQuality {
+                        label.weak()
+                    } else {
+                        label
+                    };
+                    ui.selectable_value(model, Some(id.clone()), label);
                 }
             });
         combo.response.labelled_by(label.id);
@@ -74,13 +99,14 @@ fn model_picker(
 
 #[cfg(test)]
 pub(super) fn draw(ui: &mut egui::Ui, slots: &mut UpscaleSelectSlots) {
-    draw_with_actions(ui, slots, crate::settings::AiFeatureMode::HighQuality);
+    draw_with_actions(ui, slots, crate::settings::AiFeatureMode::HighQuality, &[]);
 }
 
 pub(super) fn draw_with_actions(
     ui: &mut egui::Ui,
     slots: &mut UpscaleSelectSlots,
     mode: crate::settings::AiFeatureMode,
+    users: &[(String, String, bool)],
 ) -> bool {
     let mut requested = false;
     ui.label(egui::RichText::new(super::pages::UPSCALE_SELECT_HEADING).strong());
@@ -160,8 +186,8 @@ pub(super) fn draw_with_actions(
                             "px"
                         });
                     });
-                    requested |= model_picker(ui, "以上なら:", at_least, mode);
-                    requested |= model_picker(ui, "未満なら:", below, mode);
+                    requested |= model_picker_with_users(ui, "以上なら:", at_least, mode, users);
+                    requested |= model_picker_with_users(ui, "未満なら:", below, mode, users);
                 }
                 UpscaleSelectRule::ImageType {
                     photo,
@@ -169,10 +195,11 @@ pub(super) fn draw_with_actions(
                     comic,
                     three_d,
                 } => {
-                    requested |= model_picker(ui, "写真:", photo, mode);
-                    requested |= model_picker(ui, "イラスト:", illustration, mode);
-                    requested |= model_picker(ui, "漫画:", comic, mode);
-                    requested |= model_picker(ui, "3D CG:", three_d, mode);
+                    requested |= model_picker_with_users(ui, "写真:", photo, mode, users);
+                    requested |=
+                        model_picker_with_users(ui, "イラスト:", illustration, mode, users);
+                    requested |= model_picker_with_users(ui, "漫画:", comic, mode, users);
+                    requested |= model_picker_with_users(ui, "3D CG:", three_d, mode, users);
                 }
             }
         });

@@ -110,6 +110,71 @@ fn pipeline(
 }
 
 #[test]
+fn user_prepared_model_keeps_snapshot_contract_identity_and_releases_lease() {
+    if isolated("user_prepared_model_keeps_snapshot_contract_identity_and_releases_lease") {
+        return;
+    }
+    use crate::ai::model_catalog::UserModelId;
+    use crate::ai::user_upscale_registry::UserUpscaleModel;
+    let environment = environment();
+    let directory = tempfile::tempdir().unwrap();
+    let path = model_path(&directory);
+    let metadata = std::fs::metadata(&path).unwrap();
+    let id = UserModelId([17; 16]);
+    let kind = UpscaleModelRef::User(id);
+    let model = UserUpscaleModel {
+        id,
+        name: "Synthetic user resize".into(),
+        memo: String::new(),
+        path: path.clone(),
+        tensors: TileTensorContract {
+            scale: 2,
+            tile_size: 64,
+            input_precision: ModelPrecision::Fp32,
+            output_precision: ModelPrecision::Fp32,
+        },
+        file_identity: PreparedModelFileIdentity {
+            size: metadata.len(),
+            modified: metadata.modified().unwrap(),
+        },
+        unavailable: None,
+    };
+    let runtime = AiRuntime::cpu_with_session_for_test(
+        kind,
+        SessionExecutionProviders::WithoutDirectMl,
+        session(&environment, 2),
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let prepared = PreparedModel::prepare_user(&runtime, &model, &cancel).unwrap();
+    assert_eq!(prepared.kind, kind);
+    assert_eq!(prepared.tensors, model.tensors);
+    assert_eq!(prepared.file_identity, Some(model.file_identity));
+    assert!(!prepared.route.uses_worker());
+    assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+    let (result, _) = pipeline(&runtime, prepared, &cancel, None).unwrap();
+    assert!(result.used_upscale);
+    assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+    let mut changed_time = model.clone();
+    changed_time.file_identity.modified += Duration::from_secs(1);
+    assert!(matches!(
+        PreparedModel::prepare_user(&runtime, &changed_time, &cancel),
+        Err(AiError::ImageProcessing(_))
+    ));
+    assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+    assert!(matches!(
+        PreparedModel::prepare_user(&runtime, &model, &AtomicBool::new(true)),
+        Err(AiError::Cancelled)
+    ));
+    // A cache hit must still reject changed managed bytes before acquiring a pin.
+    std::fs::write(&path, b"changed bytes").unwrap();
+    assert!(matches!(
+        PreparedModel::prepare_user(&runtime, &model, &cancel),
+        Err(AiError::ImageProcessing(_))
+    ));
+    assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+}
+
+#[test]
 fn nomosuni_fixture_produces_two_times_dimensions_without_trt() {
     if isolated("nomosuni_fixture_produces_two_times_dimensions_without_trt") {
         return;

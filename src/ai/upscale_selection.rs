@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::ModelKind;
+use super::model_catalog::UpscaleModelRef;
 use super::upscale::AiProcessSizeLimit;
 use crate::adjustment::AdjustParams;
 use crate::mangajanai_addon::{InstallationState, Snapshot};
@@ -18,7 +19,7 @@ pub enum UpscaleRequest {
     #[default]
     None,
     Auto,
-    Model(ModelKind),
+    Model(UpscaleModelRef),
     SelectSlot(u8),
     Unknown(String),
 }
@@ -31,7 +32,7 @@ impl UpscaleRequest {
             Some(value) if super::upscale_slots::SELECT_SLOT_KEYS.contains(&value) => {
                 Self::SelectSlot(value.as_bytes()[7] - b'0')
             }
-            Some(value) => ModelKind::from_str(value)
+            Some(value) => UpscaleModelRef::from_saved(value)
                 .map(Self::Model)
                 .unwrap_or_else(|| Self::Unknown(value.to_owned())),
         }
@@ -43,13 +44,14 @@ impl UpscaleRequest {
 
     pub fn needs_selection_snapshot(&self) -> bool {
         matches!(self, Self::SelectSlot(_))
-            || matches!(self, Self::Model(kind) if super::model_catalog::builtin(*kind)
+            || matches!(self, Self::Model(UpscaleModelRef::User(_)))
+            || matches!(self, Self::Model(UpscaleModelRef::Builtin(kind)) if super::model_catalog::builtin(*kind)
                 .is_some_and(|entry| matches!(entry.location, super::model_catalog::ModelLocation::HqPackExtra(_))))
     }
 
     pub fn model_kind(&self) -> Option<ModelKind> {
         match self {
-            Self::Model(kind) => Some(*kind),
+            Self::Model(model) => model.builtin(),
             Self::None | Self::Auto | Self::SelectSlot(_) | Self::Unknown(_) => None,
         }
     }
@@ -262,7 +264,7 @@ pub struct AiResultInfo {
     /// 対象だった AI 着色が Applied にならなかったページだけに付ける。
     pub ai_colorize_skipped: bool,
     pub upscale_size_limited: bool,
-    pub upscale_model: Option<ModelKind>,
+    pub upscale_model: Option<UpscaleModelRef>,
     pub manga_unavailable: Option<MangaUnavailable>,
     pub upscale_unselected: Option<super::upscale_slots::UnselectedReason>,
     pub selection_slot: Option<u8>,
@@ -451,8 +453,11 @@ pub(crate) fn resolve_upscale(
                         MangaScale::X4 => false,
                         MangaScale::Auto => h >= 1080,
                     };
-                    info.upscale_model =
-                        Some(crate::mangajanai_addon::MODELS[band + if x2 { 0 } else { 7 }].kind);
+                    info.upscale_model = Some(
+                        crate::mangajanai_addon::MODELS[band + if x2 { 0 } else { 7 }]
+                            .kind
+                            .into(),
+                    );
                     return info;
                 }
                 _ => {
@@ -481,7 +486,7 @@ pub(crate) fn resolve_upscale(
                 .snapshot
                 .as_ref()
                 .expect("extra model requires the admitted Ready snapshot")
-                .evaluate_model(kind.as_str(), mode);
+                .evaluate_model(&kind.as_saved(), mode);
             match result {
                 Ok(kind) => Some(kind),
                 Err(reason) => {
@@ -490,12 +495,12 @@ pub(crate) fn resolve_upscale(
                 }
             }
         }
-        UpscaleRequest::Model(kind) => mode.allows_upscale_model(*kind).then_some(*kind),
+        UpscaleRequest::Model(kind) => kind.allows_upscale(mode).then_some(*kind),
         UpscaleRequest::Auto => {
             let category = category.unwrap_or_else(|| {
                 super::classify::classify_heuristic(&crate::app::color_image_to_dynamic(image))
             });
-            mode.auto_upscale_model(category)
+            mode.auto_upscale_model(category).map(Into::into)
         }
         UpscaleRequest::SelectSlot(number) => {
             let snapshot = selection

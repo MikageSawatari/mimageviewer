@@ -5,20 +5,83 @@ use super::{AiBackend, ImageCategory, ModelKind};
 use crate::keymap::KeyAction;
 use crate::settings::AiFeatureMode;
 
-/// Stable identity for a registered file. Registration and parsing arrive in stage 3.
-#[allow(dead_code)] // §1.1073 stage 3: remove when the registry creates user identities.
+/// Stable identity for one immutable registered file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UserModelId(pub [u8; 16]);
 
 /// Keeps built-in static labels and IDs separate from snapshot-owned user metadata.
-#[allow(dead_code)] // §1.1073 stage 3: remove when requests carry registered models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UpscaleModelRef {
     Builtin(ModelKind),
     User(UserModelId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl UserModelId {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.len() != 32
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        let mut bytes = [0; 16];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok()?;
+        }
+        Some(Self(bytes))
+    }
+
+    pub fn hex(self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+impl UpscaleModelRef {
+    pub fn from_saved(value: &str) -> Option<Self> {
+        if let Some(id) = value.strip_prefix("user:") {
+            return UserModelId::parse(id).map(Self::User);
+        }
+        ModelKind::from_str(value).map(Self::Builtin)
+    }
+
+    pub fn as_saved(self) -> String {
+        match self {
+            Self::Builtin(kind) => kind.as_str().to_owned(),
+            Self::User(id) => format!("user:{}", id.hex()),
+        }
+    }
+
+    pub fn builtin(self) -> Option<ModelKind> {
+        match self {
+            Self::Builtin(kind) => Some(kind),
+            Self::User(_) => None,
+        }
+    }
+
+    /// Fallback only; user-facing names are resolved from the selection snapshot.
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Builtin(kind) => kind.display_label(),
+            Self::User(_) => "持ち込みのモデル",
+        }
+    }
+
+    pub fn allows_upscale(self, mode: AiFeatureMode) -> bool {
+        match self {
+            Self::Builtin(kind) => mode.allows_upscale_model(kind),
+            Self::User(_) => mode == AiFeatureMode::HighQuality,
+        }
+    }
+}
+
+impl From<ModelKind> for UpscaleModelRef {
+    fn from(kind: ModelKind) -> Self {
+        Self::Builtin(kind)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Hash)]
 pub enum ModelPrecision {
     Fp32,
     Fp16,

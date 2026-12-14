@@ -20362,6 +20362,7 @@ pub struct App {
     pub(crate) mangajanai_setup: Box<crate::ui_dialogs::mangajanai_addon::MangaSetup>,
     pub(crate) mangajanai_addon: Box<crate::mangajanai_addon::MangaJaNaiAddon>,
     pub(crate) upscale_selection: crate::ai::upscale_slots::UpscaleSelectionOwner,
+    pub(crate) user_upscale: crate::ui_dialogs::user_upscale_models::UserUpscaleUi,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
@@ -21641,6 +21642,7 @@ impl App {
         let upscale_selection = crate::ai::upscale_slots::UpscaleSelectionOwner::new(
             settings.upscale_select_slots.clone(),
         );
+        upscale_selection.begin_user_loading();
         let ai_upscale_model_override = settings
             .ai_upscale_model_override
             .as_deref()
@@ -23276,6 +23278,7 @@ impl App {
             mangajanai_setup: Default::default(),
             mangajanai_addon: Default::default(),
             upscale_selection,
+            user_upscale: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
             ref_board_service: crate::ref_board::service::RefBoardService::inert_with_preferences(
@@ -25439,6 +25442,25 @@ impl App {
             || self.composition_editor_modal_active()
     }
 
+    /// UI only requests retirement. Session lock waits and destruction belong
+    /// to a worker; an active request retains its lease and the existing LRU.
+    pub(crate) fn release_deleted_user_upscale_session(
+        &mut self,
+        id: crate::ai::model_catalog::UserModelId,
+    ) {
+        if let Some(runtime) = self.ai_runtime_init.ready_runtime() {
+            let runtime = Arc::clone(&runtime);
+            if let Err(error) = std::thread::Builder::new()
+                .name("user-upscale-session-release".into())
+                .spawn(move || {
+                    runtime.unload_model(crate::ai::model_catalog::UpscaleModelRef::User(id))
+                })
+            {
+                crate::logger::log(format!("[AI] user upscale session release worker: {error}"));
+            }
+        }
+    }
+
     pub(crate) fn common_modal_dialog_open(&self) -> bool {
         self.modal_dialog_block_reason().is_some()
     }
@@ -25730,6 +25752,7 @@ impl App {
             self.depth_setup.modal_open() => "depth_model_setup",
             self.sana_colorize_setup.modal_open() => "ai_colorize_model_setup",
             self.mangajanai_setup.modal_open() => "mangajanai_model_setup",
+            self.user_upscale_modal_open() => "user_upscale_models",
             self.text_subdialog_open() => "text_subdialog",
         ];
         None
@@ -113954,6 +113977,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
         source,
         denoise_kind: models.denoise,
         upscale_kind: models.upscale,
+        upscale_snapshot: job.selection.upscale.snapshot.clone(),
         snapshot: job.selection.snapshot.clone(),
         info: models.info,
         background_mode: key.bg,
@@ -117387,7 +117411,7 @@ impl DiagnosticEffectWorker {
 
 struct DiagnosticFinalAiProgress;
 impl crate::ai::final_pipeline::FinalAiProgressSink for DiagnosticFinalAiProgress {
-    fn loading_model(&self, kind: crate::ai::ModelKind) {
+    fn loading_model(&self, kind: crate::ai::model_catalog::UpscaleModelRef) {
         crate::ai::diagnostic_observation::publish(JobUpdate {
             stage: JobStage::ModelLoad,
             model: Some(kind.into()),

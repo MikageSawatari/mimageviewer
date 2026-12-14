@@ -1,5 +1,28 @@
 # 補正プリセット・AI キャッシュ設計
 
+## 持ち込みアップスケールの参照と寿命 (§1.1073 段3、実装済み・検証待ち)
+
+段3の契約は [モデル登録設計 §6.5.1](upscale-model-registry-plan.md) を優先する。
+`UpscaleModelRef::{Builtin, User}` が要求・選択結果・`PreparedModel`・セッションの鍵と lease/LRU・
+`AiResultInfo`・Remote の選択肢と結果照合・前回実行診断の識別を共有する。
+保存値は `user:<32桁の小文字16進>`。`ModelKind` と既存の静的文字列は維持し、持ち込みの表示名は要求の写しから得る。
+高画質モードだけで使え、DirectML/CPU の通常拡大の組へ参加する。TensorRT IPC・自動選択・動画の選択には入れない。
+
+登録表の owner は取得状態・枠・持ち込みを別々に更新し、他の部分を保持して一つの不変 snapshot を公開する。
+持ち込みの登録表の読み込み中は、直接指定と参照する枠の final AI key を確定せず待つ。
+同梱・取得モデルだけの要求はこの読み込みを待たない。未登録・削除済みの ID は、保存値を残した正常な no-op と注記になる。
+設定だけを別の PC に移した場合も同じで、登録情報とモデル本体は設定の書き出しに含めない。
+
+追加・名前/メモの変更は既存の AI 結果を破棄しない。名前とメモは `selection_digest` に入れず、
+直接指定はそのモデルの利用可否・倍率・タイル、枠は規則と参照するモデルの利用可否を鍵に含める。
+削除だけは既存 `apply_ai_size_limit_change` と同じ全 context の失効を使い、保持・PDF 保持・final composite・
+連結読みの完了判定と古い要求の遅い完了を失効させる。実体化・Remote も受付時の同じ写しの digest で区別する。
+論理削除後も古い写しで受付済みの処理はファイルを使えるようにし、物理削除は次回起動の登録表公開前に worker で行う。
+再登録は同じ内容でも新しい ID となり、旧参照は復活しない。
+
+Rust コンパイル・自動テスト・UI スナップショット・実機確認はこの段の文書更新では実施していない。
+実装/検証の引き継ぎは [段3の実装記録](user-upscale-model-stage3-implementation.md) を参照。
+
 ## 2 倍の写真モデルの利用可否 (§1.1072)
 
 `nomosuni_2x` は取得した高画質の組だけに含まれる。手元の旧4本の検証では使えない。
@@ -1729,6 +1752,7 @@ UIの変更・draggingは既存の保存/Undo経路に渡す。Remoteはpublic w
 | --- | --- |
 | `runtime.rs` | ONNX Runtime (ort) + DirectML EP の初期化、セッションキャッシュ |
 | `model_catalog.rs` | 通常の拡大5種とDeJPGの固定の性質・置き場を一元化 |
+| `user_upscale_registry.rs` / `user_upscale_registry/` | 持ち込みモデルの登録情報、コピー・検査・保存・論理削除と起動時の掃除 (§1.1073 段3、検証待ち) |
 | `model_manager.rs` | exe 埋め込みモデルを `%APPDATA%/mimageviewer/models/` に展開 |
 | `upscale.rs` | タイル分割 + オーバーラップブレンド (2x/4x モデル) |
 | `denoise.rs` | 1x ノイズ除去 (タイル推論は upscale を流用) |
@@ -1737,8 +1761,8 @@ UIの変更・draggingは既存の保存/Undo経路に渡す。Remoteはpublic w
 | `detect.rs` | 同梱 YuNet と BYO の Ultralytics detect / segment の前処理・推論・箱と輪郭パッチの読み取り。ツールを知らない検出層 |
 | `detector_catalog.rs` | worker 内の検出器一覧・json と ONNX のメタデータの検査。App 共通の一覧と、検出時の不変な要求に渡す情報 |
 
-`ModelKind` でモデルを識別。セッションは最初の推論時に遅延生成される。
-メモリ負荷が大きいので、不要になった ModelKind はセッションを drop する (runtime.rs)。
+固定のモデルは `ModelKind`、持ち込みを含む実行の識別は `UpscaleModelRef` を使う (§1.1073 段3)。
+セッションは最初の推論時に遅延生成され、不要なものを共通の lease/LRU で解放する (runtime.rs)。
 
 自動検出（§1.914）は `ModelKind` を増やさず、同梱 YuNet と BYO を `AiRuntime` の外部モデル表で扱う。
 鍵はパス・ファイルサイズ・更新時刻、FIFO 最大 2 件、DirectML / CPU で TensorRT は登録しない。

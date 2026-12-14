@@ -30,6 +30,7 @@ impl App {
         self.poll_book_bookmark_service_responses();
         self.service_cancelled_ai_terminals();
         self.poll_hq_model_setup(ctx);
+        self.poll_user_upscale_models(ctx);
         self.service_sana_colorize_setup(ctx);
         self.reconcile_sana_colorize_service(ctx);
         self.service_remote_session(ctx);

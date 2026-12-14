@@ -638,7 +638,7 @@ pub fn book_ai_snapshot_for_source(
             materials.policy.denoise_limit,
             None,
             snapshot.clone(),
-            upscale,
+            upscale.clone(),
         ) else {
             return Ok(BookAiResult {
                 image: image.clone(),
@@ -669,6 +669,7 @@ pub fn book_ai_snapshot_for_source(
             // 色調補正は `compose_book_page` がこの直前で済ませている。
             denoise_kind: models.denoise,
             upscale_kind: models.upscale,
+            upscale_snapshot: upscale.snapshot.clone(),
             snapshot,
             info: models.info,
             background_mode: materials.policy.transparent_bg_mode,

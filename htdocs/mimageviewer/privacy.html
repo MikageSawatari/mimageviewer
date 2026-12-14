@@ -199,6 +199,7 @@
       <li>追加取得した白黒漫画モデル MangaJaNai と、その LICENSE・LICENSE-1.0.0・NOTICE（データフォルダ内の <code>addons\mangajanai\</code>、ポータブル版では <code>data\addons\mangajanai\</code>）。任意で追加する TensorRT 用の高速化エンジンと付属のライセンス・説明は <code>addons\mangajanai-trt\</code>、ポータブル版では <code>data\addons\mangajanai-trt\</code> に保存します。処理は PC 内で行います。モデル・エンジンは、環境設定から削除を選ぶと次回起動時に削除します。本体の白黒漫画モデルを削除すると、エンジンも一緒に次回起動時に削除します</li>
       <li>追加取得した AI 着色モデル Sana と、その LICENSE・NOTICE（データフォルダ内の <code>addons\sana-colorize\</code>、ポータブル版では <code>data\addons\sana-colorize\</code>）。着色は PC 内で行い、そのために画像を外部へ送信しません。環境設定から削除を選ぶと次回起動時にモデルを削除します</li>
       <li>追加取得した高画質モードのモデルと LICENSE・NOTICE（データフォルダ内の <code>addons\hq-models\</code>、ポータブル版では <code>data\addons\hq-models\</code>）。手元にある同じモデルは元の <code>models\</code> から使い、移動・削除・上書きしません。確認した結果もデータフォルダ内に保存します</li>
+      <li>自分で追加したアップスケールのモデルと登録情報（データフォルダ内の <code>models\user-upscale\</code>、ポータブル版では <code>data\models\user-upscale\</code>）。選んだ ONNX ファイルのコピーと、名前・出典・ライセンスのメモなどを保存します。元のファイルは変更しません。削除したモデルのファイルは次回起動時に消去します。設定の書き出しには含まれません</li>
       <li>AI 着色の結果キャッシュ（データフォルダ内の <code>cache\ai-colorize\</code>、ポータブル版では <code>data\cache\ai-colorize\</code>）。保存容量の上限は 1 GiB です</li>
       <li>追加取得した 3D 写真用の深度モデルと、その LICENSE・NOTICE（データフォルダ内の <code>addons\depth\</code>、ポータブル版では <code>data\addons\depth\</code>）。奥行きの計算は PC 内で行い、そのために画像を外部へ送信しません</li>
       <li>マスクの自動検出のために利用者が置いた検出器（データフォルダ内の <code>detectors\</code>、ポータブル版では <code>data\detectors\</code>）。mIV は読み込むだけで書き換えません。顔などの検出は PC 内で行い、そのために画像を外部へ送信しません。検出したマスクは、各ツールで加えたマスクと同じ場所に保存します</li>
@@ -388,6 +389,7 @@
         中継サーバーでは画像やライブラリの内容を読み取れません。
         <strong>画像やライブラリの内容が、開発者のサーバーへ送られることはありません。</strong></li>
     </ul>
+    <p>持ち込みアップスケールの登録・検査と、条件によるモデル選択そのものでは通信を行いません。ネットワーク共有上のモデルを選ぶと、その共有への読み出しが発生します。</p>
     <p>音楽ビデオエディタはネットワーク通信を行いません。音声の解析・プレビュー・動画の作成は PC 内で処理します。</p>
     <p>付箋ボードはネットワーク通信を行いません。付箋に置く画像は、PC 内のファイル・クリップボード・画面から取り込みます。</p>
     <p>EPUB は PC 内で PDF に変換し、本に含まれる外部サイトへの要求を遮断します。Windows または Edge WebView2 に管理者や利用者がポリシーを設定している場合は、その設定に従います。</p>
@@ -422,6 +424,8 @@
       <strong>すべて利用者の PC 内で実行</strong>されます。
       これらの本体の画像 AI 処理のために、画像を外部のサーバーへアップロードすることはありません。
     </p>
+    <p>自分で追加したアップスケールのモデルも PC 内で処理します。登録・検査・モデル選択そのものではネットワーク通信を行いません。ネットワーク共有上のファイルを選ぶと、その共有から読み出します。
+    mIV は持ち込んだモデルを再配布しません。配布元を信頼できるモデルだけを追加してください。隔離して実行する仕組みはなく、重すぎるモデルは mIV を遅くしたり不安定にしたりすることがあります。<a href="manual/settings.html#user-upscale">対応条件と保存場所</a></p>
     <p>AI 説明文は画像や本の表紙の内容と写っている文字を AI が文章にしたもので、正確とは限りません。利用者が明示的に作成を始めた対象だけを PC 内で処理し、説明文も PC 内に保存します。作成のために本の表紙を外部へ送信しません。<a href="manual/grid.html#ai-captions">作成方法を見る</a></p>
     <p>AI のタグと内容の区分は、画像や本の表紙の内容を PC 内の AI が推定したもので、正確とは限りません。利用者が明示的にタグ付けを始めた対象だけを PC 内で処理し、結果も PC 内に保存します。タグ付けのために画像や表紙を外部へ送信しません。<a href="manual/tags.html#ai-tags">使い方を見る</a></p>
     <p>文字起こしは、動画・音声ファイルの話し言葉を PC 内の AI が日本語の文字にしたもので、聞き違いや抜けがあります。利用者が明示的に作成を始めた対象だけを PC 内で処理し、文字起こしも PC 内に保存します。作成のために音声を外部へ送信しません。<a href="manual/grid.html#transcripts">作成方法を見る</a></p>
@@ -551,6 +555,7 @@
       <li>The optional MangaJaNai monochrome manga models, with LICENSE, LICENSE-1.0.0 and NOTICE (<code>addons\mangajanai\</code> within the data folder, or <code>data\addons\mangajanai\</code> in the portable edition). Optional TensorRT acceleration engines and their license and explanatory files are saved in <code>addons\mangajanai-trt\</code>, or <code>data\addons\mangajanai-trt\</code> in the portable edition. Processing runs on your PC. Model or engine removal requested in Preferences takes place on the next start. Removing the MangaJaNai models also removes their engines on that next start</li>
       <li>The downloaded Sana AI coloring model, with its LICENSE and NOTICE (<code>addons\sana-colorize\</code> within the data folder, or <code>data\addons\sana-colorize\</code> in the portable edition). Coloring runs on your PC; images are not sent externally for it. Model removal requested in Preferences takes place on the next start</li>
       <li>Downloaded high-quality mode models, with LICENSE and NOTICE (<code>addons\hq-models\</code> within the data folder, or <code>data\addons\hq-models\</code> in the portable edition). Identical models already present in <code>models\</code> are used in place without moving, deleting or overwriting them. The verification result is also stored in the data folder</li>
+      <li>User-added upscaling models and their registration information (<code>models\user-upscale\</code> within the data folder, or <code>data\models\user-upscale\</code> in the portable edition). The App stores a copy of the selected ONNX file, its name and optional source and license notes. It does not modify the original file. Removed model files are deleted on the next start. Models and their registration information are not included in settings exports</li>
       <li>AI coloring result cache (<code>cache\ai-colorize\</code> within the data folder, or <code>data\cache\ai-colorize\</code> in the portable edition). Its storage limit is 1 GiB</li>
       <li>The downloaded depth model for 3D photos, with its LICENSE and NOTICE (<code>addons\depth\</code> within the data folder, or <code>data\addons\depth\</code> in the portable edition). Depth is calculated on your PC; images are not sent externally for this calculation</li>
       <li>Detectors you place for automatic mask detection (<code>detectors\</code> within the data folder, or <code>data\detectors\</code> in the portable edition). mIV only reads them and does not modify them. Face and other detection runs on your PC; images are not sent externally for detection. Detected masks are saved in the same place as masks added with each tool</li>
@@ -719,6 +724,7 @@
         Tailscale relay server, which cannot read your images or library content.
         <strong>Your images and library content are never sent to the developer's server.</strong></li>
     </ul>
+    <p>Registering or validating user-provided upscaling models and selecting models by conditions do not themselves initiate network communication. Selecting a model on a network share reads it from that share.</p>
     <p>The music video editor does not initiate network communication. Audio analysis, previews, and video creation are processed on your PC.</p>
     <p>The sticky note board (付箋ボード) does not initiate network communication. Images placed as notes come from files, the clipboard, or the screen on your PC.</p>
     <p>The App converts EPUB to PDF on your PC and blocks requests to external sites included in the book. If an administrator or user has configured Windows or Edge WebView2 policies, conversion follows those settings.</p>
@@ -753,6 +759,7 @@
       <strong>entirely on your PC</strong>. The App does not upload images to an external
       server for these built-in image AI operations.
     </p>
+    <p>User-added upscaling models also run on your PC. Registration, validation and model selection themselves do not use the network. Selecting a file on a network share reads it from that share. mIV does not redistribute user-provided models. Add models only from sources you trust. They are not isolated from the App, and overly demanding models can make mIV slow or unstable. <a href="manual/settings.html#user-upscale">Requirements and storage</a></p>
     <p>AI captions describe images and book covers and transcribe visible text; they may be inaccurate. The App processes only targets for which you explicitly start caption generation, and saves captions on your PC. Book covers are not sent to external servers to generate captions. <a href="manual/grid.html#ai-captions">How to create captions</a></p>
     <p>AI tags and content categories are estimates that an AI on your PC makes from images and book covers; they may be inaccurate. The App processes only targets for which you explicitly start tagging, and saves the results on your PC. Images and covers are not sent to external servers for tagging. <a href="manual/tags.html#ai-tags">How to use AI tagging</a></p>
     <p>Transcripts are Japanese text that an AI on your PC produces from the speech in video and audio files; they may contain mishearings and omissions. The App processes only targets for which you explicitly start transcription, and saves transcripts on your PC. Audio is not sent to external servers to create transcripts. <a href="manual/grid.html#transcripts">How to create transcripts</a></p>

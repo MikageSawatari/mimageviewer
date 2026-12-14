@@ -803,6 +803,22 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "ai-backend/upscale-models",
+        AiBackend,
+        crate::ui_dialogs::user_upscale_models::UPSCALE_MODELS_HEADING,
+        [
+            "AI",
+            "ONNX",
+            "持ち込み",
+            "追加",
+            "名前",
+            "削除",
+            "フォルダ",
+            "登録",
+            "モデル"
+        ]
+    ),
+    entry!(
         "ai-backend/upscale-select",
         AiBackend,
         "条件でモデルを選ぶ",
@@ -2362,7 +2378,16 @@ mod tests {
                         .contains("crate::ui_helpers::draw_fullscreen_chrome_suppression_setting(")
                 );
             } else {
-                let title_source = if entry.anchor == "raw-develop/settings" {
+                let title_source = if entry.anchor == "ai-backend/upscale-models" {
+                    assert_eq!(
+                        entry.title,
+                        crate::ui_dialogs::user_upscale_models::UPSCALE_MODELS_HEADING
+                    );
+                    assert!(PAGES_SOURCE.contains("crate::ui_dialogs::user_upscale_models::draw_management(ui, &mut state.user_models)"));
+                    let source = include_str!("../user_upscale_models.rs");
+                    assert!(source.contains("egui::RichText::new(UPSCALE_MODELS_HEADING)"));
+                    source
+                } else if entry.anchor == "raw-develop/settings" {
                     assert!(
                         PAGES_SOURCE
                             .contains("crate::ui_raw::draw_settings(ui, &mut state.settings)")

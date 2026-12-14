@@ -57,7 +57,7 @@ impl App {
         job_id: u64,
         key: FinalAiKey,
         source: [usize; 2],
-        upscale_model: Option<ModelKind>,
+        upscale_model: Option<crate::ai::model_catalog::UpscaleModelRef>,
         denoise_model: Option<ModelKind>,
     ) -> JobMetadata {
         let current = key.edit_key.items_generation == self.items_generation
@@ -181,7 +181,7 @@ mod tests {
                 7,
                 key,
                 [2, 3],
-                Some(ModelKind::UpscaleRealEsrGeneralV3),
+                Some(ModelKind::UpscaleRealEsrGeneralV3.into()),
                 None,
             ),
             cancel.clone(),
@@ -313,7 +313,7 @@ mod tests {
             9,
             ai_key,
             source,
-            Some(ModelKind::UpscaleRealEsrGeneralV3),
+            Some(ModelKind::UpscaleRealEsrGeneralV3.into()),
             None,
         );
         app.final_ai_cache.insert(

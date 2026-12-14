@@ -714,7 +714,7 @@ fn apply_remote_adjustment_values_without_slots_for_test(
     params: crate::adjustment::AdjustParams,
     values: &mimageviewer_ipc::RemoteAdjustmentValues,
 ) -> Result<crate::adjustment::AdjustParams, &'static str> {
-    apply_remote_adjustment_values_with_selection(params, values, None)
+    apply_remote_adjustment_values_with_selection(params, values, None, None)
 }
 
 /// 非公開の AI / filter 値を保った完全パラメータへ、remote 編集値を重ねる。
@@ -724,6 +724,7 @@ pub(crate) fn apply_remote_adjustment_values_with_selection(
     // A bridge-less/headless caller can edit ordinary values, but cannot select
     // slots. Never synthesize an owner that hides the App's definitions.
     selection: Option<&crate::ai::upscale_slots::UpscaleSelectionAdmission>,
+    mode: Option<crate::settings::AiFeatureMode>,
 ) -> Result<crate::adjustment::AdjustParams, &'static str> {
     let finite = [
         values.brightness,
@@ -833,10 +834,22 @@ pub(crate) fn apply_remote_adjustment_values_with_selection(
         params.post_filter = parse_post_filter_wire(value)?;
     }
     if let Some(ai) = values.ai.as_ref() {
+        if matches!(
+            crate::ai::upscale_selection::UpscaleRequest::from_saved(ai.upscale_model.as_deref()),
+            crate::ai::upscale_selection::UpscaleRequest::Model(
+                crate::ai::model_catalog::UpscaleModelRef::User(_)
+            )
+        ) && mode != Some(crate::settings::AiFeatureMode::HighQuality)
+        {
+            return Err("持ち込みのモデルは高画質モードで使えます");
+        }
         if let Some(key) = ai.upscale_model.as_deref()
             && key != "auto"
             && !match crate::ai::upscale_selection::UpscaleRequest::from_saved(Some(key)) {
-                request @ crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_) => selection
+                request @ (crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
+                | crate::ai::upscale_selection::UpscaleRequest::Model(
+                    crate::ai::model_catalog::UpscaleModelRef::User(_),
+                )) => selection
                     .and_then(|selection| selection.try_admit(request, None))
                     .is_some_and(|admitted| {
                         admitted

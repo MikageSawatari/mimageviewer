@@ -3593,10 +3593,7 @@ impl crate::app::App {
                         },
                     )
                 }),
-                upscale_label: crate::adjustment::upscale_selection_label(
-                    effective.upscale_model.as_deref(),
-                    &self.settings.upscale_select_slots,
-                ),
+                upscale_label: self.upscale_saved_label(effective.upscale_model.as_deref()),
                 denoise_label,
             },
         }
@@ -3635,6 +3632,7 @@ impl crate::app::App {
             base,
             values,
             Some(&self.upscale_selection.capture()),
+            Some(self.settings.ai_feature_mode),
         ) {
             Ok(params) => params,
             Err(message) => return write_error(RemoteWriteErrorCode::BadRequest, message),
@@ -4857,11 +4855,7 @@ fn remote_ai_model_catalog_with_selection(
             },
         })
         .collect();
-    if let Some(admitted) = selection.try_admit(
-        crate::ai::upscale_selection::UpscaleRequest::SelectSlot(1),
-        None,
-    ) && let Some(snapshot) = admitted.snapshot
-    {
+    if let Some(snapshot) = selection.current_snapshot() {
         let slots = snapshot
             .slots
             .iter()
@@ -4875,6 +4869,13 @@ fn remote_ai_model_catalog_with_selection(
                 })
             });
         upscale.splice(2..2, slots);
+        upscale.extend(snapshot.user_options().map(|(key, label, available)| {
+            RemoteAiModelOption {
+                key: Some(key),
+                label,
+                selectable: available && mode == crate::settings::AiFeatureMode::HighQuality,
+            }
+        }));
     }
     let mut denoise = vec![RemoteAiModelOption {
         key: None,
@@ -4889,6 +4890,71 @@ fn remote_ai_model_catalog_with_selection(
         }
     }));
     RemoteAiModelCatalog { upscale, denoise }
+}
+
+#[cfg(test)]
+mod user_upscale_remote_tests {
+    use super::*;
+    use crate::ai::model_catalog::UpscaleModelRef;
+    use crate::ai::upscale_slots::UpscaleSelectionOwner;
+    use crate::settings::AiFeatureMode;
+    use std::sync::Arc;
+
+    #[test]
+    fn user_upscale_remote_choices_and_writes_use_the_admitted_registry() {
+        let owner = UpscaleSelectionOwner::default();
+        let name = "<img src=x onerror=alert(1)> & 写真";
+        let mut registry = crate::ai::user_upscale_registry::snapshot_for_test(name);
+        let model = UpscaleModelRef::User(registry.items[0].id);
+        let key = model.as_saved();
+        owner.publish_user_registry(Arc::new(registry.clone()));
+        let admitted = owner.capture();
+        for mode in [
+            AiFeatureMode::HighQuality,
+            AiFeatureMode::Light,
+            AiFeatureMode::Disabled,
+        ] {
+            let catalog = remote_ai_model_catalog_with_selection(mode, &admitted);
+            let item = catalog
+                .upscale
+                .iter()
+                .find(|item| item.key.as_deref() == Some(key.as_str()))
+                .unwrap();
+            assert_eq!(item.label, name);
+            assert_eq!(item.selectable, mode == AiFeatureMode::HighQuality);
+        }
+        let mut values = super::super::remote_adjustment_values(&Default::default());
+        values.ai.as_mut().unwrap().upscale_model = Some(key.clone());
+        let apply = |selection, mode| {
+            super::super::apply_remote_adjustment_values_with_selection(
+                Default::default(),
+                &values,
+                selection,
+                mode,
+            )
+        };
+        assert!(apply(Some(&admitted), Some(AiFeatureMode::HighQuality)).is_ok());
+        assert!(apply(Some(&admitted), Some(AiFeatureMode::Light)).is_err());
+        assert!(apply(None, Some(AiFeatureMode::HighQuality)).is_err());
+        registry.items.clear();
+        registry.revision += 1;
+        owner.publish_user_registry(Arc::new(registry));
+        assert!(
+            apply(Some(&admitted), Some(AiFeatureMode::HighQuality)).is_ok(),
+            "accepted requests keep their snapshot"
+        );
+        let deleted_admission = owner.capture();
+        assert!(apply(Some(&deleted_admission), Some(AiFeatureMode::HighQuality)).is_err());
+        owner.begin_user_loading();
+        let loading_admission = owner.capture();
+        assert!(apply(Some(&loading_admission), Some(AiFeatureMode::HighQuality)).is_err());
+        assert!(
+            !remote_ai_model_catalog_with_selection(AiFeatureMode::HighQuality, &owner.capture())
+                .upscale
+                .iter()
+                .any(|item| item.key.as_deref() == Some(key.as_str()))
+        );
+    }
 }
 
 fn remote_adjustment_target(
@@ -7814,6 +7880,7 @@ mod tests {
             super::super::apply_remote_adjustment_values_with_selection(
                 Default::default(),
                 &values,
+                None,
                 None
             )
             .is_err(),
@@ -7823,7 +7890,8 @@ mod tests {
             super::super::apply_remote_adjustment_values_with_selection(
                 Default::default(),
                 &values,
-                Some(&admitted)
+                Some(&admitted),
+                None
             )
             .is_ok()
         );
@@ -7832,7 +7900,8 @@ mod tests {
             super::super::apply_remote_adjustment_values_with_selection(
                 Default::default(),
                 &values,
-                Some(&owner.capture())
+                Some(&owner.capture()),
+                None
             )
             .is_err()
         );
@@ -7840,7 +7909,8 @@ mod tests {
             super::super::apply_remote_adjustment_values_with_selection(
                 Default::default(),
                 &values,
-                Some(&admitted)
+                Some(&admitted),
+                None
             )
             .is_ok()
         );

@@ -1,6 +1,169 @@
 use super::*;
 
 #[test]
+fn user_upscale_saved_identity_is_canonical_and_round_trips() {
+    let id = UserModelId([1; 16]);
+    let model = UpscaleModelRef::User(id);
+    let key = model.as_saved();
+    assert_eq!(key, "user:01010101010101010101010101010101");
+    assert_eq!(
+        UpscaleRequest::from_saved(Some(&key)),
+        UpscaleRequest::Model(model)
+    );
+    for value in [
+        "user:0101010101010101010101010101010",
+        "user:00112233445566778899AABBCCDDEEFF",
+        "user:../../model.onnx",
+    ] {
+        assert!(matches!(
+            UpscaleRequest::from_saved(Some(value)),
+            UpscaleRequest::Unknown(_)
+        ));
+    }
+}
+
+#[test]
+fn user_upscale_loading_waits_only_for_requests_that_reference_users() {
+    let owner = UpscaleSelectionOwner::default();
+    let registry = super::super::user_upscale_registry::snapshot_for_test("写真モデル");
+    let model = UpscaleModelRef::User(registry.items[0].id);
+    let mut definitions = slots(size_slot(SelectionSizeMetric::LongEdge, 1000));
+    definitions[1] = Some(UpscaleSelectSlot {
+        name: String::new(),
+        rule: UpscaleSelectRule::Size {
+            metric: SelectionSizeMetric::LongEdge,
+            threshold: 0,
+            at_least: Some(model.as_saved()),
+            below: None,
+        },
+    });
+    owner.publish(definitions.clone());
+    owner.begin_user_loading();
+    let waiting = owner.capture();
+    assert!(
+        waiting
+            .try_admit(UpscaleRequest::Model(model), None)
+            .is_none()
+    );
+    assert!(
+        waiting
+            .try_admit(UpscaleRequest::SelectSlot(2), None)
+            .is_none()
+    );
+    assert!(
+        waiting
+            .try_admit(UpscaleRequest::SelectSlot(1), None)
+            .is_some()
+    );
+    assert!(waiting.try_admit(UpscaleRequest::Auto, None).is_some());
+    assert!(
+        waiting
+            .try_admit(
+                UpscaleRequest::Model(ModelKind::UpscaleNomosUni2x.into()),
+                None
+            )
+            .is_some()
+    );
+    owner.publish_downloaded_pack(true);
+    owner.publish(definitions);
+    assert!(
+        waiting
+            .try_admit(UpscaleRequest::Model(model), None)
+            .is_none(),
+        "other parts cannot finish registry loading"
+    );
+    let worker = std::thread::spawn(move || {
+        waiting
+            .admit(UpscaleRequest::Model(model), None, &AtomicBool::new(false))
+            .unwrap()
+    });
+    owner.publish_user_registry(Arc::new(registry));
+    let admitted = worker.join().unwrap();
+    let snapshot = admitted.snapshot.unwrap();
+    assert_eq!(
+        snapshot.evaluate_model(&model.as_saved(), AiFeatureMode::HighQuality),
+        Ok(model)
+    );
+    assert_eq!(
+        snapshot.evaluate_model(&model.as_saved(), AiFeatureMode::Light),
+        Err(UnselectedReason::ModeRestricted)
+    );
+    assert!(snapshot.has_downloaded_pack());
+    assert!(snapshot.slot(2).is_some());
+    let mut broken = super::super::user_upscale_registry::snapshot_for_test("unused");
+    broken.items.clear();
+    broken.phase = RegistryPhase::ReadOnly("壊れた登録表".into());
+    owner.begin_user_loading();
+    owner.publish_user_registry(Arc::new(broken));
+    let terminal = owner
+        .capture()
+        .try_admit(UpscaleRequest::Model(model), None)
+        .unwrap();
+    assert_eq!(
+        terminal
+            .snapshot
+            .unwrap()
+            .evaluate_model(&model.as_saved(), AiFeatureMode::HighQuality),
+        Err(UnselectedReason::ModelUnavailable)
+    );
+}
+
+#[test]
+fn user_upscale_partial_publications_keep_other_parts_and_ignore_display_metadata_in_digest() {
+    let owner = UpscaleSelectionOwner::default();
+    let mut registry = super::super::user_upscale_registry::snapshot_for_test("最初の名前");
+    let model = UpscaleModelRef::User(registry.items[0].id);
+    let request = UpscaleRequest::Model(model);
+    let definitions = slots(UpscaleSelectSlot {
+        name: "条件".into(),
+        rule: UpscaleSelectRule::Size {
+            metric: SelectionSizeMetric::LongEdge,
+            threshold: 0,
+            at_least: Some(model.as_saved()),
+            below: None,
+        },
+    });
+    owner.publish(definitions.clone());
+    owner.publish_downloaded_pack(true);
+    owner.publish_user_registry(Arc::new(registry.clone()));
+    let old = owner.capture().try_admit(request.clone(), None).unwrap();
+    let slot_digest = old.snapshot.as_ref().unwrap().selection_digest(1);
+    registry.items[0].name = "変更した名前".into();
+    registry.items[0].memo = "表示用のメモ".into();
+    registry.revision += 1;
+    let mut another = registry.items[0].clone();
+    another.id = UserModelId([2; 16]);
+    registry.items.push(another);
+    owner.publish_user_registry(Arc::new(registry.clone()));
+    owner.publish(definitions);
+    let current = owner.capture().try_admit(request.clone(), None).unwrap();
+    let snapshot = current.snapshot.as_ref().unwrap();
+    assert_eq!(old.selection_digest(), current.selection_digest());
+    assert_eq!(slot_digest, snapshot.selection_digest(1));
+    assert_eq!(snapshot.model_label(model), "変更した名前");
+    assert!(snapshot.has_downloaded_pack());
+    assert_eq!(
+        old.snapshot.as_ref().unwrap().model_label(model),
+        "最初の名前"
+    );
+    registry.items.remove(0);
+    registry.revision += 1;
+    owner.publish_user_registry(Arc::new(registry));
+    let removed = owner.capture().try_admit(request, None).unwrap();
+    assert_ne!(old.selection_digest(), removed.selection_digest());
+    assert_ne!(
+        slot_digest,
+        removed.snapshot.as_ref().unwrap().selection_digest(1)
+    );
+    assert_eq!(
+        old.snapshot
+            .unwrap()
+            .evaluate_model(&model.as_saved(), AiFeatureMode::HighQuality),
+        Ok(model)
+    );
+}
+
+#[test]
 fn nomosuni_availability_and_request_keys_follow_the_same_snapshot() {
     let kind = ModelKind::UpscaleNomosUni2x;
     let slot = UpscaleSelectSlot {
@@ -14,7 +177,7 @@ fn nomosuni_availability_and_request_keys_follow_the_same_snapshot() {
     };
     let definitions = slots(slot);
     let owner = UpscaleSelectionOwner::new(definitions.clone());
-    let direct = UpscaleRequest::Model(kind);
+    let direct = UpscaleRequest::Model(kind.into());
     let conditional = UpscaleRequest::SelectSlot(1);
     let old_direct = owner.capture().try_admit(direct.clone(), None).unwrap();
     let old_slot = owner
@@ -55,7 +218,7 @@ fn nomosuni_availability_and_request_keys_follow_the_same_snapshot() {
             .as_ref()
             .unwrap()
             .evaluate_model(kind.as_str(), AiFeatureMode::HighQuality),
-        Ok(kind)
+        Ok(kind.into())
     );
     assert_eq!(
         new_slot.snapshot.as_ref().unwrap().evaluate(
@@ -64,7 +227,7 @@ fn nomosuni_availability_and_request_keys_follow_the_same_snapshot() {
             ImageCategory::RealLife,
             AiFeatureMode::HighQuality
         ),
-        Ok(kind)
+        Ok(kind.into())
     );
     assert_ne!(old_direct.selection_digest(), new_direct.selection_digest());
     assert_ne!(old_slot.selection_digest(), new_slot.selection_digest());
@@ -74,7 +237,7 @@ fn nomosuni_availability_and_request_keys_follow_the_same_snapshot() {
     );
     for request in [
         UpscaleRequest::Auto,
-        UpscaleRequest::Model(ModelKind::UpscaleNmkdSiax4x),
+        UpscaleRequest::Model(ModelKind::UpscaleNmkdSiax4x.into()),
     ] {
         assert_eq!(
             owner
@@ -92,12 +255,18 @@ fn nomosuni_preparing_waits_without_blocking_released_direct_models() {
     let admission = UpscaleSelectionOwner::preparing_for_test().capture();
     assert!(
         admission
-            .try_admit(UpscaleRequest::Model(ModelKind::UpscaleNomosUni2x), None)
+            .try_admit(
+                UpscaleRequest::Model(ModelKind::UpscaleNomosUni2x.into()),
+                None
+            )
             .is_none()
     );
     assert!(
         admission
-            .try_admit(UpscaleRequest::Model(ModelKind::UpscaleNmkdSiax4x), None)
+            .try_admit(
+                UpscaleRequest::Model(ModelKind::UpscaleNmkdSiax4x.into()),
+                None
+            )
             .is_some()
     );
 }
@@ -149,7 +318,7 @@ fn upscale_slots_size_metrics_include_the_boundary_and_use_u64_pixels() {
                 ImageCategory::RealLife,
                 AiFeatureMode::HighQuality
             ),
-            Ok(ModelKind::UpscaleNmkdSiax4x)
+            Ok(ModelKind::UpscaleNmkdSiax4x.into())
         );
         assert_eq!(
             snapshot.evaluate(
@@ -158,7 +327,7 @@ fn upscale_slots_size_metrics_include_the_boundary_and_use_u64_pixels() {
                 ImageCategory::RealLife,
                 AiFeatureMode::HighQuality
             ),
-            Ok(ModelKind::UpscaleRealEsrGeneralV3)
+            Ok(ModelKind::UpscaleRealEsrGeneralV3.into())
         );
     }
 }
@@ -189,7 +358,7 @@ fn upscale_slots_all_four_categories_and_normal_noop_reasons() {
     ] {
         assert_eq!(
             snapshot.evaluate(1, [1, 1], category, AiFeatureMode::HighQuality),
-            Ok(kind)
+            Ok(kind.into())
         );
     }
     assert_eq!(
@@ -312,7 +481,7 @@ fn upscale_slots_preparing_display_does_not_admit_and_builtins_never_wait() {
     for request in [
         UpscaleRequest::None,
         UpscaleRequest::Auto,
-        UpscaleRequest::Model(ModelKind::UpscaleRealCugan4x),
+        UpscaleRequest::Model(ModelKind::UpscaleRealCugan4x.into()),
     ] {
         let admitted = captured
             .admit(request, None, &AtomicBool::new(false))
@@ -361,7 +530,7 @@ fn upscale_slots_worker_wait_is_cancelable_and_ready_capture_is_immutable() {
             ImageCategory::RealLife,
             AiFeatureMode::HighQuality
         ),
-        Ok(ModelKind::UpscaleRealEsrGeneralV3)
+        Ok(ModelKind::UpscaleRealEsrGeneralV3.into())
     );
     assert_ne!(
         owner

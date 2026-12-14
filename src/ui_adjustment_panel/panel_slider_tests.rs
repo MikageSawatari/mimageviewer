@@ -346,6 +346,8 @@ impl AdjustmentFixture {
             &mut fixture.cvd_sim_severity_percent,
             crate::settings::AiFeatureMode::HighQuality,
             &Default::default(),
+            &[],
+            &mut false,
             None,
             None,
             None,

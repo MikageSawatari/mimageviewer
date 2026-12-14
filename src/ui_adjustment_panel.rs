@@ -10863,6 +10863,8 @@ fn draw_sliders(
     cvd_sim_severity_percent: &mut u8,
     ai_feature_mode: crate::settings::AiFeatureMode,
     upscale_select_slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    upscale_user_models: &[(String, String, bool)],
+    model_management_requested: &mut bool,
     ai_denoise_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     ai_upscale_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     anime_upscale_disabled_limit: Option<([u32; 2], u32)>,
@@ -11129,7 +11131,7 @@ fn draw_sliders(
                 ai_feature_mode == crate::settings::AiFeatureMode::Disabled
             }
             crate::ai::upscale_selection::UpscaleRequest::Model(kind) => {
-                !ai_feature_mode.allows_upscale_model(kind)
+                !kind.allows_upscale(ai_feature_mode)
             }
         };
         ui.add_enabled_ui(!read_only_params, |ui| {
@@ -11209,14 +11211,16 @@ fn draw_sliders(
                     .italics(),
                 );
             }
-            changed |= crate::ui_mangajanai::draw_base_models(
+            changed |= crate::ui_mangajanai::draw_base_models_with_users(
                 ui,
                 params,
                 ai_feature_mode,
                 upscale_select_slots,
+                upscale_user_models,
             );
+            *model_management_requested |= ui.button("モデルを管理…").clicked();
 
-            *manga_request = crate::ui_mangajanai::draw_controls(
+            *manga_request = crate::ui_mangajanai::draw_controls_with_users(
                 ui,
                 params.manga_overlay(),
                 &mut params.manga_mono_tolerance,
@@ -11225,6 +11229,7 @@ fn draw_sliders(
                 &mut dragging,
                 ai_feature_mode,
                 manga_result,
+                upscale_user_models,
             );
         });
         *manga_engine_preferences_requested |=
@@ -17997,6 +18002,8 @@ impl App {
 
         let mut manga_request = None;
         let mut manga_engine_preferences_requested = false;
+        let mut model_management_requested = false;
+        let upscale_user_models = self.upscale_user_options();
         let ai_colorize_availability = self.ai_colorize_availability();
         let colorize_mono_decision = self.current_colorize_applicability(fs_idx);
         let colorize_stats = (edit_params.colorize.is_enabled()
@@ -18169,6 +18176,8 @@ impl App {
                             &mut self.settings.cvd_sim_severity_percent,
                             self.settings.ai_feature_mode,
                             &self.settings.upscale_select_slots,
+                            &upscale_user_models,
+                            &mut model_management_requested,
                             ai_denoise_disabled_limit,
                             ai_upscale_disabled_limit,
                             anime_upscale_disabled_limit,
@@ -18289,6 +18298,9 @@ impl App {
         }
         if manga_engine_preferences_requested {
             self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::MangaAddon);
+        }
+        if model_management_requested {
+            self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::AiBackend);
         }
         if sana_setup_requested {
             self.request_sana_colorize_setup(ui.ctx(), Some(self.edit_request_owner_context()));

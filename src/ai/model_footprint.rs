@@ -20,7 +20,6 @@ pub enum AddonKind {
 pub enum FootprintKey {
     Model(ModelKind),
     /// User registrations have no reference measurement and expose no ID here.
-    #[allow(dead_code)] // §1.1073 stage 3: remove when registered models enter the UI.
     UserUpscale,
     SanaColorize,
     Tagger,
@@ -391,6 +390,10 @@ pub fn model_tooltip(model: ModelKind) -> String {
         estimate_lines(lookup(model)).join("\n"),
         ESTIMATE_NOTE
     )
+}
+
+pub fn user_model_tooltip() -> String {
+    estimate_lines(lookup_key(FootprintKey::UserUpscale)).join("\n")
 }
 
 /// Use the viewport's width for these multi-model estimates. Scrolling

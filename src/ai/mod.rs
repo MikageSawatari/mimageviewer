@@ -51,6 +51,7 @@ pub mod trt_worker_shm;
 pub mod upscale;
 pub mod upscale_selection;
 pub mod upscale_slots;
+pub mod user_upscale_registry;
 #[cfg(windows)]
 pub mod vlm_worker;
 #[cfg(windows)]

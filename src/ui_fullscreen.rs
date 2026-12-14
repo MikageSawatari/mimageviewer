@@ -35072,7 +35072,7 @@ impl App {
             crate::app::DisplayedFinalAiState::Applied { stages, .. } => stages
                 .info
                 .upscale_model
-                .map(crate::ai::upscale_selection::UpscaleRequest::Model)
+                .map(|kind| crate::ai::upscale_selection::UpscaleRequest::Model(kind.into()))
                 .unwrap_or(crate::ai::upscale_selection::UpscaleRequest::None),
             _ if stages.is_none_or(|stages| stages.upscale) => {
                 crate::ai::final_pipeline::effective_base_upscale_request(
@@ -35092,10 +35092,13 @@ impl App {
             );
             label = format!(
                 "{slot_label} → {}",
-                stages
-                    .info
-                    .upscale_model
-                    .map_or("拡大しない", |kind| kind.display_label())
+                stages.info.upscale_model.map_or_else(
+                    || "拡大しない".to_owned(),
+                    |kind| self.upscale_selection.current_snapshot().map_or_else(
+                        || kind.display_label().to_owned(),
+                        |snapshot| snapshot.model_label(kind)
+                    )
+                )
             );
             if let Some(denoise) = denoise {
                 label = format!("{} + {label}", denoise.display_label());
@@ -37115,7 +37118,7 @@ impl App {
     fn apply_fullscreen_ai_model_selection(
         &mut self,
         fs_idx: usize,
-        model_key: Option<&'static str>,
+        model_key: Option<&str>,
         label: &str,
         shortcut_label: &'static str,
     ) {
@@ -40700,14 +40703,15 @@ impl App {
         } else if key_u_alt {
             self.reset_fullscreen_ai_models(fs_idx);
         } else if key_u || key_u_shift {
-            let items = crate::adjustment::upscale_menu_items_for_selection(
+            let items = crate::adjustment::upscale_menu_items_with_users(
                 self.settings.ai_feature_mode,
                 &self.settings.upscale_select_slots,
+                &self.upscale_user_options(),
             );
             let cur = items.iter().position(|(_, k)| {
                 match (k, self.effective_params(fs_idx).upscale_model.as_deref()) {
                     (None, None) => true,
-                    (Some(a), Some(b)) => *a == b,
+                    (Some(a), Some(b)) => a == b,
                     _ => false,
                 }
             });
@@ -40729,7 +40733,7 @@ impl App {
                     (cur + 1) % items.len()
                 };
                 let (label, key) = &items[next];
-                self.apply_fullscreen_ai_model_selection(fs_idx, *key, label, "U");
+                self.apply_fullscreen_ai_model_selection(fs_idx, key.as_deref(), label, "U");
             }
         }
 
@@ -60905,6 +60909,9 @@ impl App {
         if matches!(
             params.upscale_request(),
             crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
+                | crate::ai::upscale_selection::UpscaleRequest::Model(
+                    crate::ai::model_catalog::UpscaleModelRef::User(_)
+                )
         ) {
             return self.ai_request_label(
                 fs_idx,
@@ -60925,7 +60932,7 @@ impl App {
             self.ai_denoise_model,
             if self.ai_upscale_enabled {
                 self.ai_upscale_model_override
-                    .map(crate::ai::upscale_selection::UpscaleRequest::Model)
+                    .map(|kind| crate::ai::upscale_selection::UpscaleRequest::Model(kind.into()))
                     .unwrap_or(crate::ai::upscale_selection::UpscaleRequest::Auto)
             } else {
                 crate::ai::upscale_selection::UpscaleRequest::None
@@ -60993,7 +61000,10 @@ impl App {
                 ));
             }
             crate::ai::upscale_selection::UpscaleRequest::Model(kind) => {
-                labels.push(kind.display_label().to_string());
+                labels.push(self.upscale_selection.current_snapshot().map_or_else(
+                    || kind.display_label().to_owned(),
+                    |snapshot| snapshot.model_label(kind),
+                ));
             }
             crate::ai::upscale_selection::UpscaleRequest::Auto => labels.push(
                 self.ai_classify_cache
@@ -87377,6 +87387,29 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_user_model_selection_copies_a_dynamic_saved_key() {
+        let mut app = crate::app::setup_app_for_test();
+        let idx = app.items.len();
+        app.items
+            .push(GridItem::Image(PathBuf::from("c:/test/user-upscale.jpg")));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.fullscreen_idx = Some(idx);
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        let expected = crate::ai::model_catalog::UpscaleModelRef::User(
+            crate::ai::model_catalog::UserModelId([0x73; 16]),
+        )
+        .as_saved();
+        {
+            let model_key = expected.clone();
+            app.apply_fullscreen_ai_model_selection(idx, Some(&model_key), "持ち込み", "U");
+        }
+        assert_eq!(
+            app.effective_params(idx).upscale_model.as_deref(),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
     fn continuous_reading_adjustment_selection_methods_update_effective_params() {
         let mut app = crate::app::setup_app_for_test();
         let idx = app.items.len();
@@ -102047,7 +102080,7 @@ mod tests {
         let info = AiResultInfo {
             ai_colorize_skipped: false,
             upscale_size_limited: false,
-            upscale_model: Some(model),
+            upscale_model: Some(model.into()),
             manga_unavailable: None,
             ..Default::default()
         };
@@ -102088,7 +102121,7 @@ mod tests {
         entry.ai_applied.as_mut().unwrap().info = AiResultInfo {
             ai_colorize_skipped: false,
             upscale_size_limited: false,
-            upscale_model: Some(base),
+            upscale_model: Some(base.into()),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
             ..Default::default()
         };
@@ -102153,7 +102186,7 @@ mod tests {
                     upscale: model.is_some(),
                     info: crate::ai::upscale_selection::AiResultInfo {
                         selection_slot: Some(1),
-                        upscale_model: model,
+                        upscale_model: model.map(Into::into),
                         upscale_unselected: model.is_none().then_some(UnselectedReason::NoUpscale),
                         ..Default::default()
                     },

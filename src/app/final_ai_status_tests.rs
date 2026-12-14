@@ -67,6 +67,234 @@ fn ai_entry() -> FinalAiEntry {
     }
 }
 
+#[test]
+fn user_registry_loading_app_defers_user_keys_without_stalling_builtin_requests() {
+    use crate::ai::model_catalog::{UpscaleModelRef, UserModelId};
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let user = UpscaleModelRef::User(UserModelId([1; 16])).as_saved();
+    app.upscale_selection.begin_user_loading();
+    app.settings.global_preset.upscale_model = Some(user.clone());
+    assert!(app.upscale_selection_pending(0, app.effective_params(0)));
+    assert!(
+        app.final_ai_key_for_pixels(
+            app.current_edit_result_key(0),
+            [4, 6],
+            app.effective_params(0)
+        )
+        .is_none()
+    );
+    assert_eq!(app.final_ai_job_state(0), FinalAiJobState::Waiting);
+    for builtin in ["realesr_general_v3", "realesrgan_x4plus"] {
+        app.settings.global_preset.upscale_model = Some(builtin.into());
+        assert!(!app.upscale_selection_pending(0, app.effective_params(0)));
+        assert!(
+            app.final_ai_key_for_pixels(
+                app.current_edit_result_key(0),
+                [4, 6],
+                app.effective_params(0)
+            )
+            .is_some()
+        );
+    }
+    app.settings.global_preset.upscale_model = Some(user);
+    app.accept_user_registry_update(
+        Arc::new(crate::ai::user_upscale_registry::snapshot_for_test(
+            "Ready model",
+        )),
+        vec![],
+    );
+    assert!(!app.upscale_selection_pending(0, app.effective_params(0)));
+    assert!(
+        app.final_ai_key_for_pixels(
+            app.current_edit_result_key(0),
+            [4, 6],
+            app.effective_params(0)
+        )
+        .is_some()
+    );
+    assert_eq!(app.final_ai_job_state(0), FinalAiJobState::Waiting);
+    assert!(app.final_ai_pending.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn user_registry_handler_preserves_add_rename_and_invalidates_deleted_results_in_all_contexts() {
+    use crate::ai::model_catalog::{UpscaleModelRef, UserModelId};
+    use crate::ai::user_upscale_registry::{RegistryEvent, snapshot_for_test};
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let model = UpscaleModelRef::User(UserModelId([1; 16]));
+    app.settings.global_preset.upscale_model = Some(model.as_saved());
+    app.settings.retained_final_ai_cache_max_entries = 8;
+    app.settings.retained_final_ai_cache_max_mib = 8;
+    app.accept_user_registry_update(Arc::new(snapshot_for_test("Original")), vec![]);
+
+    fn seed(
+        owner: &mut App,
+        ctx: &egui::Context,
+        model: UpscaleModelRef,
+    ) -> (
+        FinalAiKey,
+        FinalCompositeKey,
+        Arc<AtomicBool>,
+        Arc<egui::ColorImage>,
+        u64,
+    ) {
+        let key = ai_key(owner);
+        let mut result = ai_entry();
+        result.info.upscale_model = Some(model);
+        let pixels = result.pixels.clone();
+        owner.final_ai_cache.insert(key, result);
+        assert!(owner.insert_retained_final_ai(0, key, [4, 6], pixels.clone()));
+        let mut request = pending();
+        request.retained_key = owner.retained_final_ai_key_for(0, key, [4, 6]);
+        request.retained_epoch = owner.retained_final_ai_epoch;
+        let cancel = request.cancel.clone();
+        owner.final_ai_pending.insert(key, request);
+        let composite_key = owner.final_composite_key_for_pixels(
+            owner.current_edit_result_key(0),
+            [4, 6],
+            owner.effective_params(0),
+        );
+        let texture = ctx.load_texture(
+            "user-registry-final",
+            (*pixels).clone(),
+            DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        let mut composite = FinalCompositeEntry::raster(
+            None,
+            [4, 6],
+            pixels.clone(),
+            texture,
+            DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            true,
+        );
+        composite.ai_applied = Some(FinalAiStages {
+            denoise: false,
+            upscale: true,
+            info: crate::ai::upscale_selection::AiResultInfo {
+                upscale_model: Some(model),
+                ..Default::default()
+            },
+        });
+        owner.final_composite_cache.insert(composite_key, composite);
+        assert!(owner.current_final_composite_is_complete(0));
+        (
+            key,
+            composite_key,
+            cancel,
+            pixels,
+            owner.retained_final_ai_epoch,
+        )
+    }
+    let main = seed(&mut app, &ctx, model);
+    let sibling = app.build_window_context_for_test(1073, |owner| {
+        owner.items = vec![GridItem::Image(PathBuf::from("C:/hud/user-sibling.png"))];
+        owner.thumbnails = vec![ThumbnailState::Pending];
+        owner.visible_indices = vec![0];
+        let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+        let tex = ctx.load_texture(
+            "user-registry-sibling",
+            (*pixels).clone(),
+            DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        owner.fs_cache.insert(
+            0,
+            FsCacheEntry::Static {
+                pdf_rerender_failures: Vec::new(),
+                pdf_metadata: None,
+                tex,
+                pixels,
+                source_dims: Some([4, 6]),
+                load_seq: 0,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+    });
+    let other = app
+        .with_viewer_context(sibling, |owner| seed(owner, &ctx, model))
+        .unwrap();
+    for revision in [2, 3] {
+        let mut snapshot = snapshot_for_test(if revision == 2 { "Original" } else { "Renamed" });
+        snapshot.revision = revision;
+        let mut added = snapshot.items[0].clone();
+        added.id = UserModelId([2; 16]);
+        snapshot.items.push(added);
+        app.accept_user_registry_update(
+            Arc::new(snapshot),
+            vec![RegistryEvent::Published { deleted: None }],
+        );
+        assert_eq!(ai_key(&app), main.0);
+        assert!(Arc::ptr_eq(&app.final_ai_cache[&main.0].pixels, &main.3));
+        assert!(app.current_final_composite_is_complete(0));
+        assert!(Arc::ptr_eq(&app.final_ai_pending[&main.0].cancel, &main.2));
+        assert!(!main.2.load(Ordering::Acquire));
+        app.with_viewer_context(sibling, |owner| {
+            assert_eq!(ai_key(owner), other.0);
+            assert!(Arc::ptr_eq(
+                &owner.final_ai_cache[&other.0].pixels,
+                &other.3
+            ));
+            assert!(owner.current_final_composite_is_complete(0));
+            assert!(Arc::ptr_eq(
+                &owner.final_ai_pending[&other.0].cancel,
+                &other.2
+            ));
+            assert!(!other.2.load(Ordering::Acquire));
+        })
+        .unwrap();
+    }
+    let mut deleted = snapshot_for_test("Deleted");
+    deleted.revision = 4;
+    deleted.items.clear();
+    app.accept_user_registry_update(
+        Arc::new(deleted),
+        vec![RegistryEvent::Published {
+            deleted: Some(UserModelId([1; 16])),
+        }],
+    );
+    fn reject_late(
+        owner: &mut App,
+        ctx: &egui::Context,
+        old: &(
+            FinalAiKey,
+            FinalCompositeKey,
+            Arc<AtomicBool>,
+            Arc<egui::ColorImage>,
+            u64,
+        ),
+    ) {
+        assert!(old.2.load(Ordering::Acquire));
+        assert!(!owner.current_final_composite_is_complete(0));
+        assert!(!owner.is_idx_final_ai_done_or_skipped(0));
+        assert!(!owner.final_ai_cache.contains_key(&old.0));
+        assert!(!owner.final_composite_cache.contains_key(&old.1));
+        assert!(!owner.final_ai_pending.contains_key(&old.0));
+        assert!(!owner.has_retained_final_ai(0, old.0, [4, 6]));
+        owner.final_ai_result_backlog.push(FinalAiResult::Ready {
+            sana_input: None,
+            diagnostic: None,
+            job_id: 1,
+            key: old.0,
+            canonical_dims: None,
+            retained_key: None,
+            retained_epoch: old.4,
+            source_size: [4, 6],
+            image: (*old.3).clone(),
+            used_upscale: true,
+            info: Default::default(),
+        });
+        owner.poll_final_ai(ctx);
+        assert!(!owner.final_ai_cache.contains_key(&old.0));
+        assert!(!owner.current_final_composite_is_complete(0));
+        assert!(!owner.is_idx_final_ai_done_or_skipped(0));
+    }
+    reject_late(&mut app, &ctx, &main);
+    app.with_viewer_context(sibling, |owner| reject_late(owner, &ctx, &other))
+        .unwrap();
+}
+
 fn assert_job(app: &App, expected: FinalAiJobState, done: bool) {
     assert_eq!(app.final_ai_job_state(0), expected);
     assert_eq!(app.is_idx_final_ai_done_or_skipped(0), done);
@@ -659,7 +887,7 @@ fn mangajanai_pdf_retained_restores_exact_result_info_and_actual_raster_size() {
     let info = AiResultInfo {
         ai_colorize_skipped: false,
         upscale_size_limited: false,
-        upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
+        upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3.into()),
         manga_unavailable: Some(MangaUnavailable::NotInstalled),
         ..Default::default()
     };

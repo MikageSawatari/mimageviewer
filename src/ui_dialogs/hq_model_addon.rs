@@ -90,27 +90,23 @@ impl App {
         &self,
         request: UpscaleRequest,
     ) -> Option<&'static str> {
-        let crate::ai::upscale_slots::UpscaleSelectionAdmission::Ready(snapshot) =
-            self.upscale_selection.capture()
-        else {
-            return None;
-        };
+        let snapshot = self.upscale_selection.current_snapshot()?;
         // Guidance covers every reference, without evaluating size/category rules.
-        let candidates: Vec<&str> = match request {
-            UpscaleRequest::Model(kind) => vec![kind.as_str()],
+        let candidates: Vec<String> = match request {
+            UpscaleRequest::Model(kind) => vec![kind.as_saved()],
             UpscaleRequest::SelectSlot(number) => snapshot
                 .slot(number)?
                 .rule
                 .candidates()
                 .into_iter()
-                .filter_map(|candidate| candidate.as_deref())
+                .filter_map(|candidate| candidate.clone())
                 .collect(),
             _ => return None,
         };
         let mode = self.settings.ai_feature_mode;
         if let Some(guidance) = candidates
             .iter()
-            .find_map(|id| crate::adjustment::upscale_model_mode_guidance(mode, Some(*id)))
+            .find_map(|id| crate::adjustment::upscale_model_mode_guidance(mode, Some(id)))
         {
             return Some(guidance);
         }
@@ -398,7 +394,7 @@ mod tests {
                 for mode in [AiFeatureMode::HighQuality, AiFeatureMode::Light] {
                     app.settings.ai_feature_mode = mode;
                     let direct = app.upscale_model_selection_guidance(UpscaleRequest::Model(
-                        crate::ai::ModelKind::UpscaleNomosUni2x,
+                        crate::ai::ModelKind::UpscaleNomosUni2x.into(),
                     ));
                     let expected = match mode {
                         AiFeatureMode::HighQuality if !downloaded => {
@@ -493,7 +489,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .evaluate_model("nomosuni_2x", AiFeatureMode::HighQuality),
-            Ok(crate::ai::ModelKind::UpscaleNomosUni2x)
+            Ok(crate::ai::ModelKind::UpscaleNomosUni2x.into())
         );
         assert_eq!(app.settings.ai_feature_mode, AiFeatureMode::HighQuality);
     }
@@ -509,7 +505,7 @@ mod tests {
                     source: Source::Downloaded,
                     root: "unused".into(),
                 }),
-                Ok(crate::ai::ModelKind::UpscaleNomosUni2x),
+                Ok(crate::ai::ModelKind::UpscaleNomosUni2x.into()),
             ),
             (
                 StartupCheck::Available(hq::InstalledModels {

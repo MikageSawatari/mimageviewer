@@ -35,17 +35,31 @@ pub fn draw_base_models(
     mode: AiFeatureMode,
     slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
 ) -> bool {
+    draw_base_models_with_users(ui, params, mode, slots, &[])
+}
+
+pub fn draw_base_models_with_users(
+    ui: &mut egui::Ui,
+    params: &mut crate::adjustment::AdjustParams,
+    mode: AiFeatureMode,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    users: &[(String, String, bool)],
+) -> bool {
     let mut changed = false;
     let blocked = match params.upscale_request() {
         UpscaleRequest::None | UpscaleRequest::Unknown(_) => false,
         UpscaleRequest::Auto | UpscaleRequest::SelectSlot(_) => mode == AiFeatureMode::Disabled,
-        UpscaleRequest::Model(kind) => !mode.allows_upscale_model(kind),
+        UpscaleRequest::Model(kind) => !kind.allows_upscale(mode),
     };
     if blocked {
         ui.label(
             egui::RichText::new(format!(
                 "（現在の選択「{}」は {} モードでは実行されません）",
-                crate::adjustment::upscale_selection_label(params.upscale_model.as_deref(), slots),
+                crate::adjustment::upscale_selection_label_with_users(
+                    params.upscale_model.as_deref(),
+                    slots,
+                    users
+                ),
                 mode.label()
             ))
             .size(11.0)
@@ -53,7 +67,8 @@ pub fn draw_base_models(
             .italics(),
         );
     }
-    for (label, value) in crate::adjustment::upscale_menu_items_for_selection(mode, slots) {
+    for (label, value) in crate::adjustment::upscale_menu_items_with_users(mode, slots, users) {
+        let value = value.as_deref();
         let guidance = crate::adjustment::upscale_model_mode_guidance(mode, value);
         let response = ui.radio(
             params.upscale_model.as_deref() == value,
@@ -67,6 +82,11 @@ pub fn draw_base_models(
             crate::ai::model_footprint::tooltip(
                 response,
                 crate::ai::model_footprint::model_tooltip(kind),
+            )
+        } else if value.is_some_and(|key| key.starts_with("user:")) {
+            crate::ai::model_footprint::tooltip(
+                response,
+                crate::ai::model_footprint::user_model_tooltip(),
             )
         } else {
             response
@@ -91,6 +111,30 @@ pub fn draw_controls(
     dragging: &mut bool,
     mode: AiFeatureMode,
     result: Option<AiResultInfo>,
+) -> Option<Option<MangaOverlay>> {
+    draw_controls_with_users(
+        ui,
+        value,
+        tolerance,
+        levels_strength,
+        changed,
+        dragging,
+        mode,
+        result,
+        &[],
+    )
+}
+
+pub fn draw_controls_with_users(
+    ui: &mut egui::Ui,
+    value: Option<MangaOverlay>,
+    tolerance: &mut u8,
+    levels_strength: &mut u8,
+    changed: &mut bool,
+    dragging: &mut bool,
+    mode: AiFeatureMode,
+    result: Option<AiResultInfo>,
+    users: &[(String, String, bool)],
 ) -> Option<Option<MangaOverlay>> {
     let mut request = None;
     ui.add_space(8.0);
@@ -167,21 +211,34 @@ pub fn draw_controls(
         );
     }
     if let Some(info) = result {
-        draw_result(ui, info);
+        draw_result_with_users(ui, info, users);
     }
     request
 }
 
 pub fn draw_result(ui: &mut egui::Ui, info: AiResultInfo) {
+    draw_result_with_users(ui, info, &[]);
+}
+
+fn draw_result_with_users(ui: &mut egui::Ui, info: AiResultInfo, users: &[(String, String, bool)]) {
+    let model_label = |model: crate::ai::model_catalog::UpscaleModelRef| {
+        users
+            .iter()
+            .find(|(id, _, _)| *id == model.as_saved())
+            .map_or_else(
+                || model.display_label().to_owned(),
+                |(_, name, _)| name.clone(),
+            )
+    };
     if let Some(number) = info.selection_slot {
         ui.label(format!(
             "選択 {number} → {}",
             info.upscale_model
-                .map_or("拡大しない", |kind| kind.display_label())
+                .map_or_else(|| "拡大しない".to_owned(), model_label)
         ));
     }
     if let Some(model) = info.upscale_model {
-        ui.label(format!("実際のモデル: {}", model.display_label()));
+        ui.label(format!("実際のモデル: {}", model_label(model)));
     }
     if let Some(note) = info.note() {
         ui.label(egui::RichText::new(note).color(ui.visuals().warn_fg_color));

@@ -43,6 +43,18 @@ const fn exempt(
 // address field. Their separate adapters exercise its callers through App frames.
 const INPUT_TESTS: &[Entry] = &[
     tested(
+        "src/ui_dialogs/user_upscale_models.rs",
+        "add_singleline(ui, name,",
+        1,
+        "typing_user_upscale_name_ime",
+    ),
+    tested(
+        "src/ui_dialogs/user_upscale_models.rs",
+        "add_singleline(ui, memo,",
+        1,
+        "typing_user_upscale_memo_ime",
+    ),
+    tested(
         "src/ui_dialogs/image_combine.rs",
         "show_singleline(ui, text,",
         1,
