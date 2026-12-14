@@ -10,7 +10,7 @@ backlog §1.1070 の記録。v6.1 の公開前の依存物の確認 (`check-depe
 
 | 依存物 | 更新前 | 更新後 |
 | --- | --- | --- |
-| Rust | 1.100.0 | 1.100.1 (`rust-toolchain.toml`、2026-11-25 の stable) |
+| Rust | 1.100.0 | 1.100.1 (`rust-toolchain.toml`、2026-11-27 公開の stable) |
 | PDFium | `chromium/8179`, `160.0.8179.0` | `chromium/8206`, `161.0.8206.0` (2026-12-09 公開) |
 | 通常 crate | master `eaed35ede` の Cargo.lock | `cargo update` の範囲で 60 件を上げ、3 件を加えた (下記) |
 
@@ -23,7 +23,8 @@ backlog §1.1070 の記録。v6.1 の公開前の依存物の確認 (`check-depe
 `rust-toolchain.toml` の `channel` を `1.100.1` にした。components (rustfmt・clippy) と profile (minimal) は変えない。
 rustc `1.100.1 (20ddd0171 2026-11-25)`、cargo `1.100.1 (3acc79c0c 2026-11-05)`。
 
-- 1.100.1 は 1.100.0 の patch release。
+- 1.100.1 は 1.100.0 の patch release (2026-11-27 公開)。同梱のリリースノートの修正は、既存の `Iterator` 実装を型推論が認識できない退行への対応。
+  mIV がその退行を踏んでいたか、生成コード・性能に差があるかは下の 9.5 の照合で見る。
 - **リリース手順 9.5 (bench 回帰チェックと製品本体の生成コードの照合) が要る**: toolchain を上げたため。結果は下の「検証」。
 - Susie の 32bit worker (`i686-pc-windows-msvc`): 1.100.0 と同じく i686 の target は入れていない。リリースでは今までどおり
   vendor の exe を使う (ソースが変わっていないことを確かめる、release-verification-records の v5.11.0 以降と同じ扱い)。
@@ -113,8 +114,8 @@ zune-core 0.5.3 → 0.5.4。
 
 - itertools 0.16.0: `pdfium-render` 0.8.37 (版は同じ) が 0.15.0 から付け替えた。0.15.0 はほかの crate が使い続ける。
 - windows-sys 0.101.0 と windows-link 0.101.0: `async-signal`・`dirs-sys`・`os_pipe`・`polling` が windows-sys 0.61.2 から付け替えた。
-  0.61.2 はほかの crate が使い続ける。この 4 つは Linux の accesskit・rfd (zbus) の経路からだけ使われ、
-  `cargo tree --target x86_64-pc-windows-msvc` には出ない (Windows 向けにはビルドされない)。
+  0.61.2 はほかの crate が使い続ける。この 4 つは Linux / Unix 向けの依存 (accesskit・rfd の zbus、`tray-icon` → `dirs`、
+  `arboard` → `wl-clipboard-rs` など) からだけ使われ、`cargo tree --target x86_64-pc-windows-msvc` には出ない (Windows 向けにはビルドされない)。
 
 そのほかの依存の付け替え: ahash・const-random-macro・jobserver・sevenz-rust2・tempfile・uuid が getrandom 0.4.4 に、
 fontconfig-parser が roxmltree 0.21.3 に、tracing-attributes が syn 3 に。simd_cesu8 が rustc_version を、tracing-core が once_cell を使わなくなった。
@@ -125,6 +126,13 @@ fontconfig-parser が roxmltree 0.21.3 に、tracing-attributes が syn 3 に。
 - `turbojpeg` 1.5 → 1.6: JPEG の復号。
 - `pxfm` 0.1 → 0.2: `moxcms` (`image` の色管理) の数学関数。
 - `accesskit_ios` 0.2 → 0.3、`r-efi` 6 → 7: iOS・UEFI 向けで Windows ではビルドされない。
+- `rustls` 0.23.49: ring の既定の鍵交換の順が X25519 優先から SECP384R1 優先に変わった (`src/crypto/ring/mod.rs` の `ALL_KX_GROUPS`、3 つの組は同じ)。mIV の `ureq` (rustls-tls) は
+  ring の既定の provider を使う (`ureq` 2.12.1 `src/rtls.rs`) ので、mIV の HTTPS (モデル・追加物の取得など) のハンドシェイクにも効く。
+  対応する鍵交換の一覧は変わらず順だけなので、接続できなくなる変更ではない見込み (TLS 1.3 ではサーバが合わなければ選び直しを求める)。
+  実際の接続と速さへの影響は未確認。
+- `chrono` 0.4.46: crate の説明に保守終了の告知 (jiff・time への移行を勧め、RUSTSEC-2026-0543 を挙げる) が入った。
+  mIV は chrono を直接使っておらず、`delharc` (LZH) と `pdfium-render` の依存として入る。advisory の中身は未確認で、
+  上流の crate が移行するまでは mIV 側で外せない。
 
 `ort` (ONNX Runtime) は対象に入っていない (`2.0.0-rc.15`・`api-24` のまま)。manifest の版の制約を超える更新
 (`cargo update --verbose` の「behind latest」46 件) は今回の範囲外 (§1.903 の記録と同じ扱い)。
