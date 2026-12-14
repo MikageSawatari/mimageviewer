@@ -44,7 +44,7 @@ const fn exempt(
 const INPUT_TESTS: &[Entry] = &[
     tested(
         "src/ui_dialogs/user_upscale_models.rs",
-        "add_singleline(ui, name,",
+        "show_singleline(ui, name,",
         1,
         "typing_user_upscale_name_ime",
     ),

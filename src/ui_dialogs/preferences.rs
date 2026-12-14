@@ -4201,7 +4201,7 @@ impl App {
             .as_mut()
             .and_then(|state| state.user_models.action.take())
         {
-            self.apply_user_model_management(action);
+            self.apply_user_model_management(ctx, action);
             open = true;
             apply = false;
             cancel = false;

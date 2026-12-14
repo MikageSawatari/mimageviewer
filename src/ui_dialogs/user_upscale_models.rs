@@ -4,6 +4,7 @@ use crate::ai::user_upscale_registry::{
     RegistryEvent, RegistryOperation, RegistryPhase, UserRegistrySnapshot, UserUpscaleRegistry,
 };
 use crate::app::App;
+use crate::ime_focus::TextInputDialogState;
 use eframe::egui;
 use std::sync::Arc;
 
@@ -28,8 +29,9 @@ pub(crate) struct ModelManagementView {
 
 #[derive(Clone, Copy)]
 enum Dialog {
-    Add,
-    Rename(UserModelId),
+    // The name field is closed while inspecting, then opens at Review admission.
+    Add(TextInputDialogState),
+    Rename(UserModelId, TextInputDialogState),
     Delete(UserModelId),
 }
 
@@ -46,14 +48,48 @@ pub(crate) struct UserUpscaleUi {
 
 impl App {
     #[cfg(all(test, windows))]
-    pub(crate) fn prepare_user_model_typing_for_test(&mut self) {
-        let snapshot = crate::ai::user_upscale_registry::snapshot_for_test("既存モデル");
-        let id = snapshot.items[0].id;
-        self.user_upscale.registry = Some(UserUpscaleRegistry::for_typing_test(snapshot));
-        self.user_upscale.dialog = Some(Dialog::Rename(id));
+    pub(crate) fn prepare_user_model_typing_for_test(&mut self, ctx: &egui::Context) {
+        self.prepare_user_model_name_open_for_test(ctx, false);
         self.user_upscale.name.clear();
         self.user_upscale.memo.clear();
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn prepare_user_model_name_open_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        registration: bool,
+    ) {
+        let mut snapshot = crate::ai::user_upscale_registry::snapshot_for_test("既存モデル");
+        let id = snapshot.items[0].id;
+        if registration {
+            snapshot.operation = RegistryOperation::Inspecting;
+        }
+        self.user_upscale.registry = Some(UserUpscaleRegistry::for_typing_test(snapshot));
+        self.apply_user_model_management(
+            ctx,
+            if registration {
+                ManagementAction::Add
+            } else {
+                ManagementAction::Rename(id)
+            },
+        );
         self.open_preferences_page(super::preferences::PreferencesPage::AiBackend);
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn finish_user_model_inspection_for_test(&mut self) {
+        let mut snapshot = crate::ai::user_upscale_registry::snapshot_for_test("検査済みモデル");
+        let model = &snapshot.items[0];
+        snapshot.operation =
+            RegistryOperation::Review(crate::ai::user_upscale_registry::InspectedModel {
+                id: model.id,
+                default_name: model.name.clone(),
+                sha256: "0".repeat(64),
+                size: model.file_identity.size,
+                tensors: model.tensors,
+            });
+        self.user_upscale.registry = Some(UserUpscaleRegistry::for_typing_test(snapshot));
     }
 
     #[cfg(all(test, windows))]
@@ -66,6 +102,14 @@ impl App {
                 snapshot.revision == 1 && matches!(snapshot.operation, RegistryOperation::Idle)
             }),
         )
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn user_model_name_open_state_for_test(&self) -> Option<TextInputDialogState> {
+        match self.user_upscale.dialog {
+            Some(Dialog::Add(state) | Dialog::Rename(_, state)) => Some(state),
+            _ => None,
+        }
     }
 
     pub(crate) fn user_upscale_modal_open(&self) -> bool {
@@ -144,6 +188,9 @@ impl App {
             self.user_upscale.review_id = Some(model.id);
             self.user_upscale.name = model.default_name.clone();
             self.user_upscale.memo.clear();
+            if let Some(Dialog::Add(name_dialog)) = self.user_upscale.dialog.as_mut() {
+                name_dialog.open();
+            }
         }
         if let Some(state) = self.pref_state.as_mut() {
             if state
@@ -157,14 +204,18 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_user_model_management(&mut self, action: ManagementAction) {
+    pub(crate) fn apply_user_model_management(
+        &mut self,
+        ctx: &egui::Context,
+        action: ManagementAction,
+    ) {
         self.user_upscale.error = None;
         self.user_upscale.review_id = None;
         match action {
             ManagementAction::Add => {
                 self.user_upscale.name.clear();
                 self.user_upscale.memo.clear();
-                self.user_upscale.dialog = Some(Dialog::Add);
+                self.open_user_model_dialog(ctx, Dialog::Add(TextInputDialogState::Closed));
             }
             ManagementAction::Rename(id) => {
                 if let Some(model) = self.user_upscale.registry.as_ref().and_then(|registry| {
@@ -177,10 +228,13 @@ impl App {
                 }) {
                     self.user_upscale.name = model.name;
                     self.user_upscale.memo = model.memo;
-                    self.user_upscale.dialog = Some(Dialog::Rename(id));
+                    self.open_user_model_dialog(
+                        ctx,
+                        Dialog::Rename(id, TextInputDialogState::AwaitingFocus),
+                    );
                 }
             }
-            ManagementAction::Delete(id) => self.user_upscale.dialog = Some(Dialog::Delete(id)),
+            ManagementAction::Delete(id) => self.open_user_model_dialog(ctx, Dialog::Delete(id)),
             ManagementAction::OpenFolder => {
                 let path = crate::data_dir::get().join("models").join("user-upscale");
                 std::thread::spawn(move || {
@@ -193,8 +247,19 @@ impl App {
         }
     }
 
+    fn open_user_model_dialog(&mut self, ctx: &egui::Context, dialog: Dialog) {
+        // The modal owns subsequent input. Do not let its parent's activation
+        // focus consume the child's one-shot initial name selection.
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        self.user_upscale.dialog = Some(dialog);
+    }
+
     pub(crate) fn show_user_upscale_models(&mut self, ctx: &egui::Context) {
-        let Some(dialog) = self.user_upscale.dialog else {
+        let Some(dialog) = self.user_upscale.dialog.as_mut() else {
             return;
         };
         let Some(registry) = self.user_upscale.registry.as_ref() else {
@@ -209,6 +274,7 @@ impl App {
             &mut self.user_upscale.memo,
             self.user_upscale.error.as_deref(),
         );
+        let dialog = *dialog;
         let result = match action {
             DialogAction::Pick => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -221,11 +287,11 @@ impl App {
                 }
             }
             DialogAction::Save => match dialog {
-                Dialog::Add => registry.register(
+                Dialog::Add(_) => registry.register(
                     self.user_upscale.name.clone(),
                     self.user_upscale.memo.clone(),
                 ),
-                Dialog::Rename(id) => registry.rename(
+                Dialog::Rename(id, _) => registry.rename(
                     id,
                     self.user_upscale.name.clone(),
                     self.user_upscale.memo.clone(),
@@ -273,13 +339,13 @@ pub(crate) fn draw_management(ui: &mut egui::Ui, view: &mut ModelManagementView)
         {
             view.action = Some(ManagementAction::Add);
         }
-        if ui
-            .add_enabled(
-                editable && view.selected.is_some(),
-                egui::Button::new("名前を変える"),
-            )
-            .clicked()
-        {
+        let rename = ui.add_enabled(
+            editable && view.selected.is_some(),
+            egui::Button::new("名前を変える"),
+        );
+        #[cfg(test)]
+        crate::ime_focus::typing_probe::target("user-upscale-rename", &rename);
+        if rename.clicked() {
             view.action = view.selected.map(ManagementAction::Rename);
         }
         if ui
@@ -360,13 +426,42 @@ enum DialogAction {
     Cancel,
 }
 
-fn draw_metadata_fields(ui: &mut egui::Ui, name: &mut String, memo: &mut String) {
+fn draw_metadata_fields(
+    ui: &mut egui::Ui,
+    name: &mut String,
+    memo: &mut String,
+    name_dialog: &mut TextInputDialogState,
+) {
     let label = ui.label("名前 (1〜64 文字):");
-    crate::ime_focus::add_singleline(ui, name, None, |edit| {
+    let mut output = crate::ime_focus::show_singleline(ui, name, None, |edit| {
         edit.id(egui::Id::unique("user-upscale-name"))
             .desired_width(f32::INFINITY)
-    })
-    .labelled_by(label.id);
+    });
+    output.response.response = output.response.response.labelled_by(label.id);
+    // A new Window first measures its contents in an invisible, disabled UI.
+    // Keep AwaitingFocus until the first interactive draw instead of consuming
+    // the one-shot request on a field that cannot own focus yet.
+    let interactive = !ui.is_sizing_pass() && ui.is_visible() && output.response.enabled();
+    let focused = ui.memory(|memory| memory.focused());
+    // Another focused widget in this modal is the user's choice, including a
+    // button focused while inspection was running. Parent focus never consumes
+    // the request. Releasing child focus later must not select the name.
+    if interactive
+        && *name_dialog == TextInputDialogState::AwaitingFocus
+        && focused.is_some_and(|id| {
+            id != output.response.id
+                && ui
+                    .ctx()
+                    .read_response(id)
+                    .is_some_and(|response| response.layer_id == ui.layer_id())
+        })
+    {
+        *name_dialog = TextInputDialogState::Open;
+    }
+    let can_focus = interactive
+        && ui.ctx().input(|input| input.focused)
+        && (output.response.has_focus() || focused.is_none());
+    crate::ime_focus::select_all_on_dialog_open(&mut output, name_dialog, can_focus);
     let label = ui.label("出典・ライセンスのメモ (任意、1,000 文字まで):");
     crate::ime_focus::add_singleline(ui, memo, None, |edit| {
         edit.id(egui::Id::unique("user-upscale-memo"))
@@ -377,7 +472,7 @@ fn draw_metadata_fields(ui: &mut egui::Ui, name: &mut String, memo: &mut String)
 
 fn draw_dialog(
     ctx: &egui::Context,
-    dialog: Dialog,
+    dialog: &mut Dialog,
     snapshot: &UserRegistrySnapshot,
     name: &mut String,
     memo: &mut String,
@@ -392,7 +487,7 @@ fn draw_dialog(
     let saving = matches!(snapshot.operation, RegistryOperation::Saving);
     let review = matches!(snapshot.operation, RegistryOperation::Review(_));
     let screen = ctx.content_rect().shrink(12.0);
-    egui::Window::new(match dialog { Dialog::Add => "モデルを追加", Dialog::Rename(_) => "モデルの名前を変える", Dialog::Delete(_) => "モデルを削除" })
+    egui::Window::new(match dialog { Dialog::Add(_) => "モデルを追加", Dialog::Rename(..) => "モデルの名前を変える", Dialog::Delete(_) => "モデルを削除" })
         .id(egui::Id::unique("user-upscale-dialog")).order(egui::Order::Foreground)
         .open(&mut open).collapsible(false).resizable(true)
         .default_pos(screen.min).default_size(egui::vec2(520.0, 420.0).min(screen.size()))
@@ -402,8 +497,8 @@ fn draw_dialog(
             ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
             egui::ScrollArea::vertical().auto_shrink([false, false])
                 .max_height((ui.available_height() - footer).max(20.0)).show(ui, |ui| {
-                match dialog {
-                    Dialog::Add => {
+                match &*dialog {
+                    Dialog::Add(_) => {
                         ui.label(TRUST); ui.label(FORMAT);
                         ui.label("色や明るさがおかしいモデル、固有の余白処理が必要なモデルには対応しません。追加したモデルは端末内に写して使い、再配布しません。");
                         if !busy && !review && ui.button("ONNX ファイルを選ぶ…").clicked() { action = DialogAction::Pick; }
@@ -415,19 +510,25 @@ fn draw_dialog(
                         ui.label("このモデルを選んでいるページ・標準・選択の型の枠では拡大しなくなり、理由が表示されます。");
                         ui.label("削除しても次の起動まで容量は空きません。同じファイルを追加し直しても、以前の選択には戻りません。");
                     }
-                    Dialog::Rename(_) => {}
+                    Dialog::Rename(..) => {}
                 }
-                if !busy && (review || matches!(dialog, Dialog::Rename(_))) {
-                    draw_metadata_fields(ui, name, memo);
+                if !busy && (review || matches!(dialog, Dialog::Rename(..))) {
+                    match dialog {
+                        Dialog::Add(name_dialog) | Dialog::Rename(_, name_dialog) => draw_metadata_fields(ui, name, memo, name_dialog),
+                        Dialog::Delete(_) => {}
+                    }
                 }
                 if busy { ui.spinner(); ui.label(if saving { "保存中…" } else { "検査中… (取消後は処理の終了を待つ場合があります)" }); }
                 if let Some(error) = error { ui.colored_label(ui.visuals().error_fg_color, error); }
             });
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                let can_save = !busy && (review || !matches!(dialog, Dialog::Add));
-                if ui.add_enabled(can_save, egui::Button::new(match dialog { Dialog::Add => "登録", Dialog::Rename(_) => "保存", Dialog::Delete(_) => "削除する" })).clicked() { action = DialogAction::Save; }
-                if ui.add_enabled(!saving, egui::Button::new("キャンセル")).clicked() { action = DialogAction::Cancel; }
+                let can_save = !busy && (review || !matches!(dialog, Dialog::Add(_)));
+                if ui.add_enabled(can_save, egui::Button::new(match dialog { Dialog::Add(_) => "登録", Dialog::Rename(..) => "保存", Dialog::Delete(_) => "削除する" })).clicked() { action = DialogAction::Save; }
+                let cancel = ui.add_enabled(!saving, egui::Button::new("キャンセル"));
+                #[cfg(test)]
+                crate::ime_focus::typing_probe::target("user-upscale-cancel", &cancel);
+                if cancel.clicked() { action = DialogAction::Cancel; }
             });
         });
     if !open && !saving {
@@ -459,6 +560,7 @@ mod tests {
     fn user_upscale_registration_small_viewport_keeps_footer_clickable() {
         for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
             let snapshot = review();
+            let mut dialog = Dialog::Add(TextInputDialogState::AwaitingFocus);
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(size)
@@ -467,7 +569,7 @@ mod tests {
                         state.2 |= matches!(
                             draw_dialog(
                                 ui.ctx(),
-                                Dialog::Add,
+                                &mut dialog,
                                 &snapshot,
                                 &mut state.0,
                                 &mut state.1,
@@ -532,6 +634,7 @@ mod tests {
             };
             let mut model_name = "写真用モデル".to_owned();
             let mut memo = "作者とライセンスを確認しました".to_owned();
+            let mut dialog = Dialog::Add(TextInputDialogState::AwaitingFocus);
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(546.5, 307.0))
@@ -540,7 +643,7 @@ mod tests {
                     if registration {
                         let _ = draw_dialog(
                             ui.ctx(),
-                            Dialog::Add,
+                            &mut dialog,
                             &registry,
                             &mut model_name,
                             &mut memo,
