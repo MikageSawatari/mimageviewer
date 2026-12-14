@@ -744,9 +744,10 @@ class PerfTests(unittest.TestCase):
         self.assertEqual(result["metrics"]["drawn"]["below_16ms"], 194)
 
     def test_p95_raw_boundary_keeps_startup_samples(self):
-        self.assertEqual(perf(perf_events(pre_grid_ms=.3))["verdict"], "PASS")
-        self.assertEqual(perf(perf_events(pre_grid_ms=.3000000000001))["verdict"], "FAIL")
-        self.assertEqual(perf(perf_events(pre_grid_ms=.300001))["verdict"], "FAIL")
+        self.assertEqual(perf(perf_events(pre_grid_ms=.5))["verdict"], "PASS")
+        self.assertEqual(perf(perf_events(pre_grid_ms=.37))["verdict"], "PASS")
+        self.assertEqual(perf(perf_events(pre_grid_ms=.5000000000001))["verdict"], "FAIL")
+        self.assertEqual(perf(perf_events(pre_grid_ms=.500001))["verdict"], "FAIL")
         events = perf_events()
         samples = [e for e in events if e.get("kind") == "pre_grid_breakdown"]
         for e in samples[:12]:
@@ -754,7 +755,7 @@ class PerfTests(unittest.TestCase):
         self.assertEqual(perf(events)["verdict"], "FAIL")
 
     def test_duplicate_pre_grid_samples_cannot_dilute_p95_into_pass(self):
-        events = perf_events(pre_grid_ms=.4)
+        events = perf_events(pre_grid_ms=.6)
         duplicate = next(e for e in events if e.get("kind") == "pre_grid_breakdown")
         events.extend([{**duplicate, "total_ms": .2} for _ in range(5000)])
         result = perf(events)

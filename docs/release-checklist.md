@@ -504,7 +504,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      gap時間は別記され、超過や通常操作中の未知100ms超はFAIL。段別内訳不足も環境注記に残す。
    - cached／uncachedで256個の異なるfolder-load、Ctrl+Down x5、Ctrl+G固定検索を検証する。
      drawnは直前tailが厳密に `request_repaint` のgapだけ、暫定n≥200／<16ms比率97%はWARN目標、
-     raw `pre_grid.total_ms` p95≤0.3msは必須。通常sleepをhitchとして集計しない。
+     raw `pre_grid.total_ms` p95≤0.5msは必須 (2026-12-14 に 0.3ms から緩めた。理由は release-check-automation-plan の表)。通常sleepをhitchとして集計しない。
    - AI／GPU経路変更版では同じ入口に `-IncludeFirstAi` を明示追加する
      (サブ PC のキット経路での first-ai は未確認。初めて使うときは結果の first-ai の行を確かめる)。
      UI／I/O経路変更版では普段のフォルダの短い手動確認も別に残す。生成fixtureの成功を
@@ -544,7 +544,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      絞った比率**。v3.3.1 のキャッシュ済みフォルダで 92.4% / p95 17ms / **最大 25ms**、
      動画サムネの多いフォルダで 75.6% / 最大 47ms (差はサムネイル処理そのもの)。
    - もう 1 つ見る値: `ui.pre_grid_breakdown` の `total_ms`。UI スレッドの各段の合計で、
-     健全なら **p95 0.3ms 以下**。ここが膨らんでいれば同期 I/O 退行が濃厚で、
+     健全なら **p95 0.5ms 以下** (メイン PC ではふだん 0.1〜0.2ms、RDP 越しのサブ PC では 0.17〜0.37ms)。ここが膨らんでいれば同期 I/O 退行が濃厚で、
      どの段かも同じイベントの内訳で分かる。
    - **手動fallbackは先に `.\scripts\build-release.ps1` が要る** (`target\release` のcoreを起動する)。
      `build-dev.ps1` だけでは古いreleaseバイナリが動く。エージェントはこの通常profileを起動しない。
