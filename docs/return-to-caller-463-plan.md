@@ -395,7 +395,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 - `src/ui_dialogs/archive_convert.rs`・`src/ui_dialogs/epub_convert.rs`・`src/app/smart_folder.rs`・`src/app/collection_navigation.rs` (と `src/app.rs` の PDF のパスワードの入口): 確認を出す時点の前面化 (§5.5 の表)。所有 context の判定は `src/app/viewer_context_registry.rs` の既存の owner を読む。
 - `src/app/update_phases.rs`: メインの context の確認を描く viewport の問い合わせ (§5.5)。`src/app.rs` の表示先の判定 (76898 付近)・表示先の確定 (78115 付近)・独立のメディアの窓の入れ替え (78335 付近)、`src/app/startup_ops.rs` の DirectMedia (§5.3)。
 - `src/tray_integration.rs`・`src/window_activation.rs`・`src/tray.rs`: 既存の退避と、アクティブにしない最小化の呼び口。
-- 文書: マニュアル (`htdocs/mimageviewer/manual/browser-integration.html` の近く、または `external-tools.html` に「ほかのアプリから mIV で開く」の節。§13.1)、`docs/spec.md` の起動の節、`docs/keymap-spec.md` (F12 の拒否の文言)、`docs/browser-to-miv-plan.md` (一般化の注記)、`htdocs/mimageviewer/manual/browser-integration.html` (閉じたら元の状態へ戻るに改める。Q6)、`CHANGELOG.md` (ブラウザ連携の窓の閉じた後の変更を明記。Q6)、この文書、`detached-rework-plan.md` §11、バックログ。
+- 文書: マニュアル (`htdocs/mimageviewer/manual/browser-integration.html` の近く、または `external-tools.html` に「ほかのアプリから mIV で開く」の節。§13.1)、`docs/spec.md` の起動の節、`docs/keymap-spec.md` (F12 の拒否の文言)、`docs/browser-to-miv-plan.md` (一般化の注記)、`htdocs/mimageviewer/manual/browser-integration.html` (閉じたら元の状態へ戻るに改める。Q6)、(`CHANGELOG.md` はブランチで書かない。更新履歴は版ごとに利用者の承認を取って統括がまとめる。§1.463 の案は shared notes の `return-463-v6.3-changelog-draft.md` に置く。2026-12-14 統括)、この文書、`detached-rework-plan.md` §11、バックログ。
 
 段階: CLI・wire・表示先・閉じ方 (A) と、本・フォルダ・確認 (B) に分ける。A で単体の画像が通り、B で本を足す。各段に独立レビュー。**A は内部の検証の区切りで、公開は A と B がそろってから** (独立レビュー第 3 回 P2-5。A だけでは、同じ `--view` が書庫などで部分的にしか効かない)。A と B の間に段階専用の製品の分岐は作らない。
 
@@ -403,6 +403,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 
 - 見出し: 「ほかのアプリから開いて、閉じたら元のアプリへ戻る」。
 - 書くこと: 引数の書き方 (`--view "%1"` の例、ショートカットへのドロップ)、開き方 (画像・書庫・PDF・画像のフォルダは、本の表示モードに関係なくページを開く)、閉じた後の動き (§6.3 の表を利用者の言葉で。トレイ・最小化だった mIV は元に戻る、表示中なら残る)、効かない場合 (常に最前面、確認を操作した後)、開いている間にメインを触っても閉じたら元の状態へ戻ること。
+- 閉じ方による違い (2026-12-14 統括の指定): 「× や Esc で閉じたときは元のアプリへ戻る。『一覧へ戻る』を選んだときは mIV の一覧が出る」と書く (§6.1 の分類の規則の利用者向けの言い方)。動画・音声を対象外とする文言は書かない (Q5 で最初の版に入れた)。
 - 書かないこと: 特定のファイラーの名前、実装の用語 (detached・purpose など)、版番号。
 
 ## 14. 利用者に決めてもらう点
