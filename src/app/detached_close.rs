@@ -100,8 +100,9 @@ impl App {
         let Some(owner) = responsible.next() else {
             return false;
         };
+        let extra_owner = responsible.next();
         debug_assert!(
-            responsible.next().is_none(),
+            extra_owner.is_none(),
             "multiple return owners in a close batch"
         );
         debug_assert_eq!(
