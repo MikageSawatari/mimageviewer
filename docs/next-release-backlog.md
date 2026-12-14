@@ -348,7 +348,8 @@
 
 ### 1.1070 PDFium・Rust・ふつうのクレートを上げる (v6.2) — 2026-12-12
 
-- 状態: **未着手、v6.2 (利用者決定 2026-12-12「v6.2 に起票」)**。v6.1 の公開前の依存物の確認 (`check-dependency-updates.ps1`、2026-12-12、レポートは `target/dependency-updates/2026-12-12.md`) で見つかった。v6.1 には入れない。
+- 状態: **ブランチ `chore/deps-1070` で更新済み、v6.3 (2026-12-15)**。Rust 1.100.1・PDFium chromium/8206・`cargo update` の 60 件 + 追加 3 件。独立レビュー ACCEPT、lib 全件は依存と無関係の 2 件 (§1.463 由来の debug_assert の監査、vendor のモデル不足) を除き成功、統合テスト 510 件成功、9.5 の bench・生成コードの照合は合格。master へは未取り込み。PDF の表示の実機確認は未実施。記録は [dependency-update-20261214.md](dependency-update-20261214.md)。以下は起票時の記録。
+- 起票時の状態: **未着手、v6.2 (利用者決定 2026-12-12「v6.2 に起票」)**。v6.1 の公開前の依存物の確認 (`check-dependency-updates.ps1`、2026-12-12、レポートは `target/dependency-updates/2026-12-12.md`) で見つかった。v6.1 には入れない。
 - 対象: PDFium chromium/8179 → chromium/8206 (前回の更新は §1.903。`python scripts/generate-pdfium-license.py` で全文を作り直し、About と配布物の `PDFIUM-LICENSE.txt` を確かめる)。Rust 1.100.0 → 1.100.1 (`rust-toolchain.toml`、変えたら bench の回帰確認 9.5 が要る)。`cargo update` で上がるクレート 58 件 (版の制約の範囲内)。
 - 別扱い: egui 一式は §1.1071。mIV Sound の上流 (EffeTune Mixwright) v0.19.0 → v0.21.0 は派生版の作業として扱う (上流の VST 3 読み込みは移植しない方針、2026-12-10)。
 - 確認: 本体 lib 全件・PDF 関連の統合テスト・配布ビルドの PE 検査。
