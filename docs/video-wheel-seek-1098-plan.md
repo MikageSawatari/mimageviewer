@@ -198,3 +198,4 @@ key-customization-impl-plan の通常ホイールの記述、video-architecture 
   egui の Shift (P2) は事実だが、利用者決定の「今のまま」に従い egui の Shift は何もしないまま (前後移動を足さない) とした。
   VST パネルのホイールの所有 (P2) は変更前からの問題で、Seek で悪くならないため今回は直さず起票を提案する。
 - 2 回目 (同): REVISE、3 件 (egui の Shift+Alt は今も前後移動、画面の補足の Shift の記述、segment のまとめる条件)。すべて採用。
+- 3 回目 (同): ACCEPT (指摘なし)。秒数の既定値は利用者の確認待ち。
