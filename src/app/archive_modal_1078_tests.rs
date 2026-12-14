@@ -1,5 +1,6 @@
 //! §1.1078: entry characterization captured before changing production admission.
 use super::*;
+use crate::archive_converter::ArchiveFormat;
 use crate::ui_dialogs::archive_convert::{
     ArchiveConvertCompletionPolicy, ArchiveConvertPhase, ArchiveConvertState,
 };
@@ -68,11 +69,8 @@ fn section1078_hidden_scan_repeated_dfs_input_accumulates_without_replacing_arch
         forward: true,
         mode: FolderNavMode::Fullscreen,
     });
-    app.start_folder_nav(
-        app.tmp.path().join("shown"),
-        true,
-        FolderNavMode::Fullscreen,
-    );
+    let shown = app.tmp.path().join("shown");
+    app.start_folder_nav(shown, true, FolderNavMode::Fullscreen);
     assert_eq!(app.pending_folder_nav_steps, 1);
     assert!(!dfs_cancel.load(Ordering::Relaxed));
     assert!(!cancel.load(Ordering::Relaxed));
@@ -82,6 +80,19 @@ fn section1078_hidden_scan_repeated_dfs_input_accumulates_without_replacing_arch
 #[test]
 fn section1078_all_visible_archive_phases_block_new_open_and_f12() {
     let mut app = setup_app_for_test();
+    let current = app.tmp.path().join("shown-dfs");
+    std::fs::create_dir(&current).unwrap();
+    app.current_folder = Some(current.clone());
+    app.start_folder_nav(current, true, FolderNavMode::Grid);
+    let (tx, rx) = mpsc::channel();
+    let pending = app
+        .folder_nav_pending
+        .as_mut()
+        .expect("accepted DFS before modal");
+    pending.replace_search_receiver_for_test(rx);
+    let pending_id = pending.owner.request_id;
+    let pending_cancel = Arc::clone(&pending.cancel);
+    app.pending_folder_nav_steps = 2;
     hidden_rar_scan(&mut app);
     for phase in [
         ArchiveConvertPhase::Scanning,
@@ -118,7 +129,12 @@ fn section1078_all_visible_archive_phases_block_new_open_and_f12() {
         );
         app.toggle_detached_viewer_mode();
         app.start_folder_nav(PathBuf::from("C:/other"), true, FolderNavMode::Grid);
-        assert!(app.folder_nav_pending.is_none());
+        assert_eq!(
+            app.folder_nav_pending.as_ref().unwrap().owner.request_id,
+            pending_id
+        );
+        assert_eq!(app.pending_folder_nav_steps, 2);
+        assert!(!pending_cancel.load(Ordering::Relaxed));
         let history = app.folder_nav_history_snapshot();
         app.dispatch_folder_history_input_for_test(FolderHistoryDirection::Back);
         assert_eq!(app.folder_nav_history_snapshot(), history);
@@ -131,6 +147,7 @@ fn section1078_all_visible_archive_phases_block_new_open_and_f12() {
         assert_eq!(app.items, rows);
         assert!(!cancel.load(Ordering::Relaxed));
     }
+    drop(tx);
 }
 
 #[test]
@@ -206,7 +223,8 @@ fn section1078_input_handlers_preserve_visible_archive_and_current_display() {
         app.visible_indices = vec![0, 1];
         app.selected = Some(1);
         app.fullscreen_idx = Some(0);
-        app.push_nav_history_entry(app.tmp.path().join("previous"));
+        let previous = app.tmp.path().join("previous");
+        app.push_nav_history_entry(previous);
         let sibling = app.build_window_context_for_test(1085, |app| {
             app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
             app.items = vec![GridItem::Image(PathBuf::from("C:/sibling.jpg"))];
@@ -390,10 +408,8 @@ fn section1078_ask_scanning_waits_for_candidate_and_later_C_retires_it() {
             // the next service boundary; a stale A must never become visible.
             app.top_level_grid_view.set_open_path_classification(None);
             if later_open {
-                assert!(app.claim_open_request_owner(
-                    &app.tmp.path().join("C"),
-                    &OpenRequestOwner::Navigation
-                ));
+                let later_path = app.tmp.path().join("C");
+                assert!(app.claim_open_request_owner(&later_path, &OpenRequestOwner::Navigation));
                 app.service_archive_convert(&egui::Context::default());
                 assert!(cancel.load(Ordering::Relaxed));
                 assert!(app.archive_convert.is_none());
@@ -860,7 +876,7 @@ fn section1078_smart_and_subfolder_open_modals_hold_detached_archive_promotion()
             app.settings.smart_folders.push(definition);
             app.open_smart_folder_staged(id, false);
             assert!(app.staged_smart_root_modal_visible());
-            Some(app.smart_folder_transition.as_ref().unwrap().request_id)
+            Some((id, app.smart_folder_transition_sequence))
         } else {
             app.start_subfolder_expansion_scan_roots(root.clone(), vec![root]);
             assert!(app.subfolder_expansion_pending.is_some());
@@ -883,11 +899,19 @@ fn section1078_smart_and_subfolder_open_modals_hold_detached_archive_promotion()
             app.archive_convert.as_ref().unwrap().phase,
             ArchiveConvertPhase::WaitingForModal(_)
         ));
-        if let Some(id) = request_id {
-            assert_eq!(app.smart_folder_transition.as_ref().unwrap().request_id, id);
-            app.retire_smart_folder_transition(
-                crate::ui_dialogs::epub_convert::EpubConvertExit::Abort,
-            );
+        if let Some((definition_id, id)) = request_id {
+            assert!(app.smart_folder_transition.is_some());
+            assert!(app.staged_smart_root_modal_visible());
+            assert_eq!(app.smart_folder_transition_sequence, id);
+            assert!(matches!(
+                app.smart_folder_request_status(definition_id, id),
+                smart_folder::SmartFolderRequestStatus::Pending
+            ));
+            assert!(app.cancel_staged_smart_root_modal_request(id));
+            assert!(matches!(
+                app.smart_folder_request_status(definition_id, id),
+                smart_folder::SmartFolderRequestStatus::Retired
+            ));
         } else {
             assert!(app.subfolder_expansion_pending.is_some());
             app.cancel_subfolder_expansion_pending();
@@ -897,5 +921,522 @@ fn section1078_smart_and_subfolder_open_modals_hold_detached_archive_promotion()
             app.archive_convert.as_ref().unwrap().phase,
             ArchiveConvertPhase::Confirm { .. }
         ));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn section1078_visible_sibling_modal_rejects_slideshow_before_any_route_side_effect() {
+    use crate::app::top_level_grid_view::{SmartFolderViewState, TopLevelGridSurface};
+    for route in ["physical", "zip", "snapshot", "collection", "smart"] {
+        for entrance in ["timer", "next_folder"] {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            let shown = app.tmp.path().join("shown");
+            std::fs::create_dir(&shown).unwrap();
+            let page = shown.join("shown.jpg");
+            std::fs::write(&page, b"disposable image metadata fixture").unwrap();
+            let book = shown.join("shown.zip");
+            let (tx, rx) = mpsc::channel();
+            let sibling = app.build_window_context_for_test(12078, |owner| {
+                owner.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+                owner.settings.detached_viewer_enabled = false;
+                owner.settings.detached_viewer_open_images_in_window = false;
+                owner.settings.slideshow_end_action =
+                    crate::settings::SlideshowEndAction::NextFolder;
+                owner.current_folder = Some(shown.clone());
+                owner.items = vec![GridItem::Image(page.clone())];
+                owner.visible_indices = vec![0];
+                owner.thumbnails = vec![ThumbnailState::Failed];
+                owner.image_metas = vec![None];
+                if route == "zip" {
+                    let tree = crate::zip_tree::ZipTree::build(
+                        book.clone(),
+                        ["shown.jpg", "child/next.jpg"]
+                            .map(|name| crate::zip_loader::ZipImageEntry {
+                                entry_name: name.into(),
+                                uncompressed_size: 1,
+                                mtime: 0,
+                                container_ancestry: Vec::new(),
+                            })
+                            .to_vec(),
+                    );
+                    owner.zip_nav = Some(crate::zip_tree::ZipNavState::new(Arc::new(tree)));
+                    owner.current_folder = Some(book.clone());
+                    owner.items = vec![GridItem::ZipImage {
+                        zip_path: book.clone(),
+                        entry_name: "shown.jpg".into(),
+                    }];
+                } else if route == "snapshot" {
+                    owner.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+                    assert!(owner.is_snapshot_active());
+                } else if route == "collection" {
+                    tests::install_collection_item_for_detached_plan(
+                        owner,
+                        &page,
+                        crate::collection_store::CollectionResolvedKind::Image,
+                    );
+                    owner.navigation_scope = ViewerNavigationScope::CollectionRoot;
+                    assert!(owner.collection_outer_fullscreen_navigation_available(0));
+                } else if route == "smart" {
+                    owner.navigation_scope = ViewerNavigationScope::Main;
+                    owner
+                        .top_level_grid_view
+                        .replace_surface(TopLevelGridSurface::SmartFolder(
+                            SmartFolderViewState::root(uuid::Uuid::new_v4(), Vec::new()),
+                        ));
+                    assert!(owner.top_level_grid_view.smart_folder().is_some());
+                }
+                owner.fullscreen_idx = Some(0);
+                owner.selected = Some(0);
+                owner.slideshow_playing = true;
+                owner.slideshow_anchor_idx = Some(0);
+                owner.slideshow_next_at = std::time::Instant::now();
+                owner.folder_nav_pending = Some(FolderNavPending {
+                    owner: owner.capture_folder_nav_request_owner(),
+                    rx: rx.into(),
+                    forward: true,
+                    mode: FolderNavMode::Grid,
+                });
+                owner.pending_folder_nav_steps = 2;
+                owner.pending_folder_nav_mode = FolderNavMode::Grid;
+                assert!(!owner.fs_nav_is_locked());
+            });
+            let cancel = hidden_rar_scan(&mut app);
+            app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+                progress: Arc::new(ArchiveConvertProgressShared::new()),
+            };
+            let root_rows = app.items.clone();
+            app.with_window_context_for_test(sibling, |owner| {
+                let old_request = owner.folder_nav_pending.as_ref().unwrap();
+                let request_id = old_request.owner.request_id;
+                let request_cancel = Arc::clone(&old_request.cancel);
+                let before = (
+                    owner.items.clone(),
+                    owner.items_generation,
+                    owner.fullscreen_idx,
+                    owner.selected,
+                    owner.fs_nav_locked_gen,
+                    owner.slideshow_playing,
+                    owner.slideshow_anchor_idx,
+                    owner.slideshow_next_at,
+                    owner.top_level_grid_view.generation(),
+                );
+                let prefix = owner.zip_nav.as_ref().map(|nav| nav.current_raw().to_vec());
+                assert!(owner.fs_holdover_tex.is_none());
+                if entrance == "timer" {
+                    owner.handle_fs_navigation(
+                        &ctx,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                        crate::ui_fullscreen::FsPageNav::None,
+                        None,
+                        0,
+                    );
+                } else {
+                    // Refusal is handled. false would loop the current book at the caller.
+                    assert!(owner.try_start_slideshow_next_folder(&ctx, 0));
+                }
+                assert_eq!(
+                    (
+                        owner.items.clone(),
+                        owner.items_generation,
+                        owner.fullscreen_idx,
+                        owner.selected,
+                        owner.fs_nav_locked_gen,
+                        owner.slideshow_playing,
+                        owner.slideshow_anchor_idx,
+                        owner.slideshow_next_at,
+                        owner.top_level_grid_view.generation()
+                    ),
+                    before,
+                    "{route}/{entrance}"
+                );
+                assert_eq!(
+                    owner.zip_nav.as_ref().map(|nav| nav.current_raw().to_vec()),
+                    prefix
+                );
+                assert!(owner.fs_holdover_tex.is_none(), "{route}/{entrance}");
+                assert_eq!(
+                    owner.folder_nav_pending.as_ref().unwrap().owner.request_id,
+                    request_id
+                );
+                assert!(!request_cancel.load(Ordering::Relaxed));
+                assert_eq!(owner.pending_folder_nav_steps, 2);
+                assert!(matches!(owner.pending_folder_nav_mode, FolderNavMode::Grid));
+                assert!(!owner.top_level_grid_view.collection_navigation_pending());
+                assert!(owner.smart_folder_transition.is_none());
+            });
+            assert_eq!(app.items, root_rows);
+            assert!(!cancel.load(Ordering::Relaxed));
+            drop(tx);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn section1078_visible_modal_rejects_media_eof_before_dedup_or_resolver_replacement() {
+    for kind in ["video", "audio_mode", "music", "manual", "resolver"] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let source = app
+            .tmp
+            .path()
+            .join(if kind == "music" { "a.mp3" } else { "a.mp4" });
+        let sibling = app.build_window_context_for_test(13078, |owner| {
+            owner.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+            owner.items = vec![if kind == "music" {
+                GridItem::Audio(source.clone())
+            } else {
+                GridItem::Video(source.clone())
+            }];
+            owner.fullscreen_idx = Some(0);
+            owner.visible_indices = vec![0];
+            owner.video_continuous_mode = crate::video::VideoContinuousMode::ContinuousLoop;
+            if kind == "audio_mode" {
+                owner.video_audio_mode = Some(0);
+            }
+            owner.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(crate::video::VideoPlayer::disconnected_for_test(
+                        source, 3.0,
+                    )),
+                    load_seq: 0,
+                },
+            );
+        });
+        let cancel = hidden_rar_scan(&mut app);
+        app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+            progress: Arc::new(ArchiveConvertProgressShared::new()),
+        };
+        app.with_window_context_for_test(sibling, |owner| {
+            let (request_tx, requests) = mpsc::channel();
+            let (_response_tx, result_rx) = mpsc::channel();
+            owner.media_navigation_resolver = Some(MediaNavigationResolver {
+                request_tx,
+                result_rx,
+                next_request_id: 78,
+            });
+            owner.media_navigation_pending = Some(MediaNavigationPending {
+                request_id: 77,
+                items_generation: owner.items_generation,
+                input_seq: owner.input_seq,
+                owner_window_id: owner.current_media_navigation_owner(),
+                fullscreen_idx: owner.fullscreen_idx,
+                source: "accepted-before-modal",
+                action: MediaNavigationAction::Manual {
+                    fs_idx: 0,
+                    delta: 1,
+                    landing: ManualMediaNavigationLanding::Fullscreen,
+                },
+                started_at: std::time::Instant::now(),
+            });
+            owner.video_continuous_last_eof = Some((9, 99));
+            let serial = match owner.fs_cache.get(&0).unwrap() {
+                FsCacheEntry::Video { player, .. } => player.current_seek_serial(),
+                _ => unreachable!(),
+            };
+            match kind {
+                "video" => owner.handle_video_continuous_eof(&ctx, 0, serial),
+                "audio_mode" => owner.handle_video_audio_mode_continuous_eof(&ctx, 0, serial),
+                "music" => owner.handle_music_continuous_eof(&ctx, 0, serial),
+                "manual" => owner.start_manual_media_navigation(
+                    &ctx,
+                    &[0],
+                    0,
+                    1,
+                    true,
+                    "manual-modal",
+                    ManualMediaNavigationLanding::Fullscreen,
+                ),
+                "resolver" => owner.start_media_navigation_candidate_resolution(
+                    &ctx,
+                    Vec::new(),
+                    1,
+                    "resolver-modal",
+                    MediaNavigationAction::Manual {
+                        fs_idx: 0,
+                        delta: 1,
+                        landing: ManualMediaNavigationLanding::Fullscreen,
+                    },
+                ),
+                _ => unreachable!(),
+            }
+            assert_eq!(owner.video_continuous_last_eof, Some((9, 99)), "{kind}");
+            assert_eq!(
+                owner.media_navigation_pending.as_ref().unwrap().request_id,
+                77,
+                "{kind}"
+            );
+            assert_eq!(
+                owner
+                    .media_navigation_resolver
+                    .as_ref()
+                    .unwrap()
+                    .next_request_id,
+                78
+            );
+            assert!(matches!(
+                requests.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            assert_eq!(owner.fullscreen_idx, Some(0));
+            assert!(owner.fs_cache.contains_key(&0));
+        });
+        assert!(!cancel.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn section1078_visible_modal_keeps_accepted_media_result_and_queued_dfs_continuations() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let shown = app.tmp.path().join("accepted-shown");
+    std::fs::create_dir(&shown).unwrap();
+    let sibling = app.build_window_context_for_test(14078, |owner| {
+        owner.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+        owner.current_folder = Some(shown.clone());
+        owner.items = vec![GridItem::Audio(shown.join("a.mp3"))];
+        owner.visible_indices = vec![0];
+        owner.fullscreen_idx = Some(0);
+        owner.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(crate::video::VideoPlayer::disconnected_for_test(
+                    shown.join("a.mp3"),
+                    3.0,
+                )),
+                load_seq: 0,
+            },
+        );
+    });
+    let response_tx = app.with_window_context_for_test(sibling, |owner| {
+        let (request_tx, _requests) = mpsc::channel();
+        let (response_tx, result_rx) = mpsc::channel();
+        let (serial, identity) = match owner.fs_cache.get(&0).unwrap() {
+            FsCacheEntry::Video { player, .. } => {
+                (player.current_seek_serial(), player.media_identity())
+            }
+            _ => unreachable!(),
+        };
+        owner.video_continuous_last_eof = Some((0, serial));
+        owner.media_navigation_resolver = Some(MediaNavigationResolver {
+            request_tx,
+            result_rx,
+            next_request_id: 2,
+        });
+        owner.media_navigation_pending = Some(MediaNavigationPending {
+            request_id: 1,
+            items_generation: owner.items_generation,
+            input_seq: owner.input_seq,
+            owner_window_id: owner.current_media_navigation_owner(),
+            fullscreen_idx: Some(0),
+            source: "accepted-eof",
+            action: MediaNavigationAction::MusicContinuousEof {
+                fs_idx: 0,
+                seek_serial: serial,
+                player_identity: identity,
+            },
+            started_at: std::time::Instant::now(),
+        });
+        response_tx
+    });
+    let queued = PhysicalHistoryDfsContinuation {
+        queued_steps: 2,
+        mode: FolderNavMode::Grid,
+        history_trigger: HistoryTrigger::AutoAdvance,
+        restore_video_tile: false,
+        resume_slideshow: false,
+        fullscreen: false,
+        target: None,
+    };
+    let cancel = hidden_rar_scan(&mut app);
+    app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+        progress: Arc::new(ArchiveConvertProgressShared::new()),
+    };
+    app.with_window_context_for_test(sibling, |owner| {
+        let previous_seek = match owner.fs_cache.get(&0).unwrap() {
+            FsCacheEntry::Video { player, .. } => {
+                assert!(!player.intent_playing());
+                player.current_seek_serial()
+            }
+            _ => unreachable!(),
+        };
+        response_tx
+            .send(MediaNavigationResolverResponse {
+                request_id: 1,
+                result: MediaNavigationResolveResult {
+                    target_idx: Some(0),
+                    missing: Vec::new(),
+                },
+            })
+            .unwrap();
+        owner.poll_media_navigation_pending(&ctx);
+        assert!(owner.media_navigation_pending.is_none());
+        assert_eq!(owner.fullscreen_idx, Some(0));
+        assert!(owner.fs_cache.contains_key(&0));
+        match owner.fs_cache.get(&0).unwrap() {
+            FsCacheEntry::Video { player, .. } => {
+                assert_ne!(player.current_seek_serial(), previous_seek);
+                assert!(
+                    player.intent_playing(),
+                    "accepted EOF resumes its existing player"
+                );
+            }
+            _ => unreachable!(),
+        }
+        // These steps were already owned by the completed traversal, not new key presses.
+        owner.finish_main_list_after_hydration(MainListAfterHydration::Dfs {
+            continuation: queued,
+            ctx: ctx.clone(),
+        });
+        assert!(owner.folder_nav_pending.is_some());
+        assert_eq!(owner.pending_folder_nav_steps, 1);
+    });
+    assert!(!cancel.load(Ordering::Relaxed));
+}
+
+#[cfg(windows)]
+#[test]
+fn section1078_hidden_book_continuation_keeps_authority_and_rejects_a_replaced_source() {
+    use book_composition_permission::{BookDfsAdmission, BookDfsContinuation};
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let shown = app.tmp.path().join("accepted-book");
+    std::fs::create_dir(&shown).unwrap();
+    let sibling = app.build_window_context_for_test(15078, |owner| {
+        owner.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+        owner.current_folder = Some(shown.clone());
+        owner.items = vec![GridItem::Image(shown.join("page.jpg"))];
+        owner.fullscreen_idx = Some(0);
+    });
+    let accepted = app.with_window_context_for_test(sibling, |owner| {
+        owner.accepted_book_dfs_continuation(BookDfsContinuation::Slideshow)
+    });
+    assert!(!BookDfsAdmission::Accepted(accepted.clone()).allows(&app));
+    let cancel = hidden_rar_scan(&mut app);
+    app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+        progress: Arc::new(ArchiveConvertProgressShared::new()),
+    };
+    app.with_window_context_for_test(sibling, |owner| {
+        let stale = accepted.clone();
+        assert!(BookDfsAdmission::Accepted(accepted.clone()).allows(owner));
+        owner.continue_book_zip_dfs_after_hidden(&ctx, accepted);
+        assert!(
+            owner.folder_nav_pending.is_some(),
+            "same accepted request may reach outer DFS"
+        );
+        owner.cancel_pending_folder_nav();
+        owner.retire_book_presentation_permission();
+        let replacement = owner.accepted_book_dfs_continuation(BookDfsContinuation::Slideshow);
+        assert_ne!(
+            replacement, stale,
+            "permission lifetime is part of owner identity"
+        );
+        assert!(!BookDfsAdmission::Accepted(stale.clone()).allows(owner));
+        owner.continue_book_zip_dfs_after_hidden(&ctx, stale);
+        assert!(owner.folder_nav_pending.is_none());
+        assert!(owner.fs_holdover_tex.is_none());
+    });
+    assert!(!cancel.load(Ordering::Relaxed));
+}
+
+#[test]
+fn section1078_visible_modal_retains_pending_reload_before_consumption() {
+    let mut app = setup_app_for_test();
+    let cancel = hidden_rar_scan(&mut app);
+    app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+        progress: Arc::new(ArchiveConvertProgressShared::new()),
+    };
+    app.current_folder = Some(app.tmp.path().join("shown"));
+    app.pending_reload = true;
+    let rows = app.items.clone();
+    app.poll_pending_reload(&egui::Context::default());
+    assert!(app.pending_reload);
+    assert_eq!(app.items, rows);
+    assert!(!cancel.load(Ordering::Relaxed));
+}
+
+#[cfg(windows)]
+#[test]
+fn section1078_hidden_dfs_continuation_rejects_new_snapshot_target_before_holdover() {
+    use book_composition_permission::BookDfsContinuation;
+    for continuation in [
+        BookDfsContinuation::Slideshow,
+        BookDfsContinuation::Navigation { forward: true },
+    ] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let shown = app.tmp.path().join("snapshot-hidden-book");
+        std::fs::create_dir(&shown).unwrap();
+        let sibling = app.build_window_context_for_test(16078, |owner| {
+            owner.navigation_scope = ViewerNavigationScope::Main;
+            owner.current_folder = Some(shown.clone());
+            owner.items = vec![
+                GridItem::Image(shown.join("a.jpg")),
+                GridItem::Image(shown.join("b.jpg")),
+            ];
+            owner.visible_indices = vec![0, 1];
+            owner.thumbnails = vec![ThumbnailState::Failed; 2];
+            owner.image_metas = vec![None; 2];
+            owner.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+            assert!(owner.is_snapshot_active());
+            owner.fullscreen_idx = Some(0);
+            owner.slideshow_playing = true;
+            owner.slideshow_anchor_idx = Some(0);
+        });
+        let accepted = app.with_window_context_for_test(sibling, |owner| {
+            owner.accepted_book_dfs_continuation(continuation)
+        });
+        let cancel = hidden_rar_scan(&mut app);
+        app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+            progress: Arc::new(ArchiveConvertProgressShared::new()),
+        };
+        app.with_window_context_for_test(sibling, |owner| {
+            let before = (
+                owner.items.clone(),
+                owner.items_generation,
+                owner.fullscreen_idx,
+                owner.selected,
+                owner.slideshow_playing,
+                owner.slideshow_anchor_idx,
+            );
+            assert!(owner.fs_holdover_tex.is_none());
+            owner.continue_book_zip_dfs_after_hidden(&ctx, accepted);
+            assert_eq!(
+                (
+                    owner.items.clone(),
+                    owner.items_generation,
+                    owner.fullscreen_idx,
+                    owner.selected,
+                    owner.slideshow_playing,
+                    owner.slideshow_anchor_idx
+                ),
+                before
+            );
+            assert!(owner.fs_holdover_tex.is_none());
+            assert!(owner.fs_nav_locked_gen.is_none());
+            assert!(owner.folder_nav_pending.is_none());
+            assert!(owner.folder_pane_open_pending.is_none());
+            assert!(
+                owner
+                    .top_level_grid_view
+                    .open_path_classification()
+                    .is_none()
+            );
+            assert!(
+                owner
+                    .top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+            );
+        });
+        assert!(!cancel.load(Ordering::Relaxed));
     }
 }

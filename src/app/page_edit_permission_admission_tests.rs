@@ -34,8 +34,8 @@ fn page_edit_admission_accepted_book_open_and_dfs_wait_until_navigation_finishes
         };
         assert!(app.page_edit_navigation_pending());
         assert!(!app.fullscreen_edit_mode_entry_allowed(0));
-        app.book_composition_permission.open =
-            OpenPermission::ContinueDfs(BookDfsContinuation::Slideshow);
+        let continuation = app.accepted_book_dfs_continuation(BookDfsContinuation::Slideshow);
+        app.book_composition_permission.open = OpenPermission::ContinueDfs(continuation);
         assert!(!app.fullscreen_edit_mode_entry_allowed(0));
         app.book_composition_permission.open = OpenPermission::Idle;
         assert!(app.fullscreen_edit_mode_entry_allowed(0));

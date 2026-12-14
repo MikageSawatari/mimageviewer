@@ -47475,7 +47475,7 @@ impl App {
     /// フォルダ末尾に到達したら `slideshow_end_action` 設定に従って
     /// ループ / 次フォルダ / 停止する。
     pub(crate) fn advance_slideshow(&mut self, ctx: &egui::Context, cur: usize) {
-        if self.viewer_mutation_modal_active() || self.has_book_slideshow_continuation() {
+        if self.document_open_modal_admission_blocked() || self.has_book_slideshow_continuation() {
             return;
         }
         let image_indices = self.get_still_image_indices();
@@ -47673,8 +47673,14 @@ impl App {
     pub(crate) fn continue_book_zip_dfs_after_hidden(
         &mut self,
         ctx: &egui::Context,
-        continuation: crate::app::book_composition_permission::BookDfsContinuation,
+        owner: crate::app::book_composition_permission::AcceptedBookDfsContinuation,
     ) {
+        use crate::app::book_composition_permission::BookDfsAdmission;
+        let continuation = owner.continuation();
+        let admission = BookDfsAdmission::Accepted(owner);
+        if !admission.allows(self) {
+            return;
+        }
         // The rejected level has no display target that can retire its folder sequence.
         // Finish that owner before entering the existing DFS/boundary routes again.
         self.finish_fs_navigation_sequence(crate::app::FsNavigationSequenceFinish::Superseded);
@@ -47683,10 +47689,12 @@ impl App {
             crate::app::book_composition_permission::BookDfsContinuation::Navigation {
                 forward,
             } => {
-                self.handle_fullscreen_ctrl_nav_context(ctx, idx, forward, false);
+                self.handle_fullscreen_ctrl_nav_context_with_admission(
+                    ctx, idx, forward, false, &admission,
+                );
             }
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow => {
-                if !self.try_start_slideshow_next_folder(ctx, idx) {
+                if !self.try_start_slideshow_next_folder_with_admission(ctx, idx, &admission) {
                     self.discard_depth_slideshow_prefetch();
                     self.slideshow_playing = false;
                     self.slideshow_anchor_idx = None;
@@ -47697,13 +47705,39 @@ impl App {
         }
     }
 
-    fn try_start_slideshow_next_folder(&mut self, ctx: &egui::Context, fs_idx: usize) -> bool {
+    pub(crate) fn try_start_slideshow_next_folder(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+    ) -> bool {
+        self.try_start_slideshow_next_folder_with_admission(
+            ctx,
+            fs_idx,
+            &crate::app::book_composition_permission::BookDfsAdmission::NewRequest,
+        )
+    }
+
+    fn try_start_slideshow_next_folder_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        admission: &crate::app::book_composition_permission::BookDfsAdmission,
+    ) -> bool {
+        // Refusal is handled, never a request to loop the old book or start an outer DFS.
+        if !admission.allows(self) {
+            return true;
+        }
         if self.fs_nav_is_locked() {
             // 既に nav 進行中: 二重発火しない (が、ループフォールバックもしない)。
             return true;
         }
         // ★固定 中は snapshot 内の次 playable image-like entry に遷移して slideshow 継続 (= §4.6)。
         if self.is_snapshot_active() {
+            // Leaving the accepted archive DFS for another pinned entry is a new
+            // Snapshot request. Admit it before acquiring any new holdover.
+            if self.document_open_modal_admission_blocked() {
+                return true;
+            }
             self.capture_fs_nav_holdover(fs_idx);
             return self.snapshot_advance_for_slideshow(ctx, /*forward=*/ true);
         }
@@ -47725,13 +47759,15 @@ impl App {
         // 抜け、次の実フォルダへ進む。holdover / 端での lock 残留対策は
         // zip_nav_dfs_fullscreen 側に集約されている。
         if self.zip_nav.is_some() {
-            if self.zip_nav_dfs_fullscreen(None, fs_idx, true) {
+            if self.zip_nav_dfs_fullscreen_with_admission(None, fs_idx, true, admission) {
                 // Qualification may still be pending. Its completion owns the timer.
                 return true;
             }
             // ツリーの端 (これ以上先の本がない): fall through して ZIP を抜けて次フォルダへ。
         }
-        if self.start_collection_outer_fullscreen_navigation(ctx, fs_idx, true, true, false) {
+        if self.start_collection_outer_fullscreen_navigation_with_admission(
+            ctx, fs_idx, true, true, false, admission,
+        ) {
             self.discard_depth_slideshow_prefetch();
             self.slideshow_playing = false;
             self.slideshow_anchor_idx = None;
@@ -47751,7 +47787,12 @@ impl App {
         self.continuous_reading_scroll_transition = None;
         self.slideshow_scroll_range_cache = None;
         self.capture_fs_nav_holdover(fs_idx);
-        self.start_folder_nav(folder, true, crate::app::FolderNavMode::SlideshowNext);
+        self.start_folder_nav_with_admission(
+            folder,
+            true,
+            crate::app::FolderNavMode::SlideshowNext,
+            admission,
+        );
         true
     }
 
@@ -48657,6 +48698,9 @@ impl App {
         operation: Option<ViewerOperationId>,
         position: crate::app::BookOpenPosition,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         if self.viewer_mutation_modal_active() {
             return;
         }
@@ -48807,11 +48851,39 @@ impl App {
         forward: bool,
         native_toast: bool,
     ) {
+        self.handle_fullscreen_ctrl_nav_context_with_admission(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            &crate::app::book_composition_permission::BookDfsAdmission::NewRequest,
+        );
+    }
+
+    fn handle_fullscreen_ctrl_nav_context_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        native_toast: bool,
+        admission: &crate::app::book_composition_permission::BookDfsAdmission,
+    ) {
+        if !admission.allows(self)
+            || (self.is_snapshot_active() && self.document_open_modal_admission_blocked())
+        {
+            // A pinned target needs its own new Snapshot admission, including
+            // when a previous archive DFS has just completed a Hidden level.
+            return;
+        }
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }
         // Compatible list-origin presses belong to the existing request, even before adoption.
-        if self.accumulate_list_origin_fullscreen_navigation(forward, false) {
+        if matches!(
+            admission,
+            crate::app::book_composition_permission::BookDfsAdmission::NewRequest
+        ) && self.accumulate_list_origin_fullscreen_navigation(forward, false)
+        {
             return;
         }
         if self.fs_navigation_sequence_blocks_new_target() {
@@ -48824,7 +48896,7 @@ impl App {
                 // generation. Keep the existing holdover handle, but do not let readiness of
                 // the intermediate page release it before this DFS result is applied.
                 self.fs_nav_locked_gen = Some(self.items_generation);
-                self.start_folder_nav(current, forward, mode);
+                self.start_folder_nav_with_admission(current, forward, mode, admission);
             }
             return;
         }
@@ -48848,17 +48920,18 @@ impl App {
         let detached_collection_origin = self.has_detached_collection_navigation_origin();
         if detached_collection_origin
             && self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen(Some(ctx), fs_idx, forward)
+            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
         {
             return;
         }
         if detached_collection_origin
-            && self.start_list_origin_fullscreen_navigation(
+            && self.start_list_origin_fullscreen_navigation_with_admission(
                 ctx,
                 fs_idx,
                 forward,
                 native_toast,
                 false,
+                admission,
             )
         {
             return;
@@ -48870,7 +48943,12 @@ impl App {
             // owned by the mounted ViewerContextBundle and follows filesystem DFS.
             if let Some(cur) = self.effective_folder() {
                 self.capture_fs_nav_holdover(fs_idx);
-                self.start_folder_nav(cur, forward, crate::app::FolderNavMode::Fullscreen);
+                self.start_folder_nav_with_admission(
+                    cur,
+                    forward,
+                    crate::app::FolderNavMode::Fullscreen,
+                    admission,
+                );
             }
             return;
         }
@@ -48879,12 +48957,13 @@ impl App {
         if matches!(
             self.navigation_scope,
             crate::app::ViewerNavigationScope::CollectionRoot
-        ) && self.start_list_origin_fullscreen_navigation(
+        ) && self.start_list_origin_fullscreen_navigation_with_admission(
             ctx,
             fs_idx,
             forward,
             native_toast,
             false,
+            admission,
         ) {
             return;
         }
@@ -48939,13 +49018,14 @@ impl App {
                 return;
             };
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav(
+            self.start_folder_nav_with_admission(
                 current,
                 forward,
                 crate::app::FolderNavMode::Favsearch {
                     root,
                     fullscreen: true,
                 },
+                admission,
             );
             return;
         }
@@ -48975,11 +49055,20 @@ impl App {
         // 返り nav は不変なので、下の current_folder 分岐に落ちて ZIP を抜けて実フォルダ
         // DFS へ続く (グリッド側 zip_nav_handle_ctrl_updown と対称)。
         // holdover は移動確定後に zip_nav_dfs_fullscreen 内で取る (端で lock が残るのを防ぐ)。
-        if self.zip_nav.is_some() && self.zip_nav_dfs_fullscreen(Some(ctx), fs_idx, forward) {
+        if self.zip_nav.is_some()
+            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
+        {
             return;
         }
 
-        if self.start_list_origin_fullscreen_navigation(ctx, fs_idx, forward, native_toast, false) {
+        if self.start_list_origin_fullscreen_navigation_with_admission(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            false,
+            admission,
+        ) {
             return;
         }
 
@@ -48988,7 +49077,12 @@ impl App {
         // ZIP ツリーの端から抜けたとき archive_cache ディレクトリを探索してしまう)。
         if let Some(cur) = self.effective_folder() {
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav(cur, forward, crate::app::FolderNavMode::Fullscreen);
+            self.start_folder_nav_with_admission(
+                cur,
+                forward,
+                crate::app::FolderNavMode::Fullscreen,
+                admission,
+            );
         }
     }
 
@@ -49016,6 +49110,9 @@ impl App {
         native_toast: bool,
         position: crate::app::BookOpenPosition,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }

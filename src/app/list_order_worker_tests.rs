@@ -502,12 +502,11 @@ fn list_order_boundary_keeps_viewer_and_snapshot_and_releases_gate() {
     let order = app.list_order.clone().unwrap();
     for forward in [false, true] {
         app.begin_fs_folder_navigation_sequence(&ctx, 0);
+        let owner = app.capture_folder_nav_request_owner();
         app.apply_folder_nav_result(
             &ctx,
             FolderNavResult {
-                resolution: super::FolderNavResolution::Resolved(
-                    app.capture_folder_nav_request_owner(),
-                ),
+                resolution: super::FolderNavResolution::Resolved(owner),
                 target: None,
                 hit_image_folder: false,
                 forward,

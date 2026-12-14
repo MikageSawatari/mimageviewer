@@ -1397,7 +1397,6 @@ fn legacy_archive_confirmation_cancel(action: ArchiveConfirmationAction) {
                     assert!(owner.fs_nav_after_pdf_enumerate.is_none());
                     assert!(!owner.fs_nav_deferred_reopen_wait_active());
                 };
-                assert_terminal(owner);
                 while !owner
                     .archive_convert
                     .as_ref()
@@ -1414,35 +1413,39 @@ fn legacy_archive_confirmation_cancel(action: ArchiveConfirmationAction) {
                 assert!(state.deferred_fullscreen.is_none());
                 assert!(matches!(
                     state.completion,
-                    ArchiveConvertCompletionPolicy::MainGridArchive(_, _)
+                    ArchiveConvertCompletionPolicy::CollectionNavigation(_)
                 ));
-                // Independent Collection windows keep the released ROOT dialog destination.
-                assert_eq!(
-                    owner.archive_convert_dialog_viewport(),
-                    Some(egui::ViewportId::ROOT)
-                );
+                assert_eq!(state.completion.context(), active);
+                let viewport = App::detached_image_window_viewport_id(106712);
+                assert_eq!(owner.archive_convert_dialog_viewport(), Some(viewport));
                 for key in [None, Some(egui::Key::Escape)] {
-                    ctx.run_pass(
-                        egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(1200.0, 800.0),
-                            )),
-                            events: key
-                                .into_iter()
-                                .map(|key| egui::Event::Key {
-                                    key,
-                                    physical_key: None,
-                                    pressed: true,
-                                    repeat: false,
-                                    modifiers: egui::Modifiers::NONE,
-                                })
-                                .collect(),
+                    let mut input = egui::RawInput {
+                        viewport_id: viewport,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200.0, 800.0),
+                        )),
+                        events: key
+                            .into_iter()
+                            .map(|key| egui::Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            })
+                            .collect(),
+                        ..Default::default()
+                    };
+                    input.viewports.insert(
+                        viewport,
+                        egui::ViewportInfo {
+                            parent: Some(egui::ViewportId::ROOT),
                             ..Default::default()
                         },
-                        |ctx| owner.render_main_conversion_dialogs(ctx),
-                    )
-                    .drop_without_applying_deltas();
+                    );
+                    ctx.run_pass(input, |ctx| owner.render_main_conversion_dialogs(ctx))
+                        .drop_without_applying_deltas();
                 }
                 assert!(owner.archive_convert.is_none());
                 assert_terminal(owner);

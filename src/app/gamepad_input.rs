@@ -8959,6 +8959,9 @@ impl App {
         forward: bool,
         source: &'static str,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         self.bump_input_seq(
             source,
             Some(if forward { "tree_forward" } else { "tree_back" }),
@@ -8993,6 +8996,9 @@ impl App {
         forward: bool,
         source: &'static str,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         if let Some(fs_idx) = self.fullscreen_idx {
             self.bump_input_seq(
                 source,
@@ -10796,6 +10802,9 @@ impl App {
     }
 
     fn handle_gamepad_grid_folder_nav(&mut self, ctx: &egui::Context, forward: bool) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         if self.block_gamepad_grid_folder_nav_for_detached_foreground(
             "gamepad_grid_folder_nav",
             if forward { "forward" } else { "backward" },

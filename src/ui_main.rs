@@ -20031,7 +20031,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 if subfolder_expansion_button_clicked {
                     self.activate_subfolder_expansion_button();
                 }
-                if let Some(forward) = tree_nav {
+                if let Some(forward) = tree_nav
+                    && !self.document_open_modal_admission_blocked()
+                {
                     // 検索中は ▲▼ を検索仮想階層の前後ヒット移動に振り分ける
                     // (キーボード Ctrl+↑↓ と同じ分岐)。最上位では ▲▼ が disabled な
                     // ので通常ここには来ないが、防御的に各ナビ関数も空なら no-op。

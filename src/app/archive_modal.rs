@@ -574,6 +574,9 @@ impl App {
         let _ = self.with_archive_convert_context(context, |app| {
             let had_worker = app.folder_nav_pending.is_some();
             app.cancel_inflight_order_dependent_folder_nav();
+            // The old archive-book permission owns the same DFS tail even after
+            // its worker has handed off. Retire its open slot, keeping visible receipts.
+            app.retire_book_deferred_open();
             if had_worker {
                 app.release_fs_nav_lock();
             }

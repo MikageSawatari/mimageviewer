@@ -25295,12 +25295,11 @@ mod phase_c_folder_nav_history_tests {
                 super::FsNavigationPurpose::Ordinary,
             ));
             // The production Ctrl+Down result/adoption route, with only the DFS worker elided.
+            let owner = app.capture_folder_nav_request_owner();
             app.apply_folder_nav_result(
                 ctx,
                 super::FolderNavResult {
-                    resolution: super::FolderNavResolution::Resolved(
-                        app.capture_folder_nav_request_owner(),
-                    ),
+                    resolution: super::FolderNavResolution::Resolved(owner),
                     target: Some(super::FolderNavTarget {
                         route: super::FolderNavRoute::FullFeature(path.clone()),
                         smart_kind: None,
@@ -101954,13 +101953,15 @@ mod smart_folder_transition_tests {
             .smart_folder_mut()
             .unwrap()
             .refresh_navigation_entries(reversed);
-        app.apply_folder_nav_result(&ctx, make_result(&app, captured));
+        let result = make_result(&app, captured);
+        app.apply_folder_nav_result(&ctx, result);
         assert!(app.smart_folder_transition.is_none());
         assert!(app.items_are_smart_folder_view);
 
         let captured = app.top_level_grid_view.smart_folder().unwrap().clone();
         app.remove_paths_from_smart_folder_snapshots(std::slice::from_ref(&second));
-        app.apply_folder_nav_result(&ctx, make_result(&app, captured));
+        let result = make_result(&app, captured);
+        app.apply_folder_nav_result(&ctx, result);
         assert!(
             app.smart_folder_transition.is_none(),
             "a deleted row must not be staged while the visible order is still resident"

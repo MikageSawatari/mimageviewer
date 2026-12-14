@@ -3633,6 +3633,11 @@ impl App {
         ctx: &egui::Context,
         forward: bool,
     ) -> bool {
+        // A different pinned entry starts a new Snapshot request. A preceding
+        // archive-book permission never substitutes for that entry's owner.
+        if self.document_open_modal_admission_blocked() {
+            return true;
+        }
         if !self.is_snapshot_active() {
             return false;
         }

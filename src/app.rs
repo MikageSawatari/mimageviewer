@@ -4994,7 +4994,7 @@ pub(crate) enum DeferredFsTarget {
     CollectionNavigation(CollectionArchiveNavigationContinuation),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum DeferredFsOpenOutcome {
     Opened,
     // The existing preparation owner retains the whole deferred request, including
@@ -5004,7 +5004,7 @@ enum DeferredFsOpenOutcome {
     LastBookUnavailable,
     ArchiveBookList,
     ArchiveDfsNoPage,
-    ArchiveDfsContinue(book_composition_permission::BookDfsContinuation),
+    ArchiveDfsContinue(book_composition_permission::AcceptedBookDfsContinuation),
     StaleArchiveBook,
     RequiredTargetMissing,
     RequiredTargetHidden,
@@ -30952,6 +30952,7 @@ impl App {
         let policy_changed = self.page_identity_index.policy != self.settings.file_type_visibility;
         if !self.pending_reload
             || self.sidecar_restore_active()
+            || self.document_open_modal_admission_blocked()
             || (self.fullscreen_idx.is_some() && policy_changed)
         {
             return;
@@ -45700,12 +45701,32 @@ impl App {
     /// 変わらず lock が永久に残り、以降のフルスクリーン Ctrl+↑↓ が無視される (Codex P1)。
     /// 探索は clone した nav 上で行い items は触らないので、着地確定後
     /// `zip_nav_show_current_level` の前に capture すれば旧ページの holdover を正しく取れる。
+    #[cfg(test)]
     pub(crate) fn zip_nav_dfs_fullscreen(
         &mut self,
         sequence_ctx: Option<&egui::Context>,
         fs_idx: usize,
         forward: bool,
     ) -> bool {
+        self.zip_nav_dfs_fullscreen_with_admission(
+            sequence_ctx,
+            fs_idx,
+            forward,
+            &book_composition_permission::BookDfsAdmission::NewRequest,
+        )
+    }
+
+    pub(crate) fn zip_nav_dfs_fullscreen_with_admission(
+        &mut self,
+        sequence_ctx: Option<&egui::Context>,
+        fs_idx: usize,
+        forward: bool,
+        admission: &book_composition_permission::BookDfsAdmission,
+    ) -> bool {
+        if !admission.allows(self) {
+            // A refusal is handled; only a real tree boundary allows outer DFS.
+            return true;
+        }
         let sort = BOOK_READING_PAGE_ORDER;
         let Some(nav) = self.zip_nav.as_ref() else {
             return false;
@@ -46929,7 +46950,9 @@ impl App {
                     .composed_book_layout()
                     .is_some_and(|layout| layout.visible_pages.is_empty())
                 {
-                    DeferredFsOpenOutcome::ArchiveDfsContinue(continuation)
+                    DeferredFsOpenOutcome::ArchiveDfsContinue(
+                        self.accepted_book_dfs_continuation(continuation),
+                    )
                 } else {
                     DeferredFsOpenOutcome::ArchiveDfsNoPage
                 }
@@ -65549,6 +65572,9 @@ impl App {
         forward: bool,
         mode: FolderNavMode,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         if self.is_snapshot_active() {
             let _ = self.snapshot_navigate_grid(forward);
         } else if self.route_tag_view_grid_book_navigation(ctx, forward) {
@@ -65569,6 +65595,9 @@ impl App {
         ctrl_page_down: bool,
         ctrl_page_up: bool,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let in_favsearch = self.favsearch.active;
         // Ctrl+↓: 深さ優先で次のフォルダへ（画像なしはスキップ）
         // バックグラウンドスレッドで navigate_folder_with_skip を実行し、
@@ -65770,7 +65799,25 @@ impl App {
         forward: bool,
         mode: FolderNavMode,
     ) {
-        if self.viewer_mutation_modal_active() {
+        self.start_folder_nav_with_admission(
+            current,
+            forward,
+            mode,
+            &book_composition_permission::BookDfsAdmission::NewRequest,
+        );
+    }
+
+    pub(crate) fn start_folder_nav_with_admission(
+        &mut self,
+        current: PathBuf,
+        forward: bool,
+        mode: FolderNavMode,
+        admission: &book_composition_permission::BookDfsAdmission,
+    ) {
+        // New inputs, including additions to an existing burst, are admitted before
+        // cancellation or pending-state changes. Accepted Hidden-book work retains
+        // its original permission/index owner instead of being admitted again.
+        if !admission.allows(self) || self.viewer_mutation_modal_active() {
             return;
         }
         if let FolderNavMode::ListOrder {
@@ -107954,6 +108001,9 @@ impl App {
         source: &'static str,
         action: MediaNavigationAction,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         self.discard_media_navigation_pending("superseded");
         if self.media_navigation_resolver.is_none() {
             self.media_navigation_resolver = MediaNavigationResolver::spawn();
@@ -108030,6 +108080,9 @@ impl App {
         source: &'static str,
         landing: ManualMediaNavigationLanding,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         if self.start_collection_manual_navigation(ctx, fs_idx, delta, landing, wrap) {
             return;
         }
@@ -108361,6 +108414,9 @@ impl App {
         fs_idx: usize,
         seek_serial: u64,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let mode = self.video_continuous_mode;
         if !mode.is_enabled() || self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -108491,6 +108547,9 @@ impl App {
         fs_idx: usize,
         seek_serial: u64,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let mode = self.video_continuous_mode;
         if !mode.is_enabled() || self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -108829,6 +108888,9 @@ impl App {
         fs_idx: usize,
         seek_serial: u64,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let mode = self.video_continuous_mode;
         if !mode.is_enabled() || self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -118308,10 +118370,9 @@ mod depth_slideshow_folder_tests {
                     write_zip(&target);
                     None
                 };
-                app.apply_folder_nav_result(
-                    &ctx,
-                    folder_result(&app, &target, automatic, FolderNavScanResult::NotNeeded),
-                );
+                let result =
+                    folder_result(&app, &target, automatic, FolderNavScanResult::NotNeeded);
+                app.apply_folder_nav_result(&ctx, result);
                 app.settle_open_path_classification_for_test();
                 assert_eq!(app.current_folder.as_ref(), Some(&source));
                 assert_eq!(app.fs_exclusive_view.is_depth(), depth);
@@ -118369,10 +118430,8 @@ mod depth_slideshow_folder_tests {
                 std::fs::write(&target, b"invalid ZIP").unwrap();
                 None
             };
-            app.apply_folder_nav_result(
-                &ctx,
-                folder_result(&app, &target, true, FolderNavScanResult::NotNeeded),
-            );
+            let result = folder_result(&app, &target, true, FolderNavScanResult::NotNeeded);
+            app.apply_folder_nav_result(&ctx, result);
             app.settle_open_path_classification_for_test();
             assert!(matches!(
                 physical_request(&mut app).phase,
@@ -118431,10 +118490,8 @@ mod depth_slideshow_folder_tests {
         let target = folder.join("inner.zip");
         write_zip(&target);
         let scan = scan_directory_with_settings(&folder, &app.settings).unwrap();
-        app.apply_folder_nav_result(
-            &ctx,
-            folder_result(&app, &folder, true, FolderNavScanResult::Ready(scan)),
-        );
+        let result = folder_result(&app, &folder, true, FolderNavScanResult::Ready(scan));
+        app.apply_folder_nav_result(&ctx, result);
         assert_eq!(
             exit_notice_count(&app),
             1,

@@ -979,6 +979,21 @@ impl App {
     }
 
     fn clear_archive_convert_deferred_fullscreen_in_context(&mut self) {
+        let retired_collection_lock = self.archive_convert.as_mut().is_some_and(|state| {
+            let response_wait = matches!(
+                state.phase,
+                ArchiveConvertPhase::PasswordRequired { .. } | ArchiveConvertPhase::Error { .. }
+            ) || !state.suppress_confirm
+                && matches!(state.phase, ArchiveConvertPhase::Confirm { .. });
+            if response_wait
+                && let ArchiveConvertCompletionPolicy::CollectionNavigation(owner) =
+                    &mut state.completion
+            {
+                owner.enter_archive_response_wait()
+            } else {
+                false
+            }
+        });
         let had_deferred = self
             .archive_convert
             .as_mut()
@@ -997,7 +1012,7 @@ impl App {
                 }
             })
             .is_some();
-        if had_deferred {
+        if had_deferred || retired_collection_lock {
             self.release_fs_nav_lock();
         }
     }
@@ -1285,6 +1300,9 @@ impl App {
                     self.archive_convert.as_mut().unwrap().phase =
                         ArchiveConvertPhase::Error { message: error };
                     self.defer_archive_visible_phase_if_needed();
+                    if self.archive_convert_dialog_visible() {
+                        self.clear_archive_convert_deferred_fullscreen();
+                    }
                     return true;
                 }
             }
@@ -1304,6 +1322,9 @@ impl App {
                 self.archive_convert.as_mut().unwrap().phase =
                     ArchiveConvertPhase::Error { message: error };
                 self.defer_archive_visible_phase_if_needed();
+                if self.archive_convert_dialog_visible() {
+                    self.clear_archive_convert_deferred_fullscreen();
+                }
             }
             PhysicalHistoryPreflightPoll::Ready(payload) => {
                 let (payload, backing) = match payload {

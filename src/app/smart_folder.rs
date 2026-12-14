@@ -9507,6 +9507,22 @@ impl App {
     }
 
     pub(crate) fn start_smart_folder_scope_nav(&mut self, forward: bool, fullscreen: bool) -> bool {
+        self.start_smart_folder_scope_nav_with_admission(
+            forward,
+            fullscreen,
+            &super::book_composition_permission::BookDfsAdmission::NewRequest,
+        )
+    }
+
+    pub(crate) fn start_smart_folder_scope_nav_with_admission(
+        &mut self,
+        forward: bool,
+        fullscreen: bool,
+        admission: &super::book_composition_permission::BookDfsAdmission,
+    ) -> bool {
+        if !admission.allows(self) {
+            return true;
+        }
         let Some(state) = self.top_level_grid_view.smart_folder().cloned() else {
             return false;
         };
@@ -9517,10 +9533,11 @@ impl App {
         if fullscreen {
             self.mark_smart_folder_navigation_sequence();
         }
-        self.start_folder_nav(
+        self.start_folder_nav_with_admission(
             current,
             forward,
             super::FolderNavMode::SmartFolder { state, fullscreen },
+            admission,
         );
         true
     }

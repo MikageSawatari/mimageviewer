@@ -704,7 +704,57 @@ Saved Group は `saved_group_open_source_if_allowed` が既存 archive state 自
 逆順でも `poll_saved_group_open` が `saved_group_other_main_nav_pending` を先に確認して B を終える。
 補助エージェントの照合では A の service より前にこの終端を通るため、追加の guard や仕様変更は行わない。
 
+### 8.7 修正1: DFS と自動送りの新規受付の再監査（基準 `47c535e0f`）
+
+独立レビューの P1 を受け、書庫 state の生成元 F1〜F6 だけでなく、その前に新しい移動要求を作る入口まで調べ直した。
+以下の数は本番 caller を数えたもの（テスト内の直接呼出しを除く）。行番号ではなく関数名で追跡する。
+
+| 新しい DFS を作る入口 | `start_folder_nav` への直接 call 数 | 所有者・経路と副作用前の受付 |
+| --- | ---: | --- |
+| `favsearch_ctrl_nav`、`execute_grid_refresh_book_navigation`、`handle_grid_book_navigation_keys` | 6 | 投影中の viewer context。キーボード・一覧操作から F1 / F2 へ進む前に共通の門を見る |
+| `handle_grid_tree_folder_nav`、`apply_sibling_folder_nav`、`handle_gamepad_grid_folder_nav` | 3 | 当該 context。gamepad 由来の取消・sequence・holdover より前に断る |
+| `route_tag_view_grid_book_navigation` | 1 | 当該一覧。空 stack 時の取消より前に断る |
+| `start_smart_folder_scope_nav` | 1 | Smart 所有者、F4。新しい sequence / request の記録より前に断る |
+| `render_address_bar` | 1 | 当該一覧。ZIP 内 DFS の先行分岐にも共通の門を適用する |
+| `accumulate_list_origin_fullscreen_navigation` | 1 | Collection / Smart 所有者。既存要求への新しい追加入力も受付なので、累積・routing より前に断る |
+| `try_start_slideshow_next_folder`、`handle_fullscreen_list_order_nav_context_with_position`、`handle_fullscreen_ctrl_nav_context`（4経路）、`handle_fullscreen_sibling_nav_context_with_position`（3経路） | 9 | 各 fullscreen context。snapshot / ZIP / Collection / 通常 DFS の分岐、holdover・lock・sequence より前に断る |
+| 合計 | 22 | 最下流の `start_folder_nav` 自体も新規受付の門とする |
+
+`spawn_folder_nav` の本番 caller は2本である。`start_folder_nav` は新規受付、
+`chain_folder_nav_if_pending` は既に受理した累積送りの継続であり、後者を新規受付と同じ理由で拒否しない。
+`chain_folder_nav_if_pending` の本番 caller は5本（`finish_main_list_after_hydration` 1、
+`apply_folder_nav_result` 3、`poll_smart_folder_transition_root` 1）。既存の owner / generation / source 検査は維持する。
+修正後の直接 call は `start_folder_nav` 16本、`start_folder_nav_with_admission` 7本（うち1本は新 wrapper 内部）で、
+元の22入口を保つ。`spawn_folder_nav` 2本・`chain_folder_nav_if_pending` 5本は変わらない。
+
+Collection の `AwaitingOuterContinuation` / `AwaitingManualContinuation` は、前の採用・着地後に次の target を
+新しく求める tail であり、次 target の request / preflight をまだ所有しない。ここは従来どおり新規受付の門を通す。
+既に target を準備している `Snapshot` / `Preparing` / `Preflighting` / `InspectingAcceptedArchive` と
+移管済み Prepared owner の継続とは区別する。完了から呼ばれるという事実だけを受理済みの証明にしない。
+
+| タイマー・非同期入口 | 新規受付と継続の区別・取消後の戻り先 |
+| --- | --- |
+| slideshow timer / continuous scroll end → `advance_slideshow` → `try_start_slideshow_next_folder` | 新しい自動送り。門が閉じていたら表示・holdover・要求を変えず handled として終え、別 DFS や先頭への fallback を起こさない |
+| ZIP DFS、`snapshot_advance_for_slideshow`、Collection / Smart の list-origin routing | 新しい要求の入口で同じ門を通す。routing の「対象外」と「modal による拒否」を混同しない |
+| 動画 EOF / audio mode EOF / music EOF → media candidate resolution | 新しい自動送り。EOF の消費印・旧 pending の破棄・resolver の開始より前に門を見る。拒否後も既存表示に留まる |
+| `poll_media_navigation_pending` | 受理済みの context / request / generation / transport を照合した継続。既存の採用・拒否の終端を使う |
+| hidden Book の permission / index 完了 → `continue_book_zip_dfs_after_hidden` | 受理済み owner の照合からだけ作れる型付き証明を運ぶ。通常の新規入力からこの経路へ迂回させない。後段の採用・modal 枠の検査は省略しない |
+| folder observation / deferred refresh、pending reload | 背景観測自体と、新しい一覧採用の要求を区別する。既存の共通 admission と owner 検査を副作用前に通す |
+
+可視変換 A の間に開始を断った B は、受理済み継続にはならない。見えない走査の置換・追加入力の契約は変更しない。
+hidden Book から別の snapshot entry を開く場合は、下流で新しい Snapshot request の受理が必要になる。
+Book の継続証明を Snapshot request の所有者の代わりにはせず、この新規受付を holdover 等の副作用より前に判断する。
+同じ context の新しい書庫要求を受理したときは、既存の open owner 退役で古い `ZipDfs` / `ContinueDfs` も終了する。
+書庫生成の全経路は所有 context の `retire_archive_competing_dfs` からこの退役へ接続する。
+visible の許可結果や source lifetime の一括 reset は行わず、別 context の受理済み継続も退役させない。
+全 F1〜F6 の completion の付随予約も再監査した。独立 Collection の予約は新 owner の中に移っているため、
+応答待ちではそこから全画面復帰・slideshow・累積送りの権限を退役させる。context・source・revision・exact target は残す。
+main の `StagedHistory` / Smart の §1.1046 の継続、明示 bookmark / detached の viewer 要求は従来の契約を保つ。
+`MainGridArchive` の旧 Collection continuation は現行本番 producer がなく、`SiblingZip` は viewer 復帰予約を持たない。
+
 ## 9. 段1の実装・検証の引き継ぎ（2026-12-14、実装済み・自動検証待ち）
+
+冒頭と §9.1〜§9.4 は初回差分の引き継ぎ記録。設計担当によるコミット・runner・独立レビュー受領後の修正は §9.5 に追記する。
 
 - 対象は `feat/archive-auto-1078` の `20b830da6` からの未コミット差分。この作業ツリーだけを編集する。
   実装は GPT-6.1 Sol / high。実装担当は自分の会話の中で補助エージェントに照合させたが、これは CLAUDE.md の独立レビュー
@@ -841,4 +891,110 @@ src/ui_dialogs/archive_convert.rs
 tools/viewer_context_audit/src/lib.rs
 src/app/archive_modal.rs
 src/app/archive_modal_1078_tests.rs
+```
+
+### 9.5 修正1: 共有 runner の型エラーと独立レビュー P1・P2（2026-12-15）
+
+- 基準は設計担当が fmt・コミットした `47c535e0f`。共有 runner の lib test ビルドは28件のエラーで停止した
+  （`--locked -p mimageviewer --lib --features test-script`）。本修正のコンパイル・自動テストはまだ実行していない。
+- 設計担当から、実装者とは別の会話の GPT-6.1 Sol / xhigh の独立レビューを受領した。
+  判定は **REVISE**（P1: 新規 DFS の modal 迂回、P2: 独立 Collection の応答待ちに付随予約が残る）。
+  構造的修正への **AGREE** は初回差分に対する受領済みの意見である。本修正差分への ACCEPT や最終受入は未受領。
+  実装者の会話の中の補助エージェントの照合とは区別する。
+- 28件の修正: import / module path 10件、旧 preflight receiver 参照3件、private Smart API のテスト参照3件、
+  新 phase の非網羅 match 2件、可変借用と引数内の読取の衝突10件。
+  phase の診断 match は `WaitingForModal` / `OpeningCollection` / `CollectionBackingReady` をそれぞれ明記した。
+  preflight のテストは共通 `poll` を通し、Smart は既存の request 状態と取消 API を使う。
+  source / generation / revision の検査や公開範囲を緩めていない。
+- ログの本体警告7件は、3テストファイルの `egui::Id::new`。
+  `git blame` 上は `61495274ad`（2026-11-14）の既存行であり、本修正からの警告として書き換えない。
+  vendor の警告も対象外。新しい差分の警告の有無は共有 runner の再ビルドで判断する。
+- P1 は §8.7 の新規受付境界を修正する。門が閉じているときは取消・holdover・sequence・EOF 消費より前に断る。
+  handled 型の routing では拒否を handled として返し、「この経路の対象外」の fallback と区別する。
+  hidden Book の継続には context / items generation / 既存 permission source の寿命を照合する型付き証明を運ぶ。
+  `MainListRequestStage::Continuation` や呼出元が任意に渡す bool を既受理の証明にしない。
+  同 context の書庫置換では既存の open slot から古い `ZipDfs` / `ContinueDfs` を退役し、
+  新要求の受理後に旧 tail が動かないようにする。表示用の許可結果を一括 reset しない。
+- P2 は既存 Prepared owner の presentation を `Continuing` / `ResponseWait` に置き換える。
+  Ask 確認・password・error の応答待ちで presentation 権限を一度退役し、その所有 context の lock を解放する。
+  元の request と context / revision / exact target の検査は保持する。Convert の確認自動通過は予約を維持する。
+  応答待ち後の成功は目的地を採用できるが、退役した全画面復帰・slideshow・累積送りを再開しない。
+  §1.1067 の所有 completion / 描画先の期待値更新と、応答待ちの lock 解放の回帰は別に扱う。
+- App に新しい detached 用 bool / Option や待ち行列を足さず、viewport の生成・破棄・geometry・mount / swap は変更しない。
+  憲法 §2 の変更範囲と構造的修正である根拠は `detached-rework-plan.md` §11 の修正1記録に残す。
+- cargo（fmt を含む）・コミット・ブランチ切替・製品起動・外部取得は禁止のまま。
+  型確認・nextest・mutation の実行・ビルド・実機確認は設計担当へ引き継ぐ。
+
+追加8件と既存の強化1件（実行結果ではなく、修正後の検査点）:
+
+| 対象 | テスト名・検査 |
+| --- | --- |
+| P1・既存強化 | `section1078_all_visible_archive_phases_block_new_open_and_f12`：可視5相で新 DFS が既存 pending の ID・取消 token・累積数を変えない。旧実装の「開始した後に pending なし」という期待を置き換える |
+| P1・5経路×2入口 | `section1078_visible_sibling_modal_rejects_slideshow_before_any_route_side_effect`：physical / ZIP / snapshot / Collection / Smart の timer と NextFolder helper。holdover・旧 request・timer・表示を保ち、拒否を handled とする |
+| P1・EOF等 | `section1078_visible_modal_rejects_media_eof_before_dedup_or_resolver_replacement`：動画 / audio mode / music EOF と manual / resolver 開始が旧要求・EOF 印を消費しない |
+| P1・既受理 | `section1078_visible_modal_keeps_accepted_media_result_and_queued_dfs_continuations`：受理済み media 完了と既存 DFS の累積継続は処理する |
+| P1・hidden owner | `section1078_hidden_book_continuation_keeps_authority_and_rejects_a_replaced_source`：同じ owner で継続し、permission source の退役後は同じ context / items 世代でも拒否する |
+| P1・snapshot への新規受付 | `section1078_hidden_dfs_continuation_rejects_new_snapshot_target_before_holdover`：受理済み hidden Book からでも、次 snapshot target の新規受付は holdover・timer・表示の副作用前に断る |
+| P1・同 context の置換 | `section1078_archive_acceptance_retires_only_same_context_book_dfs_owner`：新しい書庫受理で旧 Book DFS の open owner を退役し、別 context の owner と表示用許可結果を保つ |
+| P1・再読込 | `section1078_visible_modal_retains_pending_reload_before_consumption`：可視変換中は pending を消費しない |
+| P2 | `section1078_collection_archive_response_wait_retires_only_automatic_presentation`：Confirm / password / error / OpeningCollection error で予約だけ退役し、Convert は保持。Ask・password の成功後も復帰・slideshow・queued は再開しない。source / revision / exact target と main / 兄弟の状態を保つ |
+
+P1 の受付を元へ戻すと旧 pending の取消・累積または holdover / resolver / EOF 印の不変検査を満たさない。
+P2 の退役を元へ戻すと応答待ちの権限・lock 検査を、成功後の制御だけ戻すと復帰・再生・queued の非再開検査を満たさない。
+これらはソース上の失敗条件であり、mutation 実行による観測結果ではない。
+
+旧テストの型追随では、`navigation_preflight_pdf_enqueues_critical` /
+`navigation_preflight_password_and_open_failures_keep_existing_payloads` の receiver 直読を共通 poll へ変更した。
+`agy_f2_legacy_collection_archive_confirmation_cancel_unlocks_next_ctrl_navigation` /
+`agy_f2_legacy_collection_archive_slideshow_confirmation_cancel_unlocks_next_ctrl_navigation` は
+Collection owner とその viewport へ更新し、Confirm 後の lock 解放・Esc 取消・次の移動の検査を維持した。
+`page_edit_admission_accepted_book_open_and_dfs_wait_until_navigation_finishes` と
+`section1463_deferred_terminal_consumer_uses_the_consumed_adoption` も型付き継続へ追随する。
+
+共有 runner へ依頼する filter（本修正中は実行しない）:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script -E 'test(/section1078_|agy_f2_|navigation_preflight_/)'
+cargo nextest run --locked -p mimageviewer --lib --features test-script -E 'test(/section1046_|section1062_|section1064_|section1066_|section1067_|archive_convert|snapshot_activation|section1463_archive_wait|book_composition|page_edit_admission_|section1463_deferred_terminal/)'
+```
+
+非テスト core の型確認と以後の gate は §9 と同じく設計担当が所有する。
+
+実施した静的確認: 変更した全 Rust ファイルへの単独 `rustfmt --edition 2024 --config skip_children=true --check`
+と最終 `git diff --check` は exit 0。ブランチ `feat/archive-auto-1078`・HEAD `47c535e0f` は開始時のまま。
+`zip_loader.rs` / `rar_loader.rs` / `archive_converter.rs` / 設定 / Cargo 関連に差分はない。
+補助エージェントの照合も実装者の会話内の静的点検であり、独立再レビューやビルド・テストの成功とは扱わない。
+残る検証は共有 runner の再ビルド・回帰・gate、独立再レビュー、ビルドと実機確認である。
+
+修正1の変更ファイル（`47c535e0f` から。既定・読み口の判断本体は変更しない）:
+
+```text
+docs/archive-auto-cache-1078-plan.md
+docs/async-architecture.md
+docs/detached-rework-plan.md
+docs/next-release-backlog.md
+docs/ui-responsiveness.md
+docs/virtual-folders.md
+src/app.rs
+src/app/archive_modal.rs
+src/app/archive_modal_1078_tests.rs
+src/app/book_composition_permission.rs
+src/app/collection_navigation.rs
+src/app/collection_navigation/depth_slideshow_tests.rs
+src/app/collection_pdf_navigation_1067_tests.rs
+src/app/gamepad_input.rs
+src/app/list_order_everything_tests.rs
+src/app/list_order_navigation.rs
+src/app/list_order_worker_tests.rs
+src/app/page_edit_permission_admission_tests.rs
+src/app/rar_archive_cache_tests.rs
+src/app/section1463_stage_b_tests.rs
+src/app/smart_folder.rs
+src/app/snapshot_ops.rs
+src/app/tests.rs
+src/app/tests/snapshot_zip_fullscreen_repro.rs
+src/ui_dialogs/archive_convert.rs
+src/ui_dialogs/archive_convert/rar_cache_tests.rs
+src/ui_fullscreen.rs
+src/ui_main.rs
 ```

@@ -19,6 +19,55 @@ pub(crate) enum BookDfsContinuation {
     Navigation { forward: bool },
     Slideshow,
 }
+
+/// An accepted archive DFS keeps its permission source through a Hidden result.
+/// Only the permission/index completion boundaries below mint this authority.
+#[derive(Clone, Debug)]
+pub(crate) struct AcceptedBookDfsContinuation {
+    context_id: u64,
+    items_generation: u64,
+    source_lifetime: std::sync::Arc<()>,
+    continuation: BookDfsContinuation,
+}
+
+impl PartialEq for AcceptedBookDfsContinuation {
+    fn eq(&self, other: &Self) -> bool {
+        self.context_id == other.context_id
+            && self.items_generation == other.items_generation
+            && self.continuation == other.continuation
+            && std::sync::Arc::ptr_eq(&self.source_lifetime, &other.source_lifetime)
+    }
+}
+
+impl Eq for AcceptedBookDfsContinuation {}
+
+#[derive(Clone, Debug)]
+pub(crate) enum BookDfsAdmission {
+    NewRequest,
+    Accepted(AcceptedBookDfsContinuation),
+}
+
+impl BookDfsAdmission {
+    pub(crate) fn allows(&self, app: &App) -> bool {
+        match self {
+            Self::NewRequest => !app.document_open_modal_admission_blocked(),
+            Self::Accepted(owner) => {
+                owner.context_id == app.spread_shift_context_id().serial()
+                    && owner.items_generation == app.items_generation
+                    && std::sync::Arc::ptr_eq(
+                        &owner.source_lifetime,
+                        &app.book_composition_permission.source_lifetime,
+                    )
+            }
+        }
+    }
+}
+
+impl AcceptedBookDfsContinuation {
+    pub(crate) fn continuation(&self) -> BookDfsContinuation {
+        self.continuation
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BookIdentityPermission {
     Checking,
@@ -152,7 +201,7 @@ enum OpenPermission {
         result: BookIdentityPermission,
         permission: Option<CandidatePermission>,
     },
-    ContinueDfs(BookDfsContinuation),
+    ContinueDfs(AcceptedBookDfsContinuation),
 }
 struct OpenCandidate {
     correlation: CandidateCorrelation,
@@ -250,12 +299,14 @@ impl ViewerPresentationPermission {
             })
     }
     pub(super) fn retire_deferred_open(&mut self) {
-        if matches!(&self.open, OpenPermission::AwaitingProjection { .. })
-            || matches!(&self.open,
+        if matches!(
+            &self.open,
+            OpenPermission::AwaitingProjection { .. } | OpenPermission::ContinueDfs(_)
+        ) || matches!(&self.open,
                 OpenPermission::Checking { intent, .. }
                     | OpenPermission::Ready { intent, .. }
                     | OpenPermission::Resuming { intent, .. }
-                    if matches!(intent.route, BookTargetRoute::DeferredBook(_)))
+                    if matches!(intent.route, BookTargetRoute::DeferredBook(_) | BookTargetRoute::ZipDfs(_)))
         {
             self.open = OpenPermission::Idle;
         }
@@ -472,6 +523,19 @@ impl ViewerPresentationPermission {
 }
 
 impl App {
+    pub(super) fn accepted_book_dfs_continuation(
+        &self,
+        continuation: BookDfsContinuation,
+    ) -> AcceptedBookDfsContinuation {
+        AcceptedBookDfsContinuation {
+            context_id: self.spread_shift_context_id().serial(),
+            items_generation: self.items_generation,
+            source_lifetime: std::sync::Arc::clone(
+                &self.book_composition_permission.source_lifetime,
+            ),
+            continuation,
+        }
+    }
     /// A pending exact open keeps selection during list hydration, but only while
     /// its existing composition owner still identifies this context and page.
     pub(super) fn composition_explicit_open_selection(&self) -> Option<usize> {
@@ -1300,7 +1364,13 @@ impl App {
                 let demand = self.book_target_presentation_demand(item_index);
                 self.begin_qualified_book_unit(intent, demand);
             } else if let Some(continuation) = intent.route.zip_dfs_continuation() {
-                self.book_composition_permission.open = OpenPermission::ContinueDfs(continuation);
+                if intent.context_id == self.spread_shift_context_id().serial()
+                    && intent.items_generation == previous_generation
+                {
+                    self.book_composition_permission.open = OpenPermission::ContinueDfs(
+                        self.accepted_book_dfs_continuation(continuation),
+                    );
+                }
             } else if archive_book {
                 self.handle_deferred_fs_open_outcome((
                     super::DeferredFsOpenOutcome::ArchiveBookList,
@@ -2469,8 +2539,9 @@ impl App {
                             // No page sequence/lock has been started before permission admission.
                             self.finish_manual_page_navigation_at_edge(ctx, fs_idx, true, false);
                         } else if let Some(continuation) = intent.route.zip_dfs_continuation() {
-                            self.book_composition_permission.open =
-                                OpenPermission::ContinueDfs(continuation);
+                            self.book_composition_permission.open = OpenPermission::ContinueDfs(
+                                self.accepted_book_dfs_continuation(continuation),
+                            );
                         } else if archive_book {
                             self.handle_deferred_fs_open_outcome((
                                 super::DeferredFsOpenOutcome::ArchiveBookList,
@@ -2867,6 +2938,116 @@ mod section1463_terminal_tests {
                     output.drop_without_applying_deltas();
                 }
             }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod archive_modal_dfs_retirement_tests {
+    use super::*;
+    use crate::app::{FolderNavMode, ViewerNavigationScope};
+    use crate::archive_converter::ArchiveFormat;
+    use crate::grid_item::GridItem;
+    use crate::ui_dialogs::archive_convert::{
+        ArchiveConvertCompletionPolicy, ArchiveConvertPhase, ArchiveConvertProgressShared,
+    };
+
+    fn old_dfs_owner(app: &App, phase: &str) -> OpenPermission {
+        if phase == "continue" {
+            return OpenPermission::ContinueDfs(
+                app.accepted_book_dfs_continuation(BookDfsContinuation::Slideshow),
+            );
+        }
+        let intent = OpenIntent {
+            context_id: app.spread_shift_context_id().serial(),
+            items_generation: app.items_generation,
+            idx: 0,
+            history_trigger: HistoryTrigger::UserChosen,
+            materialization: FsOpenMaterialization::Eager,
+            contract: FsPageLoadContract::Sequential,
+            landing: None,
+            purpose: BookTargetPurpose::Next,
+            route: BookTargetRoute::ZipDfs(BookDfsContinuation::Navigation { forward: true }),
+            navigation_origin: Vec::new(),
+        };
+        match phase {
+            "checking" => OpenPermission::Checking {
+                intent,
+                candidates: Vec::new(),
+            },
+            "ready" => OpenPermission::Ready {
+                intent,
+                candidates: Vec::new(),
+            },
+            "resuming" => OpenPermission::Resuming {
+                intent,
+                candidates: Vec::new(),
+            },
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn section1078_archive_acceptance_retires_only_same_context_book_dfs_owner() {
+        for phase in ["checking", "ready", "resuming", "continue"] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let shown = app.tmp.path().join("retirement-shown");
+            std::fs::create_dir(&shown).unwrap();
+            app.current_folder = Some(shown.clone());
+            app.items = vec![GridItem::Image(shown.join("main.jpg"))];
+            app.fullscreen_idx = Some(0);
+            app.book_composition_permission.open = old_dfs_owner(&app, phase);
+            let main_lifetime =
+                std::sync::Arc::clone(&app.book_composition_permission.source_lifetime);
+            let sibling = app.build_window_context_for_test(17078, |owner| {
+                owner.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+                owner.current_folder = Some(shown.clone());
+                owner.items = vec![GridItem::Image(shown.join("sibling.jpg"))];
+                owner.fullscreen_idx = Some(0);
+                owner.book_composition_permission.open = old_dfs_owner(owner, phase);
+            });
+            let owner_context = app.archive_convert_context_id();
+            let source = app.tmp.path().join("new-owner.rar");
+            assert!(app.request_archive_open_with_completion(
+                source,
+                ArchiveFormat::Rar,
+                false,
+                ArchiveConvertCompletionPolicy::Navigation(owner_context),
+                crate::app::StartupListIntent::ExplicitList
+            ));
+            assert!(
+                matches!(app.book_composition_permission.open, OpenPermission::Idle),
+                "{phase}"
+            );
+            assert!(std::sync::Arc::ptr_eq(
+                &main_lifetime,
+                &app.book_composition_permission.source_lifetime
+            ));
+            app.poll_book_presentation_permission(&ctx);
+            assert!(app.folder_nav_pending.is_none());
+            assert!(app.fs_holdover_tex.is_none());
+            app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+                progress: std::sync::Arc::new(ArchiveConvertProgressShared::new()),
+            };
+            app.with_window_context_for_test(sibling, |owner| {
+                assert!(owner.book_composition_permission.open_pending(), "{phase}");
+                if phase == "continue" {
+                    owner.poll_book_presentation_permission(&ctx);
+                    assert!(owner.folder_nav_pending.is_some());
+                    assert!(matches!(
+                        owner.pending_folder_nav_mode_for_test(),
+                        FolderNavMode::SlideshowNext
+                    ));
+                }
+            });
+            assert!(
+                !app.archive_convert
+                    .as_ref()
+                    .unwrap()
+                    .cancel
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            );
         }
     }
 }

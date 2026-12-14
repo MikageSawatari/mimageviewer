@@ -908,7 +908,7 @@ fn section1463_deferred_terminal_consumer_uses_the_consumed_adoption() {
                     | DeferredFsOpenOutcome::NoPlayableItem
             );
             let output = ctx.run_pass(Default::default(), |_| {
-                app.handle_deferred_fs_open_outcome((outcome, adoption));
+                app.handle_deferred_fs_open_outcome((outcome.clone(), adoption));
             });
             let focus = root_focus_count(&output);
             output.drop_without_applying_deltas();

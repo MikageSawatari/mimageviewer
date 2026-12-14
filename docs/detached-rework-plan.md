@@ -1464,6 +1464,33 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1078 段1 修正1・新規移動の受付と Collection 応答待ちの権限退役（実装・再検証待ち）
+
+- 基準 `47c535e0f`。設計担当の共有 runner は lib test のビルドで28件のエラーを報告した。
+  import・既存型へのテスト追随・明示的な phase match・借用順序を修正する。検査条件や型の公開範囲を緩めない。
+- 設計担当から、実装者とは別の会話の独立レビュー（GPT-6.1 Sol / xhigh、read-only）を受領。
+  初回差分は **REVISE**、構造的修正には **AGREE**。これは補助エージェントの照合ではない。
+  本修正差分の独立再レビュー・ACCEPT と設計担当による最終受入は未受領。
+- P1 の範囲は新しい DFS と slideshow / continuous scroll / EOF、関連入力 handler の受付境界。
+  共通の門を取消・holdover・sequence・EOF の消費より前に確認し、modal 拒否を別経路への fallback にしない。
+  hidden Book の permission / index 完了は、照合済み context・items generation・既存 source lifetime を持つ継続として運ぶ。
+  既に受理した DFS / media resolver の完了は、既存の owner 検査と modal 枠の判断を維持して処理する。
+  同 context の新しい書庫受理では、既存の open 退役に古い `ZipDfs` / `ContinueDfs` を含める。
+  owner だけを退役し、別 context の継続や表示用の許可結果・source lifetime は一括 reset しない。
+- P2 の範囲は `PreparedCollectionPhysicalNavigation` と書庫の応答待ち。
+  既存 `restore_video_tile` bool を presentation の相（`Continuing` / `ResponseWait`）へ置き換え、
+  確認・password・error 待ちではその owner の復帰・slideshow・累積送りの権限を退役し lock を解放する。
+  context / source / revision / exact target の採用権限は同じ request に残す。
+  Convert の確認自動通過と、main の §1.1046 の継続は保持する。
+- **構造的修正と判断する根拠**: P1 は新規受付と受理済み継続の権限を作成元で分ける修正、
+  P2 は旧 field から見えなくなった予約を新しい所有者の相で終える修正である。
+  App に detached 用 bool / Option を足さず（§2-3）、既存の採用検査を緩めない。
+  viewport の生成・破棄・geometry・placement・registry・mount / swap は変更しない（§2-1・2・4）。
+  時間窓・delay・retry・追加 repaint・一括 reset・寿命判定のヒューリスティックは足さない（§2-5）。
+- 回帰は、新規受付の副作用がないこと、既受理継続、独立 Collection の応答待ち後の採用と予約の非再開、
+  main / 兄弟 context 不変を検査する。入口の数と全テスト・filter は正本 `archive-auto-cache-1078-plan.md` §8.7・§9.5。
+  修正後の cargo・テスト・mutation・ビルド・製品起動・実機確認は行わず、共有 runner へ渡す。
+
 ### 2026-12-14: §1.1078 段1・§1.1065 書庫変換のモーダルと所有 context（実装済み・自動検証待ち）
 
 - 正本は [書庫変換の設計](archive-auto-cache-1078-plan.md) §4.2・§4.4・§8。

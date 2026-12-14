@@ -907,7 +907,8 @@ importは選択originへ復元する前に対象ページ区分のsource/cache�
   ROOT の描画は検索の Esc router より前の conversion 段で行う。embedded 等の早期 return は
   return 前に描き、通常経路と排他的にして一 pass 一回を保つ。update 後の owner 段では重ねて描かない。
   直接読める RAR では全画面を抜けるための処理や変換確認を追加しない。
-  独立レビューは未実施。自動実行は設計担当の共有 runner、実 OS viewport/native presenter は別途実機で確認する。
+  初回差分への独立レビューは REVISE（設計担当から受領）。修正差分の再レビューは未受領。
+  自動実行は設計担当の共有 runner、実 OS viewport/native presenter は別途実機で確認する。
 - **変換中の開く操作 (§1.1078 段1)**: `archive_convert_dialog_visible()` を既存の共通 admission に使う。
   見える走査・確認・パスワード・変換・エラーの間は、一覧・履歴・しおり・別窓・F12 などから新しい開く操作を受け付けない。
   起動引数・二重起動は既存の最後1件保留、MCP の `open_in_viewer` は拒否応答。取消・Esc・所有窓の close と Remote 接続は既存の終端へ通す。
@@ -915,6 +916,8 @@ importは選択originへ復元する前に対象ページ区分のsource/cache�
   受理済みの別 context の継続は、所有者照合と modal / 変換枠の判断を close・取消より先に行う。
   変換も新しい modal も不要なら採用し、必要な枠を取れなければ旧表示を保って拒否で終える。再開 queue は作らない。
   背景読み取りと兄弟の再生は継続する。段1では既定 `Ask` と既存設定を変えない。
+  slideshow・連続 scroll・EOF が新しい送りを始める場合も、副作用前の門で断り、別経路へ fallback しない。
+  独立 Collection の応答待ちでは、所有する採用権限を残して全画面復帰・slideshow・累積送りの予約を退役させる。
   全入口と取消後の戻り先は [設計 §8](archive-auto-cache-1078-plan.md#8-段-1-の実装前入口監査-2026-12-14) を参照。
 
 ---

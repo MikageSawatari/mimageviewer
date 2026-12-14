@@ -256,6 +256,9 @@ impl App {
         _ctx: &egui::Context,
         forward: bool,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            return true;
+        }
         if !self.tag_view.active {
             return false;
         }

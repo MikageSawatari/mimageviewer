@@ -210,7 +210,9 @@ fn run_accepted(path: InstallPath, resume_slideshow: bool) {
                 watch,
                 root,
                 target: ready.target,
-                restore_video_tile: false,
+                presentation: PreparedCollectionPresentation::Continuing {
+                    restore_video_tile: false,
+                },
             });
             let CollectionNavigationPreflightPayload::Folder(scan) = ready.payload else {
                 unreachable!()

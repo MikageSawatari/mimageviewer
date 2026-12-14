@@ -175,6 +175,9 @@ fn adopt_cached(app: &mut App, cached: &Path) {
                 &state.pending_nav,
                 &state.pending_direct_nav,
                 match &state.phase {
+                    ArchiveConvertPhase::WaitingForModal(_) => "WaitingForModal",
+                    ArchiveConvertPhase::OpeningCollection { .. } => "OpeningCollection",
+                    ArchiveConvertPhase::CollectionBackingReady(_) => "CollectionBackingReady",
                     ArchiveConvertPhase::Scanning => "Scanning",
                     ArchiveConvertPhase::PasswordRequired { .. } => "PasswordRequired",
                     ArchiveConvertPhase::Confirm { .. } => "Confirm",
