@@ -3418,6 +3418,9 @@ hidden Book の permission / index 完了は、照合済み所有者の型付き
 root delivery が欠ける Prepared owner は、独立・main staged・outer のどの採用でも履歴・表示の変更前に拒否し、panic にしない。
 
 成功・取消・失敗画面の close・所有窓の close・Remote の終端は state を take してから completion に配送する。
+通常の viewer presentation だけを閉じる場合は、同じ context の復帰予約（移管済み Collection の slideshow・累積送りも含む）だけを退役し、
+worker と一覧採用の権限を保つ。実際の owner context / window の破棄では state 全体を取消す。
+staged owner の stale 判定は completion の context と投影 context の一致を先に確認し、兄弟の履歴では判定しない。
 lock と復帰予約の解放は所有 context だけに作用する。Remote は閲覧を開く completion を取消し、SiblingZip の出力は継続する。
 起動引数・二重起動の新しい要求は modal 解除後の最後1件保留を使い、MCP の開く要求は拒否で返す。
 サムネイル等の背景読み取りと兄弟の再生は継続する。段1では設定の既定 `Ask` を変えない。

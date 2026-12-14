@@ -18547,6 +18547,93 @@ mod startup_open_path_resolve_tests {
         (tx, cancel)
     }
 
+    #[test]
+    #[cfg(windows)]
+    fn section1078_sibling_stale_history_check_preserves_archive_until_its_owner_is_stale() {
+        use crate::ui_dialogs::archive_convert::{
+            ArchiveConvertPhase, ArchiveConvertProgressShared, ArchivePasswordResume,
+        };
+        for phase in [
+            ArchiveConvertPhase::Scanning,
+            ArchiveConvertPhase::WaitingForModal(Box::new(ArchiveConvertPhase::Confirm {
+                summary: crate::archive_converter::ArchiveImageSummary {
+                    image_count: 1,
+                    total_uncompressed_bytes: 1,
+                    nested_archive_count: 0,
+                },
+            })),
+            ArchiveConvertPhase::Confirm {
+                summary: crate::archive_converter::ArchiveImageSummary {
+                    image_count: 1,
+                    total_uncompressed_bytes: 1,
+                    nested_archive_count: 0,
+                },
+            },
+            ArchiveConvertPhase::PasswordRequired {
+                message: None,
+                resume: ArchivePasswordResume::Scan,
+            },
+            ArchiveConvertPhase::Converting {
+                progress: Arc::new(ArchiveConvertProgressShared::new()),
+            },
+            ArchiveConvertPhase::Error {
+                message: "controlled failure".into(),
+            },
+        ] {
+            let mut app = setup_app();
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.settings
+                .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
+            let source = app.tmp.path().join("owned-staged.7z");
+            std::fs::write(&source, b"controlled archive").unwrap();
+            let request_id = crate::bookmark_browser::BookmarkOpenRequestId(10785);
+            let owner = arm_archive_bookmark(
+                &mut app,
+                request_id,
+                source.clone(),
+                std::time::Instant::now(),
+            );
+            let (_tx, cancel) = install_main_bookmark_archive_transition(
+                &mut app,
+                source.clone(),
+                ArchiveFormat::SevenZ,
+                owner,
+                phase,
+            );
+            let owner_context = app.archive_convert_context_id();
+            assert!(!app.discard_stale_staged_history_archive_conversion());
+            let sibling = app.build_window_context_for_test(10785, |_| {});
+            app.with_window_context_for_test(sibling, |other| {
+                assert!(
+                    other
+                        .top_level_grid_view
+                        .history_navigation_transition()
+                        .is_none()
+                );
+                assert!(!other.discard_stale_staged_history_archive_conversion());
+                let state = other
+                    .archive_convert
+                    .as_ref()
+                    .expect("sibling cannot retire A");
+                assert_eq!(state.completion.context(), owner_context);
+                assert_eq!(state.src_path, source);
+                assert!(Arc::ptr_eq(&state.cancel, &cancel));
+                assert!(!cancel.load(Ordering::Relaxed));
+            });
+            assert!(!app.discard_stale_staged_history_archive_conversion());
+            // The same query must still terminate a genuinely stale owner. Keep
+            // the request/source checks, rather than relaxing stale detection.
+            assert!(
+                app.top_level_grid_view
+                    .take_history_navigation_transition()
+                    .is_some()
+            );
+            assert!(app.discard_stale_staged_history_archive_conversion());
+            assert!(app.archive_convert.is_none());
+            assert!(cancel.load(Ordering::Relaxed));
+        }
+    }
+
     fn install_normal_archive_scan_transition(
         app: &mut App,
         source: PathBuf,
@@ -19365,6 +19452,10 @@ mod startup_open_path_resolve_tests {
         let mut app = setup_app();
         let source = app.tmp.path().join("escape-normal-scan.7z");
         let (tx, cancel) = install_normal_archive_scan_transition(&mut app, source);
+        // Restore the original visible Ask scan; the shared replacement fixture
+        // now uses invisible scanning, which deliberately has no dialog controls.
+        app.archive_convert.as_mut().unwrap().suppress_confirm = false;
+        assert!(app.archive_convert_dialog_visible());
         let ctx = egui::Context::default();
         ctx.run_pass(
             egui::RawInput {
@@ -19410,6 +19501,12 @@ mod startup_open_path_resolve_tests {
         let app = Rc::new(RefCell::new(setup_app()));
         let source = app.borrow().tmp.path().join("button-normal-scan.7z");
         let (tx, cancel) = install_normal_archive_scan_transition(&mut app.borrow_mut(), source);
+        app.borrow_mut()
+            .archive_convert
+            .as_mut()
+            .unwrap()
+            .suppress_confirm = false;
+        assert!(app.borrow().archive_convert_dialog_visible());
         let app_for_ui = Rc::clone(&app);
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(640.0, 360.0))

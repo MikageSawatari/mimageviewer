@@ -754,6 +754,53 @@ visible の許可結果や source lifetime の一括 reset は行わず、別 co
 main の `StagedHistory` / Smart の §1.1046 の継続、明示 bookmark / detached の viewer 要求は従来の契約を保つ。
 `MainGridArchive` の旧 Collection continuation は現行本番 producer がなく、`SiblingZip` は viewer 復帰予約を持たない。
 
+### 8.8 修正5: 取消・置換・close の全入口の再照合（基準 `71a89c897`）
+
+§8.3 の実装前の表を、実装後の所有型・門・新しい相で再照合した。指定 helper への本番 call は **22箇所**。
+以下で「不可視」は `WaitingForModal`、suppressed / direct `Scanning`、Direct / Cached の
+`CollectionBackingReady` / `OpeningCollection`、「可視」は通常の `Scanning`、Confirm / password / converting / error、
+Converted の Collection backing / opening を指す。「全相」は helper 自体が相で取消を制限しない意味。
+新規受付の門と、受理済みの継続・明示取消の終端は区別する。
+
+| # | 本番 caller → helper（同じ caller の別分岐も別計数） | 相と所有の照合 |
+| --- | --- | --- |
+| 1 | `claim_open_request_owner_with_startup_intent` → `cancel_archive_convert_for_navigation_to` | 新規は共通の門より後。不可視の異なる path を置換、同じ path の refresh は保持 |
+| 2 | 同 caller → `cancel_archive_convert_for_navigation` | 新規 DetachedGridArchive ID への置換。門より後 |
+| 3 | `cancel_replaced_staged_archive_conversion` → navigation 取消 | 可視なら戻る。不可視 StagedHistory の置換 |
+| 4 | `discard_stale_staged_history_archive_conversion` → navigation 取消 | 全相。**completion context 一致の後**、request ID / source current を検査（修正5）。ROOT の owner mount と、Collection 取消側からの照会の両方 |
+| 5 | `cancel_transferred_collection_archive_navigation` → navigation 取消 | 全相、移管済み Collection owner の context 一致 |
+| 6 | `admit_explicit_main_open_request` → navigation 取消 | 新規は共通の門の後。受理済み候補は既存照合の後 |
+| 7 | `cancel_staged_bookmark_navigation` → navigation 取消 | 全相、Bookmark ID と StagedHistory ID の一致 |
+| 8 | `begin_smart_physical_navigation_with_backing_at_stage` → navigation 取消 | 新規は門の後、継続は modal owner 保護の後。可視 A を取消さない |
+| 9 | `cancel_archive_convert_for_detached_loading_lease` → navigation 取消 | 全相、DetachedGridArchive の lease 一致 |
+| 10 | `cancel_archive_convert_for_navigation_to` → navigation 取消 | 可視なら戻る。不可視で path が変わるときだけ |
+| 11 | `cancel_archive_view_open_for_remote_session` → navigation 取消 | 全相、SiblingZip は出力なので保持 |
+| 12 | `cancel_detached_grid_archive_open_for_replacement` → navigation 取消 | 全相、DetachedGridArchive に限る。呼び元 F3 の新規は門の後 |
+| 13 | `discard_stale_main_grid_archive_request` → navigation 取消 | 全相、所有 context で MainGridArchive の source を検査 |
+| 14 | `cancel_detached_initial_open_for_lease` → detached lease 取消 | 全相、一致する Preparing session。close / 中断から到達 |
+| 15 | `execute_detached_grid_item_open_plan_with_admission` の RootImage → detached replacement 取消 | 新規の門より後、park より前 |
+| 16 | 同 caller の Descriptor → detached replacement 取消 | 同上 |
+| 17 | 同 caller の FolderCandidate → detached replacement 取消 | 同上 |
+| 18 | `cancel_bookmark_open_request` → bookmark 取消 | 全相、当該 request ID。detached は lease 所有者を mount して終端 |
+| 19 | `cancel_archive_convert_for_detached_loading_lease` → bookmark 取消 | 全相、Bookmark の detached lease 一致 |
+| 20 | `invalidate_local_viewer_open_intents_for_remote` → Remote 取消 | 全相、明示的な操作権移譲の例外 |
+| 21 | `service_archive_convert_owner` → Remote 取消 | 全相、ROOT service で操作権を再照合 |
+| 22 | `commit_collection_navigation` → navigation 取消 | 受理済み B の継続。`archive_modal_refuses_new_child(true)` で可視 A を保護し、新 modal が必要な B は拒否終端 |
+
+22箇所に加え、次の終端を照合した。UI の Esc / × / 確認・password・error の取消と worker の Cancelled は
+`finish_archive_convert_terminal` に集まり、state を take して completion 別に終える。Converting のキャンセルボタンは
+同じ worker token を立て、その Cancelled を回収する。Waiting は poll の保留であり取消を保留しない。
+OpeningCollection の preflight は state drop 時にも自身の token を取消す。
+owner 消失・stale・Remote は新規入力の門を迂回できる既存の終端であり、全相で必要。
+
+close には二つの所有境界がある。`finish_fullscreen_navigation_for_true_close` → `retire_viewer_reopen_requests`
+は **presentation の終了**で、同じ context の復帰予約だけを退役し worker / 一覧採用を残す（修正5）。
+旧 `deferred_fullscreen` と移管済み Collection owner の presentation の両方に作用し、兄弟の lock を触らない。
+実際の context / window lifetime 終了は `retire_context_with_close_owner` が begin_retire より前に
+`cancel_archive_convert_for_context` を呼ぶ。close / park / viewport finalization の経路もこの終端を保つ。
+App / state の drop は同じ cancel token を立てる。
+実際の context 破棄後にも一覧採用を求める既存テストと §4.4 の衝突は §9.9 に記録し、期待値は変更していない。
+
 ## 9. 段1の実装・検証の引き継ぎ（2026-12-14、実装済み・自動検証待ち）
 
 冒頭と §9.1〜§9.4 は初回差分の引き継ぎ記録。設計担当によるコミット・runner・独立レビュー受領後の修正は §9.5 以降に追記する。
@@ -1219,3 +1266,51 @@ cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fai
 `git diff --check` は exit 0。HEAD `b8c6545e9`・ブランチは開始時のまま。
 コンパイル・テスト・mutation・製品起動は未実施。本差分の独立レビュー判定は未受領。
 補助エージェントによる fixture 照合・module 棚卸しは独立レビューや実行結果ではない。
+
+### 9.9 修正5: lib 全件の失敗と取消所有の再監査（2026-12-15、設計判断待ちを含む）
+
+設計担当の共有 runner は `71a89c897` の lib 26,203件中10件失敗を報告した。
+提供された要約・JUnit と source / 変更前の fixture を照合した。本差分で cargo・テスト・製品は実行していない。
+既存テストの期待値を変える必要のある箇所は、統括の判断が未受領なので**変更前に停止**する。
+独立に直せる退行・fixture 復元・監査不備だけを本差分に含める。全件解決を意味しない。
+
+| # / 失敗テスト（共通 prefix 省略） | 原因・判断・本差分 |
+| --- | --- |
+| 1 `escape_closes_normal_archive_scan_and_cancels_worker` | **段1で fixture を壊した**。共通 helper が suppressed scan に変わり、Esc を受ける画面が無かった。開始コミットの visible Ask scan をこの2件だけ復元し、既存の cancel / receiver drop 検査はそのまま。非表示走査を表示する本番変更はしない |
+| 2 `cancel_button_closes_normal_archive_scan_and_cancels_worker` | #1 と同じ。元の可視 scan を復元。既存のボタンクリック・遅い送信の拒否の期待は変更しない |
+| 3 `startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reopen` | **presentation close の本番退行を修正、context lifetime 部分は判断待ち**。`retire_viewer_reopen_requests` が state 全体を取消していたので、復帰だけの退役へ戻す。ただし `context_retire` / `retired_owner_at_completion` は actual owner を破棄した後も worker と別 context への採用を要求しており、§4.4 と衝突する。detached backend / mode change の実 context 退役も同じ境界。期待値は一切変更しない |
+| 4 `normal_navigation_explicitly_cancels_stale_detached_grid_archive_request` | **判断待ち**。fixture は有効な Preparing owner の可視7z Scanning。新しい通常移動が §4.2 の共通の門で断られ、取消の下流へ進まない。名前に stale とあっても、事前の所有失効は作っていない。門の迂回も期待値変更もしない |
+| 5 `stale_same_source_archive_dialog_cannot_cancel_new_smart_zip_request` | **判断待ち**。Ask の可視 scan A 中の2回目の gamepad accept は新規入力なので門が断る。cache を登録しても A の相・所有は変わらない。旧期待は新しい Smart request の受理。門の迂回も期待値変更もしない |
+| 6 `section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner` | **conversion=true の期待は判断待ち**。fixture は allow_direct_read=false / suppress_confirm=false の可視 RAR scan。新しい bookmark click が門で断られ、旧窓を Closing にする受理・取消へ進まない。resolver のみのケースとは区別する。期待値は変更しない |
+| 7 `book_1040_last_conversion_owner_preserves_position_and_retires_it` | **本番の退行**。#3 と同じ presentation close の全取消で、予約だけを確認する前に state が消失した。復帰予約の退役だけに戻す。Last / Saved の既存検査は変更しない |
+| 8 `multiwindow_rar_nav_keeps_main_conversion_request_and_grid` | **判断待ち**。main A は fixture で明示した可視7z Scanning。兄弟窓の Ctrl DFS を新規受付の門が断る。先に受理した B の継続ではない。可視 A 中の新 DFS を許す旧期待は §4.2 と衝突するため、門の迂回も期待値変更もしない |
+| 9 `debug_assert_arguments_do_not_own_state_changes` | JUnit の監査出力は `src/app/detached_close.rs:104: next`。iterator の `next()` を assertion の前の local へ移し、assertion はその結果だけを見る。監査テスト自体は変更しない |
+| 10 `hq_fake_server_real_identities_resume_install_and_corrupt_download_never_publishes` | 指示どおり調査・修正対象外。設計担当が単独再実行で切り分ける |
+
+追加の本番不備: Collection の取消からも呼ばれる `discard_stale_staged_history_archive_conversion` が、
+`StagedHistory` の context を捨て、今 mount されている兄弟の履歴で A を stale と判定し得た。
+completion の context と投影 context の一致を先に確認する。本人の request ID / physical / Collection source current の検査は残す。
+全取消入口と新しい相の照合は §8.8。補助エージェントの source 照合を含むが、独立レビューではない。
+
+Collection の既存 presentation 相 `ResponseWait` は、通常の viewer close にも使える `Retired` へ改名した。
+採用の context / source / revision / exact target と worker は残し、復帰・slideshow・累積送りだけを退役させる。
+新しい App field、時間待ち、retry、待ち行列、読み口の変更は追加しない。
+
+| 追加・拡張する回帰（未実行） | 検査 |
+| --- | --- |
+| `section1078_viewer_reopen_retirement_keeps_archive_worker_and_accepted_state`（新規） | suppressed / visible Scanning、Waiting、Confirm、password、Converting、Error の7形。兄弟の終了は不変、本人の presentation 終了は復帰だけ消費し token・receiver・source・completion を保持。本人の context lifetime 取消では全て終了する |
+| `section1078_sibling_stale_history_check_preserves_archive_until_its_owner_is_stale`（新規） | 実際に受理した main Bookmark の StagedHistory を6相で作り、兄弟の空の履歴による照会では取消さず、本人の履歴を失効させると取消す |
+| `section1078_collection_archive_response_wait_retires_only_automatic_presentation`（拡張） | Convert 中の実際の viewer close を追加。移管済み Collection owner の採用権限・worker は保ち、復帰・lock・累積・slideshow は終了。変換後の一覧採用は可能で、main / 兄弟は不変 |
+
+まず独立して直した範囲を共有 runner に渡す（これで残る設計衝突のテストが通ったという意味にはしない）:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1078_viewer_reopen_retirement_|section1078_sibling_stale_history_check_|section1078_collection_archive_response_wait_|escape_closes_normal_archive_scan_and_cancels_worker|cancel_button_closes_normal_archive_scan_and_cancels_worker|book_1040_last_conversion_owner_preserves_position_and_retires_it|debug_assert_arguments_do_not_own_state_changes/)'
+```
+
+判断が必要なのは #4・5・6・8 の可視中の新規受付と、#3 の実 owner 破棄後の採用。
+§4.2 / §4.4 を維持して旧テストを可視拒否・非表示継続・context lifetime 別に分けるのか、
+旧動作を残すようモーダル / 所有の設計を改めるのか、設計担当から統括へ判断を依頼する。
+統括の承認前に protected expectation を変更していない。本差分への独立レビュー判定も未受領。
+変更した Rust 6ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と `git diff --check` は exit 0。
+コンパイル・回帰テストは未実行。HEAD `71a89c897` と `feat/archive-auto-1078` は開始時のまま。

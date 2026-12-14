@@ -1464,6 +1464,29 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1078 段1 修正5・presentation と context 終了の所有境界（実装・設計判断待ちを含む）
+
+- 設計担当の共有 runner は `71a89c897` の lib 26,203件中10件失敗を報告した。
+  各原因と未解決の設計衝突は正本 `archive-auto-cache-1078-plan.md` §9.9、取消22入口の全相照合は §8.8。
+  `hq_model_addon` は指示どおり触らない。既存テストの期待値は変更していない。
+- `viewer_context_registry.rs::retire_viewer_reopen_requests` は presentation の終了であり、worker / 一覧採用を
+  保つ契約だった。ここから state 全体を取り消した段1の退行を、completion context に一致する復帰権限だけの退役へ直す。
+  旧 `deferred_fullscreen` と移管済み Prepared Collection の復帰・slideshow・累積送りを同じ境界で終える。
+  source / generation / revision / exact target は保持。Prepared の既存 `ResponseWait` は `Retired` へ改名する。
+- 実際の context / window lifetime 終了の `retire_context_with_close_owner` は、begin_retire 前の全取消を保つ。
+  兄弟の終了では archive owner に触れず、lock / holdover は既存の各 close sequence が自分の context で解放する。
+  `detached_close.rs` の iterator 更新は debug assertion の外へ出し、debug / release で実行の意味を揃える。
+- `discard_stale_staged_history_archive_conversion` は StagedHistory の所有 context を先に照合する。
+  Collection B の取消後に A の staged owner を B の履歴で stale と判定する誤りを防ぐ。本人の source current 検査は残す。
+- 構造的修正の根拠は、presentation の終了・context lifetime の終了・所有者の stale 判定を、それぞれの既存の所有境界に戻すこと。
+  窓ごとの分岐や名前による例外、App の新しい bool / Option、geometry / placement / HWND 捕捉、時間待ちや retry は追加しない。
+  registry の mount / swap や viewport 生成・破棄の実装は変更しない（憲法 §2-1〜5）。
+- 通常 close / 全相の取消・兄弟の stale 照会・Collection の一覧採用を回帰に追加した（未実行）。
+  可視変換中の新しい移動を許す既存4件と、actual context 破棄後にも一覧採用を求める既存1件の一部は §4.2 / §4.4 と衝突する。
+  期待値の変更前に設計担当へ停止を報告し、統括の判断を依頼する。門を迂回する本番修正はしていない。
+  本差分への独立レビュー判定は未受領。会話内の補助エージェントによる照合は独立レビューではない。
+  cargo・製品起動・禁止 git 操作・外部取得は実施せず、自動検証は設計担当へ渡す。
+
 ### 2026-12-15: §1.1078 段1 修正4・snapshot helper の拒否終端を復元（実装・検証待ち）
 
 - 設計担当の共有 runner は `b8c6545e9` で関連576件中573件成功・3件失敗を報告。

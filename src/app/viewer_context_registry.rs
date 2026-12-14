@@ -903,7 +903,7 @@ impl App {
     /// Terminal ownership boundary, shared by accepted viewer closes and context retirement.
     /// Content-only close/reopen never comes here. Workers/list adoption remain alive.
     pub(super) fn retire_viewer_reopen_requests(&mut self, id: ViewerContextId) {
-        self.cancel_archive_convert_for_context(id, "archive_owner_viewer_closed");
+        self.retire_archive_convert_viewer_reopen_for_context(id);
         if id == self.projected_viewer_context_id() {
             self.retire_book_deferred_open();
             if let Some(state) = self.epub_convert.as_mut() {

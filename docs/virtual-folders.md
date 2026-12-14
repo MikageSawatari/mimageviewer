@@ -904,6 +904,8 @@ importは選択originへ復元する前に対象ページ区分のsource/cache�
   backing の Direct / Cached / Converted を型で区別し、Direct / Cached の通常列挙は非表示のまま門の外に置く。
   source/generation/sequence/revision/exact target の既存検査を緩めず、主一覧や兄弟の投影で検査しない。
   成功・取消・失敗画面の close・所有窓の close・Remote は同じ所有者の終端へ接続し、lock と復帰予約もその context で外す。
+  viewer の presentation だけの close は復帰予約・自動送りだけを退役し、同じ context での worker / 一覧採用を保つ。
+  実際の owner context / window の破棄は全取消。staged owner の stale 判定も所有 context の履歴で行う。
   ROOT の描画は検索の Esc router より前の conversion 段で行う。embedded 等の早期 return は
   return 前に描き、通常経路と排他的にして一 pass 一回を保つ。update 後の owner 段では重ねて描かない。
   直接読める RAR では全画面を抜けるための処理や変換確認を追加しない。

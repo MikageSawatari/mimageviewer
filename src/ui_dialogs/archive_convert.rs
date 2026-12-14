@@ -1005,7 +1005,7 @@ impl App {
                 && let ArchiveConvertCompletionPolicy::CollectionNavigation(owner) =
                     &mut state.completion
             {
-                owner.enter_archive_response_wait()
+                owner.retire_fullscreen_reopen()
             } else {
                 false
             }
@@ -1102,6 +1102,34 @@ impl App {
     pub(crate) fn cancel_archive_convert_for_navigation(&mut self, reason: &'static str) -> bool {
         self.finish_archive_convert_terminal(reason, false, None)
             .is_some()
+    }
+
+    /// Ending a viewer presentation retires only its automatic reopen authority.
+    /// The owning context can still adopt the archive as a list; context/window
+    /// retirement uses `cancel_archive_convert_for_context` instead.
+    pub(crate) fn retire_archive_convert_viewer_reopen_for_context(
+        &mut self,
+        context: crate::app::ViewerContextId,
+    ) {
+        let Some(state) = self
+            .archive_convert
+            .as_mut()
+            .filter(|state| state.completion.context() == context)
+        else {
+            return;
+        };
+        if state
+            .deferred_fullscreen
+            .as_ref()
+            .is_some_and(|deferred| deferred.owner_context == context)
+        {
+            state.deferred_fullscreen = None;
+        }
+        if let ArchiveConvertCompletionPolicy::CollectionNavigation(owner) = &mut state.completion {
+            owner.retire_fullscreen_reopen();
+        }
+        // The viewer-close sequence owns its lock/holdover terminal. In particular,
+        // retiring an at-rest presentation must not release the mounted sibling's.
     }
 
     pub(crate) fn cancel_archive_convert_for_context(
@@ -2680,6 +2708,120 @@ mod tests {
             deferred_fullscreen: None,
             suppress_confirm: false,
             suppress_confirm_next_time: false,
+        }
+    }
+
+    #[test]
+    fn section1078_viewer_reopen_retirement_keeps_archive_worker_and_accepted_state() {
+        for (phase, suppress_confirm) in [
+            (ArchiveConvertPhase::Scanning, true),
+            (ArchiveConvertPhase::Scanning, false),
+            (
+                ArchiveConvertPhase::WaitingForModal(Box::new(ArchiveConvertPhase::Confirm {
+                    summary: ArchiveImageSummary {
+                        image_count: 1,
+                        total_uncompressed_bytes: 1,
+                        nested_archive_count: 0,
+                    },
+                })),
+                true,
+            ),
+            (
+                ArchiveConvertPhase::Confirm {
+                    summary: ArchiveImageSummary {
+                        image_count: 1,
+                        total_uncompressed_bytes: 1,
+                        nested_archive_count: 0,
+                    },
+                },
+                true,
+            ),
+            (
+                ArchiveConvertPhase::PasswordRequired {
+                    message: None,
+                    resume: ArchivePasswordResume::Scan,
+                },
+                true,
+            ),
+            (
+                ArchiveConvertPhase::Converting {
+                    progress: Arc::new(ArchiveConvertProgressShared::new()),
+                },
+                true,
+            ),
+            (
+                ArchiveConvertPhase::Error {
+                    message: "scan failed".into(),
+                },
+                true,
+            ),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let owner = app.archive_convert_context_id();
+            let sibling = crate::app::ViewerContextId::for_test(1078);
+            let mut state = state_for_password_resume(ArchivePasswordResume::Scan);
+            state.completion = ArchiveConvertCompletionPolicy::Navigation(owner);
+            state.phase = phase;
+            state.suppress_confirm = true;
+            state.input_seq = 1078;
+            let cancel = Arc::clone(&state.cancel);
+            let (tx, rx) = mpsc::channel();
+            state.rx = rx;
+            app.archive_convert = Some(Box::new(state));
+            assert!(app.attach_archive_convert_deferred_fullscreen(
+                false,
+                false,
+                crate::app::HistoryTrigger::UserChosen,
+            ));
+            app.archive_convert.as_mut().unwrap().suppress_confirm = suppress_confirm;
+            let source = app.archive_convert.as_ref().unwrap().src_path.clone();
+            let phase = std::mem::discriminant(&app.archive_convert.as_ref().unwrap().phase);
+
+            app.retire_archive_convert_viewer_reopen_for_context(sibling);
+            assert!(
+                app.archive_convert
+                    .as_ref()
+                    .unwrap()
+                    .deferred_fullscreen
+                    .is_some()
+            );
+            assert!(!cancel.load(Ordering::Relaxed));
+
+            app.retire_archive_convert_viewer_reopen_for_context(owner);
+            app.retire_archive_convert_viewer_reopen_for_context(owner);
+            let state = app
+                .archive_convert
+                .as_ref()
+                .expect("archive list open survives");
+            assert!(state.deferred_fullscreen.is_none());
+            assert!(!cancel.load(Ordering::Relaxed));
+            assert!(Arc::ptr_eq(&state.cancel, &cancel));
+            assert_eq!(state.completion.context(), owner);
+            assert_eq!(state.input_seq, 1078);
+            assert_eq!(state.src_path, source);
+            assert_eq!(std::mem::discriminant(&state.phase), phase);
+            tx.send(ArchiveConvertMsg::ScanDone(Ok(
+                ArchiveScanOutcome::Direct {
+                    source: source.clone(),
+                },
+            )))
+            .expect("viewer close must retain the original worker receiver");
+            assert!(matches!(
+                state.rx.try_recv(),
+                Ok(ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::Direct {
+                    source: received,
+                }))) if received == source
+            ));
+            app.cancel_archive_convert_for_context(sibling, "sibling_context_retired");
+            assert!(app.archive_convert.is_some());
+            assert!(!cancel.load(Ordering::Relaxed));
+            app.cancel_archive_convert_for_context(owner, "owner_context_retired");
+            assert!(app.archive_convert.is_none());
+            assert!(cancel.load(Ordering::Relaxed));
+            assert!(
+                tx.send(ArchiveConvertMsg::ScanDone(Err(ConvertError::Cancelled)))
+                    .is_err()
+            );
         }
     }
 

@@ -361,6 +361,8 @@ ROOT を一回起こし、既存の実 viewer 更新で再開する。時間待�
 既に描画 holdover を取った snapshot entry が門で拒否された場合は、既存 §1.913 の終端でその holdover を解放し、
 再生中なら通常の slideshow 期限を一度予約し直す。入口で止めた timer が毎 pass 期限を動かす処理とは区別する。
 独立 Collection の確認・password・error の応答待ちでは、採用権限を保ち、全画面復帰と累積送りの予約を退役させる。
+viewer の presentation を閉じるときも同じ復帰権限だけを退役し、worker と一覧採用は同じ context に残す。
+owner context / window 自体の破棄では全取消し、兄弟の close や履歴の投影で別 context の要求を退役させない。
 既存の scan / convert worker と mpsc を使い、同期 I/O・待機・新しい queue は足さない。
 仕様と入口監査は [書庫変換の設計 §4・§8](archive-auto-cache-1078-plan.md)。段1では設定の既定 `Ask` を変えない。
 

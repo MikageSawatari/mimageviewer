@@ -41765,15 +41765,20 @@ impl App {
     }
 
     pub(crate) fn discard_stale_staged_history_archive_conversion(&mut self) -> bool {
-        let request_id = self.archive_convert.as_ref().and_then(|state| {
+        let request = self.archive_convert.as_ref().and_then(|state| {
             match state.completion {
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id) => Some(id),
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(context, id) => Some((context, id)),
                 _ => None,
             }
         });
-        let Some(request_id) = request_id else {
+        let Some((context, request_id)) = request else {
             return false;
         };
+        // A sibling cancelling its own transition cannot declare this owner's
+        // staged request stale using the sibling's projected history.
+        if context != self.archive_convert_context_id() {
+            return false;
+        }
         let current = match self.top_level_grid_view.history_navigation_transition() {
             Some(HistoryNavigationTransition::Physical(request)) => {
                 request.request_id == request_id && self.physical_history_source_is_current(request)

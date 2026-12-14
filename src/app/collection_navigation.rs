@@ -253,7 +253,7 @@ pub(crate) struct PreparedCollectionPhysicalNavigation {
 /// phase grants its automatic reopen and queued-navigation authority.
 enum PreparedCollectionPresentation {
     Continuing { restore_video_tile: bool },
-    ResponseWait,
+    Retired,
 }
 
 impl PreparedCollectionPhysicalNavigation {
@@ -270,10 +270,11 @@ impl PreparedCollectionPhysicalNavigation {
         }
     }
 
-    /// Retire presentation reservations once, retaining every source proof.
-    pub(crate) fn enter_archive_response_wait(&mut self) -> bool {
+    /// Retire automatic presentation once (response wait or viewer close),
+    /// retaining every source proof needed for the accepted list adoption.
+    pub(crate) fn retire_fullscreen_reopen(&mut self) -> bool {
         let owned_lock = self.owns_fs_navigation_lock();
-        self.presentation = PreparedCollectionPresentation::ResponseWait;
+        self.presentation = PreparedCollectionPresentation::Retired;
         owned_lock
     }
     pub(in crate::app) fn reopens_fullscreen(&self) -> bool {
@@ -437,10 +438,7 @@ impl PreparedCollectionPhysicalNavigation {
     }
 
     fn continuation(&self) -> Option<super::CollectionArchiveNavigationContinuation> {
-        if matches!(
-            self.presentation,
-            PreparedCollectionPresentation::ResponseWait
-        ) {
+        if matches!(self.presentation, PreparedCollectionPresentation::Retired) {
             return None;
         }
         match &self.request.action {
@@ -8241,7 +8239,14 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .spawn(|| {
-                for response in ["confirm", "password", "error", "opening_error", "convert"] {
+                for response in [
+                    "confirm",
+                    "password",
+                    "error",
+                    "opening_error",
+                    "convert",
+                    "viewer_close",
+                ] {
                     let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
                     let temp = tempfile::tempdir().unwrap();
                     let page = temp.path().join("source.png");
@@ -8258,7 +8263,7 @@ mod tests {
                     app.settings.auto_fullscreen_zip_pdf = false;
                     app.settings.page_turn_animation_enabled = false;
                     app.settings.set_archive_file_handling(
-                        if matches!(response, "convert" | "opening_error") {
+                        if matches!(response, "convert" | "opening_error" | "viewer_close") {
                             crate::settings::ArchiveFileHandling::Convert
                         } else {
                             crate::settings::ArchiveFileHandling::Ask
@@ -8387,7 +8392,7 @@ mod tests {
                         "error" => Err(crate::archive_converter::ConvertError::Archive(
                             "controlled failure".into(),
                         )),
-                        "confirm" | "convert" | "opening_error" => {
+                        "confirm" | "convert" | "opening_error" | "viewer_close" => {
                             Ok(ArchiveScanOutcome::NeedsConversion {
                                 source: archive.clone(),
                                 summary,
@@ -8397,6 +8402,19 @@ mod tests {
                     };
                     tx.send(ArchiveConvertMsg::ScanDone(outcome)).unwrap();
                     app.service_archive_convert(&ctx);
+                    if response == "viewer_close" {
+                        app.with_window_context_for_test(context, |owner| {
+                            owner.finish_fullscreen_navigation_for_true_close();
+                            assert!(
+                                !owner
+                                    .archive_convert
+                                    .as_ref()
+                                    .unwrap()
+                                    .cancel
+                                    .load(Ordering::Relaxed)
+                            );
+                        });
+                    }
                     if response == "opening_error" {
                         app.with_window_context_for_test(context, |owner| {
                             let state = owner.archive_convert.as_mut().unwrap();
@@ -8438,7 +8456,7 @@ mod tests {
                         assert_eq!(prepared.continuation().is_some(), continuing);
                         assert_eq!(owner.fs_nav_is_locked(), continuing);
                         assert_eq!(owner.fullscreen_idx, Some(0));
-                        if continuing {
+                        if continuing || response == "viewer_close" {
                             assert!(matches!(
                                 state.phase,
                                 ArchiveConvertPhase::Converting { .. }
@@ -8487,7 +8505,7 @@ mod tests {
                                 .unwrap();
                                 owner.service_archive_convert(&ctx);
                             }
-                            if response != "convert" {
+                            if !matches!(response, "convert" | "viewer_close") {
                                 owner.confirm_archive_convert_for_test();
                             }
                             let state = owner.archive_convert.as_mut().unwrap();
