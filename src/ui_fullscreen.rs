@@ -26243,7 +26243,7 @@ impl App {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(all(test, windows))]
     pub(crate) fn close_detached_image_windows_by_ids(
         &mut self,
         ctx: &egui::Context,
@@ -29690,6 +29690,7 @@ impl App {
         result.close
     }
 
+    #[cfg(test)]
     pub(crate) fn render_fullscreen_viewport(&mut self, root_ui: &mut egui::Ui) {
         self.render_fullscreen_viewport_with_outcome(root_ui);
     }
@@ -38112,6 +38113,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn begin_page_turn_viewer_frame(
         &mut self,
         ctx: &egui::Context,

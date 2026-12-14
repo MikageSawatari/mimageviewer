@@ -90118,7 +90118,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn prepare_viewer_presentation_close(&mut self) {
+    fn prepare_viewer_presentation_close(&mut self, native_video_was_active: bool) {
         self.clear_native_video_mouse_seek_holds("presentation_close");
         // A content close does not release the context's window binding. The registry
         // retains identity through initial book construction, reload and folder navigation.
@@ -90164,7 +90164,6 @@ impl App {
         self.native_video_secondary_press_start = None;
         self.native_video_middle_press_start = None;
         self.schedule_native_video_main_chrome_restore();
-        let native_video_was_active = self.native_video_fullscreen_active_for_main_backdrop();
         if native_video_was_active || self.native_video_main_cloaked {
             // SetForegroundWindow cannot reliably target a cloaked HWND. Bring
             // the main window back into DWM composition before scheduling the
@@ -90502,6 +90501,13 @@ impl App {
         boundary: FsMetadataBoundary,
         destination: FullscreenCloseDestination,
     ) {
+        // Freeze the closing display before teardown clears music mode, settles
+        // the transition owner or commits the non-detached presentation. Session
+        // retirement may already have removed the detached runtime, but the
+        // mounted viewer still owns its closing presentation here. A terminal
+        // transition closes its last committed display, not its aborted target.
+        #[cfg(windows)]
+        let native_video_was_active = self.native_video_fullscreen_active_for_main_backdrop();
         retire_spread_step(&mut self.spread_step);
         self.clear_fs_initial_placement_request();
         self.fs_page_scroll_animation = None;
@@ -90620,7 +90626,7 @@ impl App {
             }
         }
         #[cfg(windows)]
-        self.prepare_viewer_presentation_close();
+        self.prepare_viewer_presentation_close(native_video_was_active);
         #[cfg(windows)]
         if self.show_vst3_manager || self.settings.vst3_gui_visible {
             self.native_video_owner_synced_hwnd = 0;
@@ -90732,7 +90738,7 @@ impl App {
                 self.fs_viewport_presentation,
                 Some(ViewerPresentation::Fullscreen | ViewerPresentation::DetachedWindow)
             )
-            && !self.native_video_fullscreen_active_for_main_backdrop();
+            && !native_video_was_active;
         #[cfg(not(windows))]
         let preserve_viewport_for_folder_nav_reopen =
             closing_for_folder_nav_reopen && self.fs_viewport_shown;

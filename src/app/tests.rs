@@ -69579,7 +69579,7 @@ mod native_video_rating_key_tests {
     }
 
     #[test]
-    fn apply_video_presentation_switched_binds_before_naming_detached_session() {
+    fn apply_video_session_switched_binds_before_naming_detached_session() {
         let mut app = setup_app();
         let idx = push_video(&mut app, PathBuf::from(r"C:\clips\movie.mp4"));
         app.fullscreen_idx = Some(idx);
@@ -69587,7 +69587,7 @@ mod native_video_rating_key_tests {
         app.native_video_in_window_active = true;
         app.viewer_presentation = ViewerPresentation::MainWindow;
 
-        app.apply_video_presentation_switched(ViewerPresentation::DetachedWindow);
+        app.apply_video_session_switched(ViewerPresentation::DetachedWindow, false);
 
         assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
         let session = app
@@ -69611,13 +69611,13 @@ mod native_video_rating_key_tests {
             ViewerPresentation::MainWindow
         );
 
-        app.apply_video_presentation_switched(ViewerPresentation::Fullscreen);
+        app.apply_video_session_switched(ViewerPresentation::Fullscreen, false);
         assert!(
             !app.settings.video_in_window_mode,
             "real F11 transition to Fullscreen should still persist"
         );
         // Killing mutation: remove ensure_mounted_detached_session_binding from
-        // apply_video_presentation_switched; the session remains set but the binding assertion
+        // apply_video_session_switched; the session remains set but the binding assertion
         // above observes None.
     }
 
@@ -74966,7 +74966,7 @@ mod still_window_mode_key_tests {
         app.transition_detached_window_state(123, DetachedWindowState::Opening, "test");
         app.set_detached_window_binding_for_test(Some(123));
 
-        app.apply_video_presentation_switched(ViewerPresentation::DetachedWindow);
+        app.apply_video_session_switched(ViewerPresentation::DetachedWindow, false);
 
         let session = app
             .active_detached_session
@@ -75087,7 +75087,7 @@ mod still_window_mode_key_tests {
         app.fullscreen_idx = Some(video);
         app.transition_detached_window_state(window_id, DetachedWindowState::Opening, "test");
         app.set_detached_window_binding_for_test(Some(window_id));
-        app.apply_video_presentation_switched(ViewerPresentation::DetachedWindow);
+        app.apply_video_session_switched(ViewerPresentation::DetachedWindow, false);
         app.detached_window_hwnd_set(window_id, 0x1000 + window_id);
         app.mark_active_detached_viewport_rendered(&egui::Context::default());
 
@@ -83580,7 +83580,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         });
 
         app.fullscreen_idx = Some(first);
-        app.prepare_viewer_presentation_close();
+        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
+        app.prepare_viewer_presentation_close(native_video_was_active);
         assert_eq!(
             app.with_active_viewer_context(|active| active
                 .vst3_deferred_media_open
@@ -90766,7 +90767,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "folder-nav must not park the active detached window; it is reused in place"
         );
 
-        app.prepare_viewer_presentation_close();
+        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
+        app.prepare_viewer_presentation_close(native_video_was_active);
         assert_eq!(
             app.detached_viewer_window_id(),
             Some(42),
@@ -90783,7 +90785,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.finish_active_detached_session_close("test");
         app.fs_nav_locked_gen = None;
         app.detached_viewer_folder_nav_reuse_window_once = false;
-        app.prepare_viewer_presentation_close();
+        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
+        app.prepare_viewer_presentation_close(native_video_was_active);
         assert_eq!(
             app.detached_viewer_window_id(),
             None,
@@ -90814,7 +90817,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         // close_fullscreen が先に fullscreen_idx=None にしてから prepare を呼ぶ状況を再現。
         app.fullscreen_idx = None;
-        app.prepare_viewer_presentation_close();
+        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
+        app.prepare_viewer_presentation_close(native_video_was_active);
         assert!(
             app.detached_viewer_borderless_fullscreen,
             "F11 borderless must survive the intermediate folder-nav close (no revert to maximized)"
@@ -90823,7 +90827,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // 真の close (session を畳んでから) では borderless もクリアする。
         app.begin_active_detached_session_close("test");
         app.finish_active_detached_session_close("test");
-        app.prepare_viewer_presentation_close();
+        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
+        app.prepare_viewer_presentation_close(native_video_was_active);
         assert!(
             !app.detached_viewer_borderless_fullscreen,
             "a genuine close (session ended) clears borderless state"
@@ -90851,7 +90856,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(app.last_active_detached_window_id, Some(first));
 
         // フォルダナビの close 相当で window_id が None になる。
-        app.prepare_viewer_presentation_close();
+        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
+        app.prepare_viewer_presentation_close(native_video_was_active);
 
         // folder-nav reopen (grid 由来でない) は同じ window_id を再利用 → ViewportId 不変。
         app.fs_open_intent_from_grid = false.into();
@@ -118589,7 +118595,7 @@ fn front_popup_presentation_open_keeps_page_owner_until_the_display_target_chang
     assert_eq!(app.viewer_presentation, ViewerPresentation::MainWindow);
     assert!(!app.fs_front_pointer.is_active());
     app.fs_front_pointer = crate::ui_fullscreen::FsFrontPointerOwnership::primary_for_test();
-    app.apply_video_presentation_switched(ViewerPresentation::Fullscreen);
+    app.apply_video_session_switched(ViewerPresentation::Fullscreen, false);
     assert!(
         !app.fs_front_pointer.is_active(),
         "native commit transfers the presentation owner too"
