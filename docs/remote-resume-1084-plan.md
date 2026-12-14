@@ -1,6 +1,6 @@
 # §1.1084 リモートで読んだ位置を PC で使う — 設計
 
-- 状態: 設計 (レビュー前)。v6.3 に入れる (利用者決定 2026-12-14)。
+- 状態: 設計 (独立レビュー 1 回目 ACCEPT_WITH_CHANGES を受けて 2 版、再レビュー前)。v6.3 に入れる (利用者決定 2026-12-14)。
 - 担当: 設計・検収 = ClaudeCode Opus 5.5、実装 = Codex gpt-6.1-sol / high、独立レビュー = 別の gpt-6.1-sol / xhigh。
 - ブランチ: `fix/remote-resume-1084` (worktree `G:\home\mimageviewer-remote1084`)。
 - 起票と観測: [next-release-backlog.md §1.1084](next-release-backlog.md)。観測はサブ PC2 の練習
@@ -12,7 +12,7 @@
 | --- | --- | --- | --- |
 | 1 | PC が同じ起動中に開いた本は、スマホで読んだ位置ではなく PC の前の位置で開く (サブ PC2、停止 4) | 一覧の読み込みの履歴復元が、プロセス内の `folder_history` を DB の読んだ位置より先に使う (`src/app.rs` の `history_state` → `!restored && history_state.is_none()` のときだけ `resume_page_for_container`)。さらに、操作権が戻ったときの再読み込み (`continue_remote_local_display` → `reload_current_folder_preserving_override`) は今の選択を引き継ぐので、PC がその本のページ一覧にいた場合もリモートの位置は使われない | コード読みで確定。観測と一致 |
 | 2 | 最後にめくってから 30 秒以内に PC で切断すると、その間に読んだ位置が残らない (サブ PC2 のログ、停止 2) | Web は位置を「最初は即時、その後は 30 秒に 1 回」と読む画面を出るときにしか送らない (`READING_PROGRESS_INTERVAL_MS = 30_000`)。切断後の送信は 409 で断られる | コード読みで確定 |
-| 3 | PC の本の表示モードがページ一覧のとき、スマホで開いた本のページ一覧が続きの位置へ送られない (サブ PC2、停止 6・7) | 未確定。(a) 選ばれた枠はタッチ端末では出さない仕様 (`.grid-cursor-visible` はキーボード操作のときだけ) なので、「枠が無い」こと自体は仕様どおり。(b) 一覧が先頭のままなのは原因不明。サーバは Grid でも `resume_page` を返すコード (`container_resume_fields_for_scope`)、Web は `resume_page` から `gridIndex` を決めて `focusIndex(gridIndex, false)` で行を見える位置へ送るコード。停止 6 のログでは、最初のサムネイル要求が先頭 12 枚だけだった | (b) は未確定。§4 の手順で確かめてから直す |
+| 3 | PC の本の表示モードがページ一覧のとき、スマホで開いた本のページ一覧が続きの位置へ送られない (サブ PC2、停止 6・7) | (a) 選ばれた枠はタッチ端末では出さない仕様 (`.grid-cursor-visible` はキーボード操作のときだけ) なので、「枠が無い」こと自体は仕様どおり。(b) 一覧が先頭のままなのは Web の `renderFolder` の初回位置決め: `resolveGridReturnViewport` (`command-core.mjs`) は記憶が無くても常にオブジェクト (`targetIndex: -1, scrollTop: 0`) を返すので、`if (returnViewport)` が常に真になり、`resume_page` から決めた `gridIndex` へ送る `else` の `focusIndex(gridIndex, false)` に入らない。2026-08-05 のコミット 3e40c5119 から (リリース済み) | (b) はコード読みと Web の実行時テストの偽 DOM での一時の検査 (設計担当、221 枚・`resume_page` = 96 枚目・`open_mode: "grid"` で `focusIndex` が呼ばれず `scrollTop` 0) で確定。実ブラウザでの観測はサブ PC2 の停止 6 (先頭 12 枚だけのサムネイル要求) と一致 |
 | 4 | スマホで本を開いて閉じると、PC の本棚の読書メーターが消える (サブ PC2 と DB の写し、停止 7) | Remote の記録はメーター用の 2 列を NULL で上書きする (`persist_validated_remote_reading_progress` が `persist_book_resume_key_with_identity(..., None, ...)` を呼ぶ)。これは [book-resume-meter-plan.md §6](book-resume-meter-plan.md) で「Remote で読んだ本のメーターはローカルで読むまで消える」として合意した見え方 | コード読みで確定。合意済みの割り切りを改める (§5) |
 
 ## 1. 守る不変条件
@@ -28,19 +28,24 @@
 
 CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減らす手を先に検討した。
 
-- **操作権が戻る時点を 1 か所にする (採用)**。戻る経路は 2 つ (UI の poll が `control_returned` を見たとき、
-  `DrainingRemote` の完了) あるが、どちらも `queue_local_display_after_remote_release` で
-  1 つの `pending_local_display` を作り、Local のときに `continue_remote_local_display` が 1 回だけ消費する。
-  1 点目の処理はこの消費点に置く。再取得で戻りが観測されなかった場合 (`coalesced_reacquire`) は、
-  今までどおり何もしない (印は次の戻りまで残る、§3.2)。
-- **戻ったら PC の `folder_history` を全部捨てる (不採用)**。印の集合が要らず最も単純だが、
-  通常のフォルダのスクロール位置まで消える。I2 に反し、リモートを使っただけで普段の一覧の位置が失われる
-  (通常の使い方の退行)。
+- **位置を決める場所を 1 つにする (採用)**。どの位置で一覧を開くか (明示の選択 → 操作結果 → `select_after_load` →
+  更新前の選択 → `folder_history` → DB の読んだ位置) は、一覧の読み込み (`start_loading_items_inner`) の 1 か所で
+  決まる。リモートが書いた本の印をここで 1 回だけ使い、その本ではプロセス内の位置 (`folder_history` と更新前の選択)
+  を使わずに DB の位置へ進む。印の鍵は、読み込む一覧そのものから作る (`current_book_resume_key()`)。
+- **戻った時点で `folder_history` を消す (設計の初版、独立レビュー 1 回目の指摘で不採用)**。戻りの消費点
+  (`continue_remote_local_display`) で消す案は、(1) `folder_history` は path が鍵なので、ZIP 内の本の鍵
+  (`ArchiveLevel`) と対応を取るには保存時に鍵を残す必要があり、その保存は移動先の `zip_nav` が既に入った後に
+  走る経路がある (退場する一覧の鍵を取り違える)、(2) 戻った後の再読み込みが退場時の保存で古い位置を
+  `folder_history` へ書き戻す、の 2 つの順序の問題を持つ。読み込み時に到着する一覧の鍵で判断すれば、どちらも
+  起きない (退場時の保存は今までどおり、読み込み時に印があればその保存を使わない)。
+- **戻ったら PC の `folder_history` を全部捨てる (不採用)**。通常のフォルダのスクロール位置まで消える。I2 に反し、
+  リモートを使っただけで普段の一覧の位置が失われる (通常の使い方の退行)。
 - **「新しいほうを使う」一般則にする (不採用)**。`folder_history` と読んだ位置の記録に順番を付けて新しいほうを
   使えば Remote 以外 (別ウィンドウで同じ本を読んだ場合など) も揃うが、PC だけで使うときの挙動が変わる。
   今回の範囲 (Remote) を超えるので入れない。
-- **捨てた位置は、既存の「再起動後の初回」と同じ経路で復元する (採用)**。`folder_history` にその本が無ければ、
-  既存の `resume_page_for_container` が DB の位置を選ぶ。新しい復元経路を作らない。
+- **印を使った後は、既存の「再起動後の初回」と同じ経路で復元する (採用)**。プロセス内の位置を使わなければ、
+  既存の `resume_page_for_container` が DB の位置を選ぶ。新しい復元経路を作らない。戻った時点の処理も足さない
+  (既存の再読み込みが、そのままこの判断を通る)。
 - **切断のときにスマホの最後の位置を受け取ってから操作権を戻す (不採用)**。PC の「切断する」は常に即時解放する契約
   (web-remote-plan §2.2) で、スマホは眠っていることがあり、本体からスマホへ送る経路も無い。待つ状態と時間切れの
   組み合わせが増える。代わりに送る間隔を動画の再生位置の報告と同じ 5 秒にそろえ、画面を離れるときにも送る (§3.3)。
@@ -51,63 +56,75 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
 
 ### 3.1 リモートが記録した本の印 (App が 1 つ持つ)
 
-- App に「このリモートセッション中にリモートが読んだ位置を記録した本」の集合を 1 つ持たせる
-  (所有者は `remote_session_ui`)。要素は読んだ位置の鍵 (`BookResumeKey` の `storage_key()`、ローカルの
-  `current_book_resume_key()` と同じ規則で作られるもの)。
-- 入れるのは `persist_validated_remote_reading_progress` で resume を記録したときだけ
-  (`validated.resume` が `Some`、writer に受け付けられたとき)。履歴だけの記録・拒否された記録では入れない。
-- 取り出すのは §3.2 の消費点だけ。取り出したら空にする。
+- App に「リモートが読んだ位置を記録し、その後 PC のメインの一覧でまだ読み込んでいない本」の集合を 1 つ持たせる
+  (所有者は `remote_session_ui`)。要素は読んだ位置の鍵の `storage_key()`。
+- 入れるのは `persist_validated_remote_reading_progress` で resume を記録したときだけ (`validated.resume` が `Some`)。
+  履歴だけの記録・拒否された記録では入れない。鍵は `ValidatedRemoteResume.key` (worker が検証したもの)。
+- 取り出すのは §3.2 の読み込み時だけ。リモートの取得・返却では空にしない。
+- 不変条件: 「鍵 K が集合にある ⇔ リモートが K の位置を書いた後、PC のメインの一覧が K を一度も読み込んでいない」。
+  K の `folder_history` (と更新前の選択) は、K を読み込んだときにしか作られないので、集合にある間の K の
+  プロセス内の位置は、必ずリモートの記録より古い。
+- 集合の大きさは、リモートで読んだ本の数で頭打ちになる (PC で開けば消える)。上限は設けない。
 
-### 3.2 `folder_history` の項目に鍵を持たせ、戻った時点で消す
+### 3.2 一覧の読み込みで印を使う
 
-- `folder_history` の値に、保存したときのその一覧の読んだ位置の鍵 (`current_book_resume_key()` の
-  `storage_key()`、作れない一覧は無し) を加える。保存は既存の `note_ordinary_folder_grid_position` 1 か所なので、
-  そこで一緒に記録する。値は名前付きの struct にする (今のタプル `(f32, Option<usize>)` を置き換える)。
-  - 鍵を path から後で計算し直さない。変換書庫 (RAR 等) はキャッシュ ZIP が `current_folder`、ZIP 内の本は
-    `ArchiveLevel` の鍵になり、path だけでは対応が取れないため。保存時にその一覧が持つ鍵をそのまま残す。
-- `continue_remote_local_display` (戻った時点の唯一の消費点) で、表示の読み直しより前に:
-  1. 印の集合を取り出す。
-  2. 鍵が集合に入っている `folder_history` の項目を消す。
-  3. 今の一覧 (`current_folder`) の鍵が集合に入っていれば、続く再読み込みで今の選択を引き継がず、
-     入り直したときと同じ規則 (履歴 → DB の位置) で選ぶ。どの既存の intent を使うかは実装で確かめる
-     (新しい分岐を足す前に、既存の「入り直す」intent に乗せられるかを先に見る)。
-- `pending_local_display` が再取得で失効した場合、集合は残り、次に戻ったときに消費される。集合の項目を消しても
-  害はない (消す対象が無ければ何もしない) ので、取得時には空にしない。
-- 同じ型の入口: `folder_history` の選択を使う経路をすべて列挙し、どれも上の削除で DB の位置へ落ちることを確かめる。
-  少なくとも、フォルダの読み込みの履歴復元、BS / 親フォルダ / `select_after_load`、フォルダ履歴の戻る・進む
-  (`FolderNavHistoryEntry` が自分で位置を持つか)、本棚の「続きから開く」、本の表示モード「開いたとき、ページを表示」
-  の直接表示。別の位置の持ち主が見つかったら、実装を進める前に設計担当へ返す。
-- detached viewer: リモートの取得時に全ての閲覧窓は閉じる (web-remote-plan §2.2)。`folder_history` はメインの
-  一覧だけのもの (`main_folder_history_available`)。detached の述語・viewport 経路には触れない想定。触れる必要が
-  出たら止めて設計担当へ返す (detached-rework-plan §2 の手続きが要る)。
+- `start_loading_items_inner` の位置決めで、メインの一覧 (`!detached_physical`) のとき、到着する一覧の
+  `current_book_resume_key()` の `storage_key()` が集合にあれば、それを集合から取り除き、その読み込みでは
+  `folder_history` の値 (`history_state`) と更新前の選択 (`take_hydration_refresh_cursor` の結果) を使わない。
+  その結果、既存の DB の位置の分岐 (`!restored && history_state.is_none()` → `resume_page_for_container`) に進む。
+- 明示の選択 (`explicit_selection`)、操作結果、`select_after_load` (BS・親フォルダで戻った子を選ぶ等) は今までどおり
+  優先する。これらはプロセス内の位置の記憶ではなく、その操作の意図であるため。
+- 戻った時点の処理は足さない。戻ったときの既存の再読み込み (`continue_remote_local_display` →
+  `reload_current_folder_preserving_override`) も読み込みなので、PC がその本のページ一覧にいた場合は、この判断で
+  DB の位置が選ばれる。退場時の保存 (`note_ordinary_folder_grid_position`) は変えない。
+- リモートの所有中に PC 側で今の一覧が自動で読み直された場合 (フォルダの監視など) も、同じ判断で DB の位置が
+  選ばれて印が消える。そのとき PC は操作されていないので、選択が DB の位置へ動いても害はない。
+- 鍵が PC とリモートで一致する一覧 (独立レビュー 1 回目の確認): 通常の ZIP・直接読む RAR の root、PDF・EPUB
+  (論理文書パス)、通常の画像フォルダ、ZIP 内の本 (同じ論理元・raw prefix の `ArchiveLevel`)。
+- **変換書庫 (RAR 等をキャッシュ ZIP で読む) の root は鍵が一致しない** (PC はキャッシュ ZIP の path、リモートは
+  元書庫の path。`book_resume_key.rs` の `section1675_inner_resume_root_keys_unchanged` が明記する既存の分け方)。
+  この場合 PC は今でもリモートが書いた行を読まない。鍵の統一はリリース済みの保存データの移行を伴うので今回の範囲に
+  入れず、別の課題として報告する。今回の変更では変換書庫の挙動は変わらない (印が一致しないだけ)。
+- 同じ型の入口の確認 (独立レビュー 1 回目): 物理の本の `FolderNavHistoryEntry` / `PhysicalGridRestore` は
+  ページの選択を持たない。本棚から開く本は共通の読み込みに入る。本の表示モード「開いたとき、ページを表示」の
+  直接表示 (`BookOpenPosition::Saved`) は DB を別に解決するので、今も正しい。実装では、ZIP 内の階層移動の位置
+  (zip の階層ごとの記憶があればそれ) がこの読み込みの位置決めを通るかを確かめ、通らない持ち主があれば
+  実装を進める前に設計担当へ返す。
+- detached viewer: リモートの取得時に全ての閲覧窓は閉じる (web-remote-plan §2.2)。detached の読み込みは
+  `folder_history` を使わず (`detached_physical`)、印も取り除かない。detached の述語・viewport 経路には触れない。
+  触れる必要が出たら止めて設計担当へ返す (detached-rework-plan §2 の手続きが要る)。
 
 ### 3.3 スマホが位置を送る間隔 (2 点目)
 
 - `READING_PROGRESS_INTERVAL_MS` を 30 秒から 5 秒にする。動画・音声の再生位置の報告 (再生中 5 秒ごと) と同じ
   間隔で、「突然の所有終了では最後の報告以後の最大 5 秒分が残らないことがある」という既存の割り切りに揃える。
   送り方 (最初は即時、その後は間隔ごとに最新 1 件、直列) と、読む画面を出るときの `flushReadingProgress` は変えない。
-- 画面が隠れたとき (`visibilitychange` で hidden、`pagehide`) にも未送信の最新位置を 1 回送る。ページを閉じても
-  届くように、動画の最終報告と同じく keepalive で送る。既存の送信の列 (`readingProgressWriteTail`) の順序を守る。
-- 409 (PC が使用中) の扱いは変えない。位置の送信が操作権を取り返すことはない (今のコードを確かめてから、
-  変わらないことをテストで固定する)。
-- PC 側の書き込みは 1 件ずつ dedup され (`last_book_resume`)、読書履歴は同じ本 30 秒の間引きがあるので、
-  5 秒間隔でも DB への書き込みは増えすぎない。
+- 画面が隠れたとき (`visibilitychange` で hidden、`pagehide`) にも、未送信の最新位置を既存の直列の列
+  (`readingProgressWriteTail`) へ 1 件入れる。列を追い越さない (読書位置には動画のような連番による逆順の排除が
+  無いため)。位置の送信の fetch には keepalive を付け、始まった送信はページを閉じても届くようにする。先行する送信を
+  待っている間にページが終わった場合は届かない。これは最善努力 (best effort) として扱い、保証の範囲は
+  「通常に通信できている間は、最後にめくってから最大 5 秒分を失うことがある」とする。
+- 位置の送信は、操作権を取り返さない。409 (PC が使用中) を含め、セッションが有効でないときの位置の送信は、
+  再取得 (acquire) に進まずに失敗として記録するだけにする。今のコードで `expired` 等のときに共通 fetch が
+  利用者の入力の有無で再取得する経路があるので (独立レビュー 1 回目)、位置の送信 (とくに hidden・pagehide の
+  送信) がその経路に入らないことを確かめ、テストで固定する。送信はその時点のセッションで行い、新しいセッションを
+  作らない。
+- PC 側の負荷: ページが変われば 5 秒に最大 1 回の書き込みになる (今は 30 秒に最大 1 回)。1 回ごとに worker が
+  一覧を検証のため組み立て直し、`book_resume_writer` へ 1 件、読書履歴は同じ本 30 秒の間引き中も
+  `update_book_progress` を 1 件送る。1 分あたり最大 12 回で、画像の配信よりずっと軽い。この見積もりは
+  コード読みで、計測はしていない。
 
 ### 3.4 ページ一覧で続きの位置へ送る (3 点目)
 
-原因が確定していないので、直す前に確かめる。
-
-1. Web の実行時テスト (`crates/remote-web/web/app-runtime.test.mjs` の偽 DOM) で、`open_mode: "grid"` と
-   `resume_page` (先頭行より下のページ) を持つ container 応答を開き、一覧の `scrollTop` がそのページの行を
-   見せる位置になること、`state.gridIndex` がそのページであることを検査する。
-   - このテストが落ちれば、その原因 (コード上の経路) を設計担当へ報告し、合意してから直す。
-   - 通れば、偽 DOM では再現しない実ブラウザの要因 (layout の確定前の `clientHeight`、`ResizeObserver` の初回通知、
-     画面の高さの変化など) が残る。推測で直さず、初回位置決めの telemetry を 1 件足す
-     (resume_page の有無、一致した index、`gridIndex`、`focusIndex` 直後と 2 フレーム後の `scrollTop`・`clientHeight`・
-     `maxScrollOffset`)。telemetry は既存の `enqueueTelemetry` の形に合わせ、remote-web-log.jsonl に残る。
-     サブ PC での確認でこの記録を見て、原因を決める。
-2. 選ばれた枠をタッチ端末で出すかは既存の仕様 (キーボードを使ったときだけ枠を出す) の変更になるので、今回は変えない。
-   必要なら利用者に相談する (報告に書く)。
+- 初回位置決めを「記憶があればそれ、無ければ `gridIndex`」の 1 つの判断にする。`gridViewportMemory.recall()` が
+  null のとき (その一覧を開いてから戻ってきたのではない) は、記憶からの復元をせず `focusIndex(gridIndex, false)` で
+  `resume_page` の行を見せる。記憶があるとき (読む画面から一覧へ戻った等) は今までどおり記憶を使う。
+- 判断は純粋関数の側に寄せる (例: `resolveGridReturnViewport` が記憶なしを区別できる戻り値を返す、または呼び出し側が
+  recall の結果で分ける)。どちらにするかは実装で既存のテスト (`command-core.test.mjs`) への影響を見て決める。
+- 選ばれた枠をタッチ端末で出すかは既存の仕様 (キーボードを使ったときだけ枠を出す) の変更になるので、今回は変えない。
+  必要なら利用者に相談する (報告に書く)。
+- 鏡の場合 (スマホの記憶が PC で読んだ後の DB の位置より古い) は今回の範囲に入れない。スマホの記憶はそのタブで
+  一覧を開いてから戻ったときだけ使われ、本を新しく開いたときは使われない (上の修正後)。
 
 ### 3.5 読書メーター (4 点目)
 
@@ -117,17 +134,26 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
 - 規則はローカルと 1 か所で共有する (`image_reading_position` と still image の数え方。本の構成・見開き・
   ページの種類の除外も含めて、ローカルで同じ本・同じページを記録したときと同じ値になること)。
   同じ値を作れない一覧 (ローカルで meter を作らない一覧) では従来どおり NULL。
+- worker の検証には既に、フォルダの静止画の順、ZIP の構成の投影後の順、PDF の投影後の位置の計算がある
+  (`container.rs` の検証経路)。その入力 (同じ可視性の方針・読み順・投影後の列) に共有の helper を適用し、
+  投影後の ordinal / total を内部の `ValidatedRemoteResume` に載せる。`raw_index + 1` や materialize 直後の全行数は
+  使わない (ローカルと一致しない)。PC の一時的な絞り込み・詳細の並べ替えの表示とは一致させない
+  (ローカルの meter も本の読み順で作るため。実装でローカル側の入力を確かめ、違えば設計担当へ返す)。
 - `book-resume-meter-plan.md` §6 の合意 (Remote は NULL) を改める。メーター列は既にあり、スキーマは変えない
   (リリース済みの列に値を入れるだけで、移行は不要)。IPC も変えない (値は core の中で作る)。
 
 ## 4. テスト
 
-- 状態遷移 (App): リモートの記録 → 戻る → その本を開くと DB の位置が選ばれる。印の無い本・通常のフォルダの
-  `folder_history` は残る。今の一覧がその本のときの戻りで、DB の位置が選ばれる。再取得で戻りが観測されない場合は
-  消さず、次の戻りで消える。変換書庫・ZIP 内の本・PDF のように鍵が path と違う一覧でも同じ。
+- 状態遷移 (App): リモートの記録 → 戻る → その本を開くと DB の位置が選ばれ、印が消える。もう一度出て入ると、
+  今度は PC の `folder_history` の位置 (I2)。印の無い本・通常のフォルダの `folder_history` は使われる。
+  PC が戻った時点でその本のページ一覧にいた場合、戻りの再読み込みで DB の位置が選ばれる (更新前の選択を使わない)。
+  BS・親フォルダの `select_after_load` と明示の選択は印があっても優先される。再取得で戻りが観測されない場合も、
+  印は残って次の読み込みで使われる。ZIP 内の本 (`ArchiveLevel`)・PDF・通常の画像フォルダで同じ。変換書庫の root では
+  挙動が変わらない。detached の読み込みは印を消さない。
 - handler-level: `persist_validated_remote_reading_progress` が resume のときだけ印を入れ、履歴だけ・拒否では入れない。
-  メーターの値がローカルの `record_book_resume` と同じ (フォルダ・ZIP・PDF・本の構成あり)。
-- Web: 5 秒間隔、hidden / pagehide での送信 (keepalive)、送信順、409 で取り返さないこと。3 点目の実行時テスト。
+  メーターの値がローカルの `record_book_resume` と同じ (フォルダ・ZIP・PDF・本の構成あり、ページの種類の除外あり)。
+  共有する helper は `ui_helpers.rs` の `image_reading_position` と `still_image_display_indices`。
+- Web: 5 秒間隔、hidden / pagehide での送信 (keepalive、列を追い越さない)、送信順、409・expired 等で取り返さないこと。3 点目: 記憶なしで `resume_page` (先頭行より下) を持つ Grid の container を開くと、その行が見える `scrollTop` になり `gridIndex` がそのページ。記憶ありで読む画面から戻ると今までどおり記憶の位置 (既存テスト)。
 - 既存の関連テスト (remote_ipc の resume・progress、book_resume_meter、folder_history を使うテスト) を流す。
   lib 全件は統括が master への取り込み後に流す。
 
@@ -138,7 +164,7 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
   book_resume の行 (「Remote は補助列 NULL」を改める)。
 - マニュアル `tut-remote.html` は「帰宅後は続きから読めます」と書いており、今回それが正しくなる。文言の変更は要らない
   見込み (実装時に確かめる)。
-- backlog §1.1084 に状態を足す。
+- backlog §1.1084 に状態を足し、変換書庫の root の鍵の不一致を別の課題として起票する (番号は統括が master で取る)。
 
 ## 6. 実装記録
 
