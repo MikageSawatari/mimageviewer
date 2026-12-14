@@ -496,13 +496,13 @@ struct SourceBasis {
 
 ### 9.2 道具
 
-補正レイヤーのマスクの道具と同じ並び・名前・操作の割り当てにする (`src/ui_adjustment_panel.rs:4745〜4815`。キーは §12.3)。
+補正レイヤーのマスクの道具と同じ並び・名前・操作の割り当てにする (`draw_local_manual_mask_tool_panel`、`src/ui_adjustment_panel.rs:4589`。キーは §12.3)。
 
 - ビットマップ: 筆 [B]・バケツ [K]・境界筆 [A]・隙間補完 [G]・囲み [L]・多角形 [P]・1px 拡張・1px 縮小。塗る / 消すの切り替え。
 - オブジェクト: 選択 [S]・直線 [I]・縦線 [V]・横線 [H]・矩形 [R]・楕円 [O]。
 - 筆の大きさは Shift + ホイール (`manual_mask_tools::brush_radius_after_wheel`、`src/manual_mask_tools.rs:12`)。
-- **作り方** (調査報告 §4.3 の M1 を具体にする。第 2 回レビュー #8): 補正レイヤーの道具は、f32 の alpha のための自分の処理を持っている。`mask_db` の bool の処理 (`src/mask_db.rs`) は使わない (多角形の端の行の丸めなども違う、`src/mask_db.rs:1377`)。補正レイヤーの App に縛られない自由関数を、**共通の場所 (例 `src/mask_edit/`) へ移して**両方から呼ぶ: `local_adjust_morph_alpha_1px` (`src/ui_adjustment_panel.rs:2413`)・`flood_fill_local_adjust_alpha_mask` (`:2446`)・`paint_local_adjust_alpha_line` (`:5972`)・`paint_local_adjust_edge_brush_stamp` (`:6434`)・`paint_local_adjust_alpha_gap_fill_line` (`:6685`)・`fill_local_adjust_alpha_polygon` (`:6722`)。あわせて、編集の対象の選び方 (本体のマスク / 手動の追加 / 削除のどれに書くか) と、図形の変換 (選択・移動・拡大) の App に縛られない部分も移す。移すだけで中身を変えない (補正レイヤーの挙動は変えない。既存のテストで確かめる)。新しく書くのは、このツールの画面の入力をそれらの関数へつなぐ部分だけ。図形の選択とドラッグは `vector_edit` (`src/vector_edit.rs`) を使う。
-- 振る舞いは補正レイヤーの道具に合わせる。実装担当は、補正レイヤーのキャンバスの入力 (`handle_local_adjust_canvas_input`、`src/ui_adjustment_panel.rs:13468`) を読み、道具ごとの振る舞い (クリック・ドラッグ・修飾キー・閉じ方・取り消し・編集の対象) を表にして写す。違いが残るなら、その理由を書く。テストは関数どうしの比較だけでなく、**同じ入力の並び (押す・動かす・離す・修飾キー) から、編集の対象の選び方と結果のマスクまで**を、補正レイヤーとこのツールで比べる。
+- **作り方** (調査報告 §4.3 の M1 を具体にする。第 2 回レビュー #8): 補正レイヤーの道具は、f32 の alpha のための自分の処理を持っている。`mask_db` の bool の処理 (`src/mask_db.rs`) は使わない (多角形の端の行の丸めなども違う、`src/mask_db.rs:1377`)。補正レイヤーの App に縛られない自由関数を、**共通の場所 `src/mask_edit/` へ移して**両方から呼ぶ: `local_adjust_morph_alpha_1px` (`src/mask_edit/mod.rs:48`)・`flood_fill_local_adjust_alpha_mask` (`:81`)・`paint_local_adjust_alpha_line` (`:327`)・`paint_local_adjust_edge_brush_stamp` (`:721`)・`paint_local_adjust_alpha_gap_fill_line` (`:972`)・`fill_local_adjust_alpha_polygon` (`:1009`)。あわせて、編集の対象の選び方 (本体のマスク / 手動の追加 / 削除のどれに書くか) と、図形の変換 (選択・移動・拡大) の App に縛られない部分も移す。移すだけで中身を変えない (補正レイヤーの挙動は変えない。既存のテストで確かめる)。段 B1 では既存の自由関数だけを移設し、App メソッド内の対象選択・図形選択・ドラッグは切り出さない。新しく書くのは、このツールの画面の入力をそれらの関数へつなぐ部分だけ。図形の選択とドラッグは `vector_edit` (`src/vector_edit.rs`) を使う。
+- 振る舞いは補正レイヤーの道具に合わせる。実装担当は、補正レイヤーのキャンバスの入力 (`handle_local_adjust_canvas_input`、`src/ui_adjustment_panel.rs:12137`) を読み、道具ごとの振る舞い (クリック・ドラッグ・修飾キー・閉じ方・取り消し・編集の対象) を表にして写す。違いが残るなら、その理由を書く。テストは関数どうしの比較だけでなく、**同じ入力の並び (押す・動かす・離す・修飾キー) から、編集の対象の選び方と結果のマスクまで**を、補正レイヤーとこのツールで比べる。
 - 補正レイヤー・消しゴム・隠蔽のキャンバスの入力の処理そのものを、この部品へ寄せる作業はしない (リリース済みの挙動に触れるため)。移すのは上の自由関数だけ。キャンバスの寄せは別の作業として残す (§17 の後の項目)。
 
 ### 9.3 キャンバスと座標 (第 1 回レビュー #10)

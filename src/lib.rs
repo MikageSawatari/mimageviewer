@@ -391,6 +391,7 @@ mod gpu_color_copy;
 mod manual_mask_tools;
 pub mod margin_fit;
 pub mod mask_db;
+mod mask_edit;
 pub mod materializer;
 pub mod metadata_cleanup;
 pub mod metadata_ownership;
