@@ -30,6 +30,7 @@
 - **確認**: 利用者がインストーラ版で確認 (2026-12-14、利用者の言葉: 「確認した」)。
 - **公開 (2026-12-14)**: 利用者了承「公開してよい」。公開日を 12-16 から 12-14 へ直した (`dfbab3e72`、CHANGELOG・製品ページ 2 か所・マニュアルの更新履歴)。タグ `v6.2.0` と `main` を 1 回の push で `dfbab3e72` へ (push 前の検査を通過)。GitHub Release v6.2.0 を公開し、latest。資産 4 点の digest が手元の SHA-256 と一致 (Vector 用 zip `491038ced4111d0800e1023f6d2e20034fc1f3553e600ca04d843a99c18fc15d`、286,566,447 bytes)。`releases/latest/download/` の 3 点は 200・大きさ一致。mikage.to に 9 ファイルを反映 (サーバ側の SHA-256 一致)、verify-site 449/450 (`.htaccess` の 403 のみ)。
 - **Microsoft Store**: 6.2.0 を申請する (6.1.0 は審査を通過、利用者の言葉「MS Storeレビュー通っていましたので、今回はMS Storeも更新したいとおもいます」)。Store 用 setup.exe を R2 `https://dl.mikage.jp/mimageviewer/v6.2.0/mImageViewer_setup.exe` に配置 (200・大きさ一致・配信 sha256 一致)。クリーンな Windows での起動確認 (サブ PC の Claude が Windows Sandbox で、v6.1.0 と同じ wsb の版だけを変えて実行、2026-12-14 21:19〜21:28): install exit 0 (約 26 秒)、1 回目 300 秒・2 回目 120 秒とも窓が出て一覧のまま、responding=False 0 回、panic 無し。Sandbox は閉じた。結果は `C:\home\mimageviewer-subpc\store620\results\`。Partner Center でのパッケージの更新は利用者が進めている。
+- **Vector・X**: Vector の申請と X の告知は利用者が実施 (2026-12-14、利用者の言葉: 「Vector申請しました。」「Xもポストしました。」)。Vector は 200 MB を超えるとダウンロード依頼での申請になり、それ以下なら直接アップロードできる (利用者)。今回の zip は 286,566,447 bytes。
 
 ## v6.1.0 (2026-12-13)
 
