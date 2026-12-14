@@ -223,7 +223,7 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
 | `src/app/book_resume_meter.rs` | 共通 writer 受付入口の dedup 記録を受付成功時だけ更新する。従来は拒否でも `last_book_resume` を更新するため、同じ拒否記録の次回呼出しが成功扱いになり得た。失敗を新たな回復・再試行の状態にはしない |
 | `src/remote_ipc/ui/resume1084_tests.rs` | 返却・履歴・未書込位置・選択優先・再取得・ZIP 内階層・PDF・集約済み stack・handler と Folder meter の回帰テスト |
 | `src/remote_ipc/resume1084_container_tests.rs` | ZIP/PDF/構成本の worker meter とローカル記録の比較。ZIP は種類除外・子階層行も含む |
-| `src/app/tests.rs`, `src/app/tests/startup_restore.rs` | 既存の prepared-PDF fixture を Remote テストから再利用できる test-only 可視性へ変更 |
+| `src/app/tests.rs`, `src/app/tests/startup_restore.rs` | 初版で prepared-PDF fixture の test-only 可視性を広げたが、2026-12-15 のテスト修正で利用をやめ、元の可視性へ戻した |
 | `src/app/book_resume_meter_tests.rs` | 既存 NULL 入口テストの、Remote も常に NULL とする古いコメントを修正 |
 | `crates/remote-web/web/app.js` | 5 秒間隔。観測値・batch の session 束縛、session 変更時の未送信値破棄、送信直前の session 確認。進捗は共通 fetch の acquire/回復/再送を使わず、keepalive で既存 tail に直列投入。hidden/pagehide も同じ tail を flush。flush 完了時は自分が flush した reducer snapshot だけを reset し、新 session・新観測の batch を消さない。Grid は記憶がなければ resume の `gridIndex` を表示 |
 | `crates/remote-web/web/command-core.mjs` | batch の既定間隔を 5 秒へ変更。記憶なしと記憶ありを区別する純粋 helper を追加 |
@@ -286,8 +286,9 @@ remote_inner_progress_saves_its_key_without_overwriting_root_resume_or_history_p
 
 設計担当の共有 runner で上記と既存 Remote progress/resume、`continuation_tests`、
 `book_resume_meter_tests`、履歴/選択/refresh 関連を検証する。ライブラリ全件は取り込み後に統括が行う。
-メーター比較は PC の一時フィルタ・詳細ソートなしの条件で作成した。PDF の返却テストは既存の
-prepared-PDF fixture を再利用し、実機や PDFium への依存を増やさない。
+メーター比較は PC の一時フィルタ・詳細ソートなしの条件で作成した。2026-12-15 のテスト修正後は、
+PDF の返却テストも通常の分類・列挙で読み込む。既存の `RemotePdfTestBackend` を使うため、
+共有 runner の `vendor/pdfium/bin` が必要 (テストプロセス内で PDFium を使い、製品の exe は起動しない)。
 
 ### 既存の制限として扱ったもの
 
@@ -299,5 +300,47 @@ prepared-PDF fixture を再利用し、実機や PDFium への依存を増やさ
   `RestoreList`、ZIP 内の軽量階層移動は既存のまま。Remote map の寿命を返却時に終えるので、新しい位置 owner は残さない。
 - Web の既存 GridViewportMemory は記憶がある場合に引き続き優先され、別途 PC で読み進めてもその記憶を更新しない。
 - hidden/pagehide は直列 tail の追越しを許さず、先行通信待ちの間にページが終了した場合の配達は保証しない。
+- 種類除外のある構成済み ZIP では local と Remote の raw index の基準列が異なる既存の挙動がある。
+  同じページ identity を優先して解決し、今回要求する meter の同値とは分ける。数値の統一は行わない
+  (2026-12-15 の実経路を使ったテスト準備の監査。下記の記録を参照)。
 
 上記は今回の修正で既存機能を制限したものではない。追加の停止条件に該当する未解決事項はない。
+
+### 2026-12-15: 共有 runner の失敗2件と前提の監査
+
+設計担当から、コミット `10df2d011` に対する focused 検証が **276 passed / 2 failed** と報告された。
+失敗は以下のテスト準備であり、実装担当が製品コードを変更する根拠となる不具合は見つかっていない。
+今回の修正はテストと本記録のみ。実装担当は引き続き Cargo/build/test/fmt を実行しておらず、
+修正後の Rust 結果は未確認。コミット・ブランチ変更・製品 exe の起動は行っていない。
+
+| テスト (`remote_ipc::ui::resume1084_tests`、接頭辞 `remote1084_` を省略) | 修正と確認する前提 |
+| --- | --- |
+| `current_zip_inner_book_return_preserves_level_and_uses_remote_cursor` | `restore_prefix` / `zip_nav` / `start_loading_items` の直接設定を撤去。実際に ZIP root を開き、`activate_main_zipdir` の `List` 経路で `A/` に入る。取得前に ArchiveLevel `A` の key・現在パス・`A/` の ZipImage 2行を検査。返却 reload と次の通常 reload でも同じ key を検査。書庫にはデコード可能な JPEG を格納 |
+| `current_pdf_return_uses_remote_cursor` | Physical preflight が無い入口へ `supply_prepared_pdf` を使っていた。注入をやめ、初回も返却 reload も既存の分類・PDF 列挙を完了させる。取得前と返却後に PDF の LegacyPath key・物理パス・PdfPage 0〜3の4行・非 fullscreen を検査。fixture と module の不要な `pub(crate)` を撤去 |
+| `unresolvable_capture_keeps_current_selection` | 保存位置 map の identity 改変を撤去。PC が一覧を採用した後に4枚目をディスクへ追加し、Remote の worker がその実ページを検証・記録する。PC の採用済み一覧に4枚目が無いこと、map の raw index / identity、返却 reload 後に4枚目が追加されても PC の選択を保つことを検査 |
+| `unmarked_book_and_ordinary_folder_keep_history` | `folder_history` への直接注入を撤去。各フォルダを実際に開き、カーソル移動して別フォルダへ出ることで履歴を作る。印の無い本・子フォルダだけの通常フォルダの実際の履歴 tuple が返却後も残ることを検査 |
+| `revisit_restore_disabled_ordinary_list_starts_at_first_item` | 実際の退場で2枚目の履歴を作ってから復元設定を OFF にする。人工の履歴を使わず、Remote 返却後の再入場を検査 |
+| `coalesced_reacquire_keeps_positions_until_real_return` | 実際の入退場で履歴を作る。次の本当の返却で map と履歴が消えることに加え、再入場で Remote の3枚目が選ばれることを検査 |
+| その他の Folder / stack / 選択優先 / 未書込位置テスト | 共通 `open_folder` で物理パス・LegacyPath key・非 fullscreen を検査。PC のカーソル変更は `move_grid_cursor` の明示移動を使い、選択対象の存在と可視性を検査 |
+
+共通の待機処理は PDF 列挙の poll と pending 判定を追加し、分類・履歴遷移・ZIP/PDF・sidecar・
+構成・presentation permission・deferred reopen の終了まで既存の処理を進める。
+
+`remote_ipc::container::tests` のメーター比較3件も監査した。raw items / `zip_nav` / 構成投影を App に直接
+代入する準備を撤去し、保存済み構成 service を接続して通常の ZIP/PDF open・構成採用を完了させる。
+実際の key、構成あり/なし、ページ identity の順序、全行の可視性、`current_reader_order` を検査してから
+ローカルの記録と Remote worker の値を比較する。ZIP の画像もデコード可能な JPEG に変更した。
+
+この照合で、テストにあった raw index 同値の追加前提も除去した。ローカルの構成あり ZIP は
+`project_archive_composition` の除外前 source 列から canonical slot を持ち、Remote は検証した種類除外後の
+materialize 列の slot を記録する既存の分け方である。この fixture の `p2.jpg` はローカル4 / Remote3になる。
+`resolve_position` は identity を優先するので、同じページ identity を保ち、今回の一致契約である meter の
+比較には影響しない。今回は変更せず、テストは meter / identity / key の同値を検査する。
+writer に渡した raw index と map の同値は既存の handler テストが検査する。
+製品の raw index の意味や保存値は変更していない。
+
+handler の履歴のみ・拒否の payload、`select_after_load`、writer を止める fault injection は、検証対象の
+入力または失敗条件そのものなので保持した。物理一覧の成立を代入で仮定する準備は残していない。
+
+修正後は共有 runner で `test(remote1084_)` (同じ18件) を再検証する。実装担当が行ったのはソース照合と
+`git diff --check` のみで、Rust 成功の記録ではない。Web のソース・テストは変更しておらず、今回の再実行は不要。

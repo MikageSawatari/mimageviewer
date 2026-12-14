@@ -14,16 +14,23 @@ fn settle(app: &mut crate::app::App) {
         app.poll_history_navigation_transition_for_test(&ctx);
         app.finish_direct_navigation_scan_for_test();
         app.poll_zip_enumerate();
+        app.poll_pdf_enumerate();
         app.poll_stack_script(&ctx);
         app.poll_book_composition_service_for_test(&ctx);
-        app.finish_page_identity_preparation_for_test();
+        app.poll_fs_nav_lock(&ctx);
         if app
             .top_level_grid_view
             .history_navigation_transition()
             .is_none()
             && !app.sidecar_restore_active()
             && app.zip_enumerate_pending.is_none()
+            && app.pdf_enumerate_pending.is_none()
             && app.stack_script_pending.is_none()
+            && app.top_level_grid_view.open_path_classification().is_none()
+            && !app.direct_navigation_scan_pending()
+            && !app.book_composition.is_pending()
+            && !app.book_composition_permission.pending()
+            && !app.fs_nav_deferred_reopen_wait_active()
         {
             break;
         }
@@ -51,6 +58,8 @@ fn fixture() -> (crate::app::AppTestEnvForTest, SessionHandle) {
     app.settings.restore_folder_cursor_on_revisit = true;
     app.settings.auto_fullscreen_zip_pdf = false;
     app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+    app.settings.detached_viewer_open_images_in_window = false;
+    app.indexer_init = crate::app::IndexerInit::Unavailable;
     flush_writer(&app);
     let handle = SessionHandle::new();
     app.set_remote_session_handle(handle.clone());
@@ -66,6 +75,48 @@ fn folder(app: &crate::app::AppTestEnvForTest, name: &str) -> PathBuf {
             .unwrap();
     }
     path
+}
+
+fn open_folder(app: &mut crate::app::App, path: &Path) {
+    app.load_folder_and_finish_for_test(path.to_path_buf());
+    assert_eq!(app.current_folder.as_deref(), Some(path));
+    assert_eq!(
+        app.current_book_resume_key(),
+        Some(BookResumeKey::legacy(path))
+    );
+    assert!(app.fullscreen_idx.is_none());
+}
+
+fn select(app: &mut crate::app::App, name: &str) {
+    let index = app
+        .items
+        .iter()
+        .position(|item| item.name() == name)
+        .unwrap();
+    assert!(app.visible_indices.contains(&index));
+    app.move_grid_cursor(
+        Some(index),
+        crate::app::GridCursorIntent::Explicit(crate::app::GridCursorMove::Move),
+    );
+    assert_eq!(app.items[app.selected.unwrap()].name(), name);
+}
+
+fn assert_pdf_list(app: &crate::app::App, path: &Path) {
+    assert_eq!(app.current_folder.as_deref(), Some(path));
+    assert_eq!(
+        app.current_book_resume_key(),
+        Some(BookResumeKey::legacy(path))
+    );
+    assert!(app.zip_nav.is_none());
+    assert!(app.fullscreen_idx.is_none());
+    assert_eq!(app.items.len(), 4);
+    for (index, item) in app.items.iter().enumerate() {
+        assert!(matches!(
+            item,
+            crate::grid_item::GridItem::PdfPage { pdf_path, page_num, .. }
+                if pdf_path == path && *page_num as usize == index
+        ));
+    }
 }
 
 fn acquire(app: &mut crate::app::App, handle: &SessionHandle) {
@@ -128,25 +179,49 @@ fn remote1084_current_zip_inner_book_return_preserves_level_and_uses_remote_curs
     use std::io::Write;
     let (mut app, handle) = fixture();
     let book = app.tmp.path().join("inner.zip");
+    let jpeg = super::super::container::tests::resume1084_jpeg_bytes();
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&book).unwrap());
     for name in ["root.jpg", "A/01.jpg", "A/02.jpg", "B/01.jpg"] {
         zip.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
-        zip.write_all(b"page").unwrap();
+        zip.write_all(&jpeg).unwrap();
     }
     zip.finish().unwrap();
-    app.load_folder_or_convert_archive_with_auto_fullscreen(book.clone(), false);
+    assert!(matches!(
+        app.load_folder_or_convert_archive_with_auto_fullscreen(book.clone(), false),
+        crate::app::FolderOpenOutcome::Loaded | crate::app::FolderOpenOutcome::Classifying
+    ));
     settle(&mut app);
-    let nav = crate::zip_tree::ZipNavState::restore_prefix(
-        std::sync::Arc::clone(&app.zip_nav.as_ref().unwrap().tree),
-        "A/",
-    )
-    .unwrap();
-    let (items, metas) = nav.materialize_current(crate::settings::SortOrder::FileName);
-    app.zip_nav = Some(nav);
-    app.start_loading_items(book.clone(), items, metas, Default::default(), vec![], None);
-    app.finish_page_identity_preparation_for_test();
-    app.selected = Some(0);
+    assert!(app.zip_nav.as_ref().unwrap().at_root());
+    let child = app
+        .items
+        .iter()
+        .position(|item| {
+            matches!(item, crate::grid_item::GridItem::ZipDir { dir_prefix, .. } if dir_prefix == "A/")
+        })
+        .unwrap();
+    select(&mut app, "A");
+    assert_eq!(
+        app.activate_main_zipdir(child, &egui::Context::default()),
+        crate::app::ZipDirActivationOutcome::List
+    );
+    settle(&mut app);
+    let key = BookResumeKey::archive(&book, &["A".into()]).unwrap();
+    assert_eq!(app.current_folder.as_ref(), Some(&book));
+    assert_eq!(app.current_book_resume_key(), Some(key.clone()));
+    assert_eq!(
+        app.items
+            .iter()
+            .map(|item| item.name().into_owned())
+            .collect::<Vec<_>>(),
+        ["01.jpg", "02.jpg"]
+    );
+    assert!(app.items.iter().all(|item| matches!(
+        item,
+        crate::grid_item::GridItem::ZipImage { zip_path, entry_name }
+            if zip_path == &book && entry_name.starts_with("A/")
+    )));
+    select(&mut app, "01.jpg");
     acquire(&mut app, &handle);
     record_address(
         &mut app,
@@ -166,14 +241,13 @@ fn remote1084_current_zip_inner_book_return_preserves_level_and_uses_remote_curs
     release(&mut app, &handle);
     app.continue_remote_local_display();
     settle(&mut app);
-    assert_eq!(
-        app.current_book_resume_key(),
-        Some(BookResumeKey::archive(&book, &["A".into()]).unwrap())
-    );
+    assert_eq!(app.current_book_resume_key(), Some(key.clone()));
     assert_eq!(app.items[app.selected.unwrap()].name(), "02.jpg");
-    app.selected = Some(0);
+    assert!(app.remote_session_ui.recorded_book_positions.is_empty());
+    select(&mut app, "01.jpg");
     app.reload_current_folder_preserving_override();
     settle(&mut app);
+    assert_eq!(app.current_book_resume_key(), Some(key));
     assert_eq!(app.items[app.selected.unwrap()].name(), "01.jpg");
 }
 
@@ -187,10 +261,16 @@ fn remote1084_current_pdf_return_uses_remote_cursor() {
     )
     .unwrap();
     let _backend = crate::pdf_loader::RemotePdfTestBackend::for_path(&book);
-    app.load_folder_or_convert_archive_with_auto_fullscreen(book.clone(), false);
-    crate::app::tests::startup_restore_tests::supply_prepared_pdf(&mut app, 4);
+    assert!(matches!(
+        app.load_folder_or_convert_archive_with_auto_fullscreen(book.clone(), false),
+        crate::app::FolderOpenOutcome::Loaded | crate::app::FolderOpenOutcome::Classifying
+    ));
     settle(&mut app);
-    app.selected = Some(0);
+    assert_pdf_list(&app, &book);
+    app.move_grid_cursor(
+        Some(0),
+        crate::app::GridCursorIntent::Explicit(crate::app::GridCursorMove::Move),
+    );
     acquire(&mut app, &handle);
     record_address(
         &mut app,
@@ -202,8 +282,8 @@ fn remote1084_current_pdf_return_uses_remote_cursor() {
     );
     release(&mut app, &handle);
     app.continue_remote_local_display();
-    crate::app::tests::startup_restore_tests::supply_prepared_pdf(&mut app, 4);
     settle(&mut app);
+    assert_pdf_list(&app, &book);
     assert!(matches!(
         app.items[app.selected.unwrap()],
         crate::grid_item::GridItem::PdfPage { page_num: 2, .. }
@@ -222,7 +302,7 @@ fn remote1084_aggregated_stack_keeps_current_selection_for_representative_and_fo
                 .save(book.join(name))
                 .unwrap();
         }
-        app.load_folder_and_finish_for_test(book.clone());
+        open_folder(&mut app, &book);
         app.toggle_stack_mode();
         settle(&mut app);
         assert!(app.stack_mode_aggregated());
@@ -230,8 +310,8 @@ fn remote1084_aggregated_stack_keeps_current_selection_for_representative_and_fo
             app.items[0],
             crate::grid_item::GridItem::Stack { .. }
         ));
-        app.selected = Some(0);
         let selected_name = app.items[0].name().into_owned();
+        select(&mut app, &selected_name);
         acquire(&mut app, &handle);
         record(&mut app, &book, &book.join(recorded));
         release(&mut app, &handle);
@@ -254,7 +334,7 @@ fn remote1084_folder_meter_matches_local_without_temporary_filter_or_details_sor
         .file_type_visibility
         .excluded_extensions
         .insert("jpg".into());
-    app.load_folder_and_finish_for_test(book.clone());
+    open_folder(&mut app, &book);
     let index = app
         .items
         .iter()
@@ -292,9 +372,10 @@ fn remote1084_return_then_open_uses_db_once_and_pc_history_on_revisit() {
     let (mut app, handle) = fixture();
     let book = folder(&app, "book");
     let other = folder(&app, "other");
-    app.load_folder_and_finish_for_test(book.clone());
-    app.selected = Some(0);
-    app.load_folder_and_finish_for_test(other.clone());
+    open_folder(&mut app, &book);
+    select(&mut app, "01.png");
+    open_folder(&mut app, &other);
+    assert_eq!(app.folder_history.get(&book).unwrap().1, Some(0));
     acquire(&mut app, &handle);
     record(&mut app, &book, &book.join("03.png"));
     flush_writer(&app);
@@ -303,11 +384,12 @@ fn remote1084_return_then_open_uses_db_once_and_pc_history_on_revisit() {
     settle(&mut app);
     assert!(!app.folder_history.contains_key(&book));
     assert!(app.remote_session_ui.recorded_book_positions.is_empty());
-    app.load_folder_and_finish_for_test(book.clone());
+    open_folder(&mut app, &book);
     assert_eq!(app.items[app.selected.unwrap()].name(), "03.png");
-    app.selected = Some(1);
-    app.load_folder_and_finish_for_test(other);
-    app.load_folder_and_finish_for_test(book);
+    select(&mut app, "02.png");
+    open_folder(&mut app, &other);
+    assert_eq!(app.folder_history.get(&book).unwrap().1, Some(1));
+    open_folder(&mut app, &book);
     assert_eq!(app.items[app.selected.unwrap()].name(), "02.png");
 }
 
@@ -315,8 +397,8 @@ fn remote1084_return_then_open_uses_db_once_and_pc_history_on_revisit() {
 fn remote1084_current_folder_return_uses_captured_position_before_db_commit() {
     let (mut app, handle) = fixture();
     let book = folder(&app, "book");
-    app.load_folder_and_finish_for_test(book.clone());
-    app.selected = Some(0);
+    open_folder(&mut app, &book);
+    select(&mut app, "01.png");
     acquire(&mut app, &handle);
     let paused = app.book_resume_writer.as_ref().unwrap().pause_for_test();
     record(&mut app, &book, &book.join("03.png"));
@@ -330,7 +412,7 @@ fn remote1084_current_folder_return_uses_captured_position_before_db_commit() {
     assert_eq!(app.items[app.selected.unwrap()].name(), "03.png");
     assert!(app.remote_session_ui.recorded_book_positions.is_empty());
     drop(paused);
-    app.selected = Some(1);
+    select(&mut app, "02.png");
     app.reload_current_folder_preserving_override();
     settle(&mut app);
     assert_eq!(app.items[app.selected.unwrap()].name(), "02.png");
@@ -340,8 +422,8 @@ fn remote1084_current_folder_return_uses_captured_position_before_db_commit() {
 fn remote1084_current_folder_return_uses_last_accepted_record_then_pc_reload_cursor() {
     let (mut app, handle) = fixture();
     let book = folder(&app, "current");
-    app.load_folder_and_finish_for_test(book.clone());
-    app.selected = Some(0);
+    open_folder(&mut app, &book);
+    select(&mut app, "01.png");
     acquire(&mut app, &handle);
     record(&mut app, &book, &book.join("02.png"));
     record(&mut app, &book, &book.join("03.png"));
@@ -350,7 +432,7 @@ fn remote1084_current_folder_return_uses_last_accepted_record_then_pc_reload_cur
     app.continue_remote_local_display();
     settle(&mut app);
     assert_eq!(app.items[app.selected.unwrap()].name(), "03.png");
-    app.selected = Some(0);
+    select(&mut app, "01.png");
     app.reload_current_folder_preserving_override();
     settle(&mut app);
     assert_eq!(app.items[app.selected.unwrap()].name(), "01.png");
@@ -361,22 +443,32 @@ fn remote1084_current_folder_return_uses_last_accepted_record_then_pc_reload_cur
 fn remote1084_unresolvable_capture_keeps_current_selection() {
     let (mut app, handle) = fixture();
     let book = folder(&app, "book");
-    app.load_folder_and_finish_for_test(book.clone());
-    app.selected = Some(1);
+    open_folder(&mut app, &book);
+    select(&mut app, "02.png");
+    // Remote can validate a newly added page absent from the PC's accepted list.
+    let remote_page = book.join("04.png");
+    image::RgbaImage::new(2, 2).save(&remote_page).unwrap();
+    assert!(!app.items.iter().any(|item| item.name() == "04.png"));
     acquire(&mut app, &handle);
-    record(&mut app, &book, &book.join("03.png"));
-    // Simulate a captured identity that no longer exists in the current list.
-    app.remote_session_ui
+    record(&mut app, &book, &remote_page);
+    let captured = app
+        .remote_session_ui
         .recorded_book_positions
-        .get_mut(&BookResumeKey::legacy(&book))
-        .unwrap()
-        .identity = Some(PageIdentity::Image {
-        path: "missing.png".into(),
-    });
+        .get(&BookResumeKey::legacy(&book))
+        .unwrap();
+    assert_eq!(captured.page, 3);
+    assert_eq!(
+        captured.identity,
+        Some(PageIdentity::Image {
+            path: crate::path_key::normalize_keep_drive(&remote_page),
+        })
+    );
+    assert!(!app.items.iter().any(|item| item.name() == "04.png"));
     release(&mut app, &handle);
     app.continue_remote_local_display();
     settle(&mut app);
     assert_eq!(app.items[app.selected.unwrap()].name(), "02.png");
+    assert!(app.items.iter().any(|item| item.name() == "04.png"));
 }
 
 #[test]
@@ -386,16 +478,27 @@ fn remote1084_unmarked_book_and_ordinary_folder_keep_history() {
     let unmarked = folder(&app, "unmarked");
     let ordinary = app.tmp.path().join("ordinary");
     std::fs::create_dir_all(&ordinary).unwrap();
-    app.folder_history.insert(marked.clone(), (20.0, Some(0)));
-    app.folder_history.insert(unmarked.clone(), (40.0, Some(1)));
-    app.folder_history.insert(ordinary.clone(), (60.0, None));
+    std::fs::create_dir(ordinary.join("child-a")).unwrap();
+    std::fs::create_dir(ordinary.join("child-b")).unwrap();
+    let current = folder(&app, "current");
+    open_folder(&mut app, &marked);
+    select(&mut app, "01.png");
+    open_folder(&mut app, &unmarked);
+    select(&mut app, "02.png");
+    open_folder(&mut app, &ordinary);
+    select(&mut app, "child-b");
+    open_folder(&mut app, &current);
+    let unmarked_history = *app.folder_history.get(&unmarked).unwrap();
+    let ordinary_history = *app.folder_history.get(&ordinary).unwrap();
+    assert!(app.folder_history.contains_key(&marked));
     acquire(&mut app, &handle);
     record(&mut app, &marked, &marked.join("03.png"));
     release(&mut app, &handle);
     app.continue_remote_local_display();
+    settle(&mut app);
     assert!(!app.folder_history.contains_key(&marked));
-    assert_eq!(app.folder_history.get(&unmarked), Some(&(40.0, Some(1))));
-    assert_eq!(app.folder_history.get(&ordinary), Some(&(60.0, None)));
+    assert_eq!(app.folder_history.get(&unmarked), Some(&unmarked_history));
+    assert_eq!(app.folder_history.get(&ordinary), Some(&ordinary_history));
 }
 
 #[test]
@@ -403,7 +506,7 @@ fn remote1084_parent_and_explicit_selection_win_over_return_cursor() {
     for exact in [false, true] {
         let (mut app, handle) = fixture();
         let book = folder(&app, "book");
-        app.load_folder_and_finish_for_test(book.clone());
+        open_folder(&mut app, &book);
         acquire(&mut app, &handle);
         record(&mut app, &book, &book.join("03.png"));
         release(&mut app, &handle);
@@ -422,7 +525,7 @@ fn remote1084_parent_and_explicit_selection_win_over_return_cursor() {
 fn remote1084_explicit_file_open_during_return_hydration_wins_over_remote_cursor() {
     let (mut app, handle) = fixture();
     let book = folder(&app, "explicit-open");
-    app.load_folder_and_finish_for_test(book.clone());
+    open_folder(&mut app, &book);
     acquire(&mut app, &handle);
     record(&mut app, &book, &book.join("03.png"));
     release(&mut app, &handle);
@@ -453,15 +556,20 @@ fn remote1084_explicit_file_open_during_return_hydration_wins_over_remote_cursor
 fn remote1084_revisit_restore_disabled_ordinary_list_starts_at_first_item() {
     let (mut app, handle) = fixture();
     let book = folder(&app, "book");
+    let other = folder(&app, "other");
+    open_folder(&mut app, &book);
+    select(&mut app, "02.png");
+    open_folder(&mut app, &other);
+    assert_eq!(app.folder_history.get(&book).unwrap().1, Some(1));
     app.settings.restore_folder_cursor_on_revisit = false;
     app.settings.auto_fullscreen_image_folders = false;
-    app.folder_history.insert(book.clone(), (40.0, Some(1)));
     acquire(&mut app, &handle);
     record(&mut app, &book, &book.join("03.png"));
     flush_writer(&app);
     release(&mut app, &handle);
     app.continue_remote_local_display();
-    app.load_folder_and_finish_for_test(book);
+    settle(&mut app);
+    open_folder(&mut app, &book);
     assert_eq!(app.items[app.selected.unwrap()].name(), "01.png");
 }
 
@@ -469,7 +577,11 @@ fn remote1084_revisit_restore_disabled_ordinary_list_starts_at_first_item() {
 fn remote1084_coalesced_reacquire_keeps_positions_until_real_return() {
     let (mut app, handle) = fixture();
     let book = folder(&app, "book");
-    app.folder_history.insert(book.clone(), (40.0, Some(0)));
+    let other = folder(&app, "other");
+    open_folder(&mut app, &book);
+    select(&mut app, "01.png");
+    open_folder(&mut app, &other);
+    assert_eq!(app.folder_history.get(&book).unwrap().1, Some(0));
     acquire(&mut app, &handle);
     record(&mut app, &book, &book.join("03.png"));
     flush_writer(&app);
@@ -488,8 +600,11 @@ fn remote1084_coalesced_reacquire_keeps_positions_until_real_return() {
     app.service_remote_session(&egui::Context::default());
     release(&mut app, &handle);
     app.continue_remote_local_display();
+    settle(&mut app);
     assert!(app.remote_session_ui.recorded_book_positions.is_empty());
     assert!(!app.folder_history.contains_key(&book));
+    open_folder(&mut app, &book);
+    assert_eq!(app.items[app.selected.unwrap()].name(), "03.png");
 }
 
 #[test]

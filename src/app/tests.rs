@@ -116534,7 +116534,7 @@ fn section1335_direct_zip_exit_restart_keeps_explicit_parent_list() {
 }
 
 #[path = "tests/startup_restore.rs"]
-pub(crate) mod startup_restore_tests;
+mod startup_restore_tests;
 
 #[test]
 fn file_type_visibility_apply_keeps_live_reader_and_defers_source_reload() {
