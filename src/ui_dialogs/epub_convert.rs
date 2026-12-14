@@ -27,6 +27,14 @@ pub(crate) enum EpubConvertPhase {
     SaveError(String),
 }
 
+impl EpubConvertPhase {
+    fn waits_for_error_response(&self) -> bool {
+        // A changed source also displays an error with Retry/Close, rather than
+        // continuing automatically. It has the same external-open ownership.
+        matches!(self, Self::Error(_) | Self::SaveError(_) | Self::Stale)
+    }
+}
+
 /// Abort restores the view owned by this request. Superseded only rejects a stale same-owner
 /// completion or a context-close result; modal admission prevents an independent open here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +239,26 @@ impl EpubConvertState {
         self.phase = EpubConvertPhase::Converting(None);
         move || {
             let _ = tx.send(EpubConvertMsg::ConvertDone(Err(EpubConvertError::Drm)));
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn fake_inspect_error_sender_for_test(&mut self) -> impl FnOnce() + use<> {
+        let (tx, rx) = mpsc::channel();
+        self.rx = rx;
+        self.phase = EpubConvertPhase::Scanning;
+        move || {
+            let _ = tx.send(EpubConvertMsg::InspectDone(Err(EpubConvertError::Invalid)));
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn fake_save_error_sender_for_test(&mut self) -> impl FnOnce() + use<> {
+        let (tx, rx) = mpsc::channel();
+        self.rx = rx;
+        self.phase = EpubConvertPhase::Saving(None);
+        move || {
+            let _ = tx.send(EpubConvertMsg::SaveDone(Err(EpubConvertError::ExistingPdf)));
         }
     }
 
@@ -767,6 +795,20 @@ impl App {
         }
     }
 
+    /// Called once after the new conversion's continuation/adoption is installed.
+    /// Thread startup can fail before that handoff, so it cannot foreground earlier.
+    pub(crate) fn foreground_new_epub_conversion_error(&mut self, ctx: &egui::Context) {
+        let adoption = self
+            .epub_convert
+            .as_ref()
+            .filter(|state| {
+                state.phase.waits_for_error_response()
+                    && self.epub_conversion_owner_is_current(state)
+            })
+            .and_then(|state| self.epub_conversion_viewer_adoption(state));
+        self.foreground_external_view_error(adoption, crate::app::MainContextDialog::Document, ctx);
+    }
+
     pub(crate) fn show_epub_convert_dialog(&mut self, ctx: &egui::Context) {
         if self
             .epub_convert
@@ -779,6 +821,7 @@ impl App {
         let Some(mut state) = self.epub_convert.take() else {
             return;
         };
+        let was_error = state.phase.waits_for_error_response();
         loop {
             match state.rx.try_recv() {
                 Ok(EpubConvertMsg::InspectDone(Ok(summary))) => {
@@ -839,6 +882,14 @@ impl App {
                     break;
                 }
             }
+        }
+
+        if !was_error && state.phase.waits_for_error_response() {
+            self.foreground_external_view_error(
+                self.epub_conversion_viewer_adoption(&state),
+                crate::app::MainContextDialog::Document,
+                ctx,
+            );
         }
 
         let mut close = false;
@@ -933,20 +984,35 @@ impl App {
         }
         if convert && let Err(message) = start_convert(&mut state) {
             state.phase = EpubConvertPhase::Error(message);
+            self.foreground_external_view_error(
+                self.epub_conversion_viewer_adoption(&state),
+                crate::app::MainContextDialog::Document,
+                ctx,
+            );
         }
         if save && let Err(message) = start_save(&mut state) {
             state.phase = EpubConvertPhase::SaveError(message);
+            self.foreground_external_view_error(
+                self.epub_conversion_viewer_adoption(&state),
+                crate::app::MainContextDialog::Document,
+                ctx,
+            );
         }
         if close {
+            let error_close = state.phase.waits_for_error_response();
             let terminal_adoption = self.epub_conversion_viewer_adoption(&state);
             self.epub_convert = Some(state);
             self.finish_epub_convert(EpubConvertExit::Abort);
             #[cfg(windows)]
             if let Some(adoption) = terminal_adoption {
-                self.foreground_external_view_terminal(adoption, ctx);
+                if error_close {
+                    self.foreground_external_view_error_terminal(adoption, ctx);
+                } else {
+                    self.foreground_external_view_terminal(adoption, ctx);
+                }
             }
             #[cfg(not(windows))]
-            let _ = terminal_adoption;
+            let _ = (terminal_adoption, error_close);
         } else {
             if matches!(
                 state.phase,

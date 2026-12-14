@@ -8,6 +8,37 @@ pub(crate) enum MainContextDialog {
 }
 
 impl App {
+    /// Errors keep ordinary opens' existing behavior. Only the current adopted
+    /// external open promotes an error to a response-waiting dialog.
+    pub(crate) fn foreground_external_view_error(
+        &mut self,
+        adoption: Option<ViewerOpenAdoption>,
+        dialog: MainContextDialog,
+        ctx: &egui::Context,
+    ) {
+        if adoption.is_some_and(ViewerOpenAdoption::requests_viewer) {
+            self.foreground_main_context_dialog(dialog, ctx);
+        }
+    }
+
+    /// The error already brought its owner forward. Consume its terminal without
+    /// focusing again, unless the user hid/minimized the main window meanwhile.
+    #[cfg(windows)]
+    pub(crate) fn foreground_external_view_error_terminal(
+        &mut self,
+        adoption: ViewerOpenAdoption,
+        ctx: &egui::Context,
+    ) {
+        if adoption.requests_viewer()
+            && self.projected_viewer_context_id() == self.viewer_context_main()
+        {
+            let state = self.external_view_main_return_now(ctx);
+            if state != external_open::MainReturn::Keep {
+                self.foreground_external_view_terminal(adoption, ctx);
+            }
+        }
+    }
+
     pub(crate) fn main_context_dialog_viewport(
         &self,
         dialog: MainContextDialog,
@@ -175,7 +206,7 @@ pub(crate) mod test_effects {
         static EFFECTS: RefCell<Option<Vec<(external_open::MainReturn, egui::ViewportId)>>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn intercept(
+    pub(in crate::app) fn intercept(
         state: external_open::MainReturn,
         destination: egui::ViewportId,
     ) -> bool {
@@ -746,10 +777,19 @@ mod tests {
                 output.textures_delta.clear();
                 assert_eq!(
                     focus_count(&output, egui::ViewportId::ROOT),
-                    usize::from(!stale)
+                    // The visible EPUB Error has already surfaced its result;
+                    // closing it consumes ownership without focusing again.
+                    usize::from(!stale && !epub_conversion)
                 );
                 assert!(app.epub_convert.is_none());
                 assert!(app.archive_convert.is_none());
+                if !stale && epub_conversion {
+                    assert!(
+                        app.top_level_grid_view
+                            .history_navigation_transition()
+                            .is_none()
+                    );
+                }
                 output.drop_without_applying_deltas();
                 let mut output = ctx.run_pass(Default::default(), |ctx| {
                     if epub_conversion {
@@ -762,6 +802,698 @@ mod tests {
                 assert_eq!(focus_count(&output, egui::ViewportId::ROOT), 0);
                 output.drop_without_applying_deltas();
             }
+        }
+    }
+
+    fn archive_error_owner(
+        app: &mut AppTestEnv,
+        suppress: bool,
+        external: bool,
+    ) -> (mpsc::Sender<ArchiveConvertMsg>, u64, PathBuf) {
+        let path = app.tmp.path().join("no-pages.7z");
+        std::fs::write(&path, b"scan result is supplied by the test worker").unwrap();
+        let request = if external {
+            request()
+        } else {
+            external_open::ViewerOpenRequest::preferences()
+        };
+        let id = stage(
+            app,
+            path.clone(),
+            PhysicalHistoryPhase::ArchiveConverting,
+            request,
+        );
+        let tx = archive(app, suppress);
+        let state = app.archive_convert.as_mut().unwrap();
+        state.src_path = path.clone();
+        state.format = crate::archive_converter::ArchiveFormat::SevenZ;
+        state.completion = ArchiveConvertCompletionPolicy::StagedHistory(id);
+        (tx, id, path)
+    }
+
+    fn archive_error_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        state: external_open::MainReturn,
+        close: bool,
+    ) -> egui::FullOutput {
+        let mut raw = input(state, egui::ViewportId::ROOT);
+        if close {
+            raw.events = escape();
+        }
+        crate::test_ui::headless_paint_output(ctx.run_pass(raw, |ctx| {
+            app.service_and_show_archive_convert_for_test(ctx);
+        }))
+    }
+
+    #[test]
+    fn section1463_empty_converted_archive_error_foregrounds_once_and_consumes_its_request() {
+        for main_state in [
+            external_open::MainReturn::Tray,
+            external_open::MainReturn::Minimize,
+        ] {
+            for suppress in [false, true] {
+                for owner in ["external", "ordinary", "replaced"] {
+                    let case = format!("{main_state:?}/{suppress}/{owner}");
+                    let mut app = fixture();
+                    app.window_visible = main_state != external_open::MainReturn::Tray;
+                    let (tx, id, path) =
+                        archive_error_owner(&mut app, suppress, owner != "ordinary");
+                    let replacement = (owner == "replaced").then(|| {
+                        stage(
+                            &mut app,
+                            path.clone(),
+                            PhysicalHistoryPhase::ArchiveConverting,
+                            request(),
+                        )
+                    });
+                    tx.send(ArchiveConvertMsg::ScanDone(Ok(
+                        ArchiveScanOutcome::NeedsConversion {
+                            source: path,
+                            summary: crate::archive_converter::ArchiveImageSummary {
+                                image_count: 0,
+                                total_uncompressed_bytes: 17,
+                                nested_archive_count: 0,
+                            },
+                        },
+                    )))
+                    .unwrap();
+                    let effects = Scope::new();
+                    let ctx = egui::Context::default();
+                    let output = archive_error_frame(&mut app, &ctx, main_state, false);
+                    let count = focus_count(&output, egui::ViewportId::ROOT);
+                    output.drop_without_applying_deltas();
+                    let expected = usize::from(owner == "external");
+                    assert_eq!(count, expected, "{case}: error entry focus");
+                    assert_eq!(
+                        effects.take().len(),
+                        expected,
+                        "{case}: error entry activation"
+                    );
+                    if replacement.is_none() {
+                        assert!(
+                            matches!(
+                                app.archive_convert.as_ref().unwrap().phase,
+                                ArchiveConvertPhase::Error { .. }
+                            ),
+                            "{case}"
+                        );
+                        assert!(
+                            app.staged_conversion_viewer_adoption(id).is_some(),
+                            "{case}: retain until error closes"
+                        );
+                    } else {
+                        assert!(
+                            app.archive_convert.is_none(),
+                            "{case}: discard stale dialog"
+                        );
+                        assert!(
+                            app.staged_conversion_viewer_adoption(replacement.unwrap())
+                                .is_some(),
+                            "{case}: replacement survives"
+                        );
+                    }
+                    let output = archive_error_frame(&mut app, &ctx, main_state, false);
+                    let count = focus_count(&output, egui::ViewportId::ROOT);
+                    output.drop_without_applying_deltas();
+                    assert_eq!(count, 0, "{case}: repaint must not focus again");
+                    assert!(
+                        effects.take().is_empty(),
+                        "{case}: repaint must not activate again"
+                    );
+
+                    // The backend has applied the entry's restore command by this input.
+                    app.window_visible = true;
+                    let output =
+                        archive_error_frame(&mut app, &ctx, external_open::MainReturn::Keep, true);
+                    let count = focus_count(&output, egui::ViewportId::ROOT);
+                    output.drop_without_applying_deltas();
+                    assert_eq!(count, 0, "{case}: visible error close must not focus again");
+                    assert!(
+                        effects.take().is_empty(),
+                        "{case}: visible error close must not activate again"
+                    );
+                    assert!(app.archive_convert.is_none(), "{case}: error dialog closed");
+                    if owner == "external" {
+                        assert!(
+                            app.top_level_grid_view
+                                .history_navigation_transition()
+                                .is_none(),
+                            "{case}: consume request and MainReturn at close"
+                        );
+                        assert!(!app.fs_nav_is_locked(), "{case}: release navigation owner");
+                    }
+                    if let Some(replacement) = replacement {
+                        assert!(
+                            app.staged_conversion_viewer_adoption(replacement).is_some(),
+                            "{case}: stale close cannot consume replacement"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_archive_error_close_restores_main_if_hidden_again() {
+        for main_state in [
+            external_open::MainReturn::Tray,
+            external_open::MainReturn::Minimize,
+        ] {
+            let mut app = fixture();
+            let (tx, _, _) = archive_error_owner(&mut app, true, true);
+            tx.send(ArchiveConvertMsg::ScanDone(Ok(
+                ArchiveScanOutcome::Rejected {
+                    message: "no usable pages".into(),
+                },
+            )))
+            .unwrap();
+            let effects = Scope::new();
+            let ctx = egui::Context::default();
+            archive_error_frame(&mut app, &ctx, external_open::MainReturn::Keep, false)
+                .drop_without_applying_deltas();
+            assert!(effects.take().is_empty());
+            app.window_visible = main_state != external_open::MainReturn::Tray;
+            let output = archive_error_frame(&mut app, &ctx, main_state, true);
+            let count = focus_count(&output, egui::ViewportId::ROOT);
+            output.drop_without_applying_deltas();
+            assert_eq!(count, 1, "{main_state:?}: terminal restores hidden main");
+            assert_eq!(effects.take(), [(main_state, egui::ViewportId::ROOT)]);
+            assert!(
+                app.top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+            );
+            assert!(app.archive_convert.is_none());
+        }
+    }
+
+    #[test]
+    fn section1463_archive_error_sources_share_the_response_wait_boundary() {
+        use crate::archive_converter::ConvertError;
+        for external in [false, true] {
+            for entrance in [
+                "rejected",
+                "scan",
+                "convert",
+                "sibling",
+                "cache-result",
+                "cache-adopt",
+                "automatic-start",
+                "password-scan",
+                "password-convert",
+            ] {
+                let mut app = fixture();
+                app.window_visible = false;
+                let (tx, _, path) = archive_error_owner(&mut app, true, external);
+                if entrance == "sibling" {
+                    // Sibling ZIP creation is a separate ordinary command, never an
+                    // adopted external open. Do not invent that owner/message pair.
+                    if external {
+                        continue;
+                    }
+                    app.archive_convert.as_mut().unwrap().completion =
+                        ArchiveConvertCompletionPolicy::SiblingZip;
+                    app.top_level_grid_view
+                        .set_history_navigation_transition(None);
+                }
+                if matches!(
+                    entrance,
+                    "convert" | "password-convert" | "sibling" | "cache-result"
+                ) {
+                    app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+                        progress: Arc::new(
+                            crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
+                        ),
+                    };
+                }
+                if entrance.starts_with("password-") {
+                    app.archive_convert.as_mut().unwrap().password = Some("verified input".into());
+                }
+                let message = match entrance {
+                    "rejected" => Some(ArchiveConvertMsg::ScanDone(Ok(
+                        ArchiveScanOutcome::Rejected {
+                            message: "rejected content".into(),
+                        },
+                    ))),
+                    "scan" | "password-scan" => Some(ArchiveConvertMsg::ScanDone(Err(
+                        ConvertError::Archive("scan failure".into()),
+                    ))),
+                    "convert" | "password-convert" => Some(ArchiveConvertMsg::ConvertDone(Err(
+                        ConvertError::Archive("conversion failure".into()),
+                    ))),
+                    "sibling" => Some(ArchiveConvertMsg::SiblingConvertDone(Err(
+                        ConvertError::Archive("sibling failure".into()),
+                    ))),
+                    "cache-result" => Some(ArchiveConvertMsg::ConvertDone(Ok((
+                        summary(),
+                        app.tmp.path().join("missing-result.zip"),
+                        0,
+                    )))),
+                    "cache-adopt" => {
+                        app.archive_convert.as_mut().unwrap().pending_nav =
+                            Some(app.tmp.path().join("missing-adoption.zip"));
+                        None
+                    }
+                    "automatic-start" => {
+                        app.archive_cache_db = None;
+                        Some(ArchiveConvertMsg::ScanDone(Ok(
+                            ArchiveScanOutcome::NeedsConversion {
+                                source: path,
+                                summary: summary(),
+                            },
+                        )))
+                    }
+                    _ => unreachable!(),
+                };
+                if let Some(message) = message {
+                    tx.send(message).unwrap();
+                }
+                let effects = Scope::new();
+                let ctx = egui::Context::default();
+                for pass in 0..2 {
+                    let output =
+                        archive_error_frame(&mut app, &ctx, external_open::MainReturn::Tray, false);
+                    let count = focus_count(&output, egui::ViewportId::ROOT);
+                    output.drop_without_applying_deltas();
+                    let expected = usize::from(external && pass == 0);
+                    assert_eq!(count, expected, "{external}/{entrance}/{pass}");
+                    assert_eq!(
+                        effects.take().len(),
+                        expected,
+                        "{external}/{entrance}/{pass}"
+                    );
+                    assert!(
+                        matches!(
+                            app.archive_convert.as_ref().unwrap().phase,
+                            ArchiveConvertPhase::Error { .. }
+                        ),
+                        "{external}/{entrance}/{pass}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_epub_errors_foreground_the_current_external_owner_once() {
+        use crate::ui_dialogs::epub_convert::EpubConvertPhase;
+        for main_state in [
+            external_open::MainReturn::Tray,
+            external_open::MainReturn::Minimize,
+        ] {
+            for dedicated in [false, true] {
+                for owner in ["external", "ordinary", "replaced"] {
+                    for entrance in [
+                        "inspect",
+                        "convert",
+                        "save",
+                        "stale",
+                        "disconnected",
+                        "startup",
+                    ] {
+                        let case = format!("{main_state:?}/{dedicated}/{owner}/{entrance}");
+                        let mut app = fixture();
+                        if dedicated {
+                            fullscreen(&mut app);
+                        }
+                        app.window_visible = main_state != external_open::MainReturn::Tray;
+                        let path = app.tmp.path().join("failed.epub");
+                        std::fs::write(&path, b"worker result fixture").unwrap();
+                        let viewer_request = if owner == "ordinary" {
+                            external_open::ViewerOpenRequest::preferences()
+                        } else {
+                            request()
+                        };
+                        let id = stage(
+                            &mut app,
+                            path.clone(),
+                            PhysicalHistoryPhase::EpubConverting,
+                            viewer_request,
+                        );
+                        let mut state = EpubConvertState::completed_for_test(
+                            path.clone(),
+                            OpenRequestOwner::Navigation,
+                            crate::epub_cache::PublishOutcome::Stale,
+                            app.top_level_grid_view.generation(),
+                            app.smart_folder_transition_sequence,
+                            StartupListIntent::PageContinuation,
+                        );
+                        state.continuation = EpubOpenContinuation::StagedHistory {
+                            context: app.viewer_context_main(),
+                            request_id: id,
+                        };
+                        match entrance {
+                            "inspect" => state.fake_inspect_error_sender_for_test()(),
+                            "convert" => state.fake_error_sender_for_test()(),
+                            "save" => state.fake_save_error_sender_for_test()(),
+                            "stale" => state.fake_stale_sender_for_test()(),
+                            "disconnected" => drop(state.fake_inspected_sender_for_test()),
+                            "startup" => {
+                                drop(state.fake_inspected_sender_for_test());
+                                state.phase =
+                                    EpubConvertPhase::Error("worker could not start".into());
+                            }
+                            _ => unreachable!(),
+                        }
+                        app.epub_convert = Some(state);
+                        let replacement = (owner == "replaced").then(|| {
+                            stage(
+                                &mut app,
+                                path,
+                                PhysicalHistoryPhase::EpubConverting,
+                                request(),
+                            )
+                        });
+                        let destination = app
+                            .main_context_dialog_viewport(MainContextDialog::Document)
+                            .unwrap();
+                        let ctx = egui::Context::default();
+                        ctx.set_embed_viewports(false);
+                        let effects = Scope::new();
+                        for pass in 0..2 {
+                            let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                                input(main_state, egui::ViewportId::ROOT),
+                                |ctx| {
+                                    if dedicated {
+                                        ctx.show_viewport_deferred(
+                                            destination,
+                                            Default::default(),
+                                            |_, _| {},
+                                        );
+                                    }
+                                    if entrance == "startup" && pass == 0 {
+                                        app.foreground_new_epub_conversion_error(ctx);
+                                    }
+                                    app.show_epub_convert_dialog(ctx);
+                                },
+                            ));
+                            let count = focus_count(&output, destination);
+                            let root_count = focus_count(&output, egui::ViewportId::ROOT);
+                            output.drop_without_applying_deltas();
+                            let expected = usize::from(owner == "external" && pass == 0);
+                            assert_eq!(count, expected, "{case}/{pass}: destination");
+                            if dedicated {
+                                assert_eq!(root_count, 0, "{case}/{pass}: no ROOT Focus");
+                            }
+                            let expected_effects = if expected == 1 {
+                                vec![(main_state, destination)]
+                            } else {
+                                Vec::new()
+                            };
+                            assert_eq!(
+                                effects.take(),
+                                expected_effects,
+                                "{case}/{pass}: activation"
+                            );
+                            if owner == "replaced" {
+                                assert!(app.epub_convert.is_none(), "{case}: stale dialog retired");
+                                assert!(
+                                    app.staged_conversion_viewer_adoption(replacement.unwrap())
+                                        .is_some(),
+                                    "{case}: replacement survives"
+                                );
+                            } else {
+                                assert!(
+                                    matches!(
+                                        app.epub_convert.as_ref().unwrap().phase,
+                                        EpubConvertPhase::Error(_)
+                                            | EpubConvertPhase::SaveError(_)
+                                            | EpubConvertPhase::Stale
+                                    ),
+                                    "{case}: error retained until close"
+                                );
+                            }
+                        }
+                        app.window_visible = true;
+                        let mut raw = input(external_open::MainReturn::Keep, destination);
+                        raw.events = escape();
+                        let output = crate::test_ui::headless_paint_output(
+                            ctx.run_pass(raw, |ctx| app.show_epub_convert_dialog(ctx)),
+                        );
+                        let root_count = focus_count(&output, egui::ViewportId::ROOT);
+                        let viewer_count = focus_count(&output, destination);
+                        output.drop_without_applying_deltas();
+                        assert_eq!(root_count, 0, "{case}: visible close does not focus again");
+                        assert_eq!(
+                            viewer_count, 0,
+                            "{case}: visible close does not focus again"
+                        );
+                        assert!(
+                            effects.take().is_empty(),
+                            "{case}: visible close does not activate again"
+                        );
+                        assert!(app.epub_convert.is_none(), "{case}: dialog consumed");
+                        if owner != "replaced" {
+                            assert!(
+                                app.top_level_grid_view
+                                    .history_navigation_transition()
+                                    .is_none(),
+                                "{case}: request and MainReturn consumed"
+                            );
+                        } else {
+                            assert!(
+                                app.staged_conversion_viewer_adoption(replacement.unwrap())
+                                    .is_some(),
+                                "{case}: stale close does not consume replacement"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_archive_password_retry_start_error_enters_response_wait_once() {
+        use crate::ui_dialogs::archive_convert::ArchivePasswordResume;
+        for external in [false, true] {
+            let mut app = fixture();
+            app.window_visible = false;
+            app.archive_cache_db = None;
+            let (_tx, _, _) = archive_error_owner(&mut app, true, external);
+            let state = app.archive_convert.as_mut().unwrap();
+            state.phase = ArchiveConvertPhase::PasswordRequired {
+                message: None,
+                resume: ArchivePasswordResume::Convert,
+            };
+            state.password_input = "password input".into();
+            let effects = Scope::new();
+            let ctx = egui::Context::default();
+            archive_error_frame(&mut app, &ctx, external_open::MainReturn::Tray, false)
+                .drop_without_applying_deltas();
+            assert!(effects.take().is_empty());
+            let mut raw = input(external_open::MainReturn::Tray, egui::ViewportId::ROOT);
+            raw.events = vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            let output = crate::test_ui::headless_paint_output(ctx.run_pass(raw, |ctx| {
+                app.service_and_show_archive_convert_for_test(ctx)
+            }));
+            let count = focus_count(&output, egui::ViewportId::ROOT);
+            output.drop_without_applying_deltas();
+            assert_eq!(
+                count,
+                usize::from(external),
+                "{external}: synchronous startup failure"
+            );
+            assert_eq!(
+                effects.take().len(),
+                usize::from(external),
+                "{external}: activation"
+            );
+            assert!(
+                matches!(
+                    app.archive_convert.as_ref().unwrap().phase,
+                    ArchiveConvertPhase::Error { .. }
+                ),
+                "{external}: entered Error after password acceptance"
+            );
+            let output =
+                archive_error_frame(&mut app, &ctx, external_open::MainReturn::Tray, false);
+            let count = focus_count(&output, egui::ViewportId::ROOT);
+            output.drop_without_applying_deltas();
+            assert_eq!(
+                count, 0,
+                "{external}: next ROOT service must not repeat UI's error effect"
+            );
+            assert!(effects.take().is_empty());
+        }
+    }
+
+    #[test]
+    fn section1463_pdf_read_error_consumes_only_its_current_external_request() {
+        for main_state in [
+            external_open::MainReturn::Tray,
+            external_open::MainReturn::Minimize,
+        ] {
+            for owner in ["external", "ordinary", "replaced"] {
+                let case = format!("{main_state:?}/{owner}");
+                let mut app = fixture();
+                app.window_visible = main_state != external_open::MainReturn::Tray;
+                let path = app.tmp.path().join("unreadable.pdf");
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+                let preflight = app
+                    .start_physical_history_preflight(
+                        path.clone(),
+                        Some(crate::collection_store::CollectionResolvedKind::Pdf),
+                    )
+                    .unwrap();
+                let viewer_request = if owner == "ordinary" {
+                    external_open::ViewerOpenRequest::preferences()
+                } else {
+                    request()
+                };
+                stage(
+                    &mut app,
+                    path.clone(),
+                    PhysicalHistoryPhase::Preflighting {
+                        preflight,
+                        pdf_password_submission: None,
+                    },
+                    viewer_request,
+                );
+                let job = pool.take_with_context(&case);
+                let replacement = if owner == "replaced" {
+                    // Retire the actual preflight/cancellation owner before its late reply.
+                    let id = stage(
+                        &mut app,
+                        path.clone(),
+                        PhysicalHistoryPhase::PdfPassword,
+                        request(),
+                    );
+                    app.pdf_password_request =
+                        Some(PdfPasswordRequest::staged_history(path, id).unwrap());
+                    Some(id)
+                } else {
+                    None
+                };
+                job.fail(crate::pdf_loader::PdfReadError::Other(Arc::new(
+                    std::io::Error::other("test PDF read failure"),
+                )));
+                let effects = Scope::new();
+                let ctx = egui::Context::default();
+                app.edit_preview_repaint_ctx = Some(ctx.clone());
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut focus = 0;
+                loop {
+                    let output = crate::test_ui::headless_paint_output(
+                        ctx.run_pass(input(main_state, egui::ViewportId::ROOT), |ctx| {
+                            app.poll_collection_history_transition(ctx)
+                        }),
+                    );
+                    focus += focus_count(&output, egui::ViewportId::ROOT);
+                    output.drop_without_applying_deltas();
+                    if owner == "replaced"
+                        || app
+                            .top_level_grid_view
+                            .history_navigation_transition()
+                            .is_none()
+                    {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "{case}: PDF failure was not consumed"
+                    );
+                    std::thread::yield_now();
+                }
+                assert_eq!(
+                    focus,
+                    usize::from(owner == "external"),
+                    "{case}: terminal focus"
+                );
+                assert_eq!(
+                    effects.take().len(),
+                    usize::from(owner == "external"),
+                    "{case}: terminal activation"
+                );
+                let output = crate::test_ui::headless_paint_output(
+                    ctx.run_pass(input(main_state, egui::ViewportId::ROOT), |ctx| {
+                        app.poll_collection_history_transition(ctx)
+                    }),
+                );
+                let focus = focus_count(&output, egui::ViewportId::ROOT);
+                output.drop_without_applying_deltas();
+                assert_eq!(focus, 0, "{case}: terminal is consumed once");
+                assert!(effects.take().is_empty(), "{case}: no retained effect");
+                if let Some(id) = replacement {
+                    assert!(
+                        app.staged_conversion_viewer_adoption(id).is_some(),
+                        "{case}: late error cannot consume replacement"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_archive_error_uses_drawing_destination_after_content_prepare() {
+        for native in [false, true] {
+            let mut app = fixture();
+            fullscreen(&mut app);
+            if native {
+                app.items[0] = GridItem::Video(PathBuf::from("previous-video.mp4"));
+            }
+            app.window_visible = false;
+            let (tx, id, path) = archive_error_owner(&mut app, true, true);
+            tx.send(ArchiveConvertMsg::ScanDone(Ok(
+                ArchiveScanOutcome::NeedsConversion {
+                    source: path,
+                    summary: crate::archive_converter::ArchiveImageSummary {
+                        image_count: 0,
+                        total_uncompressed_bytes: 0,
+                        nested_archive_count: 0,
+                    },
+                },
+            )))
+            .unwrap();
+            let viewer = app.fullscreen_viewport_id();
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            let effects = Scope::new();
+            let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                input(external_open::MainReturn::Tray, egui::ViewportId::ROOT),
+                |ctx| {
+                    if !native {
+                        ctx.show_viewport_deferred(viewer, Default::default(), |_, _| {});
+                    }
+                    app.service_and_show_archive_convert_for_test(ctx);
+                },
+            ));
+            let destination = if native {
+                egui::ViewportId::ROOT
+            } else {
+                viewer
+            };
+            let root_focus = focus_count(&output, egui::ViewportId::ROOT);
+            let focus = focus_count(&output, destination);
+            output.drop_without_applying_deltas();
+            assert_eq!(focus, 1, "{native}: error drawing destination");
+            assert_eq!(
+                root_focus,
+                usize::from(native),
+                "{native}: ROOT only after native content is retired"
+            );
+            assert_eq!(
+                effects.take(),
+                [(external_open::MainReturn::Tray, destination)],
+                "{native}: activation"
+            );
+            assert_eq!(
+                app.fullscreen_idx,
+                if native { None } else { Some(0) },
+                "{native}: preserve existing presentation rule"
+            );
+            assert!(
+                app.staged_conversion_viewer_adoption(id).is_some(),
+                "{native}: keep accepted request until error closes"
+            );
         }
     }
 

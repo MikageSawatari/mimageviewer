@@ -231,6 +231,14 @@ impl App {
         if let Some(request) = adoption.request()
             && request.intent.is_adopted_external_view()
         {
+            #[cfg(test)]
+            if super::external_view_dialog::test_effects::intercept(
+                self.external_view_main_return_now(ctx),
+                egui::ViewportId::ROOT,
+            ) {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+                return;
+            }
             self.foreground_browser_open_refusal(request.intent, ctx);
         }
     }

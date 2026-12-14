@@ -41104,6 +41104,11 @@ impl App {
                     }
                     collection_navigation::PhysicalHistoryPreflightPoll::Failed(error) => {
                         crate::logger::log(format!("collection child preflight failed: {error}"));
+                        if self.collection_history_source_is_current(&request) {
+                            self.foreground_consumed_external_view_terminal(
+                                request.navigation.viewer_adoption(),
+                            );
+                        }
                         self.show_feedback_warning(
                             "[コレクションの項目を読み込めませんでした]".into(),
                         );
@@ -41133,6 +41138,9 @@ impl App {
                                 self.top_level_grid_view.set_history_navigation_transition(Some(
                                     HistoryNavigationTransition::Collection(request),
                                 ));
+                                self.foreground_new_epub_conversion_error(ctx);
+                            } else {
+                                self.foreground_consumed_external_view_terminal(request.navigation.viewer_adoption());
                             }
                             return;
                         }
@@ -41254,6 +41262,11 @@ impl App {
                         crate::logger::log(format!(
                             "collection archive backing preflight failed: {error}"
                         ));
+                        if self.collection_history_source_is_current(&request) {
+                            self.foreground_consumed_external_view_terminal(
+                                request.navigation.viewer_adoption(),
+                            );
+                        }
                         self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                     }
                     collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
@@ -41448,6 +41461,7 @@ impl App {
                                 .set_history_navigation_transition(Some(
                                     HistoryNavigationTransition::Physical(request),
                                 ));
+                            self.foreground_new_epub_conversion_error(ctx);
                         } else {
                             self.foreground_consumed_external_view_terminal(viewer_adoption);
                             self.release_failed_physical_navigation_lock(
@@ -41630,6 +41644,36 @@ impl App {
         )
     }
 
+    pub(crate) fn abort_staged_history_archive_conversion(&mut self, request_id: u64) {
+        let Some(transition) = self
+            .top_level_grid_view
+            .take_history_navigation_transition()
+        else {
+            return;
+        };
+        let owns = match &transition {
+            HistoryNavigationTransition::Physical(request) => {
+                request.request_id == request_id
+                    && matches!(request.phase, PhysicalHistoryPhase::ArchiveConverting)
+            }
+            HistoryNavigationTransition::Collection(request) => {
+                request.request_id == request_id
+                    && matches!(
+                        request.phase,
+                        CollectionHistoryPhase::ChildArchiveConverting { .. }
+                    )
+            }
+        };
+        if owns {
+            if let HistoryNavigationTransition::Physical(request) = &transition {
+                self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
+            }
+        } else {
+            self.top_level_grid_view
+                .set_history_navigation_transition(Some(transition));
+        }
+    }
+
     pub(crate) fn complete_staged_history_archive_conversion(
         &mut self,
         request_id: u64,
@@ -41687,6 +41731,10 @@ impl App {
                     );
                     self.release_failed_physical_navigation_lock(
                         request.fs_navigation_lock_owner(),
+                    );
+                } else if let HistoryNavigationTransition::Collection(request) = &transition {
+                    self.foreground_consumed_external_view_terminal(
+                        request.navigation.viewer_adoption(),
                     );
                 }
                 return;
@@ -45674,7 +45722,14 @@ impl App {
         );
         let Ok(preflight) = preflight else {
             if let HistoryNavigationTransition::Physical(request) = &transition {
+                self.foreground_consumed_external_view_terminal(
+                    request.navigation.viewer_adoption(),
+                );
                 self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
+            } else if let HistoryNavigationTransition::Collection(request) = &transition {
+                self.foreground_consumed_external_view_terminal(
+                    request.navigation.viewer_adoption(),
+                );
             }
             self.show_feedback_warning("[PDF を読み込めませんでした]".into());
             return;
@@ -47471,6 +47526,8 @@ impl App {
                                 }
                                 state.deferred_fullscreen = self.fs_nav_after_pdf_enumerate.take();
                             }
+                            let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
+                            self.foreground_new_epub_conversion_error(&ctx);
                         }
                         PdfOpenFailureRoute::Handled => {
                             self.foreground_consumed_external_view_terminal(viewer_adoption);

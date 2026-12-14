@@ -1022,6 +1022,32 @@ impl App {
 
     /// ROOT の service 段で毎フレーム一度だけ、結果回収と採用を行う。
     pub(crate) fn service_archive_convert(&mut self, ctx: &egui::Context) -> bool {
+        let was_error = self
+            .archive_convert
+            .as_ref()
+            .is_some_and(|state| matches!(state.phase, ArchiveConvertPhase::Error { .. }));
+        let response_wait_entered = self.service_archive_convert_owner(ctx);
+        // One service boundary includes scan/conversion messages, automatic startup,
+        // and the final cache check. Report a new error once, after owner validation.
+        response_wait_entered || (!was_error && self.archive_external_error_waiting())
+    }
+
+    fn archive_external_error_waiting(&self) -> bool {
+        self.archive_convert.as_ref().is_some_and(|state| {
+            matches!(state.phase, ArchiveConvertPhase::Error { .. })
+                && self
+                    .archive_conversion_viewer_adoption(
+                        &state.completion,
+                        state
+                            .deferred_fullscreen
+                            .as_ref()
+                            .map(|deferred| deferred.reopen.viewer_adoption),
+                    )
+                    .is_some_and(crate::app::ViewerOpenAdoption::requests_viewer)
+        })
+    }
+
+    fn service_archive_convert_owner(&mut self, ctx: &egui::Context) -> bool {
         if self.remote_session_blocks_local_control()
             && self.cancel_archive_view_open_for_remote_session()
         {
@@ -1671,7 +1697,22 @@ impl App {
         if apply_password {
             self.apply_archive_password();
         }
+        // Button/password startup can fail synchronously outside the ROOT service.
+        if (start_convert || apply_password) && self.archive_external_error_waiting() {
+            self.foreground_main_context_dialog(
+                crate::app::MainContextDialog::ArchiveConversion,
+                ctx,
+            );
+        }
         if should_close {
+            let error_close = self
+                .archive_convert
+                .as_ref()
+                .is_some_and(|state| matches!(state.phase, ArchiveConvertPhase::Error { .. }));
+            let completion = self
+                .archive_convert
+                .as_ref()
+                .map(|state| state.completion.clone());
             let terminal_adoption = self.archive_convert.as_ref().and_then(|state| {
                 self.archive_conversion_viewer_adoption(
                     &state.completion,
@@ -1705,9 +1746,19 @@ impl App {
                 .and_then(|state| state.deferred_fullscreen.take())
                 .is_some();
             self.archive_convert = None;
+            if error_close
+                && terminal_adoption.is_some_and(crate::app::ViewerOpenAdoption::requests_viewer)
+                && let Some(ArchiveConvertCompletionPolicy::StagedHistory(request_id)) = completion
+            {
+                self.abort_staged_history_archive_conversion(request_id);
+            }
             #[cfg(windows)]
             if let Some(adoption) = terminal_adoption {
-                self.foreground_external_view_terminal(adoption, ctx);
+                if error_close {
+                    self.foreground_external_view_error_terminal(adoption, ctx);
+                } else {
+                    self.foreground_external_view_terminal(adoption, ctx);
+                }
             }
             #[cfg(not(windows))]
             let _ = terminal_adoption;
@@ -1994,9 +2045,7 @@ impl App {
             state.phase = ArchiveConvertPhase::Error {
                 message: "キャッシュ DB の初期化に失敗しています。".to_string(),
             };
-            if state.deferred_fullscreen.take().is_some() {
-                self.release_fs_nav_lock();
-            }
+            self.clear_archive_convert_deferred_fullscreen();
             return;
         };
         let dst = match db.reserve_cache_zip_path(&state.src_path) {
@@ -2005,9 +2054,7 @@ impl App {
                 state.phase = ArchiveConvertPhase::Error {
                     message: format!("出力先の作成に失敗: {e}"),
                 };
-                if state.deferred_fullscreen.take().is_some() {
-                    self.release_fs_nav_lock();
-                }
+                self.clear_archive_convert_deferred_fullscreen();
                 return;
             }
         };

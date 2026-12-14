@@ -4848,6 +4848,9 @@ impl App {
                     _ => unreachable!("only accepted PDF loads transfer a reopen"),
                 }
             }
+            if matches!(outcome, FolderOpenOutcome::ConversionDialogOpened) {
+                self.foreground_new_epub_conversion_error(ctx);
+            }
             self.finish_collection_fullscreen_navigation(
                 ctx,
                 &action,
