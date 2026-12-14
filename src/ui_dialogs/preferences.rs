@@ -1350,6 +1350,8 @@ pub(crate) enum CommandAssignmentFilter {
 pub(crate) struct PreferencesState {
     /// 編集用の Settings 一時コピー
     pub settings: Settings,
+    /// Display-only projection, refreshed from HqSetup before each draw.
+    hq_admission: crate::hq_model_addon::Admission,
     /// One-shot command from the model picker; values remain in the OK/Cancel draft.
     hq_model_setup_requested: bool,
     pub(crate) user_models: super::user_upscale_models::ModelManagementView,
@@ -2000,6 +2002,7 @@ impl PreferencesState {
     ) -> Self {
         Self {
             settings: s.preferences_snapshot(),
+            hq_admission: Default::default(),
             hq_model_setup_requested: false,
             user_models: Default::default(),
             transfer_feedback: None,
@@ -3805,6 +3808,7 @@ impl App {
         let clipboard_capture_startup_failed = self.clipboard_capture_startup_failed();
         if let Some(state) = self.pref_state.as_mut() {
             state.diag_export_view = self.diagnostics_export.view();
+            state.hq_admission = self.hq_setup.admission();
             state.operation_script_view =
                 operation_script::OperationScriptView::from_loader(&self.operation_script.state);
             state.operation_script_committed_enabled = self.settings.operation_script_enabled;
@@ -13966,6 +13970,57 @@ mod tests {
         let mut changed_live = live.clone();
         prepare_preferences_settings_for_commit(&mut changed, &mut changed_live);
         assert!(!settings_equal_for_close_prompt(&changed, &live));
+    }
+
+    #[test]
+    fn hq_preferences_labels_refresh_while_open_without_changing_the_draft() {
+        use crate::hq_model_addon::{Admission, InstalledModels, Source, StartupCheck};
+        use crate::settings::AiFeatureMode;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.ai_feature_mode = AiFeatureMode::Light;
+        app.open_preferences_request(PreferencesOpenRequest {
+            page: PreferencesPage::General,
+            anchor: Some("general/ai-processing"),
+        });
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1100.0, 1000.0))
+            .build_ui_state(
+                |root_ui, app| app.show_preferences_dialog(&root_ui.ctx().clone()),
+                app,
+            );
+        for check in [
+            StartupCheck::Missing,
+            StartupCheck::Incomplete("injected verification failure".into()),
+            StartupCheck::Available(InstalledModels {
+                source: Source::Local,
+                root: "unused".into(),
+            }),
+            StartupCheck::Available(InstalledModels {
+                source: Source::Downloaded,
+                root: "unused".into(),
+            }),
+        ] {
+            let admission = check.admission();
+            harness.state_mut().install_hq_startup(&check, None);
+            harness.run_steps(2);
+            let state = harness.state().pref_state.as_ref().unwrap();
+            assert_eq!(state.hq_admission, admission);
+            assert_eq!(state.settings.ai_feature_mode, AiFeatureMode::Light);
+            assert_eq!(
+                harness.state().settings.ai_feature_mode,
+                AiFeatureMode::Light
+            );
+            for &mode in AiFeatureMode::all() {
+                harness.get_by_label(&crate::hq_model_addon::mode_choice_label(mode, admission));
+            }
+        }
+        assert_eq!(
+            harness.state().pref_state.as_ref().unwrap().hq_admission,
+            Admission::Downloaded,
+        );
     }
 
     #[test]

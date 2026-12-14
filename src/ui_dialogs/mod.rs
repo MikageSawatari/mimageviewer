@@ -347,7 +347,11 @@ pub fn draw_startup_dialog_snapshot_fixture(ui: &mut eframe::egui::Ui, kind: &st
     let mut open = true;
     match kind {
         "first_setup" => {
-            draw_first_setup_dialog(ctx, &mut crate::settings::Settings::default());
+            draw_first_setup_dialog(
+                ctx,
+                &mut crate::settings::Settings::default(),
+                crate::hq_model_addon::Admission::Missing,
+            );
         }
         "boot_incompatible" | "boot_unreadable" => {
             settings_incompatible::draw_boot_problem_snapshot_fixture(

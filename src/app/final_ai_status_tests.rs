@@ -67,6 +67,177 @@ fn ai_entry() -> FinalAiEntry {
     }
 }
 
+fn completed_stages(
+    app: &mut App,
+    ctx: &egui::Context,
+    stages: FinalAiStages,
+) -> FinalCompositeKey {
+    let key = app.final_composite_key_for_pixels(
+        app.current_edit_result_key(0),
+        [4, 6],
+        app.effective_params(0),
+    );
+    let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+    let texture = ctx.load_texture(
+        "hud-completed-stages",
+        pixels.clone(),
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+    );
+    app.bind_display_texture_identity(&texture, key.edit_key.item_id);
+    let mut entry = FinalCompositeEntry::raster(
+        None,
+        [4, 6],
+        pixels,
+        texture,
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        true,
+    );
+    entry.ai_applied = Some(stages);
+    app.final_composite_cache.insert(key, entry);
+    key
+}
+
+#[test]
+fn final_ai_status_unselected_completion_is_not_applied_and_keeps_annotations() {
+    use crate::ai::upscale_slots::UnselectedReason as U;
+    use DisplayedFinalAiState as D;
+    for reason in [
+        U::NotDownloaded,
+        U::ModelUnavailable,
+        U::ModeRestricted,
+        U::NoUpscale,
+        U::EmptySlot,
+        U::ScriptFailed,
+    ] {
+        for manga_unavailable in [
+            None,
+            Some(crate::ai::upscale_selection::MangaUnavailable::NotInstalled),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = fixture(&ctx);
+            let stages = FinalAiStages {
+                upscale: false,
+                denoise: false,
+                info: crate::ai::upscale_selection::AiResultInfo {
+                    upscale_unselected: Some(reason),
+                    manga_unavailable,
+                    ..Default::default()
+                },
+            };
+            assert_eq!(
+                app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final),
+                D::Waiting
+            );
+            let key = completed_stages(&mut app, &ctx, stages);
+            let displayed =
+                app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final);
+            assert_eq!(
+                displayed,
+                D::NotApplied(NotAppliedReason::Unselected(reason))
+            );
+            assert_eq!(app.displayed_final_ai_stages(0, displayed), Some(stages));
+            assert_eq!(stages.info.note().as_deref(), Some(reason.note()));
+            app.notify_displayed_manga_note(&ctx, 0, displayed);
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().map(|toast| &toast.0),
+                stages.info.toast_note().as_ref()
+            );
+            app.fs_feedback_toast = None;
+            app.notify_displayed_manga_note(&ctx, 0, displayed);
+            assert!(app.fs_feedback_toast.is_none());
+            let original =
+                app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Original);
+            assert_eq!(original, D::NotApplied(NotAppliedReason::OriginalShown));
+            assert!(app.displayed_final_ai_stages(0, original).is_none());
+            app.final_composite_cache.get_mut(&key).unwrap().complete = false;
+            let pending =
+                app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final);
+            assert_eq!(pending, D::Waiting);
+            assert!(app.displayed_final_ai_stages(0, pending).is_none());
+        }
+    }
+}
+
+#[test]
+fn final_ai_status_unselected_upscale_with_denoise_remains_applied() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.global_preset.denoise_model =
+        Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
+    let stages = FinalAiStages {
+        upscale: false,
+        denoise: true,
+        info: crate::ai::upscale_selection::AiResultInfo {
+            upscale_unselected: Some(crate::ai::upscale_slots::UnselectedReason::NotDownloaded),
+            ..Default::default()
+        },
+    };
+    completed_stages(&mut app, &ctx, stages);
+    assert_eq!(
+        app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final),
+        DisplayedFinalAiState::Applied {
+            width: 4,
+            height: 6,
+            stages
+        }
+    );
+}
+
+#[test]
+fn final_ai_status_completed_size_limit_precedes_unselected_reason() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    for reason in [
+        None,
+        Some(crate::ai::upscale_slots::UnselectedReason::NotDownloaded),
+    ] {
+        completed_stages(
+            &mut app,
+            &ctx,
+            FinalAiStages {
+                upscale: false,
+                denoise: false,
+                info: crate::ai::upscale_selection::AiResultInfo {
+                    upscale_size_limited: true,
+                    upscale_unselected: reason,
+                    ..Default::default()
+                },
+            },
+        );
+        assert_eq!(
+            app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final),
+            DisplayedFinalAiState::NotApplied(NotAppliedReason::SizeLimit)
+        );
+    }
+}
+
+#[test]
+fn final_ai_status_manga_only_unavailable_keeps_legacy_completed_provenance() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.global_preset.upscale_model = None;
+    app.settings.global_preset.manga_upscale = Some("all:2x".into());
+    let stages = FinalAiStages {
+        upscale: false,
+        denoise: false,
+        info: crate::ai::upscale_selection::AiResultInfo {
+            manga_unavailable: Some(crate::ai::upscale_selection::MangaUnavailable::NotInstalled),
+            ..Default::default()
+        },
+    };
+    completed_stages(&mut app, &ctx, stages);
+    let displayed = app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final);
+    assert_eq!(
+        displayed,
+        DisplayedFinalAiState::Applied {
+            width: 4,
+            height: 6,
+            stages
+        }
+    );
+    assert_eq!(app.displayed_final_ai_stages(0, displayed), Some(stages));
+}
+
 #[test]
 fn user_registry_loading_app_defers_user_keys_without_stalling_builtin_requests() {
     use crate::ai::model_catalog::{UpscaleModelRef, UserModelId};

@@ -18017,11 +18017,12 @@ impl App {
             &self.mangajanai_addon.snapshot().state,
             &self.mangajanai_addon.engine_snapshot().state,
         );
-        let manga_result =
-            match self.displayed_final_ai_state(fs_idx, self.fs_display_stage(fs_idx, false)) {
-                crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages.info),
-                _ => None,
-            };
+        let manga_result = self
+            .displayed_final_ai_stages(
+                fs_idx,
+                self.displayed_final_ai_state(fs_idx, self.fs_display_stage(fs_idx, false)),
+            )
+            .map(|stages| stages.info);
         let scroll_output = body_child.allocate_ui_with_layout(
             egui::vec2(body_width, body_height),
             egui::Layout::top_down(egui::Align::LEFT),

@@ -35146,13 +35146,13 @@ impl App {
         {
             return Some((self.ai_overlay_pending_label(idx, params, state), state));
         }
+        let completed_stages = self.displayed_final_ai_stages(idx, state);
         let stages = match state {
-            crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages),
             crate::app::DisplayedFinalAiState::Processing
             | crate::app::DisplayedFinalAiState::Waiting => self
                 .final_ai_prefetch_input_size(idx, params)
                 .map(|size| self.final_ai_stages_in_range(params, size)),
-            _ => None,
+            _ => completed_stages,
         };
         let denoise = self
             .effective_denoise_request(params)
@@ -35172,7 +35172,7 @@ impl App {
             _ => crate::ai::upscale_selection::UpscaleRequest::None,
         };
         let mut label = self.ai_request_label(idx, denoise, upscale, false);
-        if let crate::app::DisplayedFinalAiState::Applied { stages, .. } = state
+        if let Some(stages) = completed_stages
             && let Some(number) = stages.info.selection_slot
         {
             let slot_label = crate::adjustment::upscale_selection_label(
@@ -61307,7 +61307,7 @@ impl App {
         if content.lines.contains(&FsAiStatusLine::Processing) {
             let label = self.ai_model_label(fs_idx, true);
             lines.push((
-                if label.is_empty() && self.effective_params(fs_idx).manga_overlay().is_some() {
+                if label.is_empty() {
                     "AI 処理中".to_owned()
                 } else {
                     format!("AI 処理中 ({})", label)
@@ -61324,10 +61324,7 @@ impl App {
                 .top_bar_ai_upscale_info(fs_idx, display_stage)
                 .map_or_else(|| self.ai_model_label(fs_idx, false), |(label, _)| label);
             lines.push((
-                if label.is_empty()
-                    && self.effective_params(fs_idx).manga_overlay().is_some()
-                    && !matches!(displayed, crate::app::DisplayedFinalAiState::Applied { .. })
-                {
+                if label.is_empty() {
                     "AI 処理完了".to_owned()
                 } else {
                     format!("AI 処理完了 ({})", label)
@@ -102401,6 +102398,127 @@ mod tests {
                     selection_label
                 };
                 assert_eq!(label, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn unselected_upscale_hud_uses_not_applied_and_denoise_has_no_empty_parentheses() {
+        use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+        use crate::ai::upscale_slots::UnselectedReason as U;
+        use crate::app::{DisplayedFinalAiState as D, FinalAiStages, NotAppliedReason as R};
+        for reason in [U::NotDownloaded, U::ModelUnavailable, U::ModeRestricted] {
+            for denoise in [false, true] {
+                for overlay in [false, true] {
+                    let ctx = egui::Context::default();
+                    crate::ui_fonts::configure_fonts(&ctx);
+                    let mut app = setup_navigation_readiness_app(1);
+                    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+                    app.settings.global_preset = Default::default();
+                    app.settings.global_preset.upscale_model = Some("nomosuni_2x".into());
+                    app.settings.global_preset.denoise_model =
+                        denoise.then(|| ModelKind::DenoiseRealplksr.as_str().into());
+                    app.settings.global_preset.manga_upscale = overlay.then(|| "all:2x".into());
+                    app.mangajanai_addon
+                        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+                    app.ai_upscale_enabled = true;
+                    app.ai_denoise_model = denoise.then_some(ModelKind::DenoiseRealplksr);
+                    app.settings.fullscreen_processing_status_visible = true;
+                    app.settings.fullscreen_prefetch_status_visible = false;
+                    insert_navigation_original_page(&mut app, &ctx, 0);
+                    let key = app.final_composite_key_for_pixels(
+                        app.current_edit_result_key(0),
+                        [2, 2],
+                        app.effective_params(0),
+                    );
+                    let pixels = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
+                    let texture = ctx.load_texture(
+                        "unselected-hud",
+                        pixels.clone(),
+                        crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                    );
+                    app.bind_display_texture_identity(&texture, key.edit_key.item_id);
+                    let mut entry = crate::app::FinalCompositeEntry::raster(
+                        None,
+                        [2, 2],
+                        pixels,
+                        texture,
+                        crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                        true,
+                    );
+                    let stages = FinalAiStages {
+                        denoise,
+                        upscale: false,
+                        info: AiResultInfo {
+                            upscale_unselected: Some(reason),
+                            manga_unavailable: overlay.then_some(MangaUnavailable::NotInstalled),
+                            ..Default::default()
+                        },
+                    };
+                    entry.ai_applied = Some(stages);
+                    app.final_composite_cache.insert(key, entry);
+                    let (label, displayed) = app
+                        .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
+                        .unwrap();
+                    assert_eq!(
+                        displayed,
+                        if denoise {
+                            D::Applied {
+                                width: 2,
+                                height: 2,
+                                stages,
+                            }
+                        } else {
+                            D::NotApplied(R::Unselected(reason))
+                        }
+                    );
+                    let heading =
+                        build_info_text(Some((2, 2)), None, false, Some((&label, displayed)), None);
+                    assert!(!heading.contains("()"), "{heading}");
+                    if denoise {
+                        assert_eq!(label, ModelKind::DenoiseRealplksr.display_label());
+                        assert!(heading.contains("AI 処理済み"));
+                    } else {
+                        assert!(heading.contains(reason.note()), "{heading}");
+                        assert!(!heading.contains("処理済み"), "{heading}");
+                        if overlay {
+                            // Preserve the overlay request-label route even for a combined no-op.
+                            assert_eq!(
+                                label,
+                                app.ai_overlay_pending_label(0, app.effective_params(0), displayed)
+                            );
+                        }
+                    }
+                    for _ in 0..3 {
+                        ctx.run_ui(egui::RawInput::default(), |ui| {
+                            app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                        })
+                        .drop_without_applying_deltas();
+                    }
+                    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                    });
+                    let mut lines = Vec::new();
+                    for shape in &output.shapes {
+                        ai_status_text_lines(&shape.shape, &mut lines);
+                    }
+                    assert!(lines.iter().all(|line| !line.contains("()")), "{lines:?}");
+                    if denoise {
+                        let expected = format!(
+                            "AI 処理完了 ({})",
+                            ModelKind::DenoiseRealplksr.display_label()
+                        );
+                        assert!(lines.contains(&expected), "{lines:?}");
+                    } else {
+                        assert!(
+                            lines.iter().all(
+                                |line| !line.contains("処理完了") && !line.contains("処理済み")
+                            ),
+                            "{lines:?}"
+                        );
+                    }
+                    output.drop_without_applying_deltas();
+                }
             }
         }
     }

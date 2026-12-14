@@ -19,7 +19,7 @@ impl App {
 
         let enter_pressed = self.dialog_enter_pressed(ctx);
         let old_image_folder_books_enabled = self.settings.auto_fullscreen_image_folders_enabled();
-        let response = draw_first_setup_dialog(ctx, &mut self.settings);
+        let response = draw_first_setup_dialog(ctx, &mut self.settings, self.hq_setup.admission());
         if old_image_folder_books_enabled != self.settings.auto_fullscreen_image_folders_enabled() {
             self.auto_tag_listing_filter_changed();
         }
@@ -82,6 +82,7 @@ fn first_setup_should_confirm(
 pub fn draw_first_setup_dialog(
     ctx: &egui::Context,
     settings: &mut crate::settings::Settings,
+    hq_admission: crate::hq_model_addon::Admission,
 ) -> egui::ModalResponse<egui::Response> {
     let mut selected_mode = first_setup_ai_mode(ctx, settings.ai_feature_mode);
     let response = super::show_startup_modal(ctx, egui::Id::unique("first_setup_modal"), |ui| {
@@ -113,7 +114,7 @@ pub fn draw_first_setup_dialog(
                 ui.radio_value(
                     &mut selected_mode,
                     mode,
-                    crate::hq_model_addon::mode_choice_label(mode),
+                    crate::hq_model_addon::mode_choice_label(mode, hq_admission),
                 );
             }
             ui.label(
@@ -197,6 +198,68 @@ mod tests {
     use super::*;
     use egui_kittest::kittest::{NodeT, Queryable};
 
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        fn hq_first_setup_available_snapshot_dark() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui_state(
+                    |root_ui, settings: &mut crate::settings::Settings| {
+                        crate::os_theme::apply_resolved(
+                            root_ui.ctx(),
+                            crate::os_theme::ResolvedTheme::Dark,
+                        );
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                                root_ui,
+                                |ui| {
+                                    draw_first_setup_dialog(
+                                        ui.ctx(),
+                                        settings,
+                                        crate::hq_model_addon::Admission::Local,
+                                    );
+                                },
+                            );
+                        });
+                    },
+                    crate::settings::Settings::default(),
+                );
+            harness.run_steps(12);
+            harness.snapshot("hq_first_setup_available_dark");
+        }
+    }
+
+    #[test]
+    fn hq_first_setup_labels_follow_current_verification_without_changing_the_draft() {
+        use crate::hq_model_addon::{Admission, mode_choice_label};
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 900.0))
+            .build_ui_state(
+                |ui, state: &mut (crate::settings::Settings, Admission)| {
+                    draw_first_setup_dialog(ui.ctx(), &mut state.0, state.1);
+                },
+                (crate::settings::Settings::default(), Admission::Missing),
+            );
+        for admission in [
+            Admission::Missing,
+            Admission::Incomplete,
+            Admission::Local,
+            Admission::Downloaded,
+        ] {
+            harness.state_mut().1 = admission;
+            harness.run_steps(2);
+            for &mode in AiFeatureMode::all() {
+                harness.get_by_label(&mode_choice_label(mode, admission));
+            }
+            assert_eq!(harness.state().0.ai_feature_mode, AiFeatureMode::Light);
+            assert!(!harness.state().0.first_setup_completed);
+        }
+    }
+
     #[test]
     fn hq_first_setup_radio_is_a_draft_until_start() {
         let mut fonts_ready = false;
@@ -210,7 +273,11 @@ mod tests {
                         ui.ctx().request_repaint();
                         return;
                     }
-                    draw_first_setup_dialog(ui.ctx(), settings);
+                    draw_first_setup_dialog(
+                        ui.ctx(),
+                        settings,
+                        crate::hq_model_addon::Admission::Missing,
+                    );
                 },
                 crate::settings::Settings::default(),
             );
@@ -218,6 +285,7 @@ mod tests {
         harness
             .get_by_label(&crate::hq_model_addon::mode_choice_label(
                 AiFeatureMode::HighQuality,
+                crate::hq_model_addon::Admission::Missing,
             ))
             .click();
         harness.run();
@@ -242,6 +310,7 @@ mod tests {
             StartupCheck::Incomplete("injected verification failure".into()),
         ] {
             let available = check.allows_high_quality();
+            let admission = check.admission();
             let initial = if matches!(check, StartupCheck::Incomplete(_)) {
                 AiFeatureMode::HighQuality
             } else {
@@ -271,6 +340,7 @@ mod tests {
             harness
                 .get_by_label(&crate::hq_model_addon::mode_choice_label(
                     AiFeatureMode::HighQuality,
+                    admission,
                 ))
                 .click();
             harness.run();
@@ -318,7 +388,11 @@ mod tests {
                                 ctx.request_repaint();
                                 return;
                             }
-                            let response = draw_first_setup_dialog(ctx, &mut state.settings);
+                            let response = draw_first_setup_dialog(
+                                ctx,
+                                &mut state.settings,
+                                crate::hq_model_addon::Admission::Missing,
+                            );
                             state.confirmed |= first_setup_should_confirm(&response, false, false);
                             // Read inside the final pass: outside Context::run,
                             // read_response can prefer the discarded pass's widgets.
@@ -411,7 +485,11 @@ mod tests {
                         ctx.request_repaint();
                         return;
                     }
-                    let response = draw_first_setup_dialog(ctx, &mut state.0);
+                    let response = draw_first_setup_dialog(
+                        ctx,
+                        &mut state.0,
+                        crate::hq_model_addon::Admission::Missing,
+                    );
                     state.2 = Some((response.inner.rect, response.inner.interact_rect));
                     state.1 |= first_setup_should_confirm(&response, false, false);
                 },
@@ -457,7 +535,12 @@ mod tests {
             for _ in 0..3 {
                 let _ = ctx
                     .run_pass(egui::RawInput::default(), |ctx| {
-                        start_id = Some(draw_first_setup_dialog(ctx, &mut app.settings).inner.id);
+                        let hq_admission = app.hq_setup.admission();
+                        start_id = Some(
+                            draw_first_setup_dialog(ctx, &mut app.settings, hq_admission)
+                                .inner
+                                .id,
+                        );
                     })
                     .drop_without_applying_deltas();
             }
@@ -487,7 +570,9 @@ mod tests {
                     },
                     |ctx| {
                         let enter = app.dialog_enter_pressed(ctx);
-                        let response = draw_first_setup_dialog(ctx, &mut app.settings);
+                        let hq_admission = app.hq_setup.admission();
+                        let response =
+                            draw_first_setup_dialog(ctx, &mut app.settings, hq_admission);
                         let ime_active = app.ime_input_active(ctx);
                         assert_eq!(
                             first_setup_should_confirm(&response, enter, ime_active),

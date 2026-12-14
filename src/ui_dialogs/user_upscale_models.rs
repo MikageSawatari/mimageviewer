@@ -175,7 +175,12 @@ impl App {
                         self.user_upscale.dialog = None;
                     }
                 }
-                RegistryEvent::Error(message) | RegistryEvent::AlreadyRegistered(message) => {
+                RegistryEvent::AlreadyRegistered(name) => {
+                    let message = format!("同じモデルは「{name}」として登録済みです");
+                    self.user_upscale.error = Some(message.clone());
+                    self.show_feedback_warning(message);
+                }
+                RegistryEvent::Error(message) => {
                     self.user_upscale.error = Some(message.clone());
                     self.show_feedback_warning(message);
                 }
@@ -274,42 +279,56 @@ impl App {
             &mut self.user_upscale.memo,
             self.user_upscale.error.as_deref(),
         );
-        let dialog = *dialog;
-        let result = match action {
-            DialogAction::Pick => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("ONNX", &["onnx"])
-                    .pick_file()
-                {
-                    registry.inspect(path)
-                } else {
-                    Ok(())
+        let action = match action {
+            DialogAction::Pick => rfd::FileDialog::new()
+                .add_filter("ONNX", &["onnx"])
+                .pick_file()
+                .map(DialogAction::Inspect)
+                .unwrap_or_default(),
+            action => action,
+        };
+        if let Err(message) = self
+            .user_upscale
+            .apply_dialog_action(action, &snapshot.operation)
+        {
+            self.user_upscale.error = Some(message);
+        }
+    }
+}
+
+impl UserUpscaleUi {
+    fn apply_dialog_action(
+        &mut self,
+        action: DialogAction,
+        operation: &RegistryOperation,
+    ) -> Result<(), String> {
+        let (Some(dialog), Some(registry)) = (self.dialog, self.registry.as_ref()) else {
+            return Ok(());
+        };
+        match action {
+            DialogAction::Inspect(path) => {
+                self.error = None;
+                registry.inspect(path)
+            }
+            DialogAction::Save => {
+                self.error = None;
+                match dialog {
+                    Dialog::Add(_) => registry.register(self.name.clone(), self.memo.clone()),
+                    Dialog::Rename(id, _) => {
+                        registry.rename(id, self.name.clone(), self.memo.clone())
+                    }
+                    Dialog::Delete(id) => registry.delete(id),
                 }
             }
-            DialogAction::Save => match dialog {
-                Dialog::Add(_) => registry.register(
-                    self.user_upscale.name.clone(),
-                    self.user_upscale.memo.clone(),
-                ),
-                Dialog::Rename(id, _) => registry.rename(
-                    id,
-                    self.user_upscale.name.clone(),
-                    self.user_upscale.memo.clone(),
-                ),
-                Dialog::Delete(id) => registry.delete(id),
-            },
             DialogAction::Cancel => {
-                if matches!(snapshot.operation, RegistryOperation::Idle) {
-                    self.user_upscale.dialog = None;
+                if matches!(operation, RegistryOperation::Idle) {
+                    self.dialog = None;
                 } else {
                     registry.cancel();
                 }
                 Ok(())
             }
-            DialogAction::None => Ok(()),
-        };
-        if let Err(message) = result {
-            self.user_upscale.error = Some(message);
+            DialogAction::None | DialogAction::Pick => Ok(()),
         }
     }
 }
@@ -422,6 +441,7 @@ enum DialogAction {
     #[default]
     None,
     Pick,
+    Inspect(std::path::PathBuf),
     Save,
     Cancel,
 }
@@ -554,6 +574,100 @@ mod tests {
                 tensors: model.tensors,
             });
         snapshot
+    }
+
+    #[test]
+    fn user_upscale_duplicate_event_names_registered_model_and_keeps_add_dialog() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        app.user_upscale.dialog = Some(Dialog::Add(TextInputDialogState::Closed));
+        let snapshot = crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル");
+        app.accept_user_registry_update(
+            Arc::new(snapshot),
+            vec![RegistryEvent::AlreadyRegistered("写真用モデル".into())],
+        );
+
+        let expected = "同じモデルは「写真用モデル」として登録済みです";
+        assert_eq!(app.user_upscale.error.as_deref(), Some(expected));
+        assert!(matches!(app.user_upscale.dialog, Some(Dialog::Add(_))));
+        assert_eq!(
+            app.feedback_toasts_for_test.last(),
+            Some(&(expected.to_owned(), crate::feedback::FeedbackKind::Warning))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_new_inspection_clears_previous_error_at_submission() {
+        let mut state = UserUpscaleUi {
+            registry: Some(UserUpscaleRegistry::for_typing_test(
+                crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル"),
+            )),
+            dialog: Some(Dialog::Add(TextInputDialogState::Closed)),
+            error: Some("前のモデルの検査エラー".into()),
+            ..Default::default()
+        };
+
+        // The disposable service has a disconnected sender. Admission still
+        // reaches Inspecting before returning the new submission error.
+        let result = state.apply_dialog_action(
+            DialogAction::Inspect("next.onnx".into()),
+            &RegistryOperation::Idle,
+        );
+        assert_eq!(result.unwrap_err(), "モデルの処理を開始できません");
+        assert!(state.error.is_none(), "the previous error must be retired");
+        assert!(matches!(state.dialog, Some(Dialog::Add(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_all_save_operations_clear_previous_error_at_submission() {
+        let idle = crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル");
+        let id = idle.items[0].id;
+        for (dialog, snapshot) in [
+            (Dialog::Add(TextInputDialogState::Open), review()),
+            (Dialog::Rename(id, TextInputDialogState::Open), idle.clone()),
+            (Dialog::Delete(id), idle),
+        ] {
+            let mut state = UserUpscaleUi {
+                registry: Some(UserUpscaleRegistry::for_typing_test(snapshot)),
+                dialog: Some(dialog),
+                name: "新しい名前".into(),
+                error: Some("前の保存エラー".into()),
+                ..Default::default()
+            };
+
+            let operation = state.registry.as_ref().unwrap().snapshot();
+            let result = state.apply_dialog_action(DialogAction::Save, &operation.operation);
+            assert_eq!(result.unwrap_err(), "モデルの処理を開始できません");
+            assert!(state.error.is_none(), "the previous error must be retired");
+            assert!(state.dialog.is_some());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_file_picker_cancel_preserves_previous_error() {
+        let mut state = UserUpscaleUi {
+            registry: Some(UserUpscaleRegistry::for_typing_test(
+                crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル"),
+            )),
+            dialog: Some(Dialog::Add(TextInputDialogState::Closed)),
+            error: Some("前のモデルの検査エラー".into()),
+            ..Default::default()
+        };
+        let picked_path: Option<std::path::PathBuf> = None;
+        state
+            .apply_dialog_action(
+                picked_path.map(DialogAction::Inspect).unwrap_or_default(),
+                &RegistryOperation::Idle,
+            )
+            .unwrap();
+        assert_eq!(state.error.as_deref(), Some("前のモデルの検査エラー"));
+        assert!(matches!(state.dialog, Some(Dialog::Add(_))));
+        assert!(matches!(
+            state.registry.as_ref().unwrap().snapshot().operation,
+            RegistryOperation::Idle
+        ));
     }
 
     #[test]

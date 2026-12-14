@@ -12736,6 +12736,7 @@ pub(crate) enum FinalAiJobState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotAppliedReason {
     SizeLimit,
+    Unselected(crate::ai::upscale_slots::UnselectedReason),
     Failed,
     Unavailable,
     Animated,
@@ -92149,8 +92150,13 @@ impl App {
         }
         if let Some((_, entry)) = self.exact_complete_final_composite_entry(idx) {
             if let Some(stages) = entry.ai_applied {
-                if !stages.upscale && !stages.denoise && stages.info.upscale_size_limited {
-                    return D::NotApplied(R::SizeLimit);
+                if !stages.upscale && !stages.denoise {
+                    if stages.info.upscale_size_limited {
+                        return D::NotApplied(R::SizeLimit);
+                    }
+                    if let Some(reason) = stages.info.upscale_unselected {
+                        return D::NotApplied(R::Unselected(reason));
+                    }
                 }
                 let [width, height] = entry.texture.size();
                 return D::Applied {
@@ -92171,6 +92177,22 @@ impl App {
             J::OutOfRange => D::NotApplied(R::SizeLimit),
             J::SourcePending | J::Waiting => D::Waiting,
             J::NotRequested => D::NotRequested,
+        }
+    }
+
+    /// Completed no-op results still own annotations (including MangaJaNai warnings).
+    /// Only the exact displayed material supplies them; bypassed/pending pages do not.
+    pub(crate) fn displayed_final_ai_stages(
+        &self,
+        idx: usize,
+        displayed: DisplayedFinalAiState,
+    ) -> Option<FinalAiStages> {
+        match displayed {
+            DisplayedFinalAiState::Applied { stages, .. } => Some(stages),
+            DisplayedFinalAiState::NotApplied(NotAppliedReason::Unselected(_)) => self
+                .exact_complete_final_composite_entry(idx)
+                .and_then(|(_, entry)| entry.ai_applied),
+            _ => None,
         }
     }
 

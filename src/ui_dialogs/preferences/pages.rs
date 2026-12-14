@@ -71,12 +71,16 @@ pub(super) fn draw_notification_duration_setting(
     );
 }
 
-fn draw_ai_feature_modes(ui: &mut egui::Ui, selected: &mut AiFeatureMode) {
+fn draw_ai_feature_modes(
+    ui: &mut egui::Ui,
+    selected: &mut AiFeatureMode,
+    hq_admission: crate::hq_model_addon::Admission,
+) {
     for &mode in AiFeatureMode::all() {
         let response = ui.radio_value(
             selected,
             mode,
-            crate::hq_model_addon::mode_choice_label(mode),
+            crate::hq_model_addon::mode_choice_label(mode, hq_admission),
         );
         crate::ai::model_footprint::tooltip(
             response,
@@ -314,7 +318,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "general/ai-processing", |ui, state| {
         ui.label(egui::RichText::new("表示時の AI 処理 (アップスケール / ノイズ除去)").strong());
         ui.add_space(4.0);
-        draw_ai_feature_modes(ui, &mut state.settings.ai_feature_mode);
+        draw_ai_feature_modes(ui, &mut state.settings.ai_feature_mode, state.hq_admission);
         ui.label(
             egui::RichText::new(
                 "画像を見るときの自動アップスケール・ノイズ除去と、白黒漫画モデル・AI 着色に効きます。\n\
@@ -14130,6 +14134,37 @@ mod ai_model_info_tests {
         }
     }
 
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        fn hq_preferences_mode_choices_available_snapshot_dark() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(620.0, 110.0))
+                .build_ui_state(
+                    |root_ui, selected| {
+                        crate::os_theme::apply_resolved(
+                            root_ui.ctx(),
+                            crate::os_theme::ResolvedTheme::Dark,
+                        );
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                draw_ai_feature_modes(
+                                    ui,
+                                    selected,
+                                    crate::hq_model_addon::Admission::Downloaded,
+                                );
+                            });
+                        });
+                    },
+                    AiFeatureMode::HighQuality,
+                );
+            harness.run();
+            harness.snapshot("hq_preferences_mode_choices_available_dark");
+        }
+    }
+
     #[test]
     fn mode_radios_read_the_table_and_preserve_the_selected_mode() {
         use crate::ai::model_footprint::{
@@ -14147,11 +14182,20 @@ mod ai_model_info_tests {
                         })
                         .with_size(egui::vec2(1093.0, 900.0))
                         .build_ui_state(
-                            |ui, selected| draw_ai_feature_modes(ui, selected),
+                            |ui, selected| {
+                                draw_ai_feature_modes(
+                                    ui,
+                                    selected,
+                                    crate::hq_model_addon::Admission::Missing,
+                                )
+                            },
                             AiFeatureMode::Disabled,
                         );
                     harness.run();
-                    let label = crate::hq_model_addon::mode_choice_label(mode);
+                    let label = crate::hq_model_addon::mode_choice_label(
+                        mode,
+                        crate::hq_model_addon::Admission::Missing,
+                    );
                     harness.get_by_label(&label).hover();
                     harness.run();
                     let tooltip = mode_tooltip(mode);
@@ -14178,12 +14222,21 @@ mod ai_model_info_tests {
                     })
                     .with_size(size)
                     .build_ui_state(
-                        |ui, selected| draw_ai_feature_modes(ui, selected),
+                        |ui, selected| {
+                            draw_ai_feature_modes(
+                                ui,
+                                selected,
+                                crate::hq_model_addon::Admission::Missing,
+                            )
+                        },
                         AiFeatureMode::Disabled,
                     );
                 harness.run();
                 harness
-                    .get_by_label(&crate::hq_model_addon::mode_choice_label(mode))
+                    .get_by_label(&crate::hq_model_addon::mode_choice_label(
+                        mode,
+                        crate::hq_model_addon::Admission::Missing,
+                    ))
                     .hover();
                 harness.run();
                 let rect = harness.get_by_label(&mode_tooltip(mode)).rect();
