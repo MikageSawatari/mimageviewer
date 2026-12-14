@@ -90,11 +90,10 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
    その項目の名前で `ListCursorHint` を作る。戻りの再読み込みは、今の選択から作る `current_list_refresh_intent()` の
    代わりに、このカーソルを持つ `RefreshList` で行う (対象・ZIP の階層・検索の状態は `current_list_refresh_intent()` と
    同じものを使い、カーソルだけ差し替える)。名前で選ぶ更新のカーソルは、`folder_history` より優先される既存の
-   仕組みなので、退場時の保存が古い位置を書いても使われない。名前のカーソルを作れたときは、スタックのある
-   フォルダでも既存の名前による選択の引き継ぎ (`select_item_after_load` の member path → `StackSelection`) で集約後も
-   保たれる (独立レビュー 5 回目の確認)。位置が解決できない (今の一覧で既にスタックに畳まれた画像は
-   `HiddenIdentity` になる、拒否など) ときは、今までどおり今の選択で再読み込みする (畳まれた画像を解けないのは既存の
-   制限で、別の課題として報告する)。
+   仕組みなので、退場時の保存が古い位置を書いても使われない。位置が解決できない (拒否など) ときは、今までどおり
+   今の選択で再読み込みする。今の一覧がファイル名スタックで集約されている場合は、代表画像も `GridItem::Stack` に
+   なり `PageIdentity` の対象外なので、畳まれた画像も代表画像も解けない (実装担当の確認)。この場合も今の選択の
+   まま再読み込みする。PC を起動し直した後の DB 復元でも同じく解けない既存の制限で、別の課題として報告する。
 4. その後、今までどおり表示を読み直す。
 
 - 鍵の対応:
@@ -189,8 +188,7 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
   解決できないときは今の選択のまま。BS・親フォルダの `select_after_load` と明示の選択が優先される。
   `restore_folder_cursor_on_revisit` が OFF の通常の一覧は先頭。再取得で戻りが観測されない場合は集合が残り、次の
   戻りで使われる。戻った後は集合が空。ZIP 内の本 (`ArchiveLevel`) で PC がその階層にいる場合、PDF、通常の画像
-  フォルダ、ファイル名スタックのあるフォルダ (位置が代表画像のとき) で同じ。今の一覧で既に畳まれた画像が位置の
-  ときは今の選択のまま。変換書庫の root では挙動が変わらない。リモートの最後の記録が writer に受け付けられ、
+  フォルダで同じ。今の一覧がファイル名スタックで集約されているときは今の選択のまま。変換書庫の root では挙動が変わらない。リモートの最後の記録が writer に受け付けられ、
   まだ DB に書かれていない状態で戻っても、その位置が選ばれる (DB を読まない)。
 - handler-level: `persist_validated_remote_reading_progress` が resume のときだけ印を入れ、履歴だけ・拒否では入れない。
   メーターの値がローカルの `record_book_resume` と同じ (フォルダ・ZIP・PDF・本の構成あり、ページの種類の除外あり)。
@@ -210,4 +208,96 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
 
 ## 6. 実装記録
 
-(実装後に追記する)
+2026-12-14: 実装済み (レビュー前)。実装の独立レビュー・Rust 検証は未実施。
+利用者指定により、実装担当は Cargo (build/check/test/fmt/clippy を含む) を一切実行していない。
+検証用バイナリの作成・起動も行っていない。コミットせず、`fix/remote-resume-1084` の作業ツリーに残す。
+
+### 変更内容とファイル
+
+| ファイル | 変更 |
+| --- | --- |
+| `src/remote_ipc/ui.rs` | `remote_session_ui` に writer 受付済みの最終 `ReadingPosition` map を追加。resume あり・writer 受付成功時だけ更新。有効な `continue_remote_local_display` の表示 reload 前で取り出して空にし、LegacyPath の該当履歴を除去。現在の物理本は捕捉位置をカーソルへ渡す。再取得で無効になった返却では消費しない。既存 Remote テストの meter 期待値も更新 |
+| `src/app/startup_list_restore.rs` | 既存 `resolve_captured_book_resume` で解けたページの名前だけを、既存 `current_list_refresh_intent` の cursor へ設定。対象・ZIP prefix・検索状態はそのまま。解けない場合は既存の選択を保つ |
+| `src/app.rs` | 既存の reload 入口・dispatch に intent を渡せる形を追加。別の reload 経路は作らない |
+| `src/remote_ipc/container.rs`, `src/remote_ipc/session.rs` | worker の構成投影・種類除外後の読み順から meter を計算して `ValidatedRemoteResume` に載せる。Folder/ZIP は共有の still-image/ordinal helper、PDF は静止画だけの文書列と同じ ordinal helper を使う。ブラウザの申告値を meter に使わない |
+| `src/app/book_resume_meter.rs` | 共通 writer 受付入口の dedup 記録を受付成功時だけ更新する。従来は拒否でも `last_book_resume` を更新するため、同じ拒否記録の次回呼出しが成功扱いになり得た。失敗を新たな回復・再試行の状態にはしない |
+| `src/remote_ipc/ui/resume1084_tests.rs` | 返却・履歴・未書込位置・選択優先・再取得・ZIP 内階層・PDF・集約済み stack・handler と Folder meter の回帰テスト |
+| `src/remote_ipc/resume1084_container_tests.rs` | ZIP/PDF/構成本の worker meter とローカル記録の比較。ZIP は種類除外・子階層行も含む |
+| `src/app/tests.rs`, `src/app/tests/startup_restore.rs` | 既存の prepared-PDF fixture を Remote テストから再利用できる test-only 可視性へ変更 |
+| `src/app/book_resume_meter_tests.rs` | 既存 NULL 入口テストの、Remote も常に NULL とする古いコメントを修正 |
+| `crates/remote-web/web/app.js` | 5 秒間隔。観測値・batch の session 束縛、session 変更時の未送信値破棄、送信直前の session 確認。進捗は共通 fetch の acquire/回復/再送を使わず、keepalive で既存 tail に直列投入。hidden/pagehide も同じ tail を flush。flush 完了時は自分が flush した reducer snapshot だけを reset し、新 session・新観測の batch を消さない。Grid は記憶がなければ resume の `gridIndex` を表示 |
+| `crates/remote-web/web/command-core.mjs` | batch の既定間隔を 5 秒へ変更。記憶なしと記憶ありを区別する純粋 helper を追加 |
+| `crates/remote-web/web/app-runtime.test.mjs`, `crates/remote-web/web/command-core.test.mjs` | 5 秒境界、hidden/pagehide の順序と keepalive、session 不一致破棄・新 session の同ページ初回送信、利用者操作ありでも 409/expired で acquire しないこと、Grid の行可視化・既存記憶の優先を検査。新たに通る focus 経路に必要な偽 DOM を補充 |
+| `docs/web-remote-plan.md`, `docs/book-resume-meter-plan.md`, `docs/architecture-overview.md`, `docs/next-release-backlog.md`, 本書 | 返却契約・送信契約・meter の変更、実装状態と検証引継ぎ |
+| `htdocs/mimageviewer/manual/grid.html`, `htdocs/mimageviewer/manual/tut-reading.html` | 「Remote 後は PC で読むまで meter が消える」という、今回偽になる説明を修正。`tut-remote.html` の「帰宅後は続きから」は維持 |
+
+IPC wire / strict v76、DB スキーマ、detached の述語・viewport 経路は変更していない。
+
+### Web 検証 (実装担当が実行)
+
+最終のソースに対して次の指定コマンドを実行した (両方 exit 0)。
+
+```text
+node --experimental-test-isolation=none --test crates/remote-web/web/command-core.test.mjs
+  tests 140 / pass 140 / fail 0 / cancelled 0 / skipped 0
+node --experimental-test-isolation=none --test crates/remote-web/web/app-runtime.test.mjs
+  tests 191 / pass 191 / fail 0 / cancelled 0 / skipped 0
+```
+
+`git diff --check` も成功。Rust のビルド・テスト・fmt は実装担当未実行であり、以下は追加したテスト名の一覧であって成功記録ではない。
+
+### Rust 検証の引継ぎ
+
+新規テストは計 18 件。nextest の絞り込みには `remote1084_` を使用できる。
+正確なモジュール `remote_ipc::ui::resume1084_tests` の各テスト:
+
+```text
+remote1084_current_zip_inner_book_return_preserves_level_and_uses_remote_cursor
+remote1084_current_pdf_return_uses_remote_cursor
+remote1084_aggregated_stack_keeps_current_selection_for_representative_and_folded_page
+remote1084_folder_meter_matches_local_without_temporary_filter_or_details_sort
+remote1084_rejected_writer_record_is_not_deduplicated_as_accepted
+remote1084_return_then_open_uses_db_once_and_pc_history_on_revisit
+remote1084_current_folder_return_uses_captured_position_before_db_commit
+remote1084_current_folder_return_uses_last_accepted_record_then_pc_reload_cursor
+remote1084_unresolvable_capture_keeps_current_selection
+remote1084_unmarked_book_and_ordinary_folder_keep_history
+remote1084_parent_and_explicit_selection_win_over_return_cursor
+remote1084_explicit_file_open_during_return_hydration_wins_over_remote_cursor
+remote1084_revisit_restore_disabled_ordinary_list_starts_at_first_item
+remote1084_coalesced_reacquire_keeps_positions_until_real_return
+remote1084_handler_tracks_only_accepted_resume_and_exact_writer_value
+```
+
+正確なモジュール `remote_ipc::container::tests` の各テスト (`resume1084_container_tests.rs` を include):
+
+```text
+remote1084_zip_meter_matches_local_with_file_type_exclusions
+remote1084_pdf_meter_matches_local_without_temporary_view_state
+remote1084_composed_zip_and_pdf_meter_match_local_projection
+```
+
+既存テストで期待値を更新したもの (`remote_ipc::ui::tests`):
+
+```text
+remote_static_page_progress_is_the_next_pc_open_position
+remote_inner_progress_saves_its_key_without_overwriting_root_resume_or_history_position
+```
+
+設計担当の共有 runner で上記と既存 Remote progress/resume、`continuation_tests`、
+`book_resume_meter_tests`、履歴/選択/refresh 関連を検証する。ライブラリ全件は取り込み後に統括が行う。
+メーター比較は PC の一時フィルタ・詳細ソートなしの条件で作成した。PDF の返却テストは既存の
+prepared-PDF fixture を再利用し、実機や PDFium への依存を増やさない。
+
+### 既存の制限として扱ったもの
+
+- PC の一時検索・フィルタ・詳細ソートがあると local meter はその表示状態に従う。Remote とは同値を要求せず、
+  一時状態のない本の読み順を一致条件とした (§3.5、設計担当の決定)。
+- 現在の一覧が集約済み filename stack の場合、代表画像・畳まれた画像とも既存 resolver では解けない。
+  現在の選択を保つテストへ変更し、resolver は拡張していない (§3.2、設計担当の決定)。
+- 変換書庫 root の PC backing と Remote logical source の key 不一致、snapshot 保存カーソル、起動時
+  `RestoreList`、ZIP 内の軽量階層移動は既存のまま。Remote map の寿命を返却時に終えるので、新しい位置 owner は残さない。
+- Web の既存 GridViewportMemory は記憶がある場合に引き続き優先され、別途 PC で読み進めてもその記憶を更新しない。
+- hidden/pagehide は直列 tail の追越しを許さず、先行通信待ちの間にページが終了した場合の配達は保証しない。
+
+上記は今回の修正で既存機能を制限したものではない。追加の停止条件に該当する未解決事項はない。

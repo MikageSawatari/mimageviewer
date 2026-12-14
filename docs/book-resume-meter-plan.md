@@ -214,13 +214,21 @@ cell_h・cell rect・並び順・画像fit・中央の再生/音楽アイコン�
 
 既存draft編集→OK→prepare/merge→ `install_preferences_settings` → `settings.save()` を使う (`src/ui_dialogs/preferences.rs:1924`, `src/ui_dialogs/preferences.rs:1957`, `src/ui_dialogs/preferences.rs:2448`, `src/ui_dialogs/preferences.rs:2592`)。OFFはバー描画と帯予約を止め、map/記録は保持する。ONは全セルに帯を予約し、保持mapに有効な比率があれば表示する。Cancelはruntimeへ適用しない。serde欠落既定値・settings.db roundtrip・default/reset・Preferences管理フィールドとしてのmergeを揃え、既存設定確定のrepaint経路へ接続する。
 
-## 6. Remoteの選択: 初版は追加2列をNULL保存
+## 6. Remoteも本の読み順でメーターを保存する
 
-Remoteの `ValidatedPageContext` はraw page_index / 1-based page_number / page_count /記録可否を持つ (`src/remote_ipc/container.rs:1985`)。Folderはmaterialize列の読めるpageだけを数え、ZIPも同様、PDFはpage_num+1/count。クライアント入力値は検証で書き換えられる (`src/remote_ipc/container.rs:2859`, `src/remote_ipc/container.rs:3468`, `src/remote_ipc/container.rs:3695`, `src/remote_ipc/container.rs:3748`, `src/remote_ipc/container.rs:7114`)。
+§1.1084で初版の「Remoteは補助2列をNULLで上書きする」選択を改めた。workerの `ValidatedPageContext` は
+検証済みの本の読み順から `ReadingMeterValue` を作り、`ValidatedRemoteResume` に載せる。
+Folder/ZIPは `still_image_display_indices` と `image_reading_position`、PDFは全行が静止画ページである
+文書の読み順に `image_reading_position` を使う。構成投影・種類除外を適用し、raw indexやブラウザ申告の
+page_number/countをメーターとして使わない。
 
-Remote producerは従来のNULL記録を維持する。今回はRemoteの検証済みtupleからHUD読み順の位置へ変換する経路を追加せず、**raw indexを従来どおり記録し、追加2列は全てNULL、mapの当該keyの値はNone**とする (`src/remote_ipc/ui.rs:2754`)。件数には行を含めるがメーターは描かない。Remoteで読んだ本のmeterはローカルで再び読むまで消える、という合意済みの見え方を採用する。非root ZIP等のrecord_resume=falseでは従来どおり保存せず、過去root行を消さない。
+一致条件は「同じ本・同じページを、PCの一時検索・フィルタ・詳細表示の並べ替えなしで記録した値」。
+PCの一時的な表示状態をRemoteへ持ち込まない。meterを作れない一覧はNULL、resume対象外は行を更新しない。
+非root ZIPは既存の `ArchiveLevel` keyを使い、rootの行やメーターを上書きしない。
+UIは検証値を `persist_book_resume_key_with_identity` に渡し、App共通メーターmapも既存入口で更新する。
 
-本体egui一覧だけの描画変更であり、IPC wire/Web DOM/CSS/HTTP thumbnailにmeterを追加しない。**protocol 63を維持** (`crates/remote-ipc/src/lib.rs:31`)。Remoteのraw復元・履歴・bookmarkは既存動作を保ち、remote-webにDB writerを作らない。NULL対応の共通record入口へ接続するcore内部変更だけ。
+Remoteに新しいDB writerを作らず、本体の `book_resume_writer` だけが既存列へ記録する。
+スキーマ変更・保存済みデータの移行・Webへのメーター表示追加はなく、IPC wire / strict v76も変えない。
 
 ## 7. 失敗の割り切り・未決事項
 

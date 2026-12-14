@@ -98,6 +98,11 @@ pub(crate) struct RemoteSessionUiState {
     last_acquisition_sequence: u64,
     last_control_return_sequence: u64,
     pending_local_display: Option<PendingLocalDisplay>,
+    /// Last writer-accepted Remote position, consumed only at a real local return.
+    recorded_book_positions: std::collections::HashMap<
+        crate::book_resume_key::BookResumeKey,
+        crate::book_resume_db::ReadingPosition,
+    >,
     paused_animation_restore_key: Option<String>,
     pending_bookmark_writes: std::collections::HashMap<u64, PendingRemoteBookmarkWrite>,
     pending_reading_writes: Vec<PendingRemoteReadingWrite>,
@@ -3407,13 +3412,24 @@ impl crate::app::App {
                     "読書位置 DB を利用できません",
                 );
             }
-            // The worker validated this exact logical key, identity and canonical
-            // slot. Preserve Remote's existing NULL reading-meter semantics.
-            self.persist_book_resume_key_with_identity(
+            // Keep the exact worker-validated position only after writer admission.
+            if !self.persist_book_resume_key_with_identity(
                 resume.key.clone(),
                 resume.raw_index,
-                None,
+                resume.meter,
                 Some(resume.identity.clone()),
+            ) {
+                return write_error(
+                    RemoteWriteErrorCode::PersistenceFailed,
+                    "読書位置の記録を受け付けられませんでした",
+                );
+            }
+            self.remote_session_ui.recorded_book_positions.insert(
+                resume.key.clone(),
+                crate::book_resume_db::ReadingPosition {
+                    page: resume.raw_index,
+                    identity: Some(resume.identity.clone()),
+                },
             );
         }
 
@@ -4722,7 +4738,19 @@ impl crate::app::App {
             return;
         }
 
-        // Remote が所有中に書いた履歴と一覧を読み直す。閲覧窓は再作成しない。
+        // Consume only after validating the return. A coalesced reacquire keeps
+        // these positions for the next real return, without reading the DB.
+        let positions = std::mem::take(&mut self.remote_session_ui.recorded_book_positions);
+        self.folder_history.retain(|path, _| {
+            !positions.contains_key(&crate::book_resume_key::BookResumeKey::legacy(path))
+        });
+        let refresh_intent = self.current_book_resume_key().and_then(|key| {
+            positions
+                .get(&key)
+                .and_then(|position| self.captured_book_resume_refresh_intent(&key, position))
+        });
+
+        // Reload Remote's changes without recreating local viewers.
         match pending.view {
             ReloadedView::ReadingHistory => {
                 self.enter_reading_history();
@@ -4738,7 +4766,11 @@ impl crate::app::App {
             }
             ReloadedView::Other => {
                 if self.current_folder.is_some() {
-                    self.reload_current_folder_preserving_override();
+                    if let Some(intent) = refresh_intent {
+                        self.reload_current_folder_preserving_override_with_intent(intent);
+                    } else {
+                        self.reload_current_folder_preserving_override();
+                    }
                 } else if self.initialized
                     && self.startup_open_path.is_none()
                     && self.startup_open_path_resolve_pending.is_none()
@@ -8516,18 +8548,21 @@ mod tests {
             Some((
                 crate::book_resume_key::BookResumeKey::legacy(&folder),
                 1,
-                None,
+                crate::book_resume_db::ReadingMeterValue::new(2, 2),
                 Some(crate::book_resume_db::PageIdentity::Image {
                     path: crate::path_key::normalize_keep_drive(&second)
                 })
             ))
         );
-        assert_eq!(app.book_resume_meters.get(&folder), None);
+        assert_eq!(
+            app.book_resume_meters.get(&folder),
+            crate::book_resume_db::ReadingMeterValue::new(2, 2)
+        );
         settle_book_resume_meter(&mut app);
         assert_eq!(
             persisted_book_resume_meter_row(app.tmp.path(), &folder),
-            (1, None, None),
-            "Remoteはraw indexを更新し、meter列は従来どおりNULLにする"
+            (1, Some(2), Some(2)),
+            "Remote records the validated reading-order meter"
         );
         drop(app.book_resume_writer.take());
 
@@ -8602,7 +8637,12 @@ mod tests {
         };
         assert_eq!(
             app.last_book_resume,
-            Some((inner_key.clone(), 1, None, Some(identity.clone())))
+            Some((
+                inner_key.clone(),
+                1,
+                crate::book_resume_db::ReadingMeterValue::new(2, 2),
+                Some(identity.clone())
+            ))
         );
         assert_eq!(app.book_resume_meters.get(&archive), old_meter);
         settle_book_resume_meter(&mut app);
@@ -8803,3 +8843,7 @@ fn format_local_unix_ms(unix_ms: u64) -> String {
 #[cfg(test)]
 #[path = "ui/continuation_tests.rs"]
 mod continuation_tests;
+
+#[cfg(test)]
+#[path = "ui/resume1084_tests.rs"]
+mod resume1084_tests;

@@ -669,7 +669,7 @@ fn section1335_drive_and_other_startup_modes_retain_their_explicit_dispatch() {
     }
 }
 
-fn supply_prepared_pdf(app: &mut App, count: u32) {
+pub(crate) fn supply_prepared_pdf(app: &mut App, count: u32) {
     app.settle_open_path_classification_for_test();
     let mut transition = app
         .top_level_grid_view

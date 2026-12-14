@@ -63,6 +63,7 @@ import {
   remoteStateGenerationTransition,
   reduceViewerTransform,
   resolveGridReturnViewport,
+  resolveGridInitialViewport,
   viewerTapCommand,
   viewerTapZone,
   nextFitMode,
@@ -2395,6 +2396,27 @@ test("reading progress batching emits latest only and force-flushes the final po
     readingProgressBatchTransition(transition.state, { type: "flush", now: 34_000 }).effect,
     null
   );
+});
+
+test("reading progress default interval emits the latest position at five seconds", () => {
+  const first = readingProgressBatchTransition(createReadingProgressBatch(), {
+    type: "observe", now: 100, value: { identity: "session-a/page-1" },
+  });
+  assert.equal(first.state.nextDueAt, 5100);
+  const next = readingProgressBatchTransition(first.state, {
+    type: "observe", now: 200, value: { identity: "session-a/page-2" },
+  });
+  assert.equal(readingProgressBatchTransition(next.state, { type: "tick", now: 5099 }).effect, null);
+  assert.equal(readingProgressBatchTransition(next.state, { type: "tick", now: 5100 }).effect.identity, "session-a/page-2");
+});
+
+test("grid initial viewport distinguishes absent memory from a remembered zero offset", () => {
+  const geometry = { itemIdentities: ["a", "b", "c"], columns: 1, rowPitch: 100, viewportHeight: 100 };
+  assert.equal(resolveGridInitialViewport(null, geometry), null);
+  assert.deepEqual(resolveGridInitialViewport({ previousScrollTop: 0, targetItemIdentity: "c" }, geometry),
+    { targetIndex: 2, scrollTop: 200 });
+  assert.deepEqual(resolveGridInitialViewport({ previousScrollTop: 0 }, geometry),
+    { targetIndex: -1, scrollTop: 0 });
 });
 
 test("keyboard help defaults to pointer capability and remembers real key input", () => {

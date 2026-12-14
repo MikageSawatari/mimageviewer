@@ -2440,6 +2440,7 @@ struct ValidatedPageContext {
     bookmark_supported: bool,
     resume_key: Option<crate::book_resume_key::BookResumeKey>,
     history_has_position: bool,
+    meter: Option<crate::book_resume_db::ReadingMeterValue>,
 }
 
 #[derive(Clone, Copy)]
@@ -3509,6 +3510,7 @@ impl ContainerEngine {
                     }),
                     identity,
                     raw_index: validated.page_index as usize,
+                    meter: validated.meter,
                 })
             } else {
                 None
@@ -4495,6 +4497,8 @@ impl ContainerEngine {
         )
         .map(|mut context| {
             context.page_number = u32::try_from(page_number).unwrap_or(u32::MAX);
+            context.meter =
+                crate::book_resume_db::ReadingMeterValue::new(page_number, image_indices.len());
             context
         })
     }
@@ -4829,6 +4833,10 @@ impl ContainerEngine {
             context.page_number =
                 u32::try_from(image_position.saturating_add(1)).unwrap_or(u32::MAX);
             context.resume_key = Some(resume_key);
+            context.meter = crate::book_resume_db::ReadingMeterValue::new(
+                image_position + 1,
+                image_indices.len(),
+            );
             context.history_has_position = resume_nav.at_root();
             context
         })
@@ -4889,30 +4897,30 @@ impl ContainerEngine {
                 None,
             )
             .map_err(remote_write_error_from_media)?;
-        let Some(projection) = projection else {
-            return validated_context(page_number as usize, page_count as usize, true, true, true);
-        };
-        let reading_position = crate::ui_helpers::image_reading_position(
-            &projection.output_to_input,
-            page_number as usize,
+        // Every document row is a still-image page. This is the same page-only
+        // order that still_image_display_indices retains on the local side.
+        let reader_order = projection.map_or_else(
+            || (0..page_count as usize).collect::<Vec<_>>(),
+            |projection| projection.output_to_input,
+        );
+        let reading_position =
+            crate::ui_helpers::image_reading_position(&reader_order, page_number as usize)
+                .ok_or_else(|| {
+                    RemoteWriteError::new(
+                        RemoteWriteErrorCode::Unsupported,
+                        "本の構成で非表示に設定されています",
+                    )
+                })?;
+        validated_context(page_number as usize, reader_order.len(), true, true, true).map(
+            |mut context| {
+                context.page_number = u32::try_from(reading_position).unwrap_or(u32::MAX);
+                context.meter = crate::book_resume_db::ReadingMeterValue::new(
+                    reading_position,
+                    reader_order.len(),
+                );
+                context
+            },
         )
-        .ok_or_else(|| {
-            RemoteWriteError::new(
-                RemoteWriteErrorCode::Unsupported,
-                "本の構成で非表示に設定されています",
-            )
-        })?;
-        validated_context(
-            page_number as usize,
-            projection.output_to_input.len(),
-            true,
-            true,
-            true,
-        )
-        .map(|mut context| {
-            context.page_number = u32::try_from(reading_position).unwrap_or(u32::MAX);
-            context
-        })
     }
 
     #[cfg(test)]
@@ -9942,6 +9950,7 @@ fn validated_context(
         bookmark_supported,
         resume_key: None,
         history_has_position: record_resume,
+        meter: None,
     })
 }
 
@@ -10693,6 +10702,7 @@ mod route_generation_tests;
 #[cfg(test)]
 pub(super) mod tests {
     include!("browser870_container_tests.rs");
+    include!("resume1084_container_tests.rs");
 
     #[test]
     fn ai_colorize_remote_composite_skips_ai_without_using_saved_lut() {

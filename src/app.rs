@@ -30456,6 +30456,21 @@ impl App {
     }
 
     fn reload_current_view_in_place(&mut self, refresh: CurrentViewRefresh) {
+        self.reload_current_view_in_place_with_intent(refresh, None);
+    }
+
+    pub(crate) fn reload_current_folder_preserving_override_with_intent(
+        &mut self,
+        intent: StartupListIntent,
+    ) {
+        self.reload_current_view_in_place_with_intent(CurrentViewRefresh::Full, Some(intent));
+    }
+
+    fn reload_current_view_in_place_with_intent(
+        &mut self,
+        refresh: CurrentViewRefresh,
+        intent: Option<StartupListIntent>,
+    ) {
         if self.zip_nav.is_some() && matches!(refresh, CurrentViewRefresh::Pins { .. }) {
             self.refresh_current_zip_level_preserving_position();
             return;
@@ -30485,7 +30500,11 @@ impl App {
             self.refresh_current_view_pin_thumbnails(refresh);
             return;
         }
-        self.reload_current_physical_list();
+        if let Some(intent) = intent {
+            self.reload_current_physical_list_with_intent(intent);
+        } else {
+            self.reload_current_physical_list();
+        }
     }
 
     fn reload_current_physical_list(&mut self) {

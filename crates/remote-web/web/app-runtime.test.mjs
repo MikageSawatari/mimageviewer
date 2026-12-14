@@ -29,6 +29,7 @@ class FakeElement {
       contains(name) { return classes.has(name); },
     };
     this.hidden = false;
+    this.scrollTop = 0;
     this.clientWidth = 430;
     this.clientHeight = 800;
     this.naturalWidth = 1200;
@@ -65,6 +66,12 @@ class FakeElement {
       String(child.className ?? "").split(/\s+/).includes(selector.slice(1))) ?? null;
   }
   async decode() { return FakeElement.decodeHook?.(this); }
+  querySelectorAll(selector) {
+    return this.children.flatMap((child) => [
+      ...(selector.startsWith(".") && child.classList.contains(selector.slice(1)) ? [child] : []),
+      ...child.querySelectorAll(selector),
+    ]);
+  }
 }
 
 const app = new FakeElement("main");
@@ -5066,6 +5073,184 @@ test("reading progress retains requested raw scope when the visible ZIP level co
     globalThis.history = previousHistory;
     document.documentElement = previousDocumentElement;
     document.visibilityState = previousVisibility;
+  }
+});
+
+let progressFixtureSequence = 0;
+async function withProgressFixture(run) {
+  const runtime = await import(`./app.js?resume1084=${++progressFixtureSequence}`);
+  const previous = { fetch: globalThis.fetch, history: globalThis.history,
+    visibility: document.visibilityState, addDocument: document.addEventListener,
+    addWindow: window.addEventListener };
+  const listeners = new Map();
+  const listen = (type, handler) => listeners.set(type, handler);
+  document.addEventListener = listen;
+  window.addEventListener = listen;
+  globalThis.history = { state: {} };
+  const context = { path: testPath("resume1084.zip"), subresource: { kind: "file" } };
+  const entries = ["01.jpg", "02.jpg", "03.jpg"].map((name) => ({ kind: "image", name,
+    address: { path: context.path, subresource: { kind: "zip_entry", entry_name: name } } }));
+  const errors = [];
+  runtime.setRuntimeTestErrorObserver(({ category }) => errors.push(category));
+  runtime.applyRemoteSessionId(TEST_SESSION_ID, () => {});
+  runtime.applyContainerData(context, { kind: "zip", effective_address: context, entries,
+    image_count: 3, page_groups: entries.map((entry) => ({ anchor: entry.address, pages: [entry.address], slice: "full" })) }, false);
+  const observe = (index) => {
+    assert.equal(runtime.openViewerPagePositionForTest({}, index), true);
+    runtime.observeReadingProgress();
+  };
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  runtime.installReadingProgressLifecycleHandlers();
+  try { await run({ runtime, observe, listeners, errors, turn }); }
+  finally {
+    runtime.applyRemoteSessionId("", () => {});
+    await runtime.flushReadingProgress();
+    runtime.setRuntimeTestErrorObserver(null);
+    globalThis.fetch = previous.fetch;
+    globalThis.history = previous.history;
+    document.visibilityState = previous.visibility;
+    document.addEventListener = previous.addDocument;
+    window.addEventListener = previous.addWindow;
+  }
+}
+
+for (const event of ["visibilitychange", "pagehide"]) {
+  test(`reading progress ${event} keeps the latest value behind the in-flight keepalive`, async () => {
+    await withProgressFixture(async ({ runtime, observe, listeners, turn }) => {
+      assert.equal(runtime.READING_PROGRESS_INTERVAL_MS, 5000);
+      const writes = [];
+      let finishFirst;
+      globalThis.fetch = async (url, options) => {
+        assert.equal(new URL(url, location.origin).pathname, "/api/write");
+        assert.equal(options.keepalive, true);
+        writes.push(JSON.parse(options.body).page_index);
+        if (writes.length === 1) await new Promise((resolve) => { finishFirst = resolve; });
+        return Response.json({ applied: true });
+      };
+      observe(0);
+      await turn();
+      observe(1);
+      observe(2);
+      document.visibilityState = "hidden";
+      listeners.get(event)();
+      await turn();
+      assert.deepEqual(writes, [0], "teardown must not overtake the serialized tail");
+      finishFirst();
+      await runtime.flushReadingProgress(false);
+      assert.deepEqual(writes, [0, 2], "only the latest pending page is flushed");
+      listeners.get(event)();
+      await runtime.flushReadingProgress(false);
+      assert.deepEqual(writes, [0, 2], "repeated lifecycle events do not duplicate the page");
+    });
+  });
+}
+
+test("reading progress drops queued and unsent old-session values and sends the same page in a new session", async () => {
+  await withProgressFixture(async ({ runtime, observe, errors, turn }) => {
+    const writes = [];
+    let finishFirst;
+    globalThis.fetch = async (_url, options) => {
+      writes.push({ page: JSON.parse(options.body).page_index,
+        session: new Headers(options.headers).get("X-mIV-Remote-Session") });
+      if (writes.length === 1) await new Promise((resolve) => { finishFirst = resolve; });
+      return Response.json({ applied: true });
+    };
+    observe(0);
+    await turn();
+    observe(1);
+    const queued = runtime.flushReadingProgress(false);
+    observe(2);
+    const nextSession = "fedcba9876543210fedcba9876543210";
+    runtime.applyRemoteSessionId(nextSession, () => {});
+    observe(2);
+    observe(2);
+    finishFirst();
+    await queued;
+    await runtime.flushReadingProgress(false);
+    assert.deepEqual(writes, [{ page: 0, session: TEST_SESSION_ID }, { page: 2, session: nextSession }]);
+    assert.equal(errors.filter((category) => category === "reading_progress_session_mismatch").length, 2);
+    // The last emitted page is still page 2; the next session must emit it once again.
+    runtime.applyRemoteSessionId(TEST_SESSION_ID, () => {});
+    observe(2);
+    await runtime.flushReadingProgress(false);
+    assert.deepEqual(writes.at(-1), { page: 2, session: TEST_SESSION_ID });
+    assert.equal(writes.length, 3);
+    runtime.applyRemoteSessionId("", () => {});
+    await runtime.enqueueReadingProgress({ sessionId: TEST_SESSION_ID, request: { kind: "record_reading_progress" } });
+    assert.equal(writes.length, 3, "no current session also drops without sending");
+  });
+});
+
+test("completion of an old reading progress flush cannot clear a new session's pending batch", async () => {
+  await withProgressFixture(async ({ runtime, observe, turn }) => {
+    const writes = [];
+    let finishFirst;
+    globalThis.fetch = async (_url, options) => {
+      writes.push(JSON.parse(options.body).page_index);
+      if (writes.length === 1) await new Promise((resolve) => { finishFirst = resolve; });
+      return Response.json({ applied: true });
+    };
+    observe(0);
+    await turn();
+    observe(1);
+    const oldFlush = runtime.flushReadingProgress();
+    runtime.applyRemoteSessionId("fedcba9876543210fedcba9876543210", () => {});
+    observe(1);
+    observe(2);
+    finishFirst();
+    await oldFlush;
+    await runtime.flushReadingProgress(false);
+    assert.deepEqual(writes, [0, 1, 2], "the old queued page is dropped; both new-session pages survive");
+  });
+});
+
+for (const [status, detail] of [[409, { status: "local_in_use", error: "session_localinuse" }],
+  [428, { status: "expired", error: "session_expired" }]]) {
+  test(`reading progress HTTP ${status} never acquires or resends`, async () => {
+    await withProgressFixture(async ({ runtime, observe, errors }) => {
+      runtime.setRuntimeTestUserActive(true);
+      const urls = [];
+      globalThis.fetch = async (url) => {
+        urls.push(new URL(url, location.origin).pathname);
+        return Response.json(detail, { status });
+      };
+      observe(0);
+      await runtime.flushReadingProgress(false);
+      assert.deepEqual(urls, ["/api/write"]);
+      assert.ok(errors.includes("reading_progress_write_error"));
+    });
+  });
+}
+
+test("grid with a resume page and no memory reveals its row; remembered viewport wins on return", async () => {
+  const runtime = await import("./app.js?resume1084-grid");
+  const previousResizeObserver = globalThis.ResizeObserver;
+  const previousHistory = globalThis.history;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.history = { state: {} };
+  const context = { path: testPath("resume1084-grid.zip"), subresource: { kind: "file" } };
+  const entries = Array.from({ length: 221 }, (_, index) => ({ kind: "image", name: `${index}.jpg`,
+    address: { path: context.path, subresource: { kind: "zip_entry", entry_name: `${index}.jpg` } } }));
+  const data = { kind: "zip", effective_address: context, entries, image_count: entries.length,
+    open_mode: "grid", resume_page: entries[95].address };
+  try {
+    runtime.applyContainerData(context, data, false);
+    runtime.renderFolder();
+    const first = runtime.containerRuntimeStateForTest();
+    assert.equal(first.gridIndex, 95);
+    assert.ok(first.gridScrollTop > 0, "the resume row must be revealed below the first screen");
+    const rowTop = Math.floor(95 / first.gridColumns) * first.gridRowHeight;
+    assert.ok(rowTop >= first.gridScrollTop);
+    assert.ok(rowTop + first.gridRowHeight <= first.gridScrollTop + first.gridViewportHeight);
+    runtime.applyContainerData(context, { ...data, resume_page: entries[0].address }, false);
+    runtime.renderFolder();
+    const returned = runtime.containerRuntimeStateForTest();
+    assert.equal(returned.gridScrollTop, first.gridScrollTop, "existing viewport memory keeps its offset");
+  } finally {
+    runtime.applyContainerData(context, { entries: [] }, false);
+    runtime.renderFolder();
+    globalThis.ResizeObserver = previousResizeObserver;
+    globalThis.history = previousHistory;
   }
 });
 
