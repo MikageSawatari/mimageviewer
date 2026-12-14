@@ -1,6 +1,6 @@
 # §1.463 外部アプリから開いた閲覧を閉じたら、一覧を前に出さず元のアプリへ戻る — 設計
 
-状態: **設計の第 8 版 (2026-12-14)。独立レビュー第 1 回〜第 7 回 REVISE を反映、再レビュー待ち。利用者は §16 の代案ではなく今の案 (閉じたらメインも戻す) を採り、§14 の Q1〜Q8 はすべて決まった (Q5 は動画・音声も最初の版に入れる)。§5.3 の窓の入れ替えでの引き継ぎは、detached 憲法 §2 に照らした構造的な修正である旨の合意を待つ**。v6.3 向け。
+状態: **設計の第 9 版 (2026-12-14)。独立レビュー第 1 回〜第 8 回 REVISE を反映、再レビュー待ち。利用者は今の案 (閉じたらメインも戻す) を採り、§14 の Q1〜Q8 はすべて決まった (Q5 は動画・音声も最初の版に入れる)。§5.3 の窓の入れ替えでの引き継ぎは、detached 憲法 §2 に照らして構造的な修正である旨に、独立レビュー (第 8 回) と統括が合意した (統括は条件付き、§5.3)。detached-rework-plan §11 への記録は実装の前に行う**。v6.3 向け。
 担当: 設計 ClaudeCode Opus 5.5 / high。実装 Codex GPT-6.1 Sol / high。独立レビュー GPT-6.1 Sol / xhigh (実装者と別)。
 作業ブランチ: `feat/return-to-caller-463` (worktree `G:\home\mimageviewer-return463`、ローカル `master` の `a4f32e914` から)。
 関係する文書: [browser-to-miv-plan.md](browser-to-miv-plan.md) (ブラウザ連携の設計、§9・§13)、[browser-to-miv-impl-plan.md](browser-to-miv-impl-plan.md) (実装の段階 2〜5)、[detached-rework-plan.md](detached-rework-plan.md) §2・§11、[next-release-backlog.md](next-release-backlog.md) §1.463。
@@ -93,7 +93,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 | ビューアモード | 表示先 |
 |---|---|
 | フル機能 (既定) | 一覧と連動する別窓 (F12 の窓と同じ種類)。F12 の設定が OFF でも、この要求は別窓で開く。前の連動窓は「外部の要求による置き換え」で閉じる |
-| 複数ウィンドウ | 新しい独立窓。前の窓は残る |
+| 複数ウィンドウ | 新しい独立窓。前の窓は残る。ただし動画・音声を開くときは、今の規則どおり保持中のメディアの窓 (`ParkedLive`) を `Replaced` で閉じる ([app.rs:78112](../src/app.rs)・[app.rs:72967](../src/app.rs))。複数のデコーダーを保持する仕組みは足さない (独立レビュー第 8 回 P2-3) |
 
 - **位置**: 位置の指定が無いので、F12 の別ウィンドウの保存位置で開く (`install_detached_window_seed` に `placement: None` を渡し、既存の通常の seed に任せる。新しい位置の保存先を作らない)。
 - **位置の保存**: この用途の窓は位置を保存しない (ブラウザの窓と同じ、`save_placement = purpose == Normal`)。**利用者に決めてもらう点** (§14 Q4)。
@@ -126,10 +126,14 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 - 外部用の準備 `prepare_browser_overlay_open` ([app.rs:78816](../src/app.rs)) が動画・音声の項目でも成り立つか (旧い読み手の置き換え・選択の受け渡し) は、実装担当がコードで確かめる。静止画専用の前提があれば、止めて設計担当へ返す (動画用の印や分岐を足して埋めない)。
 - 本の続きからのページが動画・音声のときも、1 の規則で別窓に開く。
 
-**同じ窓の中での行き来**: 窓の用途と戻す先は、窓 (runtime) が続く限りその窓のもの。中身が静止画・動画・音声のどれかでは変えない (独立レビュー第 3 回 P1-2)。
+**同じ窓の中での行き来**: 窓の用途と戻す先は、窓 (runtime) が続く限りその窓のもの。
+- **今の移動の制限は変えない** (独立レビュー第 8 回 P2-2): 独立した静止画の窓 (複数ウィンドウの窓など) から動画・音声への移動は、今も受付で拒否して知らせる (`should_block_detached_independent_still_navigation_to_video`、[app.rs:76849](../src/app.rs)・[ui_fullscreen.rs:47876](../src/ui_fullscreen.rs))。外部から開いた窓でもこの拒否は保つ。静止画から動画・音声へ移れるのは連動の窓 (フル機能) だけで、そのときは同じ runtime のまま。動画・音声を直接渡したときは、最初から別窓で動画・音声を開くので、この制限に当たらない。マニュアルには書かない (今と同じ挙動で、戻る動きに関わらないため)。中身が静止画・動画・音声のどれかでは変えない (独立レビュー第 3 回 P1-2)。
 - **音声モード** (動画の ♪ / Z): 同じ窓の中の状態 (`video_audio_mode`) で、窓・runtime・ID を変えない (別窓での音声モードは今も同じ窓で音楽の表示に切り替わる、[native_video.rs:14902](../src/app/native_video.rs) のコメントと既存のテスト `detached_video_audio_mode_f11_toggles_borderless_without_unhiding_presenter`)。音声モードの間は native presenter を隠し、閉じる操作は egui の別窓の閉じる経路 (§6.3) を通る。メインの側の再生へ移る経路は無い (コード読み)。新しい扱いは要らず、テストで固定する。
 - **native の動画の閉じる値**: 閉じる値 (`DetachedCloseOwner`) は native の動画の退役まで型付きの理由を運んでいるが、外側へは返していない (独立レビュー第 4 回 P2-3)。native の閉じるイベント・Esc は `handle_fullscreen_close_request_immediate` を呼び ([native_video.rs:6813](../src/app/native_video.rs)・同 7144・同 13341)、共通処理 ([app.rs:89524](../src/app.rs)・同 89570) は閉じる値を退役に使うが、戻り値は閉じる値を持たない outcome だけ ([close_return.rs:24](../src/app/close_return.rs))。表示の遷移中の `DeferredTerminalClose` の結果も閉じたかどうかだけ ([native_video.rs:3219](../src/app/native_video.rs))。そこで、この共通の入口と terminal effect の結果から**閉じる値を返し**、native のイベント処理と投影の外側まで運んで §6.3 の 4 の判定に渡す。安定した表示と遷移中の両方でテストする。
-- **独立のメディアの窓から静止画への入れ替え** ([app.rs:78335](../src/app.rs) `exchange_independent_media_window_for_still`): 独立のメディアの窓 (動画の窓の設定が ON・複数ウィンドウ) で静止画へ移ると、旧い窓の session を閉じ、新しい ID の窓を作る。今は新しい窓の runtime を seed なしで作るので、用途は `Normal` になる (`DetachedWindowManager::entry_mut`、[detached_window_manager.rs:365](../src/app/detached_window_manager.rs))。**この入れ替えで、旧い窓の用途と戻す先を、新しい窓の作成の seed として渡す** (位置と枠の状態を同じ関数の中で旧い窓から読み、新しい窓へ書いているのと同じ形、[app.rs:78349](../src/app.rs)〜78391)。旧い窓の runtime を消す前に `(purpose, main_return)` を読み、新しい ID の作成で `install_detached_window_seed` (`DetachedWindowSeed` に `purpose`・`main_return`) を通す。閉じ方は `User` でないので、入れ替えでメインは戻さない。ブラウザの用途も同じ規則で運ぶ (用途は窓の作成の属性で、入れ替えは作成なので)。
+- **独立のメディアの窓から静止画への入れ替え** ([app.rs:78335](../src/app.rs) `exchange_independent_media_window_for_still`): フル機能で動画の窓の設定が ON (複数ウィンドウでない) のとき、独立のメディアの窓で静止画へ移ると、旧い窓の session を閉じ、新しい ID の窓を作る (条件は [app.rs:78296](../src/app.rs) 付近。**複数ウィンドウでは入れ替えず、同じ ID・runtime のまま静止画へ移る**、[detached_media_exchange_tests.rs:269](../src/app/detached_media_exchange_tests.rs)。独立レビュー第 8 回 P3)。今は新しい窓の runtime を seed なしで作るので、用途は `Normal` になる (`DetachedWindowManager::entry_mut`、[detached_window_manager.rs:365](../src/app/detached_window_manager.rs))。**この入れ替えで、旧い窓の用途と戻す先を、新しい窓の作成の seed として渡す** (位置と枠の状態を同じ関数の中で旧い窓から読み、新しい窓へ書いているのと同じ形、[app.rs:78349](../src/app.rs)〜78391)。旧い窓の runtime の**今の値** `(purpose, main_return)` を退役の前に読み (採用の確定点で `Keep` に下がった値もそのまま運び、責任を復活させない)、新しい ID の作成で `install_detached_window_seed` (`DetachedWindowSeed` に `purpose`・`main_return`) を通す。
+  - **作成の順序を構造で決める** (統括の合意の条件。`create_with_purpose` は `or_insert_with` なので、新しい ID の runtime が先に `entry_mut` を通る呼び出し (`transition_detached_window_state`・`update_detached_window_runtime_flags`・`set_detached_window_runtime_placement`・`reset_active_detached_viewport_runtime_for_new_window` の中の host の操作など) で `Normal` として作られていると、渡した値は黙って捨てられる。独立レビュー第 8 回も同じ点を指摘):
+    1. 入れ替えでは、新しい ID を取った直後 ([app.rs:78380](../src/app.rs) の `replace_mounted_detached_window_binding` の直後)、ほかの runtime の操作より前の 1 か所で、seed を使って runtime を作る。
+    2. 用途付きの作成の入口 (`create_with_purpose` と seed を入れる関数) は、**同じ ID の runtime がすでにあり、用途・戻す先が渡した値と食い違うとき、黙って捨てずに型の付いた失敗を返す** (呼び出し側は debug で assert、release ではログ)。順序の誤りはテストで必ず見つかる。今の通常の作成の経路 ([app.rs:71118](../src/app.rs)・[app.rs:73603](../src/app.rs)) もこの入口を通るので、同じ検査が掛かる (今の経路で食い違いが出たら、実装担当は止めて返す)。閉じ方は `User` でないので、入れ替えでメインは戻さない。ブラウザの用途も同じ規則で運ぶ (用途は窓の作成の属性で、入れ替えは作成なので)。
   - §6.3 の 2 の「窓の持ち物の値を変えるのは、作るときと `Keep` に下げるときの 2 か所だけ」は保たれる (入れ替えは新しい窓を作るとき)。値の持ち主は旧い窓から新しい窓へ 1 つのまま移り、同時に 2 つの窓が責任を持つことは無い (旧い窓の runtime はこの関数の中で消える、[app.rs:78370](../src/app.rs))。
 - **窓そのものが終わる** (別窓でない表示への移行で旧 session を終える [app.rs:78195](../src/app.rs)) ときは、閉じ方が `User` でない終わり方として扱い、戻さない。後を継ぐ表示は通常のもの。
 
@@ -168,8 +172,8 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 - **前に出すのは、確認を描く窓** (独立レビュー第 7 回 P1。状態を持つ context がメインでも、描画先が ROOT とは限らない)。
   - 描画先は既存の表示先の決定から求める: RAR は `archive_convert_dialog_viewport()` ([update_phases.rs:2202](../src/app/update_phases.rs))、EPUB・PDF は [update_phases.rs:2231](../src/app/update_phases.rs) の条件 (専用の viewer の viewport の callback が描くか、ROOT が描くか)。この 2 つを、表示先の判定を書き写さない 1 つの問い合わせ (「メインの context の確認を描く viewport」) にまとめ、描画と前面化の両方から使う。
   - 描画先が ROOT: メインを前に出す (`MainRestorePolicy::Activate`。トレイからは表示と同期も戻す)。
-  - 描画先が全画面の viewport: トレイからは既存のトレイからの復帰 (表示を全部戻す) を通したうえで、全画面の viewport をその viewport の既存の前面化 (`restore_fullscreen_focus_from_main`、[app.rs:77941](../src/app.rs) が送る Focus) で前に出す。最小化されていれば最小化を解く。**ROOT へ Focus を送らない** (main focus guard が全画面を閉じ得る、[app.rs:70204](../src/app.rs)。閉じると確認の先の移動が終わる)。ROOT 用の helper を無条件に当てない。
-  - `archive_convert_dialog_viewport()` が `None` (native の動画の全画面を閉じる途中で、ROOT がまだ覆われている) のときは、描画先は閉じた後の ROOT として扱う。前に出すのは閉じる処理を始めた後なので、main focus guard と競合しない。実装担当は、この順序がコードで成り立つかを確かめ、成り立たなければ止めて返す。
+  - 描画先が全画面の viewport: トレイからは既存のトレイからの復帰 (表示を全部戻す) を通したうえで、全画面の viewport に復帰の命令 (`Minimized(false)`・`Visible(true)`・`Focus`) を出す。**命令を出す部分は `restore_fullscreen_focus_from_main` ([app.rs:77941](../src/app.rs)) から共通の関数に抜き出し、確認の遷移からはその関数を直接 1 回呼ぶ**。`restore_fullscreen_focus_from_main` の 250ms の debounce ([app.rs:77959](../src/app.rs)) と、video の遷移中の z-order の回復の判定は、main focus の回復の側だけに残す (独立レビュー第 8 回 P1。debounce の中だと、遷移 1 回につき 1 回の前面化が捨てられ、再描画では取り戻せない)。新しい保留・タイマーは作らない。**ROOT へ Focus を送らない** (main focus guard が全画面を閉じ得る、[app.rs:70204](../src/app.rs)。閉じると確認の先の移動が終わる)。ROOT 用の helper を無条件に当てない。
+  - `archive_convert_dialog_viewport()` が `None` のとき (native の動画の全画面が有効、[update_phases.rs:2208](../src/app/update_phases.rs)): `None` は閉じる処理を始めた証拠ではない (独立レビュー第 8 回 P3)。RAR の前面化は、同じ frame の `service_archive_convert` → `prepare_archive_convert_dialog_presentation` ([update_phases.rs:2165](../src/app/update_phases.rs)) の**後**に行う。prepare が content だけの終了 (`close_native_presentation_for_archive_dialog`、[app.rs:89796](../src/app.rs) 付近) を通した後なので、そこで描画先を求め直し、ROOT ならメインを前に出す。遷移を見つけた service から、prepare の後の前面化へは、戻り値 (「確認の待ちへ移った」) で渡し、App に保留を置かない。EPUB・PDF も、同じ問い合わせで描画先を求めた後に前に出す。
   - 既存の全画面の前面化の経路で届かない形が見つかったら、実装担当は止めて設計担当へ返す (前面化の新しい経路を足して埋めない)。
   - **今の挙動の変更**: 今は、確認の前に利用者が mIV を最小化・トレイへ隠すと、確認は隠れたメインに出て、利用者が戻すまで見えない。これが、確認の時点でメインが前に出るように変わる。**利用者に決めてもらう点** (§14 Q8)。
 - 入口は、毎フレーム呼ばれる描画 (`show_*_dialog`) ではなく、**状態の遷移**にする (独立レビュー第 2 回 P1-3)。
@@ -254,7 +258,7 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 
 ## 7. 開いている間の追加の要求・複数窓
 
-- 開いている間に次の `--view` (またはブラウザの要求) が届いたら、ブラウザの要求の置き換えの規則と同じにする。フル機能では前の連動窓を閉じて新しい窓を作る。複数ウィンドウでは新しい窓を足す。戻す先は §6.3 の 1 で引き継ぐ。
+- 開いている間に次の `--view` (またはブラウザの要求) が届いたら、ブラウザの要求の置き換えの規則と同じにする。フル機能では前の連動窓を閉じて新しい窓を作る。複数ウィンドウでは新しい窓を足す (動画・音声を開くときは、保持中のメディアの窓を今の規則どおり `Replaced` で閉じる、§5.1)。戻す先は §6.3 の 1 で引き継ぐ。
 - 置き換えで閉じた旧窓は、閉じ方が置き換え (`BrowserReplacement`) なので戻さない。新しい窓が値を持つ。
 - `--view` なしのパスの 2 重起動が届いたら、今と同じくメインを前に出す。採用の確定点で、外部から開いた窓の戻す責任を外す (§6.3 の 1)。その後その窓を閉じてもメインは戻らない。**引数なしの 2 重起動**は採用の確定点を通らず、メインを前に出すだけ ([single_instance.rs:788](../src/single_instance.rs)) なので、§6.3 の 7 の「一覧での操作」と同じ扱い (責任は外れず、外部の窓を閉じるとメインは戻る)。
 - 外部から開いた窓で、別の本・フォルダへ移動したとき (Ctrl+↑↓ など) は、窓の用途と戻す先はそのまま。
@@ -331,8 +335,12 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 - 閉じる順序: × の close hook の中で、投影を抜けた後・hook を返す前にメインを操作する。Esc では同じ run の中で操作する。差し替えた Win32 の操作と viewport の退役の承認の順序を記録して検査する。
 - 動画・音声 (§5.3): 直接・隠し拡張子の DirectMedia・本の続きからのページの動画・音声が、フル機能 (動画の窓の設定 ON・OFF、F12 ON・OFF)・複数ウィンドウで別窓に開き、用途と戻す先を持つ。`viewer_item_supports_session` に当たらない項目は通常の要求へ変換され、要求 ID・origin・選択の方針が保たれ、メインを 1 回だけ前に出す。
 - 動画の窓の閉じ方: native の閉じるイベント・Esc・閉じるキー、F11 中、表示の遷移中 (`DeferredTerminalClose`) のそれぞれで閉じる値が外側へ届き、§6.3 の表どおり戻す (native の動画の終了を差し替えた host で通す)。音声ファイルの窓と、動画の音声モードの間の Esc・× でも戻す。
-- 外部の窓の中で静止画から動画・音声へ移って閉じると戻す (同じ runtime)。
-- 窓の入れ替え: 独立のメディアの窓で動画・音声から静止画へ移ると、新しい ID の窓が旧い窓の用途と戻す先を持ち、旧い窓の runtime は消える (責任を持つ窓は 1 つ)。入れ替えではメインを操作しない。新しい窓を閉じると戻す。ブラウザの用途も運ぶ。別窓でない表示への移行で旧 session が終わると、戻さない。
+- 外部の連動の窓 (フル機能) の中で静止画から動画・音声へ移って閉じると戻す (同じ runtime)。独立した静止画の窓 (複数ウィンドウ) からの動画・音声への移動は、今と同じく拒否して知らせ、窓の用途・戻す先は変わらない。
+- 窓の入れ替え (フル機能・動画の窓の設定が ON): 独立のメディアの窓で動画・音声から静止画へ移ると、新しい ID の窓が旧い窓の用途と戻す先の今の値を持ち、旧い窓の runtime は消える (責任を持つ窓は 1 つ。`Keep` に下がっていた値は `Keep` のまま)。入れ替えではメインを操作しない。新しい窓を閉じると戻す。**ブラウザの用途と `--view` の用途の両方**で確かめる (統括の条件)。用途付きの作成の入口に、同じ ID の runtime が別の用途・戻す先で先にあると、型の付いた失敗が返る。
+- 入れ替えない場合 (複数ウィンドウ): 独立のメディアの窓で動画・音声から静止画へ移っても、同じ ID・runtime のまま用途と戻す先を保ち、閉じると戻す。別窓でない表示への移行で旧 session が終わると、戻さない。
+- 複数ウィンドウのメディアの置き換え (独立レビュー第 8 回 P2-3): 外部の動画 A を開いたまま外部のメディア B を開くと、A は `Replaced` で閉じて戻さず、B だけが戻す責任を持つ。B を閉じると戻す。
+
+- 確認の前面化と debounce (独立レビュー第 8 回 P1): 直近の全画面の復帰から 250ms 以内でも、確認の遷移で、確認を描く viewport に復帰の命令を 1 回出し、ROOT に Focus を出さない。native の動画の全画面から RAR の確認へ移るときは、content だけの終了の後に ROOT を前に出す (同じ frame の prepare の後)。
 - 確認の描画先 (独立レビュー第 7 回 P1): 通常の全画面を保持した本の移動で、全画面の viewport も最小化されている状態 (とトレイ) から RAR の確認・EPUB の確認・PDF のパスワードへ移ると、全画面の viewport を前に出して最小化を解き、ROOT へ Focus を送らず、移動が main focus guard で終わらない。描画先が ROOT の場合はメインを前に出す。
 - 既定の挙動: 引数なしの起動・2 重起動、**外部から開いた窓が開いている状態での**通常のパス指定・D&D・しおり・Remote で、今の前面化と開き方が変わらない。
 - F12 の拒否の文言。
@@ -488,6 +496,17 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 | 2 | P2 | Q5 を採るなら、表示先の確定 (app.rs:78115) の静止画の条件も変える対象 | §5.3 の書き直しで、表示先の判定・確定・DirectMedia の 3 か所にした。ほかに見つかれば実装担当が返す |
 
 第 7 回の後に、利用者の判断で Q5 を最初の版に入れた。§5.3 の書き直し (振り分け・音声モード・窓の入れ替えでの引き継ぎと、その構造的な修正の主張) は第 8 版で入れた。
+
+### 第 8 回 (2026-12-14、同じ会話を継続、対象 `e6caf3a56`) — REVISE (§5.3 の構造的な修正の主張には合意)
+
+第 7 回の P2 は解消、P1 の整理 (確認の描画先を前に出す) は妥当との判定。音声モードの読み (同じ窓・ID・runtime の中の状態で、egui 側から閉じる) は正しいとの判定。**§5.3 の入れ替えでの引き継ぎは構造的な修正である、に「合意する」** (明示の交換で新しい ID を作るときに今の runtime の作成の属性を seed として渡す修正で、同じ ID の host の交換や F11 で用途を書き換えるものではなく、§2-3〜6 に反しない)。条件は、旧い runtime の今の値を退役の前に取り、新しい ID の最初の runtime の作成より前に seed を入れること。統括も合意し、順序を構造で決めることを条件にした (§5.3)。
+
+| # | 重さ | 指摘 | 対応 |
+|---|---|---|---|
+| 1 | P1 | `restore_fullscreen_focus_from_main` の 250ms の debounce が、遷移 1 回につき 1 回の前面化を捨て得る | 命令を出す部分を共通の関数に抜き出し、確認の遷移からは debounce なしで 1 回呼ぶ (§5.5)。§12.1 にテスト |
+| 2 | P2 | 独立した静止画の窓から動画・音声への移動は、振り分けより手前で拒否される | 今の拒否を保ち、§5.3・§12.1 で連動の窓と分けた。マニュアルには書かない (今と同じ挙動で、戻る動きに関わらない) |
+| 3 | P2 | 動画・音声を開くと保持中のメディアの窓を `Replaced` で閉じる。「前の窓は残る」に例外が要る | §5.1 に例外を書き、§12.1 に外部の動画 A → 外部のメディア B のテストを足した |
+| P3 | — | 入れ替えは複数ウィンドウでは起きない。`None` は閉じる処理の開始の証拠ではない | §5.3 の条件を直し、§12.1 を入れ替える場合・入れ替えない場合に分けた。§5.5 で、RAR の前面化を prepare の後に固定した |
 
 ## 16. 組み合わせそのものを減らす代案 (統括の依頼、2026-12-14)
 
