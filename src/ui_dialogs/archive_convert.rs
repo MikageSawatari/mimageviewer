@@ -838,7 +838,20 @@ impl App {
         let had_deferred = self
             .archive_convert
             .as_mut()
-            .and_then(|state| state.deferred_fullscreen.take())
+            .and_then(|state| {
+                // Requested display is owned by this accepted open, including while its
+                // response-waiting dialog is visible. Ordinary traversal still retires its
+                // optional fullscreen reopen on the existing confirmation boundary.
+                if state
+                    .deferred_fullscreen
+                    .as_ref()
+                    .is_some_and(|deferred| deferred.reopen.viewer_adoption.requests_viewer())
+                {
+                    None
+                } else {
+                    state.deferred_fullscreen.take()
+                }
+            })
             .is_some();
         if had_deferred {
             self.release_fs_nav_lock();
@@ -1008,29 +1021,29 @@ impl App {
     }
 
     /// ROOT の service 段で毎フレーム一度だけ、結果回収と採用を行う。
-    pub(crate) fn service_archive_convert(&mut self, ctx: &egui::Context) {
+    pub(crate) fn service_archive_convert(&mut self, ctx: &egui::Context) -> bool {
         if self.remote_session_blocks_local_control()
             && self.cancel_archive_view_open_for_remote_session()
         {
-            return;
+            return false;
         }
         if self.discard_stale_staged_history_archive_conversion() {
-            return;
+            return false;
         }
         if self.discard_stale_main_grid_archive_request() {
-            return;
+            return false;
         }
         if self.discard_stale_archive_bookmark_request() {
-            return;
+            return false;
         }
         // 先にメッセージ処理 (ステート遷移)
-        self.poll_archive_convert_messages();
+        let response_wait_entered = self.poll_archive_convert_messages(ctx);
 
         if self.discard_stale_main_grid_archive_request() {
-            return;
+            return false;
         }
         if self.discard_stale_archive_bookmark_request() {
-            return;
+            return false;
         }
 
         // Keep polling and rendering progress while a snapshot-gated Activation resolves, but
@@ -1060,7 +1073,7 @@ impl App {
             if let ArchiveConvertCompletionPolicy::StagedHistory(request_id) = &completion {
                 self.complete_staged_history_archive_conversion(*request_id, src);
                 ctx.request_repaint();
-                return;
+                return response_wait_entered;
             }
             if crate::perf::is_enabled() {
                 let archive_key = crate::path_key::normalize_keep_drive(&src);
@@ -1088,7 +1101,7 @@ impl App {
                     outcome,
                     "archive_detached_direct_open_failed",
                 );
-                return;
+                return response_wait_entered;
             }
             if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion {
                 if !self.bookmark_open_owner_is_current(owner) {
@@ -1096,7 +1109,7 @@ impl App {
                         owner.request_id,
                         "archive_direct_completion_stale",
                     );
-                    return;
+                    return response_wait_entered;
                 }
                 #[cfg(windows)]
                 if let Some(opened) =
@@ -1111,7 +1124,7 @@ impl App {
                             "ブックマーク先の本を別ウィンドウで開けませんでした".to_string(),
                         );
                     }
-                    return;
+                    return response_wait_entered;
                 }
             }
             let open_owner = completion.open_owner();
@@ -1134,7 +1147,7 @@ impl App {
                 if deferred.is_some() {
                     self.release_fs_nav_lock();
                 }
-                return;
+                return response_wait_entered;
             }
             if let Some(owner @ crate::app::OpenRequestOwner::MainGridArchive(intent)) =
                 open_owner.as_ref()
@@ -1144,7 +1157,7 @@ impl App {
                 )
             {
                 let _ = self.supply_smart_archive_load_alias(&src, owner);
-                return;
+                return response_wait_entered;
             }
             if auto_fs {
                 self.pending_auto_fs_open = true;
@@ -1165,7 +1178,7 @@ impl App {
                 if deferred.is_some() {
                     self.release_fs_nav_lock();
                 }
-                return;
+                return response_wait_entered;
             }
             if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion {
                 if loaded {
@@ -1178,7 +1191,7 @@ impl App {
                     if deferred.is_some() {
                         self.release_fs_nav_lock();
                     }
-                    return;
+                    return response_wait_entered;
                 }
             }
             if loaded && let Some(owner) = open_owner.as_ref() {
@@ -1197,7 +1210,7 @@ impl App {
             if let Some(deferred) = deferred {
                 self.resume_archive_convert_viewer_after_load(ctx, deferred);
             }
-            return;
+            return response_wait_entered;
         }
 
         if !hold_navigation_completion
@@ -1230,7 +1243,7 @@ impl App {
                     crate::app::PhysicalSourceKind::Directory,
                 );
             }
-            return;
+            return response_wait_entered;
         }
 
         // 変換完了後のナビゲーション処理 (別フィールドに移動して state を Drop)
@@ -1299,7 +1312,7 @@ impl App {
                         owner.request_id,
                         "archive_cache_completion_stale",
                     );
-                    return;
+                    return response_wait_entered;
                 }
                 let deferred_fullscreen = self
                     .archive_convert
@@ -1312,7 +1325,7 @@ impl App {
                         self.complete_staged_history_archive_conversion(*request_id, nav);
                         ctx.request_repaint();
                     }
-                    return;
+                    return response_wait_entered;
                 }
                 if let ArchiveConvertCompletionPolicy::DetachedGridArchive(owner) = &mut completion
                 {
@@ -1334,7 +1347,7 @@ impl App {
                         outcome,
                         "archive_detached_converted_open_failed",
                     );
-                    return;
+                    return response_wait_entered;
                 }
                 #[cfg(windows)]
                 if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion {
@@ -1353,7 +1366,7 @@ impl App {
                                 "ブックマーク先の本を別ウィンドウで開けませんでした".to_string(),
                             );
                         }
-                        return;
+                        return response_wait_entered;
                     }
                 }
                 // DetachedGridArchive is consumed above, and SiblingZip owns
@@ -1379,7 +1392,7 @@ impl App {
                         | ArchiveConvertCompletionPolicy::Bookmark(_)
                         | ArchiveConvertCompletionPolicy::StagedHistory(_) => {}
                     }
-                    return;
+                    return response_wait_entered;
                 };
                 if src.is_some()
                     && matches!(
@@ -1389,7 +1402,7 @@ impl App {
                     )
                 {
                     let _ = self.supply_smart_archive_load_alias(&nav, &open_owner);
-                    return;
+                    return response_wait_entered;
                 }
                 if auto_fs {
                     self.pending_auto_fs_open = true;
@@ -1433,7 +1446,7 @@ impl App {
                     if deferred_fullscreen.is_some() {
                         self.release_fs_nav_lock();
                     }
-                    return;
+                    return response_wait_entered;
                 }
                 if let Some(src) = src {
                     self.address = src.to_string_lossy().to_string();
@@ -1463,7 +1476,7 @@ impl App {
                 if let Some(deferred) = deferred_fullscreen {
                     self.resume_archive_convert_viewer_after_load(ctx, deferred);
                 }
-                return;
+                return response_wait_entered;
             }
         }
 
@@ -1479,6 +1492,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(delay));
             }
         }
+        response_wait_entered
     }
 
     /// 描画と利用者操作だけを担当する。worker の回収・採用はここでは行わない。
@@ -1658,6 +1672,15 @@ impl App {
             self.apply_archive_password();
         }
         if should_close {
+            let terminal_adoption = self.archive_convert.as_ref().and_then(|state| {
+                self.archive_conversion_viewer_adoption(
+                    &state.completion,
+                    state
+                        .deferred_fullscreen
+                        .as_ref()
+                        .map(|deferred| deferred.reopen.viewer_adoption),
+                )
+            });
             // Scan / password retry / conversion all share this lifecycle token.
             if let Some(state) = self.archive_convert.as_ref() {
                 state.cancel.store(true, Ordering::Relaxed);
@@ -1682,6 +1705,12 @@ impl App {
                 .and_then(|state| state.deferred_fullscreen.take())
                 .is_some();
             self.archive_convert = None;
+            #[cfg(windows)]
+            if let Some(adoption) = terminal_adoption {
+                self.foreground_external_view_terminal(adoption, ctx);
+            }
+            #[cfg(not(windows))]
+            let _ = terminal_adoption;
             if let Some(owner) = smart_owner.as_ref() {
                 self.abort_smart_archive_open_for_owner(owner);
             }
@@ -1699,15 +1728,23 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn service_and_show_archive_convert_for_test(&mut self, ctx: &egui::Context) {
-        self.service_archive_convert(ctx);
+        let response_wait_entered = self.service_archive_convert(ctx);
+        self.prepare_archive_convert_dialog_presentation();
+        if response_wait_entered {
+            self.foreground_main_context_dialog(
+                crate::app::MainContextDialog::ArchiveConversion,
+                ctx,
+            );
+        }
         self.show_archive_convert_dialog(ctx);
     }
 
     /// バックグラウンドメッセージを取り込んでフェーズ遷移させる。
-    fn poll_archive_convert_messages(&mut self) {
+    fn poll_archive_convert_messages(&mut self, ctx: &egui::Context) -> bool {
         let Some(state) = self.archive_convert.as_mut() else {
-            return;
+            return false;
         };
+        let mut response_wait_entered = false;
         let mut start_convert_after_poll = false;
         let mut clear_deferred_fullscreen = false;
         while let Ok(msg) = state.rx.try_recv() {
@@ -1754,6 +1791,7 @@ impl App {
                         start_convert_after_poll = true;
                     } else {
                         state.phase = ArchiveConvertPhase::Confirm { summary };
+                        response_wait_entered = true;
                         clear_deferred_fullscreen = true;
                     }
                 }
@@ -1764,6 +1802,7 @@ impl App {
                         message: None,
                         resume: ArchivePasswordResume::Scan,
                     };
+                    response_wait_entered = true;
                     clear_deferred_fullscreen = true;
                 }
                 ArchiveConvertMsg::ScanDone(Err(ConvertError::BadPassword)) => {
@@ -1773,17 +1812,31 @@ impl App {
                         message: Some("パスワードが正しくありません".to_string()),
                         resume: ArchivePasswordResume::Scan,
                     };
+                    response_wait_entered = true;
                     clear_deferred_fullscreen = true;
                 }
                 ArchiveConvertMsg::ScanDone(Err(ConvertError::Cancelled))
                 | ArchiveConvertMsg::ConvertDone(Err(ConvertError::Cancelled))
                 | ArchiveConvertMsg::SiblingConvertDone(Err(ConvertError::Cancelled)) => {
                     // User cancellation closes every phase of the shared archive lifecycle.
+                    let completion = state.completion.clone();
+                    let deferred_adoption = state
+                        .deferred_fullscreen
+                        .as_ref()
+                        .map(|deferred| deferred.reopen.viewer_adoption);
                     let smart_owner = state.completion.open_owner();
                     let had_deferred = state.deferred_fullscreen.is_some();
                     let bookmark_owner = state.completion.bookmark_owner().cloned();
                     let detached_owner = state.completion.detached_grid_archive_owner().cloned();
                     self.archive_convert = None;
+                    if let Some(adoption) =
+                        self.archive_conversion_viewer_adoption(&completion, deferred_adoption)
+                    {
+                        #[cfg(windows)]
+                        self.foreground_external_view_terminal(adoption, ctx);
+                        #[cfg(not(windows))]
+                        let _ = (adoption, ctx);
+                    }
                     if let Some(owner) = smart_owner.as_ref() {
                         self.abort_smart_archive_open_for_owner(owner);
                     }
@@ -1802,7 +1855,7 @@ impl App {
                     if had_deferred {
                         self.release_fs_nav_lock();
                     }
-                    return;
+                    return false;
                 }
                 ArchiveConvertMsg::ScanDone(Err(e)) => {
                     state.phase = ArchiveConvertPhase::Error {
@@ -1840,6 +1893,7 @@ impl App {
                         message: None,
                         resume: ArchivePasswordResume::Convert,
                     };
+                    response_wait_entered = true;
                     clear_deferred_fullscreen = true;
                 }
                 ArchiveConvertMsg::ConvertDone(Err(ConvertError::BadPassword))
@@ -1850,6 +1904,7 @@ impl App {
                         message: Some("パスワードが正しくありません".to_string()),
                         resume: ArchivePasswordResume::Convert,
                     };
+                    response_wait_entered = true;
                     clear_deferred_fullscreen = true;
                 }
                 ArchiveConvertMsg::ConvertDone(Err(e))
@@ -1870,6 +1925,7 @@ impl App {
         if start_convert_after_poll && self.archive_convert.is_some() {
             self.start_archive_convert();
         }
+        response_wait_entered
     }
 
     fn apply_archive_password(&mut self) {

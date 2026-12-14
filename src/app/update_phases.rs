@@ -2162,8 +2162,11 @@ impl App {
         // update_frame returns through a fullscreen or native-video presentation path.
         self.poll_collection_ui(ctx);
         self.poll_mounted_document_open_owners(ctx);
-        self.service_archive_convert(ctx);
+        let archive_response_wait_entered = self.service_archive_convert(ctx);
         self.prepare_archive_convert_dialog_presentation();
+        if archive_response_wait_entered {
+            self.foreground_main_context_dialog(MainContextDialog::ArchiveConversion, ctx);
+        }
     }
 
     // Worker adoption can enter a UI-bound presentation continuation; see the ledger.
@@ -2177,7 +2180,7 @@ impl App {
         self.poll_book_composition_service(ctx);
     }
 
-    fn prepare_archive_convert_dialog_presentation(&mut self) {
+    pub(crate) fn prepare_archive_convert_dialog_presentation(&mut self) {
         #[cfg(windows)]
         if self.native_video_fullscreen_active_for_main_backdrop()
             && self.archive_convert.as_ref().is_some_and(|state| {
@@ -2200,22 +2203,7 @@ impl App {
     /// One destination for every archive phase; detached routing is unchanged.
     /// None while native content-close is queued and ROOT is still covered.
     pub(crate) fn archive_convert_dialog_viewport(&self) -> Option<egui::ViewportId> {
-        #[cfg(windows)]
-        {
-            if self.projected_viewer_context_id() != self.viewer_context_main() {
-                return Some(egui::ViewportId::ROOT);
-            }
-            if self.native_video_fullscreen_active_for_main_backdrop() {
-                return None;
-            }
-            if self.fullscreen_idx.is_some()
-                && !self.fullscreen_embedded_still_active()
-                && self.viewer_presentation == ViewerPresentation::Fullscreen
-            {
-                return Some(self.fullscreen_viewport_id());
-            }
-        }
-        Some(egui::ViewportId::ROOT)
+        self.main_context_dialog_viewport(MainContextDialog::ArchiveConversion)
     }
 
     pub(super) fn render_update_owner_dialogs(&mut self, ctx: &egui::Context) {
@@ -2226,21 +2214,17 @@ impl App {
         #[cfg(windows)]
         self.sync_clipboard_capture(ctx);
         self.show_capture_selection_dialog(ctx);
-        // Dedicated viewer viewports draw their mounted owner's dialog in their callback.
-        // Root and embedded presentations draw here; parked contexts are not serviced.
-        if self.fullscreen_idx.is_none()
-            || self.fullscreen_embedded_still_active()
-            || self.current_viewer_context_contains_video()
-        {
-            #[cfg(windows)]
-            viewer_context_registry::ContextAsyncOwner::EpubConversion.service(
-                self,
-                ctx,
-                viewer_context_registry::ContextAsyncServicePhase::Dialog,
-            );
-            #[cfg(not(windows))]
-            self.show_epub_convert_dialog(ctx);
-        }
+        // Service the mounted owner's worker even when its dialog draws elsewhere.
+        // The dialog alone applies the shared drawing-destination query; receiving
+        // a result (including transition-time foregrounding) must not wait for it.
+        #[cfg(windows)]
+        viewer_context_registry::ContextAsyncOwner::EpubConversion.service(
+            self,
+            ctx,
+            viewer_context_registry::ContextAsyncServicePhase::Dialog,
+        );
+        #[cfg(not(windows))]
+        self.show_epub_convert_dialog(ctx);
         // `update_frame` can return before its menu/dialog section. Keep the global password
         // input visible through those paths; a dedicated viewport draws it in its own callback.
         #[cfg(windows)]

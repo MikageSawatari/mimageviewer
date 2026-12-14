@@ -7,8 +7,10 @@ impl crate::app::App {
     /// PDF パスワード入力ダイアログを表示する。
     ///
     /// パスワードが入力され OK されると、PDF を再読み込みする。
+    /// Worker results and response-wait foregrounding are serviced by the open owner;
+    /// this function only draws the prompt and handles input at its destination.
     pub(crate) fn show_pdf_password_dialog_window(&mut self, ctx: &egui::Context) {
-        if self.pdf_password_dialog_path().is_none() {
+        if self.pdf_password_dialog_path().is_none() || !self.document_dialog_draws_in(ctx) {
             return;
         }
 

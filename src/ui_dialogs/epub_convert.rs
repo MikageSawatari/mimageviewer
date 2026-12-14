@@ -783,6 +783,10 @@ impl App {
             match state.rx.try_recv() {
                 Ok(EpubConvertMsg::InspectDone(Ok(summary))) => {
                     state.phase = EpubConvertPhase::Confirm(summary);
+                    self.foreground_main_context_dialog(
+                        crate::app::MainContextDialog::Document,
+                        ctx,
+                    );
                 }
                 Ok(EpubConvertMsg::InspectDone(Err(error))) => {
                     state.phase = EpubConvertPhase::Error(error_message(&error));
@@ -840,7 +844,9 @@ impl App {
         let mut close = false;
         let mut convert = false;
         let mut save = false;
-        {
+        // Receiving and adopting worker results belongs to the owner, regardless of
+        // which viewport services it. Only drawing and input use the destination.
+        if self.document_dialog_draws_in(ctx) {
             let escape = self.dialog_escape_pressed(ctx);
             let enter = self.dialog_enter_pressed(ctx);
             let mut open = true;
@@ -932,8 +938,15 @@ impl App {
             state.phase = EpubConvertPhase::SaveError(message);
         }
         if close {
+            let terminal_adoption = self.epub_conversion_viewer_adoption(&state);
             self.epub_convert = Some(state);
             self.finish_epub_convert(EpubConvertExit::Abort);
+            #[cfg(windows)]
+            if let Some(adoption) = terminal_adoption {
+                self.foreground_external_view_terminal(adoption, ctx);
+            }
+            #[cfg(not(windows))]
+            let _ = terminal_adoption;
         } else {
             if matches!(
                 state.phase,

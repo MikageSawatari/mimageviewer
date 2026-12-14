@@ -133,7 +133,7 @@ fn g3_hidden_required_detached_open_terminates_session_runtime_and_preserves_sib
                 preserve_after_password_prompt: true,
             };
             assert_eq!(
-                app.open_deferred_fullscreen_after_enumerate(deferred),
+                app.open_deferred_fullscreen_after_enumerate(deferred).0,
                 DeferredFsOpenOutcome::WaitingComposition
             );
             adopt(app, &service, &scope);

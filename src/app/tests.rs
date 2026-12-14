@@ -86444,7 +86444,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-        });
+        })
+        .0;
 
         assert_eq!(app.fullscreen_idx, None);
         app.with_active_viewer_context(|active| {
@@ -86483,18 +86484,20 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.image_metas = vec![None];
         app.visible_indices = vec![0];
 
-        let outcome = app.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
-            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
-            history_trigger: crate::app::HistoryTrigger::UserChosen,
-            resume_slideshow: false,
-            target: DeferredFsTarget::Required(crate::snapshot::SnapshotTarget::PdfPage {
-                pdf_path: pdf,
-                page_num: 9,
-            }),
-            position: (true).into(),
-            from_explicit_open: true,
-            preserve_after_password_prompt: true,
-        });
+        let outcome = app
+            .open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+                history_trigger: crate::app::HistoryTrigger::UserChosen,
+                resume_slideshow: false,
+                target: DeferredFsTarget::Required(crate::snapshot::SnapshotTarget::PdfPage {
+                    pdf_path: pdf,
+                    page_num: 9,
+                }),
+                position: (true).into(),
+                from_explicit_open: true,
+                preserve_after_password_prompt: true,
+            })
+            .0;
 
         assert_eq!(outcome, DeferredFsOpenOutcome::RequiredTargetMissing);
         assert_eq!(
@@ -87102,7 +87105,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let _ = app.with_active_viewer_context(|mounted| {
             let deferred = mounted.fs_nav_after_pdf_enumerate.take().unwrap();
-            mounted.open_deferred_fullscreen_after_enumerate(deferred);
+            mounted.open_deferred_fullscreen_after_enumerate(deferred).0;
         });
 
         assert_eq!(app.current_folder, Some(PathBuf::from(r"C:\books")));
@@ -103249,7 +103252,7 @@ mod smart_folder_transition_tests {
         else {
             panic!("the offer must own the same main viewer adoption");
         };
-        assert_eq!(request.navigation.viewer_adoption, origin);
+        assert_eq!(request.navigation.viewer_adoption(), origin);
         assert!(app.fs_nav_after_pdf_enumerate.is_none());
         assert_eq!(app.active_detached_window_id(), Some(old_window));
         assert_eq!(app.locate_window_context(old_window).unwrap().0, old);

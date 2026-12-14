@@ -560,7 +560,10 @@ impl App {
             navigation: MainListNavigation {
                 #[cfg(all(windows, feature = "test-script"))]
                 folder_load_recorded: false,
-                viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
+                viewer_open: super::ViewerOpenNavigation::capture(
+                    super::ViewerOpenAdoption::ContextContinuation,
+                    &self.settings,
+                ),
                 history_before: Box::new(self.folder_nav_history_snapshot()),
                 source_context: self.projected_viewer_context_id(),
                 source_surface_generation: self.top_level_grid_view.generation(),

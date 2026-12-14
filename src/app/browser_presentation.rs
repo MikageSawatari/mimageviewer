@@ -222,6 +222,19 @@ impl App {
         true
     }
 
+    /// Consumed list terminals retain the adopted request; replaced owners never call this.
+    pub(crate) fn foreground_external_view_terminal(
+        &mut self,
+        adoption: ViewerOpenAdoption,
+        ctx: &egui::Context,
+    ) {
+        if let Some(request) = adoption.request()
+            && request.intent.is_adopted_external_view()
+        {
+            self.foreground_browser_open_refusal(request.intent, ctx);
+        }
+    }
+
     pub(super) fn foreground_browser_open_refusal(
         &mut self,
         intent: ViewerOpenIntent,

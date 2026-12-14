@@ -908,6 +908,23 @@ impl SidecarRestoreState {
             .map(|deferred| deferred.viewer_adoption)
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn live_viewer_open_adoption_for_test(&self) -> Option<ViewerOpenAdoption> {
+        match &self.common.continuation {
+            ContinuationOwner::Live(continuation) => Some(continuation.viewer_adoption),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn live_first_display_is_auto_folder_for_test(&self) -> bool {
+        matches!(
+            &self.common.continuation,
+            ContinuationOwner::Live(continuation)
+                if matches!(continuation.first_display_action, FirstDisplayAction::AutoFullscreenFolder)
+        )
+    }
+
     #[cfg(all(test, windows))]
     pub(in crate::app) fn required_fullscreen_adoption_for_test(
         &self,
@@ -4702,6 +4719,9 @@ mod tests {
                 &child, true, true, true,
             )
             .unwrap();
+            let auto_fullscreen = app.pending_auto_fs_open;
+            let display_policy =
+                crate::app::external_open::ViewerOpenDisplayPolicy::preferences(&app.settings);
             let prepared = app.prepare_scanned_folder_listing(
                 child.clone(),
                 scan,
@@ -4714,6 +4734,8 @@ mod tests {
                 },
                 super::super::StartupListIntent::ExplicitList,
                 super::super::top_level_grid_view::TopLevelGridSurface::Folder,
+                auto_fullscreen,
+                display_policy,
             );
             let visible = app
                 .prepare_visible_install(&child, &prepared.items, None)
