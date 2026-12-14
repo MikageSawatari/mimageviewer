@@ -836,6 +836,7 @@ pub(crate) use sidecar_restore::{
     SIDECAR_RESTORE_MODAL_GRACE, SidecarModalObservation, SidecarRestorePresentation,
 };
 use spread_shift_owner::{ViewerSpreadShift, retire_spread_step};
+mod archive_modal;
 pub(crate) mod collection_grid;
 pub(crate) mod collection_navigation;
 pub(crate) mod raw_page_store;
@@ -3104,6 +3105,10 @@ impl App {
         use ActionAdmission::{Accepted, Rejected};
         use std::ops::ControlFlow::{Break, Continue};
         let result = |flow, admission| GridOpenSelectedResult { flow, admission };
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_open_selected");
+            return result(Break(None), Rejected);
+        }
         // Shift+Enter などに割り当てた専用コマンドで動画を外部プレイヤーで開く
         // (フルスクリーン中と
         // 同じ挙動をグリッドからも使えるようにする)。
@@ -5046,7 +5051,7 @@ pub(crate) enum DeferredFsTarget {
     CollectionNavigation(CollectionArchiveNavigationContinuation),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum DeferredFsOpenOutcome {
     Opened,
     // The existing preparation owner retains the whole deferred request, including
@@ -5056,7 +5061,7 @@ enum DeferredFsOpenOutcome {
     LastBookUnavailable,
     ArchiveBookList,
     ArchiveDfsNoPage,
-    ArchiveDfsContinue(book_composition_permission::BookDfsContinuation),
+    ArchiveDfsContinue(book_composition_permission::AcceptedBookDfsContinuation),
     StaleArchiveBook,
     RequiredTargetMissing,
     RequiredTargetHidden,
@@ -7298,14 +7303,95 @@ fn run_vst3_startup_load(
 
 /// 非同期で走っている `navigate_folder_with_skip` ワーカーの状態。
 pub(crate) struct FolderNavPending {
-    /// DFS キャンセル用トークン。連打の累積・モード切替・フォルダ強制切替で立てる。
-    cancel: Arc<AtomicBool>,
     /// DFS スレッドからの結果チャネル。
-    rx: mpsc::Receiver<FolderNavThreadResult>,
+    rx: FolderNavWork,
+    owner: FolderNavRequestOwner,
     /// この DFS ステップの方向 (forward=↓, backward=↑)。結果の後処理に使う。
     forward: bool,
     /// この DFS が発火された起点モード。結果の後処理に使う。
     mode: FolderNavMode,
+}
+
+pub(crate) struct FolderNavRequestOwner {
+    context: ViewerContextId,
+    request_id: u64,
+    items_generation: u64,
+    surface_generation: u64,
+    /// The same request token is moved from the accepted receiver into its result.
+    cancel: Arc<AtomicBool>,
+}
+
+impl std::ops::Deref for FolderNavPending {
+    type Target = FolderNavRequestOwner;
+    fn deref(&self) -> &Self::Target {
+        &self.owner
+    }
+}
+
+#[cfg(test)]
+impl FolderNavPending {
+    fn replace_search_receiver_for_test(&mut self, rx: mpsc::Receiver<FolderNavThreadResult>) {
+        if self.owner.cancel.load(Ordering::Relaxed) {
+            self.owner.cancel = Arc::new(AtomicBool::new(false));
+        }
+        self.rx = FolderNavWork::Searching(rx);
+    }
+}
+
+enum FolderNavWork {
+    Searching(mpsc::Receiver<FolderNavThreadResult>),
+    PreflightingTarget {
+        target: FolderNavTarget,
+        queued_steps: i32,
+        preflight: collection_navigation::PhysicalHistoryPreflight,
+        backing: PathBuf,
+        navigation: Option<MainListNavigation>,
+        hit_image_folder: bool,
+    },
+}
+
+impl From<mpsc::Receiver<FolderNavThreadResult>> for FolderNavWork {
+    fn from(rx: mpsc::Receiver<FolderNavThreadResult>) -> Self {
+        Self::Searching(rx)
+    }
+}
+
+impl FolderNavWork {
+    #[cfg(test)]
+    fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<FolderNavThreadResult, mpsc::RecvTimeoutError> {
+        match self {
+            Self::Searching(rx) => rx.recv_timeout(timeout),
+            _ => panic!("test receiver is preparing a target"),
+        }
+    }
+    #[cfg(test)]
+    fn try_recv(&self) -> Result<FolderNavThreadResult, mpsc::TryRecvError> {
+        match self {
+            Self::Searching(rx) => rx.try_recv(),
+            _ => panic!("test receiver is preparing a target"),
+        }
+    }
+}
+
+enum FolderNavResolution {
+    Resolved(FolderNavRequestOwner),
+    Prepared {
+        owner: FolderNavRequestOwner,
+        payload: collection_navigation::PhysicalHistoryPreflightPayload,
+        backing: PathBuf,
+        navigation: Option<MainListNavigation>,
+    },
+}
+
+impl FolderNavResolution {
+    fn owner(&self) -> &FolderNavRequestOwner {
+        match self {
+            Self::Resolved(owner) | Self::Prepared { owner, .. } => owner,
+        }
+    }
 }
 
 /// 1 本の DFS が進行している間に受け付ける追加移動数の上限。
@@ -8007,6 +8093,7 @@ fn resolve_converted_archive_candidate_with(
 
 /// `poll_folder_nav` がワーカー完了を検知したときに返す情報。
 pub(crate) struct FolderNavResult {
+    resolution: FolderNavResolution,
     /// DFS が見つけた次フォルダ (None なら DFS が尽きた)。
     pub target: Option<FolderNavTarget>,
     /// `folder_should_stop` をパスしたフォルダ (= 画像/動画/ZIP/PDF あり) か。
@@ -27033,6 +27120,9 @@ impl App {
         direction: FolderHistoryDirection,
     ) -> Option<crate::ui_main::AddressBarNav> {
         if let Err(reason) = self.history_nav_availability() {
+            if self.document_open_modal_admission_blocked() {
+                self.record_document_open_modal_refusal("history_key_navigation");
+            }
             self.show_feedback_result(reason.into(), crate::feedback::FeedbackKind::Info);
             return None;
         }
@@ -28807,6 +28897,9 @@ impl App {
         direction: FolderHistoryDirection,
     ) -> Option<PathBuf> {
         if let Err(reason) = self.history_nav_availability() {
+            if self.document_open_modal_admission_blocked() {
+                self.record_document_open_modal_refusal("history_navigation_input");
+            }
             self.show_feedback_result(reason.into(), crate::feedback::FeedbackKind::Info);
             return None;
         }
@@ -30942,6 +31035,7 @@ impl App {
         let policy_changed = self.page_identity_index.policy != self.settings.file_type_visibility;
         if !self.pending_reload
             || self.sidecar_restore_active()
+            || self.document_open_modal_admission_blocked()
             || (self.fullscreen_idx.is_some() && policy_changed)
         {
             return;
@@ -31731,6 +31825,7 @@ impl App {
     /// メニュー / BS / 場所アクションからドライブ一覧を開き、直前の場所を ← 履歴へ積む。
     pub(crate) fn enter_drive_list_from_navigation(&mut self, origin: Option<PathBuf>) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("drive_list_navigation");
             return;
         }
         self.adopt_synthetic_surface(
@@ -32140,6 +32235,9 @@ impl App {
             return OpenAdmission::Refused(OpenAdmissionRefusal::RemoteControl);
         }
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("classify_open_path");
+            }
             return OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy);
         }
         let candidate_source = match crate::pdf_loader::LeasedEpubPath::try_new(path) {
@@ -32294,6 +32392,9 @@ impl App {
         file_proof: Option<PdfFileOpenProof>,
     ) -> OpenAdmission {
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("classify_open_path");
+            }
             return OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy);
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -33452,6 +33553,17 @@ impl App {
         source_kind: Option<OpenPathKind>,
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenAdmission);
+        let blocked = {
+            let _span = CloseNavSpan::new(CloseNavStage::ModalAdmission);
+            self.document_open_modal_admission_blocked()
+        };
+        if blocked {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("open_folder_or_archive");
+            }
+            span.outcome(CloseNavOutcome::ModalBlocked);
+            return FolderOpenOutcome::Ignored;
+        }
         let path = {
             let _span = CloseNavSpan::new(CloseNavStage::NormalizePath);
             crate::path_key::normalize_input_path(&path)
@@ -33463,14 +33575,6 @@ impl App {
             }
         }
 
-        let blocked = {
-            let _span = CloseNavSpan::new(CloseNavStage::ModalAdmission);
-            self.document_open_modal_admission_blocked()
-        };
-        if blocked {
-            span.outcome(CloseNavOutcome::ModalBlocked);
-            return FolderOpenOutcome::Ignored;
-        }
         let allowed = {
             let _span = CloseNavSpan::new(CloseNavStage::SnapshotAdmission);
             self.snapshot_scope_allows_open(&path, &owner)
@@ -33691,6 +33795,9 @@ impl App {
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenClassified);
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("open_folder_or_archive");
+            }
             return FolderOpenOutcome::Ignored;
         }
         let classified_kind = if pre_scan.is_some() {
@@ -34104,6 +34211,13 @@ impl App {
         root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
         source_kind: Option<OpenPathKind>,
     ) -> FolderOpenOutcome {
+        if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("load_folder");
+            }
+            return FolderOpenOutcome::Ignored;
+        }
+
         if restore_intent
             .book_append_refresh()
             .is_some_and(|refresh| !self.book_append_refresh_is_current(refresh))
@@ -34122,9 +34236,6 @@ impl App {
             self.capture_main_list_restore_cursor();
         }
 
-        if self.document_open_modal_admission_blocked() {
-            return FolderOpenOutcome::Ignored;
-        }
         if !self.snapshot_scope_allows_open(&path, &owner) {
             self.show_snapshot_out_of_scope_open_feedback();
             return FolderOpenOutcome::Ignored;
@@ -34462,6 +34573,9 @@ impl App {
         // A document dialog owns its entire open until its typed retry/cancel continuation.
         // This must precede the cancellations below, including detached and bookmark owners.
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("claim_open_owner");
+            }
             span.outcome(CloseNavOutcome::ModalBlocked);
             return false;
         }
@@ -39661,6 +39775,10 @@ impl App {
     }
 
     fn enter_rating_view_with_history(&mut self, stars: u8, history: MainHistoryOperation) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("rating_navigation");
+            return;
+        }
         self.capture_main_list_restore_cursor();
         let stars = stars.clamp(1, 5);
         let cause = if matches!(
@@ -40366,6 +40484,13 @@ impl App {
         search_origin: Option<crate::global_search_ui::SearchOpenOrigin>,
         search_admission: SearchNavigationAdmission,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("physical_history_navigation");
+            }
+            return false;
+        }
+
         let path = crate::path_key::normalize_input_path(&path);
         let restore_intent = if matches!(intent, PhysicalHistoryIntent::RequiredFullscreen { .. })
             || dfs_continuation
@@ -40381,9 +40506,6 @@ impl App {
             self.capture_main_list_restore_cursor();
         }
 
-        if self.document_open_modal_admission_blocked() {
-            return false;
-        }
         if !self.main_folder_history_available() {
             return false;
         }
@@ -41222,10 +41344,42 @@ impl App {
                         );
                     }
                     collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
-                        let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
                         if !self.collection_history_source_is_current(&request) {
                             return;
                         }
+                        let path = match &request.phase {
+                            CollectionHistoryPhase::ChildPreflighting { target, .. } => {
+                                target.visible_path.clone()
+                            }
+                            _ => unreachable!(),
+                        };
+                        let payload = match self.prepare_accepted_archive_payload(&path, payload) {
+                            Ok(payload) => payload,
+                            Err(inspection) => {
+                                if let CollectionHistoryPhase::ChildPreflighting {
+                                    preflight, ..
+                                } = &mut request.phase
+                                {
+                                    *preflight = inspection;
+                                }
+                                self.top_level_grid_view
+                                    .set_history_navigation_transition(Some(
+                                        HistoryNavigationTransition::Collection(request),
+                                    ));
+                                return;
+                            }
+                        };
+                        let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
+                        let needs_modal = matches!(payload,
+                            collection_navigation::PhysicalHistoryPreflightPayload::PdfPasswordRequired
+                            | collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(_)
+                            | collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(_)
+                            | collection_navigation::PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
+                            | collection_navigation::PhysicalHistoryPreflightPayload::RarOpen);
+                        if self.archive_modal_refuses_new_child(needs_modal) {
+                            return;
+                        }
+
                         if let collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(failure) = &payload {
                             let path = match &request.phase {
                                 CollectionHistoryPhase::ChildPreflighting { target, .. } =>
@@ -41551,8 +41705,35 @@ impl App {
                 self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             }
             collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
-                let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
                 if self.physical_history_source_is_current(&request) {
+                    let payload =
+                        match self.prepare_accepted_archive_payload(&request.path, payload) {
+                            Ok(payload) => payload,
+                            Err(preflight) => {
+                                request.phase = PhysicalHistoryPhase::Preflighting {
+                                    preflight,
+                                    pdf_password_submission: None,
+                                };
+                                self.top_level_grid_view
+                                    .set_history_navigation_transition(Some(
+                                        HistoryNavigationTransition::Physical(request),
+                                    ));
+                                return;
+                            }
+                        };
+                    let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
+                    let needs_modal = matches!(payload,
+                        collection_navigation::PhysicalHistoryPreflightPayload::PdfPasswordRequired
+                        | collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(_)
+                        | collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(_)
+                        | collection_navigation::PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
+                        | collection_navigation::PhysicalHistoryPreflightPayload::RarOpen);
+                    if self.archive_modal_refuses_new_child(needs_modal) {
+                        self.release_failed_physical_navigation_lock(
+                            request.fs_navigation_lock_owner(),
+                        );
+                        return;
+                    }
                     if let collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(
                         failure,
                     ) = &payload
@@ -41672,16 +41853,20 @@ impl App {
     fn staged_archive_conversion_is_current(&self, request_id: u64) -> bool {
         self.archive_convert.as_ref().is_some_and(|state| {
             matches!(state.completion,
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id)
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id)
                     if id == request_id)
         })
     }
 
     fn cancel_replaced_staged_archive_conversion(&mut self) {
+        if self.archive_convert_dialog_visible() {
+            return;
+        }
         if self.archive_convert.as_ref().is_some_and(|state| {
             matches!(
                 state.completion,
                 crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                    _,
                     _
                 )
             )
@@ -41691,15 +41876,20 @@ impl App {
     }
 
     pub(crate) fn discard_stale_staged_history_archive_conversion(&mut self) -> bool {
-        let request_id = self.archive_convert.as_ref().and_then(|state| {
+        let request = self.archive_convert.as_ref().and_then(|state| {
             match state.completion {
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id) => Some(id),
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(context, id) => Some((context, id)),
                 _ => None,
             }
         });
-        let Some(request_id) = request_id else {
+        let Some((context, request_id)) = request else {
             return false;
         };
+        // A sibling cancelling its own transition cannot declare this owner's
+        // staged request stale using the sibling's projected history.
+        if context != self.archive_convert_context_id() {
+            return false;
+        }
         let current = match self.top_level_grid_view.history_navigation_transition() {
             Some(HistoryNavigationTransition::Physical(request)) => {
                 request.request_id == request_id && self.physical_history_source_is_current(request)
@@ -41746,6 +41936,7 @@ impl App {
             format,
             false,
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                self.archive_convert_context_id(),
                 request_id,
             ),
             restore_intent,
@@ -42003,6 +42194,15 @@ impl App {
         let fs_navigation_owner = request.fs_navigation_lock_owner();
         if !self.physical_history_source_is_current(&request) || self.sidecar_restore_active() {
             self.release_failed_physical_navigation_lock(fs_navigation_owner);
+            return;
+        }
+        if let PhysicalHistoryIntent::CollectionNavigation { owner } = &request.intent
+            && !owner.root_install_ready()
+        {
+            // The optional root delivery and immutable target must be accepted before
+            // history, presentation or the physical listing can be changed.
+            owner.cancel(self);
+            self.show_open_admission_refusal(OpenAdmissionRefusal::DocumentOpenBusy);
             return;
         }
         let auto_fullscreen = match &request.intent {
@@ -42286,7 +42486,13 @@ impl App {
                 app.pdf_password_pending_save = save.then(|| (path.clone(), password));
             }
             if let Some(native) = collection_navigation.as_mut() {
-                native.install(app, collection_return_to);
+                // Readiness was checked before main-list adoption; this same owned
+                // request and immutable root have not changed in the interval.
+                if !native.install(app, collection_return_to) {
+                    native.cancel(app);
+                    app.show_open_admission_refusal(OpenAdmissionRefusal::DocumentOpenBusy);
+                    return None;
+                }
             } else {
                 app.install_admitted_physical_surface(&path, &owner, rating_destination.as_ref());
             }
@@ -43413,6 +43619,10 @@ impl App {
         intent: RatingNavigationIntent,
         return_to: Option<Box<top_level_grid_view::TopLevelGridOrigin>>,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("rating_navigation");
+            return;
+        }
         let history = match &intent {
             RatingNavigationIntent::Direct => {
                 MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation)
@@ -45626,12 +45836,32 @@ impl App {
     /// 変わらず lock が永久に残り、以降のフルスクリーン Ctrl+↑↓ が無視される (Codex P1)。
     /// 探索は clone した nav 上で行い items は触らないので、着地確定後
     /// `zip_nav_show_current_level` の前に capture すれば旧ページの holdover を正しく取れる。
+    #[cfg(test)]
     pub(crate) fn zip_nav_dfs_fullscreen(
         &mut self,
         sequence_ctx: Option<&egui::Context>,
         fs_idx: usize,
         forward: bool,
     ) -> bool {
+        self.zip_nav_dfs_fullscreen_with_admission(
+            sequence_ctx,
+            fs_idx,
+            forward,
+            &book_composition_permission::BookDfsAdmission::NewRequest,
+        )
+    }
+
+    pub(crate) fn zip_nav_dfs_fullscreen_with_admission(
+        &mut self,
+        sequence_ctx: Option<&egui::Context>,
+        fs_idx: usize,
+        forward: bool,
+        admission: &book_composition_permission::BookDfsAdmission,
+    ) -> bool {
+        if !admission.allows(self) {
+            // A refusal is handled; only a real tree boundary allows outer DFS.
+            return true;
+        }
         let sort = BOOK_READING_PAGE_ORDER;
         let Some(nav) = self.zip_nav.as_ref() else {
             return false;
@@ -45942,6 +46172,10 @@ impl App {
 
         restore_intent: crate::app::StartupListIntent,
     ) -> FolderOpenOutcome {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("load_pdf");
+            return FolderOpenOutcome::Ignored;
+        }
         self.load_pdf_as_folder_owned_with_source_kind(pdf_path, owner, restore_intent, None)
     }
 
@@ -46855,7 +47089,9 @@ impl App {
                     .composed_book_layout()
                     .is_some_and(|layout| layout.visible_pages.is_empty())
                 {
-                    DeferredFsOpenOutcome::ArchiveDfsContinue(continuation)
+                    DeferredFsOpenOutcome::ArchiveDfsContinue(
+                        self.accepted_book_dfs_continuation(continuation),
+                    )
                 } else {
                     DeferredFsOpenOutcome::ArchiveDfsNoPage
                 }
@@ -47619,6 +47855,21 @@ impl App {
             },
             Err(e) => {
                 let failure = PdfOpenFailure::from(e.clone());
+                let needs_modal = matches!(
+                    failure,
+                    PdfOpenFailure::PasswordRequired
+                        | PdfOpenFailure::NotConverted
+                        | PdfOpenFailure::EpubUnavailable(_)
+                );
+                if self.archive_modal_refuses_new_child(needs_modal) {
+                    if let Some(restore) = open_restore {
+                        self.restore_epub_open(restore);
+                    }
+                    self.resume_retained_pdf_source(phase);
+                    self.fs_nav_after_pdf_enumerate = None;
+                    self.finish_visible_container_fs_nav_failed();
+                    return;
+                }
                 let route = self.route_pdf_open_failure(
                     owner.as_ref().clone(),
                     &pdf_path,
@@ -47854,6 +48105,11 @@ impl App {
     }
 
     pub(crate) fn document_open_modal_admission_blocked(&self) -> bool {
+        self.document_open_nonarchive_modal_admission_blocked()
+            || self.archive_convert_dialog_visible()
+    }
+
+    fn document_open_nonarchive_modal_admission_blocked(&self) -> bool {
         #[cfg(windows)]
         if self.folder_target_request.is_some() {
             return true;
@@ -59594,6 +59850,7 @@ impl App {
             return ActionAdmission::Rejected;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("bookmark_row");
             return ActionAdmission::Rejected;
         }
         #[cfg(windows)]
@@ -65455,6 +65712,10 @@ impl App {
         forward: bool,
         mode: FolderNavMode,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_refresh_book_navigation");
+            return;
+        }
         if self.is_snapshot_active() {
             let _ = self.snapshot_navigate_grid(forward);
         } else if self.route_tag_view_grid_book_navigation(ctx, forward) {
@@ -65475,6 +65736,14 @@ impl App {
         ctrl_page_down: bool,
         ctrl_page_up: bool,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            for pressed in [ctrl_down, ctrl_up, ctrl_page_down, ctrl_page_up] {
+                if pressed {
+                    self.record_document_open_modal_refusal("grid_book_navigation_keys");
+                }
+            }
+            return;
+        }
         let in_favsearch = self.favsearch.active;
         // Ctrl+↓: 深さ優先で次のフォルダへ（画像なしはスキップ）
         // バックグラウンドスレッドで navigate_folder_with_skip を実行し、
@@ -65676,7 +65945,33 @@ impl App {
         forward: bool,
         mode: FolderNavMode,
     ) {
-        if self.viewer_mutation_modal_active() {
+        self.start_folder_nav_with_admission(
+            current,
+            forward,
+            mode,
+            &book_composition_permission::BookDfsAdmission::NewRequest,
+        );
+    }
+
+    pub(crate) fn start_folder_nav_with_admission(
+        &mut self,
+        current: PathBuf,
+        forward: bool,
+        mode: FolderNavMode,
+        admission: &book_composition_permission::BookDfsAdmission,
+    ) {
+        // New inputs, including additions to an existing burst, are admitted before
+        // cancellation or pending-state changes. Accepted Hidden-book work retains
+        // its original permission/index owner instead of being admitted again.
+        if !admission.allows(self) || self.viewer_mutation_modal_active() {
+            if matches!(
+                admission,
+                book_composition_permission::BookDfsAdmission::NewRequest
+            ) && !matches!(mode, FolderNavMode::SlideshowNext)
+                && self.document_open_modal_admission_blocked()
+            {
+                self.record_document_open_modal_refusal("start_folder_navigation");
+            }
             return;
         }
         if let FolderNavMode::ListOrder {
@@ -66148,8 +66443,8 @@ impl App {
         });
 
         self.folder_nav_pending = Some(FolderNavPending {
-            cancel,
-            rx,
+            owner: self.capture_folder_nav_request_owner_with_cancel(cancel),
+            rx: rx.into(),
             forward,
             mode,
         });
@@ -66624,6 +66919,9 @@ impl App {
             FolderOpenScanPurpose::CurrentViewOrderRefresh { .. }
         ) && self.document_open_modal_admission_blocked()
         {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("folder_open_scan");
+            }
             return FolderOpenScanAdmission::Refused;
         }
         // A pane click is an independent main-context open even before its worker scan finishes.
@@ -67775,37 +68073,7 @@ impl App {
     }
 
     fn poll_folder_nav(&mut self) -> Option<FolderNavResult> {
-        if self.sidecar_restore_active() {
-            return None;
-        }
-        let pending = self.folder_nav_pending.as_ref()?;
-        match pending.rx.try_recv() {
-            Ok(thread_result) => {
-                let pending = self.folder_nav_pending.take().unwrap();
-                let queued_steps = std::mem::take(&mut self.pending_folder_nav_steps);
-                self.pending_folder_nav_mode = FolderNavMode::Grid;
-                Some(FolderNavResult {
-                    target: thread_result.target,
-                    hit_image_folder: thread_result.hit_image_folder,
-                    forward: pending.forward,
-                    mode: pending.mode,
-                    queued_steps,
-                })
-            }
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                let pending = self.folder_nav_pending.take().unwrap();
-                let queued_steps = std::mem::take(&mut self.pending_folder_nav_steps);
-                self.pending_folder_nav_mode = FolderNavMode::Grid;
-                Some(FolderNavResult {
-                    target: None,
-                    hit_image_folder: false,
-                    forward: pending.forward,
-                    mode: pending.mode,
-                    queued_steps,
-                })
-            }
-        }
+        self.poll_owned_folder_navigation()
     }
 
     pub(crate) fn should_auto_fullscreen_grid_container(&self, idx: usize) -> bool {
@@ -68388,6 +68656,17 @@ impl App {
     /// DFS 完了時の後処理。モードに応じて load_folder / open_fullscreen /
     /// favsearch の stack push や sibling fallback を使い分ける。
     fn apply_folder_nav_result(&mut self, ctx: &egui::Context, result: FolderNavResult) {
+        if !self.folder_nav_request_is_current(result.resolution.owner()) {
+            self.finish_folder_nav_request(result.resolution.owner());
+            return;
+        }
+        if matches!(result.resolution, FolderNavResolution::Prepared { .. }) {
+            self.apply_prepared_folder_navigation(ctx, result);
+            return;
+        }
+        let Some(result) = self.prepare_competing_folder_navigation(result) else {
+            return;
+        };
         let restore_intent = StartupListIntent::folder_navigation(&result.mode);
 
         // perf: DFS 結果を UI スレッドで適用する区間 (close_fullscreen + load_folder +
@@ -73541,6 +73820,7 @@ impl App {
             return false;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("activate_parked_media_window");
             return false;
         }
         let Some(pos) = self
@@ -73824,6 +74104,7 @@ impl App {
         preserve_fullfeature_linked_still: bool,
     ) -> bool {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("park_detached_handoff");
             return false;
         }
         let source_at_rest =
@@ -74899,6 +75180,7 @@ impl App {
             return ActionRouteResult::new(false, ActionAdmission::Rejected);
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_detached_open");
             return ActionRouteResult::new(true, ActionAdmission::Rejected);
         }
         // Resolve the accepted row's meaning before an asynchronous classifier
@@ -75003,6 +75285,10 @@ impl App {
         plan: DetachedGridItemOpenPlan,
         classified_kind: Option<OpenPathKind>,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("detached_grid_open_plan");
+            return false;
+        }
         self.execute_detached_grid_item_open_plan_with_admission(ctx, plan, classified_kind)
             .handled
     }
@@ -75469,6 +75755,7 @@ impl App {
             return false;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("activate_detached_window");
             return false;
         }
         if self.detached_window_state_is_parked_live(id) {
@@ -90385,8 +90672,8 @@ impl App {
     }
 
     /// End only the native presentation of an accepted archive-open request.
-    /// Smart/Collection already own its continuation; an explicit viewer close
-    /// still goes through close_fullscreen_content and cancels those owners.
+    /// Smart/Collection already own its continuation. An explicit presentation
+    /// close retires reopen authority at the true-close boundary, before teardown.
     #[cfg(windows)]
     fn close_native_presentation_for_archive_dialog(&mut self) {
         self.retire_book_presentation_permission();
@@ -90413,7 +90700,8 @@ impl App {
         // A staged Ctrl traversal still leaves the old fullscreen visible. If that fullscreen
         // is explicitly closed before adoption, it no longer authorizes a deferred reopen.
         self.retire_staged_smart_fullscreen_nav_for_close();
-        self.cancel_collection_navigation_intent();
+        // Navigation ownership ends at admission, explicit cancellation, or the
+        // true-close boundary. Pixel teardown must not cancel an accepted open.
         #[cfg(windows)]
         if self.video_presentation_transition.is_transitioning() {
             self.video_presentation_transition
@@ -101820,6 +102108,10 @@ impl App {
     }
 
     pub(crate) fn toggle_detached_viewer_mode(&mut self) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("toggle_detached_viewer");
+            return;
+        }
         #[cfg(windows)]
         if self.browser_view_blocks_detached_toggle() {
             self.show_feedback_warning(self.browser_view_detached_toggle_warning());
@@ -107923,6 +108215,9 @@ impl App {
         source: &'static str,
         action: MediaNavigationAction,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         self.discard_media_navigation_pending("superseded");
         if self.media_navigation_resolver.is_none() {
             self.media_navigation_resolver = MediaNavigationResolver::spawn();
@@ -107999,6 +108294,10 @@ impl App {
         source: &'static str,
         landing: ManualMediaNavigationLanding,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("manual_media_navigation");
+            return;
+        }
         if self.start_collection_manual_navigation(ctx, fs_idx, delta, landing, wrap) {
             return;
         }
@@ -108330,6 +108629,9 @@ impl App {
         fs_idx: usize,
         seek_serial: u64,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let mode = self.video_continuous_mode;
         if !mode.is_enabled() || self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -108460,6 +108762,9 @@ impl App {
         fs_idx: usize,
         seek_serial: u64,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let mode = self.video_continuous_mode;
         if !mode.is_enabled() || self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -108798,6 +109103,9 @@ impl App {
         fs_idx: usize,
         seek_serial: u64,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let mode = self.video_continuous_mode;
         if !mode.is_enabled() || self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -118191,11 +118499,15 @@ mod depth_slideshow_folder_tests {
     }
 
     fn folder_result(
+        app: &App,
         path: &Path,
         automatic: bool,
         scanned: FolderNavScanResult,
     ) -> FolderNavResult {
         FolderNavResult {
+            resolution: super::FolderNavResolution::Resolved(
+                app.capture_folder_nav_request_owner(),
+            ),
             target: Some(FolderNavTarget {
                 route: FolderNavRoute::FullFeature(path.to_path_buf()),
                 smart_kind: None,
@@ -118273,10 +118585,9 @@ mod depth_slideshow_folder_tests {
                     write_zip(&target);
                     None
                 };
-                app.apply_folder_nav_result(
-                    &ctx,
-                    folder_result(&target, automatic, FolderNavScanResult::NotNeeded),
-                );
+                let result =
+                    folder_result(&app, &target, automatic, FolderNavScanResult::NotNeeded);
+                app.apply_folder_nav_result(&ctx, result);
                 app.settle_open_path_classification_for_test();
                 assert_eq!(app.current_folder.as_ref(), Some(&source));
                 assert_eq!(app.fs_exclusive_view.is_depth(), depth);
@@ -118334,10 +118645,8 @@ mod depth_slideshow_folder_tests {
                 std::fs::write(&target, b"invalid ZIP").unwrap();
                 None
             };
-            app.apply_folder_nav_result(
-                &ctx,
-                folder_result(&target, true, FolderNavScanResult::NotNeeded),
-            );
+            let result = folder_result(&app, &target, true, FolderNavScanResult::NotNeeded);
+            app.apply_folder_nav_result(&ctx, result);
             app.settle_open_path_classification_for_test();
             assert!(matches!(
                 physical_request(&mut app).phase,
@@ -118396,10 +118705,8 @@ mod depth_slideshow_folder_tests {
         let target = folder.join("inner.zip");
         write_zip(&target);
         let scan = scan_directory_with_settings(&folder, &app.settings).unwrap();
-        app.apply_folder_nav_result(
-            &ctx,
-            folder_result(&folder, true, FolderNavScanResult::Ready(scan)),
-        );
+        let result = folder_result(&app, &folder, true, FolderNavScanResult::Ready(scan));
+        app.apply_folder_nav_result(&ctx, result);
         assert_eq!(
             exit_notice_count(&app),
             1,
@@ -118489,6 +118796,9 @@ mod depth_slideshow_folder_tests {
             app.slideshow_playing = automatic;
             app.feedback_toasts_for_test.clear();
             let make_result = |app: &App| FolderNavResult {
+                resolution: super::FolderNavResolution::Resolved(
+                    app.capture_folder_nav_request_owner(),
+                ),
                 target: Some(FolderNavTarget {
                     route: FolderNavRoute::FullFeature(destination.clone()),
                     smart_kind: None,
@@ -118804,3 +119114,5 @@ mod epub_cover_request_tests {
         }
     }
 }
+#[cfg(test)]
+mod archive_modal_1078_tests;

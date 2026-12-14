@@ -325,7 +325,7 @@ fn collection_archive_with_hydration(
         app.top_level_grid_view.collection_navigation_sequence(),
         sequence
     );
-    let ArchiveConvertCompletionPolicy::StagedHistory(request_id) =
+    let ArchiveConvertCompletionPolicy::StagedHistory(_, request_id) =
         app.archive_convert.as_ref().unwrap().completion
     else {
         panic!("Collection transfer must retain its staged physical owner");
@@ -407,9 +407,34 @@ fn collection_archive_with_hydration(
                     ));
             }
             CollectionArchiveExit1046::Replacement => {
-                // Programmatic supersession deliberately bypasses the modal input gate.
-                // Admission must retire A before acquiring B, even at the same generation.
+                // §1.1078 で変更（統括の判断 2026-12-15）: Q3/Q5 make visible
+                // conversion modal. An automatic move must not discard an unanswered
+                // confirmation; that interruption is not behavior to preserve. Stage 2
+                // defaults to Convert, so only users choosing Ask see this question.
+                // Refusal leaves A and its lock intact before replacement effects.
                 app.fullscreen_idx = Some(index);
+                let sequence = app.top_level_grid_view.collection_navigation_sequence();
+                assert!(
+                    !app.start_collection_outer_fullscreen_navigation(
+                        &ctx, index, true, false, false
+                    )
+                );
+                assert_eq!(
+                    app.top_level_grid_view.collection_navigation_sequence(),
+                    sequence
+                );
+                assert!(app.fs_nav_is_locked());
+                assert!(!cancel.load(Ordering::Relaxed));
+                assert!(matches!(
+                    app.archive_convert.as_ref().unwrap().completion,
+                    ArchiveConvertCompletionPolicy::StagedHistory(_, id) if id == request_id
+                ));
+                // Hidden scanning remains replaceable. Preserve the same accepted
+                // owner while returning it to that phase, then acquire B normally.
+                let state = app.archive_convert.as_mut().unwrap();
+                state.phase = ArchiveConvertPhase::Scanning;
+                state.suppress_confirm = true;
+                assert!(!app.archive_convert_dialog_visible());
                 assert!(
                     app.start_collection_outer_fullscreen_navigation(
                         &ctx, index, true, false, false
@@ -418,7 +443,7 @@ fn collection_archive_with_hydration(
                 assert!(app.fs_nav_is_locked(), "A must not release B's new lock");
                 let deadline = Instant::now() + Duration::from_secs(30);
                 while !app.archive_convert.as_ref().is_some_and(|state| {
-                    matches!(state.completion, ArchiveConvertCompletionPolicy::StagedHistory(id)
+                    matches!(state.completion, ArchiveConvertCompletionPolicy::StagedHistory(_, id)
                         if id != request_id)
                         && matches!(state.phase, ArchiveConvertPhase::Confirm { .. })
                 }) {
@@ -732,6 +757,323 @@ fn section1046_collection_failure_and_stale_release_owned_lock() {
 fn section1046_collection_replacement_keeps_new_lock_and_ignores_old_completion() {
     // After adding Collection cleanup, acquiring B before retiring A would unlock B.
     collection_archive(CollectionArchiveExit1046::Replacement, false, false);
+}
+
+fn collection_continuation_accepted_before_confirm(needs_modal: bool) {
+    use crate::app::ViewerNavigationScope;
+    use crate::ui_dialogs::archive_convert::{ArchiveConvertMsg, ArchiveScanOutcome};
+    use std::sync::{atomic::AtomicBool, mpsc};
+
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("00-origin.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([30, 60, 90, 255]))
+        .save(&first)
+        .unwrap();
+    let target = temp.path().join(if needs_modal {
+        "01-password.pdf"
+    } else {
+        "01-readable.zip"
+    });
+    if needs_modal {
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+    } else {
+        super::tests::write_single_page_zip(&target, "prepared.jpg");
+    }
+    let pdf_pool = needs_modal.then(|| crate::pdf_loader::TestPdfEnumeratePool::new(&target));
+    let (mut env, client) = super::tests::start_ready_app(&temp.path().join("collection.db"));
+    let app = &mut env.app;
+    app.indexer_init.mark_unavailable_if_not_ready();
+    app.settings.detached_viewer_enabled = false;
+    app.settings.detached_viewer_open_images_in_window = false;
+    app.settings.auto_fullscreen_zip_pdf = false;
+    app.settings.sidecar_backup_enabled = false;
+    app.settings.tag_sidecar_backup_enabled = false;
+    app.settings.page_turn_animation_enabled = false;
+    app.settings
+        .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
+    let created = super::tests::recv(
+        client
+            .create_collection("accepted before confirm".into())
+            .unwrap(),
+    );
+    let added = super::tests::recv(
+        client
+            .add_batch(
+                created.collection_id(),
+                created.revision(),
+                vec![
+                    crate::collection_store::CollectionRegistration::from_trusted_path(
+                        &first,
+                        CollectionResolvedKind::Image,
+                    )
+                    .unwrap(),
+                    crate::collection_store::CollectionRegistration::from_trusted_path(
+                        &target,
+                        if needs_modal {
+                            CollectionResolvedKind::Pdf
+                        } else {
+                            CollectionResolvedKind::Zip
+                        },
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap(),
+    );
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !app.collection_catalog_contains(added.snapshot.collection_id()) {
+        assert!(Instant::now() < deadline, "Collection catalog");
+        app.poll_collection_ui(&ctx);
+        std::thread::yield_now();
+    }
+    let prepared = super::tests::prepare_snapshot(&added.snapshot);
+    let context = app.build_window_context_for_test(104678, |owner| {
+        owner.navigation_scope = ViewerNavigationScope::CollectionRoot;
+        owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+        owner.top_level_grid_view.begin(
+            TopLevelGridSurface::Collection(CollectionGridIdentity {
+                collection_id: prepared.collection_id,
+            }),
+            None,
+        );
+        owner.apply_collection_grid_prepared(Arc::clone(&prepared), None);
+        owner.finish_page_identity_preparation_for_test();
+        let index = owner
+            .items
+            .iter()
+            .position(|item| item.drag_source_path() == Some(first.as_path()))
+            .unwrap();
+        owner.selected = Some(index);
+        owner.fullscreen_idx = Some(index);
+        crate::app::source_texture_test_support::seed(owner, &ctx, index);
+        assert!(
+            owner.start_collection_outer_fullscreen_navigation(&ctx, index, true, false, false)
+        );
+        assert!(owner.fs_nav_is_locked());
+    });
+    // B enters through the real new-request handler before A exists. Hold only
+    // its actual worker reply, retaining its request/watch/cancel/source proofs.
+    let pending = loop {
+        assert!(
+            Instant::now() < deadline,
+            "B must reach its accepted preflight"
+        );
+        let preflight = app.with_window_context_for_test(context, |owner| {
+            let pending = owner
+                .top_level_grid_view
+                .take_collection_navigation_pending();
+            match pending {
+                Some(pending @ CollectionNavigationPending::Preflighting { .. }) => Some(pending),
+                pending => {
+                    owner
+                        .top_level_grid_view
+                        .set_collection_navigation_pending(pending);
+                    owner.poll_collection_navigation(&ctx);
+                    None
+                }
+            }
+        });
+        if let Some(pending) = preflight {
+            break pending;
+        }
+        std::thread::yield_now();
+    };
+    let CollectionNavigationPending::Preflighting {
+        request,
+        watch,
+        prepared,
+        target_kind,
+        cancel,
+        receiver,
+    } = pending
+    else {
+        unreachable!()
+    };
+    if let Some(pool) = &pdf_pool {
+        let job = pool.take();
+        assert_eq!(job.priority(), crate::pdf_loader::JobPriority::Critical);
+        job.fail(crate::pdf_loader::PdfReadError::PasswordRequired);
+    }
+    let ready = receiver
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(ready.target.source_path, target);
+    assert!(matches!(
+        (&ready.payload, needs_modal),
+        (
+            CollectionNavigationPreflightPayload::PdfPasswordRequired,
+            true
+        ) | (CollectionNavigationPreflightPayload::Zip(_), false)
+    ));
+    let sequence = request.origin.intent_sequence;
+    let revision = prepared.collection_revision;
+    app.with_window_context_for_test(context, |owner| {
+        assert!(owner.collection_navigation_request_is_current(&request));
+        assert!(owner.collection_navigation_exact_target_is_current(
+            &request,
+            &prepared,
+            &ready.target
+        ));
+        assert!(request.root_thumbnail_sources.is_some());
+        assert!(
+            request.navigation.is_none(),
+            "B owns its independent viewer"
+        );
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(Some(ready))).unwrap();
+        owner
+            .top_level_grid_view
+            .set_collection_navigation_pending(Some(CollectionNavigationPending::Preflighting {
+                request,
+                watch,
+                prepared,
+                target_kind,
+                cancel,
+                receiver,
+            }));
+    });
+
+    // A now reaches a genuine visible Confirm through its normal archive service.
+    let source_a = temp.path().join("A.7z");
+    std::fs::write(&source_a, b"controlled archive scan").unwrap();
+    assert!(app.request_archive_convert(
+        source_a.clone(),
+        crate::archive_converter::ArchiveFormat::SevenZ,
+        false,
+        crate::app::StartupListIntent::ExplicitList,
+    ));
+    let state = app.archive_convert.as_mut().unwrap();
+    state
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let cancel_a = Arc::new(AtomicBool::new(false));
+    state.cancel = Arc::clone(&cancel_a);
+    let (sender_a, receiver_a) = mpsc::channel();
+    state.rx = receiver_a;
+    sender_a
+        .send(ArchiveConvertMsg::ScanDone(Ok(
+            ArchiveScanOutcome::NeedsConversion {
+                source: source_a.clone(),
+                summary: crate::archive_converter::ArchiveImageSummary {
+                    image_count: 1,
+                    total_uncompressed_bytes: 1,
+                    nested_archive_count: 0,
+                },
+            },
+        )))
+        .unwrap();
+    app.service_archive_convert(&ctx);
+    assert!(matches!(
+        app.archive_convert.as_ref().unwrap().phase,
+        ArchiveConvertPhase::Confirm { .. }
+    ));
+    assert!(app.document_open_modal_admission_blocked());
+    let main_before = (
+        app.current_folder.clone(),
+        app.items.clone(),
+        app.items_generation,
+        app.fullscreen_idx,
+    );
+    app.with_window_context_for_test(context, |owner| {
+        let before = (
+            owner.current_folder.clone(),
+            owner.items.clone(),
+            owner.items_generation,
+            owner.fullscreen_idx,
+            owner.selected,
+            owner.top_level_grid_view.generation(),
+        );
+        let Some(CollectionNavigationPending::Preflighting {
+            request,
+            prepared,
+            cancel,
+            ..
+        }) = owner
+            .top_level_grid_view
+            .collection_navigation_pending_for_test()
+        else {
+            panic!("B keeps its accepted request");
+        };
+        assert_eq!(request.origin.intent_sequence, sequence);
+        assert_eq!(prepared.collection_revision, revision);
+        assert!(owner.collection_navigation_request_is_current(request));
+        let cancel_b = Arc::clone(cancel);
+        assert!(!cancel_b.load(std::sync::atomic::Ordering::Acquire));
+        // A newly pressed C is refused, without replacing the already accepted B.
+        assert!(!owner.start_collection_outer_fullscreen_navigation(
+            &ctx,
+            before.3.unwrap(),
+            true,
+            false,
+            false
+        ));
+        assert_eq!(
+            owner.top_level_grid_view.collection_navigation_sequence(),
+            sequence
+        );
+        assert!(!cancel_b.load(std::sync::atomic::Ordering::Acquire));
+        owner.fs_feedback_toast = None;
+        owner.poll_collection_navigation(&ctx);
+        assert!(!owner.top_level_grid_view.collection_navigation_pending());
+        assert!(owner.pdf_password_request.is_none());
+        if needs_modal {
+            assert_eq!(
+                (
+                    owner.current_folder.clone(),
+                    owner.items.clone(),
+                    owner.items_generation,
+                    owner.fullscreen_idx,
+                    owner.selected,
+                    owner.top_level_grid_view.generation()
+                ),
+                before
+            );
+            assert!(!owner.fs_nav_is_locked());
+            assert!(owner.fs_holdover_tex.is_none());
+            assert!(
+                owner.fs_feedback_toast.is_some(),
+                "B ends with the modal refusal"
+            );
+        } else {
+            assert_eq!(owner.current_folder.as_ref(), Some(&target));
+            assert!(owner.items.iter().any(|item| item.name() == "prepared.jpg"));
+            assert!(owner.items_generation > before.2);
+            assert!(
+                owner.zip_enumerate_pending.is_none(),
+                "B reuses the accepted prepared payload"
+            );
+        }
+    });
+    assert_eq!(
+        (
+            app.current_folder.clone(),
+            app.items.clone(),
+            app.items_generation,
+            app.fullscreen_idx
+        ),
+        main_before
+    );
+    let state = app.archive_convert.as_ref().unwrap();
+    assert_eq!(state.src_path, source_a);
+    assert!(Arc::ptr_eq(&state.cancel, &cancel_a));
+    assert!(!cancel_a.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(matches!(state.phase, ArchiveConvertPhase::Confirm { .. }));
+    app.cancel_archive_convert_for_navigation("accepted-before-confirm cleanup");
+    app.shutdown_collection_runtime_for_exit();
+}
+
+#[test]
+fn section1078_collection_continuation_accepted_before_confirm_adopts_readable_target() {
+    collection_continuation_accepted_before_confirm(false);
+}
+
+#[test]
+fn section1078_collection_continuation_accepted_before_confirm_refuses_new_modal_without_closing() {
+    collection_continuation_accepted_before_confirm(true);
 }
 
 #[test]

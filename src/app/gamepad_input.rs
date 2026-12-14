@@ -8959,6 +8959,10 @@ impl App {
         forward: bool,
         source: &'static str,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_tree_folder_navigation");
+            return;
+        }
         self.bump_input_seq(
             source,
             Some(if forward { "tree_forward" } else { "tree_back" }),
@@ -8993,6 +8997,10 @@ impl App {
         forward: bool,
         source: &'static str,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("sibling_folder_navigation");
+            return;
+        }
         if let Some(fs_idx) = self.fullscreen_idx {
             self.bump_input_seq(
                 source,
@@ -10796,6 +10804,10 @@ impl App {
     }
 
     fn handle_gamepad_grid_folder_nav(&mut self, ctx: &egui::Context, forward: bool) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("gamepad_grid_folder_navigation");
+            return;
+        }
         if self.block_gamepad_grid_folder_nav_for_detached_foreground(
             "gamepad_grid_folder_nav",
             if forward { "forward" } else { "backward" },
@@ -10835,6 +10847,10 @@ impl App {
         &mut self,
         ctx: &egui::Context,
     ) -> Option<AddressBarNav> {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("gamepad_grid_accept");
+            return None;
+        }
         if self.folder_pane_blocks_grid_keyboard() {
             if let Some(FolderPaneCommand::Open(path)) =
                 self.folder_pane.handle_tree_key(FolderPaneTreeKey::Enter)

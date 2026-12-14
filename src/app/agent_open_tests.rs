@@ -114,6 +114,23 @@ fn agent_open_ui_refuses_composition_editor_document_modal_and_sidecar() {
 }
 
 #[test]
+fn section1078_archive_modal_refuses_mcp_open_without_deferring() {
+    use crate::ui_dialogs::archive_convert::{ArchiveConvertPhase, ArchiveConvertProgressShared};
+    let mut app = setup_app();
+    let ctx = egui::Context::default();
+    let controller = install(&mut app, &ctx);
+    let cancel = super::archive_modal_1078_tests::hidden_rar_scan(&mut app);
+    app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+        progress: Arc::new(ArchiveConvertProgressShared::new()),
+    };
+    let queued = enqueue(&controller, app.tmp.path());
+    app.poll_agent_open_requests(&ctx);
+    assert_refused_without_open(&app, queued, "処理");
+    assert!(!cancel.load(Ordering::Relaxed));
+    assert!(app.archive_convert.is_some());
+}
+
+#[test]
 fn agent_open_ui_rechecks_remote_ownership_after_worker_enqueue() {
     let mut app = setup_app();
     let session = crate::remote_ipc::session::SessionHandle::new();

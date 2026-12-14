@@ -979,9 +979,11 @@ fn list_order_everything_cancel_scan_failure_and_stale_preflight_keep_the_origin
             app.cancel_pending_folder_nav();
             assert!(app.poll_folder_nav().is_none());
         } else if failure == "scan" {
+            let owner = app.capture_folder_nav_request_owner();
             app.apply_folder_nav_result(
                 &ctx,
                 FolderNavResult {
+                    resolution: super::FolderNavResolution::Resolved(owner),
                     target: Some(FolderNavTarget {
                         route: FolderNavRoute::FullFeature(fixture.row.clone()),
                         smart_kind: None,
@@ -1153,10 +1155,8 @@ fn list_order_everything_conversion_confirmation_resumes_original_owner_or_cance
         }
         let state = app.archive_convert.as_ref().unwrap();
         assert_eq!(state.src_path, fixture.row);
-        assert_eq!(
-            state.completion,
-            ArchiveConvertCompletionPolicy::StagedHistory(request_id)
-        );
+        assert!(matches!(state.completion,
+            ArchiveConvertCompletionPolicy::StagedHistory(_, id) if id == request_id));
         assert!(!state.suppress_confirm);
         assert!(
             matches!(app.top_level_grid_view.history_navigation_transition(),

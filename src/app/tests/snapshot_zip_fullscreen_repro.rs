@@ -1066,9 +1066,11 @@ fn start_ordinary_inner_book_preflight(app: &mut AppTestEnvForTest) -> (PathBuf,
     app.open_fullscreen(0, HistoryTrigger::UserChosen);
     let ctx = egui::Context::default();
     app.begin_fs_folder_navigation_sequence(&ctx, 0);
+    let owner = app.capture_folder_nav_request_owner();
     app.apply_folder_nav_result(
         &ctx,
         FolderNavResult {
+            resolution: FolderNavResolution::Resolved(owner),
             target: Some(FolderNavTarget {
                 route: FolderNavRoute::FullFeature(books.clone()),
                 smart_kind: None,

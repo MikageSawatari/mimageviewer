@@ -115,6 +115,7 @@ fn adopt_grid(app: &mut App, ctx: &egui::Context, result: FolderNavThreadResult)
     app.apply_folder_nav_result(
         ctx,
         FolderNavResult {
+            resolution: super::FolderNavResolution::Resolved(pending.owner),
             target: result.target,
             hit_image_folder: result.hit_image_folder,
             forward: pending.forward,
@@ -497,7 +498,7 @@ fn tag_view_open_supersession_owned_classified_files_retire_after_classification
             let pending = app.folder_nav_pending.as_mut().unwrap();
             let cancel = pending.cancel.clone();
             let (sender, receiver) = mpsc::channel();
-            pending.rx = receiver;
+            pending.replace_search_receiver_for_test(receiver);
             // The real old worker has completed, but its receiver has not been polled.
             assert!(sender.send(result).is_ok());
             let rows = app.items.clone();
@@ -588,7 +589,7 @@ fn tag_view_open_supersession_owned_ignored_classification_keeps_grid_worker_and
             let pending = app.folder_nav_pending.as_mut().unwrap();
             let cancel = pending.cancel.clone();
             let (sender, receiver) = mpsc::channel();
-            pending.rx = receiver;
+            pending.replace_search_receiver_for_test(receiver);
             let rows = app.items.clone();
             let stack = app.tag_view.nav_stack.clone();
             assert!(matches!(
@@ -644,7 +645,7 @@ fn tag_view_open_supersession_owned_suffix_directory_retires_grid_only_after_cla
             let pending = app.folder_nav_pending.as_mut().unwrap();
             let cancel = pending.cancel.clone();
             let (sender, receiver) = mpsc::channel();
-            pending.rx = receiver;
+            pending.replace_search_receiver_for_test(receiver);
             assert!(matches!(
                 app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
                     destination.clone(),
@@ -691,7 +692,7 @@ fn tag_view_open_supersession_ordinary_zip_retires_pending_and_completed_grid_wo
             let pending = app.folder_nav_pending.as_mut().unwrap();
             let cancel = pending.cancel.clone();
             let (sender, receiver) = mpsc::channel();
-            pending.rx = receiver;
+            pending.replace_search_receiver_for_test(receiver);
             let late_result = if completed {
                 assert!(sender.send(result).is_ok());
                 None
@@ -769,7 +770,7 @@ fn tag_view_open_supersession_automatic_refresh_claim_and_retirement_keep_grid_w
         let pending = app.folder_nav_pending.as_mut().unwrap();
         let cancel = pending.cancel.clone();
         let (sender, receiver) = mpsc::channel();
-        pending.rx = receiver;
+        pending.replace_search_receiver_for_test(receiver);
         // Watcher refresh is the same visible target, not a new destination admission.
         assert!(app.claim_open_request_owner_with_startup_intent(
             &a,
@@ -803,7 +804,7 @@ fn tag_view_open_supersession_refused_ordinary_zip_keeps_grid_worker() {
         let pending = app.folder_nav_pending.as_mut().unwrap();
         let cancel = pending.cancel.clone();
         let (sender, receiver) = mpsc::channel();
-        pending.rx = receiver;
+        pending.replace_search_receiver_for_test(receiver);
         app.settings
             .file_type_visibility
             .excluded_categories
@@ -905,7 +906,7 @@ fn tag_view_open_supersession_grid_candidate_main_fallback_retires_grid_worker()
         let pending = app.folder_nav_pending.as_mut().unwrap();
         let cancel = pending.cancel.clone();
         let (sender, receiver) = mpsc::channel();
-        pending.rx = receiver;
+        pending.replace_search_receiver_for_test(receiver);
 
         app.settings.auto_fullscreen_image_folders = true;
         app.settings.detached_viewer_open_images_in_window = true;

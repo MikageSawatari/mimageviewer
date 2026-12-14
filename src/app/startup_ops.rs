@@ -386,6 +386,9 @@ impl App {
                             "mIV で開く許可がありません",
                         ))
                     } else if let Some(reason) = self.activation_open_precheck(Some(activation)) {
+                        if reason == ActivationOpenRefusal::DocumentModal {
+                            self.record_document_open_modal_refusal("startup_open_request");
+                        }
                         Err(reason.agent_error())
                     } else {
                         match self.start_startup_open_request_with_navigation(
@@ -682,9 +685,11 @@ impl App {
         if self.document_open_modal_admission_blocked() {
             match source {
                 StartupOpenPathSource::Agent => {
+                    self.record_document_open_modal_refusal("startup_open_request");
                     return StartupOpenAdmission::Refused(ActivationOpenRefusal::DocumentModal);
                 }
                 StartupOpenPathSource::Activation => {
+                    self.record_document_open_modal_refusal("startup_open_request");
                     #[cfg(windows)]
                     let request = crate::single_instance::ActivationOpenPath::received_with_request(
                         requested,
@@ -4165,7 +4170,7 @@ mod tests {
                             app.start_folder_nav(origin.clone(), true, FolderNavMode::Grid);
                             let pending = app.folder_nav_pending.as_mut().unwrap();
                             let (tx, rx) = mpsc::channel();
-                            pending.rx = rx;
+                            pending.replace_search_receiver_for_test(rx);
                             dfs = Some((tx, pending.cancel.clone()));
                         }
                         "history" => {

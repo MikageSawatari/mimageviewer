@@ -344,6 +344,28 @@ native messaging の受信・画像保存・MOTW・launcher の終了待ちは�
 所有・停止の詳細は [非同期アーキテクチャ](async-architecture.md)、実装と未確認事項は
 [実装計画](browser-to-miv-impl-plan.md) を参照する。
 
+## 書庫変換のモーダルと所有（§1.1078 段1・§1.1065）
+
+`ArchiveConvertState` は App 全体で一つのまま、見える走査・確認・パスワード・変換・エラーの間は
+`archive_convert_dialog_visible()` を開く操作の共通の門に使う。直読み判定や確認省略時の見えない走査は
+門の外に置き、入口ごとの連続送り・置換の扱いを保つ。独立 Collection の Direct / Cached の通常列挙も新 modal にしない。
+可視化は所有者の照合と先に受理された競合候補の
+終端を同じ UI service で確かめて行い、worker・resolver を UI で待たない。非表示の待機を時間で解く処理も作らない。
+先に受理した別 context の継続は、照合と枠の判断を全画面の close や旧要求の取消より先に行う。
+変換も新しい modal も不要ならその context へ採用し、必要な枠を取れなければ表示を保った拒否の終端にする。
+進捗と取消は所有する窓へ描き、native 動画の表示は可視相すべてでその所有 context だけ退く。
+サムネイルなどの背景読み取り、兄弟の動画・音声再生は止めない。再読込による採用要求は読取専用の観測と区別する。
+timer・連続 scroll・EOF による新しい送りも、holdover や予約を変更する前に共通の門で断る。
+timer・連続 scroll・進捗 ring は、拒否中の即時 / 0ms の再描画も止める。期限は保持し、可視書庫 modal の解除境界で
+ROOT を一回起こし、既存の実 viewer 更新で再開する。時間待ちの polling は追加しない。
+既に描画 holdover を取った snapshot entry が門で拒否された場合は、既存 §1.913 の終端でその holdover を解放し、
+再生中なら通常の slideshow 期限を一度予約し直す。入口で止めた timer が毎 pass 期限を動かす処理とは区別する。
+独立 Collection の確認・password・error の応答待ちでは、採用権限を保ち、全画面復帰と累積送りの予約を退役させる。
+viewer の presentation を閉じるときも同じ復帰権限だけを退役し、worker と一覧採用は同じ context に残す。
+owner context / window 自体の破棄では全取消し、兄弟の close や履歴の投影で別 context の要求を退役させない。
+既存の scan / convert worker と mpsc を使い、同期 I/O・待機・新しい queue は足さない。
+仕様と入口監査は [書庫変換の設計 §4・§8](archive-auto-cache-1078-plan.md)。段1では設定の既定 `Ask` を変えない。
+
 ## 1. 原則: UI スレッドで避けるべき処理
 
 `App::update` から直接 (あるいは呼び出し先から同期的に) 呼ばれるコードで、以下はすべて

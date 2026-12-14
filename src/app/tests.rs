@@ -5787,8 +5787,8 @@ fn accepted_epub_retires_pending_dfs_after_classification_but_ignore_keeps_it() 
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     app.folder_nav_pending = Some(FolderNavPending {
-        cancel: std::sync::Arc::clone(&cancel),
-        rx,
+        owner: app.capture_folder_nav_request_owner_with_cancel(std::sync::Arc::clone(&cancel)),
+        rx: rx.into(),
         forward: true,
         mode: FolderNavMode::Grid,
     });
@@ -18443,6 +18443,12 @@ mod startup_open_path_resolve_tests {
         mpsc::Sender<crate::ui_dialogs::archive_convert::ArchiveConvertMsg>,
         Arc<AtomicBool>,
     ) {
+        // Replacement tests use the existing Convert-mode hidden scan. Visible Ask phases
+        // are covered separately by the modal admission regressions.
+        let suppress_confirm = matches!(
+            phase,
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning
+        );
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.archive_convert = Some(Box::new(
@@ -18462,12 +18468,13 @@ mod startup_open_path_resolve_tests {
                 allow_direct_read: false,
                 completion:
                     crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(
+                        crate::app::ViewerContextId::for_test(0),
                         owner,
                     ),
                 pending_sibling_output: None,
                 auto_fullscreen: true,
                 deferred_fullscreen: None,
-                suppress_confirm: false,
+                suppress_confirm,
                 suppress_confirm_next_time: false,
             },
         ));
@@ -18529,7 +18536,7 @@ mod startup_open_path_resolve_tests {
         assert_eq!(state.format, format);
         assert_eq!(state.src_path, source);
         assert!(matches!(state.completion,
-            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id)
+            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id)
                 if id == physical_id));
         state.cancel.store(true, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
@@ -18538,6 +18545,93 @@ mod startup_open_path_resolve_tests {
         state.rx = rx;
         state.phase = phase;
         (tx, cancel)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn section1078_sibling_stale_history_check_preserves_archive_until_its_owner_is_stale() {
+        use crate::ui_dialogs::archive_convert::{
+            ArchiveConvertPhase, ArchiveConvertProgressShared, ArchivePasswordResume,
+        };
+        for phase in [
+            ArchiveConvertPhase::Scanning,
+            ArchiveConvertPhase::WaitingForModal(Box::new(ArchiveConvertPhase::Confirm {
+                summary: crate::archive_converter::ArchiveImageSummary {
+                    image_count: 1,
+                    total_uncompressed_bytes: 1,
+                    nested_archive_count: 0,
+                },
+            })),
+            ArchiveConvertPhase::Confirm {
+                summary: crate::archive_converter::ArchiveImageSummary {
+                    image_count: 1,
+                    total_uncompressed_bytes: 1,
+                    nested_archive_count: 0,
+                },
+            },
+            ArchiveConvertPhase::PasswordRequired {
+                message: None,
+                resume: ArchivePasswordResume::Scan,
+            },
+            ArchiveConvertPhase::Converting {
+                progress: Arc::new(ArchiveConvertProgressShared::new()),
+            },
+            ArchiveConvertPhase::Error {
+                message: "controlled failure".into(),
+            },
+        ] {
+            let mut app = setup_app();
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.settings
+                .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
+            let source = app.tmp.path().join("owned-staged.7z");
+            std::fs::write(&source, b"controlled archive").unwrap();
+            let request_id = crate::bookmark_browser::BookmarkOpenRequestId(10785);
+            let owner = arm_archive_bookmark(
+                &mut app,
+                request_id,
+                source.clone(),
+                std::time::Instant::now(),
+            );
+            let (_tx, cancel) = install_main_bookmark_archive_transition(
+                &mut app,
+                source.clone(),
+                ArchiveFormat::SevenZ,
+                owner,
+                phase,
+            );
+            let owner_context = app.archive_convert_context_id();
+            assert!(!app.discard_stale_staged_history_archive_conversion());
+            let sibling = app.build_window_context_for_test(10785, |_| {});
+            app.with_window_context_for_test(sibling, |other| {
+                assert!(
+                    other
+                        .top_level_grid_view
+                        .history_navigation_transition()
+                        .is_none()
+                );
+                assert!(!other.discard_stale_staged_history_archive_conversion());
+                let state = other
+                    .archive_convert
+                    .as_ref()
+                    .expect("sibling cannot retire A");
+                assert_eq!(state.completion.context(), owner_context);
+                assert_eq!(state.src_path, source);
+                assert!(Arc::ptr_eq(&state.cancel, &cancel));
+                assert!(!cancel.load(Ordering::Relaxed));
+            });
+            assert!(!app.discard_stale_staged_history_archive_conversion());
+            // The same query must still terminate a genuinely stale owner. Keep
+            // the request/source checks, rather than relaxing stale detection.
+            assert!(
+                app.top_level_grid_view
+                    .take_history_navigation_transition()
+                    .is_some()
+            );
+            assert!(app.discard_stale_staged_history_archive_conversion());
+            assert!(app.archive_convert.is_none());
+            assert!(cancel.load(Ordering::Relaxed));
+        }
     }
 
     fn install_normal_archive_scan_transition(
@@ -18565,11 +18659,13 @@ mod startup_open_path_resolve_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
-                suppress_confirm: false,
+                suppress_confirm: true,
                 suppress_confirm_next_time: false,
             },
         ));
@@ -18953,11 +19049,7 @@ mod startup_open_path_resolve_tests {
             source,
             ArchiveFormat::SevenZ,
             owner,
-            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting {
-                progress: Arc::new(
-                    crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
-                ),
-            },
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
         );
         let ctx = egui::Context::default();
 
@@ -19017,6 +19109,13 @@ mod startup_open_path_resolve_tests {
     fn refused_snapshot_activation_releases_held_archive_bookmark_completion() {
         let mut app = setup_app();
         app.settings.detached_viewer_open_images_in_window = false;
+        // This exercises provisional activation during an invisible scan. Ask's
+        // visible scan now defers activation at the common modal admission gate.
+        // 統括の判断 2026-12-15, Q5: startup/activation keeps only the latest
+        // request until release. Outside-snapshot refusal must still preserve
+        // the archive and bookmark during this invisible scan.
+        app.settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
         let source = app.tmp.path().join("activation-refused-book.7z");
         let cached = app.tmp.path().join("activation-refused-book.zip");
         let outside = app.tmp.path().join("activation-refused-outside");
@@ -19037,16 +19136,16 @@ mod startup_open_path_resolve_tests {
             source.clone(),
             ArchiveFormat::SevenZ,
             owner,
-            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting {
-                progress: Arc::new(
-                    crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
-                ),
-            },
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
         );
         app.pending_auto_fs_open = true;
         let ctx = egui::Context::default();
 
-        app.start_startup_open_path_resolve(outside, StartupOpenPathSource::Activation, &ctx);
+        assert!(!app.archive_convert_dialog_visible());
+        assert_eq!(
+            app.start_startup_open_path_resolve(outside, StartupOpenPathSource::Activation, &ctx),
+            crate::app::startup_ops::StartupOpenAdmission::Admitted
+        );
         tx.send(
             crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ConvertDone(Ok((
                 crate::archive_converter::ArchiveImageSummary {
@@ -19105,6 +19204,69 @@ mod startup_open_path_resolve_tests {
         assert!(app.bookmark_view_state.is_some());
         // Mutation: change the defer predicate to false. Activation immediately drops both
         // owners, so the send or the pre-refusal alive assertions fail.
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn section1078_visible_ask_scan_defers_snapshot_activation_and_keeps_bookmark_owner() {
+        let mut app = setup_app();
+        app.settings.detached_viewer_open_images_in_window = false;
+        app.settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
+        let source = app.tmp.path().join("visible-ask-book.7z");
+        let outside = app.tmp.path().join("visible-ask-outside");
+        std::fs::write(&source, b"7z").unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        activate_single_archive_snapshot(&mut app, &source);
+        let request_id = crate::bookmark_browser::BookmarkOpenRequestId(713);
+        let owner = arm_archive_bookmark(
+            &mut app,
+            request_id,
+            source.clone(),
+            std::time::Instant::now(),
+        );
+        let (_tx, cancel) = install_main_bookmark_archive_transition(
+            &mut app,
+            source.clone(),
+            ArchiveFormat::SevenZ,
+            owner,
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
+        );
+        let before = (
+            app.current_folder.clone(),
+            app.items.clone(),
+            app.items_generation,
+        );
+        let ctx = egui::Context::default();
+        assert!(app.archive_convert_dialog_visible());
+        assert_eq!(
+            app.start_startup_open_path_resolve(
+                outside.clone(),
+                StartupOpenPathSource::Activation,
+                &ctx
+            ),
+            crate::app::startup_ops::StartupOpenAdmission::Requeued
+        );
+        assert!(app.startup_open_path_resolve_pending.is_none());
+        assert_eq!(
+            (
+                app.current_folder.clone(),
+                app.items.clone(),
+                app.items_generation
+            ),
+            before
+        );
+        assert_eq!(app.archive_convert.as_ref().unwrap().src_path, source);
+        assert!(app.archive_convert_dialog_visible());
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert_eq!(
+            app.bookmark_open_pending.as_deref().unwrap().request_id(),
+            request_id
+        );
+        assert_eq!(
+            app.activation_open_path_rx.try_recv().unwrap().path,
+            outside
+        );
     }
 
     #[test]
@@ -19290,6 +19452,10 @@ mod startup_open_path_resolve_tests {
         let mut app = setup_app();
         let source = app.tmp.path().join("escape-normal-scan.7z");
         let (tx, cancel) = install_normal_archive_scan_transition(&mut app, source);
+        // Restore the original visible Ask scan; the shared replacement fixture
+        // now uses invisible scanning, which deliberately has no dialog controls.
+        app.archive_convert.as_mut().unwrap().suppress_confirm = false;
+        assert!(app.archive_convert_dialog_visible());
         let ctx = egui::Context::default();
         ctx.run_pass(
             egui::RawInput {
@@ -19335,6 +19501,12 @@ mod startup_open_path_resolve_tests {
         let app = Rc::new(RefCell::new(setup_app()));
         let source = app.borrow().tmp.path().join("button-normal-scan.7z");
         let (tx, cancel) = install_normal_archive_scan_transition(&mut app.borrow_mut(), source);
+        app.borrow_mut()
+            .archive_convert
+            .as_mut()
+            .unwrap()
+            .suppress_confirm = false;
+        assert!(app.borrow().archive_convert_dialog_visible());
         let app_for_ui = Rc::clone(&app);
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(640.0, 360.0))
@@ -22719,8 +22891,8 @@ mod folder_pane_open_nav_tests {
         let (nav_tx, nav_rx) = mpsc::channel();
         let nav_cancel = Arc::new(AtomicBool::new(false));
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::clone(&nav_cancel),
-            rx: nav_rx,
+            owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&nav_cancel)),
+            rx: (nav_rx).into(),
             forward: true,
             mode: FolderNavMode::Grid,
         });
@@ -24527,6 +24699,7 @@ mod phase_c_folder_nav_history_tests {
         match app.archive_convert.as_ref().map(|state| &state.completion) {
             Some(
                 crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                    _,
                     id,
                 ),
             ) => *id,
@@ -25293,9 +25466,11 @@ mod phase_c_folder_nav_history_tests {
                 super::FsNavigationPurpose::Ordinary,
             ));
             // The production Ctrl+Down result/adoption route, with only the DFS worker elided.
+            let owner = app.capture_folder_nav_request_owner();
             app.apply_folder_nav_result(
                 ctx,
                 super::FolderNavResult {
+                    resolution: super::FolderNavResolution::Resolved(owner),
                     target: Some(super::FolderNavTarget {
                         route: super::FolderNavRoute::FullFeature(path.clone()),
                         smart_kind: None,
@@ -25798,7 +25973,7 @@ mod phase_c_folder_nav_history_tests {
             pending_direct_nav: None,
             allow_direct_read: false,
             completion:
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(crate::app::ViewerContextId::for_test(0),
                     request_id,
                 ),
             pending_sibling_output: None,
@@ -25873,7 +26048,9 @@ mod phase_c_folder_nav_history_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -25917,7 +26094,9 @@ mod phase_c_folder_nav_history_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -25960,7 +26139,9 @@ mod phase_c_folder_nav_history_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -37707,10 +37888,38 @@ fn begin_detached_bookmark_media_test(
     (media_dir, target, other)
 }
 
+// A refused new operation must not prepare navigation state in the requesting context.
+#[cfg(windows)]
+fn assert_archive_modal_rejection_has_no_navigation_effects(app: &App) {
+    assert!(app.fs_nav_locked_gen.is_none());
+    assert!(app.fs_holdover_tex.is_none());
+    assert!(app.fs_nav_after_pdf_enumerate.is_none());
+    assert!(app.conversion_deferred_fullscreen_reopen().is_none());
+    assert!(!app.pending_auto_fs_open);
+    assert!(!app.slideshow_playing);
+}
+
 #[cfg(windows)]
 #[test]
 fn section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner() {
+    // 統括の判断 2026-12-15: only the invisible conversion scan permits replacement.
+    // CLAUDE.md's long-modal rule and archive-auto-cache-1078-plan.md §4.2 Q5
+    // exclude new opens/navigation/history/window switches, including sibling windows.
+    section1419_bookmark_click_archive_owner_cases(false);
+}
+
+#[cfg(windows)]
+#[test]
+fn section1078_visible_archive_conversion_refuses_bookmark_click_and_preserves_owner() {
+    section1419_bookmark_click_archive_owner_cases(true);
+}
+
+#[cfg(windows)]
+fn section1419_bookmark_click_archive_owner_cases(visible_conversion: bool) {
     for conversion in [false, true] {
+        if visible_conversion && !conversion {
+            continue;
+        }
         for classified in [false, true] {
             let mut app = phase_c_support::setup_app();
             app.active_quick_folder_slot = None;
@@ -37753,15 +37962,15 @@ fn section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner(
                 let (tx, rx) = mpsc::channel();
                 conversion_tx = Some(tx);
                 app.archive_convert = Some(Box::new(crate::ui_dialogs::archive_convert::ArchiveConvertState {
-                src_path: source, input_seq: 0, format: ArchiveFormat::Rar,
+                src_path: source.clone(), input_seq: 0, format: ArchiveFormat::Rar,
                 password: None, password_input: String::new(),
                 phase: crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
                 cancel: conversion_cancel.clone(), rx, pending_nav: None, pending_direct_nav: None,
                 allow_direct_read: false,
-                completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(owner),
+                completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(context, owner),
                 pending_sibling_output: None, restore_intent: StartupListIntent::ExplicitList,
                 auto_fullscreen: false, deferred_fullscreen: None,
-                suppress_confirm: false, suppress_confirm_next_time: false,
+                suppress_confirm: !visible_conversion, suppress_confirm_next_time: false,
             }));
             }
             let b = app
@@ -37802,6 +38011,87 @@ fn section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner(
                 missing: false,
             };
             app.settings.detached_viewer_open_images_in_window = false;
+            if visible_conversion {
+                assert!(app.archive_convert_dialog_visible());
+                app.with_window_context_for_test(context, |old| {
+                    old.fs_nav_locked_gen = Some(old.items_generation);
+                });
+                let sibling = app.build_window_context_for_test(10786, |other| {
+                    other.items_generation = 10786;
+                    other.fs_nav_locked_gen = Some(10786);
+                    other.slideshow_playing = true;
+                });
+                let main_before = (
+                    app.current_folder.clone(),
+                    app.address.clone(),
+                    app.items_generation,
+                );
+                let request_before = app.bookmark_open_request_seq;
+                let window_before = app.detached_window_state(window_id);
+                assert_archive_modal_rejection_has_no_navigation_effects(&app);
+                let rejecting_context = app.projected_viewer_context_id().serial();
+                let lock_capture = crate::perf::close_nav::TestCapture::begin(None);
+                app.open_bookmark_browser_row(&ctx, &row);
+                assert!(lock_capture.events().contains(
+                    &crate::perf::close_nav::TestEvent::ModalRefused {
+                        entry: "bookmark_row",
+                        reason: "archive_convert",
+                        context: rejecting_context,
+                    }
+                ));
+                assert!(
+                    !lock_capture.events().iter().any(|event| matches!(
+                        event,
+                        crate::perf::close_nav::TestEvent::Acquired(_)
+                    ))
+                );
+                assert_archive_modal_rejection_has_no_navigation_effects(&app);
+                assert_eq!(
+                    (
+                        app.current_folder.clone(),
+                        app.address.clone(),
+                        app.items_generation
+                    ),
+                    main_before
+                );
+                assert_eq!(app.bookmark_open_request_seq, request_before);
+                assert_eq!(app.active_viewer_context_id(), Some(context));
+                assert_eq!(app.active_detached_window_id(), Some(window_id));
+                assert_eq!(app.detached_window_state(window_id), window_before);
+                let state = app
+                    .archive_convert
+                    .as_ref()
+                    .expect("visible A remains owned");
+                assert_eq!(state.src_path, source);
+                assert!(Arc::ptr_eq(&state.cancel, &conversion_cancel));
+                assert!(!conversion_cancel.load(Ordering::Relaxed));
+                assert!(matches!(&state.completion,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(id, owner)
+                        if *id == context && owner.request_id.0 == 1));
+                app.with_window_context_for_test(context, |old| {
+                    assert!(old.bookmark_open_pending.is_some());
+                    assert_eq!(old.fs_nav_locked_gen, Some(old.items_generation));
+                });
+                app.with_window_context_for_test(sibling, |other| {
+                    assert_eq!(other.items_generation, 10786);
+                    assert_eq!(other.fs_nav_locked_gen, Some(10786));
+                    assert!(other.slideshow_playing);
+                });
+                conversion_tx
+                    .unwrap()
+                    .send(
+                        crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Ok(
+                            crate::ui_dialogs::archive_convert::ArchiveScanOutcome::Rejected {
+                                message: "A still owns its receiver".into(),
+                            },
+                        )),
+                    )
+                    .unwrap();
+                continue;
+            }
+            if conversion {
+                assert!(!app.archive_convert_dialog_visible());
+            }
             app.open_bookmark_browser_row(&ctx, &row);
             assert!(cancel.load(Ordering::Relaxed));
             assert_eq!(
@@ -55366,7 +55656,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55410,7 +55702,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55446,7 +55740,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: true,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55510,7 +55806,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55578,7 +55876,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -77830,7 +78130,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             pending_nav,
             pending_direct_nav,
             allow_direct_read: format == ArchiveFormat::Rar,
-            completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(
+            completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(app.locate_window_context(window_id).unwrap().0,
                 owner.clone(),
             ),
             pending_sibling_output: None,
@@ -78005,7 +78305,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .expect("candidate must retain main-owned probe state");
         assert!(matches!(
             &state.completion,
-            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(owner)
+            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(_, owner)
                 if owner.source_path == source
         ));
         assert_eq!(
@@ -78459,13 +78759,109 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
+    fn section1078_visible_detached_grid_archive_refuses_normal_navigation_and_preserves_owner() {
+        // 統括の判断 2026-12-15: CLAUDE.md's long-modal rule and
+        // archive-auto-cache-1078-plan.md §4.2 Q5 reject opens/navigation/history/
+        // window switches while the dialog is visible, including sibling windows.
+        let mut app = setup_app();
+        let source = app.tmp.path().join("visible-owner.7z");
+        std::fs::write(&source, b"source").unwrap();
+        let (main_folder, items_generation) =
+            install_convertible_archive_main_grid(&mut app, source.clone(), ArchiveFormat::SevenZ);
+        let (owner, tx, cancel) = install_detached_grid_archive_completion(
+            &mut app,
+            source.clone(),
+            ArchiveFormat::SevenZ,
+            None,
+            None,
+        );
+        let owner_context = app.active_viewer_context_id().unwrap();
+        let owner_window = app.active_detached_window_id().unwrap();
+        let window_before = app.detached_window_state(owner_window);
+        app.with_window_context_for_test(owner_context, |old| {
+            old.fs_nav_locked_gen = Some(old.items_generation);
+        });
+        let sibling = app.build_window_context_for_test(10787, |other| {
+            other.items_generation = 10787;
+            other.fs_nav_locked_gen = Some(10787);
+            other.slideshow_playing = true;
+        });
+        let request_before = app.detached_grid_archive_open_request_seq;
+        let destination = app.tmp.path().join("refused-normal-destination");
+        std::fs::create_dir_all(&destination).unwrap();
+        assert!(app.archive_convert_dialog_visible());
+        crate::app::tests::assert_archive_modal_rejection_has_no_navigation_effects(&app);
+        let rejecting_context = app.projected_viewer_context_id().serial();
+        let capture = crate::perf::close_nav::TestCapture::begin(None);
+
+        let append_revision = app.book_append_undo_revision;
+        app.load_folder_and_finish_for_test(destination);
+        assert_eq!(app.book_append_undo_revision, append_revision);
+
+        assert!(
+            capture
+                .events()
+                .contains(&crate::perf::close_nav::TestEvent::ModalRefused {
+                    entry: "load_folder",
+                    reason: "archive_convert",
+                    context: rejecting_context,
+                })
+        );
+        assert!(
+            !capture
+                .events()
+                .iter()
+                .any(|event| matches!(event, crate::perf::close_nav::TestEvent::Acquired(_))),
+            "refusal must precede synchronous acquisition: {:?}",
+            capture.events()
+        );
+        crate::app::tests::assert_archive_modal_rejection_has_no_navigation_effects(&app);
+        assert_convertible_archive_main_grid_unchanged(
+            &app,
+            &main_folder,
+            &source,
+            items_generation,
+        );
+        assert_eq!(app.detached_grid_archive_open_request_seq, request_before);
+        assert_eq!(app.active_viewer_context_id(), Some(owner_context));
+        assert_eq!(app.active_detached_window_id(), Some(owner_window));
+        assert_eq!(app.detached_window_state(owner_window), window_before);
+        assert!(app.detached_grid_archive_open_owner_is_current(&owner));
+        let state = app
+            .archive_convert
+            .as_ref()
+            .expect("visible A keeps its receiver");
+        assert_eq!(state.src_path, source);
+        assert!(Arc::ptr_eq(&state.cancel, &cancel));
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(matches!(&state.completion,
+            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(id, current)
+                if *id == owner_context && current.request_id == owner.request_id));
+        app.with_window_context_for_test(owner_context, |old| {
+            assert_eq!(old.fs_nav_locked_gen, Some(old.items_generation));
+        });
+        app.with_window_context_for_test(sibling, |other| {
+            assert_eq!(other.items_generation, 10787);
+            assert_eq!(other.fs_nav_locked_gen, Some(10787));
+            assert!(other.slideshow_playing);
+        });
+        tx.send(
+            crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Err(
+                crate::archive_converter::ConvertError::Cancelled,
+            )),
+        )
+        .expect("A's accepted continuation remains deliverable after refusal");
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn normal_navigation_explicitly_cancels_stale_detached_grid_archive_request() {
         let mut app = setup_app();
         let source = app.tmp.path().join("stale.7z");
         std::fs::write(&source, b"source").unwrap();
         let (_main_folder, _items_generation) =
             install_convertible_archive_main_grid(&mut app, source.clone(), ArchiveFormat::SevenZ);
-        let (owner, _tx, cancel) = install_detached_grid_archive_completion(
+        let (owner, tx, cancel) = install_detached_grid_archive_completion(
             &mut app,
             source,
             ArchiveFormat::SevenZ,
@@ -78475,10 +78871,24 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let destination = app.tmp.path().join("normal-destination");
         std::fs::create_dir_all(&destination).unwrap();
 
+        // 統括の判断 2026-12-15: preserve replacement during hidden Scanning;
+        // visible Scanning is covered separately under CLAUDE.md's long-modal
+        // rule and archive-auto-cache-1078-plan.md §4.2 Q5 (including siblings).
+        app.archive_convert.as_mut().unwrap().suppress_confirm = true;
+        assert!(!app.archive_convert_dialog_visible());
         app.load_folder_and_finish_for_test(destination.clone());
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.archive_convert.is_none());
+        assert!(
+            tx.send(
+                crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Err(
+                    crate::archive_converter::ConvertError::Cancelled,
+                ))
+            )
+            .is_err(),
+            "late A completion cannot revive the replaced request"
+        );
         assert!(!app.detached_grid_archive_open_owner_is_current(&owner));
         assert_eq!(app.current_folder, Some(destination));
         run_active_detached_frame_for_test(&mut app, &egui::Context::default());
@@ -80227,11 +80637,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     #[cfg(windows)]
     fn detached_folder_pending_requests_are_cancelled_on_pause_and_drop() {
-        fn nav_pending(cancel: Arc<AtomicBool>) -> FolderNavPending {
+        fn nav_pending(app: &App, cancel: Arc<AtomicBool>) -> FolderNavPending {
             let (_tx, rx) = mpsc::channel::<FolderNavThreadResult>();
             FolderNavPending {
-                cancel,
-                rx,
+                owner: app.capture_folder_nav_request_owner_with_cancel(cancel),
+                rx: rx.into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             }
@@ -80255,7 +80665,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let pause_scan_cancel = Arc::new(AtomicBool::new(false));
         let mut paused = setup_app();
         paused.navigation_scope = ViewerNavigationScope::DetachedPhysical;
-        paused.folder_nav_pending = Some(nav_pending(Arc::clone(&pause_nav_cancel)));
+        paused.folder_nav_pending = Some(nav_pending(&paused, Arc::clone(&pause_nav_cancel)));
         paused.folder_pane_open_pending =
             Some(Box::new(scan_pending(Arc::clone(&pause_scan_cancel))));
         paused.pending_folder_nav_steps = 3;
@@ -80274,7 +80684,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let drop_scan_cancel = Arc::new(AtomicBool::new(false));
         paused.build_active_context_for_test(None, DetachedSource::Image, |context| {
             context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
-            context.folder_nav_pending = Some(nav_pending(Arc::clone(&drop_nav_cancel)));
+            context.folder_nav_pending = Some(nav_pending(context, Arc::clone(&drop_nav_cancel)));
             context.folder_pane_open_pending =
                 Some(Box::new(scan_pending(Arc::clone(&drop_scan_cancel))));
         });
@@ -80297,8 +80707,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let main_cancel = Arc::new(AtomicBool::new(false));
         let (_main_tx, main_rx) = mpsc::channel::<FolderNavThreadResult>();
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::clone(&main_cancel),
-            rx: main_rx,
+            owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&main_cancel)),
+            rx: (main_rx).into(),
             forward: false,
             mode: FolderNavMode::Grid,
         });
@@ -80319,8 +80729,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             context.visible_indices = vec![0];
             context.fullscreen_idx = Some(0);
             context.folder_nav_pending = Some(FolderNavPending {
-                cancel: Arc::clone(&detached_cancel),
-                rx: detached_rx,
+                owner: context
+                    .capture_folder_nav_request_owner_with_cancel(Arc::clone(&detached_cancel)),
+                rx: (detached_rx).into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             });
@@ -81088,8 +81499,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             context.visible_indices = vec![0];
             context.fullscreen_idx = Some(0);
             context.folder_nav_pending = Some(FolderNavPending {
-                cancel,
-                rx: result_rx,
+                owner: context.capture_folder_nav_request_owner_with_cancel(cancel),
+                rx: (result_rx).into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             });
@@ -82318,7 +82729,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 pending_direct_nav: direct.then(|| target.clone()),
                 allow_direct_read: direct,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(crate::app::ViewerContextId::for_test(0)),
                 pending_sibling_output: None,
                 auto_fullscreen: true,
                 deferred_fullscreen: None,
@@ -94554,8 +94965,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let nav_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (_nav_tx, nav_rx) = std::sync::mpsc::channel::<FolderNavThreadResult>();
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: std::sync::Arc::clone(&nav_cancel),
-            rx: nav_rx,
+            owner: app
+                .capture_folder_nav_request_owner_with_cancel(std::sync::Arc::clone(&nav_cancel)),
+            rx: (nav_rx).into(),
             forward: true,
             mode: FolderNavMode::Fullscreen,
         });
@@ -101937,7 +102349,10 @@ mod smart_folder_transition_tests {
         let ctx = egui::Context::default();
         app.open_smart_folder_staged(id, false);
         wait_for_smart_folder_idle(&mut app, &ctx, id);
-        let make_result = |state| super::FolderNavResult {
+        let make_result = |app: &App, state| super::FolderNavResult {
+            resolution: super::FolderNavResolution::Resolved(
+                app.capture_folder_nav_request_owner(),
+            ),
             target: Some(super::FolderNavTarget {
                 route: super::FolderNavRoute::FullFeature(second.clone()),
                 smart_kind: Some(super::smart_folder::SmartChildKind::Pdf),
@@ -101958,13 +102373,15 @@ mod smart_folder_transition_tests {
             .smart_folder_mut()
             .unwrap()
             .refresh_navigation_entries(reversed);
-        app.apply_folder_nav_result(&ctx, make_result(captured));
+        let result = make_result(&app, captured);
+        app.apply_folder_nav_result(&ctx, result);
         assert!(app.smart_folder_transition.is_none());
         assert!(app.items_are_smart_folder_view);
 
         let captured = app.top_level_grid_view.smart_folder().unwrap().clone();
         app.remove_paths_from_smart_folder_snapshots(std::slice::from_ref(&second));
-        app.apply_folder_nav_result(&ctx, make_result(captured));
+        let result = make_result(&app, captured);
+        app.apply_folder_nav_result(&ctx, result);
         assert!(
             app.smart_folder_transition.is_none(),
             "a deleted row must not be staged while the visible order is still resident"
@@ -102981,6 +103398,7 @@ mod smart_folder_transition_tests {
             source,
             with_deferred_fullscreen,
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                app.archive_convert_context_id(),
                 MainGridArchiveTransitionIntent {
                     source_path: source.to_path_buf(),
                     reading_history_return_from: None,
@@ -103079,6 +103497,7 @@ mod smart_folder_transition_tests {
             source,
             false,
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                app.archive_convert_context_id(),
                 request_id,
             ),
         );
@@ -103418,7 +103837,7 @@ mod smart_folder_transition_tests {
             MainHistoryOperation::SameLocation
         ));
         assert!(
-            matches!(app.archive_convert.as_ref().map(|state| &state.completion), Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id)) if *id == request.request_id)
+            matches!(app.archive_convert.as_ref().map(|state| &state.completion), Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id)) if *id == request.request_id)
         );
         let cancel = std::sync::Arc::clone(&app.archive_convert.as_ref().unwrap().cancel);
         assert_eq!(app.current_folder.as_ref(), Some(&logical_zip));
@@ -103493,7 +103912,7 @@ mod smart_folder_transition_tests {
         assert!(matches!(
             app.archive_convert.as_ref().map(|state| &state.completion),
             Some(
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(_,
                     intent
                 )
             ) if matches!(intent.smart_folder_owner, SmartGridArchiveOwner::Transition(_))
@@ -103624,6 +104043,104 @@ mod smart_folder_transition_tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn section1078_visible_same_source_smart_archive_refuses_new_open_and_preserves_owner() {
+        // 統括の判断 2026-12-15: CLAUDE.md's long-modal rule and §4.2 Q5
+        // reject new opens/navigation/history/window switches, including siblings.
+        // Cache availability must not turn a visible A into a replacement request.
+        let mut app = setup_app();
+        let (source, before) = install_convertible_archive_main_grid(&mut app);
+        let cached = app.tmp.path().join("visible-smart-archive-reopen.zip");
+        write_convert_completion_zip(&cached);
+        let ctx = egui::Context::default();
+        assert!(app.handle_gamepad_grid_accept(&ctx).is_none());
+        app.settle_open_path_classification_for_test();
+        assert!(app.archive_convert_dialog_visible());
+        let state = app.archive_convert.as_mut().unwrap();
+        state.cancel.store(true, Ordering::Relaxed);
+        state.cancel = Arc::new(AtomicBool::new(false));
+        let (original_sender, original_receiver) = mpsc::channel();
+        state.rx = original_receiver;
+        let old_owner = format!("{:?}", state.completion);
+        let cancel = Arc::clone(&state.cancel);
+        let owner_context = state.completion.context();
+        let input_seq = state.input_seq;
+        let old_request = app.smart_folder_transition_sequence;
+        let transition_before = app.smart_folder_transition.is_some();
+        let sibling = app.build_window_context_for_test(10788, |other| {
+            other.items_generation = 10788;
+            other.fs_nav_locked_gen = Some(10788);
+            other.slideshow_playing = true;
+        });
+        record_convertible_archive_cache(&mut app, &source, &cached);
+        // This is A's existing lock in the same context, not a lock for rejected B.
+        app.fs_nav_locked_gen = Some(app.items_generation);
+        let navigation_before = (
+            app.fs_nav_locked_gen,
+            app.fs_holdover_tex.is_some(),
+            app.fs_nav_after_pdf_enumerate.is_some(),
+            app.pending_auto_fs_open,
+            app.slideshow_playing,
+        );
+        let rejecting_context = app.projected_viewer_context_id().serial();
+        let capture = crate::perf::close_nav::TestCapture::begin(None);
+
+        assert!(app.handle_gamepad_grid_accept(&ctx).is_none());
+        app.settle_open_path_classification_for_test();
+
+        assert!(
+            capture
+                .events()
+                .contains(&crate::perf::close_nav::TestEvent::ModalRefused {
+                    entry: "gamepad_grid_accept",
+                    reason: "archive_convert",
+                    context: rejecting_context,
+                })
+        );
+        assert!(
+            !capture
+                .events()
+                .iter()
+                .any(|event| matches!(event, crate::perf::close_nav::TestEvent::Acquired(_)))
+        );
+        assert_eq!(
+            (
+                app.fs_nav_locked_gen,
+                app.fs_holdover_tex.is_some(),
+                app.fs_nav_after_pdf_enumerate.is_some(),
+                app.pending_auto_fs_open,
+                app.slideshow_playing
+            ),
+            navigation_before
+        );
+        assert_eq!(convertible_archive_main_state(&app), before);
+        assert_eq!(app.smart_folder_transition_sequence, old_request);
+        assert_eq!(app.smart_folder_transition.is_some(), transition_before);
+        let state = app
+            .archive_convert
+            .as_ref()
+            .expect("visible A is not replaced by cache hit B");
+        assert_eq!(state.src_path, source);
+        assert_eq!(format!("{:?}", state.completion), old_owner);
+        assert_eq!(state.completion.context(), owner_context);
+        assert_eq!(state.input_seq, input_seq);
+        assert!(Arc::ptr_eq(&state.cancel, &cancel));
+        assert!(!cancel.load(Ordering::Relaxed));
+        app.with_window_context_for_test(sibling, |other| {
+            assert_eq!(other.items_generation, 10788);
+            assert_eq!(other.fs_nav_locked_gen, Some(10788));
+            assert!(other.slideshow_playing);
+        });
+        original_sender
+            .send(
+                crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Err(
+                    crate::archive_converter::ConvertError::Cancelled,
+                )),
+            )
+            .expect("refused B must preserve A's original receiver");
+    }
+
+    #[test]
     fn stale_same_source_archive_dialog_cannot_cancel_new_smart_zip_request() {
         let mut app = setup_app();
         let (source, before) = install_convertible_archive_main_grid(&mut app);
@@ -103634,16 +104151,39 @@ mod smart_folder_transition_tests {
         app.settle_open_path_classification_for_test();
         let old_owner = match &app.archive_convert.as_ref().unwrap().completion {
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                _,
                 intent,
             ) => super::OpenRequestOwner::MainGridArchive(intent.clone()),
             other => panic!("expected main archive conversion, got {other:?}"),
         };
+        // 統括の判断 2026-12-15: CLAUDE.md's long-modal rule and §4.2 Q5
+        // forbid a new open only while visible (also across sibling windows).
+        // Keep the original replacement/stale-owner assertions in hidden Scanning.
+        app.archive_convert.as_mut().unwrap().suppress_confirm = true;
+        assert!(!app.archive_convert_dialog_visible());
         let old_request = app.smart_folder_transition_sequence;
+        let state = app.archive_convert.as_mut().unwrap();
+        state.cancel.store(true, Ordering::Relaxed);
+        state.cancel = Arc::new(AtomicBool::new(false));
+        let original_cancel = Arc::clone(&state.cancel);
+        let (original_sender, original_receiver) = mpsc::channel();
+        state.rx = original_receiver;
         record_convertible_archive_cache(&mut app, &source, &cached);
 
         assert!(app.handle_gamepad_grid_accept(&ctx).is_none());
         app.settle_open_path_classification_for_test();
         assert!(app.archive_convert.is_none());
+        assert!(original_cancel.load(Ordering::Relaxed));
+        assert!(
+            original_sender
+                .send(
+                    crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Err(
+                        crate::archive_converter::ConvertError::Cancelled,
+                    )),
+                )
+                .is_err(),
+            "late A completion must lose its receiver after replacement"
+        );
         assert!(app.smart_folder_transition.is_some());
         assert!(app.smart_folder_transition_sequence > old_request);
         assert_eq!(convertible_archive_main_state(&app), before);
@@ -104429,7 +104969,7 @@ mod smart_folder_transition_tests {
         assert!(matches!(
             app.archive_convert.as_ref().map(|state| &state.completion),
             Some(
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(_,
                     intent
                 )
             ) if intent.collection_grid_owner.is_some()
@@ -104652,7 +105192,7 @@ mod smart_folder_transition_tests {
         assert_eq!(app.current_folder, source_folder);
         assert!(matches!(
             app.archive_convert.as_ref().map(|state| &state.completion),
-            Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id))
+            Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id))
                 if *id == request_id
         ));
 
@@ -119245,8 +119785,8 @@ mod ring_saved_group_fullscreen_tests {
                 assert!(app.is_snapshot_active());
             } else {
                 app.folder_nav_pending = Some(FolderNavPending {
-                    cancel: Arc::clone(&cancel),
-                    rx,
+                    owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&cancel)),
+                    rx: rx.into(),
                     forward: true,
                     mode: FolderNavMode::Grid,
                 });

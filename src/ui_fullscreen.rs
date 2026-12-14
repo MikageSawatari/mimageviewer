@@ -47523,7 +47523,7 @@ impl App {
     /// フォルダ末尾に到達したら `slideshow_end_action` 設定に従って
     /// ループ / 次フォルダ / 停止する。
     pub(crate) fn advance_slideshow(&mut self, ctx: &egui::Context, cur: usize) {
-        if self.viewer_mutation_modal_active() || self.has_book_slideshow_continuation() {
+        if self.document_open_modal_admission_blocked() || self.has_book_slideshow_continuation() {
             return;
         }
         let image_indices = self.get_still_image_indices();
@@ -47618,6 +47618,12 @@ impl App {
     /// App 全体の popup 状態は変更しない。
     pub(crate) fn stop_projected_slideshow_playback(&mut self) -> bool {
         self.cancel_collection_slideshow_navigation_intent();
+        self.stop_projected_slideshow_for_presentation_close()
+    }
+
+    /// End presentation timing without cancelling an accepted collection open
+    /// that has already transferred to the archive-conversion owner.
+    pub(crate) fn stop_projected_slideshow_for_presentation_close(&mut self) -> bool {
         let was_playing = self.slideshow_playing;
         self.discard_depth_slideshow_prefetch();
         self.slideshow_playing = false;
@@ -47721,8 +47727,14 @@ impl App {
     pub(crate) fn continue_book_zip_dfs_after_hidden(
         &mut self,
         ctx: &egui::Context,
-        continuation: crate::app::book_composition_permission::BookDfsContinuation,
+        owner: crate::app::book_composition_permission::AcceptedBookDfsContinuation,
     ) {
+        use crate::app::book_composition_permission::BookDfsAdmission;
+        let continuation = owner.continuation();
+        let admission = BookDfsAdmission::Accepted(owner);
+        if !admission.allows(self) {
+            return;
+        }
         // The rejected level has no display target that can retire its folder sequence.
         // Finish that owner before entering the existing DFS/boundary routes again.
         self.finish_fs_navigation_sequence(crate::app::FsNavigationSequenceFinish::Superseded);
@@ -47731,10 +47743,12 @@ impl App {
             crate::app::book_composition_permission::BookDfsContinuation::Navigation {
                 forward,
             } => {
-                self.handle_fullscreen_ctrl_nav_context(ctx, idx, forward, false);
+                self.handle_fullscreen_ctrl_nav_context_with_admission(
+                    ctx, idx, forward, false, &admission,
+                );
             }
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow => {
-                if !self.try_start_slideshow_next_folder(ctx, idx) {
+                if !self.try_start_slideshow_next_folder_with_admission(ctx, idx, &admission) {
                     self.discard_depth_slideshow_prefetch();
                     self.slideshow_playing = false;
                     self.slideshow_anchor_idx = None;
@@ -47745,13 +47759,39 @@ impl App {
         }
     }
 
-    fn try_start_slideshow_next_folder(&mut self, ctx: &egui::Context, fs_idx: usize) -> bool {
+    pub(crate) fn try_start_slideshow_next_folder(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+    ) -> bool {
+        self.try_start_slideshow_next_folder_with_admission(
+            ctx,
+            fs_idx,
+            &crate::app::book_composition_permission::BookDfsAdmission::NewRequest,
+        )
+    }
+
+    fn try_start_slideshow_next_folder_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        admission: &crate::app::book_composition_permission::BookDfsAdmission,
+    ) -> bool {
+        // Refusal is handled, never a request to loop the old book or start an outer DFS.
+        if !admission.allows(self) {
+            return true;
+        }
         if self.fs_nav_is_locked() {
             // 既に nav 進行中: 二重発火しない (が、ループフォールバックもしない)。
             return true;
         }
         // ★固定 中は snapshot 内の次 playable image-like entry に遷移して slideshow 継続 (= §4.6)。
         if self.is_snapshot_active() {
+            // Leaving the accepted archive DFS for another pinned entry is a new
+            // Snapshot request. Admit it before acquiring any new holdover.
+            if self.document_open_modal_admission_blocked() {
+                return true;
+            }
             self.capture_fs_nav_holdover(fs_idx);
             return self.snapshot_advance_for_slideshow(ctx, /*forward=*/ true);
         }
@@ -47773,13 +47813,15 @@ impl App {
         // 抜け、次の実フォルダへ進む。holdover / 端での lock 残留対策は
         // zip_nav_dfs_fullscreen 側に集約されている。
         if self.zip_nav.is_some() {
-            if self.zip_nav_dfs_fullscreen(None, fs_idx, true) {
+            if self.zip_nav_dfs_fullscreen_with_admission(None, fs_idx, true, admission) {
                 // Qualification may still be pending. Its completion owns the timer.
                 return true;
             }
             // ツリーの端 (これ以上先の本がない): fall through して ZIP を抜けて次フォルダへ。
         }
-        if self.start_collection_outer_fullscreen_navigation(ctx, fs_idx, true, true, false) {
+        if self.start_collection_outer_fullscreen_navigation_with_admission(
+            ctx, fs_idx, true, true, false, admission,
+        ) {
             self.discard_depth_slideshow_prefetch();
             self.slideshow_playing = false;
             self.slideshow_anchor_idx = None;
@@ -47799,7 +47841,12 @@ impl App {
         self.continuous_reading_scroll_transition = None;
         self.slideshow_scroll_range_cache = None;
         self.capture_fs_nav_holdover(fs_idx);
-        self.start_folder_nav(folder, true, crate::app::FolderNavMode::SlideshowNext);
+        self.start_folder_nav_with_admission(
+            folder,
+            true,
+            crate::app::FolderNavMode::SlideshowNext,
+            admission,
+        );
         true
     }
 
@@ -48705,6 +48752,10 @@ impl App {
         operation: Option<ViewerOperationId>,
         position: crate::app::BookOpenPosition,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("fullscreen_list_order_navigation");
+            return;
+        }
         if self.viewer_mutation_modal_active() {
             return;
         }
@@ -48855,11 +48906,46 @@ impl App {
         forward: bool,
         native_toast: bool,
     ) {
+        self.handle_fullscreen_ctrl_nav_context_with_admission(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            &crate::app::book_composition_permission::BookDfsAdmission::NewRequest,
+        );
+    }
+
+    fn handle_fullscreen_ctrl_nav_context_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        native_toast: bool,
+        admission: &crate::app::book_composition_permission::BookDfsAdmission,
+    ) {
+        if !admission.allows(self)
+            || (self.is_snapshot_active() && self.document_open_modal_admission_blocked())
+        {
+            if matches!(
+                admission,
+                crate::app::book_composition_permission::BookDfsAdmission::NewRequest
+            ) && self.document_open_modal_admission_blocked()
+            {
+                self.record_document_open_modal_refusal("fullscreen_ctrl_navigation");
+            }
+            // A pinned target needs its own new Snapshot admission, including
+            // when a previous archive DFS has just completed a Hidden level.
+            return;
+        }
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }
         // Compatible list-origin presses belong to the existing request, even before adoption.
-        if self.accumulate_list_origin_fullscreen_navigation(forward, false) {
+        if matches!(
+            admission,
+            crate::app::book_composition_permission::BookDfsAdmission::NewRequest
+        ) && self.accumulate_list_origin_fullscreen_navigation(forward, false)
+        {
             return;
         }
         if self.fs_navigation_sequence_blocks_new_target() {
@@ -48872,7 +48958,7 @@ impl App {
                 // generation. Keep the existing holdover handle, but do not let readiness of
                 // the intermediate page release it before this DFS result is applied.
                 self.fs_nav_locked_gen = Some(self.items_generation);
-                self.start_folder_nav(current, forward, mode);
+                self.start_folder_nav_with_admission(current, forward, mode, admission);
             }
             return;
         }
@@ -48896,17 +48982,18 @@ impl App {
         let detached_collection_origin = self.has_detached_collection_navigation_origin();
         if detached_collection_origin
             && self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen(Some(ctx), fs_idx, forward)
+            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
         {
             return;
         }
         if detached_collection_origin
-            && self.start_list_origin_fullscreen_navigation(
+            && self.start_list_origin_fullscreen_navigation_with_admission(
                 ctx,
                 fs_idx,
                 forward,
                 native_toast,
                 false,
+                admission,
             )
         {
             return;
@@ -48918,7 +49005,12 @@ impl App {
             // owned by the mounted ViewerContextBundle and follows filesystem DFS.
             if let Some(cur) = self.effective_folder() {
                 self.capture_fs_nav_holdover(fs_idx);
-                self.start_folder_nav(cur, forward, crate::app::FolderNavMode::Fullscreen);
+                self.start_folder_nav_with_admission(
+                    cur,
+                    forward,
+                    crate::app::FolderNavMode::Fullscreen,
+                    admission,
+                );
             }
             return;
         }
@@ -48927,12 +49019,13 @@ impl App {
         if matches!(
             self.navigation_scope,
             crate::app::ViewerNavigationScope::CollectionRoot
-        ) && self.start_list_origin_fullscreen_navigation(
+        ) && self.start_list_origin_fullscreen_navigation_with_admission(
             ctx,
             fs_idx,
             forward,
             native_toast,
             false,
+            admission,
         ) {
             return;
         }
@@ -48987,13 +49080,14 @@ impl App {
                 return;
             };
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav(
+            self.start_folder_nav_with_admission(
                 current,
                 forward,
                 crate::app::FolderNavMode::Favsearch {
                     root,
                     fullscreen: true,
                 },
+                admission,
             );
             return;
         }
@@ -49023,11 +49117,20 @@ impl App {
         // 返り nav は不変なので、下の current_folder 分岐に落ちて ZIP を抜けて実フォルダ
         // DFS へ続く (グリッド側 zip_nav_handle_ctrl_updown と対称)。
         // holdover は移動確定後に zip_nav_dfs_fullscreen 内で取る (端で lock が残るのを防ぐ)。
-        if self.zip_nav.is_some() && self.zip_nav_dfs_fullscreen(Some(ctx), fs_idx, forward) {
+        if self.zip_nav.is_some()
+            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
+        {
             return;
         }
 
-        if self.start_list_origin_fullscreen_navigation(ctx, fs_idx, forward, native_toast, false) {
+        if self.start_list_origin_fullscreen_navigation_with_admission(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            false,
+            admission,
+        ) {
             return;
         }
 
@@ -49036,7 +49139,12 @@ impl App {
         // ZIP ツリーの端から抜けたとき archive_cache ディレクトリを探索してしまう)。
         if let Some(cur) = self.effective_folder() {
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav(cur, forward, crate::app::FolderNavMode::Fullscreen);
+            self.start_folder_nav_with_admission(
+                cur,
+                forward,
+                crate::app::FolderNavMode::Fullscreen,
+                admission,
+            );
         }
     }
 
@@ -49064,6 +49172,10 @@ impl App {
         native_toast: bool,
         position: crate::app::BookOpenPosition,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("fullscreen_sibling_navigation");
+            return;
+        }
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }
@@ -50279,7 +50391,7 @@ impl App {
             && (!self.fs_exclusive_view.is_depth()
                 || slideshow_timer_pass.visible_viewer().is_some())
             && self.page_overview.session().is_none()
-            && !self.viewer_mutation_modal_active()
+            && !self.document_open_modal_admission_blocked()
             && !close_fs
             && !self.fs_nav_is_locked()
             && !self.top_level_grid_view.collection_navigation_pending()
@@ -51522,7 +51634,9 @@ impl App {
         fs_idx: usize,
         now: std::time::Instant,
     ) -> bool {
-        if self.viewer_mutation_modal_active() || !self.continuous_reading_active_for_idx(fs_idx) {
+        if self.document_open_modal_admission_blocked()
+            || !self.continuous_reading_active_for_idx(fs_idx)
+        {
             return false;
         }
         let cached_range = self
@@ -56594,7 +56708,12 @@ impl App {
                 Some(fraction),
             ));
         }
-        if let Some((_, repaint)) = progress {
+        // Keep the ring and its deadline while a document modal owns new navigation.
+        // Releasing the modal wakes the viewer again; an expired timer must not
+        // keep waking the modal's sibling viewport meanwhile.
+        if let Some((_, repaint)) = progress
+            && !self.document_open_modal_admission_blocked()
+        {
             ctx.request_repaint_after(repaint);
         }
     }
@@ -112620,5 +112739,176 @@ mod section1463_pointer_close_tests {
             },
         );
         output.drop_without_applying_deltas();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod archive_modal_timer_1078_tests {
+    use super::*;
+    use crate::ui_dialogs::archive_convert::{
+        ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase,
+        ArchiveConvertProgressShared, ArchiveConvertState,
+    };
+    use std::sync::{atomic::AtomicBool, mpsc};
+    use std::time::{Duration, Instant};
+
+    fn visible_sibling_archive(app: &mut App) -> mpsc::Sender<ArchiveConvertMsg> {
+        let sibling = app.build_window_context_for_test(22078, |owner| {
+            owner.navigation_scope = crate::app::ViewerNavigationScope::DetachedPhysical;
+        });
+        let (tx, rx) = mpsc::channel();
+        app.archive_convert = Some(Box::new(ArchiveConvertState {
+            src_path: PathBuf::from("C:/timer-owner.rar"),
+            input_seq: 0,
+            format: crate::archive_converter::ArchiveFormat::Rar,
+            password: None,
+            password_input: String::new(),
+            phase: ArchiveConvertPhase::Converting {
+                progress: Arc::new(ArchiveConvertProgressShared::new()),
+            },
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+            pending_nav: None,
+            pending_direct_nav: None,
+            allow_direct_read: false,
+            completion: ArchiveConvertCompletionPolicy::Navigation(sibling),
+            restore_intent: crate::app::StartupListIntent::ExplicitList,
+            pending_sibling_output: None,
+            auto_fullscreen: false,
+            deferred_fullscreen: None,
+            suppress_confirm: true,
+            suppress_confirm_next_time: false,
+        }));
+        tx
+    }
+
+    fn settle(ctx: &egui::Context) {
+        for _ in 0..3 {
+            ctx.run_pass(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn section1078_sibling_modal_keeps_progress_ring_without_zero_delay_repaint() {
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        let _tx = visible_sibling_archive(&mut app);
+        let deadline = Instant::now() - Duration::from_secs(1);
+        app.slideshow_playing = true;
+        app.slideshow_anchor_idx = Some(0);
+        app.slideshow_next_at = deadline;
+        settle(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.draw_slideshow_progress_indicator(ui, ui.max_rect(), None, &ctx);
+        });
+        let output = crate::test_ui::headless_paint_output(output);
+        assert!(
+            output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Circle(_) => true,
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .any(|shape| matches!(shape, egui::Shape::Circle(_))),
+                _ => false,
+            }),
+            "the existing progress ring stays visible"
+        );
+        assert!(output.viewport_output[&egui::ViewportId::ROOT].repaint_delay > Duration::ZERO);
+        output.drop_without_applying_deltas();
+        assert!(app.slideshow_playing);
+        assert_eq!(app.slideshow_next_at, deadline);
+    }
+
+    #[test]
+    fn section1078_sibling_modal_suspends_continuous_deadlines_until_terminal_service() {
+        for phase in ["waiting", "begin", "end", "animating", "reanchor"] {
+            let ctx = egui::Context::default();
+            let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+            let tx = visible_sibling_archive(&mut app);
+            app.edit_preview_repaint_ctx = Some(ctx.clone());
+            app.settings.page_turn_animation_enabled = false;
+            app.reading_flow = ReadingFlow::Vertical;
+            app.slideshow_playing = true;
+            app.slideshow_anchor_idx = Some(0);
+            let now = Instant::now();
+            app.slideshow_next_at = if phase == "waiting" {
+                now + Duration::from_secs(30)
+            } else {
+                now - Duration::from_secs(1)
+            };
+            app.slideshow_scroll_range_cache = Some((0, 0.0, 400.0));
+            app.fs_vertical_scroll = if phase == "end" { 400.0 } else { 20.0 };
+            app.continuous_reading_scroll_transition = match phase {
+                "animating" => Some(crate::app::ContinuousReadingScrollTransition::Animating {
+                    start_at: now - Duration::from_millis(10),
+                    end_at: now + Duration::from_secs(1),
+                    start_scroll: 20.0,
+                    target_scroll: 200.0,
+                    history_trigger: slideshow_history_trigger(),
+                }),
+                "reanchor" => Some(
+                    crate::app::ContinuousReadingScrollTransition::AwaitingReanchor {
+                        history_trigger: slideshow_history_trigger(),
+                    },
+                ),
+                _ => None,
+            };
+            assert!(app.continuous_reading_active_for_idx(0));
+            let deadline = app.slideshow_next_at;
+            let scroll = app.fs_vertical_scroll;
+            let range = app.slideshow_scroll_range_cache;
+            let transition = app.continuous_reading_scroll_transition;
+            settle(&ctx);
+            for _ in 0..3 {
+                let output = ctx.run_pass(Default::default(), |ctx| {
+                    assert!(
+                        !app.advance_continuous_slideshow_scroll(ctx, 0, now),
+                        "{phase}"
+                    );
+                });
+                assert!(
+                    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay > Duration::ZERO,
+                    "{phase}"
+                );
+                output.drop_without_applying_deltas();
+                assert_eq!(app.fullscreen_idx, Some(0), "{phase}");
+                assert_eq!(app.fs_vertical_scroll, scroll, "{phase}");
+                assert_eq!(app.slideshow_next_at, deadline, "{phase}");
+                assert_eq!(app.slideshow_scroll_range_cache, range, "{phase}");
+                assert_eq!(
+                    format!("{:?}", app.continuous_reading_scroll_transition),
+                    format!("{transition:?}"),
+                    "{phase}"
+                );
+                assert!(app.slideshow_playing, "{phase}");
+            }
+            tx.send(ArchiveConvertMsg::ConvertDone(Err(
+                crate::archive_converter::ConvertError::Cancelled,
+            )))
+            .unwrap();
+            app.service_archive_convert(&ctx);
+            assert!(app.archive_convert.is_none());
+            assert!(!app.document_open_modal_admission_blocked());
+            assert_eq!(app.slideshow_next_at, deadline);
+            if phase == "end" {
+                app.handle_fs_navigation(
+                    &ctx,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    FsPageNav::None,
+                    None,
+                    0,
+                );
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(1),
+                    "the retained deadline resumes through the normal timer"
+                );
+                assert!(app.slideshow_playing);
+            }
+        }
     }
 }

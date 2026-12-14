@@ -160,6 +160,10 @@ impl App {
                 ActionAdmission::Rejected,
             );
         };
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("zipdir_open");
+            return (ZipDirActivationOutcome::Refused, ActionAdmission::Rejected);
+        }
         let Some(nav) = self.zip_nav.as_ref() else {
             return (
                 ZipDirActivationOutcome::NotApplicable,

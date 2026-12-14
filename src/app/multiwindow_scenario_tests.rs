@@ -3061,6 +3061,23 @@ fn run_multiwindow_rar_tree_nav(
     cache_solid: bool,
     pending_main_conversion: bool,
 ) {
+    run_multiwindow_rar_tree_nav_with_main_conversion(
+        start_name,
+        forward,
+        expected_name,
+        cache_solid,
+        pending_main_conversion.then_some(false),
+    );
+}
+
+fn run_multiwindow_rar_tree_nav_with_main_conversion(
+    start_name: &str,
+    forward: bool,
+    expected_name: &str,
+    cache_solid: bool,
+    main_conversion_visible: Option<bool>,
+) {
+    let pending_main_conversion = main_conversion_visible.is_some();
     let mut app = setup_app_for_test();
     let mut driver = ScenarioDriver::new();
     crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
@@ -3216,14 +3233,14 @@ fn run_multiwindow_rar_tree_nav(
             )
         })
         .expect("main context remains mountable");
-    let _main_conversion_sender = if pending_main_conversion {
+    let main_conversion_sender = if pending_main_conversion {
         let (tx, rx) = mpsc::channel();
         app.archive_convert = Some(Box::new(
             crate::ui_dialogs::archive_convert::ArchiveConvertState {
                 restore_intent: crate::app::StartupListIntent::ExplicitList,
 
                 src_path: app.tmp.path().join("pending-main.7z"),
-                input_seq: 0,
+                input_seq: app.input_seq,
                 format: crate::archive_converter::ArchiveFormat::SevenZ,
                 password: None,
                 password_input: String::new(),
@@ -3234,12 +3251,14 @@ fn run_multiwindow_rar_tree_nav(
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        main_id,
+                    ),
                 pending_sibling_output: None,
 
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
-                suppress_confirm: false,
+                suppress_confirm: main_conversion_visible == Some(false),
                 suppress_confirm_next_time: false,
             },
         ));
@@ -3247,7 +3266,121 @@ fn run_multiwindow_rar_tree_nav(
     } else {
         None
     };
+    let main_conversion_identity = app.archive_convert.as_ref().map(|state| {
+        (
+            std::ptr::from_ref(state.as_ref()),
+            Arc::clone(&state.cancel),
+            state.input_seq,
+        )
+    });
     driver.focus(App::detached_image_window_viewport_id(window_id));
+    if main_conversion_visible == Some(true) {
+        // 統括判断 (2026-12-15): CLAUDE.md の長い処理のモーダルは兄弟窓にも及ぶ。
+        // §4.2 / Q5 の新規受付を検査し、非表示走査中の従来の DFS は別ケースで保つ。
+        let main_lock = app
+            .with_viewer_context(main_id, |main| {
+                main.fs_nav_locked_gen = Some(main.items_generation);
+                main.fs_nav_locked_gen
+            })
+            .expect("main A owns its navigation lock");
+        let capture = crate::perf::close_nav::TestCapture::begin(None);
+        app.with_active_viewer_context(|owner| {
+            assert!(owner.document_open_modal_admission_blocked());
+            assert!(owner.folder_nav_pending.is_none());
+            assert!(owner.fs_nav_locked_gen.is_none());
+            assert!(owner.fs_holdover_tex.is_none());
+            assert!(owner.fs_nav_after_pdf_enumerate.is_none());
+            assert!(owner.conversion_deferred_fullscreen_reopen().is_none());
+            assert!(!owner.pending_auto_fs_open);
+            assert!(
+                capture.events().is_empty(),
+                "modal queries must not log input refusals"
+            );
+            owner.slideshow_playing = false;
+            owner.slideshow_anchor_idx = None;
+            owner.slideshow_next_at =
+                std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let before = (
+                owner.current_folder.clone(),
+                owner.address.clone(),
+                owner.items.clone(),
+                owner.items_generation,
+                owner.fullscreen_idx,
+                owner.selected,
+                owner.slideshow_playing,
+                owner.slideshow_anchor_idx,
+                owner.slideshow_next_at,
+                owner.pending_folder_nav_steps,
+            );
+            let context = owner.projected_viewer_context_id();
+            let from = owner.fullscreen_idx.expect("opened page");
+            owner.handle_fullscreen_ctrl_nav_context(&driver.ctx, from, forward, false);
+            assert_eq!(
+                (
+                    owner.current_folder.clone(),
+                    owner.address.clone(),
+                    owner.items.clone(),
+                    owner.items_generation,
+                    owner.fullscreen_idx,
+                    owner.selected,
+                    owner.slideshow_playing,
+                    owner.slideshow_anchor_idx,
+                    owner.slideshow_next_at,
+                    owner.pending_folder_nav_steps,
+                ),
+                before,
+                "refused Ctrl DFS must preserve the display without starting slideshow"
+            );
+            assert!(owner.folder_nav_pending.is_none());
+            assert!(owner.fs_nav_locked_gen.is_none());
+            assert!(owner.fs_holdover_tex.is_none());
+            assert!(owner.fs_nav_after_pdf_enumerate.is_none());
+            assert!(owner.conversion_deferred_fullscreen_reopen().is_none());
+            assert!(!owner.pending_auto_fs_open);
+            assert!(
+                capture
+                    .events()
+                    .contains(&crate::perf::close_nav::TestEvent::ModalRefused {
+                        entry: "fullscreen_ctrl_navigation",
+                        reason: "archive_convert",
+                        context: context.serial(),
+                    })
+            );
+        })
+        .expect("detached context mounts for refused Ctrl navigation");
+        assert_eq!(app.active_detached_window_id(), Some(window_id));
+        app.with_viewer_context(main_id, |main| {
+            assert_eq!(main.current_folder, main_before.0);
+            assert_eq!(main.address, main_before.1);
+            assert_eq!(main.items, main_before.2);
+            assert_eq!(main.selected, main_before.3);
+            assert_eq!(main.items_generation, main_before.4);
+            assert_eq!(main.fs_nav_locked_gen, main_lock);
+        })
+        .expect("main owner remains mounted after sibling refusal");
+        let state = app.archive_convert.as_ref().expect("main A stays pending");
+        let (identity, cancel, input_seq) = main_conversion_identity.as_ref().unwrap();
+        assert_eq!(std::ptr::from_ref(state.as_ref()), *identity);
+        assert!(Arc::ptr_eq(&state.cancel, cancel));
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert_eq!(state.input_seq, *input_seq);
+        assert_eq!(state.src_path, app.tmp.path().join("pending-main.7z"));
+        assert!(matches!(
+            state.completion,
+            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(context)
+                if context == main_id
+        ));
+        assert!(matches!(
+            state.phase,
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning
+        ));
+        assert!(app.archive_convert_dialog_visible());
+        return;
+    }
+    if pending_main_conversion {
+        assert!(!app.archive_convert_dialog_visible());
+        assert!(!app.document_open_modal_admission_blocked());
+    }
     app.with_active_viewer_context(|owner| {
         let from = owner.fullscreen_idx.expect("opened page");
         owner.handle_fullscreen_ctrl_nav_context(&driver.ctx, from, forward, false);
@@ -3298,6 +3431,11 @@ fn run_multiwindow_rar_tree_nav(
             .expect("main conversion stays pending");
         assert_eq!(state.src_path, app.tmp.path().join("pending-main.7z"));
         assert!(!state.cancel.load(Ordering::Relaxed));
+        let (identity, cancel, input_seq) = main_conversion_identity.as_ref().unwrap();
+        assert_eq!(std::ptr::from_ref(state.as_ref()), *identity);
+        assert!(Arc::ptr_eq(&state.cancel, cancel));
+        assert_eq!(state.input_seq, *input_seq);
+        assert_eq!(state.completion.context(), main_id);
     }
     if expected_name.ends_with(".rar") || expected_name.ends_with(".cbr") {
         let viewport = App::detached_image_window_viewport_id(window_id);
@@ -3341,6 +3479,93 @@ fn run_multiwindow_rar_tree_nav(
             assert_eq!(main.items_generation, main_before.4);
         })
         .expect("main context survives archive paint");
+    }
+    if let Some(sender) = main_conversion_sender {
+        // A was valid while sibling B moved. A later main request C retires only A;
+        // an old worker result has no receiver through which to replace C or B.
+        let sibling_after_nav = app
+            .with_active_viewer_context(|owner| {
+                (
+                    owner.current_folder.clone(),
+                    owner.address.clone(),
+                    owner.items.clone(),
+                    owner.items_generation,
+                    owner.fullscreen_idx,
+                    owner.selected,
+                    owner.fs_nav_locked_gen,
+                )
+            })
+            .expect("sibling B remains mounted after painting");
+        let cancel = &main_conversion_identity.as_ref().unwrap().1;
+        let replacement = app.tmp.path().join("replacement-main");
+        std::fs::create_dir(&replacement).unwrap();
+        save_portrait(&replacement.join("page.png"), [80, 40, 20]);
+        let main_after_replacement = app
+            .with_viewer_context(main_id, |main| {
+                main.load_folder_and_finish_for_test(replacement.clone());
+                wait_for_list_hydration(main, &driver.ctx);
+                assert_eq!(main.current_folder.as_deref(), Some(replacement.as_path()));
+                (
+                    main.current_folder.clone(),
+                    main.address.clone(),
+                    main.items.clone(),
+                    main.items_generation,
+                    main.selected,
+                )
+            })
+            .expect("main replacement C mounts its own owner");
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(app.archive_convert.is_none());
+        assert!(
+            sender
+                .send(
+                    crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Ok(
+                        crate::ui_dialogs::archive_convert::ArchiveScanOutcome::CachedZip {
+                            source: app.tmp.path().join("pending-main.7z"),
+                            path: root.join("06-control.zip"),
+                        },
+                    ))
+                )
+                .is_err(),
+            "retired A must drop its receiver before its old worker completes"
+        );
+        app.service_archive_convert(&driver.ctx);
+        assert!(app.archive_convert.is_none());
+        assert_eq!(app.active_detached_window_id(), Some(window_id));
+        app.with_viewer_context(main_id, |main| {
+            assert_eq!(
+                (
+                    main.current_folder.clone(),
+                    main.address.clone(),
+                    main.items.clone(),
+                    main.items_generation,
+                    main.selected,
+                ),
+                main_after_replacement
+            );
+        })
+        .unwrap();
+        app.with_active_viewer_context(|owner| {
+            assert_eq!(
+                (
+                    owner.current_folder.clone(),
+                    owner.address.clone(),
+                    owner.items.clone(),
+                    owner.items_generation,
+                    owner.fullscreen_idx,
+                    owner.selected,
+                    owner.fs_nav_locked_gen,
+                ),
+                sibling_after_nav
+            );
+            assert_eq!(
+                owner.effective_folder().as_deref(),
+                Some(expected.as_path())
+            );
+            assert!(owner.fullscreen_idx.is_some());
+            assert!(owner.folder_nav_pending.is_none());
+        })
+        .expect("late A cannot replace the sibling B reader");
     }
 }
 
@@ -3399,7 +3624,22 @@ fn multiwindow_rar_nav_validated_cache_hit_lands_on_solid_archive() {
 }
 
 #[test]
-fn multiwindow_rar_nav_keeps_main_conversion_request_and_grid() {
+fn multiwindow_rar_nav_visible_main_conversion_refuses_sibling_ctrl_dfs() {
+    std::thread::spawn(|| {
+        run_multiwindow_rar_tree_nav_with_main_conversion(
+            "06-control.zip",
+            true,
+            "08-direct.cbr",
+            false,
+            Some(true),
+        )
+    })
+    .join()
+    .expect("scenario thread");
+}
+
+#[test]
+fn multiwindow_rar_nav_hidden_main_scan_keeps_conversion_request_and_grid() {
     std::thread::spawn(|| {
         run_multiwindow_rar_tree_nav("06-control.zip", true, "08-direct.cbr", false, true)
     })

@@ -560,7 +560,7 @@ fn section1463_archive_dfs_no_page_producer_retains_adoption_and_foregrounds_onc
     let mut consumed_outcome = None;
     let output = ctx.run_pass(Default::default(), |_| {
         let outcome = app.open_deferred_fullscreen_after_enumerate(deferred.clone());
-        consumed_outcome = Some(outcome);
+        consumed_outcome = Some(outcome.clone());
         app.handle_deferred_fs_open_outcome(outcome);
     });
     let focus = root_focus_count(&output);
@@ -908,7 +908,7 @@ fn section1463_deferred_terminal_consumer_uses_the_consumed_adoption() {
                     | DeferredFsOpenOutcome::NoPlayableItem
             );
             let output = ctx.run_pass(Default::default(), |_| {
-                app.handle_deferred_fs_open_outcome((outcome, adoption));
+                app.handle_deferred_fs_open_outcome((outcome.clone(), adoption));
             });
             let focus = root_focus_count(&output);
             output.drop_without_applying_deltas();
@@ -979,7 +979,7 @@ fn section1463_deferred_empty_list_returns_original_request_with_terminal_outcom
         let mut consumed_outcome = None;
         let output = ctx.run_pass(Default::default(), |_| {
             let outcome = app.open_deferred_fullscreen_after_enumerate(deferred.clone());
-            consumed_outcome = Some(outcome);
+            consumed_outcome = Some(outcome.clone());
             app.handle_deferred_fs_open_outcome(outcome);
         });
         let focus = root_focus_count(&output);

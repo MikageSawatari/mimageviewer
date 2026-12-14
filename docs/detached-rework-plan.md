@@ -1464,6 +1464,179 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1078 段1 修正8・backend close の lifetime 分類（テスト・文書、未実行）
+
+- 統括判断 12-15 の案1で、§1.1078 §4.4 の取消を `backend_detached` と `scale_detached` に適用する。
+  `direct=false/true` の双方で実際に owner context を退役するため、継続テストから既存の退役テストへ移した。
+  失うのは途中の変換だけで、次に開けば作り直せる。本番の lifetime を変更する案3は採らず、製品の処理は変更しない。
+- `backend_detached_mounted` 等の16形は context 保持。元 receiver と変換後の一覧採用・復帰なしを維持する。
+  mounted close 後の owner は AtRest に戻り、新 Main と別なので poll / 採用の検査を owner ID に合わせ、main の不変も検査する。
+- 退役側は main の一覧・選択・lock / holdover 不変、token / receiver の終了と既存の終端ログ理由を検査する。
+  logger の追加は test-only の本文 capture で、製品ログの形式・writer 設定・App field・viewport 経路は変更しない。
+  32継続＋8退役の40ケースと分類根拠、filter は正本 `archive-auto-cache-1078-plan.md` §9.11。
+  会話内の補助エージェントの source 分類は独立レビューではない。cargo・製品起動・commit・branch 切替・外部取得は未実施。
+
+### 2026-12-15: §1.1078 段1 修正7・表示終了と要求取消の分離（実装・backend lifetime は設計確認待ち）
+
+- 基準 `c46561162`。設計担当の指摘 P1 / P2 と共有 runner の lib 2失敗を照合した。
+  原因・テスト・入口の全表・filter は正本 `archive-auto-cache-1078-plan.md` §9.11。
+- Collection の終端を `CollectionNavigationEnd::{PresentationClosed, CancelRequest}` で選ぶ。
+  presentation close は accepted archive の Physical / native owner と source・sequence・revision・exact target を保持し、
+  復帰・累積・slideshow の権限だけを退役する。非書庫・未移管の pending は従来の取消へ進める。
+  content teardown は要求を取り消さず、true close の受付と要求取消を区別する。手動停止・Remote の取消は維持する。
+  独立 Collection の Retired owner は fullscreen index の代わりに型が持つ受理済み target を使い、source の厳密な照合は残す。
+- 構造的修正の根拠は request lifetime の判断を typed terminal に集め、pixel teardown から要求の操作を除くこと。
+  App の detached bool / Option、geometry / HWND / placement、viewport 再生成、時間窓・retry は追加しない（憲法 §2-1〜5）。
+  main / 独立 Collection / slideshow 起点の実 close → worker 結果 → 一覧採用の回帰を追加・拡張した（未実行）。
+- 新規入力の拒否診断は実入力境界だけに追加。per-frame / timer / pure query で反復記録しない。
+  direct load の門を cursor / Undo の変更より前へ移し、拒否前の DataDir mutex 取得という本番不備を修正する。
+- 残る既存 startup notices の最初の取消は、backend_detached の fixture が actual owner context を退役するためだった。
+  「表示だけの close」という指示の前提と実コードが異なるため設計担当へ照会中。このテストの期待と actual context の取消は変更していない。
+  presentation close の修正と context lifetime の仕様判断を混同しない。
+  会話内の補助エージェントによる実装・照合は独立レビューではない。cargo・製品起動・commit・branch 切替・外部取得は未実施。
+
+### 2026-12-15: §1.1078 段1 修正6・統括判断による可視拒否と context 退役の回帰分離（実装・未検証）
+
+- 設計担当から統括の判断（2026-12-15）を受領。可視の変換中の新しい開く・移動は兄弟窓も含め拒否し、
+  owner context の実際の破棄は要求を取り消す。CLAUDE.md の長い処理をモーダルにする方針と §4.2 / §4.4 / Q5 に従う。
+  許可された既存5件の対象部分だけを、可視拒否 / 非表示置換・継続 / context 終端の回帰へ分ける。
+  テスト名と filter、判断の理由は正本 `archive-auto-cache-1078-plan.md` §9.10。
+- 本番の変更は、通常 open・bookmark・gamepad・新規 DFS / fullscreen Ctrl の拒否境界から、
+  既存 logger / perf へ entry・reason・操作側 context を記録すること。拒否のための lock / holdover / reopen は取らない。
+  gamepad の決定は folder pane の操作より前に共通の門を見る。modal の read-only 照会・timer の予約の仕組みは変えない。
+- 構造的修正の根拠は、既にある新規受付の所有境界に診断を接続し、拒否された要求の副作用が発生しないことを固定すること。
+  App にフラグを足さず、geometry / HWND / placement / viewport の生成・破棄・registry の mount / swap・時間窓へ触れない（憲法 §2-1〜5）。
+  actual context の退役前の取消と、ROOT の owner 消失終端は維持し、別の context への fallback は作らない。
+- A の request / token / receiver / lock と無関係な兄弟の状態保持、B の不要な待機状態がないこと、拒否理由を回帰で検査する（未実行）。
+  通常の presentation close の残る既存期待は変えない。会話内の補助エージェントによるテスト実装・照合は独立レビューではない。
+  本差分の独立レビュー判定は未受領。cargo・製品起動・コミット・branch 切替・外部取得は実施しない。
+
+### 2026-12-15: §1.1078 段1 修正5・presentation と context 終了の所有境界（実装・設計判断待ちを含む）
+
+- 設計担当の共有 runner は `71a89c897` の lib 26,203件中10件失敗を報告した。
+  各原因と未解決の設計衝突は正本 `archive-auto-cache-1078-plan.md` §9.9、取消22入口の全相照合は §8.8。
+  `hq_model_addon` は指示どおり触らない。既存テストの期待値は変更していない。
+- `viewer_context_registry.rs::retire_viewer_reopen_requests` は presentation の終了であり、worker / 一覧採用を
+  保つ契約だった。ここから state 全体を取り消した段1の退行を、completion context に一致する復帰権限だけの退役へ直す。
+  旧 `deferred_fullscreen` と移管済み Prepared Collection の復帰・slideshow・累積送りを同じ境界で終える。
+  source / generation / revision / exact target は保持。Prepared の既存 `ResponseWait` は `Retired` へ改名する。
+- 実際の context / window lifetime 終了の `retire_context_with_close_owner` は、begin_retire 前の全取消を保つ。
+  兄弟の終了では archive owner に触れず、lock / holdover は既存の各 close sequence が自分の context で解放する。
+  `detached_close.rs` の iterator 更新は debug assertion の外へ出し、debug / release で実行の意味を揃える。
+- `discard_stale_staged_history_archive_conversion` は StagedHistory の所有 context を先に照合する。
+  Collection B の取消後に A の staged owner を B の履歴で stale と判定する誤りを防ぐ。本人の source current 検査は残す。
+- 構造的修正の根拠は、presentation の終了・context lifetime の終了・所有者の stale 判定を、それぞれの既存の所有境界に戻すこと。
+  窓ごとの分岐や名前による例外、App の新しい bool / Option、geometry / placement / HWND 捕捉、時間待ちや retry は追加しない。
+  registry の mount / swap や viewport 生成・破棄の実装は変更しない（憲法 §2-1〜5）。
+- 通常 close / 全相の取消・兄弟の stale 照会・Collection の一覧採用を回帰に追加した（未実行）。
+  可視変換中の新しい移動を許す既存4件と、actual context 破棄後にも一覧採用を求める既存1件の一部は §4.2 / §4.4 と衝突する。
+  期待値の変更前に設計担当へ停止を報告し、統括の判断を依頼する。門を迂回する本番修正はしていない。
+  本差分への独立レビュー判定は未受領。会話内の補助エージェントによる照合は独立レビューではない。
+  cargo・製品起動・禁止 git 操作・外部取得は実施せず、自動検証は設計担当へ渡す。
+
+### 2026-12-15: §1.1078 段1 修正4・snapshot helper の拒否終端を復元（実装・検証待ち）
+
+- 設計担当の共有 runner は `b8c6545e9` で関連576件中573件成功・3件失敗を報告。
+  既存 §1.913 の modal 拒否は、本番の早期 return が caller の holdover 終端を迂回した退行だった。
+  残る新規2件は、同期拒否を非同期の中間相で検査したことと、outer の source 準備に media 専用 origin を使った fixture の誤り。
+  原因・修正・追加 filter は正本 `archive-auto-cache-1078-plan.md` §9.8。
+- 変更する本番の境界は `snapshot_advance_for_slideshow` の拒否だけ。
+  既に holdover を取った caller は、既存の通常期限の再設定と fullscreen 失敗終端へ通す。
+  timer / DFS handler の入口での拒否は維持し、そこでは新しい holdover を取らず期限も動かさない。
+- 構造的修正の根拠は、途中で打ち切った要求を既存の所有者終端に接続すること。
+  mounted context の描画資源だけを終え、別 context の modal・lock・holdover を保持する。
+  App の detached 用 bool / Option、viewport の生成・破棄・geometry・placement・registry・mount / swap、
+  時間窓・retry・反復 repaint は追加しない（憲法 §2-1〜5）。
+- 既存 `snapshot_entry_worker_913.rs` の期待値は変更しない。追加回帰は別 context の Confirm を使い、
+  caller だけの解放、一度だけの通常予約、後続 timer の非反復、modal owner の不変を検査する（未実行）。
+  直前差分への独立再レビュー3回目は設計担当から ACCEPT_WITH_CHANGES / P1・P2 なしとして受領した。
+  本修正への独立レビューの判定は未受領。補助エージェントの fixture 照合・テスト棚卸しは独立レビューではない。
+  cargo・製品起動・禁止 git 操作・外部取得は行わず、検証は共有 runner に渡す。
+
+### 2026-12-15: §1.1078 段1 修正2・採用前の拒否と modal 解除による timer 再開（実装・再検証待ち）
+
+- 基準 `e29b5cfb2`。設計担当の共有 runner は関連480件中476件成功・4件失敗を報告。
+  4件の原因、仕様変更とテスト前提の区別、回帰と filter は正本 `archive-auto-cache-1078-plan.md` §9.6。
+  本修正後のコンパイル・テストは実行していない。
+- 独立再レビュー（実装者とは別の Sol / xhigh）の結果を設計担当から受領した。
+  判定は REVISE、前回 P1・P2 は解消、構造的修正への AGREE は維持。新 P2 は兄弟の期限切れ slideshow の連続再描画。
+  本修正差分への独立再レビュー・ACCEPT は未受領。実装者の会話内の補助エージェントの照合とは区別する。
+- 触れた範囲: Prepared Collection の root delivery / target を履歴・全画面・一覧の変更前に検査し、
+  不備は所有者の既存の拒否・lock 解放へ閉じる。独立・main staged・outer の同型採用を対象とする。
+  型名から成功を仮定した `expect` を fallible な返却に変え、close を準備検査後の hook へ移す。
+  source / revision / exact target の既存検査は緩めない。
+- timer は通常 slideshow・連続 scroll・進捗 ring の3 producer を同じ共通の門に揃える。
+  拒否中の即時 / 0ms 予約を止め、期限・scroll・表示・要求は保つ。modal の可視→非可視の境界で
+  ROOT へ一回だけ再開を通知する。実 timer は ROOT の実 viewer 更新で immediate viewport 復帰後に評価され、
+  deferred 静止画は timer を持たない。無関係な child へ直接 wake は出さない。ctx 無しの取消は既存の保存済み context を使う。
+- 構造的修正である根拠: 採用の準備検査と副作用の順序を根元で揃え、modal 解除という事実を timer の再開境界にする。
+  症状を隠す反復 repaint・時間待ち・復旧 queue は足さない。App の detached 用 bool / Option を追加しない（§2-3）。
+  viewport の生成・破棄・geometry・placement・registry・mount / swap は変更しない（§2-1・2・4）。
+  時間窓や寿命のヒューリスティックを使わない（§2-5）。再開通知は modal の解除に一回だけ対応する。
+- cargo・コミット・ブランチ切替・製品起動・外部取得は禁止のまま。自動検証と実機確認は設計担当へ引き継ぐ。
+
+### 2026-12-15: §1.1078 段1 修正1・新規移動の受付と Collection 応答待ちの権限退役（実装・再検証待ち）
+
+- 基準 `47c535e0f`。設計担当の共有 runner は lib test のビルドで28件のエラーを報告した。
+  import・既存型へのテスト追随・明示的な phase match・借用順序を修正する。検査条件や型の公開範囲を緩めない。
+- 設計担当から、実装者とは別の会話の独立レビュー（GPT-6.1 Sol / xhigh、read-only）を受領。
+  初回差分は **REVISE**、構造的修正には **AGREE**。これは補助エージェントの照合ではない。
+  本修正差分の独立再レビュー・ACCEPT と設計担当による最終受入は未受領。
+- P1 の範囲は新しい DFS と slideshow / continuous scroll / EOF、関連入力 handler の受付境界。
+  共通の門を取消・holdover・sequence・EOF の消費より前に確認し、modal 拒否を別経路への fallback にしない。
+  hidden Book の permission / index 完了は、照合済み context・items generation・既存 source lifetime を持つ継続として運ぶ。
+  既に受理した DFS / media resolver の完了は、既存の owner 検査と modal 枠の判断を維持して処理する。
+  同 context の新しい書庫受理では、既存の open 退役に古い `ZipDfs` / `ContinueDfs` を含める。
+  owner だけを退役し、別 context の継続や表示用の許可結果・source lifetime は一括 reset しない。
+- P2 の範囲は `PreparedCollectionPhysicalNavigation` と書庫の応答待ち。
+  既存 `restore_video_tile` bool を presentation の相（`Continuing` / `ResponseWait`）へ置き換え、
+  確認・password・error 待ちではその owner の復帰・slideshow・累積送りの権限を退役し lock を解放する。
+  context / source / revision / exact target の採用権限は同じ request に残す。
+  Convert の確認自動通過と、main の §1.1046 の継続は保持する。
+- **構造的修正と判断する根拠**: P1 は新規受付と受理済み継続の権限を作成元で分ける修正、
+  P2 は旧 field から見えなくなった予約を新しい所有者の相で終える修正である。
+  App に detached 用 bool / Option を足さず（§2-3）、既存の採用検査を緩めない。
+  viewport の生成・破棄・geometry・placement・registry・mount / swap は変更しない（§2-1・2・4）。
+  時間窓・delay・retry・追加 repaint・一括 reset・寿命判定のヒューリスティックは足さない（§2-5）。
+- 回帰は、新規受付の副作用がないこと、既受理継続、独立 Collection の応答待ち後の採用と予約の非再開、
+  main / 兄弟 context 不変を検査する。入口の数と全テスト・filter は正本 `archive-auto-cache-1078-plan.md` §8.7・§9.5。
+  修正後の cargo・テスト・mutation・ビルド・製品起動・実機確認は行わず、共有 runner へ渡す。
+
+### 2026-12-14: §1.1078 段1・§1.1065 書庫変換のモーダルと所有 context（実装済み・自動検証待ち）
+
+- 正本は [書庫変換の設計](archive-auto-cache-1078-plan.md) §4.2・§4.4・§8。
+  書庫変換は App 全体で一つとし、見える相だけを既存の開く操作の門へ接続する。
+  非表示の走査は門の外に保ち、先に受理された activation の resolver が終わるまでは
+  同じ要求の非表示相で待つ。F12 の切替も新しい受理として同じ門を通す。
+- 触れる範囲は completion の所有 context、独立 Collection の準備済み採用権限の移譲、
+  ROOT service から所有 context への検査・終端の配送、所有する窓での描画と close、
+  受理済み継続の枠の判断。変換結果を主一覧の投影で検査・採用・取消しない。
+  native 表示の退避と全画面の lock・復帰予約の終端も、その所有 context に限定する。
+- BA-7 に関連する構造的修正と判断する理由: §1.1065 は独立 Collection の要求が
+  `MainGridArchive` に包まれ、ROOT の主一覧 stamp で古いと判断される所有の欠落である。
+  所有する context と `PreparedCollectionPhysicalNavigation` を成功の採用まで運び、
+  source・items の世代・sequence・revision・exact target の既存検査は残す。
+  新しい寿命フラグ、guard による検査の緩和、delay / retry / 追加 repaint / 一括 reset は使わない。
+  App に detached 用の bool / Option は足さず、rect 捕捉・geometry 起点の再生成・placement・
+  時間窓には触れない（憲法 §2 の1〜5）。
+- 簡素化は変換が見える間の新しい開く操作をモーダルで断ることで行う。
+  既に受理した別 context の継続は、型の照合 → 既存 modal 所有者と枠の保護 → 副作用の順。
+  新たな変換や modal が不要ならその context に採用し、必要で枠を取れなければ旧表示を保って終える。
+  中断の巻戻し・再開 queue は作らない。背景の読み取りと兄弟の再生は引き続き許す。
+- 非 main DFS の PDF は従来 close の後に password の要否が分かるため、別 context の可視変換 A と
+  競合する既受理 B だけを既存 preflight worker で準備する。準備済み payload を同じ B へ渡し、
+  Ready 時点の枠を判断してから表示の close / install を行う。通常の DFS に新しい往復を足さず、
+  直接 RAR / 変換キャッシュは既存の backing・種類証明を使う。nonmain 採用へ main 専用の
+  catchup epoch 等の副作用を持ち込まない。この具体化は実装担当の会話の中の補助エージェントとも照合した (独立レビューではない)。
+- Collection / physical の未判定書庫も、既存 scan worker の結果をその要求の preflight owner で運ぶ。
+  Direct / Cached で新 modal が不要なら同じ要求へ prepared backing を渡し、必要な場合だけ Ready 時点の枠を判断する。
+  判断本体・読み口の分岐を変更せず、第2の App-global state や復旧 queue は作らない。
+- 実装担当 (Codex GPT-6.1 Sol / high) は自分の会話の中の補助エージェントに照合させたが、独立レビューではない。
+  設計担当の実装指示は同じ所有境界の修正を指定している。
+  **「症状パッチではなく構造的修正である」ことの合意は、設計担当と独立実装レビュー (実装者とは別の Sol / xhigh) で取る。現時点で未受領**。
+  **設計担当による最終合意、cargo による型確認、ビルド・テスト・実機確認は未実施**。
+  cargo（fmt 含む）・製品起動・コミット・ブランチ切替を行わず、検証は設計担当の共有 runner へ渡す。
+
 ### 2026-12-13: §1.1064 A EPUB の DFS 種類証明を既存の列挙・変換 owner へ渡す（実装・未検証）
 
 - 触れた製品経路は `load_folder_nav_target_with_search_origin` の Detached /
