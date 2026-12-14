@@ -1496,16 +1496,18 @@ fn run_tile_inference(
     }
     {
         // ローカル DirectML 経路 (既存)
-        runtime.with_typed_session(model_kind, |session, element_type| {
+        runtime.with_typed_session_and_providers(model_kind, |session, element_type, providers| {
             let t0 = std::time::Instant::now();
             let input_tensor = tile_input_tensor(input, element_type)?;
             let tensor_build_ms = t0.elapsed().as_secs_f64() * 1000.0;
             observation.backend = Some(runtime.active_backend().effective.into());
             super::diagnostic_observation::publish(observation);
             let t_run = std::time::Instant::now();
-            let outputs = session
-                .run(ort::inputs![input_tensor])
-                .map_err(|e| AiError::ort_status(&e, format!("run ({model_kind:?}): {e}")))?;
+            let outputs = {
+                let _gpu_inference = super::gpu_pressure::GpuInferenceGuard::for_session(providers);
+                session.run(ort::inputs![input_tensor])
+            }
+            .map_err(|e| AiError::ort_status(&e, format!("run ({model_kind:?}): {e}")))?;
             let session_run_ms = t_run.elapsed().as_secs_f64() * 1000.0;
 
             let t_extract = std::time::Instant::now();

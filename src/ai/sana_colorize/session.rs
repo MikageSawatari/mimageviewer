@@ -16,6 +16,16 @@ use super::input::SanaInput;
 use super::sampler::{self, HostTensor, StepCache};
 use super::tags::AiColorizeTags;
 
+// Evaluate tensor construction before entering the inference-only guard. Drop
+// it immediately after run, including errors/unwinding, before output extraction.
+macro_rules! run_gpu_graph {
+    ($session:expr, $inputs:expr) => {{
+        let inputs = $inputs;
+        let _gpu_inference = crate::ai::gpu_pressure::GpuInferenceGuard::new();
+        $session.run(inputs)
+    }};
+}
+
 pub(super) struct SanaSessions {
     encode: Session,
     head: Session,
@@ -171,27 +181,39 @@ impl SanaSessions {
 
     fn run_warmup_graph(&mut self, graph: Graph, input: &WarmupInputs) -> Result<(), AiError> {
         let result = match graph {
-            Graph::Encode => self.encode.run(ort::inputs!["bw" => tensor(&input.bw)?]),
+            Graph::Encode => run_gpu_graph!(self.encode, ort::inputs!["bw" => tensor(&input.bw)?]),
             Graph::Head => {
                 let ids = Tensor::from_array((input.tag_shape.clone(), input.tag_ids.clone()))
                     .map_err(|e| AiError::ort_status(&e, format!("Sana warmup tag IDs: {e}")))?;
-                self.head.run(ort::inputs![
-                    "z_t" => tensor(&input.latent2)?, "z_bw" => tensor(&input.latent2)?,
-                    "feat" => tensor(&input.feat2)?, "t" => tensor(&input.t)?, "tag_ids" => ids,
-                ])
+                run_gpu_graph!(
+                    self.head,
+                    ort::inputs![
+                        "z_t" => tensor(&input.latent2)?, "z_bw" => tensor(&input.latent2)?,
+                        "feat" => tensor(&input.feat2)?, "t" => tensor(&input.t)?, "tag_ids" => ids,
+                    ]
+                )
             }
-            Graph::Blocks => self.blocks.run(ort::inputs![
-                "h0" => tensor(&input.hidden)?, "feat" => tensor(&input.feat2)?,
-                "enc" => tensor(&input.enc)?, "temb" => tensor(&input.temb)?,
-            ]),
-            Graph::Out => self.out.run(ort::inputs![
-                "hn" => tensor(&input.hidden)?, "emb_t" => tensor(&input.emb_t)?,
-                "feat" => tensor(&input.feat2)?,
-            ]),
-            Graph::Decode => self.decode.run(ort::inputs![
-                "z" => tensor(&input.latent)?, "bw" => tensor(&input.bw)?,
-                "ink" => tensor(&input.ink)?,
-            ]),
+            Graph::Blocks => run_gpu_graph!(
+                self.blocks,
+                ort::inputs![
+                    "h0" => tensor(&input.hidden)?, "feat" => tensor(&input.feat2)?,
+                    "enc" => tensor(&input.enc)?, "temb" => tensor(&input.temb)?,
+                ]
+            ),
+            Graph::Out => run_gpu_graph!(
+                self.out,
+                ort::inputs![
+                    "hn" => tensor(&input.hidden)?, "emb_t" => tensor(&input.emb_t)?,
+                    "feat" => tensor(&input.feat2)?,
+                ]
+            ),
+            Graph::Decode => run_gpu_graph!(
+                self.decode,
+                ort::inputs![
+                    "z" => tensor(&input.latent)?, "bw" => tensor(&input.bw)?,
+                    "ink" => tensor(&input.ink)?,
+                ]
+            ),
         };
         result
             .map(|_| ())
@@ -251,9 +273,7 @@ impl SanaSessions {
         let (lh, lw) = (h / 32, w / 32);
         bw.expect_shape(&[1, 3, h, w], "input")?;
         noise.expect_shape(&[1, 32, lh, lw], "noise")?;
-        let encoded = self
-            .encode
-            .run(ort::inputs!["bw" => tensor(bw)?])
+        let encoded = run_gpu_graph!(self.encode, ort::inputs!["bw" => tensor(bw)?])
             .map_err(|e| AiError::ort_status(&e, format!("Sana encode: {e}")))?;
         let (z_bw, feat) = (
             extract(&encoded, 0, "encode")?,
@@ -277,13 +297,14 @@ impl SanaSessions {
             }
             let t = Tensor::from_array((vec![2i64], vec![sigmas[index] * 1000.; 2]))
                 .map_err(|e| AiError::ort_status(&e, format!("Sana timestep: {e}")))?;
-            let outputs = self
-                .head
-                .run(ort::inputs![
+            let outputs = run_gpu_graph!(
+                self.head,
+                ort::inputs![
                     "z_t" => tensor(&z.twice())?, "z_bw" => tensor(&z_bw2)?,
                     "feat" => tensor(&feat2)?, "t" => t, "tag_ids" => ids.clone(),
-                ])
-                .map_err(|e| AiError::ort_status(&e, format!("Sana head: {e}")))?;
+                ]
+            )
+            .map_err(|e| AiError::ort_status(&e, format!("Sana head: {e}")))?;
             let (h0, r0, enc, temb, emb_t) = (
                 extract(&outputs, 0, "head")?,
                 extract(&outputs, 1, "head")?,
@@ -302,13 +323,14 @@ impl SanaSessions {
                 self.last_stats.1 += 1;
                 reused
             } else {
-                let outputs = self
-                    .blocks
-                    .run(ort::inputs![
+                let outputs = run_gpu_graph!(
+                    self.blocks,
+                    ort::inputs![
                         "h0" => tensor(&h0)?, "feat" => tensor(&feat2)?,
                         "enc" => tensor(&enc)?, "temb" => tensor(&temb)?,
-                    ])
-                    .map_err(|e| AiError::ort_status(&e, format!("Sana blocks: {e}")))?;
+                    ]
+                )
+                .map_err(|e| AiError::ort_status(&e, format!("Sana blocks: {e}")))?;
                 let hn = extract(&outputs, 0, "blocks")?;
                 drop(outputs);
                 hn.expect_shape(&hidden_shape, "blocks hidden")?;
@@ -316,12 +338,13 @@ impl SanaSessions {
                 self.last_stats.0 += 1;
                 hn
             };
-            let outputs = self
-                .out
-                .run(ort::inputs![
+            let outputs = run_gpu_graph!(
+                self.out,
+                ort::inputs![
                     "hn" => tensor(&hn)?, "emb_t" => tensor(&emb_t)?, "feat" => tensor(&feat2)?,
-                ])
-                .map_err(|e| AiError::ort_status(&e, format!("Sana out: {e}")))?;
+                ]
+            )
+            .map_err(|e| AiError::ort_status(&e, format!("Sana out: {e}")))?;
             let velocity = extract(&outputs, 0, "out")?;
             drop(outputs);
             sampler::euler_step(&mut z, &velocity, sigmas[index + 1] - sigmas[index])?;
@@ -331,10 +354,11 @@ impl SanaSessions {
         }
         let ink = Tensor::from_array((vec![1i64], vec![1.0f32]))
             .map_err(|e| AiError::ort_status(&e, format!("Sana ink: {e}")))?;
-        let decoded = self
-            .decode
-            .run(ort::inputs!["z" => tensor(&z)?, "bw" => tensor(bw)?, "ink" => ink])
-            .map_err(|e| AiError::ort_status(&e, format!("Sana decode: {e}")))?;
+        let decoded = run_gpu_graph!(
+            self.decode,
+            ort::inputs!["z" => tensor(&z)?, "bw" => tensor(bw)?, "ink" => ink]
+        )
+        .map_err(|e| AiError::ort_status(&e, format!("Sana decode: {e}")))?;
         let rgb = extract(&decoded, 0, "decode")?;
         drop(decoded);
         if cancel() {
