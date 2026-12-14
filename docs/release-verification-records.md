@@ -27,7 +27,7 @@
   - 3 本目: 新しいキット `relcheck-37bc37dfd-20261214-113129` (manifest `681d11a1b8cde2b90eb89d69398f2b3b6bd9ee4e6257f929326da8fc72c891e0`、利用者了承「流してよい」。統括との会話で出た了承で、サブ PC の会話での直接の了承ではない)。事前確認 READY。本番 run `release-checks-20261214-113437-cb8492a1` は PASS_WITH_WARNINGS (終了コード 0)、`Receive-ReleaseCheckResult.ps1` で照合済み。静止中の 5 ケースは PASS。perf の 2 ケースは 256 フォルダ・Ctrl+Down 5 回・検索が完了、100 ms 超の gap 0 件、pre_grid の p95 は 0.352 / 0.353 ms。警告は drawn <16 ms の比率 0% (p95 32〜33 ms、これまでのサブ PC の記録と同じ傾向)。
 - **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-14 20:30 完了。1 回目は SimplySign のログインが切れていて、署名の事前確認で clean の前に止まった): 単体 exe・setup.exe・portable の exe は Authenticode の署名が Valid でタイムスタンプ付き。portable の中の exe・DLL もすべて Valid。PE 依存の閉包 (vcrt-pe) と app icon の検査も通過。ProductVersion 6.2.0。SHA-256: `mimageviewer.exe` `9046e2dcc1cf636f81799f1be517134ab7e885e40b8440a4898f1da303d5cfa4` (654,100,568 bytes)、`mImageViewer_setup.exe` `c3f4ae3e65f908c5cd4bf960b3e5017fbbaab63390d25320b95addc1c27486b9` (286,997,208)、`mImageViewer_portable_v6.2.0.zip` `f59e7f76bc0fce009c1b3fb07d38d198a94e2d0e19a86702ad760d859c274ab5` (340,977,337)。
 - **VirusTotal**: 省略。VST3 host と mIV Sound は変更なし (`git diff v6.1.0..37bc37dfd -- crates/vst3-host vendor` は空、再署名のみ)。
-- **確認**: 利用者のインストーラ版での確認を待っている。
+- **確認**: 利用者がインストーラ版で確認 (2026-12-14、利用者の言葉: 「確認した」)。
 
 ## v6.1.0 (2026-12-13)
 
