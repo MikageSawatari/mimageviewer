@@ -5204,6 +5204,55 @@ test("completion of an old reading progress flush cannot clear a new session's p
   });
 });
 
+for (const event of ["visibilitychange", "pagehide"]) {
+  test(`a no-op ${event} flush preserves a waiting route flush's reset`, async (t) => {
+    t.mock.method(performance, "now", () => 1000);
+    await withProgressFixture(async ({ runtime, observe, listeners, turn }) => {
+      const writes = [];
+      let finishFirst;
+      globalThis.fetch = async (_url, options) => {
+        writes.push(JSON.parse(options.body).page_index);
+        if (writes.length === 1) await new Promise((resolve) => { finishFirst = resolve; });
+        return Response.json({ applied: true });
+      };
+      observe(0);
+      await turn();
+      observe(1);
+      const leaving = runtime.flushReadingProgress(true);
+      document.visibilityState = "hidden";
+      listeners.get(event)();
+      finishFirst();
+      await leaving;
+      assert.deepEqual(writes, [0, 1]);
+      // Reopen the same book before the old five-second window expires.
+      observe(2);
+      await turn();
+      assert.deepEqual(writes, [0, 1, 2], "the route reset must allow an immediate first send");
+    });
+  });
+}
+
+test("completion of an old reading progress flush cannot clear a newer observation in the same session", async () => {
+  await withProgressFixture(async ({ runtime, observe, turn }) => {
+    const writes = [];
+    let finishFirst;
+    globalThis.fetch = async (_url, options) => {
+      writes.push(JSON.parse(options.body).page_index);
+      if (writes.length === 1) await new Promise((resolve) => { finishFirst = resolve; });
+      return Response.json({ applied: true });
+    };
+    observe(0);
+    await turn();
+    observe(1);
+    const leaving = runtime.flushReadingProgress(true);
+    observe(2);
+    finishFirst();
+    await leaving;
+    await runtime.flushReadingProgress(false);
+    assert.deepEqual(writes, [0, 1, 2], "the newer pending observation must survive");
+  });
+});
+
 for (const [status, detail] of [[409, { status: "local_in_use", error: "session_localinuse" }],
   [428, { status: "expired", error: "session_expired" }]]) {
   test(`reading progress HTTP ${status} never acquires or resends`, async () => {

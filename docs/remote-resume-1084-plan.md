@@ -13,7 +13,7 @@
 | 1 | PC が同じ起動中に開いた本は、スマホで読んだ位置ではなく PC の前の位置で開く (サブ PC2、停止 4) | 一覧の読み込みの履歴復元が、プロセス内の `folder_history` を DB の読んだ位置より先に使う (`src/app.rs` の `history_state` → `!restored && history_state.is_none()` のときだけ `resume_page_for_container`)。さらに、操作権が戻ったときの再読み込み (`continue_remote_local_display` → `reload_current_folder_preserving_override`) は今の選択を引き継ぐので、PC がその本のページ一覧にいた場合もリモートの位置は使われない | コード読みで確定。観測と一致 |
 | 2 | 最後にめくってから 30 秒以内に PC で切断すると、その間に読んだ位置が残らない (サブ PC2 のログ、停止 2) | Web は位置を「最初は即時、その後は 30 秒に 1 回」と読む画面を出るときにしか送らない (`READING_PROGRESS_INTERVAL_MS = 30_000`)。切断後の送信は 409 で断られる | コード読みで確定 |
 | 3 | PC の本の表示モードがページ一覧のとき、スマホで開いた本のページ一覧が続きの位置へ送られない (サブ PC2、停止 6・7) | (a) 選ばれた枠はタッチ端末では出さない仕様 (`.grid-cursor-visible` はキーボード操作のときだけ) なので、「枠が無い」こと自体は仕様どおり。(b) 一覧が先頭のままなのは Web の `renderFolder` の初回位置決め: `resolveGridReturnViewport` (`command-core.mjs`) は記憶が無くても常にオブジェクト (`targetIndex: -1, scrollTop: 0`) を返すので、`if (returnViewport)` が常に真になり、`resume_page` から決めた `gridIndex` へ送る `else` の `focusIndex(gridIndex, false)` に入らない。2026-08-05 のコミット 3e40c5119 から (リリース済み) | (b) はコード読みと Web の実行時テストの偽 DOM での一時の検査 (設計担当、221 枚・`resume_page` = 96 枚目・`open_mode: "grid"` で `focusIndex` が呼ばれず `scrollTop` 0) で確定。実ブラウザでの観測はサブ PC2 の停止 6 (先頭 12 枚だけのサムネイル要求) と一致 |
-| 4 | スマホで本を開いて閉じると、PC の本棚の読書メーターが消える (サブ PC2 と DB の写し、停止 7) | Remote の記録はメーター用の 2 列を NULL で上書きする (`persist_validated_remote_reading_progress` が `persist_book_resume_key_with_identity(..., None, ...)` を呼ぶ)。これは [book-resume-meter-plan.md §6](book-resume-meter-plan.md) で「Remote で読んだ本のメーターはローカルで読むまで消える」として合意した見え方 | コード読みで確定。合意済みの割り切りを改める (§5) |
+| 4 | スマホで本を開いて閉じると、PC の本棚の読書メーターが消える (サブ PC2 と DB の写し、停止 7) | 修正前は Remote の記録がメーター用の 2 列を NULL で上書きしていた (`persist_validated_remote_reading_progress` が `persist_book_resume_key_with_identity(..., None, ...)` を呼んでいた)。当時は「Remote で読んだ本のメーターはローカルで読むまで消える」と合意していたが、現行は [book-resume-meter-plan.md §6](book-resume-meter-plan.md) の検証済み読み順による記録へ変更 | 修正前のコード読みで確定。合意済みの割り切りを改める (§5) |
 
 ## 1. 守る不変条件
 
@@ -299,7 +299,9 @@ PDF の返却テストも通常の分類・列挙で読み込む。既存の `Re
 - 変換書庫 root の PC backing と Remote logical source の key 不一致、snapshot 保存カーソル、起動時
   `RestoreList`、ZIP 内の軽量階層移動は既存のまま。Remote map の寿命を返却時に終えるので、新しい位置 owner は残さない。
 - Web の既存 GridViewportMemory は記憶がある場合に引き続き優先され、別途 PC で読み進めてもその記憶を更新しない。
-- hidden/pagehide は直列 tail の追越しを許さず、先行通信待ちの間にページが終了した場合の配達は保証しない。
+- 非 current の通常フォルダは本 scope の FIFO fence がなく、履歴除去後の再入場では DB を直接読む。通常数ミリ秒の writer 書込より人の再入場が早いと旧位置・先頭になり得るが、まれな時間の重なりとして既定の割り切りで受容し、PC だけの全通常フォルダ open に待ちを足す fence は設けない。
+- hidden/pagehide は先行 fetch と直列化し、その完了前にページが freeze/discard されれば最終値は送られない (keepalive は開始済み fetch だけを保護する)。進捗に sequence 番号がなく、並列送信では古い位置が新しい位置を上書きし得るため直列化を維持する。
+- Remote 所有中にディスクへ追加されスマホで読まれたページは、reload 前の PC items で解けず現在の選択を保つ (`remote1084_unresolvable_capture_keeps_current_selection`)。
 - 種類除外のある構成済み ZIP では local と Remote の raw index の基準列が異なる既存の挙動がある。
   同じページ identity を優先して解決し、今回要求する meter の同値とは分ける。数値の統一は行わない
   (2026-12-15 の実経路を使ったテスト準備の監査。下記の記録を参照)。
@@ -344,3 +346,27 @@ handler の履歴のみ・拒否の payload、`select_after_load`、writer を�
 
 修正後は共有 runner で `test(remote1084_)` (同じ18件) を再検証する。実装担当が行ったのはソース照合と
 `git diff --check` のみで、Rust 成功の記録ではない。Web のソース・テストは変更しておらず、今回の再実行は不要。
+
+### 2026-12-15: 独立レビュー第1回の修正
+
+設計担当から、共有 runner の `test(/remote1084_/)` **18/18 成功**と、book_resume / reading_progress /
+startup_restore / folder_history / section1675 / section1335 等の関連集合成功が報告された。
+設計担当が settle 2か所の `finish_page_identity_preparation_for_test` を除去した修正も含め、`c05488c7e` に記録済み。
+これは設計担当の検証結果であり、実装担当は Cargo を実行していない。
+
+第1回レビューへの対応として、`flushReadingProgress` は effect がない flush では batch の identity を変更しない。
+これにより、送信列を待つ route flush の reset を、未送信値がない hidden/pagehide flush が失効させなくなる。
+新しい観測・session 変更は引き続き別 snapshot を所有し、古い flush の完了で消さない。
+hidden/pagehide の各回帰と、同じ session の新しい観測を保つ回帰を追加。前者2件が修正前に失敗することを確認し、
+修正後は既存の session 変更テストを含む focused 4件が成功した。
+
+文書の旧 NULL 方針はメーター計画 §1/§4.2/確認項目、Remote 計画の内部本と §12.10、README を更新。
+過去の実装・検証記録は当時の仕様と明記して現行 §6 へ案内し、過去の成功結果は書き換えていない。
+受容済みの通常フォルダの未 commit 再入場、直列 hidden/pagehide の配達限界と理由、追加ページの復帰時未解決も上記の制限へ追記した。
+
+実装担当が実行した最終 Web テスト (両方 exit 0):
+
+- `node --experimental-test-isolation=none --test crates/remote-web/web/app-runtime.test.mjs`: **194 passed / 0 failed**。
+- `node --experimental-test-isolation=none --test crates/remote-web/web/command-core.test.mjs`: **140 passed / 0 failed**。
+
+Rust コードは変更せず、Cargo/build/test/fmt、製品 exe の起動、コミット、ブランチ変更は行っていない。

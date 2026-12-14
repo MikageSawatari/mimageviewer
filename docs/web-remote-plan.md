@@ -924,7 +924,9 @@ rootのFile要求をこの表示住所へ置換しない。表示ページ自体
 progress はサーバーが検証したキー・既存 PageIdentity・canonical raw index を通常writeと
 区別する内部 payload に保持して UI へ渡す。UI は scope を再列挙せず、その検証結果を保存する。
 内部 resume の保存と外側履歴の位置資格を分け、履歴touchの資格・抑制は維持するが内部の
-ordinal / count を外側履歴に付けない。Remote の resume meter は従来どおり NULL とする。
+ordinal / count を外側履歴に付けない。Remote の resume meter は検証済み読み順の ordinal / total を
+記録する。非root ZIP はその内部本の ArchiveLevel key を使い、root 行を変えない。
+record_resume=false の要求では resume 行・メーターを変更しない (§1.1084、メーター計画 §6)。
 
 復元拒否は root では引き続き `open_mode=grid` と一覧選択の通知にする。内部本でページ表示が
 有効なら `open_mode=first_page` と拒否理由を返し、Web は最終構成後の先頭の表示可能ページを
@@ -1407,11 +1409,13 @@ queue、種別別 pending field は作らず、全要求が同じ bounded FIFO w
 `RecordReadingProgress` の page index / page number / page count と、履歴・resume の適用可否は
 browser の申告を信用せず、本体 worker がローカル一覧と同じ走査、sort、カテゴリ配置、重複除外で
 再計算する。通常フォルダの resume は `App::record_book_resume` と同じ全 items 上の 0-origin index、
-ZIP / PDF も materialize 後の 0-origin index を `book_resume_writer` へ渡す。ネスト ZIP 内はローカルと
-同じく resume を書かない。読書履歴は `App::record_reading_history` と同じく、表示順の全要素が
+ZIP / PDF も materialize 後の 0-origin index を `book_resume_writer` へ渡す。非root ZIP の内部本は
+ArchiveLevel key (logical source と raw prefix) で resume を記録し、root 行を変えない。読書履歴は
+`App::record_reading_history` と同じく、表示順の全要素が
 page data の場合だけ 1-origin position / count を持ち、ネスト ZIP では本自体の履歴だけを progress
-無しで残す。履歴 key は `path_key::normalize_keep_drive`、resume key は既存 writer / DB 内の
-`path_key::normalize` 規則をそのまま使い、`last_reading_history_touch` の同一本30秒間引きも共有する。
+無しで残す。履歴 key は `path_key::normalize_keep_drive`。resume の root は既存 writer / DB の
+LegacyPath (`path_key::normalize`)、内部本は ArchiveLevel key を使い、
+`last_reading_history_touch` の同一本30秒間引きも共有する。record_resume=false では resume 行とメーターを変えない。
 App の `reading_history_db` / `reading_history_writer` / `book_resume_db` / `book_resume_writer` 以外の
 接続は開かない。
 

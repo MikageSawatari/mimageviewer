@@ -6215,7 +6215,8 @@ export async function flushReadingProgress(reset = true) {
     { type: "flush", now: performance.now() },
     READING_PROGRESS_INTERVAL_MS
   );
-  readingProgressBatch = transition.state;
+  // A no-op lifecycle flush does not supersede a route flush's pending reset.
+  if (transition.effect) readingProgressBatch = transition.state;
   const flushedBatch = readingProgressBatch;
   enqueueReadingProgress(transition.effect);
   await readingProgressWriteTail;
