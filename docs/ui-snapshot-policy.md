@@ -1,3 +1,14 @@
+§1.1078 段2の既定・告知（2026-12-15、PNG更新待ち）
+
+新規の書庫設定がConvertになるため、環境設定「キャッシュ」の既定選択が変わる。
+その選択を直接固定した既存PNG fixtureは見つからなかった。
+v6.3.0の必読エントリ追加により、全件を描く `startup_dialogs_small_viewport` の
+`startup_whats_new_1093x614` と `startup_whats_new_1366x728` は変わる。
+設計担当がPNGを生成して目視し、更新後の通常比較を行う。実装担当はPNGを生成・更新していない。
+同じ内容を使う `startup_dialogs_refit_after_viewport_resize` と
+`ui_dialogs::whats_new::tests::` のgeometry回帰も共有runnerの対象とする。
+詳細は [段2の実装記録](archive-auto-cache-1078-plan.md#10-段2の実装記録2026-12-15)。
+
 §1.1098 は `ui_dialogs::preferences::pages::video_normal_wheel_setting_tests::gpu_tests::video_normal_wheel_seek_settings_snapshot_dark`
 （480×200、PNG 名 `video_normal_wheel_seek_settings_dark`）を追加する。
 環境設定と操作カスタマイズで共有する本体 renderer を使い、シーク選択・通常/Alt の秒数2欄と補足を描く。

@@ -1,7 +1,7 @@
 # 書庫の自動変換とモーダルの進捗表示 — §1.1078・§1.1068 の設計 (v6.3 向け)
 
 - 状態: **設計確定 (第 4 版 + 4・5 回目の指摘 + 統括の判断、2026-12-14)**。Sol xhigh の独立レビュー 3 回 (いずれも ACCEPT_WITH_CHANGES、3 回目は P1・P2 なし) の指摘を反映した (§7)。
-  §6 の利用者の判断 (2026-12-14 朝、統括経由) を §4.1・§4.3・§4.6・§4.10〜§4.12 に反映し、その差分への 4・5 回目の独立レビュー (どちらも P1 なし) の指摘を反映した版 (§7.4・§7.5)。段1は `feat/archive-auto-1078`（基点 `20b830da6`）で実装済み、独立レビュー待ち。共有 runner の自動検証と実機確認は未実施。段1では既定 `Ask` を変更せず、段2の移行・告知は未着手。入口監査は §8、検証は設計担当の共有 runner に引き継ぐ。
+  §6 の利用者の判断 (2026-12-14 朝、統括経由) を §4.1・§4.3・§4.6・§4.10〜§4.12 に反映し、その差分への 4・5 回目の独立レビュー (どちらも P1 なし) の指摘を反映した版 (§7.4・§7.5)。段1は master 取り込み済み (`0736fb97f`、検証・レビューの履歴は §9)。段1では既定 `Ask` を保ち、段2の既定変更・移行・告知は実装済みで、今回差分の共有 runner 検証と独立レビューは未実施 (§10)。入口監査は §8、検証は設計担当の共有 runner に引き継ぐ。
 - 担当: 設計 ClaudeCode Opus 5.5 / high。独立レビュー Codex GPT-6.1 Sol / xhigh (read-only)。
 - 対象のバックログ: [§1.1078](next-release-backlog.md) (7z とソリッド RAR を、変換の確認を待たずに読み始める)、
   [§1.1068](next-release-backlog.md) (変換済みアーカイブを RAM に保持する)。同じ経路の残り: §1.1065・§1.1083・§1.1085。
@@ -1580,3 +1580,101 @@ cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fai
 
 修正8は Rust 2ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と `git diff --check` が exit 0。
 HEAD `47589daef`・ブランチ `feat/archive-auto-1078` は開始時のまま。cargo・コンパイル・テスト・製品起動は未実施。
+
+
+## 10. 段2の実装記録（2026-12-15）
+
+対象は §4.1・§4.10 の既定・移行・告知と付随する文書。作業場所は
+`G:\home\mimageviewer-archive1078`、`feat/archive-auto-1078`、開始点 `0736fb97f`。
+依頼の5つの前提はコードと一致し、設計判断を要する食い違いはなかった。
+依頼のモデル・effort（GPT-6.1 Sol / high）の稼働設定はこの会話では確認・切替できていない。冒頭のGPT-6.2との断定は撤回した。独立レビューは受けていない。
+
+### 10.1 実装と保存
+
+- `src/settings.rs`: 新規の既定は `Convert`・旧 bool true。serde の既定は `Legacy` のまま。
+  旧 bool の解決後、既存2つの版境界移行と並べて `migrate_archive_auto_convert_default` を呼ぶ。
+  `Ask` だけ `set_archive_file_handling(Convert)` で移し、bootstrap save へ含める。
+- `src/version_highlights.rs`: `UpgradeOrigin::{CleanInstall, UnknownSaved, Version}` と
+  `ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION = "6.3.0"`、同じ告知集合を使う判定と必読の文を追加。
+  保存済みのDB・JSON・復旧したDBだけが `UnknownSaved` になり、比較には `0.0.0` を渡す。
+  新規・復旧失敗・非互換では版境界の移行と累積告知をしない。
+- 既読版が無い場合の初期化も同じ型から導出する。`UnknownSaved` は `0.0.0`、新規は今の版。
+  DB が無い保存抑止の起動では初期化も版記録の書き換えもしない。
+  閉じるときに今の版を保存する既存の処理、App の表示判定、`--whatsnew-from` は変更しない。
+- `src/zip_loader.rs`、§1.1087、EPUB の既定と処理、CHANGELOG は変更していない。
+
+### 10.2 追加テストと共有 runner への filter
+
+いずれも追加しただけで、cargo によるコンパイル・実行はしていない。
+
+`settings::tests::archive_auto_1078::`（6件）:
+
+- `clean_install_and_second_boot_keep_current_acknowledgement_without_migrations`:
+  新規の既定・旧 bool・serde の旧既定、2回目の既読版・告知なし、その後に選び直した旧値の保持。
+- `released_db_migrates_ask_only_and_persists_legacy_bool`:
+  v0.9.0・v6.2.0・v6.2.9 のDBから更新し、Askだけ移行、旧bool同期、DB書き戻し、選び直したAskの保持。
+- `released_db_with_legacy_bool_only_resolves_before_boundary_migration`:
+  新enumキーを削除したDBを読み、旧bool falseの解決後にConvertへ移行。
+- `v6_3_or_newer_saved_ask_survives_same_version_upgrade_and_downgrade`:
+  v6.3.0以降のAsk保持、同版・パッチ・次minor・降版、境界前の小更新。
+- `unknown_saved_db_json_and_recovered_backup_migrate_once_and_keep_unread_range`:
+  版キーの無いDB・旧boolだけのJSON・バックアップ復旧。前例2つを含む移行、既読版0.0.0、
+  未確認のまま再ロードした告知、選び直した値の保持、閉じたときと同じ保存後の告知なし。
+- `failed_and_incompatible_boots_do_not_rewrite_version_or_acknowledgement`:
+  壊れたDB・未知のenumを含むDBから実際の起動処理を通し、保存抑止・版と既読版の無変更を検査。
+
+`version_highlights::tests::archive_auto_1078_`（2件）:
+
+- `origin_uses_boot_source_and_shares_all_notice_boundaries`:
+  6つのBootSource・欠落/有効/不正な前版、前例2つと今回の移行と告知の版境界一致。
+- `notice_uses_migration_version_and_explains_how_to_restore_confirmation`:
+  版定数を使った単一エントリ、必読の本文・無視設定の保持・設定で戻す案内。
+
+既存の `settings_default_values` と `epub_handling_cache_page_radio_and_reset_edit_only_epub_setting` は、新しい既定のConvert・旧bool trueに期待値を更新した。Askは追加していない。
+
+前例への回帰 filter は `settings_default_values`、`epub_handling_cache_page_radio_and_reset`、`grid_selection_upgrade`、`pre_v2_9_upgrade`、`v2_9_or_newer`、
+`ai_prefetch_upgrade`、`pre_v3_7_upgrade`、`whats_new_acknowledgement`、`version_highlights::tests::`。
+前例テストの呼び出しは型を渡す形へ更新し、従来の None（新規）の意味は保った。
+
+### 10.3 既定の変更に関連する既存テストの監査
+
+`ArchiveConvertPhase::Confirm` 参照を全srcで照合。理由なくAskを一律追加していない。
+
+| ファイル | 扱い |
+| --- | --- |
+| `src/settings.rs` | `settings_default_values` の既定値の期待をConvert・旧bool trueへ更新 |
+| `src/ui_dialogs/preferences.rs` | `epub_handling_cache_page_radio_and_reset_edit_only_epub_setting` の書庫側の値の期待を新規既定のConvertへ更新。EPUB操作の独立性を保つ |
+| `src/app/list_order_everything_tests.rs` | `list_order_everything_conversion_confirmation_resumes_original_owner_or_cancels` だけAskを明示。確認・取消・再開を試す意図のため |
+| `src/app/collection_archive_dialog_1046_tests.rs` | 共通fixture・受理済み継続で既にAskを明示。変更なし |
+| `src/app/smart_folder_archive_dialog_1046_tests.rs` | `smart_archive_dfs` は既にAskを明示。変更なし |
+| `src/app/collection_pdf_navigation_1067_tests.rs` | `legacy_archive_confirmation_cancel` は既にAskを明示。変更なし |
+| `src/app/tests/manual_nav_wrap.rs` | 確認fixtureは既にAsk、比較はAsk/Convertを明示。共通fixtureを使う取消・renderer・お気に入り検索も変更なし |
+| `src/app/collection_grid.rs` | 直読みの否定assertと明示されたhandlingの分岐。変更なし |
+| `src/app/collection_navigation.rs` | 応答待ちの確認/パスワードごとにAsk/Convertを明示。変更なし |
+| `src/app/archive_modal_1078_tests.rs` | 人工stateの `suppress_confirm` とphaseを設定。設定の既定に依存しない。変更なし |
+| `src/app/external_view_dialog.rs` | 人工stateに `suppress_confirm` を明示。変更なし |
+| `src/app/tests.rs` | stale historyの試験はConvertとphaseを明示、bookmarkの試験もphaseを注入。変更なし |
+| `src/app/rar_archive_cache_tests.rs` | phase名の診断表示。変更なし |
+| `src/ui_dialogs/archive_convert/rar_cache_tests.rs` | Convertを明示し、確認待ちは常に確認する明示ZIP保存の経路。変更なし |
+| `src/ui_dialogs/archive_convert.rs` | 人工stateのphase列挙とテスト用の確認入口。変更なし |
+
+実行結果に基づく追加調整は共有 runner の結果待ち。
+既存回帰の filter は `list_order_everything_conversion_confirmation`、`section1046`、`section1062`、
+`section1064`、`section1066`、`section1067`、`section1078`、`boundary_advance_1023`、`rar_archive_cache`、`archive_convert::`。
+
+### 10.4 文書と未実施の確認
+
+マニュアルの `settings.html`・`books.html`・`tut-archive.html`・`faq.html`・`formats.html` と、
+Remoteの説明の `remote.html`・`tut-remote.html`、乗り換え3ページを更新。
+既定・進捗・取消・他の本を開けない間・確認へ戻す方法を反映した。
+`docs/spec.md`・`docs/virtual-folders.md`・`docs/rar-direct-read-plan.md` とバックログ§1.1078も更新。
+
+環境設定のキャッシュ画面の既定選択はAskからConvertへ変わる。既存PNGにこの選択の直接の固定fixtureは見つからなかった。
+告知を全件描く `startup_dialogs_small_viewport` の `startup_whats_new_1093x614`・
+`startup_whats_new_1366x728` は新エントリで表示が変わるため、PNG生成・目視・更新・通常比較を設計担当へ引き継ぐ。
+`startup_dialogs_refit_after_viewport_resize` と `ui_dialogs::whats_new::tests::` のgeometry回帰も対象。
+PNGはこの作業で生成・更新していない。`docs/ui-snapshot-policy.md` にも記録する。
+
+cargo・コミット・ブランチ切替・外部取得・製品起動・実機操作は実施していない。
+変更したRust4ファイルにはcargoを介さずrustfmtを直接適用し、同じ範囲の `rustfmt --check` と `git diff --check` は成功した。
+ビルド・追加/既存テスト・グリフ検査・PNG確認・独立レビュー・実機での挙動は未確認で、設計担当へ引き継ぐ。

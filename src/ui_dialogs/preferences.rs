@@ -14123,7 +14123,7 @@ mod tests {
         );
         assert_eq!(
             harness.state().settings.archive_file_handling,
-            crate::settings::ArchiveFileHandling::Ask
+            crate::settings::ArchiveFileHandling::Convert
         );
         harness.get_by_label("既定値に戻す").scroll_to_me();
         harness.run();
