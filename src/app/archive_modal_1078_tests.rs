@@ -1453,3 +1453,97 @@ fn section1078_hidden_dfs_continuation_rejects_new_snapshot_target_before_holdov
         assert!(!cancel.load(Ordering::Relaxed));
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn section1078_snapshot_modal_refusal_finishes_only_caller_holdover_and_reschedules_once() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let shown = app.tmp.path().join("snapshot-held-page.jpg");
+    app.items = vec![GridItem::Image(shown.clone())];
+    app.visible_indices = vec![0];
+    app.thumbnails = vec![ThumbnailState::Failed];
+    app.image_metas = vec![None];
+    app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+    app.fullscreen_idx = Some(0);
+    app.slideshow_playing = true;
+    app.slideshow_anchor_idx = Some(0);
+    crate::app::source_texture_test_support::seed(&mut app, &ctx, 0);
+    let modal_owner = app.build_window_context_for_test(107841, |owner| {
+        owner.items = vec![GridItem::Image(PathBuf::from("C:/modal-owner.jpg"))];
+        owner.fullscreen_idx = Some(0);
+        crate::app::source_texture_test_support::seed(owner, &ctx, 0);
+        owner.capture_fs_nav_holdover(0);
+    });
+    let cancel = hidden_rar_scan(&mut app);
+    let state = app.archive_convert.as_mut().unwrap();
+    state.allow_direct_read = false;
+    state.suppress_confirm = false;
+    state.completion = ArchiveConvertCompletionPolicy::Navigation(modal_owner);
+    state.phase = ArchiveConvertPhase::Confirm {
+        summary: crate::archive_converter::ArchiveImageSummary {
+            image_count: 1,
+            total_uncompressed_bytes: 1,
+            nested_archive_count: 0,
+        },
+    };
+    assert!(app.is_snapshot_active());
+    assert_ne!(modal_owner, app.archive_convert_context_id());
+    let before = (app.items.clone(), app.items_generation, app.fullscreen_idx);
+    let expired = std::time::Instant::now();
+    app.slideshow_next_at = expired;
+    app.capture_fs_nav_holdover(0);
+    assert!(app.fs_holdover_tex.is_some());
+    assert!(app.fs_nav_is_locked());
+    assert!(app.snapshot_advance_for_slideshow(&ctx, true));
+    assert!(app.fs_holdover_tex.is_none());
+    assert!(!app.fs_nav_is_locked());
+    assert!(app.slideshow_playing);
+    assert!(app.slideshow_next_at > expired);
+    assert_eq!(
+        (app.items.clone(), app.items_generation, app.fullscreen_idx),
+        before
+    );
+    assert!(!app.folder_nav_in_flight());
+    assert!(app.folder_pane_open_pending.is_none());
+    let deadline = app.slideshow_next_at;
+    for _ in 0..3 {
+        ctx.run_pass(Default::default(), |_| {})
+            .drop_without_applying_deltas();
+    }
+    for _ in 0..3 {
+        let output = ctx.run_pass(Default::default(), |ctx| {
+            app.handle_fs_navigation(
+                ctx,
+                false,
+                false,
+                None,
+                None,
+                None,
+                crate::ui_fullscreen::FsPageNav::None,
+                None,
+                0,
+            );
+        });
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                > std::time::Duration::ZERO
+        );
+        output.drop_without_applying_deltas();
+        assert_eq!(app.slideshow_next_at, deadline);
+        assert_eq!(
+            (app.items.clone(), app.items_generation, app.fullscreen_idx),
+            before
+        );
+    }
+    app.with_window_context_for_test(modal_owner, |owner| {
+        assert!(owner.fs_holdover_tex.is_some());
+        assert!(owner.fs_nav_is_locked());
+        assert_eq!(owner.fullscreen_idx, Some(0));
+    });
+    assert!(!cancel.load(Ordering::Relaxed));
+    assert!(matches!(
+        app.archive_convert.as_ref().unwrap().phase,
+        ArchiveConvertPhase::Confirm { .. }
+    ));
+}

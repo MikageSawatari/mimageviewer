@@ -3636,6 +3636,13 @@ impl App {
         // A different pinned entry starts a new Snapshot request. A preceding
         // archive-book permission never substitutes for that entry's owner.
         if self.document_open_modal_admission_blocked() {
+            // Legacy entry callers may already own a drawing holdover. Refusal
+            // must finish that attempt just like snapshot_open_entry's Refused
+            // result, while the timer/DFS gates still refuse before acquisition.
+            if self.slideshow_playing {
+                self.schedule_next_slideshow_from_now();
+            }
+            self.finish_required_fullscreen_folder_scan_failure();
             return true;
         }
         if !self.is_snapshot_active() {

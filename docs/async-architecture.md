@@ -3410,6 +3410,8 @@ slideshow timer・連続 scroll・動画 / 音声 EOF も、新しく開く先�
 slideshow timer・連続 scroll・進捗 ring の再描画予約も同じ門で止め、期限や表示は保持する。
 可視書庫 modal の終端、password 再走査などの非表示相への遷移では、ROOT を一回起こし、既存の実 viewer 更新で期限を再評価する。
 待つための timer や新しい pending は持たない。
+描画 holdover を既に取得した snapshot helper caller の拒否は、既存 §1.913 の終端（holdover / lock の解放と再生中の通常期限の再設定）へ通す。
+これは拒否された試行の終了であり、門の前で止めた timer の期限維持とは別の所有境界である。
 hidden Book の permission / index 完了は、照合済み所有者の型付き証明を運ぶ継続として扱う。
 独立 Collection が確認・password・error の応答待ちに入るときは、準備済み owner の採用権限を残し、
 全画面復帰・slideshow・累積送りの権限を退役させる。確認を省略して変換へ進む場合の予約は保持する。

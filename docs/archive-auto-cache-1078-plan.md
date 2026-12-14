@@ -1046,7 +1046,7 @@ Prepared Collection の main staged 採用は履歴・表示を変える前に r
 
 再開は時間待ちではなく、可視書庫 modal の解除を通知する境界から行う。
 共通の終端で state を take したときと、同 owner のまま非表示相へ戻る遷移で、ROOT に一回だけ repaint を通知する。
-実 timer は ROOT → `update_active_viewer_context` / main 描画 → `render_fullscreen_viewport_with_root_input` の
+実 timer は ROOT → `update_active_viewer_context` / main 描画 → `render_fullscreen_viewport_with_outcome` の
 immediate viewport 復帰後（embedded も同じ関数）に評価される。deferred 静止画は snapshot 描画だけで timer を持たない。
 そのため無関係な child を直接起こす必要はない。他の document modal も既存の ROOT input / service 後の実 viewer 更新で再評価される。
 ctx 無しの取消は既存の保存済み egui context を使う。App の新しい flag・timer・viewport 生成経路は足さない。
@@ -1129,3 +1129,93 @@ cargo（fmt を含む）・コミット・ブランチ切替・製品起動・�
 変更した Rust 3ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と
 最終 `git diff --check` は exit 0。HEAD `553fab0d8`・ブランチは開始時のまま。
 コンパイル・テスト・mutation と本差分の独立レビューは未実施であり、成功記録や ACCEPT とは扱わない。
+
+### 9.8 修正4: 拒否終端の退行と、新規 fixture・回帰範囲の修正（2026-12-15）
+
+基準 `b8c6545e9`。設計担当の共有 runner は関連576件中573件成功・3件失敗を報告した。
+独立再レビュー3回目（実装者とは別の Sol / xhigh）は ACCEPT_WITH_CHANGES、P1・P2 なし。
+P3 の関数名訂正は設計担当の未コミット1行をそのまま保持する。本修正差分へのレビュー結果や、実行成功とは区別する。
+
+| 失敗 | 原因の分類と修正 |
+| --- | --- |
+| 既存 `section1913_modal_refusal_releases_holdover_and_reschedules_slideshow` | **本番の退行**。`snapshot_advance_for_slideshow` に追加した早期 return が、既に描画 holdover を取得した caller の拒否終端を飛ばしていた。門で拒否する場合も既存の `schedule_next_slideshow_from_now` と `finish_required_fullscreen_folder_scan_failure` へ接続する。既存テストは変更しない |
+| 新規 `section1078_collection_physical_continuation_missing_root_sources_refuses_before_adoption` | **テストの観測時点の誤り**。prepared Folder は start helper がその場で poll し、root readiness 不足を同期で拒否する。中間の Physical transition が残る期待を除き、開始前の owner と navigation の current、および開始直後の拒否通知・履歴・表示・世代・Depth・lock の終端を検査する |
+| 新規 `section1078_accepted_collection_child_protects_modal_owner_and_adopts_readable_backing` | **テスト準備の誤り**。root delivery を得るため media 専用の `manual_navigation_request` を outer の PDF / archive fixture に流用し、media origin が存在せず unwrap していた。installed presentation から delivery を作るだけのテスト helper を分離し、manual helper と outer fixture で共有する。本番の origin 制約・採用検査は変えない |
+
+Snapshot の通常 timer / DFS handler は従来どおり、門が閉じていれば holdover 取得前に拒否し、期限を保ったまま再描画も止める。
+一方、既存の snapshot helper caller が既に取った holdover を持ち込んで拒否された場合は、その試行を既存の終端で終え、
+再生中なら通常の slideshow 間隔を一度予約し直す（§1.913 の既存挙動）。これは競合を時間で吸収する再試行ではない。
+取消・解放は mounted context だけに作用し、別 context の可視 modal やその holdover を終えない。
+
+追加回帰 `section1078_snapshot_modal_refusal_finishes_only_caller_holdover_and_reschedules_once` は、
+別 context の Confirm とその holdover を残しつつ、既に取得した caller の holdover / lock だけを終了すること、
+表示・再生は保って一度だけ予約し直し、後続の timer pass は期限を動かさず即時 / 0ms repaint を出さないことを検査する。
+退行の早期 return に戻すと caller の holdover 解放と期限の検査を満たさない構成であり、mutation を実行した結果ではない。
+
+§1.913 の既存ファイル・期待値は変更しない。新規2件の修正も本番を緩めず、fixture と同期境界に合わせるものである。
+実行時の確認は共有 runner が所有する。cargo（fmt 含む）・コミット・ブランチ切替・製品起動・外部取得は行わない。
+
+#### 修正4の既存テスト棚卸しと追加 filter
+
+`src/app/tests/`、`src/app/**/*_tests.rs` と、送りを処理する主要な inline test module を、
+`mod` / `#[path]` / `include!` の実際の test name まで静的に追跡した。
+番号・`archive_convert`・`snapshot_activation`・`slideshow` だけでは、隣接する所有・取消・採用の回帰を module 全体では拾えない。
+以下は追加する module 群であり、テストの実行・成功・nextest の実選択本数を確認した結果ではない。
+
+| 実際の test module（末尾の `::` 以下を全選択） | ファイル・目的 |
+| --- | --- |
+| `app::snapshot_ops::worker_913::tests::` | `tests/snapshot_entry_worker_913.rs`。modal 拒否、worker 採用、holdover、取消・置換・停止。今回の既存失敗を含む |
+| `app::snapshot_ops::zip_fullscreen_repro::` | `tests/snapshot_zip_fullscreen_repro.rs`。folder / ZIP / PDF / EPUB の送り、preflight、lock / reopen の終端。`app::tests` 配下ではない |
+| `app::snapshot_ops::tests::` | `snapshot_ops.rs` inline。scope・owner 対応、直接 open・snapshot 送り後の lock 解放 |
+| `app::collection_navigation::tests::` | `collection_navigation.rs` inline。準備中の結果、slideshow / manual / EOF、child DFS → outer、foreign archive の所有 |
+| `app::collection_navigation::tests::scroll_landing_tests::` | `include!` 先は `ui_fullscreen/in_page_scroll/collection_scroll_tests.rs`。上の module 選択で包含。着地・累積・方向・世代失効 |
+| `app::collection_navigation::sibling_navigation_tests::` | `collection_sibling_navigation_tests.rs`。grid / fullscreen / snapshot / nested ZIP / native / 独立 context の送りと兄弟不変 |
+| `app::collection_navigation::pdf_navigation_1067_tests::` | `collection_pdf_navigation_1067_tests.rs`。`agy_f4_` の拒否終端・次送りを含め module 全体を選ぶ |
+| `app::tests::direct_navigation_worker_scan::` | `tests/direct_navigation_worker_scan.rs`。DFS 受付、旧 scan の退役、snapshot 拒否、同 frame 入力、完了時の modal 拒否 |
+| `app::tests::manual_nav_wrap::` | `tests/manual_nav_wrap.rs` と子 `rar_boundary_tests` / `epub_navigation_1064`。実書庫・cache・変換確認・取消後の両方向送り |
+| `app::tests::phase_c_folder_nav_history_tests::` | `tests.rs` inline。staged DFS、failure / password / ignore / admission 拒否、置換、queued steps、復帰 |
+| `app::tests::smart_folder_transition_tests::` | `tests.rs` inline。Smart / snapshot / converted archive の遅延完了、source scope、DFS / reopen / 取消 |
+| `app::tests::folder_pane_open_nav_tests::` | `tests.rs` inline。pane 結果、取消、tree sort 変更時の古い DFS の拒否 |
+| `app::list_order_worker_tests::` / `app::list_order_virtual_tests::` | 同名ファイル。owned FolderNavResult の受信・採用・表示待ち、ZIP / PDF / cache の reopen・変換 owner |
+| `app::list_order_tests::` | `list_order_tests.rs` と子 `everything`（ファイルは `list_order_everything_tests.rs`）/ `ratingnav649`。順序の捕捉、owned DFS、gamepad 受付、履歴帰路 |
+| `app::tag_view_list_order_tests::` / `app::tag_view_open_supersession_tests::` | 同名ファイル。nested snapshot、handler ごとの送り、gamepad、owned 結果と旧 DFS / scan の退役 |
+| `app::drive_jump_priority_tests::` | 同名ファイル。同 frame 入力と ready DFS の優先順位、負けた入力が既存 owner を退役しないこと |
+| `app::gamepad_input::manual_nav_wrap_input_tests::` | `gamepad_input.rs` inline。gamepad / 割当 mouse の送り終端と Home / End の保存 |
+
+補正や多数の native UI 試験が混在する大きな module は全件追加せず、次の関連 test name を選ぶ。
+
+```text
+^app::tests::favorite_adjustment_defaults_tests::(folder_nav_|capture_fs_nav_holdover_|fs_nav_holdover_|fullscreen_folder_nav_|locked_fullscreen_|locked_detached_physical_|poll_fs_nav_lock_|release_fs_nav_lock_|find_fullscreen_nav_target_|zip_nav_ctrl_updown_|same_frame_second_ctrl_down_|unrelated_folder_load_flushes_folder_nav_burst$)
+^app::tests::still_window_mode_key_tests::(snapshot_|parked_snapshot_uses_last_painted_holdover_resource_after_index_reuse$)
+^app::tests::phase_c_drill_nav_tests::ctrl_down_(within_container_descends_dfs|at_container_end_jumps_to_next_container_root)$
+^app::tests::accepted_epub_retires_pending_dfs_after_classification_but_ignore_keeps_it$
+^app::gamepad_input::tests::(list_order_gamepad_(folder|convertible)_accept_replaces_stale_snapshot_before_|gamepad_batch_stops_semantics_after_any_modal_but_delivers_releases$|epub_modal_blocks_ring_and_keyboard_history_dispatch$)
+^app::tests::sort_hold_838::gamepad::sort_hold_838_left_stick_still_moves_folder_tree_during_sort_wait$
+```
+
+既報の filter で既に全体を拾える主な module も再点検した:
+`app::collection_navigation::{archive_dialog_1046_tests,depth_slideshow_tests}`、
+`app::smart_folder::archive_dialog_1046_tests`、`app::book_composition_permission` 配下（`manual_nav_wrap_book` を含む）、
+`app::depth_slideshow_folder_tests`、`ui_fullscreen::{slideshow_tests,slideshow_settings_tests,depth_slideshow_tests,archive_modal_timer_1078_tests}`。
+これらは従来の filter を残す。今回の穴は slideshow 専用 module だけでなく snapshot worker 等の隣接する状態遷移にあった。
+
+まず失敗3件と追加回帰を流す:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1913_modal_refusal_releases_holdover_and_reschedules_slideshow|section1078_snapshot_modal_refusal_|section1078_collection_physical_continuation_missing_root_sources_|section1078_accepted_collection_child_/)'
+```
+
+既報の関連 filter に加えて、以下の2本で module 全体・関連部分の不足を補う:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/^app::snapshot_ops::(worker_913::tests|zip_fullscreen_repro|tests)::/) | test(/^app::collection_navigation::(tests|sibling_navigation_tests|pdf_navigation_1067_tests)::/) | test(/^app::tests::(direct_navigation_worker_scan|manual_nav_wrap|phase_c_folder_nav_history_tests|smart_folder_transition_tests|folder_pane_open_nav_tests)::/) | test(/^app::(list_order_worker_tests|list_order_virtual_tests|list_order_tests|tag_view_list_order_tests|tag_view_open_supersession_tests|drive_jump_priority_tests)::/) | test(/^app::gamepad_input::manual_nav_wrap_input_tests::/)'
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/^app::tests::favorite_adjustment_defaults_tests::(folder_nav_|capture_fs_nav_holdover_|fs_nav_holdover_|fullscreen_folder_nav_|locked_fullscreen_|locked_detached_physical_|poll_fs_nav_lock_|release_fs_nav_lock_|find_fullscreen_nav_target_|zip_nav_ctrl_updown_|same_frame_second_ctrl_down_|unrelated_folder_load_flushes_folder_nav_burst$)/) | test(/^app::tests::still_window_mode_key_tests::(snapshot_|parked_snapshot_uses_last_painted_holdover_resource_after_index_reuse$)/) | test(/^app::tests::phase_c_drill_nav_tests::ctrl_down_(within_container_descends_dfs|at_container_end_jumps_to_next_container_root)$/) | test(/^app::tests::accepted_epub_retires_pending_dfs_after_classification_but_ignore_keeps_it$/) | test(/^app::gamepad_input::tests::(list_order_gamepad_(folder|convertible)_accept_replaces_stale_snapshot_before_|gamepad_batch_stops_semantics_after_any_modal_but_delivers_releases$|epub_modal_blocks_ring_and_keyboard_history_dispatch$)/) | test(/^app::tests::sort_hold_838::gamepad::sort_hold_838_left_stick_still_moves_folder_tree_during_sort_wait$/)'
+```
+
+変更は本書・`async-architecture.md`・`ui-responsiveness.md`・`detached-rework-plan.md` §11、
+`snapshot_ops.rs`・`archive_modal_1078_tests.rs`・`collection_navigation.rs`・`collection_navigation/depth_slideshow_tests.rs`。
+設計担当の未コミットの関数名訂正1行は保持した。既存 §1.913 のファイル、書庫の読み口、設定、Cargo 関連に差分はない。
+変更した Rust 4ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と
+`git diff --check` は exit 0。HEAD `b8c6545e9`・ブランチは開始時のまま。
+コンパイル・テスト・mutation・製品起動は未実施。本差分の独立レビュー判定は未受領。
+補助エージェントによる fixture 照合・module 棚卸しは独立レビューや実行結果ではない。

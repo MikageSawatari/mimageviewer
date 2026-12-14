@@ -344,6 +344,7 @@ fn section1078_collection_physical_continuation_missing_root_sources_refuses_bef
         },
     });
     assert!(owner.is_current(&app));
+    assert!(app.main_list_navigation_is_current(&navigation));
     assert!(!owner.root_install_ready());
     let CollectionNavigationPreflightPayload::Folder(scan) = ready.payload else {
         unreachable!()
@@ -355,22 +356,17 @@ fn section1078_collection_physical_continuation_missing_root_sources_refuses_bef
         restore_intent,
         &ctx,
     ));
-    let Some(super::super::HistoryNavigationTransition::Physical(pending)) =
-        app.top_level_grid_view.history_navigation_transition()
-    else {
-        panic!("the accepted physical owner must reach its adoption boundary");
-    };
-    assert!(app.physical_history_source_is_current(pending));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while app
-        .top_level_grid_view
-        .history_navigation_transition()
-        .is_some()
-    {
-        assert!(Instant::now() < deadline, "unprepared owner must terminate");
-        app.poll_history_navigation_transition_for_test(&ctx);
-        std::thread::yield_now();
-    }
+    // The prepared Folder payload is polled immediately by the start helper;
+    // the current owner reaches adoption and refuses synchronously.
+    assert!(
+        app.top_level_grid_view
+            .history_navigation_transition()
+            .is_none(),
+        "the unprepared owner must terminate at the synchronous adoption boundary"
+    );
+    assert!(app.feedback_toasts_for_test.iter().any(|(message, _)| {
+        message == crate::app::OpenAdmissionRefusal::DocumentOpenBusy.message()
+    }));
     assert_eq!(
         (
             app.current_folder.clone(),

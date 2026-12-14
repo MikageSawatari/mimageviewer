@@ -8127,7 +8127,7 @@ mod tests {
         );
     }
 
-    fn manual_navigation_request(app: &mut App, origin_idx: usize) -> CollectionNavigationRequest {
+    fn installed_navigation_sources(app: &App) -> Arc<CollectionGridNavigationSources> {
         let installed = app
             .top_level_grid_view
             .collection_session()
@@ -8142,6 +8142,11 @@ mod tests {
             Arc::clone(&installed.page_identity_index),
         );
         owner.retained_edit_snapshot = installed.page_edit_snapshot.clone();
+        Arc::new(owner)
+    }
+
+    fn manual_navigation_request(app: &mut App, origin_idx: usize) -> CollectionNavigationRequest {
+        let root_thumbnail_sources = installed_navigation_sources(app);
         CollectionNavigationRequest {
             origin: app
                 .collection_root_navigation_origin(origin_idx, false)
@@ -8156,7 +8161,7 @@ mod tests {
                 still_only: false,
                 wrap: false,
             },
-            root_thumbnail_sources: Some(Arc::new(owner)),
+            root_thumbnail_sources: Some(root_thumbnail_sources),
             perf_started_at: None,
             lease: navigation_test_lease(),
             book_owner: None,
@@ -8823,7 +8828,7 @@ mod tests {
                 let root_thumbnail_sources = if outcome == "missing_sources" {
                     None
                 } else {
-                    manual_navigation_request(app, 0).root_thumbnail_sources
+                    Some(installed_navigation_sources(app))
                 };
                 let request = CollectionNavigationRequest {
                     origin: app.collection_outer_navigation_origin(Some(0)).unwrap(),

@@ -1464,6 +1464,25 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1078 段1 修正4・snapshot helper の拒否終端を復元（実装・検証待ち）
+
+- 設計担当の共有 runner は `b8c6545e9` で関連576件中573件成功・3件失敗を報告。
+  既存 §1.913 の modal 拒否は、本番の早期 return が caller の holdover 終端を迂回した退行だった。
+  残る新規2件は、同期拒否を非同期の中間相で検査したことと、outer の source 準備に media 専用 origin を使った fixture の誤り。
+  原因・修正・追加 filter は正本 `archive-auto-cache-1078-plan.md` §9.8。
+- 変更する本番の境界は `snapshot_advance_for_slideshow` の拒否だけ。
+  既に holdover を取った caller は、既存の通常期限の再設定と fullscreen 失敗終端へ通す。
+  timer / DFS handler の入口での拒否は維持し、そこでは新しい holdover を取らず期限も動かさない。
+- 構造的修正の根拠は、途中で打ち切った要求を既存の所有者終端に接続すること。
+  mounted context の描画資源だけを終え、別 context の modal・lock・holdover を保持する。
+  App の detached 用 bool / Option、viewport の生成・破棄・geometry・placement・registry・mount / swap、
+  時間窓・retry・反復 repaint は追加しない（憲法 §2-1〜5）。
+- 既存 `snapshot_entry_worker_913.rs` の期待値は変更しない。追加回帰は別 context の Confirm を使い、
+  caller だけの解放、一度だけの通常予約、後続 timer の非反復、modal owner の不変を検査する（未実行）。
+  直前差分への独立再レビュー3回目は設計担当から ACCEPT_WITH_CHANGES / P1・P2 なしとして受領した。
+  本修正への独立レビューの判定は未受領。補助エージェントの fixture 照合・テスト棚卸しは独立レビューではない。
+  cargo・製品起動・禁止 git 操作・外部取得は行わず、検証は共有 runner に渡す。
+
 ### 2026-12-15: §1.1078 段1 修正2・採用前の拒否と modal 解除による timer 再開（実装・再検証待ち）
 
 - 基準 `e29b5cfb2`。設計担当の共有 runner は関連480件中476件成功・4件失敗を報告。
