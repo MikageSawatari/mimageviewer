@@ -39373,7 +39373,10 @@ impl App {
             } else {
                 None
             };
-            self.handle_video_input(ctx, fs_idx, video_path.as_deref());
+            action = self.handle_video_input(ctx, fs_idx, video_path.as_deref());
+            if action.navigation_already_accepted() {
+                return action;
+            }
         }
 
         // Audio and video in music view use the media file itself, never a displayed frame.
@@ -65311,18 +65314,19 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
         video_path: Option<&std::path::Path>,
-    ) {
+    ) -> FsKeyAction {
+        let mut key_action = FsKeyAction::default();
         // IME 変換中はショートカットを発火させない
         if self.ime_input_active(ctx) {
-            return;
+            return key_action;
         }
 
         if self.consume_saved_position_clear_shortcuts(ctx, crate::app::ActionSurface::Viewer) {
-            return;
+            return key_action;
         }
 
         if self.consume_cvd_sim_shortcuts(ctx) {
-            return;
+            return key_action;
         }
 
         if self
@@ -65330,7 +65334,7 @@ impl App {
             .consume_action_no_repeat(ctx, KeyAction::ToggleAlwaysOnTop)
         {
             self.toggle_always_on_top(ctx, crate::app::ActionSurface::Viewer);
-            return;
+            return key_action;
         }
 
         if self
@@ -65338,7 +65342,7 @@ impl App {
             .consume_action_no_repeat(ctx, KeyAction::ToggleDetachedViewerMode)
         {
             self.toggle_detached_viewer_mode();
-            return;
+            return key_action;
         }
 
         #[cfg(windows)]
@@ -65351,7 +65355,7 @@ impl App {
                 .consume_action_no_repeat(ctx, KeyAction::VideoToggleAudioMode)
         {
             self.toggle_video_audio_mode(ctx, fs_idx, crate::app::VideoAudioEnterSource::EguiKey);
-            return;
+            return key_action;
         }
 
         #[cfg(windows)]
@@ -65366,7 +65370,7 @@ impl App {
             if let Some(label) = self.cycle_video_audio_track(fs_idx) {
                 self.show_native_video_overlay_toast(label, false);
             }
-            return;
+            return key_action;
         }
 
         #[cfg(windows)]
@@ -65391,7 +65395,7 @@ impl App {
                     slot_idx,
                     crate::app::VideoAdjustSlotInputSource::EguiKey,
                 );
-                return;
+                return key_action;
             }
         }
 
@@ -65407,13 +65411,13 @@ impl App {
                 .into_iter()
                 .find(|action| self.keymap.consume_action_no_repeat(ctx, *action))
         {
-            self.execute_egui_media_key_action(
+            key_action = self.execute_egui_media_key_action(
                 ctx,
                 fs_idx,
                 action,
                 VideoKeyActionSurface::EguiVideo,
             );
-            return;
+            return key_action;
         }
 
         // F11: ウィンドウ / 全画面 切り替え (HUD トグルボタンと同じ動作)。
@@ -65436,7 +65440,7 @@ impl App {
                 if !self.normalize_scan_is_modal_for_current_player(fs_idx) {
                     self.toggle_video_window_mode_for_input(ctx);
                 }
-                return;
+                return key_action;
             }
         }
 
@@ -65453,7 +65457,7 @@ impl App {
                 .consume_action_no_repeat(ctx, KeyAction::FsPanorama)
         {
             self.toggle_native_video_display_mode_for_input(ctx, fs_idx);
-            return;
+            return key_action;
         }
 
         // 動画モードのキー処理: 動画 HUD 2 段化リデザイン (Phase 1) で Space を再生/停止
@@ -65663,65 +65667,72 @@ impl App {
 
         if close_video {
             #[cfg(windows)]
-            self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
-                KeyAction::VideoCloseFullscreen,
-                VideoKeyActionSurface::EguiVideo,
-            );
+            {
+                key_action = self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoCloseFullscreen,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+            }
             #[cfg(not(windows))]
             {
                 self.close_fullscreen_to_page_list();
             }
-            return;
+            if self.fullscreen_idx.is_none() {
+                key_action.page_transition = FsKeyPageTransition::Closed;
+            }
+            return key_action;
         }
         if shift_enter {
             if let Some(p) = video_path {
                 open_external_player(p);
             }
-            return;
+            return key_action;
         }
         #[cfg(windows)]
         if play_pause && self.video_tile_mode_active {
-            self.execute_egui_media_key_action(
+            key_action = self.execute_egui_media_key_action(
                 ctx,
                 fs_idx,
                 KeyAction::VideoPlayPause,
                 VideoKeyActionSurface::EguiVideo,
             );
-            return;
+            return key_action;
         }
         #[cfg(windows)]
         if let Some(ctrl) = tile_left_ctrl.or(tile_right_ctrl) {
             self.handle_video_tile_cursor_key(ctx, fs_idx, ctrl, tile_left);
-            return;
+            return key_action;
         }
         #[cfg(not(windows))]
         let _ = (tile_left_ctrl, tile_right_ctrl, tile_left);
         if save_frame_key {
             #[cfg(windows)]
-            self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
-                KeyAction::VideoCapture,
-                VideoKeyActionSurface::EguiVideo,
-            );
+            {
+                key_action = self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoCapture,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+            }
             #[cfg(not(windows))]
             {
                 self.save_video_frame_to_file(ctx, fs_idx);
             }
-            return;
+            return key_action;
         }
         if add_book_key {
             self.add_current_video_frame_to_active_book(ctx, fs_idx);
-            return;
+            return key_action;
         }
         if add_collection_key {
             self.add_media_shortcut_to_collection_target(fs_idx);
-            return;
+            return key_action;
         }
         if compare_x || compare_alt_c || compare_shift_c || compare_c {
-            return;
+            return key_action;
         }
         #[cfg(windows)]
         if anime4k_remeasure_key {
@@ -65752,7 +65763,7 @@ impl App {
         // 先に現在の音量だけ取り出す (player borrow を短く保つ)
         let _cur_volume = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => player.volume(),
-            _ => return,
+            _ => return key_action,
         };
         // Phase 7.H: 音量は Shift+↑↓ 限定 (= dB fader key step)。プレーン ↑↓ はファイル移動。
         #[cfg(not(windows))]
@@ -65787,7 +65798,7 @@ impl App {
         let mut seek_outcome: Option<crate::video::RelativeSeekOutcome> = None;
         #[cfg(windows)]
         if play_pause {
-            self.execute_egui_media_key_action(
+            key_action = self.execute_egui_media_key_action(
                 ctx,
                 fs_idx,
                 KeyAction::VideoPlayPause,
@@ -65817,12 +65828,15 @@ impl App {
             (ctrl_right, KeyAction::VideoSeekForwardLarge),
         ] {
             if pressed {
-                let (_, outcome) = self.execute_video_key_action_with_seek_outcome(
+                let (result, outcome) = self.execute_video_key_action_with_seek_outcome(
                     ctx,
                     fs_idx,
                     action,
                     VideoKeyActionSurface::EguiVideo,
                 );
+                if let VideoKeyActionResult::Accepted(action) = result {
+                    key_action = action;
+                }
                 seek_outcome = outcome;
             }
         }
@@ -65876,7 +65890,7 @@ impl App {
         }
         #[cfg(windows)]
         if shift_up || shift_down {
-            let _ = self.execute_video_key_action_with_seek_outcome(
+            let (result, _) = self.execute_video_key_action_with_seek_outcome(
                 ctx,
                 fs_idx,
                 if shift_up {
@@ -65886,6 +65900,9 @@ impl App {
                 },
                 VideoKeyActionSurface::EguiVideo,
             );
+            if let VideoKeyActionResult::Accepted(action) = result {
+                key_action = action;
+            }
         }
         // 先頭 / 末尾に達してシークが発行されなかった場合は境界トーストで通知する
         // (player 借用が終わってから self を触る)。
@@ -65913,12 +65930,14 @@ impl App {
         }
         if mute_key {
             #[cfg(windows)]
-            self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
-                KeyAction::VideoMute,
-                VideoKeyActionSurface::EguiVideo,
-            );
+            {
+                key_action = self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoMute,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+            }
             #[cfg(not(windows))]
             {
                 self.toggle_video_session_mute_for_fs_idx(fs_idx);
@@ -65930,12 +65949,14 @@ impl App {
             // mimageviewer の動画機能自体が Windows 限定 (`pub mod video;` が cfg(windows))
             // なので非 Windows では何もしない。
             #[cfg(windows)]
-            self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
-                KeyAction::VideoLoop,
-                VideoKeyActionSurface::EguiVideo,
-            );
+            {
+                key_action = self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoLoop,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+            }
             #[cfg(not(windows))]
             let _ = (ctx, fs_idx);
         }
@@ -65953,7 +65974,7 @@ impl App {
         #[cfg(windows)]
         if let Some(action) = seek_strip_action {
             if action == KeyAction::VideoSeekStripToggle {
-                self.execute_egui_media_key_action(
+                key_action = self.execute_egui_media_key_action(
                     ctx,
                     fs_idx,
                     action,
@@ -65988,7 +66009,7 @@ impl App {
         }
         #[cfg(windows)]
         if rewind_key {
-            self.execute_egui_media_key_action(
+            key_action = self.execute_egui_media_key_action(
                 ctx,
                 fs_idx,
                 KeyAction::VideoSeekStart,
@@ -66121,7 +66142,7 @@ impl App {
             };
             if let Some((path, pts)) = snapshot {
                 let Some(db) = self.user_video_bookmark_db() else {
-                    return;
+                    return key_action;
                 };
                 if let Err(e) = db.add(&path, pts, None, &[]) {
                     crate::logger::log(format!("video bookmark add failed: {e}"));
@@ -66137,6 +66158,7 @@ impl App {
                 }
             }
         }
+        key_action
     }
 
     /// 動画再生のエラー インジケータを描画する。

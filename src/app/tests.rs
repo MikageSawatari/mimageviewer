@@ -110104,7 +110104,7 @@ fn video_audio_toggle_normal_video_egui_requests_enter() {
     });
     let _ = app.keyboard_owner_for_pass(&ctx);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(
@@ -110146,7 +110146,7 @@ fn video_adjust_slot_egui_loads_saved_slot_when_video_is_visible() {
     });
     let _ = app.keyboard_owner_for_pass(&ctx);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.settings.video_adjustments, saved);
@@ -110208,7 +110208,7 @@ fn video_adjust_slot_egui_does_not_load_when_presenter_is_hidden() {
     let before = app.settings.video_adjustments.clone();
     begin_video_adjust_slot_egui_pass(&mut app, &ctx, egui::Key::Num1);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.settings.video_adjustments, before);
@@ -110228,7 +110228,7 @@ fn video_adjust_slot_egui_loads_when_audio_mode_vst_makes_video_visible() {
     });
     begin_video_adjust_slot_egui_pass(&mut app, &ctx, egui::Key::Num1);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.settings.video_adjustments, saved);
@@ -110243,7 +110243,7 @@ fn video_adjust_slot_egui_empty_slot_keeps_current_adjustments() {
     let before = app.settings.video_adjustments.clone();
     begin_video_adjust_slot_egui_pass(&mut app, &ctx, egui::Key::Num2);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.settings.video_adjustments, before);
@@ -110260,7 +110260,7 @@ fn video_adjust_slot_egui_modal_guard_leaves_key_unconsumed() {
     let before = app.settings.video_adjustments.clone();
     begin_video_adjust_slot_egui_pass(&mut app, &ctx, egui::Key::Num1);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     assert!(ctx.input(|input| {
         input.events.iter().any(|event| {
             matches!(
@@ -110415,7 +110415,7 @@ fn video_audio_toggle_repeat_egui_does_not_request_transition() {
         })
     }));
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.video_audio_mode, None);

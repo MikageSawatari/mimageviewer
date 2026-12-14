@@ -110609,7 +110609,9 @@ mod cvd_sim_tests {
             Surface::Image | Surface::Overview => {
                 app.handle_fs_key_input(ctx, 0, false);
             }
-            Surface::Music => app.handle_video_input(ctx, 0, None),
+            Surface::Music => {
+                let _ = app.handle_video_input(ctx, 0, None);
+            }
         }
     }
 

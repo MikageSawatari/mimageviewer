@@ -22687,6 +22687,131 @@ mod section1463_close_route_tests {
         assert_eq!(result.detached, vec![owner]);
     }
 
+    fn egui_close_key(
+        app: &mut App,
+        ctx: &egui::Context,
+        fullscreen_handler: bool,
+    ) -> crate::ui_fullscreen::FsKeyAction {
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoCloseFullscreen = F16\n");
+        let mut action = None;
+        ctx.run_pass(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F16,
+                    physical_key: Some(egui::Key::F16),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                let _ = app.keyboard_owner_for_pass(ctx);
+                action = Some(if fullscreen_handler {
+                    app.handle_fs_key_input(ctx, 0, false)
+                } else {
+                    app.handle_video_input(ctx, 0, None)
+                });
+            },
+        )
+        .drop_without_applying_deltas();
+        action.expect("egui key collector ran")
+    }
+
+    #[test]
+    fn section1463_egui_close_key_carries_owner_through_video_and_fullscreen_input_handlers() {
+        use crate::app::detached_close::{MainReturnAction, MainReturnEffectsGuard};
+        let _input = crate::key_input::lock_test_input();
+        for fullscreen_handler in [false, true] {
+            for main_return in [MainReturn::Minimize, MainReturn::Tray] {
+                let mut app = fixture_for(DetachedWindowPurpose::BrowserView, main_return);
+                app.settings.minimize_to_tray_on_close = true;
+                let ctx = egui::Context::default();
+                let owner = expected_owner(&app);
+                assert!(!app.fs_music_view_active(0));
+                let effects = MainReturnEffectsGuard::install();
+                let action = egui_close_key(&mut app, &ctx, fullscreen_handler);
+                assert_eq!(action.detached_close_owner, Some(owner));
+                assert_eq!(
+                    action.page_transition,
+                    crate::ui_fullscreen::FsKeyPageTransition::Closed
+                );
+                assert!(app.fullscreen_idx.is_none());
+                assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+                assert!(!app.pending_return_to_parent.is_pending());
+                let results = app.finish_fullscreen_key_action(&ctx, 0, action);
+                assert_eq!(results.detached, vec![owner]);
+                assert!(
+                    effects.actions().is_empty(),
+                    "input must only return the value"
+                );
+                assert!(app.apply_detached_close_batch(
+                    &ctx,
+                    &results.detached,
+                    "section1463_egui_close_key"
+                ));
+                assert_eq!(
+                    effects.actions(),
+                    vec![match main_return {
+                        MainReturn::Tray => MainReturnAction::HideToTray,
+                        _ => MainReturnAction::Minimize,
+                    }]
+                );
+                assert!(
+                    app.execute_video_presentation_transition_effects_owned(&ctx)
+                        .detached_close_owner
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_egui_close_key_defers_owner_to_terminal_effect_without_losing_it() {
+        use crate::app::detached_close::{MainReturnAction, MainReturnEffectsGuard};
+        let _input = crate::key_input::lock_test_input();
+        for fullscreen_handler in [false, true] {
+            let mut app = fixture();
+            let ctx = egui::Context::default();
+            let owner = expected_owner(&app);
+            app.video_presentation_transition.request_transition(
+                ViewerPresentation::MainWindow,
+                false,
+                false,
+                0,
+                None,
+                None,
+            );
+            let effects = MainReturnEffectsGuard::install();
+            let action = egui_close_key(&mut app, &ctx, fullscreen_handler);
+            assert!(action.detached_close_owner.is_none());
+            assert!(app.fullscreen_idx.is_some());
+            assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+            let mut results = app.finish_fullscreen_key_action(&ctx, 0, action);
+            assert!(results.is_empty());
+            let terminal = app.execute_video_presentation_transition_effects_owned(&ctx);
+            assert_eq!(
+                terminal.outcome,
+                PresentationEffectsOutcome::ClosedFullscreen
+            );
+            results.detached.extend(terminal.detached_close_owner);
+            assert_eq!(results.detached, vec![owner]);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(effects.actions().is_empty());
+            assert!(app.apply_detached_close_batch(
+                &ctx,
+                &results.detached,
+                "section1463_egui_close_key_deferred"
+            ));
+            assert_eq!(effects.actions(), vec![MainReturnAction::Minimize]);
+            assert!(
+                app.execute_video_presentation_transition_effects_owned(&ctx)
+                    .detached_close_owner
+                    .is_none()
+            );
+        }
+    }
+
     #[test]
     fn section1463_back_to_list_and_backspace_emit_no_return_owner() {
         for native in [false, true] {
