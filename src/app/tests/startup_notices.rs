@@ -125,9 +125,15 @@ pub(in crate::app) const WAITING_SESSION_END_ROUTES: &[&str] = &[
 
 // §1.1078 §4.4 で変更、統括判断 12-15: these real closes retire the
 // archive's context. Only unfinished conversion is lost; reopening rebuilds it.
-// The mounted backend variant and fullscreen/bulk variants do not retire it.
+// Settings changes that close every viewer also count as losing the window
+// (統括判断 12-15). Their detached owners retire; main-only presentation cases stay.
 #[cfg(windows)]
-const ARCHIVE_WAIT_RETIRING_CLOSE_ROUTES: &[&str] = &["backend_detached", "scale_detached"];
+const ARCHIVE_WAIT_RETIRING_CLOSE_ROUTES: &[&str] = &[
+    "backend_detached",
+    "scale_detached",
+    "bulk_font_detached",
+    "bulk_mode_detached",
+];
 
 #[cfg(windows)]
 pub(in crate::app) fn end_waiting_viewer(app: &mut App, ctx: &egui::Context, close: &str) {
@@ -784,6 +790,12 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
             let mut app = setup_app();
             request_whats_new(&mut app);
             let ctx = egui::Context::default();
+            // Visible conversion owns a modal, so settings are only reachable
+            // during hidden scanning, for direct and conversion-required archives.
+            let settings_close = matches!(
+                close,
+                "scale_detached" | "bulk_font_detached" | "bulk_mode_detached"
+            );
             let context = app.projected_viewer_context_id();
             let backing = app.tmp.path().join("retired-result.zip");
             let source = app.tmp.path().join("retired-source.7z");
@@ -799,7 +811,7 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
                 },
                 password: None,
                 password_input: String::new(),
-                phase: if direct {
+                phase: if direct || settings_close {
                     ArchiveConvertPhase::Scanning
                 } else {
                     ArchiveConvertPhase::Converting {
@@ -829,6 +841,9 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
                 false,
                 HistoryTrigger::UserChosen
             ));
+            if settings_close {
+                assert!(!app.archive_convert_dialog_visible(), "{direct} {close}");
+            }
             let viewport = if ARCHIVE_WAIT_RETIRING_CLOSE_ROUTES.contains(&close) {
                 Some(register_waiting_viewer(&mut app, &ctx, true))
             } else {
@@ -869,6 +884,15 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
                 "scale_detached" => {
                     let scale = app.settings.ui_scale_factor + 0.25;
                     app.set_ui_scale_factor(&ctx, scale);
+                }
+                "bulk_font_detached" => {
+                    // Same production close boundary as preferences' font apply.
+                    app.close_all_viewer_sessions_with_cause(&ctx, ViewerCloseCause::Replaced)
+                        .unwrap();
+                }
+                "bulk_mode_detached" => {
+                    app.close_all_detached_viewers_for_mode_change(&ctx)
+                        .unwrap();
                 }
                 "context_retire" | "retired_owner_at_completion" => {
                     app.retire_context(retired, "notice_test_source_retired", |_| ())
@@ -922,7 +946,9 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
             assert!(app.archive_convert.is_none());
             let reason = match close {
                 "backend_detached" => "close_active_viewer_context",
-                "scale_detached" => "mode_change_close_all",
+                "scale_detached" | "bulk_font_detached" | "bulk_mode_detached" => {
+                    "mode_change_close_all"
+                }
                 "context_retire" => "notice_test_source_retired",
                 "retired_owner_at_completion" => "archive_owner_context_closed",
                 _ => unreachable!(),

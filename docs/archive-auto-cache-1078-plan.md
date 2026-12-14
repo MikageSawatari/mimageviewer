@@ -341,6 +341,10 @@ B 非ソリッド 7z の 2 回目だけ 31.9 秒 (1 回目 17.9 秒) で、同�
   未判定の bool や pending field の有無から由来を推測しない。応答待ちの前面化も所有 context へ配送し、独立窓のために main を復帰しない。
 - **終端を 1 つの関数に集める**。state を take してから completion 別に終える (成功の採用・取消・失敗・所有する窓の close・Remote)。
   全画面の lock と復帰予約は所有者の終端で外す。今は通常の取消・ダイアログの close・worker の取消に散っている (§1.1065 の案 C の 5)。
+- **設定変更で閲覧窓をすべて閉じる経路も、窓が無くなる場合として扱う (統括判断 12-15)**。
+  倍率・フォント・モードの変更で所有 context が退役する場合は変換を取り消し、§4.4 の例外を作らない。
+  失うのは途中の変換だけで、次に開けば作り直せる。可視の変換はモーダルで設定に届かないので、実際に起きるのは非表示の走査中。
+  Main context が残る表示だけの close は、変換を続けて復帰予約だけを退役する既存の区別を保つ。
 - 走査の相の置き換えの入口 (約 20 か所) は残る。見えている相では門で到達しなくなるので、残る入口は走査の相の置き換え・所有する窓の close・Remote だけになる。
 
 ### 4.5 入口ごとの所有者
@@ -1400,6 +1404,7 @@ HEAD `96251e0b5`・ブランチ `feat/archive-auto-1078` は開始時のまま�
   本番の寿命を変える案3は採らない。source を全経路で照合したところ `scale_detached` も同じ退役だったため、
   両方を `section1078_startup_notices_archive_context_retirement_cancels_without_sibling_adoption` へ移した。
   `direct=false`（Converting）と `direct=true`（Scanning）で分類は同じ。
+  修正9の統括判断 12-15 で、設定変更による全閲覧窓の終了も同じ退役として扱うこと、`scale_detached` の取消分類を確定した。
 
 ##### 修正8: 移した形・残した形（基準 `47589daef`）
 
@@ -1429,6 +1434,36 @@ ROOT service を重ねても main の一覧・lock・選択・holdover を変え
 既存 `archive transition terminal reason=... source=...` の理由と source の一致、および終端1件を検査する。
 `logger.rs` の追加は `cfg(test)` の同一 thread の本文 capture だけで、通常の writer 設定や製品ログの形式は変更しない。
 本番の context / window lifetime は一切変更しない。単独 rustfmt と差分検査のみを実施し、cargo は実行しない。
+
+##### 修正9: 独立窓を所有するフォント・モード変更の取消回帰（基準 `38c01dfc5`）
+
+設計担当から lib 全26,218件成功の報告を受けた後の、テストと文書だけの補完。
+`ARCHIVE_WAIT_RETIRING_CLOSE_ROUTES` と既存の退役テストへ、以下の2形を direct=true/false の双方で追加した。
+
+| 追加する形 | 本番の呼出経路・取消理由 |
+| --- | --- |
+| `bulk_font_detached` | フォント適用が使う `close_all_viewer_sessions_with_cause(Replaced)` → `close_all_detached_viewers_with_cause` |
+| `bulk_mode_detached` | モード変更が使う `close_all_detached_viewers_for_mode_change` → `close_all_detached_viewers_with_cause(Replaced)` |
+
+どちらも準備で archive owner を独立窓へ移し、AtRest 分岐の `take_and_close_active_context_with_cause` →
+`close_and_retire_context_with_close_owner` → `retire_context_with_close_owner` → `cancel_archive_convert_for_context` を通る。
+既存の終端ログ理由はどちらも `mode_change_close_all`。新しい理由・ログ形式は追加しない。
+所有者消失、変換の取消・receiver 解放、遅い成功の拒否、残る main の一覧・世代・lock・選択・holdover の不変と終端ログ1件を検査する。
+
+設定から到達する `scale_detached` と追加2形は、両 direct 値とも非表示 `Scanning` の fixture に揃えた。
+`direct=false` は変換が必要な書庫の見えない走査、`direct=true` は直読みの見えない走査を表す。
+`bulk_font_embedded`・`bulk_mode_fullscreen`・`bulk_mode_transition` は従来どおり Main owner を独立窓へ移さず、
+context を保持して変換を続ける側に残す。継続32ケースは維持し、退役側は8→12ケース、計44ケース。
+本番の終了処理・寿命・ログは変更していない。テスト関数の追加ではなく、既存テストへの4ケース追加。
+
+共有 runner へ渡す filter（追加の取消、既存の継続、list-only の設定終了回帰）:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1078_startup_notices_archive_context_retirement_|startup_notices_archive_wait_escape_and_close_|startup_notices_bulk_settings_close_/)'
+```
+
+修正9は上記テストファイルと本書だけの差分。単独 rustfmt の check と `git diff --check` は exit 0。
+HEAD `38c01dfc5`・ブランチ `feat/archive-auto-1078` は開始時のまま。cargo・コンパイル・テスト・製品起動は未実施。
 
 #### P1: 表示を終える操作と、要求を取り消す操作
 
