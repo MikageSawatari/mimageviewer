@@ -1,6 +1,6 @@
 # §1.1084 リモートで読んだ位置を PC で使う — 設計
 
-- 状態: 設計 5 版 (独立レビュー 1〜4 回目 ACCEPT_WITH_CHANGES を受けて、印を残さない形に組み直した。再レビュー前)。v6.3 に入れる (利用者決定 2026-12-14)。
+- 状態: 設計 5.1 版 (独立レビュー 1〜5 回目 ACCEPT_WITH_CHANGES を受けた改訂。5 版で印を残さない形に組み直した。再レビュー前)。v6.3 に入れる (利用者決定 2026-12-14)。
 - 担当: 設計・検収 = ClaudeCode Opus 5.5、実装 = Codex gpt-6.1-sol / high、独立レビュー = 別の gpt-6.1-sol / xhigh。
 - ブランチ: `fix/remote-resume-1084` (worktree `G:\home\mimageviewer-remote1084`)。
 - 起票と観測: [next-release-backlog.md §1.1084](next-release-backlog.md)。観測はサブ PC2 の練習
@@ -59,8 +59,13 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
 
 ### 3.1 リモートが記録した本の印 (App が 1 つ持つ)
 
-- App に「このリモートセッション中にリモートが読んだ位置を記録した本」の集合を 1 つ持たせる (所有者は
-  `remote_session_ui`)。要素は読んだ位置の鍵 (`BookResumeKey`)。
+- App に「このリモートセッション中にリモートが読んだ位置を記録した本」の対応表を 1 つ持たせる (所有者は
+  `remote_session_ui`)。鍵は読んだ位置の鍵 (`BookResumeKey`)、値はその本についてリモートが最後に writer へ渡した
+  位置 (`ReadingPosition`: raw index・`PageIdentity`・メーター。writer へ渡したものと同じ値)。以下「集合」と書くのは
+  この対応表のこと。
+- 値を持つ理由: writer は記録を受け付けた後に非同期で DB へ書くので、戻った時点で DB を読むと最後の位置がまだ
+  書かれていないことがある (独立レビュー 5 回目)。リモートの所有中は PC が位置を書かないので、リモートが最後に
+  渡した値がその本の最新の位置である。戻った時点ではこの値を使い、DB を読まない (UI スレッドの同期 I/O も増えない)。
 - 入れるのは `persist_validated_remote_reading_progress` で resume を記録したときだけ (`validated.resume` が `Some`)。
   履歴だけの記録・拒否された記録では入れない。鍵は `ValidatedRemoteResume.key` (worker が検証したもの)。
 - 読むのは §3.2 の消費点だけ。消費点で全部使い、空にする。ほかの場所は集合を見ない。
@@ -76,14 +81,16 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
    `BookResumeKey::legacy(path).storage_key()` がその鍵と等しいものを消す。消した本は、次に開いたとき既存の規則
    (`folder_history` が無い → `!skip_folder_position` なら DB の位置) で開く。入るときの読み込みは仮の一覧の退場保存を
    しない (`enters_folder_list()`) ので、ファイル名スタックの二段階の採用でも古い位置は戻らない。
-3. **今の一覧がその本** (メインの物理一覧で、`current_book_resume_key()` が集合に入っている): 今の一覧の上で、既存の
-   解決 (`resolve_book_resume_for_container`、書き込み中の位置の fence を含む) で DB の位置のページを求め、
+3. **今の一覧がその本** (メインの物理一覧で、`current_book_resume_key()` が集合に入っている): 今の一覧の上で、
+   集合の値 (リモートが最後に渡した位置) を既存の `resolve_captured_book_resume` で解いてページを求め、
    その項目の名前で `ListCursorHint` を作る。戻りの再読み込みは、今の選択から作る `current_list_refresh_intent()` の
    代わりに、このカーソルを持つ `RefreshList` で行う (対象・ZIP の階層・検索の状態は `current_list_refresh_intent()` と
    同じものを使い、カーソルだけ差し替える)。名前で選ぶ更新のカーソルは、`folder_history` より優先される既存の
-   仕組みなので、退場時の保存が古い位置を書いても使われない。スタックに畳まれた項目は、既存の名前による選択の
-   引き継ぎ (`select_item_after_load` の member path) に従う。DB の位置が解決できない (行が無い・拒否) ときは、
-   今までどおり今の選択で再読み込みする。
+   仕組みなので、退場時の保存が古い位置を書いても使われない。名前のカーソルを作れたときは、スタックのある
+   フォルダでも既存の名前による選択の引き継ぎ (`select_item_after_load` の member path → `StackSelection`) で集約後も
+   保たれる (独立レビュー 5 回目の確認)。位置が解決できない (今の一覧で既にスタックに畳まれた画像は
+   `HiddenIdentity` になる、拒否など) ときは、今までどおり今の選択で再読み込みする (畳まれた画像を解けないのは既存の
+   制限で、別の課題として報告する)。
 4. その後、今までどおり表示を読み直す。
 
 - 鍵の対応:
@@ -174,8 +181,9 @@ CLAUDE.md「設計の簡素化」に従い、状態の組み合わせを減ら�
   解決できないときは今の選択のまま。BS・親フォルダの `select_after_load` と明示の選択が優先される。
   `restore_folder_cursor_on_revisit` が OFF の通常の一覧は先頭。再取得で戻りが観測されない場合は集合が残り、次の
   戻りで使われる。戻った後は集合が空。ZIP 内の本 (`ArchiveLevel`) で PC がその階層にいる場合、PDF、通常の画像
-  フォルダ、ファイル名スタックのあるフォルダ (DB の位置が代表画像でない場合を含む) で同じ。変換書庫の root では
-  挙動が変わらない。
+  フォルダ、ファイル名スタックのあるフォルダ (位置が代表画像のとき) で同じ。今の一覧で既に畳まれた画像が位置の
+  ときは今の選択のまま。変換書庫の root では挙動が変わらない。リモートの最後の記録が writer に受け付けられ、
+  まだ DB に書かれていない状態で戻っても、その位置が選ばれる (DB を読まない)。
 - handler-level: `persist_validated_remote_reading_progress` が resume のときだけ印を入れ、履歴だけ・拒否では入れない。
   メーターの値がローカルの `record_book_resume` と同じ (フォルダ・ZIP・PDF・本の構成あり、ページの種類の除外あり)。
   共有する helper は `ui_helpers.rs` の `image_reading_position` と `still_image_display_indices`。
