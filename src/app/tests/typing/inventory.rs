@@ -43,6 +43,18 @@ const fn exempt(
 // address field. Their separate adapters exercise its callers through App frames.
 const INPUT_TESTS: &[Entry] = &[
     tested(
+        "src/ui_dialogs/user_upscale_models.rs",
+        "show_singleline(ui, name,",
+        1,
+        "typing_user_upscale_name_ime",
+    ),
+    tested(
+        "src/ui_dialogs/user_upscale_models.rs",
+        "add_singleline(ui, memo,",
+        1,
+        "typing_user_upscale_memo_ime",
+    ),
+    tested(
         "src/ui_dialogs/image_combine.rs",
         "show_singleline(ui, text,",
         1,
@@ -93,6 +105,12 @@ const INPUT_TESTS: &[Entry] = &[
 ];
 
 const EXEMPTIONS: &[Entry] = &[
+    exempt(
+        "src/ui_dialogs/preferences/upscale_select.rs",
+        "add_singleline(ui, &mut slot.name,",
+        1,
+        "アップスケールの選択の型の名前。入力中は検索や再処理をせず、環境設定の OK でだけ確定する",
+    ),
     exempt(
         "src/ui_dialogs/ref_board.rs",
         "show_singleline(ui, text,",

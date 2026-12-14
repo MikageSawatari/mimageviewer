@@ -33,6 +33,13 @@ VC runtime 4本は pack へ重複同梱せず、本体 core exe 隣の app-local
 
 ## 2. 全モデルの AMPERE_PLUS engine を事前ビルド
 
+事前条件 (§1.1051): 作業機に高画質モードの追加モデルを導入しておく。
+手元の旧 `models\` を使う場合は、本体を一度通常どおり起動して検証を済ませる。
+`--tensorrt-build` と GUI の TRT 子プロセスは毎回メタデータで解決するだけで、ハッシュも検証記録の作成も行わない。
+独立した開発 CLI (bench・compare・TRT smoke) は明示 data_dir のときに限り開始時1回の検証を行う。ベンチキットの template-data/models の写しもこの経路で認める。
+未導入では案内を出して終了コード 1。モデルは以前の同梱と同じバイト列なので既存 engine の対応は変わらない。
+製品起動を伴う確認は通常の実機承認・データ保護規則に従う。
+
 ```powershell
 # 全 5 モデル分、シリアル実行で ~10-15 分
 foreach ($kind in @(

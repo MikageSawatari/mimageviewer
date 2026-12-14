@@ -606,9 +606,10 @@ fn call_upscale(
     legacy_engine_dir: Option<&Path>,
 ) -> Result<(egui::ColorImage, UpscaleTimings), mimageviewer::ai::AiError> {
     let model = if let Some(engine_dir) = legacy_engine_dir {
-        upscale::PreparedModel::prepare_with(
+        upscale::PreparedModel::prepare_with_backend(
             model,
             model_path.to_path_buf(),
+            runtime.active_backend().effective,
             cancel,
             || runtime.trt_route_or_begin(model, source, cancel),
             |path| {
@@ -687,6 +688,23 @@ fn main() {
         parent_data_dir.display()
     );
     let startup = Instant::now();
+    model_manager::ensure_models_extracted();
+    let manager = model_manager::ModelManager::new();
+    if args.data_dir.is_some()
+        && let Err(message) = manager.prepare_cli_models()
+    {
+        eprintln!("{message}");
+        exit_with_logs(1);
+    }
+    // Missing HQ data is reported before DLL/GPU/worker initialization.
+    for (_, kind) in &args.models {
+        if !args.model_paths.contains_key(kind)
+            && let Err(message) = manager.require_model_path(*kind)
+        {
+            eprintln!("{message}");
+            exit_with_logs(1);
+        }
+    }
     let bench_exe = std::env::current_exe().expect("current_exe");
     let worker_exe = if args.backend == AiBackend::TensorRt && !args.legacy_direct_trt {
         let path = bench_exe
@@ -749,8 +767,6 @@ fn main() {
         active.effective,
         active.dll_path.display()
     );
-    model_manager::ensure_models_extracted();
-    let manager = model_manager::ModelManager::new();
     let mut model_loads = Vec::new();
     let mut resolved_model_paths = std::collections::HashMap::new();
     for (label, model) in &args.models {
@@ -765,7 +781,10 @@ fn main() {
                     manager.model_path(*model)
                 }
             })
-            .unwrap_or_else(|| panic!("model not found: {label}"));
+            .unwrap_or_else(|| {
+                eprintln!("model file not found: {label}");
+                exit_with_logs(1);
+            });
         let t0 = Instant::now();
         model
             .pipeline_scale()

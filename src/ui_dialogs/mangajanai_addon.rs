@@ -138,7 +138,7 @@ impl App {
             data.insert_temp(id, current);
             changed
         });
-        if changed && let Some(note) = info.and_then(|info| info.note()) {
+        if changed && let Some(note) = info.and_then(|info| info.toast_note()) {
             self.show_feedback_warning(note);
         }
     }
@@ -277,7 +277,10 @@ impl App {
             );
             return;
         }
-        let items = crate::adjustment::upscale_menu_items_for_mode(mode);
+        let items = crate::adjustment::upscale_menu_items_for_selection(
+            mode,
+            &self.settings.upscale_select_slots,
+        );
         let outcome = self.apply_adjust_shortcut_edit(
             idx,
             "AI アップスケールのリセット".into(),

@@ -1,3 +1,24 @@
+§1.1073 段3は `ui_dialogs::user_upscale_models::tests::gpu_tests::user_upscale_list_light` /
+`user_upscale_list_dark` / `user_upscale_register_light` / `user_upscale_register_dark` の4枚を追加する。
+製品と同じ一覧・登録画面を使い、1093×614 の200%相当で描く。App・実ファイル・通信・モデル推論は起動しない。
+登録画面の操作行は別のheadless回帰で通常倍率/200%相当の押下を検査する。
+実装担当はPNGを生成していない。設計担当が共有runnerで生成し、明暗・注意書き・折り返し・操作行を目視後、
+更新指定なしで比較する。補正パネルに「モデルを管理…」が増え、AIバックエンドの設定ページに一覧が増えるため、
+既存の該当面も比較する。実施状況とfilterは [段3引き継ぎ](user-upscale-model-stage3-implementation.md) に記録する。
+
+§1.1072 の2倍の写真モデル追加は、§1.1051 の取得量・初回設定・高画質モード tooltip の既存画像を更新する。
+閉じた選択欄の画像では追加モデルの選択肢を確認できないため、環境設定と同じ model picker を開く
+`upscale_select::tests::gpu_tests::nomosuni_model_picker_options_light` / `_dark` の2枚を追加する。
+各テストは1枚だけ生成する。実装担当は画像を生成・更新していない。設計担当が共有runnerで生成し、
+小画面の選択肢・操作行・折り返しを目視して、更新指定なしの比較を行う。
+
+§1.1051 は `ui_snapshot::hq_model_download_light` / `hq_model_download_dark` / `hq_model_done_dark` の
+3 テスト (各 1 枚。kittest は 1 テストに 1 つの SnapshotResults を求める) を追加する。
+製品と同じ renderer を使い、App・実ファイル・通信なしで確認/完了の画面を描く。
+初回設定の高画質の行に取得量が増えるため、既存 `startup_dialogs_small_viewport` 内の
+`startup_first_setup_1093x614` も更新した。2026-12-13 に設計担当が共有 runner で 4 枚を生成・目視し、
+更新指定なしの比較 (`ui_snapshot::(hq_model_|startup_dialogs_)` の 5 件) も成功した。
+
 §1.1048 は入力欄の × / ▼ に hover / 押下の背景を加え、▼ は履歴を開いている間も背景を保つ。
 `tests/ui_snapshot.rs` の `search_history_popup_light` / `search_history_popup_dark` の 2 枚が更新対象になる。
 ▼ はアドレスバーと同じ三角描画、× は文字の描画範囲を使って背景の中央に配置する。
@@ -119,6 +140,15 @@ PNG は実装担当では生成・更新していない。設計担当の共有 
 で、下書き・キャンセル・確定と runtime の atomic まで検査する。テスト実行は未実施。
 
 # UI スナップショットテスト運用方針
+
+§1.1073 段2は lib の `ui_dialogs::preferences::upscale_select::tests::gpu_tests` に
+`upscale_select_preferences_size_small_light` / `upscale_select_preferences_image_type_small_dark`
+を追加する。1093×614 の枠編集と固定操作を描く。integration の
+`ui_snapshot::upscale_selection_menu_dark` は本番の共通モデル一覧で使用中の枠・空枠の省略・拡大なしの注記を描く。
+枠編集の見出しを「条件でモデルを選ぶ」へ揃え、境目の数値欄にラベルを加えたため、
+上記の枠編集2枚が期待画像の更新対象になる。モデル一覧の画像はこの変更の対象外。
+PNG の生成・目視・比較は設計担当待ち。実装担当は PNG を生成していない。
+通常の小画面スクロール・OK/Cancel・メニュー/巡回・受付の回帰は GPU を作らないテストで分ける。
 
 §1.999 は `tests/ui_snapshot.rs` の `folder_address_breadcrumb_light`（560×100）の1枚を追加する。
 製品と同じ階層ボタン・矢印・入力域の renderer に固定の実フォルダパスを渡し、App・実ファイル・worker は使わない。

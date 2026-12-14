@@ -1105,6 +1105,7 @@ fn single_to_spread_actual_paint_retains_exact_old_surface_until_atomic_reply() 
                         FsCacheEntry::Static {
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: Some(crate::app::PdfPageMetadataSnapshot {
+                                selection_dims: None,
                                 layout_dims: (40_000, 60_000),
                                 content_type: crate::pdf_loader::PdfPageContentType::Vector,
                             }),
@@ -1278,6 +1279,7 @@ fn single_to_spread_actual_paint_retains_exact_old_surface_until_atomic_reply() 
                         FsCacheEntry::Static {
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: Some(crate::app::PdfPageMetadataSnapshot {
+                                selection_dims: None,
                                 layout_dims: (40_000, 60_000),
                                 content_type: crate::pdf_loader::PdfPageContentType::Vector,
                             }),

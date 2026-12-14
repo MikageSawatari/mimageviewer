@@ -598,10 +598,12 @@ impl MaterializeSession {
         check_current(&self.inner, cancel, generation)?;
 
         let loaded_edits = if request.policy == MaterializePolicy::TempEdited {
-            self.renderer
-                .load_edits(request.page_edits.as_ref(), cancel, &|| {
-                    check_current(&self.inner, cancel, generation)
-                })?
+            self.renderer.load_edits(
+                &request.source,
+                request.page_edits.as_ref(),
+                cancel,
+                &|| check_current(&self.inner, cancel, generation),
+            )?
         } else {
             None
         };
@@ -738,9 +740,15 @@ impl MaterializeSession {
         cancel: &Arc<AtomicBool>,
         generation: u64,
     ) -> Result<LoadedPageEdits, String> {
-        self.renderer.load_page_edits(context, cancel, &|| {
-            check_current(&self.inner, cancel, generation)
-        })
+        self.renderer.load_page_edits(
+            context,
+            &MaterializeSource::File {
+                path: PathBuf::from(&context.page_key),
+                image_page: true,
+            },
+            cancel,
+            &|| check_current(&self.inner, cancel, generation),
+        )
     }
 }
 
@@ -767,7 +775,7 @@ impl EditRenderer {
         ensure_current: &dyn Fn() -> Result<(), String>,
     ) -> Result<MaterializedPixels, String> {
         ensure_current()?;
-        let edits = self.load_edits(page_edits, cancel, ensure_current)?;
+        let edits = self.load_edits(source, page_edits, cancel, ensure_current)?;
         let epub_read = resolve_epub_read_target(source)?;
         let pixels = self.render_loaded(
             source,
@@ -783,6 +791,7 @@ impl EditRenderer {
 
     fn load_edits(
         &mut self,
+        source: &MaterializeSource,
         page_edits: Option<&MaterializePageEdits>,
         cancel: &Arc<AtomicBool>,
         ensure_current: &dyn Fn() -> Result<(), String>,
@@ -791,14 +800,31 @@ impl EditRenderer {
             Some(MaterializePageEdits::Single(context)) => {
                 Some(LoadedMaterializePageEdits::Single(self.load_page_edits(
                     context,
+                    source,
                     cancel,
                     ensure_current,
                 )?))
             }
             Some(MaterializePageEdits::Spread { left, right }) => {
                 Some(LoadedMaterializePageEdits::Spread {
-                    left: self.load_page_edits(left, cancel, ensure_current)?,
-                    right: self.load_page_edits(right, cancel, ensure_current)?,
+                    left: self.load_page_edits(
+                        left,
+                        match source {
+                            MaterializeSource::MergedSpread { left, .. } => left,
+                            _ => return Err("見開きの元ページがありません".to_owned()),
+                        },
+                        cancel,
+                        ensure_current,
+                    )?,
+                    right: self.load_page_edits(
+                        right,
+                        match source {
+                            MaterializeSource::MergedSpread { right, .. } => right,
+                            _ => return Err("見開きの元ページがありません".to_owned()),
+                        },
+                        cancel,
+                        ensure_current,
+                    )?,
                 })
             }
             None => None,
@@ -835,6 +861,7 @@ impl EditRenderer {
     fn load_page_edits(
         &mut self,
         context: &PageEditContext,
+        source: &MaterializeSource,
         cancel: &Arc<AtomicBool>,
         ensure_current: &dyn Fn() -> Result<(), String>,
     ) -> Result<LoadedPageEdits, String> {
@@ -917,6 +944,41 @@ impl EditRenderer {
                 )
             })
             .map(|materials| materials.policy);
+        let selection_digest = if let Some(materials) = &mut ai_materials
+            && dimension_ai_policy.is_some()
+        {
+            let request = params.upscale_request();
+            if matches!(
+                request,
+                crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
+            ) {
+                materials.canonical_dims = match source {
+                    MaterializeSource::PdfPage {
+                        pdf_path,
+                        page_num,
+                        password,
+                    } => Some(crate::pdf_loader::page_upscale_selection_dims(
+                        pdf_path,
+                        *page_num,
+                        password.as_deref(),
+                        cancel,
+                    )?),
+                    _ => None,
+                };
+            }
+            let admitted = materials
+                .selection
+                .admit(request, materials.canonical_dims, cancel)
+                .ok_or_else(|| "実体化をキャンセルしました".to_owned())?;
+            let digest = admitted.selection_digest();
+            if let Some(snapshot) = admitted.snapshot {
+                materials.selection =
+                    crate::ai::upscale_slots::UpscaleSelectionAdmission::Ready(snapshot);
+            }
+            digest
+        } else {
+            None
+        };
         let manga_snapshot = if let Some(materials) = &mut ai_materials
             && dimension_ai_policy.is_some()
         {
@@ -953,6 +1015,7 @@ impl EditRenderer {
                 .as_ref()
                 .and_then(|snapshot| snapshot.availability())
                 .map(|availability| &availability.kind),
+            selection_digest,
         )?;
 
         let conceal = conceal_raw.map(|(bitmap, shapes, size)| crate::books::BookConcealSnapshot {
@@ -1880,6 +1943,7 @@ fn edit_fingerprint(
     ai_policy: Option<crate::books::BookAiPolicy>,
     manga_snapshot: Option<&crate::mangajanai_addon::Snapshot>,
     ai_colorize_kind: Option<&crate::final_composite::AiColorizeAvailabilityKind>,
+    selection_digest: Option<u64>,
 ) -> Result<[u8; 32], String> {
     let mut digest = sha2::Sha256::new();
     let missing = crate::mangajanai_addon::Snapshot {
@@ -1887,18 +1951,16 @@ fn edit_fingerprint(
         state: crate::mangajanai_addon::InstallationState::Missing,
     };
     let ai_policy = ai_policy.map(|policy| {
-        (
+        let mut limits = crate::ai::upscale_selection::relevant_size_limits(
             policy.feature_mode,
-            policy.transparent_bg_mode,
-            crate::ai::upscale_selection::relevant_size_limits(
-                policy.feature_mode,
-                params,
-                policy.upscale_limit,
-                policy.manga_upscale_limit,
-                policy.denoise_limit,
-                manga_snapshot.unwrap_or(&missing),
-            ),
-        )
+            params,
+            policy.upscale_limit,
+            policy.manga_upscale_limit,
+            policy.denoise_limit,
+            manga_snapshot.unwrap_or(&missing),
+        );
+        limits.selection_digest = selection_digest;
+        (policy.feature_mode, policy.transparent_bg_mode, limits)
     });
     for (domain, value) in [
         (
@@ -2452,6 +2514,7 @@ mod tests {
                 None,
                 None,
                 Some(kind),
+                None,
             )
             .unwrap()
         };
@@ -2515,6 +2578,8 @@ mod tests {
         service.set_admission(Admission::Closed(ClosedReason::NotInstalled));
         let mut context = page_edit_context(ai_colorize_params(), Default::default(), false);
         context.ai_materials = Some(crate::books::BookAiMaterials {
+            selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
+            canonical_dims: None,
             sana: Some(service.clone()),
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 Arc::new(crate::mangajanai_addon::Snapshot {
@@ -2800,6 +2865,8 @@ mod tests {
         context.stage = crate::bake_stage::BakeStage::Ai;
         context.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("unused");
         context.ai_materials = Some(crate::books::BookAiMaterials {
+            selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
+            canonical_dims: None,
             sana: None,
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 Arc::new(crate::mangajanai_addon::Snapshot::installed_for_test(1)).into(),
@@ -2868,6 +2935,7 @@ mod tests {
                 crate::bake_stage::BakeStage::Ai,
                 Some(policy),
                 Some(&installed),
+                None,
                 None,
             )
             .unwrap()
@@ -2963,6 +3031,8 @@ mod tests {
         );
         context.stage = crate::bake_stage::BakeStage::Ai;
         context.ai_materials = Some(crate::books::BookAiMaterials {
+            selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
+            canonical_dims: None,
             sana: None,
             manga: AdmissionSnapshot::Ready(missing.clone().into()),
             manager: context.ai_model_manager.clone(),
@@ -3031,6 +3101,7 @@ mod tests {
                 None,
                 Some(&snapshot),
                 None,
+                None,
             )
             .unwrap()
         };
@@ -3066,6 +3137,7 @@ mod tests {
                 crate::bake_stage::BakeStage::Ai,
                 None,
                 Some(&snapshot),
+                None,
                 None,
             )
             .unwrap()
@@ -4254,6 +4326,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap()
         };
@@ -4298,6 +4371,7 @@ mod tests {
                 ai_policy,
                 None,
                 None,
+                None,
             )
             .unwrap()
         };
@@ -4322,6 +4396,103 @@ mod tests {
     }
 
     #[test]
+    fn edit_fingerprint_distinguishes_the_admitted_selection_definition() {
+        let params = crate::adjustment::AdjustParams {
+            upscale_model: Some("select:1".to_owned()),
+            ..Default::default()
+        };
+        let fingerprint = |selection| {
+            edit_fingerprint(
+                &params,
+                crate::rotation_db::Rotation::None,
+                None,
+                None,
+                None,
+                &crate::conceal::ConcealPreset::default(),
+                None,
+                None,
+                0,
+                None,
+                crate::bake_stage::BakeStage::Ai,
+                Some(crate::books::BookAiPolicy {
+                    feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                    upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                    manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                    denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                    transparent_bg_mode: 0,
+                }),
+                None,
+                None,
+                selection,
+            )
+            .unwrap()
+        };
+        assert_eq!(fingerprint(Some(7)), fingerprint(Some(7)));
+        assert_ne!(fingerprint(Some(7)), fingerprint(Some(8)));
+        assert_ne!(fingerprint(None), fingerprint(Some(7)));
+    }
+
+    #[test]
+    fn nomosuni_materializer_fingerprint_changes_with_downloaded_availability() {
+        use crate::ai::upscale_slots::{
+            SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot, UpscaleSelectionOwner,
+        };
+        let owner = UpscaleSelectionOwner::new([
+            Some(UpscaleSelectSlot {
+                name: "2x".into(),
+                rule: UpscaleSelectRule::Size {
+                    metric: SelectionSizeMetric::LongEdge,
+                    threshold: 0,
+                    at_least: Some("nomosuni_2x".into()),
+                    below: None,
+                },
+            }),
+            None,
+            None,
+            None,
+            None,
+        ]);
+        for saved in ["nomosuni_2x", "select:1"] {
+            let params = crate::adjustment::AdjustParams {
+                upscale_model: Some(saved.into()),
+                ..Default::default()
+            };
+            let fingerprint = |downloaded| {
+                owner.publish_downloaded_pack(downloaded);
+                let selection = owner
+                    .capture()
+                    .try_admit(params.upscale_request(), None)
+                    .unwrap();
+                edit_fingerprint(
+                    &params,
+                    crate::rotation_db::Rotation::None,
+                    None,
+                    None,
+                    None,
+                    &crate::conceal::ConcealPreset::default(),
+                    None,
+                    None,
+                    0,
+                    None,
+                    crate::bake_stage::BakeStage::Ai,
+                    Some(crate::books::BookAiPolicy {
+                        feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                        upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                        manga_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                        denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                        transparent_bg_mode: 0,
+                    }),
+                    None,
+                    None,
+                    selection.selection_digest(),
+                )
+                .unwrap()
+            };
+            assert_ne!(fingerprint(false), fingerprint(true));
+        }
+    }
+
+    #[test]
     fn edit_fingerprint_covers_erase_tolerance_and_comic_source_dimensions() {
         let fingerprint = |tolerance, dimensions| {
             edit_fingerprint(
@@ -4336,6 +4507,7 @@ mod tests {
                 tolerance,
                 dimensions,
                 crate::bake_stage::BakeStage::default(),
+                None,
                 None,
                 None,
                 None,

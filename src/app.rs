@@ -920,6 +920,10 @@ pub(crate) mod detached_media_exchange_tests;
 mod final_ai_status_tests;
 #[cfg(test)]
 pub(crate) mod final_prepare_tests;
+#[cfg(test)]
+mod upscale_slot_pdf_metadata_tests;
+#[cfg(test)]
+mod upscale_slot_tests;
 #[cfg(windows)]
 mod viewer_session;
 mod vram_accounting;
@@ -11518,6 +11522,7 @@ pub(crate) enum RetainedPdfPageCacheKind {
 pub(crate) struct PdfPageMetadataSnapshot {
     pub(crate) layout_dims: (u32, u32),
     pub(crate) content_type: crate::pdf_loader::PdfPageContentType,
+    pub(crate) selection_dims: Option<[u32; 2]>,
 }
 
 pub(crate) struct RetainedPdfPageEntry {
@@ -20350,11 +20355,14 @@ pub struct App {
     pub(crate) show_transcript_progress: bool,
     pub(crate) vlm_setup: Box<crate::ui_dialogs::vlm_addon::VlmSetup>,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
+    pub(crate) hq_setup: crate::ui_dialogs::hq_model_addon::HqSetup,
     pub(crate) sana_colorize_addon: crate::sana_colorize_addon::SanaColorizeAddon,
     pub(crate) sana_colorize_setup: Box<crate::ui_dialogs::sana_colorize_addon::SanaSetup>,
     sana_colorize: SanaColorizeApp,
     pub(crate) mangajanai_setup: Box<crate::ui_dialogs::mangajanai_addon::MangaSetup>,
     pub(crate) mangajanai_addon: Box<crate::mangajanai_addon::MangaJaNaiAddon>,
+    pub(crate) upscale_selection: crate::ai::upscale_slots::UpscaleSelectionOwner,
+    pub(crate) user_upscale: crate::ui_dialogs::user_upscale_models::UserUpscaleUi,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
@@ -21631,6 +21639,10 @@ impl App {
         // 追加 worker → UI channel (docs/panorama-360-view-plan.md §4.6.0)。
         let (pano_high_res_tx, pano_high_res_rx) = mpsc::channel();
         let ai_upscale_enabled = settings.ai_upscale_enabled;
+        let upscale_selection = crate::ai::upscale_slots::UpscaleSelectionOwner::new(
+            settings.upscale_select_slots.clone(),
+        );
+        upscale_selection.begin_user_loading();
         let ai_upscale_model_override = settings
             .ai_upscale_model_override
             .as_deref()
@@ -23259,11 +23271,14 @@ impl App {
             show_transcript_progress: false,
             vlm_setup: Box::new(Default::default()),
             depth_setup: Default::default(),
+            hq_setup: Default::default(),
             sana_colorize_addon: Default::default(),
             sana_colorize_setup: Default::default(),
             sana_colorize: Default::default(),
             mangajanai_setup: Default::default(),
             mangajanai_addon: Default::default(),
+            upscale_selection,
+            user_upscale: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
             ref_board_service: crate::ref_board::service::RefBoardService::inert_with_preferences(
@@ -25427,6 +25442,25 @@ impl App {
             || self.composition_editor_modal_active()
     }
 
+    /// UI only requests retirement. Session lock waits and destruction belong
+    /// to a worker; an active request retains its lease and the existing LRU.
+    pub(crate) fn release_deleted_user_upscale_session(
+        &mut self,
+        id: crate::ai::model_catalog::UserModelId,
+    ) {
+        if let Some(runtime) = self.ai_runtime_init.ready_runtime() {
+            let runtime = Arc::clone(&runtime);
+            if let Err(error) = std::thread::Builder::new()
+                .name("user-upscale-session-release".into())
+                .spawn(move || {
+                    runtime.unload_model(crate::ai::model_catalog::UpscaleModelRef::User(id))
+                })
+            {
+                crate::logger::log(format!("[AI] user upscale session release worker: {error}"));
+            }
+        }
+    }
+
     pub(crate) fn common_modal_dialog_open(&self) -> bool {
         self.modal_dialog_block_reason().is_some()
     }
@@ -25718,6 +25752,7 @@ impl App {
             self.depth_setup.modal_open() => "depth_model_setup",
             self.sana_colorize_setup.modal_open() => "ai_colorize_model_setup",
             self.mangajanai_setup.modal_open() => "mangajanai_model_setup",
+            self.user_upscale_modal_open() => "user_upscale_models",
             self.text_subdialog_open() => "text_subdialog",
         ];
         None
@@ -88774,13 +88809,26 @@ impl App {
         Some(PdfPageMetadataSnapshot {
             layout_dims,
             content_type: *content_type,
+            selection_dims: self
+                .page_dims_cache
+                .get_pdf_selection(self.items_generation, idx),
         })
     }
 
     /// Restore metadata along the existing source-keyed retained-pixel path.
     /// A sibling's page at the same index cannot supply this snapshot.
     pub(crate) fn adopt_retained_pdf_page_metadata(&mut self, idx: usize) {
-        if self.current_pdf_page_metadata_snapshot(idx).is_some() {
+        if self
+            .current_pdf_page_metadata_snapshot(idx)
+            .is_some_and(|metadata| {
+                metadata.selection_dims.is_some()
+                    || crate::pdf_loader::canonical_pdf_raster_dims(metadata.content_type).is_some()
+                    || !matches!(
+                        self.effective_params(idx).upscale_request(),
+                        crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
+                    )
+            })
+        {
             return;
         }
         let Some(key) = self.retained_pdf_page_key_for(idx) else {
@@ -88795,6 +88843,10 @@ impl App {
         };
         if let Some(GridItem::PdfPage { content_type, .. }) = self.items.get_mut(idx) {
             *content_type = Some(metadata.content_type);
+            if let Some(dims) = metadata.selection_dims {
+                self.page_dims_cache
+                    .record_pdf_selection(self.items_generation, idx, dims);
+            }
             self.record_page_layout_dims_for_spread(idx, metadata.layout_dims);
             self.readopt_loaded_pdf_thumbnail_basis(idx, metadata);
         }
@@ -88939,7 +88991,7 @@ impl App {
             return None;
         };
         let params = self.effective_params(idx);
-        let ai_needs_native = (self.effective_upscale_request(params).is_some()
+        let ai_needs_native = (self.upscale_candidate(params)
             && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_upscale_limit()))
             || (self.effective_denoise_request(params).is_some()
                 && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_denoise_limit()));
@@ -89025,7 +89077,7 @@ impl App {
             Some(crate::pdf_loader::PdfPageContentType::Raster { w, h }) => {
                 let native_long = w.max(h);
                 let params = self.effective_params(idx);
-                let ai_needs_native = (self.effective_upscale_request(params).is_some()
+                let ai_needs_native = (self.upscale_candidate(params)
                     && crate::ai::upscale::should_process_rect(
                         w,
                         h,
@@ -90894,6 +90946,8 @@ impl App {
     pub(crate) fn book_ai_materials(&self) -> crate::books::BookAiMaterials {
         crate::books::BookAiMaterials {
             sana: self.sana_colorize.service().cloned(),
+            selection: self.upscale_selection.capture(),
+            canonical_dims: None,
             manager: Arc::clone(&self.ai_model_manager),
             manga: crate::mangajanai_addon::AdmissionSnapshot::capture(
                 self.mangajanai_addon.snapshot_source(),
@@ -91602,8 +91656,11 @@ impl App {
         };
         let params = self.effective_params(idx);
         let edit_key = self.current_edit_result_key(idx);
+        if self.upscale_selection_pending(idx, params) {
+            return FinalAiJobState::Waiting;
+        }
         let Some(key) = self.final_ai_key_for_pixels(edit_key, pixels.size, params) else {
-            return if self.effective_upscale_request(params).is_none()
+            return if !self.upscale_candidate(params)
                 && self.effective_denoise_request(params).is_none()
             {
                 FinalAiJobState::NotRequested
@@ -91639,9 +91696,7 @@ impl App {
         use FinalAiJobState as J;
         use NotAppliedReason as R;
         let params = self.effective_params(idx);
-        if self.effective_upscale_request(params).is_none()
-            && self.effective_denoise_request(params).is_none()
-        {
+        if !self.upscale_candidate(params) && self.effective_denoise_request(params).is_none() {
             return D::NotRequested;
         }
         match display_stage {
@@ -91942,7 +91997,7 @@ impl App {
                         continue;
                     }
                 }
-            } else if self.effective_upscale_request(&params).is_some()
+            } else if self.upscale_candidate(&params)
                 || self.effective_denoise_request(&params).is_some()
             {
                 // The AI producer must establish its input and result first.
@@ -92091,8 +92146,7 @@ impl App {
                 return;
             }
             let params = self.effective_params(idx).clone();
-            if self.effective_upscale_request(&params).is_none()
-                && self.effective_denoise_request(&params).is_none()
+            if !self.upscale_candidate(&params) && self.effective_denoise_request(&params).is_none()
             {
                 continue;
             }
@@ -96067,6 +96121,7 @@ impl App {
         size: [usize; 2],
         params: &crate::adjustment::AdjustParams,
     ) -> Option<FinalAiKey> {
+        self.admit_display_upscale(edit_key.idx, params)?;
         let stages = self.final_ai_stages_in_range(params, size);
         let upscale_enabled = stages.upscale;
         let denoise_enabled = stages.denoise;
@@ -97905,7 +97960,15 @@ impl App {
     ) -> FinalCompositeKey {
         FinalCompositeKey {
             edit_key,
-            params_hash: self.final_composite_params_hash(params),
+            params_hash: if self.upscale_selection_pending(edit_key.idx, params) {
+                runtime_hash_with(|h| {
+                    use std::hash::Hash;
+                    self.final_composite_params_hash(params).hash(h);
+                    "upscale_selection_preparing".hash(h);
+                })
+            } else {
+                self.final_composite_params_hash(params)
+            },
             bg: self
                 .final_ai_key_for_pixels(edit_key, size, params)
                 .map_or(0, |key| key.bg),
@@ -97953,14 +98016,64 @@ impl App {
         &self,
         params: &crate::adjustment::AdjustParams,
     ) -> crate::ai::upscale_selection::AiSizeLimitKey {
-        crate::ai::upscale_selection::relevant_size_limits(
+        let mut key = crate::ai::upscale_selection::relevant_size_limits(
             self.settings.ai_feature_mode,
             params,
             self.settings.ai_upscale_limit(),
             self.settings.manga_upscale_size_limit,
             self.settings.ai_denoise_limit(),
             &self.mangajanai_addon.snapshot(),
-        )
+        );
+        key.selection_digest = self
+            .upscale_selection
+            .capture()
+            .try_admit(params.upscale_request(), None)
+            .and_then(|admitted| admitted.selection_digest());
+        key
+    }
+
+    /// Pixel-free display admission. PDF kind/point metadata must be settled
+    /// before a selection-slot key exists. Existing requests bypass both waits.
+    fn admit_display_upscale(
+        &self,
+        idx: usize,
+        params: &crate::adjustment::AdjustParams,
+    ) -> Option<crate::ai::upscale_slots::AdmittedUpscaleSelection> {
+        let request = params.upscale_request();
+        let canonical_dims = if matches!(
+            request,
+            crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
+        ) {
+            match self.items.get(idx) {
+                Some(GridItem::PdfPage { content_type, .. }) => {
+                    let content_type = (*content_type)?;
+                    Some(
+                        crate::pdf_loader::canonical_pdf_raster_dims(content_type).or_else(
+                            || {
+                                self.page_dims_cache
+                                    .get_pdf_selection(self.items_generation, idx)
+                            },
+                        )?,
+                    )
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.upscale_selection
+            .capture()
+            .try_admit(request, canonical_dims)
+    }
+
+    fn upscale_selection_pending(
+        &self,
+        idx: usize,
+        params: &crate::adjustment::AdjustParams,
+    ) -> bool {
+        self.settings.ai_feature_mode != crate::settings::AiFeatureMode::Disabled
+            && params.upscale_request().needs_selection_snapshot()
+            && self.admit_display_upscale(idx, params).is_none()
     }
 
     fn final_ai_result_stages(
@@ -97976,11 +98089,8 @@ impl App {
         stages
     }
 
-    pub(crate) fn effective_upscale_request(
-        &self,
-        params: &crate::adjustment::AdjustParams,
-    ) -> Option<Option<crate::ai::ModelKind>> {
-        crate::ai::final_pipeline::effective_upscale_request(self.settings.ai_feature_mode, params)
+    pub(crate) fn upscale_candidate(&self, params: &crate::adjustment::AdjustParams) -> bool {
+        crate::ai::upscale_selection::upscale_candidate(self.settings.ai_feature_mode, params)
     }
 
     pub(crate) fn effective_denoise_request(
@@ -98075,6 +98185,22 @@ impl App {
             return true;
         }
 
+        let Some(upscale) = self.admit_display_upscale(idx, &params) else {
+            return true;
+        };
+        // Finalize the submitted key from this very capture. Lookups may have
+        // sampled a prior snapshot, but no job can execute under that prior key.
+        let mut limits = self.ai_size_limit_key(&params);
+        limits.selection_digest = upscale.selection_digest();
+        let expected_hash = hash_adjust_color_ai_params(
+            &params,
+            self.settings.ai_feature_mode,
+            &self.mangajanai_addon.snapshot(),
+            limits,
+        );
+        if key.color_ai_hash != expected_hash {
+            return true;
+        }
         let snapshot = self.mangajanai_addon.snapshot_source().admitted();
         let selection = crate::ai::upscale_selection::FinalAiSelection {
             params: params.clone(),
@@ -98083,6 +98209,7 @@ impl App {
             manga_upscale_limit: self.settings.manga_upscale_size_limit,
             denoise_limit: self.settings.ai_denoise_limit(),
             snapshot,
+            upscale,
         };
         if selection.preparing() {
             if let Err(message) = self.mangajanai_addon.request_scan() {
@@ -98100,6 +98227,7 @@ impl App {
         // Overlay requests still need worker resolution: an unavailable overlay with no
         // base model can complete with a note and without using the runtime at all.
         if params.manga_overlay().is_none()
+            && !selection.upscale.request.needs_selection_snapshot()
             && matches!(
                 self.ai_runtime_init.snapshot(),
                 crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_)
@@ -99262,6 +99390,7 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
     ) -> Option<egui::TextureHandle> {
+        self.upscale_selection.watch(ctx);
         self.reconcile_sana_colorize_service(ctx);
         self.resolve_prepared_edit_for_display(ctx, idx);
         if let Some((key, _)) = self.exact_complete_final_composite_entry(idx) {
@@ -99418,7 +99547,12 @@ impl App {
                 };
                 (Arc::clone(&adjusted), !ai_will_arrive, false, None)
             }
-            (None, _) => (Arc::clone(&adjusted), true, false, None),
+            (None, _) => (
+                Arc::clone(&adjusted),
+                !self.upscale_selection_pending(idx, &params),
+                false,
+                None,
+            ),
         };
 
         // 最終表示段スマートシャープ: 色調補正 → final AI → **ここ** → post_filter。
@@ -100737,22 +100871,15 @@ impl App {
     pub(crate) fn sync_upscale_from_preset(&mut self, idx: usize) {
         // effective_params は self を不変借用するので、派生値だけコピーして解放してから代入する
         let params = self.effective_params(idx);
-        let upscale_kind = self.effective_upscale_request(params);
+        let upscale_enabled = self.upscale_candidate(params);
+        let upscale_kind = crate::ai::final_pipeline::effective_base_upscale_request(
+            self.settings.ai_feature_mode,
+            params,
+        )
+        .model_kind();
         let denoise_kind = self.effective_denoise_request(params);
-        match upscale_kind {
-            None => {
-                self.ai_upscale_enabled = false;
-                self.ai_upscale_model_override = None;
-            }
-            Some(None) => {
-                self.ai_upscale_enabled = true;
-                self.ai_upscale_model_override = None;
-            }
-            Some(Some(kind)) => {
-                self.ai_upscale_enabled = true;
-                self.ai_upscale_model_override = Some(kind);
-            }
-        }
+        self.ai_upscale_enabled = upscale_enabled;
+        self.ai_upscale_model_override = upscale_kind;
         self.ai_denoise_model = denoise_kind;
         // composite-first: アップスケール有効時は市松 bg を使えないので黒に丸める。
         // (デノイズのみの場合はアルファ保持パスを通るので市松 OK)
@@ -100785,7 +100912,7 @@ impl App {
 
     /// PDF ラスターページの (native_w, native_h, cur_w, cur_h, upscale_on, denoise_on) を
     /// 集める。`Raster` content_type かつ fs_cache に Static レンダがあるときだけ `Some`。
-    /// AI 有効判定は **`maybe_start_final_ai` と同じ `effective_upscale_request` /
+    /// AI 有効判定は **`maybe_start_final_ai` と同じ `upscale_candidate` /
     /// `effective_denoise_request` を当該ページの `effective_params(idx)` に適用**する
     /// (グローバル `ai_upscale_enabled` cache = fs_idx 用同期値ではなくページ個別設定。
     /// 見開き相方・連続表示・先読みの各ページが個別 AI 設定でも final AI ゲートと一致)。
@@ -100803,7 +100930,7 @@ impl App {
         };
         let (cur_w, cur_h) = (pixels.size[0] as u32, pixels.size[1] as u32);
         let params = self.effective_params(idx);
-        let upscale_on = self.effective_upscale_request(params).is_some();
+        let upscale_on = self.upscale_candidate(params);
         let denoise_on = self.effective_denoise_request(params).is_some();
         Some((*w, *h, cur_w, cur_h, upscale_on, denoise_on))
     }
@@ -104696,7 +104823,7 @@ impl App {
         // UI cache なので、見開き相方やページ個別設定には使わない。final AI と同じ
         // effective request を対象ページから解決する。
         let params = self.effective_params(fs_idx);
-        let upscale_on = self.effective_upscale_request(params).is_some();
+        let upscale_on = self.upscale_candidate(params);
         let denoise_on = self.effective_denoise_request(params).is_some();
         if !upscale_on && !denoise_on {
             return false;
@@ -106300,6 +106427,14 @@ impl App {
                     page_size_points,
                     content_type,
                 } => {
+                    let selection_dims = crate::ai::upscale_slots::canonical_pdf_selection_dims(
+                        content_type,
+                        Some(page_size_points),
+                    );
+                    if let Some(dims) = selection_dims {
+                        self.page_dims_cache
+                            .record_pdf_selection(self.items_generation, key, dims);
+                    }
                     if let Some(GridItem::PdfPage {
                         content_type: stored,
                         ..
@@ -106313,6 +106448,7 @@ impl App {
                                 PdfPageMetadataSnapshot {
                                     layout_dims,
                                     content_type,
+                                    selection_dims,
                                 },
                             );
                         }
@@ -109581,6 +109717,7 @@ impl App {
         // TRT pack オンラインインストールダイアログ (環境設定から起動)。
         self.show_trt_install_dialog(ctx);
         self.show_vlm_addon_dialog(ctx);
+        self.show_hq_model_setup(ctx);
         #[cfg(windows)]
         self.show_asr_addon_dialog(ctx);
         if !main_viewer_blocked
@@ -113840,6 +113977,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
         source,
         denoise_kind: models.denoise,
         upscale_kind: models.upscale,
+        upscale_snapshot: job.selection.upscale.snapshot.clone(),
         snapshot: job.selection.snapshot.clone(),
         info: models.info,
         background_mode: key.bg,
@@ -116579,6 +116717,7 @@ mod material_display_owner_tests {
         assert_eq!(old.legacy(V::Single), thumbnail_legacy);
         let generation = app.input_generation.get(&0).copied();
         let metadata = PdfPageMetadataSnapshot {
+            selection_dims: None,
             layout_dims: layout,
             content_type: crate::pdf_loader::PdfPageContentType::Vector,
         };
@@ -116639,6 +116778,7 @@ mod material_display_owner_tests {
             content_type: Some(crate::pdf_loader::PdfPageContentType::Vector),
         }];
         let metadata = PdfPageMetadataSnapshot {
+            selection_dims: None,
             layout_dims: (612000, 792000),
             content_type: crate::pdf_loader::PdfPageContentType::Vector,
         };
@@ -117271,7 +117411,7 @@ impl DiagnosticEffectWorker {
 
 struct DiagnosticFinalAiProgress;
 impl crate::ai::final_pipeline::FinalAiProgressSink for DiagnosticFinalAiProgress {
-    fn loading_model(&self, kind: crate::ai::ModelKind) {
+    fn loading_model(&self, kind: crate::ai::model_catalog::UpscaleModelRef) {
         crate::ai::diagnostic_observation::publish(JobUpdate {
             stage: JobStage::ModelLoad,
             model: Some(kind.into()),

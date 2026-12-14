@@ -16,7 +16,7 @@ mod ai_size_limit_context_tests {
             pixels: Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::GOLD)),
             used_upscale: true,
             info: crate::ai::upscale_selection::AiResultInfo {
-                upscale_model: Some(crate::ai::ModelKind::UpscaleMangaJaNai2x1200p),
+                upscale_model: Some(crate::ai::ModelKind::UpscaleMangaJaNai2x1200p.into()),
                 ..Default::default()
             },
         }
@@ -188,6 +188,172 @@ mod ai_size_limit_context_tests {
                 );
                 assert!(owner.final_composite_cache.contains_key(&key));
             });
+        }
+    }
+
+    #[test]
+    fn slot_publish_invalidates_all_context_final_caches_without_mutating_admitted_snapshots() {
+        use crate::ai::upscale_selection::UpscaleRequest;
+        use crate::ai::upscale_slots::{
+            SelectionSizeMetric, UnselectedReason, UpscaleSelectRule, UpscaleSelectSlot,
+            UpscaleSelectSlots,
+        };
+
+        fn retain(owner: &mut App, item_key: &str, key: FinalAiKey) {
+            let entry = ai_entry();
+            let bytes = entry.pixels.as_raw().len() as u64;
+            owner.retained_final_ai_cache.insert(
+                RetainedFinalAiKey {
+                    raw_source: None,
+                    item_key: item_key.to_owned(),
+                    edit_size: entry.source_size,
+                    color_ai_hash: key.color_ai_hash,
+                    bg: key.bg,
+                },
+                RetainedFinalAiEntry {
+                    sana_input: None,
+                    canonical_dims: None,
+                    pixels: entry.pixels.clone(),
+                    used_upscale: true,
+                    bytes,
+                    last_used: 1,
+                    info: entry.info,
+                },
+            );
+            owner.retained_pdf_page_cache.insert(
+                RetainedPdfPageKey {
+                    item_key: format!("{item_key}/pdf-final"),
+                },
+                RetainedPdfPageEntry {
+                    canonical_dims: None,
+                    metadata: None,
+                    kind: RetainedPdfPageCacheKind::FinalAi {
+                        sana_input: None,
+                        pixels: entry.pixels.clone(),
+                        used_upscale: true,
+                        info: entry.info,
+                        edit_size: entry.source_size,
+                        color_ai_hash: key.color_ai_hash,
+                        bg: key.bg,
+                    },
+                    bytes,
+                    last_used: 1,
+                },
+            );
+            owner.retained_pdf_page_cache.insert(
+                RetainedPdfPageKey {
+                    item_key: format!("{item_key}/pdf-raster"),
+                },
+                RetainedPdfPageEntry {
+                    canonical_dims: None,
+                    metadata: None,
+                    kind: RetainedPdfPageCacheKind::Raster {
+                        pixels: entry.pixels,
+                        source_dims: [8, 12],
+                        render_long_edge: 12,
+                    },
+                    bytes,
+                    last_used: 1,
+                },
+            );
+        }
+
+        for change_from_window in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::setup_app_for_test();
+            let model = crate::ai::ModelKind::UpscaleRealEsrGeneralV3;
+            let mut slots: UpscaleSelectSlots = Default::default();
+            slots[0] = Some(UpscaleSelectSlot {
+                name: "size".to_owned(),
+                rule: UpscaleSelectRule::Size {
+                    metric: SelectionSizeMetric::LongEdge,
+                    threshold: 10,
+                    at_least: Some(model.as_str().to_owned()),
+                    below: None,
+                },
+            });
+            app.upscale_selection.publish(slots.clone());
+            let (main_ai, main_composite, _) = seed(&mut app, &ctx);
+            let main_admitted = app
+                .upscale_selection
+                .capture()
+                .try_admit(UpscaleRequest::SelectSlot(1), Some([4, 6]))
+                .unwrap();
+            retain(&mut app, "main-source", main_ai);
+            let mut window_admitted = None;
+            let other = app.build_window_context_for_test(19693, |owner| {
+                let (ai, _, _) = seed(owner, &ctx);
+                retain(owner, "window-source", ai);
+                window_admitted = owner
+                    .upscale_selection
+                    .capture()
+                    .try_admit(UpscaleRequest::SelectSlot(1), Some([40, 60]));
+            });
+            let window_admitted = window_admitted.unwrap();
+            let old_digest = window_admitted.selection_digest();
+            let before_epoch = app.retained_final_ai_epoch;
+            assert_eq!(app.retained_final_ai_cache.len(), 2);
+            assert_eq!(app.retained_pdf_page_cache.len(), 4);
+            assert!(
+                !app.viewer_contexts
+                    .table
+                    .at_rest(other)
+                    .unwrap()
+                    .final_ai_cache
+                    .is_empty()
+            );
+
+            if let UpscaleSelectRule::Size { threshold, .. } = &mut slots[0].as_mut().unwrap().rule
+            {
+                *threshold = 100;
+            }
+            app.settings.upscale_select_slots = slots.clone();
+            app.upscale_selection.publish(slots);
+            if change_from_window {
+                app.with_window_context_for_test(other, |owner| owner.apply_ai_size_limit_change());
+            } else {
+                app.apply_ai_size_limit_change();
+            }
+
+            assert!(app.final_ai_cache.is_empty());
+            assert!(!app.final_composite_cache.contains_key(&main_composite));
+            assert!(!app.fs_cache.is_empty());
+            let bundle = app.viewer_contexts.table.at_rest(other).unwrap();
+            assert!(bundle.final_ai_cache.is_empty());
+            assert!(bundle.final_composite_cache.is_empty());
+            assert!(!bundle.fs_cache.is_empty());
+            assert_eq!(app.retained_final_ai_epoch, before_epoch.wrapping_add(1));
+            assert!(app.retained_final_ai_cache.is_empty());
+            assert_eq!(app.retained_pdf_page_cache.len(), 2);
+            assert!(
+                app.retained_pdf_page_cache
+                    .values()
+                    .all(|entry| matches!(entry.kind, RetainedPdfPageCacheKind::Raster { .. }))
+            );
+            assert_eq!(
+                app.viewer_contexts.table.window_for_context(other),
+                Some(19693)
+            );
+
+            let current = app
+                .upscale_selection
+                .capture()
+                .try_admit(UpscaleRequest::SelectSlot(1), Some([40, 60]))
+                .unwrap();
+            assert_ne!(current.selection_digest(), old_digest);
+            assert_eq!(main_admitted.selection_digest(), old_digest);
+            assert_eq!(window_admitted.selection_digest(), old_digest);
+            let evaluate = |admitted: &crate::ai::upscale_slots::AdmittedUpscaleSelection| {
+                admitted.snapshot.as_ref().unwrap().evaluate(
+                    1,
+                    admitted.canonical_dims.unwrap(),
+                    crate::ai::ImageCategory::RealLife,
+                    crate::settings::AiFeatureMode::HighQuality,
+                )
+            };
+            assert_eq!(evaluate(&main_admitted), Err(UnselectedReason::NoUpscale));
+            assert_eq!(evaluate(&window_admitted), Ok(model.into()));
+            assert_eq!(evaluate(&current), Err(UnselectedReason::NoUpscale));
         }
     }
 

@@ -4,6 +4,11 @@
 
 ## Distribution
 
+§1.1051: 高画質専用の x4plus・Anime 6B・NMKD-Siax・DeJPG は本体・installer・portable に含めず、
+追加取得へ移す。vendor 原本は開発用に残す。旧 `models\` の同じファイルはその場で使い、
+消さない・動かさない・上書きしない。高画質モデルの資産は下の Phase 5 で別途公開する。
+§1.1072 の追加モデルと同時の初出荷を条件とする (登録表計画 §7.3)。
+
 mIV Sound の名称・クレジット・保存先・初回移行・公開文書は [派生版計画 §2・§4・§5・§10](effetune-fork-plan.md) が正本。
 公開前に `python scripts/gen-effetune-docs.py --check`、`python scripts/test_gen_effetune_docs.py`、
 `python scripts/check_site_cards.py` と、htdocs コミット後の sitemap 再生成・検査を行う。
@@ -854,6 +859,33 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
       `#mImageViewer` に集めるお願いを始めたのに合わせた)。2 件目 (返信) には付けない。`#mIV` は別の話題と混ざるので使わない。
     - 文字数の上限は気にしない (アカウントがプレミアム、2026-11-17 利用者)。読みやすさで長さを決める。
     - 内部実装語を出さない。比較・対決調の書き方をしない。目玉機能には利用の場面を 2〜3 個添える。
+
+#### 高画質モードの追加モデルの公開（初回・モデル更新時）
+
+本体と独立した Release。タグ案は `hq-model-v1`、prerelease とし **latest にしない**。
+版ごとの作業ではない。公開は統括と利用者が行い、この実装の作業では外部取得・公開を行わない。
+§1.1072 の追加の公式モデルを最初の組に含める出荷条件を、登録表計画 §7.3 と突き合わせる。
+
+1. [来歴の調査](hq-model-provenance.md) と [作成手順](../tools/hq_model/README.md) を読み、
+   未確認の来歴・特に DeJPG の変更の有無と、提供された Real-ESRGAN の LICENSE 原文を確認する。
+   既定の原文は `tools/hq_model/realesrgan-LICENSE.txt` (1,519 bytes、SHA-256 は builder の固定値)。著作権表示は Copyright (c) 2021, Xintao Wang。
+2. `vendor/models` の固定原本と既定の LICENSE 全文から、空の出力先へ作る。原文も大きさと SHA-256 を照合する。
+   ```powershell
+   python tools/hq_model/build_hq_addon.py --output target/hq-addon
+   python -m unittest discover -s tools/hq_model -p "test_*.py"
+   python tools/hq_model/build_hq_addon.py --verify-assets target/hq-addon
+   ```
+   ONNX の変換・最適化・量子化は行わない。登録表の名前・大きさ・SHA-256 と一致しなければ作成は失敗する。
+3. 現在の資産は 4 本の ONNX (`realesrgan_x4plus.onnx`、`realesrgan_x4plus_anime_6b.onnx`、
+   `4x_NMKD-Siax_200k.onnx`、`dejpg_realplksr_otf.onnx`) と `hq-model-index.json`・`LICENSE`・`NOTICE` の 7 件。
+   LICENSE に BSD-3-Clause の著作権表示と全文が含まれること、NOTICE の作者・入手元・改名・
+   ONNX 変換の説明と過去の変換の未確認範囲を確認する。追加モデルを足したら件数・資産も照合する。
+4. 公開担当が利用者の了承を得て、上記 prerelease に資産すべてを添付する。
+   取得先の正本は `src/addon.rs::AddonKind::HqModels` の `default_base_url()` / `index_name()`。
+   公開後に別の空のフォルダへ全資産を取得し、同じ `--verify-assets` と index 自身の SHA-256・サイズを照合する。
+5. 公開済みタグと資産を上書き・削除しない。変更が必要なら新しいタグで別 Release を作る。
+   コードの表・取得先・LICENSE / NOTICE・公開文書の変更は開発へ戻す。
+   旧 4 本だけの検証記録の期待値 ID は、取得物への行追加だけでは変えない。
 
 #### 3D 写真の追加モデルの公開（初回・モデル更新時）
 

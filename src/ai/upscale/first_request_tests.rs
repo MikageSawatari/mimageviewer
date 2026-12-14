@@ -88,22 +88,101 @@ fn prepared_model_cancel_and_missing_path_do_not_route_or_load() {
 
 #[test]
 fn unsupported_local_model_is_rejected_before_model_load() {
-    let runtime = AiRuntime::empty_for_test();
     let model = PreparedModel::local(ModelKind::InpaintMiGan, PathBuf::from("unsupported.onnx"));
+    assert!(matches!(model, Err(AiError::ImageProcessing(_))));
     let loads = AtomicUsize::new(0);
-    let result = upscale_with_timings_using(
-        &runtime,
-        model,
-        &image::DynamicImage::new_rgb8(1, 1),
-        &Arc::new(AtomicBool::new(false)),
-        None,
-        None,
-        None,
-        &|_, _| {
+    let result = PreparedModel::prepare_with(
+        ModelKind::InpaintMiGan,
+        PathBuf::from("unsupported.onnx"),
+        &AtomicBool::new(false),
+        || panic!("unsupported model must not acquire a route"),
+        |_| {
             loads.fetch_add(1, Ordering::AcqRel);
             Ok(None)
         },
     );
     assert!(matches!(result, Err(AiError::ImageProcessing(_))));
     assert_eq!(loads.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn prepared_model_captures_tensor_contract_before_inference() {
+    let kind = ModelKind::UpscaleRealEsrganAnime6B;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("model.onnx");
+    std::fs::write(&path, b"fixture").unwrap();
+    let local = PreparedModel::prepare_with(
+        kind,
+        path,
+        &AtomicBool::new(false),
+        || Ok(super::super::trt_worker_lifecycle::TrtInferenceRoute::direct_ml()),
+        |_| Ok(None),
+    )
+    .unwrap();
+    assert_eq!(
+        local.tensors,
+        TileTensorContract {
+            scale: 4,
+            tile_size: 192,
+            input_precision: ModelPrecision::Fp32,
+            output_precision: ModelPrecision::Fp32,
+        }
+    );
+    assert!(local.file_identity.is_none());
+}
+
+#[test]
+fn explicit_local_backend_preserves_inprocess_tensorrt_tile_size() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("model.onnx");
+    std::fs::write(&path, b"fixture").unwrap();
+    for (backend, expected_tile) in [
+        (super::super::AiBackend::DirectMl, 192),
+        (super::super::AiBackend::TensorRt, 256),
+    ] {
+        let prepared = PreparedModel::prepare_with_backend(
+            ModelKind::UpscaleRealEsrganAnime6B,
+            path.clone(),
+            backend,
+            &AtomicBool::new(false),
+            || Ok(super::super::trt_worker_lifecycle::TrtInferenceRoute::direct_ml()),
+            |_| Ok(None),
+        )
+        .unwrap();
+        assert!(!prepared.route.uses_worker());
+        assert_eq!(prepared.tensors.tile_size, expected_tile);
+        assert_eq!(prepared.tensors.scale, 4);
+    }
+}
+
+#[test]
+fn inference_uses_captured_scale_and_tile_without_resolving_the_model_id() {
+    let fake = crate::ai::trt_worker_lifecycle::test_support::fake_pipeline();
+    let runtime = AiRuntime::empty_with_lifecycle_for_test(fake.owner);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("worker-only.onnx");
+    std::fs::write(&path, b"worker-only fixture").unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut prepared =
+        PreparedModel::prepare(&runtime, ModelKind::UpscaleRealEsrganAnime6B, path, &cancel)
+            .unwrap();
+    assert_eq!(prepared.tensors.tile_size, 256);
+    // The fake worker always produces 4x. A captured 2x contract must reject it;
+    // looking the ID up again would silently accept the fake worker's output.
+    prepared.tensors.scale = 2;
+    prepared.tensors.tile_size = 8;
+    let result = upscale_with_timings(
+        &runtime,
+        prepared,
+        &image::DynamicImage::new_rgb8(3, 2),
+        &cancel,
+        None,
+    );
+    match result {
+        Err(AiError::InvalidTileOutput(TileOutputError::Shape { expected, actual })) => {
+            assert_eq!(expected, [1, 3, 16, 16]);
+            assert_eq!(actual, [1, 3, 32, 32]);
+        }
+        _ => panic!("captured tensor properties must govern inference"),
+    }
 }

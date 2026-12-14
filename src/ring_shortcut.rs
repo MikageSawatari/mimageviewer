@@ -3580,6 +3580,8 @@ pub(crate) struct RingPickerPostFilterPreviewBase {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RingPickerState {
+    pub upscale_select_slots: crate::ai::upscale_slots::UpscaleSelectSlots,
+    pub upscale_user_models: Vec<(String, String, bool)>,
     pub context: RingShortcutContext,
     /// リングを開いた **viewer context**。確定はここを mount した状態で行う。
     ///

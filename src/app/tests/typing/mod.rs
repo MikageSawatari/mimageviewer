@@ -12,6 +12,7 @@ mod facets;
 mod image_combine;
 mod inventory;
 mod search;
+mod user_upscale;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 

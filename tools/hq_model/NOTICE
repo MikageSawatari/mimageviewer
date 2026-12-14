@@ -1,0 +1,62 @@
+mImageViewer high-quality additional models
+
+These ONNX files are byte-for-byte copies of the development originals in
+mImageViewer's vendor/models. This pack builder performs NO conversion,
+optimization, quantization or training. This does not mean that the four legacy
+ONNX files were unmodified upstream originals.
+
+Real-ESRGAN x4plus - Xintao Wang / Real-ESRGAN - BSD-3-Clause
+Copyright (c) 2021, Xintao Wang. All rights reserved.
+Project: https://github.com/xinntao/Real-ESRGAN
+Historical source recorded in mIV commit 530db4de6:
+https://huggingface.co/OwlMaster/AllFilesRope/resolve/main/RealESRGAN_x4plus.fp16.onnx
+That URL is not a pinned upstream revision. Original download date, source
+revision and any subsequent conversion by mIV are unconfirmed. The local
+artifact has FP16 weight constants with FP32 input/output (opset 14).
+
+Real-ESRGAN x4plus Anime 6B - Xintao Wang / Real-ESRGAN - BSD-3-Clause
+Source identified by scripts/convert_anime6b_to_onnx.py:
+https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
+mIV provides its own PyTorch-to-ONNX conversion (RRDBNet, 6 blocks,
+params_ema/params weights, opset 17, dynamic batch/height/width, dynamo=False).
+The legacy artifact is ONNX rather than the author's .pth file; the exact
+historical conversion invocation that produced its bytes is unconfirmed.
+The exact original weight digest and historical conversion environment have
+not been recorded. The inspected artifact reports PyTorch 2.11.0, FP32
+initializers and FP32 input/output; it has not been FP16-converted by this builder.
+
+4x-NMKD-Siax-200k - Nmkd - WTFPL
+Model identity/author/license are recorded in mIV commit 86d9f649c and About.
+Original author URL, downloaded filename, pinned source revision, and
+PyTorch-to-ONNX conversion history are unconfirmed in repository records.
+The inspected artifact reports PyTorch 2.2.2, opset 17, FP32 initializers and
+FP32 input/output. No conversion is performed by this pack builder.
+
+1xDeJPG_realplksr_otf - Phhofm - CC BY 4.0
+Source recorded in mIV commit 005da0baa:
+https://github.com/Phhofm/models/releases/download/1xDeJPG_realplksr_otf/1xDeJPG_realplksr_otf_fp32_fullyoptimized.onnx
+License: https://creativecommons.org/licenses/by/4.0/
+Legal code: https://creativecommons.org/licenses/by/4.0/legalcode
+Changes: the distributed filename is dejpg_realplksr_otf.onnx. This builder
+copies the existing mIV file unchanged. Whether mIV modified its contents
+after the original download is unconfirmed; no assertion of an unmodified
+upstream original is made. The inspected artifact reports PyTorch 2.2.2,
+opset 17 and FP32 weights/input/output (with integer shape constants).
+
+2xNomosUni_esrgan_multijpg - Philip Hofmann (Phhofm) - CC BY 4.0
+Author release: https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg
+Source: https://github.com/Phhofm/models/releases/download/2xNomosUni_esrgan_multijpg/2xNomosUni_esrgan_multijpg_fp32_opset17.onnx
+License: https://creativecommons.org/licenses/by/4.0/
+Legal code: https://creativecommons.org/licenses/by/4.0/legalcode
+Changes: none. The author's distributed ONNX is used as-is, with its original
+filename. mIV performs no conversion, optimization, quantization or training.
+
+mIV's scripts/convert-models-to-fp16.py can convert the legacy ONNX files with
+keep_io_types=True, disable_shape_infer=True and FP32-protected producers
+of Resize parameters (commits f3dd93a48 / 25c5d1513). Its presence does not
+establish that it was applied to the four current artifacts. Re-running it
+is NOT part of making this pack: only catalog-identical bytes are accepted.
+
+Exact distributed byte counts and SHA-256 digests: hq-model-index.json.
+The upstream license texts/links are in LICENSE. mImageViewer itself is MIT
+licensed; that does not replace the licenses of these models.

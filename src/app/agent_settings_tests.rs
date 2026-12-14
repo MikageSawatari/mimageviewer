@@ -23,8 +23,87 @@ fn fixture(ctx: &egui::Context) -> AppTestEnv {
     app
 }
 
+#[test]
+fn hq_agent_settings_rejects_whole_request_without_install_or_partial_commit() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.hq_setup.set_admitted_for_test(false);
+    let before = app.settings.preferences_snapshot();
+    let request =
+        changes(json!({"ai_feature_mode":"high_quality", "notification_duration": "long"}));
+    let error = app.agent_set_settings(&request, "test", &ctx).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains(crate::hq_model_addon::MODE_UNAVAILABLE),
+        "{error:?}"
+    );
+    assert_eq!(
+        serde_json::to_value(&before).unwrap(),
+        serde_json::to_value(app.settings.preferences_snapshot()).unwrap()
+    );
+    assert!(app.pref_state.is_none());
+}
+
+#[test]
+fn hq_incomplete_verification_admits_mcp_high_quality_and_unrelated_commits() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+    assert!(app.settings.save_checked());
+    let check = crate::hq_model_addon::StartupCheck::Incomplete("injected I/O failure".into());
+    app.install_hq_startup(&check, check.startup_notice(false));
+    let request = changes(json!({"notification_duration": "long"}));
+    app.agent_set_settings(&request, "test", &ctx).unwrap();
+    assert_eq!(
+        Settings::load().ai_feature_mode,
+        crate::settings::AiFeatureMode::HighQuality
+    );
+    // Incomplete admission also permits an explicit transition from light to high quality.
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::Light;
+    assert!(app.settings.save_checked());
+    let request =
+        changes(json!({"ai_feature_mode": "high_quality", "notification_duration": "short"}));
+    app.agent_set_settings(&request, "test", &ctx).unwrap();
+    assert_eq!(
+        Settings::load().ai_feature_mode,
+        crate::settings::AiFeatureMode::HighQuality
+    );
+}
+
 fn changes(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
+}
+
+#[test]
+fn nomosuni_mcp_uses_existing_non_settings_model_and_readonly_slot_rules() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let before = serde_json::to_value(app.settings.preferences_snapshot()).unwrap();
+    for field in ["upscale_model", "ai_upscale_model_override"] {
+        let mut request = changes(json!({"notification_duration": "long"}));
+        request.insert(field.into(), json!("nomosuni_2x"));
+        assert!(app.agent_set_settings(&request, "test", &ctx).is_err());
+        assert_eq!(
+            serde_json::to_value(app.settings.preferences_snapshot()).unwrap(),
+            before
+        );
+    }
+    let mut slots = serde_json::to_value(&app.settings.upscale_select_slots).unwrap();
+    slots[0] = json!({"name":"2x", "rule":{"kind":"size", "metric":"long_edge",
+        "threshold":0, "at_least":"nomosuni_2x", "below":null}});
+    let request = changes(json!({"upscale_select_slots":slots, "notification_duration":"long"}));
+    assert!(
+        app.agent_set_settings(&request, "test", &ctx)
+            .unwrap_err()
+            .message
+            .contains("upscale_select_slots")
+    );
+    assert_eq!(
+        serde_json::to_value(app.settings.preferences_snapshot()).unwrap(),
+        before
+    );
+    assert!(!app.hq_setup.confirming_for_test());
 }
 
 fn assert_final_budget(value: &impl serde::Serialize) {
@@ -708,6 +787,44 @@ fn agent_settings_invalid_and_excluded_keys_refuse_the_whole_request() {
         assert!(app.pref_state.is_none());
         assert_no_publication(&app);
     }
+}
+
+#[test]
+fn agent_settings_upscale_select_slots_read_and_mixed_write_refusal() {
+    use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.upscale_select_slots[2] = Some(UpscaleSelectSlot {
+        name: "写真の条件".into(),
+        rule: UpscaleSelectRule::Size {
+            metric: SelectionSizeMetric::ShortEdge,
+            threshold: 1080,
+            at_least: Some("missing-model".into()),
+            below: None,
+        },
+    });
+    let expected = app.settings.upscale_select_slots.clone();
+    assert_eq!(detail(&app, "upscale_select_slots").value, json!(expected));
+    let before = app.settings.preferences_snapshot();
+    let generation = crate::settings::save_generation();
+    let request = changes(json!({
+        "upscale_select_slots": [null, null, null, null, null],
+        "fullscreen_wheel_action": "InPageScroll"
+    }));
+    let error = app
+        .agent_set_settings(&request, "read-only-slots", &ctx)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::BadRequest);
+    assert!(error.message.contains("upscale_select_slots"));
+    assert!(error.message.contains("読み取り専用"));
+    assert_eq!(app.settings.upscale_select_slots, expected);
+    assert_eq!(
+        app.settings.fullscreen_wheel_action,
+        before.fullscreen_wheel_action
+    );
+    assert_eq!(crate::settings::save_generation(), generation);
+    assert!(app.pref_state.is_none());
+    assert_no_publication(&app);
 }
 
 #[test]

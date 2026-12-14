@@ -551,14 +551,11 @@ foreach ($name in @('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcrun
     $copies += @{ src = "vendor\vcrt\$name"; dst = "vcrt\$name" }
 }
 
-# AI models loaded at runtime (must match EMBEDDED_MODELS in src/ai/model_manager.rs).
+# Bundled models only: Embedded catalog entries + MI-GAN/YuNet.
+# HQ models remain in vendor/models for development; install them as an addon at runtime.
 $models = @(
-    'realesrgan_x4plus.onnx',
-    'realesrgan_x4plus_anime_6b.onnx',
     'realesr_general_x4v3.onnx',
     'realcugan_4x_conservative.onnx',
-    '4x_NMKD-Siax_200k.onnx',
-    'dejpg_realplksr_otf.onnx',
     'migan.onnx',
     'face_detection_yunet_2026may.onnx'
 )

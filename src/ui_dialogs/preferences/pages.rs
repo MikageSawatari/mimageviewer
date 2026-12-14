@@ -76,7 +76,7 @@ fn draw_ai_feature_modes(ui: &mut egui::Ui, selected: &mut AiFeatureMode) {
         let response = ui.radio_value(
             selected,
             mode,
-            format!("{} - {}", mode.label(), mode.description()),
+            crate::hq_model_addon::mode_choice_label(mode),
         );
         crate::ai::model_footprint::tooltip(
             response,
@@ -321,6 +321,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
              表示が重い、オンボード GPU、低スペック環境では「なし」を推奨します。\n\
              軽量は高速汎用と漫画トーン保持モデルのみを使用し、ノイズ除去は実行しません。\n\
              高画質では写真・イラスト・質感保持モデルとノイズ除去、白黒漫画モデルと AI 着色も使えます。\n\
+             追加モデルが無い場合は、確定後に取得の画面が開きます。\n\
              消しゴムや補正の被写体マスクなど編集ツールの AI、動画アップスケールは\n\
              この設定の影響を受けません。",
             )
@@ -8150,11 +8151,10 @@ pub(super) fn page_gpu_memory(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     .labelled_by(label.id);
             });
             ui.label(
-            "写真・CG / イラスト・アニメ / 高速汎用 / 漫画 (トーン保持) / 写真 (質感保持) の \
-             5 つの拡大モデルを、使い終わった後も GPU メモリに残しておく数です。\n\
+            "拡大モデルを、使い終わった後も GPU メモリに残しておく数です。\n\
              少ないほど GPU メモリが空き、多いほどモデルを切り替えたときの読み込み直し \
              (1 回に 1 秒ほど) が減ります。3 なら、表示時の AI 処理の「自動」が使い分けるモデルが全部残ります。\n\
-             5 にするとすべて残します。白黒漫画モデルは別に 2 つまで残します。\n\
+             最大 5 つまで残せます。白黒漫画モデルは別に 2 つまで残します。\n\
              上限の変更は、次のモデル読み込みや処理の終了時に反映します。",
         );
         },
@@ -8163,7 +8163,7 @@ pub(super) fn page_gpu_memory(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
 fn upscale_resident_limit_label(limit: u32) -> String {
     if limit == 5 {
-        "5 (すべて残す)".to_owned()
+        "5 (上限)".to_owned()
     } else {
         limit.to_string()
     }
@@ -8219,6 +8219,9 @@ fn draw_ai_gpu_info(
     crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Asr);
 }
 
+/// The page owns the displayed title; the shared editor and fixtures reuse it.
+pub(super) const UPSCALE_SELECT_HEADING: &str = "条件でモデルを選ぶ";
+
 /// AI 推論バックエンド (DirectML / TensorRT) の選択ページ。
 ///
 /// Phase 3 アーキテクチャ:
@@ -8229,6 +8232,33 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     use crate::ai::AiBackend;
     use crate::gpu_info::GpuVendor;
 
+    anchored(ui, state, "ai-backend/upscale-models", |ui, state| {
+        crate::ui_dialogs::user_upscale_models::draw_management(ui, &mut state.user_models);
+    });
+    ui.separator();
+    anchored(ui, state, "ai-backend/upscale-select", |ui, state| {
+        let users: Vec<_> = state
+            .user_models
+            .snapshot
+            .iter()
+            .flat_map(|registry| registry.items.iter())
+            .map(|model| {
+                (
+                    crate::ai::model_catalog::UpscaleModelRef::User(model.id).as_saved(),
+                    model.name.clone(),
+                    model.unavailable.is_none(),
+                )
+            })
+            .collect();
+        state.hq_model_setup_requested |= super::upscale_select::draw_with_actions(
+            ui,
+            &mut state.settings.upscale_select_slots,
+            state.settings.ai_feature_mode,
+            &users,
+        );
+    });
+    ui.separator();
+    ui.add_space(8.0);
     ui.label(egui::RichText::new("AI 推論バックエンド").strong());
     ui.add_space(4.0);
     ui.label(
@@ -8239,8 +8269,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(4.0);
     ui.label(
         egui::RichText::new(
-            "※「高速汎用」モデルは TensorRT を選択しても DirectML で動作します \
-             (このモデルでは DirectML が最速のため)。",
+            "※「高速汎用」と 2 倍の写真モデルは TensorRT を選択しても DirectML で動作します。",
         )
         .size(12.0)
         .color(ui.visuals().weak_text_color()),
@@ -14122,7 +14151,7 @@ mod ai_model_info_tests {
                             AiFeatureMode::Disabled,
                         );
                     harness.run();
-                    let label = format!("{} - {}", mode.label(), mode.description());
+                    let label = crate::hq_model_addon::mode_choice_label(mode);
                     harness.get_by_label(&label).hover();
                     harness.run();
                     let tooltip = mode_tooltip(mode);
@@ -14154,7 +14183,7 @@ mod ai_model_info_tests {
                     );
                 harness.run();
                 harness
-                    .get_by_label(&format!("{} - {}", mode.label(), mode.description()))
+                    .get_by_label(&crate::hq_model_addon::mode_choice_label(mode))
                     .hover();
                 harness.run();
                 let rect = harness.get_by_label(&mode_tooltip(mode)).rect();

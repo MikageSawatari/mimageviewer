@@ -120,6 +120,7 @@ pub(crate) mod depth_preprocess;
 pub mod derived_text;
 pub mod detached_window_geometry;
 pub(crate) mod feedback;
+pub mod hq_model_addon;
 pub(crate) mod main_drop_target;
 pub mod mangajanai_addon;
 pub mod mangajanai_trt_addon;
@@ -1879,6 +1880,12 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         ai::model_manager::ensure_models_extracted()
     });
     emit_startup("models_extract", Some(t));
+    let hq_models = startup_operation(miv_startup::Stage::AiModel, "HqModels", || {
+        hq_model_addon::prepare_startup(
+            &hq_model_addon::addon_root(),
+            &ai::model_manager::models_dir(),
+        )
+    });
 
     // Susie 32bit ワーカー exe を %APPDATA%\mimageviewer\mimageviewer-susie32.exe に展開。
     // PDFium DLL と同じパターンで本体 exe に埋め込み、初回起動時に書き出す。
@@ -1900,6 +1907,13 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let mut saved = settings_load.settings;
     let settings_load_meta = settings_load.meta;
     emit_startup("settings_load", Some(t));
+    // G3: finish the saved-mode reconciliation before Remote/MCP/services start.
+    let hq_mode_downgraded =
+        hq_model_addon::reconcile_startup_mode(&mut saved.ai_feature_mode, &hq_models);
+    let hq_startup_notice = hq_models.startup_notice(hq_mode_downgraded);
+    if hq_mode_downgraded && !saved.save_checked() {
+        logger::log("[HQ models] Failed to save startup mode reconciliation");
+    }
 
     // No tags.db reader, writer, IPC endpoint or App exists yet. An unsuccessful
     // conversion must end this startup before any new-format consumer can run.
@@ -1946,6 +1960,20 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 }
             }
         }
+    }
+
+    // Test-script overlays are also an admission boundary. Reject an unavailable
+    // HQ request rather than publishing an invalid mode or saving the overlay.
+    #[cfg(any(test, feature = "test-script"))]
+    if saved.ai_feature_mode == settings::AiFeatureMode::HighQuality
+        && !hq_models.allows_high_quality()
+    {
+        logger::log(format!(
+            "[settings-override] {}",
+            hq_model_addon::MODE_UNAVAILABLE
+        ));
+        entry_trace.finish(miv_startup::Outcome::Error);
+        exit_gui_startup(2, session);
     }
 
     // Freeze after settings overrides, before creating any GUI window or icon.
@@ -2369,6 +2397,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     Arc::clone(&raw_develop_executor),
                 )
             });
+            app.install_hq_startup(&hq_models, hq_startup_notice);
             app.depth_export_workers = Some(depth_export_workers);
             ref_board_service.set_repaint_context(cc.egui_ctx.clone());
             app.ref_board_service = ref_board_service;
@@ -2611,6 +2640,22 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
 /// TRT ワーカープールが spawn → ハンドシェイク → load_model → shutdown を
 /// 一通り実行できるかを確認する。完了で exit 0、失敗で exit 1。
 fn run_trt_smoke_test() -> ! {
+    // Independent development CLI: verify once in an explicitly selected data_dir.
+    // GUI TRT child processes keep metadata-only resolution and never write records.
+    let manager = ai::model_manager::ModelManager::new();
+    if data_dir::explicit_override().is_some()
+        && let Err(message) = manager.prepare_cli_models()
+    {
+        eprintln!("{message}");
+        exit_with_logs(1);
+    }
+    if manager
+        .model_path(ai::ModelKind::DenoiseRealplksr)
+        .is_none()
+    {
+        eprintln!("{}", hq_model_addon::MISSING_GUIDANCE);
+        exit_with_logs(1);
+    }
     println!("[smoke] TrtWorkerPool::start()");
     let pool = match ai::trt_worker_pool::TrtWorkerPool::start() {
         Ok(p) => {

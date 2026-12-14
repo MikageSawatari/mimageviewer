@@ -90,10 +90,10 @@ run_step "Susie 32bit worker" "vendor/susie-worker/mimageviewer-susie32.exe" \
 run_step "Twemoji emoji (stamps)" "vendor/twemoji/svg" \
     "bash scripts/setup-twemoji.sh"
 
-# ONNX モデル: APPDATA からコピー (= ローカル mIV インストール環境がないと取れない)
+# ONNX originals: restore real files from the external development backup.
 echo "============================================================"
 echo "[ONNX models]"
-APPDATA_MODELS="${APPDATA:-$HOME/AppData/Roaming}/mimageviewer/models"
+MODEL_BACKUP="${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}"
 MODELS_NEEDED=(
     realesrgan_x4plus.onnx
     realesrgan_x4plus_anime_6b.onnx
@@ -109,7 +109,7 @@ for m in "${MODELS_NEEDED[@]}"; do
     if [[ $FORCE -eq 0 && -f "vendor/models/$m" ]]; then
         continue
     fi
-    src="$APPDATA_MODELS/$m"
+    src="$MODEL_BACKUP/$m"
     if [[ -f "$src" ]]; then
         cp "$src" "vendor/models/"
         echo "  copied: $m"
@@ -118,11 +118,11 @@ for m in "${MODELS_NEEDED[@]}"; do
     fi
 done
 if [[ ${#missing_models[@]} -gt 0 ]]; then
-    echo "  ⚠️  以下のモデルが APPDATA に無いため手動配置が必要:"
+    echo "  Missing model originals in $MODEL_BACKUP:"
     for m in "${missing_models[@]}"; do
         echo "    - vendor/models/$m"
     done
-    echo "    (= mIV を一度インストール / 起動して APPDATA に展開させた後に再実行する)"
+    echo "  Restore the pinned originals from backup; see docs/native-dependencies.md."
 fi
 
 # YuNet is fetched directly (not from the installed profile). Verify even reused files.

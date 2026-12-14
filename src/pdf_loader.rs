@@ -5771,6 +5771,52 @@ pub fn analyze_page_content_type(
     PdfWorkerPool::parse_analyze_page_response(&resp.bytes)
 }
 
+/// Stable dimensions used only by conditional upscale selection. This performs
+/// metadata work on the calling worker and never renders a replacement bitmap.
+pub(crate) fn page_upscale_selection_dims(
+    pdf_path: &Path,
+    page_num: u32,
+    password: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<[u32; 2], String> {
+    page_upscale_selection_dims_with_metadata(
+        page_num,
+        cancel,
+        || analyze_page_content_type(pdf_path, page_num, password, Some(cancel.clone())),
+        || get_page_sizes(pdf_path, password),
+    )
+}
+
+fn page_upscale_selection_dims_with_metadata(
+    page_num: u32,
+    cancel: &AtomicBool,
+    analyze: impl FnOnce() -> std::io::Result<PdfPageAnalysis>,
+    get_sizes: impl FnOnce() -> std::io::Result<Vec<(f32, f32)>>,
+) -> Result<[u32; 2], String> {
+    let check_cancel = || {
+        if cancel.load(Ordering::Acquire) {
+            Err("PDF のモデル選択をキャンセルしました".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    check_cancel()?;
+    let analysis =
+        analyze().map_err(|error| format!("PDF のページ情報を取得できません: {error}"))?;
+    check_cancel()?;
+    if let Some(dims) = canonical_pdf_raster_dims(analysis.content_type) {
+        return Ok(dims);
+    }
+    let sizes =
+        get_sizes().map_err(|error| format!("PDF のページ寸法を取得できません: {error}"))?;
+    check_cancel()?;
+    let points = sizes
+        .get(page_num as usize)
+        .map(|&(width, height)| PdfPageSizePoints { width, height });
+    crate::ai::upscale_slots::canonical_pdf_selection_dims(analysis.content_type, points)
+        .ok_or_else(|| "PDF のモデル選択用寸法を取得できません".to_owned())
+}
+
 pub fn enumerate_pages(
     pdf_path: &Path,
     password: Option<&str>,
@@ -7411,6 +7457,153 @@ mod tests {
     use super::*;
     use crate::epub_cache::{GenerationRow, SourceGuard, SourceState};
     use std::fs;
+
+    #[test]
+    fn upscale_slot_worker_raster_metadata_skips_page_point_getter() {
+        let analyzed = std::cell::Cell::new(0);
+        let dims = page_upscale_selection_dims_with_metadata(
+            0,
+            &AtomicBool::new(false),
+            || {
+                analyzed.set(analyzed.get() + 1);
+                Ok(PdfPageAnalysis {
+                    content_type: PdfPageContentType::Raster { w: 12000, h: 18000 },
+                    page_count: 1,
+                })
+            },
+            || panic!("native raster dimensions do not need a point-size query"),
+        )
+        .unwrap();
+        assert_eq!(analyzed.get(), 1);
+        assert_eq!(dims, [12000, 18000]);
+    }
+
+    #[test]
+    fn upscale_slot_worker_vector_metadata_reads_requested_exact_page_points() {
+        let analyzed = std::cell::Cell::new(0);
+        let point_queries = std::cell::Cell::new(0);
+        let dims = page_upscale_selection_dims_with_metadata(
+            1,
+            &AtomicBool::new(false),
+            || {
+                analyzed.set(analyzed.get() + 1);
+                Ok(PdfPageAnalysis {
+                    content_type: PdfPageContentType::Vector,
+                    page_count: 2,
+                })
+            },
+            || {
+                point_queries.set(point_queries.get() + 1);
+                // 72.1199 rounds to 300 px at 300 dpi. Rounding to catalog's
+                // 1/1000 point first would incorrectly turn this into 301 px.
+                Ok(vec![(612.0, 792.0), (72.1199, 144.0)])
+            },
+        )
+        .unwrap();
+        assert_eq!(analyzed.get(), 1);
+        assert_eq!(point_queries.get(), 1);
+        assert_eq!(dims, [300, 600]);
+    }
+
+    #[test]
+    fn upscale_slot_worker_unavailable_or_invalid_metadata_never_uses_render_size() {
+        let cancel = AtomicBool::new(false);
+        assert!(
+            page_upscale_selection_dims_with_metadata(
+                0,
+                &cancel,
+                || Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "metadata unavailable"
+                )),
+                || panic!("unknown page kind must not request point sizes"),
+            )
+            .is_err()
+        );
+        assert!(
+            page_upscale_selection_dims_with_metadata(
+                1,
+                &cancel,
+                || Ok(PdfPageAnalysis {
+                    content_type: PdfPageContentType::Vector,
+                    page_count: 2
+                }),
+                || Ok(vec![(612.0, 792.0)]),
+            )
+            .is_err()
+        );
+        assert!(
+            page_upscale_selection_dims_with_metadata(
+                0,
+                &cancel,
+                || Ok(PdfPageAnalysis {
+                    content_type: PdfPageContentType::Raster { w: 0, h: 9000 },
+                    page_count: 1
+                }),
+                || Ok(vec![(612.0, 792.0)]),
+            )
+            .is_err()
+        );
+        for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(
+                page_upscale_selection_dims_with_metadata(
+                    0,
+                    &cancel,
+                    || Ok(PdfPageAnalysis {
+                        content_type: PdfPageContentType::Vector,
+                        page_count: 1
+                    }),
+                    || Ok(vec![(invalid, 792.0)]),
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            page_upscale_selection_dims_with_metadata(
+                0,
+                &cancel,
+                || Ok(PdfPageAnalysis {
+                    content_type: PdfPageContentType::Vector,
+                    page_count: 1
+                }),
+                || Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid point metadata"
+                )),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn upscale_slot_worker_cancellation_stops_before_the_next_metadata_getter() {
+        let cancel = AtomicBool::new(true);
+        assert!(
+            page_upscale_selection_dims_with_metadata(
+                0,
+                &cancel,
+                || panic!("cancelled request must not analyze a page"),
+                || panic!("cancelled request must not query points"),
+            )
+            .is_err()
+        );
+        cancel.store(false, Ordering::Release);
+        assert!(
+            page_upscale_selection_dims_with_metadata(
+                0,
+                &cancel,
+                || {
+                    cancel.store(true, Ordering::Release);
+                    Ok(PdfPageAnalysis {
+                        content_type: PdfPageContentType::Vector,
+                        page_count: 1,
+                    })
+                },
+                || panic!("cancellation after analysis must skip the point-size getter"),
+            )
+            .is_err()
+        );
+    }
 
     fn resolved_test_path(path: &Path) -> ResolvedReadPath {
         resolve_read_target(path).unwrap().read_path.clone()

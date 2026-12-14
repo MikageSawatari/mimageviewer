@@ -89,6 +89,7 @@ impl<T: Serialize + DeserializeOwned + Clone + 'static> Stage1Value for Vec<T> {
     }
 }
 impl<T: Serialize + DeserializeOwned + Clone> Stage1Value for Option<T> {}
+impl Stage1Value for crate::ai::upscale_slots::UpscaleSelectSlots {}
 
 pub(super) fn stage1_row<T: Stage1Value>(
     key: &str,
@@ -1306,9 +1307,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 193); // §1.975 history and note border switches (history path is local); §1.1006 top-bar name display; §1.1023 advance to the next folder or book.
+        assert_eq!(export.len(), 194); // §1.1073 adds the five upscale selection rules.
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 67);
-        assert_eq!(rows.len(), 253); // §1.975 switch, standalone board directory and note border; §1.1006 and §1.1023 each add one Preferences row.
+        assert_eq!(rows.len(), 254); // §1.1073 adds one read-only MCP row.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }

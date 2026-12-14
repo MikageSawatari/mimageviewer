@@ -1,9 +1,69 @@
 use super::*;
 use crate::ai::final_pipeline::{prepare_final_ai, select_final_ai_models};
+use crate::ai::model_catalog::UpscaleModelRef;
 use crate::ai::upscale::AiProcessSizeLimit;
+
+fn is_mangajanai_model(model: UpscaleModelRef) -> bool {
+    matches!(model, UpscaleModelRef::Builtin(kind) if kind.is_mangajanai())
+}
+
+#[test]
+fn nomosuni_final_selection_returns_not_downloaded_or_mode_restricted_without_substitution() {
+    let owner = super::super::upscale_slots::UpscaleSelectionOwner::default();
+    for (downloaded, mode, expected) in [
+        (
+            false,
+            AiFeatureMode::HighQuality,
+            Err(super::super::upscale_slots::UnselectedReason::NotDownloaded),
+        ),
+        (
+            false,
+            AiFeatureMode::Light,
+            Err(super::super::upscale_slots::UnselectedReason::ModeRestricted),
+        ),
+        (
+            true,
+            AiFeatureMode::HighQuality,
+            Ok(ModelKind::UpscaleNomosUni2x.into()),
+        ),
+    ] {
+        owner.publish_downloaded_pack(downloaded);
+        let mut choice = selection(
+            None,
+            mode,
+            Snapshot {
+                generation: 1,
+                state: InstallationState::Missing,
+            },
+        );
+        choice.params.upscale_model = Some("nomosuni_2x".into());
+        choice.upscale = owner
+            .capture()
+            .try_admit(choice.params.upscale_request(), None)
+            .unwrap();
+        let (_, result) = prepare_final_ai(
+            Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE)),
+            false,
+            &choice,
+        );
+        match expected {
+            Ok(kind) => {
+                assert_eq!(result.upscale, Some(kind));
+                assert_eq!(result.info.upscale_unselected, None);
+            }
+            Err(reason) => {
+                assert_eq!(result.upscale, None);
+                assert_eq!(result.info.upscale_unselected, Some(reason));
+            }
+        }
+    }
+}
 
 fn selection(value: Option<&str>, mode: AiFeatureMode, snapshot: Snapshot) -> FinalAiSelection {
     FinalAiSelection {
+        upscale: super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+            UpscaleRequest::None,
+        ),
         params: AdjustParams {
             manga_upscale: value.map(str::to_owned),
             ..Default::default()
@@ -47,6 +107,215 @@ fn missing() -> Snapshot {
 }
 
 #[test]
+fn upscale_request_decodes_released_literal_strings_without_rewriting_saved_values() {
+    use ModelKind::*;
+    // Include legacy aliases and inference-only kinds: decoding has historically
+    // accepted them, while effective admission rejects non-menu models.
+    let models = [
+        ("realesrgan_x4plus", UpscaleRealEsrganX4Plus),
+        ("realesrgan_anime6b", UpscaleRealEsrganAnime6B),
+        ("realesr_general_v3", UpscaleRealEsrGeneralV3),
+        ("realcugan_4x", UpscaleRealCugan4x),
+        ("nmkd_siax_4x", UpscaleNmkdSiax4x),
+        ("denoise_realplksr", DenoiseRealplksr),
+        ("inpaint_migan", InpaintMiGan),
+        ("inpaint_lama", InpaintMiGan),
+        ("subject_matte", SubjectMatte),
+        ("subject_u2netp", SubjectMatte),
+        ("depth_da3_mono_large", DepthDa3MonoLarge),
+        ("mangajanai_2x_1200p", UpscaleMangaJaNai2x1200p),
+        ("mangajanai_2x_1300p", UpscaleMangaJaNai2x1300p),
+        ("mangajanai_2x_1400p", UpscaleMangaJaNai2x1400p),
+        ("mangajanai_2x_1500p", UpscaleMangaJaNai2x1500p),
+        ("mangajanai_2x_1600p", UpscaleMangaJaNai2x1600p),
+        ("mangajanai_2x_1920p", UpscaleMangaJaNai2x1920p),
+        ("mangajanai_2x_2048p", UpscaleMangaJaNai2x2048p),
+        ("mangajanai_4x_1200p", UpscaleMangaJaNai4x1200p),
+        ("mangajanai_4x_1300p", UpscaleMangaJaNai4x1300p),
+        ("mangajanai_4x_1400p", UpscaleMangaJaNai4x1400p),
+        ("mangajanai_4x_1500p", UpscaleMangaJaNai4x1500p),
+        ("mangajanai_4x_1600p", UpscaleMangaJaNai4x1600p),
+        ("mangajanai_4x_1920p", UpscaleMangaJaNai4x1920p),
+        ("mangajanai_4x_2048p", UpscaleMangaJaNai4x2048p),
+    ];
+    let mut cases = vec![
+        (None, UpscaleRequest::None),
+        (Some("auto"), UpscaleRequest::Auto),
+    ];
+    cases.extend(
+        models
+            .into_iter()
+            .map(|(saved, kind)| (Some(saved), UpscaleRequest::Model(kind.into()))),
+    );
+    for saved in [
+        "",
+        "waifu2x_cunet",
+        "AUTO",
+        "none",
+        "select:6",
+        "user:future-model",
+        "unknown",
+    ] {
+        cases.push((Some(saved), UpscaleRequest::Unknown(saved.to_owned())));
+    }
+    for (saved, expected) in cases {
+        let params: AdjustParams =
+            serde_json::from_value(serde_json::json!({ "upscale_model": saved })).unwrap();
+        let before = serde_json::to_vec(params.output_cache_params().as_ref()).unwrap();
+        assert_eq!(params.upscale_request(), expected, "{saved:?}");
+        assert_eq!(params.upscale_model.as_deref(), saved);
+        assert_eq!(
+            serde_json::to_value(&params).unwrap()["upscale_model"],
+            serde_json::json!(saved)
+        );
+        assert_eq!(
+            serde_json::to_vec(params.output_cache_params().as_ref()).unwrap(),
+            before,
+            "request decoding must not normalize saved aliases or cache bytes"
+        );
+    }
+}
+
+#[test]
+fn upscale_request_admission_keeps_released_mode_overlay_and_size_key_semantics() {
+    use ModelKind::*;
+    let cases = [
+        (None, None, false, false),
+        (Some("auto"), None, true, true),
+        (
+            Some("realesrgan_x4plus"),
+            Some(UpscaleRealEsrganX4Plus),
+            false,
+            true,
+        ),
+        (
+            Some("realesrgan_anime6b"),
+            Some(UpscaleRealEsrganAnime6B),
+            false,
+            true,
+        ),
+        (
+            Some("realesr_general_v3"),
+            Some(UpscaleRealEsrGeneralV3),
+            true,
+            true,
+        ),
+        (Some("realcugan_4x"), Some(UpscaleRealCugan4x), true, true),
+        (Some("nmkd_siax_4x"), Some(UpscaleNmkdSiax4x), false, true),
+        (
+            Some("denoise_realplksr"),
+            Some(DenoiseRealplksr),
+            false,
+            false,
+        ),
+        (Some("inpaint_lama"), Some(InpaintMiGan), false, false),
+        (Some("subject_u2netp"), Some(SubjectMatte), false, false),
+        (
+            Some("mangajanai_2x_1200p"),
+            Some(UpscaleMangaJaNai2x1200p),
+            false,
+            false,
+        ),
+        (Some("waifu2x_cunet"), None, false, false),
+        (Some("select:6"), None, false, false),
+        (Some("user:future-model"), None, false, false),
+    ];
+    let normal = AiProcessSizeLimit::square(2048);
+    let manga = AiProcessSizeLimit::square(4096);
+    for (saved, kind, light, high_quality) in cases {
+        for mode in [
+            AiFeatureMode::Disabled,
+            AiFeatureMode::Light,
+            AiFeatureMode::HighQuality,
+        ] {
+            let base_requested = match mode {
+                AiFeatureMode::Disabled => false,
+                AiFeatureMode::Light => light,
+                AiFeatureMode::HighQuality => high_quality,
+            };
+            for overlay in [None, Some("all:2x"), Some("unknown")] {
+                let params = AdjustParams {
+                    upscale_model: saved.map(str::to_owned),
+                    manga_upscale: overlay.map(str::to_owned),
+                    ..Default::default()
+                };
+                let effective =
+                    crate::ai::final_pipeline::effective_base_upscale_request(mode, &params);
+                assert_eq!(
+                    effective.is_requested(),
+                    base_requested,
+                    "{saved:?} {mode:?}"
+                );
+                assert_eq!(effective.model_kind(), kind.filter(|_| base_requested));
+                let overlay_requested =
+                    overlay == Some("all:2x") && mode != AiFeatureMode::Disabled;
+                let candidate = base_requested || overlay_requested;
+                assert_eq!(upscale_candidate(mode, &params), candidate);
+                let limits = relevant_size_limits(
+                    mode,
+                    &params,
+                    normal,
+                    manga,
+                    normal,
+                    &Snapshot::installed_for_test(1),
+                );
+                assert_eq!(limits.upscale, candidate.then_some((2048, 2048)));
+                assert_eq!(
+                    limits.manga_upscale,
+                    (overlay_requested && mode == AiFeatureMode::HighQuality)
+                        .then_some((4096, 4096))
+                );
+                assert_eq!(limits.denoise, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn upscale_request_worker_resolution_preserves_auto_models_and_unknown_noops() {
+    use super::super::ImageCategory;
+    use ModelKind::*;
+    let image = egui::ColorImage::filled([4, 6], egui::Color32::GRAY);
+    for mode in [AiFeatureMode::Light, AiFeatureMode::HighQuality] {
+        for (category, high_quality_kind, light_kind) in [
+            (
+                ImageCategory::Illustration,
+                UpscaleRealEsrganAnime6B,
+                UpscaleRealEsrGeneralV3,
+            ),
+            (ImageCategory::Comic, UpscaleRealCugan4x, UpscaleRealCugan4x),
+            (
+                ImageCategory::ThreeD,
+                UpscaleRealEsrganX4Plus,
+                UpscaleRealEsrGeneralV3,
+            ),
+            (
+                ImageCategory::RealLife,
+                UpscaleRealEsrganX4Plus,
+                UpscaleRealEsrGeneralV3,
+            ),
+        ] {
+            for saved in [None, Some("auto"), Some("unknown"), Some("select:6")] {
+                let mut choice = selection(None, mode, missing());
+                choice.params.upscale_model = saved.map(str::to_owned);
+                choice.upscale = super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+                    choice.params.upscale_request(),
+                );
+                let actual = resolve_upscale(&image, &choice, Some(category));
+                let expected = (saved == Some("auto")).then_some(if mode == AiFeatureMode::Light {
+                    light_kind
+                } else {
+                    high_quality_kind
+                });
+                assert_eq!(actual.upscale_model, expected.map(Into::into));
+                assert_eq!(actual.upscale_size_limited, false);
+                assert_eq!(actual.manga_unavailable, None);
+            }
+        }
+    }
+}
+
+#[test]
 fn mangajanai_height_and_scale_boundaries_use_the_whole_input_canvas() {
     for (height, band, x2) in [
         (1, 0, false),
@@ -76,7 +345,7 @@ fn mangajanai_height_and_scale_boundaries_use_the_whole_input_canvas() {
             let image = egui::ColorImage::filled([2, height], egui::Color32::WHITE);
             assert_eq!(
                 resolve_upscale(&image, &choice, None).upscale_model,
-                Some(crate::mangajanai_addon::MODELS[band + offset].kind),
+                Some(crate::mangajanai_addon::MODELS[band + offset].kind.into()),
                 "height={height} scale={scale}"
             );
         }
@@ -108,6 +377,9 @@ fn mangajanai_admission_and_resolution_matrix() {
                         },
                     );
                     choice.params.upscale_model = Some(base.as_str().to_owned());
+                    choice.upscale = super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+                        choice.params.upscale_request(),
+                    );
                     let preparing = value.is_some()
                         && mode == AiFeatureMode::HighQuality
                         && matches!(state, InstallationState::Checking);
@@ -134,13 +406,10 @@ fn mangajanai_admission_and_resolution_matrix() {
                     let manga = applies
                         && mode == AiFeatureMode::HighQuality
                         && matches!(state, InstallationState::Installed(_));
-                    assert_eq!(
-                        actual.upscale_model.is_some_and(ModelKind::is_mangajanai),
-                        manga
-                    );
+                    assert_eq!(actual.upscale_model.is_some_and(is_mangajanai_model), manga);
                     assert_eq!(actual.manga_unavailable.is_some(), applies && !manga);
                     if !manga {
-                        assert_eq!(actual.upscale_model, Some(base));
+                        assert_eq!(actual.upscale_model, Some(base.into()));
                     }
                 }
             }
@@ -165,7 +434,10 @@ fn mangajanai_two_phase_resolution_uses_adjusted_pixels_before_denoise_and_backg
     choice.params.saturation = -100.0;
     let (gray, models) = prepare_final_ai(raw, true, &choice);
     assert!(crate::colorize::is_near_monochrome(&gray, 12));
-    assert_eq!(models.upscale, Some(ModelKind::UpscaleMangaJaNai2x1920p));
+    assert_eq!(
+        models.upscale,
+        Some(ModelKind::UpscaleMangaJaNai2x1920p.into())
+    );
     assert_eq!(gray.size, [2, 1761]);
     let composited = crate::ai::final_pipeline::final_ai_input(&gray, true, [255; 3]).to_rgba8();
     assert_eq!(composited.get_pixel(0, 0)[3], 255);
@@ -178,6 +450,7 @@ fn mangajanai_two_phase_resolution_uses_adjusted_pixels_before_denoise_and_backg
         choice.denoise_limit,
         None,
         choice.snapshot.clone(),
+        choice.upscale.clone(),
     )
     .unwrap();
     assert_eq!(selected.info, models.info);
@@ -210,7 +483,7 @@ fn mangajanai_user_tolerance_controls_resolution_independently_of_colorize() {
             assert_eq!(
                 resolve_upscale(&image, &choice, None)
                     .upscale_model
-                    .is_some_and(ModelKind::is_mangajanai),
+                    .is_some_and(is_mangajanai_model),
                 expected,
                 "manga={tolerance} colorize={colorize_tolerance}",
             );
@@ -235,6 +508,7 @@ fn mangajanai_unavailable_noop_carries_note_and_does_not_need_a_runtime_model() 
             upscale_kind: models.upscale,
             background_mode: 1,
             manga_levels_strength: choice.params.manga_levels_strength,
+            upscale_snapshot: choice.upscale.snapshot.clone(),
             snapshot: choice.snapshot,
             info: models.info,
         },
@@ -249,7 +523,7 @@ fn mangajanai_unavailable_noop_carries_note_and_does_not_need_a_runtime_model() 
         Some("MangaJaNai が使えないため、拡大していません")
     );
     let with_base = AiResultInfo {
-        upscale_model: Some(ModelKind::UpscaleRealCugan4x),
+        upscale_model: Some(ModelKind::UpscaleRealCugan4x.into()),
         ..output.info
     };
     assert!(
@@ -273,17 +547,35 @@ fn mangajanai_snapshot_keeps_the_verified_path_after_removal_and_size_gates_do_n
         .upscale_model
         .unwrap();
     let manager = crate::ai::model_manager::ModelManager::new();
-    let path =
-        crate::ai::final_pipeline::model_path_for_request(&manager, kind, &snapshot).unwrap();
+    let path = crate::ai::final_pipeline::upscale_model_path_for_request(
+        &manager,
+        kind,
+        &snapshot,
+        choice.upscale.snapshot.as_deref(),
+    )
+    .unwrap();
     let removed = Snapshot {
         generation: 6,
         state: InstallationState::RemovalPending,
     };
     assert_eq!(
-        crate::ai::final_pipeline::model_path_for_request(&manager, kind, &snapshot),
+        crate::ai::final_pipeline::upscale_model_path_for_request(
+            &manager,
+            kind,
+            &snapshot,
+            choice.upscale.snapshot.as_deref(),
+        ),
         Some(path)
     );
-    assert!(crate::ai::final_pipeline::model_path_for_request(&manager, kind, &removed).is_none());
+    assert!(
+        crate::ai::final_pipeline::upscale_model_path_for_request(
+            &manager,
+            kind,
+            &removed,
+            choice.upscale.snapshot.as_deref(),
+        )
+        .is_none()
+    );
     let mut limited = choice;
     limited.upscale_limit = AiProcessSizeLimit::square(1024);
     limited.manga_upscale_limit = AiProcessSizeLimit::square(1024);
@@ -326,14 +618,16 @@ fn mangajanai_overlay_admission_and_note_counts_are_explicit() {
     counts.add(AiResultInfo {
         ai_colorize_skipped: false,
         upscale_size_limited: false,
-        upscale_model: Some(ModelKind::UpscaleRealCugan4x),
+        upscale_model: Some(ModelKind::UpscaleRealCugan4x.into()),
         manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        ..Default::default()
     });
     counts.add(AiResultInfo {
         ai_colorize_skipped: false,
         upscale_size_limited: false,
         upscale_model: None,
         manga_unavailable: Some(MangaUnavailable::RemovalPending),
+        ..Default::default()
     });
     assert_eq!(counts.base_upscale, 1);
     assert_eq!(counts.no_upscale, 1);
@@ -432,6 +726,9 @@ fn manga_size_limit_worker_uses_actual_scope_and_retains_rejection_reason() {
                 );
                 choice.upscale_limit = AiProcessSizeLimit::square(2048);
                 choice.params.upscale_model = Some(ModelKind::UpscaleRealCugan4x.as_str().into());
+                choice.upscale = super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+                    choice.params.upscale_request(),
+                );
                 let image = if color {
                     multihue_image(height, 255)
                 } else {
@@ -446,12 +743,15 @@ fn manga_size_limit_worker_uses_actual_scope_and_retains_rejection_reason() {
                     "{scope} color={color} height={height}"
                 );
                 assert_eq!(
-                    models.upscale.is_some_and(ModelKind::is_mangajanai),
+                    models.upscale.is_some_and(is_mangajanai_model),
                     manga && fits
                 );
                 assert_eq!(models.info.upscale_size_limited, !fits);
                 if fits && manga {
-                    assert_eq!(models.upscale, Some(ModelKind::UpscaleMangaJaNai2x2048p));
+                    assert_eq!(
+                        models.upscale,
+                        Some(ModelKind::UpscaleMangaJaNai2x2048p.into())
+                    );
                 }
             }
         }

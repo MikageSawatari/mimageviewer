@@ -1861,6 +1861,7 @@ impl RemoteAiModelEpoch {
 
 #[derive(Clone, PartialEq)]
 struct RemoteAiNativeCacheKey {
+    selection_digest: Option<u64>,
     manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
     page_key: String,
     mtime: i64,
@@ -1879,6 +1880,7 @@ struct RemoteAiNativeCacheKey {
 
 #[derive(Clone, PartialEq)]
 struct RemoteAiResultIdentity {
+    selection_digest: Option<u64>,
     manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
     composite: RemoteCompositeCacheKey,
     ai_feature_mode: crate::settings::AiFeatureMode,
@@ -1909,12 +1911,23 @@ fn remote_ai_size_limit_key(
 }
 
 impl RemoteAiResultIdentity {
+    #[cfg(test)]
     fn from_prepared(
         prepared: &RemotePreparedComposite,
         background_mode: u8,
         manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
     ) -> Self {
+        Self::from_prepared_with_selection(prepared, background_mode, manga_snapshot, None)
+    }
+
+    fn from_prepared_with_selection(
+        prepared: &RemotePreparedComposite,
+        background_mode: u8,
+        manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
+        selection_digest: Option<u64>,
+    ) -> Self {
         Self {
+            selection_digest,
             manga_snapshot: manga_snapshot.clone(),
             composite: prepared.key.clone(),
             ai_feature_mode: prepared.settings.ai_feature_mode,
@@ -2768,6 +2781,14 @@ pub(super) fn file_image_dims_batch(paths: &[PathBuf]) -> Vec<Option<(u32, u32)>
 }
 
 impl ContainerEngine {
+    fn upscale_selection_snapshot(
+        &self,
+    ) -> Option<crate::ai::upscale_slots::UpscaleSelectionAdmission> {
+        self.session
+            .as_ref()?
+            .ai_bridge()
+            .map(|bridge| bridge.selection_owner.capture())
+    }
     #[cfg(test)]
     pub(super) fn new(settings: crate::settings::Settings) -> Self {
         let adjustment_settings = AdjustmentSettingsSource::Snapshot(
@@ -3262,6 +3283,8 @@ impl ContainerEngine {
             &favorite_params,
             &settings.global_preset,
             preview,
+            self.upscale_selection_snapshot().as_ref(),
+            Some(settings.ai_feature_mode),
         )?;
         let lut_entry = params.creative_lut.id.and_then(|id| {
             settings
@@ -3924,9 +3947,25 @@ impl ContainerEngine {
                 address, values, ..
             } => {
                 self.validate_rating_page(address, catalog_admission)?;
-                super::apply_remote_adjustment_values(
+                let mode = if remote_values_request_user_upscale(values) {
+                    Some(
+                        self.adjustment_render_settings()
+                            .map_err(|error| {
+                                RemoteWriteError::new(
+                                    RemoteWriteErrorCode::PersistenceFailed,
+                                    error.into_media_error().message,
+                                )
+                            })?
+                            .ai_feature_mode,
+                    )
+                } else {
+                    None
+                };
+                super::apply_remote_adjustment_values_with_selection(
                     crate::adjustment::AdjustParams::default(),
                     values,
+                    self.upscale_selection_snapshot().as_ref(),
+                    mode,
                 )
                 .map(|_| ())
                 .map_err(|message| RemoteWriteError::new(RemoteWriteErrorCode::BadRequest, message))
@@ -5087,13 +5126,23 @@ impl ContainerEngine {
                 "画像サイズが範囲外です",
             ));
         }
-        if let Some(preview) = request.adjustment_preview.as_ref()
-            && let Err(message) = super::apply_remote_adjustment_values(
+        if let Some(preview) = request.adjustment_preview.as_ref() {
+            let mode = if remote_values_request_user_upscale(&preview.values) {
+                match self.adjustment_render_settings() {
+                    Ok(settings) => Some(settings.ai_feature_mode),
+                    Err(error) => return PageResponse::Error(error.into_media_error()),
+                }
+            } else {
+                None
+            };
+            if let Err(message) = super::apply_remote_adjustment_values_with_selection(
                 crate::adjustment::AdjustParams::default(),
                 &preview.values,
-            )
-        {
-            return PageResponse::Error(media_error(MediaErrorCode::BadRequest, message));
+                self.upscale_selection_snapshot().as_ref(),
+                mode,
+            ) {
+                return PageResponse::Error(media_error(MediaErrorCode::BadRequest, message));
+            }
         }
         let resolved = match self.resolve(&request.address) {
             Ok(resolved) => resolved,
@@ -5895,12 +5944,31 @@ impl ContainerEngine {
             let materialized = self
                 .execute_remote_edits(source, prepared.edits.clone(), cancel)
                 .map_err(remote_ai_media_error)?;
+            // Wait for slots/extra models, then derive the cache identity and
+            // execution inputs from this one immutable definition snapshot.
+            let request = prepared.params.upscale_request();
+            let upscale = if request.needs_selection_snapshot() {
+                self.session.as_ref().and_then(|session| session.ai_bridge())
+                    .ok_or_else(|| RemoteAiRunError::Failed("AI owner is unavailable".to_owned()))?
+                    .selection_owner.capture()
+                    .admit(request, pdf_canonical_raster_dims.map(|dims| [
+                        u32::try_from(dims[0]).unwrap_or(u32::MAX),
+                        u32::try_from(dims[1]).unwrap_or(u32::MAX),
+                    ]), cancel)
+                    .ok_or_else(|| RemoteAiRunError::Failed("AI job was cancelled".to_owned()))?
+            } else {
+                crate::ai::upscale_slots::AdmittedUpscaleSelection {
+                    request, snapshot: None, canonical_dims: None,
+                }
+            };
+            let selection_digest = upscale.selection_digest();
             let ai_selection = crate::ai::upscale_selection::FinalAiSelection {
                 params: prepared.params.clone(), mode: prepared.settings.ai_feature_mode,
                 upscale_limit: prepared.settings.ai_upscale_limit,
                 manga_upscale_limit: prepared.settings.manga_upscale_limit,
                 denoise_limit: prepared.settings.ai_denoise_limit,
                 snapshot: selection_snapshot.clone(),
+                upscale,
             };
             let (adjusted, selected) = crate::ai::final_pipeline::prepare_final_ai(
                 Arc::clone(&materialized.pixels), true, &ai_selection,
@@ -5915,7 +5983,7 @@ impl ContainerEngine {
                 &ai_selection.snapshot.models,
             );
             let completed_size_noop = admitted.upscale && selected.info.upscale_size_limited;
-            if selected.denoise.is_none() && selected.upscale.is_none() && selected.info.manga_unavailable.is_none() && !completed_size_noop {
+            if selected.denoise.is_none() && selected.upscale.is_none() && selected.info.manga_unavailable.is_none() && selected.info.upscale_unselected.is_none() && !completed_size_noop {
                 return Err(RemoteAiRunError::NotApplicable {
                     code: RemoteAiTerminalCode::SizeGate,
                     message: "AI が無効か、元画像が設定された処理サイズ上限の対象外です".to_owned(), page_index,
@@ -5933,6 +6001,7 @@ impl ContainerEngine {
                 .or_else(|| self.session.as_ref().and_then(|session| session.ai_bridge()).map(|bridge| bridge.background_mode()))
                 .ok_or_else(|| RemoteAiRunError::Failed("AI owner is unavailable".to_owned()))?;
             let native_key = RemoteAiNativeCacheKey {
+                selection_digest,
                 manga_snapshot: manga_snapshot.clone(),
                 page_key: prepared.key.page_key.clone(),
                 mtime,
@@ -5946,7 +6015,7 @@ impl ContainerEngine {
                 ai_backend: prepared.settings.ai_backend.clone(),
                 background_mode,
                 pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
-                model_epoch: resources.as_ref().map_or_else(RemoteAiModelEpoch::default, |resources| remote_ai_model_epoch(&resources.runtime, &resources.manager, selected, &selection_snapshot)),
+                model_epoch: resources.as_ref().map_or_else(RemoteAiModelEpoch::default, |resources| remote_ai_model_epoch(&resources.runtime, &resources.manager, selected, &selection_snapshot, ai_selection.upscale.snapshot.as_deref())),
             };
             let (max_entries, max_bytes) =
                 remote_ai_native_budget(&prepared.settings).unwrap_or((0, 0));
@@ -5977,6 +6046,7 @@ impl ContainerEngine {
                             info: selected.info,
                             denoise_kind: selected.denoise,
                             upscale_kind: selected.upscale,
+                            upscale_snapshot: ai_selection.upscale.snapshot.clone(),
                             background_mode,
                             manga_levels_strength: prepared.params.manga_levels_strength,
                         },
@@ -6143,7 +6213,7 @@ impl ContainerEngine {
                 (
                     image.identity,
                     page.target_px,
-                    RemoteAiResultIdentity::from_prepared(&prepared, background_mode, manga_snapshot),
+                    RemoteAiResultIdentity::from_prepared_with_selection(&prepared, background_mode, manga_snapshot, selection_digest),
                     selection,
                 ),
             ))
@@ -6222,8 +6292,15 @@ impl ContainerEngine {
                         "source snapshot cannot be revalidated".to_owned(),
                     ),
                 })?
-                .map(|prepared| {
-                    RemoteAiResultIdentity::from_prepared(
+                .and_then(|prepared| {
+                    let selection = self
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.ai_bridge())?
+                        .selection_owner
+                        .capture()
+                        .try_admit(prepared.params.upscale_request(), None)?;
+                    Some(RemoteAiResultIdentity::from_prepared_with_selection(
                         &prepared,
                         current_background,
                         if expected.manga_snapshot.is_some() {
@@ -6234,7 +6311,8 @@ impl ContainerEngine {
                         } else {
                             None
                         },
-                    )
+                        selection.selection_digest(),
+                    ))
                 });
             validate_remote_ai_result_identity(current.as_ref(), &expected)?;
         }
@@ -9338,6 +9416,19 @@ fn remote_adjustment_identity(
     }
 }
 
+fn remote_values_request_user_upscale(values: &mimageviewer_ipc::RemoteAdjustmentValues) -> bool {
+    matches!(
+        values
+            .ai
+            .as_ref()
+            .and_then(|ai| ai.upscale_model.as_deref())
+            .map(|value| crate::ai::upscale_selection::UpscaleRequest::from_saved(Some(value))),
+        Some(crate::ai::upscale_selection::UpscaleRequest::Model(
+            crate::ai::model_catalog::UpscaleModelRef::User(_)
+        ))
+    )
+}
+
 fn resolve_remote_params_with_preview(
     identity: &RemoteAdjustmentIdentity,
     page: Option<&crate::adjustment::AdjustParams>,
@@ -9345,6 +9436,8 @@ fn resolve_remote_params_with_preview(
     favorite_params: &HashMap<uuid::Uuid, crate::adjustment::AdjustParams>,
     global: &crate::adjustment::AdjustParams,
     preview: Option<&mimageviewer_ipc::RemoteAdjustmentPreview>,
+    selection: Option<&crate::ai::upscale_slots::UpscaleSelectionAdmission>,
+    mode: Option<crate::settings::AiFeatureMode>,
 ) -> Result<crate::adjustment::AdjustParams, MediaError> {
     let selected_page = if preview
         .is_some_and(|value| value.scope == mimageviewer_ipc::RemoteAdjustmentScope::Standard)
@@ -9361,8 +9454,13 @@ fn resolve_remote_params_with_preview(
         global,
     );
     if let Some(preview) = preview {
-        super::apply_remote_adjustment_values(params, &preview.values)
-            .map_err(|message| media_error(MediaErrorCode::BadRequest, message))
+        super::apply_remote_adjustment_values_with_selection(
+            params,
+            &preview.values,
+            selection,
+            mode,
+        )
+        .map_err(|message| media_error(MediaErrorCode::BadRequest, message))
     } else {
         Ok(params)
     }
@@ -9379,8 +9477,17 @@ pub(crate) fn remote_preview_params_for_test(
         location_path: path.parent().unwrap().to_owned(),
         compiled_book: false,
     };
-    resolve_remote_params_with_preview(&identity, page, &[], &HashMap::new(), global, Some(preview))
-        .unwrap_or_else(|_| panic!("valid preview"))
+    resolve_remote_params_with_preview(
+        &identity,
+        page,
+        &[],
+        &HashMap::new(),
+        global,
+        Some(preview),
+        None,
+        None,
+    )
+    .unwrap_or_else(|_| panic!("valid preview"))
 }
 
 fn resolve_remote_effective_params(
@@ -9523,6 +9630,7 @@ fn remote_ai_model_epoch(
     manager: &crate::ai::model_manager::ModelManager,
     selected: crate::ai::final_pipeline::SelectedFinalAiModels,
     snapshot: &crate::mangajanai_addon::MangaAdmitted,
+    upscale_snapshot: Option<&crate::ai::upscale_slots::UpscaleSelectionSnapshot>,
 ) -> RemoteAiModelEpoch {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
@@ -9532,20 +9640,38 @@ fn remote_ai_model_epoch(
     digest.update(crate::ai::tensorrt_pack::EXPECTED_TRT_PACK_VERSION.to_le_bytes());
     let mut routes = crate::ai::final_pipeline::FinalAiRouteGenerations::default();
     for (kind, generation) in [
-        (selected.denoise, &mut routes.denoise),
+        (selected.denoise.map(Into::into), &mut routes.denoise),
         (selected.upscale, &mut routes.upscale),
     ] {
         let Some(kind) = kind else {
             continue;
         };
-        digest.update(format!("{kind:?}").as_bytes());
-        if let Some(path) =
-            crate::ai::final_pipeline::model_path_for_request(manager, kind, &snapshot.models)
-        {
+        match kind {
+            crate::ai::model_catalog::UpscaleModelRef::Builtin(kind) => {
+                digest.update(format!("{kind:?}").as_bytes())
+            }
+            crate::ai::model_catalog::UpscaleModelRef::User(_) => {
+                digest.update(kind.as_saved().as_bytes())
+            }
+        }
+        if let Some(path) = crate::ai::final_pipeline::upscale_model_path_for_request(
+            manager,
+            kind,
+            &snapshot.models,
+            upscale_snapshot,
+        ) {
             // An unavailable stage cannot produce a PreparedModel; keep its
             // lookup identity absent too so unchanged partial results can hit.
-            let source = crate::ai::trt_model_source::TrtModelSource::from_admitted(kind, snapshot);
-            *generation = Some(runtime.trt_route_generation(kind, source.as_ref()));
+            *generation = Some(match kind.builtin() {
+                Some(kind) => {
+                    let source =
+                        crate::ai::trt_model_source::TrtModelSource::from_admitted(kind, snapshot);
+                    runtime.trt_route_generation(kind, source.as_ref())
+                }
+                None => {
+                    crate::ai::trt_worker_lifecycle::TrtInferenceRoute::direct_ml().generation()
+                }
+            });
             digest.update(path.as_os_str().to_string_lossy().as_bytes());
             if let Ok(metadata) = std::fs::metadata(path) {
                 digest.update(metadata.len().to_le_bytes());
@@ -9590,7 +9716,7 @@ struct ContainerFinalAiProgress<'a> {
 }
 
 impl crate::ai::final_pipeline::FinalAiProgressSink for ContainerFinalAiProgress<'_> {
-    fn loading_model(&self, _kind: crate::ai::ModelKind) {
+    fn loading_model(&self, _kind: crate::ai::model_catalog::UpscaleModelRef) {
         self.sink.update(
             mimageviewer_ipc::RemoteAiJobState::LoadingModel,
             Some(remote_ai_progress(
@@ -18271,13 +18397,13 @@ pub(super) mod tests {
         assert!(sources.len() >= 2);
         assert!(sources.iter().all(|source| source == &expected));
         let selected = SelectedFinalAiModels {
-            upscale: Some(kind),
+            upscale: Some(kind.into()),
             ..Default::default()
         };
-        let original_epoch = remote_ai_model_epoch(&runtime, &manager, selected, &admitted);
+        let original_epoch = remote_ai_model_epoch(&runtime, &manager, selected, &admitted, None);
         assert_ne!(
             original_epoch,
-            remote_ai_model_epoch(&runtime, &manager, selected, &live)
+            remote_ai_model_epoch(&runtime, &manager, selected, &live, None)
         );
         let cache = engine.remote_ai_native_cache.lock().unwrap();
         assert_eq!(cache.entries.len(), 1);
@@ -18311,15 +18437,15 @@ pub(super) mod tests {
         let runtime = crate::ai::runtime::AiRuntime::attached_trt_for_test();
         let manager = crate::ai::model_manager::ModelManager::new();
         let selected = SelectedFinalAiModels {
-            upscale: Some(ModelKind::UpscaleMangaJaNai2x1200p),
+            upscale: Some(ModelKind::UpscaleMangaJaNai2x1200p.into()),
             ..Default::default()
         };
-        let old_epoch = remote_ai_model_epoch(&runtime, &manager, selected, &before);
+        let old_epoch = remote_ai_model_epoch(&runtime, &manager, selected, &before, None);
         assert_eq!(
             old_epoch,
-            remote_ai_model_epoch(&runtime, &manager, selected, &checking)
+            remote_ai_model_epoch(&runtime, &manager, selected, &checking, None)
         );
-        let installed_epoch = remote_ai_model_epoch(&runtime, &manager, selected, &after);
+        let installed_epoch = remote_ai_model_epoch(&runtime, &manager, selected, &after, None);
         assert_eq!(old_epoch.model_identity, installed_epoch.model_identity);
         assert_ne!(old_epoch.routes, installed_epoch.routes);
         let mut old_key = remote_ai_cache_key("manga-engine-install");
@@ -18408,6 +18534,230 @@ pub(super) mod tests {
             assert!(!cache.entries[0].used_upscale);
             assert!(cache.entries[0].info.upscale_size_limited);
         }
+    }
+
+    #[test]
+    fn slot_remote_noop_completes_and_caches_without_runtime() {
+        remote_selection_noop_fixture(
+            "select:1",
+            None,
+            crate::ai::upscale_slots::UnselectedReason::NoUpscale,
+        );
+    }
+
+    #[test]
+    fn nomosuni_remote_direct_and_slot_noop_stop_reusing_the_cache_after_download() {
+        for request in ["nomosuni_2x", "select:1"] {
+            remote_selection_noop_fixture(
+                request,
+                Some("nomosuni_2x"),
+                crate::ai::upscale_slots::UnselectedReason::NotDownloaded,
+            );
+        }
+    }
+
+    fn remote_selection_noop_fixture(
+        requested: &str,
+        target: Option<&str>,
+        expected: crate::ai::upscale_slots::UnselectedReason,
+    ) {
+        use crate::ai::upscale_slots::{
+            SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot, UpscaleSelectionOwner,
+        };
+        let data = crate::data_dir::TestDataDirGuard::new();
+        initialize_remote_page_edit_databases();
+        let source = data.path().join("slot-noop.png");
+        std::fs::write(&source, remote_ai_test_png(4, 3)).unwrap();
+        let mut slots: crate::ai::upscale_slots::UpscaleSelectSlots = Default::default();
+        slots[0] = Some(UpscaleSelectSlot {
+            name: "size".to_owned(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::LongEdge,
+                threshold: 1024,
+                at_least: target.map(str::to_owned),
+                below: target.map(str::to_owned),
+            },
+        });
+        let owner = UpscaleSelectionOwner::new(slots);
+        let mut settings = crate::settings::Settings {
+            favorites: vec![FavoriteEntry::new(
+                "slot".to_owned(),
+                data.path().to_owned(),
+            )],
+            ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
+            retained_final_ai_cache_max_entries: 8,
+            retained_final_ai_cache_max_mib: 8,
+            ..Default::default()
+        };
+        settings.global_preset.upscale_model = Some(requested.to_owned());
+        let session = super::super::session::SessionHandle::new();
+        session.install_ai_bridge(
+            super::super::session::RemoteAiExecutionBridge::new_with_selection(
+                crate::ai::runtime::AiRuntimeInitOwner::failed_for_test(
+                    "must not initialize runtime",
+                ),
+                Arc::new(crate::ai::model_manager::ModelManager::new()),
+                0,
+                crate::mangajanai_addon::SnapshotSource::fixed(crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                }),
+                owner.clone(),
+            ),
+        );
+        let mut engine = ContainerEngine::new(settings);
+        engine.session = Some(session);
+        let request = remote_ai_test_request(RemoteAddress::file(source.to_string_lossy()));
+        for _ in 0..2 {
+            let outcome = engine
+                .execute_remote_ai_inner(
+                    "slot-noop",
+                    &request,
+                    &NoRemoteAiProgress,
+                    &Arc::new(AtomicBool::new(false)),
+                )
+                .unwrap();
+            assert!(matches!(outcome.as_slice(),
+                [super::super::ai_job::RemoteAiPageExecutionOutcome::Ready(_, info)]
+                if info.upscale_unselected == Some(expected)));
+            let cache = engine.remote_ai_native_cache.lock().unwrap();
+            assert_eq!(cache.entries.len(), 1);
+            assert!(!cache.entries[0].used_upscale);
+            assert!(cache.entries[0].key.selection_digest.is_some());
+        }
+        if target.is_some() {
+            owner.publish_downloaded_pack(true);
+            let outcome = engine.execute_remote_ai_inner(
+                "after-download",
+                &request,
+                &NoRemoteAiProgress,
+                &Arc::new(AtomicBool::new(false)),
+            );
+            assert!(
+                outcome.is_err(),
+                "downloaded selection must reach the unavailable fixture runtime, never reuse the old no-op"
+            );
+        }
+    }
+
+    #[test]
+    fn upscale_slot_remote_write_and_preview_routes_use_the_app_owner() {
+        upscale_selection_remote_write_and_preview_fixture("select:3");
+    }
+
+    #[test]
+    fn nomosuni_remote_write_and_preview_use_the_same_unavailable_model_snapshot() {
+        upscale_selection_remote_write_and_preview_fixture("nomosuni_2x");
+    }
+
+    fn upscale_selection_remote_write_and_preview_fixture(saved: &str) {
+        use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+        let mut app = crate::app::setup_app_for_test();
+        initialize_remote_page_edit_databases();
+        let path = app.tmp.path().join("selection-preview.png");
+        std::fs::write(&path, remote_ai_test_png(4, 3)).unwrap();
+        let root = app.tmp.path().to_path_buf();
+        app.settings.favorites = vec![FavoriteEntry::new("selection".into(), root)];
+        let handle = super::super::session::SessionHandle::new();
+        app.set_remote_session_handle(handle.clone());
+        let mut engine = ContainerEngine::new((*app.settings).clone());
+        engine.session = Some(handle);
+
+        // Publish after bridge/engine creation. Neither a fresh default owner
+        // nor the engine's opening settings snapshot contains this slot.
+        app.upscale_selection.publish([
+            None,
+            None,
+            Some(UpscaleSelectSlot {
+                name: "写真".into(),
+                rule: UpscaleSelectRule::Size {
+                    metric: SelectionSizeMetric::LongEdge,
+                    threshold: 2048,
+                    at_least: None,
+                    below: Some("nomosuni_2x".into()),
+                },
+            }),
+            None,
+            None,
+        ]);
+        let address = RemoteAddress::file(path.to_string_lossy().into_owned());
+        let mut values = super::super::remote_adjustment_values(&Default::default());
+        values.ai.as_mut().unwrap().upscale_model = Some(saved.into());
+        let mut write = RemoteWriteRequest::SetAdjustment {
+            address: address.clone(),
+            scope: mimageviewer_ipc::RemoteAdjustmentScope::Page,
+            values: values.clone(),
+        };
+        assert!(engine.validate_write_request(&mut write).is_ok());
+
+        let context = WorkerContext::open();
+        let preview = mimageviewer_ipc::RemoteAdjustmentPreview {
+            scope: mimageviewer_ipc::RemoteAdjustmentScope::Page,
+            values,
+        };
+        let prepared = engine
+            .prepare_remote_composite_timed(
+                &address,
+                &path,
+                0,
+                0,
+                32,
+                crate::rotation_db::Rotation::None,
+                Some(&preview),
+                &context,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(prepared.params.upscale_model.as_deref(), Some(saved));
+        let request = PageRequest {
+            job_id: "selection-preview".into(),
+            display_request_id: None,
+            address,
+            target_px: 32,
+            priority: PagePriority::Foreground,
+            render_context: None,
+            adjustment_preview: Some(preview),
+        };
+        let response = engine.page_with_job_cancel(
+            request.clone(),
+            &context,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(matches!(response, PageResponse::Success(_)), "{response:?}");
+        // The live owner also controls removal/empty-slot rejection on each
+        // route, even after the successful preview populated a cache.
+        app.upscale_selection.publish(Default::default());
+        if saved == "nomosuni_2x" {
+            assert!(engine.validate_write_request(&mut write).is_ok());
+            return;
+        }
+        assert!(engine.validate_write_request(&mut write).is_err());
+        assert!(
+            engine
+                .prepare_remote_composite_timed(
+                    &request.address,
+                    &path,
+                    0,
+                    0,
+                    32,
+                    crate::rotation_db::Rotation::None,
+                    request.adjustment_preview.as_ref(),
+                    &context,
+                    None,
+                    None,
+                    None,
+                    None
+                )
+                .is_err()
+        );
+        assert!(matches!(
+            engine.page_with_job_cancel(request, &context, Arc::new(AtomicBool::new(false))),
+            PageResponse::Error(_)
+        ));
     }
 
     #[test]
@@ -18520,7 +18870,7 @@ pub(super) mod tests {
         changed.manga_snapshot = Some(missing.clone());
         assert!(native != changed);
         let info = AiResultInfo {
-            upscale_model: Some(crate::ai::ModelKind::UpscaleRealCugan4x),
+            upscale_model: Some(crate::ai::ModelKind::UpscaleRealCugan4x.into()),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
             ..Default::default()
         };
@@ -18530,6 +18880,7 @@ pub(super) mod tests {
         assert_eq!(cache.get(&native).unwrap().2, info);
         assert!(cache.get(&changed).is_none());
         let expected = RemoteAiResultIdentity {
+            selection_digest: None,
             manga_snapshot: Some(installed),
             composite: RemoteCompositeCacheKey {
                 page_key: "manga".into(),
@@ -18553,6 +18904,14 @@ pub(super) mod tests {
             background_mode: 0,
         };
         assert!(validate_remote_ai_result_identity(Some(&expected), &expected).is_ok());
+        let mut selected_definition = expected.clone();
+        selected_definition.selection_digest = Some(7);
+        let mut edited_definition = selected_definition.clone();
+        edited_definition.selection_digest = Some(8);
+        assert!(matches!(
+            validate_remote_ai_result_identity(Some(&edited_definition), &selected_definition),
+            Err(RemoteAiRunError::Superseded(_))
+        ));
         let mut current = expected.clone();
         current.manga_snapshot = Some(missing);
         assert!(matches!(
@@ -18602,6 +18961,7 @@ pub(super) mod tests {
             next_key.params = changed.output_cache_params().into_owned();
             assert_eq!(key == next_key, overlay != Some("mono:2x"));
             let identity = RemoteAiResultIdentity {
+                selection_digest: None,
                 manga_snapshot: None,
                 composite: key,
                 ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
@@ -18661,6 +19021,7 @@ pub(super) mod tests {
                 next_key.params = changed.output_cache_params().into_owned();
                 assert_eq!(key == next_key, !active);
                 let expected = RemoteAiResultIdentity {
+                    selection_digest: None,
                     manga_snapshot: None,
                     composite: key,
                     ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
@@ -18684,6 +19045,7 @@ pub(super) mod tests {
 
     fn remote_ai_cache_key(page_key: &str) -> RemoteAiNativeCacheKey {
         RemoteAiNativeCacheKey {
+            selection_digest: None,
             manga_snapshot: None,
             page_key: page_key.to_owned(),
             mtime: 1,
@@ -18699,6 +19061,19 @@ pub(super) mod tests {
             pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
             model_epoch: RemoteAiModelEpoch::default(),
         }
+    }
+
+    #[test]
+    fn remote_native_cache_does_not_reuse_another_slot_definition() {
+        let mut expected = remote_ai_cache_key("slot");
+        expected.selection_digest = Some(7);
+        let mut current = expected.clone();
+        current.selection_digest = Some(8);
+        let image = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
+        let mut cache = RemoteAiNativeCache::default();
+        cache.insert(expected.clone(), image, false, Default::default(), 2, 1024);
+        assert!(cache.get(&expected).is_some());
+        assert!(cache.get(&current).is_none());
     }
 
     #[test]
@@ -19045,10 +19420,15 @@ pub(super) mod tests {
             prepared.settings.ai_denoise_limit,
             None,
             Arc::new(snapshot.clone()),
+            crate::ai::upscale_slots::UpscaleSelectionOwner::default()
+                .capture()
+                .try_admit(prepared.params.upscale_request(), None)
+                .unwrap(),
         )
         .unwrap();
-        assert_eq!(selected.upscale, Some(kind));
+        assert_eq!(selected.upscale, Some(kind.into()));
         let native_key = RemoteAiNativeCacheKey {
+            selection_digest: None,
             manga_snapshot: None,
             page_key: prepared.key.page_key.clone(),
             mtime: prepared.key.mtime,
@@ -19067,6 +19447,7 @@ pub(super) mod tests {
                 &manager,
                 selected,
                 &Arc::new(snapshot).into(),
+                None,
             ),
         };
         let cached_pixels = Arc::new(egui::ColorImage::filled([16, 12], egui::Color32::GREEN));
@@ -19093,7 +19474,7 @@ pub(super) mod tests {
         assert!(matches!(
             outcomes.as_slice(),
             [super::super::ai_job::RemoteAiPageExecutionOutcome::Ready(_, info)]
-                if info.upscale_model == Some(kind)
+                if info.upscale_model == Some(kind.into())
         ));
         let hit = engine
             .remote_ai_native_cache
@@ -19391,6 +19772,7 @@ pub(super) mod tests {
             edit_fingerprint: [0; 32],
         };
         let result = RemoteAiResultIdentity {
+            selection_digest: None,
             manga_snapshot: None,
             composite,
             ai_feature_mode: crate::settings::AiFeatureMode::Light,
@@ -23683,6 +24065,119 @@ mod raw_window_tests {
                     &cancel
                 )
                 .is_none()
+        );
+    }
+}
+
+impl ContainerEngine {
+    pub(super) fn upscale_result_label(
+        &self,
+        model: crate::ai::model_catalog::UpscaleModelRef,
+    ) -> String {
+        let admission = self
+            .session
+            .as_ref()
+            .and_then(|session| session.ai_bridge())
+            .map(|bridge| bridge.selection_owner.capture());
+        if let Some(crate::ai::upscale_slots::UpscaleSelectionAdmission::Ready(snapshot)) =
+            admission
+        {
+            snapshot.model_label(model)
+        } else {
+            model.display_label().to_owned()
+        }
+    }
+}
+
+#[cfg(test)]
+mod user_upscale_epoch_tests {
+    use super::*;
+    use crate::ai::final_pipeline::SelectedFinalAiModels;
+    use crate::ai::model_catalog::{ModelPrecision, UpscaleModelRef, UserModelId};
+    use crate::ai::upscale::{PreparedModelFileIdentity, TileTensorContract};
+    use crate::ai::upscale_slots::UpscaleSelectionOwner;
+    use crate::ai::user_upscale_registry::{
+        RegistryOperation, RegistryPhase, UserRegistrySnapshot, UserUpscaleModel,
+    };
+
+    #[test]
+    fn remote_user_model_epoch_uses_admitted_identity_and_ignores_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.onnx");
+        std::fs::write(&path, b"managed model identity fixture").unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+        let id = UserModelId([19; 16]);
+        let mut model = UserUpscaleModel {
+            id,
+            name: "Original name".into(),
+            memo: String::new(),
+            path: path.clone(),
+            tensors: TileTensorContract {
+                scale: 3,
+                tile_size: 192,
+                input_precision: ModelPrecision::Fp32,
+                output_precision: ModelPrecision::Fp32,
+            },
+            file_identity: PreparedModelFileIdentity {
+                size: metadata.len(),
+                modified: metadata.modified().unwrap(),
+            },
+            unavailable: None,
+        };
+        let owner = UpscaleSelectionOwner::default();
+        let publish = |model| {
+            owner.publish_user_registry(Arc::new(UserRegistrySnapshot {
+                revision: 1,
+                phase: RegistryPhase::Ready,
+                operation: RegistryOperation::Idle,
+                items: vec![model],
+            }))
+        };
+        publish(model.clone());
+        let admitted = owner.current_snapshot().unwrap();
+        let selected = SelectedFinalAiModels {
+            upscale: Some(UpscaleModelRef::User(id)),
+            ..Default::default()
+        };
+        let runtime = crate::ai::runtime::AiRuntime::empty_for_test();
+        let manager =
+            crate::ai::model_manager::ModelManager::at_for_test(directory.path().join("builtins"));
+        let manga = crate::mangajanai_addon::MangaAdmitted::models_only(Arc::new(
+            crate::mangajanai_addon::Snapshot {
+                generation: 0,
+                state: crate::mangajanai_addon::InstallationState::Missing,
+            },
+        ));
+        let epoch = remote_ai_model_epoch(&runtime, &manager, selected, &manga, Some(&admitted));
+        assert_eq!(
+            epoch.routes.upscale,
+            Some(crate::ai::trt_worker_lifecycle::TrtInferenceRoute::direct_ml().generation())
+        );
+        model.name = "Renamed model".into();
+        model.memo = "Presentation-only change".into();
+        publish(model);
+        let renamed = owner.current_snapshot().unwrap();
+        assert_eq!(
+            epoch,
+            remote_ai_model_epoch(&runtime, &manager, selected, &manga, Some(&renamed))
+        );
+        assert_eq!(
+            admitted.model_label(UpscaleModelRef::User(id)),
+            "Original name"
+        );
+        assert_eq!(
+            renamed.model_label(UpscaleModelRef::User(id)),
+            "Renamed model"
+        );
+        // Cache identity observes the managed file's size/time on the worker.
+        std::fs::write(&path, b"changed").unwrap();
+        assert_ne!(
+            epoch,
+            remote_ai_model_epoch(&runtime, &manager, selected, &manga, Some(&admitted))
+        );
+        assert_ne!(
+            epoch,
+            remote_ai_model_epoch(&runtime, &manager, selected, &manga, None)
         );
     }
 }

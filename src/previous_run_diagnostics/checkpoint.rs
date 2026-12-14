@@ -32,11 +32,13 @@ pub enum DiagnosticModel {
     UpscaleRealEsrGeneralV3,
     UpscaleRealCugan4x,
     UpscaleNmkdSiax4x,
+    UpscaleNomosUni2x,
     DenoiseRealplksr,
     InpaintMiGan,
     SubjectMatte,
     DepthDa3MonoLarge,
     SanaColorize,
+    UserUpscale,
     UpscaleMangaJaNai2x1200p,
     UpscaleMangaJaNai2x1300p,
     UpscaleMangaJaNai2x1400p,
@@ -61,6 +63,7 @@ impl From<crate::ai::ModelKind> for DiagnosticModel {
             ModelKind::UpscaleRealEsrGeneralV3 => Self::UpscaleRealEsrGeneralV3,
             ModelKind::UpscaleRealCugan4x => Self::UpscaleRealCugan4x,
             ModelKind::UpscaleNmkdSiax4x => Self::UpscaleNmkdSiax4x,
+            ModelKind::UpscaleNomosUni2x => Self::UpscaleNomosUni2x,
             ModelKind::DenoiseRealplksr => Self::DenoiseRealplksr,
             ModelKind::InpaintMiGan => Self::InpaintMiGan,
             ModelKind::SubjectMatte => Self::SubjectMatte,
@@ -79,6 +82,14 @@ impl From<crate::ai::ModelKind> for DiagnosticModel {
             ModelKind::UpscaleMangaJaNai4x1600p => Self::UpscaleMangaJaNai4x1600p,
             ModelKind::UpscaleMangaJaNai4x1920p => Self::UpscaleMangaJaNai4x1920p,
             ModelKind::UpscaleMangaJaNai4x2048p => Self::UpscaleMangaJaNai4x2048p,
+        }
+    }
+}
+impl From<crate::ai::model_catalog::UpscaleModelRef> for DiagnosticModel {
+    fn from(model: crate::ai::model_catalog::UpscaleModelRef) -> Self {
+        match model {
+            crate::ai::model_catalog::UpscaleModelRef::Builtin(kind) => kind.into(),
+            crate::ai::model_catalog::UpscaleModelRef::User(_) => Self::UserUpscale,
         }
     }
 }

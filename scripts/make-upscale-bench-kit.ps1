@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory=$true)][string]$ArtifactB,
     [Parameter(Mandatory=$true)][ValidatePattern('^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$')][string]$SourceCommitA,
     [Parameter(Mandatory=$true)][ValidatePattern('^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$')][string]$SourceCommitB,
-    [string]$ModelsPath=(Join-Path $env:APPDATA 'mimageviewer\models'),
+    [string]$ModelsPath,
     [string]$TensorRtPath=(Join-Path $env:APPDATA 'mimageviewer\tensorrt'),
     [string]$EnginesPath=(Join-Path $env:APPDATA 'mimageviewer\tensorrt-engines'),
     [string[]]$Images=@(),
@@ -15,6 +15,9 @@ param(
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2
 $utf8=New-Object Text.UTF8Encoding($false)
+if(-not $ModelsPath){$ModelsPath=Join-Path $PSScriptRoot '..\vendor\models'}
+. (Join-Path $PSScriptRoot 'hq-model-test-assets.ps1')
+Assert-HqTestModels $ModelsPath
 
 function Assert-NoReparse {
     param([string]$Path)
@@ -81,6 +84,17 @@ foreach($image in $Images){
 }
 
 New-Item -ItemType Directory -Path $OutputPath | Out-Null
+# Keep offline HQ preflight usable when the UI runner is copied to the sub-PC kit.
+# These are source tables/tools only; no build or application startup is involved.
+$repoRoot=Split-Path -Parent $PSScriptRoot
+foreach($relative in @('scripts\hq-model-test-assets.ps1','tools\hq_model\prepare_test_models.py',
+    'tools\hq_model\build_hq_addon.py','src\ai\model_catalog.rs','src\hq_model_addon.rs')){
+    $destination=Join-Path $OutputPath $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+    $toolSource=Join-Path $repoRoot $relative
+    Assert-NoReparse $toolSource
+    Copy-Item -LiteralPath $toolSource -Destination $destination
+}
 foreach($label in @('A','B')){
     $source=if($label -eq 'A'){$ArtifactA}else{$ArtifactB}
     $dest=Join-Path $OutputPath ('artifacts\'+$label)

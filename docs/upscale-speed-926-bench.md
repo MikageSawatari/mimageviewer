@@ -44,8 +44,16 @@ $kitArgs = @{
 
 既定の出力先は `C:\miv-bench-926\kit-<UTC日時>`。`-OutputPath` で変更できるが、既存フォルダは上書きしない。
 `-ModelsPath`、`-TensorRtPath`、`-EnginesPath` の既定値はそれぞれ
-`%APPDATA%\mimageviewer\models`、`tensorrt`、`tensorrt-engines`。
+開発原本の `vendor/models`、`%APPDATA%\mimageviewer\tensorrt`、`%APPDATA%\mimageviewer\tensorrt-engines`。
 models と pack は必須、エンジンキャッシュは存在すればコピーする。別の保存先なら各パラメータで指定する。
+§1.1051 以降、旧高画質4本は開発原本かキットの写しを使い、実プロファイルの models は指定しない。
+キット作成前に4本の大きさ・SHA-256 を照合する。共通の事前検査の道具と登録表もキットに入れる。
+独立 CLI は明示 data_dir で開始時1回だけ旧4本の検証を行い、記録をその data_dir に作る。
+各実行へ template-data/models を写して `--data-dir` を渡す既存の `run-upscale-bench-ab.ps1` は変更不要。
+初回検証の時間を、推論だけの時間と区別して測定する。
+高画質 overlay を作る `run-upscale-ui-ab.ps1` も開始前に template-data/models を検査する。
+検査の道具はキット内を優先し、リポジトリからの実行時はそのリポジトリを使う。
+別置きなら `-HqAssetsRoot <道具入りのキットまたはリポジトリ>` で指定する (`EvidenceRepo` にソースがあるとは仮定しない)。
 モデルと pack の版・ハードウェア互換設定は A・B で同じにする。
 元 PC のエンジンが対象 GPU で使えるとは限らない。非互換・不足があれば結果の初回準備とログを確認し、
 エンジンの作成やフォールバックが起きた測定を通常のキャッシュ済み速度と混ぜない。

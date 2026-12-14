@@ -28,8 +28,8 @@ bash scripts/bootstrap-vendor.sh --force   # 既存ファイルも再取得 (デ
 6. `setup-susie-worker.sh` — `vendor/susie-worker/mimageviewer-susie32.exe` を再ビルド
 7. `setup-twemoji.sh` — `vendor/twemoji/svg/*.svg` を取得 (注釈スタンプの絵文字。
    build.rs が exe へ `include_bytes!` で同梱。未配置でもビルドは通るがスタンプは無効)
-8. `vendor/models/*.onnx` を `%APPDATA%/mimageviewer/models/` から自動 copy
-   (= 一度 mIV をインストール / 起動して APPDATA に展開させた後でないと取れない)
+8. `vendor/models/*.onnx` を `C:\home\mimageviewer_vendor_backup\models\` から実ファイルで copy
+   (`MIV_MODEL_BACKUP` で復旧元を指定可能)。高画質用 4 本は配布物に含まれないが開発・テスト・資産作成用に残す。
    ただし YuNet (`face_detection_yunet_2026may.onnx`) は OpenCV Zoo から直接取得し、
    固定 SHA-256 を検証する。既存ファイルを使うときも検証する。MIT 本文の正本は
    追跡対象の `YUNET-LICENSE.txt` で、bootstrap が `vendor/models/` にもコピーする。
@@ -71,9 +71,11 @@ bash scripts/bootstrap-vendor.sh --force   # 既存ファイルも再取得 (デ
 `bootstrap-vendor.sh` で再取得できる物 (pdfium / libraw / ort / ffmpeg / susie) と違い、
 **以下は失うと復旧手段が限られる / 無い**:
 
-- **`vendor/models/*.onnx`** — DL スクリプトが**存在しない**。`%APPDATA%\mimageviewer\
-  models\` (インストール済み環境が展開した物) からコピーするしかない。動く mIV
-  インストールも APPDATA も両方失うと**永久に取得不可**。
+- **`vendor/models/*.onnx`** — 固定の原本をツリー外バックアップから戻す。
+  高画質用 4 本は追加取得へ移したので、新しい本体を起動しても `models\` へ展開されない。
+  バックアップが無い場合は、取得済みの高画質モデルの組の実ファイルから戻し、
+  `tools/hq_model/build_hq_addon.py` と登録表の bytes / SHA-256 で照合する。変換して代用しない。
+  [来歴と未確認事項](hq-model-provenance.md) と [作成手順](../tools/hq_model/README.md) を参照。
   YuNet だけは例外で、`bootstrap-vendor.sh` の固定ハッシュ検証付き取得で復旧できる。
 - **`vendor/vst3-host/mimageviewer-vst3-host.exe`** — 再ビルドには VST3 SDK
   (~490 MB) + cmake が要る。古い exe の流用は上記の通り不可。

@@ -30,6 +30,7 @@ param(
     # JSON overlay applied to the loaded settings, so a scenario can state the configuration it
     # needs instead of depending on whatever the profile happens to have. Inline JSON or a path.
     [string]$SettingsOverride,
+    [string]$HqModelsSource = "vendor\models",
     [string]$SelfTestRoot = "target\page-turn-smoke\selftest",
     [string]$DataDir = "target\page-turn-smoke\data",
     [string]$Exe = "target\dev-runtime\mimageviewer-core.exe",
@@ -43,6 +44,7 @@ param(
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
+. (Join-Path $PSScriptRoot 'hq-model-test-assets.ps1')
 
 function Resolve-RepoPath {
     param([string]$Path)
@@ -64,6 +66,26 @@ function Join-NativeArguments {
     param([string[]]$Values)
     return (($Values | ForEach-Object { Quote-NativeArgument $_ }) -join " ")
 }
+
+function Assert-PageTurnDisposablePath {
+    param([string]$Path)
+    Assert-MivTestOutputPath -Path $Path -BasePath $repoRoot
+}
+
+function Assert-PageTurnDisposableTree {
+    param([string]$Path)
+    $null = Assert-MivTestOutputPath -Path $Path -BasePath $repoRoot -Recurse
+}
+
+# Validate active destinations once, before Add-Type, any write/delete, or startup.
+if ($SelfTest) {
+    $SelfTestRoot = Assert-MivTestOutputPath -Path $SelfTestRoot -BasePath $repoRoot -Recurse
+} elseif ($Script -and -not $Setup) {
+    $ScriptDataDir = Assert-MivTestOutputPath -Path $ScriptDataDir -BasePath $repoRoot -Recurse
+} else {
+    $DataDir = Assert-MivTestOutputPath -Path $DataDir -BasePath $repoRoot -Recurse
+}
+$script:PageTurnEvidenceRoot = Assert-MivTestOutputPath -Path 'target\ui-smoke-runs' -BasePath $repoRoot -Recurse
 
 function Assert-NoOtherInstanceForSetup {
     # Setup is deliberately a normal, non-scripted run so a human can edit the
@@ -204,6 +226,7 @@ function Invoke-ScriptedRun {
         [string]$SettingsJson
     )
 
+    $RunDataDir = Assert-PageTurnDisposablePath $RunDataDir
     $null = New-Item -ItemType Directory -Force -Path $RunDataDir
     $perfLog = Join-Path $RunDataDir "logs\perf_events.jsonl"
     if (Test-Path -LiteralPath $perfLog) {
@@ -213,7 +236,7 @@ function Invoke-ScriptedRun {
     # Scripted runs refuse to start without an evidence directory. The app accepts exactly
     # one level below target\ui-smoke-runs (the layout ui-smoke.ps1 uses) and requires it
     # to exist already, so create a fresh one per run.
-    $runsRoot = Resolve-RepoPath "target\ui-smoke-runs"
+    $runsRoot = $script:PageTurnEvidenceRoot
     $null = New-Item -ItemType Directory -Force -Path $runsRoot
     $runName = 'page-turn-{0}-{1}-{2}' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'), $PID, ([Guid]::NewGuid().ToString('N').Substring(0, 8))
     $evidenceDir = Join-Path $runsRoot $runName
@@ -248,6 +271,19 @@ function Invoke-ScriptedRun {
             [System.IO.File]::WriteAllText($overlayPath, $SettingsJson, $noBom)
         }
         Write-Host "  settings : $overlayPath"
+        $overlayValues = Get-Content -LiteralPath $overlayPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($overlayValues.ai_feature_mode -eq 'high_quality') {
+            if ([IO.Path]::GetFileName($exeFull) -eq 'mimageviewer.exe') {
+                $portableRoot = Split-Path -Parent $exeFull
+                if (-not (Test-Path -LiteralPath (Join-Path $portableRoot 'data\.disposable-smoke-data'))) {
+                    throw 'HQ portable scenarios require a disposable portable-smoke kit prepared with -WithHqModels.'
+                }
+                Assert-HqTestModels (Join-Path $portableRoot 'models')
+            } else {
+                Set-Content -LiteralPath (Join-Path $RunDataDir '.hq-test-model-root') -Value 'miv-hq-test-models-v1' -Encoding ASCII
+                Copy-HqTestModels -Source (Resolve-RepoPath $HqModelsSource) -Destination (Join-Path $RunDataDir 'models') -DisposableRoot $RunDataDir
+            }
+        }
         $arguments += @("--settings-override", $overlayPath)
     }
     if ($StartupFolder) {
@@ -340,7 +376,7 @@ if ($Setup) {
 }
 
 if ($SelfTest) {
-    $selfRoot = Resolve-RepoPath $SelfTestRoot
+    $selfRoot = Assert-PageTurnDisposablePath $SelfTestRoot
     $allowedRoot = (Resolve-RepoPath "target").TrimEnd('\') + '\'
     $selfRootCheck = $selfRoot.TrimEnd('\') + '\'
     if (-not $selfRootCheck.StartsWith($allowedRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -350,6 +386,7 @@ if ($SelfTest) {
     $dataDirFull = Join-Path $selfRoot "data"
     foreach ($resetPath in @($fixtureDir, $dataDirFull)) {
         if (Test-Path -LiteralPath $resetPath) {
+            Assert-PageTurnDisposableTree $resetPath
             Remove-Item -LiteralPath $resetPath -Recurse -Force
         }
     }
@@ -369,8 +406,9 @@ if ($Script) {
     if (-not (Test-Path -LiteralPath $scriptFull)) {
         throw "no such script: $scriptFull"
     }
-    $runDataDir = Resolve-RepoPath $ScriptDataDir
+    $runDataDir = Assert-PageTurnDisposablePath $ScriptDataDir
     if (Test-Path -LiteralPath $runDataDir) {
+        Assert-PageTurnDisposableTree $runDataDir
         Remove-Item -LiteralPath $runDataDir -Recurse -Force
     }
     $startupFolder = ""

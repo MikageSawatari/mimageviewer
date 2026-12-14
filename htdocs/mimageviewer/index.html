@@ -974,8 +974,8 @@
     <details class="spec-details">
       <summary>AI 処理の詳しい仕様（使用モデル・GPU 高速化）</summary>
       <p>
-        AI アップスケールは Real-ESRGAN / Real-CUGAN / NMKD-Siax を内蔵し、画像タイプ（イラスト / 漫画 / 写真）を
-        自動判定して使い分けます。初回設定または環境設定の「全体設定」から、AI なし / 軽量 / 高画質の
+        AI アップスケールは高速汎用・漫画用のモデルを内蔵し、高画質モードの拡大・ノイズ除去モデルは初回に取得します。
+        画像タイプ（イラスト / 漫画 / 写真）を自動判定して使い分けます。初回設定または環境設定の「全体設定」から、AI なし / 軽量 / 高画質の
         利用範囲を選べます。消しゴムツールの補完には MI-GAN を使用します。
       </p>
       <p>
@@ -1169,7 +1169,7 @@
       <div class="feature-card">
         <div class="icon">🔼</div>
         <h3>AI アップスケール</h3>
-        <p>写真・イラスト・漫画を PC 内の AI で拡大。通常のモデルは内蔵済みです。任意で追加する白黒漫画モデル MangaJaNai は、濃淡の自動補正と処理する大きさの上限を調整でき、モノクロのページだけにも使えます。<a href="manual/adjustment.html#mangajanai">選び方と利用条件</a></p>
+        <p>写真・イラスト・漫画を PC 内の AI で拡大。モデルの自動選択や、画像の大きさ・種類による切り替えに対応。信頼できる配布元の ONNX モデルも追加できます。白黒漫画向けの MangaJaNai も選べます。<a href="manual/adjustment.html#user-upscale">選び方と利用条件</a></p>
       </div>
       <div class="feature-card">
         <div class="icon">3D</div>
@@ -1360,7 +1360,7 @@
       </div>
       <div class="trust-item">
         <h3>🌐 通信が発生する場面</h3>
-        <p>更新確認（設定でオフにできます）と、ご自分で選んだ機能が通信します。白黒漫画・AI 着色などの追加モデルは利用者が選んで取得します。画像・動画・音声は開発者へ送信しません。地図ボタンは押したときだけ撮影位置を Google に渡します。<a href="privacy.html">通信の一覧</a></p>
+        <p>更新確認（設定でオフにできます）と、ご自分で選んだ機能が通信します。高画質・白黒漫画・AI 着色などの追加モデルは利用者が選んで取得します。画像・動画・音声は開発者へ送信しません。地図ボタンは押したときだけ撮影位置を Google に渡します。<a href="privacy.html">通信の一覧</a></p>
       </div>
       <div class="trust-item">
         <h3>✅ コード署名済み</h3>
@@ -1567,6 +1567,11 @@
       本ソフトウェアは「現状のまま」提供され、作者は一切の保証を行いません。
       詳細はライセンス全文をご確認ください。
     </p>
+
+    <h3 style="margin-top:1.6rem;">追加モデル（写真の 2 倍拡大）</h3>
+    <p><a href="https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg">2xNomosUni_esrgan_multijpg</a>（作者: Philip Hofmann / Phhofm）は
+      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> です。作者が配布した ONNX を変換・変更せずに使用します。
+      高画質の追加モデルとまとめて取得できます。利用方法は <a href="manual/adjustment.html">AI 補正の説明</a>をご覧ください。</p>
 
     <h3 style="margin-top:1.6rem;">同梱モデル（顔の自動検出）</h3>
     <p style="font-size:0.9rem;">

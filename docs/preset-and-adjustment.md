@@ -1,5 +1,40 @@
 # 補正プリセット・AI キャッシュ設計
 
+## 持ち込みアップスケールの参照と寿命 (§1.1073 段3、実装済み・検証待ち)
+
+段3の契約は [モデル登録設計 §6.5.1](upscale-model-registry-plan.md) を優先する。
+`UpscaleModelRef::{Builtin, User}` が要求・選択結果・`PreparedModel`・セッションの鍵と lease/LRU・
+`AiResultInfo`・Remote の選択肢と結果照合・前回実行診断の識別を共有する。
+保存値は `user:<32桁の小文字16進>`。`ModelKind` と既存の静的文字列は維持し、持ち込みの表示名は要求の写しから得る。
+高画質モードだけで使え、DirectML/CPU の通常拡大の組へ参加する。TensorRT IPC・自動選択・動画の選択には入れない。
+
+登録表の owner は取得状態・枠・持ち込みを別々に更新し、他の部分を保持して一つの不変 snapshot を公開する。
+持ち込みの登録表の読み込み中は、直接指定と参照する枠の final AI key を確定せず待つ。
+同梱・取得モデルだけの要求はこの読み込みを待たない。未登録・削除済みの ID は、保存値を残した正常な no-op と注記になる。
+設定だけを別の PC に移した場合も同じで、登録情報とモデル本体は設定の書き出しに含めない。
+
+追加・名前/メモの変更は既存の AI 結果を破棄しない。名前とメモは `selection_digest` に入れず、
+直接指定はそのモデルの利用可否・倍率・タイル、枠は規則と参照するモデルの利用可否を鍵に含める。
+削除だけは既存 `apply_ai_size_limit_change` と同じ全 context の失効を使い、保持・PDF 保持・final composite・
+連結読みの完了判定と古い要求の遅い完了を失効させる。実体化・Remote も受付時の同じ写しの digest で区別する。
+論理削除後も古い写しで受付済みの処理はファイルを使えるようにし、物理削除は次回起動の登録表公開前に worker で行う。
+再登録は同じ内容でも新しい ID となり、旧参照は復活しない。
+
+Rust コンパイル・自動テスト・UI スナップショット・実機確認はこの段の文書更新では実施していない。
+実装/検証の引き継ぎは [段3の実装記録](user-upscale-model-stage3-implementation.md) を参照。
+
+## 2 倍の写真モデルの利用可否 (§1.1072)
+
+`nomosuni_2x` は取得した高画質の組だけに含まれる。手元の旧4本の検証では使えない。
+App は §1.1051 の `StartupCheck` と取得完了を `Admission` に一度だけ投影し、
+共通の `UpscaleSelectionOwner` に取得した組の有無を公開する。新しいディスク走査は加えない。
+明示選択と枠は同じ写しで解決し、高画質で未取得なら `NotDownloaded`、軽量なら `ModeRestricted` の正常 no-op。
+明示選択にも `selection_digest` を付け、枠には参照先の利用可否を既存の digest に含める。
+表示・保持・PDF保持・実体化・Remote native cache・Remote完了照合は同じ写しの digest を使う。
+取得完了は既存のサイズ上限変更と同じ全context失効処理を通る。旧4本・自動の直接要求の digest は引き続き None。
+メインの環境設定でモデルを選ぶと既存の取得画面を開く。全画面の選択では値を保存して未取得の注記で環境設定へ案内し、取得画面は開かない。環境設定は下書き→OKの保存、取り込みも同じ境界を維持する。
+詳細・検証待ちの範囲は [実装引き継ぎ](nomosuni-1072-implementation.md) を参照。
+
 ## 色覚シミュレーションは表示だけ (§1.931)
 
 静止画のフィルタ欄に、全窓共通の「色覚シミュレーション (表示のみ)」を置く。
@@ -390,6 +425,19 @@ AI 関連フィールドは「ページ / お気に入り / グローバルに�
 `HighQuality` では全アップスケールモデルとノイズ除去を許可する。モード変更時も
 `AdjustParams` 自体は破棄しないため、低負荷モードから高画質へ戻すと保存済みの
 モデル指定が再び有効になる。
+
+§1.1051: 高画質は追加モデルの旧 4 本が使える場合だけ確定する。起動時の同期段で
+取得した組を先に、検証記録とメタデータが一致した手元の `models_dir()` の組を次に解決し、混ぜない。
+旧モデルの SHA-256 は初回とメタデータ変更時だけ起動段で取り、UI は結果を保持する。
+初回設定の AI モードは下書きとし、開始まで実設定へ書かない。環境設定・設定取り込みの OK では
+未導入の高画質だけを保留し取得画面を開く (他項目は確定)。MCP は要求全体を拒否して取得しない。
+保存値が高画質で旧 4 本が欠落・不一致の場合だけ G3 で軽量へ保存し、起動後 1 回知らせる。
+読み取り・記録書き込みの失敗による検証未完了は保存値を保ち、この起動中は旧4本を利用不可として次回再検証の通知を1回出す。
+この一時的な不変条件の例外では、拡大要求の既存のモデル読込み失敗の扱いを使う。
+検証未完了は全てのモード受付で使える扱いとし、取得の案内・画面は出さない。App は取得元や三値の判定を持たず、起動段から渡された受付 bool だけで判定する。
+取得完了でモードを自動変更せず、利用者の「高画質にする」で既存のモード変更処理を通す。
+`UpscaleSelectionSnapshot` の旧 4 本は、この不変条件と既存の mode 判定を使い、利用可否の別の鍵を足さない。
+詳細は [正本](model-bundle-slim-1051-plan.md) §5〜§7。
 
 ### 2.1 適用順序
 
@@ -841,6 +889,15 @@ final composite の `params_hash` から `colorize` / `creative_lut` / `post_fil
 
 ## 3. キャッシュ構造 (フルスクリーン時)
 
+§1.1073 段2: `SelectSlot` の要求は App 共通 `UpscaleSelectionOwner` の Ready な
+`Arc<UpscaleSelectionSnapshot>` を受付で取り、要求に関係する規則とモデル利用可否の
+`selection_digest` を `AiSizeLimitKey` と同じ層に持つ。表示の color/AI hash、通常の保持、
+PDF の FinalAi 保持、実体化 fingerprint、Remote native cache、Remote 完了時 identity が
+同じ写しの値を使う。`None` / `Auto` / 同梱モデルは digest を足さず、既存の hash 列を保つ。
+準備中は final AI key を作らず、表示合成も暫定のままとする。
+PDF の選択寸法はラスタの native、ベクターは元のポイント値から 300 dpi 相当で求める。
+`PageDimsCache` と保持メタデータにその寸法を残し、丸め済みの catalog layout や表示ラスタから復元しない。
+
 | キャッシュ | 型 | 内容 |
 | --- | --- | --- |
 | `fs_cache` | `HashMap<idx, FsCacheEntry>` | 生デコード結果。Static / Animated / Failed |
@@ -1163,6 +1220,12 @@ Ctrl+E とキャプチャ保存は、補正レイヤーが有効なページで�
 ---
 
 ## 4. キャッシュ無効化ルール (早見表)
+
+選択の枠は環境設定の下書きで編集し、OK のときだけ共通 owner の写しを公開する。
+確定時は `apply_ai_size_limit_change` と同じ経路で投影中・非投影 context の final AI / pending /
+failed / composite と共通の AI 保持を失効させる。PDF の Raster 保持は残す。
+受け付け済みの要求が持つ写しは書き換えない。別枠・表示用の名前だけの変更は
+要求の digest に影響せず、実体化の同じ内容の再利用を妨げない。
 
 白黒漫画モデルの重ね方が有効な場合、導入状態の種別を共通color/AIハッシュと実体化指紋に含める。
 導入・削除予約で鍵が変わり、別contextを直接リセットしない。「使わない」の場合は導入状態を含めない。
@@ -1626,6 +1689,26 @@ MI-GAN / diffusion に渡す最終マスクと、オーバーレイ描画に使�
 
 ## 7. AI モジュールの構成
 
+§1.1073 段2 (実装担当の自己確認、コンパイル・テストは設計担当待ち):
+`ai::upscale_slots` が5枠の `Size` / `ImageType`、共通 owner、Ready/Preparing の受付、
+要求ごとの不変の写しと正準寸法を持つ。保存値は `select:1`〜`select:5` を追加するだけで、
+`AdjustParams.upscale_model: Option<String>` は変えない。範囲外・壊れた文字列は Unknown のまま保存する。
+有効番号の空枠、拡大しない指定、未登録・モード対象外のモデルは `upscale_unselected` を持つ正常な no-op。
+ページの情報欄は `AiResultInfo::note()`、通知は別の `toast_note()` を使う。
+通常の no-op は注記だけとし、選択の通知は未取得・スクリプト失敗だけに限定する。
+白黒漫画の従来の通知は維持する。HUD の矢印の右は枠の拡大結果だけを示し、ノイズ除去は別に併記する。
+選択は色調補正後の worker だけで行い、白黒漫画の重ね・実入力のサイズ上限を先に適用する。
+画像タイプは Auto と同じ画素・判別関数を使うので、経路や見開きの左右で結果が違い得る。
+
+§1.1073 段1: `ai::model_catalog` が通常の拡大5種とDeJPGの登録表を持ち、ID・表示名・倍率・精度・
+バックエンド別タイル・置き場・モード・常駐の組・TensorRT対象・メニュー順を共有する。
+白黒漫画14種の正本は `mangajanai_addon::MODELS` のまま。
+保存形式は `Option<String>` を維持し、`AdjustParams::upscale_request()` が
+`UpscaleRequest::{None, Auto, Model, Unknown}` に変換する。未知値は保存したまま要求なしとして扱う。
+`PreparedModel` は解決済みパス・倍率・タイル・入出力精度を値で保持し、推論はIDから引き直さない。
+タイル出力は両バックエンドで `[1, 3, T×s, T×s]`・精度・要素数を厳密に検査する。
+既存の保存文字列・モデル選択・キャッシュ鍵の入力は変えない。
+
 §1.969: `Settings.manga_upscale_size_limit` は直接の `AiProcessSizeLimit` で、欠落時は 4096 x 2048 未満。
 白黒漫画の実効上限は通常と白黒漫画の上限の長辺・短辺それぞれの最大値。
 画素なしの受付は重ね方・機能モード・導入 snapshot を共通の純関数へ渡し、高画質かつ導入済み／確認中なら実効上限を使う。
@@ -1668,6 +1751,8 @@ UIの変更・draggingは既存の保存/Undo経路に渡す。Remoteはpublic w
 | ファイル | 役割 |
 | --- | --- |
 | `runtime.rs` | ONNX Runtime (ort) + DirectML EP の初期化、セッションキャッシュ |
+| `model_catalog.rs` | 通常の拡大5種とDeJPGの固定の性質・置き場を一元化 |
+| `user_upscale_registry.rs` / `user_upscale_registry/` | 持ち込みモデルの登録情報、コピー・検査・保存・論理削除と起動時の掃除 (§1.1073 段3、検証待ち) |
 | `model_manager.rs` | exe 埋め込みモデルを `%APPDATA%/mimageviewer/models/` に展開 |
 | `upscale.rs` | タイル分割 + オーバーラップブレンド (2x/4x モデル) |
 | `denoise.rs` | 1x ノイズ除去 (タイル推論は upscale を流用) |
@@ -1676,8 +1761,8 @@ UIの変更・draggingは既存の保存/Undo経路に渡す。Remoteはpublic w
 | `detect.rs` | 同梱 YuNet と BYO の Ultralytics detect / segment の前処理・推論・箱と輪郭パッチの読み取り。ツールを知らない検出層 |
 | `detector_catalog.rs` | worker 内の検出器一覧・json と ONNX のメタデータの検査。App 共通の一覧と、検出時の不変な要求に渡す情報 |
 
-`ModelKind` でモデルを識別。セッションは最初の推論時に遅延生成される。
-メモリ負荷が大きいので、不要になった ModelKind はセッションを drop する (runtime.rs)。
+固定のモデルは `ModelKind`、持ち込みを含む実行の識別は `UpscaleModelRef` を使う (§1.1073 段3)。
+セッションは最初の推論時に遅延生成され、不要なものを共通の lease/LRU で解放する (runtime.rs)。
 
 自動検出（§1.914）は `ModelKind` を増やさず、同梱 YuNet と BYO を `AiRuntime` の外部モデル表で扱う。
 鍵はパス・ファイルサイズ・更新時刻、FIFO 最大 2 件、DirectML / CPU で TensorRT は登録しない。

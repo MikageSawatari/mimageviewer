@@ -855,32 +855,13 @@ fn check_vendor_files() {
             "vendor/ffmpeg/lib/swresample.lib",
             "bash scripts/setup-ffmpeg.sh",
         ),
-        // AI モデルは配布スクリプトが無いので、既存インストール済み環境からコピーする旨を案内。
-        // ここに並べるのは `src/ai/model_manager.rs` の EMBEDDED_MODELS と
-        // `scripts/build-portable.ps1` の $models に一致させること
-        // (= 旧 anime_classifier_mobilenetv3.onnx は現在どちらからも外れているので要求しない)。
-        (
-            "vendor/models/realesrgan_x4plus.onnx",
-            "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
-        ),
-        (
-            "vendor/models/realesrgan_x4plus_anime_6b.onnx",
-            "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
-        ),
+        // Embedded catalog entries + MI-GAN/YuNet (also loose in portable).
         (
             "vendor/models/realesr_general_x4v3.onnx",
             "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
         ),
         (
             "vendor/models/realcugan_4x_conservative.onnx",
-            "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
-        ),
-        (
-            "vendor/models/4x_NMKD-Siax_200k.onnx",
-            "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
-        ),
-        (
-            "vendor/models/dejpg_realplksr_otf.onnx",
             "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
         ),
         (
@@ -896,6 +877,23 @@ fn check_vendor_files() {
             "リポジトリの YuNet MIT ライセンス本文を復元",
         ),
     ];
+
+    // HQ weights are development inputs, never embedded or packaged. Tests and
+    // dev-tools use these exact originals, while ordinary distribution builds do not.
+    let development_models = [
+        "vendor/models/realesrgan_x4plus.onnx",
+        "vendor/models/realesrgan_x4plus_anime_6b.onnx",
+        "vendor/models/4x_NMKD-Siax_200k.onnx",
+        "vendor/models/dejpg_realplksr_otf.onnx",
+    ];
+    for path in development_models {
+        println!("cargo:rerun-if-changed={path}");
+        if std::env::var_os("CARGO_FEATURE_DEV_TOOLS").is_some()
+            || std::env::var("PROFILE").as_deref() != Ok("release")
+        {
+            required.push((path, "Restore from C:/home/mimageviewer_vendor_backup/models (see docs/native-dependencies.md)"));
+        }
+    }
 
     // VST3 host bridge プロセスは **通常ビルド (インストーラ / 単体 exe) のみ**
     // `include_bytes!` で本体 (`mimageviewer-core.exe`) に内包する。CMake で

@@ -1,5 +1,7 @@
 //! Manga overlay widgets. Only immutable, already-published values enter drawing.
-use crate::ai::upscale_selection::{AiResultInfo, MangaOverlay, MangaScale, MangaScope};
+use crate::ai::upscale_selection::{
+    AiResultInfo, MangaOverlay, MangaScale, MangaScope, UpscaleRequest,
+};
 use crate::settings::AiFeatureMode;
 use eframe::egui;
 
@@ -31,18 +33,33 @@ pub fn draw_base_models(
     ui: &mut egui::Ui,
     params: &mut crate::adjustment::AdjustParams,
     mode: AiFeatureMode,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+) -> bool {
+    draw_base_models_with_users(ui, params, mode, slots, &[])
+}
+
+pub fn draw_base_models_with_users(
+    ui: &mut egui::Ui,
+    params: &mut crate::adjustment::AdjustParams,
+    mode: AiFeatureMode,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    users: &[(String, String, bool)],
 ) -> bool {
     let mut changed = false;
-    let blocked = match params.upscale_model_kind() {
-        None => false,
-        Some(None) => mode == AiFeatureMode::Disabled,
-        Some(Some(kind)) => !mode.allows_upscale_model(kind),
+    let blocked = match params.upscale_request() {
+        UpscaleRequest::None | UpscaleRequest::Unknown(_) => false,
+        UpscaleRequest::Auto | UpscaleRequest::SelectSlot(_) => mode == AiFeatureMode::Disabled,
+        UpscaleRequest::Model(kind) => !kind.allows_upscale(mode),
     };
     if blocked {
         ui.label(
             egui::RichText::new(format!(
                 "（現在の選択「{}」は {} モードでは実行されません）",
-                crate::adjustment::upscale_model_label(params.upscale_model.as_deref()),
+                crate::adjustment::upscale_selection_label_with_users(
+                    params.upscale_model.as_deref(),
+                    slots,
+                    users
+                ),
                 mode.label()
             ))
             .size(11.0)
@@ -50,15 +67,26 @@ pub fn draw_base_models(
             .italics(),
         );
     }
-    for (label, value) in crate::adjustment::upscale_menu_items_for_mode(mode) {
+    for (label, value) in crate::adjustment::upscale_menu_items_with_users(mode, slots, users) {
+        let value = value.as_deref();
+        let guidance = crate::adjustment::upscale_model_mode_guidance(mode, value);
         let response = ui.radio(
             params.upscale_model.as_deref() == value,
-            egui::RichText::new(label).color(ui.visuals().text_color()),
+            egui::RichText::new(label).color(if guidance.is_some() {
+                ui.visuals().weak_text_color()
+            } else {
+                ui.visuals().text_color()
+            }),
         );
         let response = if let Some(kind) = value.and_then(crate::ai::ModelKind::from_str) {
             crate::ai::model_footprint::tooltip(
                 response,
                 crate::ai::model_footprint::model_tooltip(kind),
+            )
+        } else if value.is_some_and(|key| key.starts_with("user:")) {
+            crate::ai::model_footprint::tooltip(
+                response,
+                crate::ai::model_footprint::user_model_tooltip(),
             )
         } else {
             response
@@ -66,6 +94,9 @@ pub fn draw_base_models(
         if response.clicked() {
             params.upscale_model = value.map(str::to_owned);
             changed = true;
+        }
+        if let Some(guidance) = guidance {
+            ui.label(egui::RichText::new(guidance).weak());
         }
     }
     changed
@@ -80,6 +111,30 @@ pub fn draw_controls(
     dragging: &mut bool,
     mode: AiFeatureMode,
     result: Option<AiResultInfo>,
+) -> Option<Option<MangaOverlay>> {
+    draw_controls_with_users(
+        ui,
+        value,
+        tolerance,
+        levels_strength,
+        changed,
+        dragging,
+        mode,
+        result,
+        &[],
+    )
+}
+
+pub fn draw_controls_with_users(
+    ui: &mut egui::Ui,
+    value: Option<MangaOverlay>,
+    tolerance: &mut u8,
+    levels_strength: &mut u8,
+    changed: &mut bool,
+    dragging: &mut bool,
+    mode: AiFeatureMode,
+    result: Option<AiResultInfo>,
+    users: &[(String, String, bool)],
 ) -> Option<Option<MangaOverlay>> {
     let mut request = None;
     ui.add_space(8.0);
@@ -156,14 +211,34 @@ pub fn draw_controls(
         );
     }
     if let Some(info) = result {
-        draw_result(ui, info);
+        draw_result_with_users(ui, info, users);
     }
     request
 }
 
 pub fn draw_result(ui: &mut egui::Ui, info: AiResultInfo) {
+    draw_result_with_users(ui, info, &[]);
+}
+
+fn draw_result_with_users(ui: &mut egui::Ui, info: AiResultInfo, users: &[(String, String, bool)]) {
+    let model_label = |model: crate::ai::model_catalog::UpscaleModelRef| {
+        users
+            .iter()
+            .find(|(id, _, _)| *id == model.as_saved())
+            .map_or_else(
+                || model.display_label().to_owned(),
+                |(_, name, _)| name.clone(),
+            )
+    };
+    if let Some(number) = info.selection_slot {
+        ui.label(format!(
+            "選択 {number} → {}",
+            info.upscale_model
+                .map_or_else(|| "拡大しない".to_owned(), model_label)
+        ));
+    }
     if let Some(model) = info.upscale_model {
-        ui.label(format!("実際のモデル: {}", model.display_label()));
+        ui.label(format!("実際のモデル: {}", model_label(model)));
     }
     if let Some(note) = info.note() {
         ui.label(egui::RichText::new(note).color(ui.visuals().warn_fg_color));
@@ -238,6 +313,41 @@ mod tests {
     use crate::mangajanai_addon::{InstallationState, Snapshot};
 
     #[test]
+    fn nomosuni_light_base_picker_keeps_the_new_selection_and_high_quality_guidance() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(700.0, 600.0))
+            .build_ui_state(
+                |ui, params| {
+                    draw_base_models(ui, params, AiFeatureMode::Light, &Default::default());
+                },
+                crate::adjustment::AdjustParams::default(),
+            );
+        harness.run();
+        let kind = crate::ai::ModelKind::UpscaleNomosUni2x;
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::RadioButton, kind.display_label())
+            .click();
+        harness.run();
+        assert_eq!(
+            harness.state().upscale_model.as_deref(),
+            Some(kind.as_str())
+        );
+        assert!(
+            harness
+                .query_by_label(
+                    crate::adjustment::upscale_model_mode_guidance(
+                        AiFeatureMode::Light,
+                        Some(kind.as_str())
+                    )
+                    .unwrap()
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
     fn model_footprint_base_picker_tooltip_reads_shared_table() {
         use crate::ai::model_footprint::{
             EstimateRange, FootprintKey, ModelFootprint, ProcessingTime, lookup,
@@ -263,6 +373,7 @@ mod tests {
                         ui,
                         &mut crate::adjustment::AdjustParams::default(),
                         AiFeatureMode::HighQuality,
+                        &Default::default(),
                     );
                 });
             harness.run();

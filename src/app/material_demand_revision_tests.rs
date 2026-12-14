@@ -490,7 +490,7 @@ fn material_demand_revision_ai_effectively_off_does_not_hydrate_neighbor() {
             app.adjustment_page_params.insert(0, params);
         }
         let params = app.effective_params(0);
-        assert!(app.effective_upscale_request(params).is_none());
+        assert!(!app.upscale_candidate(params));
         assert!(app.effective_denoise_request(params).is_none());
         app.prefetch_final_ai(&ctx, 1);
         assert_no_source_demand(&app);

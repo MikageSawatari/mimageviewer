@@ -29,6 +29,7 @@ use std::time::{Instant, SystemTime};
 
 use ort::session::Session;
 
+use super::model_catalog::UpscaleModelRef;
 use super::{AiBackend, AiError, ModelKind};
 
 #[cfg(all(test, windows))]
@@ -60,7 +61,7 @@ mod ort_environment_policy_tests;
 mod model_sessions;
 use model_sessions::ModelSessions;
 
-pub(super) fn model_requires_lease(kind: ModelKind) -> bool {
+pub(super) fn model_requires_lease(kind: impl Into<UpscaleModelRef>) -> bool {
     model_sessions::session_group(kind).is_some()
 }
 
@@ -662,6 +663,22 @@ pub(crate) fn temporary_detector_catalog_session(path: &Path) -> Result<Session,
         .map_err(|e| AiError::ort_status(&e, format!("catalog load {}: {e}", path.display())))
 }
 
+/// Registration-only inspection. ONNX format is explicit so an ORT-format payload
+/// cannot bypass the protobuf compatibility inspection performed by the registry.
+pub(crate) fn temporary_user_upscale_session(path: &Path) -> Result<Session, AiError> {
+    let initialized = ensure_ort_initialized(AiBackend::Cpu)?;
+    Session::builder(&initialized.environment)
+        .map_err(|e| AiError::ort_status(&e, format!("user upscale session builder: {e}")))?
+        .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Disable)
+        .map_err(|e| AiError::ort_status(&e, format!("user upscale optimization: {e}")))?
+        .with_config_entry("session.load_model_format", "ONNX")
+        .map_err(|e| AiError::ort_status(&e, format!("user upscale format: {e}")))?
+        .with_intra_threads(4)
+        .map_err(|e| AiError::ort_status(&e, format!("user upscale threads: {e}")))?
+        .commit_from_file(path)
+        .map_err(|e| AiError::ort_status(&e, format!("user upscale load {}: {e}", path.display())))
+}
+
 /// FIFO by load time, capped at two even during construction.
 /// Cache hits do not change load order. Eviction drops the oldest session.
 struct ExternalModelCache<T> {
@@ -785,7 +802,7 @@ impl ModelSession {
 #[must_use = "retain the model lease until the request finishes"]
 pub struct ModelLease {
     sessions: Weak<Mutex<ModelSessions<ModelSession>>>,
-    kind: ModelKind,
+    kind: UpscaleModelRef,
 }
 
 impl Drop for ModelLease {
@@ -868,8 +885,9 @@ impl AiRuntime {
         result
     }
 
-    fn require_shared_model(kind: ModelKind) -> Result<(), AiError> {
-        if kind == ModelKind::SubjectMatte {
+    fn require_shared_model(kind: impl Into<UpscaleModelRef>) -> Result<(), AiError> {
+        let kind: UpscaleModelRef = kind.into();
+        if kind == UpscaleModelRef::Builtin(ModelKind::SubjectMatte) {
             Err(AiError::ImageProcessing(
                 "SubjectMatte requires run_transient_session".into(),
             ))
@@ -943,10 +961,11 @@ impl AiRuntime {
     #[cfg(test)]
     pub(crate) fn insert_session_for_test(
         &self,
-        kind: ModelKind,
+        kind: impl Into<UpscaleModelRef>,
         providers: SessionExecutionProviders,
         session: Session,
     ) {
+        let kind: UpscaleModelRef = kind.into();
         Self::require_shared_model(kind).expect("test fixtures must use the correct session owner");
         let mut sessions = self.sessions.lock().unwrap();
         sessions
@@ -962,7 +981,7 @@ impl AiRuntime {
     /// DLL extraction or ORT_INIT. The caller must describe its session's EPs.
     #[cfg(test)]
     pub(crate) fn cpu_with_session_for_test(
-        kind: ModelKind,
+        kind: impl Into<UpscaleModelRef>,
         providers: SessionExecutionProviders,
         session: Session,
     ) -> Self {
@@ -1062,7 +1081,8 @@ impl AiRuntime {
     }
 
     /// 指定モデルのセッションがロード済みか確認する。
-    pub fn is_loaded(&self, kind: ModelKind) -> bool {
+    pub fn is_loaded(&self, kind: impl Into<UpscaleModelRef>) -> bool {
+        let kind: UpscaleModelRef = kind.into();
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
             "is_loaded",
@@ -1143,15 +1163,21 @@ impl AiRuntime {
 
     /// Acquire before the first tile and retain through blend/finalization.
     /// Never drop a lease from inside with_session/with_typed_session.
-    pub fn acquire_model(&self, kind: ModelKind, model_path: &Path) -> Result<ModelLease, AiError> {
+    pub fn acquire_model(
+        &self,
+        kind: impl Into<UpscaleModelRef>,
+        model_path: &Path,
+    ) -> Result<ModelLease, AiError> {
+        let kind: UpscaleModelRef = kind.into();
         self.acquire_model_with(kind, || self.create_model_session(kind, model_path, false))
     }
 
     fn acquire_model_with(
         &self,
-        kind: ModelKind,
+        kind: impl Into<UpscaleModelRef>,
         create: impl FnOnce() -> Result<ModelSession, AiError>,
     ) -> Result<ModelLease, AiError> {
+        let kind: UpscaleModelRef = kind.into();
         Self::require_shared_model(kind)?;
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
@@ -1165,9 +1191,10 @@ impl AiRuntime {
     fn acquire_model_locked(
         &self,
         sessions: &mut ModelSessions<ModelSession>,
-        kind: ModelKind,
+        kind: impl Into<UpscaleModelRef>,
         create: impl FnOnce() -> Result<ModelSession, AiError>,
     ) -> Result<ModelLease, AiError> {
+        let kind: UpscaleModelRef = kind.into();
         Self::require_shared_model(kind)?;
         sessions.acquire_with(kind, create)?;
         Ok(ModelLease {
@@ -1193,10 +1220,11 @@ impl AiRuntime {
     #[cfg(test)]
     pub(crate) fn acquire_model_with_for_test(
         &self,
-        kind: ModelKind,
+        kind: impl Into<UpscaleModelRef>,
         providers: SessionExecutionProviders,
         create: impl FnOnce() -> Result<Session, AiError>,
     ) -> Result<ModelLease, AiError> {
+        let kind: UpscaleModelRef = kind.into();
         // Fixtures register CPU or DirectML independently of the runtime's
         // default backend. Provider provenance is mandatory at every call site.
         self.acquire_model_with(kind, || {
@@ -1205,7 +1233,8 @@ impl AiRuntime {
     }
 
     #[cfg(test)]
-    pub(crate) fn model_lease_count_for_test(&self, kind: ModelKind) -> usize {
+    pub(crate) fn model_lease_count_for_test(&self, kind: impl Into<UpscaleModelRef>) -> usize {
+        let kind: UpscaleModelRef = kind.into();
         self.sessions
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1214,10 +1243,11 @@ impl AiRuntime {
 
     fn create_model_session(
         &self,
-        kind: ModelKind,
+        kind: impl Into<UpscaleModelRef>,
         model_path: &Path,
         force_cpu: bool,
     ) -> Result<ModelSession, AiError> {
+        let kind: UpscaleModelRef = kind.into();
         let backend_label = if force_cpu {
             "CPU (forced)"
         } else {
@@ -1234,7 +1264,7 @@ impl AiRuntime {
             backend_label
         ));
 
-        let (session, providers) = self.create_session(model_path, force_cpu, Some(kind))?;
+        let (session, providers) = self.create_session(model_path, force_cpu, kind.builtin())?;
 
         crate::logger::log(format!("[AI] Model {:?} loaded successfully", kind));
         Ok(ModelSession::new(session, providers))
@@ -1445,17 +1475,23 @@ impl AiRuntime {
     ///
     /// `Session::run()` が `&mut self` を要求するため、
     /// この関数でロック範囲を限定する。
-    pub fn with_session<F, R>(&self, kind: ModelKind, f: F) -> Result<R, AiError>
+    pub fn with_session<F, R>(&self, kind: impl Into<UpscaleModelRef>, f: F) -> Result<R, AiError>
     where
         F: FnOnce(&mut Session) -> Result<R, AiError>,
     {
+        let kind: UpscaleModelRef = kind.into();
         self.with_typed_session(kind, |session, _| f(session))
     }
 
-    pub fn with_typed_session<F, R>(&self, kind: ModelKind, f: F) -> Result<R, AiError>
+    pub fn with_typed_session<F, R>(
+        &self,
+        kind: impl Into<UpscaleModelRef>,
+        f: F,
+    ) -> Result<R, AiError>
     where
         F: FnOnce(&mut Session, Option<ort::value::TensorElementType>) -> Result<R, AiError>,
     {
+        let kind: UpscaleModelRef = kind.into();
         self.with_typed_session_and_providers(kind, |session, element_type, _| {
             f(session, element_type)
         })
@@ -1465,7 +1501,7 @@ impl AiRuntime {
     /// Never infer it from process-wide backend selection or LAST_ROUTE.
     pub(crate) fn with_typed_session_and_providers<F, R>(
         &self,
-        kind: ModelKind,
+        kind: impl Into<UpscaleModelRef>,
         f: F,
     ) -> Result<R, AiError>
     where
@@ -1475,15 +1511,19 @@ impl AiRuntime {
             SessionExecutionProviders,
         ) -> Result<R, AiError>,
     {
+        let kind: UpscaleModelRef = kind.into();
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
             "with_session",
         );
         let mut sessions = self.sessions.lock().unwrap();
         wait.acquired();
-        let session = sessions
-            .get_mut(&kind)
-            .ok_or(AiError::ModelNotFound(kind))?;
+        let session = sessions.get_mut(&kind).ok_or_else(|| match kind {
+            UpscaleModelRef::Builtin(kind) => AiError::ModelNotFound(kind),
+            UpscaleModelRef::User(_) => {
+                AiError::ImageProcessing("Registered upscale session is unavailable".into())
+            }
+        })?;
         f(
             &mut session.session,
             session.input_element_type,
@@ -1493,7 +1533,8 @@ impl AiRuntime {
 
     /// 指定モデルのセッションをアンロードする。
     #[allow(dead_code)]
-    pub fn unload_model(&self, kind: ModelKind) {
+    pub fn unload_model(&self, kind: impl Into<UpscaleModelRef>) {
+        let kind: UpscaleModelRef = kind.into();
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
             "unload_model",
@@ -1574,6 +1615,7 @@ mod tests {
             ModelKind::UpscaleRealEsrGeneralV3,
             ModelKind::UpscaleRealCugan4x,
             ModelKind::UpscaleNmkdSiax4x,
+            ModelKind::UpscaleNomosUni2x,
         ]
         .into_iter()
         .chain(
