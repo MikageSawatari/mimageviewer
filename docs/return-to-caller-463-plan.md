@@ -203,6 +203,18 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 - 利用者が閉じたとき (Esc・×・閉じるキー・右クリックの「閉じる」など、`ViewerCloseCause::User`) は、メインへフォーカスを送らない (今の `DetachedCloseFocus::Skip`)。
 - 次に前に出る窓は Windows が決める。mIV から元のアプリの窓を探して前に出す処理は作らない (呼び出し元の窓を特定する確かな手段が無く、Windows の前面化の制限にも当たる)。
 
+**閉じる経路の表** (段 A の実装で、共通の入口 `handle_fullscreen_close_request(_immediate)` を通らない閉じ方が見つかったため加えた、2026-12-14):
+
+| 経路 | 今の処理 | 扱い |
+|---|---|---|
+| Esc・閉じるキー・右クリックの「閉じる」・native の × / 閉じるイベント (安定した表示) | 共通の入口 ([app.rs:89524](../src/app.rs)) | `User`。閉じる値を外側へ返す (§5.3) |
+| 動画の差し替えの待ち (source swap) の間の native の × / `CloseFullscreen` ([native_video.rs:3633](../src/app/native_video.rs) 付近) | 世代の検査の後、ParkedLive なら待ちを捨てて窓を閉じない。そうでなければ `close_fullscreen_to_page_list` ([startup_list_restore.rs:435](../src/app/startup_list_restore.rs)) | `User`。**世代の検査・ParkedLive の扱い・一覧への帰路は変えず**、ParkedLive でない終了だけ、終了の前に共通の入口と同じ閉じる値 (`projected_detached_close_owner(ViewerCloseCause::User)`) を取り、drain の結果として外側へ返す |
+| egui の動画の面 (音声モード・音楽の表示など) の `VideoCloseFullscreen` ([native_video.rs:12962](../src/app/native_video.rs) 付近の `EguiVideo`) | `close_fullscreen_to_page_list` | `User`。上と同じく、終了の前に閉じる値を取り外側へ返す |
+| 一覧へ戻る (BS の `close_to_page_list` [ui_fullscreen.rs:49444](../src/ui_fullscreen.rs)、`FsBackToList` [native_video.rs:13501](../src/app/native_video.rs)) | `close_fullscreen_to_page_list` | **戻さない** (利用者は一覧を求めている)。閉じる値を外側へ返さない。受けたときにメインの表示は戻っている (§1.2 の `restore_for_browser_overlay`) ので、一覧は見える。前面化も足さない (今のブラウザ連携と同じ) |
+| 準備の失敗・decoder の待ちのタイムアウト・presenter が閉じた ([native_video.rs:2671](../src/app/native_video.rs)・2759・4083・4146) | 知らせを出して `close_fullscreen` (ParkedLive は後で閉じる) | `User` でない。戻さない (まれな失敗の割り切り。知らせは今のまま) |
+
+- 上の表にない、外部から開いた窓が終わる経路が見つかったら、実装担当は止めて設計担当へ返す (印を足して埋めない)。
+
 ### 6.2 保証する範囲
 
 | 受けたときのメイン | 閉じた後に前に出る見込み (未確認) |
