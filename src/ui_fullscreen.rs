@@ -101814,6 +101814,41 @@ mod tests {
     }
 
     #[test]
+    fn info_text_unselected_preserves_labels_and_omits_empty_separators() {
+        use crate::ai::upscale_slots::UnselectedReason as U;
+        use crate::app::{DisplayedFinalAiState as D, NotAppliedReason as R};
+        for label in ["選択 1「写真」 → 拡大しない", "MangaJaNai"] {
+            assert_eq!(
+                build_info_text(
+                    Some((640, 480)),
+                    None,
+                    false,
+                    Some((label, D::NotApplied(R::Unselected(U::NoUpscale)))),
+                    None
+                ),
+                format!("640 × 480 (AI 未適用: {label}、選択の条件により、拡大していません)")
+            );
+        }
+        for reason in [
+            U::NotDownloaded,
+            U::ModelUnavailable,
+            U::ModeRestricted,
+            U::NoUpscale,
+        ] {
+            assert_eq!(
+                build_info_text(
+                    Some((640, 480)),
+                    None,
+                    false,
+                    Some(("", D::NotApplied(R::Unselected(reason)))),
+                    None
+                ),
+                format!("640 × 480 (AI 未適用: {})", reason.note())
+            );
+        }
+    }
+
+    #[test]
     fn spread_top_bar_keeps_ai_model_for_both_page_rows() {
         let pages = [
             FsTopBarPageInfo {
@@ -102384,7 +102419,7 @@ mod tests {
                     },
                 });
                 app.final_composite_cache.insert(key, entry);
-                let (label, _) = app
+                let (label, displayed) = app
                     .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
                     .unwrap();
                 let result = model.map_or("拡大しない", |kind| kind.display_label());
@@ -102398,6 +102433,12 @@ mod tests {
                     selection_label
                 };
                 assert_eq!(label, expected);
+                if !denoise && model.is_none() {
+                    assert_eq!(
+                        build_info_text(Some((2, 2)), None, false, Some((&label, displayed)), None),
+                        "2 × 2 (AI 未適用: 選択 1「写真」 → 拡大しない、選択の条件により、拡大していません)"
+                    );
+                }
             }
         }
     }
@@ -102456,7 +102497,26 @@ mod tests {
                         },
                     };
                     entry.ai_applied = Some(stages);
+                    let ai_key = app
+                        .final_ai_key_for_pixels(key.edit_key, [2, 2], app.effective_params(0))
+                        .unwrap();
+                    app.final_ai_cache.insert(
+                        ai_key,
+                        crate::app::FinalAiEntry {
+                            sana_input: None,
+                            info: stages.info,
+                            diagnostic_metadata: None,
+                            canonical_dims: None,
+                            source_size: [2, 2],
+                            pixels: entry.pixels.clone(),
+                            used_upscale: false,
+                        },
+                    );
                     app.final_composite_cache.insert(key, entry);
+                    assert_eq!(
+                        app.final_ai_job_state(0),
+                        crate::app::FinalAiJobState::Ready
+                    );
                     let (label, displayed) = app
                         .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
                         .unwrap();
@@ -102481,6 +102541,14 @@ mod tests {
                     } else {
                         assert!(heading.contains(reason.note()), "{heading}");
                         assert!(!heading.contains("処理済み"), "{heading}");
+                        assert_eq!(
+                            heading,
+                            if label.is_empty() {
+                                format!("2 × 2 (AI 未適用: {})", reason.note())
+                            } else {
+                                format!("2 × 2 (AI 未適用: {label}、{})", reason.note())
+                            }
+                        );
                         if overlay {
                             // Preserve the overlay request-label route even for a combined no-op.
                             assert_eq!(

@@ -1535,7 +1535,7 @@ pub(super) fn build_info_text(
                     R::EditingShown => "編集中",
                 };
                 match reason {
-                    R::Unselected(_) => format!("(AI 未適用: {detail})"),
+                    R::Unselected(_) if label.is_empty() => format!("(AI 未適用: {detail})"),
                     _ if label.is_empty() && detail.is_empty() => "(AI 未適用)".to_owned(),
                     _ if label.is_empty() => format!("(AI 未適用、{detail})"),
                     _ if detail.is_empty() => format!("(AI 未適用: {label})"),

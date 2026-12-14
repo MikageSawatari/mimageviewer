@@ -321,6 +321,7 @@ impl UserUpscaleUi {
                 }
             }
             DialogAction::Cancel => {
+                self.error = None;
                 if matches!(operation, RegistryOperation::Idle) {
                     self.dialog = None;
                 } else {
@@ -641,6 +642,31 @@ mod tests {
             assert_eq!(result.unwrap_err(), "モデルの処理を開始できません");
             assert!(state.error.is_none(), "the previous error must be retired");
             assert!(state.dialog.is_some());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_cancel_clears_previous_error_while_cancelling() {
+        let mut inspecting = crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル");
+        inspecting.operation = RegistryOperation::Inspecting;
+        for snapshot in [review(), inspecting] {
+            let mut state = UserUpscaleUi {
+                registry: Some(UserUpscaleRegistry::for_typing_test(snapshot)),
+                dialog: Some(Dialog::Add(TextInputDialogState::Closed)),
+                error: Some("前の検査・保存エラー".into()),
+                ..Default::default()
+            };
+            let operation = state.registry.as_ref().unwrap().snapshot();
+            state
+                .apply_dialog_action(DialogAction::Cancel, &operation.operation)
+                .unwrap();
+            assert!(state.error.is_none());
+            assert!(state.dialog.is_some());
+            assert!(matches!(
+                state.registry.as_ref().unwrap().snapshot().operation,
+                RegistryOperation::Cancelling
+            ));
         }
     }
 
