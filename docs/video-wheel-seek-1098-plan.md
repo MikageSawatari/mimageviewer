@@ -1,0 +1,159 @@
+# 動画・音声のホイールでシークする (§1.1098) 設計
+
+- 状態: 設計 (2026-12-15)。v6.3 の「間に合えば」。利用者決定: 修飾キーは案 B (修飾なし = シーク量 1、Alt = シーク量 2)。
+  Shift の前後ファイル移動、Ctrl のズーム / タイル列数は今のまま。通常の既定 (前後ファイル移動) は変えない。
+- 要望: 5ch >>161・169 (1 目盛り 3〜5 秒程度、修飾キーで別の秒数)。
+- 関連: [video-architecture.md](video-architecture.md) 「通常wheelの設定とイベント単位の消費（v3.7.0）」、
+  [keymap-spec.md](keymap-spec.md) の動画の表、[key-customization-impl-plan.md](key-customization-impl-plan.md)。
+
+## 1. 今のコード (コード読み)
+
+- 設定: `RingShortcutSettings::video_normal_wheel_action: VideoNormalWheelActionId` (`NavigateItems` 既定 / `AdjustVolume`)。
+  解決は `VideoNormalWheelActionId::resolve(delta) -> VideoNormalWheelResolvedAction` の 1 か所。
+- native presenter: `render_core.rs::plan_native_wheel` が、領域 (シークストリップ・端パネル・モーダル) → 360 → 拡大表示 →
+  `immediate_native_wheel_command` の順で所有を決める。`immediate_native_wheel_command` は
+  Ctrl+タイル = 列数、Ctrl なしで Shift か Alt = `NavigateItem { via_wheel: true }`、修飾なし = `NormalWheel { delta }`、
+  Ctrl (タイル外) = `None` (AppRemainder)。presenter は設定を持たず、App が `NormalWheel` を受けて設定を一度だけ解決する
+  (`app/native_video.rs` の `resolved_normal_wheel`)。`NavigateDelta` に解決したものは source epoch の不一致を許す。
+- egui (egui の動画・音楽ビュー): `ui_fullscreen.rs` の wheel 処理で、修飾なしのときだけ `resolve` を呼び、`None` (= 修飾あり)
+  は前後ファイル移動へ落ちる。`fs_wheel_action_requests_navigation` も同じ `resolve` で「音量なら移動を求めない」を判定する。
+- 相対シーク: KeyAction の小・中・大シークは `execute_*_media_key_action` の中で surface ごとに
+  `native_video_seek_relative_with_hint` (native) / `music_seek_relative` (egui 音楽) / `player.seek_relative(PreserveIntent, User)`
+  (egui 動画) を呼ぶ。秒数は `Settings::video_seek_seconds(step)` (読むときに 1〜600 へ丸め、保存値は書き換えない)。
+
+## 2. 方針
+
+### 2.1 設定の解決を 1 か所にする (二重処理しない)
+
+- `VideoNormalWheelActionId` に `Seek` を足す (serde 名 `seek`、表示名「シーク (再生位置を戻す / 進める)」)。
+- 解決関数を「修飾の種類」も受け取る形にし、App 側の唯一の解決にする:
+  `RingShortcutSettings::resolve_video_normal_wheel(delta: f32, modifier: VideoWheelModifier) -> Option<VideoNormalWheelResolvedAction>`。
+  - `VideoWheelModifier` は `None` / `Alt` の 2 値。Ctrl を含む・Shift を含む組み合わせは**ここへ来ない** (下の 2.2)。
+  - 結果に `SeekSeconds(f64)` を足す (符号付きの秒数)。
+  - `Seek` 選択時: `None` → ±シーク量 1、`Alt` → ±シーク量 2。
+  - `Seek` 以外: `None` → 今の `resolve` と同じ。`Alt` → `NavigateDelta` (今の Alt と同じ前後ファイル移動)。
+- native presenter は設定を持たないまま、Alt だけ (Shift・Ctrl なし) のホイールも `NormalWheel { delta, alt: true }` で App へ渡す
+  (今は presenter が `NavigateItem` に変えている)。App は上の解決を 1 回だけ呼び、source gate と実行に同じ結果を使う。
+  `NavigateDelta` に解決した Alt は、今の `NavigateItem { via_wheel: true }` と同じ扱い (epoch 不一致の許可、
+  非アクティブ時の activation 判定 = false) になるので、Seek 以外の Alt の挙動は変わらない。
+- egui 側も同じ解決関数を呼ぶ。`fs_wheel_action_requests_navigation` は「結果が `NavigateDelta` か、解決の対象外 (従来の前後移動)」の
+  ときだけ移動を求める (音量・シークは移動を求めない)。
+- 実行: シークは KeyAction の小・中・大シークと同じ surface ごとの helper を使う (重複を作らず、該当分岐を
+  `seek_media_relative_for_surface(surface, fs_idx, delta)` のような関数に切り出して両方から呼ぶ)。ヒント表示・
+  `PreserveIntent` (一時停止中は一時停止のまま)・端での丸めはキーと同じになる。
+
+### 2.2 修飾の分類 (案 B)
+
+| 入力 | Seek 以外を選んでいるとき (今と同じ) | Seek を選んだとき |
+| --- | --- | --- |
+| 修飾なし | 前後ファイル移動 / 音量 | シーク量 1 |
+| Alt | 前後ファイル移動 | シーク量 2 |
+| Shift (Alt 併用を含む) | 前後ファイル移動 | 前後ファイル移動 (今のまま) |
+| Ctrl (他の併用を含む) | タイル中は列数、それ以外は今の Ctrl 経路 | 今のまま |
+
+- Alt の扱いが変わるのは **Seek を選んだときの Alt 単独だけ**。Shift+Alt は Shift 扱い (今と同じ前後移動)。
+
+### 2.3 ホイールを持つ場面の優先順位 (変えない)
+
+所有の順序は今の `plan_native_wheel` / egui の wheel 処理のまま。Seek はその最後の段 (今 `NormalWheel` が来る位置) だけを差し替える。
+
+1. 端パネル・モーダル・メニューの ScrollArea、シークストリップ (範囲の段階変更) — Seek でも奪わない。
+2. 360 度表示 (視野角)、通常動画の拡大・縮小表示 (倍率) — Seek でも奪わない。
+3. タイル表示の Ctrl+ホイール (列数) — 変えない。
+4. Shift・Alt・修飾なしの残り — 上の表。
+
+- タイル表示中の修飾なし・Alt のホイールは、今はタイルが持たず前後ファイル移動になっている。Seek を選んだときは
+  特別扱いせず、同じ規則でシークする (案。タイル中の ←→ は「シークしない」カーソル移動だが、ホイールは今もタイルの
+  入力ではない。場面ごとの例外を増やさない)。
+- シークバー (下部 HUD の時間のバー) の上は今も領域の所有ではないので、Seek を選べばそこでもシークする。
+- 動画→音声モードの VST ホスト表示・音声 VST シェル: 今も `NormalWheel` は no-op (`native_event_allowed_in_music_shell` に無い)。
+  変えない。
+- source swap の保留中 (`drain_native_video_source_swap_pending_events`): 今は `NavigateItem` (= Shift・Alt) だけを移動し、
+  修飾なしの `NormalWheel` は捨てている。Alt を `NormalWheel` に寄せても今の挙動を保つため、この drain でも同じ解決を呼び、
+  **Alt で `NavigateDelta` に解決したときだけ**移動する。修飾なしの扱い (捨てる) は今回変えない (変更前からの非対称なので、
+  直すなら別の項目にする)。シーク・音量は source 固有なので、この保留中は捨てる (今の修飾なしと同じ)。
+
+### 2.4 適用範囲
+
+- 動画 (native presenter・egui の動画)、音声 (egui の音楽ビュー) の両方。設定は今と同じく動画・音声で共通。
+  音声は `music_seek_relative` を使う。動画→音声モード (音楽ビュー表示中) も音楽ビューの経路に乗る。
+- 通常のフルスクリーン・ウィンドウ表示・F12 の別窓はどれも同じ App の handler を通る。detached の述語・viewport 経路は触らない。
+- mIV Remote は対象外 (Remote は自分の UI を持ち、この設定を読まない)。画像・一覧のホイールは変えない。
+- 連続入力: 1 イベント = 1 段 (今の前後移動・音量と同じ)。高分解能ホイールやタッチパッドで 1 回のなぞりが多数のイベントに
+  なる場合も今の音量と同じく段の数だけ進む。ノッチへの積算は今回入れない (既存の 2 つと揃える)。
+
+### 2.5 秒数の設定
+
+- **ホイール専用の 2 つの値**にする (小・中・大とは共用しない)。理由: >>169 は「別の秒数を設定したい」で、矢印キーの量を
+  変えずにホイールだけ変えたい。小・中・大の選択 (どの段を使うか) を保存する案より、秒数を直接持つほうが画面も単純。
+- 保存先: `RingShortcutSettings` に `video_normal_wheel_seek_secs: u32` と `video_normal_wheel_alt_seek_secs: u32` を足す
+  (`#[serde(default = ...)]`)。ホイールの選択と同じ所に置くので、操作カスタマイズの書き出し / 読み込み
+  (`OperationCustomizeBundle.ring_shortcuts`)・MCP の操作の読み書きと同じ単位で動く。環境設定の書き出しでは `ring_shortcuts` は
+  今も「操作カスタマイズ共有が正本」で対象外のまま (分類表の変更なし)。
+- 範囲は既存の `VIDEO_SEEK_SECONDS_MIN..=MAX` (1〜600 秒)。読むときに丸め、保存値は書き換えない (`video_seek_seconds` と同じ)。
+- **既定値の案: 修飾なし 5 秒、Alt 30 秒** (既存の中・大の既定と同じ。>>169 の「3〜5 秒」に収まり、Alt を長い動画を速く
+  進める用にする)。別案: 修飾なし 5 秒、Alt 1 秒 (Alt を細かい調整用にする)。→ **利用者の確認待ち**。
+- 方向: 下へ回す = 進む、上へ回す = 戻る (案)。mIV の「下 = 次のファイル」と揃える (音量は上 = 大きく)。
+
+### 2.6 リリース済みの設定との互換
+
+- 新しい版が旧版の設定を読む: 2 つの秒数の欄は無いので既定値。`video_normal_wheel_action` は旧版の値のまま。移行コードは不要
+  (欄の追加と enum の値の追加だけで、既存の値の意味は変えない)。
+- 旧版が新しい版の設定を読む (戻したとき): `seek` を選んでいなければ未知の欄は無視される。`seek` を選んでいると旧版は未知の
+  enum として読めない。settings DB の既存の仕組み (未知の enum は `Incompatible` = 新しい版が書いた設定として保存を止める) と、
+  操作カスタマイズの読み込みの既存の扱い (未知の値は JSON エラーで取り込まない、`unknown_primary_click_mode_is_an_import_error`
+  と同じ) のとおりで、新しい仕組みは足さない (まれな操作は既定の割り切り)。
+- 書き出し / 読み込み: 旧版で書き出したファイルは新しい版で読める (欄が無ければ既定値)。新しい版で書き出したファイルは
+  新しい版で 2 つの秒数ごと戻る。テストを足す。
+
+### 2.7 2 つの画面で同じ設定を編集する件
+
+この設定は環境設定 (動画のページ) と操作カスタマイズ (マウスボタン) の両方に出る。今は `initial_video_normal_wheel_action` で
+「そのダイアログで触っていなければ live の値を採る」を 1 値で行っている。これを **選択と 2 つの秒数をまとめた 1 つの値**
+(`VideoNormalWheelSettings { action, seek_secs, alt_seek_secs }`、Copy + Eq) に広げ、3 つを 1 単位で解決する
+(片方のダイアログの選択と、もう片方の秒数が混ざらないようにする)。MCP の `set_settings` の投影
+(`agent_settings.rs`) も同じ値を渡す。
+
+### 2.8 設定画面の文言 (案)
+
+- 選択肢: 「前後のファイルへ移動」「音量を上げる / 下げる」「シーク (再生位置を戻す / 進める)」。
+- 「シーク」を選んだときだけ、選択の下に 2 つの秒数を出す:
+  - 「ホイール: [ 5 ] 秒」
+  - 「Alt+ホイール: [ 30 ] 秒」
+  - 補足 (small): 「下へ回すと進み、上へ回すと戻ります。Shift+ホイールは前後のファイルへ移動、Ctrl+ホイールは今までどおりです。」
+- 既存の補足「端パネル、シークストリップ、360度表示、拡大表示、タイル表示が使うホイールはこの割り当ての対象外です。」は残す。
+- 環境設定の動画のページと操作カスタマイズのマウスボタンのページは同じ描画関数 (`draw_video_normal_wheel_action_settings`)
+  なので 1 か所の変更で両方に出る。
+- MCP (`get_operations` / `set_operations`): 選択肢に `seek` が自動で増える。2 つの秒数も `option.video_normal_wheel_seek_secs` /
+  `option.video_normal_wheel_alt_seek_secs` (整数、1〜600) として読み書きできるようにする (案。外すなら選択だけ)。
+
+### 2.9 keymap の方針
+
+ホイールはマウス入力で keymap.ini の対象外 (今の「修飾なしマウスホイール」の行と同じ)。Alt+ホイールも KeyAction にしない。
+固定の理由 (マウス入力・ホイールの選択に付属する修飾) を keymap-spec の動画の表に残す。
+
+## 3. 状態の組み合わせを減らす検討
+
+- 新しい状態は持たない (選択 1 つと秒数 2 つの設定値だけ)。シークは既存の相対シークの helper を使い、進行中の状態や待ちを足さない。
+- 修飾は App 側で 2 値 (`None` / `Alt`) に畳み、Shift・Ctrl の組み合わせは今の経路のまま触らない。
+- 場面の優先順位は今の所有の順序をそのまま使い、Seek のための例外 (タイル中だけ別、シークバー上だけ別) を作らない。
+- まれな失敗 (設定の保存失敗など) は既定の割り切り (既存の保存経路のログ + 通知) で、新しい回復処理を足さない。
+
+## 4. テスト (handler-level)
+
+- 解決関数: 各選択 × `None` / `Alt` × 上下 × 0 / NaN / ∞。Seek 以外の結果が今の `resolve` と同じこと。
+- native: `immediate_native_wheel_command` / `plan_native_wheel` の各修飾 (なし・Alt・Shift・Shift+Alt・Ctrl・Ctrl+Alt) と
+  タイル表示・領域の所有・360・拡大表示。Alt 単独が `NormalWheel { alt: true }` になること。
+- App (native の event handler): Seek で修飾なし / Alt が設定の秒数だけ相対シークし、ファイルを移動しないこと。
+  再生中 / 一時停止中 (一時停止のまま)、先頭で戻す / 末尾で進める (丸め、次のファイルへ行かない)、epoch 不一致のシークは捨てる、
+  Seek 以外の Alt は今と同じ移動 (epoch 不一致でも移動)、source swap 保留中の Alt 移動、既定 (`NavigateItems`) のままなら今の
+  挙動と同じ。
+- egui: 音楽ビュー・egui 動画で同じ組み合わせ。パネル上・ストリップ上で発火しないこと。`fs_wheel_action_requests_navigation`。
+- 設定: serde の往復、欄の無い旧 JSON の読み込み、操作カスタマイズの書き出し / 読み込みの往復、2 つのダイアログの 1 単位の解決、
+  MCP の選択肢と秒数の読み書き (入れる場合)。
+
+## 5. 文書
+
+マニュアル (`htdocs/mimageviewer/manual/` の動画の操作と環境設定・操作カスタマイズの該当箇所)、keymap-spec の動画の表、
+key-customization-impl-plan の通常ホイールの記述、video-architecture の「通常wheelの設定」、mcp-guide-settings-plan の
+`option.video_normal_wheel_action` の行、バックログ §1.1098。
