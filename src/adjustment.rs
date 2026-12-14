@@ -380,10 +380,45 @@ pub fn upscale_menu_items() -> Vec<(&'static str, Option<&'static str>)> {
     items
 }
 
-/// AI 利用範囲に合わせたアップスケールモデル UI メニュー。
-///
-/// 「なし」は常に表示する。AI 無効時は過去のページ設定を破棄しないための状態表示として
-/// 「自動」や個別モデルは隠し、実行時側でも同じ制限を掛ける。
+/// Extra models can be selected and saved in Light mode, independently of execution.
+pub fn upscale_model_selectable_in_mode(
+    mode: crate::settings::AiFeatureMode,
+    kind: impl Into<crate::ai::model_catalog::UpscaleModelRef>,
+) -> bool {
+    let kind = match kind.into() {
+        crate::ai::model_catalog::UpscaleModelRef::Builtin(kind) => kind,
+        crate::ai::model_catalog::UpscaleModelRef::User(_) => {
+            return mode != crate::settings::AiFeatureMode::Disabled;
+        }
+    };
+    mode.allows_upscale_model(kind)
+        || (mode == crate::settings::AiFeatureMode::Light
+            && crate::ai::model_catalog::builtin(kind).is_some_and(|entry| {
+                matches!(
+                    entry.location,
+                    crate::ai::model_catalog::ModelLocation::HqPackExtra(_)
+                )
+            }))
+}
+
+/// Selection can be saved in Light mode; execution remains HighQuality-only.
+pub fn upscale_model_mode_guidance(
+    mode: crate::settings::AiFeatureMode,
+    value: Option<&str>,
+) -> Option<&'static str> {
+    if matches!(
+        crate::ai::model_catalog::UpscaleModelRef::from_saved(value?),
+        Some(crate::ai::model_catalog::UpscaleModelRef::User(_))
+    ) {
+        return (mode == crate::settings::AiFeatureMode::Light)
+            .then_some("このモデルは高画質モードで使えます");
+    }
+    let kind = crate::ai::ModelKind::from_str(value?)?;
+    (upscale_model_selectable_in_mode(mode, kind) && !mode.allows_upscale_model(kind))
+        .then_some("このモデルは高画質モードで使えます")
+}
+
+/// AI 無効時は「なし」だけ。旧5本のモード別の見え方は維持し、追加モデルは軽量でも出す。
 pub fn upscale_menu_items_for_mode(
     mode: crate::settings::AiFeatureMode,
 ) -> Vec<(&'static str, Option<&'static str>)> {
@@ -393,7 +428,7 @@ pub fn upscale_menu_items_for_mode(
     }
     items.push(("自動 (画像タイプ判別)", Some("auto")));
     for kind in crate::ai::ModelKind::upscale_models() {
-        if mode.allows_upscale_model(*kind) {
+        if upscale_model_selectable_in_mode(mode, *kind) {
             items.push((kind.display_label(), Some(kind.as_str())));
         }
     }
@@ -407,6 +442,122 @@ pub fn upscale_model_label(key: Option<&str>) -> &'static str {
         .find(|(_, k)| *k == key)
         .map(|(label, _)| label)
         .unwrap_or("不明")
+}
+
+/// Shared dynamic table for panel, U/Shift+U, ring and Remote. Saved values
+/// remain the released strings, while names belong to the current definitions.
+pub fn upscale_menu_items_for_selection(
+    mode: crate::settings::AiFeatureMode,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+) -> Vec<(String, Option<&'static str>)> {
+    let mut items: Vec<_> = upscale_menu_items_for_mode(mode)
+        .into_iter()
+        .map(|(label, key)| (label.to_owned(), key))
+        .collect();
+    if mode != crate::settings::AiFeatureMode::Disabled {
+        let used = slots.iter().enumerate().filter_map(|(index, slot)| {
+            Some((
+                slot.as_ref()?.label(index as u8 + 1),
+                Some(crate::ai::upscale_slots::SELECT_SLOT_KEYS[index]),
+            ))
+        });
+        items.splice(2..2, used);
+    }
+    items
+}
+
+pub fn upscale_selection_label(
+    key: Option<&str>,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+) -> String {
+    if let crate::ai::upscale_selection::UpscaleRequest::SelectSlot(number) =
+        crate::ai::upscale_selection::UpscaleRequest::from_saved(key)
+    {
+        return slots[usize::from(number) - 1]
+            .as_ref()
+            .map_or_else(|| format!("選択 {number}"), |slot| slot.label(number));
+    }
+    upscale_model_label(key).to_owned()
+}
+
+/// User metadata is copied from the process owner at the same UI admission boundary.
+pub fn upscale_menu_items_with_users(
+    mode: crate::settings::AiFeatureMode,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    users: &[(String, String, bool)],
+) -> Vec<(String, Option<String>)> {
+    let mut items: Vec<_> = upscale_menu_items_for_selection(mode, slots)
+        .into_iter()
+        .map(|(label, key)| (label, key.map(str::to_owned)))
+        .collect();
+    if mode != crate::settings::AiFeatureMode::Disabled {
+        items.extend(
+            users
+                .iter()
+                .map(|(key, label, _)| (label.clone(), Some(key.clone()))),
+        );
+    }
+    items
+}
+
+pub fn upscale_selection_label_with_users(
+    key: Option<&str>,
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    users: &[(String, String, bool)],
+) -> String {
+    if let Some(label) = users
+        .iter()
+        .find_map(|(id, label, _)| (Some(id.as_str()) == key).then_some(label))
+    {
+        return label.clone();
+    }
+    if key.is_some_and(|key| key.starts_with("user:")) {
+        return "登録されていないモデル".to_owned();
+    }
+    upscale_selection_label(key, slots)
+}
+
+#[cfg(test)]
+mod upscale_slot_menu_tests {
+    use super::*;
+
+    #[test]
+    fn upscale_slot_menu_order_skips_empty_slots_and_keeps_released_models() {
+        use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+        let slot = UpscaleSelectSlot {
+            name: "写真".into(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::LongEdge,
+                threshold: 2048,
+                at_least: None,
+                below: None,
+            },
+        };
+        let slots = [Some(slot.clone()), None, Some(slot), None, None];
+        for mode in [
+            crate::settings::AiFeatureMode::Light,
+            crate::settings::AiFeatureMode::HighQuality,
+        ] {
+            let menu = upscale_menu_items_for_selection(mode, &slots);
+            assert_eq!(menu[0].1, None);
+            assert_eq!(menu[1].1, Some("auto"));
+            assert_eq!(menu[2].1, Some("select:1"));
+            assert_eq!(menu[3].1, Some("select:3"));
+            assert!(menu[2].0.contains("写真"));
+            assert_eq!(
+                menu[4..].iter().map(|item| item.1).collect::<Vec<_>>(),
+                upscale_menu_items_for_mode(mode)[2..]
+                    .iter()
+                    .map(|item| item.1)
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            upscale_menu_items_for_selection(crate::settings::AiFeatureMode::Disabled, &slots)
+                .len(),
+            1
+        );
+    }
 }
 
 /// ログ用の色調サマリ。`{:?}` は AI / カラー化 / ポストフィルタまで含んで長いので、
@@ -817,12 +968,8 @@ impl AdjustParams {
         }
     }
 
-    pub fn upscale_model_kind(&self) -> Option<Option<crate::ai::ModelKind>> {
-        match self.upscale_model.as_deref() {
-            None => None,
-            Some("auto") => Some(None),
-            Some(s) => Some(Some(crate::ai::ModelKind::from_str(s)?)),
-        }
+    pub fn upscale_request(&self) -> crate::ai::upscale_selection::UpscaleRequest {
+        crate::ai::upscale_selection::UpscaleRequest::from_saved(self.upscale_model.as_deref())
     }
 
     pub fn denoise_model_kind(&self) -> Option<crate::ai::ModelKind> {
@@ -1782,6 +1929,52 @@ mod tests {
         // alpha は全画素で不変。
         for (i, px) in out.pixels.iter().enumerate() {
             assert_eq!(px.a(), src.pixels[i].a(), "alpha changed at {i}");
+        }
+    }
+
+    #[test]
+    fn nomosuni_light_menu_preserves_released_visibility_and_saves_restricted_selection() {
+        use crate::settings::AiFeatureMode;
+        let keys: Vec<_> = upscale_menu_items_for_mode(AiFeatureMode::Light)
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+        assert!(keys.contains(&Some("nomosuni_2x")));
+        assert_eq!(
+            keys.into_iter()
+                .filter(|key| *key != Some("nomosuni_2x"))
+                .collect::<Vec<_>>(),
+            vec![
+                None,
+                Some("auto"),
+                Some("realcugan_4x"),
+                Some("realesr_general_v3")
+            ]
+        );
+        let kind = crate::ai::ModelKind::UpscaleNomosUni2x;
+        assert!(upscale_model_selectable_in_mode(AiFeatureMode::Light, kind));
+        assert!(!AiFeatureMode::Light.allows_upscale_model(kind));
+        assert!(!upscale_model_selectable_in_mode(
+            AiFeatureMode::Disabled,
+            kind
+        ));
+        assert!(
+            upscale_model_mode_guidance(AiFeatureMode::Light, Some(kind.as_str()))
+                .unwrap()
+                .contains("高画質モードで使えます")
+        );
+        for released in crate::ai::ModelKind::upscale_models()
+            .iter()
+            .filter(|&&model| model != kind)
+        {
+            assert_eq!(
+                upscale_model_selectable_in_mode(AiFeatureMode::Light, *released),
+                AiFeatureMode::Light.allows_upscale_model(*released)
+            );
+            assert_eq!(
+                upscale_model_mode_guidance(AiFeatureMode::Light, Some(released.as_str())),
+                None
+            );
         }
     }
 

@@ -22,7 +22,7 @@ use crate::raw::{
 };
 
 use crate::fs_animation::{
-    AnimationDecodeResult, decode_apng_frames_cancellable,
+    AnimationDecodeResult, AnimationDecodeStats, decode_apng_frames_cancellable,
     decode_apng_frames_from_bytes_cancellable, decode_gif_frames_cancellable,
     decode_gif_frames_from_bytes_cancellable, decode_webp_frames_cancellable,
     decode_webp_frames_from_bytes_cancellable,
@@ -209,6 +209,7 @@ pub enum CanonicalImageDecode {
     Animated {
         format: CanonicalAnimatedFormat,
         frames: Vec<(egui::ColorImage, f64)>,
+        stats: AnimationDecodeStats,
     },
 }
 
@@ -604,10 +605,11 @@ fn decode_canonical_resolved_with_fallbacks(
             }
         };
         match frames {
-            AnimationDecodeResult::Frames(frames) => {
+            AnimationDecodeResult::Frames { frames, stats } => {
                 return Ok(CanonicalImageDecode::Animated {
                     format: CanonicalAnimatedFormat::Gif,
                     frames,
+                    stats,
                 });
             }
             AnimationDecodeResult::Cancelled => {
@@ -631,10 +633,11 @@ fn decode_canonical_resolved_with_fallbacks(
             }
         };
         match frames {
-            AnimationDecodeResult::Frames(frames) => {
+            AnimationDecodeResult::Frames { frames, stats } => {
                 return Ok(CanonicalImageDecode::Animated {
                     format: CanonicalAnimatedFormat::Apng,
                     frames,
+                    stats,
                 });
             }
             AnimationDecodeResult::Cancelled => {
@@ -658,10 +661,11 @@ fn decode_canonical_resolved_with_fallbacks(
             }
         };
         match frames {
-            AnimationDecodeResult::Frames(frames) => {
+            AnimationDecodeResult::Frames { frames, stats } => {
                 return Ok(CanonicalImageDecode::Animated {
                     format: CanonicalAnimatedFormat::WebP,
                     frames,
+                    stats,
                 });
             }
             AnimationDecodeResult::Cancelled => {
@@ -1426,6 +1430,7 @@ mod tests {
         let CanonicalImageDecode::Animated {
             format: actual_format,
             frames,
+            ..
         } = decoded
         else {
             panic!("FullFrames should return Animated");

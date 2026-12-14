@@ -1,12 +1,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::model_catalog::UpscaleModelRef;
 use super::upscale::PreparedModel;
-use super::upscale_selection::{AiResultInfo, FinalAiSelection};
+use super::upscale_selection::{AiResultInfo, FinalAiSelection, UpscaleRequest};
 use super::{ModelKind, model_manager::ModelManager, runtime::AiRuntime};
 
 pub(crate) trait FinalAiProgressSink {
-    fn loading_model(&self, _kind: ModelKind) {}
+    fn loading_model(&self, _kind: UpscaleModelRef) {}
     fn denoising(&self, _completed_tiles: usize, _total_tiles: usize) {}
     fn upscaling(&self, _completed_tiles: usize, _total_tiles: usize) {}
 }
@@ -17,11 +18,12 @@ impl FinalAiProgressSink for NoFinalAiProgress {}
 pub(crate) struct FinalAiExecutionRequest {
     pub(crate) source: Arc<egui::ColorImage>,
     pub(crate) denoise_kind: Option<ModelKind>,
-    pub(crate) upscale_kind: Option<ModelKind>,
+    pub(crate) upscale_kind: Option<UpscaleModelRef>,
     pub(crate) background_mode: u8,
     pub(crate) manga_levels_strength: u8,
     pub(crate) snapshot: crate::mangajanai_addon::MangaAdmitted,
     pub(crate) info: AiResultInfo,
+    pub(crate) upscale_snapshot: Option<Arc<super::upscale_slots::UpscaleSelectionSnapshot>>,
 }
 
 /// Route identity captured from each prepared request, never from completion-time state.
@@ -76,7 +78,7 @@ pub(crate) fn final_ai_stages_in_range(
         info: AiResultInfo::default(),
         denoise: effective_denoise_request(mode, params).is_some()
             && crate::ai::upscale::should_process_rect(width, height, limits.denoise),
-        upscale: effective_upscale_request(mode, params).is_some()
+        upscale: super::upscale_selection::upscale_candidate(mode, params)
             && (crate::ai::upscale::should_process_rect(width, height, limits.upscale)
                 || super::upscale_selection::admit_overlay(params.manga_overlay(), mode, snapshot)
                     == super::upscale_selection::OverlayAdmission::Preparing),
@@ -86,27 +88,18 @@ pub(crate) fn final_ai_stages_in_range(
 pub(crate) fn effective_base_upscale_request(
     mode: crate::settings::AiFeatureMode,
     params: &crate::adjustment::AdjustParams,
-) -> Option<Option<ModelKind>> {
+) -> UpscaleRequest {
     if matches!(mode, crate::settings::AiFeatureMode::Disabled) {
-        return None;
+        return UpscaleRequest::None;
     }
-    let request = params.upscale_model_kind()?;
-    match request {
-        None => Some(None),
-        Some(kind) if mode.allows_upscale_model(kind) => Some(Some(kind)),
-        Some(_) => None,
-    }
-}
-
-/// Compatibility projection for candidate-only callers. Concrete resolution is worker-only.
-pub(crate) fn effective_upscale_request(
-    mode: crate::settings::AiFeatureMode,
-    params: &crate::adjustment::AdjustParams,
-) -> Option<Option<ModelKind>> {
-    if super::upscale_selection::upscale_candidate(mode, params) {
-        Some(effective_base_upscale_request(mode, params).flatten())
-    } else {
-        None
+    match params.upscale_request() {
+        UpscaleRequest::Model(kind)
+            if !kind.allows_upscale(mode)
+                && !UpscaleRequest::Model(kind).needs_selection_snapshot() =>
+        {
+            UpscaleRequest::None
+        }
+        request => request,
     }
 }
 
@@ -122,7 +115,7 @@ pub(crate) fn effective_denoise_request(
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SelectedFinalAiModels {
     pub(crate) denoise: Option<ModelKind>,
-    pub(crate) upscale: Option<ModelKind>,
+    pub(crate) upscale: Option<UpscaleModelRef>,
     pub(crate) info: AiResultInfo,
 }
 
@@ -138,6 +131,7 @@ pub(crate) fn select_final_ai_models(
     denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
     category_override: Option<crate::ai::ImageCategory>,
     snapshot: impl Into<crate::mangajanai_addon::MangaAdmitted>,
+    upscale: super::upscale_slots::AdmittedUpscaleSelection,
 ) -> Option<SelectedFinalAiModels> {
     let selection = FinalAiSelection {
         params: params.clone(),
@@ -146,6 +140,7 @@ pub(crate) fn select_final_ai_models(
         manga_upscale_limit,
         denoise_limit,
         snapshot: snapshot.into(),
+        upscale,
     };
     assert!(
         !selection.preparing(),
@@ -168,6 +163,7 @@ pub(crate) fn select_final_ai_models(
     (denoise.is_some()
         || info.upscale_model.is_some()
         || info.manga_unavailable.is_some()
+        || info.upscale_unselected.is_some()
         || info.upscale_size_limited)
         .then_some(SelectedFinalAiModels {
             denoise,
@@ -200,6 +196,7 @@ pub(crate) fn prepare_final_ai(
         selection.denoise_limit,
         None,
         selection.snapshot.clone(),
+        selection.upscale.clone(),
     )
     .unwrap_or_default();
     (source, models)
@@ -217,13 +214,16 @@ pub(crate) fn execute_selected_final_ai(
     }
     let source_size = request.source.size;
     let trt_source = request.upscale_kind.and_then(|kind| {
-        super::trt_model_source::TrtModelSource::from_admitted(kind, &request.snapshot)
+        kind.builtin().and_then(|kind| {
+            super::trt_model_source::TrtModelSource::from_admitted(kind, &request.snapshot)
+        })
     });
     let denoise_load = load_requested_model(
         runtime,
         manager,
-        request.denoise_kind,
+        request.denoise_kind.map(Into::into),
         &request.snapshot.models,
+        request.upscale_snapshot.as_deref(),
         cancel,
         progress,
         None,
@@ -236,6 +236,7 @@ pub(crate) fn execute_selected_final_ai(
         manager,
         request.upscale_kind,
         &request.snapshot.models,
+        request.upscale_snapshot.as_deref(),
         cancel,
         progress,
         trt_source.as_ref(),
@@ -243,6 +244,14 @@ pub(crate) fn execute_selected_final_ai(
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
     }
+    // Registry admission already chose a concrete immutable file. A failure to
+    // prepare that file must stay visible even when denoise could run alone.
+    let upscale_load = match upscale_load {
+        Err(error) if matches!(request.upscale_kind, Some(UpscaleModelRef::User(_))) => {
+            return Err(FinalAiExecutionError::Failed(error));
+        }
+        result => result,
+    };
     let denoise_model = denoise_load
         .as_ref()
         .ok()
@@ -265,7 +274,11 @@ pub(crate) fn execute_selected_final_ai(
             .and_then(|model| model.as_ref())
             .map(|model| model.route.generation()),
     };
-    if request.upscale_kind.is_some_and(ModelKind::is_mangajanai) && upscale_model.is_none() {
+    if request
+        .upscale_kind
+        .is_some_and(|kind| kind.builtin().is_some_and(ModelKind::is_mangajanai))
+        && upscale_model.is_none()
+    {
         return Err(FinalAiExecutionError::Failed(
             upscale_load.err().unwrap_or_else(|| {
                 super::failure::FinalAiFailure::model_unavailable(
@@ -351,7 +364,7 @@ pub(crate) fn execute_selected_final_ai(
         ));
     };
     let kind = model.kind;
-    if kind.is_mangajanai() {
+    if kind.builtin().is_some_and(ModelKind::is_mangajanai) {
         apply_manga_levels(&mut image, &source, request.manga_levels_strength, cancel)
             .ok_or(FinalAiExecutionError::Cancelled)?;
     }
@@ -480,46 +493,78 @@ pub(crate) fn model_path_for_request(
     }
 }
 
+pub(crate) fn upscale_model_path_for_request(
+    manager: &ModelManager,
+    kind: UpscaleModelRef,
+    snapshot: &crate::mangajanai_addon::Snapshot,
+    upscale_snapshot: Option<&super::upscale_slots::UpscaleSelectionSnapshot>,
+) -> Option<std::path::PathBuf> {
+    match kind {
+        UpscaleModelRef::Builtin(kind) => model_path_for_request(manager, kind, snapshot),
+        UpscaleModelRef::User(id) => upscale_snapshot?
+            .user_model(id)
+            .map(|model| model.path.clone()),
+    }
+}
+
 fn load_requested_model(
     runtime: &AiRuntime,
     manager: &ModelManager,
-    kind: Option<ModelKind>,
+    kind: Option<UpscaleModelRef>,
     snapshot: &crate::mangajanai_addon::Snapshot,
+    upscale_snapshot: Option<&super::upscale_slots::UpscaleSelectionSnapshot>,
     cancel: &AtomicBool,
     progress: &dyn FinalAiProgressSink,
     trt_source: Option<&super::trt_model_source::TrtModelSource>,
 ) -> Result<Option<PreparedModel>, super::failure::FinalAiFailure> {
+    let user_model = match kind {
+        Some(UpscaleModelRef::User(id)) => Some(
+            upscale_snapshot
+                .and_then(|snapshot| snapshot.user_model(id))
+                .ok_or_else(|| {
+                    super::failure::FinalAiFailure::model_unavailable(
+                        "Registered upscale model is missing from the admitted snapshot",
+                    )
+                })?,
+        ),
+        _ => None,
+    };
     load_requested_model_with(
         kind,
         progress,
-        |kind| model_path_for_request(manager, kind, snapshot),
-        |kind, path| PreparedModel::prepare_with_source(runtime, kind, path, trt_source, cancel),
+        |kind| upscale_model_path_for_request(manager, kind, snapshot, upscale_snapshot),
+        |kind, path| match kind {
+            UpscaleModelRef::Builtin(kind) => {
+                PreparedModel::prepare_with_source(runtime, kind, path, trt_source, cancel)
+            }
+            UpscaleModelRef::User(_) => PreparedModel::prepare_user(
+                runtime,
+                user_model.expect("validated user request"),
+                cancel,
+            ),
+        },
     )
 }
 
-fn load_requested_model_with(
-    kind: Option<ModelKind>,
+fn load_requested_model_with<K: Copy + Into<UpscaleModelRef> + std::fmt::Debug>(
+    kind: Option<K>,
     progress: &dyn FinalAiProgressSink,
-    resolve: impl FnOnce(ModelKind) -> Option<std::path::PathBuf>,
-    prepare: impl FnOnce(ModelKind, std::path::PathBuf) -> Result<PreparedModel, super::AiError>,
+    resolve: impl FnOnce(K) -> Option<std::path::PathBuf>,
+    prepare: impl FnOnce(K, std::path::PathBuf) -> Result<PreparedModel, super::AiError>,
 ) -> Result<Option<PreparedModel>, super::failure::FinalAiFailure> {
     let Some(kind) = kind else {
         return Ok(None);
     };
-    progress.loading_model(kind);
-    let path = resolve(kind);
-    let Some(path) = path else {
+    progress.loading_model(kind.into());
+    let Some(path) = resolve(kind) else {
         return Ok(None);
     };
-    match prepare(kind, path) {
-        Ok(model) => Ok(Some(model)),
-        Err(error) => {
-            crate::logger::log(format!(
-                "[AI] Final model load failed kind={kind:?}: {error}"
-            ));
-            Err(super::failure::FinalAiFailure::model_load(error))
-        }
-    }
+    prepare(kind, path).map(Some).map_err(|error| {
+        crate::logger::log(format!(
+            "[AI] Final model load failed kind={kind:?}: {error}"
+        ));
+        super::failure::FinalAiFailure::model_load(error)
+    })
 }
 
 #[cfg(test)]
@@ -546,13 +591,7 @@ mod manga_levels_tests {
             models: Arc::new(Snapshot::installed_at_for_test(3, directory.path())),
             engines: Arc::new(TrtEngineSnapshot::usable_for_test(4)),
         };
-        for filename in [
-            "realesrgan_x4plus_anime_6b.onnx",
-            "dejpg_realplksr_otf.onnx",
-        ] {
-            std::fs::write(directory.path().join(filename), b"fake worker model").unwrap();
-        }
-        let manager = ModelManager::at_for_test(directory.path().to_path_buf());
+        let manager = crate::hq_model_addon::test_support::manager(directory.path().to_path_buf());
         (directory, manager, admitted)
     }
 
@@ -575,7 +614,7 @@ mod manga_levels_tests {
     fn request(
         source: ColorImage,
         denoise_kind: Option<ModelKind>,
-        upscale_kind: Option<ModelKind>,
+        upscale_kind: Option<UpscaleModelRef>,
         strength: u8,
         admitted: &MangaAdmitted,
     ) -> FinalAiExecutionRequest {
@@ -583,6 +622,7 @@ mod manga_levels_tests {
             source: Arc::new(source),
             denoise_kind,
             upscale_kind,
+            upscale_snapshot: None,
             background_mode: 0,
             manga_levels_strength: strength,
             snapshot: admitted.clone(),
@@ -713,6 +753,9 @@ mod manga_levels_tests {
                     "pipeline fixture must match its intended monochrome/color classification",
                 );
                 let selection = FinalAiSelection {
+                    upscale: super::super::upscale_slots::AdmittedUpscaleSelection::builtin(
+                        UpscaleRequest::Model(BASE.into()),
+                    ),
                     params: crate::adjustment::AdjustParams {
                         manga_upscale: Some(scope.into()),
                         upscale_model: Some(BASE.as_str().into()),
@@ -729,7 +772,10 @@ mod manga_levels_tests {
                 };
                 let (_, models) = prepare_final_ai(Arc::new(source.clone()), false, &selection);
                 let manga = scope == "all:2x" || !colored;
-                assert_eq!(models.upscale, Some(if manga { MANGA } else { BASE }));
+                assert_eq!(
+                    models.upscale,
+                    Some(UpscaleModelRef::from(if manga { MANGA } else { BASE }))
+                );
                 for strength in [0, 100] {
                     let observed = Arc::new(Mutex::new(Vec::new()));
                     let captured = observed.clone();
@@ -761,7 +807,10 @@ mod manga_levels_tests {
                     }
                     assert_eq!(
                         *observed.lock().unwrap(),
-                        vec![(models.upscale.unwrap(), rgb_pixels(&expected))]
+                        vec![(
+                            models.upscale.unwrap().builtin().unwrap(),
+                            rgb_pixels(&expected)
+                        )]
                     );
                     assert_eq!(output.info.upscale_model, models.upscale);
                     assert!(output.used_upscale);
@@ -802,7 +851,13 @@ mod manga_levels_tests {
         execute_selected_final_ai(
             &runtime,
             &manager,
-            request(source.clone(), Some(DENOISE), Some(MANGA), 50, &admitted),
+            request(
+                source.clone(),
+                Some(DENOISE),
+                Some(MANGA.into()),
+                50,
+                &admitted,
+            ),
             &Arc::new(AtomicBool::new(false)),
             &NoFinalAiProgress,
         )
@@ -863,7 +918,13 @@ mod manga_levels_tests {
                 Ok(())
             });
             let runtime = AiRuntime::empty_with_lifecycle_for_test(pipeline.owner);
-            let mut req = request(source.clone(), Some(DENOISE), Some(MANGA), 50, &admitted);
+            let mut req = request(
+                source.clone(),
+                Some(DENOISE),
+                Some(MANGA.into()),
+                50,
+                &admitted,
+            );
             req.background_mode = background_mode;
             let output = execute_selected_final_ai(
                 &runtime,
@@ -893,7 +954,7 @@ mod manga_levels_tests {
         let (_directory, manager, admitted) = fixture();
         let source = source(false);
         // Failed denoise alone is still a failure, not levels-processed source.
-        for upscale in [None, Some(MANGA)] {
+        for upscale in [None, Some(MANGA.into())] {
             let pipeline = test_support::observed_pipeline(|_, _, _, shape| {
                 shape.clear();
                 Ok(())
@@ -919,7 +980,7 @@ mod manga_levels_tests {
             execute_selected_final_ai(
                 &runtime,
                 &manager,
-                request(source.clone(), None, Some(MANGA), 100, &admitted),
+                request(source.clone(), None, Some(MANGA.into()), 100, &admitted),
                 &Arc::new(AtomicBool::new(false)),
                 &NoFinalAiProgress
             ),
@@ -945,7 +1006,7 @@ mod manga_levels_tests {
             execute_selected_final_ai(
                 &runtime,
                 &manager,
-                request(source(false), None, Some(MANGA), 100, &admitted),
+                request(source(false), None, Some(MANGA.into()), 100, &admitted),
                 &cancel,
                 &NoFinalAiProgress
             ),

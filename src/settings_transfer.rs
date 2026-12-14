@@ -72,6 +72,32 @@ fn raw_range(raw: &Value, min: impl fmt::Display, max: impl fmt::Display) -> boo
     })
 }
 
+fn valid_upscale_select_slots(
+    slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    _: &Value,
+) -> bool {
+    use crate::ai::upscale_slots::UpscaleSelectRule;
+    // Unknown IDs survive transfers; rules cannot recurse into auto or slots.
+    let valid_model = |model: &Option<String>| {
+        model
+            .as_deref()
+            .is_none_or(|id| !id.is_empty() && id != "auto" && !id.starts_with("select:"))
+    };
+    slots.iter().flatten().all(|slot| match &slot.rule {
+        UpscaleSelectRule::Size {
+            at_least, below, ..
+        } => valid_model(at_least) && valid_model(below),
+        UpscaleSelectRule::ImageType {
+            photo,
+            illustration,
+            comic,
+            three_d,
+        } => [photo, illustration, comic, three_d]
+            .into_iter()
+            .all(valid_model),
+    })
+}
+
 fn valid_extensions(values: &Vec<String>, _: &Value) -> bool {
     let expected = default_image_ext_priority();
     let unique: HashSet<_> = values.iter().collect();
@@ -400,6 +426,7 @@ preferences_policy! {
         text_contrast: TextContrast => ("文字コントラスト", |v, _raw| matches!(v, TextContrast::Standard | TextContrast::Strong), plain, plain);
         raw_brightness: crate::raw::RawBrightness => ("RAW の明るさ", |v, _raw| matches!(v, crate::raw::RawBrightness::MatchPreview | crate::raw::RawBrightness::None), plain, plain);
         ai_feature_mode: AiFeatureMode => ("AI利用範囲", |_, _| true, plain, plain);
+        upscale_select_slots: crate::ai::upscale_slots::UpscaleSelectSlots => ("アップスケールの選択の型", valid_upscale_select_slots, plain, plain);
         detached_viewer_open_images_in_window: bool => ("複数ウィンドウモード", |_, _| true, plain, plain);
         auto_fullscreen_zip_pdf: bool => ("本を閲覧表示で開く", |_, _| true, plain, plain);
         auto_fullscreen_image_folders: bool => ("画像フォルダを閲覧表示で開く", |_, _| true, plain, plain);
@@ -1106,6 +1133,66 @@ pub fn write_preferences(path: &Path, json: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upscale_select_slots_transfer_preserves_both_rules_unknown_targets_and_empty_slots() {
+        use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+        let mut source = Settings::default();
+        source.upscale_select_slots[0] = Some(UpscaleSelectSlot {
+            name: "写真".into(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::LongEdge,
+                threshold: 2048,
+                at_least: Some("future-model".into()),
+                below: None,
+            },
+        });
+        source.upscale_select_slots[4] = Some(UpscaleSelectSlot {
+            name: "種類".into(),
+            rule: UpscaleSelectRule::ImageType {
+                photo: Some("user:00112233445566778899aabbccddeeff".into()),
+                illustration: Some("realesrgan_anime".into()),
+                comic: None,
+                three_d: None,
+            },
+        });
+        let exported = export_preferences(&source).unwrap();
+        assert!(exported.issues.is_empty());
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert_eq!(
+            destination.upscale_select_slots,
+            source.upscale_select_slots
+        );
+        let raw = serde_json::to_value(&source.upscale_select_slots).unwrap();
+        let row = capture_stage1(&source, false, false)
+            .into_iter()
+            .find(|row| row.key == "upscale_select_slots")
+            .unwrap();
+        assert_eq!(row.value, raw);
+        // Import only changes the opening-time draft; source remains untouched.
+        let empty = document(json!({"upscale_select_slots": [null, null, null, null, null]}));
+        parse_preferences(&empty)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(destination.upscale_select_slots.iter().all(Option::is_none));
+        assert!(source.upscale_select_slots[0].is_some());
+        for invalid in [
+            json!([null]),
+            json!([{"name":"bad","rule":{"kind":"size","metric":"long_edge","threshold":4,"at_least":"auto","below":null}},null,null,null,null]),
+            json!([{"name":"bad","rule":{"kind":"image_type","photo":"select:2","illustration":null,"comic":null,"three_d":null}},null,null,null,null]),
+        ] {
+            let report = parse_preferences(&document(json!({"upscale_select_slots": invalid})))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.accepted_count, 0);
+            assert_eq!(report.issues.len(), 1);
+            assert!(destination.upscale_select_slots.iter().all(Option::is_none));
+        }
+    }
+
     #[test]
     fn ref_board_hotkeys_transfer_normalizes_legacy_without_relaxing_new_entries() {
         let legacy = json!({"menu":"Ctrl+Shift+Alt+Z", "toggle_display":"none", "toggle_mode":"F13", "next_board":"F14", "previous_board":"none"});
@@ -3338,13 +3425,13 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 560); // Includes the facet tag popup's display order, §1.998 image thumbnail filenames, §1.995 flipbook export options, §1.1006 top-bar name display, §1.1023 advance to the next folder or book, the §1.975 board preferences and image border, and the §1.1036 page-count facet marker.
+        assert_eq!(entries.len(), 561); // §1.1073 adds upscale selection rules.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            195 // §1.998 image thumbnail filenames, §1.1006 top-bar name display, §1.1023 advance to the next folder or book, and the §1.975 board hotkeys, history and border switches; the history directory remains local.
+            196 // §1.1073 adds one transferable settings row.
         );
         assert_eq!(
             entries
@@ -3430,7 +3517,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 193); // §1.873 folder thumbnail layout; §1.970 application icon color; §1.975 board hotkeys, image-history and note border switches; §1.1006 top-bar name display; §1.1023 advance to the next folder or book.
+        assert_eq!(wire.len(), 194); // §1.1073 adds one transferable settings row.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

@@ -1,4 +1,4 @@
-//! The browser pipe feeds the SAME activation channel; no activation event is signalled.
+//! Both external viewer CLI forms feed the SAME channel; no activation event is signalled.
 use super::*;
 use mimageviewer_browser_view_ipc as ipc;
 
@@ -9,8 +9,8 @@ pub(super) fn activation(
     // Capture receive ordering and Remote ownership immediately, before cleanup/repaint.
     let mut received = ActivationOpenPath::received(request.path, remote);
     received.request =
-        crate::app::ViewerOpenRequest::new(crate::app::ViewerOpenIntent::BrowserOverlay {
-            placement: placement(request.placement),
+        crate::app::ViewerOpenRequest::new(crate::app::ViewerOpenIntent::ExternalViewReceived {
+            placement: request.placement.map(placement),
         });
     received
 }
@@ -30,8 +30,8 @@ pub(crate) fn placement(
 pub(crate) fn startup_request(request: &ipc::Request) -> crate::app::ExplicitOpenPath {
     crate::app::ExplicitOpenPath::new(
         request.path.clone(),
-        crate::app::ViewerOpenRequest::new(crate::app::ViewerOpenIntent::BrowserOverlay {
-            placement: placement(request.placement),
+        crate::app::ViewerOpenRequest::new(crate::app::ViewerOpenIntent::ExternalViewReceived {
+            placement: request.placement.map(placement),
         }),
     )
 }
@@ -114,16 +114,41 @@ impl Drop for Listener {
 mod tests {
     use super::*;
     #[test]
-    fn browser818_ipc_receive_and_initial_startup_keep_same_intent_and_distinct_request_ids() {
-        let path = std::path::absolute("日本語.png").unwrap();
-        let request = ipc::Request::new(
-            ipc::Placement {
+    fn section1463_ipc_receive_and_startup_preserve_unadopted_external_view_intent() {
+        for placement in [
+            None,
+            Some(ipc::Placement {
                 left: -800,
                 top: 0,
                 right: 0,
                 bottom: 600,
                 maximized: false,
-            },
+            }),
+        ] {
+            let wire = ipc::Request::new(placement, std::path::absolute("本.zip").unwrap());
+            let received = activation(wire.clone(), None);
+            let initial = startup_request(&wire);
+            let expected = crate::app::ViewerOpenIntent::ExternalViewReceived {
+                placement: placement.map(super::placement),
+            };
+            assert_eq!(received.request.intent, expected);
+            assert_eq!(initial.request.intent, expected);
+            assert_eq!(received.path, initial.path);
+            assert_ne!(received.request.id(), initial.request.id());
+        }
+    }
+
+    #[test]
+    fn browser818_ipc_receive_and_initial_startup_keep_same_intent_and_distinct_request_ids() {
+        let path = std::path::absolute("日本語.png").unwrap();
+        let request = ipc::Request::new(
+            Some(ipc::Placement {
+                left: -800,
+                top: 0,
+                right: 0,
+                bottom: 600,
+                maximized: false,
+            }),
             path.clone(),
         );
         let before = std::time::Instant::now();
@@ -177,13 +202,13 @@ mod tests {
         });
         let snapshot = remote.snapshot();
         let request = ipc::Request::new(
-            ipc::Placement {
+            Some(ipc::Placement {
                 left: 0,
                 top: 0,
                 right: 600,
                 bottom: 400,
                 maximized: false,
-            },
+            }),
             std::path::absolute("remote.png").unwrap(),
         );
         let received = activation(request, Some(&remote));

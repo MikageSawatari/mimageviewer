@@ -187,7 +187,16 @@ impl App {
                 .pref_state
                 .as_mut()
                 .expect("initialized preferences draft");
-            let report = parsed.apply_to(&mut draft.settings);
+            let mut report = parsed.apply_to(&mut draft.settings);
+            if crate::hq_model_addon::mode_requires_download(
+                draft.settings.ai_feature_mode,
+                self.hq_setup.allows_high_quality(),
+            ) {
+                report.issues.push(TransferIssue {
+                    field: "AI利用範囲".into(),
+                    reason: crate::hq_model_addon::MODE_UNAVAILABLE.into(),
+                });
+            }
             draft.transfer_feedback = Some(PreferencesTransferFeedback::Imported(report));
             self.open_preferences_page(PreferencesPage::General);
         }
@@ -374,10 +383,112 @@ mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
 
+    #[test]
+    fn nomosuni_import_keeps_unavailable_slot_in_draft_and_ok_opens_download() {
+        use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+        let mut app = crate::app::setup_app_for_test();
+        let mut source = app.settings.preferences_snapshot();
+        source.upscale_select_slots[0] = Some(UpscaleSelectSlot {
+            name: "2x".into(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::LongEdge,
+                threshold: 0,
+                at_least: Some("nomosuni_2x".into()),
+                below: None,
+            },
+        });
+        let export = crate::settings_transfer::export_preferences(&source).unwrap();
+        let path = app.tmp.path().join("nomosuni-import.json");
+        crate::settings_transfer::write_preferences(&path, &export.json).unwrap();
+        let parsed = crate::settings_transfer::read_preferences(&path).unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(parsed)).unwrap();
+        app.show_settings_restore = true;
+        app.settings_restore_state.preferences_transfer =
+            Some(Box::new(PreferencesTransferState::Importing(rx)));
+        app.poll_preferences_transfer();
+        assert!(app.settings.upscale_select_slots[0].is_none());
+        assert_eq!(
+            app.pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .upscale_select_slots,
+            source.upscale_select_slots
+        );
+        app.commit_preferences_dialog(&egui::Context::default());
+        assert!(app.hq_setup.confirming_for_test());
+        assert_eq!(
+            crate::settings::Settings::load().upscale_select_slots,
+            source.upscale_select_slots
+        );
+    }
+
     fn begin_import(app: &mut App, path: PathBuf, ctx: &egui::Context) {
         app.show_settings_restore = true;
         app.start_preferences_transfer(PreferencesTransferAction::Import);
         app.preferences_transfer_path_selected(Some(path), ctx);
+    }
+
+    #[test]
+    fn hq_preferences_import_stays_draft_reports_requirement_and_uses_commit_gate() {
+        for incomplete in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let check = if incomplete {
+                crate::hq_model_addon::StartupCheck::Incomplete("injected read failure".into())
+            } else {
+                crate::hq_model_addon::StartupCheck::Missing
+            };
+            app.install_hq_startup(&check, check.startup_notice(false));
+            app.settings.ai_feature_mode = crate::settings::AiFeatureMode::Light;
+            let mut source = app.settings.preferences_snapshot();
+            source.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+            source.notification_duration = crate::settings::NotificationDuration::Long;
+            let export = crate::settings_transfer::export_preferences(&source).unwrap();
+            let path = app.tmp.path().join("hq-import.json");
+            crate::settings_transfer::write_preferences(&path, &export.json).unwrap();
+            let parsed = crate::settings_transfer::read_preferences(&path).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(parsed)).unwrap();
+            app.show_settings_restore = true;
+            app.settings_restore_state.preferences_transfer =
+                Some(Box::new(PreferencesTransferState::Importing(rx)));
+            app.poll_preferences_transfer();
+            assert_eq!(
+                app.settings.ai_feature_mode,
+                crate::settings::AiFeatureMode::Light
+            );
+            let draft = app.pref_state.as_ref().unwrap();
+            assert_eq!(
+                draft.settings.ai_feature_mode,
+                crate::settings::AiFeatureMode::HighQuality
+            );
+            let Some(PreferencesTransferFeedback::Imported(report)) = &draft.transfer_feedback
+            else {
+                panic!("import report");
+            };
+            assert_eq!(
+                report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.reason == crate::hq_model_addon::MODE_UNAVAILABLE),
+                !incomplete
+            );
+            app.commit_preferences_dialog(&egui::Context::default());
+            assert_eq!(
+                app.settings.ai_feature_mode,
+                if incomplete {
+                    crate::settings::AiFeatureMode::HighQuality
+                } else {
+                    crate::settings::AiFeatureMode::Light
+                }
+            );
+            assert_eq!(
+                app.settings.notification_duration,
+                crate::settings::NotificationDuration::Long
+            );
+            assert_eq!(app.hq_setup.confirming_for_test(), !incomplete);
+        }
     }
 
     #[test]

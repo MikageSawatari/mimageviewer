@@ -288,6 +288,9 @@ mod tests {
                     limit,
                     None,
                     snapshot,
+                    crate::ai::upscale_slots::AdmittedUpscaleSelection::builtin(
+                        auto_params().upscale_request(),
+                    ),
                 )
                 .expect("strictly fitted PDF is admitted");
                 assert!(selected.upscale.is_some());

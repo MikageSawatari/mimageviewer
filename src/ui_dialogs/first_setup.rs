@@ -27,11 +27,29 @@ impl App {
             first_setup_should_confirm(&response, enter_pressed, self.ime_input_active(ctx));
 
         if completed {
+            let selected = first_setup_ai_mode(ctx, self.settings.ai_feature_mode);
+            let download = crate::hq_model_addon::mode_requires_download(
+                selected,
+                self.hq_setup.allows_high_quality(),
+            );
+            self.settings.ai_feature_mode = if download {
+                AiFeatureMode::Light
+            } else {
+                selected
+            };
             self.settings.first_setup_completed = true;
             self.settings.save();
             self.apply_ai_feature_mode_change();
+            if download {
+                self.request_hq_model_setup(ctx);
+            }
         }
     }
+}
+
+fn first_setup_ai_mode(ctx: &egui::Context, initial: AiFeatureMode) -> AiFeatureMode {
+    ctx.data(|data| data.get_temp(egui::Id::unique("first_setup_ai_mode")))
+        .unwrap_or(initial)
 }
 
 fn first_setup_should_confirm(
@@ -65,7 +83,8 @@ pub fn draw_first_setup_dialog(
     ctx: &egui::Context,
     settings: &mut crate::settings::Settings,
 ) -> egui::ModalResponse<egui::Response> {
-    super::show_startup_modal(ctx, egui::Id::unique("first_setup_modal"), |ui| {
+    let mut selected_mode = first_setup_ai_mode(ctx, settings.ai_feature_mode);
+    let response = super::show_startup_modal(ctx, egui::Id::unique("first_setup_modal"), |ui| {
         ui.set_width(560.0_f32.min((ctx.content_rect().width() - 48.0).max(1.0)));
         ui.heading("初回設定");
         ui.add_space(8.0);
@@ -92,9 +111,9 @@ pub fn draw_first_setup_dialog(
             );
             for &mode in AiFeatureMode::all() {
                 ui.radio_value(
-                    &mut settings.ai_feature_mode,
+                    &mut selected_mode,
                     mode,
-                    format!("{} - {}", mode.label(), mode.description()),
+                    crate::hq_model_addon::mode_choice_label(mode),
                 );
             }
             ui.label(
@@ -168,13 +187,111 @@ pub fn draw_first_setup_dialog(
         ui.separator();
         ui.add_space(6.0);
         ui.button("開始")
-    })
+    });
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("first_setup_ai_mode"), selected_mode));
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn hq_first_setup_radio_is_a_draft_until_start() {
+        let mut fonts_ready = false;
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(1093.0, 900.0))
+            .build_ui_state(
+                move |ui, settings: &mut crate::settings::Settings| {
+                    if !fonts_ready {
+                        crate::ui_fonts::configure_fonts(ui.ctx());
+                        fonts_ready = true;
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    draw_first_setup_dialog(ui.ctx(), settings);
+                },
+                crate::settings::Settings::default(),
+            );
+        harness.run();
+        harness
+            .get_by_label(&crate::hq_model_addon::mode_choice_label(
+                AiFeatureMode::HighQuality,
+            ))
+            .click();
+        harness.run();
+        assert_eq!(harness.state().ai_feature_mode, AiFeatureMode::Light);
+        assert_eq!(
+            first_setup_ai_mode(&harness.ctx, AiFeatureMode::Light),
+            AiFeatureMode::HighQuality
+        );
+        assert!(!harness.state().first_setup_completed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hq_first_setup_start_saves_only_admitted_mode_and_then_opens_download() {
+        use crate::hq_model_addon::{InstalledModels, Source, StartupCheck};
+        for check in [
+            StartupCheck::Missing,
+            StartupCheck::Available(InstalledModels {
+                source: Source::Local,
+                root: "unused".into(),
+            }),
+            StartupCheck::Incomplete("injected verification failure".into()),
+        ] {
+            let available = check.allows_high_quality();
+            let initial = if matches!(check, StartupCheck::Incomplete(_)) {
+                AiFeatureMode::HighQuality
+            } else {
+                AiFeatureMode::Light
+            };
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            app.settings.first_setup_completed = false;
+            app.settings.ai_feature_mode = initial;
+            assert!(app.settings.save_checked());
+            app.install_hq_startup(&check, check.startup_notice(false));
+            let mut fonts_ready = false;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(1093.0, 900.0))
+                .build_ui_state(
+                    move |ui, app: &mut crate::app::tests::phase_c_support::AppTestEnv| {
+                        if !fonts_ready {
+                            crate::ui_fonts::configure_fonts(ui.ctx());
+                            fonts_ready = true;
+                            ui.ctx().request_repaint();
+                            return;
+                        }
+                        app.show_first_setup_dialog(ui.ctx());
+                    },
+                    app,
+                );
+            harness.run();
+            harness
+                .get_by_label(&crate::hq_model_addon::mode_choice_label(
+                    AiFeatureMode::HighQuality,
+                ))
+                .click();
+            harness.run();
+            assert_eq!(harness.state().settings.ai_feature_mode, initial);
+            harness.get_by_label("開始").click();
+            harness.run();
+            let expected = if available {
+                AiFeatureMode::HighQuality
+            } else {
+                AiFeatureMode::Light
+            };
+            assert_eq!(harness.state().settings.ai_feature_mode, expected);
+            assert!(harness.state().settings.first_setup_completed);
+            assert_eq!(harness.state().hq_setup.confirming_for_test(), !available);
+            let persisted = crate::settings_db::SettingsDb::open(harness.state().tmp.path())
+                .unwrap()
+                .load_into_settings()
+                .unwrap();
+            assert_eq!(persisted.ai_feature_mode, expected);
+        }
+    }
 
     #[test]
     fn first_setup_refits_after_viewport_shrinks() {

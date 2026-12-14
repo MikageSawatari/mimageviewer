@@ -1220,6 +1220,7 @@ fn mixed_path_favorite_direct_navigation_standardizes_input_without_rewriting_sa
                             crate::ring_shortcut::RingActionId::favorite_slot_action(1).unwrap(),
                             "mixed_favorite_regression",
                         )
+                        .navigation
                         .unwrap();
                     let crate::ui_main::AddressBarNav::WorkerFavorite(path) = nav else {
                         panic!("favorite input must produce a favorite navigation");
@@ -23184,12 +23185,14 @@ mod phase_c_folder_nav_history_tests {
                     }
                 }
                 let before = app.folder_nav_history_snapshot();
-                let nav = app.apply_ring_action(
-                    &egui::Context::default(),
-                    RingShortcutContext::Grid,
-                    action,
-                    "test-ring",
-                );
+                let nav = app
+                    .apply_ring_action(
+                        &egui::Context::default(),
+                        RingShortcutContext::Grid,
+                        action,
+                        "test-ring",
+                    )
+                    .navigation;
                 assert!(matches!(
                     (nav, expected),
                     (
@@ -23227,7 +23230,8 @@ mod phase_c_folder_nav_history_tests {
                 RingShortcutContext::Grid,
                 RingActionId::GridHistoryBack,
                 "test-ring-drive"
-            ),
+            )
+            .navigation,
             Some(crate::ui_main::AddressBarNav::HistoryBack)
         ));
         app.dispatch_main_folder_history_input(FolderHistoryDirection::Back);
@@ -23613,12 +23617,14 @@ mod phase_c_folder_nav_history_tests {
         );
         app.settings.save();
 
-        let _ = app.apply_ring_action(
-            &egui::Context::default(),
-            crate::ring_shortcut::RingShortcutContext::Grid,
-            crate::ring_shortcut::RingActionId::ClearQuickFolderSlots,
-            "test-ring",
-        );
+        let _ = app
+            .apply_ring_action(
+                &egui::Context::default(),
+                crate::ring_shortcut::RingShortcutContext::Grid,
+                crate::ring_shortcut::RingActionId::ClearQuickFolderSlots,
+                "test-ring",
+            )
+            .navigation;
 
         assert_eq!(app.active_quick_folder_slot, Some(QuickFolderSlotId::A));
         let drive_key = drive_current_key_for_path(&current).unwrap();
@@ -58597,7 +58603,7 @@ mod pipeline_cache_refactor_tests {
         // デフォルト AdjustParams は upscale_model = None / denoise_model = None
         let params = app.effective_params(idx);
         assert!(
-            params.upscale_model_kind().is_none(),
+            params.upscale_request() == crate::ai::upscale_selection::UpscaleRequest::None,
             "fixture pre-condition: upscale model is None"
         );
         assert!(
@@ -58611,6 +58617,70 @@ mod pipeline_cache_refactor_tests {
             result.is_none(),
             "両モデル None なら final_ai_key も None (= AI 推論ジョブ不要)"
         );
+    }
+
+    #[test]
+    fn upscale_request_sync_preserves_overlay_only_and_blocked_model_state() {
+        use crate::ai::ModelKind;
+        use crate::settings::AiFeatureMode;
+        let mut app = setup_app();
+        let idx = push_image(&mut app, "C:/pics/request-sync.jpg");
+        for (saved, kind, light, high_quality) in [
+            (None, None, false, false),
+            (Some("auto"), None, true, true),
+            (Some("unknown"), None, false, false),
+            (Some("select:1"), None, true, true),
+            (Some("select:6"), None, false, false),
+            (
+                Some("realesr_general_v3"),
+                Some(ModelKind::UpscaleRealEsrGeneralV3),
+                true,
+                true,
+            ),
+            (
+                Some("realesrgan_anime6b"),
+                Some(ModelKind::UpscaleRealEsrganAnime6B),
+                false,
+                true,
+            ),
+        ] {
+            for mode in [
+                AiFeatureMode::Disabled,
+                AiFeatureMode::Light,
+                AiFeatureMode::HighQuality,
+            ] {
+                app.settings.ai_feature_mode = mode;
+                let base_requested = match mode {
+                    AiFeatureMode::Disabled => false,
+                    AiFeatureMode::Light => light,
+                    AiFeatureMode::HighQuality => high_quality,
+                };
+                for overlay in [None, Some("all:2x")] {
+                    app.adjustment_page_params.insert(
+                        idx,
+                        crate::adjustment::AdjustParams {
+                            upscale_model: saved.map(str::to_owned),
+                            manga_upscale: overlay.map(str::to_owned),
+                            ..Default::default()
+                        },
+                    );
+                    app.fs_transparent_bg_mode = 2;
+                    app.sync_upscale_from_preset(idx);
+                    let enabled =
+                        base_requested || (overlay.is_some() && mode != AiFeatureMode::Disabled);
+                    assert_eq!(
+                        app.ai_upscale_enabled, enabled,
+                        "{saved:?} {mode:?} {overlay:?}"
+                    );
+                    assert_eq!(
+                        app.ai_upscale_model_override,
+                        kind.filter(|_| base_requested)
+                    );
+                    assert_eq!(app.fs_transparent_bg_mode, if enabled { 0 } else { 2 });
+                    assert_eq!(app.effective_params(idx).upscale_model.as_deref(), saved);
+                }
+            }
+        }
     }
 
     /// P9-2b: AI モデル未設定で `is_idx_final_ai_done_or_skipped` が **true** を返す。
@@ -73302,7 +73372,8 @@ mod still_window_mode_key_tests {
                 egui::pos2(180.0, 120.0),
                 false,
                 false,
-            ),
+            )
+            .outcome,
             crate::ring_shortcut::MouseFlickOutcome::None
         );
         assert_eq!(
@@ -73324,7 +73395,8 @@ mod still_window_mode_key_tests {
                 egui::pos2(180.0, 120.0),
                 false,
                 false,
-            ),
+            )
+            .outcome,
             crate::ring_shortcut::MouseFlickOutcome::None
         );
         assert_eq!(
@@ -73347,7 +73419,8 @@ mod still_window_mode_key_tests {
                 egui::pos2(180.0, 120.0),
                 false,
                 false,
-            ),
+            )
+            .outcome,
             crate::ring_shortcut::MouseFlickOutcome::None
         );
         assert_eq!(
@@ -73369,7 +73442,8 @@ mod still_window_mode_key_tests {
                 egui::pos2(180.0, 120.0),
                 false,
                 false,
-            ),
+            )
+            .outcome,
             crate::ring_shortcut::MouseFlickOutcome::None
         );
         assert_eq!(
@@ -86434,7 +86508,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-        });
+        })
+        .0;
 
         assert_eq!(app.fullscreen_idx, None);
         app.with_active_viewer_context(|active| {
@@ -86473,18 +86548,20 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.image_metas = vec![None];
         app.visible_indices = vec![0];
 
-        let outcome = app.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
-            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
-            history_trigger: crate::app::HistoryTrigger::UserChosen,
-            resume_slideshow: false,
-            target: DeferredFsTarget::Required(crate::snapshot::SnapshotTarget::PdfPage {
-                pdf_path: pdf,
-                page_num: 9,
-            }),
-            position: (true).into(),
-            from_explicit_open: true,
-            preserve_after_password_prompt: true,
-        });
+        let outcome = app
+            .open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+                history_trigger: crate::app::HistoryTrigger::UserChosen,
+                resume_slideshow: false,
+                target: DeferredFsTarget::Required(crate::snapshot::SnapshotTarget::PdfPage {
+                    pdf_path: pdf,
+                    page_num: 9,
+                }),
+                position: (true).into(),
+                from_explicit_open: true,
+                preserve_after_password_prompt: true,
+            })
+            .0;
 
         assert_eq!(outcome, DeferredFsOpenOutcome::RequiredTargetMissing);
         assert_eq!(
@@ -87092,7 +87169,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let _ = app.with_active_viewer_context(|mounted| {
             let deferred = mounted.fs_nav_after_pdf_enumerate.take().unwrap();
-            mounted.open_deferred_fullscreen_after_enumerate(deferred);
+            mounted.open_deferred_fullscreen_after_enumerate(deferred).0;
         });
 
         assert_eq!(app.current_folder, Some(PathBuf::from(r"C:\books")));
@@ -99222,6 +99299,7 @@ mod rating_view_navigation_tests {
                     action,
                     "test-ring",
                 )
+                .navigation
                 .is_none()
             );
             assert_eq!(app.current_folder.as_ref(), Some(&original_folder));
@@ -103238,7 +103316,7 @@ mod smart_folder_transition_tests {
         else {
             panic!("the offer must own the same main viewer adoption");
         };
-        assert_eq!(request.navigation.viewer_adoption, origin);
+        assert_eq!(request.navigation.viewer_adoption(), origin);
         assert!(app.fs_nav_after_pdf_enumerate.is_none());
         assert_eq!(app.active_detached_window_id(), Some(old_window));
         assert_eq!(app.locate_window_context(old_window).unwrap().0, old);
@@ -108899,7 +108977,8 @@ fn fullscreen_info_action_toggles_mode_for_button_key_and_gamepad_path() {
         crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
         crate::ring_shortcut::RingActionId::ImageToggleMetadata,
         "test",
-    );
+    )
+    .navigation;
     assert_eq!(
         app.settings.fullscreen_side_panel_mode,
         crate::settings::FsSidePanelMode::Hover
@@ -108917,7 +108996,8 @@ fn main_window_close_ring_action_remains_grid_scoped() {
         crate::ring_shortcut::RingShortcutContext::Grid,
         crate::ring_shortcut::RingActionId::CloseMainWindow,
         "test",
-    );
+    )
+    .navigation;
     let output = ctx.end_pass();
     assert!(
         output
@@ -108949,7 +109029,8 @@ fn quit_ring_action_uses_root_close_in_every_context() {
             context,
             crate::ring_shortcut::RingActionId::QuitApplication,
             "test",
-        );
+        )
+        .navigation;
         let output = ctx.end_pass();
         assert!(
             output
@@ -108995,7 +109076,8 @@ fn grid_scroll_ring_actions_queue_layout_intent_without_changing_selection() {
         crate::ring_shortcut::RingShortcutContext::Grid,
         crate::ring_shortcut::RingActionId::GridScrollTop,
         "test",
-    );
+    )
+    .navigation;
     assert_eq!(app.grid_scroll.pending_edge(), Some(GridScrollIntent::Top));
     assert_eq!(app.grid_scroll.offset(), 240.0);
     assert!(!app.grid_scroll.reveal_requested());
@@ -109013,7 +109095,8 @@ fn grid_scroll_ring_actions_queue_layout_intent_without_changing_selection() {
         crate::ring_shortcut::RingShortcutContext::Grid,
         crate::ring_shortcut::RingActionId::GridScrollBottom,
         "test",
-    );
+    )
+    .navigation;
     assert_eq!(
         app.grid_scroll.pending_edge(),
         Some(GridScrollIntent::Bottom)
@@ -109050,7 +109133,8 @@ fn grid_edge_move_ring_actions_follow_visible_order_and_keep_checks() {
             crate::ring_shortcut::RingShortcutContext::Grid,
             crate::ring_shortcut::RingActionId::GridMoveFirst,
             "test",
-        );
+        )
+        .navigation;
         assert_eq!(app.selected, order.first().copied());
         assert!(app.grid_scroll.reveal_requested());
         assert_eq!(app.checked, checked_before);
@@ -109061,7 +109145,8 @@ fn grid_edge_move_ring_actions_follow_visible_order_and_keep_checks() {
             crate::ring_shortcut::RingShortcutContext::Grid,
             crate::ring_shortcut::RingActionId::GridMoveLast,
             "test",
-        );
+        )
+        .navigation;
         assert_eq!(app.selected, order.last().copied());
         assert!(app.grid_scroll.reveal_requested());
         assert_eq!(app.checked, checked_before);
@@ -110086,7 +110171,7 @@ fn video_audio_toggle_normal_video_egui_requests_enter() {
     });
     let _ = app.keyboard_owner_for_pass(&ctx);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(
@@ -110128,7 +110213,7 @@ fn video_adjust_slot_egui_loads_saved_slot_when_video_is_visible() {
     });
     let _ = app.keyboard_owner_for_pass(&ctx);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.settings.video_adjustments, saved);
@@ -110190,7 +110275,7 @@ fn video_adjust_slot_egui_does_not_load_when_presenter_is_hidden() {
     let before = app.settings.video_adjustments.clone();
     begin_video_adjust_slot_egui_pass(&mut app, &ctx, egui::Key::Num1);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.settings.video_adjustments, before);
@@ -110210,7 +110295,7 @@ fn video_adjust_slot_egui_loads_when_audio_mode_vst_makes_video_visible() {
     });
     begin_video_adjust_slot_egui_pass(&mut app, &ctx, egui::Key::Num1);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.settings.video_adjustments, saved);
@@ -110225,7 +110310,7 @@ fn video_adjust_slot_egui_empty_slot_keeps_current_adjustments() {
     let before = app.settings.video_adjustments.clone();
     begin_video_adjust_slot_egui_pass(&mut app, &ctx, egui::Key::Num2);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.settings.video_adjustments, before);
@@ -110242,7 +110327,7 @@ fn video_adjust_slot_egui_modal_guard_leaves_key_unconsumed() {
     let before = app.settings.video_adjustments.clone();
     begin_video_adjust_slot_egui_pass(&mut app, &ctx, egui::Key::Num1);
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     assert!(ctx.input(|input| {
         input.events.iter().any(|event| {
             matches!(
@@ -110397,7 +110482,7 @@ fn video_audio_toggle_repeat_egui_does_not_request_transition() {
         })
     }));
 
-    app.handle_video_input(&ctx, idx, None);
+    let _ = app.handle_video_input(&ctx, idx, None);
     ctx.end_pass().drop_without_applying_deltas();
 
     assert_eq!(app.video_audio_mode, None);
@@ -118680,12 +118765,14 @@ mod section1732_folder_selection_tests {
             };
             assert_eq!(app.checked, expected, "{view}: Ctrl+A");
             app.checked.clear();
-            let _ = app.apply_ring_action(
-                &egui::Context::default(),
-                RingShortcutContext::Grid,
-                RingActionId::GridSelectAll,
-                "section1732-test",
-            );
+            let _ = app
+                .apply_ring_action(
+                    &egui::Context::default(),
+                    RingShortcutContext::Grid,
+                    RingActionId::GridSelectAll,
+                    "section1732-test",
+                )
+                .navigation;
             assert_eq!(app.checked, expected, "{view}: gamepad select all");
         }
     }
@@ -118917,12 +119004,14 @@ mod section1732_folder_selection_tests {
         app.with_window_context_for_test(id, |detached| {
             assert!(!detached.grid_folders_checkable());
             assert!(!detached.grid_item_can_be_checked(1));
-            let _ = detached.apply_ring_action(
-                &egui::Context::default(),
-                RingShortcutContext::Grid,
-                RingActionId::GridSelectAll,
-                "section1732-context-test",
-            );
+            let _ = detached
+                .apply_ring_action(
+                    &egui::Context::default(),
+                    RingShortcutContext::Grid,
+                    RingActionId::GridSelectAll,
+                    "section1732-context-test",
+                )
+                .navigation;
             assert!(!detached.checked.contains(&1));
         });
         assert_eq!(app.items, expected_items);
@@ -119047,6 +119136,7 @@ mod ring_saved_group_fullscreen_tests {
                 RingActionId::OpenBook1,
                 "ring-saved-group-test",
             )
+            .navigation
             .is_none()
         );
     }
@@ -119096,6 +119186,7 @@ mod ring_saved_group_fullscreen_tests {
                 RingActionId::OpenBook1,
                 "ring-saved-group-test",
             )
+            .navigation
             .is_none()
         );
 
@@ -119205,6 +119296,7 @@ mod ring_saved_group_fullscreen_tests {
                     action,
                     "ring-saved-group-test",
                 )
+                .navigation
                 .is_none()
             );
 
@@ -119245,6 +119337,7 @@ mod ring_saved_group_fullscreen_tests {
                 RingActionId::OpenCollection1,
                 "ring-saved-group-test",
             )
+            .navigation
             .is_none()
         );
 

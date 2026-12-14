@@ -945,6 +945,9 @@ impl App {
         let now = std::time::Instant::now();
         let sort_surface =
             self.physical_duration_sort_surface(&path, None, Some(&adoption.navigation));
+        let auto_fullscreen = self.pending_auto_fs_open;
+        let display_policy =
+            crate::app::external_open::ViewerOpenDisplayPolicy::preferences(&self.settings);
         let prepared = self.prepare_scanned_folder_listing_with_cache_keys(
             path.clone(),
             scan,
@@ -958,6 +961,8 @@ impl App {
             StartupListIntent::ExplicitList,
             use_full_path_cache_keys_for_folder(&path),
             sort_surface,
+            auto_fullscreen,
+            display_policy,
         );
         let token = match self.prepare_visible_install(&path, &prepared.items, None) {
             Ok(token) => token,

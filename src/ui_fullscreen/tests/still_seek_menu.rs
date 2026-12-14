@@ -209,6 +209,8 @@ fn menu_key_frame(key: egui::Key) -> (FsKeyAction, bool) {
         egui::Id::unique(FULLSCREEN_STILL_SEEK_STRIP_BUTTON_ID).with("popup"),
     );
     let mut action = FsKeyAction {
+        #[cfg(windows)]
+        detached_close_owner: None,
         script_slot: None,
         page_transition: Default::default(),
         close: false,

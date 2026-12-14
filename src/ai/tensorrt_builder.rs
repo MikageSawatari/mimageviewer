@@ -31,12 +31,11 @@ use super::ModelKind;
 pub const TRT_BUILD_ARG: &str = "--tensorrt-build";
 
 pub(crate) fn supports_model(kind: ModelKind) -> bool {
+    if let Some(model) = super::model_catalog::builtin(kind) {
+        return model.trt_worker;
+    }
     // MangaJaNai must be rejected before model resolution or runtime creation.
-    !kind.is_mangajanai()
-        && !matches!(
-            kind,
-            ModelKind::UpscaleRealEsrGeneralV3 | ModelKind::DepthDa3MonoLarge
-        )
+    matches!(kind, ModelKind::InpaintMiGan | ModelKind::SubjectMatte)
 }
 
 /// `--tensorrt-build <model_kind>` で起動された子プロセスのエントリ。
@@ -79,10 +78,10 @@ fn run_worker_with_args(args: Vec<String>) -> ! {
     // モデルパスの取得
     super::model_manager::ensure_models_extracted();
     let mm = super::model_manager::ModelManager::new();
-    let model_path = match mm.model_path(kind) {
-        Some(p) => p,
-        None => {
-            eprintln!("model file not found for {kind:?}");
+    let model_path = match mm.require_model_path(kind) {
+        Ok(p) => p,
+        Err(message) => {
+            eprintln!("{message}");
             crate::exit_startup(1);
         }
     };
@@ -170,8 +169,11 @@ pub(super) fn warmup_with_lease<L, E>(
 /// - `UpscaleRealEsrGeneralV3`: TRT tile = 512 (`upscale.rs::model_tile_size`)
 /// - その他アップスケール: TRT tile = 256
 fn warmup_input_shape(kind: ModelKind) -> (usize, usize, usize, usize) {
+    if let Some(model) = super::model_catalog::builtin(kind) {
+        let tile = model.tile_size(super::AiBackend::TensorRt) as usize;
+        return (1, 3, tile, tile);
+    }
     match kind {
-        ModelKind::DenoiseRealplksr => (1, 3, 256, 256),
         ModelKind::InpaintMiGan => (1, 4, 512, 512),
         // SubjectMatte (BiRefNet) は model_uses_trt_worker=false なので TRT engine は作らないが、
         // match の網羅性のため shape を残す (= BiRefNet 入力 1024²)。
@@ -193,16 +195,55 @@ fn warmup_input_shape(kind: ModelKind) -> (usize, usize, usize, usize) {
         | ModelKind::UpscaleMangaJaNai4x1600p
         | ModelKind::UpscaleMangaJaNai4x1920p
         | ModelKind::UpscaleMangaJaNai4x2048p => unreachable!("MangaJaNai has no TRT pack warmup"),
-        ModelKind::UpscaleRealEsrGeneralV3 => (1, 3, 512, 512),
-        ModelKind::UpscaleRealEsrganX4Plus
-        | ModelKind::UpscaleRealEsrganAnime6B
-        | ModelKind::UpscaleRealCugan4x
-        | ModelKind::UpscaleNmkdSiax4x => (1, 3, 256, 256),
+        _ => unreachable!("builtin pipeline models are covered by the catalog"),
     }
 }
 
 #[cfg(test)]
 mod exit_tests {
+    #[test]
+    fn warmup_shapes_preserve_builtin_tensor_contracts() {
+        use super::ModelKind;
+        for (kind, tile) in [
+            (ModelKind::UpscaleRealEsrganX4Plus, 256),
+            (ModelKind::UpscaleRealEsrganAnime6B, 256),
+            (ModelKind::UpscaleRealCugan4x, 256),
+            (ModelKind::UpscaleNmkdSiax4x, 256),
+            (ModelKind::UpscaleRealEsrGeneralV3, 512),
+            (ModelKind::DenoiseRealplksr, 256),
+        ] {
+            assert_eq!(super::warmup_input_shape(kind), (1, 3, tile, tile));
+        }
+        assert_eq!(
+            super::warmup_input_shape(ModelKind::InpaintMiGan),
+            (1, 4, 512, 512)
+        );
+        assert_eq!(
+            super::warmup_input_shape(ModelKind::SubjectMatte),
+            (1, 3, 1024, 1024)
+        );
+    }
+
+    #[test]
+    fn builder_support_preserves_released_model_set() {
+        use super::ModelKind::*;
+        for (kind, supported) in [
+            (UpscaleRealEsrganX4Plus, true),
+            (UpscaleRealEsrganAnime6B, true),
+            (UpscaleRealCugan4x, true),
+            (UpscaleNmkdSiax4x, true),
+            (UpscaleRealEsrGeneralV3, false),
+            (DenoiseRealplksr, true),
+            (InpaintMiGan, true),
+            (SubjectMatte, true),
+            (DepthDa3MonoLarge, false),
+            (UpscaleMangaJaNai2x1200p, false),
+            (UpscaleMangaJaNai4x2048p, false),
+        ] {
+            assert_eq!(super::supports_model(kind), supported);
+        }
+    }
+
     #[test]
     fn builder_usage_invalid_and_skip_exit_preserve_startup_tail() {
         for (mode, code) in [("usage", 1), ("invalid", 1), ("skip", 0), ("mangajanai", 0)] {

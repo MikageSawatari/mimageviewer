@@ -124,6 +124,7 @@ pub(crate) fn sha256_file_for_kind(
 /// A completed partial is verified before any request, avoiding Range 416.
 pub(crate) fn download_for_kind(
     kind: AddonKind,
+    root: &Path,
     url: &str,
     partial: &Path,
     bytes: u64,
@@ -133,6 +134,7 @@ pub(crate) fn download_for_kind(
 ) -> Result<(), String> {
     download_with_backoffs_for_kind(
         kind,
+        root,
         url,
         partial,
         bytes,
@@ -145,6 +147,7 @@ pub(crate) fn download_for_kind(
 
 fn download_with_backoffs_for_kind(
     kind: AddonKind,
+    root: &Path,
     url: &str,
     partial: &Path,
     bytes: u64,
@@ -157,7 +160,7 @@ fn download_with_backoffs_for_kind(
     if bytes == 0 {
         return Err(format!("{label} download size must be positive"));
     }
-    super::addon::reject_links_for_kind(kind, partial)?;
+    super::addon::reject_links_for_kind(kind, root, partial)?;
     let existing = match fs::metadata(partial) {
         Ok(metadata) if metadata.is_file() => metadata.len(),
         Ok(_) => return Err(format!("{label} partial is not a regular file")),
@@ -175,7 +178,7 @@ fn download_with_backoffs_for_kind(
     }
     let agent = agent();
     retry_for_kind(kind, cancel, backoffs, || {
-        super::addon::reject_links_for_kind(kind, partial).map_err(AttemptError::Stop)?;
+        super::addon::reject_links_for_kind(kind, root, partial).map_err(AttemptError::Stop)?;
         let start = match fs::metadata(partial) {
             Ok(metadata) => metadata.len(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
@@ -274,6 +277,7 @@ pub(crate) fn download(
 ) -> Result<(), String> {
     download_for_kind(
         AddonKind::Vlm,
+        partial.parent().unwrap(),
         url,
         partial,
         bytes,
@@ -295,6 +299,7 @@ fn download_with_backoffs(
 ) -> Result<(), String> {
     download_with_backoffs_for_kind(
         AddonKind::Vlm,
+        partial.parent().unwrap(),
         url,
         partial,
         bytes,
@@ -321,13 +326,31 @@ pub(crate) mod tests {
             (AddonKind::Asr, "ASR"),
         ] {
             assert_eq!(
-                download_for_kind(kind, "unused", dir.path(), 0, "unused", &cancel, |_| {})
-                    .unwrap_err(),
+                download_for_kind(
+                    kind,
+                    dir.path(),
+                    "unused",
+                    dir.path(),
+                    0,
+                    "unused",
+                    &cancel,
+                    |_| {}
+                )
+                .unwrap_err(),
                 format!("{label} download size must be positive")
             );
             assert_eq!(
-                download_for_kind(kind, "unused", dir.path(), 1, "unused", &cancel, |_| {})
-                    .unwrap_err(),
+                download_for_kind(
+                    kind,
+                    dir.path(),
+                    "unused",
+                    dir.path(),
+                    1,
+                    "unused",
+                    &cancel,
+                    |_| {}
+                )
+                .unwrap_err(),
                 format!("{label} partial is not a regular file")
             );
             let source = "underlying VLM error at C:/VLM-user/model.onnx";

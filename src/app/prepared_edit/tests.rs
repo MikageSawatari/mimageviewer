@@ -2028,12 +2028,12 @@ fn mangajanai_live_retained_and_both_prepared_after_ai_inputs_keep_result_info()
             ..Default::default()
         },
         AiResultInfo {
-            upscale_model: Some(crate::ai::ModelKind::UpscaleMangaJaNai2x1500p),
+            upscale_model: Some(crate::ai::ModelKind::UpscaleMangaJaNai2x1500p.into()),
             manga_unavailable: None,
             ..Default::default()
         },
         AiResultInfo {
-            upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
+            upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3.into()),
             manga_unavailable: Some(MangaUnavailable::NotInstalled),
             ..Default::default()
         },
@@ -2095,7 +2095,7 @@ fn mangajanai_preparing_one_context_does_not_change_sibling_prepared_result() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
     let sibling_info = AiResultInfo {
-        upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
+        upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3.into()),
         manga_unavailable: Some(MangaUnavailable::RemovalPending),
         ..Default::default()
     };

@@ -57,7 +57,7 @@ impl App {
         job_id: u64,
         key: FinalAiKey,
         source: [usize; 2],
-        upscale_model: Option<ModelKind>,
+        upscale_model: Option<crate::ai::model_catalog::UpscaleModelRef>,
         denoise_model: Option<ModelKind>,
     ) -> JobMetadata {
         let current = key.edit_key.items_generation == self.items_generation
@@ -108,7 +108,7 @@ impl App {
                     self.effective_denoise_request(params),
                 );
                 if entry.is_none()
-                    && self.effective_upscale_request(params).is_some()
+                    && self.upscale_candidate(params)
                     && metadata.upscale_model.is_none()
                 {
                     metadata.upscale_model = Some(DiagnosticModel::Unknown);
@@ -181,7 +181,7 @@ mod tests {
                 7,
                 key,
                 [2, 3],
-                Some(ModelKind::UpscaleRealEsrGeneralV3),
+                Some(ModelKind::UpscaleRealEsrGeneralV3.into()),
                 None,
             ),
             cancel.clone(),
@@ -239,6 +239,9 @@ mod tests {
             source: Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE)),
             adjust_before_ai: None,
             selection: crate::ai::upscale_selection::FinalAiSelection {
+                upscale: crate::ai::upscale_slots::AdmittedUpscaleSelection::builtin(
+                    crate::ai::upscale_selection::UpscaleRequest::None,
+                ),
                 params: Default::default(),
                 mode: app.settings.ai_feature_mode,
                 upscale_limit: app.settings.ai_upscale_limit(),
@@ -310,7 +313,7 @@ mod tests {
             9,
             ai_key,
             source,
-            Some(ModelKind::UpscaleRealEsrGeneralV3),
+            Some(ModelKind::UpscaleRealEsrGeneralV3.into()),
             None,
         );
         app.final_ai_cache.insert(

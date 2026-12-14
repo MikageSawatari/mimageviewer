@@ -21,11 +21,8 @@ use crate::test_gpu_group;
 fn get_test_image() -> image::DynamicImage {
     if let Ok(path) = std::env::var("TEST_IMAGE_PATH") {
         let p = PathBuf::from(&path);
-        if p.exists() {
-            println!("Using test image: {}", p.display());
-            return image::open(&p).expect("Failed to open test image");
-        }
-        println!("TEST_IMAGE_PATH not found: {}, using generated image", path);
+        assert!(p.is_file(), "TEST_IMAGE_PATH not found: {}", p.display());
+        return image::open(&p).expect("Failed to open test image");
     }
 
     // 100x75 のグラデーション画像を生成
@@ -44,23 +41,24 @@ fn get_test_image() -> image::DynamicImage {
 
 /// モデルファイルのディレクトリを探す。
 fn find_models_dir() -> PathBuf {
-    // カレントディレクトリの models/ を探す
-    let cwd_models = std::env::current_dir().unwrap().join("models");
-    if cwd_models.exists() {
-        return cwd_models;
-    }
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/models");
+    assert!(directory.is_dir(), "Development model originals missing: {}", directory.display());
+    directory
+}
 
-    // %APPDATA%/mimageviewer/models/ を探す
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let appdata_models = PathBuf::from(appdata).join("mimageviewer").join("models");
-        if appdata_models.exists() {
-            return appdata_models;
-        }
-    }
-
-    panic!(
-        "models/ directory not found. Place ONNX models in ./models/ or %APPDATA%/mimageviewer/models/"
-    );
+/// Explicit developer original, never a profile lookup or a missing-model skip.
+#[test]
+fn test_nomosuni_2x_real_model_dimensions() {
+    test_gpu_group::assert_gpu_test_group();
+    let path = find_models_dir().join("2xNomosUni_esrgan_multijpg_fp32_opset17.onnx");
+    assert!(path.is_file(), "Required development model missing: {}", path.display());
+    let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let prepared = PreparedModel::prepare(&runtime,
+        mimageviewer::ai::ModelKind::UpscaleNomosUni2x, path, &cancel).unwrap();
+    let input = get_test_image().resize_exact(70, 65, image::imageops::FilterType::Triangle);
+    let output = mimageviewer::ai::upscale::upscale(&runtime, prepared, &input, &cancel).unwrap();
+    assert_eq!(output.size, [140, 130]);
 }
 
 /// ONNX Runtime + DirectML で各モデルをロードし、タイル1枚で推論できるか確認。
@@ -99,10 +97,7 @@ fn test_runtime_and_model_loading() {
 
     for (kind, filename) in &models {
         let path = models_dir.join(filename);
-        if !path.exists() {
-            println!("SKIP: {} not found", filename);
-            continue;
-        }
+        assert!(path.is_file(), "Required development model missing: {}", path.display());
         print!("Loading {:?} ({})... ", kind, filename);
         match runtime.acquire_model(*kind, &path) {
             Ok(_lease) => println!("OK"),
@@ -169,10 +164,7 @@ fn test_upscale_all_models() {
 
     for (kind, filename, expected_scale) in &upscale_models {
         let path = models_dir.join(filename);
-        if !path.exists() {
-            println!("SKIP: {} not found", filename);
-            continue;
-        }
+        assert!(path.is_file(), "Required development model missing: {}", path.display());
 
         println!("\n--- Testing {:?} ({}) ---", kind, filename);
         let prepared = PreparedModel::prepare(&runtime, *kind, path, &cancel)
@@ -215,41 +207,15 @@ fn test_upscale_full_size() {
     // フルサイズのまま（64x64にリサイズしない）
     println!("Full-size test image: {}x{}", img.width(), img.height());
 
-    if img.width() <= 64 && img.height() <= 64 {
-        println!(
-            "SKIP: Image too small for multi-tile test. Set TEST_IMAGE_PATH to a larger image."
-        );
-        return;
-    }
+    assert!(img.width() > 64 || img.height() > 64, "Image too small for the full-size test");
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
 
-    // anime_6b で試す（最も軽量な 4x モデル）
-    let model_path = models_dir.join("realesrgan_x4plus_anime_6b.onnx");
-    if !model_path.exists() {
-        println!("SKIP: anime_6b model not found");
-        return;
-    }
-
-    // Real-CUGAN でテスト（漫画向け）。なければ anime_6b にフォールバック。
-    let (kind, model_path) = {
-        let cugan_path = models_dir.join("realcugan_4x_conservative.onnx");
-        if cugan_path.exists() {
-            (mimageviewer::ai::ModelKind::UpscaleRealCugan4x, cugan_path)
-        } else {
-            let anime_path = models_dir.join("realesrgan_x4plus_anime_6b.onnx");
-            if !anime_path.exists() {
-                println!("SKIP: no suitable model found");
-                return;
-            }
-            (
-                mimageviewer::ai::ModelKind::UpscaleRealEsrganAnime6B,
-                anime_path,
-            )
-        }
-    };
+    let kind = mimageviewer::ai::ModelKind::UpscaleRealCugan4x;
+    let model_path = models_dir.join("realcugan_4x_conservative.onnx");
+    assert!(model_path.is_file(), "Required development model missing: {}", model_path.display());
     let prepared = PreparedModel::prepare(&runtime, kind, model_path, &cancel).unwrap();
 
     let t0 = std::time::Instant::now();

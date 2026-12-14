@@ -2004,11 +2004,44 @@ pending 中は追加ホイール入力を捨て、queue も delta 累積もし�
 
 ### 3.2.1 final AI パイプライン (upscale/denoise) の単一ワーカー + 優先度キュー
 
+§1.1073 段3 (実装済み・検証待ち): `UpscaleSelectionOwner` の公開は、取得状態・枠・持ち込み登録表の
+部分更新を合成する。起動後の worker が `models/user-upscale/registry.json` の読み込みと掃除を行い、
+持ち込み部分を Preparing から Ready へ進める。同梱・取得モデルだけの要求は待たせない。
+持ち込みを直接/枠から指す要求は Preparing 中に no-op や失敗を確定せず、鍵を作らず待つ。
+UI は完了の通知と不変 snapshot だけを扱い、worker の終了待ち・join・同期ファイル照合をしない。
+管理は一度に一件のモーダルで組み合わせを減らし、コピー・hash・protobuf 走査・CPU 検査推論・
+登録表の保存を worker に置く。追加・名前の変更・削除は環境設定の下書きと分離して、その操作で確定する。
+
+読めない/壊れた登録表は原本とファイルを保持し、持ち込みの変更を止め一回通知する。
+削除済み/孤児の物理削除は登録表全体の検証を通った起動だけで行う。削除を確定した起動ではファイルを消さず、
+旧 snapshot を持つ先読み・書き出し・Remote の処理を継続できる。新規受付では正常な no-op とする。
+削除は既存の全 context AI 派生キャッシュの失効と世代判定に乗せ、旧要求の遅い完了は採らない。
+追加・名前/メモの変更ではキャッシュを破棄しない。セッションの `UpscaleModelRef` 鍵は本体の通常拡大の
+lease/LRU に入り、持ち込みを TRT IPC や外部検出器の FIFO へ混ぜない。
+登録検査と推論に隔離やメモリ/実行時間の上限は無く、出力の一辺2048の検査は互換性だけの境界。
+設計は [§6.5.1](upscale-model-registry-plan.md)、未実施の Rust/スナップショットと runner の引き継ぎは
+[段3実装記録](user-upscale-model-stage3-implementation.md) を参照。
+
+§1.1073 段2: `UpscaleSelectionOwner` は App/process 共通で、context bundle へ移さない。
+登録表・5枠・利用可否をまとめた一つの `Arc<UpscaleSelectionSnapshot>` を公開する。
+`SelectSlot` の表示と先読みは Preparing 中に enqueue/key 確定をせず、暫定合成を完成扱いにしない。
+公開時の repaint で既存受付へ入り直す。同梱だけの要求はこの準備を待たない。
+本・書き出し・実体化・Remote の worker は `Condvar` の cancel 可能な待ちで Ready を取り、
+鍵と選択材料を同じ写しから作る。実体化は材料を Ready へ固定して fingerprint と runner を共有する。
+表示も enqueue する写しから hash を作り直して要求鍵との一致を確かめる。
+Remote の完了時は受付時の期待 digest と現在の写しの digest を照合する。
+PDF は画素とは別に native / 元のポイントからの300dpi相当の選択寸法を持つ。
+段2の本番は設定のメモリ値から直ちに Ready。Preparing と取消はテストで強制する。
+コンパイル・自動テスト・snapshot比較は設計担当の runner で未実施。
+
 §1.950: 具体モデルの決定後、`PreparedModel { kind, path, route }` をモデルごとに作る。
+§1.1073 段1では登録表から倍率・バックエンド別タイル・入出力精度もこの値に固定する。
+TRT workerは既存の固定モデルのIPCを維持し、同じ登録表からworker側の準備時に契約を確定して出力を検査する。
+既存の計測用タイル指定は親の契約と入力形の両方に反映し、workerにも値で渡す。持ち込みはこのIPCへ送らない。
 TRT の初回起動中は AI 要求のスレッドだけが owner の Condvar で待ち、50ms ごとに取り消しを確認する。
 取り消しを接続・失敗より優先し、起動自体は止めない。待ちは既存の ModelLoad 段階に含め、
 各要求の待機終了時に時間・結果・理由を通常ログと `ai/trt_route_wait` に一度記録する。
-TRT 経路では本体の GPU セッションも倍率検出の推論も作らない。倍率は ModelKind の固定表を使い、
+TRT 経路では本体の GPU セッションも倍率検出の推論も作らない。倍率は登録表から準備時に固定した値を使い、
 T51 のときだけ要求が保持するパスから本体のセッションを遅れて読み込む。動画の lease はフレーム単位。
 保持結果と Remote のキャッシュのヒットは、モデル準備へ入る前に返す境界を維持する。
 Remote native AI cache の検索用 generation は待機前の read-only snapshot、保存用 generation は

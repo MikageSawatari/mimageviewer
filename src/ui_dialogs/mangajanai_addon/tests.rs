@@ -921,6 +921,89 @@ fn mangajanai_actual_result_notes_and_toast_follow_completed_result() {
 }
 
 #[test]
+fn upscale_slot_annotations_do_not_warn_for_normal_noops() {
+    use crate::ai::upscale_slots::UnselectedReason;
+    let mut app = app();
+    let ctx = egui::Context::default();
+    for reason in [
+        UnselectedReason::NoUpscale,
+        UnselectedReason::EmptySlot,
+        UnselectedReason::ModeRestricted,
+        UnselectedReason::ModelUnavailable,
+    ] {
+        let info = AiResultInfo {
+            selection_slot: Some(1),
+            upscale_unselected: Some(reason),
+            ..Default::default()
+        };
+        let note = info.note().expect("normal no-op keeps its page annotation");
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(|ui| crate::ui_mangajanai::draw_result(ui, info));
+        harness.run();
+        assert!(harness.query_by_label(&note).is_some());
+        let state = crate::app::DisplayedFinalAiState::Applied {
+            width: 10,
+            height: 20,
+            stages: crate::app::FinalAiStages {
+                info,
+                denoise: false,
+                upscale: false,
+            },
+        };
+        app.fs_feedback_toast = None;
+        app.notify_displayed_manga_note(&ctx, 0, state);
+        assert!(app.fs_feedback_toast.is_none(), "{reason:?}");
+        assert!(info.toast_note().is_none());
+
+        // An unavailable Manga overlay still has its existing warning, even
+        // when the base selection also completes without upscaling.
+        let combined = AiResultInfo {
+            manga_unavailable: Some(crate::ai::upscale_selection::MangaUnavailable::NotInstalled),
+            ..info
+        };
+        assert_eq!(
+            combined.toast_note().as_deref(),
+            Some("MangaJaNai が使えないため、拡大していません")
+        );
+    }
+}
+
+#[test]
+fn upscale_slot_missing_download_and_script_failure_warn_once_per_displayed_result() {
+    use crate::ai::upscale_slots::UnselectedReason;
+    let mut app = app();
+    let ctx = egui::Context::default();
+    for reason in [
+        UnselectedReason::NotDownloaded,
+        UnselectedReason::ScriptFailed,
+    ] {
+        let info = AiResultInfo {
+            selection_slot: Some(1),
+            upscale_unselected: Some(reason),
+            ..Default::default()
+        };
+        let state = crate::app::DisplayedFinalAiState::Applied {
+            width: 10,
+            height: 20,
+            stages: crate::app::FinalAiStages {
+                info,
+                denoise: false,
+                upscale: false,
+            },
+        };
+        app.notify_displayed_manga_note(&ctx, 0, state);
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            info.note().as_deref()
+        );
+        app.fs_feedback_toast = None;
+        app.notify_displayed_manga_note(&ctx, 0, state);
+        assert!(app.fs_feedback_toast.is_none());
+    }
+}
+
+#[test]
 fn mangajanai_readd_uses_existing_pack_confirmation_without_fetching_index() {
     let mut app = app();
     let ctx = egui::Context::default();

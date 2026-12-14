@@ -65,7 +65,7 @@ AI アップスケールや消しゴムなどの AI 処理はすべて PC の GP
 - **大量の写真を素早く確認したい** — RAW・HEIC にも対応。フォルダを開くだけでサムネイル一覧
 - **AI 生成画像のプロンプトを確認しながら閲覧したい** — PNG や JPEG に埋め込まれた生成メタデータを自動表示
 - **ZIP にまとめた漫画や同人誌をそのまま読みたい** — 展開不要で ZIP 内をブラウズ。見開き表示・右→左読み・縦/横連結読みに対応
-- **AI アップスケールで綺麗な画像で見たい** — 通常のモデルを内蔵。任意で追加する MangaJaNai は、モノクロのページだけ、またはすべてのページに使用できます
+- **AI アップスケールで綺麗な画像で見たい** — 高速汎用と漫画用を内蔵し、高画質用は初回に取得します。任意で追加する MangaJaNai は、モノクロのページだけ、またはすべてのページに使用できます
 - **スキャンの汚れを補修したい** — 消しゴム（MI-GAN）と、スポイト色・周囲テクスチャ・クローンを使うマスク付き修復レイヤーに対応。元ファイルは書き換えません
 - **PI / MAG / PIC などレトロ画像を閲覧したい** — Susie 画像プラグイン（.spi、32bit）対応。PC-98 / X68000 時代の画像を AI アップスケールと組み合わせて高画質で鑑賞
 
@@ -77,6 +77,7 @@ AI アップスケールや消しゴムなどの AI 処理はすべて PC の GP
 - 見開き表示（左→右 / 右→左、表紙単独表示対応）と縦/横連結読み表示
 - 画像分析モード（カラーピッカー、ヒストグラム、色差強調、グレースケール等）
 - AI アップスケール（Real-ESRGAN / Real-CUGAN / NMKD-Siax、DirectML）— 透過 PNG のアルファ保持
+- 高画質モードの拡大・ノイズ除去モデルは利用者が選んで追加取得。取得済みのモデルはデータフォルダの `addons\hq-models\` に保存します。手元に同じモデルがそろっていれば取得せずに使えます。[オフラインの PC への移し方](https://mikage.to/mimageviewer/manual/faq.html#offline-ai-models)
 - AI JPEG ノイズ除去
 - AI 画像修復（消しゴムツール、MI-GAN）— 非破壊マスク保存、タイル処理
 - マスク付き修復／塗りレイヤー — 単色・輝度保持着色・周囲からのテクスチャ修復・固定オフセットクローン
@@ -161,6 +162,8 @@ eframe / egui は Emil Ernerfeldt および contributors により
 RAR 展開には RARLAB UnRAR source code を利用します。UnRAR のライセンス全文は [UNRAR-LICENSE.txt](UNRAR-LICENSE.txt) を参照してください。
 
 任意で追加できる白黒漫画モデル MangaJaNai（作者: the-database）は無変更で再配布します。作者の現在のライセンスは [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/legalcode.ja)、モデル公開時は [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja) です。利用の条件は本文をご確認ください。両本文と NOTICE はモデルと一緒に取得します。
+
+写真を 2 倍に拡大する追加モデル [2xNomosUni_esrgan_multijpg](https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg)（作者: Philip Hofmann / Phhofm）は [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) です。作者が配布した ONNX を変換・変更せずに使用します。高画質の追加モデルとまとめて取得できます。
 
 3D 写真の追加モデルは Depth Anything 3（DA3 Mono-Large、Apache-2.0）の派生物です。
 重みと内部計算を fp16 化し、入力を 1 枚・504 × 504 px に固定しています（再学習なし）。

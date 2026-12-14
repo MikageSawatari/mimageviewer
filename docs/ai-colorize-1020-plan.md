@@ -1446,3 +1446,43 @@ headless 回帰を追加した。cargo・製品 exe・commit/branch 操作は未
 - D9 に従う表示だけの変更。推論・設定・取得手順・永続データ・detached の経路は変えない。
   表示済みの印やトーストを持つ案を避け、毎フレーム表示値から導出するため、追加の状態や組み合わせを作らない。
 - 公開文書の目安は表示などの分を含め専用メモリ約 10 GB とし、モデルの計測の増加量約 7.7 GB は区別して記載する。
+
+### 段 B: 推論中の GPU メモリ不足の検出・通知 (2026-12-13、8 GB の実機では未確認)
+
+- 段 A の注記と独立した `ai::gpu_pressure::PressureMonitor` を追加。表示だけを足し、推論・タイル・モデル解放・先読み・設定・永続データを変えない。
+  対象は Sana の各グラフ (準備時の試運転を含む) とアップスケール／ノイズ除去の本体内の `session.run` だけ。
+  テンソル作成・前処理・出力抽出は guard に含めない。見張りは DirectML の推論だけが対象で、CPU と TensorRT (別プロセス・in-process の両方)、タグ付け・検出・消しゴム・深度などは対象外。
+  `active_backend().effective` はセッション自身の EP と一致しない。DirectML の登録・作成失敗後の CPU fallback と、in-process TensorRT runtime の MangaJaNai (DirectML) が製品にもあるため、テストだけの変更では直さない。
+  `ModelSession` が作成成功時の `SessionExecutionProviders` を保持し、同じ session ロックの下で `with_typed_session_and_providers` が推論へ渡す。
+  監視に必要な分類は DirectML 登録あり／なしの 2 つだけとし、個々のノードの配置は判定しない。DML の成功した Selected／Default は DirectMl、CPU fallback・強制 CPU・TensorRT/CUDA の作成経路 (CPU fallback を含む) は WithoutDirectMl。
+  キャッシュ再利用は session と同じ分類を保持し、プロセス共通の表示値・直近の登録値は判定に使わない。テスト用取得口・差し込み口も分類を必須引数とし、呼び出し側が CPU EP は WithoutDirectMl、DirectML 登録済みは DirectMl を明示する (既定値なし、独立レビュー P3 対応)。guard を作るのは分類が DirectMl のときだけ。
+  T51 がローカルへ落ちた直後も、実際に取得した session の分類を読む。Sana の通常／profiled 作成はいずれも `create_without_cpu_fallback` を通り、Selected／Default の DirectML 以外へ落ちる経路は無いため `run_gpu_graph!` は変更しない (補助的な CPU ノードの使用は従来どおり許す)。
+- 推論の RAII guard の作成／Drop が同じ Mutex の件数を増減し、生存の印もその Mutex で保護する。
+  0→1 で生存していない場合だけ 1 本起動。正常終了・エラー・取消・panic のいずれでも Drop で戻す。
+  件数 1 以上では 1 秒ごと、0 では最後の Drop から 3 秒を Condvar で待ち、再開がなければ判定を外して自分で終わる。UI の join は無い。
+  猶予中の再開は同じ開始標本を保持し、終了後の次の worker は開始標本を取り直す。
+- 標本は DirectML の既存 `SELECTED_ADAPTER` の LUID と専用メモリを使う追加の読み口から取得し、LUID 指定の DXGI 問い合わせを行う。
+  既存の先頭 GPU の問い合わせは変更しない。factory／adapter は標本ごとに解放し、UI から問い合わせない。PDH は使わない。
+  表示値が Ready／Integrated の場合は判定しない。Checking／Unknown は判定してよい。
+- LOCAL CurrentUsage が Budget の 95% 以上、または NON_LOCAL CurrentUsage が開始時より 1 GiB 以上増えた標本が 2 回続けば入る。
+  条件不成立が 2 回続けば外す。問い合わせ失敗の標本は判定と連続回数を変えず、その監視は起動中再試行しない。
+  LUID 不明・DXGI 失敗・起動失敗は各監視の失敗時に 1 回だけログへ残し、回復処理を足さない。
+  監視スレッド自身の panic は spawn の closure で捕捉し、生存の印を Disabled、判定を false にしてログを 1 回残す。通知・再試行はしない。
+  guard の作成／Drop・監視・Condvar の待ちは Mutex の毒化を無視し、監視の失敗を推論側の panic にしない。
+  通常／perf の入退出ログに LOCAL CurrentUsage・Budget、NON_LOCAL CurrentUsage、開始時 NON_LOCAL、専用メモリを MiB で残す。
+  猶予終了で外す際はログ用に最後の標本を 1 回取り、失敗後は直近の成功値で終了を記録する。標本ごとのログは無い。
+  95%／1 GiB／2 標本は近接と共有メモリ増加の目安であり、8 GB の実機記録は無い。ログを根拠に調整する。
+- サムネイル列と重なるため左下の行は採らず、窓を問わない既存のトーストだけにした (統括の条件 3、独立レビュー P2 対応)。
+  シーク表示時の退避量が固定 58 pt で、サムネイル列の範囲を含まないことを初回の確認で見落としていた。
+  枠の既存の重なりは別項目で扱い、今回は直さない。AI 状態の描画・既存テストは段 B 前へ戻し、any_busy・フェード・detached の述語や viewport 経路は変更しない。
+- 起動中 1 回のトーストはプロセス共通の非永続 AtomicBool で制御し、ROOT update の通知箇所から既存 `show_feedback_warning` へ渡す。
+  文言は「GPU メモリが足りず、AI 処理が遅くなっています」だけにする。トーストは 18 pt で折り返さずに描くため、助言を足すと狭い窓で左端が切れる (独立レビュー P2 対応)。対処の助言はマニュアルに書く。
+  完了時の再描画だけでは推論中に通知できないため、ROOT update で既存 egui Context を OnceLock へ 1 回渡し、入退出時に ROOT の再描画を要求する。
+  UI はトーストの判定だけで atomic を読み、既存の通知配送が表示先を選ぶ。別窓専用の状態・分岐は作らない。
+- テストは偽標本・短い間隔／猶予、終了後に送る通知の上限付き受信で、3 guard の重なり／終了／再起動、エラー／取消／panic、猶予中の開始値維持、DXGI 失敗の再試行無しを検査する。
+  純関数は境界・連続性・共有増加・猶予・Integrated・無効標本を検査。トーストの判定と印はテスト内だけで差し替える。
+  独立レビュー P3 対応で、偽標本の panic (Mutex 毒化あり／なし) 後の Disabled・判定解除・guard 作成／Drop・再起動抑止と、再描画 callback の panic 後の判定解除・再試行なしのテストを追加。
+  既存の catch_unwind テストと同様にプロセス共通の panic hook は変更しない。製品の hook は `run()` の起動経路で登録され、lib テスト自体の初期化では登録されないことをコードで確認した。
+  P2／P3 修正後の cargo build/test・製品起動・commit は未実行。型検査とテスト実行は設計担当へ引き継ぐ。
+  統括が報告した lib 全件 (test-script) で CPU EP の推論テスト 8 件が GPU 監視を起動した問題に対し、CPU の実セッションを使う pipeline で監視起動 0、T51 の CPU fallback 後も起動 0、成功した DML／CPU 作成経路の分類、CPU／TensorRT／DirectML の監視起動数を検査する回帰を追加。監視の差し替えは thread_local の偽標本・起動数で行い、DXGI を呼ばない。テストの GPU group は変更しない。
+  検証: 既存の `model_lease_tests` 12 件と T51 (落ちた 8 件を含む 13 件) と新規 3 件の計 16 件 と、段 B の関連 110 件が成功 (2026-12-14、run-heavy の nextest、test-script)。

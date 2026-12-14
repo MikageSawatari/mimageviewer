@@ -18,6 +18,8 @@
 //! are snake_case. A name that does not exist stops the run rather than being dropped, because
 //! `Settings` ignores unknown fields when it loads - it has to, so that older profiles still open -
 //! and a silently ignored typo would leave the scenario running in a configuration nobody chose.
+//! The GUI startup caller also rejects high_quality without admitted HQ models,
+//! before starting services or saving the overlay (§1.1051).
 //!
 //! Two things keep this away from real profiles. It is behind the `test-script` feature, so it is
 //! not in a shipping binary at all; and it refuses to run without an explicit `--data-dir`, so even

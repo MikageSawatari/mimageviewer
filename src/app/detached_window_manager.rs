@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use super::ActionSurface;
 #[cfg(windows)]
 use super::DetachedRightDragViewerIdentity;
+use super::external_open::MainReturn;
 #[cfg(windows)]
 use crate::ring_shortcut::RightDragCommand;
 
@@ -33,6 +34,8 @@ pub(crate) struct DetachedSessionLease {
 pub(crate) enum DetachedWindowPurpose {
     #[default]
     Normal,
+    /// Shared external-view purpose for both --view and browser integration.
+    /// Placement is a request creation value, not a different window purpose.
     BrowserView,
 }
 
@@ -242,6 +245,7 @@ pub(crate) enum DetachedInitialOpenTerminal {
 pub(crate) struct DetachedWindowRuntime {
     pub(crate) window_id: u64,
     purpose: DetachedWindowPurpose,
+    main_return: MainReturn,
     pub(crate) state: DetachedWindowState,
     native_host: DetachedNativeHost,
     pub(crate) host_incarnation: u64,
@@ -272,10 +276,20 @@ impl DetachedWindowRuntime {
         self.purpose
     }
 
-    fn new(window_id: u64, linked: bool, purpose: DetachedWindowPurpose) -> Self {
+    pub(crate) fn main_return(&self) -> MainReturn {
+        self.main_return
+    }
+
+    fn new(
+        window_id: u64,
+        linked: bool,
+        purpose: DetachedWindowPurpose,
+        main_return: MainReturn,
+    ) -> Self {
         Self {
             window_id,
             purpose,
+            main_return,
             state: DetachedWindowState::Opening,
             native_host: DetachedNativeHost::Absent,
             host_incarnation: 0,
@@ -324,6 +338,13 @@ pub(super) struct RuntimeTransition {
     pub(super) linked: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DetachedWindowCreationConflict {
+    pub(crate) window_id: u64,
+    pub(crate) existing: (DetachedWindowPurpose, MainReturn),
+    pub(crate) requested: (DetachedWindowPurpose, MainReturn),
+}
+
 impl DetachedWindowManager {
     pub(super) fn deliver_initial_open_terminal(
         &mut self,
@@ -364,7 +385,12 @@ impl DetachedWindowManager {
 
     fn entry_mut(&mut self, window_id: u64, default_linked: bool) -> &mut DetachedWindowRuntime {
         self.runtimes.entry(window_id).or_insert_with(|| {
-            DetachedWindowRuntime::new(window_id, default_linked, DetachedWindowPurpose::Normal)
+            DetachedWindowRuntime::new(
+                window_id,
+                default_linked,
+                DetachedWindowPurpose::Normal,
+                MainReturn::Keep,
+            )
         })
     }
 
@@ -374,10 +400,43 @@ impl DetachedWindowManager {
         window_id: u64,
         linked: bool,
         purpose: DetachedWindowPurpose,
-    ) {
-        self.runtimes
-            .entry(window_id)
-            .or_insert_with(|| DetachedWindowRuntime::new(window_id, linked, purpose));
+        main_return: MainReturn,
+    ) -> Result<(), DetachedWindowCreationConflict> {
+        use std::collections::hash_map::Entry;
+        match self.runtimes.entry(window_id) {
+            Entry::Occupied(entry) => {
+                let runtime = entry.get();
+                if (runtime.purpose, runtime.main_return) != (purpose, main_return) {
+                    return Err(DetachedWindowCreationConflict {
+                        window_id,
+                        existing: (runtime.purpose, runtime.main_return),
+                        requested: (purpose, main_return),
+                    });
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(DetachedWindowRuntime::new(
+                    window_id,
+                    linked,
+                    purpose,
+                    main_return,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Adoption moves the sole return responsibility; the window's purpose stays fixed.
+    pub(super) fn relinquish_main_return(&mut self) -> Option<MainReturn> {
+        let mut inherited = None;
+        for runtime in self.runtimes.values_mut() {
+            if runtime.main_return != MainReturn::Keep {
+                debug_assert!(inherited.is_none(), "multiple external return owners");
+                inherited = Some(runtime.main_return);
+                runtime.main_return = MainReturn::Keep;
+            }
+        }
+        inherited
     }
 
     pub(super) fn runtime(&self, window_id: u64) -> Option<&DetachedWindowRuntime> {

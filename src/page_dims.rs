@@ -75,6 +75,7 @@ pub struct PageDimsCache {
     generation: u64,
     dims: HashMap<usize, PagePixelDimensions>,
     layout_dims: HashMap<usize, (u32, u32)>,
+    pdf_selection_dims: HashMap<usize, [u32; 2]>,
 }
 
 impl PageDimsCache {
@@ -86,6 +87,7 @@ impl PageDimsCache {
         if self.generation != generation {
             self.dims.clear();
             self.layout_dims.clear();
+            self.pdf_selection_dims.clear();
             self.generation = generation;
         }
         if !matches!(self.dims.get(&idx), Some(PagePixelDimensions::Canonical(_)))
@@ -126,6 +128,7 @@ impl PageDimsCache {
         if self.generation != generation {
             self.dims.clear();
             self.layout_dims.clear();
+            self.pdf_selection_dims.clear();
             self.generation = generation;
         }
         self.layout_dims.insert(idx, dims);
@@ -138,10 +141,27 @@ impl PageDimsCache {
             .flatten()
     }
 
+    /// Exact point-derived (vector) or native (raster) selection size. Never
+    /// reconstruct from the quantized catalog layout or a display raster.
+    pub fn record_pdf_selection(&mut self, generation: u64, idx: usize, dims: [u32; 2]) {
+        if self.generation != generation {
+            self.clear();
+            self.generation = generation;
+        }
+        self.pdf_selection_dims.insert(idx, dims);
+    }
+
+    pub fn get_pdf_selection(&self, generation: u64, idx: usize) -> Option<[u32; 2]> {
+        (self.generation == generation)
+            .then(|| self.pdf_selection_dims.get(&idx).copied())
+            .flatten()
+    }
+
     /// 現在保持している寸法をすべて破棄する。
     pub fn clear(&mut self) {
         self.dims.clear();
         self.layout_dims.clear();
+        self.pdf_selection_dims.clear();
     }
 }
 

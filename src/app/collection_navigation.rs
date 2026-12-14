@@ -3315,6 +3315,10 @@ impl App {
                                         target,
                                     },
                                 ));
+                            self.foreground_main_context_dialog(
+                                super::MainContextDialog::Document,
+                                ctx,
+                            );
                         }
                         Ok(Err(error))
                             if matches!(
@@ -4174,6 +4178,8 @@ impl App {
         {
             return None;
         }
+        let display_policy =
+            super::external_open::ViewerOpenDisplayPolicy::preferences(&self.settings);
         let listing = self.prepare_physical_listing(
             target.source_path.clone(),
             payload,
@@ -4185,6 +4191,7 @@ impl App {
             TopLevelGridSurface::Collection(CollectionGridIdentity {
                 collection_id: request.origin.collection_id,
             }),
+            display_policy,
         )?;
         let token = match self.prepare_visible_install(
             listing.source_path(),
@@ -4398,6 +4405,7 @@ impl App {
                         target: ready.target,
                     },
                 ));
+            self.foreground_main_context_dialog(super::MainContextDialog::Document, ctx);
             ctx.request_repaint();
             return;
         }
@@ -4575,49 +4583,32 @@ impl App {
                     super::MainListRequestStage::Continuation,
                     super::DirectoryScanRoute::MainWorker,
                 );
-            match action {
-                CollectionNavigationAction::OuterFullscreen {
-                    resume_slideshow, ..
-                } => match outcome {
+            match &action {
+                CollectionNavigationAction::OuterFullscreen { .. }
+                | CollectionNavigationAction::Slideshow { .. } => match outcome {
                     FolderOpenOutcome::Loaded => {
                         let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
                             ctx,
                             restore_video_tile,
-                            resume_slideshow,
+                            action.resume_slideshow(),
                             history_trigger,
                             super::ViewerOpenAdoption::ContextContinuation,
                         );
                     }
                     FolderOpenOutcome::Classifying | FolderOpenOutcome::ConversionDialogOpened => {
-                        let _ = self.attach_archive_convert_deferred_fullscreen(
+                        let attached = self.attach_archive_convert_deferred_fullscreen(
                             restore_video_tile,
-                            resume_slideshow,
+                            action.resume_slideshow(),
                             history_trigger,
                         );
+                        // Confirmation owns no deferred reopen. Use the same terminal
+                        // release as Ignored / Refused.
+                        if !attached {
+                            self.release_fs_nav_lock();
+                        }
                     }
                     FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_) => {
-                        self.release_fs_nav_lock()
-                    }
-                },
-                CollectionNavigationAction::Slideshow { .. } => match outcome {
-                    FolderOpenOutcome::Loaded => {
-                        let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
-                            ctx,
-                            restore_video_tile,
-                            true,
-                            history_trigger,
-                            super::ViewerOpenAdoption::ContextContinuation,
-                        );
-                    }
-                    FolderOpenOutcome::Classifying | FolderOpenOutcome::ConversionDialogOpened => {
-                        let _ = self.attach_archive_convert_deferred_fullscreen(
-                            restore_video_tile,
-                            true,
-                            history_trigger,
-                        );
-                    }
-                    FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_) => {
-                        self.release_fs_nav_lock()
+                        self.release_fs_nav_lock();
                     }
                 },
                 CollectionNavigationAction::OuterGrid { .. } => {}
@@ -4856,6 +4847,9 @@ impl App {
                     }
                     _ => unreachable!("only accepted PDF loads transfer a reopen"),
                 }
+            }
+            if matches!(outcome, FolderOpenOutcome::ConversionDialogOpened) {
+                self.foreground_new_epub_conversion_error(ctx);
             }
             self.finish_collection_fullscreen_navigation(
                 ctx,
@@ -5672,7 +5666,8 @@ mod tests {
             crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
             crate::ring_shortcut::RingActionId::ImageSlideshow,
             "test",
-        );
+        )
+        .navigation;
         assert!(!app.slideshow_playing);
         assert!(app.slideshow_anchor_idx.is_none());
         assert!(
@@ -11531,5 +11526,276 @@ mod tests {
         assert_eq!(eof.tail(), CollectionNavigationTail::Loop);
         assert!(eof.is_media_eof());
         assert_eq!(eof.history_trigger(), HistoryTrigger::AutoAdvance);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1463_collection_pdf_navigation_and_validation_reentry_foreground_once() {
+        use crate::app::external_open::MainReturn;
+        use crate::app::external_view_dialog::test_effects::Scope;
+        for main_state in [MainReturn::Tray, MainReturn::Minimize, MainReturn::Keep] {
+            for dedicated in [false, true] {
+                let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+                let temp = tempfile::tempdir().unwrap();
+                let path = temp.path().join("collection-password.pdf");
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+                let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+                app.active_quick_folder_slot = None;
+                let created = recv(
+                    client
+                        .create_collection("password transition".into())
+                        .unwrap(),
+                );
+                let snapshot = recv(
+                    client
+                        .add_batch(
+                            created.collection_id(),
+                            created.revision(),
+                            vec![
+                                crate::collection_store::CollectionRegistration::from_trusted_path(
+                                    &path,
+                                    CollectionResolvedKind::Pdf,
+                                )
+                                .unwrap(),
+                            ],
+                        )
+                        .unwrap(),
+                )
+                .snapshot;
+                let prepared = prepare_snapshot(&snapshot);
+                app.top_level_grid_view.begin(
+                    TopLevelGridSurface::Collection(CollectionGridIdentity {
+                        collection_id: prepared.collection_id,
+                    }),
+                    None,
+                );
+                app.apply_collection_grid_prepared(Arc::clone(&prepared), None);
+                let prepared = app
+                    .top_level_grid_view
+                    .collection_session()
+                    .and_then(CollectionGridSession::prepared)
+                    .unwrap()
+                    .clone();
+                app.selected = Some(0);
+                app.fullscreen_idx = Some(0);
+                app.viewer_presentation = if dedicated {
+                    crate::app::ViewerPresentation::Fullscreen
+                } else {
+                    crate::app::ViewerPresentation::MainWindow
+                };
+                app.window_visible = main_state != MainReturn::Tray;
+                let request = CollectionNavigationRequest {
+                    origin: app.collection_outer_navigation_origin(Some(0)).unwrap(),
+                    action: CollectionNavigationAction::OuterFullscreen {
+                        fs_idx: 0,
+                        forward: true,
+                        resume_slideshow: false,
+                        native_toast: false,
+                        queued_steps: 0,
+                    },
+                    root_thumbnail_sources: None,
+                    perf_started_at: None,
+                    lease: navigation_test_lease(),
+                    book_owner: Some(
+                        crate::pdf_loader::LeasedEpubPath::try_new(path.clone()).unwrap(),
+                    ),
+                    navigation: None,
+                };
+                let target = prepared_target(&prepared.entries[0], CollectionResolvedKind::Pdf);
+                let ready = CollectionNavigationPreflightReady {
+                    target,
+                    owner: crate::pdf_loader::LeasedEpubPath::try_new(path).unwrap(),
+                    payload: CollectionNavigationPreflightPayload::PdfPasswordRequired,
+                    rejected: Vec::new(),
+                };
+                let ctx = egui::Context::default();
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .minimized = Some(main_state == MainReturn::Minimize);
+                let effects = Scope::new();
+                let mut seed = Some((request, prepared, ready));
+                ctx.run_pass(raw.clone(), |ctx| {
+                    if let Some((request, prepared, ready)) = seed.take() {
+                        app.commit_collection_navigation(
+                            ctx,
+                            request,
+                            client.subscribe().unwrap(),
+                            prepared,
+                            ready,
+                        );
+                    }
+                })
+                .drop_without_applying_deltas();
+                let expected = usize::from(main_state != MainReturn::Keep);
+                let events = effects.take();
+                assert_eq!(events.len(), expected, "initial {main_state:?}/{dedicated}");
+                assert!(app.pdf_password_request.is_some());
+                ctx.run_pass(raw.clone(), |ctx| app.poll_collection_navigation(ctx))
+                    .drop_without_applying_deltas();
+                assert!(effects.take().is_empty());
+                assert!(app.retry_pdf_password_dialog_request("wrong".into(), false));
+                pool.take()
+                    .fail(crate::pdf_loader::PdfReadError::PasswordRequired);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while app.pdf_password_request.is_none() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "collection validation did not return to password wait"
+                    );
+                    ctx.run_pass(raw.clone(), |ctx| app.poll_collection_navigation(ctx))
+                        .drop_without_applying_deltas();
+                    std::thread::yield_now();
+                }
+                assert_eq!(
+                    effects.take().len(),
+                    expected,
+                    "validation {main_state:?}/{dedicated}"
+                );
+                assert_eq!(app.fullscreen_idx, Some(0));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1463_collection_history_child_pdf_password_uses_the_shared_waiting_destination() {
+        use crate::app::external_open::MainReturn;
+        use crate::app::external_view_dialog::test_effects::Scope;
+        use crate::app::top_level_grid_view::CollectionGridRestore;
+        use crate::app::{
+            CollectionHistoryPhase, CollectionHistoryTransition, HistoryNavigationTransition,
+            MainHistoryOperation, MainListSourceProof,
+        };
+        for main_state in [MainReturn::Tray, MainReturn::Minimize, MainReturn::Keep] {
+            for dedicated in [false, true] {
+                let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+                let temp = tempfile::tempdir().unwrap();
+                let path = temp.path().join("history-password.pdf");
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+                app.active_quick_folder_slot = None;
+                let created = recv(client.create_collection("history password".into()).unwrap());
+                let snapshot = recv(
+                    client
+                        .add_batch(
+                            created.collection_id(),
+                            created.revision(),
+                            vec![
+                                crate::collection_store::CollectionRegistration::from_trusted_path(
+                                    &path,
+                                    CollectionResolvedKind::Pdf,
+                                )
+                                .unwrap(),
+                            ],
+                        )
+                        .unwrap(),
+                )
+                .snapshot;
+                let ctx = egui::Context::default();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !app.collection_catalog_contains(snapshot.collection_id()) {
+                    assert!(Instant::now() < deadline);
+                    app.poll_collection_ui(&ctx);
+                    std::thread::yield_now();
+                }
+                let root = CollectionGridRestore {
+                    identity: CollectionGridIdentity {
+                        collection_id: snapshot.collection_id(),
+                    },
+                    revision_at_open: snapshot.revision(),
+                    viewport_anchor: None,
+                    return_to: None,
+                };
+                let mut preparation = app.start_collection_history_prepare(root.clone()).unwrap();
+                let install = loop {
+                    assert!(Instant::now() < deadline);
+                    match app.poll_collection_history_prepare(&mut preparation) {
+                        crate::app::collection_grid::CollectionHistoryPreparePoll::Ready(
+                            install,
+                        ) => break install,
+                        crate::app::collection_grid::CollectionHistoryPreparePoll::Pending => {
+                            std::thread::yield_now()
+                        }
+                        crate::app::collection_grid::CollectionHistoryPreparePoll::Failed(
+                            error,
+                        ) => panic!("{error}"),
+                    }
+                };
+                if dedicated {
+                    app.items = vec![crate::grid_item::GridItem::Image(
+                        temp.path().join("source.png"),
+                    )];
+                    app.fullscreen_idx = Some(0);
+                    app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+                    app.fs_viewport_shown = true;
+                }
+                let navigation = app.capture_main_list_navigation(
+                    MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation),
+                    MainListSourceProof::Row,
+                );
+                app.top_level_grid_view
+                    .set_history_navigation_transition(Some(
+                        HistoryNavigationTransition::Collection(CollectionHistoryTransition {
+                            request_id: 1463011,
+                            target: crate::app::FolderNavHistoryTarget::Collection(root.clone()),
+                            target_owner: None,
+                            classified_kind: Some(crate::app::OpenPathKind::File),
+                            navigation,
+                            return_to: None,
+                            phase: CollectionHistoryPhase::ChildPreflighting {
+                                prepared: install,
+                                target: crate::app::collection_grid::CollectionHistoryChildTarget {
+                                    root,
+                                    root_source_path: path.clone(),
+                                    visible_path: path,
+                                    kind: CollectionResolvedKind::Pdf,
+                                },
+                                preflight: PhysicalHistoryPreflight::ready_for_test(
+                                    PhysicalHistoryPreflightPayload::PdfPasswordRequired,
+                                ),
+                                pdf_password_submission: None,
+                            },
+                        }),
+                    ));
+                app.window_visible = main_state != MainReturn::Tray;
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .minimized = Some(main_state == MainReturn::Minimize);
+                let effects = Scope::new();
+                ctx.run_pass(raw.clone(), |ctx| {
+                    app.poll_history_navigation_transition_for_test(ctx)
+                })
+                .drop_without_applying_deltas();
+                let destination = app
+                    .main_context_dialog_viewport(crate::app::MainContextDialog::Document)
+                    .unwrap();
+                let expected = if main_state == MainReturn::Keep {
+                    Vec::new()
+                } else {
+                    vec![(main_state, destination)]
+                };
+                assert_eq!(effects.take(), expected);
+                assert!(app.pdf_password_request.is_some());
+                assert!(matches!(
+                    app.top_level_grid_view.history_navigation_transition(),
+                    Some(HistoryNavigationTransition::Collection(
+                        CollectionHistoryTransition {
+                            phase: CollectionHistoryPhase::ChildPdfPassword { .. },
+                            ..
+                        }
+                    ))
+                ));
+                ctx.run_pass(raw, |ctx| {
+                    app.poll_history_navigation_transition_for_test(ctx)
+                })
+                .drop_without_applying_deltas();
+                assert!(effects.take().is_empty());
+            }
+        }
     }
 }

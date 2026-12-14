@@ -1682,16 +1682,10 @@ impl TrtWorkerLease {
 
 /// Canonical list of models shipped in the TensorRT engine pack and routed to the worker.
 /// Distribution tooling derives its required engine directories from this list.
-pub const TRT_WORKER_MODEL_KINDS: [ModelKind; 5] = [
-    ModelKind::UpscaleRealEsrganX4Plus,
-    ModelKind::UpscaleRealEsrganAnime6B,
-    ModelKind::UpscaleRealCugan4x,
-    ModelKind::UpscaleNmkdSiax4x,
-    ModelKind::DenoiseRealplksr,
-];
+pub const TRT_WORKER_MODEL_KINDS: [ModelKind; 5] = super::model_catalog::TRT_WORKER_MODELS;
 
 pub fn model_uses_trt_worker(kind: ModelKind) -> bool {
-    TRT_WORKER_MODEL_KINDS.contains(&kind)
+    super::model_catalog::builtin(kind).is_some_and(|entry| entry.trt_worker)
 }
 
 #[cfg(test)]

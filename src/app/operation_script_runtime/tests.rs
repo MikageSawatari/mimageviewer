@@ -259,7 +259,10 @@ fn video_c_close_completes_native_and_returns_music_close_to_existing_finisher()
         } else {
             assert!(matches!(
                 result,
-                ScriptRunResult::NativeVideo { rejected: false }
+                ScriptRunResult::NativeVideo {
+                    rejected: false,
+                    detached_close_owner: None,
+                }
             ));
         }
         assert!(app.fullscreen_idx.is_none());
@@ -307,7 +310,10 @@ fn video_native_target_change_after_rating_stops_remaining_operations() {
     );
     assert!(matches!(
         result,
-        ScriptRunResult::NativeVideo { rejected: false }
+        ScriptRunResult::NativeVideo {
+            rejected: false,
+            detached_close_owner: None,
+        }
     ));
     assert_ne!(
         app.operation_script_target(ScriptInputSurface::Viewer),
@@ -1060,11 +1066,14 @@ fn snapshot_945_container_linked_detached_reads_only_the_mounted_context() {
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
     app.set_detached_window_binding_for_test(Some(945_001));
-    app.detached_window_manager.create_with_purpose(
-        945_001,
-        true,
-        crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
-    );
+    app.detached_window_manager
+        .create_with_purpose(
+            945_001,
+            true,
+            crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
+            crate::app::external_open::MainReturn::Keep,
+        )
+        .unwrap();
     app.begin_active_detached_session(945_001, crate::app::DetachedSource::Image);
     app.mark_active_detached_viewport_rendered(&egui::Context::default());
     app.poll_container_rating(&ctx);
@@ -1847,4 +1856,163 @@ fn mounted_other_context_is_rejected_without_mutating_main_or_parked_targets() {
         main_target
     );
     assert_eq!(app.settings.grid_cols, 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn section1463_native_script_action_preserves_close_owner_and_rejects_without_teardown() {
+    use crate::app::detached_window_manager::DetachedWindowPurpose;
+    use crate::app::external_open::MainReturn;
+    use crate::app::{DetachedSource, ViewerCloseCause};
+    const WINDOW: u64 = 1_463_970;
+    for rejected in [false, true] {
+        let mut app = video_app("[]", false);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.detached_window_manager
+            .create_with_purpose(
+                WINDOW,
+                true,
+                DetachedWindowPurpose::BrowserView,
+                MainReturn::Tray,
+            )
+            .unwrap();
+        app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Video);
+        app.video_presentation_transition
+            .reset_stable(ViewerPresentation::DetachedWindow);
+        let expected = app
+            .projected_detached_close_owner(ViewerCloseCause::User)
+            .unwrap();
+        if rejected {
+            app.fs_context_menu_idx = Some(0);
+        }
+        let result = app.execute_operation_script_action(
+            &egui::Context::default(),
+            ScriptInputSurface::Viewer,
+            KeyAction::VideoCloseFullscreen,
+            true,
+        );
+        assert!(
+            matches!(&result, ScriptRunResult::NativeVideo { rejected: actual, .. } if *actual == rejected)
+        );
+        assert_eq!(
+            result.detached_close_owner(),
+            (!rejected).then_some(expected)
+        );
+        assert_eq!(result.needs_postprocessing(), !rejected);
+        assert_eq!(app.fullscreen_idx, rejected.then_some(0));
+        assert_eq!(
+            app.detached_window_manager.runtime(WINDOW).is_some(),
+            rejected
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn section1463_native_deferred_script_close_rejects_followup_and_emits_owner_once() {
+    use crate::app::detached_window_manager::DetachedWindowPurpose;
+    use crate::app::external_open::MainReturn;
+    use crate::app::{DetachedSource, ViewerCloseCause};
+    let mut app = video_app("[]", false);
+    const WINDOW: u64 = 1_463_971;
+    app.viewer_presentation = ViewerPresentation::DetachedWindow;
+    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.detached_window_manager
+        .create_with_purpose(
+            WINDOW,
+            true,
+            DetachedWindowPurpose::BrowserView,
+            MainReturn::Tray,
+        )
+        .unwrap();
+    app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Video);
+    app.video_presentation_transition
+        .reset_stable(ViewerPresentation::DetachedWindow);
+    let expected = app
+        .projected_detached_close_owner(ViewerCloseCause::User)
+        .unwrap();
+    app.video_presentation_transition.request_transition(
+        ViewerPresentation::MainWindow,
+        false,
+        false,
+        0,
+        None,
+        None,
+    );
+    let ctx = egui::Context::default();
+    let result = app.execute_operation_script_action(
+        &ctx,
+        ScriptInputSurface::Viewer,
+        KeyAction::VideoCloseFullscreen,
+        true,
+    );
+    assert!(!result.rejected());
+    assert!(
+        result.detached_close_owner().is_none(),
+        "the terminal effect still owns close"
+    );
+    assert!(
+        app.video_presentation_transition
+            .has_pending_terminal_close()
+    );
+    assert_eq!(app.fullscreen_idx, Some(0));
+    let later = app.execute_operation_script_action(
+        &ctx,
+        ScriptInputSurface::Viewer,
+        KeyAction::VideoMute,
+        true,
+    );
+    assert!(later.rejected());
+    assert!(later.detached_close_owner().is_none());
+    assert!(!video_player(&app, 0).is_muted());
+    let completed = app.execute_video_presentation_transition_effects_owned(&ctx);
+    assert_eq!(completed.detached_close_owner, Some(expected));
+    assert!(app.fullscreen_idx.is_none());
+    assert!(
+        app.execute_video_presentation_transition_effects_owned(&ctx)
+            .detached_close_owner
+            .is_none()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn section1463_script_validation_requires_close_as_the_final_operation() {
+    use crate::operation_script::ValidationError;
+    for (body, expected) in [
+        (
+            r#"["VideoCloseFullscreen","VideoMute"]"#,
+            ValidationError::NavigationNotLast { index: 0 },
+        ),
+        (
+            r#"["VideoCloseFullscreen","VideoNextFile"]"#,
+            ValidationError::MultipleNavigation,
+        ),
+    ] {
+        let mut app = video_app(body, false);
+        let snapshot = app.collect_operation_script_snapshot(ScriptInputSurface::Viewer);
+        let OperationScriptState::Ready(script) = &app.operation_script.state else {
+            unreachable!();
+        };
+        let output = script.evaluate_slot(1, &snapshot).unwrap();
+        assert_eq!(
+            validate_output(
+                output,
+                ValidationContext {
+                    context: ScriptContext::FsVideo,
+                    invocation: ValidationInvocation::Input,
+                    navigation_already_accepted: false,
+                }
+            )
+            .unwrap_err(),
+            expected,
+            "close cannot have a later operation: {body}"
+        );
+        assert!(
+            !app.video_presentation_transition
+                .has_pending_terminal_close()
+        );
+        assert_eq!(app.fullscreen_idx, Some(0));
+    }
 }

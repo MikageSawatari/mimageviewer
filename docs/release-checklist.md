@@ -4,6 +4,11 @@
 
 ## Distribution
 
+§1.1051: 高画質専用の x4plus・Anime 6B・NMKD-Siax・DeJPG は本体・installer・portable に含めず、
+追加取得へ移す。vendor 原本は開発用に残す。旧 `models\` の同じファイルはその場で使い、
+消さない・動かさない・上書きしない。高画質モデルの資産は下の Phase 5 で別途公開する。
+§1.1072 の追加モデルと同時の初出荷を条件とする (登録表計画 §7.3)。
+
 mIV Sound の名称・クレジット・保存先・初回移行・公開文書は [派生版計画 §2・§4・§5・§10](effetune-fork-plan.md) が正本。
 公開前に `python scripts/gen-effetune-docs.py --check`、`python scripts/test_gen_effetune_docs.py`、
 `python scripts/check_site_cards.py` と、htdocs コミット後の sitemap 再生成・検査を行う。
@@ -504,7 +509,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      gap時間は別記され、超過や通常操作中の未知100ms超はFAIL。段別内訳不足も環境注記に残す。
    - cached／uncachedで256個の異なるfolder-load、Ctrl+Down x5、Ctrl+G固定検索を検証する。
      drawnは直前tailが厳密に `request_repaint` のgapだけ、暫定n≥200／<16ms比率97%はWARN目標、
-     raw `pre_grid.total_ms` p95≤0.3msは必須。通常sleepをhitchとして集計しない。
+     raw `pre_grid.total_ms` p95≤0.5msは必須 (2026-12-14 に 0.3ms から緩めた。理由は release-check-automation-plan の表)。通常sleepをhitchとして集計しない。
    - AI／GPU経路変更版では同じ入口に `-IncludeFirstAi` を明示追加する
      (サブ PC のキット経路での first-ai は未確認。初めて使うときは結果の first-ai の行を確かめる)。
      UI／I/O経路変更版では普段のフォルダの短い手動確認も別に残す。生成fixtureの成功を
@@ -544,7 +549,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      絞った比率**。v3.3.1 のキャッシュ済みフォルダで 92.4% / p95 17ms / **最大 25ms**、
      動画サムネの多いフォルダで 75.6% / 最大 47ms (差はサムネイル処理そのもの)。
    - もう 1 つ見る値: `ui.pre_grid_breakdown` の `total_ms`。UI スレッドの各段の合計で、
-     健全なら **p95 0.3ms 以下**。ここが膨らんでいれば同期 I/O 退行が濃厚で、
+     健全なら **p95 0.5ms 以下** (メイン PC ではふだん 0.1〜0.2ms、RDP 越しのサブ PC では 0.17〜0.37ms)。ここが膨らんでいれば同期 I/O 退行が濃厚で、
      どの段かも同じイベントの内訳で分かる。
    - **手動fallbackは先に `.\scripts\build-release.ps1` が要る** (`target\release` のcoreを起動する)。
      `build-dev.ps1` だけでは古いreleaseバイナリが動く。エージェントはこの通常profileを起動しない。
@@ -855,6 +860,33 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
     - 文字数の上限は気にしない (アカウントがプレミアム、2026-11-17 利用者)。読みやすさで長さを決める。
     - 内部実装語を出さない。比較・対決調の書き方をしない。目玉機能には利用の場面を 2〜3 個添える。
 
+#### 高画質モードの追加モデルの公開（初回・モデル更新時）
+
+本体と独立した Release。タグ案は `hq-model-v1`、prerelease とし **latest にしない**。
+版ごとの作業ではない。公開は統括と利用者が行い、この実装の作業では外部取得・公開を行わない。
+§1.1072 の追加の公式モデルを最初の組に含める出荷条件を、登録表計画 §7.3 と突き合わせる。
+
+1. [来歴の調査](hq-model-provenance.md) と [作成手順](../tools/hq_model/README.md) を読み、
+   未確認の来歴・特に DeJPG の変更の有無と、提供された Real-ESRGAN の LICENSE 原文を確認する。
+   既定の原文は `tools/hq_model/realesrgan-LICENSE.txt` (1,519 bytes、SHA-256 は builder の固定値)。著作権表示は Copyright (c) 2021, Xintao Wang。
+2. `vendor/models` の固定原本と既定の LICENSE 全文から、空の出力先へ作る。原文も大きさと SHA-256 を照合する。
+   ```powershell
+   python tools/hq_model/build_hq_addon.py --output target/hq-addon
+   python -m unittest discover -s tools/hq_model -p "test_*.py"
+   python tools/hq_model/build_hq_addon.py --verify-assets target/hq-addon
+   ```
+   ONNX の変換・最適化・量子化は行わない。登録表の名前・大きさ・SHA-256 と一致しなければ作成は失敗する。
+3. 現在の資産は 4 本の ONNX (`realesrgan_x4plus.onnx`、`realesrgan_x4plus_anime_6b.onnx`、
+   `4x_NMKD-Siax_200k.onnx`、`dejpg_realplksr_otf.onnx`) と `hq-model-index.json`・`LICENSE`・`NOTICE` の 7 件。
+   LICENSE に BSD-3-Clause の著作権表示と全文が含まれること、NOTICE の作者・入手元・改名・
+   ONNX 変換の説明と過去の変換の未確認範囲を確認する。追加モデルを足したら件数・資産も照合する。
+4. 公開担当が利用者の了承を得て、上記 prerelease に資産すべてを添付する。
+   取得先の正本は `src/addon.rs::AddonKind::HqModels` の `default_base_url()` / `index_name()`。
+   公開後に別の空のフォルダへ全資産を取得し、同じ `--verify-assets` と index 自身の SHA-256・サイズを照合する。
+5. 公開済みタグと資産を上書き・削除しない。変更が必要なら新しいタグで別 Release を作る。
+   コードの表・取得先・LICENSE / NOTICE・公開文書の変更は開発へ戻す。
+   旧 4 本だけの検証記録の期待値 ID は、取得物への行追加だけでは変えない。
+
 #### 3D 写真の追加モデルの公開（初回・モデル更新時）
 
 `depth-model-v1` は、AI 説明文の `vlm-model-v1` と同じく本体と独立した GitHub Release。
@@ -1039,6 +1071,7 @@ GitHub Release の公開と Phase 5 の案内が済んだら、同じ作業の�
 20. **ビルドキャッシュの整理** (作り直せるので確認不要):
     - 本体 worktree の `target/*/incremental` (`debug` / `dev-runtime` / `release` / `dev-runtime-staging/*`) を削除する。
       配布物 (`target/release/mimageviewer*.exe`、`installer/Output/`、`dist/`) は Phase 4 の添付と Store 申請が済むまで消さない。
+    - 古い番号のフォルダ (`target/debug/build/<パッケージ>/<16 桁の番号>/`) が溜まるので、`target/debug` は丸ごと消す (`cargo clean --profile dev`、2026-12-14 利用者指示)。Cargo 1.100 から依存クレートの rlib とテスト用の実行ファイル (本体は exe 約 0.9 GB + pdb 約 1.4 GB) がここに置かれ、依存物や機能の指定が変わるたびに新しい番号で増える。Cargo は古い番号を消さないので、2026-12-14 には 660 個・約 228 GB 溜まっていた。**日付で選んで消さない**: 使い続けている依存の出力も、作り直されない限り古い日付のまま残る。2026-12-14 に「3 日以上前」で消したら、実行中の lib 全件のリンクが rlib を見失って止まった (次のビルドで作り直されて戻る)。消した後の最初のテストは依存から作り直すので時間がかかる。`target/dev-runtime` も同じく丸ごと消してよい (利用者に渡す確認用 exe も消えるので、利用者の確認が済んでから)。
     - 撤去しない worktree も、しばらく使わないなら `target/` を削除してよい (次回ビルドが遅くなるだけ)。
     - 削除前後のサイズを報告する。
 21. **完了した worktree の撤去** (元に戻せないので、候補一覧を利用者に見せて了承を得てから):

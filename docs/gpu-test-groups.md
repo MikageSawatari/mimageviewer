@@ -1,5 +1,11 @@
 # GPU device / session テストの並列数制限
 
+§1.1073 段2の枠編集の PNG 2件は
+`ui_dialogs::preferences::upscale_select::tests::gpu_tests` に置き、既存のgpu_tests規則へ入れる。
+モデル一覧の `ui_snapshot::upscale_selection_menu_dark` は既存integrationのsnapshot groupを使う。
+枠評価、Preparing/取消、PDF metadata取得・保持往復、no-op、複数context、入力と設定の検査は
+実GPU・モデルsessionを作らない。group所属一覧とテスト実行は設計担当待ち。
+
 §1.950 の `ai::runtime::directml::gpu_tests` は vendor ORT を子プロセスで読み、
 明示 GPU と既定の DML 登録、queue の実 LUID、小さいモデルの実行、範囲外番号からの既定への移行を確かめる。
 既存の `gpu_tests` prefix で GPU group に所属し、子プロセスも所属情報を引き継ぐ。

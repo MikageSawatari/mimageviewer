@@ -347,6 +347,7 @@ fn mangajanai_panel_dark() {
                 ui,
                 &mut params,
                 mimageviewer::settings::AiFeatureMode::HighQuality,
+                &Default::default(),
             );
             let _ = mimageviewer::ui_mangajanai::draw_controls(
                 ui,
@@ -360,10 +361,68 @@ fn mangajanai_panel_dark() {
                 &mut false,
                 mimageviewer::settings::AiFeatureMode::HighQuality,
                 Some(AiResultInfo {
-                    upscale_model: Some(mimageviewer::ai::ModelKind::UpscaleRealCugan4x),
+                    upscale_model: Some(mimageviewer::ai::ModelKind::UpscaleRealCugan4x.into()),
                     manga_unavailable: Some(MangaUnavailable::NotInstalled),
                     ..Default::default()
                 }),
+            );
+        },
+    );
+}
+
+#[test]
+fn upscale_selection_menu_dark() {
+    use mimageviewer::ai::upscale_slots::{
+        SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot,
+    };
+    let slots = [
+        Some(UpscaleSelectSlot {
+            name: "写真".into(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::LongEdge,
+                threshold: 2048,
+                at_least: None,
+                below: Some("nmkd_siax_4x".into()),
+            },
+        }),
+        None,
+        Some(UpscaleSelectSlot {
+            name: "画像タイプ".into(),
+            rule: UpscaleSelectRule::ImageType {
+                photo: None,
+                illustration: None,
+                comic: None,
+                three_d: None,
+            },
+        }),
+        None,
+        None,
+    ];
+    let mut params = mimageviewer::adjustment::AdjustParams {
+        upscale_model: Some("select:1".into()),
+        ..Default::default()
+    };
+    snapshot_with_theme_at_size(
+        "upscale_selection_menu_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(340.0, 380.0),
+        None,
+        move |ui| {
+            mimageviewer::ui_mangajanai::draw_base_models(
+                ui,
+                &mut params,
+                mimageviewer::settings::AiFeatureMode::HighQuality,
+                &slots,
+            );
+            mimageviewer::ui_mangajanai::draw_result(
+                ui,
+                mimageviewer::ai::upscale_selection::AiResultInfo {
+                    selection_slot: Some(1),
+                    upscale_unselected: Some(
+                        mimageviewer::ai::upscale_slots::UnselectedReason::NoUpscale,
+                    ),
+                    ..Default::default()
+                },
             );
         },
     );
@@ -4044,6 +4103,40 @@ fn snapshot_with_theme_at_size(
                 harness.run();
             }
         },
+    );
+}
+
+// One snapshot per test: kittest requires a single handled SnapshotResults per test.
+fn hq_model_snapshot(name: &str, theme: mimageviewer::os_theme::ResolvedTheme, done: bool) {
+    snapshot_with_theme_at_size(name, theme, egui::vec2(640.0, 480.0), None, |ui| {
+        mimageviewer::ui_dialogs::draw_hq_model_snapshot_fixture(ui.ctx(), done);
+    });
+}
+
+#[test]
+fn hq_model_download_light() {
+    hq_model_snapshot(
+        "hq_model_download_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        false,
+    );
+}
+
+#[test]
+fn hq_model_download_dark() {
+    hq_model_snapshot(
+        "hq_model_download_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        false,
+    );
+}
+
+#[test]
+fn hq_model_done_dark() {
+    hq_model_snapshot(
+        "hq_model_done_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        true,
     );
 }
 

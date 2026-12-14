@@ -404,6 +404,9 @@ fn duration_762_projection_identity_preserves_requested_sort_on_search_physical_
         ));
     let scan = folder_scan::scan_directory_with_settings(&folder, &app.settings).unwrap();
     let now = std::time::Instant::now();
+    let auto_fullscreen = app.pending_auto_fs_open;
+    let display_policy =
+        crate::app::external_open::ViewerOpenDisplayPolicy::preferences(&app.settings);
     let prepared = app.prepare_scanned_folder_listing(
         folder.clone(),
         scan,
@@ -418,6 +421,8 @@ fn duration_762_projection_identity_preserves_requested_sort_on_search_physical_
         top_level_grid_view::TopLevelGridSurface::Search(
             top_level_grid_view::TopLevelSearchView::Global,
         ),
+        auto_fullscreen,
+        display_policy,
     );
     assert_eq!(
         prepared.stack_order_request,
@@ -587,6 +592,8 @@ fn duration_762_physical_preflight_uses_destination_surface_before_adoption() {
                 Some(&navigation),
             )
         };
+        let display_policy =
+            crate::app::external_open::ViewerOpenDisplayPolicy::preferences(&app.settings);
         let prepared = app
             .prepare_physical_listing(
                 folder.clone(),
@@ -597,6 +604,7 @@ fn duration_762_physical_preflight_uses_destination_surface_before_adoption() {
                 false,
                 use_full_path_cache_keys_for_folder(&folder),
                 surface,
+                display_policy,
             )
             .unwrap();
         let names = prepared

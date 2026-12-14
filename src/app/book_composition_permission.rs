@@ -47,6 +47,16 @@ enum BookTargetRoute {
 }
 
 impl BookTargetRoute {
+    fn viewer_open_adoption(&self) -> super::ViewerOpenAdoption {
+        match self {
+            Self::DeferredBook(deferred) => deferred.viewer_adoption,
+            Self::FullscreenOpen {
+                viewer_adoption, ..
+            } => *viewer_adoption,
+            _ => super::ViewerOpenAdoption::ContextContinuation,
+        }
+    }
+
     fn zip_dfs_continuation(&self) -> Option<BookDfsContinuation> {
         match self {
             Self::ZipDfs(continuation) => Some(*continuation),
@@ -1256,6 +1266,7 @@ impl App {
             _ => return,
         };
         if intent.purpose == BookTargetPurpose::LastInBook {
+            let adoption = intent.route.viewer_open_adoption();
             if let BookTargetRoute::DeferredBook(deferred) = intent.route {
                 self.defer_book_projection_open(*deferred);
                 if let OpenPermission::AwaitingProjection {
@@ -1265,6 +1276,10 @@ impl App {
                     *items_generation = new_generation;
                 }
             } else {
+                self.foreground_deferred_fs_open_terminal(
+                    &super::DeferredFsOpenOutcome::LastBookUnavailable,
+                    adoption,
+                );
                 self.finish_last_book_unavailable();
             }
             return;
@@ -1286,7 +1301,15 @@ impl App {
             } else if let Some(continuation) = intent.route.zip_dfs_continuation() {
                 self.book_composition_permission.open = OpenPermission::ContinueDfs(continuation);
             } else if archive_book {
-                self.handle_deferred_fs_open_outcome(super::DeferredFsOpenOutcome::ArchiveBookList);
+                self.handle_deferred_fs_open_outcome((
+                    super::DeferredFsOpenOutcome::ArchiveBookList,
+                    intent.route.viewer_open_adoption(),
+                ));
+            } else {
+                self.foreground_deferred_fs_open_terminal(
+                    &super::DeferredFsOpenOutcome::NoPlayableItem,
+                    intent.route.viewer_open_adoption(),
+                );
             }
             return;
         }
@@ -1313,9 +1336,10 @@ impl App {
                         return;
                     }
                 }
-                self.handle_deferred_fs_open_outcome(
+                self.handle_deferred_fs_open_outcome((
                     super::DeferredFsOpenOutcome::RequiredTargetHidden,
-                )
+                    intent.route.viewer_open_adoption(),
+                ))
             }
             PageStatus::HiddenByComposition => {
                 let survivor = candidates
@@ -2357,9 +2381,10 @@ impl App {
                             return;
                         }
                     }
-                    self.handle_deferred_fs_open_outcome(
+                    self.handle_deferred_fs_open_outcome((
                         super::DeferredFsOpenOutcome::RequiredTargetHidden,
-                    );
+                        intent.route.viewer_open_adoption(),
+                    ));
                 }
                 BookTargetPurpose::Next
                 | BookTargetPurpose::Previous
@@ -2446,10 +2471,15 @@ impl App {
                             self.book_composition_permission.open =
                                 OpenPermission::ContinueDfs(continuation);
                         } else if archive_book {
-                            self.handle_deferred_fs_open_outcome(
+                            self.handle_deferred_fs_open_outcome((
                                 super::DeferredFsOpenOutcome::ArchiveBookList,
-                            );
+                                intent.route.viewer_open_adoption(),
+                            ));
                         } else {
+                            self.foreground_deferred_fs_open_terminal(
+                                &super::DeferredFsOpenOutcome::NoPlayableItem,
+                                intent.route.viewer_open_adoption(),
+                            );
                             self.close_fullscreen();
                         }
                     }
@@ -2587,7 +2617,12 @@ impl App {
     }
 
     fn retreat_last_book_target(&mut self, ctx: &egui::Context, mut intent: OpenIntent) {
+        let adoption = intent.route.viewer_open_adoption();
         let BookTargetRoute::DeferredBook(deferred) = &intent.route else {
+            self.foreground_deferred_fs_open_terminal(
+                &super::DeferredFsOpenOutcome::LastBookUnavailable,
+                adoption,
+            );
             self.finish_last_book_unavailable();
             return;
         };
@@ -2609,6 +2644,10 @@ impl App {
             _ => None,
         };
         let Some(target) = target else {
+            self.foreground_deferred_fs_open_terminal(
+                &super::DeferredFsOpenOutcome::LastBookUnavailable,
+                adoption,
+            );
             self.finish_last_book_unavailable();
             return;
         };
@@ -2638,3 +2677,195 @@ mod scroll_landing_tests;
 #[cfg(test)]
 #[path = "page_edit_permission_admission_tests.rs"]
 mod page_edit_admission_tests;
+
+#[cfg(all(test, windows))]
+mod section1463_terminal_tests {
+    use super::*;
+    use crate::app::{
+        ArchiveBookEntry, BookOpenPosition, DeferredFsTarget, ViewerOpenAdoption, ViewerOpenIntent,
+        ViewerOpenRequest, external_open::MainReturn,
+    };
+
+    fn deferred(adoption: ViewerOpenAdoption) -> DeferredFsReopen {
+        DeferredFsReopen {
+            viewer_adoption: adoption,
+            history_trigger: HistoryTrigger::UserChosen,
+            resume_slideshow: false,
+            target: DeferredFsTarget::First(ArchiveBookEntry::Activation),
+            position: BookOpenPosition::First,
+            from_explicit_open: true,
+            preserve_after_password_prompt: true,
+        }
+    }
+
+    #[test]
+    fn section1463_last_page_without_target_consumes_its_request_once() {
+        for adopted in [false, true] {
+            for fullscreen_route in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                assert!(
+                    app.main_hwnd.is_none(),
+                    "headless test must have no native host"
+                );
+                app.items.clear();
+                app.visible_indices.clear();
+                let request = if adopted {
+                    ViewerOpenRequest::new(ViewerOpenIntent::ExternalView {
+                        placement: None,
+                        main_return: MainReturn::Tray,
+                    })
+                } else {
+                    ViewerOpenRequest::preferences()
+                };
+                let adoption = ViewerOpenAdoption::requested(request).after_main_preparation();
+                let route = if fullscreen_route {
+                    BookTargetRoute::FullscreenOpen {
+                        metadata_boundary: FsMetadataBoundary::Manual,
+                        resume_notice: None,
+                        viewer_adoption: adoption,
+                    }
+                } else {
+                    let mut deferred = deferred(adoption);
+                    deferred.position = BookOpenPosition::Last;
+                    BookTargetRoute::DeferredBook(Box::new(deferred))
+                };
+                let intent = OpenIntent {
+                    context_id: app.spread_shift_context_id().serial(),
+                    items_generation: app.items_generation,
+                    idx: 0,
+                    history_trigger: HistoryTrigger::UserChosen,
+                    materialization: FsOpenMaterialization::Eager,
+                    contract: FsPageLoadContract::Sequential,
+                    landing: None,
+                    purpose: BookTargetPurpose::LastInBook,
+                    route,
+                    navigation_origin: Vec::new(),
+                };
+                let ctx = egui::Context::default();
+                app.edit_preview_repaint_ctx = Some(ctx.clone());
+                let mut intent = Some(intent);
+                let output = ctx.run_pass(Default::default(), |ctx| {
+                    if let Some(intent) = intent.take() {
+                        app.retreat_last_book_target(ctx, intent);
+                    }
+                });
+                let focus = output
+                    .viewport_output
+                    .values()
+                    .flat_map(|viewport| &viewport.commands)
+                    .filter(|command| matches!(command, egui::ViewportCommand::Focus))
+                    .count();
+                assert_eq!(focus, usize::from(adopted));
+                assert!(matches!(
+                    app.book_composition_permission.open,
+                    OpenPermission::Idle
+                ));
+                assert!(app.fullscreen_idx.is_none());
+                output.drop_without_applying_deltas();
+                let output = ctx.run_pass(Default::default(), |ctx| {
+                    app.poll_book_presentation_permission(ctx);
+                });
+                assert!(
+                    !output
+                        .viewport_output
+                        .values()
+                        .flat_map(|viewport| &viewport.commands)
+                        .any(|command| matches!(command, egui::ViewportCommand::Focus))
+                );
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_empty_first_page_projection_consumes_its_request_once() {
+        for adopted in [false, true] {
+            for fullscreen_route in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                assert!(
+                    app.main_hwnd.is_none(),
+                    "headless test must have no native host"
+                );
+                let request = if adopted {
+                    ViewerOpenRequest::new(ViewerOpenIntent::ExternalView {
+                        placement: None,
+                        main_return: MainReturn::Tray,
+                    })
+                } else {
+                    ViewerOpenRequest::preferences()
+                };
+                let adoption = ViewerOpenAdoption::requested(request).after_main_preparation();
+                let route = if fullscreen_route {
+                    BookTargetRoute::FullscreenOpen {
+                        metadata_boundary: FsMetadataBoundary::Manual,
+                        resume_notice: None,
+                        viewer_adoption: adoption,
+                    }
+                } else {
+                    BookTargetRoute::DeferredBook(Box::new(deferred(adoption)))
+                };
+                assert_eq!(route.viewer_open_adoption().request(), Some(request));
+                let scope =
+                    crate::book_scope::BookScopeKey::document(app.tmp.path().join("empty.pdf"))
+                        .unwrap();
+                let prepared = project_composition(
+                    scope,
+                    &PageDomain::Document,
+                    CompositionToken {
+                        service_epoch: 1,
+                        publication_sequence: 1,
+                    },
+                    Some(&BookComposition::new(ReadingDirection::Ltr, Vec::new())),
+                    &[],
+                    &[],
+                    0,
+                )
+                .unwrap();
+                let CompositionProjectionOutcome::Composed(projection) = prepared.outcome else {
+                    panic!("empty composition must retain its accepted projection");
+                };
+                let previous_generation = app.items_generation;
+                app.book_composition_permission.open = OpenPermission::Ready {
+                    intent: OpenIntent {
+                        context_id: app.spread_shift_context_id().serial(),
+                        items_generation: previous_generation,
+                        idx: 0,
+                        history_trigger: HistoryTrigger::UserChosen,
+                        materialization: FsOpenMaterialization::Eager,
+                        contract: FsPageLoadContract::Sequential,
+                        landing: None,
+                        purpose: BookTargetPurpose::FirstInBook,
+                        route,
+                        navigation_origin: Vec::new(),
+                    },
+                    candidates: Vec::new(),
+                };
+                let ctx = egui::Context::default();
+                app.edit_preview_repaint_ctx = Some(ctx.clone());
+                for pass in 0..2 {
+                    let output = ctx.run_pass(Default::default(), |_| {
+                        app.remap_after_book_projection(
+                            &projection,
+                            previous_generation,
+                            previous_generation + 1,
+                            &HashMap::new(),
+                        );
+                    });
+                    let focus = output
+                        .viewport_output
+                        .values()
+                        .flat_map(|viewport| &viewport.commands)
+                        .filter(|command| matches!(command, egui::ViewportCommand::Focus))
+                        .count();
+                    assert_eq!(focus, usize::from(adopted && pass == 0));
+                    assert!(matches!(
+                        app.book_composition_permission.open,
+                        OpenPermission::Idle
+                    ));
+                    assert!(app.fullscreen_idx.is_none());
+                    output.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+}

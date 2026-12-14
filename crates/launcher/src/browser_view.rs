@@ -1,4 +1,4 @@
-//! Browser startup is a terminal lane: a failed forward cannot activate/start a core.
+//! External viewer startup is terminal: a failed forward cannot activate/start a core.
 use mimageviewer_browser_view_ipc as ipc;
 use std::io;
 
@@ -54,6 +54,57 @@ fn existing_mutex() -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn section1463_cli_launcher_preserves_view_arguments_and_value_boundaries() {
+        for flag in [
+            "--view",
+            "--browser-view",
+            "--whatsnew-from",
+            "--test-script",
+            "--test-evidence-dir",
+            "--settings-override",
+            "--perf-log-path",
+            "--miv-sound-migration-source",
+            "--not-a-value-option",
+        ] {
+            assert_eq!(
+                super::super::cli_flag_takes_value(flag),
+                ipc::option_takes_value(flag),
+                "{flag}"
+            );
+        }
+        for values in [
+            vec!["--view", "日本語.zip"],
+            vec!["--view", "--", "--browser-view"],
+            vec!["--data-dir", "isolated", "--view", "日本語.zip"],
+        ] {
+            let args: Vec<_> = values
+                .iter()
+                .map(|value| std::ffi::OsString::from(*value))
+                .collect();
+            let request = ipc::parse_cli(&args).unwrap().unwrap();
+            assert_eq!(request.placement, None);
+            let command = super::super::core_command(std::path::Path::new("core.exe"), &args);
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                args.iter().map(|arg| arg.as_os_str()).collect::<Vec<_>>()
+            );
+            assert!(super::super::mcp_launch::arguments(&args).is_none());
+        }
+        for value in ["--view", "--browser-view"] {
+            let args = vec!["--perf-log-path".into(), value.into()];
+            assert!(ipc::parse_cli(&args).unwrap().is_none());
+            assert_eq!(super::super::parse_startup_open_path_arg_from(&args), None);
+        }
+        let args = vec!["--".into(), "--view".into()];
+        assert!(ipc::parse_cli(&args).unwrap().is_none());
+        assert_eq!(
+            super::super::parse_startup_open_path_arg_from(&args),
+            Some("--view".into())
+        );
+    }
+
     #[test]
     fn browser818_ipc_launcher_routes_once_without_legacy_or_spawn_fallback() {
         let mut sends = 0;

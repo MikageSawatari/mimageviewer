@@ -74,7 +74,8 @@ fn dispatch(app: &mut crate::app::App, ctx: &egui::Context, entry: usize) {
                 RingShortcutContext::ImageFullscreen,
                 RingActionId::ImageCopyToClipboard,
                 "plane_copy_test",
-            );
+            )
+            .navigation;
         }
         _ => unreachable!(),
     }

@@ -30,7 +30,13 @@ fn fixture(
     app.fs_viewport_shown = true;
     app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
     app.detached_window_manager
-        .create_with_purpose(WINDOW, true, purpose);
+        .create_with_purpose(
+            WINDOW,
+            true,
+            purpose,
+            crate::app::external_open::MainReturn::Keep,
+        )
+        .unwrap();
     app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Image);
     let saved = app.default_detached_viewer_window_placement();
     let moved = PhysicalWindowPlacement {
@@ -75,6 +81,7 @@ fn browser818_close_policy_table_covers_every_purpose_and_typed_cause() {
             let owner = DetachedCloseOwner {
                 lease: App::detached_session_lease(WINDOW),
                 purpose,
+                main_return: crate::app::external_open::MainReturn::Keep,
                 cause,
             };
             assert_eq!(
@@ -132,6 +139,9 @@ fn browser818_close_policy_esc_and_x_keep_owner_after_early_runtime_removal() {
                     App::detached_image_window_viewport_id(WINDOW),
                     owner,
                 );
+                if !os_close {
+                    app.finish_detached_user_close_batch(ctx, &[owner], "browser818_close_outer");
+                }
             });
             assert_eq!(
                 has_main_focus(&output),
@@ -230,21 +240,27 @@ fn browser818_close_policy_passive_batch_captures_each_window_before_teardown() 
         let saved = app.default_detached_viewer_window_placement();
         app.settings.detached_viewer_window_physical_placement = Some(saved);
         let browser = WINDOW + 1;
-        app.detached_window_manager.create_with_purpose(
-            browser,
-            false,
-            DetachedWindowPurpose::BrowserView,
-        );
+        app.detached_window_manager
+            .create_with_purpose(
+                browser,
+                false,
+                DetachedWindowPurpose::BrowserView,
+                crate::app::external_open::MainReturn::Keep,
+            )
+            .unwrap();
         app.build_window_context_for_test(browser, |_| {});
         app.set_detached_window_runtime_placement(browser, saved, "browser818_passive");
         let mut ids = vec![browser];
         if normal_in_batch {
             let normal = WINDOW + 2;
-            app.detached_window_manager.create_with_purpose(
-                normal,
-                false,
-                DetachedWindowPurpose::Normal,
-            );
+            app.detached_window_manager
+                .create_with_purpose(
+                    normal,
+                    false,
+                    DetachedWindowPurpose::Normal,
+                    crate::app::external_open::MainReturn::Keep,
+                )
+                .unwrap();
             app.build_window_context_for_test(normal, |_| {});
             app.set_detached_window_runtime_placement(normal, saved, "browser818_passive");
             ids.push(normal);
@@ -270,11 +286,14 @@ fn browser818_close_policy_passive_batch_captures_each_window_before_teardown() 
 fn browser818_close_policy_browser_close_preserves_sibling_binding_cache_and_placement() {
     let (mut app, saved, _) = fixture(DetachedWindowPurpose::BrowserView);
     let sibling_window = WINDOW + 3;
-    app.detached_window_manager.create_with_purpose(
-        sibling_window,
-        false,
-        DetachedWindowPurpose::Normal,
-    );
+    app.detached_window_manager
+        .create_with_purpose(
+            sibling_window,
+            false,
+            DetachedWindowPurpose::Normal,
+            crate::app::external_open::MainReturn::Keep,
+        )
+        .unwrap();
     let sibling = app.build_window_context_for_test(sibling_window, |owner| {
         owner.fs_cache.insert(77, FsCacheEntry::Failed);
     });
@@ -378,11 +397,13 @@ fn browser818_close_policy_f11_round_trip_and_park_keep_purpose_and_saved_positi
             );
         }
         // A later creation attempt cannot relabel an existing runtime.
-        app.detached_window_manager.create_with_purpose(
+        let creation = app.detached_window_manager.create_with_purpose(
             WINDOW,
             true,
             DetachedWindowPurpose::Normal,
+            crate::app::external_open::MainReturn::Keep,
         );
+        assert_eq!(creation.is_ok(), purpose == DetachedWindowPurpose::Normal);
         assert_eq!(
             app.detached_window_manager
                 .runtime(WINDOW)
@@ -462,7 +483,8 @@ fn browser818_toggle_main_viewer_remapping_and_gamepad_share_the_browser_refusal
                             crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
                             crate::ring_shortcut::RingActionId::ToggleDetachedViewer,
                             "gamepad",
-                        );
+                        )
+                        .navigation;
                     }
                     _ => unreachable!(),
                 }
@@ -487,7 +509,7 @@ fn browser818_toggle_main_viewer_remapping_and_gamepad_share_the_browser_refusal
                 ),
                 "{route}: {warning}"
             );
-            assert!(warning.contains("ブラウザから開いた窓"));
+            assert!(warning.contains("外部から開いた窓"));
             assert!(!has_main_focus(&output));
             output.drop_without_applying_deltas();
         }
@@ -529,11 +551,14 @@ fn browser818_toggle_root_targets_active_browser_but_mounted_normal_uses_its_own
         owner.fullscreen_idx = Some(0);
         owner.viewer_presentation = ViewerPresentation::DetachedWindow;
     });
-    app.detached_window_manager.create_with_purpose(
-        sibling_window,
-        false,
-        DetachedWindowPurpose::Normal,
-    );
+    app.detached_window_manager
+        .create_with_purpose(
+            sibling_window,
+            false,
+            DetachedWindowPurpose::Normal,
+            crate::app::external_open::MainReturn::Keep,
+        )
+        .unwrap();
     app.with_viewer_context(sibling, |owner| {
         assert!(!owner.browser_view_blocks_detached_toggle());
         assert!(owner.detached_toggle_row_state().disabled_reason.is_none());

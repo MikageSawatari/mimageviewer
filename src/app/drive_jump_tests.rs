@@ -229,12 +229,15 @@ fn drive_jump_key_ring_and_gamepad_share_the_drive_root_request() {
                 KeyAction::GridOpenDriveD,
                 "drive-test",
             ),
-            1 => app.apply_ring_action(
-                &ctx,
-                RingShortcutContext::Grid,
-                RingActionId::drive_action('D').unwrap(),
-                "drive-test",
-            ),
+            1 => {
+                app.apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::Grid,
+                    RingActionId::drive_action('D').unwrap(),
+                    "drive-test",
+                )
+                .navigation
+            }
             _ => {
                 app.settings
                     .ring_shortcuts
@@ -542,6 +545,7 @@ fn drive_jump_fullscreen_ring_and_linked_gamepad_close_before_admission() {
                     RingActionId::drive_action('Z').unwrap(),
                     "drive-test-ring",
                 )
+                .navigation
             };
             assert!(!app.projected_viewer_session_open());
             assert!(matches!(
@@ -861,12 +865,14 @@ fn drive_jump_independent_viewer_returns_transport_then_root_owns_adoption() {
     let transport = app
         .with_active_viewer_context(|mounted| {
             assert!(!mounted.main_folder_history_available());
-            let transport = mounted.apply_ring_action(
-                &ctx,
-                RingShortcutContext::ImageFullscreen,
-                RingActionId::drive_action('D').unwrap(),
-                "drive-independent-test",
-            );
+            let transport = mounted
+                .apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::ImageFullscreen,
+                    RingActionId::drive_action('D').unwrap(),
+                    "drive-independent-test",
+                )
+                .navigation;
             assert!(matches!(
                 transport,
                 Some(crate::ui_main::AddressBarNav::DriveJump(_))

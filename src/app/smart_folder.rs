@@ -4023,7 +4023,7 @@ impl App {
         let restore_intent = self.capture_refresh_search(match &child {
             SmartPhysicalReady::Folder(scan) => restore_intent.for_scanned_folder(
                 auto_fullscreen
-                    && self.settings.auto_fullscreen_image_folders_enabled()
+                    && navigation.display_policy().image_folders_enabled()
                     && self.scanned_folder_is_image_book(&source.load_path, scan),
             ),
             _ => restore_intent.for_book(),
@@ -4089,6 +4089,8 @@ impl App {
                     },
                     restore_intent.clone(),
                     super::top_level_grid_view::TopLevelGridSurface::SmartFolder(target.clone()),
+                    auto_fullscreen,
+                    navigation.display_policy(),
                 ))
             }
             SmartPhysicalReady::Zip(enumeration) => {
@@ -4159,7 +4161,7 @@ impl App {
                 prefix.as_deref(),
             );
         }
-        let viewer_adoption = navigation.viewer_adoption;
+        let viewer_adoption = navigation.viewer_adoption();
         let Some(mut adoption) = self.prepare_main_list_adoption(navigation, destination) else {
             self.retire_smart_folder_payloads([Box::new(child) as RetiredSmartFolderPayload]);
             return false;
@@ -5282,6 +5284,7 @@ impl App {
                             invalid_password.then(|| "パスワードが正しくありません".to_owned());
                         self.pdf_password_save = false;
                     }
+                    self.foreground_main_context_dialog(super::MainContextDialog::Document, ctx);
                     Some(SmartFolderTransitionPhase::ChildPreflight {
                         root,
                         child: SmartPhysicalPreflight::PdfPassword {
@@ -16619,6 +16622,87 @@ mod tests {
             ] {
                 assert_eq!(smart_folder_id_from_synthetic_path(&path), None);
                 assert!(!is_smart_folder_synthetic_path(&path));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1463_smart_pdf_preflight_and_reentry_foreground_once_for_each_main_state() {
+        use crate::app::external_open::MainReturn;
+        use crate::app::external_view_dialog::test_effects::Scope;
+        for main_state in [MainReturn::Tray, MainReturn::Minimize, MainReturn::Keep] {
+            for dedicated in [false, true] {
+                let mut app = crate::app::tests::phase_c_support::setup_app();
+                let path = app.tmp.path().join("smart-password.pdf");
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+                install_proof_grid_418(&mut app, GridItem::PdfFile(path.clone()));
+                assert!(app.begin_smart_grid_container_navigation_classified(
+                    0,
+                    path.clone(),
+                    false,
+                    super::super::OpenPathKind::PdfFile(super::super::PdfFileOpenProof {
+                        warm: None,
+                        want_direction: true
+                    }),
+                    None,
+                    super::super::StartupListIntent::ExplicitList,
+                    None,
+                    MainListRequestStage::Admission,
+                ));
+                if dedicated {
+                    app.fullscreen_idx = Some(0);
+                    app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+                    app.fs_viewport_shown = true;
+                }
+                app.window_visible = main_state != MainReturn::Tray;
+                let effects = Scope::new();
+                let ctx = egui::Context::default();
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .minimized = Some(main_state == MainReturn::Minimize);
+                for attempt in 0..2 {
+                    pool.take()
+                        .fail(crate::pdf_loader::PdfReadError::PasswordRequired);
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while app.smart_pdf_password_dialog_path().is_none() {
+                        assert!(
+                            Instant::now() < deadline,
+                            "Smart PDF did not enter password wait"
+                        );
+                        ctx.run_pass(raw.clone(), |ctx| app.poll_smart_folder(ctx))
+                            .drop_without_applying_deltas();
+                        std::thread::yield_now();
+                    }
+                    let events = effects.take();
+                    assert_eq!(
+                        events.len(),
+                        usize::from(main_state != MainReturn::Keep),
+                        "{main_state:?}/{dedicated}/{attempt}"
+                    );
+                    let destination = app
+                        .main_context_dialog_viewport(super::super::MainContextDialog::Document)
+                        .unwrap();
+                    if let Some((state, viewport)) = events.first() {
+                        assert_eq!((*state, *viewport), (main_state, destination));
+                    }
+                    assert!(
+                        app.pdf_password_request.is_none(),
+                        "Smart password has its own phase owner"
+                    );
+                    ctx.run_pass(raw.clone(), |ctx| app.poll_smart_folder(ctx))
+                        .drop_without_applying_deltas();
+                    assert!(effects.take().is_empty());
+                    if attempt == 0 {
+                        assert!(app.retry_pdf_password_dialog_request("wrong".into(), false));
+                    }
+                }
+                if dedicated {
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                }
             }
         }
     }

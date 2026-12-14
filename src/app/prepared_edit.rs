@@ -1296,9 +1296,10 @@ impl App {
             .or_else(|| ai.map(|(_, entry)| entry.source_size))
             .unwrap_or(source.size);
         if matches!(final_input, PreparedFinalInput::Edit)
-            && self
-                .final_ai_key_for_pixels(edit_key, source_size, params)
-                .is_some_and(|key| !self.final_ai_failed.contains(&key))
+            && (self.upscale_selection_pending(idx, params)
+                || self
+                    .final_ai_key_for_pixels(edit_key, source_size, params)
+                    .is_some_and(|key| !self.final_ai_failed.contains(&key)))
         {
             return None;
         }

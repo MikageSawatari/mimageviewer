@@ -2,6 +2,7 @@
 //! Synthetic CPU graphs test ownership, not the real MangaJaNai model scale table.
 //! Each ORT test runs in a separate libtest process to isolate load-dynamic globals.
 use super::*;
+use crate::ai::runtime::SessionExecutionProviders;
 use crate::ai::trt_worker_lifecycle::TrtInferenceRoute;
 use ort::session::Session;
 use std::sync::atomic::AtomicUsize;
@@ -22,6 +23,7 @@ fn environment() -> ort::environment::Environment {
 
 fn session(environment: &ort::environment::Environment, scale: u32) -> Session {
     let graph: &[u8] = match scale {
+        1 => include_bytes!("fixtures/resize_f32_1x.onnx"),
         2 => include_bytes!("fixtures/resize_f32_2x.onnx"),
         4 => include_bytes!("fixtures/resize_f32_4x.onnx"),
         _ => panic!("unsupported synthetic scale"),
@@ -42,7 +44,9 @@ fn acquire(
     kind: ModelKind,
 ) -> ModelLease {
     runtime
-        .acquire_model_with_for_test(kind, || Ok(session(environment, kind.pipeline_scale()?)))
+        .acquire_model_with_for_test(kind, SessionExecutionProviders::WithoutDirectMl, || {
+            Ok(session(environment, kind.pipeline_scale()?))
+        })
         .unwrap()
 }
 
@@ -58,14 +62,24 @@ fn prepare(
     kind: ModelKind,
     path: PathBuf,
 ) -> PreparedModel {
-    PreparedModel::prepare_with(
-        kind,
-        path,
-        &AtomicBool::new(false),
-        || Ok(TrtInferenceRoute::direct_ml()),
-        |_| Ok(Some(acquire(runtime, environment, kind))),
+    fp32_fixture(
+        PreparedModel::prepare_with(
+            kind,
+            path,
+            &AtomicBool::new(false),
+            || Ok(TrtInferenceRoute::direct_ml()),
+            |_| Ok(Some(acquire(runtime, environment, kind))),
+        )
+        .unwrap(),
     )
-    .unwrap()
+}
+
+// The lease fixtures intentionally use synthetic fp32 graphs under MangaJaNai
+// IDs. Their tensor metadata is fixture-owned, independent of product payloads.
+fn fp32_fixture(mut model: PreparedModel) -> PreparedModel {
+    model.tensors.input_precision = ModelPrecision::Fp32;
+    model.tensors.output_precision = ModelPrecision::Fp32;
+    model
 }
 
 fn input() -> image::DynamicImage {
@@ -93,6 +107,105 @@ fn pipeline(
         progress,
         &|_, _| panic!("PreparedModel must transfer its existing lease into the pipeline"),
     )
+}
+
+#[test]
+fn user_prepared_model_keeps_snapshot_contract_identity_and_releases_lease() {
+    if isolated("user_prepared_model_keeps_snapshot_contract_identity_and_releases_lease") {
+        return;
+    }
+    use crate::ai::model_catalog::UserModelId;
+    use crate::ai::user_upscale_registry::UserUpscaleModel;
+    let environment = environment();
+    let directory = tempfile::tempdir().unwrap();
+    let path = model_path(&directory);
+    let metadata = std::fs::metadata(&path).unwrap();
+    let id = UserModelId([17; 16]);
+    let kind = UpscaleModelRef::User(id);
+    let model = UserUpscaleModel {
+        id,
+        name: "Synthetic user resize".into(),
+        memo: String::new(),
+        path: path.clone(),
+        tensors: TileTensorContract {
+            scale: 2,
+            tile_size: 64,
+            input_precision: ModelPrecision::Fp32,
+            output_precision: ModelPrecision::Fp32,
+        },
+        file_identity: PreparedModelFileIdentity {
+            size: metadata.len(),
+            modified: metadata.modified().unwrap(),
+        },
+        unavailable: None,
+    };
+    let runtime = AiRuntime::cpu_with_session_for_test(
+        kind,
+        SessionExecutionProviders::WithoutDirectMl,
+        session(&environment, 2),
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let prepared = PreparedModel::prepare_user(&runtime, &model, &cancel).unwrap();
+    assert_eq!(prepared.kind, kind);
+    assert_eq!(prepared.tensors, model.tensors);
+    assert_eq!(prepared.file_identity, Some(model.file_identity));
+    assert!(!prepared.route.uses_worker());
+    assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+    let (result, _) = pipeline(&runtime, prepared, &cancel, None).unwrap();
+    assert!(result.used_upscale);
+    assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+    let mut changed_time = model.clone();
+    changed_time.file_identity.modified += Duration::from_secs(1);
+    assert!(matches!(
+        PreparedModel::prepare_user(&runtime, &changed_time, &cancel),
+        Err(AiError::ImageProcessing(_))
+    ));
+    assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+    assert!(matches!(
+        PreparedModel::prepare_user(&runtime, &model, &AtomicBool::new(true)),
+        Err(AiError::Cancelled)
+    ));
+    // A cache hit must still reject changed managed bytes before acquiring a pin.
+    std::fs::write(&path, b"changed bytes").unwrap();
+    assert!(matches!(
+        PreparedModel::prepare_user(&runtime, &model, &cancel),
+        Err(AiError::ImageProcessing(_))
+    ));
+    assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+}
+
+#[test]
+fn nomosuni_fixture_produces_two_times_dimensions_without_trt() {
+    if isolated("nomosuni_fixture_produces_two_times_dimensions_without_trt") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let prepared = prepare(
+        &runtime,
+        &environment,
+        ModelKind::UpscaleNomosUni2x,
+        model_path(&directory),
+    );
+    assert_eq!(prepared.tensors.scale, 2);
+    assert!(!prepared.route.uses_worker());
+    let (output, _) = upscale_with_timings_using(
+        &runtime,
+        prepared,
+        &input(),
+        &Arc::new(AtomicBool::new(false)),
+        Some(64),
+        None,
+        None,
+        &|_, _| panic!("fixture must retain its acquired lease"),
+    )
+    .unwrap();
+    assert_eq!(output.image.size, [140, 130]);
+    assert_eq!(
+        runtime.model_lease_count_for_test(ModelKind::UpscaleNomosUni2x),
+        0
+    );
 }
 
 #[test]
@@ -139,6 +252,42 @@ fn prepared_request_is_pinned_before_inference_and_through_last_tile() {
             .zip(expected)
             .all(|(&actual, expected)| actual.abs_diff(expected) <= 1)
     }));
+}
+
+#[test]
+fn cpu_session_does_not_start_gpu_pressure_monitor_with_directml_or_trt_runtime() {
+    if isolated("cpu_session_does_not_start_gpu_pressure_monitor_with_directml_or_trt_runtime") {
+        return;
+    }
+    let environment = environment();
+    for runtime in [
+        AiRuntime::empty_for_test(),
+        AiRuntime::attached_trt_for_test(),
+    ] {
+        assert_ne!(
+            runtime.active_backend().effective,
+            super::super::AiBackend::Cpu
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let prepared = prepare(&runtime, &environment, X, model_path(&directory));
+        runtime
+            .with_typed_session_and_providers(X, |_, _, providers| {
+                assert_eq!(
+                    providers,
+                    super::super::runtime::SessionExecutionProviders::WithoutDirectMl
+                );
+                Ok(())
+            })
+            .unwrap();
+        let (result, starts) = super::super::gpu_pressure::with_test_monitor(|| {
+            pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None)
+        });
+        let (output, timings) = result.unwrap();
+        assert_eq!(output.image.size, [80, 74]);
+        assert!(!timings.tiles.is_empty());
+        assert_eq!(starts, 0, "actual CPU session must not query DXGI");
+        assert_eq!(runtime.model_lease_count_for_test(X), 0);
+    }
 }
 
 #[test]
@@ -225,12 +374,17 @@ fn request_releases_lease_on_cancellation_tile_error_and_panic() {
         || Ok(TrtInferenceRoute::direct_ml()),
         |_| {
             runtime
-                .acquire_model_with_for_test(bad_kind, || Ok(session(&environment, 2)))
+                .acquire_model_with_for_test(
+                    bad_kind,
+                    SessionExecutionProviders::WithoutDirectMl,
+                    || Ok(session(&environment, 2)),
+                )
                 .map(Some)
         },
     )
     .unwrap();
     // Real ORT inference succeeds, then product tile-shape validation fails.
+    let prepared = fp32_fixture(prepared);
     assert!(pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None).is_err());
     assert_eq!(runtime.model_lease_count_for_test(bad_kind), 0);
 
@@ -269,7 +423,7 @@ fn failed_preparation_has_no_pin_and_two_prepared_requests_keep_two_pins() {
         || Ok(TrtInferenceRoute::direct_ml()),
         |_| {
             runtime
-                .acquire_model_with_for_test(X, || {
+                .acquire_model_with_for_test(X, SessionExecutionProviders::WithoutDirectMl, || {
                     Err(AiError::Ort("injected creation failure".into()))
                 })
                 .map(Some)
@@ -287,12 +441,15 @@ fn failed_preparation_has_no_pin_and_two_prepared_requests_keep_two_pins() {
         || Ok(TrtInferenceRoute::direct_ml()),
         |_| {
             runtime
-                .acquire_model_with_for_test(X, || panic!("same model must reuse session"))
+                .acquire_model_with_for_test(X, SessionExecutionProviders::WithoutDirectMl, || {
+                    panic!("same model must reuse session")
+                })
                 .map(Some)
         },
     )
     .unwrap();
     let y = acquire(&runtime, &environment, Y);
+    let second = fp32_fixture(second);
     let z = acquire(&runtime, &environment, Z);
     assert_eq!(runtime.model_lease_count_for_test(X), 2);
     drop(first);
@@ -338,7 +495,7 @@ fn session_callback_blocks_acquisition_and_eviction_until_it_returns() {
     let acquisition = std::thread::spawn(move || {
         started_tx.send(()).unwrap();
         acquisition_runtime
-            .acquire_model_with_for_test(Z, || {
+            .acquire_model_with_for_test(Z, SessionExecutionProviders::WithoutDirectMl, || {
                 created_tx.send(()).unwrap();
                 Ok(replacement)
             })
@@ -400,18 +557,23 @@ fn alternating_color_and_mono_pipeline_requests_create_each_session_once() {
             || Ok(TrtInferenceRoute::direct_ml()),
             |_| {
                 runtime
-                    .acquire_model_with_for_test(kind, || {
-                        if kind == color {
-                            color_creations.fetch_add(1, Ordering::Relaxed);
-                        } else {
-                            mono_creations.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Ok(session(&environment, kind.pipeline_scale()?))
-                    })
+                    .acquire_model_with_for_test(
+                        kind,
+                        SessionExecutionProviders::WithoutDirectMl,
+                        || {
+                            if kind == color {
+                                color_creations.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                mono_creations.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Ok(session(&environment, kind.pipeline_scale()?))
+                        },
+                    )
                     .map(Some)
             },
         )
         .unwrap();
+        let prepared = fp32_fixture(prepared);
         pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None).unwrap();
         assert_eq!(runtime.model_lease_count_for_test(kind), 0);
     }
@@ -563,6 +725,13 @@ fn ordinary_prepared_requests_release_on_success_cancel_error_and_panic() {
         );
         assert_eq!(runtime.model_lease_count_for_test(kind), 0);
         // A deliberately wrong graph reaches real tile-output validation.
+        // A larger output is accepted/cropped; use a strictly smaller scale.
+        let wrong_scale = if kind.pipeline_scale().unwrap() == 2 {
+            1
+        } else {
+            2
+        };
+        assert!(wrong_scale < kind.pipeline_scale().unwrap());
         let bad_runtime = AiRuntime::empty_for_test();
         let prepared = PreparedModel::prepare_with(
             kind,
@@ -571,7 +740,11 @@ fn ordinary_prepared_requests_release_on_success_cancel_error_and_panic() {
             || Ok(TrtInferenceRoute::direct_ml()),
             |_| {
                 bad_runtime
-                    .acquire_model_with_for_test(kind, || Ok(session(&environment, 2)))
+                    .acquire_model_with_for_test(
+                        kind,
+                        SessionExecutionProviders::WithoutDirectMl,
+                        || Ok(session(&environment, wrong_scale)),
+                    )
                     .map(Some)
             },
         )
@@ -644,19 +817,18 @@ fn runtime_resident_limit_change_is_deferred_and_shared_with_request_release() {
     let environment = environment();
     let runtime = AiRuntime::empty_for_test();
     runtime.set_upscale_resident_limit(5);
-    for &kind in ModelKind::upscale_models() {
+    let released: Vec<_> = ModelKind::upscale_models()
+        .iter()
+        .copied()
+        .filter(|&kind| kind != ModelKind::UpscaleNomosUni2x)
+        .collect();
+    for &kind in &released {
         drop(acquire(&runtime, &environment, kind));
     }
-    assert!(
-        ModelKind::upscale_models()
-            .iter()
-            .all(|&kind| runtime.is_loaded(kind))
-    );
+    assert!(released.iter().all(|&kind| runtime.is_loaded(kind)));
     runtime.set_upscale_resident_limit(1);
     assert!(
-        ModelKind::upscale_models()
-            .iter()
-            .all(|&kind| runtime.is_loaded(kind)),
+        released.iter().all(|&kind| runtime.is_loaded(kind)),
         "setter must not evict"
     );
     let newest = *ModelKind::upscale_models().last().unwrap();

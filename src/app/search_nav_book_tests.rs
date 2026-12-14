@@ -228,12 +228,14 @@ fn search_nav_book_ring_actions_share_the_saved_group_success_boundary() {
             let target = configure_target(&mut app, action);
             let source = source_state(&app);
             let ctx = egui::Context::default();
-            let nav = app.apply_ring_action(
-                &ctx,
-                RingShortcutContext::Grid,
-                ring,
-                "search-nav-book-test",
-            );
+            let nav = app
+                .apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::Grid,
+                    ring,
+                    "search-nav-book-test",
+                )
+                .navigation;
             assert_eq!(source_state(&app), source);
             dispatch(&mut app, &ctx, nav);
             settle_target(&mut app, &ctx, &target);

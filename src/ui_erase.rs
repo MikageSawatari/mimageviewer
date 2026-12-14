@@ -752,6 +752,8 @@ impl App {
             return Default::default();
         }
         let action = FsKeyAction {
+            #[cfg(windows)]
+            detached_close_owner: None,
             script_slot: None,
             page_transition: Default::default(),
             close: false,

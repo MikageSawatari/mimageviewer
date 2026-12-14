@@ -23,9 +23,11 @@ pub(crate) mod diagnostic_observation;
 pub(crate) mod display_probe;
 pub(crate) mod failure;
 pub mod final_pipeline;
+pub(crate) mod gpu_pressure;
 #[cfg(windows)]
 pub(crate) mod image_job_input;
 pub(crate) mod job_item_timing;
+pub mod model_catalog;
 pub mod model_footprint;
 pub mod model_manager;
 pub mod runtime;
@@ -48,6 +50,8 @@ pub mod trt_worker_runtime;
 pub mod trt_worker_shm;
 pub mod upscale;
 pub mod upscale_selection;
+pub mod upscale_slots;
+pub mod user_upscale_registry;
 #[cfg(windows)]
 pub mod vlm_worker;
 #[cfg(windows)]
@@ -116,6 +120,8 @@ pub enum AiError {
     OrtStatus { code: i32, detail: String },
     /// モデルファイルが見つからない
     ModelNotFound(ModelKind),
+    /// The tile output differs from the prepared tensor contract.
+    InvalidTileOutput(upscale::TileOutputError),
     /// 画像処理エラー
     ImageProcessing(String),
     /// IO エラー
@@ -130,6 +136,7 @@ impl fmt::Display for AiError {
             AiError::Ort(e) => write!(f, "ONNX Runtime error: {e}"),
             AiError::OrtStatus { detail, .. } => write!(f, "ONNX Runtime error: {detail}"),
             AiError::ModelNotFound(k) => write!(f, "Model not found: {k:?}"),
+            AiError::InvalidTileOutput(e) => write!(f, "Invalid tile output: {e}"),
             AiError::ImageProcessing(e) => write!(f, "Image processing error: {e}"),
             AiError::Io(e) => write!(f, "IO error: {e}"),
             AiError::Cancelled => write!(f, "Cancelled"),
@@ -166,6 +173,8 @@ pub enum ModelKind {
     UpscaleRealCugan4x,
     /// 4x-NMKD-Siax-200k（写真、質感・テクスチャ保持）
     UpscaleNmkdSiax4x,
+    /// 2xNomosUni ESRGAN multijpg (追加取得、fp32、2倍)
+    UpscaleNomosUni2x,
     /// JPEG ノイズ除去 (RealPLKSR)
     DenoiseRealplksr,
     /// MI-GAN Inpainting
@@ -196,20 +205,17 @@ impl ModelKind {
     ///
     /// 経路の選択や初回推論で倍率を変えず、対象外のモデルは明示的に拒否する。
     pub fn pipeline_scale(self) -> Result<u32, AiError> {
+        if let Some(entry) = model_catalog::builtin(self) {
+            return Ok(entry.scale);
+        }
         match self {
-            Self::UpscaleRealEsrganX4Plus
-            | Self::UpscaleRealEsrganAnime6B
-            | Self::UpscaleRealEsrGeneralV3
-            | Self::UpscaleRealCugan4x
-            | Self::UpscaleNmkdSiax4x
-            | Self::UpscaleMangaJaNai4x1200p
+            Self::UpscaleMangaJaNai4x1200p
             | Self::UpscaleMangaJaNai4x1300p
             | Self::UpscaleMangaJaNai4x1400p
             | Self::UpscaleMangaJaNai4x1500p
             | Self::UpscaleMangaJaNai4x1600p
             | Self::UpscaleMangaJaNai4x1920p
             | Self::UpscaleMangaJaNai4x2048p => Ok(4),
-            Self::DenoiseRealplksr => Ok(1),
             Self::UpscaleMangaJaNai2x1200p
             | Self::UpscaleMangaJaNai2x1300p
             | Self::UpscaleMangaJaNai2x1400p
@@ -222,19 +228,23 @@ impl ModelKind {
                     "Model {self:?} is not supported by the upscale pipeline"
                 )))
             }
+            Self::UpscaleRealEsrganX4Plus
+            | Self::UpscaleRealEsrganAnime6B
+            | Self::UpscaleRealEsrGeneralV3
+            | Self::UpscaleRealCugan4x
+            | Self::UpscaleNmkdSiax4x
+            | Self::UpscaleNomosUni2x
+            | Self::DenoiseRealplksr => unreachable!("built-in catalog entry"),
         }
     }
 
     /// 設定保存用の文字列表現。
     pub fn as_str(&self) -> &'static str {
+        if let Some(entry) = model_catalog::builtin(*self) {
+            return entry.id;
+        }
         match self {
-            ModelKind::UpscaleRealEsrganX4Plus => "realesrgan_x4plus",
-            ModelKind::UpscaleRealEsrganAnime6B => "realesrgan_anime6b",
-            ModelKind::UpscaleRealEsrGeneralV3 => "realesr_general_v3",
-            ModelKind::UpscaleNmkdSiax4x => "nmkd_siax_4x",
-            ModelKind::DenoiseRealplksr => "denoise_realplksr",
             ModelKind::InpaintMiGan => "inpaint_migan",
-            ModelKind::UpscaleRealCugan4x => "realcugan_4x",
             ModelKind::SubjectMatte => "subject_matte",
             ModelKind::DepthDa3MonoLarge => "depth_da3_mono_large",
             ModelKind::UpscaleMangaJaNai2x1200p => "mangajanai_2x_1200p",
@@ -251,18 +261,22 @@ impl ModelKind {
             ModelKind::UpscaleMangaJaNai4x1600p => "mangajanai_4x_1600p",
             ModelKind::UpscaleMangaJaNai4x1920p => "mangajanai_4x_1920p",
             ModelKind::UpscaleMangaJaNai4x2048p => "mangajanai_4x_2048p",
+            ModelKind::UpscaleRealEsrganX4Plus
+            | ModelKind::UpscaleRealEsrganAnime6B
+            | ModelKind::UpscaleRealEsrGeneralV3
+            | ModelKind::UpscaleRealCugan4x
+            | ModelKind::UpscaleNmkdSiax4x
+            | ModelKind::UpscaleNomosUni2x
+            | ModelKind::DenoiseRealplksr => unreachable!("built-in catalog entry"),
         }
     }
 
     /// UI 表示用のラベル（用途ベース命名）。
     pub fn display_label(&self) -> &'static str {
+        if let Some(entry) = model_catalog::builtin(*self) {
+            return entry.label;
+        }
         match self {
-            ModelKind::UpscaleRealEsrganX4Plus => "写真・CG (ノイズ除去強)",
-            ModelKind::UpscaleRealEsrganAnime6B => "イラスト・アニメ",
-            ModelKind::UpscaleRealCugan4x => "漫画 (トーン保持)",
-            ModelKind::UpscaleNmkdSiax4x => "写真 (質感保持)",
-            ModelKind::UpscaleRealEsrGeneralV3 => "高速汎用",
-            ModelKind::DenoiseRealplksr => "JPEG ノイズ除去 (等倍)",
             ModelKind::InpaintMiGan => "補完 (MI-GAN)",
             ModelKind::SubjectMatte => "被写体マット (BiRefNet)",
             ModelKind::DepthDa3MonoLarge => "3D 写真 (DA3 Mono-Large)",
@@ -280,21 +294,25 @@ impl ModelKind {
             ModelKind::UpscaleMangaJaNai4x1600p => "MangaJaNai 4 倍 1600p",
             ModelKind::UpscaleMangaJaNai4x1920p => "MangaJaNai 4 倍 1920p",
             ModelKind::UpscaleMangaJaNai4x2048p => "MangaJaNai 4 倍 2048p",
+            ModelKind::UpscaleRealEsrganX4Plus
+            | ModelKind::UpscaleRealEsrganAnime6B
+            | ModelKind::UpscaleRealEsrGeneralV3
+            | ModelKind::UpscaleRealCugan4x
+            | ModelKind::UpscaleNmkdSiax4x
+            | ModelKind::UpscaleNomosUni2x
+            | ModelKind::DenoiseRealplksr => unreachable!("built-in catalog entry"),
         }
     }
 
     /// 設定文字列からモデル種別を復元する。
     pub fn from_str(s: &str) -> Option<ModelKind> {
+        if let Some(entry) = model_catalog::builtin_from_id(s) {
+            return Some(entry.kind);
+        }
         match s {
-            "realesrgan_x4plus" => Some(ModelKind::UpscaleRealEsrganX4Plus),
-            "realesrgan_anime6b" => Some(ModelKind::UpscaleRealEsrganAnime6B),
             // "waifu2x_cunet" は廃止。旧設定ファイルに存在する場合は無視
-            "realesr_general_v3" => Some(ModelKind::UpscaleRealEsrGeneralV3),
-            "nmkd_siax_4x" => Some(ModelKind::UpscaleNmkdSiax4x),
             // "inpaint_lama" は旧設定ファイルとの互換用
             "inpaint_migan" | "inpaint_lama" => Some(ModelKind::InpaintMiGan),
-            "realcugan_4x" => Some(ModelKind::UpscaleRealCugan4x),
-            "denoise_realplksr" => Some(ModelKind::DenoiseRealplksr),
             // "subject_u2netp" は旧名 (v1.1.0 開発中の埋め込み U²-Netp)。BiRefNet 移行後の互換用。
             "subject_matte" | "subject_u2netp" => Some(ModelKind::SubjectMatte),
             "depth_da3_mono_large" => Some(ModelKind::DepthDa3MonoLarge),
@@ -325,19 +343,13 @@ impl ModelKind {
 
     /// デノイズ用モデル一覧（UI プルダウンに表示するもの）。
     pub fn denoise_models() -> &'static [ModelKind] {
-        &[ModelKind::DenoiseRealplksr]
+        &model_catalog::DENOISE_MODELS
     }
 
     /// アップスケール用モデル一覧（UI プルダウンに表示するもの）。
-    /// 順序は: 自動選択対象 3 モデル (写真/イラスト/漫画) → 補助 2 モデル (質感保持/高速汎用)
+    /// 順序は: 自動選択対象 3 モデル (写真/イラスト/漫画) → 補助モデル (質感保持/2倍/高速汎用)
     pub fn upscale_models() -> &'static [ModelKind] {
-        &[
-            ModelKind::UpscaleRealEsrganX4Plus,  // 写真・CG
-            ModelKind::UpscaleRealEsrganAnime6B, // イラスト・アニメ
-            ModelKind::UpscaleRealCugan4x,       // 漫画
-            ModelKind::UpscaleNmkdSiax4x,        // 写真 (質感保持)
-            ModelKind::UpscaleRealEsrGeneralV3,  // 高速汎用
-        ]
+        &model_catalog::UPSCALE_MODELS
     }
 }
 
@@ -357,12 +369,8 @@ pub enum ImageCategory {
 impl ImageCategory {
     /// カテゴリに最適なアップスケールモデルを返す。
     pub fn preferred_upscale_model(&self) -> ModelKind {
-        match self {
-            ImageCategory::Illustration => ModelKind::UpscaleRealEsrganAnime6B,
-            ImageCategory::Comic => ModelKind::UpscaleRealCugan4x,
-            ImageCategory::ThreeD => ModelKind::UpscaleRealEsrganX4Plus,
-            ImageCategory::RealLife => ModelKind::UpscaleRealEsrganX4Plus,
-        }
+        model_catalog::auto_model(crate::settings::AiFeatureMode::HighQuality, *self)
+            .expect("every image category has a built-in high-quality model")
     }
 
     /// UI 表示用ラベル。
@@ -382,9 +390,14 @@ mod pipeline_scale_tests {
 
     #[test]
     fn pipeline_scale_covers_bundled_upscale_and_denoise_models() {
-        assert_eq!(ModelKind::upscale_models().len(), 5);
+        assert_eq!(ModelKind::upscale_models().len(), 6);
         for &kind in ModelKind::upscale_models() {
-            assert_eq!(kind.pipeline_scale().unwrap(), 4, "{kind:?}");
+            let expected = if kind == ModelKind::UpscaleNomosUni2x {
+                2
+            } else {
+                4
+            };
+            assert_eq!(kind.pipeline_scale().unwrap(), expected, "{kind:?}");
         }
         assert_eq!(ModelKind::DenoiseRealplksr.pipeline_scale().unwrap(), 1);
     }

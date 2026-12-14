@@ -2834,6 +2834,157 @@ mod local_adjust_canvas_edit_contract_tests {
     }
 
     #[test]
+    fn nomosuni_adjustment_panel_selection_guidance_above_size_limit() {
+        for (mode, downloaded) in [
+            (crate::settings::AiFeatureMode::HighQuality, false),
+            (crate::settings::AiFeatureMode::HighQuality, true),
+            (crate::settings::AiFeatureMode::Light, false),
+            (crate::settings::AiFeatureMode::Light, true),
+        ] {
+            let mut app = seam_test_app();
+            let ctx = egui::Context::default();
+            app.fullscreen_idx = Some(0);
+            app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+            app.visible_indices = vec![0];
+            app.settings.ai_feature_mode = mode;
+            app.settings.ai_upscale_size_limit =
+                Some(crate::ai::upscale::AiProcessSizeLimit::square(40));
+            let model_root = app.tmp.path().join("unused-models");
+            app.install_hq_startup(
+                &crate::hq_model_addon::StartupCheck::Available(
+                    crate::hq_model_addon::InstalledModels {
+                        source: if downloaded {
+                            crate::hq_model_addon::Source::Downloaded
+                        } else {
+                            crate::hq_model_addon::Source::Local
+                        },
+                        root: model_root,
+                    },
+                ),
+                None,
+            );
+            // Same size-gate case as 6000 x 4000 / 4096, with a small pixel fixture.
+            let pixels =
+                std::sync::Arc::new(egui::ColorImage::filled([60, 40], egui::Color32::WHITE));
+            app.fs_cache.insert(
+                0,
+                crate::fs_animation::FsCacheEntry::Static {
+                    pdf_metadata: None,
+                    pdf_rerender_failures: Vec::new(),
+                    tex: ctx.load_texture("over-limit", (*pixels).clone(), Default::default()),
+                    pixels,
+                    source_dims: Some([60, 40]),
+                    load_seq: 0,
+                    animation: crate::fs_animation::StaticAnimationState::Still,
+                },
+            );
+            app.settings.upscale_select_slots = std::array::from_fn(|index| {
+                Some(crate::ai::upscale_slots::UpscaleSelectSlot {
+                    name: format!("guidance-{}", index + 1),
+                    rule: crate::ai::upscale_slots::UpscaleSelectRule::Size {
+                        metric: crate::ai::upscale_slots::SelectionSizeMetric::LongEdge,
+                        threshold: u64::MAX,
+                        at_least: (index != 4).then(|| "nomosuni_2x".into()),
+                        below: Some("realesr_general_v3".into()),
+                    },
+                })
+            });
+            app.upscale_selection
+                .publish(app.settings.upscale_select_slots.clone());
+            // Even the branch not selected by these dimensions must be announced.
+            for saved in [
+                "nomosuni_2x",
+                "select:1",
+                "select:2",
+                "select:3",
+                "select:4",
+                "select:5",
+            ] {
+                let references_extra = saved != "select:5";
+                app.feedback_toasts_for_test.clear();
+                let original = app.effective_params(0).clone();
+                let mut edited = original.clone();
+                edited.upscale_model = Some(saved.into());
+                app.apply_adjustment_panel_edit_frame(
+                    0,
+                    AdjustScopeSelection::Page,
+                    original,
+                    edited,
+                    true,
+                    false,
+                    false,
+                );
+                let params = app.effective_params(0).clone();
+                assert_eq!(params.upscale_model.as_deref(), Some(saved));
+                assert!(
+                    app.final_ai_key_for_pixels(app.current_edit_result_key(0), [60, 40], &params)
+                        .is_none(),
+                    "the size gate must still skip AI requests"
+                );
+                assert!(!app.hq_setup.dialog_open_for_test());
+                let messages: Vec<_> = app
+                    .feedback_toasts_for_test
+                    .iter()
+                    .map(|(message, _)| message.as_str())
+                    .collect();
+                assert_eq!(
+                    messages
+                        .iter()
+                        .any(|message| message.contains("環境設定の AI から取得できます")),
+                    mode == crate::settings::AiFeatureMode::HighQuality
+                        && !downloaded
+                        && references_extra
+                );
+                assert_eq!(
+                    messages
+                        .iter()
+                        .any(|message| message.contains("高画質モードで使えます")),
+                    mode == crate::settings::AiFeatureMode::Light && references_extra
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nomosuni_adjustment_panel_saves_without_requesting_download_in_fullscreen() {
+        for mode in [
+            crate::settings::AiFeatureMode::Light,
+            crate::settings::AiFeatureMode::HighQuality,
+        ] {
+            let mut app = seam_test_app();
+            app.fullscreen_idx = Some(0);
+            app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+            app.visible_indices = vec![0];
+            app.settings.ai_feature_mode = mode;
+            app.hq_setup.set_admitted_for_test(true);
+            let original = app.effective_params(0).clone();
+            let mut edited = original.clone();
+            edited.upscale_model = Some("nomosuni_2x".into());
+            app.apply_adjustment_panel_edit_frame(
+                0,
+                AdjustScopeSelection::Page,
+                original,
+                edited,
+                true,
+                false,
+                false,
+            );
+            assert_eq!(
+                app.effective_params(0).upscale_model.as_deref(),
+                Some("nomosuni_2x")
+            );
+            assert!(!app.hq_setup.dialog_open_for_test());
+            if mode == crate::settings::AiFeatureMode::Light {
+                assert!(
+                    app.feedback_toasts_for_test
+                        .iter()
+                        .any(|(message, _)| message.contains("高画質モードで使えます"))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn section1372_1373_slider_draft_admission_precedes_release_and_busy_is_unchanged() {
         for scope in [AdjustScopeSelection::Page, AdjustScopeSelection::Standard] {
             for busy in [false, true] {
@@ -10711,6 +10862,9 @@ fn draw_sliders(
     cvd_sim_kind: &mut crate::cvd_sim::CvdSimKind,
     cvd_sim_severity_percent: &mut u8,
     ai_feature_mode: crate::settings::AiFeatureMode,
+    upscale_select_slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    upscale_user_models: &[(String, String, bool)],
+    model_management_requested: &mut bool,
     ai_denoise_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     ai_upscale_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     anime_upscale_disabled_limit: Option<([u32; 2], u32)>,
@@ -10969,10 +11123,16 @@ fn draw_sliders(
     }
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::Ai {
-        let current_upscale_blocked = match params.upscale_model_kind() {
-            None => false,
-            Some(None) => ai_feature_mode == crate::settings::AiFeatureMode::Disabled,
-            Some(Some(kind)) => !ai_feature_mode.allows_upscale_model(kind),
+        let current_upscale_blocked = match params.upscale_request() {
+            crate::ai::upscale_selection::UpscaleRequest::None
+            | crate::ai::upscale_selection::UpscaleRequest::Unknown(_) => false,
+            crate::ai::upscale_selection::UpscaleRequest::Auto
+            | crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_) => {
+                ai_feature_mode == crate::settings::AiFeatureMode::Disabled
+            }
+            crate::ai::upscale_selection::UpscaleRequest::Model(kind) => {
+                !kind.allows_upscale(ai_feature_mode)
+            }
         };
         ui.add_enabled_ui(!read_only_params, |ui| {
             ui.label(
@@ -11051,9 +11211,16 @@ fn draw_sliders(
                     .italics(),
                 );
             }
-            changed |= crate::ui_mangajanai::draw_base_models(ui, params, ai_feature_mode);
+            changed |= crate::ui_mangajanai::draw_base_models_with_users(
+                ui,
+                params,
+                ai_feature_mode,
+                upscale_select_slots,
+                upscale_user_models,
+            );
+            *model_management_requested |= ui.button("モデルを管理…").clicked();
 
-            *manga_request = crate::ui_mangajanai::draw_controls(
+            *manga_request = crate::ui_mangajanai::draw_controls_with_users(
                 ui,
                 params.manga_overlay(),
                 &mut params.manga_mono_tolerance,
@@ -11062,6 +11229,7 @@ fn draw_sliders(
                 &mut dragging,
                 ai_feature_mode,
                 manga_result,
+                upscale_user_models,
             );
         });
         *manga_engine_preferences_requested |=
@@ -15098,6 +15266,15 @@ impl App {
                 return;
             }
         }
+        if changed && original.upscale_model != edit_params.upscale_model {
+            if let Some(guidance) = self.upscale_model_selection_guidance(
+                crate::ai::upscale_selection::UpscaleRequest::from_saved(
+                    edit_params.upscale_model.as_deref(),
+                ),
+            ) {
+                self.show_feedback_warning(guidance.into());
+            }
+        }
         // ドラッグセッションのライフサイクル管理 (slider drag → release で 1 回だけ commit)
         let drag_just_started = is_dragging && !was_dragging;
         if drag_just_started || (changed && !is_dragging && !was_dragging) {
@@ -17825,6 +18002,8 @@ impl App {
 
         let mut manga_request = None;
         let mut manga_engine_preferences_requested = false;
+        let mut model_management_requested = false;
+        let upscale_user_models = self.upscale_user_options();
         let ai_colorize_availability = self.ai_colorize_availability();
         let colorize_mono_decision = self.current_colorize_applicability(fs_idx);
         let colorize_stats = (edit_params.colorize.is_enabled()
@@ -17996,6 +18175,9 @@ impl App {
                             &mut self.settings.cvd_sim_kind,
                             &mut self.settings.cvd_sim_severity_percent,
                             self.settings.ai_feature_mode,
+                            &self.settings.upscale_select_slots,
+                            &upscale_user_models,
+                            &mut model_management_requested,
                             ai_denoise_disabled_limit,
                             ai_upscale_disabled_limit,
                             anime_upscale_disabled_limit,
@@ -18116,6 +18298,9 @@ impl App {
         }
         if manga_engine_preferences_requested {
             self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::MangaAddon);
+        }
+        if model_management_requested {
+            self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::AiBackend);
         }
         if sana_setup_requested {
             self.request_sana_colorize_setup(ui.ctx(), Some(self.edit_request_owner_context()));

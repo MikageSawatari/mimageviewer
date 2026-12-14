@@ -25,6 +25,10 @@ impl ContainerRemoteAiExecutor {
 }
 
 impl RemoteAiExecutor for ContainerRemoteAiExecutor {
+    fn model_label(&self, model: crate::ai::model_catalog::UpscaleModelRef) -> String {
+        self.engine.upscale_result_label(model)
+    }
+
     fn execute(
         &self,
         owner: &str,
@@ -45,6 +49,10 @@ pub(crate) trait RemoteAiProgressSink: Send + Sync {
 }
 
 pub(crate) trait RemoteAiExecutor: Send + Sync {
+    fn model_label(&self, model: crate::ai::model_catalog::UpscaleModelRef) -> String {
+        model.display_label().to_owned()
+    }
+
     fn execute(
         &self,
         owner: &str,
@@ -487,7 +495,7 @@ impl RemoteAiJobRegistry {
                                     state: RemoteAiPageOutcomeState::Ready,
                                     model_label: info
                                         .upscale_model
-                                        .map(|kind| kind.display_label().to_owned()),
+                                        .map(|kind| self.executor.model_label(kind)),
                                     note: info.note(),
                                     terminal: None,
                                 });

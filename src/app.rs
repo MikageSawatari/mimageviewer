@@ -587,6 +587,8 @@ mod book_resume_meter_tests;
 mod browser818_close_tests;
 #[cfg(windows)]
 mod browser_presentation;
+mod external_view_dialog;
+pub(crate) use external_view_dialog::MainContextDialog;
 mod cache_ops;
 mod color_filter;
 mod content_identity_detection;
@@ -608,6 +610,10 @@ mod detached_page_overview;
 mod detached_placement;
 #[cfg(windows)]
 mod detached_window_manager;
+#[cfg(all(test, windows))]
+mod section1463_stage_b_tests;
+#[cfg(all(test, windows))]
+mod section1463_tests;
 #[cfg(windows)]
 pub(crate) use detached_close::{DetachedCloseFocus, DetachedCloseOwner};
 mod epub_saved_metadata;
@@ -803,7 +809,8 @@ pub(crate) mod root_lifecycle;
 mod search_request;
 mod startup_ops;
 pub(crate) use external_open::{
-    ExplicitOpenPath, ViewerOpenAdoption, ViewerOpenIntent, ViewerOpenRequest,
+    ExplicitOpenPath, ViewerOpenAdoption, ViewerOpenDisplayPolicy, ViewerOpenIntent,
+    ViewerOpenNavigation, ViewerOpenRequest,
 };
 #[cfg(windows)]
 pub(crate) mod folder_targets;
@@ -815,7 +822,7 @@ mod subfolder_expansion;
 mod update_phases;
 pub(crate) use close_return::{
     FullscreenCloseContinuation, FullscreenCloseDestination, FullscreenCloseRequestOutcome,
-    FullscreenCloseState, ViewerCloseCause,
+    FullscreenCloseState, ViewerCloseCause, ViewerCloseResults,
 };
 #[cfg(all(test, windows))]
 mod close_return_tests;
@@ -920,6 +927,10 @@ pub(crate) mod detached_media_exchange_tests;
 mod final_ai_status_tests;
 #[cfg(test)]
 pub(crate) mod final_prepare_tests;
+#[cfg(test)]
+mod upscale_slot_pdf_metadata_tests;
+#[cfg(test)]
+mod upscale_slot_tests;
 #[cfg(windows)]
 mod viewer_session;
 mod vram_accounting;
@@ -1723,7 +1734,7 @@ pub(crate) struct MainListNavigation {
     #[cfg(all(windows, feature = "test-script"))]
     folder_load_recorded: bool,
     /// Viewer adoption is independent of load execution/history continuation.
-    viewer_adoption: ViewerOpenAdoption,
+    viewer_open: ViewerOpenNavigation,
     history_before: Box<FolderNavHistorySnapshot>,
     source_context: ViewerContextId,
     source_surface_generation: u64,
@@ -1770,6 +1781,22 @@ impl MainListNavigationPayload {
 }
 
 impl MainListNavigation {
+    pub(crate) fn viewer_adoption(&self) -> ViewerOpenAdoption {
+        self.viewer_open.adoption()
+    }
+
+    pub(crate) fn display_policy(&self) -> ViewerOpenDisplayPolicy {
+        self.viewer_open.display_policy()
+    }
+
+    fn set_viewer_adoption(
+        &mut self,
+        adoption: ViewerOpenAdoption,
+        settings: &crate::settings::Settings,
+    ) {
+        self.viewer_open = ViewerOpenNavigation::capture(adoption, settings);
+    }
+
     pub(crate) fn with_auto_aspect_navigation(self) -> Self {
         self.with_auto_aspect_reset_cause(AutoAspectResetCause::Navigation)
     }
@@ -3991,11 +4018,20 @@ impl App {
 
     /// Consume a passive right-drag command only while the owning viewer bundle is mounted.
     /// `update_active_viewer_context` is the sole caller and establishes that mount.
-    #[cfg(windows)]
+    #[cfg(all(windows, test))]
     fn execute_pending_right_drag_command_in_mounted_context(
         &mut self,
         ctx: &egui::Context,
     ) -> bool {
+        self.execute_pending_right_drag_command_in_mounted_context_owned(ctx)
+            .0
+    }
+
+    #[cfg(windows)]
+    fn execute_pending_right_drag_command_in_mounted_context_owned(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> (bool, ViewerCloseResults) {
         let active_id = self.active_detached_window_id();
         for pending_id in self
             .detached_window_manager
@@ -4009,25 +4045,25 @@ impl App {
             }
         }
         let Some(window_id) = active_id else {
-            return false;
+            return (false, ViewerCloseResults::default());
         };
         if self.detached_viewer_window_id() != Some(window_id) {
             self.discard_detached_right_drag_command(
                 window_id,
                 "pending_execution_mounted_window_mismatch",
             );
-            return false;
+            return (false, ViewerCloseResults::default());
         }
         let Some(fs_idx) = self.fullscreen_idx else {
             // Descriptor re-open is asynchronous. Keep PendingExecution until enumeration
             // materializes a fullscreen target; this is state-based, not a time window.
-            return false;
+            return (false, ViewerCloseResults::default());
         };
         let Some(identified_command) = self
             .detached_window_manager
             .take_pending_right_drag_execution(window_id)
         else {
-            return false;
+            return (false, ViewerCloseResults::default());
         };
         let identity_matches = match &identified_command.viewer_identity {
             DetachedRightDragViewerIdentity::ItemsGeneration(expected) => {
@@ -4053,7 +4089,7 @@ impl App {
                  mounted_items_generation={} fs_idx={fs_idx}",
                 identified_command.viewer_identity, self.items_generation
             ));
-            return false;
+            return (false, ViewerCloseResults::default());
         }
         let command = identified_command.command;
         let expected_context = command.context();
@@ -4064,17 +4100,18 @@ impl App {
                  reason=viewer_context_changed expected={expected_context:?} \
                  mounted={mounted_context:?} fs_idx={fs_idx}"
             ));
-            return false;
+            return (false, ViewerCloseResults::default());
         }
         self.log_detached_image_window_debug(format!(
             "right_drag_command_execute id={window_id} fs_idx={fs_idx} \
              mounted_window_id={:?}",
             self.detached_viewer_window_id()
         ));
-        if let Some(nav) = self.execute_right_drag_command_before_fullscreen_render(ctx, command) {
+        let result = self.execute_right_drag_command_before_fullscreen_render(ctx, command);
+        if let Some(nav) = result.navigation {
             self.mouse_ring_nav = Some(Box::new(nav));
         }
-        true
+        (true, result.close_results)
     }
 
     pub(crate) fn remove_detached_window_runtime(
@@ -11518,6 +11555,7 @@ pub(crate) enum RetainedPdfPageCacheKind {
 pub(crate) struct PdfPageMetadataSnapshot {
     pub(crate) layout_dims: (u32, u32),
     pub(crate) content_type: crate::pdf_loader::PdfPageContentType,
+    pub(crate) selection_dims: Option<[u32; 2]>,
 }
 
 pub(crate) struct RetainedPdfPageEntry {
@@ -20350,11 +20388,14 @@ pub struct App {
     pub(crate) show_transcript_progress: bool,
     pub(crate) vlm_setup: Box<crate::ui_dialogs::vlm_addon::VlmSetup>,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
+    pub(crate) hq_setup: crate::ui_dialogs::hq_model_addon::HqSetup,
     pub(crate) sana_colorize_addon: crate::sana_colorize_addon::SanaColorizeAddon,
     pub(crate) sana_colorize_setup: Box<crate::ui_dialogs::sana_colorize_addon::SanaSetup>,
     sana_colorize: SanaColorizeApp,
     pub(crate) mangajanai_setup: Box<crate::ui_dialogs::mangajanai_addon::MangaSetup>,
     pub(crate) mangajanai_addon: Box<crate::mangajanai_addon::MangaJaNaiAddon>,
+    pub(crate) upscale_selection: crate::ai::upscale_slots::UpscaleSelectionOwner,
+    pub(crate) user_upscale: crate::ui_dialogs::user_upscale_models::UserUpscaleUi,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     pub(crate) ref_board_service: crate::ref_board::service::RefBoardService,
@@ -21631,6 +21672,10 @@ impl App {
         // 追加 worker → UI channel (docs/panorama-360-view-plan.md §4.6.0)。
         let (pano_high_res_tx, pano_high_res_rx) = mpsc::channel();
         let ai_upscale_enabled = settings.ai_upscale_enabled;
+        let upscale_selection = crate::ai::upscale_slots::UpscaleSelectionOwner::new(
+            settings.upscale_select_slots.clone(),
+        );
+        upscale_selection.begin_user_loading();
         let ai_upscale_model_override = settings
             .ai_upscale_model_override
             .as_deref()
@@ -23259,11 +23304,14 @@ impl App {
             show_transcript_progress: false,
             vlm_setup: Box::new(Default::default()),
             depth_setup: Default::default(),
+            hq_setup: Default::default(),
             sana_colorize_addon: Default::default(),
             sana_colorize_setup: Default::default(),
             sana_colorize: Default::default(),
             mangajanai_setup: Default::default(),
             mangajanai_addon: Default::default(),
+            upscale_selection,
+            user_upscale: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
             ref_board_service: crate::ref_board::service::RefBoardService::inert_with_preferences(
@@ -25427,6 +25475,25 @@ impl App {
             || self.composition_editor_modal_active()
     }
 
+    /// UI only requests retirement. Session lock waits and destruction belong
+    /// to a worker; an active request retains its lease and the existing LRU.
+    pub(crate) fn release_deleted_user_upscale_session(
+        &mut self,
+        id: crate::ai::model_catalog::UserModelId,
+    ) {
+        if let Some(runtime) = self.ai_runtime_init.ready_runtime() {
+            let runtime = Arc::clone(&runtime);
+            if let Err(error) = std::thread::Builder::new()
+                .name("user-upscale-session-release".into())
+                .spawn(move || {
+                    runtime.unload_model(crate::ai::model_catalog::UpscaleModelRef::User(id))
+                })
+            {
+                crate::logger::log(format!("[AI] user upscale session release worker: {error}"));
+            }
+        }
+    }
+
     pub(crate) fn common_modal_dialog_open(&self) -> bool {
         self.modal_dialog_block_reason().is_some()
     }
@@ -25718,6 +25785,7 @@ impl App {
             self.depth_setup.modal_open() => "depth_model_setup",
             self.sana_colorize_setup.modal_open() => "ai_colorize_model_setup",
             self.mangajanai_setup.modal_open() => "mangajanai_model_setup",
+            self.user_upscale_modal_open() => "user_upscale_models",
             self.text_subdialog_open() => "text_subdialog",
         ];
         None
@@ -27275,7 +27343,10 @@ impl App {
         MainListNavigation {
             #[cfg(all(windows, feature = "test-script"))]
             folder_load_recorded: false,
-            viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+            viewer_open: ViewerOpenNavigation::capture(
+                ViewerOpenAdoption::ContextContinuation,
+                &self.settings,
+            ),
             history_before: Box::new(self.folder_nav_history_snapshot()),
             source_context: self.projected_viewer_context_id(),
             source_surface_generation: self.top_level_grid_view.generation(),
@@ -27576,6 +27647,7 @@ impl App {
                 self.sync_facet_name_runtime_from_filter();
             }
         }
+        let viewer_adoption = navigation.viewer_adoption();
         self.select_after_load = navigation
             .payload
             .and_then(|payload| payload.selection_after_load);
@@ -27586,11 +27658,11 @@ impl App {
         let mut hydration = install(self, install_boundary.with_auto_aspect_reset_cause(cause));
         if let Some((continuation, _)) = hydration.as_mut() {
             continuation.auto_aspect_reset_cause = cause;
-            continuation.viewer_adoption = navigation.viewer_adoption;
+            continuation.viewer_adoption = viewer_adoption;
             if let sidecar_restore::FirstDisplayAction::ArchiveBook(deferred) =
                 &mut continuation.first_display_action
             {
-                deferred.viewer_adoption = navigation.viewer_adoption;
+                deferred.viewer_adoption = viewer_adoption;
             }
         }
         if !matches!(
@@ -32601,6 +32673,8 @@ impl App {
             } => {
                 // A stale history head is intentionally discarded; lease refusal is reported
                 // by the classified transition before it returns false.
+                // The continuation has left candidate, so retain its lock ownership here.
+                let owns_fs_navigation_lock = dfs_continuation.is_some();
                 if !self.start_physical_history_transition_classified_with_search_origin(
                     intent,
                     path,
@@ -32615,6 +32689,9 @@ impl App {
                     MainListRequestStage::Continuation,
                     search_origin,
                 ) {
+                    if owns_fs_navigation_lock {
+                        self.finish_rejected_classified_folder_navigation();
+                    }
                     crate::logger::log("classified physical history: request not adopted");
                 }
             }
@@ -32679,9 +32756,13 @@ impl App {
         ) || matches!(candidate.continuation.as_deref(),
             Some(ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request)) if request.opens_entry())
         {
-            self.clear_pending_folder_nav_steps();
-            self.release_fs_nav_lock();
+            self.finish_rejected_classified_folder_navigation();
         }
+    }
+
+    fn finish_rejected_classified_folder_navigation(&mut self) {
+        self.clear_pending_folder_nav_steps();
+        self.release_fs_nav_lock();
     }
 
     #[cfg(test)]
@@ -33793,7 +33874,13 @@ impl App {
                 || ((classified_kind == Some(OpenPathKind::Directory)
                     || (classified_kind.is_none()
                         && crate::folder_tree::navigation_path_is_dir(&path)))
-                    && self.settings.auto_fullscreen_image_folders_enabled()));
+                    && navigation
+                        .as_ref()
+                        .map_or_else(
+                            || ViewerOpenDisplayPolicy::preferences(&self.settings),
+                            MainListNavigation::display_policy,
+                        )
+                        .image_folders_enabled()));
         self.load_folder_with_scan_claimed_at_scan_route(
             path,
             pre_scan,
@@ -35213,6 +35300,11 @@ impl App {
             restore_intent,
             full_keys,
             sort_surface,
+            self.pending_auto_fs_open,
+            navigation.as_ref().map_or_else(
+                || ViewerOpenDisplayPolicy::preferences(&self.settings),
+                MainListNavigation::display_policy,
+            ),
         );
         let token = match {
             let _span = CloseNavSpan::new(CloseNavStage::PrepareInstall);
@@ -35325,6 +35417,8 @@ impl App {
         metrics: FolderListingMetrics,
         restore_intent: StartupListIntent,
         sort_surface: top_level_grid_view::TopLevelGridSurface,
+        auto_fullscreen: bool,
+        display_policy: ViewerOpenDisplayPolicy,
     ) -> PreparedScannedFolderListing {
         let full_path = use_full_path_cache_keys_for_folder(&path);
         self.prepare_scanned_folder_listing_with_cache_keys(
@@ -35334,11 +35428,14 @@ impl App {
             restore_intent,
             full_path,
             sort_surface,
+            auto_fullscreen,
+            display_policy,
         )
     }
 
-    /// The caller owns the destination identity, including offscreen Smart/history loads.
-    /// Never infer it from the still-mounted source surface or session during preparation.
+    /// The caller owns the destination identity and auto-open reservation, including
+    /// offscreen Smart/history loads. Never infer either from the still-mounted source
+    /// surface, session or pending_auto_fs_open during preparation.
     fn prepare_scanned_folder_listing_with_cache_keys(
         &mut self,
         path: PathBuf,
@@ -35347,6 +35444,8 @@ impl App {
         restore_intent: StartupListIntent,
         use_full_path_cache_keys: bool,
         sort_surface: top_level_grid_view::TopLevelGridSurface,
+        auto_fullscreen: bool,
+        display_policy: ViewerOpenDisplayPolicy,
     ) -> PreparedScannedFolderListing {
         let _span = CloseNavSpan::new(CloseNavStage::PrepareListing);
         let detached_physical = self.navigation_scope.is_detached_physical();
@@ -35549,11 +35648,9 @@ impl App {
         let image_metas = materialized.metas;
         let listing_sort_metas = materialized.sort_metas;
         let video_items = crate::filename_stack_ui::stack_video_items(&items, &image_metas);
-        let auto_open_image_folder = if self.pending_auto_fs_open {
-            self.settings.auto_fullscreen_image_folders_enabled() && scanned_folder_is_image_book
-        } else {
-            false
-        };
+        let auto_open_image_folder = auto_fullscreen
+            && display_policy.image_folders_enabled()
+            && scanned_folder_is_image_book;
 
         let restore_intent = restore_intent.for_scanned_folder(auto_open_image_folder);
 
@@ -41042,6 +41139,11 @@ impl App {
                     }
                     collection_navigation::PhysicalHistoryPreflightPoll::Failed(error) => {
                         crate::logger::log(format!("collection child preflight failed: {error}"));
+                        if self.collection_history_source_is_current(&request) {
+                            self.foreground_consumed_external_view_terminal(
+                                request.navigation.viewer_adoption(),
+                            );
+                        }
                         self.show_feedback_warning(
                             "[コレクションの項目を読み込めませんでした]".into(),
                         );
@@ -41071,6 +41173,9 @@ impl App {
                                 self.top_level_grid_view.set_history_navigation_transition(Some(
                                     HistoryNavigationTransition::Collection(request),
                                 ));
+                                self.foreground_new_epub_conversion_error(ctx);
+                            } else {
+                                self.foreground_consumed_external_view_terminal(request.navigation.viewer_adoption());
                             }
                             return;
                         }
@@ -41093,6 +41198,7 @@ impl App {
                             self.top_level_grid_view.set_history_navigation_transition(Some(
                                 HistoryNavigationTransition::Collection(request),
                             ));
+                            self.foreground_main_context_dialog(MainContextDialog::Document, ctx);
                             ctx.request_repaint();
                             return;
                         }
@@ -41191,6 +41297,11 @@ impl App {
                         crate::logger::log(format!(
                             "collection archive backing preflight failed: {error}"
                         ));
+                        if self.collection_history_source_is_current(&request) {
+                            self.foreground_consumed_external_view_terminal(
+                                request.navigation.viewer_adoption(),
+                            );
+                        }
                         self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                     }
                     collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
@@ -41264,10 +41375,12 @@ impl App {
             self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             return;
         }
+        let viewer_adoption = request.navigation.viewer_adoption();
         if request.classified_kind != Some(OpenPathKind::Directory)
             && let Some(reason) = self.pdf_open_refusal(&request.path)
         {
             self.show_pdf_open_refusal(reason);
+            self.foreground_consumed_external_view_terminal(viewer_adoption);
             self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             return;
         }
@@ -41318,6 +41431,7 @@ impl App {
                     ctx.request_repaint();
                 }
                 collection_navigation::PhysicalHistoryPreflightPoll::Failed(error) => {
+                    self.foreground_consumed_external_view_terminal(viewer_adoption);
                     crate::logger::log(format!(
                         "converted history backing preflight failed: {error}"
                     ));
@@ -41358,6 +41472,7 @@ impl App {
                 ctx.request_repaint();
             }
             collection_navigation::PhysicalHistoryPreflightPoll::Failed(error) => {
+                self.foreground_consumed_external_view_terminal(viewer_adoption);
                 crate::logger::log(format!("physical history preflight failed: {error}"));
                 self.show_feedback_warning("[フォルダを読み込めませんでした]".into());
                 self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
@@ -41381,7 +41496,9 @@ impl App {
                                 .set_history_navigation_transition(Some(
                                     HistoryNavigationTransition::Physical(request),
                                 ));
+                            self.foreground_new_epub_conversion_error(ctx);
                         } else {
+                            self.foreground_consumed_external_view_terminal(viewer_adoption);
                             self.release_failed_physical_navigation_lock(
                                 request.fs_navigation_lock_owner(),
                             );
@@ -41399,6 +41516,7 @@ impl App {
                             Ok(request) => request,
                             Err(reason) => {
                                 self.show_open_admission_refusal(reason);
+                                self.foreground_consumed_external_view_terminal(viewer_adoption);
                                 self.release_failed_physical_navigation_lock(
                                     request.fs_navigation_lock_owner(),
                                 );
@@ -41412,6 +41530,7 @@ impl App {
                             .set_history_navigation_transition(Some(
                                 HistoryNavigationTransition::Physical(request),
                             ));
+                        self.foreground_main_context_dialog(MainContextDialog::Document, ctx);
                         ctx.request_repaint();
                     } else {
                         if matches!(payload, collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(..)
@@ -41425,6 +41544,7 @@ impl App {
                                     HistoryNavigationTransition::Physical(request),
                                 ));
                             } else {
+                                self.foreground_consumed_external_view_terminal(viewer_adoption);
                                 self.release_failed_physical_navigation_lock(
                                     request.fs_navigation_lock_owner(),
                                 );
@@ -41559,6 +41679,36 @@ impl App {
         )
     }
 
+    pub(crate) fn abort_staged_history_archive_conversion(&mut self, request_id: u64) {
+        let Some(transition) = self
+            .top_level_grid_view
+            .take_history_navigation_transition()
+        else {
+            return;
+        };
+        let owns = match &transition {
+            HistoryNavigationTransition::Physical(request) => {
+                request.request_id == request_id
+                    && matches!(request.phase, PhysicalHistoryPhase::ArchiveConverting)
+            }
+            HistoryNavigationTransition::Collection(request) => {
+                request.request_id == request_id
+                    && matches!(
+                        request.phase,
+                        CollectionHistoryPhase::ChildArchiveConverting { .. }
+                    )
+            }
+        };
+        if owns {
+            if let HistoryNavigationTransition::Physical(request) = &transition {
+                self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
+            }
+        } else {
+            self.top_level_grid_view
+                .set_history_navigation_transition(Some(transition));
+        }
+    }
+
     pub(crate) fn complete_staged_history_archive_conversion(
         &mut self,
         request_id: u64,
@@ -41611,8 +41761,15 @@ impl App {
                 ));
                 self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                 if let HistoryNavigationTransition::Physical(request) = &transition {
+                    self.foreground_consumed_external_view_terminal(
+                        request.navigation.viewer_adoption(),
+                    );
                     self.release_failed_physical_navigation_lock(
                         request.fs_navigation_lock_owner(),
+                    );
+                } else if let HistoryNavigationTransition::Collection(request) = &transition {
+                    self.foreground_consumed_external_view_terminal(
+                        request.navigation.viewer_adoption(),
                     );
                 }
                 return;
@@ -41668,6 +41825,9 @@ impl App {
                     None,
                     Some(password.clone()),
                 ) else {
+                    self.foreground_consumed_external_view_terminal(
+                        request.navigation.viewer_adoption(),
+                    );
                     self.release_failed_physical_navigation_lock(
                         request.fs_navigation_lock_owner(),
                     );
@@ -41837,7 +41997,7 @@ impl App {
             collection_navigation::PhysicalHistoryPreflightPayload::Folder(scan) => {
                 request.restore_intent.clone().for_scanned_folder(
                     auto_fullscreen
-                        && self.settings.auto_fullscreen_image_folders_enabled()
+                        && request.navigation.display_policy().image_folders_enabled()
                         && self.scanned_folder_is_image_book(&request.path, scan),
                 )
             }
@@ -41861,7 +42021,9 @@ impl App {
             auto_fullscreen,
             full_path,
             sort_surface,
+            request.navigation.display_policy(),
         ) else {
+            self.foreground_consumed_external_view_terminal(request.navigation.viewer_adoption());
             self.release_failed_physical_navigation_lock(fs_navigation_owner);
             return;
         };
@@ -41885,6 +42047,9 @@ impl App {
             Ok(token) => token,
             Err(reason) => {
                 self.show_open_admission_refusal(reason);
+                self.foreground_consumed_external_view_terminal(
+                    request.navigation.viewer_adoption(),
+                );
                 self.release_failed_physical_navigation_lock(fs_navigation_owner);
                 return;
             }
@@ -41994,7 +42159,7 @@ impl App {
             }
             _ => None,
         };
-        let viewer_adoption = request.navigation.viewer_adoption;
+        let viewer_adoption = request.navigation.viewer_adoption();
         let Some(mut adoption) = self.prepare_main_list_adoption(request.navigation, destination)
         else {
             self.release_failed_physical_navigation_lock(fs_navigation_owner);
@@ -42124,15 +42289,13 @@ impl App {
         auto_fullscreen: bool,
         full_path_cache_keys: bool,
         sort_surface: top_level_grid_view::TopLevelGridSurface,
+        display_policy: ViewerOpenDisplayPolicy,
     ) -> Option<PreparedPhysicalListing> {
         let prepared = match payload {
             collection_navigation::PhysicalHistoryPreflightPayload::Folder(scan) => {
                 let now = std::time::Instant::now();
                 let full_path = full_path_cache_keys;
-                let auto_book = auto_fullscreen
-                    && self.settings.auto_fullscreen_image_folders_enabled()
-                    && self.scanned_folder_is_image_book(&path, &scan);
-                let mut prepared = self.prepare_scanned_folder_listing_with_cache_keys(
+                let prepared = self.prepare_scanned_folder_listing_with_cache_keys(
                     path.clone(),
                     scan,
                     FolderListingMetrics {
@@ -42145,8 +42308,9 @@ impl App {
                     restore_intent.clone(),
                     full_path,
                     sort_surface,
+                    auto_fullscreen,
+                    display_policy,
                 );
-                prepared.auto_open_image_folder = auto_book;
                 PreparedPhysicalListing::Folder(prepared)
             }
             collection_navigation::PhysicalHistoryPreflightPayload::Zip(enumeration) => {
@@ -44839,7 +45003,7 @@ impl App {
                 MainHistoryOperation::SameLocation,
                 self.copied_destination_source_proof(),
             );
-            navigation.viewer_adoption = viewer_adoption;
+            navigation.set_viewer_adoption(viewer_adoption, &self.settings);
             let owner = self.current_folder_reload_owner(zip_path);
             let Some(intent) = Self::physical_open_intent(&owner, auto_fullscreen) else {
                 return;
@@ -45593,7 +45757,14 @@ impl App {
         );
         let Ok(preflight) = preflight else {
             if let HistoryNavigationTransition::Physical(request) = &transition {
+                self.foreground_consumed_external_view_terminal(
+                    request.navigation.viewer_adoption(),
+                );
                 self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
+            } else if let HistoryNavigationTransition::Collection(request) = &transition {
+                self.foreground_consumed_external_view_terminal(
+                    request.navigation.viewer_adoption(),
+                );
             }
             self.show_feedback_warning("[PDF を読み込めませんでした]".into());
             return;
@@ -45850,6 +46021,11 @@ impl App {
             Ok(token) => token,
             Err(reason) => {
                 self.show_open_admission_refusal(reason);
+                if let Some(adoption) = adoption.as_ref() {
+                    self.foreground_consumed_external_view_terminal(
+                        adoption.navigation.viewer_adoption(),
+                    );
+                }
                 return false;
             }
         };
@@ -46145,13 +46321,13 @@ impl App {
             );
         let viewer_adoption = navigation
             .as_ref()
-            .map(|navigation| navigation.viewer_adoption)
+            .map(|navigation| navigation.viewer_adoption())
             .or_else(|| {
                 restore_override.as_ref().and_then(|restore| {
                     restore
                         .adoption
                         .as_ref()
-                        .map(|adoption| adoption.navigation.viewer_adoption)
+                        .map(|adoption| adoption.navigation.viewer_adoption())
                 })
             })
             .unwrap_or(ViewerOpenAdoption::ContextContinuation);
@@ -46256,7 +46432,7 @@ impl App {
             drop(previous_pdf_enumerate);
             self.address = pdf_path.to_string_lossy().into_owned();
             self.update_global_search_address();
-            self.finish_pdf_enumerate_success_with_cause(
+            let result = self.finish_pdf_enumerate_success_with_cause(
                 pdf_path,
                 password,
                 pages,
@@ -46266,7 +46442,10 @@ impl App {
             if !neighbor_pdf_paths.is_empty() {
                 self.spawn_neighbor_pdf_prefetch_tasks(neighbor_pdf_paths);
             }
-            return FolderOpenOutcome::Loaded;
+            return match result {
+                Ok(()) => FolderOpenOutcome::Loaded,
+                Err(reason) => FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason)),
+            };
         }
 
         // ── 非同期でページ列挙をリクエスト (検証 + cache 更新) ──
@@ -46423,6 +46602,17 @@ impl App {
     }
 
     fn open_deferred_fullscreen_after_enumerate(
+        &mut self,
+        deferred: DeferredFsReopen,
+    ) -> (DeferredFsOpenOutcome, ViewerOpenAdoption) {
+        let adoption = deferred.viewer_adoption;
+        (
+            self.open_deferred_fullscreen_after_enumerate_inner(deferred),
+            adoption,
+        )
+    }
+
+    fn open_deferred_fullscreen_after_enumerate_inner(
         &mut self,
         mut deferred: DeferredFsReopen,
     ) -> DeferredFsOpenOutcome {
@@ -46731,7 +46921,38 @@ impl App {
         self.terminate_active_detached_open_before_viewport(_reason);
     }
 
-    fn handle_deferred_fs_open_outcome(&mut self, outcome: DeferredFsOpenOutcome) {
+    fn foreground_consumed_external_view_terminal(&mut self, adoption: ViewerOpenAdoption) {
+        #[cfg(windows)]
+        {
+            let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
+            self.foreground_external_view_terminal(adoption, &ctx);
+        }
+        #[cfg(not(windows))]
+        let _ = adoption;
+    }
+
+    fn foreground_deferred_fs_open_terminal(
+        &mut self,
+        outcome: &DeferredFsOpenOutcome,
+        adoption: ViewerOpenAdoption,
+    ) {
+        if matches!(
+            outcome,
+            DeferredFsOpenOutcome::ArchiveBookList
+                | DeferredFsOpenOutcome::ArchiveDfsNoPage
+                | DeferredFsOpenOutcome::LastBookUnavailable
+                | DeferredFsOpenOutcome::NoPlayableItem
+        ) {
+            self.foreground_consumed_external_view_terminal(adoption);
+        }
+    }
+
+    fn handle_deferred_fs_open_outcome(
+        &mut self,
+        result: (DeferredFsOpenOutcome, ViewerOpenAdoption),
+    ) {
+        self.foreground_deferred_fs_open_terminal(&result.0, result.1);
+        let (outcome, _) = result;
         match outcome {
             DeferredFsOpenOutcome::Opened | DeferredFsOpenOutcome::WaitingComposition => {}
             DeferredFsOpenOutcome::LastBookUnavailable => self.finish_last_book_unavailable(),
@@ -46899,7 +47120,7 @@ impl App {
         pages: crate::pdf_loader::PdfEnumerateResult,
 
         restore_intent: crate::app::StartupListIntent,
-    ) {
+    ) -> Result<(), OpenAdmissionRefusal> {
         let cause = restore_intent.auto_aspect_reset_cause();
         self.finish_pdf_enumerate_success_with_cause(
             pdf_path,
@@ -46907,7 +47128,7 @@ impl App {
             pages,
             restore_intent,
             cause,
-        );
+        )
     }
 
     fn finish_pdf_enumerate_success_with_cause(
@@ -46917,7 +47138,7 @@ impl App {
         pages: crate::pdf_loader::PdfEnumerateResult,
         restore_intent: StartupListIntent,
         cause: AutoAspectResetCause,
-    ) {
+    ) -> Result<(), OpenAdmissionRefusal> {
         self.finish_pdf_enumerate_success_inner(
             pdf_path,
             password,
@@ -46925,7 +47146,7 @@ impl App {
             restore_intent,
             false,
             cause,
-        );
+        )
     }
 
     fn finish_pdf_enumerate_success_inner(
@@ -46937,7 +47158,7 @@ impl App {
         restore_intent: crate::app::StartupListIntent,
         rows_already_installed: bool,
         auto_aspect_reset_cause: AutoAspectResetCause,
-    ) {
+    ) -> Result<(), OpenAdmissionRefusal> {
         let actual_count = pages.pages.len() as u32;
         crate::logger::log(format!("  pdf: {actual_count} pages"));
         self.pdf_current_password = password.clone();
@@ -47075,7 +47296,7 @@ impl App {
                 ),
                 Err(reason) => {
                     self.show_open_admission_refusal(reason);
-                    return;
+                    return Err(reason);
                 }
             };
             let hydration = self.install_loading_items_inner(
@@ -47134,6 +47355,7 @@ impl App {
             self.handle_deferred_fs_open_outcome(outcome);
         }
         self.finish_main_list_open(restore_intent);
+        Ok(())
     }
 
     fn resume_retained_pdf_source(&mut self, phase: PdfOpenPhase) {
@@ -47197,12 +47419,30 @@ impl App {
             return;
         }
 
+        // Cold candidates still own the admitted request. Verification and retired
+        // candidates are not terminal results of an external open.
+        let viewer_adoption = if matches!(phase, PdfOpenPhase::ColdCandidate { .. }) {
+            self.pdf_enumerate_pending
+                .as_ref()
+                .and_then(|pending| pending.4.as_ref())
+                .and_then(|restore| restore.adoption.as_ref())
+                .map(|adoption| adoption.navigation.viewer_adoption())
+                .or_else(|| {
+                    self.fs_nav_after_pdf_enumerate
+                        .as_ref()
+                        .map(|deferred| deferred.viewer_adoption)
+                })
+                .unwrap_or(ViewerOpenAdoption::ContextContinuation)
+        } else {
+            ViewerOpenAdoption::ContextContinuation
+        };
         let result = match handle.rx.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return, // まだ結果が来ていない
             Err(mpsc::TryRecvError::Disconnected) => {
                 // ワーカーが切断 (通常起きない)
                 let path = pdf_path.clone();
+                self.foreground_consumed_external_view_terminal(viewer_adoption);
                 let mut pending = self.pdf_enumerate_pending.take().unwrap();
                 let restore = pending.4.take();
                 let phase = pending.5;
@@ -47294,14 +47534,15 @@ impl App {
                     }
                 }
                 // The warm rows already consumed this request's Navigation reason.
-                PdfOpenPhase::CommittedVerification { .. } => self
-                    .finish_pdf_enumerate_success_with_cause(
+                PdfOpenPhase::CommittedVerification { .. } => {
+                    let _ = self.finish_pdf_enumerate_success_with_cause(
                         pdf_path,
                         password,
                         pages,
                         restore_intent.clone(),
                         AutoAspectResetCause::Reload,
-                    ),
+                    );
+                }
             },
             Err(e) => {
                 let failure = PdfOpenFailure::from(e.clone());
@@ -47320,8 +47561,11 @@ impl App {
                                 }
                                 state.deferred_fullscreen = self.fs_nav_after_pdf_enumerate.take();
                             }
+                            let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
+                            self.foreground_new_epub_conversion_error(&ctx);
                         }
                         PdfOpenFailureRoute::Handled => {
+                            self.foreground_consumed_external_view_terminal(viewer_adoption);
                             if let Some(restore) = open_restore {
                                 self.restore_epub_open(restore);
                             }
@@ -47389,6 +47633,7 @@ impl App {
                         Ok(request) => Some(request),
                         Err(reason) => {
                             self.show_open_admission_refusal(reason);
+                            self.foreground_consumed_external_view_terminal(viewer_adoption);
                             return;
                         }
                     };
@@ -47400,9 +47645,12 @@ impl App {
                         None
                     };
                     self.pdf_password_save = false;
+                    let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
+                    self.foreground_main_context_dialog(MainContextDialog::Document, &ctx);
                     self.resume_retained_pdf_source(phase);
                     return;
                 }
+                self.foreground_consumed_external_view_terminal(viewer_adoption);
                 if let Some(restore) = open_restore {
                     self.restore_epub_open(restore);
                 }
@@ -47577,7 +47825,15 @@ impl App {
                 return true;
             }
             PdfPasswordRequestOwner::Direct(continuation) => {
+                let viewer_adoption = continuation
+                    .restore
+                    .adoption
+                    .as_ref()
+                    .filter(|adoption| self.main_list_navigation_is_current(&adoption.navigation))
+                    .map(|adoption| adoption.navigation.viewer_adoption())
+                    .unwrap_or(ViewerOpenAdoption::ContextContinuation);
                 if let Some(reason) = self.pdf_open_refusal(&request.path) {
+                    self.foreground_consumed_external_view_terminal(viewer_adoption);
                     self.show_pdf_open_refusal(reason);
                     self.restore_epub_open(continuation.restore);
                     return false;
@@ -47592,6 +47848,12 @@ impl App {
                     continuation.restore_intent,
                     Some(continuation.restore),
                 );
+                if matches!(
+                    outcome,
+                    FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_)
+                ) {
+                    self.foreground_consumed_external_view_terminal(viewer_adoption);
+                }
                 if !matches!(outcome, FolderOpenOutcome::Loaded) {
                     self.pdf_password_pending_save = None;
                     return false;
@@ -47673,6 +47935,26 @@ impl App {
         let Some(request) = self.pdf_password_request.take() else {
             return false;
         };
+        if exit == PdfPasswordExit::Cancel {
+            let adoption = match &request.owner {
+                PdfPasswordRequestOwner::StagedHistory(id) => {
+                    self.staged_conversion_viewer_adoption(*id)
+                }
+                PdfPasswordRequestOwner::Direct(continuation) => continuation
+                    .restore
+                    .adoption
+                    .as_ref()
+                    .filter(|adoption| self.main_list_navigation_is_current(&adoption.navigation))
+                    .map(|adoption| adoption.navigation.viewer_adoption()),
+                PdfPasswordRequestOwner::Legacy(_) => self
+                    .fs_nav_after_pdf_enumerate
+                    .as_ref()
+                    .map(|deferred| deferred.viewer_adoption),
+            };
+            if let Some(adoption) = adoption {
+                self.foreground_consumed_external_view_terminal(adoption);
+            }
+        }
         match request.owner {
             PdfPasswordRequestOwner::StagedHistory(request_id) => {
                 let _ = self.cancel_staged_pdf_password_request(request_id, &request.path);
@@ -49969,11 +50251,23 @@ impl App {
                         "auto_fullscreen_folder_no_page",
                     );
                 }
+                self.foreground_consumed_external_view_terminal(viewer_adoption);
             }
         }
         match first_display_action {
+            sidecar_restore::FirstDisplayAction::None
+                if source_is_directory
+                    && matches!(
+                        restore_intent.materialization_intent(),
+                        StartupListIntent::ExplicitList
+                    ) =>
+            {
+                self.foreground_consumed_external_view_terminal(viewer_adoption);
+            }
             sidecar_restore::FirstDisplayAction::ArchiveBook(deferred) => {
-                let outcome = match self.open_deferred_fullscreen_after_enumerate(deferred) {
+                let (outcome, adoption) = self.open_deferred_fullscreen_after_enumerate(deferred);
+                self.foreground_deferred_fs_open_terminal(&outcome, adoption);
+                let outcome = match outcome {
                     DeferredFsOpenOutcome::Opened => ArchiveBookOpenOutcome::Opened,
                     DeferredFsOpenOutcome::WaitingComposition => ArchiveBookOpenOutcome::Waiting,
                     DeferredFsOpenOutcome::ArchiveBookList => {
@@ -49996,7 +50290,7 @@ impl App {
                 self.finish_main_list_open(restore_intent.clone())
             }
             sidecar_restore::FirstDisplayAction::Pdf { pages, password } => {
-                self.finish_pdf_enumerate_success_inner(
+                let _ = self.finish_pdf_enumerate_success_inner(
                     source_path.clone(),
                     password,
                     pages,
@@ -59229,6 +59523,8 @@ impl App {
         if self.document_open_modal_admission_blocked() {
             return ActionAdmission::Rejected;
         }
+        #[cfg(windows)]
+        self.detached_window_manager.relinquish_main_return();
         self.admit_explicit_main_open_request();
         if let crate::bookmark_browser::BookmarkRowSource::Book(bookmark) = &row.source
             && Self::path_needs_open_classification(&bookmark.container_path)
@@ -70061,13 +70357,20 @@ impl App {
 
     #[cfg(windows)]
     fn viewer_item_supports_session(&self, idx: usize) -> bool {
+        self.items
+            .get(idx)
+            .is_some_and(Self::viewer_item_kind_supports_session)
+    }
+
+    #[cfg(windows)]
+    fn viewer_item_kind_supports_session(item: &GridItem) -> bool {
         matches!(
-            self.items.get(idx),
-            Some(GridItem::Image(_))
-                | Some(GridItem::ZipImage { .. })
-                | Some(GridItem::PdfPage { .. })
-                | Some(GridItem::Video(_))
-                | Some(GridItem::Audio(_))
+            item,
+            GridItem::Image(_)
+                | GridItem::ZipImage { .. }
+                | GridItem::PdfPage { .. }
+                | GridItem::Video(_)
+                | GridItem::Audio(_)
         )
     }
 
@@ -71115,7 +71418,11 @@ impl App {
             self.ensure_mounted_detached_session_binding(id);
         }
         self.last_active_detached_window_id = Some(id);
-        self.install_detached_window_seed(id, !self.detached_viewer_independent_active, seed);
+        self.checked_install_detached_window_seed(
+            id,
+            !self.detached_viewer_independent_active,
+            seed,
+        );
         self.transition_detached_window_state(
             id,
             DetachedWindowState::Opening,
@@ -71676,7 +71983,9 @@ impl App {
         self.detached_viewer_recreate_on_next_render = false;
         self.clear_detached_viewer_host_hwnd();
         self.clear_detached_viewer_borderless_fullscreen_state("mode_change_close_all");
-        if close_owners.is_empty() {
+        if self.apply_detached_close_batch(ctx, &close_owners, "mode_change_close_all") {
+            // The User batch returned main, or deliberately kept its modal visible.
+        } else if close_owners.is_empty() {
             // Legacy output without a runtime has no per-window purpose to change
             // the existing bulk-close focus path.
             self.focus_main_after_detached_window_close_if_idle(ctx, "mode_change_close_all");
@@ -72875,6 +73184,7 @@ impl App {
     pub(crate) fn poll_parked_live_detached_windows(&mut self, ctx: &egui::Context) {
         let ids = self.parked_live_media_window_ids();
         for id in ids {
+            let mut close_results = ViewerCloseResults::default();
             self.with_window_viewer_context(id, |app| {
                 if Self::detached_image_window_debug_enabled() && app.frame_counter % 600 == 0 {
                     app.log_detached_image_window_debug(format!(
@@ -72885,7 +73195,7 @@ impl App {
                 let saved_input_window_id = app.native_video_parked_live_input_window_id;
                 app.native_video_parked_live_input_window_id = Some(id);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    app.poll_video(ctx);
+                    close_results.merge(app.poll_video(ctx));
                     app.poll_collection_grid(ctx);
                     app.poll_collection_navigation(ctx);
                     app.poll_bookmark_media_open(ctx);
@@ -72906,8 +73216,29 @@ impl App {
                 .position(|(window_id, _)| *window_id == id)
             {
                 let (_, reason) = self.parked_live_media_close_after_poll.remove(request_pos);
-                self.close_detached_image_windows_by_ids(ctx, &[id], reason, None);
+                // This queue is emitted only by preparation/timeout/presenter failures,
+                // never a user close. Preserve the existing notification and focus path.
+                let owners = self.close_detached_image_windows_by_ids_with_cause(
+                    ctx,
+                    &[id],
+                    reason,
+                    None,
+                    ViewerCloseCause::Replaced,
+                );
+                // This automatic failure used the existing User-close focus
+                // policy before causes were made explicit: normal windows may
+                // focus main, external windows must keep their no-focus policy.
+                if let Some(owner) = owners.iter().find(|owner| {
+                    owner.purpose == detached_window_manager::DetachedWindowPurpose::Normal
+                }) {
+                    self.focus_main_after_detached_close_if_idle(ctx, *owner, reason);
+                }
             }
+            self.finish_detached_user_close_batch(
+                ctx,
+                &close_results.detached,
+                "parked_live_video_close",
+            );
         }
     }
 
@@ -73002,7 +73333,9 @@ impl App {
             }
         };
         if should_poll {
-            self.poll_video(ctx);
+            let close_results = self.poll_video(ctx);
+            #[cfg(windows)]
+            self.finish_detached_user_close_batch(ctx, &close_results.detached, "main_video_close");
         } else {
             #[cfg(windows)]
             if Self::detached_image_window_debug_enabled() && self.frame_counter % 60 == 0 {
@@ -73342,7 +73675,7 @@ impl App {
     #[cfg(windows)]
     fn finalize_closed_active_detached_viewport(
         &mut self,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
         viewport_id: egui::ViewportId,
         owner: DetachedCloseOwner,
     ) {
@@ -73368,7 +73701,6 @@ impl App {
         } else {
             self.retire_terminal_detached_viewport_identity_owned(owner, "active_close_finalize");
         }
-        self.focus_main_after_detached_close_if_idle(ctx, owner, "active_close_finalize");
         self.log_detached_image_window_debug(format!(
             "active_close_finalize end viewport={viewport_id:?} shown={} presentation={:?} \
              recreate_after_hide={} host={}",
@@ -73600,7 +73932,7 @@ impl App {
                     true,
                     "detached_loading_binding",
                 );
-                app.install_detached_window_seed(window_id, false, seed);
+                app.checked_install_detached_window_seed(window_id, false, seed);
                 app.update_detached_window_runtime_flags(
                     window_id,
                     false,
@@ -75228,8 +75560,9 @@ impl App {
         let processed_lease = self
             .active_detached_session
             .map(|session| Self::detached_session_lease(session.window_id));
-        let (should_drop, detached_viewport_finalized) = self
+        let (should_drop, detached_viewport_finalized, close_results, finalizer_owner) = self
             .with_active_viewer_context(|app| {
+                let mut close_results = close_return::ViewerCloseResults::default();
                 // 閉じる判定に使う識別子は **gamepad を配る前**に取る。Back は viewer を
                 // 閉じ得るので、配った後に読むと閉じた後の値になる。
                 let close_viewport_id = (app.fs_viewport_shown
@@ -75242,7 +75575,9 @@ impl App {
                 // ここは mount 済みなので、`fullscreen_idx` も items も**この viewer のもの**
                 // (2026-08-29 レビュー R-02)。
                 if let Some(batch) = gamepad_batch.take() {
-                    gamepad_outcome = Some(app.dispatch_gamepad_batch(ctx, batch));
+                    let mut outcome = app.dispatch_gamepad_batch(ctx, batch);
+                    close_results.merge(std::mem::take(&mut outcome.close_results));
+                    gamepad_outcome = Some(outcome);
                 }
                 if Self::detached_image_window_debug_enabled() && app.frame_counter % 60 == 0 {
                     app.log_detached_image_window_debug(format!(
@@ -75282,7 +75617,7 @@ impl App {
                 // main の thumbnail/prefetch 結果回収後と同じ位置で、mounted owner の nav lock を poll する。
                 app.poll_fs_nav_lock(ctx);
                 if app.current_viewer_context_contains_video() {
-                    app.poll_video(ctx);
+                    close_results.detached.extend(app.poll_video(ctx).detached);
                 }
                 // metadata / tag hydrate は表示 context ごとの cache と pending を持つ。
                 // active bundle を mount している間に回収し、main grid へ結果を混入させない。
@@ -75303,7 +75638,9 @@ impl App {
                 app.poll_local_adjust_segmentation(ctx);
 
                 app.execute_pending_page_overview_command_in_mounted_context(ctx);
-                app.execute_pending_right_drag_command_in_mounted_context(ctx);
+                let (_, right_drag_closes) =
+                    app.execute_pending_right_drag_command_in_mounted_context_owned(ctx);
+                close_results.merge(right_drag_closes);
 
                 if app.active_detached_transition_outstanding() {
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -75363,7 +75700,21 @@ impl App {
                 }
 
                 app.keep_fullscreen_viewport_alive(ctx);
-                app.render_fullscreen_viewport(ui);
+                let viewer_outcome = app.render_fullscreen_viewport_with_outcome(ui);
+                close_results
+                    .detached
+                    .extend(viewer_outcome.detached_close_owner);
+                // A UI close during a presentation transition must finish within
+                // this run, before another external request can be adopted.
+                if app
+                    .video_presentation_transition
+                    .has_pending_terminal_close()
+                {
+                    close_results.detached.extend(
+                        app.execute_video_presentation_transition_effects_owned(ctx)
+                            .detached_close_owner,
+                    );
+                }
 
                 if app.pending_return_to_parent.is_live() {
                     let id = app.projected_viewer_context_id();
@@ -75385,9 +75736,14 @@ impl App {
                 let should_drop = app.fullscreen_idx.is_none()
                     && !app.active_detached_transition_outstanding()
                     && !app.fs_viewport_shown;
-                (should_drop, detached_viewport_finalized)
+                (
+                    should_drop,
+                    detached_viewport_finalized,
+                    close_results,
+                    detached_viewport_finalized.then_some(close_owner).flatten(),
+                )
             })
-            .unwrap_or((false, false));
+            .unwrap_or((false, false, Default::default(), None));
 
         if let Some(lease) = processed_lease {
             self.consume_root_grid_list_terminal(lease);
@@ -75421,6 +75777,18 @@ impl App {
                     self.pdf_password_error = None;
                     self.pdf_password_save = false;
                 }
+            }
+        }
+        // Main's modal/tray predicates are valid only after unmount and retirement.
+        if !self.apply_detached_close_batch(ctx, &close_results.detached, "active_viewer_close") {
+            if let Some(owner) = finalizer_owner {
+                self.focus_main_after_detached_close_if_idle(ctx, owner, "active_close_finalize");
+            } else if let Some(owner) = close_results
+                .detached
+                .iter()
+                .find(|owner| owner.policy().main_focus == DetachedCloseFocus::Existing)
+            {
+                self.focus_main_after_detached_close_if_idle(ctx, *owner, "active_viewer_close");
             }
         }
         crate::app::gamepad_input::ActiveContextUpdate {
@@ -76896,9 +77264,24 @@ impl App {
 
     #[cfg(windows)]
     fn requested_viewer_presentation_for_open(&self, idx: usize) -> ViewerPresentation {
-        if self.viewer_session_is_detached()
-            && (self.detached_viewer_independent_active || self.browser_linked_viewer_session())
-            && self.viewer_item_supports_detached_still(idx)
+        self.requested_viewer_presentation_for_adoption(
+            idx,
+            ViewerOpenAdoption::ContextContinuation,
+        )
+    }
+
+    #[cfg(windows)]
+    fn requested_viewer_presentation_for_adoption(
+        &self,
+        idx: usize,
+        adoption: ViewerOpenAdoption,
+    ) -> ViewerPresentation {
+        if (Self::browser_overlay_adoption(adoption) && self.viewer_item_supports_session(idx))
+            || (self.viewer_session_is_detached()
+                && ((self.detached_viewer_independent_active
+                    && self.viewer_item_supports_detached_still(idx))
+                    || (self.browser_linked_viewer_session()
+                        && self.viewer_item_supports_session(idx))))
         {
             ViewerPresentation::DetachedWindow
         } else {
@@ -77970,24 +78353,7 @@ impl App {
         let mut restored = false;
         let mut target = "fullscreen_viewport";
         if self.fs_viewport_shown {
-            let fs_id = self.fullscreen_viewport_id();
-            ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Visible(true));
-            #[cfg(windows)]
-            self.observe_viewport_presentation_command(
-                fs_id,
-                crate::presentation_observer::WindowAction::Visible,
-                "app::restore_viewer_window",
-                "value=true",
-            );
-            ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Focus);
-            #[cfg(windows)]
-            self.observe_viewport_presentation_command(
-                fs_id,
-                crate::presentation_observer::WindowAction::Focus,
-                "app::restore_viewer_window",
-                "viewport_command=Focus",
-            );
+            self.restore_fullscreen_focus_commands(ctx);
             restored = true;
         }
 
@@ -78007,6 +78373,27 @@ impl App {
             ));
         }
         ctx.request_repaint();
+    }
+    /// Commands shared with confirmation admission; the caller owns routing and debounce.
+    pub(crate) fn restore_fullscreen_focus_commands(&mut self, ctx: &egui::Context) {
+        let fs_id = self.fullscreen_viewport_id();
+        ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Visible(true));
+        #[cfg(windows)]
+        self.observe_viewport_presentation_command(
+            fs_id,
+            crate::presentation_observer::WindowAction::Visible,
+            "app::restore_viewer_window",
+            "value=true",
+        );
+        ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Focus);
+        #[cfg(windows)]
+        self.observe_viewport_presentation_command(
+            fs_id,
+            crate::presentation_observer::WindowAction::Focus,
+            "app::restore_viewer_window",
+            "viewport_command=Focus",
+        );
     }
 
     /// open 時に採用する presentation を決める。
@@ -78113,10 +78500,10 @@ impl App {
             self.close_parked_live_media_windows_for_new_media("new_media_open");
         }
         let browser_overlay = Self::browser_overlay_adoption(viewer_adoption)
-            && self.viewer_item_supports_detached_still(idx);
+            && self.viewer_item_supports_session(idx);
         let presentation = if browser_overlay {
             self.fs_media_open_forced_presentation = None;
-            ViewerPresentation::DetachedWindow
+            self.requested_viewer_presentation_for_adoption(idx, viewer_adoption)
         } else {
             self.resolve_viewer_presentation_for_open(idx, entering_media)
         };
@@ -78124,7 +78511,8 @@ impl App {
             && self.viewer_item_supports_detached_still(idx);
         let independent_detached_still = presentation == ViewerPresentation::DetachedWindow
             && if browser_overlay {
-                self.settings.detached_viewer_open_images_in_window
+                self.new_detached_open_is_independent(idx)
+                    || (entering_media && self.settings.effective_media_in_media_window())
             } else if self.detached_viewer_window_id().is_some() {
                 self.detached_viewer_independent_active
             } else {
@@ -78344,6 +78732,11 @@ impl App {
         let old = self
             .active_detached_session
             .expect("independent media session");
+        let old_runtime = self
+            .detached_window_manager
+            .runtime(old.window_id)
+            .expect("independent media window owns its creation attributes");
+        let creation = (old_runtime.purpose(), old_runtime.main_return());
         let previous_idx = self.fullscreen_idx.expect("admitted media item");
         // The navigation resolver has already taken the accepted request into a local
         // value before entering open_fullscreen. Runtime removal may cancel old inputs.
@@ -78378,6 +78771,16 @@ impl App {
             self.native_video_parked_live_input_window_id = None;
         }
         let window_id = self.replace_mounted_detached_window_binding(old.window_id);
+        // Creation attributes precede every operation that can implicitly create a runtime.
+        self.checked_install_detached_window_seed(
+            window_id,
+            false,
+            DetachedWindowSeed {
+                purpose: creation.0,
+                main_return: creation.1,
+                placement: Some(placement),
+            },
+        );
         self.reset_active_detached_viewport_runtime_for_new_window(window_id, reason);
         self.last_active_detached_window_id = Some(window_id);
         self.commit_viewer_session(ViewerPresentation::DetachedWindow, true, reason);
@@ -78772,6 +79175,12 @@ impl App {
         let Some(idx) = self.poll_and_remap_book_target(&composition_ctx, idx) else {
             return ActionAdmission::Rejected;
         };
+        #[cfg(windows)]
+        let viewer_adoption = self.external_view_adoption_for_target(
+            viewer_adoption,
+            self.viewer_item_supports_session(idx),
+            &composition_ctx,
+        );
         let route = self.defer_book_composition_fullscreen_open_with_admission(
             idx,
             history_trigger,
@@ -88476,7 +88885,11 @@ impl App {
                 Ok(CanonicalImageDecode::RawPreview { .. }) => {
                     unreachable!("RAW uses its page owner")
                 }
-                Ok(CanonicalImageDecode::Animated { format, frames }) => {
+                Ok(CanonicalImageDecode::Animated {
+                    format,
+                    frames,
+                    stats,
+                }) => {
                     let elapsed = t.elapsed().as_secs_f64() * 1000.0;
                     crate::logger::log(format!(
                         "  fs load {}: {elapsed:.0}ms  idx={idx}  {name}  {} frames",
@@ -88488,7 +88901,39 @@ impl App {
                             ("ms", serde_json::Value::from(elapsed)),
                             ("format", serde_json::Value::from(format.perf_name())),
                             ("frames", serde_json::Value::from(frames.len())),
+                            (
+                                "decode_iter_ms",
+                                serde_json::Value::from(stats.decode_iter.as_secs_f64() * 1000.0),
+                            ),
+                            (
+                                "convert_ms",
+                                serde_json::Value::from(stats.convert.as_secs_f64() * 1000.0),
+                            ),
                         ];
+                        if let Some(at) = stats.first_frame_at {
+                            fields.push((
+                                "first_frame_ms",
+                                serde_json::Value::from(
+                                    at.duration_since(t).as_secs_f64() * 1000.0,
+                                ),
+                            ));
+                        }
+                        if let Some(at) = stats.second_frame_at {
+                            fields.push((
+                                "second_frame_ms",
+                                serde_json::Value::from(
+                                    at.duration_since(t).as_secs_f64() * 1000.0,
+                                ),
+                            ));
+                        }
+                        if let Some([w, h]) = stats.frame_dims {
+                            fields.push(("w", serde_json::Value::from(w)));
+                            fields.push(("h", serde_json::Value::from(h)));
+                        }
+                        if let Some([w, h]) = stats.source_dims {
+                            fields.push(("source_w", serde_json::Value::from(w)));
+                            fields.push(("source_h", serde_json::Value::from(h)));
+                        }
                         if format == CanonicalAnimatedFormat::WebP {
                             fields.push(("is_zip", serde_json::Value::from(zip_entry.is_some())));
                         }
@@ -88760,13 +89205,26 @@ impl App {
         Some(PdfPageMetadataSnapshot {
             layout_dims,
             content_type: *content_type,
+            selection_dims: self
+                .page_dims_cache
+                .get_pdf_selection(self.items_generation, idx),
         })
     }
 
     /// Restore metadata along the existing source-keyed retained-pixel path.
     /// A sibling's page at the same index cannot supply this snapshot.
     pub(crate) fn adopt_retained_pdf_page_metadata(&mut self, idx: usize) {
-        if self.current_pdf_page_metadata_snapshot(idx).is_some() {
+        if self
+            .current_pdf_page_metadata_snapshot(idx)
+            .is_some_and(|metadata| {
+                metadata.selection_dims.is_some()
+                    || crate::pdf_loader::canonical_pdf_raster_dims(metadata.content_type).is_some()
+                    || !matches!(
+                        self.effective_params(idx).upscale_request(),
+                        crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
+                    )
+            })
+        {
             return;
         }
         let Some(key) = self.retained_pdf_page_key_for(idx) else {
@@ -88781,6 +89239,10 @@ impl App {
         };
         if let Some(GridItem::PdfPage { content_type, .. }) = self.items.get_mut(idx) {
             *content_type = Some(metadata.content_type);
+            if let Some(dims) = metadata.selection_dims {
+                self.page_dims_cache
+                    .record_pdf_selection(self.items_generation, idx, dims);
+            }
             self.record_page_layout_dims_for_spread(idx, metadata.layout_dims);
             self.readopt_loaded_pdf_thumbnail_basis(idx, metadata);
         }
@@ -88925,7 +89387,7 @@ impl App {
             return None;
         };
         let params = self.effective_params(idx);
-        let ai_needs_native = (self.effective_upscale_request(params).is_some()
+        let ai_needs_native = (self.upscale_candidate(params)
             && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_upscale_limit()))
             || (self.effective_denoise_request(params).is_some()
                 && crate::ai::upscale::should_process_rect(w, h, self.settings.ai_denoise_limit()));
@@ -89011,7 +89473,7 @@ impl App {
             Some(crate::pdf_loader::PdfPageContentType::Raster { w, h }) => {
                 let native_long = w.max(h);
                 let params = self.effective_params(idx);
-                let ai_needs_native = (self.effective_upscale_request(params).is_some()
+                let ai_needs_native = (self.upscale_candidate(params)
                     && crate::ai::upscale::should_process_rect(
                         w,
                         h,
@@ -89517,6 +89979,42 @@ impl App {
     /// 通常のナビ (load → 内部で close_fullscreen) を発行する。BS は階層を 1 段だけ戻す
     /// (= 常に L2) ので本関数を通さず `close_fullscreen` を直接呼ぶ (ui_fullscreen 側)。
     pub(crate) fn handle_fullscreen_close_request(&mut self) -> FullscreenCloseRequestOutcome {
+        self.handle_fullscreen_close_request_owned().outcome
+    }
+
+    pub(crate) fn handle_fullscreen_close_request_owned(
+        &mut self,
+    ) -> close_return::FullscreenCloseResult {
+        // The queued terminal effect already owns this accepted close. Repeated
+        // close input must neither tear content down twice nor replace its owner.
+        #[cfg(windows)]
+        if self
+            .video_presentation_transition
+            .has_pending_terminal_close()
+        {
+            return FullscreenCloseRequestOutcome::DeferredTerminalClose.into();
+        }
+        #[cfg(windows)]
+        let owner = self.projected_detached_close_owner(ViewerCloseCause::User);
+        let outcome = self.handle_fullscreen_close_request_inner();
+        let mut result = close_return::FullscreenCloseResult::from(outcome);
+        #[cfg(windows)]
+        if let Some(owner) = owner {
+            match outcome {
+                FullscreenCloseRequestOutcome::ClosedNow => {
+                    result.detached_close_owner = Some(owner)
+                }
+                FullscreenCloseRequestOutcome::DeferredTerminalClose => {
+                    self.video_presentation_transition
+                        .attach_terminal_close_owner(owner);
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+
+    fn handle_fullscreen_close_request_inner(&mut self) -> FullscreenCloseRequestOutcome {
         if self.viewer_mutation_modal_active() {
             return FullscreenCloseRequestOutcome::Ignored;
         }
@@ -89524,7 +90022,18 @@ impl App {
         let close_owner = self.projected_detached_close_owner(ViewerCloseCause::User);
         let close_presentation = self.capture_fullscreen_close_return_presentation();
         self.finish_fullscreen_navigation_for_true_close();
-        if self.projected_viewer_context_id() == self.viewer_context_main() {
+        // A close-only action terminates an external window. Main's ordinary
+        // automatic list return is not that action's destination; explicit BS,
+        // FsBackToList and navigation retain their separate list-return entries.
+        #[cfg(windows)]
+        let external_window = close_owner.is_some_and(|owner| {
+            owner.purpose == detached_window_manager::DetachedWindowPurpose::BrowserView
+        });
+        #[cfg(not(windows))]
+        let external_window = false;
+        let main_list_return =
+            self.projected_viewer_context_id() == self.viewer_context_main() && !external_window;
+        if main_list_return {
             // One accepted close owns one frozen destination. Later refreshes
             // invalidate only that destination; they must not choose a new route.
             if self.pending_return_to_parent.has_accepted_request() {
@@ -89539,7 +90048,7 @@ impl App {
         // origin grid is still mounted in main. Embedded viewers instead use the normal Bookmarks
         // navigation transition. Ownership is explicit in BookmarkViewState, not inferred from a
         // missing grid snapshot.
-        if self.projected_viewer_context_id() == self.viewer_context_main()
+        if main_list_return
             && !matches!(
                 self.bookmark_view_state,
                 Some(BookmarkViewState::Detached { .. })
@@ -89550,9 +90059,7 @@ impl App {
                 .request_live_with_presentation(close_presentation);
             return FullscreenCloseRequestOutcome::ReturnAccepted;
         }
-        if self.projected_viewer_context_id() == self.viewer_context_main()
-            && self.auto_open_for_current_container()
-        {
+        if main_list_return && self.auto_open_for_current_container() {
             self.pending_return_to_parent
                 .request_live_with_presentation(close_presentation);
             return FullscreenCloseRequestOutcome::ReturnAccepted;
@@ -89593,8 +90100,8 @@ impl App {
     /// ナビをここで消化し、ブックマーク一覧への復帰を次フレームへ取り残さない。
     pub(crate) fn handle_fullscreen_close_request_immediate(
         &mut self,
-    ) -> FullscreenCloseRequestOutcome {
-        let outcome = self.handle_fullscreen_close_request();
+    ) -> close_return::FullscreenCloseResult {
+        let outcome = self.handle_fullscreen_close_request_owned();
         #[cfg(windows)]
         if self.projected_viewer_context_id() != self.viewer_context_main() {
             return outcome;
@@ -90880,6 +91387,8 @@ impl App {
     pub(crate) fn book_ai_materials(&self) -> crate::books::BookAiMaterials {
         crate::books::BookAiMaterials {
             sana: self.sana_colorize.service().cloned(),
+            selection: self.upscale_selection.capture(),
+            canonical_dims: None,
             manager: Arc::clone(&self.ai_model_manager),
             manga: crate::mangajanai_addon::AdmissionSnapshot::capture(
                 self.mangajanai_addon.snapshot_source(),
@@ -91588,8 +92097,11 @@ impl App {
         };
         let params = self.effective_params(idx);
         let edit_key = self.current_edit_result_key(idx);
+        if self.upscale_selection_pending(idx, params) {
+            return FinalAiJobState::Waiting;
+        }
         let Some(key) = self.final_ai_key_for_pixels(edit_key, pixels.size, params) else {
-            return if self.effective_upscale_request(params).is_none()
+            return if !self.upscale_candidate(params)
                 && self.effective_denoise_request(params).is_none()
             {
                 FinalAiJobState::NotRequested
@@ -91625,9 +92137,7 @@ impl App {
         use FinalAiJobState as J;
         use NotAppliedReason as R;
         let params = self.effective_params(idx);
-        if self.effective_upscale_request(params).is_none()
-            && self.effective_denoise_request(params).is_none()
-        {
+        if !self.upscale_candidate(params) && self.effective_denoise_request(params).is_none() {
             return D::NotRequested;
         }
         match display_stage {
@@ -91928,7 +92438,7 @@ impl App {
                         continue;
                     }
                 }
-            } else if self.effective_upscale_request(&params).is_some()
+            } else if self.upscale_candidate(&params)
                 || self.effective_denoise_request(&params).is_some()
             {
                 // The AI producer must establish its input and result first.
@@ -92077,8 +92587,7 @@ impl App {
                 return;
             }
             let params = self.effective_params(idx).clone();
-            if self.effective_upscale_request(&params).is_none()
-                && self.effective_denoise_request(&params).is_none()
+            if !self.upscale_candidate(&params) && self.effective_denoise_request(&params).is_none()
             {
                 continue;
             }
@@ -96053,6 +96562,7 @@ impl App {
         size: [usize; 2],
         params: &crate::adjustment::AdjustParams,
     ) -> Option<FinalAiKey> {
+        self.admit_display_upscale(edit_key.idx, params)?;
         let stages = self.final_ai_stages_in_range(params, size);
         let upscale_enabled = stages.upscale;
         let denoise_enabled = stages.denoise;
@@ -97891,7 +98401,15 @@ impl App {
     ) -> FinalCompositeKey {
         FinalCompositeKey {
             edit_key,
-            params_hash: self.final_composite_params_hash(params),
+            params_hash: if self.upscale_selection_pending(edit_key.idx, params) {
+                runtime_hash_with(|h| {
+                    use std::hash::Hash;
+                    self.final_composite_params_hash(params).hash(h);
+                    "upscale_selection_preparing".hash(h);
+                })
+            } else {
+                self.final_composite_params_hash(params)
+            },
             bg: self
                 .final_ai_key_for_pixels(edit_key, size, params)
                 .map_or(0, |key| key.bg),
@@ -97939,14 +98457,64 @@ impl App {
         &self,
         params: &crate::adjustment::AdjustParams,
     ) -> crate::ai::upscale_selection::AiSizeLimitKey {
-        crate::ai::upscale_selection::relevant_size_limits(
+        let mut key = crate::ai::upscale_selection::relevant_size_limits(
             self.settings.ai_feature_mode,
             params,
             self.settings.ai_upscale_limit(),
             self.settings.manga_upscale_size_limit,
             self.settings.ai_denoise_limit(),
             &self.mangajanai_addon.snapshot(),
-        )
+        );
+        key.selection_digest = self
+            .upscale_selection
+            .capture()
+            .try_admit(params.upscale_request(), None)
+            .and_then(|admitted| admitted.selection_digest());
+        key
+    }
+
+    /// Pixel-free display admission. PDF kind/point metadata must be settled
+    /// before a selection-slot key exists. Existing requests bypass both waits.
+    fn admit_display_upscale(
+        &self,
+        idx: usize,
+        params: &crate::adjustment::AdjustParams,
+    ) -> Option<crate::ai::upscale_slots::AdmittedUpscaleSelection> {
+        let request = params.upscale_request();
+        let canonical_dims = if matches!(
+            request,
+            crate::ai::upscale_selection::UpscaleRequest::SelectSlot(_)
+        ) {
+            match self.items.get(idx) {
+                Some(GridItem::PdfPage { content_type, .. }) => {
+                    let content_type = (*content_type)?;
+                    Some(
+                        crate::pdf_loader::canonical_pdf_raster_dims(content_type).or_else(
+                            || {
+                                self.page_dims_cache
+                                    .get_pdf_selection(self.items_generation, idx)
+                            },
+                        )?,
+                    )
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.upscale_selection
+            .capture()
+            .try_admit(request, canonical_dims)
+    }
+
+    fn upscale_selection_pending(
+        &self,
+        idx: usize,
+        params: &crate::adjustment::AdjustParams,
+    ) -> bool {
+        self.settings.ai_feature_mode != crate::settings::AiFeatureMode::Disabled
+            && params.upscale_request().needs_selection_snapshot()
+            && self.admit_display_upscale(idx, params).is_none()
     }
 
     fn final_ai_result_stages(
@@ -97962,11 +98530,8 @@ impl App {
         stages
     }
 
-    pub(crate) fn effective_upscale_request(
-        &self,
-        params: &crate::adjustment::AdjustParams,
-    ) -> Option<Option<crate::ai::ModelKind>> {
-        crate::ai::final_pipeline::effective_upscale_request(self.settings.ai_feature_mode, params)
+    pub(crate) fn upscale_candidate(&self, params: &crate::adjustment::AdjustParams) -> bool {
+        crate::ai::upscale_selection::upscale_candidate(self.settings.ai_feature_mode, params)
     }
 
     pub(crate) fn effective_denoise_request(
@@ -98061,6 +98626,22 @@ impl App {
             return true;
         }
 
+        let Some(upscale) = self.admit_display_upscale(idx, &params) else {
+            return true;
+        };
+        // Finalize the submitted key from this very capture. Lookups may have
+        // sampled a prior snapshot, but no job can execute under that prior key.
+        let mut limits = self.ai_size_limit_key(&params);
+        limits.selection_digest = upscale.selection_digest();
+        let expected_hash = hash_adjust_color_ai_params(
+            &params,
+            self.settings.ai_feature_mode,
+            &self.mangajanai_addon.snapshot(),
+            limits,
+        );
+        if key.color_ai_hash != expected_hash {
+            return true;
+        }
         let snapshot = self.mangajanai_addon.snapshot_source().admitted();
         let selection = crate::ai::upscale_selection::FinalAiSelection {
             params: params.clone(),
@@ -98069,6 +98650,7 @@ impl App {
             manga_upscale_limit: self.settings.manga_upscale_size_limit,
             denoise_limit: self.settings.ai_denoise_limit(),
             snapshot,
+            upscale,
         };
         if selection.preparing() {
             if let Err(message) = self.mangajanai_addon.request_scan() {
@@ -98086,6 +98668,7 @@ impl App {
         // Overlay requests still need worker resolution: an unavailable overlay with no
         // base model can complete with a note and without using the runtime at all.
         if params.manga_overlay().is_none()
+            && !selection.upscale.request.needs_selection_snapshot()
             && matches!(
                 self.ai_runtime_init.snapshot(),
                 crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_)
@@ -99248,6 +99831,7 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
     ) -> Option<egui::TextureHandle> {
+        self.upscale_selection.watch(ctx);
         self.reconcile_sana_colorize_service(ctx);
         self.resolve_prepared_edit_for_display(ctx, idx);
         if let Some((key, _)) = self.exact_complete_final_composite_entry(idx) {
@@ -99404,7 +99988,12 @@ impl App {
                 };
                 (Arc::clone(&adjusted), !ai_will_arrive, false, None)
             }
-            (None, _) => (Arc::clone(&adjusted), true, false, None),
+            (None, _) => (
+                Arc::clone(&adjusted),
+                !self.upscale_selection_pending(idx, &params),
+                false,
+                None,
+            ),
         };
 
         // 最終表示段スマートシャープ: 色調補正 → final AI → **ここ** → post_filter。
@@ -100723,22 +101312,15 @@ impl App {
     pub(crate) fn sync_upscale_from_preset(&mut self, idx: usize) {
         // effective_params は self を不変借用するので、派生値だけコピーして解放してから代入する
         let params = self.effective_params(idx);
-        let upscale_kind = self.effective_upscale_request(params);
+        let upscale_enabled = self.upscale_candidate(params);
+        let upscale_kind = crate::ai::final_pipeline::effective_base_upscale_request(
+            self.settings.ai_feature_mode,
+            params,
+        )
+        .model_kind();
         let denoise_kind = self.effective_denoise_request(params);
-        match upscale_kind {
-            None => {
-                self.ai_upscale_enabled = false;
-                self.ai_upscale_model_override = None;
-            }
-            Some(None) => {
-                self.ai_upscale_enabled = true;
-                self.ai_upscale_model_override = None;
-            }
-            Some(Some(kind)) => {
-                self.ai_upscale_enabled = true;
-                self.ai_upscale_model_override = Some(kind);
-            }
-        }
+        self.ai_upscale_enabled = upscale_enabled;
+        self.ai_upscale_model_override = upscale_kind;
         self.ai_denoise_model = denoise_kind;
         // composite-first: アップスケール有効時は市松 bg を使えないので黒に丸める。
         // (デノイズのみの場合はアルファ保持パスを通るので市松 OK)
@@ -100771,7 +101353,7 @@ impl App {
 
     /// PDF ラスターページの (native_w, native_h, cur_w, cur_h, upscale_on, denoise_on) を
     /// 集める。`Raster` content_type かつ fs_cache に Static レンダがあるときだけ `Some`。
-    /// AI 有効判定は **`maybe_start_final_ai` と同じ `effective_upscale_request` /
+    /// AI 有効判定は **`maybe_start_final_ai` と同じ `upscale_candidate` /
     /// `effective_denoise_request` を当該ページの `effective_params(idx)` に適用**する
     /// (グローバル `ai_upscale_enabled` cache = fs_idx 用同期値ではなくページ個別設定。
     /// 見開き相方・連続表示・先読みの各ページが個別 AI 設定でも final AI ゲートと一致)。
@@ -100789,7 +101371,7 @@ impl App {
         };
         let (cur_w, cur_h) = (pixels.size[0] as u32, pixels.size[1] as u32);
         let params = self.effective_params(idx);
-        let upscale_on = self.effective_upscale_request(params).is_some();
+        let upscale_on = self.upscale_candidate(params);
         let denoise_on = self.effective_denoise_request(params).is_some();
         Some((*w, *h, cur_w, cur_h, upscale_on, denoise_on))
     }
@@ -101331,6 +101913,12 @@ impl App {
             kind,
             crate::feedback::FeedbackTiming::Seconds(crate::feedback::FEEDBACK_TOAST_DURATION),
         );
+    }
+
+    pub(crate) fn poll_gpu_pressure_notice(&mut self) {
+        if let Some(notice) = crate::ai::gpu_pressure::take_pressure_notice() {
+            self.show_feedback_warning(notice.to_owned());
+        }
     }
 
     pub(crate) fn show_feedback_warning(&mut self, text: String) {
@@ -104676,7 +105264,7 @@ impl App {
         // UI cache なので、見開き相方やページ個別設定には使わない。final AI と同じ
         // effective request を対象ページから解決する。
         let params = self.effective_params(fs_idx);
-        let upscale_on = self.effective_upscale_request(params).is_some();
+        let upscale_on = self.upscale_candidate(params);
         let denoise_on = self.effective_denoise_request(params).is_some();
         if !upscale_on && !denoise_on {
             return false;
@@ -106185,7 +106773,7 @@ impl App {
                 result,
                 load_seq,
                 purpose,
-                animation_expansion_started_at: _,
+                animation_expansion_started_at,
             } = upload;
             if !self.fs_cache.accepts_generation(key, items_generation) {
                 continue;
@@ -106280,6 +106868,14 @@ impl App {
                     page_size_points,
                     content_type,
                 } => {
+                    let selection_dims = crate::ai::upscale_slots::canonical_pdf_selection_dims(
+                        content_type,
+                        Some(page_size_points),
+                    );
+                    if let Some(dims) = selection_dims {
+                        self.page_dims_cache
+                            .record_pdf_selection(self.items_generation, key, dims);
+                    }
                     if let Some(GridItem::PdfPage {
                         content_type: stored,
                         ..
@@ -106293,6 +106889,7 @@ impl App {
                                 PdfPageMetadataSnapshot {
                                     layout_dims,
                                     content_type,
+                                    selection_dims,
                                 },
                             );
                         }
@@ -106348,21 +106945,58 @@ impl App {
                     if !frames.is_empty() {
                         self.speculative_gpu_frame.note_ordinary_upload();
                     }
-                    let mut frame_pixels = Vec::with_capacity(frames.len());
-                    let textures: Vec<(egui::TextureHandle, f64)> = frames
-                        .into_iter()
-                        .enumerate()
-                        .map(|(fi, (ci, delay))| {
-                            let pixels = std::sync::Arc::new(ci);
-                            let handle = ctx.load_texture(
-                                format!("fs_{key}_f{fi}"),
-                                pixels.as_ref().clone(),
-                                egui::TextureOptions::LINEAR,
-                            );
-                            frame_pixels.push(pixels);
-                            (handle, delay)
-                        })
-                        .collect();
+                    let crate::fs_animation::LoadedAnimationTextures {
+                        textures,
+                        frame_pixels,
+                        stats,
+                    } = crate::fs_animation::load_animation_textures(ctx, key, frames);
+                    let upload_ms =
+                        upload_t0.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
+                    mark_poll_prefetch_perf(
+                        &mut prefetch_perf,
+                        PollPrefetchPerfStage::UploadBacklog,
+                    );
+                    if let Some(upload_ms) = upload_ms {
+                        let mut fields = vec![
+                            ("idx", serde_json::Value::from(key)),
+                            ("upload_ms", serde_json::Value::from(upload_ms)),
+                            (
+                                "clone_ms",
+                                serde_json::Value::from(stats.clone.as_secs_f64() * 1000.0),
+                            ),
+                            (
+                                "load_texture_ms",
+                                serde_json::Value::from(stats.load_texture.as_secs_f64() * 1000.0),
+                            ),
+                            ("frames", serde_json::Value::from(stats.frames)),
+                            ("w", serde_json::Value::from(stats.w)),
+                            ("h", serde_json::Value::from(stats.h)),
+                            ("bytes", serde_json::Value::from(stats.bytes)),
+                            ("result_kind", serde_json::Value::from("animated")),
+                            (
+                                "promotion",
+                                serde_json::Value::from(
+                                    purpose.promotion_started_at_for(key).is_some(),
+                                ),
+                            ),
+                        ];
+                        if let Some(started_at) = animation_expansion_started_at {
+                            fields.push((
+                                "since_expansion_ms",
+                                serde_json::Value::from(
+                                    started_at.elapsed().as_secs_f64() * 1000.0,
+                                ),
+                            ));
+                        }
+                        // load_texture only registers with egui; egui-wgpu update_texture writes to the GPU in the next paint.
+                        crate::perf::event(
+                            "fs",
+                            "ready",
+                            perf_key_str.as_deref(),
+                            load_seq,
+                            &fields,
+                        );
+                    }
                     let now = ctx.input(|i| i.time);
                     let first_delay = textures.first().map(|(_, d)| *d).unwrap_or(0.1);
                     let playback = if self.remote_session_blocks_local_control()
@@ -108271,7 +108905,8 @@ impl App {
         true
     }
 
-    pub(crate) fn poll_video(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_video(&mut self, ctx: &egui::Context) -> close_return::ViewerCloseResults {
+        let mut close_results = close_return::ViewerCloseResults::default();
         #[cfg(windows)]
         if self.operation_script_has_events() && self.is_native_video_script_surface() {
             self.detect_operation_script_events(
@@ -108624,6 +109259,14 @@ impl App {
         }
         #[cfg(windows)]
         for (idx, envelope) in native_events {
+            if self
+                .video_presentation_transition
+                .has_pending_terminal_close()
+            {
+                // A close accepted by an earlier input producer already owns
+                // this output. Drain its events without dispatching more work.
+                break;
+            }
             let epoch = envelope.source_epoch;
             let event = envelope.event;
             // CloseFullscreen はこのバッチが属していた presenter を破棄する。以降の
@@ -108644,7 +109287,7 @@ impl App {
             let audio_mode_before_event = self.video_audio_mode.is_none();
             let vst_host_before_event = self.video_audio_vst.is_some();
             #[cfg(feature = "test-script")]
-            self.handle_native_video_output_event_with_ui_smoke_dispatch(
+            let close_owner = self.handle_native_video_output_event_with_ui_smoke_dispatch(
                 ctx,
                 idx,
                 epoch,
@@ -108652,8 +109295,15 @@ impl App {
                 envelope.ui_smoke_button_dispatch,
             );
             #[cfg(not(feature = "test-script"))]
-            self.handle_native_video_output_event(ctx, idx, epoch, event);
-            if was_fullscreen && self.fullscreen_idx.is_none() {
+            let close_owner = self.handle_native_video_output_event(ctx, idx, epoch, event);
+            close_results.detached.extend(close_owner);
+            if (was_fullscreen && self.fullscreen_idx.is_none())
+                || self
+                    .video_presentation_transition
+                    .has_pending_terminal_close()
+            {
+                // The accepted terminal effect owns this output's remaining
+                // lifetime even while content teardown has not run yet.
                 break;
             }
             // 音声 VST シェルをこのイベントで抜けた (close/ToggleVst3Gui) 場合、以降のイベントは
@@ -108735,13 +109385,17 @@ impl App {
             self.vst3_pump_gui_signals();
         }
         #[cfg(windows)]
-        self.poll_native_video_source_swap_pending(ctx);
+        close_results
+            .detached
+            .extend(self.poll_native_video_source_swap_pending(ctx));
         // Inc 7 hidden presenter: viewport focus handoff / hide commit / exit の native runtime を
         // ポーリングする。
         #[cfg(windows)]
         self.poll_video_audio_mode_runtime(ctx);
         #[cfg(windows)]
-        self.poll_video_presentation_transition(ctx);
+        close_results
+            .detached
+            .extend(self.poll_video_presentation_transition(ctx));
         // detached host HWND が変わったら presenter child を現 host へ再親付けする
         // (host capture race で presenter が道連れ死 → 再生終了する既存バグの対策)。
         #[cfg(windows)]
@@ -108779,7 +109433,7 @@ impl App {
         {
             self.exit_music_vst_shell();
             ctx.request_repaint();
-            return;
+            return close_results;
         }
         #[cfg(windows)]
         if native_closed_idx.is_some() {
@@ -108798,7 +109452,7 @@ impl App {
             if let Some(err) = native_close_error {
                 self.show_feedback_warning(format!("動画を再生できません: {err}"));
             }
-            return;
+            return close_results;
         }
         #[cfg(windows)]
         self.publish_mounted_local_now_playing(&now_playing_successes);
@@ -108842,6 +109496,7 @@ impl App {
                 ctx.request_repaint_after(d);
             }
         }
+        close_results
     }
 }
 
@@ -109127,6 +109782,12 @@ impl App {
             gamepad_batch_for_active_context = Some(gamepad_batch);
         } else {
             let mut outcome = self.dispatch_gamepad_batch(ctx, gamepad_batch);
+            #[cfg(windows)]
+            self.finish_detached_user_close_batch(
+                ctx,
+                &outcome.close_results.detached,
+                "root_gamepad_close",
+            );
             gamepad_nav = outcome.nav.take();
             gamepad_outcome = Some(outcome);
         }
@@ -109185,6 +109846,12 @@ impl App {
         let active_detached_context_updated = false;
         if let Some(batch) = gamepad_batch_for_active_context.take() {
             let mut outcome = self.dispatch_gamepad_batch(ctx, batch);
+            #[cfg(windows)]
+            self.finish_detached_user_close_batch(
+                ctx,
+                &outcome.close_results.detached,
+                "root_gamepad_close",
+            );
             gamepad_nav = outcome.nav.take();
             gamepad_outcome = Some(outcome);
         }
@@ -109264,6 +109931,23 @@ impl App {
         } else {
             crate::ui_fullscreen::FullscreenViewerPassOutcome::default()
         };
+        #[cfg(windows)]
+        {
+            let mut owners = viewer_outcome
+                .detached_close_owner
+                .into_iter()
+                .collect::<Vec<_>>();
+            if self
+                .video_presentation_transition
+                .has_pending_terminal_close()
+            {
+                owners.extend(
+                    self.execute_video_presentation_transition_effects_owned(ctx)
+                        .detached_close_owner,
+                );
+            }
+            self.finish_detached_user_close_batch(ctx, &owners, "root_viewer_close");
+        }
         // Back in the ROOT pass, before any downstream grid/search consumers.
         if let Some(root_turn) = fullscreen_root_input {
             if let Some(destination) = root_turn.after_viewer {
@@ -109561,6 +110245,7 @@ impl App {
         // TRT pack オンラインインストールダイアログ (環境設定から起動)。
         self.show_trt_install_dialog(ctx);
         self.show_vlm_addon_dialog(ctx);
+        self.show_hq_model_setup(ctx);
         #[cfg(windows)]
         self.show_asr_addon_dialog(ctx);
         if !main_viewer_blocked
@@ -110391,7 +111076,9 @@ mod cvd_sim_tests {
             Surface::Image | Surface::Overview => {
                 app.handle_fs_key_input(ctx, 0, false);
             }
-            Surface::Music => app.handle_video_input(ctx, 0, None),
+            Surface::Music => {
+                let _ = app.handle_video_input(ctx, 0, None);
+            }
         }
     }
 
@@ -110940,6 +111627,8 @@ impl eframe::App for App {
             ctx.input(|input| input.viewport().minimized.unwrap_or(false)),
             crate::log_writer::take_error,
         );
+        crate::ai::gpu_pressure::install_repaint(ctx);
+        self.poll_gpu_pressure_notice();
         self.startup_window_geometry
             .begin_frame(ctx.cumulative_frame_nr());
         self.apply_deferred_initial_size(ctx, frame);
@@ -113818,6 +114507,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
         source,
         denoise_kind: models.denoise,
         upscale_kind: models.upscale,
+        upscale_snapshot: job.selection.upscale.snapshot.clone(),
         snapshot: job.selection.snapshot.clone(),
         info: models.info,
         background_mode: key.bg,
@@ -116557,6 +117247,7 @@ mod material_display_owner_tests {
         assert_eq!(old.legacy(V::Single), thumbnail_legacy);
         let generation = app.input_generation.get(&0).copied();
         let metadata = PdfPageMetadataSnapshot {
+            selection_dims: None,
             layout_dims: layout,
             content_type: crate::pdf_loader::PdfPageContentType::Vector,
         };
@@ -116617,6 +117308,7 @@ mod material_display_owner_tests {
             content_type: Some(crate::pdf_loader::PdfPageContentType::Vector),
         }];
         let metadata = PdfPageMetadataSnapshot {
+            selection_dims: None,
             layout_dims: (612000, 792000),
             content_type: crate::pdf_loader::PdfPageContentType::Vector,
         };
@@ -117249,7 +117941,7 @@ impl DiagnosticEffectWorker {
 
 struct DiagnosticFinalAiProgress;
 impl crate::ai::final_pipeline::FinalAiProgressSink for DiagnosticFinalAiProgress {
-    fn loading_model(&self, kind: crate::ai::ModelKind) {
+    fn loading_model(&self, kind: crate::ai::model_catalog::UpscaleModelRef) {
         crate::ai::diagnostic_observation::publish(JobUpdate {
             stage: JobStage::ModelLoad,
             model: Some(kind.into()),

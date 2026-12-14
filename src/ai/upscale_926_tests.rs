@@ -530,8 +530,11 @@ fn upscale_926_blender_error_preserved_through_send_and_pool_wait() {
                 |_, _| {},
             );
             assert_eq!(pool_wait_attempted, exhaust_pool);
-            assert!(matches!(result, Err(AiError::Ort(ref message))
-                if message == "Unexpected output shape: []"));
+            assert!(matches!(
+                result,
+                Err(AiError::InvalidTileOutput(TileOutputError::Shape { ref actual, .. }))
+                    if actual.is_empty()
+            ));
         });
     }
 }
@@ -637,7 +640,7 @@ fn upscale_926_unaccounted_formula_excludes_nested_and_parallel_work() {
 }
 
 #[test]
-fn upscale_926_conversion_reuses_storage_and_clears_missing_channels() {
+fn upscale_926_conversion_reuses_storage_and_rejects_missing_channels() {
     let mut output = TileOutput {
         data: Vec::with_capacity(48),
         width: 0,
@@ -647,13 +650,18 @@ fn upscale_926_conversion_reuses_storage_and_clears_missing_channels() {
     let pointer = output.data.as_ptr();
     let capacity = output.data.capacity();
     assert!(output.data.iter().all(|&value| value == 63.75));
-    build_tile_output_into(&[1.0; 6], &[1, 1, 3, 2], 2, 3, &mut output).unwrap();
+    build_tile_output_into(&[1.0; 18], &[1, 3, 3, 2], 2, 3, &mut output).unwrap();
     assert_eq!(output.data.as_ptr(), pointer);
     assert_eq!(output.data.capacity(), capacity);
     assert_eq!((output.width, output.height), (2, 3));
-    assert_eq!(&output.data[..6], &[255.0; 6]);
-    assert_eq!(&output.data[6..], &[0.0; 12]);
+    assert_eq!(&output.data, &[255.0; 18]);
     let previous = output.data.clone();
+    assert!(matches!(
+        build_tile_output_into(&[1.0; 6], &[1, 1, 3, 2], 2, 3, &mut output),
+        Err(AiError::InvalidTileOutput(TileOutputError::Shape { .. }))
+    ));
+    assert_eq!(output.data, previous);
+    assert_eq!((output.width, output.height), (2, 3));
     assert!(build_tile_output_into(&[], &[1, 3, 1, 1], 2, 3, &mut output).is_err());
     assert_eq!(output.data, previous);
 }

@@ -46,17 +46,114 @@ impl super::App {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MainReturn {
+    #[default]
+    Keep,
+    Tray,
+    Minimize,
+    NotRunning,
+}
+
+/// A resolved value owned by one admitted open. Consumers never read display settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ViewerOpenDisplayPolicy {
+    Preferences(ViewerOpenDisplayPreferences),
+    Requested,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ViewerOpenDisplayPreferences {
+    books: bool,
+    image_folders: bool,
+}
+
+impl ViewerOpenDisplayPolicy {
+    pub(crate) fn capture(
+        adoption: ViewerOpenAdoption,
+        settings: &crate::settings::Settings,
+    ) -> Self {
+        if adoption.requests_viewer() {
+            Self::Requested
+        } else {
+            Self::preferences(settings)
+        }
+    }
+
+    /// The only display-preference read for a new ordinary policy value.
+    pub(crate) fn preferences(settings: &crate::settings::Settings) -> Self {
+        Self::Preferences(ViewerOpenDisplayPreferences {
+            books: settings.effective_auto_fullscreen_zip_pdf(),
+            image_folders: settings.auto_fullscreen_image_folders_enabled(),
+        })
+    }
+
+    pub(crate) fn books_enabled(self) -> bool {
+        match self {
+            Self::Preferences(preferences) => preferences.books,
+            Self::Requested => true,
+        }
+    }
+
+    pub(crate) fn image_folders_enabled(self) -> bool {
+        match self {
+            Self::Preferences(preferences) => preferences.image_folders,
+            Self::Requested => true,
+        }
+    }
+}
+
+/// Adoption and its resolved policy are installed together and carried by navigation.
+/// Private fields prevent a caller from replacing the adoption while retaining another policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ViewerOpenNavigation {
+    adoption: ViewerOpenAdoption,
+    display_policy: ViewerOpenDisplayPolicy,
+}
+
+impl ViewerOpenNavigation {
+    pub(crate) fn capture(
+        adoption: ViewerOpenAdoption,
+        settings: &crate::settings::Settings,
+    ) -> Self {
+        Self {
+            adoption,
+            display_policy: ViewerOpenDisplayPolicy::capture(adoption, settings),
+        }
+    }
+
+    pub(crate) fn adoption(self) -> ViewerOpenAdoption {
+        self.adoption
+    }
+
+    pub(crate) fn display_policy(self) -> ViewerOpenDisplayPolicy {
+        self.display_policy
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ViewerOpenIntent {
     #[default]
     Preferences,
-    BrowserOverlay {
-        placement: crate::detached_window_geometry::PhysicalWindowPlacement,
+    /// Received requests have no authority to return main until admission commits.
+    ExternalViewReceived {
+        placement: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
+    },
+    ExternalView {
+        placement: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
+        main_return: MainReturn,
     },
 }
 
 impl ViewerOpenIntent {
     pub(crate) fn is_browser_overlay(self) -> bool {
-        matches!(self, Self::BrowserOverlay { .. })
+        matches!(
+            self,
+            Self::ExternalViewReceived { .. } | Self::ExternalView { .. }
+        )
+    }
+
+    pub(crate) fn is_adopted_external_view(self) -> bool {
+        matches!(self, Self::ExternalView { .. })
     }
 }
 
@@ -81,6 +178,19 @@ impl ViewerOpenRequest {
 
     pub(crate) fn id(self) -> u64 {
         self.id
+    }
+
+    pub(crate) fn adopt_external_view(self, main_return: MainReturn) -> Self {
+        match self.intent {
+            ViewerOpenIntent::ExternalViewReceived { placement } => Self {
+                intent: ViewerOpenIntent::ExternalView {
+                    placement,
+                    main_return,
+                },
+                ..self
+            },
+            _ => self,
+        }
     }
 }
 
@@ -137,6 +247,11 @@ pub(crate) enum ViewerOpenAdoption {
 }
 
 impl ViewerOpenAdoption {
+    pub(crate) fn requests_viewer(self) -> bool {
+        self.request()
+            .is_some_and(|request| request.intent.is_adopted_external_view())
+    }
+
     pub(crate) fn requested(request: ViewerOpenRequest) -> Self {
         Self::Requested {
             request,
@@ -233,11 +348,92 @@ impl ViewerOpenAdoption {
             _ => None,
         }
     }
+
+    /// Unsupported targets retain correlation, routing origin and cursor ownership.
+    pub(crate) fn with_preferences(self) -> Self {
+        match self {
+            Self::Requested {
+                request,
+                origin,
+                selection,
+            } => Self::Requested {
+                request: ViewerOpenRequest {
+                    intent: ViewerOpenIntent::Preferences,
+                    ..request
+                },
+                origin,
+                selection,
+            },
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section1463_resolved_display_policy_keeps_its_admission_settings() {
+        for multiple in [false, true] {
+            for books in [false, true] {
+                for folders in [false, true] {
+                    let mut settings = crate::settings::Settings::default();
+                    settings.detached_viewer_open_images_in_window = multiple;
+                    settings.auto_fullscreen_zip_pdf = books;
+                    settings.auto_fullscreen_image_folders = folders;
+                    let expected_books = multiple || books;
+                    let request = ViewerOpenRequest::preferences();
+                    let navigation = ViewerOpenNavigation::capture(
+                        ViewerOpenAdoption::requested(request),
+                        &settings,
+                    );
+                    let saved = navigation;
+                    settings.detached_viewer_open_images_in_window = !multiple;
+                    settings.auto_fullscreen_zip_pdf = !books;
+                    settings.auto_fullscreen_image_folders = !folders;
+                    assert_eq!(navigation.adoption().request(), Some(request));
+                    assert_eq!(navigation, saved);
+                    assert_eq!(navigation.display_policy().books_enabled(), expected_books);
+                    assert_eq!(
+                        navigation.display_policy().image_folders_enabled(),
+                        expected_books && folders
+                    );
+                    let next = ViewerOpenNavigation::capture(
+                        ViewerOpenAdoption::requested(request),
+                        &settings,
+                    );
+                    assert_eq!(next.display_policy().books_enabled(), !multiple || !books);
+                    assert_eq!(
+                        next.display_policy().image_folders_enabled(),
+                        (!multiple || !books) && !folders
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_received_display_policy_does_not_force_before_adoption() {
+        let settings = crate::settings::Settings::default();
+        let received =
+            ViewerOpenRequest::new(ViewerOpenIntent::ExternalViewReceived { placement: None });
+        let pending =
+            ViewerOpenNavigation::capture(ViewerOpenAdoption::requested(received), &settings);
+        assert!(matches!(
+            pending.display_policy(),
+            ViewerOpenDisplayPolicy::Preferences(_)
+        ));
+        let adopted = received.adopt_external_view(MainReturn::Tray);
+        let accepted =
+            ViewerOpenNavigation::capture(ViewerOpenAdoption::requested(adopted), &settings);
+        assert_eq!(
+            accepted.display_policy(),
+            ViewerOpenDisplayPolicy::Requested
+        );
+        assert_eq!(accepted.adoption().request().unwrap().id(), received.id());
+        assert_eq!(accepted.adoption().request(), Some(adopted));
+    }
 
     #[test]
     fn ask_ai_root_poll_delivers_app_warnings_and_clipboard_result_toasts() {
@@ -357,8 +553,8 @@ mod tests {
 
     #[test]
     fn browser818_open_owner_same_path_has_distinct_identity_and_retains_intent() {
-        let intent = ViewerOpenIntent::BrowserOverlay {
-            placement: crate::detached_window_geometry::PhysicalWindowPlacement {
+        let intent = ViewerOpenIntent::ExternalView {
+            placement: Some(crate::detached_window_geometry::PhysicalWindowPlacement {
                 outer: crate::detached_window_geometry::PhysicalRect {
                     left: -800,
                     top: 50,
@@ -366,7 +562,8 @@ mod tests {
                     bottom: 650,
                 },
                 maximized: false,
-            },
+            }),
+            main_return: MainReturn::Keep,
         };
         let path = PathBuf::from("same.png");
         let first = ExplicitOpenPath::new(path.clone(), ViewerOpenRequest::new(intent));

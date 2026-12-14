@@ -15,17 +15,9 @@ use mimageviewer::ai::upscale::PreparedModel;
 use crate::test_gpu_group;
 
 fn find_models_dir() -> PathBuf {
-    let cwd_models = std::env::current_dir().unwrap().join("models");
-    if cwd_models.exists() {
-        return cwd_models;
-    }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let p = PathBuf::from(appdata).join("mimageviewer").join("models");
-        if p.exists() {
-            return p;
-        }
-    }
-    panic!("models/ directory not found");
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/models");
+    assert!(directory.is_dir(), "Development model originals missing: {}", directory.display());
+    directory
 }
 
 /// 均一なスクリーントーン（ドットパターン）画像を生成する。
@@ -122,25 +114,19 @@ fn analyze_tile_boundaries(img: &egui::ColorImage, tile_size: u32, scale: u32) -
 /// TEST_IMAGE_PATH 環境変数で漫画画像を指定。
 #[test]
 fn test_manga_tile_blend() {
-    let img_path = match std::env::var("TEST_IMAGE_PATH") {
-        Ok(p) if std::path::PathBuf::from(&p).exists() => p,
-        _ => {
-            println!("SKIP: TEST_IMAGE_PATH not set or not found");
-            return;
-        }
+    let (img, img_path) = match std::env::var("TEST_IMAGE_PATH") {
+        Ok(path) => (image::open(&path).expect("TEST_IMAGE_PATH must be a readable image"), path),
+        Err(std::env::VarError::NotPresent) => (generate_screentone(400, 400, 12, 3.0), "generated screentone".into()),
+        Err(error) => panic!("TEST_IMAGE_PATH: {error}"),
     };
 
     let models_dir = find_models_dir();
     let cugan_path = models_dir.join("realcugan_4x_conservative.onnx");
-    if !cugan_path.exists() {
-        println!("SKIP: realcugan model not found");
-        return;
-    }
+    assert!(cugan_path.is_file(), "Required development model missing: {}", cugan_path.display());
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
 
-    let img = image::open(&img_path).expect("Failed to open test image");
     println!(
         "Manga image: {}x{} from {}",
         img.width(),
@@ -189,10 +175,7 @@ fn test_manga_tile_blend() {
 fn test_screentone_patterns() {
     let models_dir = find_models_dir();
     let cugan_path = models_dir.join("realcugan_4x_conservative.onnx");
-    if !cugan_path.exists() {
-        println!("SKIP: realcugan model not found");
-        return;
-    }
+    assert!(cugan_path.is_file(), "Required development model missing: {}", cugan_path.display());
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
@@ -316,10 +299,7 @@ fn save_color_image(img: &egui::ColorImage, path: &str) {
 fn test_screentone_tile_blend() {
     let models_dir = find_models_dir();
     let cugan_path = models_dir.join("realcugan_4x_conservative.onnx");
-    if !cugan_path.exists() {
-        println!("SKIP: realcugan model not found");
-        return;
-    }
+    assert!(cugan_path.is_file(), "Required development model missing: {}", cugan_path.display());
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();

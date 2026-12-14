@@ -17,6 +17,15 @@ const DIALOG_BUSY: &str =
     "mIV でダイアログを開いている間は設定を変更できません。閉じてからやり直してください";
 const RESPONSE_TOO_LARGE: &str = "値が大きすぎるので、項目を分けて変えてください";
 
+fn validate_agent_settings_keys(changes: &Map<String, Value>) -> Result<(), AgentError> {
+    if changes.contains_key("upscale_select_slots") {
+        return Err(bad(
+            "upscale_select_slots: 選択の型は読み取り専用です。mIV の環境設定で編集してください。ほかの設定も変更していません",
+        ));
+    }
+    Ok(())
+}
+
 fn bad(message: impl Into<String>) -> AgentError {
     AgentError::new(ErrorCode::BadRequest, message)
 }
@@ -192,8 +201,15 @@ impl App {
         if changes.is_empty() || changes.len() > MAX_SETTINGS_KEYS {
             return Err(bad("設定は 1～32 項目で指定してください"));
         }
+        validate_agent_settings_keys(changes)?;
         let before = self.settings.preferences_snapshot();
         let candidate = crate::settings_transfer::stage1_validate(&before, changes).map_err(bad)?;
+        if crate::hq_model_addon::mode_requires_download(
+            candidate.ai_feature_mode,
+            self.hq_setup.allows_high_quality(),
+        ) {
+            return Err(bad(crate::hq_model_addon::MODE_UNAVAILABLE));
+        }
         let keys: Vec<_> = changes.keys().cloned().collect();
         let (active, scale) = self.agent_settings_overlay();
         let requested = settings_result(&before, &candidate, &keys, active, scale);

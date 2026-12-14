@@ -206,6 +206,11 @@ impl DirectMediaPrepared {
 
 #[cfg(test)]
 impl DirectMediaPrepared {
+    pub(super) fn with_item_for_test(mut self, item: GridItem) -> Self {
+        self.item = item;
+        self
+    }
+
     pub(super) fn image_fixture_for_test(path: PathBuf) -> Self {
         Self {
             item: GridItem::Image(path),
@@ -702,7 +707,8 @@ impl App {
                 StartupOpenAdmission::Requeued
             };
         }
-        let Some(owner) = self.startup_open_path_owner_with_request(source, open_request) else {
+        let Some(mut owner) = self.startup_open_path_owner_with_request(source, open_request)
+        else {
             crate::logger::log(format!(
                 "startup open: reject ownerless resolve source={} requested={}",
                 source.perf_tag(),
@@ -767,6 +773,15 @@ impl App {
                 };
             }
         };
+        // Adoption is after every rejection/requeue and the successful path lease,
+        // before retiring the preceding request. Update the actual downstream owner.
+        #[cfg(windows)]
+        let open_request = self.adopt_external_view_request(open_request, source, ctx);
+        match &mut owner {
+            StartupOpenPathOwner::InitialStartup(request)
+            | StartupOpenPathOwner::Activation(request) => *request = open_request,
+            StartupOpenPathOwner::Bookmark(_) => {}
+        }
         let defer_activation_supersede = source.is_activation() && self.is_snapshot_active();
         // A forwarded activation is a new navigation request as soon as it is received. Do not
         // let an archive conversion owned by the currently opening bookmark win the race while
@@ -1345,6 +1360,8 @@ impl App {
                 self.open_default_startup_target();
             }
             self.show_feedback_warning(message);
+            #[cfg(windows)]
+            self.foreground_external_view_terminal(owner.viewer_open_adoption(), ctx);
             return;
         }
         if matches!(source, StartupOpenPathSource::Activation) {
@@ -1416,6 +1433,13 @@ impl App {
         }
         if let Some(diagnostic) = diagnostic {
             diagnostic.finish(trace_outcome);
+        }
+        if matches!(
+            outcome,
+            StartupOpenApplyOutcome::NotOpenable | StartupOpenApplyOutcome::Refused(_)
+        ) {
+            #[cfg(windows)]
+            self.foreground_external_view_terminal(owner.viewer_open_adoption(), ctx);
         }
         match outcome {
             StartupOpenApplyOutcome::Opened => return,
@@ -2107,7 +2131,7 @@ impl App {
                     .flatten()
             })
             .map(|mut navigation| {
-                navigation.viewer_adoption = viewer_adoption;
+                navigation.set_viewer_adoption(viewer_adoption, &self.settings);
                 if default_same_location {
                     navigation.history = MainHistoryOperation::SameLocation;
                     navigation.auto_aspect_reset_cause =
@@ -2115,6 +2139,10 @@ impl App {
                 }
                 navigation
             });
+        let display_policy = navigation.as_ref().map_or_else(
+            || super::ViewerOpenDisplayPolicy::capture(viewer_adoption, &self.settings),
+            MainListNavigation::display_policy,
+        );
         if matches!(resolution.kind, crate::folder_tree::OpenablePathKind::File)
             && matches!(owner, StartupOpenPathOwner::Bookmark(_))
             && let Some(reason) = self.pdf_open_refusal(&openable)
@@ -2131,10 +2159,12 @@ impl App {
             // A failed header probe must not admit a cached or detached descriptor.
             let auto_fullscreen = default_continuation.is_none()
                 && (matches!(source, StartupOpenPathSource::Bookmark)
-                    || startup_openable_should_auto_fullscreen(
-                        &self.settings,
+                    || startup_openable_should_auto_fullscreen_with_policy(
                         &openable,
                         resolution.kind,
+                        display_policy,
+                        self.settings.epub_file_handling_ignores_epub(),
+                        self.settings.archive_file_handling_ignores_convertible(),
                     ));
             return match self
                 .load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
@@ -2299,10 +2329,12 @@ impl App {
         }
         let auto_fullscreen = default_continuation.is_none()
             && (matches!(source, StartupOpenPathSource::Bookmark)
-                || startup_openable_should_auto_fullscreen(
-                    &self.settings,
+                || startup_openable_should_auto_fullscreen_with_policy(
                     &openable,
                     resolution.kind,
+                    display_policy,
+                    self.settings.epub_file_handling_ignores_epub(),
+                    self.settings.archive_file_handling_ignores_convertible(),
                 ));
         let previous_selection = self.select_after_load.clone();
         let previous_scroll = self.grid_scroll.row_anchor();
@@ -2744,6 +2776,15 @@ impl App {
         self.current_folder.as_ref()?;
         prepared.requested_path()?;
         #[cfg(windows)]
+        let viewer_adoption = {
+            let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
+            self.external_view_adoption_for_target(
+                viewer_adoption,
+                Self::viewer_item_kind_supports_session(&prepared.item),
+                &ctx,
+            )
+        };
+        #[cfg(windows)]
         let viewer_adoption = if viewer_adoption.needs_main_preparation()
             && Self::browser_overlay_adoption(viewer_adoption)
         {
@@ -3144,17 +3185,34 @@ pub(crate) fn startup_file_should_open_fullscreen(item: &GridItem) -> bool {
     )
 }
 
+#[cfg(test)]
 pub(crate) fn startup_openable_should_auto_fullscreen(
     settings: &crate::settings::Settings,
     openable: &Path,
     kind: crate::folder_tree::OpenablePathKind,
 ) -> bool {
-    if !settings.effective_auto_fullscreen_zip_pdf() {
+    startup_openable_should_auto_fullscreen_with_policy(
+        openable,
+        kind,
+        super::ViewerOpenDisplayPolicy::preferences(settings),
+        settings.epub_file_handling_ignores_epub(),
+        settings.archive_file_handling_ignores_convertible(),
+    )
+}
+
+pub(crate) fn startup_openable_should_auto_fullscreen_with_policy(
+    openable: &Path,
+    kind: crate::folder_tree::OpenablePathKind,
+    display_policy: super::ViewerOpenDisplayPolicy,
+    ignore_epub: bool,
+    ignore_convertible: bool,
+) -> bool {
+    if !display_policy.books_enabled() {
         return false;
     }
     match kind {
         crate::folder_tree::OpenablePathKind::File => {
-            if settings.epub_file_handling_ignores_epub()
+            if ignore_epub
                 && openable
                     .extension()
                     .and_then(|ext| ext.to_str())
@@ -3163,12 +3221,10 @@ pub(crate) fn startup_openable_should_auto_fullscreen(
                 return false;
             }
             crate::folder_tree::is_open_as_container(openable)
-                || (!settings.archive_file_handling_ignores_convertible()
+                || (!ignore_convertible
                     && crate::folder_tree::is_convertible_archive_path(openable))
         }
-        crate::folder_tree::OpenablePathKind::Directory => {
-            settings.auto_fullscreen_image_folders_enabled()
-        }
+        crate::folder_tree::OpenablePathKind::Directory => display_policy.image_folders_enabled(),
     }
 }
 
@@ -3545,8 +3601,8 @@ mod tests {
                 }
                 app.folder_history.insert(folder.clone(), (99.0, Some(0)));
                 let intent = if overlay {
-                    ViewerOpenIntent::BrowserOverlay {
-                        placement: crate::detached_window_geometry::PhysicalWindowPlacement {
+                    ViewerOpenIntent::ExternalView {
+                        placement: Some(crate::detached_window_geometry::PhysicalWindowPlacement {
                             outer: crate::detached_window_geometry::PhysicalRect {
                                 left: 20,
                                 top: 30,
@@ -3554,7 +3610,8 @@ mod tests {
                                 bottom: 630,
                             },
                             maximized: false,
-                        },
+                        }),
+                        main_return: crate::app::external_open::MainReturn::Keep,
                     }
                 } else {
                     ViewerOpenIntent::Preferences

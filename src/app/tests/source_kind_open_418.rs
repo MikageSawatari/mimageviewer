@@ -650,3 +650,172 @@ fn excluded_unknown_pdf_classifies_directory_before_file_refusal_418() {
     assert_eq!(app.current_folder.as_ref(), Some(&folder));
     assert!(app.pdf_enumerate_pending.is_none());
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PdfNoneF4Route {
+    Classified,
+    Generic,
+    Owned,
+    Restore,
+}
+
+// Existing source-kind/history tests cover individual effects. Exercise all four
+// visible outcomes together for each None caller, including real async adoption.
+fn assert_pdf_none_f4_open_outcomes(route: PdfNoneF4Route) {
+    let mut env = phase_c_support::setup_app();
+    let parent = env.tmp.path().join("agy-f4-none");
+    std::fs::create_dir(&parent).unwrap();
+    let pdf = parent.join("book.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+    let app = &mut env.app;
+    app.active_quick_folder_slot = None;
+    app.settings.auto_fullscreen_zip_pdf = false;
+    app.settings.auto_fullscreen_image_folders = false;
+    app.settings.sidecar_backup_enabled = false;
+    app.settings.tag_sidecar_backup_enabled = false;
+    app.settings.follow_document_reading_direction = true;
+    app.load_folder_and_finish_for_test(parent.clone());
+    app.finish_page_identity_preparation_for_test();
+    assert!(app.main_folder_history_available());
+    assert!(app.fullscreen_idx.is_none());
+    let source_items = app.items.clone();
+    let source_generation = app.items_generation;
+    let history_before = app.folder_nav_history_snapshot();
+    app.feedback_toasts_for_test.clear();
+    let outcome = match route {
+        PdfNoneF4Route::Classified => app.load_pdf_as_folder_owned_with_source_kind(
+            pdf.clone(),
+            OpenRequestOwner::Navigation,
+            StartupListIntent::ExplicitList,
+            None,
+        ),
+        PdfNoneF4Route::Generic => app
+            .load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage(
+                pdf.clone(),
+                None,
+                OpenRequestOwner::Navigation,
+                None,
+                Some(OpenPathKind::File),
+                StartupListIntent::ExplicitList,
+                None,
+                MainListRequestStage::Admission,
+            ),
+        PdfNoneF4Route::Owned => app.load_pdf_as_folder_owned_with_source_kind(
+            pdf.clone(),
+            OpenRequestOwner::Navigation,
+            StartupListIntent::ExplicitList,
+            Some(OpenPathKind::File),
+        ),
+        PdfNoneF4Route::Restore => {
+            // The direct password/conversion continuation carries its admitted
+            // navigation in EpubOpenRestore instead of capturing a second one.
+            let navigation = app.capture_main_list_navigation(
+                MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
+                MainListSourceProof::Row,
+            );
+            let restore = crate::ui_dialogs::epub_convert::EpubOpenRestore {
+                logical: pdf.clone(),
+                address_before: Some(app.address.clone()),
+                adoption: Some(Box::new(DirectPdfAdoption {
+                    navigation,
+                    grid_open_effects: None,
+                })),
+            };
+            app.load_pdf_as_folder_owned_with_restore(
+                pdf.clone(),
+                OpenRequestOwner::Navigation,
+                StartupListIntent::ExplicitList,
+                Some(restore),
+            )
+        }
+    };
+    if route == PdfNoneF4Route::Classified {
+        assert_eq!(outcome, FolderOpenOutcome::Classifying);
+        assert!(matches!(
+            app.top_level_grid_view
+                .open_path_classification()
+                .unwrap()
+                .continuation
+                .as_deref(),
+            Some(ClassifiedOpenContinuation::DirectScan {
+                source: ClassifiedScanSource::Pdf { .. },
+                ..
+            })
+        ));
+        app.settle_open_path_classification_for_test();
+    } else {
+        assert_eq!(outcome, FolderOpenOutcome::Loaded);
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+    }
+    let pending = app.pdf_enumerate_pending.as_deref().unwrap();
+    assert_eq!(pending.0, pdf);
+    assert!(matches!(pending.5, PdfOpenPhase::ColdCandidate { .. }));
+    assert!(pending.4.as_ref().unwrap().adoption.is_some());
+    // Every route must retain A while the same cold enumeration is pending.
+    assert_eq!(app.items, source_items);
+    assert_eq!(app.items_generation, source_generation);
+    assert_eq!(app.folder_nav_history_snapshot(), history_before);
+    assert_eq!(
+        app.folder_nav_current_target(),
+        Some(FolderNavHistoryTarget::Path(parent.clone()))
+    );
+    assert!(app.feedback_toasts_for_test.is_empty());
+    assert!(app.fullscreen_idx.is_none());
+    pool.take().complete(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.pdf_enumerate_pending.is_some() {
+        assert!(std::time::Instant::now() < deadline, "PDF completion");
+        app.poll_pdf_enumerate();
+        std::thread::yield_now();
+    }
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(
+        app.folder_nav_current_target(),
+        Some(FolderNavHistoryTarget::Path(pdf.clone()))
+    );
+    assert_eq!(app.current_folder.as_ref(), Some(&pdf));
+    assert_eq!(app.items.len(), 2);
+    assert!(app.items.iter().enumerate().all(|(index, item)| {
+        matches!(item, GridItem::PdfPage { pdf_path, page_num, .. }
+            if pdf_path == &pdf && *page_num == index as u32)
+    }));
+    assert_eq!(app.selected, Some(0));
+    let adopted = app.folder_nav_history_snapshot();
+    assert_eq!(
+        adopted.back_stack.len(),
+        history_before.back_stack.len() + 1
+    );
+    assert_eq!(
+        app.folder_history_back_target(),
+        Some(&FolderNavHistoryTarget::Path(parent))
+    );
+    assert!(adopted.forward_stack.is_empty());
+    assert!(app.feedback_toasts_for_test.is_empty());
+    assert!(app.fullscreen_idx.is_none());
+    app.poll_pdf_enumerate();
+    assert_eq!(app.folder_nav_history_snapshot(), adopted);
+    assert_eq!(app.selected, Some(0));
+    assert!(app.feedback_toasts_for_test.is_empty());
+    assert!(app.fullscreen_idx.is_none());
+}
+
+#[test]
+fn agy_f4_none_classified_pdf_preserves_open_outcomes() {
+    assert_pdf_none_f4_open_outcomes(PdfNoneF4Route::Classified);
+}
+
+#[test]
+fn agy_f4_none_generic_pdf_preserves_open_outcomes() {
+    assert_pdf_none_f4_open_outcomes(PdfNoneF4Route::Generic);
+}
+
+#[test]
+fn agy_f4_none_owned_pdf_preserves_open_outcomes() {
+    assert_pdf_none_f4_open_outcomes(PdfNoneF4Route::Owned);
+}
+
+#[test]
+fn agy_f4_none_restored_pdf_preserves_open_outcomes() {
+    assert_pdf_none_f4_open_outcomes(PdfNoneF4Route::Restore);
+}

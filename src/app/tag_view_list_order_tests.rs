@@ -705,7 +705,8 @@ fn tag_list_order_ring_gesture_tree_sibling_and_gamepad_all_use_result_order() {
                         RingShortcutContext::Grid,
                         action,
                         "tag-list-order-test",
-                    );
+                    )
+                    .navigation;
                 }
                 2 | 3 => {
                     app.settings

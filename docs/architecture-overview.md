@@ -1,5 +1,28 @@
 # アーキテクチャ概観
 
+## 持ち込みアップスケールの登録表 (§1.1073 段3、実装済み・検証待ち)
+
+`ai::user_upscale_registry` が持ち込み ONNX の登録情報と管理ファイルの寿命を担う。
+`models/user-upscale/registry.json` は設定 DB と独立した schema 1 の正本で、モデルは
+`models/user-upscale/<id>/model.onnx`、検査中の写しは `staging/` へ置く。
+設定の書き出しは登録表やモデル本体を含めず、ページ・標準・プリセット・枠に残る `user:<id>` だけを保存する。
+別PCの未登録ID・論理削除済みIDは保存値を保持した正常な no-op と注記にする。再登録で旧参照は戻らない。
+
+App 共通の `UpscaleSelectionOwner` は取得状態・枠・持ち込みの部分を独立して更新し、一つの不変 snapshot へ合成する。
+起動後の worker が登録表全体の検証と掃除を行う間、持ち込みを参照する要求だけが Preparing として鍵の確定を待つ。
+読めない登録表は原本とファイルを保持して変更を止め、通知する。削除済み/孤児の掃除には進まない。
+管理は単一のモーダルで、コピー・検査・保存を worker に置き、追加・名前の変更・削除をその場で確定する。
+既存の環境設定の下書きや OK/キャンセルには戻さない。
+
+`UpscaleModelRef::{Builtin, User}` を要求・解決結果・準備済みモデル・セッション鍵/lease/LRU・結果情報・
+Remote の選択肢/結果照合・前回実行診断で共有し、`ModelKind` の固定表は保つ。
+持ち込みは高画質のみ、通常拡大の本体 DirectML/CPU と同じ常駐の組で使い、TRT IPC・自動選択・動画には渡さない。
+追加・名前/メモ変更では AI 結果を破棄せず、削除だけ既存の全 context 失効と世代照合に乗せる。
+論理削除しても旧 snapshot の受付済み処理はファイルを使える。ファイルは次回起動の公開前に worker が消す。
+登録検査は信頼できる配布元のモデルの互換性を対象にし、別プロセス隔離やメモリ/実行時間の上限は設けない。
+詳細は [モデル登録設計 §6.5.1](upscale-model-registry-plan.md)、未実施の Rust・UI スナップショットと
+runner の引き継ぎは [段3実装記録](user-upscale-model-stage3-implementation.md) を参照。
+
 ## AI 着色 (§1.1020)
 
 `ai::sana_colorize` が編集直後の輝度入力の内容アドレス、5 項目のタグ、決定的な Sana v1 サンプラー、alpha と規則 1 の輝度を保ち、明部の暗化を最大 64 階調・暗部の明化を最大 16 階調許す色差合成を持つ (段 I)。
@@ -64,7 +87,26 @@ IPC は版 10 の追加欄で、版 9 の fixture を維持する。実装と未
 
 ## AI の要求経路 (§1.950、検証待ち)
 
+§1.1051: `hq_model_addon` が高画質モデルの固定 hash 契約と組単位のパス解決を持つ。
+起動時はモデル展開直後・設定読込み前にメタデータ判定と必要な旧モデルの一度の hash を済ませる。
+起動判定は使える/欠落・不一致/検証未完了の3通り。設定読込み後・IPC 開始前に欠落・不一致だけ G3 を保存する。
+検証未完了は保存値を保持し、この起動の旧4本を利用不可とし、ログと1回の再検証案内に留める。`ui_dialogs/hq_model_addon` は結果と共通 `ModelAddon` worker の
+完了を受け取るだけ。App 共通 logic service が取得を poll し、UI は同期ファイル I/O を行わない。
+取得物の index 等の読み取り失敗も検証未完了。App が持つのは受付 bool (使える/検証未完了なら true) と通知だけで、検証未完了では各入口を受け付け取得へ誘導せず、モデルの解決は None とする。
+`ModelManager` は各 worker / CLI の要求時に再解決し、子の起動後に完了した取得も次の LoadModel で使う。
+独立した開発 CLI (bench/compare/TRT smoke) は明示 data_dir のときだけ開始時に1回旧モデルを検証できる。GUI の TRT 子は hash・記録作成をしない。
+
+§1.1073 段2では `ai::upscale_slots::UpscaleSelectionOwner` を App 共通に一つ置く。
+5枠のかんたん設定、登録表と利用可否を不変の Arc にまとめ、`SelectSlot` の受付・要求鍵・
+worker での評価が同じ写しを見る。PDF の選択寸法は描画解像度と分離して保持する。
+環境設定の OK は写しを更新し、既存のサイズ上限変更の経路で全 context の AI 派生キャッシュを捨てる。
+Remote は同じ枠を選べ、結果の拡大なしも完了として返す。MCP は枠を読めるが、枠を含む書き込み要求は全体を拒否する。
+設定の書き出し・取り込みでは枠を移せる。コンパイル・テスト・実機確認は未実施。
+
 具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。
+§1.1073 段1では `ai::model_catalog` に通常の拡大5種とDeJPGの性質を集約し、保存文字列を
+`UpscaleRequest::{None, Auto, Model, Unknown}` として解釈する。`PreparedModel` が倍率・タイル・
+入出力精度も値で保持し、推論中にIDから引き直さない。既存の選択・保存形式・キャッシュ鍵は維持する。
 初回の TRT 起動待ちと取り消しは既存 lifecycle owner が担い、UI は待たない。
 本体の DirectML は DXGI の性能優先候補をプロセスで一度選ぶ。
 白黒漫画モデルは要求の lease で保護し、同じセッション用ロック内の LRU で通常 2 個まで保持する。
@@ -997,6 +1039,7 @@ synthetic keyもlogical registration／key単位で終端権限を持ち、physi
 | --- | --- |
 | `adjustment.rs` | `AdjustParams` (輝度/コントラスト/γ/彩度/色温度…)、LUT 適用、オート補正 |
 | `ai/runtime.rs` | GUI process 全体で一つの `Arc<AiRuntimeInitOwner>` が DirectML runtime constructor を UI thread 外で一度だけ実行し、`Dormant / Initializing / Ready(Arc<AiRuntime>) / Failed(Arc<AiError>)` を所有する。App / Remote / materializer と各 AI worker はこの terminal snapshot または cancel-aware waiter だけを使う。spawn failure / panic も Failed を publish して全 waiter を起こし、process 内再試行や別 constructor を作らない。`ort` rc.12 は upstream `17ed727` の local backportで dynamic load 初期化失敗時の ORT API 再入を除去する |
+| `ai/model_catalog.rs` | 通常の拡大5種とDeJPGの固定登録表。ID・表示名・倍率・精度・タイル・置き場・モード・常駐の組・TensorRT・メニューの対応を共有し、白黒漫画は既存の追加モデル表を使う |
 | `ai/final_pipeline.rs` | fullscreen と remote AI が共有する effective upscale / denoise model 選択、native 寸法 size gate、model load、denoise → upscale 実行順の正本。任意の progress sink を受け、local は no-op、remote は model / tile phase を job progress へ投影する。model load failure 時の既存 fallback と cancel 境界を共有し、本体と remote の適用判定・出力順を分岐させない |
 | `final_composite.rs` | 静止画のページ個別 > 現在地標準 > global 解決、`FinalCompositePlan`、tone → smart sharpen → colorize → Creative LUT → post_filter の共有 CPU executor。AI 着色の NonBlocking / Blocking / Finish と結果の状態を扱う。元画像・編集結果の materialize、final AI、cache / worker / GPU upload は App / remote adapter 側に残す |
 | `ai/sana_colorize/` | 編集直後の SanaInput・内容アドレス・タグ・決定的な Sana v1 推論・色差合成。単一サービスが受付/revision・ticket・2 列の優先度キュー・5 グラフの DirectML セッション・メモリ/ディスク結果を所有する |
@@ -1015,7 +1058,7 @@ synthetic keyもlogical registration／key単位で終端権限を持ち、physi
 | `ai_caption_db.rs` | ローカル AI 説明文の保存基盤。作成ジョブの保存役が worker thread 上で `BEGIN IMMEDIATE` 後に入力署名を照合し、成功／失敗の上書き規則を適用する。DB trigger が全体 revision と索引反映待ちを管理し、STORES 経由の改名・削除・復元にも適用する。表示 worker は DB を作らない読み取り専用 open を使う。検索接続は後段 |
 | `caption_display_cache.rs` | bundle外の共有 `CaptionDisplayCache`、最大512件の保持と `epoch`／`gen`、専用の単一read-only SELECT＋画像署名／本の表紙照合workerを持つ。Appがroot pollと書き手・固定表紙の変更の採用点から接続する |
 | `app/book_cover.rs` | 本の AI 説明文用の表紙解決。既存の一覧計画・固定表紙・変換 cache 候補とサムネイルの2段の解決をworkerから呼び、読む位置・`cover_ref`・元ファイルの署名と世代leaseを返す。未変換・パスワード不足・動画の表紙を値で区別し、変換や入力画面は起動しない |
-| `addon.rs` / `vlm_addon_download.rs` | VLM / 深度アドオン共通の schema・HTTP・分割結合・SHA-256・一時ファイルからの配置・取消・再開。`AddonKind` と App 所有の管理 owner が導入／取消／削除を完了通知まで排他にし、状態確認・HTTP・配置・削除は worker 上だけで行う |
+| `addon.rs` / `vlm_addon_download.rs` | VLM / 深度アドオン共通の schema・HTTP・分割結合・SHA-256・一時ファイルからの配置・取消・再開。`AddonKind` と App 所有の管理 owner が導入／取消／削除を完了通知まで排他にし、状態確認・HTTP・配置・削除は worker 上だけで行う。リンクの拒否は追加モデルの置き場所の根から下に限る (根そのものも拒否、データフォルダ・`addons` を含む根より上は許す。§1.1081)。起動時の確認失敗は未導入 (TRT は破損) とし、削除の印を確認した後の削除失敗だけを削除待ちにする |
 | `vlm_addon.rs` / `depth_addon.rs` | 種別ごとの配布契約。VLM の GGUF / model ID / 4 ファイル検証と互換 API を残し、深度は固定 ONNX / LICENSE / NOTICE を検証。深度保存先は `<data_dir>/addons/depth/` |
 | `depth_export.rs` / `depth_parallax_wgpu/export.rs` / `app/depth_export.rs` / `ui_depth_export.rs` | 3D写真のモーダル書き出し。操作 owner が表示素材・設定とRemote leaseを保持し、workerが画面と同じWGSLでGPU描画・読み戻し・GIF/APNG/映像だけのMP4出力を行う。進行通知で再描画し、一時ファイルは完了時だけ公開する |
 | `depth_estimation.rs` | 3D 写真の要求ごとの pending / cancel / reply と process 共通 worker。Condvar と最新 1 件の slot、context 別の supersession、共通 runtime の初期化待ち・固定 504² DA3 推論・要求元 viewport の repaint。段 A は viewer 状態未接続 |
@@ -1325,7 +1368,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `ai_caption.db`（未リリース） | schema 1。物理項目キーごとの説明文・画像内の文字・検索語・入力署名を保存。rollback journal、trigger による全体 revision と削除記録。STORES は Follow／ページコピーなし、ページ追加先は作成前に初期化。説明文だけでは内容同一性の台帳を作らず、既存台帳のある項目だけ復元に便乗する | `ai_caption_db.rs` |
 | `addons/vlm/` | 利用者の明示操作で取得するモデル。固定 GitHub Releases の一覧と分割・全体hashを検証し、`packs/<model_id>/`、`INSTALL_OK`、`active.json` で導入を管理する。モデル削除では `ai_caption.db` を消さない | `vlm_addon.rs` / `vlm_addon_download.rs` |
 | `addons/depth/` | 3D 写真用モデル (fp16 DA3 Mono-Large、固定 504²) と LICENSE / NOTICE。VLM と同じ検証・配置契約で導入し、本体に重みを内包しない | `addon.rs` / `depth_addon.rs` |
-| `vlm/workers/<hash>/mimageviewer-vlm.exe` | 通常版の内容別展開先。背景threadで配置する。portable はexe隣の同梱workerを使う。モデルの重みは本体へ内包しない | `ai/vlm_worker_extract.rs` |
+| `vlm/workers/<hash>/mimageviewer-vlm.exe` | 通常版の内容別展開先。背景threadで配置する。portable はexe隣の同梱workerを使う。モデルの重みは本体へ内包しない。VLM / ASR 共通の展開では `vlm` の根から下のリンクを拒否し、データフォルダ自身とその祖先のリンクは許す (§1.1081) | `ai/vlm_worker_extract.rs` |
 | `search_index.db` | Ctrl+S 用。お気に入り配下のフォルダ/ZIP/PDF/動画名索引 | `search_index_db.rs` |
 | `fts_index/` | Ctrl+G 用 Tantivy index (複数 segment + meta.json)。bigram 候補絞り込み。旧 `tags` STORED は tags.db 移行専用 | `fts_index.rs` → `ingest_worker.rs` |
 | `fts_meta.db` | ファイル単位の管理メタ (path / mtime / size / status=Ok\|Failed / index_generation)。検索原文は持たず Tantivy STORED に集約 | `fts_meta.rs` |
@@ -1352,7 +1395,9 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `video_chapter_thumbs.db` | 埋め込みチャプターの jump panel 用 WebP キャッシュ。path + file size + mtime + chapter start をキーにし、動画更新後は古いサムネを参照しない | `video_chapter_thumbs.rs` |
 | `pdf_passwords` | PDF パスワード (DPAPI 暗号化) | `pdf_passwords.rs` |
 | `pdfium.dll` | 初回起動時に exe から展開 | `lib.rs` (`run`) |
-| `models/*.onnx` | 初回起動時に exe から展開 | `ai/model_manager.rs` |
+| `models/*.onnx` | 同梱の高速汎用・Real-CUGAN・MI-GAN・YuNet のみ初回に展開。旧高画質用 4 本は消さずその場で使用 | `ai/model_manager.rs` |
+| `models/user-upscale/` | 持ち込みONNXのコピー・登録情報・検査中のstaging。論理削除後の物理削除は次回起動のworker。設定の持ち運び対象外 (§1.1073 段3、検証待ち) | `ai/user_upscale_registry.rs` / `ai/user_upscale_registry/` |
+| `addons/hq-models/` | 高画質の固定バイト列の組。取得した pack を優先し、旧モデルは `local-verified.json` の期待値ID・絶対パス・サイズ・更新時刻・結果で認定する | `hq_model_addon.rs` |
 | `mimageviewer.log` | **常時記録** (旧 `--log` ゲートは撤廃、`--log` 引数は no-op)。起動ごとに truncate し、前回分を `mimageviewer.log.prev` に退避。実行中は 16 MiB 超で `mimageviewer.log.bak` にローテーション。非blocking facade、単一writerが各batchを直ちにflush | `logger.rs` / `log_writer.rs` |
 | `logs/panic.log` | Rust panic フックが backtrace 付きで append。セッションを跨いで蓄積するため 4 MiB 超で `panic.log.bak` に 1 世代退避 | `lib.rs` (`append_panic_log_entry`) |
 | `logs/native-exception.log` | Windows native first-chance 例外。起動時のみ1 MiB超で `.bak` へ1世代退避、256行/sessionで停止。sink初期化・VEH登録失敗はlogger初期化後に通常ログ＋既存診断ログ失敗トースト。記録とWER dumpは保証しない | `native_exception_log.rs` |

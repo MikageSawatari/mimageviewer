@@ -280,7 +280,7 @@ impl App {
                         ui.end_row();
 
                         ui.label("Real-ESRGAN");
-                        ui.label("BSD-3-Clause — Xintao");
+                        ui.label("BSD-3-Clause — Copyright (c) 2021, Xintao Wang");
                         ui.end_row();
 
                         ui.label("Real-CUGAN");
@@ -305,8 +305,12 @@ impl App {
                         ui.label("Unlicense (public domain)");
                         ui.end_row();
 
-                        ui.label("4x-NMKD-Siax-200k");
+                        ui.label("4x-NMKD-Siax-200k (追加取得)");
                         ui.label("WTFPL — Nmkd");
+                        ui.end_row();
+
+                        ui.label("2xNomosUni_esrgan_multijpg (追加取得)");
+                        ui.hyperlink_to("CC BY 4.0 — Philip Hofmann (Phhofm)", "https://creativecommons.org/licenses/by/4.0/");
                         ui.end_row();
 
                         ui.label("MI-GAN");
@@ -317,7 +321,7 @@ impl App {
                         ui.label("MIT License, Copyright (c) 2020 Shiqi Yu");
                         ui.end_row();
 
-                        ui.label("1xDeJPG_realplksr_otf");
+                        ui.label("1xDeJPG_realplksr_otf (追加取得)");
                         ui.label("CC-BY-4.0 — Phhofm");
                         ui.end_row();
 
@@ -327,6 +331,9 @@ impl App {
                     });
 
                 {
+                    ui.label("Real-ESRGAN x4plus・Anime 6B は高画質モードの追加モデルです。取得するモデルのライセンスと来歴は、モデルに付属する LICENSE・NOTICE に記載しています。");
+                    ui.hyperlink_to("2xNomosUni の配布元 (Philip Hofmann / Phhofm)", "https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg");
+                    ui.label("2xNomosUni は作者が配布した ONNX を変換・変更せずに使用しています。");
                     ui.add_space(8.0);
                     draw_miv_sound_credits(ui);
                 }

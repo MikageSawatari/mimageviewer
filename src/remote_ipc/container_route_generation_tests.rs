@@ -20,13 +20,11 @@ fn fixture(
     std::fs::write(&source, remote_ai_test_png(4, 3)).unwrap();
     let models = root.join("fake-worker-models");
     std::fs::create_dir(&models).unwrap();
-    let model = models.join("realesrgan_x4plus_anime_6b.onnx");
-    // Invalid ONNX also proves that this cold request never prepares a local EP.
-    std::fs::write(&model, b"only the fake worker may load this model").unwrap();
     let runtime = Arc::new(
         crate::ai::runtime::AiRuntime::empty_with_lifecycle_for_test(worker.owner.clone()),
     );
-    let manager = Arc::new(crate::ai::model_manager::ModelManager::at_for_test(models));
+    let manager = Arc::new(crate::hq_model_addon::test_support::manager(models));
+    let model = manager.require_model_path(KIND).unwrap();
     let bridge = super::super::session::RemoteAiExecutionBridge::new(
         crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(runtime),
         manager,
@@ -70,7 +68,7 @@ fn execute(
         .unwrap();
     assert!(matches!(outcomes.as_slice(),
         [super::super::ai_job::RemoteAiPageExecutionOutcome::Ready(_, info)]
-        if info.upscale_model == Some(KIND)));
+        if info.upscale_model == Some(KIND.into())));
 }
 
 fn spawn_request(
@@ -240,11 +238,15 @@ fn first_request_950_storage_keeps_pre_execution_model_file_identity() {
         Arc::new(NoRemoteAiProgress),
     );
     worker.wait_for_start();
-    std::fs::write(
-        &model,
-        b"changed file identity after the cache lookup, before execution",
-    )
-    .unwrap();
+    // Keep the complete pack valid while deterministically changing its cache identity.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&model)
+        .unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    file.set_modified(modified + Duration::from_secs(2))
+        .unwrap();
+    drop(file);
     worker.run_start();
     finish(join, done);
     let before = stored_epoch(&engine);

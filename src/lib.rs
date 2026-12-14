@@ -120,6 +120,7 @@ pub(crate) mod depth_preprocess;
 pub mod derived_text;
 pub mod detached_window_geometry;
 pub(crate) mod feedback;
+pub mod hq_model_addon;
 pub(crate) mod main_drop_target;
 pub mod mangajanai_addon;
 pub mod mangajanai_trt_addon;
@@ -1480,7 +1481,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let browser_request = match mimageviewer_browser_view_ipc::parse_cli(&browser_args) {
         Ok(request) => request,
         Err(error) => {
-            let message = format!("Invalid browser-view arguments: {error}");
+            let message = format!("Invalid external-view arguments: {error}");
             miv_startup::record_detail("browser_view", &message);
             entry_trace.finish(miv_startup::Outcome::Error);
             exit_startup_with_notice(2, session, Some(message));
@@ -1879,6 +1880,12 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         ai::model_manager::ensure_models_extracted()
     });
     emit_startup("models_extract", Some(t));
+    let hq_models = startup_operation(miv_startup::Stage::AiModel, "HqModels", || {
+        hq_model_addon::prepare_startup(
+            &hq_model_addon::addon_root(),
+            &ai::model_manager::models_dir(),
+        )
+    });
 
     // Susie 32bit ワーカー exe を %APPDATA%\mimageviewer\mimageviewer-susie32.exe に展開。
     // PDFium DLL と同じパターンで本体 exe に埋め込み、初回起動時に書き出す。
@@ -1900,6 +1907,13 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let mut saved = settings_load.settings;
     let settings_load_meta = settings_load.meta;
     emit_startup("settings_load", Some(t));
+    // G3: finish the saved-mode reconciliation before Remote/MCP/services start.
+    let hq_mode_downgraded =
+        hq_model_addon::reconcile_startup_mode(&mut saved.ai_feature_mode, &hq_models);
+    let hq_startup_notice = hq_models.startup_notice(hq_mode_downgraded);
+    if hq_mode_downgraded && !saved.save_checked() {
+        logger::log("[HQ models] Failed to save startup mode reconciliation");
+    }
 
     // No tags.db reader, writer, IPC endpoint or App exists yet. An unsuccessful
     // conversion must end this startup before any new-format consumer can run.
@@ -1946,6 +1960,20 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 }
             }
         }
+    }
+
+    // Test-script overlays are also an admission boundary. Reject an unavailable
+    // HQ request rather than publishing an invalid mode or saving the overlay.
+    #[cfg(any(test, feature = "test-script"))]
+    if saved.ai_feature_mode == settings::AiFeatureMode::HighQuality
+        && !hq_models.allows_high_quality()
+    {
+        logger::log(format!(
+            "[settings-override] {}",
+            hq_model_addon::MODE_UNAVAILABLE
+        ));
+        entry_trace.finish(miv_startup::Outcome::Error);
+        exit_gui_startup(2, session);
     }
 
     // Freeze after settings overrides, before creating any GUI window or icon.
@@ -2369,6 +2397,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     Arc::clone(&raw_develop_executor),
                 )
             });
+            app.install_hq_startup(&hq_models, hq_startup_notice);
             app.depth_export_workers = Some(depth_export_workers);
             ref_board_service.set_repaint_context(cc.egui_ctx.clone());
             app.ref_board_service = ref_board_service;
@@ -2611,6 +2640,22 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
 /// TRT ワーカープールが spawn → ハンドシェイク → load_model → shutdown を
 /// 一通り実行できるかを確認する。完了で exit 0、失敗で exit 1。
 fn run_trt_smoke_test() -> ! {
+    // Independent development CLI: verify once in an explicitly selected data_dir.
+    // GUI TRT child processes keep metadata-only resolution and never write records.
+    let manager = ai::model_manager::ModelManager::new();
+    if data_dir::explicit_override().is_some()
+        && let Err(message) = manager.prepare_cli_models()
+    {
+        eprintln!("{message}");
+        exit_with_logs(1);
+    }
+    if manager
+        .model_path(ai::ModelKind::DenoiseRealplksr)
+        .is_none()
+    {
+        eprintln!("{}", hq_model_addon::MISSING_GUIDANCE);
+        exit_with_logs(1);
+    }
     println!("[smoke] TrtWorkerPool::start()");
     let pool = match ai::trt_worker_pool::TrtWorkerPool::start() {
         Ok(p) => {
@@ -2786,36 +2831,7 @@ fn absolutize_startup_open_path(path: std::path::PathBuf) -> std::path::PathBuf 
 }
 
 fn cli_flag_takes_value(flag: &str) -> bool {
-    #[cfg(all(feature = "test-script", windows))]
-    if flag == "--test-evidence-dir" {
-        return true;
-    }
-    matches!(
-        flag,
-        "--data-dir"
-            | "--browser-view"
-            | "--gpu-backend"
-            | "--gpu-test-fail-device"
-            | "--test-script"
-            | "--settings-override"
-            | "--miv-sound-migration-source"
-            | "--miv-sound-migration-checkpoints"
-            | "--miv-sound-migration-original-browser"
-            | "--miv-sound-migration-close-file"
-            | "--window-size"
-            | "--perf-log-path"
-            | "--play-test"
-            | "--play-duration"
-            | "--play-test-start"
-            | "--dcomp-presenter-test"
-            | "--dcomp-duration"
-            | "--dcomp-window-size"
-            | "--dcomp-sync-interval"
-            | "--dcomp-start"
-            // 開発用: 「重要な変更点」を任意の前バージョンから強制表示する (値=前バージョン)。
-            // ここに登録しないと、続く <ver> が startup パスとして開かれてしまう (Codex P3)。
-            | "--whatsnew-from"
-    )
+    mimageviewer_browser_view_ipc::option_takes_value(flag)
 }
 
 fn configure_root_gpu_descriptor(
@@ -2849,6 +2865,67 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::path::PathBuf;
+
+    #[test]
+    fn section1463_cli_core_keeps_received_view_intent_and_ordinary_value_boundaries() {
+        for flag in [
+            "--view",
+            "--browser-view",
+            "--whatsnew-from",
+            "--test-script",
+            "--test-evidence-dir",
+            "--settings-override",
+            "--perf-log-path",
+            "--miv-sound-migration-source",
+            "--not-a-value-option",
+        ] {
+            assert_eq!(
+                cli_flag_takes_value(flag),
+                mimageviewer_browser_view_ipc::option_takes_value(flag),
+                "{flag}"
+            );
+        }
+        for values in [
+            vec!["core.exe", "--view", "日本語.zip"],
+            vec!["core.exe", "--view", "--", "--browser-view"],
+            vec!["core.exe", "--data-dir", "isolated", "--view", "日本語.zip"],
+        ] {
+            let args = os_args(&values);
+            let wire = mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+                .unwrap()
+                .unwrap();
+            let initial = single_instance::browser_view::startup_request(&wire);
+            assert_eq!(initial.path, wire.path);
+            assert_eq!(
+                initial.request.intent,
+                app::ViewerOpenIntent::ExternalViewReceived { placement: None }
+            );
+        }
+        for values in [
+            vec!["core.exe", "--perf-log-path", "--view"],
+            vec!["core.exe", "--data-dir", "--view"],
+            vec!["core.exe", "--whatsnew-from", "--view"],
+        ] {
+            let args = os_args(&values);
+            assert!(
+                mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(parse_startup_open_path_arg_from(&args), None);
+        }
+        let args = os_args(&["core.exe", "--", "--view"]);
+        assert!(
+            mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            parse_startup_open_path_arg_from(&args),
+            Some("--view".into())
+        );
+        assert!(cli_flag_takes_value("--view"));
+    }
 
     #[test]
     fn browser818_cli_core_keeps_browser_intent_and_never_opens_rectangle_as_path() {

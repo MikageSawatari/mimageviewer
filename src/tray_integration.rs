@@ -345,6 +345,13 @@ impl App {
                     crate::presentation_observer::WindowRole::Main,
                     "tray_integration::hide_to_tray",
                 );
+                if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(
+                    hwnd_raw as *mut _,
+                ))
+                .as_bool()
+                {
+                    crate::logger::log("tray: SW_HIDE failed; main window remains visible");
+                }
             }
         }
 
@@ -454,8 +461,9 @@ impl App {
         routed_presenters
     }
 
-    /// Keep media/pending/detached ownership intact and close only a plain still fullscreen.
-    fn release_media_session_for_tray(&mut self) {
+    /// The media sessions tray residency preserves, including audio mode and native
+    /// preparations. The external-view close policy asks this exact same question.
+    fn tray_resident_media_state(&self) -> (bool, bool) {
         let fs_cache_has_video = self
             .fs_cache
             .values()
@@ -467,6 +475,18 @@ impl App {
             || self.video_tile_swap_pending.is_some();
         #[cfg(not(windows))]
         let native_video_pending = false;
+
+        (fs_cache_has_video, native_video_pending)
+    }
+
+    pub(crate) fn tray_resident_media_session_present(&self) -> bool {
+        let (cached, pending) = self.tray_resident_media_state();
+        cached || pending
+    }
+
+    /// Keep media/pending/detached ownership intact and close only a plain still fullscreen.
+    fn release_media_session_for_tray(&mut self) {
+        let (fs_cache_has_video, native_video_pending) = self.tray_resident_media_state();
 
         if should_close_fullscreen_for_tray(
             self.fullscreen_idx.is_some(),

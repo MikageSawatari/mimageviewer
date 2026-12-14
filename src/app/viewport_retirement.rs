@@ -36,7 +36,7 @@ impl App {
         ctx: &egui::Context,
         window_id: u64,
         reason: &'static str,
-    ) -> Option<bool> {
+    ) -> Option<(bool, Option<super::DetachedCloseOwner>)> {
         let is_active = self
             .active_detached_session
             .is_some_and(|session| session.window_id == window_id);
@@ -44,7 +44,7 @@ impl App {
             return None;
         }
         if self.sidecar_restore_target_window_id() == Some(window_id) {
-            return Some(false);
+            return Some((false, None));
         }
         let allowed = match self.with_window_viewer_context_state(window_id, |app| {
             !app.viewer_mutation_modal_active()
@@ -55,19 +55,20 @@ impl App {
                 crate::logger::log(format!(
                     "detached_close_owner_unavailable window_id={window_id} error={error:?}"
                 ));
-                return Some(false);
+                return Some((false, None));
             }
         };
         if !allowed {
-            return Some(false);
-        }
-        if self.active_detached_context_is_at_rest() {
-            return Some(self.close_current_active_viewer_context(ctx));
+            return Some((false, None));
         }
         let close_owner = self.capture_detached_close_owner(
             Self::detached_session_lease(window_id),
             super::ViewerCloseCause::User,
         );
+        if self.active_detached_context_is_at_rest() {
+            let accepted = self.close_current_active_viewer_context(ctx);
+            return Some((accepted, accepted.then_some(close_owner).flatten()));
+        }
         self.transfer_terminal_close_return(
             self.projected_viewer_context_id(),
             super::ViewerCloseCause::User,
@@ -79,7 +80,7 @@ impl App {
                 "detached_close_terminal_failed window_id={window_id} error={error:?}"
             ));
         }
-        Some(true)
+        Some((true, close_owner))
     }
 
     pub(super) fn accept_viewport_close_request(
@@ -104,12 +105,17 @@ impl App {
             // A real backend request may be the first callback for this existing
             // owner. Capture its existing registration before the owner is removed.
             self.capture_detached_viewport_registration(ctx, window_id);
-            return if self.request_detached_image_window_close_by_ids(
+            let (accepted, owners) = self.request_detached_image_window_close_by_ids_owned(
                 ctx,
                 &[window_id],
                 "viewport_close_request",
                 None,
-            ) {
+            );
+            // The backend consumes retirement approval immediately after this hook.
+            // Apply main's return while the real main context is projected, before
+            // handing that approval back to the backend.
+            self.finish_detached_user_close_batch(ctx, &owners, "viewport_close_request");
+            return if accepted {
                 ViewportCloseResponse::RetirementTransferred
             } else {
                 ViewportCloseResponse::Cancel
@@ -143,5 +149,225 @@ impl App {
             return ViewportCloseResponse::RetirementTransferred;
         }
         ViewportCloseResponse::DelegateToUi
+    }
+}
+
+#[cfg(all(test, windows))]
+mod section1463_retirement_tests {
+    use super::*;
+    use crate::app::detached_close::{MainReturnAction, MainReturnEffectsGuard};
+    use crate::app::detached_window_manager::DetachedWindowPurpose;
+    use crate::app::external_open::MainReturn;
+    use crate::app::tests::phase_c_support::{AppTestEnv, setup_app};
+    use crate::app::{DetachedSource, ViewerCloseCause, ViewerPresentation};
+    use crate::fs_animation::FsCacheEntry;
+    use crate::grid_item::GridItem;
+
+    const ACTIVE: u64 = 1_463_951;
+    const PASSIVE: u64 = ACTIVE + 1;
+    const SIBLING: u64 = ACTIVE + 2;
+
+    fn fixture(ctx: &egui::Context) -> AppTestEnv {
+        let mut app = setup_app();
+        app.window_visible = true;
+        app.fs_cache.insert(91, FsCacheEntry::Failed);
+        app.detached_window_manager
+            .create_with_purpose(
+                ACTIVE,
+                true,
+                DetachedWindowPurpose::BrowserView,
+                MainReturn::Minimize,
+            )
+            .unwrap();
+        app.build_active_context_for_test(Some(ACTIVE), DetachedSource::Image, |viewer| {
+            viewer.items = vec![GridItem::Image(std::path::PathBuf::from("close-test.png"))];
+            viewer.visible_indices = vec![0];
+            viewer.selected = Some(0);
+            viewer.fullscreen_idx = Some(0);
+            viewer.fs_cache.insert(0, FsCacheEntry::Failed);
+            viewer.viewer_presentation = ViewerPresentation::DetachedWindow;
+            viewer.fs_viewport_shown = true;
+            viewer.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        });
+        for id in [ACTIVE, PASSIVE] {
+            if id == PASSIVE {
+                app.detached_window_manager
+                    .create_with_purpose(id, false, DetachedWindowPurpose::Normal, MainReturn::Keep)
+                    .unwrap();
+                app.build_window_context_for_test(id, |viewer| {
+                    viewer.fs_cache.insert(92, FsCacheEntry::Failed);
+                });
+            }
+            ctx.set_embed_viewports(false);
+            ctx.show_viewport_deferred(
+                App::detached_image_window_viewport_id(id),
+                Default::default(),
+                |_, _| {},
+            );
+            app.capture_detached_viewport_registration(ctx, id);
+        }
+        app
+    }
+
+    fn focus_count(output: &egui::FullOutput) -> usize {
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(0, |viewport| {
+                viewport
+                    .commands
+                    .iter()
+                    .filter(|command| matches!(command, egui::ViewportCommand::Focus))
+                    .count()
+            })
+    }
+
+    #[test]
+    fn section1463_active_passive_batch_returns_owners_then_applies_once_outside_projection() {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        app.detached_window_manager
+            .create_with_purpose(
+                SIBLING,
+                false,
+                DetachedWindowPurpose::Normal,
+                MainReturn::Keep,
+            )
+            .unwrap();
+        let sibling = app.build_window_context_for_test(SIBLING, |viewer| {
+            viewer.fs_cache.insert(93, FsCacheEntry::Failed);
+        });
+        let effects = MainReturnEffectsGuard::install();
+        let output = ctx.run_pass(Default::default(), |ctx| {
+            let (accepted, owners) = app.request_detached_image_window_close_by_ids_owned(
+                ctx,
+                &[ACTIVE, PASSIVE],
+                "section1463_mixed_batch",
+                None,
+            );
+            assert!(accepted);
+            assert_eq!(owners.len(), 2);
+            assert!(
+                owners
+                    .iter()
+                    .all(|owner| owner.cause == ViewerCloseCause::User)
+            );
+            assert!(app.detached_window_manager.runtime(ACTIVE).is_none());
+            assert!(app.detached_window_manager.runtime(PASSIVE).is_none());
+            assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+            assert!(
+                effects.actions().is_empty(),
+                "owned close does not apply main return"
+            );
+            app.finish_detached_user_close_batch(ctx, &owners, "section1463_mixed_batch");
+            assert_eq!(effects.actions(), vec![MainReturnAction::Minimize]);
+        });
+        assert_eq!(focus_count(&output), 0);
+        assert!(app.fs_cache.contains_key(&91));
+        assert!(
+            app.with_viewer_context_ref(sibling, |viewer| viewer.fs_cache().contains_key(&93))
+                .unwrap()
+        );
+        assert!(app.detached_window_manager.runtime(SIBLING).is_some());
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn section1463_close_hook_returns_main_before_backend_consumes_retirement_approval() {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        let viewport = App::detached_image_window_viewport_id(ACTIVE);
+        let registration = ctx.viewport_registration(viewport).unwrap();
+        let effects = MainReturnEffectsGuard::install();
+        let response = app.accept_viewport_close_request(&ctx, viewport);
+        assert!(matches!(
+            response,
+            eframe::ViewportCloseResponse::RetirementTransferred
+        ));
+        assert_eq!(effects.actions(), vec![MainReturnAction::Minimize]);
+        assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+        assert!(app.detached_window_manager.runtime(ACTIVE).is_none());
+        assert_eq!(ctx.viewport_registration(viewport), Some(registration));
+        assert!(
+            ctx.has_pending_viewport_retirements(),
+            "approval waits until the hook returns"
+        );
+        let approvals = ctx.take_approved_viewport_retirements();
+        assert!(
+            approvals
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::RetireApproved(_)))
+        );
+        assert_eq!(
+            effects.actions().len(),
+            1,
+            "backend transfer does not replay main return"
+        );
+    }
+
+    #[test]
+    fn section1463_ui_deferred_close_delivers_owner_before_the_same_run_leaves_projection() {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        let effects = MainReturnEffectsGuard::install();
+        let mut captured = None;
+        let results = app
+            .with_active_viewer_context(|viewer| {
+                let owner = viewer
+                    .projected_detached_close_owner(ViewerCloseCause::User)
+                    .unwrap();
+                captured = Some(owner);
+                viewer
+                    .video_presentation_transition
+                    .reset_stable(ViewerPresentation::DetachedWindow);
+                viewer.video_presentation_transition.request_transition(
+                    ViewerPresentation::MainWindow,
+                    false,
+                    false,
+                    0,
+                    None,
+                    None,
+                );
+                let mut results = viewer.handle_fs_navigation(
+                    &ctx,
+                    true,
+                    false,
+                    None,
+                    None,
+                    None,
+                    crate::ui_fullscreen::FsPageNav::None,
+                    None,
+                    0,
+                );
+                assert!(results.is_empty());
+                assert!(
+                    viewer
+                        .video_presentation_transition
+                        .has_pending_terminal_close()
+                );
+                assert!(effects.actions().is_empty());
+                results.detached.extend(
+                    viewer
+                        .execute_video_presentation_transition_effects_owned(&ctx)
+                        .detached_close_owner,
+                );
+                assert!(viewer.fullscreen_idx.is_none());
+                assert!(
+                    !viewer
+                        .video_presentation_transition
+                        .has_pending_terminal_close()
+                );
+                assert_eq!(results.detached, vec![owner]);
+                results
+            })
+            .unwrap();
+        assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+        assert!(
+            effects.actions().is_empty(),
+            "main is untouched inside the viewer projection"
+        );
+        assert_eq!(results.detached, vec![captured.unwrap()]);
+        app.finish_detached_user_close_batch(&ctx, &results.detached, "section1463_same_run");
+        assert_eq!(effects.actions(), vec![MainReturnAction::Minimize]);
     }
 }

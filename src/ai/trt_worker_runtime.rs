@@ -150,7 +150,7 @@ pub fn run_infer_worker() -> ! {
                 // The parent cache only avoids redundant LoadModel IPC. The worker
                 // owns live sessions and rechecks this identity after every eviction.
                 // Both ordinary upscale (3) and MangaJaNai (2) use this path.
-                let _model_lease = match prepare_worker_model(
+                let (_model_lease, _, tensors) = match prepare_worker_model(
                     &runtime,
                     &mm,
                     &mut loaded_sources,
@@ -158,7 +158,7 @@ pub fn run_infer_worker() -> ! {
                     onnx_path,
                     engine_dir,
                 ) {
-                    Ok((lease, _)) => lease,
+                    Ok(prepared) => prepared,
                     Err(error) => {
                         emit_resp(&WorkerResp::err(error));
                         continue;
@@ -167,6 +167,7 @@ pub fn run_infer_worker() -> ! {
                 #[cfg(windows)]
                 let resp = handle_infer(
                     &runtime,
+                    tensors,
                     &kind,
                     &input_shm,
                     input_bytes,
@@ -178,6 +179,7 @@ pub fn run_infer_worker() -> ! {
                 #[cfg(not(windows))]
                 let resp = handle_infer(
                     &runtime,
+                    tensors,
                     &kind,
                     &input_shm,
                     input_bytes,
@@ -247,6 +249,7 @@ impl ShmCache {
 #[cfg(windows)]
 fn handle_infer(
     runtime: &super::runtime::AiRuntime,
+    mut tensors: super::upscale::TileTensorContract,
     kind_str: &str,
     input_shm: &str,
     input_bytes: usize,
@@ -260,14 +263,33 @@ fn handle_infer(
     };
 
     // 形状チェック
-    if input_shape.len() != 4 {
+    if input_shape.len() != 4
+        || input_shape[0] != 1
+        || input_shape[1] != 3
+        || input_shape[2] <= 0
+        || input_shape[2] != input_shape[3]
+    {
         return WorkerResp::err(format!(
             "input_shape は 4 次元 NCHW でなければならない (got {} 次元)",
             input_shape.len()
         ));
     }
-    let shape_count: i64 = input_shape.iter().product();
-    let expected_bytes = shape_count as usize * 4;
+    // Only immutable builtins/MangaJaNai are admitted by this protocol. Their
+    // scale and precision come from the same table as the parent; the incoming
+    // square tile preserves its explicit benchmark override. User models never
+    // travel through this wire protocol.
+    tensors.tile_size = match u32::try_from(input_shape[2]) {
+        Ok(size) => size,
+        Err(_) => return WorkerResp::err("input tile size is out of range"),
+    };
+    let expected_bytes = match input_shape.iter().try_fold(4_usize, |size, &dim| {
+        usize::try_from(dim)
+            .ok()
+            .and_then(|dim| size.checked_mul(dim))
+    }) {
+        Some(size) => size,
+        None => return WorkerResp::err("input tensor size overflows"),
+    };
     if expected_bytes != input_bytes {
         return WorkerResp::err(format!(
             "shape product * 4 ({expected_bytes}) != input_bytes ({input_bytes})"
@@ -325,9 +347,17 @@ fn handle_infer(
     let mut session_run_ms_inner: f64 = 0.0;
     let mut tensor_conversion_ms: f64 = 0.0;
     let result: Result<Vec<i64>, super::AiError> =
-        runtime.with_typed_session(kind, |session, element_type| {
+        runtime.with_typed_session(kind, |session, _element_type| {
             let t_tensor = std::time::Instant::now();
-            let tensor = super::upscale::tile_input_tensor(array, element_type)?;
+            let element_type = match tensors.input_precision {
+                super::model_catalog::ModelPrecision::Fp32 => {
+                    ort::value::TensorElementType::Float32
+                }
+                super::model_catalog::ModelPrecision::Fp16 => {
+                    ort::value::TensorElementType::Float16
+                }
+            };
+            let tensor = super::upscale::tile_input_tensor(array, Some(element_type))?;
             tensor_conversion_ms = t_tensor.elapsed().as_secs_f64() * 1000.0;
             tensor_build_ms += tensor_conversion_ms;
             // phase 3: pure session.run() 計測 (オプションで連続 N 回)
@@ -357,20 +387,16 @@ fn handle_infer(
             }
 
             // phase 4: extract + shm write
-            let (output_shape, raw) = super::upscale::tile_output_tensor(&outputs[0])?;
-            let total_count: i64 = output_shape.iter().product();
-            let total_bytes = total_count as usize * 4;
+            let (output_shape, raw) =
+                super::upscale::checked_tile_output_tensor(&outputs[0], tensors)?;
+            let total_bytes = raw
+                .len()
+                .checked_mul(4)
+                .ok_or_else(|| super::AiError::Ort("output tensor size overflows".into()))?;
 
             if total_bytes > output_capacity {
                 return Err(super::AiError::Ort(format!(
                     "output too large: needed {total_bytes} bytes, shm capacity {output_capacity}"
-                )));
-            }
-            if raw.len() < total_count as usize {
-                return Err(super::AiError::Ort(format!(
-                    "output tensor shorter than expected: {} < {}",
-                    raw.len(),
-                    total_count
                 )));
             }
 
@@ -410,6 +436,7 @@ const PERSIST_IN_SHM_SIZE_HINT: usize = 4 * 1024 * 1024;
 #[cfg(not(windows))]
 fn handle_infer(
     _runtime: &super::runtime::AiRuntime,
+    _tensors: super::upscale::TileTensorContract,
     _kind_str: &str,
     _input_shm: &str,
     _input_bytes: usize,
@@ -453,7 +480,7 @@ fn handle_load_model(
 ) -> WorkerResp {
     runtime.set_upscale_resident_limit(upscale_resident_limit);
     match prepare_worker_model(runtime, mm, loaded_sources, kind_str, onnx_path, engine_dir) {
-        Ok((_lease, elapsed_ms)) => WorkerResp::ok_simple(elapsed_ms),
+        Ok((_lease, elapsed_ms, _tensors)) => WorkerResp::ok_simple(elapsed_ms),
         Err(error) => WorkerResp::err(error),
     }
 }
@@ -467,9 +494,18 @@ fn prepare_worker_model(
     kind_str: &str,
     onnx_path: Option<PathBuf>,
     engine_dir: Option<PathBuf>,
-) -> Result<(super::runtime::ModelLease, u64), String> {
+) -> Result<
+    (
+        super::runtime::ModelLease,
+        u64,
+        super::upscale::TileTensorContract,
+    ),
+    String,
+> {
     let kind =
         ModelKind::from_str(kind_str).ok_or_else(|| format!("unknown model_kind: {kind_str}"))?;
+    let tensors = super::upscale::TileTensorContract::for_builtin(kind, AiBackend::TensorRt)
+        .map_err(|error| error.to_string())?;
     let source = if kind.is_mangajanai() {
         let (Some(onnx_path), Some(engine_dir)) = (onnx_path, engine_dir) else {
             return Err("MangaJaNai requires validated ONNX and engine paths".to_owned());
@@ -482,7 +518,7 @@ fn prepare_worker_model(
     } else {
         worker_model_source(kind_str, onnx_path, engine_dir)?
     };
-    loaded_sources.acquire_with(
+    let (lease, elapsed_ms) = loaded_sources.acquire_with(
         &source,
         || runtime.is_loaded(kind),
         || {
@@ -515,7 +551,8 @@ fn prepare_worker_model(
                 .map(|lease| (lease, 0))
                 .map_err(|error| format!("acquire loaded model failed: {error}"))
         },
-    )
+    )?;
+    Ok((lease, elapsed_ms, tensors))
 }
 
 /// レスポンスを stdout に行単位 JSON で書く。flush も毎回。

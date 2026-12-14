@@ -280,7 +280,7 @@ tail=`none` を理由に長い UI update を捨てない。`diagnostic_dropped`�
 | unexplained 100ms 超 | 0 件を必須。既知形は別報告し、一般の免除にしない |
 | 描画 frame の <16ms 比率 | **直前 frame の tail が厳密に `request_repaint` の gap だけ**を分母にする。n、<16ms 件数、比率、p95 / max を cached / uncached 別に出す。全 frame 比率は gate にしない |
 | 比率の閾値 | 初期は **97%以上を目標、未満は WARNのみ**。v4.4.0 / 4.5.0 の98.4 / 98.0%は別条件であり baseline に流用しない。固定 fixture / 同じ PC で各3回測定後、cached / uncached 別の hard gate を決める |
-| `pre_grid.total_ms` | session 全サンプルの **p95 ≤0.3ms を必須**、超過は FAIL。p50 / p95 / max、遅い段と frame を出す。既知 startup を含む raw 値を保存し、除外して閾値を通さない |
+| `pre_grid.total_ms` | session 全サンプルの **p95 ≤0.5ms を必須**、超過は FAIL (2026-12-14 に 0.3ms から緩めた。RDP 越しのサブ PC では、同じキットでも日によって 0.17〜0.37ms で揺れるため。この関門が見つけたい同期 I/O の退行はミリ秒単位で増える)。p50 / p95 / max、遅い段と frame を出す。既知 startup を含む raw 値を保存し、除外して閾値を通さない |
 
 分母 0 / 有効サンプル不足は PASS にしない。暫定で描画 n≥200 を目安にし、Phase 2 で fixture と
 台本の自然なサンプル数を確認して固定する。Phase 4 の実行では従来台本が44個に留まったため、
@@ -372,7 +372,7 @@ suite が具体化した後、5 idle ケース・2 perf ケース、見込み **
 **利用者決定（2026-10-09）**: 当初の3質問は、すべて推奨案を採用する回答を受領した。
 
 - **比率の hard gate**: 初期は WARNのみ。固定 fixture / 同じ PC の各3回測定後に
-  cached / uncached 別の hard 値を決める。pre_grid p95 >0.3ms と未知100ms超の gap は初期から FAIL。
+  cached / uncached 別の hard 値を決める。pre_grid p95 >0.3ms (2026-12-14 から >0.5ms) と未知100ms超の gap は初期から FAIL。
 - **AI の範囲**: 基本 suite から分離し、AI / GPU 経路変更版だけ明示追加する。
   モデル・pack 準備を毎回の idle 検査の前提にしない。
 - **手動実データ確認**: UI / I/O 経路変更版だけ普段のフォルダで短い確認を残す。

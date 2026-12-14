@@ -136,12 +136,15 @@ mod tests {
                     "section1473-router-test",
                 )
             }
-            "ring" => app.apply_ring_action(
-                &ctx,
-                RingShortcutContext::Grid,
-                RingActionId::GridParentFolder,
-                "section1473-router-test",
-            ),
+            "ring" => {
+                app.apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::Grid,
+                    RingActionId::GridParentFolder,
+                    "section1473-router-test",
+                )
+                .navigation
+            }
             "gesture" => {
                 app.settings.ring_shortcuts.mouse_gestures_grid.bindings =
                     vec![MouseGestureBinding::new(

@@ -1970,3 +1970,478 @@ r6 の cargo（fmt を含む）・コンパイル・テスト・確認ビルド�
 対象 2 関数のブロックは `b03e5e04c` と一致することを静的に確認した。
 cargo を介さない変更 Rust 3 ファイルの `rustfmt --check`（`skip_children=true`）と
 `git diff --check` は成功。コンパイル・回帰テストの実行結果ではない。
+
+## agy の第 3 の意見への対応 (F1・F2・F4、2026-12-13)
+
+実装対象は `3e4751fb1` の F1・F2。設計担当の限定指示に従う変更で、独立レビューは別担当へ引き渡す。
+今回の cargo（fmt / check / test / build を含む）・コンパイル・テスト・mutation・確認ビルド・製品起動・
+commit / ブランチ切り替え / stash / reset は実施していない。以下の実行時の期待はコード読みと追加テストの検査内容であり、成功の報告ではない。
+
+### 経路・不変条件・変更
+
+- F1: `poll_open_path_classification` の Physical 継続は、`candidate.continuation.take()` の後に
+  `start_physical_history_transition_classified_with_search_origin` を呼ぶ。開始が false なら、受理済みの後継 owner は無い。
+  移動を所有する `dfs_continuation.is_some()` を move 前に記憶し、拒否時に既存の分類拒否と同じ
+  `clear_pending_folder_nav_steps()` + `release_fs_nav_lock()` へ到達させる。
+  この終端は `finish_rejected_classified_folder_navigation` 一つへ抽出した。
+  SnapshotArchiveCacheOnly の既存拒否もこの helper を通る。DFS を持たない Physical の拒否は解放しない。
+- F1 の前提確認: false は navigation の current 判定、EPUB 設定による拒否、`LeasedEpubPath::try_new` の拒否、
+  preflight worker の spawn 失敗で返る。すべて `admit_physical_history_phase` より前。
+  admission は既存 owner の退役・新要求の設置を終えて常に true を返す。
+- F2: `commit_collection_navigation` の ConvertibleArchive の従来経路（main navigation を持たない側）の
+  OuterFullscreen / Slideshow を一つの match arm に揃えた。
+  Loaded は同じ ContextContinuation の reopen、Classifying / ConversionDialogOpened は同じ attach を使う。
+  attach=false のときは無条件に `release_fs_nav_lock()` を呼ぶ。
+  Ignored / Refused も元の無条件解放へ戻し、v6.1 で出荷済みの挙動を変えない。
+  既存の `history_trigger` はこの分岐の前で `action.history_trigger()` から取得済み。
+  `action.resume_slideshow()` は OuterFullscreen のフィールド値 / Slideshow の true と一致する。
+- `finish_collection_fullscreen_navigation` へ統合しなかった理由: 既存 helper は Classifying を Finished にする一方、
+  従来経路は attach を試す。既存の終端をそのまま使い、Classifying の扱いを変えない。
+- 確認が必要な 7z は `!suppress_confirm && !allow_direct_read` により attach=false、再開予約なし。
+  既存 modal と既存終端で処理でき、rollback / retry / 寿命フラグなどの組み合わせ管理は不要。
+  確認の描画先（独立 context は ROOT）・確認後の変換と着地・自動変換 / RAR 直接閲覧の attach=true は変更しない。
+  変更対象は投影中の所有者の lock / holdover の終端だけで、main / 兄弟 context へ解放を配送しない。
+
+### F2 の解放条件と非所有テストの撤去（設計担当の判断）
+
+撤去した非所有テストは、`promote_collection_slideshow_to_outer` による昇格の後に
+action を `Slideshow { outer: false }` へ書き換えた状態を検査していた。
+外側の容器へ移る前にスライドショーは昇格して lock と holdover を取得するので、通常の操作では起きない状態である。
+この注入を根拠とした別所有者の lock の所見は撤回し、テストと `NonOwningSlideshow` の分岐を削除した。
+
+attach=false を無条件解放にすると、同じ分岐の Ignored / Refused、§1.1067 の
+`finish_collection_fullscreen_navigation`、`finish_collection_navigation_without_target(_no_context)` と同じ終端になる。
+この経路にだけ `action.owns_fs_navigation_lock()` の条件を足さない。helper 自体は変更しない。
+
+### 追加テスト（全名、未実行）
+
+- `app::collection_navigation::pdf_navigation_1067_tests::agy_f2_legacy_collection_archive_confirmation_cancel_unlocks_next_ctrl_navigation`
+- `app::collection_navigation::pdf_navigation_1067_tests::agy_f2_legacy_collection_archive_slideshow_confirmation_cancel_unlocks_next_ctrl_navigation`
+
+既存の `start_ready_app` / Collection actor / prepare fixture / 実 7z writer / 実 scan worker を使う。
+CollectionRoot の独立窓から実 Ctrl 移動 handler または slideshow handler で開始し、実 preflight reply を再配送する。
+`request.navigation.is_none()` を確認して従来経路を固定する。外側 preflight 到達時の lock / texture を検査し、
+attach 終端直後と確認取消後の lock / holdover、元 items / 世代 / fullscreen / 選択を検査する。
+確認は既存 ROOT の `render_main_conversion_dialogs` に egui の Escape イベントを送って取り消す。
+通常 / outer slideshow は取消後に同じ Ctrl 移動 handler が新要求と lock を取得することを検査する。
+main と兄弟には別の lock / holdover / PDF 再開予約 / queued steps を置き、items・予約・lock・texture・窓 binding の不変を比較する。
+既存テストの期待値は変更していない。
+
+F2 の修正前に落ちる理由（mutation 実行は未実施）: 7z の attach=false を捨てるため、
+解放直後を検査する通常 / outer slideshow の `fs_nav_is_locked()==false` と holdover=None が失敗する。
+確認を Esc で取り消しても deferred が無いため dialog の終端は解放せず、次の Ctrl 移動 handler も古い lock で拒否される。
+
+### F1 の回帰テストを追加しなかった理由（指示の停止条件）
+
+EPUB の削除範囲を取得する既存 API `acquire_epub_delete_coverage` は見つかったが、
+分類要求の `OpenPathClassification.path` 自体が `LeasedEpubPath` の read lease を取得・保持している。
+その寿命は分類完了の開始呼び出しをまたぐため、その間に同一 EPUB の削除範囲を取得することは拒否される。
+分類受付前に削除範囲を持てば、分類開始自体が拒否されて F1 の分岐へ到達しない。
+`settle_open_path_classification_for_test`、preflight の `controlled_for_test` は既存だが、後者は admission 後の非同期 reply の制御であり、
+今回の開始関数の false は作れない。current / 設定の再判定は同じ UI 呼び出し内で、worker spawn の失敗注入も無い。
+製品の開始経路へテスト用の分岐や lease を外す仕組みは追加せず、F1 の false → 解放 → 次移動 / 兄弟不変の
+直接回帰は未追加として設計担当へ引き渡す。関連する既存テストは下記で、F1 の false 分岐を直接覆うとは主張しない。
+コード上の修正前の欠陥は、continuation を取り出した後の false でログだけを出し、queued steps と lock / holdover の終端に到達しないこと。
+この時点で `finish_rejected_open_path_classification(&candidate)` を呼ぶだけでは continuation=None なので解放されない。
+
+### 呼び出し元から選んだ既存関連テスト（全名、期待値変更なし）
+
+分類拒否は poll / Snapshot 退役、attach は DFS / reopen / Collection、Collection helper は prepared completion / 従来 PDF、
+archive cancel は所有要求の置換 / Collection cancel / 確認 UI の同等終端を追った。
+以下は実装時にソースで選んだ回帰候補であり、今回未実行。
+
+`src/app/tests/manual_nav_wrap.rs`:
+
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_folder_and_zip_preserve_source_until_adoption`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_confirmation_success_preserves_released_stack`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_confirmation_cancel_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_f12_cancel_preserves_window_and_sibling`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_physical_staged_f12_confirmation_uses_root`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_password_cancel_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_preflight_failure_keeps_source_and_unlocks`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_superseded_preflight_cannot_clear_stack`
+- `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1066_favsearch_refused_preparation_keeps_source_and_unlocks`
+
+`src/app/tests/snapshot_zip_fullscreen_repro.rs`:
+
+- `app::snapshot_ops::zip_fullscreen_repro::section1940_epub_classification_completion_rechecks_visibility_and_finishes_refusal`
+- `app::snapshot_ops::zip_fullscreen_repro::section1940_epub_ignore_setting_keeps_existing_classifier_refusal`
+- `app::snapshot_ops::zip_fullscreen_repro::section1940_opened_here_binds_new_page_and_refused_releases_lock`
+- `app::snapshot_ops::zip_fullscreen_repro::section1940_unfix_during_classification_or_preflight_retires_reopen`
+
+`src/app/collection_pdf_navigation_1067_tests.rs`:
+
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_common_pdf_outer_fullscreen_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_common_pdf_slideshow_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_pdf_outer_fullscreen_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_pdf_slideshow_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_cached_epub_common_and_legacy_keep_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_typed_epub_outer_fullscreen_keeps_holdover_after_hydration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_typed_epub_slideshow_keeps_holdover_after_hydration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_epub_conversion_transfers_reopen_to_enumeration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_epub_cancel_and_error_close_release_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_epub_enumerate_failure_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_pdf_true_close_consumes_reopen`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_pdf_uses_legacy_owner_and_preserves_other_contexts`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_pdf_reservation_password_prompt_and_cancel_release_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_unaccepted_or_unattached_reopen_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_epub_reopen_query_tracks_context_owner_and_true_close`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_pdf_saved_landing_waits_for_hydration_resume_fence`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_cached_epub_saved_landing_waits_for_hydration_resume_fence`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_saved_hydration_true_close_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_saved_hydration_replacement_releases_lock`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_saved_hydration_preserves_queued_collection_navigation`
+
+`src/app/collection_archive_dialog_1046_tests.rs`:
+
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_keeps_fullscreen_and_holdover`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_keeps_linked_f12`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_resumes_slideshow`
+- `app::collection_navigation::archive_dialog_1046_tests::section1062_collection_archive_hydration_true_close_consumes_reopen`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_request_survives_next_frame_and_lands`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_explicit_cancel_retires_transferred_request`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_password_survives_next_frame_and_lands`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_password_cancel_retires_transferred_request`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_native_collection_confirm_cancel_unlocks_and_accepts_next_book`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_still_collection_dialog_cancel_unlocks_and_accepts_next_book`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_collection_failure_and_stale_release_owned_lock`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_collection_replacement_keeps_new_lock_and_ignores_old_completion`
+- `app::collection_navigation::archive_dialog_1046_tests::section1046_collection_slideshow_dialog_cancel_unlocks_and_accepts_next_book`
+
+`src/app/collection_navigation.rs`:
+
+- `app::collection_navigation::tests::collection_slideshow_cancel_retires_same_context_archive_despite_stale_generation`
+
+`src/app/tests.rs`:
+
+- `app::tests::favorite_adjustment_defaults_tests::archive_convert_deferred_fullscreen_attaches_for_suppressed_or_direct_read`
+- `app::tests::favorite_adjustment_defaults_tests::archive_convert_password_prompt_clears_deferred_fullscreen_nav`
+- `app::tests::favorite_adjustment_defaults_tests::archive_convert_missing_cached_zip_clears_deferred_fullscreen_nav`
+
+`src/app/tests.rs`:
+
+- `app::tests::phase_c_folder_nav_history_tests::cancelled_history_navigation_to_unconverted_archive_preserves_stacks`
+- `app::tests::phase_c_folder_nav_history_tests::cancelled_conversion_preserves_favsearch_nav_stack`
+- `app::tests::phase_c_folder_nav_history_tests::archive_cancellation_cannot_overwrite_later_committed_history`
+
+`src/app/list_order_virtual_tests.rs`:
+
+- `app::list_order_virtual_tests::book_1040_last_conversion_owner_preserves_position_and_retires_it`
+
+`src/app/list_order_everything_tests.rs`:
+
+- `app::list_order_tests::everything::list_order_everything_conversion_confirmation_resumes_original_owner_or_cancels`
+
+`src/app/rar_archive_cache_tests.rs`:
+
+- `app::rar_archive_cache_tests::rar_archive_cache_completed_probe_cancelled_before_adoption_keeps_new_folder`
+
+`src/app/tests/startup_notices.rs`:
+
+- `app::tests::startup_notices::startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reopen`
+
+### 設計担当用の nextest filter
+
+追加2件だけ:
+
+```text
+test(agy_f2_legacy_collection_archive_)
+```
+
+既存関連を含む範囲（共有 runner の既存手順で実行。実装担当では実行しない）:
+
+```text
+test(agy_f2_) | test(section1067_) | test(section1046_) | test(section1062_collection_archive_) | test(boundary_advance_1023_section1066_) | test(section1940_epub_) | test(section1940_opened_here_binds_) | test(section1940_unfix_) | test(collection_slideshow_cancel_) | test(archive_convert_) | test(cancelled_history_navigation_to_unconverted_archive_) | test(cancelled_conversion_preserves_favsearch_) | test(archive_cancellation_cannot_overwrite_) | test(book_1040_last_conversion_owner_) | test(list_order_everything_conversion_confirmation_) | test(rar_archive_cache_completed_probe_cancelled_) | test(startup_notices_archive_wait_)
+```
+
+F2 mutation は `collection_navigation.rs` の attach=false の解放だけを修正前へ戻して追加2件を選ぶ。
+F1 は上記の開始拒否を作る境界が無いため mutation の実行可能性も未確認。
+実行前に設計担当がコンパイル / 必要な full gate を行う。実機と独立レビューの結果は未受領。
+
+F2 の解放条件の再修正前の静的確認: cargo を介さない変更 Rust 3 ファイルの
+`rustfmt --check --edition 2024 --config skip_children=true` と `git diff --check` は成功。
+既存テスト本文が変更されておらず、テストファイルは import 追加と末尾追記だけであること、
+既存の計画2文書の本文を保存して末尾追記だけであることも HEAD と比較した。
+今回の再修正については cargo・コンパイル・テスト・mutation・確認ビルド・実機確認を実施しておらず、独立レビューも未受領。
+コンパイル・テスト・mutation の成功証拠ではない。HEAD は `3e4751fb1`、ブランチは `fix/book-nav-1064` のまま。
+
+### F4: 同期の PDF 採用拒否を型で返す（v6.2）
+
+実装指示書に基づく追加。独立レビューは別担当が行い、今回の結果は未受領。
+cargo（fmt / check / test / build を含む）・mutation・確認ビルド・製品起動・commit・
+ブランチ切り替え・stash・reset は実施していない。以下はコード読みと未実行テストの検査内容。
+
+- `finish_pdf_enumerate_success_inner` と二つの wrapper は `Result<(), OpenAdmissionRefusal>` を返す。
+  早期 return は `prepare_visible_install` の Err 一つだけで、それだけを Err にする。
+  rows 再構築を省く場合、`rows_already_installed=true`、方向適用のログのみの失敗は従来どおり tail を終え Ok。
+- 拒否通知は inner の既存 `show_open_admission_refusal` 一回だけに残す。
+  同期の `prepared_pages=Some` は結果を `Loaded` / `Refused(Admission(reason))` に変換する。
+  隣接 PDF の先読みは結果の変換より前に残し、拒否時にも行う従来の動きを維持する。
+- 従来 Collection の `!common_outer` は既存の Loaded 条件から自然に外れるため、
+  source 位置の確定・hydration 後の着地・構成の再開へ渡さない。ローカルの `DeferredFsReopen` は捨てる。
+  `finish_collection_fullscreen_navigation` の `_ => Finished` が投影中の context の lock / holdover を解放する。
+  helper 自体・成功時 Deferred の所有契約は変更しない。
+- 簡素化: 拒否を既存の型と終端へ返せば足りる。modal の追加、採用されたかを世代等から推測する処理、
+  guard / delay / retry / repaint / 一括 reset / 寿命フラグ / rollback は不要。まれな失敗は既定のログ＋通知。
+
+#### 呼び出し元ごとの確認
+
+| 呼び出し元（`src/app.rs` の実装前の行番号） | prepared pages と拒否時の扱い |
+| --- | --- |
+| 分類後 `DirectScan::Pdf` (32571) | `None` 固定。今回の同期分岐へ到達しない。Loaded 判定の bookmark wait / grid effects、通知、履歴・位置・一覧、全画面、lock の挙動は不変 |
+| 汎用ロードの文書分岐 (35016) → `_with_prepared_pages` (45977) | `None` 固定。直接 open / しおり / 履歴等の戻り値と既存終端は不変 |
+| `_owned_with_source_kind` (45724) → 同 wrapper | `None` 固定。Legacy password retry (47632)、その他の通常 PDF 受付は不変。Refused の password / 再開予約破棄・失敗終端も従来どおり |
+| `_owned_with_restore` (45996) | `None` 固定。Direct password retry (47598) と `ui_dialogs/epub_convert.rs` の変換後再 open (749) は非同期を開始。Loaded 判定、復元、再開の移譲・解放は不変 |
+| `_prepared` (45743) → 同 wrapper → 同期分岐 | `Some(pages)`。製品の呼び出し元は `commit_collection_navigation` の従来 `PdfPages` 分岐だけ。拒否時は指示どおり source 位置を確定せず、再開予約を渡さず、所有 context の lock / holdover を既存終端で解放 |
+| `poll_pdf_enumerate` の CommittedVerification (47307)、first-display の Pdf (50008) | `let _ =` で結果を捨て、非同期の終端は変更しない。後者は `rows_already_installed=true` なので今回の Err 分岐を通らない。F3 の後片付けは v6.3 |
+| test-only `finish_pdf_enumerate_success` | 既存の root-list fallback テストは `let _ =` で結果を捨て、従来の期待値を維持 |
+
+従来 Collection は、結果が戻る前の既存 root-install hook / `prepare_pdf_visible_adoption` で
+全画面の中身を閉じる。この順序は変更しない。Refused の helper に全画面を閉じる新処理はない。
+`finish_main_list_open` はこの経路の InternalHydration / main 履歴なしでは既存の no-op。
+Loaded の処理をしない点（source 位置の未確定と旧 items の再開抑止）は指示された拒否終端そのもの。
+初回確認では OuterGrid の source 位置確定を利用者向け挙動まで追えていなかった。
+「停止条件には該当しない」という初回結論は撤回する。追加確認の停止理由と action 別の結果は下記追補を参照。
+同期の呼び出し中に別要求へ処理を渡す新経路はなく、解放は投影中の context だけに作用する。
+同一 context 内の古い要求と新要求の相関 (#2)、非同期の拒否 (F3) は今回扱わない。
+
+#### 追加テスト（全名、未実行）
+
+- `app::collection_navigation::pdf_navigation_1067_tests::agy_f4_legacy_collection_pdf_admission_refusal_unlocks_next_ctrl_navigation`
+- `app::collection_navigation::pdf_navigation_1067_tests::agy_f4_legacy_collection_pdf_slideshow_admission_refusal_unlocks_next_ctrl_navigation`
+
+独立 CollectionRoot 窓の実 Ctrl 移動 / slideshow handler から実 Collection actor・preflight を通す。
+既存 TestPdfEnumeratePool の列挙結果を返し、実 ready を再配送する直前に
+`activate_sidecar_restore_modal_for_test` で採用の拒否を作る。`request.navigation=None` と lock の所有を検査。
+通知一回、lock / holdover の解放、元 items / 世代 / 選択の不変、root 位置の維持、
+列挙・hydration・構成・変換側への再開予約なし、未処理の移動なしを検査する。
+注入した sidecar 状態だけを取り除き、lock / 表示の reset なしで次の Ctrl handler が新要求と lock を得ることを検査。
+main / 兄弟には別の lock・holdover・PDF 再開予約・queued steps を置き、items・選択・世代・
+全画面・予約・texture・lock・窓 binding が不変であることを比較する。
+
+修正前に落ちる理由（mutation 未実行）: inner は通知して戻るが同期側が Loaded を返すため、
+source が確定され、ローカル deferred が sidecar / 構成の再開へ渡される。
+helper は PDF / Loaded を Deferred として lock を保持する。
+そのため新テストの `!fs_nav_is_locked()`、holdover=None、Root 位置・再開予約なしが成立せず、
+次の Ctrl handler も新要求を受け付けない。
+
+#### 関連する既存テスト（全名、期待値変更なし、今回未実行）
+
+成功時 Deferred と保存位置 / hydration の関連テストは上の §1.1067 の全名一覧も参照する。
+今回の同期・非同期完了の呼び出しを追って選んだもの:
+
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_common_pdf_outer_fullscreen_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_common_pdf_slideshow_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_pdf_outer_fullscreen_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_pdf_slideshow_keeps_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_cached_epub_common_and_legacy_keep_holdover`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_pdf_uses_legacy_owner_and_preserves_other_contexts`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_pdf_saved_landing_waits_for_hydration_resume_fence`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_collection_root_cached_epub_saved_landing_waits_for_hydration_resume_fence`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_epub_conversion_transfers_reopen_to_enumeration`
+- `app::collection_navigation::pdf_navigation_1067_tests::section1067_legacy_epub_enumerate_failure_releases_lock`
+- `app::collection_grid::tests::real_cached_epub_direct_warm_placeholder_commits_before_worker_result`
+- `app::list_order_tests::list_order_cached_epub_adoption_uses_logical_source_with_generation_lease`
+- `app::list_order_tests::list_order_cold_and_warm_pdf_adoption_derive_position_without_replacing_snapshot`
+- `app::tests::phase_c_folder_nav_history_tests::section1328_pdf_history_back_control_preserves_parent_position`
+- `app::tests::auto_aspect_first_decision::auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons`
+- `app::tests::auto_aspect_first_decision::auto_aspect_native_pending_preserves_explicit_reload_with_direct_history`
+- `app::tests::auto_aspect_first_decision::auto_aspect_warm_pdf_verification_rebuild_preserves_input_origin`
+- `app::archive_inner_book_s3::root_list_fallback::section1936_zero_visible_pages_notice_is_initial_detached_only`
+
+設計担当 runner 用 nextest filter（ここでは実行しない）:
+
+```text
+test(agy_f4_) | test(section1067_) | test(real_cached_epub_direct_warm_placeholder_commits_before_worker_result) | test(list_order_cached_epub_adoption_uses_logical_source_with_generation_lease) | test(list_order_cold_and_warm_pdf_adoption_derive_position_without_replacing_snapshot) | test(section1328_pdf_history_back_control_preserves_parent_position) | test(auto_aspect_pdf_and_epub_pending_keep_open_and_refresh_reasons) | test(auto_aspect_native_pending_preserves_explicit_reload_with_direct_history) | test(auto_aspect_warm_pdf_verification_rebuild_preserves_input_origin) | test(section1936_zero_visible_pages_notice_is_initial_detached_only)
+```
+
+F4 に関する構造的修正への双方の合意は実装レビューで取る (未受領)。F1・F2 の既受領結果は変更しない。
+
+F4 の静的確認: cargo を介さない変更 Rust 3 ファイルの
+`rustfmt --check --edition 2024 --config skip_children=true` と `git diff --check` は成功。
+HEAD との比較で、既存 §1.1067 テスト本文はそのまま、root-list fallback の既存期待値はそのまま
+（返り値を `let _ =` で消費する変更だけ）、F1・F2 の既受領の記録と §1.1085 の見出しを保持したことを確認。
+記載した追加2件・既存18件のテスト関数名がソースに存在し、inner の早期 return が拒否一つだけであることも検査した。
+改行は着手時の実ファイルに合わせて維持（backlog は CRLF、今回触れた計画2文書は元から LF、混在なし）。
+HEAD `b6fb78579` / ブランチ `fix/book-nav-1064` を確認。コンパイル・テスト・mutation の成功証拠ではない。
+
+#### F4 追加確認: action 別の拒否終端と OuterGrid の停止条件（2026-12-13）
+
+**前回停止時の記録: OuterGrid で lock 解放以外の利用者向け挙動差を確認し、指示どおり停止した。
+その後、統括が案1（食い違いを解消する現在の差分）を採用し、停止解除とテスト追加を指示した。最新状態は下記追補。**
+今回の追補では製品コード・テストを変更せず、本節だけを更新する。前回の差分はそのまま保持する。
+以下は source inspection の結果であり、実行結果・独立レビューの結果ではない。
+
+##### 1. Refused 後の終端と所有
+
+対象は `commit_collection_navigation` の `!common_outer` / `PdfPages` →
+`load_pdf_as_folder_prepared` から戻った後の尾部。製品の同期 prepared_pages=Some caller は引き続きここ一か所。
+`CollectionNavigationAction::target_kind` と `collection_store/prepare.rs` の matches_target を照合した。
+
+| action | 同期 PDF 拒否への到達と終端 |
+| --- | --- |
+| OuterFullscreen | OuterContainer を解決するので到達する。受付 `enqueue_collection_navigation` でこの要求が lock / holdover を取得。Refused は `finish_collection_fullscreen_navigation` の Finished → `release_fs_nav_lock`。ローカル deferred は渡さず drop |
+| Slideshow { outer: true } | StillImage を使い切り NextFolder で外側へ進む際、`promote_collection_slideshow_to_outer` が lock / holdover を取得してから OuterContainer preflight へ移る。拒否時は上と同じ Finished 終端 |
+| Slideshow { outer: false } | 対象は Image のみ。外側 PDF へ来る前に上記の昇格を必ず通るため、この状態で PDF 拒否へは到達しない。所有しない lock をこの action から解放する新経路はない |
+| OuterGrid | OuterContainer なので到達するが、この action は lock を取得しない。`reopens_fullscreen=false` のため helper は即 return。deferred=None で、lock / holdover / 他の再開予約を解放・消去しない |
+| Manual（still_only の両値） | StillImage または NavigableMedia（Image / Video / Audio）のみ。PDF を候補にせず同期拒否へ到達しない。仮に尾部だけを見ても helper は即 return、deferred=None、outer_continuation=None |
+| VideoContinuousEof | Video のみ。PDF 拒否へ到達しない。helper は即 return、deferred / outer_continuation は None |
+| VideoAudioModeContinuousEof（Windows） | Video のみ。同上 |
+| MusicContinuousEof | Audio のみ。同上 |
+
+- poll は投影中 context の `take_collection_navigation_pending()` で現在の要求を取り出す。
+  Preflighting と PdfPasswordPreflighting の成功はいずれも `collection_navigation_exact_target_is_current` を通る。
+  ここで context / surface generation / intent sequence / action / target の資格を照合し、commit 内でも再確認する。
+  この同期の尾部から新要求の受付や別 context の mount を呼ぶ経路はない。
+- Refused では Loaded 条件の二か所を通らず、`commit_collection_grid_source_open` /
+  `finish_main_list_open` / hydration 後の再開 / 構成再開 / 変換再開の移譲を行わない。
+  pending は poll が取り出した当該要求のローカル所有物が終わるだけで、拒否尾部から
+  `set_collection_navigation_pending(None)` や password / PDF / sidecar の予約の一括消去はしない。
+- `release_fs_nav_lock` は投影中 context の lock / holdover・同診断の重複情報・窓再利用の印を片付ける。
+  main / 兄弟へ配送しない。今回新たに解放へ来る実 action は上記の所有済み二種だけ。
+  同一 context の古い要求による解放一般 (#2) を解決したという意味ではなく、新たな非所有 action の解放を作らないという確認。
+- `outer_continuation` は queued_steps を持つ OuterGrid / OuterFullscreen だけ。
+  PDF の OuterFullscreen は `deferred_pdf=true`。OuterGrid は false だが、末尾の
+  `!deferred_pdf && !matches!(outcome, Ignored | Refused(_))` が Refused を除外するため、
+  どちらも `AwaitingOuterContinuation` を書かず、他要求の pending を上書きしない。
+  queued_steps と再開情報はローカル値として捨てる。最後は request_repaint と return のみで、下の media action match へは進まない。
+- 結果が戻る前の root-install hook の中身の close と、PDF loader の既存の owner 退役・受信口操作は前回から変更していない。
+  これらを今回の Refused 尾部の新しい一括 cleanup として扱わない。
+
+##### 2. OuterGrid の利用者向け差分: 停止理由
+
+`commit_collection_grid_source_open` (`collection_grid.rs` 1987付近) は単なる完了印ではない。
+`session.restore_anchor` を移動先にし、`session.position` を
+`PhysicalSource { entry_id, source_key, path }` にする。従来経路で同じ immutable root を再利用する場合、
+`install_collection_navigation_root_with_origin` は元の root 選択を保って戻るため、次の差が出る。
+
+| 同じ OuterGrid 入力で PDF B の採用が拒否された場合 | 修正前（Loaded） | 修正後（Refused） |
+| --- | --- | --- |
+| コレクション内の現在位置 | 拒否された B の PhysicalSource に確定 | root を再利用した場合は Root のまま |
+| root への復元 anchor | B に上書き | この完了では上書きしない |
+| 次の外側移動の起点 | `collection_outer_navigation_origin` が PhysicalSource の B を使う | Root の元の選択 A を使う（A の次が B なら B を再び対象にする） |
+| 一覧へ戻る／選択復元の対象 | `collection_grid_restore_snapshot` と parent navigation が B の anchor を返すため、戻り先で B を選択 | Root の現在の選択 A が復元対象。root では physical child 用の parent navigation を返さない |
+| その場の items / 選択 | source-open helper 自体は items / selected を書かない | 同じ。ただし現在位置・以後の移動／復元先は上記のとおり異なる |
+| 通知数 | inner の拒否通知一回 | 同じ一回 |
+| 全画面 | 一覧のまま（OuterGrid は fullscreen 再開しない） | 同じ一覧のまま |
+| `finish_main_list_open` による main 履歴／起動復元 | 本従来経路は `navigation=None` で main history 不可。helper は既存の早期 return で no-op | helper を呼ばない。ここによる新しい履歴確定差はない |
+
+根拠となる consumer は `collection_grid_restore_snapshot` (1284付近)、
+`collection_grid_parent_navigation` (1347付近)、`collection_outer_navigation_origin` (1708付近)、
+root 再適用時の restore_anchor → selected (3745付近)。
+root の再インストールが必要な場合はそれ以前に選択復元が走るが、上の同一 root 再利用例だけで
+「全 caller / 全 action で lock 解放以外は不変」という主張を否定できる。
+
+このため、利用者の指定「変わるなら、テストは書かずに止める」に従う。
+OuterGrid の不変テストや挙動を維持する分岐は追加しない。前回の F4 差分を採用するか、
+対象 action をどう扱うかは設計担当と統括の判断待ち。こちらで仕様変更や緩和策を選ばない。
+
+prepared_pages=None の 32571 / 35016→45977 / 45724 / 45996 は今回の変更分岐に来ないことを確認済みだが、
+通知・履歴・位置・全画面の四観点を各 caller ごとに満たす既存テストの対応付けと、不足テストの追加は
+この停止により未完了。前回挙げた関連18件を四観点の確認完了の証拠とは扱わない。
+今回追加したテストはゼロなので、新しい全名・filter はない。前回の `agy_f4_` 2件と既存 filter は変更していない。
+cargo・コンパイル・テスト・mutation・製品起動・コミット・ブランチ切り替えは未実施。独立レビュー未受領。
+
+#### F4 続行: OuterGrid の案1採用と None 4経路の検査（2026-12-14）
+
+統括判断（利用者が伝達）: OuterGrid の拒否時に B ではなく A の位置を保つ案1を採用。
+v6.1 の「表示A・記録した位置B」は守るべき使い勝手ではなく不整合であり、拒否が重なるまれな経路。
+通常操作を不便にする変更ではなく、利用者への事前相談は不要と判断した。
+上の停止は解除され、位置をBへ確定させる特例は追加しない。これは独立レビューの受領を意味しない。
+今回の変更はテストと文書だけ。製品コードの追加変更はない。
+
+##### OuterGrid の追加テスト（未実行）
+
+- 全名: `app::collection_navigation::pdf_navigation_1067_tests::agy_f4_legacy_collection_pdf_outer_grid_refusal_preserves_source_and_next_origin`
+- 既存の F4 fixture を PdfAdmissionRefusalAction の3種類で共有する。
+  従来の通常 / outer slideshow 2件の期待値は保ち、OuterGrid だけを追加。
+- 独立 CollectionRoot context の root 一覧で A を選び、実 `start_collection_outer_grid_navigation` →
+  actor / root preparation / PDF preflight を通す。実 ready を再配送する直前に既存 sidecar fixture で拒否を作る。
+  navigation=None / action の lock 所有=false / lock なし / holdover なしを preflight 時点で検査する。
+- 拒否後は通知一回（DocumentOpenBusy）、全画面なし、元 items / 世代 / 選択の保持、Root 位置を検査。
+  `collection_grid_restore_snapshot` の全体比較と A の entry_id / source_key の明示照合で、
+  一覧の選択の復元先も A のままであることを検査する。履歴 snapshot・scroll offset も不変。
+  physical child の親移動が発生せず、PDF / sidecar / 構成 / 変換の再開予約・queued steps・後続 pending がないことを検査する。
+- 注入した sidecar 状態だけを除き、次の実 OuterGrid 要求の origin が A であること、
+  その worker が返す移動先が再び B であることを検査する。lock は取得せず、helper の非所有 action 終端を通る。
+  main / 兄弟には別の lock / holdover / PDF 再開予約 / queued steps を置いた既存 fixture を使い、
+  items・世代・選択・全画面・lock・texture・予約・pending・兄弟の窓 binding の不変を比較する。
+- 修正前に落ちる理由: 拒否を Loaded とすると session.position が PhysicalSource(B) に変わり、
+  Root の検査と A の restore snapshot 検査が失敗する。次の外側移動の origin も B になる。
+  mutation は実施していない。
+
+##### None の4経路: 既存テストの対応と不足の補完
+
+既存関連テストを caller の分岐まで追った。下表の既存テストはいずれも一部の観点を検査しているが、
+通知・履歴・位置・全画面の四観点をそろえた既存証拠は見つからなかったため、各経路に1件ずつ補完した。
+既存テストを変更・弱体化せず、`source_kind_open_418.rs` 末尾の共通 fixture で4つの入口だけを分ける。
+
+| caller（実装前の行番号） | 既存関連テスト（全名）と確認できる範囲 | 四観点を補完する追加テスト（全名、未実行） |
+| --- | --- | --- |
+| 32571: 分類後 DirectScan::Pdf | `app::tests::auto_aspect_first_decision::auto_aspect_classified_document_keeps_open_and_refresh_reasons_418`。DirectScan の分類継続・採用場所・入力由来を検査。通知・履歴・全画面の一体検査はない | `app::tests::source_kind_open_418::agy_f4_none_classified_pdf_preserves_open_outcomes` |
+| 35016 → 45977: 汎用ロードの文書分岐 → wrapper | `app::collection_grid::tests::collection_pdf_password_cancel_keeps_root_and_retry_commits_once`。汎用ロード→文書→password取消/再試行の root 位置・履歴・一度だけの採用を検査。通知数・全画面の明示検査はない | `app::tests::source_kind_open_418::agy_f4_none_generic_pdf_preserves_open_outcomes` |
+| 45724: owned_with_source_kind | `app::tests::source_kind_open_418::legacy_pdf_password_retry_keeps_enumerated_file_proof_418`。既知Fileの Legacy 再試行で分類を増やさず列挙へ進むことを検査。四観点の終端検査はない | `app::tests::source_kind_open_418::agy_f4_none_owned_pdf_preserves_open_outcomes` |
+| 45996: owned_with_restore | `app::tests::smart_folder_transition_tests::section1339_direct_password_retry_keeps_same_navigation_until_single_adoption`。Direct retry から同じ navigation を採用し位置・履歴を一度だけ確定することを検査。通知数・全画面の明示検査はない | `app::tests::source_kind_open_418::agy_f4_none_restored_pdf_preserves_open_outcomes` |
+
+追加4件の共通の検査内容:
+
+- 実親フォルダ A を採用後、同じ2ページの cold PDF B を開く。
+  Classified は未知種別から受付し、保留中 continuation が `DirectScan::Pdf` であることを検査して実 classifier を完了させる。
+  Generic は分類済みFileの汎用ロード入口、Owned は既知Fileの owned 入口、Restore は
+  元 navigation を保持した EpubOpenRestore を渡す入口を呼ぶ。
+- いずれも列挙が pending の ColdCandidate で、restore が adoption を持つことを検査。
+  この時点では A の items / 世代・現在位置・履歴を保持し、通知0回・全画面なし。
+- 既存 TestPdfEnumeratePool の2ページ応答だけを返し、実 poll / adoption / hydration を進める。
+  B の2ページ・ページ0の選択・現在位置B、履歴の増加一件・戻る先A・forward空、通知0回・全画面なしを検査する。
+  再pollでも履歴を増やさず、選択・通知・全画面が同じであることを検査する。
+- 同期 prepared_pages=Some は使わず、修正前後で同じ結果を期待する回帰である。
+  この実装担当はテストを実行していないため、「前後で同じ実測結果を得た」とは報告しない。
+  必要なら runner で F4 の同期 Loaded/Refused 変換だけを mutation し、None 4件が変わらないことも照合できる。
+
+追加5件だけの nextest filter:
+
+```text
+test(agy_f4_legacy_collection_pdf_outer_grid_refusal_preserves_source_and_next_origin) | test(agy_f4_none_)
+```
+
+F4 全7件（前回2件＋今回5件）:
+
+```text
+test(agy_f4_)
+```
+
+既存 caller 証拠と §1.1067 を含む filter（前段の既存関連範囲にも追加できる）:
+
+```text
+test(agy_f4_) | test(section1067_) | test(auto_aspect_classified_document_keeps_open_and_refresh_reasons_418) | test(collection_pdf_password_cancel_keeps_root_and_retry_commits_once) | test(legacy_pdf_password_retry_keeps_enumerated_file_proof_418) | test(section1339_direct_password_retry_keeps_same_navigation_until_single_adoption)
+```
+
+cargo・コンパイル・テスト・mutation・確認ビルド・製品起動・コミット・ブランチ切り替えは未実施。
+独立レビューは未受領。前回の停止と未完了の記録はその時点の履歴として残し、今回の実装・検査範囲は本追補を正とする。
+
+設計担当の共有 runner の結果 (2026-12-14): `test(agy_f) | test(section1067_)` 31 件すべて成功。前回の広い filter (775 件) は 2 件失敗したが、拒否後に `fullscreen_idx=None` のまま全画面用 Ctrl handler を直接呼んだテストの誤りで、A を通常の API で開き直してから Ctrl 移動する形に直した (製品コードは変更なし)。mutation (同期 caller の `Err(reason) => Refused(Admission(reason))` を `Err(_) => Loaded` に置換) では `test(agy_f4_)` 7 件中、F4 本体 2 件と OuterGrid 1 件が失敗し、None 4 件は成功 (想定どおり、None 経路は新しい拒否へ到達しない)。ソースは修正後へ復元済み。独立レビューは未受領。
+
+F4 の独立レビュー (2026-12-14、`09a7266fb`、F1・F2 と同じレビュー担当の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`、Sol xhigh read-only): **ACCEPT** (P1〜P3 なし)。統括の確認 2 点について、prepared_pages=None の 3 か所と wrapper の入口は同期結果判定へ入らず、非所有の lock・pending を新たに解放・消去する経路は無い、各 caller に少なくとも 1 件の検査がある、と判定。「症状パッチではなく構造的修正である」に **AGREE**: 「採用拒否を発生元から所有者へ正確に返し、その所有者の既存終端で終了させる修正です。」 上記の「未受領」の記述はレビュー前の記録として残す。
+
+#### §1041b 系 repaint テストの metadata worker 完了待ち（2026-12-14、v6.2）
+
+テスト準備の前提を修正する。設計担当の計装では、32 並列 × 16 回の負荷で3回失敗し、
+計装できた2件とも `open_fullscreen` が起動した metadata worker の遅延が原因だった。
+worker は結果を送信した後に、測定対象と同じ Context の ROOT へ repaint を要求する。
+既存の settle / quiet / clear は worker の終了を待たず、その repaint が測定フレームに入り、
+無関係な owner は idle という検査が間欠的に失敗していた。製品では metadata_pending 中に
+毎フレーム repaint するため、今回の修正はテスト準備だけで、製品コードは変更しない。
+
+`manual_nav_wrap.rs` に `rar_boundary_finish_metadata_worker` を追加した。
+metadata_pending があれば30秒の recv_timeout で結果を待ち、同じ受信口の Disconnected で
+送信後の repaint まで終わったことを確認する。結果は新しい channel に戻し、通常の
+`poll_metadata_load` が取り込める状態を保つ。最初から Disconnected なら何もしない。
+Timeout と余分な結果は理由付きでテストを失敗させる。sleep・retry・既存アサートの緩和は加えない。
+呼び出しは `section1041b_repaint_chain` と `rar_boundary_repaint_fixture` の2か所で、
+どちらも DFS 結果の再配送後、準備の最後の `rar_boundary_clear_repaint` の直前に置く。
+後者を共有する DFS handoff と pending preflight のテストにも適用される。
+
+独立レビュー: 未受領。実装担当はコンパイル・テスト・cargo fmt を実行していない（今回の指示による）。
+設計担当の共有 runner（`manual_nav_wrap::` を 32 並列、2026-12-14）: 修正後は計 152 回の反復で元の失敗 0 回、呼び出し 2 行を外すと 16 回中 2 回が元の失敗（`section1041b_direct_repaint_chain_without_input`）。修正後の 72 回中 4 回、章のある B の最後から C へのホイール移動の段で別の間欠の失敗（全画面が閉じ lock が外れ、実行中の要求も通知も無いまま止まる）が出た。この修正が待つのは A の worker だけで、その段の原因は調査中。
+独立レビュー（2026-12-14、`d45464f2e`、レビュー担当の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`、Sol xhigh read-only）: **ACCEPT**（P1〜P3 なし）。既存アサートは維持、sleep・retry・失敗条件の緩和なし、sender の切断は repaint 要求の発行完了の証拠、結果の再投入で production の `poll_metadata_load` は不変、と判定。上の「独立レビュー: 未受領」はレビュー前の記録。
+確認対象の nextest filter: `test(section1041b_) | test(rar_preflight_repaint_)`。

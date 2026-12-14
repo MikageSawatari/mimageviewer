@@ -960,12 +960,14 @@ mod tests {
             app.poll_collection_ui(&ctx);
             std::thread::yield_now();
         }
-        let nav = app.apply_ring_action(
-            &ctx,
-            RingShortcutContext::Grid,
-            RingActionId::OpenCollection1,
-            "saved-group-ring-test",
-        );
+        let nav = app
+            .apply_ring_action(
+                &ctx,
+                RingShortcutContext::Grid,
+                RingActionId::OpenCollection1,
+                "saved-group-ring-test",
+            )
+            .navigation;
         assert!(
             matches!(nav, Some(crate::ui_main::AddressBarNav::CollectionOpen(found)) if found == id)
         );

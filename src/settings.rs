@@ -3729,15 +3729,7 @@ impl AiFeatureMode {
     }
 
     pub fn allows_upscale_model(self, kind: crate::ai::ModelKind) -> bool {
-        match self {
-            Self::Disabled => false,
-            Self::Light => matches!(
-                kind,
-                crate::ai::ModelKind::UpscaleRealEsrGeneralV3
-                    | crate::ai::ModelKind::UpscaleRealCugan4x
-            ),
-            Self::HighQuality => crate::ai::ModelKind::upscale_models().contains(&kind),
-        }
+        crate::ai::model_catalog::builtin(kind).is_some_and(|entry| entry.allows_upscale(self))
     }
 
     pub fn allows_denoise(self) -> bool {
@@ -3748,18 +3740,7 @@ impl AiFeatureMode {
         self,
         category: crate::ai::ImageCategory,
     ) -> Option<crate::ai::ModelKind> {
-        match self {
-            Self::Disabled => None,
-            Self::Light => match category {
-                crate::ai::ImageCategory::Comic => Some(crate::ai::ModelKind::UpscaleRealCugan4x),
-                crate::ai::ImageCategory::Illustration
-                | crate::ai::ImageCategory::ThreeD
-                | crate::ai::ImageCategory::RealLife => {
-                    Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3)
-                }
-            },
-            Self::HighQuality => Some(category.preferred_upscale_model()),
-        }
+        crate::ai::model_catalog::auto_model(self, category)
     }
 }
 
@@ -5802,6 +5783,9 @@ pub struct Settings {
         deserialize_with = "deserialize_ai_upscale_resident_limit"
     )]
     pub ai_upscale_resident_limit: u32,
+    /// Five named rules edited in Preferences and committed together on OK.
+    #[serde(default)]
+    pub upscale_select_slots: crate::ai::upscale_slots::UpscaleSelectSlots,
     /// 段階 E: アイドル時にキャッシュから復元されたサムネイルを
     /// 元画像から再デコードして高画質化する。
     ///
@@ -9048,6 +9032,7 @@ impl Default for Settings {
             thumb_next_pages: default_thumb_next_pages(),
             gpu_memory_percent: default_gpu_memory_percent(),
             ai_upscale_resident_limit: default_ai_upscale_resident_limit(),
+            upscale_select_slots: Default::default(),
             thumb_idle_upgrade: true,
             thumb_name_font_scale_percent: default_thumb_name_font_scale_percent(),
             thumb_name_max_lines: default_thumb_name_max_lines(),
@@ -18085,6 +18070,30 @@ mod tests {
         assert!(!s.first_setup_completed);
         assert_eq!(s.ai_feature_mode, AiFeatureMode::Light);
         assert_eq!(s.text_contrast, TextContrast::Standard);
+    }
+
+    #[test]
+    fn upscale_select_slots_defaults_and_roundtrips_unknown_models() {
+        use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.upscale_select_slots.iter().all(Option::is_none));
+        settings.upscale_select_slots[4] = Some(UpscaleSelectSlot {
+            name: "写真の大きさ".into(),
+            rule: UpscaleSelectRule::Size {
+                metric: SelectionSizeMetric::Pixels,
+                threshold: u64::MAX,
+                at_least: Some("future-model".into()),
+                below: None,
+            },
+        });
+        let raw = serde_json::to_value(&settings).unwrap();
+        assert_eq!(raw["upscale_select_slots"].as_array().unwrap().len(), 5);
+        let copy: Settings = serde_json::from_value(raw).unwrap();
+        assert_eq!(copy.upscale_select_slots, settings.upscale_select_slots);
+        assert_eq!(
+            copy.preferences_snapshot().upscale_select_slots,
+            settings.upscale_select_slots
+        );
     }
 
     #[test]

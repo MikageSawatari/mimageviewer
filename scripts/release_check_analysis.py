@@ -22,6 +22,9 @@ REQUIRED_CASES = (
 HITCH_MS = 100.0
 STARTUP_FIRST_FRAME_MAX_GAP_MS = 500.0
 MIN_DRAWN_SAMPLES = 200
+# 2026-12-14: 0.3 -> 0.5 ms (user decision). The sub-PC over RDP sits at 0.17-0.37 ms with no code change
+# (same kit, different day), while the synchronous-I/O regressions this gate exists for cost milliseconds.
+PRE_GRID_P95_LIMIT_MS = 0.5
 U64_MAX = (1 << 64) - 1
 SOURCE_ORIGINS = {"source_generated", "source_intrinsic"}
 CACHE_ORIGINS = {"upgradeable_cache", "final_cache", "drive_list_child_seed", "edit_preview_cache"}
@@ -782,11 +785,11 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
     pg_stats = stats([e["total_ms"] for e in pre_grid])
     if not pre_grid:
         errors.append("pre_grid total samples missing")
-    elif pg_stats["p95_ms"] > .3:
-        result["failures"].append("raw pre_grid.total_ms p95 exceeds 0.3ms")
+    elif pg_stats["p95_ms"] > PRE_GRID_P95_LIMIT_MS:
+        result["failures"].append(f"raw pre_grid.total_ms p95 exceeds {PRE_GRID_P95_LIMIT_MS}ms")
     pg_stats["slow_frames"] = [{"n": e["n"], "total_ms": e["total_ms"],
                                 "stages_ms": {k: v for k, v in e.items() if k.endswith("_ms") and k != "total_ms"}}
-                               for e in pre_grid if e["total_ms"] > .3]
+                               for e in pre_grid if e["total_ms"] > PRE_GRID_P95_LIMIT_MS]
     classification_stats = {}
     for category in ("normal-sleep", "normal-idle-upgrade-wake", "normal-proven-wait", "known-startup-first-frame",
                      "known-startup-scan", "known-first-ai", "unexplained"):

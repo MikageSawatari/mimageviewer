@@ -12,7 +12,7 @@ const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
 impl App {
     /// Run the actual dialog-message consumer without painting or adopting any navigation.
     pub(crate) fn poll_rar_archive_messages_for_test(&mut self) {
-        self.poll_archive_convert_messages();
+        self.poll_archive_convert_messages(&egui::Context::default());
     }
 }
 
@@ -133,7 +133,7 @@ fn receive_cached_scan(app: &mut App, first: &Path, cached: &Path) {
     let (tx, rx) = mpsc::channel();
     tx.send(message).unwrap();
     state.rx = rx;
-    app.poll_archive_convert_messages();
+    app.poll_archive_convert_messages(&egui::Context::default());
     let state = app.archive_convert.as_ref().unwrap();
     assert_eq!(state.src_path, first);
     assert_eq!(state.pending_nav.as_deref(), Some(cached));
@@ -310,7 +310,7 @@ fn rar_archive_cache_first_sibling_conversion_ignores_cache_and_keeps_first_file
     let (tx, rx) = mpsc::channel();
     tx.send(message).unwrap();
     state.rx = rx;
-    app.poll_archive_convert_messages();
+    app.poll_archive_convert_messages(&egui::Context::default());
     let state = app.archive_convert.as_ref().unwrap();
     assert_eq!(state.src_path, first);
     assert!(matches!(state.phase, ArchiveConvertPhase::Confirm { .. }));
@@ -319,7 +319,7 @@ fn rar_archive_cache_first_sibling_conversion_ignores_cache_and_keeps_first_file
     let output = sibling_zip_path(&first);
     let deadline = Instant::now() + WORKER_TIMEOUT;
     loop {
-        app.poll_archive_convert_messages();
+        app.poll_archive_convert_messages(&egui::Context::default());
         let state = app.archive_convert.as_ref().unwrap();
         if let ArchiveConvertPhase::Error { message } = &state.phase {
             panic!("sibling conversion failed: {message}");
@@ -388,7 +388,7 @@ fn receive_real_password_required(app: &mut App) -> Arc<AtomicBool> {
     let (tx, rx) = mpsc::channel();
     tx.send(message).unwrap();
     state.rx = rx;
-    app.poll_archive_convert_messages();
+    app.poll_archive_convert_messages(&egui::Context::default());
     let state = app.archive_convert.as_ref().unwrap();
     assert!(matches!(
         state.phase,
@@ -406,7 +406,7 @@ fn receive_scan_for_ui(app: &mut App) {
     let (tx, rx) = mpsc::channel();
     tx.send(message).unwrap();
     state.rx = rx;
-    app.poll_archive_convert_messages();
+    app.poll_archive_convert_messages(&egui::Context::default());
 }
 
 #[test]

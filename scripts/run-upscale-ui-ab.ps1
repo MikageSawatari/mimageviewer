@@ -18,6 +18,8 @@ param(
     [string]$ResultsPath,
     # The bench kit already on the machine holds models, the TensorRT pack and engines.
     [string]$TemplatePath,
+    # Repository or benchmark kit containing scripts/hq-model-test-assets.ps1 and its tools.
+    [string]$HqAssetsRoot,
     [ValidateRange(1, 10)][int]$Rounds = 2,
     [string[]]$Backends = @('tensorrt', 'directml'),
     [ValidateRange(0, 5)][int]$WarmupRuns = 1,
@@ -54,6 +56,18 @@ if (-not $ResultsPath) {
 $ResultsPath = [IO.Path]::GetFullPath($ResultsPath)
 if (-not $TemplatePath) { $TemplatePath = Join-Path (Split-Path -Parent $KitPath) 'kit-926-s1\template-data' }
 $template = [IO.Path]::GetFullPath($TemplatePath)
+if (-not $HqAssetsRoot) {
+    $HqAssetsRoot = if (Test-Path -LiteralPath (Join-Path $KitPath 'scripts\hq-model-test-assets.ps1')) {
+        $KitPath
+    } else { Split-Path -Parent $PSScriptRoot }
+}
+. (Join-Path $HqAssetsRoot 'scripts\hq-model-test-assets.ps1')
+# Validate all writable roots before fixture creation, result writes, or any startup.
+# EvidenceRepo is a build-time path contract; it need not contain source files.
+$ResultsPath = Assert-MivTestOutputPath -Path $ResultsPath -BasePath $KitPath -Recurse
+$KitPath = Assert-MivTestOutputPath -Path $KitPath -BasePath $KitPath -Recurse
+$script:UiAbEvidenceRoot = Assert-MivTestOutputPath -Path (Join-Path $EvidenceRepo 'target\ui-smoke-runs') -BasePath $KitPath -Recurse
+Assert-HqTestModels (Join-Path $template 'models')
 if ([IO.Path]::GetPathRoot($template) -ine [IO.Path]::GetPathRoot($ResultsPath)) { throw 'TemplatePath and ResultsPath must be on the same volume (hard links).' }
 # fixture2: 6000x4500 PNGs so the visible grid cells keep the thumbnail workers busy
 # while the first upscales run (fixture v1 finished its 47 visible cells in a few seconds).
@@ -299,7 +313,7 @@ function Invoke-UiRun {
     $overlayPath = Join-Path $runPath 'settings-override.json'
     [IO.File]::WriteAllText($overlayPath, (ConvertTo-Json -InputObject $overlay), $utf8)
 
-    $runsRoot = Join-Path $EvidenceRepo 'target\ui-smoke-runs'
+    $runsRoot = $script:UiAbEvidenceRoot
     New-Item -ItemType Directory -Path $runsRoot -Force | Out-Null
     Assert-NoReparse $runsRoot
     $evidence = Join-Path $runsRoot ('ui926-' + $Name + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
