@@ -113,14 +113,15 @@ zune-core 0.5.3 → 0.5.4。
 
 - itertools 0.16.0: `pdfium-render` 0.8.37 (版は同じ) が 0.15.0 から付け替えた。0.15.0 はほかの crate が使い続ける。
 - windows-sys 0.101.0 と windows-link 0.101.0: `async-signal`・`dirs-sys`・`os_pipe`・`polling` が windows-sys 0.61.2 から付け替えた。
-  0.61.2 はほかの crate が使い続ける。
+  0.61.2 はほかの crate が使い続ける。この 4 つは Linux の accesskit・rfd (zbus) の経路からだけ使われ、
+  `cargo tree --target x86_64-pc-windows-msvc` には出ない (Windows 向けにはビルドされない)。
 
 そのほかの依存の付け替え: ahash・const-random-macro・jobserver・sevenz-rust2・tempfile・uuid が getrandom 0.4.4 に、
 fontconfig-parser が roxmltree 0.21.3 に、tracing-attributes が syn 3 に。simd_cesu8 が rustc_version を、tracing-core が once_cell を使わなくなった。
 
 中身を見ておくもの (minor の更新、または 0.x の上位桁):
 
-- `cc` 1.11 → 1.14 と `find-msvc-tools`: C / C++ の build script (turbojpeg・libraw・libavif・mimalloc 等) の MSVC の探し方。
+- `cc` 1.11 → 1.14 と `find-msvc-tools`: C / C++ の build script (`cmake` 経由を含む) の MSVC の探し方。
 - `turbojpeg` 1.5 → 1.6: JPEG の復号。
 - `pxfm` 0.1 → 0.2: `moxcms` (`image` の色管理) の数学関数。
 - `accesskit_ios` 0.2 → 0.3、`r-efi` 6 → 7: iOS・UEFI 向けで Windows ではビルドされない。
