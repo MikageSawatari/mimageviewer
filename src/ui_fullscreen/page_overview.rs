@@ -945,6 +945,7 @@ impl App {
             primary_suppression,
             front,
         )
+        .0
     }
 
     pub(super) fn render_page_overview_surface_with_primary_frame(
@@ -953,7 +954,7 @@ impl App {
         surface: egui::Rect,
         primary_suppression: FullscreenPrimarySuppressionDecision,
         front: FsFrontPointerFrameInput,
-    ) -> bool {
+    ) -> (bool, crate::app::ViewerCloseResults) {
         self.render_page_overview_surface_with_pointer_phase(
             ui,
             surface,
@@ -967,7 +968,7 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         surface: egui::Rect,
-    ) -> bool {
+    ) -> (bool, crate::app::ViewerCloseResults) {
         self.render_page_overview_surface_with_pointer_phase(
             ui,
             surface,
@@ -1018,10 +1019,10 @@ impl App {
         pointer_phase: OverviewPointerPhase,
         primary_suppression: FullscreenPrimarySuppressionDecision,
         front: FsFrontPointerFrameInput,
-    ) -> bool {
+    ) -> (bool, crate::app::ViewerCloseResults) {
         let ctx = ui.ctx().clone();
         let Some(view) = self.page_overview_view() else {
-            return false;
+            return (false, Default::default());
         };
         trace_overview_surface(&ctx, view.stamp, OverviewSurfaceTrace::ActiveDemand);
         let owns_input_surface = pointer_phase == OverviewPointerPhase::Fresh
@@ -1030,6 +1031,7 @@ impl App {
         let primary_suppressed = owns_input_surface
             && (primary_suppression.suppresses_current_frame() || front.primary_owned);
         let mut close_requested = false;
+        let mut close_results = crate::app::ViewerCloseResults::default();
         if owns_input_surface {
             let initial_geometry = crate::ui_page_overview::page_overview_geometry(
                 surface,
@@ -1048,7 +1050,7 @@ impl App {
                 None,
             );
             let initial_idx = self.fullscreen_idx;
-            close_requested |= self.handle_viewer_right_drag_frame(
+            let (right_close, right_results) = self.handle_viewer_right_drag_frame(
                 &ctx,
                 surface,
                 false,
@@ -1056,14 +1058,17 @@ impl App {
                 self.fs_prev_foreground_hwnd,
                 front,
             );
+            close_requested |= right_close;
+            close_results.merge(right_results);
             if !self.continue_page_overview_pointer_phase(ui, surface, view.stamp, initial_idx) {
-                return close_requested;
+                return (close_requested, close_results);
             }
             if middle_short_click {
-                self.dispatch_viewer_middle_short_click(&ctx);
+                let (_, results) = self.dispatch_viewer_middle_short_click(&ctx);
+                close_results.merge(results);
             }
             if !self.continue_page_overview_pointer_phase(ui, surface, view.stamp, initial_idx) {
-                return close_requested;
+                return (close_requested, close_results);
             }
         } else if self.paint_viewer_presentation_interlude(
             ui,
@@ -1072,12 +1077,12 @@ impl App {
             self.viewer_session_is_detached(),
             egui::Color32::BLACK,
         ) {
-            return close_requested;
+            return (close_requested, close_results);
         }
         let Some(view) = self.page_overview_view() else {
             self.draw_viewer_shared_overlays(ui, surface, &ctx);
             self.draw_viewer_shared_dialogs(&ctx);
-            return close_requested;
+            return (close_requested, close_results);
         };
         let direction = self.page_overview_direction();
         let geometry = crate::ui_page_overview::page_overview_geometry(surface, &view, direction);
@@ -1155,7 +1160,7 @@ impl App {
         close_requested |= Self::draw_page_overview_window_close(ui, surface) && enabled;
         self.draw_viewer_shared_overlays(ui, surface, &ctx);
         self.draw_viewer_shared_dialogs(&ctx);
-        close_requested
+        (close_requested, close_results)
     }
 
     pub(crate) fn page_overview_thumbnail_projection(

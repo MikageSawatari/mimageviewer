@@ -9816,3 +9816,12 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
   OuterGrid の拒否で、位置の確定先が B から A に変わる (v6.1 の食い違いの解消、統括判断)。追加テストは `agy_f4_` 3 件と None 経路 4 件。
   設計担当の共有 runner で `test(agy_f) | test(section1067_)` 31 件成功、修正を外す mutation で F4 本体 2 件と OuterGrid 1 件が失敗 (2026-12-14)。実機確認は未実施。
   独立レビュー (`09a7266fb`、レビュー担当の会話 `01a26fd1-4de2-7a82-af19-dc87a2a4adbb`、Sol xhigh) は **ACCEPT**、構造的修正に **AGREE**: 「採用拒否を発生元から所有者へ正確に返し、その所有者の既存終端で終了させる修正です。」 設計担当 (ClaudeCode) も、拒否という所有境界の事実を型で返し既存の終端へ接続する構造的修正と判断し、合意する。上記の「未受領」はレビュー前の記録。
+
+### 2026-12-14: §1.463 外部から開いた窓の用途と戻す先を、独立のメディアの窓の入れ替えで引き継ぐ (設計の合意、実装前)
+
+- 設計: `docs/return-to-caller-463-plan.md` 第 9 版 (`8fe908400`) の §5.3・§11。実装前の記録 (コードは未変更)。
+- 触れる範囲: `exchange_independent_media_window_for_still` (app.rs:78335 付近、フル機能で動画の窓の設定が ON のときの、独立のメディアの窓から静止画への入れ替え) と、窓の作成の seed (`DetachedWindowSeed` に `purpose`・`main_return`)・用途付きの作成の入口 (`DetachedWindowManager::create_with_purpose` と seed を入れる関数)。§1.463 全体では、別窓の用途・閉じる値 (`DetachedCloseOwner`)・close hook・一括の終了の結果を外側へ返す接続にも触れる (設計書 §6.3・§11・§13)。
+- 判断理由: 窓の用途は作成の属性 (`create_with_purpose` のコメント「Purpose belongs to creation, never to host replacement, park or F11」) なのに、入れ替えは新しい ID の作成でありながら作成の seed を渡さず、`entry_mut` の暗黙の作成で `Normal` になる。作成の入口に、旧い窓の runtime の今の値 (`Keep` に下がった値を含む) を正しく渡すのは、壊れた前提そのものの修正。App に bool / Option を足さず (§2-3)、位置の保存先・同期経路を作らず (§2-4)、時間窓・ヒューリスティックを使わない (§2-5・§2-6)。同じ ID の host の交換や F11 で用途を書き換えるものではない。
+- 順序を構造で決める (統括の合意の条件): 入れ替えでは新しい ID を取った直後、ほかの runtime の操作より前の 1 か所で seed から作る。用途付きの作成の入口は、同じ ID の runtime が既にあり用途・戻す先が食い違うとき、黙って捨てずに型の付いた失敗を返す (debug で assert、release ではログ)。
+- 合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode (統括 Opus 5.5 を含む) と独立レビュー (GPT-6.1 Sol / xhigh、read-only、会話 `01a27006-7315-7033-8eff-1a417f0d9f37`) の双方が合意した。レビュー担当の言葉 (第 8 回): 「§3 の構造的修正という主張には、合意する。」 第 9 回 (`8fe908400`) は設計 ACCEPT で、「構造的修正への合意は維持します。」 統括は条件付きで合意し、条件は上の「順序を構造で決める」として設計に入れた。
+- 実装の結果 (2026-12-14 追記): 段 A `450fc20b9`・`698f06394`・`a153c4dcb`、段 B `efc1cbc7c`・`8fd0addb6` (ブランチ `feat/return-to-caller-463`、実装 = Codex GPT-6.1 Sol / high)。触れた範囲は上の記録のとおりで、viewport の生成・破棄・mount・registry・host・rect・F11、凍結中の型の可視性は変えていない。独立レビュー (GPT-6.1 Sol / xhigh、read-only) は段 A (会話 `01a27247-1642-7a31-b19d-e90367e87d16`) と段 B (会話 `01a272e9-af47-7403-a099-b97ea631147f`) とも ACCEPT。どちらも「症状パッチではなく構造的修正である」に合意 (段 A「「症状パッチではなく構造的修正である」という主張には合意します。」、段 B「段 B は症状パッチではなく構造的修正である、という主張に合意します。」)。nextest は関連範囲で成功 (段 B の影響範囲 4598/4598 ほか、詳細は `docs/return-to-caller-463-plan.md` §15)。lib 全件と実機の確認は未実施 (master への取り込みの後と §12.3)。

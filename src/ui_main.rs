@@ -22231,6 +22231,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             down,
             released,
         );
+        #[cfg(windows)]
+        self.finish_detached_user_close_batch(ctx, &ring.close_results.detached, "grid_ring_close");
+        let ring = ring.outcome;
         if ring == crate::ring_shortcut::MouseFlickOutcome::ShortTap {
             let idx = self.mouse_ring_grid_target_idx.take();
             self.open_grid_right_drag_short_tap_menu(ctx, idx, pos);
@@ -22244,6 +22247,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             down,
             released,
         );
+        #[cfg(windows)]
+        self.finish_detached_user_close_batch(
+            ctx,
+            &gesture.close_results.detached,
+            "grid_gesture_close",
+        );
+        let gesture = gesture.outcome;
         if gesture == crate::ring_shortcut::MouseFlickOutcome::ShortTap {
             let idx = self.mouse_gesture_grid_target_idx.take();
             self.open_grid_right_drag_short_tap_menu(ctx, idx, pos);

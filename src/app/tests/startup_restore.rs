@@ -3203,6 +3203,7 @@ fn section1335_video_ring_close_accepts_current_folder_list_for_exit_and_restart
             RingActionId::CloseFullscreen,
             "section1335",
         )
+        .navigation
         .is_none()
     );
     assert_eq!(env.fullscreen_idx, Some(index));
@@ -3215,6 +3216,7 @@ fn section1335_video_ring_close_accepts_current_folder_list_for_exit_and_restart
             RingActionId::CloseFullscreen,
             "section1335",
         )
+        .navigation
         .is_none()
     );
     assert!(env.fullscreen_idx.is_none());
@@ -3407,7 +3409,7 @@ fn section1335_extra_video_egui_close_key_restores_folder_list() {
         ..Default::default()
     });
     let _ = env.keyboard_owner_for_pass(&ctx);
-    env.handle_video_input(&ctx, index, None);
+    let _ = env.handle_video_input(&ctx, index, None);
     ctx.end_pass().drop_without_applying_deltas();
     assert_extra_video_close_restarts_list(&mut env, &media_folder);
 }

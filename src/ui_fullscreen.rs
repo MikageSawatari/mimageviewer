@@ -20971,6 +20971,7 @@ impl PartialEq<FsPageNavRequest> for FsPageNav {
 
 #[derive(Default)]
 struct FsWheelFrameResult {
+    close_results: crate::app::ViewerCloseResults,
     script_slot: Option<FsScriptRequest>,
     script_feedback: Vec<ScriptFeedback>,
     viewer_replaced: bool,
@@ -21130,6 +21131,7 @@ enum FsSecondaryInputOutcome {
     Continue,
     CloseRequested,
     ViewerReplaced,
+    CompletedClose(crate::app::ViewerCloseResults),
     ScriptSlot(FsScriptRequest),
 }
 
@@ -21252,6 +21254,20 @@ pub(crate) struct FullscreenViewerPassOutcome {
     pub(crate) path_changed: bool,
     pub(crate) exit_accepted: bool,
     pub(crate) navigation_accepted: bool,
+    #[cfg(windows)]
+    pub(crate) detached_close_owner: Option<crate::app::DetachedCloseOwner>,
+}
+
+impl FullscreenViewerPassOutcome {
+    fn record_closes(&mut self, results: crate::app::ViewerCloseResults) {
+        #[cfg(windows)]
+        for owner in results.detached {
+            debug_assert!(self.detached_close_owner.is_none_or(|known| known == owner));
+            self.detached_close_owner = Some(owner);
+        }
+        #[cfg(not(windows))]
+        let _ = results;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21353,6 +21369,7 @@ pub(crate) enum FsKeyPageTransition {
     Rebased {
         idx: usize,
     },
+    /// This key pass accepted a terminal close; teardown may run in its terminal effect.
     Closed,
 }
 
@@ -21371,6 +21388,9 @@ pub(crate) enum FsBookNavigationRequest {
 
 #[derive(Default)]
 pub(crate) struct FsKeyAction {
+    /// A close already performed by a media action; consumed after unmounting.
+    #[cfg(windows)]
+    pub(crate) detached_close_owner: Option<crate::app::DetachedCloseOwner>,
     /// Collected only; drawing-owned callers execute this at the end of their pass.
     pub(crate) script_slot: Option<u8>,
     pub(crate) page_transition: FsKeyPageTransition,
@@ -21434,6 +21454,10 @@ impl FsKeyAction {
         script: Self,
         navigation_operation: &mut Option<ViewerOperationId>,
     ) {
+        #[cfg(windows)]
+        if script.detached_close_owner.is_some() {
+            self.detached_close_owner = script.detached_close_owner;
+        }
         if self.page_transition == FsKeyPageTransition::Closed {
             *navigation_operation = None;
             return;
@@ -21446,7 +21470,7 @@ impl FsKeyAction {
             self.page_transition = script.page_transition;
         }
         if self.page_transition == FsKeyPageTransition::Closed {
-            // Closed is an already-completed transition, never a second close request.
+            // An accepted terminal close is never a second close request.
             self.close = false;
             self.close_to_page_list = false;
             self.page_nav = FsPageNavRequest::default();
@@ -26150,6 +26174,25 @@ impl App {
         reason: &'static str,
         activate_ids: Option<&[u64]>,
     ) -> bool {
+        let (accepted, owners) = self.request_detached_image_window_close_by_ids_owned(
+            ctx,
+            close_ids,
+            reason,
+            activate_ids,
+        );
+        self.finish_detached_user_close_batch(ctx, &owners, reason);
+        accepted
+    }
+
+    /// Return every accepted close before choosing main's one batch-level action.
+    #[cfg(windows)]
+    pub(crate) fn request_detached_image_window_close_by_ids_owned(
+        &mut self,
+        ctx: &egui::Context,
+        close_ids: &[u64],
+        reason: &'static str,
+        activate_ids: Option<&[u64]>,
+    ) -> (bool, Vec<crate::app::DetachedCloseOwner>) {
         let target = self.sidecar_restore_target_window_id();
         let accepted = close_ids
             .iter()
@@ -26157,21 +26200,47 @@ impl App {
             .filter(|id| Some(*id) != target)
             .collect::<Vec<_>>();
         if accepted.is_empty() {
-            return false;
+            return (false, Vec::new());
         }
         let mut passive = Vec::new();
         let mut any_accepted = false;
+        let mut owners = Vec::new();
         for id in accepted {
             match self.accept_active_detached_window_close(ctx, id, reason) {
-                Some(accepted) => any_accepted |= accepted,
+                Some((accepted, owner)) => {
+                    any_accepted |= accepted;
+                    owners.extend(owner);
+                }
                 None => passive.push(id),
             }
         }
         if !passive.is_empty() {
-            self.close_detached_image_windows_by_ids(ctx, &passive, reason, activate_ids);
+            owners.extend(self.close_detached_image_windows_by_ids_with_cause(
+                ctx,
+                &passive,
+                reason,
+                activate_ids,
+                crate::app::ViewerCloseCause::User,
+            ));
             any_accepted = true;
         }
-        any_accepted
+        (any_accepted, owners)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn finish_detached_user_close_batch(
+        &mut self,
+        ctx: &egui::Context,
+        owners: &[crate::app::DetachedCloseOwner],
+        reason: &'static str,
+    ) {
+        if !self.apply_detached_close_batch(ctx, owners, reason)
+            && let Some(owner) = owners
+                .iter()
+                .find(|owner| owner.policy().main_focus == crate::app::DetachedCloseFocus::Existing)
+        {
+            self.focus_main_after_detached_close_if_idle(ctx, *owner, reason);
+        }
     }
 
     #[cfg(windows)]
@@ -26182,13 +26251,14 @@ impl App {
         reason: &'static str,
         activate_ids: Option<&[u64]>,
     ) {
-        self.close_detached_image_windows_by_ids_with_cause(
+        let owners = self.close_detached_image_windows_by_ids_with_cause(
             ctx,
             close_ids,
             reason,
             activate_ids,
             crate::app::ViewerCloseCause::User,
         );
+        self.finish_detached_user_close_batch(ctx, &owners, reason);
     }
 
     #[cfg(windows)]
@@ -26199,9 +26269,9 @@ impl App {
         reason: &'static str,
         activate_ids: Option<&[u64]>,
         cause: crate::app::ViewerCloseCause,
-    ) {
+    ) -> Vec<crate::app::DetachedCloseOwner> {
         if close_ids.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut close_ids = close_ids.to_vec();
         close_ids.sort_unstable();
@@ -26244,13 +26314,8 @@ impl App {
             }
             self.deferred_detached_image_window_views.remove(id);
         }
-        if let Some(owner) = owners
-            .iter()
-            .find(|owner| owner.policy().main_focus == crate::app::DetachedCloseFocus::Existing)
-        {
-            self.focus_main_after_detached_close_if_idle(ctx, *owner, reason);
-        }
         ctx.request_repaint();
+        owners
     }
 
     /// Drain callback-produced lifecycle/input facts at the existing owner boundary.
@@ -29692,7 +29757,9 @@ impl App {
                 self.hide_native_video_black_backdrop_if_shown(ctx);
             }
             if self.present_fs_context_menu_for_frame(ctx, None) {
-                self.handle_fullscreen_close_request_immediate();
+                outcome.detached_close_owner = self
+                    .handle_fullscreen_close_request_immediate()
+                    .detached_close_owner;
             }
             finish_fs_render_perf(
                 &mut fs_render_perf,
@@ -30067,7 +30134,10 @@ impl App {
                         ctx,
                         crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
                     );
-                    let entry = self.begin_page_turn_viewer_frame(ctx, embedded);
+                    let mut entry_closes = crate::app::ViewerCloseResults::default();
+                    let entry =
+                        self.begin_page_turn_viewer_frame_owned(ctx, embedded, &mut entry_closes);
+                    outcome.record_closes(entry_closes);
                     let (mut frame_close_response, continuation_committed) = match entry {
                         PageTurnFrameEntry::Continue {
                             close_response,
@@ -30316,11 +30386,15 @@ impl App {
                             self.discard_fs_script_request(&mut script_frame,
                                 "ページ一覧へ切り替わったため実行できませんでした");
                             let key_action = self.handle_fs_key_input(ctx, fs_idx, is_spread_double);
+                            #[cfg(windows)]
+                            { outcome.detached_close_owner = key_action.detached_close_owner.or(outcome.detached_close_owner); }
                             let mut key_page_transition = key_action.page_transition;
                             if key_page_transition != FsKeyPageTransition::Closed {
-                                close_fs |= self.render_page_overview_surface_with_primary_frame(
+                                let (overview_close, overview_results) = self.render_page_overview_surface_with_primary_frame(
                                     ui, full_rect, primary_suppression, overflow_pointer_input.clone(),
                                 );
+                                close_fs |= overview_close;
+                                outcome.record_closes(overview_results);
                                 // Pointer selection can also land after the key handler returned.
                                 key_page_transition = self.fs_page_transition_after_overview_input(fs_idx);
                             }
@@ -30568,6 +30642,8 @@ impl App {
                         } else {
                             self.handle_fs_key_input_with_operation(ctx, fs_idx, is_spread_double, &mut navigation_operation)
                         };
+                        #[cfg(windows)]
+                        { outcome.detached_close_owner = key_action.detached_close_owner.or(outcome.detached_close_owner); }
                         script_frame.navigation_accepted |= key_action.navigation_already_accepted();
                         self.collect_fs_script_slot(&mut script_frame, key_action.script_slot,
                             FsScriptEntry::Key);
@@ -30577,9 +30653,11 @@ impl App {
                                 "ページ一覧へ切り替わったため実行できませんでした");
                         }
                         let key_page_transition = if overview_rendered {
-                            close_fs |= self.render_page_overview_surface_with_primary_frame(
+                            let (overview_close, overview_results) = self.render_page_overview_surface_with_primary_frame(
                                 ui, full_rect, primary_suppression, overflow_pointer_input.clone(),
                             );
+                            close_fs |= overview_close;
+                            outcome.record_closes(overview_results);
                             self.fs_page_transition_after_overview_input(fs_idx)
                         } else {
                             key_action.page_transition
@@ -30676,6 +30754,7 @@ impl App {
                         if let Some(request) = wheel_result.script_slot.take() {
                             self.collect_fs_script_request_value(&mut script_frame, request);
                         }
+                        outcome.record_closes(std::mem::take(&mut wheel_result.close_results));
                         script_frame.notices.append(&mut wheel_result.script_feedback);
                         if wheel_result.viewer_replaced {
                             self.discard_fs_script_request(&mut script_frame,
@@ -30722,7 +30801,9 @@ impl App {
                             jump_to = None;
                             close_fs = presentation_close_requested;
                             close_to_page_list = false;
-                            close_fs |= self.render_page_overview_after_pointer_dispatch(ui, full_rect);
+                            let (overview_close, overview_results) = self.render_page_overview_after_pointer_dispatch(ui, full_rect);
+                            close_fs |= overview_close;
+                            outcome.record_closes(overview_results);
                             let key_page_transition = self.fs_page_transition_after_overview_input(fs_idx);
                             match key_page_transition {
                                 FsKeyPageTransition::Unchanged => {}
@@ -32553,6 +32634,12 @@ impl App {
                         &script_frame,
                         continuation_committed,
                     );
+                    #[cfg(windows)]
+                    {
+                        outcome.detached_close_owner = script_action
+                            .detached_close_owner
+                            .or(outcome.detached_close_owner);
+                    }
                     close_fs = script_action.close;
                     close_to_page_list = script_action.close_to_page_list;
                     page_nav = script_action.page_nav;
@@ -32861,6 +32948,7 @@ impl App {
                     || jump_to.is_some(),
                 &mut navigation_operation,
             );
+            outcome.record_closes(std::mem::take(&mut result.close_results));
             script_frame.notices.append(&mut result.script_feedback);
             if navigation_allowed
                 && (result.wheel_navigation_produced || !result.page_nav.is_none())
@@ -32897,7 +32985,7 @@ impl App {
             self.fs_frame_navigation_accepted(&footer_action, &script_frame, false);
         mouse_nav = footer_action.mouse_nav;
         let navigation_idx = self.fullscreen_idx.unwrap_or(fs_idx);
-        self.handle_fs_navigation_with_render_perf(
+        let close_results = self.handle_fs_navigation_with_render_perf(
             ctx,
             close_fs,
             close_to_page_list,
@@ -32911,6 +32999,7 @@ impl App {
             slideshow_timer_pass,
             &mut fs_render_perf,
         );
+        outcome.record_closes(close_results);
         outcome.exit_accepted |= self.pending_return_to_parent.is_pending();
         self.notify_fs_script_frame(&mut script_frame);
         #[cfg(all(windows, feature = "test-script"))]
@@ -36722,6 +36811,21 @@ impl App {
         fs_idx: usize,
         key: PageTurnExitKey,
     ) -> bool {
+        self.apply_page_turn_exit_key_owned(
+            ctx,
+            fs_idx,
+            key,
+            &mut crate::app::ViewerCloseResults::default(),
+        )
+    }
+
+    fn apply_page_turn_exit_key_owned(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        key: PageTurnExitKey,
+        close_results: &mut crate::app::ViewerCloseResults,
+    ) -> bool {
         let container = match key {
             PageTurnExitKey::StillReaderEscape => {
                 if !self.apply_still_reader_escape(ctx, fs_idx) {
@@ -36736,7 +36840,7 @@ impl App {
                     || self.auto_open_for_current_container()
             }
         };
-        self.handle_fs_navigation(
+        close_results.merge(self.handle_fs_navigation(
             ctx,
             !container,
             container,
@@ -36746,7 +36850,7 @@ impl App {
             FsPageNav::None,
             None,
             fs_idx,
-        );
+        ));
         true
     }
 
@@ -36882,6 +36986,12 @@ impl App {
             crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
             key_action.navigation_already_accepted(),
         );
+        #[cfg(windows)]
+        {
+            key_action.detached_close_owner = result
+                .detached_close_owner()
+                .or(key_action.detached_close_owner);
+        }
         if let crate::app::operation_script_runtime::ScriptRunResult::Fullscreen {
             action, ..
         } = result
@@ -37044,6 +37154,12 @@ impl App {
             self.fs_frame_navigation_accepted(action, frame, continuation_committed),
         );
         frame.notices.extend(feedback);
+        #[cfg(windows)]
+        {
+            action.detached_close_owner = result
+                .detached_close_owner()
+                .or(action.detached_close_owner);
+        }
         if let crate::app::operation_script_runtime::ScriptRunResult::Fullscreen {
             action: script_action,
             ..
@@ -37059,8 +37175,8 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
         key_action: FsKeyAction,
-    ) {
-        self.finish_fullscreen_key_action_with_operation(ctx, fs_idx, key_action, None);
+    ) -> crate::app::ViewerCloseResults {
+        self.finish_fullscreen_key_action_with_operation(ctx, fs_idx, key_action, None)
     }
 
     fn finish_fullscreen_key_action_with_operation(
@@ -37069,11 +37185,16 @@ impl App {
         fs_idx: usize,
         key_action: FsKeyAction,
         navigation_operation: Option<ViewerOperationId>,
-    ) {
+    ) -> crate::app::ViewerCloseResults {
+        let mut close_results = crate::app::ViewerCloseResults::default();
+        #[cfg(windows)]
+        close_results
+            .detached
+            .extend(key_action.detached_close_owner);
         let fs_idx = match key_action.page_transition {
             FsKeyPageTransition::Unchanged => fs_idx,
             FsKeyPageTransition::Rebased { idx } => idx,
-            FsKeyPageTransition::Closed => return,
+            FsKeyPageTransition::Closed => return close_results,
         };
 
         if !key_action.page_nav.is_none() {
@@ -37101,7 +37222,7 @@ impl App {
             self.bump_input_seq("fs_root_close_key", None);
         }
 
-        self.handle_fs_navigation_with_book_operation(
+        close_results.merge(self.handle_fs_navigation_with_book_operation(
             ctx,
             key_action.close,
             key_action.close_to_page_list,
@@ -37112,7 +37233,8 @@ impl App {
             key_action.jump_to,
             fs_idx,
             navigation_operation,
-        );
+        ));
+        close_results
     }
 
     fn apply_fullscreen_ai_model_selection(
@@ -37995,6 +38117,19 @@ impl App {
         ctx: &egui::Context,
         embedded: bool,
     ) -> PageTurnFrameEntry {
+        self.begin_page_turn_viewer_frame_owned(
+            ctx,
+            embedded,
+            &mut crate::app::ViewerCloseResults::default(),
+        )
+    }
+
+    fn begin_page_turn_viewer_frame_owned(
+        &mut self,
+        ctx: &egui::Context,
+        embedded: bool,
+        close_results: &mut crate::app::ViewerCloseResults,
+    ) -> PageTurnFrameEntry {
         self.observe_live_paged_for_final_prepare();
         if !self.page_turn_barrier_active() {
             self.page_turn_pre_draw(ctx);
@@ -38008,7 +38143,7 @@ impl App {
             return PageTurnFrameEntry::ExitViewer;
         };
         if !embedded && ctx.input(|i| i.viewport().close_requested()) {
-            self.handle_fs_navigation(
+            close_results.merge(self.handle_fs_navigation(
                 ctx,
                 true,
                 false,
@@ -38018,7 +38153,7 @@ impl App {
                 FsPageNav::None,
                 None,
                 fs_idx,
-            );
+            ));
             return PageTurnFrameEntry::ExitViewer;
         }
         let owned_elsewhere = self.any_modal_dialog_open_for_fullscreen_keys()
@@ -38056,7 +38191,7 @@ impl App {
             };
         }
         if close_clicked {
-            self.handle_fs_navigation(
+            close_results.merge(self.handle_fs_navigation(
                 ctx,
                 true,
                 false,
@@ -38066,13 +38201,13 @@ impl App {
                 FsPageNav::None,
                 None,
                 fs_idx,
-            );
+            ));
             return PageTurnFrameEntry::ExitViewer;
         }
         if let Some(key) =
             self.resolve_page_turn_exit_key(ctx, fs_idx, FsExitBindingShare::default())
         {
-            if self.apply_page_turn_exit_key(ctx, fs_idx, key) {
+            if self.apply_page_turn_exit_key_owned(ctx, fs_idx, key, close_results) {
                 return PageTurnFrameEntry::ExitViewer;
             }
             return PageTurnFrameEntry::Continue {
@@ -38691,6 +38826,8 @@ impl App {
                 && ctx.memory(|memory| memory.focused().is_some()),
         );
         let mut action = FsKeyAction {
+            #[cfg(windows)]
+            detached_close_owner: None,
             script_slot: None,
             page_transition: FsKeyPageTransition::Unchanged,
             close: false,
@@ -38702,6 +38839,18 @@ impl App {
             jump_to: None,
             music_ctrl_wheel_gate_reached: false,
         };
+
+        // Native and gamepad admission use this same terminal owner. A ring or
+        // pointer close accepted before this key pass must finish before this
+        // context can consume another key, even while its item index remains.
+        #[cfg(windows)]
+        if self
+            .video_presentation_transition
+            .has_pending_terminal_close()
+        {
+            action.page_transition = FsKeyPageTransition::Closed;
+            return action;
+        }
 
         // Current focus is not allowed to invalidate an already-routed edge.
         // Without either focus or a same-viewport KeyEdge there is no discrete
@@ -39253,7 +39402,10 @@ impl App {
             } else {
                 None
             };
-            self.handle_video_input(ctx, fs_idx, video_path.as_deref());
+            action = self.handle_video_input(ctx, fs_idx, video_path.as_deref());
+            if action.navigation_already_accepted() {
+                return action;
+            }
         }
 
         // Audio and video in music view use the media file itself, never a displayed frame.
@@ -45121,15 +45273,24 @@ impl App {
         {
             self.handle_middle_drag_zoom(ctx, default_image_rect, overflow_pointer_input.clone());
         }
-        let middle_script_slot = middle_short_click
-            .then(|| self.dispatch_viewer_middle_short_click(ctx))
-            .flatten()
-            .map(|slot| FsScriptRequest {
-                slot,
-                entry: FsScriptEntry::Pointer,
-                identity: self.fs_script_display_identity(),
-                duplicate_slots: Vec::new(),
-            });
+        let (middle_slot, middle_closes) = if middle_short_click {
+            self.dispatch_viewer_middle_short_click(ctx)
+        } else {
+            (None, crate::app::ViewerCloseResults::default())
+        };
+        if !middle_closes.is_empty() {
+            return FsWheelFrameResult {
+                close_results: middle_closes,
+                viewer_replaced: true,
+                ..Default::default()
+            };
+        }
+        let middle_script_slot = middle_slot.map(|slot| FsScriptRequest {
+            slot,
+            entry: FsScriptEntry::Pointer,
+            identity: self.fs_script_display_identity(),
+            duplicate_slots: Vec::new(),
+        });
         if self.page_overview.session().is_some() {
             return FsWheelFrameResult {
                 script_slot: middle_script_slot,
@@ -45457,6 +45618,7 @@ impl App {
         };
         if merge_at_frame_tail && mixed_navigation {
             FsWheelFrameResult {
+                close_results: crate::app::ViewerCloseResults::default(),
                 script_slot: middle_script_slot,
                 script_feedback: Vec::new(),
                 viewer_replaced: false,
@@ -46166,6 +46328,7 @@ impl App {
         let mut script_slot = None;
         let mut script_feedback = Vec::new();
         let mut viewer_replaced = false;
+        let mut close_results = crate::app::ViewerCloseResults::default();
         match self.apply_fs_secondary_input(ctx, secondary_action, side_panel_click_chrome) {
             FsSecondaryInputOutcome::Continue => {}
             FsSecondaryInputOutcome::CloseRequested => close = true,
@@ -46179,6 +46342,12 @@ impl App {
                     )));
                 }
             }
+            FsSecondaryInputOutcome::CompletedClose(results) => {
+                close_results.merge(results);
+                viewer_replaced = true;
+                page_nav = FsPageNavRequest::default();
+                *navigation_operation = None;
+            }
             FsSecondaryInputOutcome::ViewerReplaced => {
                 viewer_replaced = true;
                 // A live return can retain this page until main consumes it.
@@ -46191,6 +46360,7 @@ impl App {
 
         if self.page_overview.session().is_some() {
             return FsWheelFrameResult {
+                close_results,
                 script_slot,
                 script_feedback,
                 viewer_replaced: true,
@@ -46198,6 +46368,7 @@ impl App {
             };
         }
         FsWheelFrameResult {
+            close_results,
             script_slot,
             script_feedback,
             viewer_replaced,
@@ -47174,10 +47345,13 @@ impl App {
                 if let Some(command) = recognition.command {
                     let destination = self.page_turn_destination();
                     let items = self.items_generation;
-                    let (nav, script_slot) =
+                    let (result, script_slot) =
                         self.execute_right_drag_command_for_fullscreen_render(ctx, command);
-                    if let Some(nav) = nav {
+                    if let Some(nav) = result.navigation {
                         self.mouse_ring_nav = Some(Box::new(nav));
+                    }
+                    if !result.close_results.is_empty() {
+                        return FsSecondaryInputOutcome::CompletedClose(result.close_results);
                     }
                     if let Some(slot) = script_slot {
                         return FsSecondaryInputOutcome::ScriptSlot(FsScriptRequest {
@@ -49140,7 +49314,7 @@ impl App {
         page_nav: impl Into<FsPageNavRequest>,
         jump_to: Option<usize>,
         fs_idx: usize,
-    ) {
+    ) -> crate::app::ViewerCloseResults {
         #[cfg(windows)]
         let operation = self.gamepad_operation_for_navigation(ctx);
         #[cfg(not(windows))]
@@ -49156,7 +49330,7 @@ impl App {
             jump_to,
             fs_idx,
             operation,
-        );
+        )
     }
 
     pub(crate) fn handle_fs_navigation_with_operation(
@@ -49171,7 +49345,7 @@ impl App {
         jump_to: Option<usize>,
         fs_idx: usize,
         operation: Option<ViewerOperationId>,
-    ) {
+    ) -> crate::app::ViewerCloseResults {
         self.handle_fs_navigation_with_list_order_operation(
             ctx,
             close_fs,
@@ -49184,7 +49358,7 @@ impl App {
             fs_idx,
             None,
             operation,
-        );
+        )
     }
 
     pub(crate) fn handle_fs_navigation_with_list_order_operation(
@@ -49200,7 +49374,7 @@ impl App {
         fs_idx: usize,
         list_order_nav: Option<bool>,
         operation: Option<ViewerOperationId>,
-    ) {
+    ) -> crate::app::ViewerCloseResults {
         let position: crate::app::BookOpenPosition = self.settings.book_nav_resume.resumes().into();
         let book_nav = list_order_nav
             .map(|forward| FsBookNavigationRequest::ListOrder {
@@ -49221,7 +49395,7 @@ impl App {
             jump_to,
             fs_idx,
             operation,
-        );
+        )
     }
 
     pub(crate) fn handle_fs_navigation_with_book_operation(
@@ -49236,7 +49410,7 @@ impl App {
         jump_to: Option<usize>,
         fs_idx: usize,
         operation: Option<ViewerOperationId>,
-    ) {
+    ) -> crate::app::ViewerCloseResults {
         let mut fs_render_perf = None;
         self.handle_fs_navigation_with_render_perf(
             ctx,
@@ -49251,7 +49425,7 @@ impl App {
             operation,
             SlideshowTimerPass::InputOnly,
             &mut fs_render_perf,
-        );
+        )
     }
 
     fn handle_fs_navigation_with_render_perf(
@@ -49268,7 +49442,8 @@ impl App {
         operation: Option<ViewerOperationId>,
         slideshow_timer_pass: SlideshowTimerPass,
         fs_render_perf: &mut Option<FsRenderPerfRecorder>,
-    ) {
+    ) -> crate::app::ViewerCloseResults {
+        let mut close_results = crate::app::ViewerCloseResults::default();
         let FsPageNavRequest {
             nav: page_nav,
             landing,
@@ -49282,7 +49457,7 @@ impl App {
                 || (explicit_last && self.fullscreen_context_navigation_in_progress())
             {
                 self.note_fullscreen_nav_request_dropped();
-                return;
+                return close_results;
             }
         }
         // New page input belongs to the moving book. Barrier continuations land
@@ -49300,7 +49475,7 @@ impl App {
         {
             self.note_fullscreen_nav_request_dropped();
             crate::logger::log("[NAV] page input dropped during folder navigation");
-            return;
+            return close_results;
         }
         // Own manual navigation and slideshow timers at their common boundary.
         // Accepted OS close reaches teardown; the independent modal owner is
@@ -49311,10 +49486,10 @@ impl App {
             || self.mangajanai_independent_modal_owner() == Some(self.edit_request_owner_context()))
             && !close_fs
         {
-            return;
+            return close_results;
         }
         if self.viewer_mutation_modal_active() {
-            return;
+            return close_results;
         }
         // Covers root forwarded keys and this viewport's own key handler after
         // their settings/edit mutations, as well as mouse/gamepad navigation.
@@ -49396,7 +49571,7 @@ impl App {
             if let Some((target, slice, contract)) = resolved
                 && self.page_turn_defer_navigation(ctx, target, slice, contract, operation)
             {
-                return;
+                return close_results;
             }
         }
         let mut fs_navigation_perf = fs_render_perf
@@ -49426,10 +49601,12 @@ impl App {
                 );
             }
             let detached = self.viewer_session_is_detached();
-            let outcome = self.handle_fullscreen_close_request();
+            let result = self.handle_fullscreen_close_request_owned();
+            #[cfg(windows)]
+            close_results.detached.extend(result.detached_close_owner);
             self.route_fullscreen_close_entry_focus(
                 ctx,
-                outcome,
+                result.outcome,
                 !detached && !presentation_was_transitioning,
                 "ui_fullscreen::close_request_focus",
             );
@@ -49486,7 +49663,7 @@ impl App {
                 || self.native_video_fast_swap_pending.is_some())
         {
             finish_fs_navigation_perf(&mut fs_navigation_perf, fs_render_perf);
-            return;
+            return close_results;
         }
         // Ctrl+↑↓ はフルスクリーンを保ったまま現在コンテキストの前後へ飛び、
         // 移動先の先頭 image-like を開く。self.selected も合わせて更新するので、
@@ -49611,7 +49788,7 @@ impl App {
                     page_nav_perf_t0,
                 );
                 finish_fs_navigation_perf(&mut fs_navigation_perf, fs_render_perf);
-                return;
+                return close_results;
             }
             // close (Esc) / close_to_page_list (BS) は終端アクション。閉じた後に同フレームの
             // wheel 由来のページ移動等で別項目を開き直さないようガードする。
@@ -50084,7 +50261,7 @@ impl App {
                         slideshow_perf_t0,
                     );
                     finish_fs_navigation_perf(&mut fs_navigation_perf, fs_render_perf);
-                    return;
+                    return close_results;
                 }
                 if now >= self.slideshow_next_at {
                     if let Some(cur) = self.fullscreen_idx {
@@ -50111,6 +50288,7 @@ impl App {
             slideshow_perf_t0,
         );
         finish_fs_navigation_perf(&mut fs_navigation_perf, fs_render_perf);
+        close_results
     }
 
     /// フルスクリーンの再描画リクエストを管理する。
@@ -65199,18 +65377,19 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
         video_path: Option<&std::path::Path>,
-    ) {
+    ) -> FsKeyAction {
+        let mut key_action = FsKeyAction::default();
         // IME 変換中はショートカットを発火させない
         if self.ime_input_active(ctx) {
-            return;
+            return key_action;
         }
 
         if self.consume_saved_position_clear_shortcuts(ctx, crate::app::ActionSurface::Viewer) {
-            return;
+            return key_action;
         }
 
         if self.consume_cvd_sim_shortcuts(ctx) {
-            return;
+            return key_action;
         }
 
         if self
@@ -65218,7 +65397,7 @@ impl App {
             .consume_action_no_repeat(ctx, KeyAction::ToggleAlwaysOnTop)
         {
             self.toggle_always_on_top(ctx, crate::app::ActionSurface::Viewer);
-            return;
+            return key_action;
         }
 
         if self
@@ -65226,7 +65405,7 @@ impl App {
             .consume_action_no_repeat(ctx, KeyAction::ToggleDetachedViewerMode)
         {
             self.toggle_detached_viewer_mode();
-            return;
+            return key_action;
         }
 
         #[cfg(windows)]
@@ -65239,7 +65418,7 @@ impl App {
                 .consume_action_no_repeat(ctx, KeyAction::VideoToggleAudioMode)
         {
             self.toggle_video_audio_mode(ctx, fs_idx, crate::app::VideoAudioEnterSource::EguiKey);
-            return;
+            return key_action;
         }
 
         #[cfg(windows)]
@@ -65254,7 +65433,7 @@ impl App {
             if let Some(label) = self.cycle_video_audio_track(fs_idx) {
                 self.show_native_video_overlay_toast(label, false);
             }
-            return;
+            return key_action;
         }
 
         #[cfg(windows)]
@@ -65279,7 +65458,7 @@ impl App {
                     slot_idx,
                     crate::app::VideoAdjustSlotInputSource::EguiKey,
                 );
-                return;
+                return key_action;
             }
         }
 
@@ -65295,13 +65474,13 @@ impl App {
                 .into_iter()
                 .find(|action| self.keymap.consume_action_no_repeat(ctx, *action))
         {
-            self.execute_egui_media_key_action(
+            key_action = self.execute_egui_media_key_action(
                 ctx,
                 fs_idx,
                 action,
                 VideoKeyActionSurface::EguiVideo,
             );
-            return;
+            return key_action;
         }
 
         // F11: ウィンドウ / 全画面 切り替え (HUD トグルボタンと同じ動作)。
@@ -65324,7 +65503,7 @@ impl App {
                 if !self.normalize_scan_is_modal_for_current_player(fs_idx) {
                     self.toggle_video_window_mode_for_input(ctx);
                 }
-                return;
+                return key_action;
             }
         }
 
@@ -65341,7 +65520,7 @@ impl App {
                 .consume_action_no_repeat(ctx, KeyAction::FsPanorama)
         {
             self.toggle_native_video_display_mode_for_input(ctx, fs_idx);
-            return;
+            return key_action;
         }
 
         // 動画モードのキー処理: 動画 HUD 2 段化リデザイン (Phase 1) で Space を再生/停止
@@ -65551,65 +65730,70 @@ impl App {
 
         if close_video {
             #[cfg(windows)]
-            self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
-                KeyAction::VideoCloseFullscreen,
-                VideoKeyActionSurface::EguiVideo,
-            );
+            {
+                key_action = self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoCloseFullscreen,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+            }
             #[cfg(not(windows))]
             {
                 self.close_fullscreen_to_page_list();
+                key_action.page_transition = FsKeyPageTransition::Closed;
             }
-            return;
+            return key_action;
         }
         if shift_enter {
             if let Some(p) = video_path {
                 open_external_player(p);
             }
-            return;
+            return key_action;
         }
         #[cfg(windows)]
         if play_pause && self.video_tile_mode_active {
-            self.execute_egui_media_key_action(
+            key_action = self.execute_egui_media_key_action(
                 ctx,
                 fs_idx,
                 KeyAction::VideoPlayPause,
                 VideoKeyActionSurface::EguiVideo,
             );
-            return;
+            return key_action;
         }
         #[cfg(windows)]
         if let Some(ctrl) = tile_left_ctrl.or(tile_right_ctrl) {
             self.handle_video_tile_cursor_key(ctx, fs_idx, ctrl, tile_left);
-            return;
+            return key_action;
         }
         #[cfg(not(windows))]
         let _ = (tile_left_ctrl, tile_right_ctrl, tile_left);
         if save_frame_key {
             #[cfg(windows)]
-            self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
-                KeyAction::VideoCapture,
-                VideoKeyActionSurface::EguiVideo,
-            );
+            {
+                key_action = self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoCapture,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+            }
             #[cfg(not(windows))]
             {
                 self.save_video_frame_to_file(ctx, fs_idx);
             }
-            return;
+            return key_action;
         }
         if add_book_key {
             self.add_current_video_frame_to_active_book(ctx, fs_idx);
-            return;
+            return key_action;
         }
         if add_collection_key {
             self.add_media_shortcut_to_collection_target(fs_idx);
-            return;
+            return key_action;
         }
         if compare_x || compare_alt_c || compare_shift_c || compare_c {
-            return;
+            return key_action;
         }
         #[cfg(windows)]
         if anime4k_remeasure_key {
@@ -65640,7 +65824,7 @@ impl App {
         // 先に現在の音量だけ取り出す (player borrow を短く保つ)
         let _cur_volume = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => player.volume(),
-            _ => return,
+            _ => return key_action,
         };
         // Phase 7.H: 音量は Shift+↑↓ 限定 (= dB fader key step)。プレーン ↑↓ はファイル移動。
         #[cfg(not(windows))]
@@ -65675,7 +65859,7 @@ impl App {
         let mut seek_outcome: Option<crate::video::RelativeSeekOutcome> = None;
         #[cfg(windows)]
         if play_pause {
-            self.execute_egui_media_key_action(
+            key_action = self.execute_egui_media_key_action(
                 ctx,
                 fs_idx,
                 KeyAction::VideoPlayPause,
@@ -65705,12 +65889,15 @@ impl App {
             (ctrl_right, KeyAction::VideoSeekForwardLarge),
         ] {
             if pressed {
-                let (_, outcome) = self.execute_video_key_action_with_seek_outcome(
+                let (result, outcome) = self.execute_video_key_action_with_seek_outcome(
                     ctx,
                     fs_idx,
                     action,
                     VideoKeyActionSurface::EguiVideo,
                 );
+                if let VideoKeyActionResult::Accepted(action) = result {
+                    key_action = action;
+                }
                 seek_outcome = outcome;
             }
         }
@@ -65764,7 +65951,7 @@ impl App {
         }
         #[cfg(windows)]
         if shift_up || shift_down {
-            let _ = self.execute_video_key_action_with_seek_outcome(
+            let (result, _) = self.execute_video_key_action_with_seek_outcome(
                 ctx,
                 fs_idx,
                 if shift_up {
@@ -65774,6 +65961,9 @@ impl App {
                 },
                 VideoKeyActionSurface::EguiVideo,
             );
+            if let VideoKeyActionResult::Accepted(action) = result {
+                key_action = action;
+            }
         }
         // 先頭 / 末尾に達してシークが発行されなかった場合は境界トーストで通知する
         // (player 借用が終わってから self を触る)。
@@ -65801,12 +65991,14 @@ impl App {
         }
         if mute_key {
             #[cfg(windows)]
-            self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
-                KeyAction::VideoMute,
-                VideoKeyActionSurface::EguiVideo,
-            );
+            {
+                key_action = self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoMute,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+            }
             #[cfg(not(windows))]
             {
                 self.toggle_video_session_mute_for_fs_idx(fs_idx);
@@ -65818,12 +66010,14 @@ impl App {
             // mimageviewer の動画機能自体が Windows 限定 (`pub mod video;` が cfg(windows))
             // なので非 Windows では何もしない。
             #[cfg(windows)]
-            self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
-                KeyAction::VideoLoop,
-                VideoKeyActionSurface::EguiVideo,
-            );
+            {
+                key_action = self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoLoop,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+            }
             #[cfg(not(windows))]
             let _ = (ctx, fs_idx);
         }
@@ -65841,7 +66035,7 @@ impl App {
         #[cfg(windows)]
         if let Some(action) = seek_strip_action {
             if action == KeyAction::VideoSeekStripToggle {
-                self.execute_egui_media_key_action(
+                key_action = self.execute_egui_media_key_action(
                     ctx,
                     fs_idx,
                     action,
@@ -65876,7 +66070,7 @@ impl App {
         }
         #[cfg(windows)]
         if rewind_key {
-            self.execute_egui_media_key_action(
+            key_action = self.execute_egui_media_key_action(
                 ctx,
                 fs_idx,
                 KeyAction::VideoSeekStart,
@@ -66009,7 +66203,7 @@ impl App {
             };
             if let Some((path, pts)) = snapshot {
                 let Some(db) = self.user_video_bookmark_db() else {
-                    return;
+                    return key_action;
                 };
                 if let Err(e) = db.add(&path, pts, None, &[]) {
                     crate::logger::log(format!("video bookmark add failed: {e}"));
@@ -66025,6 +66219,7 @@ impl App {
                 }
             }
         }
+        key_action
     }
 
     /// 動画再生のエラー インジケータを描画する。
@@ -111385,5 +111580,195 @@ mod ai_colorize_stage_i_paint_tests {
         assert_eq!(fs_paint_payload_path(&presentation), "presentation");
         assert_eq!(presentation.paint_texture_id(), direct.paint_texture_id());
         assert_eq!(direct.source_texture_id(), texture.id());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod section1463_pointer_close_tests {
+    use super::*;
+    use crate::app::external_open::MainReturn;
+    use crate::app::{ViewerCloseCause, ViewerOpenAdoption, ViewerOpenIntent, ViewerOpenRequest};
+    use crate::ring_shortcut::{
+        RightDragCommand, RightDragContext, RightDragRecognition, RingActionId, RingDirection,
+        RingShortcutContext,
+    };
+
+    fn fixture(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
+        let mut app = page_turn_submission_tests::ready_app(ctx, SpreadMode::Single);
+        app.settings.page_turn_animation_enabled = false;
+        app.page_identity_index = Arc::new(
+            crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
+                &app.items,
+                None,
+                app.settings.file_type_visibility.clone(),
+            ),
+        );
+        app.settings.detached_viewer_enabled = false;
+        app.settings.detached_viewer_open_images_in_window = false;
+        let request = ViewerOpenRequest::new(ViewerOpenIntent::ExternalView {
+            placement: None,
+            main_return: MainReturn::Minimize,
+        });
+        // Use the existing production entry to create the external runtime and
+        // session. The ready page remains in the same reader during this reopen.
+        assert_eq!(
+            app.reopen_fullscreen_after_folder_nav_load_with_adoption(
+                ctx,
+                false,
+                false,
+                crate::app::HistoryTrigger::UserChosen,
+                ViewerOpenAdoption::requested(request).context_continuation(),
+            ),
+            "done"
+        );
+        assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
+        assert!(app.detached_viewer_window_id().is_some());
+        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app
+    }
+
+    #[test]
+    fn section1463_middle_and_recognized_right_drag_keep_owner_in_ordinary_and_overview_results() {
+        for overview in [false, true] {
+            for middle in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = fixture(&ctx);
+                let window = app.detached_viewer_window_id().unwrap();
+                if overview {
+                    assert!(app.open_page_overview(
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0)),
+                        Default::default(),
+                    ));
+                }
+                let owner = app
+                    .capture_detached_close_owner(
+                        App::detached_session_lease(window),
+                        ViewerCloseCause::User,
+                    )
+                    .unwrap();
+                let secondary_outcome = if middle {
+                    app.settings.ring_shortcuts.mouse_buttons_image.middle =
+                        RingActionId::CloseFullscreen;
+                    let (slot, results) = app.dispatch_viewer_middle_short_click(&ctx);
+                    assert!(slot.is_none());
+                    if results.is_empty() {
+                        FsSecondaryInputOutcome::Continue
+                    } else {
+                        FsSecondaryInputOutcome::CompletedClose(results)
+                    }
+                } else {
+                    let action = FsSecondaryAction::Recognized {
+                        context: RightDragContext::ImageFullscreen,
+                        pos: egui::pos2(200.0, 180.0),
+                        egui_click: false,
+                        recognition: RightDragRecognition::command(
+                            RightDragCommand::RingShortcut {
+                                context: RingShortcutContext::ImageFullscreen,
+                                action: RingActionId::CloseFullscreen,
+                                direction: RingDirection::Right,
+                                source: "section1463_pointer_close",
+                            },
+                        ),
+                    };
+                    app.apply_fs_secondary_input(
+                        &ctx,
+                        action,
+                        FullscreenSidePanelClickChrome::default(),
+                    )
+                };
+                let results = if overview {
+                    // Overview's existing action set excludes saved image close
+                    // shortcuts. Its own window-close button is a close-only action.
+                    assert!(matches!(
+                        secondary_outcome,
+                        FsSecondaryInputOutcome::Continue
+                    ));
+                    assert!(app.page_overview.session().is_some());
+                    assert!(app.fullscreen_idx.is_some());
+                    assert!(app.detached_window_state(window).is_some());
+                    let surface =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+                    let pos = App::page_overview_window_close_rect(surface).center();
+                    let mut close_requested = false;
+                    for pressed in [true, false] {
+                        ctx.run_pass(
+                            egui::RawInput {
+                                screen_rect: Some(surface),
+                                events: vec![
+                                    egui::Event::PointerMoved(pos),
+                                    egui::Event::PointerButton {
+                                        pos,
+                                        button: egui::PointerButton::Primary,
+                                        pressed,
+                                        modifiers: egui::Modifiers::NONE,
+                                    },
+                                ],
+                                ..Default::default()
+                            },
+                            |ctx| {
+                                ctx.root_ui(|root_ui| {
+                                    egui::CentralPanel::default().show(root_ui, |ui| {
+                                        close_requested =
+                                            App::draw_page_overview_window_close(ui, surface);
+                                    });
+                                });
+                            },
+                        )
+                        .drop_without_applying_deltas();
+                        assert_eq!(close_requested, !pressed);
+                    }
+                    // The overview renderer passes this button result to the same
+                    // outer navigation footer as the ordinary viewer.
+                    let idx = app.fullscreen_idx.unwrap();
+                    app.handle_fs_navigation(
+                        &ctx,
+                        close_requested,
+                        false,
+                        None,
+                        None,
+                        None,
+                        FsPageNav::None,
+                        None,
+                        idx,
+                    )
+                } else {
+                    let FsSecondaryInputOutcome::CompletedClose(results) = secondary_outcome else {
+                        panic!("recognized close did not return its owner");
+                    };
+                    results
+                };
+                let mut pass = FullscreenViewerPassOutcome::default();
+                pass.record_closes(results);
+                assert_eq!(pass.detached_close_owner, Some(owner));
+                assert!(app.fullscreen_idx.is_none());
+                assert!(app.detached_window_state(window).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_root_fallback_defers_detached_escape_to_its_viewer_owner() {
+        let _input = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        let window = app.detached_viewer_window_id().unwrap();
+        let output = ctx.run_pass(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                assert!(!app.handle_fullscreen_root_key_input(ctx));
+                assert!(app.fullscreen_idx.is_some());
+                assert!(app.detached_window_state(window).is_some());
+            },
+        );
+        output.drop_without_applying_deltas();
     }
 }

@@ -1297,15 +1297,17 @@ fn resume_refusal_composed_fallback_saves_canonical_first_page_position() {
         .status
         .unwrap();
     adopt(&mut env, &service, &scope);
-    let outcome = env.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
-        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
-        history_trigger: HistoryTrigger::UserChosen,
-        resume_slideshow: false,
-        target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-        position: (true).into(),
-        from_explicit_open: true,
-        preserve_after_password_prompt: true,
-    });
+    let outcome = env
+        .open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+            history_trigger: HistoryTrigger::UserChosen,
+            resume_slideshow: false,
+            target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
+            position: (true).into(),
+            from_explicit_open: true,
+            preserve_after_password_prompt: true,
+        })
+        .0;
     assert!(matches!(
         outcome,
         DeferredFsOpenOutcome::Opened | DeferredFsOpenOutcome::WaitingComposition
@@ -1378,15 +1380,17 @@ fn g3_initial_deferred_entry_waits_for_projection_then_opens_first_visible_real(
             .unwrap();
         env.fullscreen_idx = None;
         env.selected = None;
-        let outcome = env.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
-            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
-            history_trigger: HistoryTrigger::UserChosen,
-            resume_slideshow: false,
-            target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-            position: (false).into(),
-            from_explicit_open: true,
-            preserve_after_password_prompt: true,
-        });
+        let outcome = env
+            .open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+                history_trigger: HistoryTrigger::UserChosen,
+                resume_slideshow: false,
+                target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
+                position: (false).into(),
+                from_explicit_open: true,
+                preserve_after_password_prompt: true,
+            })
+            .0;
         assert_eq!(outcome, DeferredFsOpenOutcome::WaitingComposition);
         assert!(env.fs_nav_after_pdf_enumerate.is_none());
         assert!(env.book_deferred_open_wait_active());
@@ -1474,15 +1478,17 @@ fn g3_source_terminal_reopen_survives_automatic_projection() {
     let (service, owner) = runtime(&mut env, &data);
     env.fullscreen_idx = None;
     env.selected = None;
-    let outcome = env.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
-        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
-        history_trigger: HistoryTrigger::UserChosen,
-        resume_slideshow: false,
-        target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-        position: (false).into(),
-        from_explicit_open: true,
-        preserve_after_password_prompt: true,
-    });
+    let outcome = env
+        .open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+            history_trigger: HistoryTrigger::UserChosen,
+            resume_slideshow: false,
+            target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
+            position: (false).into(),
+            from_explicit_open: true,
+            preserve_after_password_prompt: true,
+        })
+        .0;
     assert_eq!(outcome, DeferredFsOpenOutcome::WaitingComposition);
     assert!(env.book_deferred_open_wait_active());
     assert!(matches!(
@@ -1512,15 +1518,17 @@ fn g3_source_terminal_reopen_opens_immediately_after_automatic_startup() {
     barrier(&service, &scope);
     env.fullscreen_idx = None;
     env.selected = None;
-    let outcome = env.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
-        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
-        history_trigger: HistoryTrigger::UserChosen,
-        resume_slideshow: false,
-        target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
-        position: (false).into(),
-        from_explicit_open: true,
-        preserve_after_password_prompt: true,
-    });
+    let outcome = env
+        .open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+            history_trigger: HistoryTrigger::UserChosen,
+            resume_slideshow: false,
+            target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
+            position: (false).into(),
+            from_explicit_open: true,
+            preserve_after_password_prompt: true,
+        })
+        .0;
     assert_eq!(outcome, DeferredFsOpenOutcome::Opened);
     assert!(matches!(
         env.book_composition,
@@ -1707,7 +1715,9 @@ fn g3_source_terminal_required_hidden_or_missing_target_never_uses_another_page(
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         };
-        let outcome = env.open_deferred_fullscreen_after_enumerate(deferred.clone());
+        let outcome = env
+            .open_deferred_fullscreen_after_enumerate(deferred.clone())
+            .0;
         assert_eq!(outcome, DeferredFsOpenOutcome::WaitingComposition);
         adopt(&mut env, &service, &scope);
         barrier(&service, &scope);
@@ -1726,7 +1736,7 @@ fn g3_source_terminal_required_hidden_or_missing_target_never_uses_another_page(
             "projection remaps the cursor and range anchor into the same generation",
         );
         assert_eq!(
-            env.open_deferred_fullscreen_after_enumerate(deferred),
+            env.open_deferred_fullscreen_after_enumerate(deferred).0,
             if requested_page == 0 {
                 DeferredFsOpenOutcome::RequiredTargetHidden
             } else {

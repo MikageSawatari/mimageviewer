@@ -30,6 +30,46 @@ fn activation_state(hidden: bool, iconic: bool) -> ActivationState {
     }
 }
 
+pub(crate) fn main_window_is_minimized(hwnd_raw: isize) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::IsIconic(windows::Win32::Foundation::HWND(
+            hwnd_raw as *mut _,
+        ))
+        .as_bool()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+        false
+    }
+}
+
+/// SW_MINIMIZE activates another window. This operation deliberately does not.
+pub(crate) fn minimize_main_without_activation(hwnd_raw: isize, reason: &'static str) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{IsIconic, SW_SHOWMINNOACTIVE},
+        };
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let _ = crate::presentation_observer::show_window(
+            hwnd,
+            SW_SHOWMINNOACTIVE,
+            crate::presentation_observer::WindowRole::Main,
+            reason,
+        );
+        if !IsIconic(hwnd).as_bool() {
+            crate::logger::log(format!("{reason}: SW_SHOWMINNOACTIVE failed"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd_raw, reason);
+    }
+}
+
 /// Restores only the main native window. The caller publishes its UI event and App
 /// retains `sync_after_restore`; this helper never switches viewer contexts.
 pub(crate) fn activate_main_window(

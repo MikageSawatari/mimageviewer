@@ -1,4 +1,6 @@
-//! Browser open transport only. No settings, image decoding, or GUI dependencies.
+//! External viewer transport, shared by browser integration and general --view opens.
+//! The crate and pipe names retain their browser identity for existing callers.
+//! No settings, image decoding, or GUI dependencies.
 //! An acknowledgement means channel delivery, never application admission/display.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -10,7 +12,8 @@ use std::{
 pub const PIPE_NAME: &str = r"\\.\pipe\mImageViewerBrowserView_v1";
 pub const PORTABLE_PIPE_NAME: &str = r"\\.\pipe\mImageViewerBrowserView_portable_v1";
 pub const CLI_FLAG: &str = "--browser-view";
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const VIEW_CLI_FLAG: &str = "--view";
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const APPLICATION_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_FRAME_BYTES: usize = 128 * 1024;
 pub const RESTART_MESSAGE: &str = "mIV を再起動してください";
@@ -81,11 +84,11 @@ impl Placement {
 pub struct Request {
     pub protocol_version: u32,
     pub application_version: String,
-    pub placement: Placement,
+    pub placement: Option<Placement>,
     pub path: PathBuf,
 }
 impl Request {
-    pub fn new(placement: Placement, path: PathBuf) -> Self {
+    pub fn new(placement: Option<Placement>, path: PathBuf) -> Self {
         Self {
             protocol_version: PROTOCOL_VERSION,
             application_version: APPLICATION_VERSION.into(),
@@ -94,7 +97,9 @@ impl Request {
         }
     }
     pub fn validate(&self) -> io::Result<()> {
-        self.placement.validate()?;
+        if let Some(placement) = self.placement {
+            placement.validate()?;
+        }
         let path = self
             .path
             .to_str()
@@ -110,12 +115,13 @@ impl Request {
     }
 }
 
-// Share option-value knowledge when finding the browser switch. A switch-looking value
+// Share option-value knowledge when finding either viewer switch. A switch-looking value
 // and a literal path after -- must never accidentally activate this lane.
 pub fn option_takes_value(flag: &str) -> bool {
     matches!(
         flag,
         "--browser-view"
+            | "--view"
             | "--data-dir"
             | "--gpu-backend"
             | "--gpu-test-fail-device"
@@ -136,6 +142,7 @@ pub fn option_takes_value(flag: &str) -> bool {
             | "--miv-sound-migration-checkpoints"
             | "--miv-sound-migration-original-browser"
             | "--miv-sound-migration-close-file"
+            | "--whatsnew-from"
     )
 }
 /// Arguments exclude argv[0]. All preceding ordinary options remain the caller's concern.
@@ -158,7 +165,32 @@ pub fn parse_cli(args: &[OsString]) -> io::Result<Option<Request>> {
                 return Err(invalid("empty browser path"));
             }
             let path = std::path::absolute(PathBuf::from(&args[i + 3]))?;
-            let request = Request::new(placement, path);
+            let request = Request::new(Some(placement), path);
+            request.validate()?;
+            return Ok(Some(request));
+        }
+        if args[i] == VIEW_CLI_FLAG {
+            let path_arg = if args.get(i + 1).is_some_and(|value| value == "--") {
+                if args.len() != i + 3 {
+                    return Err(invalid("expected --view -- <path>"));
+                }
+                &args[i + 2]
+            } else {
+                if args.len() != i + 2
+                    || args
+                        .get(i + 1)
+                        .and_then(|value| value.to_str())
+                        .is_some_and(|value| value.starts_with("--"))
+                {
+                    return Err(invalid("expected --view <path> or --view -- <path>"));
+                }
+                &args[i + 1]
+            };
+            if path_arg.is_empty() {
+                return Err(invalid("empty external viewer path"));
+            }
+            let path = std::path::absolute(PathBuf::from(path_arg))?;
+            let request = Request::new(None, path);
             request.validate()?;
             return Ok(Some(request));
         }

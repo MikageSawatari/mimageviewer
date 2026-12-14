@@ -436,6 +436,8 @@ impl App {
             return Default::default();
         }
         let action = crate::ui_fullscreen::FsKeyAction {
+            #[cfg(windows)]
+            detached_close_owner: None,
             script_slot: None,
             page_transition: Default::default(),
             close: false,

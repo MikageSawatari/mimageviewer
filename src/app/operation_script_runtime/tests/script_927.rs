@@ -83,11 +83,14 @@ fn linked_image(body: &str) -> AppTestEnv {
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
     app.set_detached_window_binding_for_test(Some(927_001));
-    app.detached_window_manager.create_with_purpose(
-        927_001,
-        true,
-        crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
-    );
+    app.detached_window_manager
+        .create_with_purpose(
+            927_001,
+            true,
+            crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
+            crate::app::external_open::MainReturn::Keep,
+        )
+        .unwrap();
     app.begin_active_detached_session(927_001, crate::app::DetachedSource::Image);
     app.mark_active_detached_viewport_rendered(&egui::Context::default());
     assert_eq!(
@@ -179,11 +182,14 @@ fn script_927_app_facts_require_active_linked_normal_image_without_switching() {
         ScriptViewerPlacement::OtherDetachedOrSwitching,
         "missing runtime"
     );
-    app.detached_window_manager.create_with_purpose(
-        927_001,
-        true,
-        DetachedWindowPurpose::BrowserView,
-    );
+    app.detached_window_manager
+        .create_with_purpose(
+            927_001,
+            true,
+            DetachedWindowPurpose::BrowserView,
+            crate::app::external_open::MainReturn::Keep,
+        )
+        .unwrap();
     app.transition_detached_window_state(
         927_001,
         DetachedWindowState::Active,
@@ -212,7 +218,13 @@ fn script_927_linked_runtime_cannot_grant_another_context_main_context_privilege
         viewer.detached_viewer_independent_active = false;
     });
     app.detached_window_manager
-        .create_with_purpose(927_002, true, DetachedWindowPurpose::Normal);
+        .create_with_purpose(
+            927_002,
+            true,
+            DetachedWindowPurpose::Normal,
+            crate::app::external_open::MainReturn::Keep,
+        )
+        .unwrap();
     app.transition_detached_window_state(
         927_002,
         crate::app::DetachedWindowState::Active,

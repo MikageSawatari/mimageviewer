@@ -6035,6 +6035,10 @@ impl TestPdfEnumeratePool {
     }
 
     pub(crate) fn take(&self) -> TestPdfEnumerateJob {
+        self.take_with_context("PDF enumerate test")
+    }
+
+    pub(crate) fn take_with_context(&self, context: &str) -> TestPdfEnumerateJob {
         let mut q = self.pool.queue.0.lock().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -6047,7 +6051,10 @@ impl TestPdfEnumeratePool {
                 return TestPdfEnumerateJob(job);
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(!remaining.is_zero(), "enumeration did not enqueue");
+            assert!(
+                !remaining.is_zero(),
+                "{context}: enumeration did not enqueue"
+            );
             q = self.pool.queue.1.wait_timeout(q, remaining).unwrap().0;
         }
     }

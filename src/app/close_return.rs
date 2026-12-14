@@ -28,6 +28,48 @@ pub(crate) enum FullscreenCloseRequestOutcome {
     Ignored,
 }
 
+/// A completed close carries its captured window owner out of the projection.
+/// Deferred terminal work retains that owner in its existing terminal effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FullscreenCloseResult {
+    pub(crate) outcome: FullscreenCloseRequestOutcome,
+    #[cfg(windows)]
+    pub(crate) detached_close_owner: Option<DetachedCloseOwner>,
+}
+
+impl From<FullscreenCloseRequestOutcome> for FullscreenCloseResult {
+    fn from(outcome: FullscreenCloseRequestOutcome) -> Self {
+        Self {
+            outcome,
+            #[cfg(windows)]
+            detached_close_owner: None,
+        }
+    }
+}
+
+/// Polling results cross the projection boundary without an App pending slot.
+#[derive(Debug, Default)]
+pub(crate) struct ViewerCloseResults {
+    #[cfg(windows)]
+    pub(crate) detached: Vec<DetachedCloseOwner>,
+}
+
+impl ViewerCloseResults {
+    pub(crate) fn is_empty(&self) -> bool {
+        #[cfg(windows)]
+        return self.detached.is_empty();
+        #[cfg(not(windows))]
+        true
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        #[cfg(windows)]
+        self.detached.extend(other.detached);
+        #[cfg(not(windows))]
+        let _ = other;
+    }
+}
+
 /// One accepted close owns both its continuation and its entry's optional Focus.
 /// Dispatch consumes the latter in the same frame; a C5 wait never retains it.
 #[derive(Debug, Default)]
@@ -518,7 +560,10 @@ impl App {
             navigation: MainListNavigation {
                 #[cfg(all(windows, feature = "test-script"))]
                 folder_load_recorded: false,
-                viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
+                viewer_open: super::ViewerOpenNavigation::capture(
+                    super::ViewerOpenAdoption::ContextContinuation,
+                    &self.settings,
+                ),
                 history_before: Box::new(self.folder_nav_history_snapshot()),
                 source_context: self.projected_viewer_context_id(),
                 source_surface_generation: self.top_level_grid_view.generation(),

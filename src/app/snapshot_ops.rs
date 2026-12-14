@@ -3253,7 +3253,7 @@ impl App {
             SnapshotTarget::Fs(path) => self.items.iter().position(|item| {
                 matches!(
                     item,
-                    GridItem::Image(candidate) | GridItem::Video(candidate)
+                    GridItem::Image(candidate) | GridItem::Video(candidate) | GridItem::Audio(candidate)
                         if crate::path_key::eq_keep_drive(candidate, path)
                 )
             }),
@@ -3335,7 +3335,7 @@ impl App {
         use crate::snapshot::SnapshotTarget;
         match target {
             SnapshotTarget::Fs(p) => self.items.iter().position(|it| match it {
-                GridItem::Image(ip) | GridItem::Video(ip) => ip == p,
+                GridItem::Image(ip) | GridItem::Video(ip) | GridItem::Audio(ip) => ip == p,
                 _ => false,
             }),
             SnapshotTarget::ZipImage {

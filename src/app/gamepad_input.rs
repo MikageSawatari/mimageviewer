@@ -107,6 +107,7 @@ mod page_edit_920_tests {
         ] {
             assert!(
                 app.apply_ring_action(&ctx, RingShortcutContext::Grid, action, "page-edit-920")
+                    .navigation
                     .is_none()
             );
         }
@@ -592,6 +593,7 @@ mod overview_viewer_chrome_tests {
                         action.clone(),
                         "saved-group-overview-test"
                     )
+                    .navigation
                     .is_none(),
                     "{action:?}"
                 );
@@ -902,12 +904,14 @@ mod overview_viewer_chrome_tests {
                             let input = viewer_input(app, vec![]);
                             let _ =
                                 crate::test_ui::headless_paint_output(ctx.run_ui(input, |ui| {
-                                    let _ = app.apply_ring_action(
-                                        ui.ctx(),
-                                        RingShortcutContext::ImageFullscreen,
-                                        RingActionId::ImagePageOverview,
-                                        "overview-popup-fixture",
-                                    );
+                                    let _ = app
+                                        .apply_ring_action(
+                                            ui.ctx(),
+                                            RingShortcutContext::ImageFullscreen,
+                                            RingActionId::ImagePageOverview,
+                                            "overview-popup-fixture",
+                                        )
+                                        .navigation;
                                     app.render_fullscreen_viewport(ui);
                                 }));
                         }
@@ -1002,6 +1006,7 @@ mod overview_viewer_chrome_tests {
                                     RingActionId::ImagePageOverview,
                                     "overview-overflow-fixture",
                                 )
+                                .navigation
                                 .is_none()
                             );
                         }));
@@ -2134,6 +2139,7 @@ pub(crate) struct GamepadDispatchOutcome {
     /// 配った先の context で解決すべきナビゲーション。**root の合流点へ流さないこと** —
     /// 流すと、別ウィンドウ向けの操作でメインウィンドウが動く (R-02 そのもの)。
     pub(crate) nav: Option<AddressBarNav>,
+    pub(crate) close_results: super::ViewerCloseResults,
     dispatched: bool,
     dispatch_allowed: bool,
     saw_input_event: bool,
@@ -2563,7 +2569,8 @@ mod page_overview_pad_tests {
             RingShortcutContext::ImageFullscreen,
             RingActionId::ImageSlideshow,
             "overview-test",
-        );
+        )
+        .navigation;
         assert!(!app.slideshow_playing);
         assert!(app.page_overview.session().is_some());
         assert_eq!(
@@ -2586,7 +2593,8 @@ mod page_overview_pad_tests {
             RingShortcutContext::ImageFullscreen,
             RingActionId::ImageSlideshow,
             "overview-test",
-        );
+        )
+        .navigation;
         assert!(app.slideshow_playing);
     }
 }
@@ -2890,9 +2898,21 @@ fn draw_mouse_gesture_guide_row(
 #[derive(Debug, Default)]
 pub(crate) struct MouseButtonDispatchResult {
     pub(crate) navigation: Option<AddressBarNav>,
+    pub(crate) close_results: super::ViewerCloseResults,
     pub(crate) dispatched_action: Option<RingActionId>,
     /// Draw-owned fullscreen input returns the request to its key/render owner.
     pub(crate) script_slot: Option<u8>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RingActionOutcome {
+    pub(crate) navigation: Option<AddressBarNav>,
+    pub(crate) close_results: super::ViewerCloseResults,
+}
+
+pub(crate) struct MouseFlickDispatchOutcome {
+    pub(crate) outcome: MouseFlickOutcome,
+    pub(crate) close_results: super::ViewerCloseResults,
 }
 
 /// Whether the caller can finish a fullscreen key result before drawing starts.
@@ -3378,7 +3398,9 @@ impl App {
                 } => {
                     let recognition =
                         self.update_mouse_ring_flick_at(ctx, owner, context, pos, false, true);
-                    let next = self.dispatch_right_drag_recognition(ctx, owner, recognition);
+                    let next = self
+                        .dispatch_right_drag_recognition(ctx, owner, recognition)
+                        .outcome;
                     if next != MouseFlickOutcome::None {
                         outcome = next;
                     }
@@ -3407,7 +3429,9 @@ impl App {
             secondary_down,
             false,
         );
-        let next = self.dispatch_right_drag_recognition(ctx, owner, recognition);
+        let next = self
+            .dispatch_right_drag_recognition(ctx, owner, recognition)
+            .outcome;
         if next == MouseFlickOutcome::None {
             outcome
         } else {
@@ -3423,7 +3447,7 @@ impl App {
         pos: egui::Pos2,
         secondary_down: bool,
         secondary_released: bool,
-    ) -> MouseFlickOutcome {
+    ) -> MouseFlickDispatchOutcome {
         let recognition = self.update_mouse_ring_flick_at(
             ctx,
             owner,
@@ -3443,7 +3467,7 @@ impl App {
         pos: egui::Pos2,
         secondary_down: bool,
         secondary_released: bool,
-    ) -> MouseFlickOutcome {
+    ) -> MouseFlickDispatchOutcome {
         let recognition = self.update_mouse_ring_flick_at(
             ctx,
             owner,
@@ -3624,8 +3648,9 @@ impl App {
                     button: egui::PointerButton::Secondary,
                     pos: Some(pos),
                 } => {
-                    let next =
-                        self.update_mouse_gesture_with_pos(ctx, owner, context, pos, false, true);
+                    let next = self
+                        .update_mouse_gesture_with_pos(ctx, owner, context, pos, false, true)
+                        .outcome;
                     if next != MouseFlickOutcome::None {
                         outcome = next;
                     }
@@ -3646,14 +3671,9 @@ impl App {
                 input.pointer.interact_pos().unwrap_or(gesture.current_pos),
             )
         });
-        let next = self.update_mouse_gesture_with_pos(
-            ctx,
-            owner,
-            context,
-            pointer_pos,
-            secondary_down,
-            false,
-        );
+        let next = self
+            .update_mouse_gesture_with_pos(ctx, owner, context, pointer_pos, secondary_down, false)
+            .outcome;
         if next == MouseFlickOutcome::None {
             outcome
         } else {
@@ -3669,7 +3689,7 @@ impl App {
         pos: egui::Pos2,
         secondary_down: bool,
         secondary_released: bool,
-    ) -> MouseFlickOutcome {
+    ) -> MouseFlickDispatchOutcome {
         let recognition = self.recognize_mouse_gesture_with_pos(
             ctx,
             owner,
@@ -3689,7 +3709,7 @@ impl App {
         pointer_pos: egui::Pos2,
         secondary_down: bool,
         secondary_released: bool,
-    ) -> MouseFlickOutcome {
+    ) -> MouseFlickDispatchOutcome {
         let recognition = self.recognize_mouse_gesture_with_pos(
             ctx,
             owner,
@@ -3944,7 +3964,7 @@ impl App {
         pattern: &[MouseGestureDirection],
     ) -> Option<AddressBarNav> {
         let command = self.right_drag_mouse_gesture_command(context, pattern);
-        self.execute_right_drag_command(ctx, command)
+        self.execute_right_drag_command(ctx, command).navigation
     }
 
     fn right_drag_mouse_gesture_command(
@@ -3974,12 +3994,15 @@ impl App {
         ctx: &egui::Context,
         owner: RightDragOwner,
         recognition: RightDragRecognition,
-    ) -> MouseFlickOutcome {
+    ) -> MouseFlickDispatchOutcome {
         let outcome = recognition.outcome;
+        let mut close_results = super::ViewerCloseResults::default();
         if let Some(command) = recognition.command {
             match owner {
                 RightDragOwner::Root => {
-                    if let Some(nav) = self.execute_right_drag_command(ctx, command) {
+                    let result = self.execute_right_drag_command(ctx, command);
+                    close_results.merge(result.close_results);
+                    if let Some(nav) = result.navigation {
                         self.mouse_ring_nav = Some(Box::new(nav));
                     }
                 }
@@ -3995,20 +4018,26 @@ impl App {
                 }
             }
         }
-        outcome
+        MouseFlickDispatchOutcome {
+            outcome,
+            close_results,
+        }
     }
 
     pub(crate) fn execute_right_drag_command(
         &mut self,
         ctx: &egui::Context,
         command: RightDragCommand,
-    ) -> Option<AddressBarNav> {
-        self.execute_right_drag_command_in_phase(
+    ) -> RingActionOutcome {
+        let mut result = RingActionOutcome::default();
+        result.navigation = self.execute_right_drag_command_in_phase(
             ctx,
             command,
             RingScriptPhase::DrawOwned,
             &mut None,
-        )
+            &mut result.close_results,
+        );
+        result
     }
 
     /// The render owner executes viewer scripts only after its final UI has closed.
@@ -4016,28 +4045,33 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         command: RightDragCommand,
-    ) -> (Option<AddressBarNav>, Option<u8>) {
+    ) -> (RingActionOutcome, Option<u8>) {
         let mut slot = None;
-        let nav = self.execute_right_drag_command_in_phase(
+        let mut result = RingActionOutcome::default();
+        result.navigation = self.execute_right_drag_command_in_phase(
             ctx,
             command,
             RingScriptPhase::DrawOwned,
             &mut slot,
+            &mut result.close_results,
         );
-        (nav, slot)
+        (result, slot)
     }
 
     pub(crate) fn execute_right_drag_command_before_fullscreen_render(
         &mut self,
         ctx: &egui::Context,
         command: RightDragCommand,
-    ) -> Option<AddressBarNav> {
-        self.execute_right_drag_command_in_phase(
+    ) -> RingActionOutcome {
+        let mut result = RingActionOutcome::default();
+        result.navigation = self.execute_right_drag_command_in_phase(
             ctx,
             command,
             RingScriptPhase::BeforeRender,
             &mut None,
-        )
+            &mut result.close_results,
+        );
+        result
     }
 
     fn execute_right_drag_command_in_phase(
@@ -4046,6 +4080,7 @@ impl App {
         command: RightDragCommand,
         phase: RingScriptPhase,
         script_slot: &mut Option<u8>,
+        close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
         match command {
             RightDragCommand::RingShortcut {
@@ -4072,6 +4107,7 @@ impl App {
                     source,
                     phase,
                     script_slot,
+                    close_results,
                 )
             }
             RightDragCommand::MouseGesture {
@@ -4107,6 +4143,7 @@ impl App {
                     "mouse-gesture",
                     phase,
                     script_slot,
+                    close_results,
                 )
             }
             RightDragCommand::ViewerShortRightClick { context, pos } => {
@@ -4122,7 +4159,7 @@ impl App {
                 // Enabled ring/gesture modes preserve the existing configurable short-click
                 // action, but only after the passive window has become active and is mounted.
                 if self.apply_viewer_short_right_click_action(context, Some(fs_idx), pos) {
-                    self.handle_fs_navigation(
+                    close_results.merge(self.handle_fs_navigation(
                         ctx,
                         true,
                         false,
@@ -4132,7 +4169,7 @@ impl App {
                         crate::ui_fullscreen::FsPageNav::None,
                         None,
                         fs_idx,
-                    );
+                    ));
                 }
                 None
             }
@@ -4690,6 +4727,7 @@ impl App {
         batch: GamepadFrameBatch,
         admission: impl Fn(&Self, &egui::Context) -> bool,
     ) -> GamepadDispatchOutcome {
+        let mut close_results = super::ViewerCloseResults::default();
         // The grid barrier is semantic admission, including headless/fake input.
         // Keep receipt delivery below so rejected holds are retired before editing ends.
         let base_admission = admission;
@@ -4697,6 +4735,17 @@ impl App {
             base_admission(app, ctx)
                 && (app.gamepad_targets_viewer()
                     || !app.detached_viewer_editing_blocks_grid_input())
+                && {
+                    #[cfg(windows)]
+                    {
+                        !app.video_presentation_transition
+                            .has_pending_terminal_close()
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        true
+                    }
+                }
         };
         let editing_blocks_grid =
             !self.gamepad_targets_viewer() && self.detached_viewer_editing_blocks_grid_input();
@@ -4734,6 +4783,7 @@ impl App {
             self.gamepad.state.suppress_pending_actions();
             return GamepadDispatchOutcome {
                 nav: None,
+                close_results,
                 dispatched: false,
                 dispatch_allowed: false,
                 saw_input_event,
@@ -4756,6 +4806,7 @@ impl App {
             if delivery == PadBatchDelivery::Replay {
                 return GamepadDispatchOutcome {
                     nav,
+                    close_results,
                     dispatched,
                     dispatch_allowed,
                     saw_input_event,
@@ -4787,10 +4838,11 @@ impl App {
                         }
                         if event_allowed && nav.is_none() {
                             if let Some(next_nav) = self
-                                .dispatch_gamepad_batch_button_with_operation(
+                                .dispatch_gamepad_batch_button_with_operation_owned(
                                     ctx,
                                     action,
                                     overview_batch,
+                                    &mut close_results,
                                 )
                             {
                                 nav = Some(next_nav);
@@ -4811,6 +4863,7 @@ impl App {
                 self.gamepad.state.suppress_pending_actions();
                 return GamepadDispatchOutcome {
                     nav,
+                    close_results,
                     dispatched,
                     dispatch_allowed: false,
                     saw_input_event,
@@ -4833,7 +4886,7 @@ impl App {
             if if overview_batch {
                 self.dispatch_page_overview_gamepad_analog(ctx, now)
             } else {
-                self.dispatch_gamepad_analog(ctx, now)
+                self.dispatch_gamepad_analog(ctx, now, &mut close_results)
             } {
                 dispatched = true;
             }
@@ -4871,6 +4924,7 @@ impl App {
 
         GamepadDispatchOutcome {
             nav,
+            close_results,
             dispatched,
             dispatch_allowed,
             saw_input_event,
@@ -4886,11 +4940,27 @@ impl App {
         self.dispatch_gamepad_batch_button_with_operation(ctx, action, false)
     }
 
+    #[cfg(test)]
     fn dispatch_gamepad_batch_button_with_operation(
         &mut self,
         ctx: &egui::Context,
         action: PadAction,
         overview_batch: bool,
+    ) -> Option<AddressBarNav> {
+        self.dispatch_gamepad_batch_button_with_operation_owned(
+            ctx,
+            action,
+            overview_batch,
+            &mut super::ViewerCloseResults::default(),
+        )
+    }
+
+    fn dispatch_gamepad_batch_button_with_operation_owned(
+        &mut self,
+        ctx: &egui::Context,
+        action: PadAction,
+        overview_batch: bool,
+        close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
         let _operation_scope = (!matches!(
             action.kind,
@@ -4913,10 +4983,10 @@ impl App {
         })
         .flatten();
         if overview_batch && action.kind != PadActionKind::SuppressedRelease {
-            self.dispatch_page_overview_gamepad_button(ctx, action);
+            self.dispatch_page_overview_gamepad_button(ctx, action, close_results);
             None
         } else {
-            self.dispatch_gamepad_button(ctx, action)
+            self.dispatch_gamepad_button_owned(ctx, action, close_results)
         }
     }
 
@@ -5073,10 +5143,20 @@ impl App {
         self.gamepad.analog_active()
     }
 
+    #[cfg(test)]
     fn dispatch_gamepad_button(
         &mut self,
         ctx: &egui::Context,
         action: PadAction,
+    ) -> Option<AddressBarNav> {
+        self.dispatch_gamepad_button_owned(ctx, action, &mut super::ViewerCloseResults::default())
+    }
+
+    fn dispatch_gamepad_button_owned(
+        &mut self,
+        ctx: &egui::Context,
+        action: PadAction,
+        close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
         if action.kind == PadActionKind::SuppressedRelease {
             if action.button == PadButton::West
@@ -5090,7 +5170,7 @@ impl App {
             return None;
         }
         if self.page_overview.session().is_some() && self.gamepad_targets_viewer() {
-            self.dispatch_page_overview_gamepad_button(ctx, action);
+            self.dispatch_page_overview_gamepad_button(ctx, action, close_results);
             return None;
         }
         if self.gamepad_video_marker_picker.is_some() {
@@ -5117,11 +5197,11 @@ impl App {
                 if let Some(direction) = self.current_ring_gamepad_direction() {
                     self.gamepad.state.mark_west_ring_direction(direction);
                 }
-                self.finish_gamepad_west_release(ctx)
+                self.finish_gamepad_west_release_owned(ctx, close_results)
             }
             PadActionKind::Release if action.button == PadButton::North => {
                 if !self.gamepad.state.y_modifier_used() {
-                    self.handle_gamepad_y_tap(ctx);
+                    self.handle_gamepad_y_tap(ctx, close_results);
                 }
                 None
             }
@@ -5150,15 +5230,20 @@ impl App {
                     {
                         return None;
                     }
-                    self.handle_gamepad_direction(ctx, dir, action.kind == PadActionKind::Repeat);
+                    self.handle_gamepad_direction_owned(
+                        ctx,
+                        dir,
+                        action.kind == PadActionKind::Repeat,
+                        close_results,
+                    );
                     return None;
                 }
                 match action.button {
                     PadButton::South if action.kind == PadActionKind::Press => {
-                        self.handle_gamepad_accept(ctx)
+                        self.handle_gamepad_accept(ctx, close_results)
                     }
                     PadButton::East if action.kind == PadActionKind::Press => {
-                        self.handle_gamepad_back(ctx)
+                        self.handle_gamepad_back_owned(ctx, close_results)
                     }
                     PadButton::West if action.kind == PadActionKind::Press => {
                         self.sync_native_video_ring_guide_overlay(ctx);
@@ -5195,7 +5280,12 @@ impl App {
         }
     }
 
-    fn dispatch_page_overview_gamepad_button(&mut self, ctx: &egui::Context, action: PadAction) {
+    fn dispatch_page_overview_gamepad_button(
+        &mut self,
+        ctx: &egui::Context,
+        action: PadAction,
+        close_results: &mut super::ViewerCloseResults,
+    ) {
         if self.page_overview.session().is_none() {
             if action.kind == PadActionKind::Release && action.button == PadButton::West {
                 let _ = self.gamepad.state.finish_west_release();
@@ -5209,7 +5299,7 @@ impl App {
         }
         if action.kind == PadActionKind::Release {
             if action.button == PadButton::West {
-                self.finish_gamepad_west_release(ctx);
+                self.finish_gamepad_west_release_owned(ctx, close_results);
             }
             return;
         }
@@ -5267,7 +5357,12 @@ impl App {
         false
     }
 
-    fn dispatch_gamepad_analog(&mut self, ctx: &egui::Context, now: Instant) -> bool {
+    fn dispatch_gamepad_analog(
+        &mut self,
+        ctx: &egui::Context,
+        now: Instant,
+        close_results: &mut super::ViewerCloseResults,
+    ) -> bool {
         if self.page_overview.session().is_some() && self.gamepad_targets_viewer() {
             return self.dispatch_page_overview_gamepad_analog(ctx, now);
         }
@@ -5300,7 +5395,7 @@ impl App {
             return false;
         };
         if self.current_fullscreen_is_video(fs_idx) {
-            return self.dispatch_gamepad_video_analog(ctx, fs_idx, now);
+            return self.dispatch_gamepad_video_analog(ctx, fs_idx, now, close_results);
         }
         self.dispatch_gamepad_still_analog(ctx, now)
     }
@@ -5490,6 +5585,7 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
         now: Instant,
+        close_results: &mut super::ViewerCloseResults,
     ) -> bool {
         let lt = self.gamepad.state.trigger_value(true);
         let rt = self.gamepad.state.trigger_value(false);
@@ -5504,16 +5600,28 @@ impl App {
             return false;
         }
         let vk = if trigger_delta > 0.0 { 0x27 } else { 0x25 };
-        self.dispatch_native_video_key(ctx, fs_idx, vk, false, false, true);
+        self.dispatch_native_video_key(ctx, fs_idx, vk, false, false, true, close_results);
         true
     }
 
-    fn handle_gamepad_accept(&mut self, ctx: &egui::Context) -> Option<AddressBarNav> {
+    fn handle_gamepad_accept(
+        &mut self,
+        ctx: &egui::Context,
+        close_results: &mut super::ViewerCloseResults,
+    ) -> Option<AddressBarNav> {
         if self.gamepad_targets_viewer()
             && let Some(fs_idx) = self.fullscreen_idx
         {
             if self.current_fullscreen_is_video(fs_idx) {
-                self.dispatch_native_video_key(ctx, fs_idx, 0x0D, false, false, false);
+                self.dispatch_native_video_key(
+                    ctx,
+                    fs_idx,
+                    0x0D,
+                    false,
+                    false,
+                    false,
+                    close_results,
+                );
             } else {
                 self.navigate_gamepad_still(ctx, fs_idx, 1);
             }
@@ -5522,15 +5630,32 @@ impl App {
         self.handle_gamepad_grid_accept(ctx)
     }
 
+    #[cfg(test)]
     fn handle_gamepad_back(&mut self, ctx: &egui::Context) -> Option<AddressBarNav> {
+        self.handle_gamepad_back_owned(ctx, &mut super::ViewerCloseResults::default())
+    }
+
+    fn handle_gamepad_back_owned(
+        &mut self,
+        ctx: &egui::Context,
+        close_results: &mut super::ViewerCloseResults,
+    ) -> Option<AddressBarNav> {
         if self.gamepad_targets_viewer()
             && let Some(fs_idx) = self.fullscreen_idx
         {
             if self.current_fullscreen_is_video(fs_idx) {
-                self.dispatch_native_video_key(ctx, fs_idx, 0x1B, false, false, false);
+                self.dispatch_native_video_key(
+                    ctx,
+                    fs_idx,
+                    0x1B,
+                    false,
+                    false,
+                    false,
+                    close_results,
+                );
             } else {
                 self.bump_input_seq("gamepad_fs_close", None);
-                self.handle_fs_navigation(
+                close_results.merge(self.handle_fs_navigation(
                     ctx,
                     true,
                     false,
@@ -5540,14 +5665,23 @@ impl App {
                     crate::ui_fullscreen::FsPageNav::None,
                     None,
                     fs_idx,
-                );
+                ));
             }
             return None;
         }
         self.handle_gamepad_grid_back()
     }
 
+    #[cfg(test)]
     fn finish_gamepad_west_release(&mut self, ctx: &egui::Context) -> Option<AddressBarNav> {
+        self.finish_gamepad_west_release_owned(ctx, &mut super::ViewerCloseResults::default())
+    }
+
+    fn finish_gamepad_west_release_owned(
+        &mut self,
+        ctx: &egui::Context,
+        close_results: &mut super::ViewerCloseResults,
+    ) -> Option<AddressBarNav> {
         self.clear_native_video_ring_guide_overlay(ctx);
         match self.gamepad.state.finish_west_release() {
             WestReleaseOutcome::Picker => {
@@ -5562,7 +5696,9 @@ impl App {
             }
             WestReleaseOutcome::Ring(direction) => {
                 self.gamepad.state.require_directional_neutral();
-                self.trigger_gamepad_ring_action(ctx, direction)
+                let result = self.trigger_gamepad_ring_action(ctx, direction);
+                close_results.merge(result.close_results);
+                result.navigation
             }
             WestReleaseOutcome::Suppressed => {
                 // 抑止されたリング操作 (ブロック中に suppress された等) でも、リング用に
@@ -8356,7 +8492,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         direction: RingDirection,
-    ) -> Option<AddressBarNav> {
+    ) -> RingActionOutcome {
         let context = self.current_ring_shortcut_context();
         let command = self.right_drag_ring_command(context, direction, "gamepad-ring");
         self.execute_right_drag_command_before_fullscreen_render(ctx, command)
@@ -8368,7 +8504,7 @@ impl App {
         ctx: &egui::Context,
         direction: RingDirection,
     ) -> Option<AddressBarNav> {
-        self.trigger_gamepad_ring_action(ctx, direction)
+        self.trigger_gamepad_ring_action(ctx, direction).navigation
     }
 
     #[cfg(test)]
@@ -8380,7 +8516,7 @@ impl App {
         source: &'static str,
     ) -> Option<AddressBarNav> {
         let command = self.right_drag_ring_command(context, direction, source);
-        self.execute_right_drag_command(ctx, command)
+        self.execute_right_drag_command(ctx, command).navigation
     }
 
     fn right_drag_ring_command(
@@ -8582,8 +8718,10 @@ impl App {
         .then(|| action.script_slot_key_action())
         .flatten()
         .and_then(super::operation_script_runtime::script_slot_number);
+        let result = self.apply_ring_action(ctx, context, action, source);
         MouseButtonDispatchResult {
-            navigation: self.apply_ring_action(ctx, context, action, source),
+            navigation: result.navigation,
+            close_results: result.close_results,
             dispatched_action: Some(dispatched_action),
             script_slot,
         }
@@ -8926,8 +9064,17 @@ impl App {
         context: RingShortcutContext,
         action: RingActionId,
         source: &'static str,
-    ) -> Option<AddressBarNav> {
-        self.apply_ring_action_in_phase(ctx, context, action, source, RingScriptPhase::DrawOwned)
+    ) -> RingActionOutcome {
+        let mut result = RingActionOutcome::default();
+        result.navigation = self.apply_ring_action_in_phase(
+            ctx,
+            context,
+            action,
+            source,
+            RingScriptPhase::DrawOwned,
+            &mut result.close_results,
+        );
+        result
     }
 
     #[cfg(test)]
@@ -8937,8 +9084,17 @@ impl App {
         context: RingShortcutContext,
         action: RingActionId,
         source: &'static str,
-    ) -> Option<AddressBarNav> {
-        self.apply_ring_action_in_phase(ctx, context, action, source, RingScriptPhase::BeforeRender)
+    ) -> RingActionOutcome {
+        let mut result = RingActionOutcome::default();
+        result.navigation = self.apply_ring_action_in_phase(
+            ctx,
+            context,
+            action,
+            source,
+            RingScriptPhase::BeforeRender,
+            &mut result.close_results,
+        );
+        result
     }
 
     fn apply_ring_action_in_phase(
@@ -8948,6 +9104,7 @@ impl App {
         action: RingActionId,
         source: &'static str,
         phase: RingScriptPhase,
+        close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
         if context == RingShortcutContext::Grid && self.detached_viewer_editing_blocks_grid_input()
         {
@@ -8956,7 +9113,7 @@ impl App {
         }
         if let Some(key) = action.script_slot_key_action() {
             let slot = super::operation_script_runtime::script_slot_number(key)?;
-            return self.apply_ring_script_slot(ctx, context, slot, phase);
+            return self.apply_ring_script_slot(ctx, context, slot, phase, close_results);
         }
         // These alternate input routes share Depth's fullscreen restrictions.
         // Panorama keeps its released ring behavior; its key restrictions remain separate.
@@ -9143,7 +9300,7 @@ impl App {
                     RingShortcutContext::ImageFullscreen | RingShortcutContext::VideoFullscreen
                 ) =>
             {
-                self.apply_ring_close_fullscreen(ctx, context);
+                close_results.merge(self.apply_ring_close_fullscreen(ctx, context));
                 None
             }
             RingActionId::CycleFavorite => self.handle_gamepad_start(ctx),
@@ -9601,6 +9758,7 @@ impl App {
         context: RingShortcutContext,
         slot: u8,
         phase: RingScriptPhase,
+        close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
         use super::operation_script_runtime::{ScriptInputSurface, ScriptRunResult};
         match context {
@@ -9620,7 +9778,7 @@ impl App {
                 let mut action = crate::ui_fullscreen::FsKeyAction::default();
                 let feedback =
                     self.run_fullscreen_script_slot_for_action(ctx, slot, &mut action, &mut None);
-                self.finish_fullscreen_key_action(ctx, fs_idx, action);
+                close_results.merge(self.finish_fullscreen_key_action(ctx, fs_idx, action));
                 self.notify_fullscreen_script_feedback(feedback);
                 None
             }
@@ -9628,7 +9786,9 @@ impl App {
                 if self.operation_script_uses_native_video() {
                     // Native operations finish here, including their ordinary
                     // navigation/close handling. Do not also return a draw request.
-                    self.run_script_slot(ctx, slot, ScriptInputSurface::Viewer, false);
+                    let result = self.run_script_slot(ctx, slot, ScriptInputSurface::Viewer, false);
+                    #[cfg(windows)]
+                    close_results.detached.extend(result.detached_close_owner());
                     return None;
                 }
                 if matches!(phase, RingScriptPhase::DrawOwned) {
@@ -9638,7 +9798,7 @@ impl App {
                 let mut action = crate::ui_fullscreen::FsKeyAction::default();
                 let feedback =
                     self.run_fullscreen_script_slot_for_action(ctx, slot, &mut action, &mut None);
-                self.finish_fullscreen_key_action(ctx, fs_idx, action);
+                close_results.merge(self.finish_fullscreen_key_action(ctx, fs_idx, action));
                 self.notify_fullscreen_script_feedback(feedback);
                 None
             }
@@ -9653,6 +9813,7 @@ impl App {
         source: &'static str,
         phase: RingScriptPhase,
         script_slot: &mut Option<u8>,
+        close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
         if matches!(phase, RingScriptPhase::DrawOwned)
             && context != RingShortcutContext::Grid
@@ -9664,7 +9825,7 @@ impl App {
             *script_slot = Some(slot);
             return None;
         }
-        self.apply_ring_action_in_phase(ctx, context, action, source, phase)
+        self.apply_ring_action_in_phase(ctx, context, action, source, phase, close_results)
     }
 
     fn apply_ring_grid_column_count(&mut self, cols: usize) {
@@ -9702,25 +9863,38 @@ impl App {
         }
     }
 
-    fn apply_ring_close_fullscreen(&mut self, ctx: &egui::Context, context: RingShortcutContext) {
+    fn apply_ring_close_fullscreen(
+        &mut self,
+        ctx: &egui::Context,
+        context: RingShortcutContext,
+    ) -> super::ViewerCloseResults {
+        let mut close_results = super::ViewerCloseResults::default();
         match context {
             RingShortcutContext::ImageFullscreen => {
                 let detached = self.viewer_session_is_detached();
-                let outcome = self.handle_fullscreen_close_request();
+                let result = self.handle_fullscreen_close_request_owned();
+                #[cfg(windows)]
+                close_results.detached.extend(result.detached_close_owner);
                 self.route_fullscreen_close_entry_focus(
                     ctx,
-                    outcome,
+                    result.outcome,
                     !detached,
                     "gamepad::apply_ring_close_fullscreen",
                 );
                 ctx.request_repaint();
             }
             RingShortcutContext::VideoFullscreen => {
+                #[cfg(windows)]
+                close_results
+                    .detached
+                    .extend(self.close_fullscreen_to_page_list_for_user());
+                #[cfg(not(windows))]
                 self.close_fullscreen_to_page_list();
                 ctx.request_repaint();
             }
             RingShortcutContext::Grid => {}
         }
+        close_results
     }
 
     fn request_grid_scroll(
@@ -10092,7 +10266,11 @@ impl App {
         None
     }
 
-    fn handle_gamepad_y_tap(&mut self, ctx: &egui::Context) {
+    fn handle_gamepad_y_tap(
+        &mut self,
+        ctx: &egui::Context,
+        close_results: &mut super::ViewerCloseResults,
+    ) {
         if !self.gamepad_targets_viewer() {
             // グリッド面: Y でツリーをトグル。detached viewer が同時表示中でも
             // foreground / last-touched がメインならこちらを操作する。
@@ -10111,11 +10289,27 @@ impl App {
             return;
         };
         if self.current_fullscreen_is_video(fs_idx) {
-            self.dispatch_native_video_key(ctx, fs_idx, 0x53, false, false, false);
+            self.dispatch_native_video_key(ctx, fs_idx, 0x53, false, false, false, close_results);
         }
     }
 
+    #[cfg(test)]
     fn handle_gamepad_direction(&mut self, ctx: &egui::Context, dir: PadDir, repeat: bool) {
+        self.handle_gamepad_direction_owned(
+            ctx,
+            dir,
+            repeat,
+            &mut super::ViewerCloseResults::default(),
+        );
+    }
+
+    fn handle_gamepad_direction_owned(
+        &mut self,
+        ctx: &egui::Context,
+        dir: PadDir,
+        repeat: bool,
+        close_results: &mut super::ViewerCloseResults,
+    ) {
         let route = self.dpad_route();
         self.log_dpad_route_if_changed(route);
         let y_modifier = self.gamepad.state.delivered_button_down(PadButton::North);
@@ -10131,10 +10325,10 @@ impl App {
                 self.handle_gamepad_still_y_direction(ctx, fs_idx, dir)
             }
             (DpadRoute::Video(fs_idx), false) => {
-                self.handle_gamepad_video_direction(ctx, fs_idx, dir, repeat)
+                self.handle_gamepad_video_direction(ctx, fs_idx, dir, repeat, close_results)
             }
             (DpadRoute::Video(fs_idx), true) => {
-                self.handle_gamepad_video_y_direction(ctx, fs_idx, dir, repeat)
+                self.handle_gamepad_video_y_direction(ctx, fs_idx, dir, repeat, close_results)
             }
         }
     }
@@ -10341,14 +10535,29 @@ impl App {
         fs_idx: usize,
         dir: PadDir,
         repeat: bool,
+        close_results: &mut super::ViewerCloseResults,
     ) {
         match dir {
-            PadDir::Left => self.dispatch_native_video_key(ctx, fs_idx, 0x4A, false, false, repeat),
-            PadDir::Right => {
-                self.dispatch_native_video_key(ctx, fs_idx, 0x4B, false, false, repeat)
-            }
+            PadDir::Left => self.dispatch_native_video_key(
+                ctx,
+                fs_idx,
+                0x4A,
+                false,
+                false,
+                repeat,
+                close_results,
+            ),
+            PadDir::Right => self.dispatch_native_video_key(
+                ctx,
+                fs_idx,
+                0x4B,
+                false,
+                false,
+                repeat,
+                close_results,
+            ),
             PadDir::Up | PadDir::Down => {
-                self.handle_gamepad_video_direction(ctx, fs_idx, dir, repeat)
+                self.handle_gamepad_video_direction(ctx, fs_idx, dir, repeat, close_results)
             }
         }
     }
@@ -10359,6 +10568,7 @@ impl App {
         fs_idx: usize,
         dir: PadDir,
         repeat: bool,
+        close_results: &mut super::ViewerCloseResults,
     ) {
         let vk = match dir {
             PadDir::Left => 0x25,
@@ -10366,7 +10576,7 @@ impl App {
             PadDir::Right => 0x27,
             PadDir::Down => 0x28,
         };
-        self.dispatch_native_video_key(ctx, fs_idx, vk, false, false, repeat);
+        self.dispatch_native_video_key(ctx, fs_idx, vk, false, false, repeat, close_results);
     }
 
     fn handle_gamepad_start(&mut self, ctx: &egui::Context) -> Option<AddressBarNav> {
@@ -10810,7 +11020,14 @@ impl App {
         shift: bool,
         ctrl: bool,
         repeat: bool,
+        close_results: &mut super::ViewerCloseResults,
     ) {
+        if self
+            .video_presentation_transition
+            .has_pending_terminal_close()
+        {
+            return;
+        }
         let key = crate::video::native_window::NativeVideoKeyEvent {
             receipt: crate::mouse_seek_debug::gamepad_receipt(),
             virtual_key,
@@ -10822,7 +11039,9 @@ impl App {
             repeat,
         };
         crate::mouse_seek_debug::log_gamepad_observation(key.receipt, key.virtual_key, key.repeat);
-        self.handle_native_video_key_event(ctx, fs_idx, key);
+        close_results
+            .detached
+            .extend(self.handle_native_video_key_event(ctx, fs_idx, key));
     }
 
     #[cfg(not(windows))]
@@ -10834,6 +11053,7 @@ impl App {
         _shift: bool,
         _ctrl: bool,
         _repeat: bool,
+        _close_results: &mut super::ViewerCloseResults,
     ) {
     }
 }
@@ -12354,12 +12574,14 @@ mod tests {
                 nav,
                 Some(AddressBarNav::LocationJump(LocationJumpTarget::DriveList))
             ));
-            let nav = app.apply_ring_action(
-                &ctx,
-                RingShortcutContext::Grid,
-                RingActionId::OpenLocationRating3,
-                "test",
-            );
+            let nav = app
+                .apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::Grid,
+                    RingActionId::OpenLocationRating3,
+                    "test",
+                )
+                .navigation;
             assert!(matches!(
                 nav,
                 Some(AddressBarNav::LocationJump(LocationJumpTarget::Rating(3)))
@@ -12384,7 +12606,9 @@ mod tests {
                 .ring_shortcuts
                 .profile_mut(RingShortcutContext::Grid)
                 .slots[RingDirection::Up.slot_index()] = RingActionId::OpenLocationBooksRoot;
-            let ring = app.trigger_gamepad_ring_action(&ctx, RingDirection::Up);
+            let ring = app
+                .trigger_gamepad_ring_action(&ctx, RingDirection::Up)
+                .navigation;
             assert!(matches!(
                 ring,
                 Some(AddressBarNav::LocationJump(LocationJumpTarget::BooksRoot))
@@ -12471,12 +12695,14 @@ mod tests {
                 "{action:?}"
             );
         }
-        let nav = app.apply_ring_action(
-            &egui::Context::default(),
-            RingShortcutContext::Grid,
-            RingActionId::OpenBook1,
-            "saved-group-ring-test",
-        );
+        let nav = app
+            .apply_ring_action(
+                &egui::Context::default(),
+                RingShortcutContext::Grid,
+                RingActionId::OpenBook1,
+                "saved-group-ring-test",
+            )
+            .navigation;
         assert!(nav.is_none());
         assert!(app.saved_group_open_request_id_for_test().is_some());
         assert!(app.saved_group_open_modal_visible());
@@ -12979,12 +13205,14 @@ mod tests {
                 (RingActionId::GridMoveLast, None, None),
             ] {
                 rating_undo_grid_input_case(view, start, target, true, |app| {
-                    let _ = app.apply_ring_action(
-                        &egui::Context::default(),
-                        RingShortcutContext::Grid,
-                        action,
-                        "rating-undo-grid-edge-test",
-                    );
+                    let _ = app
+                        .apply_ring_action(
+                            &egui::Context::default(),
+                            RingShortcutContext::Grid,
+                            action,
+                            "rating-undo-grid-edge-test",
+                        )
+                        .navigation;
                 });
             }
         }
@@ -13010,12 +13238,14 @@ mod tests {
                 app.stack_view = Some(std::sync::Arc::clone(&view));
                 app.stack_return_state = Some(StackReturnState::Refreshing { view });
                 if ring {
-                    let _ = app.apply_ring_action(
-                        &egui::Context::default(),
-                        RingShortcutContext::Grid,
-                        RingActionId::GridMoveFirst,
-                        "rating-undo-blocked-grid-test",
-                    );
+                    let _ = app
+                        .apply_ring_action(
+                            &egui::Context::default(),
+                            RingShortcutContext::Grid,
+                            RingActionId::GridMoveFirst,
+                            "rating-undo-blocked-grid-test",
+                        )
+                        .navigation;
                 } else {
                     app.handle_gamepad_direction_for_grid(PadDir::Right);
                 }
@@ -13382,23 +13612,27 @@ mod tests {
         app.stack_view = Some(Arc::clone(&view));
         app.stack_return_state = Some(StackReturnState::Refreshing { view });
         app.handle_gamepad_direction_for_grid(PadDir::Right);
-        let _ = app.apply_ring_action(
-            &ctx,
-            RingShortcutContext::Grid,
-            RingActionId::GridToggleCheck,
-            "stale-grid-test",
-        );
+        let _ = app
+            .apply_ring_action(
+                &ctx,
+                RingShortcutContext::Grid,
+                RingActionId::GridToggleCheck,
+                "stale-grid-test",
+            )
+            .navigation;
         assert_eq!(app.selected, Some(0));
         assert!(app.checked.is_empty());
 
         app.stack_return_state = None;
         app.handle_gamepad_direction_for_grid(PadDir::Right);
-        let _ = app.apply_ring_action(
-            &ctx,
-            RingShortcutContext::Grid,
-            RingActionId::GridToggleCheck,
-            "accepted-grid-test",
-        );
+        let _ = app
+            .apply_ring_action(
+                &ctx,
+                RingShortcutContext::Grid,
+                RingActionId::GridToggleCheck,
+                "accepted-grid-test",
+            )
+            .navigation;
         assert_eq!(app.selected, Some(1));
         assert!(app.checked.contains(&1));
     }
@@ -13448,12 +13682,14 @@ mod tests {
             super::super::PdfOpenFailureRoute::ConversionDialogOpened
         );
         let ctx = egui::Context::default();
-        let ring = app.apply_ring_action(
-            &ctx,
-            RingShortcutContext::Grid,
-            RingActionId::GridHistoryBack,
-            "modal-ring-test",
-        );
+        let ring = app
+            .apply_ring_action(
+                &ctx,
+                RingShortcutContext::Grid,
+                RingActionId::GridHistoryBack,
+                "modal-ring-test",
+            )
+            .navigation;
         if matches!(ring, Some(crate::ui_main::AddressBarNav::HistoryBack)) {
             assert!(
                 app.dispatch_main_folder_history_input(super::super::FolderHistoryDirection::Back,)
@@ -13676,12 +13912,14 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         app.fullscreen_idx = Some(0);
 
-        let navigation = app.apply_ring_action(
-            &ctx,
-            RingShortcutContext::Grid,
-            RingActionId::AddToCollection,
-            "test-grid-ring",
-        );
+        let navigation = app
+            .apply_ring_action(
+                &ctx,
+                RingShortcutContext::Grid,
+                RingActionId::AddToCollection,
+                "test-grid-ring",
+            )
+            .navigation;
 
         assert!(navigation.is_none());
         assert!(app.fs_feedback_toast.as_ref().is_some_and(|(text, _, _)| {
@@ -15885,7 +16123,8 @@ mod next_input_tests {
                     pattern_label: "↑".to_owned(),
                     show_result_toast: false,
                 },
-            );
+            )
+            .navigation;
             assert_eq!(app.settings.fullscreen_fit_mode, FullscreenFitMode::Page);
             app.erase_mode = false;
             app.conceal_mode = false;
@@ -15977,7 +16216,8 @@ mod next_input_tests {
                     RingShortcutContext::ImageFullscreen,
                     action("image_fit_mode_cycle"),
                     "test-stale-context",
-                );
+                )
+                .navigation;
                 assert_eq!(app.settings.fullscreen_fit_mode, FullscreenFitMode::Page);
             }
         }
@@ -16736,7 +16976,7 @@ mod script_slot_assignment_stage_tests {
                 };
                 let (nav, slot) =
                     app.execute_right_drag_command_for_fullscreen_render(&ctx, command);
-                assert!(nav.is_none());
+                assert!(nav.navigation.is_none());
                 assert_eq!(slot, music.then_some(1));
                 assert_eq!(app.video_session_muted, !music);
                 if music {
@@ -16745,7 +16985,8 @@ mod script_slot_assignment_stage_tests {
                         RingShortcutContext::VideoFullscreen,
                         RingActionId::ScriptSlot1,
                         "script-music-pre-render-test",
-                    );
+                    )
+                    .navigation;
                     assert!(app.video_session_muted);
                 }
             }
@@ -16789,7 +17030,8 @@ mod script_slot_assignment_stage_tests {
             RingShortcutContext::Grid,
             RingActionId::ScriptSlot1,
             "browser-grid-script-ring-test",
-        );
+        )
+        .navigation;
         assert_eq!(app.selected, Some(2), "ring input remains an initial press");
     }
 
@@ -16865,6 +17107,7 @@ mod script_slot_assignment_stage_tests {
                 RingActionId::ScriptSlot1,
                 "script-draw-owned-test"
             )
+            .navigation
             .is_none()
         );
         assert_eq!(
@@ -16878,6 +17121,7 @@ mod script_slot_assignment_stage_tests {
                 RingActionId::ScriptSlot1,
                 "script-before-render-test"
             )
+            .navigation
             .is_none()
         );
         assert_eq!(app.fullscreen_idx, None);
@@ -16991,6 +17235,7 @@ mod script_slot_assignment_stage_tests {
                         RingActionId::ScriptSlot1,
                         "script-linked-close-test"
                     )
+                    .navigation
                     .is_none()
                 );
             })
@@ -17043,6 +17288,7 @@ mod script_slot_assignment_stage_tests {
             for action in actions {
                 assert!(
                     app.apply_ring_action(&ctx, context, action, "script-slot-assignment-test")
+                        .navigation
                         .is_none()
                 );
                 assert_eq!(app.selected, selected);
@@ -17050,6 +17296,261 @@ mod script_slot_assignment_stage_tests {
                 assert!(app.saved_group_open_request_id_for_test().is_none());
                 assert_eq!(serde_json::to_value(&app.settings).unwrap(), settings);
             }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod section1463_input_close_tests {
+    use super::*;
+    use crate::app::detached_window_manager::DetachedWindowPurpose;
+    use crate::app::external_open::MainReturn;
+    use crate::app::tests::phase_c_support::{AppTestEnv, setup_app};
+    use crate::app::{FsCacheEntry, ThumbnailState};
+
+    const WINDOW: u64 = 1_463_950;
+
+    fn fixture(video: bool) -> AppTestEnv {
+        let mut app = setup_app();
+        let path = app
+            .tmp
+            .path()
+            .join(if video { "source.mp4" } else { "page.png" });
+        app.items = vec![if video {
+            GridItem::Video(path.clone())
+        } else {
+            GridItem::Image(path.clone())
+        }];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.visible_indices = vec![0];
+        app.selected = Some(0);
+        app.fullscreen_idx = Some(0);
+        app.settings.gamepad_enabled = true;
+        app.settings.detached_viewer_enabled = true;
+        app.settings.audio_normalize_enabled = false;
+        app.viewer_presentation = super::super::ViewerPresentation::DetachedWindow;
+        app.fs_viewport_presentation = Some(super::super::ViewerPresentation::DetachedWindow);
+        app.detached_window_manager
+            .create_with_purpose(
+                WINDOW,
+                true,
+                DetachedWindowPurpose::BrowserView,
+                MainReturn::Minimize,
+            )
+            .unwrap();
+        app.begin_mounted_detached_session_for_test(
+            WINDOW,
+            if video {
+                crate::app::DetachedSource::Video
+            } else {
+                crate::app::DetachedSource::Image
+            },
+        );
+        if video {
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(
+                        crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                    ),
+                    load_seq: 0,
+                },
+            );
+        } else {
+            app.fs_cache.insert(0, FsCacheEntry::Failed);
+        }
+        app.video_presentation_transition
+            .reset_stable(super::super::ViewerPresentation::DetachedWindow);
+        app.note_input_surface(crate::app::ActionSurface::Viewer);
+        app
+    }
+
+    #[test]
+    fn section1463_gamepad_back_accept_and_remapped_native_direction_carry_owner_out_of_batch() {
+        let _focus = crate::test_native_focus::scoped(1, 2, true);
+        for route in [
+            "still-back",
+            "native-back",
+            "native-accept",
+            "native-remapped-direction",
+        ] {
+            let mut app = fixture(route != "still-back");
+            let owner = app
+                .projected_detached_close_owner(crate::app::ViewerCloseCause::User)
+                .unwrap();
+            let button = if route == "native-remapped-direction" {
+                app.keymap = crate::keymap::Keymap::from_ini_str(
+                    "[FsVideo]\nVideoCloseFullscreen = Right\n",
+                );
+                PadButton::DPadRight
+            } else if route == "native-accept" {
+                PadButton::South
+            } else {
+                PadButton::East
+            };
+            let ctx = egui::Context::default();
+            let mut result = None;
+            app.gamepad.push_for_test(PadEvent::ButtonPressed(button));
+            ctx.run_pass(Default::default(), |ctx| {
+                let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+                result = Some(app.dispatch_gamepad_batch_with_admission(ctx, batch, |_, _| true));
+            })
+            .drop_without_applying_deltas();
+            let result = result.unwrap();
+            assert!(result.nav.is_none(), "{route}");
+            assert_eq!(result.close_results.detached, vec![owner], "{route}");
+            assert!(app.fullscreen_idx.is_none(), "{route}");
+            assert!(
+                app.detached_window_manager.runtime(WINDOW).is_none(),
+                "{route}"
+            );
+        }
+    }
+
+    #[test]
+    fn section1463_ring_mouse_and_right_drag_close_return_the_captured_owner() {
+        for video in [false, true] {
+            for route in ["ring", "mouse", "right-drag"] {
+                let mut app = fixture(video);
+                let ctx = egui::Context::default();
+                let owner = app
+                    .projected_detached_close_owner(crate::app::ViewerCloseCause::User)
+                    .unwrap();
+                let context = if video {
+                    RingShortcutContext::VideoFullscreen
+                } else {
+                    RingShortcutContext::ImageFullscreen
+                };
+                let result = match route {
+                    "ring" => app.apply_ring_action(
+                        &ctx,
+                        context,
+                        RingActionId::CloseFullscreen,
+                        "section1463",
+                    ),
+                    "mouse" => {
+                        app.settings
+                            .ring_shortcuts
+                            .mouse_button_profile_mut(context)
+                            .back = RingActionId::CloseFullscreen;
+                        let result = app.dispatch_mouse_button(
+                            &ctx,
+                            MouseButtonSlot::Back,
+                            crate::app::ActionSurface::Viewer,
+                            "section1463",
+                        );
+                        RingActionOutcome {
+                            navigation: result.navigation,
+                            close_results: result.close_results,
+                        }
+                    }
+                    _ => app.execute_right_drag_command_before_fullscreen_render(
+                        &ctx,
+                        RightDragCommand::RingShortcut {
+                            context,
+                            action: RingActionId::CloseFullscreen,
+                            direction: RingDirection::Up,
+                            source: "section1463",
+                        },
+                    ),
+                };
+                assert!(result.navigation.is_none(), "{video}/{route}");
+                assert_eq!(
+                    result.close_results.detached,
+                    vec![owner],
+                    "{video}/{route}"
+                );
+                assert!(app.fullscreen_idx.is_none(), "{video}/{route}");
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_deferred_gamepad_close_blocks_later_remapped_actions_in_the_same_batch() {
+        let _focus = crate::test_native_focus::scoped(1, 2, true);
+        let mut app = fixture(true);
+        let owner = app
+            .projected_detached_close_owner(crate::app::ViewerCloseCause::User)
+            .unwrap();
+        let ctx = egui::Context::default();
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoCloseFullscreen = Right\nVideoMute = Left\n",
+        );
+        app.video_presentation_transition.request_transition(
+            ViewerPresentation::MainWindow,
+            false,
+            false,
+            0,
+            None,
+            None,
+        );
+        app.gamepad
+            .push_for_test(PadEvent::ButtonPressed(PadButton::DPadRight));
+        app.gamepad
+            .push_for_test(PadEvent::ButtonPressed(PadButton::DPadLeft));
+        let mut result = None;
+        ctx.run_pass(Default::default(), |ctx| {
+            let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+            assert_eq!(batch.actions_for_test().len(), 2);
+            result = Some(app.dispatch_gamepad_batch_with_admission(ctx, batch, |_, _| true));
+        })
+        .drop_without_applying_deltas();
+        assert!(result.unwrap().close_results.detached.is_empty());
+        assert!(
+            app.video_presentation_transition
+                .has_pending_terminal_close()
+        );
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
+            panic!("deferred video must remain until its terminal effect");
+        };
+        assert!(!player.is_muted(), "the later Left remap must not run");
+        let mut later = crate::app::ViewerCloseResults::default();
+        app.dispatch_native_video_key(&ctx, 0, 0x25, false, false, false, &mut later);
+        assert!(later.detached.is_empty());
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
+            unreachable!();
+        };
+        assert!(
+            !player.is_muted(),
+            "a direct producer also respects terminal admission"
+        );
+        let completed = app.execute_video_presentation_transition_effects_owned(&ctx);
+        assert_eq!(completed.detached_close_owner, Some(owner));
+        assert!(app.fullscreen_idx.is_none());
+        assert!(
+            app.execute_video_presentation_transition_effects_owned(&ctx)
+                .detached_close_owner
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn section1463_ring_favorite_navigation_closes_without_a_return_owner() {
+        for video in [false, true] {
+            let mut app = fixture(video);
+            let ctx = egui::Context::default();
+            let target = app.tmp.path().to_owned();
+            app.settings
+                .favorites
+                .push(crate::settings::FavoriteEntry::new(
+                    "next".into(),
+                    target.clone(),
+                ));
+            let context = if video {
+                RingShortcutContext::VideoFullscreen
+            } else {
+                RingShortcutContext::ImageFullscreen
+            };
+            let result =
+                app.apply_ring_action(&ctx, context, RingActionId::OpenFavorite1, "section1463");
+            assert!(
+                matches!(result.navigation, Some(AddressBarNav::WorkerFavorite(path)) if path == target)
+            );
+            assert!(result.close_results.detached.is_empty());
+            assert!(app.fullscreen_idx.is_none());
         }
     }
 }

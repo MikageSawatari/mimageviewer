@@ -172,6 +172,7 @@ pub(in crate::app) fn end_waiting_viewer(app: &mut App, ctx: &egui::Context, clo
                     crate::ring_shortcut::RingActionId::OpenLocationDriveList,
                     "notice_test",
                 )
+                .navigation
                 .is_some()
             );
         }

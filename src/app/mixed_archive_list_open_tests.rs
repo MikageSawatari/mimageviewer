@@ -27,6 +27,7 @@ fn open_selected_list(app: &mut App, ctx: &egui::Context, ring: bool) {
             crate::ring_shortcut::RingActionId::GridOpenSelectedAsList,
             "section1938",
         )
+        .navigation
     } else {
         app.open_selected_grid_container_with_mode(
             ctx,

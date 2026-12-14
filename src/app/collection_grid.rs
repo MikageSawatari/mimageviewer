@@ -2842,6 +2842,8 @@ impl App {
         else {
             return false;
         };
+        let display_policy =
+            crate::app::external_open::ViewerOpenDisplayPolicy::preferences(&self.settings);
         let Some(listing) = self.prepare_physical_listing(
             path.clone(),
             payload,
@@ -2851,6 +2853,7 @@ impl App {
             false,
             super::use_full_path_cache_keys_for_folder(&path),
             TopLevelGridSurface::Collection(target.root.identity),
+            display_policy,
         ) else {
             return false;
         };
@@ -12739,6 +12742,9 @@ mod tests {
         let scan =
             super::super::folder_scan::scan_directory_with_settings(folder, &app.settings).unwrap();
         let now = Instant::now();
+        let auto_fullscreen = app.pending_auto_fs_open;
+        let display_policy =
+            crate::app::external_open::ViewerOpenDisplayPolicy::preferences(&app.settings);
         let prepared = app.prepare_scanned_folder_listing_with_cache_keys(
             folder.to_path_buf(),
             scan,
@@ -12752,6 +12758,8 @@ mod tests {
             crate::app::StartupListIntent::ExplicitList,
             app.use_full_path_cache_keys(),
             app.top_level_grid_view.surface().clone(),
+            auto_fullscreen,
+            display_policy,
         );
         (thumbnail_request_keys(app), prepared.existing_keys)
     }

@@ -102,7 +102,7 @@ fn run_pass(ctx: &egui::Context, action: impl FnMut(&egui::Context)) {
 fn navigate(env: &mut App, ctx: &egui::Context, current: usize, delta: i32) -> FsPageNav {
     let nav = env.spread_page_nav(delta);
     run_pass(ctx, |ctx| {
-        env.handle_fs_navigation(ctx, false, false, None, None, None, nav, None, current)
+        env.handle_fs_navigation(ctx, false, false, None, None, None, nav, None, current);
     });
     nav
 }

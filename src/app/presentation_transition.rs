@@ -248,6 +248,7 @@ pub(crate) enum PresentationTransitionEffect {
         request_id: u64,
         target: ViewerPresentation,
         metadata_boundary: FsMetadataBoundary,
+        close_owner: Option<super::DetachedCloseOwner>,
     },
     SetZOrderRecoveryPermit(bool),
 }
@@ -299,8 +300,36 @@ impl PresentationTransitionOwner {
         !matches!(self.state, PresentationTransitionState::Stable { .. })
     }
 
+    /// Attach at the accepted User close, while its runtime still exists. No
+    /// lookup at terminal execution can reconstruct this ownership after teardown.
+    pub(crate) fn attach_terminal_close_owner(&mut self, owner: super::DetachedCloseOwner) {
+        let effect = self.effects.iter_mut().find(|effect| {
+            matches!(
+                effect,
+                PresentationTransitionEffect::TerminalSessionClose { .. }
+            )
+        });
+        let Some(PresentationTransitionEffect::TerminalSessionClose { close_owner, .. }) = effect
+        else {
+            debug_assert!(false, "deferred user close has no terminal effect");
+            crate::logger::log("deferred user close has no terminal effect");
+            return;
+        };
+        debug_assert!(close_owner.is_none());
+        *close_owner = Some(owner);
+    }
+
     pub(crate) fn has_pending_effects(&self) -> bool {
         !self.effects.is_empty()
+    }
+
+    pub(crate) fn has_pending_terminal_close(&self) -> bool {
+        self.effects.iter().any(|effect| {
+            matches!(
+                effect,
+                PresentationTransitionEffect::TerminalSessionClose { .. }
+            )
+        })
     }
 
     pub(crate) fn z_order_recovery_permitted(&self) -> bool {
@@ -469,6 +498,19 @@ impl PresentationTransitionOwner {
             _ => None,
         };
         if let Some(metadata_boundary) = metadata_boundary {
+            // Repeated close-only input still completes the same terminal dispatch.
+            // Keep its captured return owner while replacing undelivered effects;
+            // a rating-membership close deliberately changes the terminal cause.
+            let close_owner = if metadata_boundary == FsMetadataBoundary::Manual {
+                self.effects.iter().find_map(|effect| match effect {
+                    PresentationTransitionEffect::TerminalSessionClose { close_owner, .. } => {
+                        *close_owner
+                    }
+                    _ => None,
+                })
+            } else {
+                None
+            };
             // Closing supersedes forward work which has not left this owner. Cleanup for
             // earlier requests still owns its resources, so feed it into terminal reduction
             // for lease deduplication. A queued close is replaced by this explicit cause.
@@ -480,11 +522,20 @@ impl PresentationTransitionOwner {
                         | PresentationTransitionEffect::CloseDetachedSession { .. }
                 )
             });
-            let (state, effects) = terminal_close(
+            let (state, mut effects) = terminal_close(
                 self.state,
                 self.effects.drain(..).collect(),
                 metadata_boundary,
             );
+            for effect in &mut effects {
+                if let PresentationTransitionEffect::TerminalSessionClose {
+                    close_owner: target,
+                    ..
+                } = effect
+                {
+                    *target = close_owner;
+                }
+            }
             self.state = state;
             self.effects.extend(effects);
             return;
@@ -1265,6 +1316,8 @@ fn terminal_close(
         request_id,
         target,
         metadata_boundary,
+
+        close_owner: None,
     });
     effects.push(PresentationTransitionEffect::SetZOrderRecoveryPermit(true));
     (PresentationTransitionState::Stable { current }, effects)
@@ -1964,6 +2017,8 @@ mod tests {
                 request_id,
                 target: ViewerPresentation::DetachedWindow,
                 metadata_boundary: FsMetadataBoundary::RatingMembership,
+
+                close_owner: None,
             })
         );
         let rating_as_manual: Vec<_> = rating_effects
@@ -1975,6 +2030,8 @@ mod tests {
                     request_id,
                     target,
                     metadata_boundary: FsMetadataBoundary::Manual,
+
+                    close_owner: None,
                 },
                 effect => effect,
             })
@@ -3133,5 +3190,37 @@ mod tests {
             PresentationTransitionEffect::ApplyPresentation { .. }
         )));
         // Killing mutation: remove request.id == request_id from NativeCommitted.
+    }
+}
+
+#[cfg(test)]
+mod section1463_terminal_tests {
+    use super::*;
+
+    #[test]
+    fn section1463_repeated_terminal_close_keeps_one_captured_return_owner() {
+        let mut transition =
+            PresentationTransitionOwner::stable(ViewerPresentation::DetachedWindow);
+        transition.dispatch(PresentationTransitionEvent::TerminalClose);
+        let owner = super::super::DetachedCloseOwner {
+            lease: DetachedSessionLease { window_id: 1463 },
+            purpose: super::super::detached_window_manager::DetachedWindowPurpose::BrowserView,
+            cause: super::super::ViewerCloseCause::User,
+            main_return: super::super::external_open::MainReturn::Tray,
+        };
+        transition.attach_terminal_close_owner(owner);
+        transition.dispatch(PresentationTransitionEvent::TerminalClose);
+        let returned = transition
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                PresentationTransitionEffect::TerminalSessionClose { close_owner, .. } => {
+                    close_owner
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(returned, vec![owner]);
+        assert!(!transition.has_pending_terminal_close());
     }
 }

@@ -326,7 +326,7 @@ fn video_rotation_1039_egui_context_menu_keeps_video_rotation_edges() {
             // this consumer. A missing owner makes every keymap call fail closed.
             app.keyboard_owner_for_pass(ctx);
             assert!(ctx.input(|input| input.key_pressed(egui::Key::R)));
-            app.handle_video_input(ctx, 0, None);
+            let _ = app.handle_video_input(ctx, 0, None);
             assert_eq!(app.get_rotation(0), Rotation::None);
             assert!(
                 app.keymap.consume_action(ctx, action),
@@ -336,7 +336,7 @@ fn video_rotation_1039_egui_context_menu_keeps_video_rotation_edges() {
         app.fs_context_menu_idx = None;
         key_frame(&ctx, egui::Key::R, modifiers, |ctx| {
             app.keyboard_owner_for_pass(ctx);
-            app.handle_video_input(ctx, 0, None);
+            let _ = app.handle_video_input(ctx, 0, None);
             assert!(!app.keymap.consume_action(ctx, action));
         });
         assert_eq!(
