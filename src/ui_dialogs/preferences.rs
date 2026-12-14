@@ -1369,7 +1369,7 @@ pub(crate) struct PreferencesState {
     /// `ring_shortcuts` の他項目は操作カスタマイズが所有するため、OK 前に live から
     /// 取り込む。同じ項目を両ダイアログで編集できるため、現在のダイアログで実際に
     /// 変更したかを区別し、未変更なら他方の新しい値を保つ編集 session の基準値。
-    initial_video_normal_wheel_action: crate::ring_shortcut::VideoNormalWheelActionId,
+    initial_video_normal_wheel_settings: crate::ring_shortcut::VideoNormalWheelSettings,
     /// 現在選択中のページ
     pub selected: PreferencesPage,
     /// 拡張子の追加欄。入力途中の値は永続設定へ混ぜない。
@@ -2012,7 +2012,7 @@ impl PreferencesState {
             operation_script_committed_enabled: false,
             operation_script_actions: Default::default(),
             video_media_memory_clear_requested: false,
-            initial_video_normal_wheel_action: s.ring_shortcuts.video_normal_wheel_action,
+            initial_video_normal_wheel_settings: s.ring_shortcuts.video_normal_wheel_settings(),
             selected: PreferencesPage::General,
             file_type_extension_input: String::new(),
             file_type_extension_error: None,
@@ -2883,22 +2883,23 @@ pub(crate) fn prepare_preferences_settings_for_commit(
 
 pub(crate) fn prepare_preferences_edited_settings_for_commit(
     edited: &mut crate::settings::Settings,
-    initial_video_normal_wheel_action: crate::ring_shortcut::VideoNormalWheelActionId,
+    initial_video_normal_wheel_settings: crate::ring_shortcut::VideoNormalWheelSettings,
     live: &mut crate::settings::Settings,
 ) {
-    let edited_normal_wheel_action = edited.ring_shortcuts.video_normal_wheel_action;
-    let resolved_normal_wheel_action = resolve_dialog_edited_value(
-        initial_video_normal_wheel_action,
-        edited_normal_wheel_action,
-        live.ring_shortcuts.video_normal_wheel_action,
+    let resolved_normal_wheel_settings = resolve_dialog_edited_value(
+        initial_video_normal_wheel_settings,
+        edited.ring_shortcuts.video_normal_wheel_settings(),
+        live.ring_shortcuts.video_normal_wheel_settings(),
     );
 
     prepare_preferences_settings_for_commit(edited, live);
 
     // `overwrite_non_preferences_from` は、別ダイアログで編集する ring_shortcuts 全体を
-    // live から取り込む。Video ページでこの一項目を変更した場合は編集値、変更して
-    // いない場合は操作カスタマイズ側の新しい値を採用する。
-    edited.ring_shortcuts.video_normal_wheel_action = resolved_normal_wheel_action;
+    // live から取り込む。Video ページで選択か秒数を変更した場合は三値すべてを
+    // 編集値から採り、未変更なら操作カスタマイズ側の新しい三値を採用する。
+    edited
+        .ring_shortcuts
+        .set_video_normal_wheel_settings(resolved_normal_wheel_settings);
 }
 
 fn resolve_dialog_edited_value<T: Copy + Eq>(initial: T, edited: T, live: T) -> T {
@@ -2911,7 +2912,7 @@ fn prepare_preferences_state_settings_for_commit(
 ) {
     prepare_preferences_edited_settings_for_commit(
         &mut state.settings,
-        state.initial_video_normal_wheel_action,
+        state.initial_video_normal_wheel_settings,
         live,
     );
     merge_video_media_memory_for_preferences(
@@ -3118,7 +3119,7 @@ impl App {
         let mut live = (*self.settings).clone();
         prepare_preferences_edited_settings_for_commit(
             &mut edited,
-            state.initial_video_normal_wheel_action,
+            state.initial_video_normal_wheel_settings,
             &mut live,
         );
         merge_video_media_memory_for_preferences(
@@ -3332,7 +3333,7 @@ impl App {
             let mut live = (*self.settings).clone();
             prepare_preferences_edited_settings_for_commit(
                 &mut edited,
-                state.initial_video_normal_wheel_action,
+                state.initial_video_normal_wheel_settings,
                 &mut live,
             );
             if preferences_change_book_append_write_settings(&self.settings, &edited) {
@@ -4650,11 +4651,14 @@ impl App {
         // Menu layouts belong to Preferences, not this dialog's draft.
         bundle.menu_layout = self.settings.menu_layout.clone();
         bundle.context_menu_layout = self.settings.context_menu_layout.clone();
-        bundle.ring_shortcuts.video_normal_wheel_action = resolve_dialog_edited_value(
-            state.initial_video_normal_wheel_action,
-            bundle.ring_shortcuts.video_normal_wheel_action,
-            self.settings.ring_shortcuts.video_normal_wheel_action,
+        let wheel_settings = resolve_dialog_edited_value(
+            state.initial_video_normal_wheel_settings,
+            bundle.ring_shortcuts.video_normal_wheel_settings(),
+            self.settings.ring_shortcuts.video_normal_wheel_settings(),
         );
+        bundle
+            .ring_shortcuts
+            .set_video_normal_wheel_settings(wheel_settings);
         bundle
     }
 
@@ -5349,7 +5353,7 @@ mod tests {
         assert_eq!(FavoriteViewState::from_settings(&state.settings), common);
         assert_eq!(state.settings.active_favorite_view_id(), None);
         assert_eq!(
-            state.initial_video_normal_wheel_action,
+            state.initial_video_normal_wheel_settings.action,
             crate::ring_shortcut::VideoNormalWheelActionId::AdjustVolume
         );
         assert!(!state.video_media_memory_clear_requested);
@@ -5380,7 +5384,7 @@ mod tests {
         let state = app.pref_state.as_ref().unwrap();
         assert_eq!(serde_json::to_value(&state.settings).unwrap(), expected);
         assert_eq!(
-            state.initial_video_normal_wheel_action,
+            state.initial_video_normal_wheel_settings.action,
             crate::ring_shortcut::VideoNormalWheelActionId::NavigateItems
         );
         assert!(!state.video_media_memory_clear_requested);
@@ -5508,7 +5512,7 @@ mod tests {
         assert_eq!(state.reading_history_entry_count, 19);
         assert_eq!(state.selected, PreferencesPage::General);
         assert_eq!(
-            state.initial_video_normal_wheel_action,
+            state.initial_video_normal_wheel_settings.action,
             crate::ring_shortcut::VideoNormalWheelActionId::AdjustVolume
         );
         assert!(!state.video_media_memory_clear_requested);
@@ -10026,6 +10030,198 @@ mod tests {
     }
 
     #[test]
+    fn normal_wheel_three_values_merge_as_one_group_in_both_dialogs() {
+        use crate::ring_shortcut::{VideoNormalWheelActionId, VideoNormalWheelSettings};
+
+        let initial = VideoNormalWheelSettings {
+            action: VideoNormalWheelActionId::NavigateItems,
+            seek_secs: 11,
+            alt_seek_secs: 41,
+        };
+        let live = VideoNormalWheelSettings {
+            action: VideoNormalWheelActionId::Seek,
+            seek_secs: 23,
+            alt_seek_secs: 83,
+        };
+        for preferences in [false, true] {
+            // Changing any member selects the whole edited group; untouched and
+            // fully reverted drafts select the whole live group.
+            for member in ["untouched", "reverted", "action", "seek", "alt_seek"] {
+                let mut app = crate::app::setup_app_for_test();
+                app.settings
+                    .ring_shortcuts
+                    .set_video_normal_wheel_settings(initial);
+                let mut state = preferences_state_for_test(&app.settings);
+                assert_eq!(state.initial_video_normal_wheel_settings, initial);
+                let mut edited = initial;
+                match member {
+                    "action" => edited.action = VideoNormalWheelActionId::AdjustVolume,
+                    "seek" => edited.seek_secs = 17,
+                    "alt_seek" => edited.alt_seek_secs = 67,
+                    "reverted" => {
+                        state
+                            .settings
+                            .ring_shortcuts
+                            .set_video_normal_wheel_settings(live);
+                    }
+                    _ => {}
+                }
+                state
+                    .settings
+                    .ring_shortcuts
+                    .set_video_normal_wheel_settings(edited);
+                app.settings
+                    .ring_shortcuts
+                    .set_video_normal_wheel_settings(live);
+                let expected = if edited == initial { live } else { edited };
+                if preferences {
+                    app.pref_state = Some(Box::new(state));
+                    assert_eq!(
+                        app.preferences_dialog_has_unsaved_changes(),
+                        edited != initial,
+                        "{member}"
+                    );
+                    let mut state = app.pref_state.take().unwrap();
+                    prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
+                    assert_eq!(
+                        state.settings.ring_shortcuts.video_normal_wheel_settings(),
+                        expected,
+                        "{member}"
+                    );
+                } else {
+                    app.operation_customize_state = Some(Box::new(state));
+                    assert_eq!(
+                        app.operation_customize_dialog_has_unsaved_changes(),
+                        edited != initial,
+                        "{member}"
+                    );
+                    let state = app.operation_customize_state.take().unwrap();
+                    app.apply_operation_customize_state(state);
+                    assert_eq!(
+                        app.settings.ring_shortcuts.video_normal_wheel_settings(),
+                        expected,
+                        "{member}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normal_wheel_group_cancel_and_reopen_keep_both_seek_amounts() {
+        use crate::ring_shortcut::{VideoNormalWheelActionId, VideoNormalWheelSettings};
+        use egui_kittest::kittest::Queryable;
+        for preferences in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let initial = VideoNormalWheelSettings {
+                action: VideoNormalWheelActionId::Seek,
+                seek_secs: 11,
+                alt_seek_secs: 41,
+            };
+            app.settings
+                .ring_shortcuts
+                .set_video_normal_wheel_settings(initial);
+            if preferences {
+                app.open_preferences_page(PreferencesPage::Video);
+            } else {
+                app.show_operation_customize = true;
+            }
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1200.0, 950.0))
+                .build_ui_state(
+                    move |root_ui, app| {
+                        if preferences {
+                            app.show_preferences_dialog(root_ui.ctx());
+                        } else {
+                            app.show_operation_customize_dialog(root_ui.ctx());
+                        }
+                    },
+                    app,
+                );
+            harness.run();
+            if !preferences {
+                harness.get_by_label("マウスボタン").click();
+                harness.run();
+            }
+            let draft = if preferences {
+                harness.state_mut().pref_state.as_mut().unwrap()
+            } else {
+                harness
+                    .state_mut()
+                    .operation_customize_state
+                    .as_mut()
+                    .unwrap()
+            };
+            draft
+                .settings
+                .ring_shortcuts
+                .set_video_normal_wheel_settings(VideoNormalWheelSettings {
+                    action: VideoNormalWheelActionId::AdjustVolume,
+                    seek_secs: 19,
+                    alt_seek_secs: 79,
+                });
+            harness.run();
+            harness.get_by_label("キャンセル").click();
+            harness.run();
+            assert!(if preferences {
+                harness.state().show_preferences_discard_confirm
+            } else {
+                harness.state().show_operation_customize_discard_confirm
+            });
+            harness.get_by_label("破棄して閉じる").click();
+            harness.run();
+            assert!(if preferences {
+                !harness.state().show_preferences && harness.state().pref_state.is_none()
+            } else {
+                !harness.state().show_operation_customize
+                    && harness.state().operation_customize_state.is_none()
+            });
+            assert_eq!(
+                harness
+                    .state()
+                    .settings
+                    .ring_shortcuts
+                    .video_normal_wheel_settings(),
+                initial
+            );
+            if preferences {
+                harness
+                    .state_mut()
+                    .open_preferences_page(PreferencesPage::Video);
+            } else {
+                harness.state_mut().show_operation_customize = true;
+            }
+            harness.run();
+            if !preferences {
+                harness.get_by_label("マウスボタン").click();
+                harness.run();
+            }
+            let reopened = if preferences {
+                harness.state().pref_state.as_ref().unwrap()
+            } else {
+                harness.state().operation_customize_state.as_ref().unwrap()
+            };
+            assert_eq!(reopened.initial_video_normal_wheel_settings, initial);
+            assert_eq!(
+                reopened
+                    .settings
+                    .ring_shortcuts
+                    .video_normal_wheel_settings(),
+                initial
+            );
+            assert_eq!(
+                harness
+                    .state()
+                    .settings
+                    .ring_shortcuts
+                    .video_normal_wheel_settings(),
+                initial
+            );
+        }
+    }
+
+    #[test]
     fn video_normal_wheel_setting_survives_both_settings_dialog_commit_paths() {
         use crate::ring_shortcut::VideoNormalWheelActionId;
 
@@ -10187,7 +10383,9 @@ mod tests {
 
         let reopened_preferences = preferences_state_for_test(&app.settings);
         assert_eq!(
-            reopened_preferences.initial_video_normal_wheel_action,
+            reopened_preferences
+                .initial_video_normal_wheel_settings
+                .action,
             VideoNormalWheelActionId::AdjustVolume,
             "開き直した編集 session は現在の live 値を基準にする"
         );

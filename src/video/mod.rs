@@ -1188,6 +1188,7 @@ pub enum NativeVideoOutputEvent {
     },
     NormalWheel {
         delta: i32,
+        alt: bool,
     },
     TileColumnsDelta {
         delta: i32,
@@ -5746,7 +5747,7 @@ fn send_native_overlay_command(
         Command::NavigateItem { delta, via_wheel } => {
             NativeVideoOutputEvent::NavigateItem { delta, via_wheel }
         }
-        Command::NormalWheel { delta } => NativeVideoOutputEvent::NormalWheel { delta },
+        Command::NormalWheel { delta, alt } => NativeVideoOutputEvent::NormalWheel { delta, alt },
         Command::TileColumnsDelta { delta } => NativeVideoOutputEvent::TileColumnsDelta { delta },
         Command::RequestSeekThumbnail {
             target_secs,
@@ -10158,11 +10159,12 @@ fn run_native_video_output(
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::NormalWheel {
                                     delta,
+                                    alt,
                                 } => {
                                     send_native_output_event(
                                         &ui_event_tx,
                                         event_epoch,
-                                        NativeVideoOutputEvent::NormalWheel { delta },
+                                        NativeVideoOutputEvent::NormalWheel { delta, alt },
                                     );
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::TileColumnsDelta {
@@ -20659,6 +20661,52 @@ mod tests {
                 &super::PlacementTransitionControl::Retire,
             )
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_normal_wheel_command_conversions_preserve_alt_delta_and_source_epoch() {
+        for alt in [false, true] {
+            for delta in [-120, 120] {
+                let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (tx, rx) = super::native_output_event_bus(
+                    8,
+                    fault,
+                    std::sync::Arc::new(super::VideoUiWake::default()),
+                );
+                super::send_native_overlay_command(
+                    &tx,
+                    41,
+                    31,
+                    crate::video::native_presenter::NativeOverlayCommand::NormalWheel {
+                        delta,
+                        alt,
+                    },
+                );
+                let events = rx.drain();
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].source_epoch, 41);
+                assert!(matches!(events[0].event,
+                    super::NativeVideoOutputEvent::NormalWheel { delta: actual_delta, alt: actual_alt }
+                        if actual_delta == delta && actual_alt == alt));
+            }
+        }
+        // The presenter loop requires HWND/GPU. Check its second conversion's wiring,
+        // following the existing detached-toggle transport regression below.
+        let source = include_str!("mod.rs");
+        let arm = source
+            .split_once("crate::video::native_presenter::NativeOverlayCommand::NormalWheel {")
+            .unwrap()
+            .1
+            .split_once("crate::video::native_presenter::NativeOverlayCommand::TileColumnsDelta {")
+            .unwrap()
+            .0;
+        assert!(arm.contains("delta,"));
+        assert!(arm.contains("alt,"));
+        assert!(arm.contains("send_native_output_event("));
+        assert!(arm.contains("&ui_event_tx,"));
+        assert!(arm.contains("event_epoch,"));
+        assert!(arm.contains("NativeVideoOutputEvent::NormalWheel { delta, alt },"));
     }
 
     #[cfg(windows)]

@@ -2675,6 +2675,33 @@ pub(super) fn draw_video_normal_wheel_action_settings(
         })
         .response
         .labelled_by(label.id);
+    if *wheel_action == crate::ring_shortcut::VideoNormalWheelActionId::Seek {
+        for (label, seconds) in [
+            (
+                "ホイール:",
+                &mut settings.ring_shortcuts.video_normal_wheel_seek_secs,
+            ),
+            (
+                "Alt+ホイール:",
+                &mut settings.ring_shortcuts.video_normal_wheel_alt_seek_secs,
+            ),
+        ] {
+            ui.horizontal(|ui| {
+                let label = ui.label(label);
+                ui.add(
+                    egui::DragValue::new(seconds)
+                        .range(
+                            crate::settings::VIDEO_SEEK_SECONDS_MIN
+                                ..=crate::settings::VIDEO_SEEK_SECONDS_MAX,
+                        )
+                        .clamp_existing_to_range(false)
+                        .suffix(" 秒"),
+                )
+                .labelled_by(label.id);
+            });
+        }
+        ui.small("下へ回すと進み、上へ回すと戻ります。Shift や Ctrl を押したホイールは今までどおりです。");
+    }
     ui.small("端パネル、シークストリップ、360度表示、拡大表示、タイル表示が使うホイールはこの割り当ての対象外です。");
 }
 
@@ -12402,6 +12429,126 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
         );
         ui.small(s.panorama_projection.description());
     });
+}
+
+#[cfg(test)]
+mod video_normal_wheel_setting_tests {
+    use super::*;
+    use crate::ring_shortcut::{
+        VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS, VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS,
+        VideoNormalWheelActionId,
+    };
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn video_normal_wheel_seek_controls_only_appear_for_seek_and_keep_settings() {
+        for action in VideoNormalWheelActionId::available() {
+            let mut settings = Settings::default();
+            settings.ring_shortcuts.video_normal_wheel_action = *action;
+            let expected = settings.ring_shortcuts.video_normal_wheel_settings();
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(480.0, 220.0))
+                .build_ui_state(draw_video_normal_wheel_action_settings, settings);
+            harness.run();
+            let controls: Vec<_> = harness
+                .query_all_by_role(egui::accesskit::Role::SpinButton)
+                .collect();
+            if *action == VideoNormalWheelActionId::Seek {
+                assert_eq!(controls.len(), 2);
+                for (label, seconds) in [
+                    ("ホイール:", VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS),
+                    ("Alt+ホイール:", VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS),
+                ] {
+                    let label = harness.get_by_role_and_label(egui::accesskit::Role::Label, label);
+                    let control = harness.get_by(|node| {
+                        node.role() == egui::accesskit::Role::SpinButton
+                            && node
+                                .labelled_by()
+                                .any(|node| node.id() == label.accesskit_node().id())
+                    });
+                    assert_eq!(
+                        control.accesskit_node().numeric_value(),
+                        Some(f64::from(seconds))
+                    );
+                    assert_eq!(
+                        control.accesskit_node().min_numeric_value(),
+                        Some(f64::from(crate::settings::VIDEO_SEEK_SECONDS_MIN))
+                    );
+                    assert_eq!(
+                        control.accesskit_node().max_numeric_value(),
+                        Some(f64::from(crate::settings::VIDEO_SEEK_SECONDS_MAX))
+                    );
+                }
+                harness.get_by_label("下へ回すと進み、上へ回すと戻ります。Shift や Ctrl を押したホイールは今までどおりです。");
+            } else {
+                assert!(controls.is_empty());
+            }
+            assert_eq!(
+                harness.state().ring_shortcuts.video_normal_wheel_settings(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn video_normal_wheel_seek_controls_edit_both_values_and_preserve_unedited_raw_values() {
+        let mut settings = Settings::default();
+        settings.ring_shortcuts.video_normal_wheel_action = VideoNormalWheelActionId::Seek;
+        settings.ring_shortcuts.video_normal_wheel_seek_secs = 0;
+        settings.ring_shortcuts.video_normal_wheel_alt_seek_secs = u32::MAX;
+        let expected = settings.ring_shortcuts.video_normal_wheel_settings();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(480.0, 220.0))
+            .build_ui_state(draw_video_normal_wheel_action_settings, settings);
+        harness.run();
+        assert_eq!(
+            harness.state().ring_shortcuts.video_normal_wheel_settings(),
+            expected
+        );
+        for (label, text) in [("ホイール:", "17"), ("Alt+ホイール:", "83")] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+                .focus();
+            harness.run();
+            harness.get_by_label(label).type_text(text);
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+        }
+        assert_eq!(
+            harness.state().ring_shortcuts.video_normal_wheel_seek_secs,
+            17
+        );
+        assert_eq!(
+            harness
+                .state()
+                .ring_shortcuts
+                .video_normal_wheel_alt_seek_secs,
+            83
+        );
+    }
+
+    /// Renders through the GPU snapshot harness, so it lives in the nextest `gpu` group.
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        fn video_normal_wheel_seek_settings_snapshot_dark() {
+            let mut settings = Settings::default();
+            settings.ring_shortcuts.video_normal_wheel_action = VideoNormalWheelActionId::Seek;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                    crate::ui_fonts::configure_fonts(ctx);
+                })
+                .with_size(egui::vec2(480.0, 200.0))
+                .build_ui_state(draw_video_normal_wheel_action_settings, settings);
+            harness.run();
+            harness.snapshot("video_normal_wheel_seek_settings_dark");
+        }
+    }
 }
 
 #[cfg(test)]

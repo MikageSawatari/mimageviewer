@@ -280,6 +280,112 @@ fn agent_operations_reads_live_assignments_during_drafts_and_dialog_reopens_with
 }
 
 #[test]
+fn agent_operations_video_normal_wheel_seek_readback_and_settings_projection_keep_group() {
+    use crate::ring_shortcut::VideoNormalWheelSettings;
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let generation = crate::settings::save_generation();
+    let result = app
+        .agent_set_operations(
+            &edits(json!({"inputs":{
+                "option.video_normal_wheel_action":"seek",
+                "option.video_normal_wheel_seek_secs":13,
+                "option.video_normal_wheel_alt_seek_secs":71
+            }})),
+            "wheel-seek",
+        )
+        .unwrap();
+    assert_eq!(result.changed.len(), 3);
+    assert_eq!(crate::settings::save_generation(), generation + 1);
+    let expected = VideoNormalWheelSettings {
+        action: VideoNormalWheelActionId::Seek,
+        seek_secs: 13,
+        alt_seek_secs: 71,
+    };
+    assert_eq!(
+        app.settings.ring_shortcuts.video_normal_wheel_settings(),
+        expected
+    );
+    assert_eq!(
+        crate::settings::Settings::load()
+            .ring_shortcuts
+            .video_normal_wheel_settings(),
+        expected
+    );
+    let page = app
+        .agent_get_operations(
+            &serde_json::from_value(json!({"view":"inputs", "slots":"option.video_normal_wheel"}))
+                .unwrap(),
+        )
+        .unwrap();
+    let values: serde_json::Map<_, _> = page
+        .items
+        .into_iter()
+        .map(|row| match row {
+            PageRow::Value(OperationRow::Input(row)) => (row.slot, row.value),
+            _ => panic!("expected wheel input"),
+        })
+        .collect();
+    assert_eq!(values.len(), 3);
+    assert_eq!(values["option.video_normal_wheel_action"], json!("seek"));
+    assert_eq!(values["option.video_normal_wheel_seek_secs"], json!(13));
+    assert_eq!(values["option.video_normal_wheel_alt_seek_secs"], json!(71));
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::Light;
+    app.settings.notification_duration = crate::settings::NotificationDuration::Standard;
+    let projected = app
+        .agent_set_settings(
+            &serde_json::from_value(json!({"notification_duration":"long"})).unwrap(),
+            "other-setting",
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(projected.changed.len(), 1);
+    assert_eq!(
+        app.settings.ring_shortcuts.video_normal_wheel_settings(),
+        expected
+    );
+    let snapshot = app.settings.preferences_snapshot();
+    app.install_headless_preferences_state(snapshot);
+    app.apply_preferences_dialog(&ctx);
+    assert_eq!(
+        app.settings.ring_shortcuts.video_normal_wheel_settings(),
+        expected
+    );
+}
+
+#[test]
+fn agent_operations_video_normal_wheel_invalid_seconds_never_save_or_publish_partial_edits() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let before = OperationCustomizeBundle::from_settings(&app.settings);
+    let generation = crate::settings::save_generation();
+    for name in [
+        "option.video_normal_wheel_seek_secs",
+        "option.video_normal_wheel_alt_seek_secs",
+    ] {
+        for value in [
+            json!(0),
+            json!(601),
+            json!(-1),
+            json!(1.0),
+            json!(1.5),
+            json!(true),
+            json!("7"),
+        ] {
+            let error = app.agent_set_operations(&edits(json!({
+                "keys":{"FsCopyImage":["F13"]}, "inputs":{
+                    "option.gamepad_enabled":false, "option.video_normal_wheel_action":"seek", (name):value
+                }
+            })), "invalid-wheel").unwrap_err();
+            assert_eq!(error.code, ErrorCode::BadRequest);
+            assert_eq!(crate::settings::save_generation(), generation);
+            assert!(before.settings_eq(&OperationCustomizeBundle::from_settings(&app.settings)));
+            assert_no_publication(&app);
+        }
+    }
+}
+
+#[test]
 fn agent_operations_unchanged_preferences_ok_preserves_keys_rings_gamepad_and_wheel() {
     let ctx = egui::Context::default();
     let mut app = fixture(&ctx);

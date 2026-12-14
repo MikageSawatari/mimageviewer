@@ -445,7 +445,7 @@ AI からの変更のたびにこれを UI スレッドで走らせない。
   | field | AI からの変更での初期値 |
   | --- | --- |
   | `settings` | `self.settings.preferences_snapshot()` (設定の全体。確定は `ai_backend` などほかの項目も読む) |
-  | `initial_video_normal_wheel_action` | 今の設定の値 |
+  | `initial_video_normal_wheel_settings` | 今の通常ホイールの選択と 2 つの秒数をまとめた `VideoNormalWheelSettings` (§1.1098) |
   | `video_media_memory_clear_requested` | `false` |
   | `creative_lut_transaction` | 空の transaction |
   | `vst3_discovered` (Windows) | **App が今持っている候補の一覧の clone** |
@@ -1829,7 +1829,7 @@ P1 なし。指摘はすべて受け入れ、次の改訂 (§19.5) に入れた�
 | 右ドラッグ・右クリック | `ring_shortcuts.right_drag_{grid,image,video,edit}`、`short_right_click_{image,video}`、`select_grid_item_on_right_drag_start` | 設定 → 右ドラッグ・右クリック |
 | 表示の切り替え | `ring_shortcuts.mouse_ring_help_visible`・`mouse_gesture_help_visible`・`mouse_gesture_result_toast_visible` | 設定 → 動作 |
 | ゲームパッド | `gamepad_enabled` | 設定 → ゲームパッド |
-| 動画・音声のホイール | `ring_shortcuts.video_normal_wheel_action` (環境設定の動画のページにもある、§20.2) | 設定 → マウスボタン |
+| 動画・音声のホイール | `ring_shortcuts.{video_normal_wheel_action,video_normal_wheel_seek_secs,video_normal_wheel_alt_seek_secs}` (環境設定の動画のページにもある、§20.2) | 設定 → マウスボタン |
 
 **含まない**:
 
@@ -1871,8 +1871,9 @@ P1 なし。指摘はすべて受け入れ、次の改訂 (§19.5) に入れた�
   `is_available_for_mouse_button_assignment`・`is_valid_for_right_drag_context`、候補は `available_for_context` ほか
   (`:1847-2167`)。読み込みの正規化は `RingShortcutSettings::sanitize`。
 - キーの操作とリング側の操作の対応は `ring_bindings_for_key_action` (`pages.rs:3066`、private)。
-- `video_normal_wheel_action` は環境設定の動画のページ (`pages.rs:8969`) と操作カスタマイズの両方で編集でき、両方の確定が
-  「開いたときの値」との 3 者比較で解決する (`resolve_dialog_edited_value`、`preferences.rs:2670,4186`)。窓が閉じていれば
+- 通常ホイールの選択と 2 つの秒数は環境設定の動画のページと操作カスタマイズの両方で編集でき、両方の確定が
+  `VideoNormalWheelSettings` の 1 単位で「開いたときの値」との 3 者比較で解決する (`resolve_dialog_edited_value`)。
+  `set_settings` の下書きへの投影も同じ単位を使い、選択と秒数を別の窓の値から混ぜない。窓が閉じていれば
   実行中の値が正。
 - 窓の外で実行中に書くのは、初回の案内の記録 (`x_picker_hint_shown`、`src/app/gamepad_input.rs:5536`) と、マウスの
   旧設定からの移行の案内 (`src/app.rs:24494`) だけで、どちらも UI スレッド。
@@ -1916,9 +1917,14 @@ tool を 2 本足す。どちらも本体と通信し、UI スレッドで実行
 | `right_drag.{grid,image,video,edit}` | `disabled` / `ring_shortcut` / `mouse_gesture` (`edit` は `ring_shortcut` を除く)。読む値は今効いている値 (`right_drag_mode`) | 既定の値を**明示して**入れる (保存上の「未指定」に戻して旧設定 `mouse_flick_enabled` の継承に頼ることはしない) |
 | `short_right_click.{image,video}` | `close_fullscreen` / `none` / `context_menu` | 既定 |
 | `option.select_grid_item_on_right_drag_start`・`option.mouse_ring_help_visible`・`option.mouse_gesture_help_visible`・`option.mouse_gesture_result_toast_visible`・`option.gamepad_enabled` | 真偽 | 既定 |
-| `option.video_normal_wheel_action` | `navigate_items` / `adjust_volume` | 既定 |
+| `option.video_normal_wheel_action` | `navigate_items` / `adjust_volume` / `seek` | `navigate_items` |
+| `option.video_normal_wheel_seek_secs` | 整数、1〜600 秒（シーク選択時の修飾なしホイール） | `VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS` |
+| `option.video_normal_wheel_alt_seek_secs` | 整数、1〜600 秒（シーク選択時の Alt 単独） | `VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS` |
 
 - 値の綴りは `settings.db` に保存している serde の形と同じ (`RingActionId::as_str`、`RightDragMode::as_str` ほか)。新しい綴りを決めない。
+- §1.1098 のホイール秒数は真偽値と分けた整数の枠として読み書きする。整数以外や範囲外の値が含まれた要求は、
+  一部だけ適用せず全体を拒否する。秒数は小・中・大シークとは独立し、`seek` 選択時だけ使う。
+  下で進み上で戻る。Shift・Ctrl を含むホイールの既存経路は変更しない。詳細は [設計](video-wheel-seek-1098-plan.md)。
 - ジェスチャーの並びの文字は、保存の形 (`MouseGestureDirection` の serde) とは別の短い表記。読み書きの境界で変換する
   (変換は 1 か所、往復のテストを置く)。入力の正規化 (隣の同じ向きをまとめる) で値が変わる並びは拒む。
 - **ジェスチャーを並び単位でなく文脈単位の列で扱う理由** (独立レビュー r1 P1): 窓は同じ並びの重複登録を警告つきで許し
@@ -2137,7 +2143,7 @@ UI スレッドで次を順に行う。
   - 兄弟の不変: AI の変更の後、環境設定を開いて何も変えずに OK しても戻らない。根拠は項目で異なる: キー・リングは確定の
     `overwrite_non_preferences_from` が実行中の値を引き継ぐ (`src/settings.rs:11583-11587`)。`gamepad_enabled` は引き継がれないが、
     環境設定を開いている間は AI の変更を受け付けず (§20.7)、開いたときの写しは AI の変更の後の値なので戻らない。
-    `video_normal_wheel_action` は 3 者比較で、環境設定で触れていなければ実行中の値が残る。
+    通常ホイールの選択と 2 つの秒数は `VideoNormalWheelSettings` の 1 単位で 3 者比較し、環境設定で触れていなければ実行中の値が残る。
   - IPC の互換、応答の予算、tool 一覧の予算、説明 1 本の字数。
 - **区切り H (画面・文書)**: §20.9。
 - 実装担当は cargo を流さない。ビルド・テストは設計担当が共有 runner で流す (第 1 段と同じ)。

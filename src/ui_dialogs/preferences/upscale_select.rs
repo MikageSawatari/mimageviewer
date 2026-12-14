@@ -266,7 +266,7 @@ mod tests {
         let mut merged_live = live.clone();
         super::super::prepare_preferences_edited_settings_for_commit(
             &mut candidate,
-            live.ring_shortcuts.video_normal_wheel_action,
+            live.ring_shortcuts.video_normal_wheel_settings(),
             &mut merged_live,
         );
         assert_eq!(

@@ -971,7 +971,7 @@ fn immediate_native_wheel_command(
             delta: if delta > 0 { -1 } else { 1 },
         })
     } else if !ctrl && !region_owns_wheel {
-        if shift || alt {
+        if shift {
             Some(NativeOverlayCommand::NavigateItem {
                 delta: if delta < 0 { 1 } else { -1 },
                 via_wheel: true,
@@ -979,6 +979,7 @@ fn immediate_native_wheel_command(
         } else {
             Some(NativeOverlayCommand::NormalWheel {
                 delta: i32::from(delta),
+                alt,
             })
         }
     } else {
@@ -6688,10 +6689,11 @@ pub enum NativeOverlayCommand {
         delta: i32,
         via_wheel: bool,
     },
-    /// Completely unmodified wheel. App resolves the current user setting so
+    /// Wheel without Ctrl or Shift. App resolves the current user setting so
     /// presenter metadata never owns a second settings snapshot.
     NormalWheel {
         delta: i32,
+        alt: bool,
     },
     TileColumnsDelta {
         delta: i32,
@@ -12985,8 +12987,8 @@ impl NativeEguiOverlayState {
             self.normalize_state.ui_state,
             crate::video::normalize_types::NormalizeUiState::Scanning
         ) {
-            // Keep the scan modal for zoom, tile columns and panel scrolling. A file-navigation
-            // wheel request uses the same command as it does outside the progress overlay.
+            // Keep the scan modal for zoom, tile columns and panel scrolling. Route the
+            // remaining wheel commands as usual; App resolves settings and blocks scan seeks.
             let command = immediate_native_wheel_command(
                 wheel.delta,
                 wheel.shift,
@@ -19831,7 +19833,10 @@ mod chrome_suppression_interaction_tests {
                     } else {
                         assert!(matches!(
                             output.commands.as_slice(),
-                            [NativeOverlayCommand::NormalWheel { delta: 120 }]
+                            [NativeOverlayCommand::NormalWheel {
+                                delta: 120,
+                                alt: false
+                            }]
                         ));
                     }
                 }));
@@ -19841,7 +19846,7 @@ mod chrome_suppression_interaction_tests {
                     run_native_event_batch(&mut target, &[up(pos), visibility_wheel(360)]).unwrap();
                 assert!(matches!(run.commands.as_slice(), [
                     NativeOverlayCommand::SetVolume { volume, persist: true },
-                    NativeOverlayCommand::NormalWheel { delta: 120 },
+                    NativeOverlayCommand::NormalWheel { delta: 120, alt: false },
                 ] if *volume == last));
                 assert_eq!(
                     run.event_dispositions,
@@ -22343,6 +22348,58 @@ mod chrome_suppression_interaction_tests {
             assert_eq!(target.state.render_count, 0);
             assert_eq!(target.state.seek_strip_committed_inventory, previous);
             assert!(target.state.seek_strip_pending_inventory.is_none());
+        }
+    }
+
+    #[test]
+    fn normalize_scanning_wheel_routes_alt_to_app_and_preserves_shift_ctrl() {
+        for shift in [false, true] {
+            for ctrl in [false, true] {
+                for alt in [false, true] {
+                    let (mut overlay, _) = fixture(true);
+                    overlay.set_normalize_state(
+                        crate::video::normalize_types::NormalizeOverlayState {
+                            ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
+                            progress: Some(Default::default()),
+                        },
+                    );
+                    let disposition = overlay.push_native_wheel_event(
+                        crate::video::native_window::NativeVideoMouseWheelEvent {
+                            delta: -120,
+                            x: 640,
+                            y: 360,
+                            shift,
+                            ctrl,
+                            alt,
+                        },
+                    );
+                    assert!(
+                        !overlay
+                            .pending_events
+                            .iter()
+                            .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                    );
+                    if ctrl {
+                        assert_eq!(disposition, NativeOverlayInputDisposition::OverlayRegion);
+                        assert!(overlay.pending_overlay_commands.is_empty());
+                    } else {
+                        assert_eq!(disposition, NativeOverlayInputDisposition::Command);
+                        if shift {
+                            assert!(matches!(
+                                overlay.pending_overlay_commands.as_slice(),
+                                [NativeOverlayCommand::NavigateItem {
+                                    delta: 1,
+                                    via_wheel: true
+                                }]
+                            ));
+                        } else {
+                            assert!(matches!(overlay.pending_overlay_commands.as_slice(),
+                                [NativeOverlayCommand::NormalWheel { delta: -120, alt: actual }]
+                                    if *actual == alt));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -25600,8 +25657,126 @@ mod tests {
         ));
         assert!(matches!(
             immediate_native_wheel_command(120, false, false, true, false, owns),
-            Some(crate::video::native_presenter::NativeOverlayCommand::NavigateItem { .. })
+            Some(
+                crate::video::native_presenter::NativeOverlayCommand::NormalWheel { alt: true, .. }
+            )
         ));
+    }
+
+    #[test]
+    fn native_wheel_modifier_matrix_preserves_shift_ctrl_and_carries_alt() {
+        for delta in [-120, 120] {
+            for shift in [false, true] {
+                for ctrl in [false, true] {
+                    for alt in [false, true] {
+                        for tile in [false, true] {
+                            let command = immediate_native_wheel_command(
+                                delta, shift, ctrl, alt, tile, false,
+                            );
+                            let direction = if delta < 0 { 1 } else { -1 };
+                            match (ctrl, tile, shift) {
+                                (true, true, _) => assert!(matches!(command,
+                                    Some(NativeOverlayCommand::TileColumnsDelta { delta })
+                                        if delta == direction)),
+                                (true, false, _) => assert!(command.is_none()),
+                                (false, _, true) => assert!(matches!(command,
+                                    Some(NativeOverlayCommand::NavigateItem { delta, via_wheel: true })
+                                        if delta == direction)),
+                                (false, _, false) => assert!(matches!(command,
+                                    Some(NativeOverlayCommand::NormalWheel { delta: actual, alt: actual_alt })
+                                        if actual == i32::from(delta) && actual_alt == alt)),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_wheel_modifier_matrix_preserves_region_panorama_zoom_priority() {
+        use crate::video::native_window::NativeVideoMouseWheelEvent;
+
+        for shift in [false, true] {
+            for ctrl in [false, true] {
+                for alt in [false, true] {
+                    for tile in [false, true] {
+                        let wheel = NativeVideoMouseWheelEvent {
+                            delta: -120,
+                            x: 123,
+                            y: 234,
+                            shift,
+                            ctrl,
+                            alt,
+                        };
+                        // Region ownership wins even over Ctrl+tile, panorama and zoom.
+                        for (strip, panel, modal) in [
+                            (true, false, false),
+                            (false, true, false),
+                            (false, false, true),
+                        ] {
+                            let plan = plan_native_wheel(
+                                wheel,
+                                [123.0, 234.0],
+                                pointer_region_owns_wheel(strip, panel, modal),
+                                true,
+                                true,
+                                tile,
+                            );
+                            assert_eq!(
+                                plan.disposition,
+                                NativeOverlayInputDisposition::OverlayRegion
+                            );
+                            assert!(plan.deliver_to_egui);
+                            assert!(plan.command.is_none());
+                        }
+                        let panorama =
+                            plan_native_wheel(wheel, [123.0, 234.0], false, true, true, tile);
+                        assert_eq!(panorama.disposition, NativeOverlayInputDisposition::Command);
+                        assert!(!panorama.deliver_to_egui);
+                        assert!(matches!(
+                            panorama.command,
+                            Some(NativeOverlayCommand::PanoramaWheel { delta: -120 })
+                        ));
+                        let zoom =
+                            plan_native_wheel(wheel, [123.0, 234.0], false, false, true, tile);
+                        assert_eq!(zoom.disposition, NativeOverlayInputDisposition::Command);
+                        assert!(!zoom.deliver_to_egui);
+                        assert!(matches!(zoom.command,
+                            Some(NativeOverlayCommand::VideoZoomWheel { delta: -120, pointer_points })
+                                if pointer_points == [123.0, 234.0]));
+                        let canvas =
+                            plan_native_wheel(wheel, [123.0, 234.0], false, false, false, tile);
+                        assert!(!canvas.deliver_to_egui);
+                        if ctrl && !tile {
+                            assert!(canvas.command.is_none());
+                            assert!(matches!(
+                                canvas.disposition,
+                                NativeOverlayInputDisposition::AppRemainder(_)
+                            ));
+                        } else {
+                            assert_eq!(canvas.disposition, NativeOverlayInputDisposition::Command);
+                            match (ctrl, shift) {
+                                (true, _) => assert!(matches!(
+                                    canvas.command,
+                                    Some(NativeOverlayCommand::TileColumnsDelta { delta: 1 })
+                                )),
+                                (false, true) => assert!(matches!(
+                                    canvas.command,
+                                    Some(NativeOverlayCommand::NavigateItem {
+                                        delta: 1,
+                                        via_wheel: true
+                                    })
+                                )),
+                                (false, false) => assert!(matches!(canvas.command,
+                                    Some(NativeOverlayCommand::NormalWheel { delta: -120, alt: actual })
+                                        if actual == alt)),
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -28131,7 +28306,7 @@ let ctx = &root_ui.ctx().clone();
                     .iter()
                     .filter(|command| matches!(
                         command,
-                        NativeOverlayCommand::NormalWheel { delta } if *delta == canvas_delta
+                        NativeOverlayCommand::NormalWheel { delta, alt: false } if *delta == canvas_delta
                     ))
                     .count(),
                 1

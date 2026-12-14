@@ -45,14 +45,6 @@ use crate::keymap::{
     VIDEO_SEEK_STRIP_ACTIONS,
 };
 
-/// Execution ownership is distinct from the HWND which happened to receive a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum VideoKeyActionSurface {
-    Native,
-    EguiVideo,
-    EguiMusic,
-}
-
 #[cfg(windows)]
 #[derive(Debug)]
 pub(crate) struct NativePresentationCloseResult {
@@ -3783,6 +3775,16 @@ impl App {
                 crate::video::NativeVideoOutputEvent::NavigateItem { delta, .. } => {
                     self.navigate_native_video_fullscreen(ctx, fs_idx, delta);
                 }
+                crate::video::NativeVideoOutputEvent::NormalWheel { delta, alt: true } => {
+                    if let Some(
+                        crate::ring_shortcut::VideoNormalWheelResolvedAction::NavigateDelta(delta),
+                    ) = self.settings.ring_shortcuts.resolve_video_normal_wheel(
+                        delta as f32,
+                        crate::ring_shortcut::VideoWheelModifier::Alt,
+                    ) {
+                        self.navigate_native_video_fullscreen(ctx, fs_idx, delta);
+                    }
+                }
                 crate::video::NativeVideoOutputEvent::CloseFullscreen { generation } => {
                     if !Self::accept_native_video_close_with_committed(
                         committed,
@@ -6245,11 +6247,16 @@ impl App {
             }
         }
         let resolved_normal_wheel = match &event {
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta } => self
-                .settings
-                .ring_shortcuts
-                .video_normal_wheel_action
-                .resolve(*delta as f32),
+            crate::video::NativeVideoOutputEvent::NormalWheel { delta, alt } => {
+                self.settings.ring_shortcuts.resolve_video_normal_wheel(
+                    *delta as f32,
+                    if *alt {
+                        crate::ring_shortcut::VideoWheelModifier::Alt
+                    } else {
+                        crate::ring_shortcut::VideoWheelModifier::None
+                    },
+                )
+            }
             _ => None,
         };
         let current_epoch = self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
@@ -6541,6 +6548,17 @@ impl App {
                         self.settings.video_volume = volume;
                         self.settings.save();
                     }
+                }
+                Some(crate::ring_shortcut::VideoNormalWheelResolvedAction::SeekSeconds(delta)) => {
+                    if self.normalize_scan_is_modal_for_current_player(fs_idx) {
+                        return None;
+                    }
+                    let _ = self.seek_media_relative_for_surface(
+                        VideoKeyActionSurface::Native,
+                        fs_idx,
+                        delta,
+                    );
+                    self.request_native_video_hud_repaint(ctx);
                 }
                 None => {}
             },
@@ -13001,21 +13019,6 @@ impl App {
         }
     }
 
-    pub(crate) fn show_video_key_seek_outcome(
-        &mut self,
-        outcome: crate::video::RelativeSeekOutcome,
-    ) {
-        match outcome {
-            crate::video::RelativeSeekOutcome::AtStart => {
-                self.show_feedback_toast("動画先頭です".to_string());
-            }
-            crate::video::RelativeSeekOutcome::AtEnd => {
-                self.show_feedback_toast("動画末尾です".to_string());
-            }
-            crate::video::RelativeSeekOutcome::Seeked => {}
-        }
-    }
-
     /// The egui video key handler batches seeks and reports only its final boundary outcome.
     /// All other callers use the wrapper above; native/music retain their own existing hints.
     pub(crate) fn execute_video_key_action_with_seek_outcome(
@@ -13204,25 +13207,10 @@ impl App {
                     _ => (VideoSeekStep::Large, 1.0),
                 };
                 let delta = direction * self.settings.video_seek_seconds(step);
-                match surface {
-                    Native => self.native_video_seek_relative_with_hint(fs_idx, delta),
-                    EguiMusic => self.music_seek_relative(fs_idx, delta),
-                    EguiVideo => {
-                        let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx)
-                        else {
-                            unreachable!()
-                        };
-                        let outcome = player.seek_relative(
-                            delta,
-                            crate::video::SeekPlayback::PreserveIntent,
-                            crate::video::SeekOrigin::User,
-                        );
-                        return (
-                            VideoKeyActionResult::Accepted(FsKeyAction::default()),
-                            Some(outcome),
-                        );
-                    }
-                }
+                return (
+                    VideoKeyActionResult::Accepted(FsKeyAction::default()),
+                    self.seek_media_relative_for_surface(surface, fs_idx, delta),
+                );
             }
             KeyAction::VideoVolumeUp | KeyAction::VideoVolumeDown => {
                 let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
@@ -20450,6 +20438,326 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn native_normal_wheel_seek_preserves_intent_bounds_and_accumulates_pending_targets() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let ctx = egui::Context::default();
+        for playing in [false, true] {
+            for alt in [false, true] {
+                for delta in [-120, 120] {
+                    let (mut app, idx) = setup_seek_app();
+                    app.settings.audio_normalize_enabled = false;
+                    app.settings.ring_shortcuts.video_normal_wheel_action =
+                        crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+                    app.settings.ring_shortcuts.video_normal_wheel_seek_secs = 7;
+                    app.settings.ring_shortcuts.video_normal_wheel_alt_seek_secs = 41;
+                    let player = app.fs_video_player(idx).unwrap();
+                    player.set_playing(playing);
+                    // Seed an exact pending target so the playing fixture does not
+                    // depend on elapsed wall time between input events.
+                    player.seek(
+                        100.0,
+                        crate::video::SeekPlayback::PreserveIntent,
+                        crate::video::SeekOrigin::User,
+                    );
+                    let epoch = player.native_source_epoch().unwrap();
+                    let step = if alt { 41.0 } else { 7.0 } * if delta < 0 { 1.0 } else { -1.0 };
+                    for count in 1..=2 {
+                        app.handle_native_video_output_event(
+                            &ctx,
+                            idx,
+                            epoch,
+                            Ev::NormalWheel { delta, alt },
+                        );
+                        assert_eq!(player_seek_base(&app, idx), 100.0 + step * f64::from(count));
+                        assert_eq!(app.fs_video_player(idx).unwrap().intent_playing(), playing);
+                        assert_eq!(app.fullscreen_idx, Some(idx));
+                        assert!(app.native_video_deferred_nav_delta.is_none());
+                    }
+                    let before = player_seek_base(&app, idx);
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        epoch.wrapping_add(1),
+                        Ev::NormalWheel { delta, alt },
+                    );
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx + 1,
+                        epoch,
+                        Ev::NormalWheel { delta, alt },
+                    );
+                    assert_eq!(player_seek_base(&app, idx), before);
+                }
+            }
+        }
+        for (position, delta, expected) in [
+            (0.0, 120, 0.0),
+            (2.0, 120, 0.0),
+            (298.0, -120, 299.9),
+            (299.9, -120, 299.9),
+        ] {
+            let (mut app, idx) = setup_seek_app();
+            app.settings.audio_normalize_enabled = false;
+            app.settings.ring_shortcuts.video_normal_wheel_action =
+                crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+            app.settings.ring_shortcuts.video_normal_wheel_seek_secs = 7;
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_position_for_test(position);
+            let epoch = app
+                .fs_video_player(idx)
+                .unwrap()
+                .native_source_epoch()
+                .unwrap();
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                epoch,
+                Ev::NormalWheel { delta, alt: false },
+            );
+            assert_eq!(player_seek_base(&app, idx), expected);
+            assert_eq!(app.fullscreen_idx, Some(idx));
+            assert!(app.native_video_deferred_nav_delta.is_none());
+        }
+    }
+
+    fn install_normal_wheel_modal_scan(app: &mut App, idx: usize) {
+        app.settings.audio_normalize_enabled = false;
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.set_opened_audio_stream_for_test(1, 0);
+        }
+        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+            owner_context_id: app.projected_viewer_context_id(),
+            fs_idx: idx,
+            stream_index: 1,
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(crate::video::normalize_scanner::NormalizeScanProgress::default()),
+            rx: std::sync::mpsc::channel().1,
+            was_playing: false,
+            file_path: path,
+            target_lufs_milli: -14_000,
+            provisional_applied: false,
+            provisional_result: None,
+            _join: std::thread::spawn(|| {}),
+        });
+        assert!(app.normalize_scan_is_modal_for_current_player(idx));
+    }
+
+    #[test]
+    fn native_normal_wheel_seek_scan_gate_and_alt_navigation_keep_source_ownership() {
+        use crate::ring_shortcut::VideoNormalWheelActionId as Action;
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let ctx = egui::Context::default();
+        for alt in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            install_normal_wheel_modal_scan(&mut app, idx);
+            app.settings.ring_shortcuts.video_normal_wheel_action = Action::Seek;
+            let epoch = app
+                .fs_video_player(idx)
+                .unwrap()
+                .native_source_epoch()
+                .unwrap();
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                epoch,
+                Ev::NormalWheel { delta: -120, alt },
+            );
+            assert_eq!(player_seek_base(&app, idx), 100.0);
+            if !alt {
+                app.settings.ring_shortcuts.video_normal_wheel_action = Action::AdjustVolume;
+                let before = player_volume(&app, idx);
+                let saved_before = app.settings.video_volume;
+                let generation = crate::settings::save_generation();
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    epoch,
+                    Ev::NormalWheel { delta: -120, alt },
+                );
+                assert_eq!(player_volume(&app, idx), before);
+                assert_eq!(app.settings.video_volume, saved_before);
+                assert_eq!(crate::settings::save_generation(), generation);
+                app.settings.ring_shortcuts.video_normal_wheel_action = Action::Seek;
+            }
+            app.normalize_state.as_mut().unwrap().provisional_applied = true;
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                epoch,
+                Ev::NormalWheel { delta: -120, alt },
+            );
+            let modifier = if alt {
+                crate::ring_shortcut::VideoWheelModifier::Alt
+            } else {
+                crate::ring_shortcut::VideoWheelModifier::None
+            };
+            assert_eq!(
+                player_seek_base(&app, idx),
+                100.0
+                    + f64::from(
+                        app.settings
+                            .ring_shortcuts
+                            .video_normal_wheel_seek_seconds(modifier)
+                    )
+            );
+        }
+        for action in [Action::NavigateItems, Action::AdjustVolume] {
+            for alt in [false, true] {
+                let (mut app, idx) = setup_seek_app();
+                install_normal_wheel_modal_scan(&mut app, idx);
+                app.settings.ring_shortcuts.video_normal_wheel_action = action;
+                let epoch = app
+                    .fs_video_player(idx)
+                    .unwrap()
+                    .native_source_epoch()
+                    .unwrap();
+                let now = std::time::Instant::now();
+                app.native_video_fast_swap_pending = Some(NativeVideoFastSwapPending {
+                    target_idx: idx,
+                    target_path: app.fs_video_player(idx).unwrap().path().clone(),
+                    source_epoch: epoch,
+                    started_at: now,
+                    deadline: now + std::time::Duration::from_secs(2),
+                    parked_live_window_id: None,
+                });
+                let volume = player_volume(&app, idx);
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    epoch.wrapping_add(1),
+                    Ev::NormalWheel { delta: -120, alt },
+                );
+                assert_eq!(
+                    app.native_video_deferred_nav_delta,
+                    (alt || action == Action::NavigateItems).then_some(1)
+                );
+                assert_eq!(player_seek_base(&app, idx), 100.0);
+                assert_eq!(player_volume(&app, idx), volume);
+            }
+        }
+    }
+
+    #[test]
+    fn native_normal_wheel_seek_respects_parked_remote_and_distinct_vst_owners() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let ctx = egui::Context::default();
+        for owner in ["parked", "remote", "music-vst", "video-audio-vst"] {
+            for alt in [false, true] {
+                let (mut app, idx) = setup_seek_app();
+                app.settings.audio_normalize_enabled = false;
+                app.settings.ring_shortcuts.video_normal_wheel_action =
+                    crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+                let epoch = app
+                    .fs_video_player(idx)
+                    .unwrap()
+                    .native_source_epoch()
+                    .unwrap();
+                match owner {
+                    "parked" => app.native_video_parked_live_input_window_id = Some(77),
+                    "remote" => {
+                        let handle = crate::remote_ipc::session::SessionHandle::new();
+                        app.set_remote_session_handle(handle.clone());
+                        handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+                            client_id: "wheel-seek-test".to_owned(),
+                            peer: mimageviewer_ipc::SessionPeerInfo {
+                                connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                                device_name: None,
+                            },
+                        });
+                        assert!(handle.finish_acquire(handle.snapshot().generation));
+                        assert!(app.remote_session_blocks_local_control());
+                    }
+                    "music-vst" => {
+                        app.music_vst_shell = Some(super::super::MusicVstShell {
+                            fs_idx: idx,
+                            activated: true,
+                        })
+                    }
+                    _ => {
+                        app.video_audio_vst = Some(super::super::VideoAudioVstState {
+                            fs_idx: idx,
+                            phase: super::super::VideoAudioVstPhase::Opening,
+                        })
+                    }
+                }
+                let event = Ev::NormalWheel { delta: -120, alt };
+                assert!(
+                    !App::native_video_output_event_is_parked_live_hud_click_activation(&event)
+                );
+                assert!(!App::native_event_allowed_in_music_shell(&event));
+                app.handle_native_video_output_event(&ctx, idx, epoch, event);
+                let expected = if owner == "video-audio-vst" {
+                    100.0
+                        + f64::from(app.settings.ring_shortcuts.video_normal_wheel_seek_seconds(
+                            if alt {
+                                crate::ring_shortcut::VideoWheelModifier::Alt
+                            } else {
+                                crate::ring_shortcut::VideoWheelModifier::None
+                            },
+                        ))
+                } else {
+                    100.0
+                };
+                assert_eq!(player_seek_base(&app, idx), expected, "{owner}/{alt}");
+                assert_eq!(app.fullscreen_idx, Some(idx));
+                assert!(app.native_video_parked_live_activation_requests.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn native_normal_wheel_seek_leaves_tile_cursor_for_space_and_enter() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let ctx = egui::Context::default();
+        for virtual_key in [0x20, 0x0D] {
+            let (mut app, idx) = setup_seek_app();
+            app.settings.audio_normalize_enabled = false;
+            app.settings.ring_shortcuts.video_normal_wheel_action =
+                crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+            app.video_tile_mode_active = true;
+            let path = app.fs_video_player(idx).unwrap().path().clone();
+            app.video_tile_state = Some(crate::ui_video_tile::VideoTileState {
+                video_path: path.clone(),
+                interval_secs: 20.0,
+                worker: crate::video::tile_thumbnails::TileThumbnailWorker::spawn(
+                    path,
+                    vec![],
+                    1,
+                    1,
+                    false,
+                    None,
+                    0,
+                ),
+                timestamps: vec![0.0, 20.0, 40.0, 60.0],
+                tile_w: 160,
+                tile_h: 90,
+                columns: 4,
+                selected_idx: 2,
+            });
+            let epoch = app
+                .fs_video_player(idx)
+                .unwrap()
+                .native_source_epoch()
+                .unwrap();
+            for alt in [false, true] {
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    epoch,
+                    Ev::NormalWheel { delta: -120, alt },
+                );
+                assert_eq!(app.video_tile_state.as_ref().unwrap().selected_idx, 2);
+            }
+            assert!(player_seek_base(&app, idx) > 100.0);
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(virtual_key, false, false));
+            assert_eq!(player_seek_base(&app, idx), 40.0);
+            assert!(app.fs_video_player(idx).unwrap().intent_playing());
+        }
+    }
+
+    #[test]
     fn native_normal_wheel_resolves_current_settings_and_preserves_epoch_ownership() {
         let ctx = egui::Context::default();
         let (mut app, idx) = setup_seek_app();
@@ -20470,7 +20778,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx,
             source_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: -120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: -120,
+                alt: false,
+            },
         );
         assert_eq!(player_volume(&app, idx), expected_down);
         assert_eq!(app.settings.video_volume, expected_down);
@@ -20479,7 +20790,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx,
             stale_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: -120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: -120,
+                alt: false,
+            },
         );
         assert_eq!(player_volume(&app, idx), expected_down);
         assert_eq!(app.settings.video_volume, expected_down);
@@ -20499,7 +20813,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx,
             stale_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: 120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: 120,
+                alt: false,
+            },
         );
         assert_eq!(app.native_video_deferred_nav_delta, Some(-1));
         assert_eq!(player_volume(&app, idx), expected_down);
@@ -20509,7 +20826,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx + 1,
             source_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: 120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: 120,
+                alt: false,
+            },
         );
         assert!(app.native_video_deferred_nav_delta.is_none());
         assert_eq!(player_volume(&app, idx), expected_down);
@@ -20522,7 +20842,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx,
             source_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: 120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: 120,
+                alt: false,
+            },
         );
         assert_eq!(player_volume(&app, idx), expected_up);
         assert_eq!(app.settings.video_volume, expected_up);
@@ -23310,6 +23633,40 @@ mod section1463_close_route_tests {
                 .detached_close_owner
                 .is_none()
         );
+    }
+
+    #[test]
+    fn native_normal_wheel_source_swap_only_preserves_alt_navigation() {
+        use crate::ring_shortcut::VideoNormalWheelActionId as Action;
+        for action in [Action::NavigateItems, Action::AdjustVolume, Action::Seek] {
+            for alt in [false, true] {
+                let mut app = fixture();
+                let ctx = egui::Context::default();
+                let probe = install_swap(&mut app, false);
+                app.settings.ring_shortcuts.video_normal_wheel_action = action;
+                probe.send_event(NativeVideoOutputEvent::NormalWheel { delta: 120, alt });
+                if alt && action != Action::Seek {
+                    let (candidates, count, source) =
+                        app.capture_manual_media_request_for_test(|app| {
+                            assert!(
+                                app.drain_native_video_source_swap_pending_events(&ctx)
+                                    .is_none()
+                            );
+                        });
+                    assert_eq!(candidates, vec![0]);
+                    assert_eq!(count, 1);
+                    assert_eq!(source, "native_media_window_manual");
+                } else {
+                    assert!(
+                        app.drain_native_video_source_swap_pending_events(&ctx)
+                            .is_none()
+                    );
+                    assert!(app.media_navigation_pending.is_none());
+                }
+                assert_eq!(app.fullscreen_idx, Some(1));
+                assert!(app.native_video_source_swap_pending.is_some());
+            }
+        }
     }
 
     #[test]

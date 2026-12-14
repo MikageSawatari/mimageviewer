@@ -733,8 +733,61 @@ pub(crate) use native_video::context_menu_tests as native_video_context_menu_tes
 mod presentation_transition;
 #[cfg(windows)]
 pub(crate) use native_video::{
-    VideoAdjustSlotInputSource, VideoAudioEnterSource, VideoKeyActionResult, VideoKeyActionSurface,
+    VideoAdjustSlotInputSource, VideoAudioEnterSource, VideoKeyActionResult,
 };
+
+/// Execution ownership is distinct from the HWND which happened to receive input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VideoKeyActionSurface {
+    #[cfg(windows)]
+    Native,
+    EguiVideo,
+    EguiMusic,
+}
+
+impl App {
+    pub(crate) fn show_video_key_seek_outcome(
+        &mut self,
+        outcome: crate::video::RelativeSeekOutcome,
+    ) {
+        match outcome {
+            crate::video::RelativeSeekOutcome::AtStart => {
+                self.show_feedback_toast("動画先頭です".to_string());
+            }
+            crate::video::RelativeSeekOutcome::AtEnd => {
+                self.show_feedback_toast("動画末尾です".to_string());
+            }
+            crate::video::RelativeSeekOutcome::Seeked => {}
+        }
+    }
+
+    /// Keep key and wheel seeks on the same surface-specific transport and hint path.
+    /// Egui video callers own presentation of the returned boundary outcome.
+    pub(crate) fn seek_media_relative_for_surface(
+        &mut self,
+        surface: VideoKeyActionSurface,
+        fs_idx: usize,
+        delta: f64,
+    ) -> Option<crate::video::RelativeSeekOutcome> {
+        match surface {
+            #[cfg(windows)]
+            VideoKeyActionSurface::Native => {
+                self.native_video_seek_relative_with_hint(fs_idx, delta);
+            }
+            VideoKeyActionSurface::EguiMusic => self.music_seek_relative(fs_idx, delta),
+            VideoKeyActionSurface::EguiVideo => {
+                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                    return Some(player.seek_relative(
+                        delta,
+                        crate::video::SeekPlayback::PreserveIntent,
+                        crate::video::SeekOrigin::User,
+                    ));
+                }
+            }
+        }
+        None
+    }
+}
 #[cfg(windows)]
 use presentation_transition::{
     DetachedHostLease, PresentationCandidate, PresentationEffectsOutcome,
