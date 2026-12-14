@@ -19022,6 +19022,10 @@ mod startup_open_path_resolve_tests {
     fn refused_snapshot_activation_releases_held_archive_bookmark_completion() {
         let mut app = setup_app();
         app.settings.detached_viewer_open_images_in_window = false;
+        // This exercises provisional activation during an invisible scan. Ask's
+        // visible scan now defers activation at the common modal admission gate.
+        app.settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
         let source = app.tmp.path().join("activation-refused-book.7z");
         let cached = app.tmp.path().join("activation-refused-book.zip");
         let outside = app.tmp.path().join("activation-refused-outside");
@@ -19047,7 +19051,11 @@ mod startup_open_path_resolve_tests {
         app.pending_auto_fs_open = true;
         let ctx = egui::Context::default();
 
-        app.start_startup_open_path_resolve(outside, StartupOpenPathSource::Activation, &ctx);
+        assert!(!app.archive_convert_dialog_visible());
+        assert_eq!(
+            app.start_startup_open_path_resolve(outside, StartupOpenPathSource::Activation, &ctx),
+            crate::app::startup_ops::StartupOpenAdmission::Admitted
+        );
         tx.send(
             crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ConvertDone(Ok((
                 crate::archive_converter::ArchiveImageSummary {
@@ -19106,6 +19114,69 @@ mod startup_open_path_resolve_tests {
         assert!(app.bookmark_view_state.is_some());
         // Mutation: change the defer predicate to false. Activation immediately drops both
         // owners, so the send or the pre-refusal alive assertions fail.
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn section1078_visible_ask_scan_defers_snapshot_activation_and_keeps_bookmark_owner() {
+        let mut app = setup_app();
+        app.settings.detached_viewer_open_images_in_window = false;
+        app.settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
+        let source = app.tmp.path().join("visible-ask-book.7z");
+        let outside = app.tmp.path().join("visible-ask-outside");
+        std::fs::write(&source, b"7z").unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        activate_single_archive_snapshot(&mut app, &source);
+        let request_id = crate::bookmark_browser::BookmarkOpenRequestId(713);
+        let owner = arm_archive_bookmark(
+            &mut app,
+            request_id,
+            source.clone(),
+            std::time::Instant::now(),
+        );
+        let (_tx, cancel) = install_main_bookmark_archive_transition(
+            &mut app,
+            source.clone(),
+            ArchiveFormat::SevenZ,
+            owner,
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
+        );
+        let before = (
+            app.current_folder.clone(),
+            app.items.clone(),
+            app.items_generation,
+        );
+        let ctx = egui::Context::default();
+        assert!(app.archive_convert_dialog_visible());
+        assert_eq!(
+            app.start_startup_open_path_resolve(
+                outside.clone(),
+                StartupOpenPathSource::Activation,
+                &ctx
+            ),
+            crate::app::startup_ops::StartupOpenAdmission::Requeued
+        );
+        assert!(app.startup_open_path_resolve_pending.is_none());
+        assert_eq!(
+            (
+                app.current_folder.clone(),
+                app.items.clone(),
+                app.items_generation
+            ),
+            before
+        );
+        assert_eq!(app.archive_convert.as_ref().unwrap().src_path, source);
+        assert!(app.archive_convert_dialog_visible());
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert_eq!(
+            app.bookmark_open_pending.as_deref().unwrap().request_id(),
+            request_id
+        );
+        assert_eq!(
+            app.activation_open_path_rx.try_recv().unwrap().path,
+            outside
+        );
     }
 
     #[test]

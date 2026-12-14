@@ -347,23 +347,30 @@ impl PreparedCollectionPhysicalNavigation {
         &mut self,
         app: &mut App,
         return_to: Option<super::top_level_grid_view::TopLevelGridOrigin>,
-    ) {
-        if !matches!(
+    ) -> bool {
+        let close_fullscreen = !matches!(
             self.request.action,
             CollectionNavigationAction::OuterGrid { .. }
-        ) {
-            app.notify_depth_slideshow_folder_nav_exit(self.resume_slideshow());
-            app.close_fullscreen_for_folder_nav_reopen();
+        );
+        let resume_slideshow = self.resume_slideshow();
+        if app
+            .install_collection_navigation_root_with_origin(
+                &mut self.request,
+                Arc::clone(&self.root),
+                &self.target,
+                false,
+                return_to,
+                |app, _| {
+                    if close_fullscreen {
+                        app.notify_depth_slideshow_folder_nav_exit(resume_slideshow);
+                        app.close_fullscreen_for_folder_nav_reopen();
+                    }
+                },
+            )
+            .is_none()
+        {
+            return false;
         }
-        app.install_collection_navigation_root_with_origin(
-            &mut self.request,
-            Arc::clone(&self.root),
-            &self.target,
-            false,
-            return_to,
-            |_, _| {},
-        )
-        .expect("prepared immutable physical target cannot reject at install");
         app.commit_collection_grid_source_open(
             CollectionGridViewportAnchor {
                 entry_id: self.target.entry_id,
@@ -381,6 +388,14 @@ impl PreparedCollectionPhysicalNavigation {
         ) {
             app.fs_nav_after_pdf_enumerate = Some(deferred);
         }
+        true
+    }
+
+    /// Preparation is optional while resolving a request, but is mandatory at
+    /// physical adoption. Refuse before the caller commits history or presentation.
+    pub(crate) fn root_install_ready(&self) -> bool {
+        self.request.root_thumbnail_sources.is_some()
+            && collection_navigation_root_target_index(&self.root, &self.target).is_some()
     }
 
     pub(in crate::app) fn finish(&self, app: &mut App, ctx: &egui::Context) {
@@ -771,6 +786,22 @@ struct CollectionNavigationRootLanding {
     target_idx: usize,
     remapped_origin_idx: Option<usize>,
     transient_origin: bool,
+}
+
+fn collection_navigation_root_target_index(
+    prepared: &CollectionPreparedSnapshot,
+    target: &CollectionPreparedNavigationTarget,
+) -> Option<usize> {
+    prepared
+        .entries
+        .iter()
+        .position(|entry| entry.entry_id == target.entry_id)
+        .or_else(|| {
+            prepared
+                .entries
+                .iter()
+                .position(|entry| entry.source_key == target.source_key)
+        })
 }
 
 /// Wakes the UI for revision notices while the navigation lease is paused for password input.
@@ -1472,7 +1503,7 @@ impl App {
         payload: PhysicalHistoryPreflightPayload,
         ctx: &egui::Context,
     ) {
-        if !owner.is_current(self) {
+        if !owner.is_current(self) || !owner.root_install_ready() {
             owner.cancel(self);
             self.show_open_admission_refusal(super::OpenAdmissionRefusal::DocumentOpenBusy);
             return;
@@ -1513,7 +1544,11 @@ impl App {
             owner.cancel(self);
             return;
         }
-        owner.install(self, None);
+        if !owner.install(self, None) {
+            owner.cancel(self);
+            self.show_open_admission_refusal(super::OpenAdmissionRefusal::DocumentOpenBusy);
+            return;
+        }
         let mut hydration = self.install_prepared_physical_listing(
             listing,
             super::VisibleInstallAuthority::StagedArchive {
@@ -4327,16 +4362,7 @@ impl App {
         let owner = request.root_thumbnail_sources.as_ref()?;
         let page_identity_index = Arc::clone(&owner.page_identity_index);
         let prepared_thumbnail_source_identity = owner.identity();
-        let target_idx = prepared
-            .entries
-            .iter()
-            .position(|entry| entry.entry_id == target.entry_id)
-            .or_else(|| {
-                prepared
-                    .entries
-                    .iter()
-                    .position(|entry| entry.source_key == target.source_key)
-            })?;
+        let target_idx = collection_navigation_root_target_index(&prepared, target)?;
         // Keep root preparation refusals above this acceptance boundary. The
         // caller can now retire its viewer immediately before root mutation.
         // Neither this hook nor the immutable prepared root can change request.
@@ -4602,12 +4628,12 @@ impl App {
     ) -> Option<PreparedCollectionOuterAdoption> {
         #[cfg(all(windows, feature = "test-script"))]
         let count_intent = restore_intent.clone();
-        // This immutable membership also proves every target lookup in the outer root installer.
-        // Its preserved-player/EPUB admission branch is excluded by preserve_active_media=false.
-        if !root
-            .entries
-            .iter()
-            .any(|entry| entry.entry_id == target.entry_id && entry.source_key == target.source_key)
+        // Both the root owner and immutable membership are needed before adoption.
+        // The preserved-player/EPUB branch is excluded by preserve_active_media=false.
+        if request.root_thumbnail_sources.is_none()
+            || !root.entries.iter().any(|entry| {
+                entry.entry_id == target.entry_id && entry.source_key == target.source_key
+            })
         {
             return None;
         }
@@ -8729,13 +8755,14 @@ mod tests {
             "conversion",
             "direct",
             "cached",
+            "missing_sources",
             "cancel",
             "slideshow_stop",
             "eof_stop",
             "true_close",
         ] {
             let password = outcome == "password";
-            let readable = matches!(outcome, "direct" | "cached");
+            let readable = matches!(outcome, "direct" | "cached" | "missing_sources");
             let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
             let temp = tempfile::tempdir().unwrap();
             let path = temp.path().join(if password {
@@ -8793,6 +8820,11 @@ mod tests {
             app.with_window_context_for_test(context, |app| {
                 let rows = app.items.clone();
                 let generation = app.items_generation;
+                let root_thumbnail_sources = if outcome == "missing_sources" {
+                    None
+                } else {
+                    manual_navigation_request(app, 0).root_thumbnail_sources
+                };
                 let request = CollectionNavigationRequest {
                     origin: app.collection_outer_navigation_origin(Some(0)).unwrap(),
                     action: CollectionNavigationAction::OuterFullscreen {
@@ -8802,7 +8834,7 @@ mod tests {
                         native_toast: false,
                         queued_steps: 0,
                     },
-                    root_thumbnail_sources: None,
+                    root_thumbnail_sources,
                     perf_started_at: None,
                     lease: navigation_test_lease(),
                     book_owner: Some(
@@ -8810,6 +8842,23 @@ mod tests {
                     ),
                     navigation: None,
                 };
+                if outcome == "missing_sources" {
+                    let mut incomplete = PreparedCollectionPhysicalNavigation {
+                        request: request.clone(),
+                        watch: client.subscribe().unwrap(),
+                        root: Arc::clone(&prepared),
+                        target: prepared_target(&prepared.entries[0], kind),
+                        presentation: PreparedCollectionPresentation::Continuing {
+                            restore_video_tile: false,
+                        },
+                    };
+                    assert!(!incomplete.root_install_ready());
+                    assert!(!incomplete.install(app, None));
+                    assert_eq!(app.items, rows);
+                    assert_eq!(app.items_generation, generation);
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                    assert!(app.fs_nav_is_locked());
+                }
                 let ready = CollectionNavigationPreflightReady {
                     target: prepared_target(&prepared.entries[0], kind),
                     owner: crate::pdf_loader::LeasedEpubPath::try_new(path.clone()).unwrap(),
@@ -8944,7 +8993,7 @@ mod tests {
                 }
                 assert!(app.pdf_password_request.is_none());
                 assert!(!app.top_level_grid_view.collection_navigation_pending());
-                if readable {
+                if readable && outcome != "missing_sources" {
                     assert_eq!(app.current_folder.as_ref(), Some(&backing));
                     assert_eq!(app.effective_folder().as_ref(), Some(&path));
                     assert!(app.items.iter().any(|item| item.name() == "prepared.jpg"));

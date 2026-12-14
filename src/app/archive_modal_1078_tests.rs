@@ -932,6 +932,11 @@ fn section1078_visible_sibling_modal_rejects_slideshow_before_any_route_side_eff
         for entrance in ["timer", "next_folder"] {
             let mut app = setup_app_for_test();
             let ctx = egui::Context::default();
+            // Observe the timer's actual scheduling output after egui's cold pass settles.
+            for _ in 0..2 {
+                ctx.run_pass(Default::default(), |_| {})
+                    .drop_without_applying_deltas();
+            }
             let shown = app.tmp.path().join("shown");
             std::fs::create_dir(&shown).unwrap();
             let page = shown.join("shown.jpg");
@@ -1025,17 +1030,25 @@ fn section1078_visible_sibling_modal_rejects_slideshow_before_any_route_side_eff
                 let prefix = owner.zip_nav.as_ref().map(|nav| nav.current_raw().to_vec());
                 assert!(owner.fs_holdover_tex.is_none());
                 if entrance == "timer" {
-                    owner.handle_fs_navigation(
-                        &ctx,
-                        false,
-                        false,
-                        None,
-                        None,
-                        None,
-                        crate::ui_fullscreen::FsPageNav::None,
-                        None,
-                        0,
+                    let output = ctx.run_pass(Default::default(), |ctx| {
+                        owner.handle_fs_navigation(
+                            ctx,
+                            false,
+                            false,
+                            None,
+                            None,
+                            None,
+                            crate::ui_fullscreen::FsPageNav::None,
+                            None,
+                            0,
+                        );
+                    });
+                    assert!(
+                        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                            > std::time::Duration::ZERO,
+                        "{route}/{entrance}: refused timer must not spin"
                     );
+                    output.drop_without_applying_deltas();
                 } else {
                     // Refusal is handled. false would loop the current book at the caller.
                     assert!(owner.try_start_slideshow_next_folder(&ctx, 0));

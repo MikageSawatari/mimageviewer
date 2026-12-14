@@ -332,6 +332,8 @@ B 非ソリッド 7z の 2 回目だけ 31.9 秒 (1 回目 17.9 秒) で、同�
   受理の時点で決まるもの (開く書庫のパスに加え、履歴・帰り道・コレクションの anchor などの採用の権限を持つ要求) を、今の型付きの所有者
   (`PhysicalHistoryTransition`・`PreparedCollectionPhysicalNavigation` など) のまま変換の後の準備・列挙・最終の採用まで運び、末端の検査も残す。
   変換中にフォルダの監視などで一覧が読み直され、末端で拒まれた場合は、今と同じ拒否の案内で終える (今の挙動と同じ。新しい復旧は足さない)。
+  Prepared Collection の root delivery は準備中に未取得のことがあるため、型名だけを採用可能の証明にはしない。
+  delivery と不変の root 内の target を、履歴・全画面・一覧の変更前に検査する。欠ける場合は所有者の拒否終端へ進め、panic にしない。
 - **描画先は所有者から決める**。メインは今の規則 (`archive_convert_dialog_viewport`、全画面なら全画面の viewport、連動 F12 は ROOT)、
   独立した窓はその窓の viewport。変更前は投影からしか決めていなかった (`src/app/update_phases.rs` 2202)。
 - 段1の独立 Collection の backing は `Direct` / `Cached` / `Converted` の由来を型で運ぶ。
@@ -754,7 +756,7 @@ main の `StagedHistory` / Smart の §1.1046 の継続、明示 bookmark / deta
 
 ## 9. 段1の実装・検証の引き継ぎ（2026-12-14、実装済み・自動検証待ち）
 
-冒頭と §9.1〜§9.4 は初回差分の引き継ぎ記録。設計担当によるコミット・runner・独立レビュー受領後の修正は §9.5 に追記する。
+冒頭と §9.1〜§9.4 は初回差分の引き継ぎ記録。設計担当によるコミット・runner・独立レビュー受領後の修正は §9.5 以降に追記する。
 
 - 対象は `feat/archive-auto-1078` の `20b830da6` からの未コミット差分。この作業ツリーだけを編集する。
   実装は GPT-6.1 Sol / high。実装担当は自分の会話の中で補助エージェントに照合させたが、これは CLAUDE.md の独立レビュー
@@ -998,3 +1000,80 @@ src/ui_dialogs/archive_convert/rar_cache_tests.rs
 src/ui_fullscreen.rs
 src/ui_main.rs
 ```
+
+### 9.6 修正2: 共有 runner の4件と、modal 中の自動送りの再描画（2026-12-15）
+
+基準は `e29b5cfb2`（修正1 `5c12cdf1c` と、設計担当による `DeferredFsOpenOutcome` の Clone 追随2行を含む）。
+設計担当の共有 runner は関連480件中476件成功・4件失敗を報告した。以下はその失敗の原因と本修正の判断であり、
+本差分のコンパイル・テスト成功を表すものではない。
+
+| 失敗 | 原因・判断 | 修正と維持する検査 |
+| --- | --- | --- |
+| `section1078_archive_acceptance_retires_only_same_context_book_dfs_owner` | テストの観測誤り。`Resuming` は同期復帰 callback の相であり、再入を妨げないため既存 `open_pending()` は意図して false を返す。兄弟 owner が消えたことを意味しない | `Checking` / `Ready` / `Resuming` / `ContinueDfs` を相ごとに照合する。同 context の退役、兄弟の保持・継続の本番処理は変えない |
+| 既存 `section1046_collection_replacement_keeps_new_lock_and_ignores_old_completion` | **§4.2・§4.4 による仕様変更**。可視 Confirm でも programmatic helper が新要求を通すという旧期待は、可視中の新規受付を断る設計と矛盾する。受理済み継続ではない | 可視中は拒否し、A の request ID・cancel・sequence・lock を保つ。非表示 Scanning の置換は引き続き許可し、B の lock と旧完了無視の従来検査を残す。門は緩めない |
+| `section1078_accepted_collection_child_protects_modal_owner_and_adopts_readable_backing` | テストが `root_thumbnail_sources=None` の要求を作り、製品の root installer が拒否するのに Prepared owner が成功を `expect` していた。fixture の不備に加え、**型だけでは拒否不能を保証できない製品の不備** | 正規の root delivery を fixture に運ぶ。製品は delivery と不変 target を副作用前に検査し、不備は所有者の拒否終端へ進む。直接 installer も bool で拒否し、close を検査後の hook に移す。独立・main staged・outer 採用を同じ条件で保護する |
+| 既存 `refused_snapshot_activation_releases_held_archive_bookmark_completion` | **可視 Ask で activation を保留する点は §4.2 の仕様変更**。fixture が Ask の可視 Scanning のままで resolver の受理を期待し、実際には Requeued のため、成功した A が待つ resolver を持たなかった | 元のテストは Convert の非表示走査を明示し、activation が Admitted であることを追加検査する。範囲外 activation の拒否で A・しおりを保ち、その後 A を採用する期待は変更しない。別回帰で可視 Ask の Requeued と A 保持を検査する。本番の activation / owner 検査は緩めない |
+
+Prepared Collection の main staged 採用は履歴・表示を変える前に root readiness を検査する。
+後段まで同じ request を local に保持し、root は不変の Arc のままなので、先行検査を通った後に owner / target が変わる非同期の隙間はない。
+共通 root installer と同じ target lookup を使う。独立採用の拒否と outer 採用の準備不足も同じく終端へ閉じる。
+追加の回復 queue・再試行・採用検査の緩和は行わない。
+
+設計担当から受領した独立再レビュー（実装者とは別の Sol / xhigh）は **REVISE**。
+前回 P1・P2 は解消、構造的修正への **AGREE** は維持、新しい P2 が以下の再描画予約である。
+本修正差分の独立再レビューや ACCEPT は未受領。補助エージェントの照合は独立レビューではない。
+
+再描画を作る同型の producer は3系統:
+
+| producer | 拒否時に残っていた予約 | 修正 |
+| --- | --- | --- |
+| `handle_fs_navigation` の slideshow timer | advance 拒否後の即時 repaint と、期限切れ `remaining=0` の予約。未 anchor 待ちも同じ timer block | timer 全体で共通の門を見て、期限・anchor・表示・要求を保ったまま予約を止める |
+| `advance_continuous_slideshow_scroll` | 末尾で advance が拒否されても即時 repaint。待ち・animation・reanchor の予約も同じ producer | 連続送りの入口で共通の門を見る。transition と scroll / deadline を保つ |
+| `draw_slideshow_progress_indicator` | `slideshow_progress()` の期限切れ remaining による 0ms 予約 | ring は描き続け、門が閉じている間はその予約だけを出さない |
+
+再開は時間待ちではなく、可視書庫 modal の解除を通知する境界から行う。
+共通の終端で state を take したときと、同 owner のまま非表示相へ戻る遷移で、ROOT に一回だけ repaint を通知する。
+実 timer は ROOT → `update_active_viewer_context` / main 描画 → `render_fullscreen_viewport_with_root_input` の
+immediate viewport 復帰後（embedded も同じ関数）に評価される。deferred 静止画は snapshot 描画だけで timer を持たない。
+そのため無関係な child を直接起こす必要はない。他の document modal も既存の ROOT input / service 後の実 viewer 更新で再評価される。
+ctx 無しの取消は既存の保存済み egui context を使う。App の新しい flag・timer・viewport 生成経路は足さない。
+
+3種の EOF、新規 media resolver、`pending_reload` も再点検した。門での拒否だけを理由に外側 pump が
+即時 repaint を頼む経路はない。再生・seek・準備に必要な player tick と、既受理 resolver の進行用 wake は維持する。
+
+追加5件（未実行）:
+
+| テスト | 検査点 |
+| --- | --- |
+| `section1078_sibling_modal_keeps_progress_ring_without_zero_delay_repaint` | ring の描画と期限を保持し、実 output の repaint delay が0でない |
+| `section1078_sibling_modal_suspends_continuous_deadlines_until_terminal_service` | wait / begin / end / animating / reanchor の5相で状態を保ち、即時予約を出さない。終端後に通常 timer が次ページへ進む |
+| `section1078_archive_modal_release_wakes_root_once_without_child_polling` | success / ctx無し取消 / service取消 / password再走査 / retained WaitingForModal の5解除形で ROOT を一度通知。無関係な child へ直接通知せず、hidden 後の service で反復しない |
+| `section1078_collection_physical_continuation_missing_root_sources_refuses_before_adoption` | 有効な main staged owner の root delivery だけを欠損させ、履歴・表示・世代・Depth を保って lock を終える |
+| `section1078_visible_ask_scan_defers_snapshot_activation_and_keeps_bookmark_owner` | 可視 Ask 走査では activation を Requeued とし、resolver を作らず A・しおり・表示を保つ |
+
+変更した既存回帰は、上の失敗4件に加え、
+`section1078_visible_sibling_modal_rejects_slideshow_before_any_route_side_effect` の5経路で実 repaint delay を検査し、
+`collection_depth_slideshow_rejected_or_unprepared_outer_owner_keeps_depth_without_notice` に outer delivery 欠損を追加した。
+Collection child の回帰には、直接 install の拒否（close しない）と、採用入口の拒否（所有 lock の解放）を別に追加した。
+本番の timer / ring の門を戻すと delay 検査、解除通知を戻すと一回通知検査、Prepared の拒否を戻すと
+panic または履歴・表示の不変検査を満たさない構成である。mutation 実行による観測結果ではない。
+
+共有 runner へ依頼する filter:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1078_|section1046_collection_replacement_|refused_snapshot_activation_releases_held_archive_bookmark_completion|collection_depth_slideshow_/)'
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1078_|agy_f2_|navigation_preflight_|section1046_|section1062_|section1064_|section1066_|section1067_|archive_convert|snapshot_activation|section1463_archive_wait|book_composition|page_edit_admission_|section1463_deferred_terminal|collection_depth_slideshow_/)'
+```
+
+変更ファイルは本書、`async-architecture.md`、`ui-responsiveness.md`、`virtual-folders.md`、
+`detached-rework-plan.md` §11、`next-release-backlog.md` の状態行、
+`src/app.rs`、`src/app/tests.rs`、`src/app/archive_modal_1078_tests.rs`、`src/app/book_composition_permission.rs`、
+`src/app/collection_navigation.rs`、`src/app/collection_archive_dialog_1046_tests.rs`、
+`src/app/collection_navigation/depth_slideshow_tests.rs`、`src/ui_dialogs/archive_convert.rs`、`src/ui_fullscreen.rs`。
+既定 Ask・設定移行・書庫の読み口・`e29b5cfb2` の Clone 追随は変更しない。
+本修正中は cargo（fmt 含む）・コミット・ブランチ切替・製品起動・外部取得を行わない。
+
+実装者の静的点検: 変更した全 Rust ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と
+最終 `git diff --check` は exit 0。HEAD `e29b5cfb2`・ブランチは開始時のまま。
+書庫の読み口・設定・Cargo 関連と `section1463_stage_b_tests.rs` に差分はない。
+コンパイル・回帰・mutation・ビルド・実機確認と、本差分の独立再レビューは未実施である。

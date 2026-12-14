@@ -965,6 +965,22 @@ impl App {
         })
     }
 
+    /// Resume retained viewer deadlines through the next ROOT service/render pass,
+    /// including when a late UI response releases admission after viewer rendering.
+    fn wake_root_after_archive_modal_release(
+        &self,
+        was_visible: bool,
+        ctx: Option<&egui::Context>,
+    ) {
+        if !was_visible || self.archive_convert_dialog_visible() {
+            return;
+        }
+        let Some(ctx) = ctx.or(self.edit_preview_repaint_ctx.as_ref()) else {
+            return;
+        };
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+
     pub(crate) fn clear_archive_convert_deferred_fullscreen(&mut self) {
         let Some(context) = self
             .archive_convert
@@ -1110,8 +1126,10 @@ impl App {
         success: bool,
         ctx: Option<&egui::Context>,
     ) -> Option<Box<ArchiveConvertState>> {
+        let was_visible = self.archive_convert_dialog_visible();
         let mut state = self.archive_convert.take()?;
         state.cancel.store(true, Ordering::Relaxed);
+        self.wake_root_after_archive_modal_release(was_visible, ctx);
         if success {
             return Some(state);
         }
@@ -2033,6 +2051,7 @@ impl App {
 
     /// バックグラウンドメッセージを取り込んでフェーズ遷移させる。
     fn poll_archive_convert_messages(&mut self, ctx: &egui::Context) -> bool {
+        let was_visible = self.archive_convert_dialog_visible();
         let Some(state) = self.archive_convert.as_mut() else {
             return false;
         };
@@ -2221,10 +2240,14 @@ impl App {
         if start_convert_after_poll && !waiting && self.archive_convert.is_some() {
             self.start_archive_convert();
         }
+        // Readable Collection payloads and deferred modal promotion can release
+        // admission while retaining this same accepted archive owner.
+        self.wake_root_after_archive_modal_release(was_visible, Some(ctx));
         response_wait_entered && !waiting
     }
 
     fn apply_archive_password(&mut self) {
+        let was_visible = self.archive_convert_dialog_visible();
         let Some((resume, password, src, format)) =
             self.archive_convert.as_mut().and_then(|state| {
                 let (resume, password) = prepare_archive_password_retry(state)?;
@@ -2260,6 +2283,9 @@ impl App {
                 self.start_archive_convert();
             }
         }
+        // A suppressed-confirm retry returns from the visible password prompt to
+        // hidden Scanning. This is another release even though the owner survives.
+        self.wake_root_after_archive_modal_release(was_visible, None);
     }
 
     /// Confirm 段階で「変換して開く」が押されたときの遷移。
@@ -2654,6 +2680,105 @@ mod tests {
             deferred_fullscreen: None,
             suppress_confirm: false,
             suppress_confirm_next_time: false,
+        }
+    }
+
+    #[test]
+    fn section1078_archive_modal_release_wakes_root_once_without_child_polling() {
+        for transition in ["success", "cancel", "service", "password", "retained"] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let child = egui::ViewportId::from_hash_of("archive-suspended-viewer");
+            let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = Arc::clone(&requests);
+            ctx.set_repaint_observer(move |info| {
+                observed
+                    .lock()
+                    .unwrap()
+                    .push((info.viewport_id, info.delay));
+            });
+            let mut input = egui::RawInput::default();
+            input.viewports.insert(
+                child,
+                egui::ViewportInfo {
+                    parent: Some(egui::ViewportId::ROOT),
+                    ..Default::default()
+                },
+            );
+            ctx.begin_pass(input);
+            if transition == "retained" {
+                // An accepted candidate prevents a newly received Confirm from
+                // promoting. Its completion remains owned in WaitingForModal.
+                let folder = app.tmp.path().join("prior-candidate");
+                std::fs::create_dir(&folder).unwrap();
+                app.current_folder = Some(folder.clone());
+                app.start_folder_nav(folder, true, crate::app::FolderNavMode::Grid);
+                assert!(app.folder_nav_pending.is_some());
+            }
+            app.edit_preview_repaint_ctx = Some(ctx.clone());
+            let mut state = state_for_password_resume(ArchivePasswordResume::Scan);
+            state.src_path = app.tmp.path().join("password-fixture.rar");
+            state.completion =
+                ArchiveConvertCompletionPolicy::Navigation(app.archive_convert_context_id());
+            state.suppress_confirm = transition != "retained";
+            let (tx, rx) = mpsc::channel();
+            state.rx = rx;
+            app.archive_convert = Some(Box::new(state));
+            assert!(app.archive_convert_dialog_visible());
+            requests.lock().unwrap().clear();
+            match transition {
+                "success" => {
+                    let _ = app.finish_archive_convert_terminal("test_ready", true, Some(&ctx));
+                }
+                "cancel" => {
+                    assert!(app.cancel_archive_convert_for_navigation("test_cancel"));
+                }
+                "service" => {
+                    tx.send(ArchiveConvertMsg::ScanDone(Err(ConvertError::Cancelled)))
+                        .unwrap();
+                    app.service_archive_convert(&ctx);
+                }
+                "password" => app.apply_archive_password(),
+                "retained" => {
+                    tx.send(ArchiveConvertMsg::ScanDone(Ok(
+                        ArchiveScanOutcome::NeedsConversion {
+                            source: app.tmp.path().join("converted.7z"),
+                            summary: ArchiveImageSummary {
+                                image_count: 1,
+                                total_uncompressed_bytes: 1,
+                                nested_archive_count: 0,
+                            },
+                        },
+                    )))
+                    .unwrap();
+                    app.service_archive_convert(&ctx);
+                    assert!(matches!(
+                        app.archive_convert.as_ref().unwrap().phase,
+                        ArchiveConvertPhase::WaitingForModal(_)
+                    ));
+                }
+                _ => unreachable!(),
+            }
+            assert!(!app.archive_convert_dialog_visible(), "{transition}");
+            let wakes = requests.lock().unwrap().clone();
+            assert_eq!(
+                wakes
+                    .iter()
+                    .filter(|(id, delay)| *id == egui::ViewportId::ROOT && delay.is_zero())
+                    .count(),
+                1,
+                "{transition}: {wakes:?}"
+            );
+            assert!(
+                wakes.iter().all(|(id, _)| *id != child),
+                "{transition}: {wakes:?}"
+            );
+            requests.lock().unwrap().clear();
+            // Repeated hidden cancellation/service creates no further resume wake.
+            app.cancel_archive_convert_for_navigation("test_hidden_cleanup");
+            app.service_archive_convert(&ctx);
+            assert!(requests.lock().unwrap().is_empty(), "{transition}");
+            ctx.end_pass().drop_without_applying_deltas();
         }
     }
 

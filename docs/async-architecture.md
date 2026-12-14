@@ -3407,9 +3407,13 @@ Smart の再読込・DFS・root/history prepare は grid wrapper を通らず変
 Smart transition の置換による archive 取消より前にも同じ所有保護を適用する。
 slideshow timer・連続 scroll・動画 / 音声 EOF も、新しく開く先を探す時点では新規受付である。
 共通の門を holdover・sequence・EOF 消費・旧 resolver の破棄より前に確認し、拒否を別経路への fallback にしない。
+slideshow timer・連続 scroll・進捗 ring の再描画予約も同じ門で止め、期限や表示は保持する。
+可視書庫 modal の終端、password 再走査などの非表示相への遷移では、ROOT を一回起こし、既存の実 viewer 更新で期限を再評価する。
+待つための timer や新しい pending は持たない。
 hidden Book の permission / index 完了は、照合済み所有者の型付き証明を運ぶ継続として扱う。
 独立 Collection が確認・password・error の応答待ちに入るときは、準備済み owner の採用権限を残し、
 全画面復帰・slideshow・累積送りの権限を退役させる。確認を省略して変換へ進む場合の予約は保持する。
+root delivery が欠ける Prepared owner は、独立・main staged・outer のどの採用でも履歴・表示の変更前に拒否し、panic にしない。
 
 成功・取消・失敗画面の close・所有窓の close・Remote の終端は state を take してから completion に配送する。
 lock と復帰予約の解放は所有 context だけに作用する。Remote は閲覧を開く completion を取消し、SiblingZip の出力は継続する。

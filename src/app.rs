@@ -42080,6 +42080,15 @@ impl App {
             self.release_failed_physical_navigation_lock(fs_navigation_owner);
             return;
         }
+        if let PhysicalHistoryIntent::CollectionNavigation { owner } = &request.intent
+            && !owner.root_install_ready()
+        {
+            // The optional root delivery and immutable target must be accepted before
+            // history, presentation or the physical listing can be changed.
+            owner.cancel(self);
+            self.show_open_admission_refusal(OpenAdmissionRefusal::DocumentOpenBusy);
+            return;
+        }
         let auto_fullscreen = match &request.intent {
             PhysicalHistoryIntent::Navigation {
                 auto_fullscreen, ..
@@ -42361,7 +42370,13 @@ impl App {
                 app.pdf_password_pending_save = save.then(|| (path.clone(), password));
             }
             if let Some(native) = collection_navigation.as_mut() {
-                native.install(app, collection_return_to);
+                // Readiness was checked before main-list adoption; this same owned
+                // request and immutable root have not changed in the interval.
+                if !native.install(app, collection_return_to) {
+                    native.cancel(app);
+                    app.show_open_admission_refusal(OpenAdmissionRefusal::DocumentOpenBusy);
+                    return None;
+                }
             } else {
                 app.install_admitted_physical_surface(&path, &owner, rating_destination.as_ref());
             }

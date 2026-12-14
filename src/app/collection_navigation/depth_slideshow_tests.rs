@@ -278,12 +278,18 @@ fn collection_depth_slideshow_legacy_commit_notifies_only_for_automatic_resume()
 
 #[test]
 fn collection_depth_slideshow_rejected_or_unprepared_outer_owner_keeps_depth_without_notice() {
-    for legacy_missing_owner in [false, true] {
+    for route in [
+        "invalid_target",
+        "legacy_missing_owner",
+        "outer_missing_owner",
+    ] {
         let (_files, mut app, ctx, mut request, watch, root, ready) = prepared_outer(true);
         let original_idx = app.fullscreen_idx;
         let original_generation = app.items_generation;
-        if legacy_missing_owner {
-            request.navigation = None;
+        if route != "invalid_target" {
+            if route == "legacy_missing_owner" {
+                request.navigation = None;
+            }
             request.root_thumbnail_sources = None;
             app.commit_collection_navigation(&ctx, request, watch, root, ready);
         } else {
@@ -310,4 +316,77 @@ fn collection_depth_slideshow_rejected_or_unprepared_outer_owner_keeps_depth_wit
         assert_eq!(app.items_generation, original_generation);
         assert_eq!(notice_count(&app), 0);
     }
+}
+
+#[test]
+fn section1078_collection_physical_continuation_missing_root_sources_refuses_before_adoption() {
+    let (_files, mut app, ctx, mut request, watch, root, ready) = prepared_outer(true);
+    let before = (
+        app.current_folder.clone(),
+        app.items.clone(),
+        app.items_generation,
+        app.fullscreen_idx,
+        app.selected,
+        app.top_level_grid_view.generation(),
+        app.folder_nav_history_snapshot(),
+    );
+    let navigation = request.navigation.take().unwrap();
+    let restore_intent = request.action.startup_list_intent();
+    request.root_thumbnail_sources = None;
+    request.book_owner = Some(ready.owner);
+    let owner = Box::new(PreparedCollectionPhysicalNavigation {
+        request,
+        watch,
+        root,
+        target: ready.target,
+        presentation: PreparedCollectionPresentation::Continuing {
+            restore_video_tile: false,
+        },
+    });
+    assert!(owner.is_current(&app));
+    assert!(!owner.root_install_ready());
+    let CollectionNavigationPreflightPayload::Folder(scan) = ready.payload else {
+        unreachable!()
+    };
+    assert!(app.start_prepared_collection_physical_navigation(
+        owner,
+        navigation,
+        PhysicalHistoryPreflightPayload::Folder(scan),
+        restore_intent,
+        &ctx,
+    ));
+    let Some(super::super::HistoryNavigationTransition::Physical(pending)) =
+        app.top_level_grid_view.history_navigation_transition()
+    else {
+        panic!("the accepted physical owner must reach its adoption boundary");
+    };
+    assert!(app.physical_history_source_is_current(pending));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app
+        .top_level_grid_view
+        .history_navigation_transition()
+        .is_some()
+    {
+        assert!(Instant::now() < deadline, "unprepared owner must terminate");
+        app.poll_history_navigation_transition_for_test(&ctx);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        (
+            app.current_folder.clone(),
+            app.items.clone(),
+            app.items_generation,
+            app.fullscreen_idx,
+            app.selected,
+            app.top_level_grid_view.generation(),
+            app.folder_nav_history_snapshot(),
+        ),
+        before,
+    );
+    assert!(app.fs_exclusive_view.is_depth());
+    assert_eq!(notice_count(&app), 0);
+    assert!(
+        !app.fs_nav_is_locked(),
+        "refusal releases only its request lock"
+    );
 }

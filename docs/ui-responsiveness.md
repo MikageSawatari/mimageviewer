@@ -356,6 +356,8 @@ native messaging の受信・画像保存・MOTW・launcher の終了待ちは�
 進捗と取消は所有する窓へ描き、native 動画の表示は可視相すべてでその所有 context だけ退く。
 サムネイルなどの背景読み取り、兄弟の動画・音声再生は止めない。再読込による採用要求は読取専用の観測と区別する。
 timer・連続 scroll・EOF による新しい送りも、holdover や予約を変更する前に共通の門で断る。
+timer・連続 scroll・進捗 ring は、拒否中の即時 / 0ms の再描画も止める。期限は保持し、可視書庫 modal の解除境界で
+ROOT を一回起こし、既存の実 viewer 更新で再開する。時間待ちの polling は追加しない。
 独立 Collection の確認・password・error の応答待ちでは、採用権限を保ち、全画面復帰と累積送りの予約を退役させる。
 既存の scan / convert worker と mpsc を使い、同期 I/O・待機・新しい queue は足さない。
 仕様と入口監査は [書庫変換の設計 §4・§8](archive-auto-cache-1078-plan.md)。段1では設定の既定 `Ask` を変えない。

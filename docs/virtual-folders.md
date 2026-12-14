@@ -917,7 +917,9 @@ importは選択originへ復元する前に対象ページ区分のsource/cache�
   変換も新しい modal も不要なら採用し、必要な枠を取れなければ旧表示を保って拒否で終える。再開 queue は作らない。
   背景読み取りと兄弟の再生は継続する。段1では既定 `Ask` と既存設定を変えない。
   slideshow・連続 scroll・EOF が新しい送りを始める場合も、副作用前の門で断り、別経路へ fallback しない。
+  timer・連続 scroll・進捗 ring も、拒否後に即時 / 0ms の再描画を反復しない。保持した期限は modal の解除通知で再評価する。
   独立 Collection の応答待ちでは、所有する採用権限を残して全画面復帰・slideshow・累積送りの予約を退役させる。
+  準備済み root delivery が欠ける Collection の採用は表示変更前に拒否し、panic にしない。
   全入口と取消後の戻り先は [設計 §8](archive-auto-cache-1078-plan.md#8-段-1-の実装前入口監査-2026-12-14) を参照。
 
 ---

@@ -1464,6 +1464,28 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1078 段1 修正2・採用前の拒否と modal 解除による timer 再開（実装・再検証待ち）
+
+- 基準 `e29b5cfb2`。設計担当の共有 runner は関連480件中476件成功・4件失敗を報告。
+  4件の原因、仕様変更とテスト前提の区別、回帰と filter は正本 `archive-auto-cache-1078-plan.md` §9.6。
+  本修正後のコンパイル・テストは実行していない。
+- 独立再レビュー（実装者とは別の Sol / xhigh）の結果を設計担当から受領した。
+  判定は REVISE、前回 P1・P2 は解消、構造的修正への AGREE は維持。新 P2 は兄弟の期限切れ slideshow の連続再描画。
+  本修正差分への独立再レビュー・ACCEPT は未受領。実装者の会話内の補助エージェントの照合とは区別する。
+- 触れた範囲: Prepared Collection の root delivery / target を履歴・全画面・一覧の変更前に検査し、
+  不備は所有者の既存の拒否・lock 解放へ閉じる。独立・main staged・outer の同型採用を対象とする。
+  型名から成功を仮定した `expect` を fallible な返却に変え、close を準備検査後の hook へ移す。
+  source / revision / exact target の既存検査は緩めない。
+- timer は通常 slideshow・連続 scroll・進捗 ring の3 producer を同じ共通の門に揃える。
+  拒否中の即時 / 0ms 予約を止め、期限・scroll・表示・要求は保つ。modal の可視→非可視の境界で
+  ROOT へ一回だけ再開を通知する。実 timer は ROOT の実 viewer 更新で immediate viewport 復帰後に評価され、
+  deferred 静止画は timer を持たない。無関係な child へ直接 wake は出さない。ctx 無しの取消は既存の保存済み context を使う。
+- 構造的修正である根拠: 採用の準備検査と副作用の順序を根元で揃え、modal 解除という事実を timer の再開境界にする。
+  症状を隠す反復 repaint・時間待ち・復旧 queue は足さない。App の detached 用 bool / Option を追加しない（§2-3）。
+  viewport の生成・破棄・geometry・placement・registry・mount / swap は変更しない（§2-1・2・4）。
+  時間窓や寿命のヒューリスティックを使わない（§2-5）。再開通知は modal の解除に一回だけ対応する。
+- cargo・コミット・ブランチ切替・製品起動・外部取得は禁止のまま。自動検証と実機確認は設計担当へ引き継ぐ。
+
 ### 2026-12-15: §1.1078 段1 修正1・新規移動の受付と Collection 応答待ちの権限退役（実装・再検証待ち）
 
 - 基準 `47c535e0f`。設計担当の共有 runner は lib test のビルドで28件のエラーを報告した。

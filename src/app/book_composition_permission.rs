@@ -3031,7 +3031,18 @@ mod archive_modal_dfs_retirement_tests {
                 progress: std::sync::Arc::new(ArchiveConvertProgressShared::new()),
             };
             app.with_window_context_for_test(sibling, |owner| {
-                assert!(owner.book_composition_permission.open_pending(), "{phase}");
+                // Resuming is the synchronous callback owner, deliberately excluded
+                // from open_pending(). Check the retained phase itself for every owner.
+                assert!(
+                    matches!(
+                        (&owner.book_composition_permission.open, phase),
+                        (OpenPermission::Checking { .. }, "checking")
+                            | (OpenPermission::Ready { .. }, "ready")
+                            | (OpenPermission::Resuming { .. }, "resuming")
+                            | (OpenPermission::ContinueDfs(_), "continue")
+                    ),
+                    "{phase}"
+                );
                 if phase == "continue" {
                     owner.poll_book_presentation_permission(&ctx);
                     assert!(owner.folder_nav_pending.is_some());

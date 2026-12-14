@@ -407,9 +407,31 @@ fn collection_archive_with_hydration(
                     ));
             }
             CollectionArchiveExit1046::Replacement => {
-                // Programmatic supersession deliberately bypasses the modal input gate.
-                // Admission must retire A before acquiring B, even at the same generation.
+                // Visible confirmation now refuses a new request (§1.1078).
+                // Refusal must leave A and its lock intact before any replacement effects.
                 app.fullscreen_idx = Some(index);
+                let sequence = app.top_level_grid_view.collection_navigation_sequence();
+                assert!(
+                    !app.start_collection_outer_fullscreen_navigation(
+                        &ctx, index, true, false, false
+                    )
+                );
+                assert_eq!(
+                    app.top_level_grid_view.collection_navigation_sequence(),
+                    sequence
+                );
+                assert!(app.fs_nav_is_locked());
+                assert!(!cancel.load(Ordering::Relaxed));
+                assert!(matches!(
+                    app.archive_convert.as_ref().unwrap().completion,
+                    ArchiveConvertCompletionPolicy::StagedHistory(_, id) if id == request_id
+                ));
+                // Hidden scanning remains replaceable. Preserve the same accepted
+                // owner while returning it to that phase, then acquire B normally.
+                let state = app.archive_convert.as_mut().unwrap();
+                state.phase = ArchiveConvertPhase::Scanning;
+                state.suppress_confirm = true;
+                assert!(!app.archive_convert_dialog_visible());
                 assert!(
                     app.start_collection_outer_fullscreen_navigation(
                         &ctx, index, true, false, false

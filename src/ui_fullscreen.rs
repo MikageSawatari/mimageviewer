@@ -50328,7 +50328,7 @@ impl App {
             && (!self.fs_exclusive_view.is_depth()
                 || slideshow_timer_pass.visible_viewer().is_some())
             && self.page_overview.session().is_none()
-            && !self.viewer_mutation_modal_active()
+            && !self.document_open_modal_admission_blocked()
             && !close_fs
             && !self.fs_nav_is_locked()
             && !self.top_level_grid_view.collection_navigation_pending()
@@ -51571,7 +51571,9 @@ impl App {
         fs_idx: usize,
         now: std::time::Instant,
     ) -> bool {
-        if self.viewer_mutation_modal_active() || !self.continuous_reading_active_for_idx(fs_idx) {
+        if self.document_open_modal_admission_blocked()
+            || !self.continuous_reading_active_for_idx(fs_idx)
+        {
             return false;
         }
         let cached_range = self
@@ -56643,7 +56645,12 @@ impl App {
                 Some(fraction),
             ));
         }
-        if let Some((_, repaint)) = progress {
+        // Keep the ring and its deadline while a document modal owns new navigation.
+        // Releasing the modal wakes the viewer again; an expired timer must not
+        // keep waking the modal's sibling viewport meanwhile.
+        if let Some((_, repaint)) = progress
+            && !self.document_open_modal_admission_blocked()
+        {
             ctx.request_repaint_after(repaint);
         }
     }
@@ -111867,5 +111874,176 @@ mod section1463_pointer_close_tests {
             },
         );
         output.drop_without_applying_deltas();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod archive_modal_timer_1078_tests {
+    use super::*;
+    use crate::ui_dialogs::archive_convert::{
+        ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase,
+        ArchiveConvertProgressShared, ArchiveConvertState,
+    };
+    use std::sync::{atomic::AtomicBool, mpsc};
+    use std::time::{Duration, Instant};
+
+    fn visible_sibling_archive(app: &mut App) -> mpsc::Sender<ArchiveConvertMsg> {
+        let sibling = app.build_window_context_for_test(22078, |owner| {
+            owner.navigation_scope = crate::app::ViewerNavigationScope::DetachedPhysical;
+        });
+        let (tx, rx) = mpsc::channel();
+        app.archive_convert = Some(Box::new(ArchiveConvertState {
+            src_path: PathBuf::from("C:/timer-owner.rar"),
+            input_seq: 0,
+            format: crate::archive_converter::ArchiveFormat::Rar,
+            password: None,
+            password_input: String::new(),
+            phase: ArchiveConvertPhase::Converting {
+                progress: Arc::new(ArchiveConvertProgressShared::new()),
+            },
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+            pending_nav: None,
+            pending_direct_nav: None,
+            allow_direct_read: false,
+            completion: ArchiveConvertCompletionPolicy::Navigation(sibling),
+            restore_intent: crate::app::StartupListIntent::ExplicitList,
+            pending_sibling_output: None,
+            auto_fullscreen: false,
+            deferred_fullscreen: None,
+            suppress_confirm: true,
+            suppress_confirm_next_time: false,
+        }));
+        tx
+    }
+
+    fn settle(ctx: &egui::Context) {
+        for _ in 0..3 {
+            ctx.run_pass(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn section1078_sibling_modal_keeps_progress_ring_without_zero_delay_repaint() {
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        let _tx = visible_sibling_archive(&mut app);
+        let deadline = Instant::now() - Duration::from_secs(1);
+        app.slideshow_playing = true;
+        app.slideshow_anchor_idx = Some(0);
+        app.slideshow_next_at = deadline;
+        settle(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.draw_slideshow_progress_indicator(ui, ui.max_rect(), None, &ctx);
+        });
+        let output = crate::test_ui::headless_paint_output(output);
+        assert!(
+            output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Circle(_) => true,
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .any(|shape| matches!(shape, egui::Shape::Circle(_))),
+                _ => false,
+            }),
+            "the existing progress ring stays visible"
+        );
+        assert!(output.viewport_output[&egui::ViewportId::ROOT].repaint_delay > Duration::ZERO);
+        output.drop_without_applying_deltas();
+        assert!(app.slideshow_playing);
+        assert_eq!(app.slideshow_next_at, deadline);
+    }
+
+    #[test]
+    fn section1078_sibling_modal_suspends_continuous_deadlines_until_terminal_service() {
+        for phase in ["waiting", "begin", "end", "animating", "reanchor"] {
+            let ctx = egui::Context::default();
+            let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+            let tx = visible_sibling_archive(&mut app);
+            app.edit_preview_repaint_ctx = Some(ctx.clone());
+            app.settings.page_turn_animation_enabled = false;
+            app.reading_flow = ReadingFlow::Vertical;
+            app.slideshow_playing = true;
+            app.slideshow_anchor_idx = Some(0);
+            let now = Instant::now();
+            app.slideshow_next_at = if phase == "waiting" {
+                now + Duration::from_secs(30)
+            } else {
+                now - Duration::from_secs(1)
+            };
+            app.slideshow_scroll_range_cache = Some((0, 0.0, 400.0));
+            app.fs_vertical_scroll = if phase == "end" { 400.0 } else { 20.0 };
+            app.continuous_reading_scroll_transition = match phase {
+                "animating" => Some(crate::app::ContinuousReadingScrollTransition::Animating {
+                    start_at: now - Duration::from_millis(10),
+                    end_at: now + Duration::from_secs(1),
+                    start_scroll: 20.0,
+                    target_scroll: 200.0,
+                    history_trigger: slideshow_history_trigger(),
+                }),
+                "reanchor" => Some(
+                    crate::app::ContinuousReadingScrollTransition::AwaitingReanchor {
+                        history_trigger: slideshow_history_trigger(),
+                    },
+                ),
+                _ => None,
+            };
+            assert!(app.continuous_reading_active_for_idx(0));
+            let deadline = app.slideshow_next_at;
+            let scroll = app.fs_vertical_scroll;
+            let range = app.slideshow_scroll_range_cache;
+            let transition = app.continuous_reading_scroll_transition;
+            settle(&ctx);
+            for _ in 0..3 {
+                let output = ctx.run_pass(Default::default(), |ctx| {
+                    assert!(
+                        !app.advance_continuous_slideshow_scroll(ctx, 0, now),
+                        "{phase}"
+                    );
+                });
+                assert!(
+                    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay > Duration::ZERO,
+                    "{phase}"
+                );
+                output.drop_without_applying_deltas();
+                assert_eq!(app.fullscreen_idx, Some(0), "{phase}");
+                assert_eq!(app.fs_vertical_scroll, scroll, "{phase}");
+                assert_eq!(app.slideshow_next_at, deadline, "{phase}");
+                assert_eq!(app.slideshow_scroll_range_cache, range, "{phase}");
+                assert_eq!(
+                    format!("{:?}", app.continuous_reading_scroll_transition),
+                    format!("{transition:?}"),
+                    "{phase}"
+                );
+                assert!(app.slideshow_playing, "{phase}");
+            }
+            tx.send(ArchiveConvertMsg::ConvertDone(Err(
+                crate::archive_converter::ConvertError::Cancelled,
+            )))
+            .unwrap();
+            app.service_archive_convert(&ctx);
+            assert!(app.archive_convert.is_none());
+            assert!(!app.document_open_modal_admission_blocked());
+            assert_eq!(app.slideshow_next_at, deadline);
+            if phase == "end" {
+                app.handle_fs_navigation(
+                    &ctx,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    FsPageNav::None,
+                    None,
+                    0,
+                );
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(1),
+                    "the retained deadline resumes through the normal timer"
+                );
+                assert!(app.slideshow_playing);
+            }
+        }
     }
 }
