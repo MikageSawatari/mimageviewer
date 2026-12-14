@@ -288,6 +288,104 @@ fn generic_owner_cannot_remove_or_replace_an_engine_pack() {
     assert!(!temp.path().join(REMOVE_PENDING).exists());
 }
 
+#[test]
+fn startup_reserved_removal_removes_installed_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("addons/mangajanai-trt");
+    installed_fixture(&root);
+    fs::write(root.join("active.json.tmp"), b"temporary").unwrap();
+    fs::create_dir(root.join("downloads")).unwrap();
+    fs::write(root.join("downloads/partial"), b"partial").unwrap();
+    reserve_removal(&root).unwrap();
+    assert_eq!(
+        startup(&root),
+        TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+    );
+    assert!(!root.exists());
+    assert!(root.parent().unwrap().is_dir());
+}
+
+#[test]
+fn startup_reserved_removal_removes_uninstalled_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("addons/mangajanai-trt");
+    reserve_removal(&root).unwrap();
+    assert!(root.join(REMOVE_PENDING).is_file());
+    assert_eq!(
+        startup(&root),
+        TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+    );
+    assert!(!root.exists());
+    assert!(root.parent().unwrap().is_dir());
+}
+
+#[test]
+fn startup_reserved_removal_keeps_unknown_root_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("addons/mangajanai-trt");
+    installed_fixture(&root);
+    fs::write(root.join("unknown"), b"keep").unwrap();
+    reserve_removal(&root).unwrap();
+    assert_eq!(
+        startup(&root),
+        TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+    );
+    assert!(root.is_dir());
+    assert_eq!(fs::read(root.join("unknown")).unwrap(), b"keep");
+    assert!(!root.join(REMOVE_PENDING).exists());
+    assert!(!root.join("packs").exists());
+    assert!(!root.join("active.json").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn startup_reserved_removal_through_parent_junction_removes_only_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("keep"), b"keep").unwrap();
+    let link = temp.path().join("link");
+    let _junction = crate::addon::TestJunction::new(&link, &real);
+    let root = link.join("data/addons/mangajanai-trt");
+    for installed in [false, true] {
+        if installed {
+            installed_fixture(&root);
+        }
+        reserve_removal(&root).unwrap();
+        assert_eq!(
+            startup(&root),
+            TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+        );
+        assert!(!root.exists());
+        assert!(!real.join("data/addons/mangajanai-trt").exists());
+        assert!(real.join("data/addons").is_dir());
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert_eq!(fs::read(real.join("keep")).unwrap(), b"keep");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn startup_root_junction_refuses_reserved_removal_and_preserves_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = temp.path().join("outside");
+    installed_fixture(&outside);
+    fs::write(outside.join("keep"), b"keep").unwrap();
+    reserve_removal(&outside).unwrap();
+    let root = temp.path().join("root");
+    let _junction = crate::addon::TestJunction::new(&root, &outside);
+    assert!(matches!(
+        startup(&root),
+        TrtEngineState::Unusable(TrtEngineUnavailable::Corrupt(_))
+    ));
+    assert!(reserve_removal(&root).is_err());
+    assert!(outside.join(REMOVE_PENDING).is_file());
+    assert!(outside.join("active.json").is_file());
+    assert!(outside.join("packs").is_dir());
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
+    assert!(fs::symlink_metadata(&root).is_ok());
+}
+
 #[cfg(windows)]
 #[test]
 fn startup_parent_junction_allows_engine_checks_and_reserved_removal() {

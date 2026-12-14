@@ -303,6 +303,7 @@ pub(crate) fn startup(root: &Path) -> TrtEngineState {
             }
             let pending = marker(root).map_err(crate::addon::StartupError::Removal)?;
             remove_file(root, &pending).map_err(crate::addon::StartupError::Removal)?;
+            crate::addon::remove_empty_root(AddonKind::MangaJaNaiTrt, root);
         }
         Ok(scan(
             root,
