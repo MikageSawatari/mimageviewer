@@ -2713,7 +2713,7 @@ mod tests {
                 std::fs::create_dir(&folder).unwrap();
                 app.current_folder = Some(folder.clone());
                 app.start_folder_nav(folder, true, crate::app::FolderNavMode::Grid);
-                assert!(app.folder_nav_pending.is_some());
+                assert!(app.folder_nav_in_flight());
             }
             app.edit_preview_repaint_ctx = Some(ctx.clone());
             let mut state = state_for_password_resume(ArchivePasswordResume::Scan);

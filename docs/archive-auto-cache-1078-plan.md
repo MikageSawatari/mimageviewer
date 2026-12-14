@@ -1014,6 +1014,19 @@ src/ui_main.rs
 | `section1078_accepted_collection_child_protects_modal_owner_and_adopts_readable_backing` | テストが `root_thumbnail_sources=None` の要求を作り、製品の root installer が拒否するのに Prepared owner が成功を `expect` していた。fixture の不備に加え、**型だけでは拒否不能を保証できない製品の不備** | 正規の root delivery を fixture に運ぶ。製品は delivery と不変 target を副作用前に検査し、不備は所有者の拒否終端へ進む。直接 installer も bool で拒否し、close を検査後の hook に移す。独立・main staged・outer 採用を同じ条件で保護する |
 | 既存 `refused_snapshot_activation_releases_held_archive_bookmark_completion` | **可視 Ask で activation を保留する点は §4.2 の仕様変更**。fixture が Ask の可視 Scanning のままで resolver の受理を期待し、実際には Requeued のため、成功した A が待つ resolver を持たなかった | 元のテストは Convert の非表示走査を明示し、activation が Admitted であることを追加検査する。範囲外 activation の拒否で A・しおりを保ち、その後 A を採用する期待は変更しない。別回帰で可視 Ask の Requeued と A 保持を検査する。本番の activation / owner 検査は緩めない |
 
+**統括の判断の追記（2026-12-15、修正3の指示で受領）:** 上の既存2件の書き換えは、次の理由と回帰の追加を条件に確定した。
+
+- §1.1046 は、§4.2 で利用者が受け入れた Q3・Q5「変換の画面が見えている間は新しい移動を受理しない」の範囲である。
+  自動の送りが確認を黙って消す旧経路は、利用者が答える質問を答えなしに捨てる割り込みの組み合わせであり、守るべき挙動ではない。
+  CLAUDE.md の「長い処理はモーダルにして割り込みを消す」を適用する。段2で既定が Convert になった後は、確認が出るのは Ask を選んだ利用者だけとなる。
+  ただし、B が確認より前に受理された継続なら別扱いである。照合 → 所有者の保護と枠の判断 → 副作用の順を保ち、
+  新 modal が必要なら表示を保った拒否の終端、不要なら採用する（修正3の追加回帰は §9.7）。
+- snapshot activation は Q5 の利用者決定「起動引数・二重起動は保留して、解除の後に最後の1件」に従う。
+  範囲外として拒否されても書庫と栞が保たれる検査は、非表示の走査で残す。
+- **今後の規則:** リリース済みの挙動を守る既存テストが失敗したら、既定は本番修正で通すこと。
+  設計上の仕様変更が必要と判断しても、テストを書き換える前に止め、設計担当を通じて統括の判断を受ける。
+  今回の判断は上の2件に限り、実装者が他の既存テストを書き換える許可とはしない。
+
 Prepared Collection の main staged 採用は履歴・表示を変える前に root readiness を検査する。
 後段まで同じ request を local に保持し、root は不変の Arc のままなので、先行検査を通った後に owner / target が変わる非同期の隙間はない。
 共通 root installer と同じ target lookup を使う。独立採用の拒否と outer 採用の準備不足も同じく終端へ閉じる。
@@ -1077,3 +1090,42 @@ cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fai
 最終 `git diff --check` は exit 0。HEAD `e29b5cfb2`・ブランチは開始時のまま。
 書庫の読み口・設定・Cargo 関連と `section1463_stage_b_tests.rs` に差分はない。
 コンパイル・回帰・mutation・ビルド・実機確認と、本差分の独立再レビューは未実施である。
+
+### 9.7 修正3: private field 参照と、確認前に受理された Collection 継続（2026-12-15）
+
+- 基準 `553fab0d8`。設計担当の共有 runner は lib test のビルドで E0616 を1件報告した。
+  `archive_convert.rs` の解除通知回帰は、private な `folder_nav_pending` の直読を既存の読み取り API
+  `folder_nav_in_flight()` に置き換える。公開範囲の拡張や新しい helper は不要だった。
+- 既存2件のコメントと §9.6 に、統括の判断（2026-12-15）と Q3・Q5 の根拠を追記した。
+  確認を答えなしに捨てる自動送りは保護すべき挙動ではないこと、段2後は Ask を選んだ利用者だけが確認を見ること、
+  起動引数・二重起動は解除後の最後1件を保留することを明記する。この段では既定 Ask を変更しない。
+- リリース済みの挙動を守る他の既存テストが失敗した場合は、既定を本番修正とし、
+  仕様変更が必要でもテストの書き換え前に停止して設計担当へ報告する。上の2件だけが今回の統括判断で許可された対象である。
+
+追加した回帰は、B を実際の `start_collection_outer_fullscreen_navigation` から受理し、
+actor の準備と preflight まで進めてから、別 context の A を archive service で可視 Confirm にする。
+B の worker 結果は request / watch / cancel / root delivery / exact target を保ったまま受信口へ戻す。
+PDF は既存の enumerate pool を使い、Zip は実際の準備済み列挙を使う。A の後で B の所有者を直接構築する fixture にはしない。
+
+| 追加テスト | 検査 |
+| --- | --- |
+| `section1078_collection_continuation_accepted_before_confirm_adopts_readable_target` | 先に受理した B の ZIP は、新規受付の門で一律に断らず、同じ prepared payload で採用する。再列挙をせず、A の Confirm・cancel token・main の表示と世代を保つ |
+| `section1078_collection_continuation_accepted_before_confirm_refuses_new_modal_without_closing` | 先に受理した B が PDF password を要するときは、A の modal を保護して拒否終端へ進む。B の元表示・世代・選択・surface を保ち、B の lock / holdover を解放する。password dialog を新設せず、A は同じ owner のまま残る |
+
+両方で、A の確認後の新しい入力 C は拒否されても既受理 B の sequence を変えないことを検査する。
+既受理の poll を新規受付として門で一律拒否すると採用側が失敗し、`archive_modal_refuses_new_child` の保護を外すと
+password 側の dialog 不在・表示維持・lock 終端の検査が失敗する構成である。これはソース上の失敗条件で、mutation の実行結果ではない。
+
+共有 runner 用 filter（本修正中は実行しない）:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1078_collection_continuation_accepted_before_confirm_|section1046_collection_replacement_keeps_new_lock_and_ignores_old_completion|refused_snapshot_activation_releases_held_archive_bookmark_completion|section1078_archive_modal_release_wakes_root_once_without_child_polling/)'
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1078_|section1046_|section1062_|section1064_|section1066_|section1067_|archive_convert|snapshot_activation|book_composition|collection_depth_slideshow_/)'
+```
+
+変更は本書、`src/ui_dialogs/archive_convert.rs`、`src/app/collection_archive_dialog_1046_tests.rs`、`src/app/tests.rs`。
+本番の受付・採用処理、型や field の公開範囲、既定設定、書庫の読み口は変更しない。
+cargo（fmt を含む）・コミット・ブランチ切替・製品起動・外部取得は行わず、コンパイルとテストは共有 runner へ引き継ぐ。
+変更した Rust 3ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と
+最終 `git diff --check` は exit 0。HEAD `553fab0d8`・ブランチは開始時のまま。
+コンパイル・テスト・mutation と本差分の独立レビューは未実施であり、成功記録や ACCEPT とは扱わない。

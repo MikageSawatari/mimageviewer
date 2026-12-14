@@ -19024,6 +19024,9 @@ mod startup_open_path_resolve_tests {
         app.settings.detached_viewer_open_images_in_window = false;
         // This exercises provisional activation during an invisible scan. Ask's
         // visible scan now defers activation at the common modal admission gate.
+        // 統括の判断 2026-12-15, Q5: startup/activation keeps only the latest
+        // request until release. Outside-snapshot refusal must still preserve
+        // the archive and bookmark during this invisible scan.
         app.settings
             .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
         let source = app.tmp.path().join("activation-refused-book.7z");
