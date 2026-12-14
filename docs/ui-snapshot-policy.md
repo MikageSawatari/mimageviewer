@@ -4,6 +4,7 @@
 その選択を直接固定した既存PNG fixtureは見つからなかった。
 v6.3.0の必読エントリ追加により、全件を描く `startup_dialogs_small_viewport` の
 `startup_whats_new_1093x614` と `startup_whats_new_1366x728` は変わる。
+修正1で必読の本文に、ソリッド圧縮などで直接読めないRARが対象であることを明記した。
 設計担当がPNGを生成して目視し、更新後の通常比較を行う。実装担当はPNGを生成・更新していない。
 同じ内容を使う `startup_dialogs_refit_after_viewport_resize` と
 `ui_dialogs::whats_new::tests::` のgeometry回帰も共有runnerの対象とする。

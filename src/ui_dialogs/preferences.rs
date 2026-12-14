@@ -14093,6 +14093,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
 
         let mut state = preferences_state_for_test(&crate::settings::Settings::default());
+        state
+            .settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ignore);
         state.selected = PreferencesPage::Cache;
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -14123,7 +14126,7 @@ mod tests {
         );
         assert_eq!(
             harness.state().settings.archive_file_handling,
-            crate::settings::ArchiveFileHandling::Convert
+            crate::settings::ArchiveFileHandling::Ignore
         );
         harness.get_by_label("既定値に戻す").scroll_to_me();
         harness.run();
@@ -14132,6 +14135,10 @@ mod tests {
         assert_eq!(
             harness.state().settings.epub_file_handling,
             crate::settings::EpubFileHandling::Ask
+        );
+        assert_eq!(
+            harness.state().settings.archive_file_handling,
+            crate::settings::ArchiveFileHandling::Ignore
         );
     }
 

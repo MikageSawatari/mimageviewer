@@ -7335,7 +7335,7 @@ pub struct Settings {
     pub last_seen_version: Option<String>,
     /// 最後に利用者が「重要な変更点」を閉じた版。起動しただけでは進めない。
     /// 欠落値は load 時に前回起動版へ初期化する。版記録のない保存済み設定は
-    /// 0.0.0、新規は現行版とし、保存を抑止した起動では初期化しない。
+    /// 書庫の告知直前の区切り、新規は現行版とし、保存を抑止した起動では初期化しない。
     #[serde(default)]
     pub whats_new_acknowledged_version: Option<String>,
 }
@@ -10748,8 +10748,8 @@ impl Settings {
         Self::load_with_meta().settings
     }
 
-    /// v2.9.0 の「重要な変更点」が表示対象になる更新で、クリック選択方式を一度だけ
-    /// Explorer へ切り替える。判定は告知エントリ集合から導出し、独自の版比較を持たない。
+    /// v2.9.0 の告知の版をまたぐ更新で、クリック選択方式を一度だけ Explorer へ切り替える。
+    /// 判定は移行用の来歴と告知エントリ集合から導出し、独自の版比較を持たない。
     fn migrate_grid_click_selection_to_explorer(
         &mut self,
         origin: UpgradeOrigin<'_>,
@@ -11199,7 +11199,7 @@ impl Settings {
         if whats_new_acknowledgement_migrated && db_loaded {
             settings.whats_new_acknowledged_version = Some(
                 upgrade_origin
-                    .initial_acknowledged_version(current_version)
+                    .notice_acknowledgement_baseline(current_version)
                     .to_owned(),
             );
         }
@@ -12606,9 +12606,13 @@ mod tests {
         }
 
         fn notices(settings: &Settings) -> Vec<&'static str> {
+            notices_at(settings, CURRENT)
+        }
+
+        fn notices_at(settings: &Settings, current: &str) -> Vec<&'static str> {
             version_highlights::highlights_to_show(
                 settings.whats_new_acknowledged_version.as_deref(),
-                CURRENT,
+                current,
                 version_highlights::table(),
             )
             .iter()
@@ -12718,12 +12722,17 @@ mod tests {
                     // All three migrations are one-time even if the user restores the old choices.
                     let mut choices = loaded.settings;
                     choices.set_archive_file_handling(ArchiveFileHandling::Ask);
+                    choices.grid_click_selection_mode = GridClickSelectionMode::Check;
+                    choices.ai_upscale_prefetch_forward = 2;
                     assert!(choices.save_checked());
                     reset_backup_state_for_test();
-                    assert_handling(
-                        &Settings::load_with_meta_for_version(CURRENT).settings,
-                        ArchiveFileHandling::Ask,
+                    let reloaded = Settings::load_with_meta_for_version(CURRENT).settings;
+                    assert_handling(&reloaded, ArchiveFileHandling::Ask);
+                    assert_eq!(
+                        reloaded.grid_click_selection_mode,
+                        GridClickSelectionMode::Check,
                     );
+                    assert_eq!(reloaded.ai_upscale_prefetch_forward, 2);
                 }
             }
         }
@@ -12766,11 +12775,14 @@ mod tests {
 
         #[test]
         fn unknown_saved_db_json_and_recovered_backup_migrate_once_and_keep_unread_range() {
-            for source in [
+            for (source, current) in [
                 BootSource::LoadedExistingDb,
                 BootSource::MigratedFromJson,
                 BootSource::RestoredFromDbBackup,
-            ] {
+            ]
+            .into_iter()
+            .flat_map(|source| [CURRENT, "6.4.0"].map(|current| (source, current)))
+            {
                 let _env = setup_backup_env();
                 let dir = crate::data_dir::get();
                 if source == BootSource::MigratedFromJson {
@@ -12791,7 +12803,7 @@ mod tests {
                         let _ = std::fs::remove_file(dir.join("settings.db-shm"));
                     }
                 }
-                let first = Settings::load_with_meta_for_version(CURRENT);
+                let first = Settings::load_with_meta_for_version(current);
                 assert_eq!(first.meta.boot_source, source);
                 assert_eq!(first.meta.previous_last_seen_version, None);
                 assert_handling(&first.settings, ArchiveFileHandling::Convert);
@@ -12802,31 +12814,32 @@ mod tests {
                 assert_eq!(first.settings.ai_upscale_prefetch_forward, 3);
                 assert_eq!(
                     first.settings.whats_new_acknowledged_version.as_deref(),
-                    Some("0.0.0")
+                    Some(UpgradeOrigin::UnknownSaved.notice_acknowledgement_baseline(current))
                 );
-                let unread = notices(&first.settings);
-                for version in [
-                    version_highlights::GRID_CLICK_SELECTION_EXPLORER_VERSION,
-                    version_highlights::AI_PREFETCH_SPREAD_DEFAULT_VERSION,
-                    CURRENT,
-                ] {
-                    assert!(unread.contains(&version));
+                let unread = notices_at(&first.settings, current);
+                assert!(unread.contains(&CURRENT));
+                assert!(
+                    !unread.contains(&version_highlights::GRID_CLICK_SELECTION_EXPLORER_VERSION)
+                );
+                assert!(!unread.contains(&version_highlights::AI_PREFETCH_SPREAD_DEFAULT_VERSION));
+                if current == CURRENT {
+                    assert_eq!(unread, [CURRENT]);
                 }
                 let persisted = stored();
                 assert_handling(&persisted, ArchiveFileHandling::Convert);
                 assert_eq!(
                     persisted.whats_new_acknowledged_version.as_deref(),
-                    Some("0.0.0")
+                    Some(UpgradeOrigin::UnknownSaved.notice_acknowledgement_baseline(current))
                 );
-                assert_eq!(persisted.last_seen_version.as_deref(), Some(CURRENT));
+                assert_eq!(persisted.last_seen_version.as_deref(), Some(current));
                 reset_backup_state_for_test();
-                let undismissed = Settings::load_with_meta_for_version(CURRENT);
+                let undismissed = Settings::load_with_meta_for_version(current);
                 assert_eq!(undismissed.meta.boot_source, BootSource::LoadedExistingDb);
                 assert_eq!(
                     undismissed.meta.previous_last_seen_version.as_deref(),
-                    Some(CURRENT)
+                    Some(current)
                 );
-                assert_eq!(notices(&undismissed.settings), unread);
+                assert_eq!(notices_at(&undismissed.settings, current), unread);
                 // No acknowledgement: restore old choices but retain the pending notice range.
                 let mut choices = first.settings;
                 choices.set_archive_file_handling(ArchiveFileHandling::Ask);
@@ -12834,20 +12847,20 @@ mod tests {
                 choices.ai_upscale_prefetch_forward = 2;
                 assert!(choices.save_checked());
                 reset_backup_state_for_test();
-                let mut second = Settings::load_with_meta_for_version(CURRENT).settings;
+                let mut second = Settings::load_with_meta_for_version(current).settings;
                 assert_handling(&second, ArchiveFileHandling::Ask);
                 assert_eq!(
                     second.grid_click_selection_mode,
                     GridClickSelectionMode::Check
                 );
                 assert_eq!(second.ai_upscale_prefetch_forward, 2);
-                assert_eq!(notices(&second), unread);
+                assert_eq!(notices_at(&second, current), unread);
                 // Model the existing dialog-close save; no UI or product process is launched.
-                second.whats_new_acknowledged_version = Some(CURRENT.to_owned());
+                second.whats_new_acknowledged_version = Some(current.to_owned());
                 assert!(second.save_checked());
                 reset_backup_state_for_test();
-                let third = Settings::load_with_meta_for_version(CURRENT).settings;
-                assert!(notices(&third).is_empty());
+                let third = Settings::load_with_meta_for_version(current).settings;
+                assert!(notices_at(&third, current).is_empty());
                 assert_handling(&third, ArchiveFileHandling::Ask);
             }
         }

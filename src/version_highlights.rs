@@ -71,8 +71,26 @@ impl<'a> UpgradeOrigin<'a> {
         }
     }
 
-    pub fn initial_acknowledged_version(self, current: &'a str) -> &'a str {
-        self.previous_version().unwrap_or(current)
+    /// 既読版が未保存の場合に bootstrap save へ書く、告知の開始境界。
+    /// 版不明の設定も3つの移行は最古から適用するが、告知は書庫の変更以降に絞る。
+    /// 現行版が上がっても書庫の告知を落とさないよう、現行版ではなく告知定数から導く。
+    pub fn notice_acknowledgement_baseline(self, current: &'a str) -> &'a str {
+        match self {
+            Self::CleanInstall => current,
+            Self::Version(version) => version,
+            Self::UnknownSaved => {
+                // 昇順の結果の末尾が書庫の告知なので、その直前を既読の境界にする。
+                highlights_to_show(
+                    self.previous_version(),
+                    ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION,
+                    table(),
+                )
+                .into_iter()
+                .rev()
+                .nth(1)
+                .map_or("0.0.0", |entry| entry.version)
+            }
+        }
     }
 }
 
@@ -136,8 +154,8 @@ pub fn highlights_to_show<'a>(
     out
 }
 
-/// v2.9.0 の告知と同じ更新範囲に入った初回起動かを返す。
-/// 独自の版比較は持たず、実際に表示対象となるエントリ集合から直接導出する。
+/// 移行用の来歴から見て v2.9.0 の告知の境界をまたぐ初回起動かを返す。
+/// 独自の版比較は持たず、移行用の前版で選択したエントリ集合から導出する。
 pub fn grid_click_selection_explorer_upgrade_required(
     prev: UpgradeOrigin<'_>,
     current: &str,
@@ -147,8 +165,8 @@ pub fn grid_click_selection_explorer_upgrade_required(
         .any(|entry| entry.version == GRID_CLICK_SELECTION_EXPLORER_VERSION)
 }
 
-/// v3.7.0 の告知と同じ更新範囲に入った初回起動かを返す。
-/// 独自の版比較は持たず、実際に表示対象となるエントリ集合から直接導出する。
+/// 移行用の来歴から見て v3.7.0 の告知の境界をまたぐ初回起動かを返す。
+/// 独自の版比較は持たず、移行用の前版で選択したエントリ集合から導出する。
 pub fn ai_prefetch_spread_default_upgrade_required(prev: UpgradeOrigin<'_>, current: &str) -> bool {
     highlights_to_show(prev.previous_version(), current, table())
         .iter()
@@ -1670,7 +1688,7 @@ const TABLE: &[VersionHighlights] = &[
         version: ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION,
         must_read: &[HighlightItem {
             title: "書庫のキャッシュを確認せずに作るのを既定にしました",
-            body: "7z・LZH などの書庫を開くときの既定を「確認せずキャッシュを作成する」に変えました。\
+            body: "7z・LZH と、ソリッド圧縮などで直接読めない RAR を開くときの既定を「確認せずキャッシュを作成する」に変えました。\
                    作り終わるまで進み具合を表示し、その間は他の本を開けません。\
                    これまで「確認してからキャッシュを作成する」にしていた場合も切り替えました\
                    (「無視する」にしていた場合は変わりません)。\
@@ -1683,6 +1701,46 @@ const TABLE: &[VersionHighlights] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn archive_auto_1078_unknown_saved_notices_start_at_archive_change_even_on_future_versions() {
+        let origin = UpgradeOrigin::UnknownSaved;
+        assert_eq!(origin.previous_version(), Some("0.0.0"));
+        assert!(grid_click_selection_explorer_upgrade_required(
+            origin,
+            ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
+        ));
+        assert!(ai_prefetch_spread_default_upgrade_required(
+            origin,
+            ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
+        ));
+        assert!(archive_auto_convert_default_upgrade_required(
+            origin,
+            ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
+        ));
+
+        let baseline = origin.notice_acknowledgement_baseline(ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION);
+        assert_eq!(
+            versions(&highlights_to_show(
+                Some(baseline),
+                ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION,
+                table()
+            )),
+            [ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION],
+        );
+        assert_eq!(origin.notice_acknowledgement_baseline("6.4.0"), baseline);
+        // An entry added after the archive release is also selected by the unchanged selector.
+        let mut future_table = table().to_vec();
+        future_table.push(VersionHighlights {
+            version: "6.4.0",
+            must_read: &[],
+            highlights: &[],
+        });
+        assert_eq!(
+            versions(&highlights_to_show(Some(baseline), "6.4.0", &future_table)),
+            [ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION, "6.4.0"],
+        );
+    }
+
     #[test]
     fn archive_auto_1078_origin_uses_boot_source_and_shares_all_notice_boundaries() {
         use crate::settings_db::BootSource;
@@ -1717,11 +1775,15 @@ mod tests {
                     }
                 );
                 assert_eq!(
-                    origin.initial_acknowledged_version("6.3.0"),
+                    origin.notice_acknowledgement_baseline(ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION),
                     if saved {
-                        previous.unwrap_or("0.0.0")
+                        previous.unwrap_or_else(|| {
+                            UpgradeOrigin::UnknownSaved.notice_acknowledgement_baseline(
+                                ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION,
+                            )
+                        })
                     } else {
-                        "6.3.0"
+                        ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
                     }
                 );
                 for current in [
@@ -1775,6 +1837,7 @@ mod tests {
             .find(|item| item.title.contains("書庫のキャッシュ"))
             .unwrap();
         for text in [
+            "7z・LZH と、ソリッド圧縮などで直接読めない RAR",
             "確認せずキャッシュを作成する",
             "進み具合",
             "他の本を開けません",

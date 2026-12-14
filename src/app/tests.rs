@@ -13336,8 +13336,15 @@ impl App {
         }
         // settings.json をあらかじめ書いておく (App::default 内の Settings::load が拾う)
         if let Some(settings) = &config.settings {
+            let mut settings = settings.clone();
+            // この土台は今の版で保存された利用者の設定を表す。版が無いまま読むと
+            // UnknownSaved の告知モーダル（と版の境界の移行）が入力試験へ割り込むため、
+            // 未指定の版だけを補う。告知・移行の試験は専用の保存・load 経路を使う。
+            settings
+                .last_seen_version
+                .get_or_insert_with(|| env!("CARGO_PKG_VERSION").to_owned());
             std::fs::create_dir_all(&config.data_dir).ok();
-            let json = serde_json::to_string_pretty(settings).expect("serialize settings");
+            let json = serde_json::to_string_pretty(&settings).expect("serialize settings");
             std::fs::write(config.data_dir.join("settings.json"), json)
                 .expect("write settings.json");
         }
@@ -16233,6 +16240,72 @@ pub(crate) mod phase_c_support {
         })
         .join()
         .expect("the scenario thread constructs and owns its App input scope");
+    }
+
+    #[test]
+    fn section1078_app_fixture_missing_version_models_current_saved_settings() {
+        use crate::settings::{ArchiveFileHandling, GridClickSelectionMode, Settings};
+        let mut settings = Settings::default();
+        settings.set_archive_file_handling(ArchiveFileHandling::Ask);
+        settings.grid_click_selection_mode = GridClickSelectionMode::Check;
+        settings.ai_upscale_prefetch_forward = 2;
+        assert_eq!(settings.last_seen_version, None);
+        assert_eq!(settings.whats_new_acknowledged_version, None);
+        let env = setup_paused_similar_app_with_fixture(settings, |_| {});
+        assert_eq!(
+            env.app.settings.last_seen_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            env.app.settings.whats_new_acknowledged_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            env.app.settings.archive_file_handling,
+            ArchiveFileHandling::Ask
+        );
+        assert_eq!(
+            env.app.settings.grid_click_selection_mode,
+            GridClickSelectionMode::Check
+        );
+        assert_eq!(env.app.settings.ai_upscale_prefetch_forward, 2);
+        assert!(!env.app.show_whats_new);
+        assert_ne!(env.app.modal_dialog_block_reason(), Some("whats_new"));
+        let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+        assert_eq!(
+            stored.last_seen_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            stored.whats_new_acknowledged_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            stored.grid_click_selection_mode,
+            GridClickSelectionMode::Check
+        );
+        assert_eq!(stored.ai_upscale_prefetch_forward, 2);
+    }
+
+    #[test]
+    fn section1078_app_fixture_preserves_explicit_previous_version() {
+        use crate::settings::{GridClickSelectionMode, Settings};
+        let mut settings = Settings::default();
+        settings.last_seen_version = Some("0.8.2".to_owned());
+        settings.grid_click_selection_mode = GridClickSelectionMode::Check;
+        settings.ai_upscale_prefetch_forward = 2;
+        let env = setup_paused_similar_app_with_fixture(settings, |_| {});
+        // Explicit old versions remain available to tests that opt into a real upgrade.
+        assert_eq!(
+            env.app.settings.whats_new_acknowledged_version.as_deref(),
+            Some("0.8.2")
+        );
+        assert_eq!(
+            env.app.settings.grid_click_selection_mode,
+            GridClickSelectionMode::Explorer
+        );
+        assert_eq!(env.app.settings.ai_upscale_prefetch_forward, 3);
+        assert!(env.app.show_whats_new);
     }
 
     pub(crate) fn setup_paused_similar_app_with_fixture(
