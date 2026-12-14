@@ -1074,7 +1074,9 @@ fn event_native_poll_video_hook_executes_and_overlay_snapshot_blocks_before_eval
             },
         );
         let ctx = egui::Context::default();
-        frame(&ctx, |ctx| app.poll_video(ctx));
+        frame(&ctx, |ctx| {
+            app.poll_video(ctx);
+        });
         if blocked {
             assert!(app.fs_feedback_toast.is_none());
             assert!(!video_player(&app, 0).is_muted());
@@ -1529,7 +1531,9 @@ fn run_event_eof_adoption_control() {
     );
     video_player(&app, 0).notify_demux_exhausted_for_test();
     video_player_mut(&mut app, 0).backdate_eof_quiet_for_test(Duration::from_millis(49));
-    frame(&ctx, |ctx| app.poll_video(ctx));
+    frame(&ctx, |ctx| {
+        app.poll_video(ctx);
+    });
     assert!(video_player(&app, 0).is_at_eof());
     assert!(!video_player(&app, 0).clock_is_seeking_for_test());
     assert!(app.video_continuous_last_eof.is_some());
@@ -1556,7 +1560,9 @@ fn run_event_eof_adoption_control() {
     // admission's no-presenter open path using the existing disconnected factory.
     drop(video_player_mut(&mut app, 0).take_native_output());
     let (_, opens) = crate::video::VideoPlayer::with_disconnected_opens_for_test(|| {
-        frame(&ctx, |ctx| app.poll_video(ctx));
+        frame(&ctx, |ctx| {
+            app.poll_video(ctx);
+        });
     });
     assert!(
         !opens.is_empty(),

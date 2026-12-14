@@ -541,7 +541,7 @@ fn multiwindow_depth_paused_last_active_resume_close_does_not_register_passive_a
                 let viewport = App::detached_image_window_viewport_id(window);
                 driver.focus(viewport);
                 driver.root(&mut app);
-                assert_eq!(app.accept_active_detached_window_close(&ctx, window, "paused_resume_close"), Some(true));
+                assert_eq!(app.accept_active_detached_window_close(&ctx, window, "paused_resume_close").map(|(accepted, _)| accepted), Some(true));
                 assert!(app.locate_window_context(window).is_none());
                 assert_eq!(app.viewer_context_residence(owner), ContextResidence::Retired);
                 assert!(app.detached_window_state(window).is_none());
@@ -700,7 +700,8 @@ fn multiwindow_independent_media_exchange_does_not_register_a_and_closes_b_once(
         assert!(app.detached_window_state(b).is_some());
         assert!(app.activate_detached_image_window_snapshot(&driver.ctx, b));
         assert_eq!(
-            app.accept_active_detached_window_close(&driver.ctx, b, "exchange_close"),
+            app.accept_active_detached_window_close(&driver.ctx, b, "exchange_close")
+                .map(|(accepted, _)| accepted),
             Some(true)
         );
         assert_eq!(app.viewer_context_residence(c), ContextResidence::Retired);
@@ -1021,7 +1022,7 @@ fn realmachine50_parked_click_case_with_touch_policy(
         driver.root(&mut app);
         let sibling_owner = app.locate_window_context(second).unwrap().0;
         if case != ParkedActivationCase::ActiveSibling {
-            assert_eq!(app.accept_active_detached_window_close(&ctx, second, "realmachine50_sibling_close"), Some(true));
+            assert_eq!(app.accept_active_detached_window_close(&ctx, second, "realmachine50_sibling_close").map(|(accepted, _)| accepted), Some(true));
         }
         let viewport = App::detached_image_window_viewport_id(first);
         let hwnd = 0x7675_0001;
@@ -1646,7 +1647,8 @@ fn realmachine55_repeated_client_resume_case(stop_by_sibling: bool, reactivate_s
                         &ctx,
                         sibling,
                         "realmachine55_sibling_close"
-                    ),
+                    )
+                    .map(|(accepted, _)| accepted),
                     Some(true)
                 );
                 opened_lease.as_mut().unwrap().retire();
@@ -4974,7 +4976,8 @@ fn independent_depth_dialog_scenario(export: bool, running_close: bool) {
             assert!(!app.document_open_modal_admission_blocked());
             app.close_fullscreen(); // Main is now a grid; independent owner remains live.
             assert_eq!(
-                app.accept_active_detached_window_close(&ctx, 88_980, "addon_running_close"),
+                app.accept_active_detached_window_close(&ctx, 88_980, "addon_running_close")
+                    .map(|(accepted, _)| accepted),
                 Some(true)
             );
             for _ in 0..2 {
@@ -5082,7 +5085,8 @@ fn mangajanai_dialog_owner_surface_and_sibling_remain_independent() {
         assert_eq!(app.items_generation, main_generation);
         assert_eq!(app.effective_params(0), &main_params);
         assert_eq!(
-            app.accept_active_detached_window_close(&ctx, 88_990, "manga_modal_close"),
+            app.accept_active_detached_window_close(&ctx, 88_990, "manga_modal_close")
+                .map(|(accepted, _)| accepted),
             Some(false)
         );
         app.mangajanai_setup.close_for_test();

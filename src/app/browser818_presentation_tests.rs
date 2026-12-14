@@ -42,8 +42,9 @@ fn browser(app: &App) -> ViewerOpenAdoption {
     placement.outer.left += 8;
     placement.outer.right += 8;
     assert!(App::detached_window_runtime_placement_is_usable(placement));
-    ViewerOpenAdoption::requested(ViewerOpenRequest::new(ViewerOpenIntent::BrowserOverlay {
-        placement,
+    ViewerOpenAdoption::requested(ViewerOpenRequest::new(ViewerOpenIntent::ExternalView {
+        placement: Some(placement),
+        main_return: crate::app::external_open::MainReturn::Keep,
     }))
     .explicit_file()
 }
@@ -114,7 +115,11 @@ fn assert_hidden_browser_reader(
     let runtime = app.detached_window_manager.runtime(id).unwrap();
     assert!(runtime.linked);
     assert_eq!(runtime.purpose(), DetachedWindowPurpose::BrowserView);
-    let ViewerOpenIntent::BrowserOverlay { placement } = request.intent else {
+    let ViewerOpenIntent::ExternalView {
+        placement: Some(placement),
+        ..
+    } = request.intent
+    else {
         panic!("browser request");
     };
     assert_eq!(runtime.placement, Some(placement));
@@ -444,11 +449,14 @@ fn browser818_presentation_multiple_materialized_fork_keeps_independent_sibling(
         app.settings.detached_viewer_enabled = enabled;
         app.settings.detached_viewer_open_images_in_window = true;
         let sibling_window = 818_401;
-        app.detached_window_manager.create_with_purpose(
-            sibling_window,
-            false,
-            DetachedWindowPurpose::Normal,
-        );
+        app.detached_window_manager
+            .create_with_purpose(
+                sibling_window,
+                false,
+                DetachedWindowPurpose::Normal,
+                crate::app::external_open::MainReturn::Keep,
+            )
+            .unwrap();
         let sibling = app.build_window_context_for_test(sibling_window, |app| {
             app.fs_cache.insert(81, FsCacheEntry::Failed);
         });
@@ -524,6 +532,7 @@ fn browser818_presentation_loading_seed_and_invalid_positions_use_existing_fallb
         };
         let seed = DetachedWindowSeed {
             purpose: DetachedWindowPurpose::BrowserView,
+            main_return: crate::app::external_open::MainReturn::Keep,
             placement: Some(if invalid == 1 {
                 PhysicalWindowPlacement {
                     outer: PhysicalRect {
@@ -868,7 +877,13 @@ fn browser818_presentation_active_independent_media_remains_parked_live() {
         );
     });
     app.detached_window_manager
-        .create_with_purpose(id, false, DetachedWindowPurpose::Normal);
+        .create_with_purpose(
+            id,
+            false,
+            DetachedWindowPurpose::Normal,
+            crate::app::external_open::MainReturn::Keep,
+        )
+        .unwrap();
     app.begin_active_detached_session(id, DetachedSource::Video);
     let adoption = browser(&app);
     app.open_fullscreen_with_adoption(1, HistoryTrigger::UserChosen, None, adoption);

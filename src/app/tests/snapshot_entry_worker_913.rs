@@ -654,7 +654,8 @@ mod tests {
                     RingShortcutContext::ImageFullscreen,
                     RingActionId::CloseFullscreen,
                     "section1913",
-                );
+                )
+                .navigation;
             } else {
                 ctx.begin_pass(egui::RawInput {
                     events: if close == "right-click" {

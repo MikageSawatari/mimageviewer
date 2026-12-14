@@ -1220,6 +1220,7 @@ fn mixed_path_favorite_direct_navigation_standardizes_input_without_rewriting_sa
                             crate::ring_shortcut::RingActionId::favorite_slot_action(1).unwrap(),
                             "mixed_favorite_regression",
                         )
+                        .navigation
                         .unwrap();
                     let crate::ui_main::AddressBarNav::WorkerFavorite(path) = nav else {
                         panic!("favorite input must produce a favorite navigation");
@@ -23184,12 +23185,14 @@ mod phase_c_folder_nav_history_tests {
                     }
                 }
                 let before = app.folder_nav_history_snapshot();
-                let nav = app.apply_ring_action(
-                    &egui::Context::default(),
-                    RingShortcutContext::Grid,
-                    action,
-                    "test-ring",
-                );
+                let nav = app
+                    .apply_ring_action(
+                        &egui::Context::default(),
+                        RingShortcutContext::Grid,
+                        action,
+                        "test-ring",
+                    )
+                    .navigation;
                 assert!(matches!(
                     (nav, expected),
                     (
@@ -23227,7 +23230,8 @@ mod phase_c_folder_nav_history_tests {
                 RingShortcutContext::Grid,
                 RingActionId::GridHistoryBack,
                 "test-ring-drive"
-            ),
+            )
+            .navigation,
             Some(crate::ui_main::AddressBarNav::HistoryBack)
         ));
         app.dispatch_main_folder_history_input(FolderHistoryDirection::Back);
@@ -23613,12 +23617,14 @@ mod phase_c_folder_nav_history_tests {
         );
         app.settings.save();
 
-        let _ = app.apply_ring_action(
-            &egui::Context::default(),
-            crate::ring_shortcut::RingShortcutContext::Grid,
-            crate::ring_shortcut::RingActionId::ClearQuickFolderSlots,
-            "test-ring",
-        );
+        let _ = app
+            .apply_ring_action(
+                &egui::Context::default(),
+                crate::ring_shortcut::RingShortcutContext::Grid,
+                crate::ring_shortcut::RingActionId::ClearQuickFolderSlots,
+                "test-ring",
+            )
+            .navigation;
 
         assert_eq!(app.active_quick_folder_slot, Some(QuickFolderSlotId::A));
         let drive_key = drive_current_key_for_path(&current).unwrap();
@@ -73302,7 +73308,8 @@ mod still_window_mode_key_tests {
                 egui::pos2(180.0, 120.0),
                 false,
                 false,
-            ),
+            )
+            .outcome,
             crate::ring_shortcut::MouseFlickOutcome::None
         );
         assert_eq!(
@@ -73324,7 +73331,8 @@ mod still_window_mode_key_tests {
                 egui::pos2(180.0, 120.0),
                 false,
                 false,
-            ),
+            )
+            .outcome,
             crate::ring_shortcut::MouseFlickOutcome::None
         );
         assert_eq!(
@@ -73347,7 +73355,8 @@ mod still_window_mode_key_tests {
                 egui::pos2(180.0, 120.0),
                 false,
                 false,
-            ),
+            )
+            .outcome,
             crate::ring_shortcut::MouseFlickOutcome::None
         );
         assert_eq!(
@@ -73369,7 +73378,8 @@ mod still_window_mode_key_tests {
                 egui::pos2(180.0, 120.0),
                 false,
                 false,
-            ),
+            )
+            .outcome,
             crate::ring_shortcut::MouseFlickOutcome::None
         );
         assert_eq!(
@@ -99222,6 +99232,7 @@ mod rating_view_navigation_tests {
                     action,
                     "test-ring",
                 )
+                .navigation
                 .is_none()
             );
             assert_eq!(app.current_folder.as_ref(), Some(&original_folder));
@@ -108899,7 +108910,8 @@ fn fullscreen_info_action_toggles_mode_for_button_key_and_gamepad_path() {
         crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
         crate::ring_shortcut::RingActionId::ImageToggleMetadata,
         "test",
-    );
+    )
+    .navigation;
     assert_eq!(
         app.settings.fullscreen_side_panel_mode,
         crate::settings::FsSidePanelMode::Hover
@@ -108917,7 +108929,8 @@ fn main_window_close_ring_action_remains_grid_scoped() {
         crate::ring_shortcut::RingShortcutContext::Grid,
         crate::ring_shortcut::RingActionId::CloseMainWindow,
         "test",
-    );
+    )
+    .navigation;
     let output = ctx.end_pass();
     assert!(
         output
@@ -108949,7 +108962,8 @@ fn quit_ring_action_uses_root_close_in_every_context() {
             context,
             crate::ring_shortcut::RingActionId::QuitApplication,
             "test",
-        );
+        )
+        .navigation;
         let output = ctx.end_pass();
         assert!(
             output
@@ -108995,7 +109009,8 @@ fn grid_scroll_ring_actions_queue_layout_intent_without_changing_selection() {
         crate::ring_shortcut::RingShortcutContext::Grid,
         crate::ring_shortcut::RingActionId::GridScrollTop,
         "test",
-    );
+    )
+    .navigation;
     assert_eq!(app.grid_scroll.pending_edge(), Some(GridScrollIntent::Top));
     assert_eq!(app.grid_scroll.offset(), 240.0);
     assert!(!app.grid_scroll.reveal_requested());
@@ -109013,7 +109028,8 @@ fn grid_scroll_ring_actions_queue_layout_intent_without_changing_selection() {
         crate::ring_shortcut::RingShortcutContext::Grid,
         crate::ring_shortcut::RingActionId::GridScrollBottom,
         "test",
-    );
+    )
+    .navigation;
     assert_eq!(
         app.grid_scroll.pending_edge(),
         Some(GridScrollIntent::Bottom)
@@ -109050,7 +109066,8 @@ fn grid_edge_move_ring_actions_follow_visible_order_and_keep_checks() {
             crate::ring_shortcut::RingShortcutContext::Grid,
             crate::ring_shortcut::RingActionId::GridMoveFirst,
             "test",
-        );
+        )
+        .navigation;
         assert_eq!(app.selected, order.first().copied());
         assert!(app.grid_scroll.reveal_requested());
         assert_eq!(app.checked, checked_before);
@@ -109061,7 +109078,8 @@ fn grid_edge_move_ring_actions_follow_visible_order_and_keep_checks() {
             crate::ring_shortcut::RingShortcutContext::Grid,
             crate::ring_shortcut::RingActionId::GridMoveLast,
             "test",
-        );
+        )
+        .navigation;
         assert_eq!(app.selected, order.last().copied());
         assert!(app.grid_scroll.reveal_requested());
         assert_eq!(app.checked, checked_before);
@@ -118680,12 +118698,14 @@ mod section1732_folder_selection_tests {
             };
             assert_eq!(app.checked, expected, "{view}: Ctrl+A");
             app.checked.clear();
-            let _ = app.apply_ring_action(
-                &egui::Context::default(),
-                RingShortcutContext::Grid,
-                RingActionId::GridSelectAll,
-                "section1732-test",
-            );
+            let _ = app
+                .apply_ring_action(
+                    &egui::Context::default(),
+                    RingShortcutContext::Grid,
+                    RingActionId::GridSelectAll,
+                    "section1732-test",
+                )
+                .navigation;
             assert_eq!(app.checked, expected, "{view}: gamepad select all");
         }
     }
@@ -118917,12 +118937,14 @@ mod section1732_folder_selection_tests {
         app.with_window_context_for_test(id, |detached| {
             assert!(!detached.grid_folders_checkable());
             assert!(!detached.grid_item_can_be_checked(1));
-            let _ = detached.apply_ring_action(
-                &egui::Context::default(),
-                RingShortcutContext::Grid,
-                RingActionId::GridSelectAll,
-                "section1732-context-test",
-            );
+            let _ = detached
+                .apply_ring_action(
+                    &egui::Context::default(),
+                    RingShortcutContext::Grid,
+                    RingActionId::GridSelectAll,
+                    "section1732-context-test",
+                )
+                .navigation;
             assert!(!detached.checked.contains(&1));
         });
         assert_eq!(app.items, expected_items);
@@ -119047,6 +119069,7 @@ mod ring_saved_group_fullscreen_tests {
                 RingActionId::OpenBook1,
                 "ring-saved-group-test",
             )
+            .navigation
             .is_none()
         );
     }
@@ -119096,6 +119119,7 @@ mod ring_saved_group_fullscreen_tests {
                 RingActionId::OpenBook1,
                 "ring-saved-group-test",
             )
+            .navigation
             .is_none()
         );
 
@@ -119205,6 +119229,7 @@ mod ring_saved_group_fullscreen_tests {
                     action,
                     "ring-saved-group-test",
                 )
+                .navigation
                 .is_none()
             );
 
@@ -119245,6 +119270,7 @@ mod ring_saved_group_fullscreen_tests {
                 RingActionId::OpenCollection1,
                 "ring-saved-group-test",
             )
+            .navigation
             .is_none()
         );
 

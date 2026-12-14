@@ -563,7 +563,8 @@ fn section1763_ring_sibling_uses_collection_grid_owner_and_root_stays_put() {
         RingShortcutContext::Grid,
         RingActionId::SiblingFolderNext,
         "section1763",
-    );
+    )
+    .navigation;
     assert!(matches!(
         pending_action(&mut app),
         CollectionNavigationAction::OuterGrid { forward: true, .. }

@@ -228,7 +228,8 @@ fn clear_history_ring_uses_same_commands() {
         RingShortcutContext::Grid,
         RingActionId::ClearSearchInputHistory,
         "test-ring",
-    );
+    )
+    .navigation;
     assert_eq!(toast(&app), Some("検索欄の入力履歴を 1 件消去しました"));
     let saved = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
     assert_eq!(saved.search_input_history.len(), 0);
@@ -237,7 +238,8 @@ fn clear_history_ring_uses_same_commands() {
         RingShortcutContext::Grid,
         RingActionId::ClearReadingHistory,
         "test-ring",
-    );
+    )
+    .navigation;
     assert!(app.common_modal_dialog_open());
     app.resolve_reading_history_clear_confirmation(false);
     assert_eq!(reading_count(&app), 1);
@@ -246,7 +248,8 @@ fn clear_history_ring_uses_same_commands() {
         RingShortcutContext::Grid,
         RingActionId::ClearReadingHistory,
         "test-ring",
-    );
+    )
+    .navigation;
     app.resolve_reading_history_clear_confirmation(true);
     assert_eq!(reading_count(&app), 0);
     assert_eq!(toast(&app), Some("閲覧履歴を 1 件削除しました"));

@@ -5672,7 +5672,8 @@ mod tests {
             crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
             crate::ring_shortcut::RingActionId::ImageSlideshow,
             "test",
-        );
+        )
+        .navigation;
         assert!(!app.slideshow_playing);
         assert!(app.slideshow_anchor_idx.is_none());
         assert!(

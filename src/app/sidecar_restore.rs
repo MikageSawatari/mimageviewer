@@ -908,6 +908,24 @@ impl SidecarRestoreState {
             .map(|deferred| deferred.viewer_adoption)
     }
 
+    #[cfg(all(test, windows))]
+    pub(in crate::app) fn required_fullscreen_adoption_for_test(
+        &self,
+    ) -> Option<ViewerOpenAdoption> {
+        match &self.common.continuation {
+            ContinuationOwner::Live(continuation) => {
+                match &continuation.navigation_after_hydration {
+                    Some(super::MainListAfterHydration::RequiredFullscreen {
+                        viewer_adoption,
+                        ..
+                    }) => Some(*viewer_adoption),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn retire_grid_folder_navigation(&mut self, owner: ViewerContextId) -> bool {
         if self.common.target_context == owner
             && let ContinuationOwner::Live(continuation) = &mut self.common.continuation
@@ -1427,6 +1445,24 @@ impl App {
             phase: Phase::Resuming,
         }));
         rx
+    }
+
+    /// Main-list DirectMedia hydration uses PageContinuation rather than the
+    /// detached PreservePresentation fixture. Keep that setup inside its owner.
+    #[cfg(all(test, windows))]
+    pub(in crate::app) fn activate_live_main_sidecar_restore_for_test(
+        &mut self,
+        folder: PathBuf,
+    ) -> Receiver<ThumbMsg> {
+        let receiver = self.activate_live_sidecar_restore_for_test(folder);
+        let ContinuationOwner::Live(continuation) =
+            &mut self.sidecar_restore.as_mut().unwrap().common.continuation
+        else {
+            unreachable!("live hydration fixture")
+        };
+        continuation.detached_physical = false;
+        continuation.restore_intent = crate::app::StartupListIntent::PageContinuation;
+        receiver
     }
 
     #[cfg(test)]

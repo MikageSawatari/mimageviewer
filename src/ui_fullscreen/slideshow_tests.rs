@@ -133,12 +133,14 @@ fn activate(app: &mut App, ctx: &egui::Context, entry: Entry) {
             .drop_without_applying_deltas();
         }
         Entry::Ring => {
-            app.apply_ring_action(
+            let result = app.apply_ring_action(
                 ctx,
                 RingShortcutContext::ImageFullscreen,
                 RingActionId::ImageSlideshow,
                 "slideshow_test",
             );
+            assert!(result.close_results.is_empty());
+            assert!(result.navigation.is_none());
         }
     }
 }

@@ -306,18 +306,24 @@ mod tests {
                 let mut app = fixture(&body);
                 let ctx = egui::Context::default();
                 let nav = match route {
-                    0 => app.apply_ring_action(
-                        &ctx,
-                        RingShortcutContext::Grid,
-                        ring_action.clone(),
-                        "grid-parity",
-                    ),
-                    1 => app.apply_ring_action(
-                        &ctx,
-                        RingShortcutContext::Grid,
-                        RingActionId::ScriptSlot1,
-                        "script-ring",
-                    ),
+                    0 => {
+                        app.apply_ring_action(
+                            &ctx,
+                            RingShortcutContext::Grid,
+                            ring_action.clone(),
+                            "grid-parity",
+                        )
+                        .navigation
+                    }
+                    1 => {
+                        app.apply_ring_action(
+                            &ctx,
+                            RingShortcutContext::Grid,
+                            RingActionId::ScriptSlot1,
+                            "script-ring",
+                        )
+                        .navigation
+                    }
                     2 => {
                         app.settings
                             .ring_shortcuts

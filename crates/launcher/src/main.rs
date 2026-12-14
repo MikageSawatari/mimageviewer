@@ -202,7 +202,7 @@ fn run() -> Result<&'static str, String> {
         Ok::<_, String>(std::env::args_os().skip(1).collect::<Vec<OsString>>())
     })?;
     let browser_request = mimageviewer_browser_view_ipc::parse_cli(&user_args)
-        .map_err(|error| format!("Invalid browser-view arguments: {error}"))?;
+        .map_err(|error| format!("Invalid external-view arguments: {error}"))?;
 
     // --version / -V / --help / -h: 版 / usage を表示して終了 (core を spawn しない)。
     // 既存インスタンスの activate より前に処理する。
@@ -755,23 +755,7 @@ fn absolutize_startup_open_path(path: PathBuf) -> PathBuf {
 
 #[cfg(windows)]
 fn cli_flag_takes_value(flag: &str) -> bool {
-    matches!(
-        flag,
-        "--data-dir"
-            | "--browser-view"
-            | "--gpu-backend"
-            | "--gpu-test-fail-device"
-            | "--window-size"
-            | "--perf-log-path"
-            | "--play-test"
-            | "--play-duration"
-            | "--play-test-start"
-            | "--dcomp-presenter-test"
-            | "--dcomp-duration"
-            | "--dcomp-window-size"
-            | "--dcomp-sync-interval"
-            | "--dcomp-start"
-    )
+    mimageviewer_browser_view_ipc::option_takes_value(flag)
 }
 
 #[cfg(windows)]

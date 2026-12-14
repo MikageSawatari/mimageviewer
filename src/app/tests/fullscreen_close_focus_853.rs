@@ -105,7 +105,8 @@ pub(super) fn close_entry(app: &mut App, ctx: &egui::Context, entry: &str) {
             RingShortcutContext::ImageFullscreen,
             RingActionId::CloseFullscreen,
             "section1853-close-focus",
-        );
+        )
+        .navigation;
         return;
     }
     let close = if entry == "right-click" {
@@ -594,17 +595,19 @@ fn section1853_close_focus_second_close_backspace_navigation_and_remote_drop_old
                     close_entry(&mut app, &ctx, "enter");
                     dispatch_close(&mut app, &ctx);
                 }
-                "backspace" => app.handle_fs_navigation(
-                    &ctx,
-                    false,
-                    true,
-                    None,
-                    None,
-                    None,
-                    crate::ui_fullscreen::FsPageNav::None,
-                    None,
-                    0,
-                ),
+                "backspace" => {
+                    app.handle_fs_navigation(
+                        &ctx,
+                        false,
+                        true,
+                        None,
+                        None,
+                        None,
+                        crate::ui_fullscreen::FsPageNav::None,
+                        None,
+                        0,
+                    );
+                }
                 "navigation" => {
                     let other = directory(&app, "focus-new-navigation");
                     app.app.load_folder(other);
@@ -725,7 +728,7 @@ fn section1853_close_focus_native_deferred_terminal_and_immediate_have_one_effec
         app.video_presentation_transition.drive();
         let targets = frame(&ctx, egui::ViewportId::ROOT, surface, None, || {
             let outcome = if immediate {
-                app.handle_fullscreen_close_request_immediate()
+                app.handle_fullscreen_close_request_immediate().outcome
             } else {
                 app.handle_fullscreen_close_request()
             };
@@ -794,7 +797,8 @@ fn section1853_close_focus_video_ring_keeps_page_list_and_native_reclaim_owner()
                 RingShortcutContext::VideoFullscreen,
                 RingActionId::CloseFullscreen,
                 "video-ring-test",
-            );
+            )
+            .navigation;
         })
         .is_empty()
     );

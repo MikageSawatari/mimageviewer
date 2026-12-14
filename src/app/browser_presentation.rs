@@ -1,10 +1,12 @@
 //! Request-owned creation values; existing runtimes remain the sole placement store.
 use super::detached_window_manager::DetachedWindowPurpose;
+use super::external_open::MainReturn;
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DetachedWindowSeed {
     pub(crate) purpose: DetachedWindowPurpose,
+    pub(crate) main_return: MainReturn,
     pub(crate) placement: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
 }
 
@@ -14,30 +16,90 @@ impl DetachedWindowSeed {
     ) -> Self {
         Self {
             purpose: DetachedWindowPurpose::Normal,
+            main_return: MainReturn::Keep,
             placement,
         }
     }
 
     pub(crate) fn for_adoption(adoption: ViewerOpenAdoption) -> Self {
         match adoption.request().map(|request| request.intent) {
-            Some(ViewerOpenIntent::BrowserOverlay { placement }) => Self {
+            Some(ViewerOpenIntent::ExternalView {
+                placement,
+                main_return,
+            }) => Self {
                 purpose: DetachedWindowPurpose::BrowserView,
-                placement: Some(placement),
+                placement,
+                main_return,
             },
+            Some(ViewerOpenIntent::ExternalViewReceived { .. }) => {
+                panic!("external view reached window creation before adoption")
+            }
             _ => Self::normal(None),
         }
     }
 }
 
 impl App {
+    /// The caller has passed all refusal/requeue gates and acquired its path lease.
+    /// Until this boundary the received request contains no return policy.
+    pub(super) fn adopt_external_view_request(
+        &mut self,
+        request: ViewerOpenRequest,
+        source: StartupOpenPathSource,
+        ctx: &egui::Context,
+    ) -> ViewerOpenRequest {
+        if matches!(source, StartupOpenPathSource::Bookmark) {
+            return request; // the first bookmark admission already relinquished it
+        }
+        let inherited = self.detached_window_manager.relinquish_main_return();
+        if !matches!(
+            request.intent,
+            ViewerOpenIntent::ExternalViewReceived { .. }
+        ) {
+            return request;
+        }
+        let main_return = if matches!(source, StartupOpenPathSource::InitialStartup) {
+            MainReturn::NotRunning
+        } else {
+            inherited.unwrap_or_else(|| self.external_view_main_return_now(ctx))
+        };
+        request.adopt_external_view(main_return)
+    }
+
+    pub(super) fn external_view_main_return_now(&self, ctx: &egui::Context) -> MainReturn {
+        if !self.window_visible {
+            MainReturn::Tray
+        } else if self.main_hwnd.map_or_else(
+            || {
+                ctx.input(|input| {
+                    input
+                        .raw
+                        .viewports
+                        .get(&egui::ViewportId::ROOT)
+                        .and_then(|viewport| viewport.minimized)
+                        .unwrap_or(false)
+                })
+            },
+            crate::window_activation::main_window_is_minimized,
+        ) {
+            MainReturn::Minimize
+        } else {
+            MainReturn::Keep
+        }
+    }
+
     pub(super) fn install_detached_window_seed(
         &mut self,
         id: u64,
         linked: bool,
         seed: DetachedWindowSeed,
-    ) {
-        self.detached_window_manager
-            .create_with_purpose(id, linked, seed.purpose);
+    ) -> Result<(), detached_window_manager::DetachedWindowCreationConflict> {
+        self.detached_window_manager.create_with_purpose(
+            id,
+            linked,
+            seed.purpose,
+            seed.main_return,
+        )?;
         if let Some(placement) = seed.placement {
             let placement = if Self::detached_window_runtime_placement_is_usable(placement) {
                 placement
@@ -45,6 +107,24 @@ impl App {
                 self.detached_viewer_window_placement()
             };
             self.set_detached_window_runtime_placement(id, placement, "request_creation_seed");
+        }
+        Ok(())
+    }
+
+    /// Every production creation site checks the contract; a release build logs a
+    /// programming error without rewriting the already-created runtime's purpose.
+    pub(super) fn checked_install_detached_window_seed(
+        &mut self,
+        id: u64,
+        linked: bool,
+        seed: DetachedWindowSeed,
+    ) {
+        let result = self.install_detached_window_seed(id, linked, seed);
+        if let Err(error) = result {
+            crate::logger::log(format!(
+                "detached_creation_contract_mismatch error={error:?}"
+            ));
+            debug_assert!(false, "detached creation contract mismatch: {error:?}");
         }
     }
 
@@ -61,7 +141,28 @@ impl App {
     pub(super) fn browser_overlay_adoption(adoption: ViewerOpenAdoption) -> bool {
         adoption
             .request()
-            .is_some_and(|request| request.intent.is_browser_overlay())
+            .is_some_and(|request| request.intent.is_adopted_external_view())
+    }
+
+    pub(super) fn external_view_adoption_for_target(
+        &mut self,
+        adoption: ViewerOpenAdoption,
+        supports_session: bool,
+        ctx: &egui::Context,
+    ) -> ViewerOpenAdoption {
+        assert!(
+            !matches!(
+                adoption.request().map(|request| request.intent),
+                Some(ViewerOpenIntent::ExternalViewReceived { .. })
+            ),
+            "external view reached presentation before adoption"
+        );
+        if Self::browser_overlay_adoption(adoption) && !supports_session {
+            self.foreground_browser_open_refusal(adoption.request().unwrap().intent, ctx);
+            adoption.with_preferences()
+        } else {
+            adoption
+        }
     }
 
     /// Finish the old reader without inspecting an incoming list index. DirectMedia callers
@@ -103,7 +204,7 @@ impl App {
                 }
             }
         }
-        // Browser targets are still images. Use the existing independent/media
+        // External targets use the existing independent/media
         // handoff before their reader is built, without looking up an incoming idx.
         if self.active_detached_context_exists()
             && !self.park_and_close_current_active_detached_viewer(ctx)

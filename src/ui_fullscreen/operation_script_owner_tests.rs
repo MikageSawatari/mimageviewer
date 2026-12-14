@@ -688,7 +688,7 @@ fn operation_script_owner_ring_gesture_and_middle_return_requests_without_execut
     app.settings.ring_shortcuts.mouse_buttons_image.middle = RingActionId::ScriptSlot1;
     let zoom = app.fs_zoom;
     ctx.run_pass(input(vec![]), |ctx| {
-        assert_eq!(app.dispatch_viewer_middle_short_click(ctx), Some(1));
+        assert_eq!(app.dispatch_viewer_middle_short_click(ctx).0, Some(1));
         assert_eq!(app.fs_zoom, zoom);
     })
     .drop_without_applying_deltas();
@@ -707,7 +707,7 @@ fn operation_script_owner_same_list_home_invalidates_earlier_request() {
     ctx.run_pass(input(vec![]), |ctx| {
         let mut frame = FsScriptFrame::default();
         app.collect_fs_script_slot(&mut frame, Some(1), FsScriptEntry::Key);
-        assert_eq!(app.dispatch_viewer_middle_short_click(ctx), None);
+        assert_eq!(app.dispatch_viewer_middle_short_click(ctx).0, None);
         assert_eq!(app.fullscreen_idx, Some(0));
         assert_eq!(app.items_generation, generation);
         assert_eq!(app.page_turn_destination(), destination);

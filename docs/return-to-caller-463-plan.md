@@ -213,7 +213,14 @@ launcher が未起動と判断して core を起動した後、core が mutex �
 | 一覧へ戻る (BS の `close_to_page_list` [ui_fullscreen.rs:49444](../src/ui_fullscreen.rs)、`FsBackToList` [native_video.rs:13501](../src/app/native_video.rs)) | `close_fullscreen_to_page_list` | **戻さない** (利用者は一覧を求めている)。閉じる値を外側へ返さない。受けたときにメインの表示は戻っている (§1.2 の `restore_for_browser_overlay`) ので、一覧は見える。前面化も足さない (今のブラウザ連携と同じ) |
 | 準備の失敗・decoder の待ちのタイムアウト・presenter が閉じた ([native_video.rs:2671](../src/app/native_video.rs)・2759・4083・4146) | 知らせを出して `close_fullscreen` (ParkedLive は後で閉じる) | `User` でない。戻さない (まれな失敗の割り切り。知らせは今のまま) |
 
-- 上の表にない、外部から開いた窓が終わる経路が見つかったら、実装担当は止めて設計担当へ返す (印を足して埋めない)。
+| ゲームパッドのリングの「閉じる」(`RingActionId::CloseFullscreen`、[gamepad_input.rs:9791](../src/app/gamepad_input.rs) 付近) | `close_fullscreen_to_page_list` | `User`。一覧への帰路を保ち、閉じる値を外側へ返す |
+| 閲覧を閉じて別の場所へ移る操作 (ゲームパッドのお気に入りの picker・slot・保存したグループ、[gamepad_input.rs:6219](../src/app/gamepad_input.rs)・8692・9078 付近。キーボード・メニューからの同じ種類の移動も含む) | 閲覧を閉じて移動先を開く | **戻さない** (一覧へ戻ると同じ。移動先を隠さない)。閉じる値を外側へ返さない |
+
+**分類の規則** (表の各行はこの規則の当てはめ。表にない経路もこの規則で分ける):
+- **閲覧を閉じるだけの操作** (どの入力からでも: キー・マウス・× ・右クリック・ゲームパッド・native の窓のイベント) は `User` で、閉じる値を外側へ返し、§6.3 で戻す。
+- **閲覧を閉じて一覧や別の場所 (フォルダ・お気に入り・グループ・本の一覧など) を見せる操作**は、戻さない。閉じる値を外側へ返さない。
+- **失敗・タイムアウト・置き換え・設定の変更・Remote・終了**による終わり方は `User` でなく、戻さない。
+- この 3 つのどれにも当たらない経路が見つかったときだけ、実装担当は止めて設計担当へ返す (印を足して埋めない)。
 
 ### 6.2 保証する範囲
 

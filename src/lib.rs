@@ -1480,7 +1480,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let browser_request = match mimageviewer_browser_view_ipc::parse_cli(&browser_args) {
         Ok(request) => request,
         Err(error) => {
-            let message = format!("Invalid browser-view arguments: {error}");
+            let message = format!("Invalid external-view arguments: {error}");
             miv_startup::record_detail("browser_view", &message);
             entry_trace.finish(miv_startup::Outcome::Error);
             exit_startup_with_notice(2, session, Some(message));
@@ -2786,36 +2786,7 @@ fn absolutize_startup_open_path(path: std::path::PathBuf) -> std::path::PathBuf 
 }
 
 fn cli_flag_takes_value(flag: &str) -> bool {
-    #[cfg(all(feature = "test-script", windows))]
-    if flag == "--test-evidence-dir" {
-        return true;
-    }
-    matches!(
-        flag,
-        "--data-dir"
-            | "--browser-view"
-            | "--gpu-backend"
-            | "--gpu-test-fail-device"
-            | "--test-script"
-            | "--settings-override"
-            | "--miv-sound-migration-source"
-            | "--miv-sound-migration-checkpoints"
-            | "--miv-sound-migration-original-browser"
-            | "--miv-sound-migration-close-file"
-            | "--window-size"
-            | "--perf-log-path"
-            | "--play-test"
-            | "--play-duration"
-            | "--play-test-start"
-            | "--dcomp-presenter-test"
-            | "--dcomp-duration"
-            | "--dcomp-window-size"
-            | "--dcomp-sync-interval"
-            | "--dcomp-start"
-            // 開発用: 「重要な変更点」を任意の前バージョンから強制表示する (値=前バージョン)。
-            // ここに登録しないと、続く <ver> が startup パスとして開かれてしまう (Codex P3)。
-            | "--whatsnew-from"
-    )
+    mimageviewer_browser_view_ipc::option_takes_value(flag)
 }
 
 fn configure_root_gpu_descriptor(
@@ -2849,6 +2820,67 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::path::PathBuf;
+
+    #[test]
+    fn section1463_cli_core_keeps_received_view_intent_and_ordinary_value_boundaries() {
+        for flag in [
+            "--view",
+            "--browser-view",
+            "--whatsnew-from",
+            "--test-script",
+            "--test-evidence-dir",
+            "--settings-override",
+            "--perf-log-path",
+            "--miv-sound-migration-source",
+            "--not-a-value-option",
+        ] {
+            assert_eq!(
+                cli_flag_takes_value(flag),
+                mimageviewer_browser_view_ipc::option_takes_value(flag),
+                "{flag}"
+            );
+        }
+        for values in [
+            vec!["core.exe", "--view", "日本語.zip"],
+            vec!["core.exe", "--view", "--", "--browser-view"],
+            vec!["core.exe", "--data-dir", "isolated", "--view", "日本語.zip"],
+        ] {
+            let args = os_args(&values);
+            let wire = mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+                .unwrap()
+                .unwrap();
+            let initial = single_instance::browser_view::startup_request(&wire);
+            assert_eq!(initial.path, wire.path);
+            assert_eq!(
+                initial.request.intent,
+                app::ViewerOpenIntent::ExternalViewReceived { placement: None }
+            );
+        }
+        for values in [
+            vec!["core.exe", "--perf-log-path", "--view"],
+            vec!["core.exe", "--data-dir", "--view"],
+            vec!["core.exe", "--whatsnew-from", "--view"],
+        ] {
+            let args = os_args(&values);
+            assert!(
+                mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(parse_startup_open_path_arg_from(&args), None);
+        }
+        let args = os_args(&["core.exe", "--", "--view"]);
+        assert!(
+            mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            parse_startup_open_path_arg_from(&args),
+            Some("--view".into())
+        );
+        assert!(cli_flag_takes_value("--view"));
+    }
 
     #[test]
     fn browser818_cli_core_keeps_browser_intent_and_never_opens_rectangle_as_path() {

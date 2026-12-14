@@ -525,12 +525,14 @@ fn enter(app: &mut App, entrance: Entrance) {
     match entrance {
         Entrance::Menu => app.enter_reading_history_from_menu(),
         Entrance::Ring => {
-            let nav = app.apply_ring_action(
-                &ctx,
-                RingShortcutContext::Grid,
-                RingActionId::OpenLocationReadingHistory,
-                "1473-ring",
-            );
+            let nav = app
+                .apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::Grid,
+                    RingActionId::OpenLocationReadingHistory,
+                    "1473-ring",
+                )
+                .navigation;
             apply(app, nav);
         }
         Entrance::Mouse => {
@@ -858,12 +860,15 @@ fn matrix(kind: &str) {
                             "1473-parent",
                         )
                     }
-                    "ring" => app.apply_ring_action(
-                        &ctx,
-                        RingShortcutContext::Grid,
-                        RingActionId::GridParentFolder,
-                        "1473-parent",
-                    ),
+                    "ring" => {
+                        app.apply_ring_action(
+                            &ctx,
+                            RingShortcutContext::Grid,
+                            RingActionId::GridParentFolder,
+                            "1473-parent",
+                        )
+                        .navigation
+                    }
                     _ => unreachable!(),
                 };
                 assert!(nav.is_some(), "parent input was not accepted");
@@ -1003,12 +1008,15 @@ fn root_parent_input(app: &mut App, route: &str) -> Option<crate::ui_main::Addre
                 "1473-root-parent",
             )
         }
-        "ring" => app.apply_ring_action(
-            &ctx,
-            RingShortcutContext::Grid,
-            RingActionId::GridParentFolder,
-            "1473-root-parent",
-        ),
+        "ring" => {
+            app.apply_ring_action(
+                &ctx,
+                RingShortcutContext::Grid,
+                RingActionId::GridParentFolder,
+                "1473-root-parent",
+            )
+            .navigation
+        }
         _ => unreachable!(),
     }
 }
@@ -1691,6 +1699,7 @@ fn section1473_snapshot_keeps_input_specific_admission_and_parent_owner() {
                     RingActionId::OpenLocationReadingHistory,
                     "1473-snapshot"
                 )
+                .navigation
                 .is_none()
             );
             assert!(app.is_snapshot_active());

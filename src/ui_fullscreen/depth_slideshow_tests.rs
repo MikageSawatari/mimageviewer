@@ -258,12 +258,14 @@ fn depth_slideshow_key_and_ring_allow_start_stop_and_panorama_key_stays_suppress
     for ring in [false, true] {
         for playing in [true, false] {
             if ring {
-                app.apply_ring_action(
+                let result = app.apply_ring_action(
                     &ctx,
                     RingShortcutContext::ImageFullscreen,
                     RingActionId::ImageSlideshow,
                     "depth_slideshow_test",
                 );
+                assert!(result.close_results.is_empty());
+                assert!(result.navigation.is_none());
             } else {
                 key_s(&mut app, &ctx);
             }
@@ -273,7 +275,7 @@ fn depth_slideshow_key_and_ring_allow_start_stop_and_panorama_key_stays_suppress
     enter_panorama(&mut app);
     key_s(&mut app, &ctx);
     assert!(!app.slideshow_playing);
-    app.apply_ring_action(
+    let result = app.apply_ring_action(
         &ctx,
         RingShortcutContext::ImageFullscreen,
         RingActionId::ImageSlideshow,
@@ -283,6 +285,8 @@ fn depth_slideshow_key_and_ring_allow_start_stop_and_panorama_key_stays_suppress
         app.slideshow_playing,
         "Panorama retains its released ring behavior"
     );
+    assert!(result.close_results.is_empty());
+    assert!(result.navigation.is_none());
 }
 
 #[test]

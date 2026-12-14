@@ -27,7 +27,10 @@ mod gpu_tests {
             let sibling_evidence = sibling_evidence.unwrap();
             let placement = app.default_detached_viewer_window_placement();
             let adoption = ViewerOpenAdoption::requested(ViewerOpenRequest::new(
-                ViewerOpenIntent::BrowserOverlay { placement },
+                ViewerOpenIntent::ExternalView {
+                    placement: Some(placement),
+                    main_return: crate::app::external_open::MainReturn::Keep,
+                },
             ));
             app.open_fullscreen_with_adoption(2, HistoryTrigger::UserChosen, None, adoption);
             assert!(app.browser_linked_viewer_session());
@@ -2085,7 +2088,8 @@ fn depth_panel_hide_toast_uses_all_chords_and_bar_hint_once_and_show_is_silent_t
                             RingShortcutContext::ImageFullscreen,
                             RingActionId::ImageToggleMetadata,
                             "depth_panel_hint_test",
-                        );
+                        )
+                        .navigation;
                     }
                     assert!(
                         app.fs_exclusive_view.is_depth(),
@@ -2248,7 +2252,8 @@ fn depth_ring_dispatch_preserves_transforms_and_conflicting_modes() {
             RingShortcutContext::ImageFullscreen,
             action,
             "depth_ring_test",
-        );
+        )
+        .navigation;
         assert_eq!(
             (
                 app.slideshow_playing,
@@ -2269,7 +2274,8 @@ fn depth_ring_dispatch_preserves_transforms_and_conflicting_modes() {
             RingShortcutContext::ImageFullscreen,
             RingActionId::ImageSlideshow,
             "depth_ring_test",
-        );
+        )
+        .navigation;
         assert_eq!(app.slideshow_playing, playing);
         assert_eq!(app.fs_pixel_grid_enabled, modes_before.1);
         assert_eq!(app.fs_zoom_mode_engaged(), modes_before.2);
@@ -2282,7 +2288,8 @@ fn depth_ring_dispatch_preserves_transforms_and_conflicting_modes() {
         RingShortcutContext::ImageFullscreen,
         RingActionId::ImageToggleMetadata,
         "depth_ring_panel",
-    );
+    )
+    .navigation;
     assert!(
         matches!(&app.fs_exclusive_view, FsExclusiveView::Depth(_) if app.settings.depth_parallax.panel_hidden)
     );
@@ -2312,7 +2319,8 @@ fn depth_background_cycle_key_and_ring_preserve_owner_and_alpha_rules() {
                         RingShortcutContext::ImageFullscreen,
                         RingActionId::ImageBackgroundCycle,
                         "depth_background_test",
-                    );
+                    )
+                    .navigation;
                 } else {
                     let modifiers = egui::Modifiers::SHIFT;
                     ctx.begin_pass(egui::RawInput {
@@ -2401,7 +2409,8 @@ fn depth_background_change_preserves_panorama_key_suppression_and_existing_ring_
         RingShortcutContext::ImageFullscreen,
         RingActionId::ImageBackgroundCycle,
         "background_panorama_test",
-    );
+    )
+    .navigation;
     assert_eq!(app.fs_transparent_bg_mode, 1);
     assert!(app.is_panorama_mode_active(2));
     crate::key_input::clear_test_frame();
@@ -2686,7 +2695,7 @@ fn depth_background_cycle_actual_viewer_updates_underlay_and_retires_replaced_ma
         let resource_id = state.ready().unwrap().resource_id;
         let cycle = |app: &mut App| {
             app.apply_ring_action(&viewer.ctx, RingShortcutContext::ImageFullscreen,
-                RingActionId::ImageBackgroundCycle, "depth_background_actual_viewer");
+                RingActionId::ImageBackgroundCycle, "depth_background_actual_viewer").navigation;
         };
         for mode in [0, 1, 2, 0] {
             assert_eq!(app.fs_transparent_bg_mode, mode);
@@ -3329,7 +3338,8 @@ fn depth_independent_os_close_retires_request_and_slot_and_releases_entry() {
             evidence = Some(tracked_depth(owner, ready));
         });
         assert_eq!(
-            app.accept_active_detached_window_close(&ctx, 70_342, "depth_test_close"),
+            app.accept_active_detached_window_close(&ctx, 70_342, "depth_test_close")
+                .map(|(accepted, _)| accepted),
             Some(true)
         );
         if let Some(cancel) = evidence.unwrap().cancel {

@@ -46,17 +46,38 @@ impl super::App {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MainReturn {
+    #[default]
+    Keep,
+    Tray,
+    Minimize,
+    NotRunning,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ViewerOpenIntent {
     #[default]
     Preferences,
-    BrowserOverlay {
-        placement: crate::detached_window_geometry::PhysicalWindowPlacement,
+    /// Received requests have no authority to return main until admission commits.
+    ExternalViewReceived {
+        placement: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
+    },
+    ExternalView {
+        placement: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
+        main_return: MainReturn,
     },
 }
 
 impl ViewerOpenIntent {
     pub(crate) fn is_browser_overlay(self) -> bool {
-        matches!(self, Self::BrowserOverlay { .. })
+        matches!(
+            self,
+            Self::ExternalViewReceived { .. } | Self::ExternalView { .. }
+        )
+    }
+
+    pub(crate) fn is_adopted_external_view(self) -> bool {
+        matches!(self, Self::ExternalView { .. })
     }
 }
 
@@ -81,6 +102,19 @@ impl ViewerOpenRequest {
 
     pub(crate) fn id(self) -> u64 {
         self.id
+    }
+
+    pub(crate) fn adopt_external_view(self, main_return: MainReturn) -> Self {
+        match self.intent {
+            ViewerOpenIntent::ExternalViewReceived { placement } => Self {
+                intent: ViewerOpenIntent::ExternalView {
+                    placement,
+                    main_return,
+                },
+                ..self
+            },
+            _ => self,
+        }
     }
 }
 
@@ -233,6 +267,25 @@ impl ViewerOpenAdoption {
             _ => None,
         }
     }
+
+    /// Unsupported targets retain correlation, routing origin and cursor ownership.
+    pub(crate) fn with_preferences(self) -> Self {
+        match self {
+            Self::Requested {
+                request,
+                origin,
+                selection,
+            } => Self::Requested {
+                request: ViewerOpenRequest {
+                    intent: ViewerOpenIntent::Preferences,
+                    ..request
+                },
+                origin,
+                selection,
+            },
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -357,8 +410,8 @@ mod tests {
 
     #[test]
     fn browser818_open_owner_same_path_has_distinct_identity_and_retains_intent() {
-        let intent = ViewerOpenIntent::BrowserOverlay {
-            placement: crate::detached_window_geometry::PhysicalWindowPlacement {
+        let intent = ViewerOpenIntent::ExternalView {
+            placement: Some(crate::detached_window_geometry::PhysicalWindowPlacement {
                 outer: crate::detached_window_geometry::PhysicalRect {
                     left: -800,
                     top: 50,
@@ -366,7 +419,8 @@ mod tests {
                     bottom: 650,
                 },
                 maximized: false,
-            },
+            }),
+            main_return: MainReturn::Keep,
         };
         let path = PathBuf::from("same.png");
         let first = ExplicitOpenPath::new(path.clone(), ViewerOpenRequest::new(intent));

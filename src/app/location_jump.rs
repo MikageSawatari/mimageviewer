@@ -1293,12 +1293,15 @@ mod tests {
                 ][entrance],
                 "favorite-test",
             ),
-            3 => app.apply_ring_action(
-                ctx,
-                RingShortcutContext::Grid,
-                RingActionId::OpenFavorite1,
-                "favorite-test",
-            ),
+            3 => {
+                app.apply_ring_action(
+                    ctx,
+                    RingShortcutContext::Grid,
+                    RingActionId::OpenFavorite1,
+                    "favorite-test",
+                )
+                .navigation
+            }
             _ => {
                 app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
                     tab: GamepadFavoritePickerTab::Favorites,

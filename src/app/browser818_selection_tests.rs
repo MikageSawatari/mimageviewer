@@ -50,8 +50,8 @@ fn fixture_with_names(names: &[&str]) -> (AppTestEnv, PathBuf, Receiver<ThumbMsg
 }
 
 fn overlay() -> ViewerOpenRequest {
-    ViewerOpenRequest::new(ViewerOpenIntent::BrowserOverlay {
-        placement: crate::detached_window_geometry::PhysicalWindowPlacement {
+    ViewerOpenRequest::new(ViewerOpenIntent::ExternalView {
+        placement: Some(crate::detached_window_geometry::PhysicalWindowPlacement {
             outer: crate::detached_window_geometry::PhysicalRect {
                 left: 10,
                 top: 20,
@@ -59,7 +59,8 @@ fn overlay() -> ViewerOpenRequest {
                 bottom: 620,
             },
             maximized: false,
-        },
+        }),
+        main_return: crate::app::external_open::MainReturn::Keep,
     })
 }
 

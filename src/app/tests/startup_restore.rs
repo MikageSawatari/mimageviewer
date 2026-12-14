@@ -3203,6 +3203,7 @@ fn section1335_video_ring_close_accepts_current_folder_list_for_exit_and_restart
             RingActionId::CloseFullscreen,
             "section1335",
         )
+        .navigation
         .is_none()
     );
     assert_eq!(env.fullscreen_idx, Some(index));
@@ -3215,6 +3216,7 @@ fn section1335_video_ring_close_accepts_current_folder_list_for_exit_and_restart
             RingActionId::CloseFullscreen,
             "section1335",
         )
+        .navigation
         .is_none()
     );
     assert!(env.fullscreen_idx.is_none());

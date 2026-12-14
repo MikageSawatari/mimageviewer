@@ -53,6 +53,23 @@ pub(crate) enum VideoKeyActionSurface {
     EguiMusic,
 }
 
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct NativePresentationCloseResult {
+    pub(crate) outcome: PresentationEffectsOutcome,
+    pub(crate) detached_close_owner: Option<super::DetachedCloseOwner>,
+}
+
+#[cfg(windows)]
+impl Default for NativePresentationCloseResult {
+    fn default() -> Self {
+        Self {
+            outcome: PresentationEffectsOutcome::DidNotClose,
+            detached_close_owner: None,
+        }
+    }
+}
+
 pub(crate) enum VideoKeyActionResult {
     Accepted(crate::ui_fullscreen::FsKeyAction),
     Rejected,
@@ -2266,6 +2283,10 @@ impl App {
                 crate::app::ActionSurface::Viewer,
                 "native-video-mouse-hold",
             );
+            debug_assert!(
+                result.close_results.is_empty(),
+                "seek holds cannot dispatch close"
+            );
             if result.dispatched_action.as_ref() != Some(&hold.action) {
                 continue;
             }
@@ -2920,7 +2941,10 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn poll_video_presentation_transition(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll_video_presentation_transition(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<super::DetachedCloseOwner> {
         self.video_presentation_transition
             .sync_stable(self.viewer_presentation);
         if let Some(lease) = self.video_presentation_transition.awaited_detached_lease()
@@ -2931,12 +2955,13 @@ impl App {
                 .dispatch(super::PresentationTransitionEvent::HostReady { request_id, claim });
         }
         self.video_presentation_transition.drive();
-        self.execute_video_presentation_transition_effects(ctx);
+        let result = self.execute_video_presentation_transition_effects_owned(ctx);
         if self.video_presentation_transition.is_transitioning() {
             ctx.request_repaint();
         } else {
             crate::presentation_observer::finish_transition();
         }
+        result.detached_close_owner
     }
 
     #[cfg(windows)]
@@ -2956,7 +2981,16 @@ impl App {
         &mut self,
         ctx: &egui::Context,
     ) -> PresentationEffectsOutcome {
-        let mut outcome = PresentationEffectsOutcome::DidNotClose;
+        self.execute_video_presentation_transition_effects_owned(ctx)
+            .outcome
+    }
+
+    #[cfg(windows)]
+    pub(super) fn execute_video_presentation_transition_effects_owned(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> NativePresentationCloseResult {
+        let mut outcome = NativePresentationCloseResult::default();
         loop {
             let effects = self.video_presentation_transition.take_effects();
             if effects.is_empty() {
@@ -3072,10 +3106,17 @@ impl App {
                         }
                     }
                     effect => {
-                        if self.execute_video_presentation_host_effect(ctx, effect)
-                            == PresentationEffectsOutcome::ClosedFullscreen
-                        {
-                            outcome = PresentationEffectsOutcome::ClosedFullscreen;
+                        let result = self.execute_video_presentation_host_effect_owned(ctx, effect);
+                        if result.outcome == PresentationEffectsOutcome::ClosedFullscreen {
+                            outcome.outcome = result.outcome;
+                            if let Some(owner) = result.detached_close_owner {
+                                debug_assert!(
+                                    outcome
+                                        .detached_close_owner
+                                        .is_none_or(|known| known == owner)
+                                );
+                                outcome.detached_close_owner = Some(owner);
+                            }
                         }
                     }
                 }
@@ -3104,7 +3145,17 @@ impl App {
         ctx: &egui::Context,
         effect: super::PresentationTransitionEffect,
     ) -> PresentationEffectsOutcome {
-        let mut outcome = PresentationEffectsOutcome::DidNotClose;
+        self.execute_video_presentation_host_effect_owned(ctx, effect)
+            .outcome
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn execute_video_presentation_host_effect_owned(
+        &mut self,
+        ctx: &egui::Context,
+        effect: super::PresentationTransitionEffect,
+    ) -> NativePresentationCloseResult {
+        let mut outcome = NativePresentationCloseResult::default();
         match effect {
             super::PresentationTransitionEffect::SetHostVisible { request, hwnd } => {
                 Self::log_presentation_transition_effect(
@@ -3217,7 +3268,9 @@ impl App {
                 );
             }
             super::PresentationTransitionEffect::TerminalSessionClose {
-                metadata_boundary, ..
+                metadata_boundary,
+                close_owner,
+                ..
             } => {
                 // ここで通常の teardown まで走る。呼び出し側が「まだ閉じていない」と
                 // 判断して二度目を呼ぶと、初回 close が整えた状態を巻き戻す。
@@ -3231,7 +3284,8 @@ impl App {
                             super::FsMetadataBoundary::RatingMembership,
                         ),
                 }
-                outcome = PresentationEffectsOutcome::ClosedFullscreen;
+                outcome.outcome = PresentationEffectsOutcome::ClosedFullscreen;
+                outcome.detached_close_owner = close_owner;
             }
             super::PresentationTransitionEffect::SetZOrderRecoveryPermit(permitted) => {
                 if let Some(idx) = self.native_video_presentation_switch_source()
@@ -3629,8 +3683,43 @@ impl App {
         true
     }
 
+    /// User media close keeps its established page-list destination. Backspace
+    /// and failure cleanup keep using the ordinary page-list/content close APIs.
     #[cfg(windows)]
-    fn drain_native_video_source_swap_pending_events(&mut self, ctx: &egui::Context) {
+    pub(super) fn close_fullscreen_to_page_list_for_user(
+        &mut self,
+    ) -> Option<super::DetachedCloseOwner> {
+        if self
+            .video_presentation_transition
+            .has_pending_terminal_close()
+        {
+            return None;
+        }
+        let close_owner = self.projected_detached_close_owner(super::ViewerCloseCause::User);
+        if let Some(owner) = close_owner {
+            self.begin_detached_close_owner(owner, "media_page_list_user_close");
+            self.finish_detached_close_owner(owner, "media_page_list_user_close");
+        }
+        let deferred = self.video_presentation_transition.is_transitioning();
+        self.close_fullscreen_to_page_list();
+        if deferred {
+            if let Some(owner) = close_owner {
+                self.video_presentation_transition
+                    .attach_terminal_close_owner(owner);
+            }
+            None
+        } else if self.fullscreen_idx.is_none() {
+            close_owner
+        } else {
+            None
+        }
+    }
+
+    #[cfg(windows)]
+    fn drain_native_video_source_swap_pending_events(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<super::DetachedCloseOwner> {
         // committed 世代は fs_cache ではなく **退避中の native_output** から読む。source
         // swap 中は presenter が pending 側にあり fs_cache の player は native_output を
         // 持たないため、fs_cache 経由だと committed=0 と誤認して旧世代 close を誤受理する
@@ -3647,7 +3736,7 @@ impl App {
                 )
             })
         else {
-            return;
+            return None;
         };
         for envelope in events {
             #[cfg(feature = "test-script")]
@@ -3682,13 +3771,14 @@ impl App {
                             "[native-video] parked deferred source swap close ignored: \
                              window_id={window_id} fs_idx={fs_idx} source=window_close"
                         ));
-                        return;
+                        return None;
                     }
-                    self.close_fullscreen_to_page_list();
-                    return;
+                    return self.close_fullscreen_to_page_list_for_user();
                 }
                 crate::video::NativeVideoOutputEvent::Window(event) => {
-                    self.handle_native_video_window_event(ctx, fs_idx, event);
+                    if let Some(owner) = self.handle_native_video_window_event(ctx, fs_idx, event) {
+                        return Some(owner);
+                    }
                 }
                 crate::video::NativeVideoOutputEvent::NavigateItem { delta, .. } => {
                     self.navigate_native_video_fullscreen(ctx, fs_idx, delta);
@@ -3709,10 +3799,9 @@ impl App {
                             "[native-video] parked deferred source swap close ignored: \
                              window_id={window_id} fs_idx={fs_idx} source=close_fullscreen"
                         ));
-                        return;
+                        return None;
                     }
-                    self.close_fullscreen_to_page_list();
-                    return;
+                    return self.close_fullscreen_to_page_list_for_user();
                 }
                 crate::video::NativeVideoOutputEvent::PlacementReady {
                     request_id,
@@ -3773,31 +3862,47 @@ impl App {
                 _ => {}
             }
             if self.native_video_source_swap_pending.is_none() {
-                return;
+                return None;
             }
         }
+        None
     }
 
     #[cfg(windows)]
-    pub(super) fn poll_native_video_source_swap_pending(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll_native_video_source_swap_pending(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<super::DetachedCloseOwner> {
         let Some(parked_live_window_id) = self
             .native_video_source_swap_pending
             .as_ref()
             .and_then(|pending| pending.parked_live_window_id)
         else {
-            self.drain_native_video_source_swap_pending_events(ctx);
-            return self.poll_native_video_source_swap_pending_after_owner_gate(ctx);
+            let close_owner = self.drain_native_video_source_swap_pending_events(ctx);
+            if !self
+                .video_presentation_transition
+                .has_pending_terminal_close()
+            {
+                self.poll_native_video_source_swap_pending_after_owner_gate(ctx);
+            }
+            return close_owner;
         };
 
         if !Self::parked_source_swap_poll_owner_matches(
             Some(parked_live_window_id),
             self.native_video_parked_live_input_window_id,
         ) {
-            return;
+            return None;
         }
 
-        self.drain_native_video_source_swap_pending_events(ctx);
-        self.poll_native_video_source_swap_pending_after_owner_gate(ctx);
+        let close_owner = self.drain_native_video_source_swap_pending_events(ctx);
+        if !self
+            .video_presentation_transition
+            .has_pending_terminal_close()
+        {
+            self.poll_native_video_source_swap_pending_after_owner_gate(ctx);
+        }
+        close_owner
     }
 
     #[cfg(windows)]
@@ -5910,7 +6015,7 @@ impl App {
         fs_idx: usize,
         source_epoch: u64,
         event: crate::video::NativeVideoOutputEvent,
-    ) {
+    ) -> Option<super::DetachedCloseOwner> {
         self.handle_native_video_output_event_inner(
             ctx,
             fs_idx,
@@ -5918,7 +6023,7 @@ impl App {
             event,
             #[cfg(feature = "test-script")]
             None,
-        );
+        )
     }
 
     #[cfg(all(windows, feature = "test-script"))]
@@ -5929,8 +6034,8 @@ impl App {
         source_epoch: u64,
         event: crate::video::NativeVideoOutputEvent,
         dispatch: Option<crate::video::native_ui_smoke::NativeUiSmokeButtonDispatchMetadata>,
-    ) {
-        self.handle_native_video_output_event_inner(ctx, fs_idx, source_epoch, event, dispatch);
+    ) -> Option<super::DetachedCloseOwner> {
+        self.handle_native_video_output_event_inner(ctx, fs_idx, source_epoch, event, dispatch)
     }
 
     #[cfg(windows)]
@@ -5943,7 +6048,7 @@ impl App {
         #[cfg(feature = "test-script")] dispatch: Option<
             crate::video::native_ui_smoke::NativeUiSmokeButtonDispatchMetadata,
         >,
-    ) {
+    ) -> Option<super::DetachedCloseOwner> {
         #[cfg(feature = "test-script")]
         let actual_ui_smoke_output = self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
             FsCacheEntry::Video { player, .. } => player.native_ui_smoke_output_id(),
@@ -5967,7 +6072,7 @@ impl App {
                 "[native-video] stale overlay event ignored: event_idx={fs_idx} current={:?}",
                 self.fullscreen_idx
             ));
-            return;
+            return None;
         }
         if let crate::video::NativeVideoOutputEvent::Window(
             crate::video::native_window::NativeVideoWindowEvent::MouseButton(mouse),
@@ -5994,7 +6099,7 @@ impl App {
                     "release_unmatched"
                 },
             );
-            return;
+            return None;
         }
         if self.remote_session_blocks_local_control()
             && Self::native_video_output_event_blocked_while_parked_live(&event)
@@ -6002,7 +6107,7 @@ impl App {
             crate::logger::log(
                 "[native-video] user input ignored while remote session owns local controls",
             );
-            return;
+            return None;
         }
         if let Some(window_id) = self.native_video_parked_live_input_window_id {
             if Self::native_video_output_event_is_parked_live_left_button(&event, true) {
@@ -6010,7 +6115,7 @@ impl App {
                 crate::logger::log(format!(
                     "[native-video] parked-live left-down captured: idx={fs_idx} window_id={window_id}"
                 ));
-                return;
+                return None;
             }
             if Self::native_video_output_event_is_parked_live_left_button(&event, false) {
                 if self.native_video_parked_live_left_down_window_id == Some(window_id) {
@@ -6022,7 +6127,7 @@ impl App {
                     );
                 }
                 self.native_video_parked_live_left_down_window_id = None;
-                return;
+                return None;
             }
             if Self::native_video_output_event_is_parked_live_hud_click_activation(&event) {
                 self.native_video_parked_live_left_down_window_id = None;
@@ -6036,13 +6141,13 @@ impl App {
                     "[native-video] parked-live hud command converted to activation: \
                      idx={fs_idx} window_id={window_id} event={event:?}"
                 ));
-                return;
+                return None;
             }
             if self.native_video_event_blocked_by_parked_live_filter(&event) {
                 crate::logger::log(format!(
                     "[native-video] parked-live passive event ignored: idx={fs_idx} window_id={window_id} event={event:?}"
                 ));
-                return;
+                return None;
             }
         }
         // 音声 VST シェル (Inc 6 ②-3): close / VST トグルはモード離脱に振り、動画専用イベントは
@@ -6061,25 +6166,25 @@ impl App {
                 self.exit_music_vst_shell();
                 self.toggle_egui_viewer_window_mode_for_input(ctx);
                 ctx.request_repaint();
-                return;
+                return None;
             }
             // × / native close: 動画と同じくフルスクリーンを閉じて一覧へ戻る (VST ボタンは
             // 「VST モードを抜けて音楽ビューへ戻る」で役割分担。× は完全に閉じる)。
             if matches!(event, Ev::CloseFullscreen { .. })
                 || matches!(&event, Ev::Window(w) if matches!(w, WinEv::CloseRequested { .. }))
             {
-                self.handle_fullscreen_close_request_immediate();
+                let result = self.handle_fullscreen_close_request_immediate();
                 ctx.request_repaint();
-                return;
+                return result.detached_close_owner;
             }
             // VST ボタン: VST モードを抜けて音楽ビューへ戻る (フルスクリーンは維持)。
             if matches!(event, Ev::ToggleVst3Gui) {
                 self.exit_music_vst_shell();
                 ctx.request_repaint();
-                return;
+                return None;
             }
             if !Self::native_event_allowed_in_music_shell(&event) {
-                return;
+                return None;
             }
         }
         // 7e: 「動画→音声モード」の VST ホスト表示中 (presenter を un-hide して VST owner に
@@ -6094,7 +6199,7 @@ impl App {
                 Ev::ToggleVst3Gui => {
                     self.exit_video_audio_vst(ctx, fs_idx);
                     ctx.request_repaint();
-                    return;
+                    return None;
                 }
                 Ev::ToggleAudioMode => {
                     let outcome = self.toggle_video_audio_mode(
@@ -6104,13 +6209,13 @@ impl App {
                     );
                     debug_assert_eq!(outcome, VideoAudioToggleOutcome::ExitedVst);
                     ctx.request_repaint();
-                    return;
+                    return None;
                 }
                 Ev::ToggleWindowMode => {
                     self.exit_video_audio_vst(ctx, fs_idx);
                     self.toggle_egui_viewer_window_mode_for_input(ctx);
                     ctx.request_repaint();
-                    return;
+                    return None;
                 }
                 _ => {}
             }
@@ -6163,7 +6268,7 @@ impl App {
                 crate::logger::log(format!(
                     "[native-video] stale overlay event ignored: event_idx={fs_idx} event_epoch={source_epoch} current_epoch={current_epoch:?}"
                 ));
-                return;
+                return None;
             }
         }
         match event {
@@ -6296,7 +6401,7 @@ impl App {
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::Window(event) => {
-                self.handle_native_video_window_event(ctx, fs_idx, event);
+                return self.handle_native_video_window_event(ctx, fs_idx, event);
             }
             crate::video::NativeVideoOutputEvent::Seek { target_secs } => {
                 self.handle_native_video_seek_command(ctx, fs_idx, target_secs);
@@ -6395,7 +6500,7 @@ impl App {
                 )) => self.navigate_native_video_fullscreen(ctx, fs_idx, delta),
                 Some(crate::ring_shortcut::VideoNormalWheelResolvedAction::VolumeStep(step)) => {
                     if self.normalize_scan_is_modal_for_current_player(fs_idx) {
-                        return;
+                        return None;
                     }
                     let new_volume = self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
                         FsCacheEntry::Video { player, .. } => {
@@ -6438,7 +6543,7 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::OpenSeekStrip { generation } => {
                 if !self.native_video_generation_is_exact_current(fs_idx, generation) {
-                    return;
+                    return None;
                 }
                 if self.open_video_seek_strip(fs_idx) {
                     self.mark_native_video_hud_activity(ctx);
@@ -6447,14 +6552,14 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::CloseSeekStrip { cause, stamp } => {
                 if !self.seek_strip_session_stamp_is_current(fs_idx, stamp, true) {
-                    return;
+                    return None;
                 }
                 self.close_video_seek_strip(cause);
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::MoveSeekStrip { center, stamp } => {
                 if !self.seek_strip_event_stamp_is_current(fs_idx, stamp, false) {
-                    return;
+                    return None;
                 }
                 // 全体表示の帯は動かない。表示範囲を切り替えた直後に届く 1 つ前の帯からの
                 // 移動を当てると、固定しているはずの中身が 1 フレームだけ流れる。
@@ -6481,7 +6586,7 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::CommitSeekStrip { center, stamp } => {
                 if !self.seek_strip_event_stamp_is_current(fs_idx, stamp, false) {
-                    return;
+                    return None;
                 }
                 let target_secs = match &mut self.video_seek_strip_runtime {
                     VideoSeekStripRuntime::Open(session)
@@ -6529,7 +6634,7 @@ impl App {
                 expected,
             } => {
                 if !self.seek_strip_expected_session_is_current(fs_idx, generation, expected) {
-                    return;
+                    return None;
                 }
                 if self.set_video_seek_strip_view(fs_idx, view) {
                     self.mark_native_video_hud_activity(ctx);
@@ -6542,7 +6647,7 @@ impl App {
                 expected,
             } => {
                 if !self.seek_strip_expected_session_is_current(fs_idx, generation, expected) {
-                    return;
+                    return None;
                 }
                 if self.set_video_seek_strip_height(fs_idx, height) {
                     self.mark_native_video_hud_activity(ctx);
@@ -6555,7 +6660,7 @@ impl App {
                 expected,
             } => {
                 if !self.seek_strip_expected_session_is_current(fs_idx, generation, expected) {
-                    return;
+                    return None;
                 }
                 if self.set_video_seek_preview_size(fs_idx, size) {
                     self.mark_native_video_hud_activity(ctx);
@@ -6563,7 +6668,7 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::StepSeekStripRange { steps, stamp } => {
                 if !self.seek_strip_event_stamp_is_current(fs_idx, stamp, false) {
-                    return;
+                    return None;
                 }
                 if self.step_video_seek_strip_ranges(fs_idx, &steps) {
                     self.mark_native_video_hud_activity(ctx);
@@ -6585,7 +6690,7 @@ impl App {
                         "[video-seek-strip] reject presented update: idx={fs_idx} session={} generation={} visible={visible}",
                         stamp.session_id.0, stamp.generation
                     ));
-                    return;
+                    return None;
                 }
                 let mut window_applied = false;
                 let mut old_visible_count = 0;
@@ -6727,7 +6832,7 @@ impl App {
                 expected,
             } => {
                 if !self.seek_strip_expected_session_is_current(fs_idx, generation, expected) {
-                    return;
+                    return None;
                 }
                 let locked = toggle_native_video_seek_strip_lock_setting(&mut self.settings);
                 self.settings.save();
@@ -6782,7 +6887,7 @@ impl App {
                         "VST はメインウィンドウのフルスクリーンでのみ使用できます".to_string(),
                     );
                     self.mark_native_video_hud_activity(ctx);
-                    return;
+                    return None;
                 }
                 let editor_snapshot = self.dsp_bridge.editor_ui_snapshot();
                 let editors = crate::video::dsp::read_editor_ui_snapshot(&editor_snapshot);
@@ -6808,9 +6913,11 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::CloseFullscreen { generation } => {
                 if !self.accept_native_video_close(fs_idx, generation, "output_close") {
-                    return;
+                    return None;
                 }
-                self.handle_fullscreen_close_request_immediate();
+                return self
+                    .handle_fullscreen_close_request_immediate()
+                    .detached_close_owner;
             }
             crate::video::NativeVideoOutputEvent::ToggleWindowMode => {
                 self.toggle_video_window_mode_for_input(ctx);
@@ -7103,6 +7210,7 @@ impl App {
                 self.handle_cancel_normalize_scan(ctx, fs_idx);
             }
         }
+        None
     }
 
     #[cfg(windows)]
@@ -7111,10 +7219,10 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
         event: crate::video::native_window::NativeVideoWindowEvent,
-    ) {
+    ) -> Option<super::DetachedCloseOwner> {
         crate::mouse_seek_debug::log_app_received(&event);
         if self.fullscreen_idx != Some(fs_idx) {
-            return;
+            return None;
         }
         // 音声 VST シェル (Inc 6 ②-3): マウスホイール (動画の前/次ナビ) とマウスボタン
         // (右クリック close / ジェスチャ / タイル) は audio シェルに不適なので無視する。
@@ -7130,7 +7238,7 @@ impl App {
                     | crate::video::native_window::NativeVideoWindowEvent::MouseWheel(_)
             )
         {
-            return;
+            return None;
         }
         let right_drag_owner = self
             .native_video_parked_live_input_window_id
@@ -7139,12 +7247,14 @@ impl App {
         match event {
             crate::video::native_window::NativeVideoWindowEvent::CloseRequested { generation } => {
                 if !self.accept_native_video_close(fs_idx, generation, "window_close_requested") {
-                    return;
+                    return None;
                 }
-                self.handle_fullscreen_close_request_immediate();
+                return self
+                    .handle_fullscreen_close_request_immediate()
+                    .detached_close_owner;
             }
             crate::video::native_window::NativeVideoWindowEvent::KeyDown(key) => {
-                self.handle_native_video_key_event(ctx, fs_idx, key);
+                return self.handle_native_video_key_event(ctx, fs_idx, key);
             }
             crate::video::native_window::NativeVideoWindowEvent::KeyUp(key) => {
                 if crate::mouse_seek_debug::is_comparison_key(key.virtual_key) {
@@ -7183,7 +7293,7 @@ impl App {
                                 pixels_per_point,
                             });
                         self.mark_native_video_hud_activity(ctx);
-                        return;
+                        return None;
                     }
                     self.native_video_pointer_down = None;
                 }
@@ -7212,12 +7322,12 @@ impl App {
                             pixels_per_point,
                         });
                         self.mark_native_video_hud_activity(ctx);
-                        return;
+                        return None;
                     }
                     self.native_video_pointer_down = None;
                 }
                 if self.mouse_ring_flick.is_some() {
-                    let _ = self.update_native_mouse_ring_flick(
+                    let result = self.update_native_mouse_ring_flick(
                         ctx,
                         right_drag_owner,
                         crate::ring_shortcut::RingShortcutContext::VideoFullscreen,
@@ -7225,9 +7335,13 @@ impl App {
                         true,
                         false,
                     );
+                    debug_assert!(result.close_results.detached.len() <= 1);
+                    if let Some(owner) = result.close_results.detached.into_iter().next() {
+                        return Some(owner);
+                    }
                 }
                 if self.mouse_gesture.is_some() {
-                    let _ = self.update_native_mouse_gesture(
+                    let result = self.update_native_mouse_gesture(
                         ctx,
                         right_drag_owner,
                         crate::ring_shortcut::RightDragContext::VideoFullscreen,
@@ -7235,6 +7349,10 @@ impl App {
                         true,
                         false,
                     );
+                    debug_assert!(result.close_results.detached.len() <= 1);
+                    if let Some(owner) = result.close_results.detached.into_iter().next() {
+                        return Some(owner);
+                    }
                 }
                 // navigation preview の HUD 全画面化で OS が届ける zero-delta (位置不変) move では
                 // hud activity を入れない。`mark_native_video_hud_activity` は overlay の位置ゲートを
@@ -7257,7 +7375,7 @@ impl App {
                 }
             }
             crate::video::native_window::NativeVideoWindowEvent::MouseButton(button) => {
-                self.handle_native_video_mouse_button(ctx, fs_idx, button);
+                return self.handle_native_video_mouse_button(ctx, fs_idx, button);
             }
             crate::video::native_window::NativeVideoWindowEvent::MouseWheel(wheel) => {
                 self.mark_native_video_hud_activity(ctx);
@@ -7266,10 +7384,10 @@ impl App {
                         let delta = if wheel.delta < 0 { 1 } else { -1 };
                         self.navigate_native_video_fullscreen(ctx, fs_idx, delta);
                     }
-                    return;
+                    return None;
                 }
                 if self.apply_native_video_panorama_wheel(ctx, fs_idx, i32::from(wheel.delta)) {
-                    return;
+                    return None;
                 }
                 if let Some((_, pixels_per_point)) =
                     self.native_video_overlay_geometry_points(fs_idx)
@@ -7283,7 +7401,7 @@ impl App {
                         ],
                     )
                 {
-                    return;
+                    return None;
                 }
                 if wheel.ctrl && self.video_tile_mode_active {
                     let delta = if wheel.delta > 0 { -1 } else { 1 };
@@ -7315,6 +7433,7 @@ impl App {
             | crate::video::native_window::NativeVideoWindowEvent::CursorOwnership(_)
             | crate::video::native_window::NativeVideoWindowEvent::Destroyed => {}
         }
+        None
     }
 
     #[cfg(windows)]
@@ -12711,7 +12830,7 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
         key: crate::video::native_window::NativeVideoKeyEvent,
-    ) {
+    ) -> Option<super::DetachedCloseOwner> {
         let seq = NATIVE_VIDEO_KEY_SEQUENCE
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .wrapping_add(1);
@@ -12730,7 +12849,9 @@ impl App {
                 _ => None,
             })
             .unwrap_or(0);
-        let outcome = self.dispatch_native_video_key_event(ctx, fs_idx, key);
+        let mut close_owner = None;
+        let outcome =
+            self.dispatch_native_video_key_event_owned(ctx, fs_idx, key, &mut close_owner);
         if crate::mouse_seek_debug::is_enabled()
             && crate::mouse_seek_debug::is_comparison_key(key.virtual_key)
         {
@@ -12758,6 +12879,7 @@ impl App {
             key,
             outcome,
         });
+        close_owner
     }
 
     /// Native output owns completion; egui-owned music and video return navigation requests.
@@ -12955,12 +13077,18 @@ impl App {
             KeyAction::VideoCloseFullscreen => {
                 return match surface {
                     Native => {
-                        self.handle_fullscreen_close_request_immediate();
-                        accepted(FsKeyAction::default())
+                        let result = self.handle_fullscreen_close_request_immediate();
+                        accepted(FsKeyAction {
+                            detached_close_owner: result.detached_close_owner,
+                            ..Default::default()
+                        })
                     }
                     EguiVideo => {
-                        self.close_fullscreen_to_page_list();
-                        accepted(FsKeyAction::default())
+                        let close_owner = self.close_fullscreen_to_page_list_for_user();
+                        accepted(FsKeyAction {
+                            detached_close_owner: close_owner,
+                            ..Default::default()
+                        })
                     }
                     EguiMusic => accepted(FsKeyAction {
                         close: true,
@@ -13258,6 +13386,17 @@ impl App {
         fs_idx: usize,
         key: crate::video::native_window::NativeVideoKeyEvent,
     ) -> NativeVideoKeyOutcome {
+        self.dispatch_native_video_key_event_owned(ctx, fs_idx, key, &mut None)
+    }
+
+    #[cfg(windows)]
+    fn dispatch_native_video_key_event_owned(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        key: crate::video::native_window::NativeVideoKeyEvent,
+        close_owner: &mut Option<super::DetachedCloseOwner>,
+    ) -> NativeVideoKeyOutcome {
         // 音声 VST シェル (Inc 6 ②-3): Escape はモード離脱、他キーは動画専用 (tile / frame step 等)
         // が多く audio に不適なので無視する。再生操作は HUD のマウス操作で行う。
         if self
@@ -13338,7 +13477,9 @@ impl App {
             && !key.alt
             && matches!(key.virtual_key, 0x0D | 0x1B)
         {
-            self.handle_fullscreen_close_request_immediate();
+            *close_owner = self
+                .handle_fullscreen_close_request_immediate()
+                .detached_close_owner;
             return NativeVideoKeyOutcome::FixedAction(
                 NativeVideoFixedKeyAction::CloseDetachedSession,
             );
@@ -13428,12 +13569,14 @@ impl App {
                 NativeVideoKeyOutcome::Action(action)
             }
             _ if !key.repeat && resolved_action == Some(KeyAction::VideoCloseFullscreen) => {
-                self.execute_video_key_action(
+                if let VideoKeyActionResult::Accepted(action) = self.execute_video_key_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoCloseFullscreen,
                     VideoKeyActionSurface::Native,
-                );
+                ) {
+                    *close_owner = action.detached_close_owner;
+                }
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoCloseFullscreen)
             }
@@ -13493,7 +13636,9 @@ impl App {
                         NativeVideoFixedKeyAction::CloseVideoTileMode,
                     )
                 } else {
-                    self.handle_fullscreen_close_request_immediate();
+                    *close_owner = self
+                        .handle_fullscreen_close_request_immediate()
+                        .detached_close_owner;
                     NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::CloseFullscreen)
                 }
             }
@@ -13545,12 +13690,13 @@ impl App {
             {
                 let action = resolved_action.expect("resolved script slot");
                 let slot = super::operation_script_runtime::script_slot_number(action).unwrap();
-                self.run_script_slot(
+                let result = self.run_script_slot(
                     ctx,
                     slot,
                     super::operation_script_runtime::ScriptInputSurface::Viewer,
                     false,
                 );
+                *close_owner = result.detached_close_owner().or(*close_owner);
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(action)
             }
@@ -16690,7 +16836,7 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
         event: crate::video::native_window::NativeVideoMouseButtonEvent,
-    ) {
+    ) -> Option<super::DetachedCloseOwner> {
         use crate::video::native_window::NativeVideoMouseButton;
 
         self.mark_native_video_hud_activity(ctx);
@@ -16710,7 +16856,7 @@ impl App {
             if !event.down && self.mouse_ring_suppress_context_menu_once {
                 self.mouse_ring_suppress_context_menu_once = false;
                 self.native_video_secondary_press_start = None;
-                return;
+                return None;
             }
             let right_drag_mode = self
                 .settings
@@ -16726,7 +16872,7 @@ impl App {
                     self.fs_context_menu_idx = None;
                     ctx.request_repaint();
                 }
-                return;
+                return None;
             }
             if event.down {
                 self.native_video_last_move_client = Some((event.x, event.y));
@@ -16758,7 +16904,7 @@ impl App {
                         }
                     }
                 }
-                return;
+                return None;
             }
             if self.mouse_ring_flick.is_some() {
                 let outcome = self.update_native_mouse_ring_flick(
@@ -16769,16 +16915,26 @@ impl App {
                     false,
                     true,
                 );
+
+                debug_assert!(outcome.close_results.detached.len() <= 1);
+                if let Some(owner) = outcome.close_results.detached.into_iter().next() {
+                    return Some(owner);
+                }
+                let outcome = outcome.outcome;
                 if matches!(
                     outcome,
                     crate::ring_shortcut::MouseFlickOutcome::Fired
                         | crate::ring_shortcut::MouseFlickOutcome::Cancelled
                 ) {
-                    return;
+                    return None;
                 }
                 if matches!(outcome, crate::ring_shortcut::MouseFlickOutcome::ShortTap) {
-                    self.handle_native_video_short_right_click(ctx, right_drag_owner, fs_idx, pos);
-                    return;
+                    return self.handle_native_video_short_right_click(
+                        ctx,
+                        right_drag_owner,
+                        fs_idx,
+                        pos,
+                    );
                 }
             }
             if self.mouse_gesture.is_some() {
@@ -16790,16 +16946,26 @@ impl App {
                     false,
                     true,
                 );
+
+                debug_assert!(outcome.close_results.detached.len() <= 1);
+                if let Some(owner) = outcome.close_results.detached.into_iter().next() {
+                    return Some(owner);
+                }
+                let outcome = outcome.outcome;
                 if matches!(
                     outcome,
                     crate::ring_shortcut::MouseFlickOutcome::Fired
                         | crate::ring_shortcut::MouseFlickOutcome::Cancelled
                 ) {
-                    return;
+                    return None;
                 }
                 if matches!(outcome, crate::ring_shortcut::MouseFlickOutcome::ShortTap) {
-                    self.handle_native_video_short_right_click(ctx, right_drag_owner, fs_idx, pos);
-                    return;
+                    return self.handle_native_video_short_right_click(
+                        ctx,
+                        right_drag_owner,
+                        fs_idx,
+                        pos,
+                    );
                 }
             }
             if let Some((start_time, start_pos)) = self.native_video_secondary_press_start.take() {
@@ -16811,7 +16977,7 @@ impl App {
                         self.fs_context_menu_pos = pos;
                         ctx.request_repaint();
                     } else {
-                        self.handle_native_video_short_right_click(
+                        return self.handle_native_video_short_right_click(
                             ctx,
                             right_drag_owner,
                             fs_idx,
@@ -16819,12 +16985,17 @@ impl App {
                         );
                     }
                 }
-                return;
+                return None;
             }
             if right_drag_owner == crate::ring_shortcut::RightDragOwner::Root {
-                self.handle_native_video_short_right_click(ctx, right_drag_owner, fs_idx, pos);
+                return self.handle_native_video_short_right_click(
+                    ctx,
+                    right_drag_owner,
+                    fs_idx,
+                    pos,
+                );
             }
-            return;
+            return None;
         }
         if event.button == NativeVideoMouseButton::Left
             && !event.double_click
@@ -16833,7 +17004,7 @@ impl App {
             // Native clicks become actions only when a remembered down is paired
             // with its up. Dropping the down here therefore consumes both halves.
             self.native_video_pointer_down = None;
-            return;
+            return None;
         }
         if let Some(forward) = native_video_extra_button_press(event) {
             self.native_video_pointer_down = None;
@@ -16876,13 +17047,14 @@ impl App {
                     "press_mouse_back_routed"
                 },
             );
-            return;
+            debug_assert!(result.close_results.detached.len() <= 1);
+            return result.close_results.detached.into_iter().next();
         }
         if event.button == NativeVideoMouseButton::Middle {
             self.native_video_pointer_down = None;
             if event.double_click {
                 self.native_video_middle_press_start = None;
-                return;
+                return None;
             }
             if event.down {
                 self.native_video_middle_press_start = Some(super::NativeVideoMiddlePressStart {
@@ -16891,13 +17063,13 @@ impl App {
                     y: event.y,
                     at: std::time::Instant::now(),
                 });
-                return;
+                return None;
             }
             let Some(start) = self.native_video_middle_press_start.take() else {
-                return;
+                return None;
             };
             if start.fs_idx != fs_idx {
-                return;
+                return None;
             }
             let dx = event.x - start.x;
             let dy = event.y - start.y;
@@ -16906,20 +17078,21 @@ impl App {
             let click_like = moved_sq <= threshold.saturating_mul(threshold)
                 && start.at.elapsed() <= std::time::Duration::from_millis(500);
             if click_like {
-                self.mouse_ring_nav = self
-                    .apply_mouse_button(
-                        ctx,
-                        crate::ring_shortcut::MouseButtonSlot::Middle,
-                        crate::app::ActionSurface::Viewer,
-                        "native-video-middle-mouse",
-                    )
-                    .map(Box::new);
+                let result = self.dispatch_mouse_button(
+                    ctx,
+                    crate::ring_shortcut::MouseButtonSlot::Middle,
+                    crate::app::ActionSurface::Viewer,
+                    "native-video-middle-mouse",
+                );
+                self.mouse_ring_nav = result.navigation.map(Box::new);
                 ctx.request_repaint();
+                debug_assert!(result.close_results.detached.len() <= 1);
+                return result.close_results.detached.into_iter().next();
             }
-            return;
+            return None;
         }
         if event.button != NativeVideoMouseButton::Left {
-            return;
+            return None;
         }
 
         if self.fs_context_menu_idx.is_some() {
@@ -16931,7 +17104,7 @@ impl App {
                 self.fs_context_menu_idx = None;
                 ctx.request_repaint();
             }
-            return;
+            return None;
         }
 
         if let Some(started_at) = self.native_video_context_menu_dismiss_click_started_at {
@@ -16942,14 +17115,14 @@ impl App {
                 if !event.down {
                     self.native_video_context_menu_dismiss_click_started_at = None;
                 }
-                return;
+                return None;
             }
             self.native_video_context_menu_dismiss_click_started_at = None;
         }
 
         if event.double_click {
             self.native_video_pointer_down = None;
-            return;
+            return None;
         }
 
         let panorama_drag_in_progress = matches!(
@@ -16977,7 +17150,7 @@ impl App {
             } else {
                 self.native_video_pointer_down = None;
             }
-            return;
+            return None;
         }
 
         let zoom_pan_in_progress = matches!(
@@ -17009,7 +17182,7 @@ impl App {
             } else {
                 self.native_video_pointer_down = None;
             }
-            return;
+            return None;
         }
 
         if event.down {
@@ -17019,7 +17192,7 @@ impl App {
                 y: event.y,
                 at: std::time::Instant::now(),
             });
-            return;
+            return None;
         }
 
         let Some(NativeVideoPointerDown::PlaybackClick {
@@ -17029,10 +17202,10 @@ impl App {
             at: started_at,
         }) = self.native_video_pointer_down.take()
         else {
-            return;
+            return None;
         };
         if start_fs_idx != fs_idx {
-            return;
+            return None;
         }
         let dx = event.x - start_x;
         let dy = event.y - start_y;
@@ -17042,9 +17215,10 @@ impl App {
         let click_like =
             moved_sq <= 36 && started_at.elapsed() <= std::time::Duration::from_millis(500);
         if !click_like || self.dsp_bridge.has_visible_editor() {
-            return;
+            return None;
         }
         self.handle_native_video_toggle_play_command(ctx, fs_idx);
+        None
     }
 
     #[cfg(windows)]
@@ -17054,7 +17228,7 @@ impl App {
         owner: crate::ring_shortcut::RightDragOwner,
         fs_idx: usize,
         pos: egui::Pos2,
-    ) {
+    ) -> Option<super::DetachedCloseOwner> {
         if let crate::ring_shortcut::RightDragOwner::DetachedWindow(window_id) = owner {
             self.queue_recognized_detached_right_drag_command(
                 window_id,
@@ -17065,16 +17239,19 @@ impl App {
                 "passive_right_drag_short_tap",
             );
             ctx.request_repaint();
-            return;
+            return None;
         }
         if self.apply_viewer_short_right_click_action(
             crate::ring_shortcut::RightDragContext::VideoFullscreen,
             Some(fs_idx),
             pos,
         ) {
-            self.handle_fullscreen_close_request_immediate();
+            let result = self.handle_fullscreen_close_request_immediate();
+            ctx.request_repaint();
+            return result.detached_close_owner;
         }
         ctx.request_repaint();
+        None
     }
 
     #[cfg(windows)]
@@ -17946,9 +18123,10 @@ mod configurable_video_seek_dispatch_tests {
             super::super::operation_script_runtime::ScriptInputSurface::Viewer,
             false,
         ) {
-            super::super::operation_script_runtime::ScriptRunResult::NativeVideo { rejected } => {
-                !rejected
-            }
+            super::super::operation_script_runtime::ScriptRunResult::NativeVideo {
+                rejected,
+                ..
+            } => !rejected,
             _ => panic!("native script returned egui postprocessing"),
         }
     }
@@ -19115,7 +19293,7 @@ mod configurable_video_seek_dispatch_tests {
                     app.dispatch_native_video_key_event(&ctx, idx, native_key(0x57, false, false));
                 }
                 "hud-start" => {
-                    app.handle_native_video_output_event(&ctx, idx, 0, Ev::SeekToStartAndPlay)
+                    app.handle_native_video_output_event(&ctx, idx, 0, Ev::SeekToStartAndPlay);
                 }
                 "tile" => app.handle_native_video_tile_seek_command(&ctx, idx, 12.0),
                 "music-bar" => app.music_seek_to(idx, 12.0),
@@ -22216,5 +22394,571 @@ mod native_video_fault_swap_tests {
             crate::settings::VideoSeekStripState::Waveform
         );
         assert_siblings_unchanged(&mut app, &siblings);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod section1463_close_route_tests {
+    use super::*;
+    use crate::app::detached_window_manager::DetachedWindowPurpose;
+    use crate::app::external_open::MainReturn;
+    use crate::app::tests::phase_c_support::{AppTestEnv, setup_app};
+    use crate::video::native_window::{NativeVideoKeyEvent, NativeVideoWindowEvent};
+    use crate::video::{NativeUiProbeForTest, NativeVideoOutputEvent, VideoPlayer};
+
+    const WINDOW: u64 = 1_463_901;
+
+    fn fixture() -> AppTestEnv {
+        fixture_for(DetachedWindowPurpose::BrowserView, MainReturn::Minimize)
+    }
+
+    fn fixture_for(purpose: DetachedWindowPurpose, main_return: MainReturn) -> AppTestEnv {
+        let mut app = setup_app();
+        app.items = vec![
+            GridItem::Video(app.tmp.path().join("source.mp4")),
+            GridItem::Video(app.tmp.path().join("next.mp4")),
+        ];
+        app.thumbnails = vec![ThumbnailState::Pending; 2];
+        app.image_metas = vec![None; 2];
+        app.visible_indices = vec![0, 1];
+        app.selected = Some(0);
+        app.fullscreen_idx = Some(0);
+        app.settings.audio_normalize_enabled = false;
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.detached_window_manager
+            .create_with_purpose(WINDOW, true, purpose, main_return)
+            .unwrap();
+        app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Video);
+        let path = app.items[0].file_operation_path().unwrap().to_path_buf();
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(VideoPlayer::stream_ready_disconnected_for_test(path)),
+                load_seq: 0,
+            },
+        );
+        app.video_presentation_transition
+            .reset_stable(ViewerPresentation::DetachedWindow);
+        app
+    }
+
+    fn key(virtual_key: u32) -> NativeVideoKeyEvent {
+        NativeVideoKeyEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1),
+            virtual_key,
+            scan_code: 0,
+            extended: false,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            repeat: false,
+        }
+    }
+
+    fn expected_owner(app: &App) -> DetachedCloseOwner {
+        app.projected_detached_close_owner(ViewerCloseCause::User)
+            .unwrap()
+    }
+
+    fn install_swap(app: &mut App, parked: bool) -> NativeUiProbeForTest {
+        let (probe, output) = match app.fs_cache.get_mut(&0).unwrap() {
+            FsCacheEntry::Video { player, .. } => {
+                let probe = player.install_native_ui_probe_for_test();
+                (probe, player.take_native_output().unwrap())
+            }
+            _ => unreachable!(),
+        };
+        app.fs_cache.remove(&0);
+        app.fullscreen_idx = Some(1);
+        let now = std::time::Instant::now();
+        app.native_video_source_swap_pending = Some(Box::new(NativeVideoSourceSwapPending {
+            from_idx: 0,
+            from_path: app.items[0].file_operation_path().unwrap().to_path_buf(),
+            target_idx: 1,
+            target_path: app.items[1].file_operation_path().unwrap().to_path_buf(),
+            native_output: output,
+            autoplay_override: None,
+            ignore_resume: false,
+            show_preparing_overlay: false,
+            reason: "tile",
+            requested_at: now,
+            deadline: now + std::time::Duration::from_secs(10),
+            input_seq: app.input_seq,
+            history_trigger: HistoryTrigger::UserChosen,
+            cursor_state: app.fullscreen_cursor_state(),
+            parked_live_window_id: parked.then_some(WINDOW),
+            audio_mode_after_swap: false,
+        }));
+        probe
+    }
+
+    #[test]
+    fn section1463_native_window_and_hud_close_return_the_captured_owner() {
+        for window_event in [false, true] {
+            for borderless in [false, true] {
+                let mut app = fixture();
+                let ctx = egui::Context::default();
+                let owner = expected_owner(&app);
+                if borderless {
+                    app.toggle_detached_viewer_borderless_fullscreen(&ctx);
+                }
+                let event = if window_event {
+                    NativeVideoOutputEvent::Window(NativeVideoWindowEvent::CloseRequested {
+                        generation: 0,
+                    })
+                } else {
+                    NativeVideoOutputEvent::CloseFullscreen { generation: 0 }
+                };
+                let result = app.handle_native_video_output_event(&ctx, 0, 0, event);
+                assert_eq!(result, Some(owner));
+                assert!(app.fullscreen_idx.is_none());
+                assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+                assert_eq!(owner.main_return, MainReturn::Minimize);
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_native_escape_custom_close_and_short_right_click_return_owner() {
+        for route in ["escape", "custom-key", "right-click"] {
+            let mut app = fixture();
+            let ctx = egui::Context::default();
+            let owner = expected_owner(&app);
+            let result = match route {
+                "escape" => app.handle_native_video_key_event(&ctx, 0, key(0x1b)),
+                "custom-key" => {
+                    app.keymap = crate::keymap::Keymap::from_ini_str(
+                        "[FsVideo]\nVideoCloseFullscreen = F16\n",
+                    );
+                    app.handle_native_video_key_event(&ctx, 0, key(0x7f))
+                }
+                "right-click" => {
+                    app.settings.ring_shortcuts.short_right_click_video =
+                        crate::ring_shortcut::ViewerShortRightClickAction::CloseFullscreen;
+                    app.handle_native_video_short_right_click(
+                        &ctx,
+                        crate::ring_shortcut::RightDragOwner::Root,
+                        0,
+                        egui::pos2(8.0, 8.0),
+                    )
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(result, Some(owner), "{route}");
+            assert!(app.fullscreen_idx.is_none(), "{route}");
+        }
+    }
+
+    #[test]
+    fn section1463_native_stale_close_emits_no_owner_and_keeps_the_viewer() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        let owner = expected_owner(&app);
+        // A stale close predates a committed placement; generations above the floor
+        // remain valid even when the App has not observed their commit yet.
+        app.bump_native_video_committed_generation(0, 8);
+        assert_eq!(app.native_video_committed_generation_for(0), 8);
+        assert!(
+            app.handle_native_video_output_event(
+                &ctx,
+                0,
+                0,
+                NativeVideoOutputEvent::CloseFullscreen { generation: 7 },
+            )
+            .is_none()
+        );
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(expected_owner(&app), owner);
+    }
+
+    #[test]
+    fn section1463_native_deferred_close_returns_owner_only_at_terminal_teardown() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        let owner = expected_owner(&app);
+        app.video_presentation_transition.request_transition(
+            ViewerPresentation::MainWindow,
+            false,
+            false,
+            0,
+            None,
+            None,
+        );
+        assert!(app.video_presentation_transition.is_transitioning());
+        assert!(
+            app.handle_native_video_key_event(&ctx, 0, key(0x1b))
+                .is_none()
+        );
+        assert!(app.fullscreen_idx.is_some());
+        assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+        let result = app.execute_video_presentation_transition_effects_owned(&ctx);
+        assert_eq!(result.outcome, PresentationEffectsOutcome::ClosedFullscreen);
+        assert_eq!(result.detached_close_owner, Some(owner));
+        assert!(app.fullscreen_idx.is_none());
+        assert!(
+            app.execute_video_presentation_transition_effects_owned(&ctx)
+                .detached_close_owner
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn section1463_source_swap_window_and_hud_close_preserve_page_list_and_return_owner() {
+        for window_event in [false, true] {
+            let mut app = fixture();
+            let ctx = egui::Context::default();
+            let owner = expected_owner(&app);
+            let probe = install_swap(&mut app, false);
+            let event = if window_event {
+                NativeVideoOutputEvent::Window(NativeVideoWindowEvent::CloseRequested {
+                    generation: 0,
+                })
+            } else {
+                NativeVideoOutputEvent::CloseFullscreen { generation: 0 }
+            };
+            probe.send_event(event);
+            assert_eq!(
+                app.drain_native_video_source_swap_pending_events(&ctx),
+                Some(owner)
+            );
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.native_video_source_swap_pending.is_none());
+            assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+            assert!(!app.pending_return_to_parent.is_pending());
+        }
+    }
+
+    #[test]
+    fn section1463_source_swap_stale_and_parked_close_return_no_owner() {
+        for parked in [false, true] {
+            for window_event in [false, true] {
+                let mut app = fixture();
+                let ctx = egui::Context::default();
+                let owner = expected_owner(&app);
+                let probe = install_swap(&mut app, parked);
+                if !parked {
+                    // During a swap the committed floor belongs to the parked output,
+                    // not the player removed from fs_cache by install_swap.
+                    app.native_video_source_swap_pending
+                        .as_ref()
+                        .unwrap()
+                        .native_output
+                        .bump_committed_generation(8);
+                }
+                let generation = if parked { 0 } else { 7 };
+                let event = if window_event {
+                    NativeVideoOutputEvent::Window(NativeVideoWindowEvent::CloseRequested {
+                        generation,
+                    })
+                } else {
+                    NativeVideoOutputEvent::CloseFullscreen { generation }
+                };
+                probe.send_event(event);
+                assert!(
+                    app.drain_native_video_source_swap_pending_events(&ctx)
+                        .is_none()
+                );
+                assert_eq!(app.fullscreen_idx, Some(1));
+                assert_eq!(expected_owner(&app), owner);
+                assert_eq!(app.native_video_source_swap_pending.is_none(), parked);
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_egui_video_close_returns_owner_with_its_existing_page_list_landing() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        let owner = expected_owner(&app);
+        let VideoKeyActionResult::Accepted(action) = app.execute_video_key_action(
+            &ctx,
+            0,
+            KeyAction::VideoCloseFullscreen,
+            VideoKeyActionSurface::EguiVideo,
+        ) else {
+            panic!("video close rejected");
+        };
+        assert_eq!(action.detached_close_owner, Some(owner));
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+        assert!(!app.pending_return_to_parent.is_pending());
+        let result = app.finish_fullscreen_key_action(&ctx, 0, action);
+        assert_eq!(result.detached, vec![owner]);
+    }
+
+    #[test]
+    fn section1463_back_to_list_and_backspace_emit_no_return_owner() {
+        for native in [false, true] {
+            let mut app = fixture();
+            let ctx = egui::Context::default();
+            if native {
+                app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nFsBackToList = F16\n");
+                assert!(
+                    app.handle_native_video_key_event(&ctx, 0, key(0x7f))
+                        .is_none()
+                );
+            } else {
+                let result = app.handle_fs_navigation(
+                    &ctx,
+                    false,
+                    true,
+                    None,
+                    None,
+                    None,
+                    crate::ui_fullscreen::FsPageNav::None,
+                    None,
+                    0,
+                );
+                assert!(result.is_empty());
+            }
+            assert!(app.fullscreen_idx.is_none());
+            assert!(
+                app.execute_video_presentation_transition_effects_owned(&ctx)
+                    .detached_close_owner
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn section1463_source_swap_timeout_and_closed_presenter_are_not_user_returns() {
+        for timeout in [false, true] {
+            let mut app = fixture();
+            let ctx = egui::Context::default();
+            let _probe = install_swap(&mut app, false);
+            let pending = app.native_video_source_swap_pending.as_mut().unwrap();
+            if timeout {
+                pending.deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            } else {
+                pending.native_output.mark_closed_for_test();
+            }
+            app.poll_native_video_source_swap_pending_after_owner_gate_with_decoder_count(
+                &ctx,
+                || usize::MAX,
+            );
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.native_video_source_swap_pending.is_none());
+            assert!(
+                app.execute_video_presentation_transition_effects_owned(&ctx)
+                    .detached_close_owner
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn section1463_native_host_preparation_failure_has_no_user_return() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        // Host preparation precedes player creation. A cached player instead makes
+        // this reservation obsolete and takes the already_cached discard path.
+        app.fs_cache.remove(&0);
+        let now = std::time::Instant::now();
+        app.native_video_open_pending = Some(NativeVideoOpenPending {
+            idx: 0,
+            path: app.items[0].file_operation_path().unwrap().to_path_buf(),
+            from_grid: false.into(),
+            playback_origin: crate::video::PlaybackStartOrigin::NewSource,
+            autoplay_override: None,
+            ignore_resume: false,
+            wait_for_detached_host: true,
+            requested_at: now - std::time::Duration::from_secs(11),
+            deadline: now - std::time::Duration::from_secs(1),
+            input_seq: app.input_seq,
+            owner_context_id: app.projected_viewer_context_id(),
+            last_declined: None,
+        });
+        app.poll_native_video_open_pending_with_readiness(
+            &ctx,
+            |_| false,
+            || 0,
+            |_, _, _| panic!("expired host must not open"),
+        );
+        assert!(app.native_video_open_pending.is_none());
+        assert!(app.fullscreen_idx.is_none());
+        assert!(
+            app.execute_video_presentation_transition_effects_owned(&ctx)
+                .detached_close_owner
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn section1463_external_close_is_terminal_while_normal_close_keeps_auto_and_bookmark_return() {
+        for bookmark in [false, true] {
+            for external in [false, true] {
+                let purpose = if external {
+                    DetachedWindowPurpose::BrowserView
+                } else {
+                    DetachedWindowPurpose::Normal
+                };
+                let mut app = fixture_for(purpose, MainReturn::Minimize);
+                app.settings.auto_fullscreen_zip_pdf = true;
+                app.current_folder = Some(app.tmp.path().join("book.zip"));
+                assert!(app.auto_open_for_current_container());
+                if bookmark {
+                    app.bookmark_view_state = Some(BookmarkViewState::Opening {
+                        target: crate::bookmark_browser::BookmarkViewReturnTarget::Media(
+                            app.items[0].file_operation_path().unwrap().to_path_buf(),
+                        ),
+                        grid: BookmarkViewReturnGridState {
+                            row_keys: vec![(0, 1)],
+                            selected_key: Some((0, 1)),
+                            opened_key: Some((0, 1)),
+                            scroll_offset_y: 42.0,
+                        },
+                    });
+                }
+                let owner = expected_owner(&app);
+                let result = app.handle_fullscreen_close_request_owned();
+                if external {
+                    assert_eq!(result.outcome, FullscreenCloseRequestOutcome::ClosedNow);
+                    assert_eq!(result.detached_close_owner, Some(owner));
+                    assert!(app.fullscreen_idx.is_none());
+                    assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+                    assert!(!app.pending_return_to_parent.is_pending());
+                } else {
+                    assert_eq!(
+                        result.outcome,
+                        FullscreenCloseRequestOutcome::ReturnAccepted
+                    );
+                    assert!(result.detached_close_owner.is_none());
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                    let nav = app
+                        .take_pending_return_to_parent_nav()
+                        .expect("normal close return");
+                    if bookmark {
+                        assert!(matches!(nav, crate::ui_main::AddressBarNav::Bookmarks));
+                    } else {
+                        assert!(matches!(nav, crate::ui_main::AddressBarNav::Direct(..)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_native_move_keeps_remapped_close_pending_until_release() {
+        use crate::ring_shortcut::{
+            MouseGestureBinding, MouseGestureDirection, RightDragContext, RightDragMode,
+            RightDragOwner, RingActionId, RingShortcutContext,
+        };
+        for gesture in [false, true] {
+            let mut app = fixture();
+            let ctx = egui::Context::default();
+            let owner = expected_owner(&app);
+            app.settings.ring_shortcuts.right_drag_video = Some(if gesture {
+                RightDragMode::MouseGesture
+            } else {
+                RightDragMode::RingShortcut
+            });
+            app.settings
+                .ring_shortcuts
+                .video
+                .slots
+                .fill(RingActionId::CloseFullscreen);
+            app.settings.ring_shortcuts.mouse_gestures_video.bindings =
+                vec![MouseGestureBinding::new(
+                    vec![MouseGestureDirection::Right],
+                    RingActionId::CloseFullscreen,
+                )];
+            if gesture {
+                app.start_mouse_gesture(
+                    &ctx,
+                    RightDragOwner::Root,
+                    RightDragContext::VideoFullscreen,
+                    egui::pos2(80.0, 80.0),
+                    None,
+                );
+            } else {
+                app.start_mouse_ring_flick(
+                    &ctx,
+                    RightDragOwner::Root,
+                    RingShortcutContext::VideoFullscreen,
+                    egui::pos2(80.0, 80.0),
+                    None,
+                );
+            }
+            assert!(
+                app.handle_native_video_window_event(
+                    &ctx,
+                    0,
+                    NativeVideoWindowEvent::MouseMove(
+                        crate::video::native_window::NativeVideoMouseEvent {
+                            x: 240,
+                            y: 80,
+                            shift: false,
+                            ctrl: false
+                        },
+                    )
+                )
+                .is_none()
+            );
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert_eq!(expected_owner(&app), owner);
+            let result = if gesture {
+                app.update_native_mouse_gesture(
+                    &ctx,
+                    RightDragOwner::Root,
+                    RightDragContext::VideoFullscreen,
+                    egui::pos2(240.0, 80.0),
+                    false,
+                    true,
+                )
+            } else {
+                app.update_native_mouse_ring_flick(
+                    &ctx,
+                    RightDragOwner::Root,
+                    RingShortcutContext::VideoFullscreen,
+                    egui::pos2(240.0, 80.0),
+                    false,
+                    true,
+                )
+            };
+            assert_eq!(result.close_results.detached, vec![owner]);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+        }
+    }
+
+    #[test]
+    fn section1463_source_swap_deferred_user_close_never_opens_a_successor_or_retires_twice() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        let owner = expected_owner(&app);
+        let probe = install_swap(&mut app, false);
+        app.video_presentation_transition.request_transition(
+            ViewerPresentation::MainWindow,
+            false,
+            false,
+            0,
+            None,
+            None,
+        );
+        probe.send_event(NativeVideoOutputEvent::CloseFullscreen { generation: 0 });
+        let (result, opens) = VideoPlayer::with_disconnected_opens_for_test(|| {
+            app.poll_native_video_source_swap_pending(&ctx)
+        });
+        assert!(result.is_none(), "deferred close is not a completed return");
+        assert!(
+            opens.is_empty(),
+            "the terminal owner supersedes successor preparation"
+        );
+        assert!(
+            app.video_presentation_transition
+                .has_pending_terminal_close()
+        );
+        assert!(app.native_video_source_swap_pending.is_some());
+        assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+        assert!(app.close_fullscreen_to_page_list_for_user().is_none());
+        let result = app.execute_video_presentation_transition_effects_owned(&ctx);
+        assert_eq!(result.detached_close_owner, Some(owner));
+        assert_eq!(result.outcome, PresentationEffectsOutcome::ClosedFullscreen);
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.native_video_source_swap_pending.is_none());
+        let second = app.execute_video_presentation_transition_effects_owned(&ctx);
+        assert_eq!(second.outcome, PresentationEffectsOutcome::DidNotClose);
+        assert!(second.detached_close_owner.is_none());
     }
 }

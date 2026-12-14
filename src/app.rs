@@ -608,6 +608,8 @@ mod detached_page_overview;
 mod detached_placement;
 #[cfg(windows)]
 mod detached_window_manager;
+#[cfg(all(test, windows))]
+mod section1463_tests;
 #[cfg(windows)]
 pub(crate) use detached_close::{DetachedCloseFocus, DetachedCloseOwner};
 mod epub_saved_metadata;
@@ -815,7 +817,7 @@ mod subfolder_expansion;
 mod update_phases;
 pub(crate) use close_return::{
     FullscreenCloseContinuation, FullscreenCloseDestination, FullscreenCloseRequestOutcome,
-    FullscreenCloseState, ViewerCloseCause,
+    FullscreenCloseState, ViewerCloseCause, ViewerCloseResults,
 };
 #[cfg(all(test, windows))]
 mod close_return_tests;
@@ -3991,11 +3993,20 @@ impl App {
 
     /// Consume a passive right-drag command only while the owning viewer bundle is mounted.
     /// `update_active_viewer_context` is the sole caller and establishes that mount.
-    #[cfg(windows)]
+    #[cfg(all(windows, test))]
     fn execute_pending_right_drag_command_in_mounted_context(
         &mut self,
         ctx: &egui::Context,
     ) -> bool {
+        self.execute_pending_right_drag_command_in_mounted_context_owned(ctx)
+            .0
+    }
+
+    #[cfg(windows)]
+    fn execute_pending_right_drag_command_in_mounted_context_owned(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> (bool, ViewerCloseResults) {
         let active_id = self.active_detached_window_id();
         for pending_id in self
             .detached_window_manager
@@ -4009,25 +4020,25 @@ impl App {
             }
         }
         let Some(window_id) = active_id else {
-            return false;
+            return (false, ViewerCloseResults::default());
         };
         if self.detached_viewer_window_id() != Some(window_id) {
             self.discard_detached_right_drag_command(
                 window_id,
                 "pending_execution_mounted_window_mismatch",
             );
-            return false;
+            return (false, ViewerCloseResults::default());
         }
         let Some(fs_idx) = self.fullscreen_idx else {
             // Descriptor re-open is asynchronous. Keep PendingExecution until enumeration
             // materializes a fullscreen target; this is state-based, not a time window.
-            return false;
+            return (false, ViewerCloseResults::default());
         };
         let Some(identified_command) = self
             .detached_window_manager
             .take_pending_right_drag_execution(window_id)
         else {
-            return false;
+            return (false, ViewerCloseResults::default());
         };
         let identity_matches = match &identified_command.viewer_identity {
             DetachedRightDragViewerIdentity::ItemsGeneration(expected) => {
@@ -4053,7 +4064,7 @@ impl App {
                  mounted_items_generation={} fs_idx={fs_idx}",
                 identified_command.viewer_identity, self.items_generation
             ));
-            return false;
+            return (false, ViewerCloseResults::default());
         }
         let command = identified_command.command;
         let expected_context = command.context();
@@ -4064,17 +4075,18 @@ impl App {
                  reason=viewer_context_changed expected={expected_context:?} \
                  mounted={mounted_context:?} fs_idx={fs_idx}"
             ));
-            return false;
+            return (false, ViewerCloseResults::default());
         }
         self.log_detached_image_window_debug(format!(
             "right_drag_command_execute id={window_id} fs_idx={fs_idx} \
              mounted_window_id={:?}",
             self.detached_viewer_window_id()
         ));
-        if let Some(nav) = self.execute_right_drag_command_before_fullscreen_render(ctx, command) {
+        let result = self.execute_right_drag_command_before_fullscreen_render(ctx, command);
+        if let Some(nav) = result.navigation {
             self.mouse_ring_nav = Some(Box::new(nav));
         }
-        true
+        (true, result.close_results)
     }
 
     pub(crate) fn remove_detached_window_runtime(
@@ -59229,6 +59241,8 @@ impl App {
         if self.document_open_modal_admission_blocked() {
             return ActionAdmission::Rejected;
         }
+        #[cfg(windows)]
+        self.detached_window_manager.relinquish_main_return();
         self.admit_explicit_main_open_request();
         if let crate::bookmark_browser::BookmarkRowSource::Book(bookmark) = &row.source
             && Self::path_needs_open_classification(&bookmark.container_path)
@@ -70061,13 +70075,20 @@ impl App {
 
     #[cfg(windows)]
     fn viewer_item_supports_session(&self, idx: usize) -> bool {
+        self.items
+            .get(idx)
+            .is_some_and(Self::viewer_item_kind_supports_session)
+    }
+
+    #[cfg(windows)]
+    fn viewer_item_kind_supports_session(item: &GridItem) -> bool {
         matches!(
-            self.items.get(idx),
-            Some(GridItem::Image(_))
-                | Some(GridItem::ZipImage { .. })
-                | Some(GridItem::PdfPage { .. })
-                | Some(GridItem::Video(_))
-                | Some(GridItem::Audio(_))
+            item,
+            GridItem::Image(_)
+                | GridItem::ZipImage { .. }
+                | GridItem::PdfPage { .. }
+                | GridItem::Video(_)
+                | GridItem::Audio(_)
         )
     }
 
@@ -71115,7 +71136,11 @@ impl App {
             self.ensure_mounted_detached_session_binding(id);
         }
         self.last_active_detached_window_id = Some(id);
-        self.install_detached_window_seed(id, !self.detached_viewer_independent_active, seed);
+        self.checked_install_detached_window_seed(
+            id,
+            !self.detached_viewer_independent_active,
+            seed,
+        );
         self.transition_detached_window_state(
             id,
             DetachedWindowState::Opening,
@@ -71676,7 +71701,9 @@ impl App {
         self.detached_viewer_recreate_on_next_render = false;
         self.clear_detached_viewer_host_hwnd();
         self.clear_detached_viewer_borderless_fullscreen_state("mode_change_close_all");
-        if close_owners.is_empty() {
+        if self.apply_detached_close_batch(ctx, &close_owners, "mode_change_close_all") {
+            // The User batch returned main, or deliberately kept its modal visible.
+        } else if close_owners.is_empty() {
             // Legacy output without a runtime has no per-window purpose to change
             // the existing bulk-close focus path.
             self.focus_main_after_detached_window_close_if_idle(ctx, "mode_change_close_all");
@@ -72875,6 +72902,7 @@ impl App {
     pub(crate) fn poll_parked_live_detached_windows(&mut self, ctx: &egui::Context) {
         let ids = self.parked_live_media_window_ids();
         for id in ids {
+            let mut close_results = ViewerCloseResults::default();
             self.with_window_viewer_context(id, |app| {
                 if Self::detached_image_window_debug_enabled() && app.frame_counter % 600 == 0 {
                     app.log_detached_image_window_debug(format!(
@@ -72885,7 +72913,7 @@ impl App {
                 let saved_input_window_id = app.native_video_parked_live_input_window_id;
                 app.native_video_parked_live_input_window_id = Some(id);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    app.poll_video(ctx);
+                    close_results.merge(app.poll_video(ctx));
                     app.poll_collection_grid(ctx);
                     app.poll_collection_navigation(ctx);
                     app.poll_bookmark_media_open(ctx);
@@ -72906,8 +72934,29 @@ impl App {
                 .position(|(window_id, _)| *window_id == id)
             {
                 let (_, reason) = self.parked_live_media_close_after_poll.remove(request_pos);
-                self.close_detached_image_windows_by_ids(ctx, &[id], reason, None);
+                // This queue is emitted only by preparation/timeout/presenter failures,
+                // never a user close. Preserve the existing notification and focus path.
+                let owners = self.close_detached_image_windows_by_ids_with_cause(
+                    ctx,
+                    &[id],
+                    reason,
+                    None,
+                    ViewerCloseCause::Replaced,
+                );
+                // This automatic failure used the existing User-close focus
+                // policy before causes were made explicit: normal windows may
+                // focus main, external windows must keep their no-focus policy.
+                if let Some(owner) = owners.iter().find(|owner| {
+                    owner.purpose == detached_window_manager::DetachedWindowPurpose::Normal
+                }) {
+                    self.focus_main_after_detached_close_if_idle(ctx, *owner, reason);
+                }
             }
+            self.finish_detached_user_close_batch(
+                ctx,
+                &close_results.detached,
+                "parked_live_video_close",
+            );
         }
     }
 
@@ -73002,7 +73051,9 @@ impl App {
             }
         };
         if should_poll {
-            self.poll_video(ctx);
+            let close_results = self.poll_video(ctx);
+            #[cfg(windows)]
+            self.finish_detached_user_close_batch(ctx, &close_results.detached, "main_video_close");
         } else {
             #[cfg(windows)]
             if Self::detached_image_window_debug_enabled() && self.frame_counter % 60 == 0 {
@@ -73342,7 +73393,7 @@ impl App {
     #[cfg(windows)]
     fn finalize_closed_active_detached_viewport(
         &mut self,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
         viewport_id: egui::ViewportId,
         owner: DetachedCloseOwner,
     ) {
@@ -73368,7 +73419,6 @@ impl App {
         } else {
             self.retire_terminal_detached_viewport_identity_owned(owner, "active_close_finalize");
         }
-        self.focus_main_after_detached_close_if_idle(ctx, owner, "active_close_finalize");
         self.log_detached_image_window_debug(format!(
             "active_close_finalize end viewport={viewport_id:?} shown={} presentation={:?} \
              recreate_after_hide={} host={}",
@@ -73600,7 +73650,7 @@ impl App {
                     true,
                     "detached_loading_binding",
                 );
-                app.install_detached_window_seed(window_id, false, seed);
+                app.checked_install_detached_window_seed(window_id, false, seed);
                 app.update_detached_window_runtime_flags(
                     window_id,
                     false,
@@ -75228,8 +75278,9 @@ impl App {
         let processed_lease = self
             .active_detached_session
             .map(|session| Self::detached_session_lease(session.window_id));
-        let (should_drop, detached_viewport_finalized) = self
+        let (should_drop, detached_viewport_finalized, close_results, finalizer_owner) = self
             .with_active_viewer_context(|app| {
+                let mut close_results = close_return::ViewerCloseResults::default();
                 // 閉じる判定に使う識別子は **gamepad を配る前**に取る。Back は viewer を
                 // 閉じ得るので、配った後に読むと閉じた後の値になる。
                 let close_viewport_id = (app.fs_viewport_shown
@@ -75242,7 +75293,9 @@ impl App {
                 // ここは mount 済みなので、`fullscreen_idx` も items も**この viewer のもの**
                 // (2026-08-29 レビュー R-02)。
                 if let Some(batch) = gamepad_batch.take() {
-                    gamepad_outcome = Some(app.dispatch_gamepad_batch(ctx, batch));
+                    let mut outcome = app.dispatch_gamepad_batch(ctx, batch);
+                    close_results.merge(std::mem::take(&mut outcome.close_results));
+                    gamepad_outcome = Some(outcome);
                 }
                 if Self::detached_image_window_debug_enabled() && app.frame_counter % 60 == 0 {
                     app.log_detached_image_window_debug(format!(
@@ -75282,7 +75335,7 @@ impl App {
                 // main の thumbnail/prefetch 結果回収後と同じ位置で、mounted owner の nav lock を poll する。
                 app.poll_fs_nav_lock(ctx);
                 if app.current_viewer_context_contains_video() {
-                    app.poll_video(ctx);
+                    close_results.detached.extend(app.poll_video(ctx).detached);
                 }
                 // metadata / tag hydrate は表示 context ごとの cache と pending を持つ。
                 // active bundle を mount している間に回収し、main grid へ結果を混入させない。
@@ -75303,7 +75356,9 @@ impl App {
                 app.poll_local_adjust_segmentation(ctx);
 
                 app.execute_pending_page_overview_command_in_mounted_context(ctx);
-                app.execute_pending_right_drag_command_in_mounted_context(ctx);
+                let (_, right_drag_closes) =
+                    app.execute_pending_right_drag_command_in_mounted_context_owned(ctx);
+                close_results.merge(right_drag_closes);
 
                 if app.active_detached_transition_outstanding() {
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -75363,7 +75418,21 @@ impl App {
                 }
 
                 app.keep_fullscreen_viewport_alive(ctx);
-                app.render_fullscreen_viewport(ui);
+                let viewer_outcome = app.render_fullscreen_viewport_with_outcome(ui);
+                close_results
+                    .detached
+                    .extend(viewer_outcome.detached_close_owner);
+                // A UI close during a presentation transition must finish within
+                // this run, before another external request can be adopted.
+                if app
+                    .video_presentation_transition
+                    .has_pending_terminal_close()
+                {
+                    close_results.detached.extend(
+                        app.execute_video_presentation_transition_effects_owned(ctx)
+                            .detached_close_owner,
+                    );
+                }
 
                 if app.pending_return_to_parent.is_live() {
                     let id = app.projected_viewer_context_id();
@@ -75385,9 +75454,14 @@ impl App {
                 let should_drop = app.fullscreen_idx.is_none()
                     && !app.active_detached_transition_outstanding()
                     && !app.fs_viewport_shown;
-                (should_drop, detached_viewport_finalized)
+                (
+                    should_drop,
+                    detached_viewport_finalized,
+                    close_results,
+                    detached_viewport_finalized.then_some(close_owner).flatten(),
+                )
             })
-            .unwrap_or((false, false));
+            .unwrap_or((false, false, Default::default(), None));
 
         if let Some(lease) = processed_lease {
             self.consume_root_grid_list_terminal(lease);
@@ -75421,6 +75495,18 @@ impl App {
                     self.pdf_password_error = None;
                     self.pdf_password_save = false;
                 }
+            }
+        }
+        // Main's modal/tray predicates are valid only after unmount and retirement.
+        if !self.apply_detached_close_batch(ctx, &close_results.detached, "active_viewer_close") {
+            if let Some(owner) = finalizer_owner {
+                self.focus_main_after_detached_close_if_idle(ctx, owner, "active_close_finalize");
+            } else if let Some(owner) = close_results
+                .detached
+                .iter()
+                .find(|owner| owner.policy().main_focus == DetachedCloseFocus::Existing)
+            {
+                self.focus_main_after_detached_close_if_idle(ctx, *owner, "active_viewer_close");
             }
         }
         crate::app::gamepad_input::ActiveContextUpdate {
@@ -76896,9 +76982,24 @@ impl App {
 
     #[cfg(windows)]
     fn requested_viewer_presentation_for_open(&self, idx: usize) -> ViewerPresentation {
-        if self.viewer_session_is_detached()
-            && (self.detached_viewer_independent_active || self.browser_linked_viewer_session())
-            && self.viewer_item_supports_detached_still(idx)
+        self.requested_viewer_presentation_for_adoption(
+            idx,
+            ViewerOpenAdoption::ContextContinuation,
+        )
+    }
+
+    #[cfg(windows)]
+    fn requested_viewer_presentation_for_adoption(
+        &self,
+        idx: usize,
+        adoption: ViewerOpenAdoption,
+    ) -> ViewerPresentation {
+        if (Self::browser_overlay_adoption(adoption) && self.viewer_item_supports_session(idx))
+            || (self.viewer_session_is_detached()
+                && ((self.detached_viewer_independent_active
+                    && self.viewer_item_supports_detached_still(idx))
+                    || (self.browser_linked_viewer_session()
+                        && self.viewer_item_supports_session(idx))))
         {
             ViewerPresentation::DetachedWindow
         } else {
@@ -78113,10 +78214,10 @@ impl App {
             self.close_parked_live_media_windows_for_new_media("new_media_open");
         }
         let browser_overlay = Self::browser_overlay_adoption(viewer_adoption)
-            && self.viewer_item_supports_detached_still(idx);
+            && self.viewer_item_supports_session(idx);
         let presentation = if browser_overlay {
             self.fs_media_open_forced_presentation = None;
-            ViewerPresentation::DetachedWindow
+            self.requested_viewer_presentation_for_adoption(idx, viewer_adoption)
         } else {
             self.resolve_viewer_presentation_for_open(idx, entering_media)
         };
@@ -78124,7 +78225,8 @@ impl App {
             && self.viewer_item_supports_detached_still(idx);
         let independent_detached_still = presentation == ViewerPresentation::DetachedWindow
             && if browser_overlay {
-                self.settings.detached_viewer_open_images_in_window
+                self.new_detached_open_is_independent(idx)
+                    || (entering_media && self.settings.effective_media_in_media_window())
             } else if self.detached_viewer_window_id().is_some() {
                 self.detached_viewer_independent_active
             } else {
@@ -78344,6 +78446,11 @@ impl App {
         let old = self
             .active_detached_session
             .expect("independent media session");
+        let old_runtime = self
+            .detached_window_manager
+            .runtime(old.window_id)
+            .expect("independent media window owns its creation attributes");
+        let creation = (old_runtime.purpose(), old_runtime.main_return());
         let previous_idx = self.fullscreen_idx.expect("admitted media item");
         // The navigation resolver has already taken the accepted request into a local
         // value before entering open_fullscreen. Runtime removal may cancel old inputs.
@@ -78378,6 +78485,16 @@ impl App {
             self.native_video_parked_live_input_window_id = None;
         }
         let window_id = self.replace_mounted_detached_window_binding(old.window_id);
+        // Creation attributes precede every operation that can implicitly create a runtime.
+        self.checked_install_detached_window_seed(
+            window_id,
+            false,
+            DetachedWindowSeed {
+                purpose: creation.0,
+                main_return: creation.1,
+                placement: Some(placement),
+            },
+        );
         self.reset_active_detached_viewport_runtime_for_new_window(window_id, reason);
         self.last_active_detached_window_id = Some(window_id);
         self.commit_viewer_session(ViewerPresentation::DetachedWindow, true, reason);
@@ -78772,6 +78889,12 @@ impl App {
         let Some(idx) = self.poll_and_remap_book_target(&composition_ctx, idx) else {
             return ActionAdmission::Rejected;
         };
+        #[cfg(windows)]
+        let viewer_adoption = self.external_view_adoption_for_target(
+            viewer_adoption,
+            self.viewer_item_supports_session(idx),
+            &composition_ctx,
+        );
         let route = self.defer_book_composition_fullscreen_open_with_admission(
             idx,
             history_trigger,
@@ -89517,6 +89640,42 @@ impl App {
     /// 通常のナビ (load → 内部で close_fullscreen) を発行する。BS は階層を 1 段だけ戻す
     /// (= 常に L2) ので本関数を通さず `close_fullscreen` を直接呼ぶ (ui_fullscreen 側)。
     pub(crate) fn handle_fullscreen_close_request(&mut self) -> FullscreenCloseRequestOutcome {
+        self.handle_fullscreen_close_request_owned().outcome
+    }
+
+    pub(crate) fn handle_fullscreen_close_request_owned(
+        &mut self,
+    ) -> close_return::FullscreenCloseResult {
+        // The queued terminal effect already owns this accepted close. Repeated
+        // close input must neither tear content down twice nor replace its owner.
+        #[cfg(windows)]
+        if self
+            .video_presentation_transition
+            .has_pending_terminal_close()
+        {
+            return FullscreenCloseRequestOutcome::DeferredTerminalClose.into();
+        }
+        #[cfg(windows)]
+        let owner = self.projected_detached_close_owner(ViewerCloseCause::User);
+        let outcome = self.handle_fullscreen_close_request_inner();
+        let mut result = close_return::FullscreenCloseResult::from(outcome);
+        #[cfg(windows)]
+        if let Some(owner) = owner {
+            match outcome {
+                FullscreenCloseRequestOutcome::ClosedNow => {
+                    result.detached_close_owner = Some(owner)
+                }
+                FullscreenCloseRequestOutcome::DeferredTerminalClose => {
+                    self.video_presentation_transition
+                        .attach_terminal_close_owner(owner);
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+
+    fn handle_fullscreen_close_request_inner(&mut self) -> FullscreenCloseRequestOutcome {
         if self.viewer_mutation_modal_active() {
             return FullscreenCloseRequestOutcome::Ignored;
         }
@@ -89524,7 +89683,18 @@ impl App {
         let close_owner = self.projected_detached_close_owner(ViewerCloseCause::User);
         let close_presentation = self.capture_fullscreen_close_return_presentation();
         self.finish_fullscreen_navigation_for_true_close();
-        if self.projected_viewer_context_id() == self.viewer_context_main() {
+        // A close-only action terminates an external window. Main's ordinary
+        // automatic list return is not that action's destination; explicit BS,
+        // FsBackToList and navigation retain their separate list-return entries.
+        #[cfg(windows)]
+        let external_window = close_owner.is_some_and(|owner| {
+            owner.purpose == detached_window_manager::DetachedWindowPurpose::BrowserView
+        });
+        #[cfg(not(windows))]
+        let external_window = false;
+        let main_list_return =
+            self.projected_viewer_context_id() == self.viewer_context_main() && !external_window;
+        if main_list_return {
             // One accepted close owns one frozen destination. Later refreshes
             // invalidate only that destination; they must not choose a new route.
             if self.pending_return_to_parent.has_accepted_request() {
@@ -89539,7 +89709,7 @@ impl App {
         // origin grid is still mounted in main. Embedded viewers instead use the normal Bookmarks
         // navigation transition. Ownership is explicit in BookmarkViewState, not inferred from a
         // missing grid snapshot.
-        if self.projected_viewer_context_id() == self.viewer_context_main()
+        if main_list_return
             && !matches!(
                 self.bookmark_view_state,
                 Some(BookmarkViewState::Detached { .. })
@@ -89550,9 +89720,7 @@ impl App {
                 .request_live_with_presentation(close_presentation);
             return FullscreenCloseRequestOutcome::ReturnAccepted;
         }
-        if self.projected_viewer_context_id() == self.viewer_context_main()
-            && self.auto_open_for_current_container()
-        {
+        if main_list_return && self.auto_open_for_current_container() {
             self.pending_return_to_parent
                 .request_live_with_presentation(close_presentation);
             return FullscreenCloseRequestOutcome::ReturnAccepted;
@@ -89593,8 +89761,8 @@ impl App {
     /// ナビをここで消化し、ブックマーク一覧への復帰を次フレームへ取り残さない。
     pub(crate) fn handle_fullscreen_close_request_immediate(
         &mut self,
-    ) -> FullscreenCloseRequestOutcome {
-        let outcome = self.handle_fullscreen_close_request();
+    ) -> close_return::FullscreenCloseResult {
+        let outcome = self.handle_fullscreen_close_request_owned();
         #[cfg(windows)]
         if self.projected_viewer_context_id() != self.viewer_context_main() {
             return outcome;
@@ -108271,7 +108439,8 @@ impl App {
         true
     }
 
-    pub(crate) fn poll_video(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_video(&mut self, ctx: &egui::Context) -> close_return::ViewerCloseResults {
+        let mut close_results = close_return::ViewerCloseResults::default();
         #[cfg(windows)]
         if self.operation_script_has_events() && self.is_native_video_script_surface() {
             self.detect_operation_script_events(
@@ -108624,6 +108793,14 @@ impl App {
         }
         #[cfg(windows)]
         for (idx, envelope) in native_events {
+            if self
+                .video_presentation_transition
+                .has_pending_terminal_close()
+            {
+                // A close accepted by an earlier input producer already owns
+                // this output. Drain its events without dispatching more work.
+                break;
+            }
             let epoch = envelope.source_epoch;
             let event = envelope.event;
             // CloseFullscreen はこのバッチが属していた presenter を破棄する。以降の
@@ -108644,7 +108821,7 @@ impl App {
             let audio_mode_before_event = self.video_audio_mode.is_none();
             let vst_host_before_event = self.video_audio_vst.is_some();
             #[cfg(feature = "test-script")]
-            self.handle_native_video_output_event_with_ui_smoke_dispatch(
+            let close_owner = self.handle_native_video_output_event_with_ui_smoke_dispatch(
                 ctx,
                 idx,
                 epoch,
@@ -108652,8 +108829,15 @@ impl App {
                 envelope.ui_smoke_button_dispatch,
             );
             #[cfg(not(feature = "test-script"))]
-            self.handle_native_video_output_event(ctx, idx, epoch, event);
-            if was_fullscreen && self.fullscreen_idx.is_none() {
+            let close_owner = self.handle_native_video_output_event(ctx, idx, epoch, event);
+            close_results.detached.extend(close_owner);
+            if (was_fullscreen && self.fullscreen_idx.is_none())
+                || self
+                    .video_presentation_transition
+                    .has_pending_terminal_close()
+            {
+                // The accepted terminal effect owns this output's remaining
+                // lifetime even while content teardown has not run yet.
                 break;
             }
             // 音声 VST シェルをこのイベントで抜けた (close/ToggleVst3Gui) 場合、以降のイベントは
@@ -108735,13 +108919,17 @@ impl App {
             self.vst3_pump_gui_signals();
         }
         #[cfg(windows)]
-        self.poll_native_video_source_swap_pending(ctx);
+        close_results
+            .detached
+            .extend(self.poll_native_video_source_swap_pending(ctx));
         // Inc 7 hidden presenter: viewport focus handoff / hide commit / exit の native runtime を
         // ポーリングする。
         #[cfg(windows)]
         self.poll_video_audio_mode_runtime(ctx);
         #[cfg(windows)]
-        self.poll_video_presentation_transition(ctx);
+        close_results
+            .detached
+            .extend(self.poll_video_presentation_transition(ctx));
         // detached host HWND が変わったら presenter child を現 host へ再親付けする
         // (host capture race で presenter が道連れ死 → 再生終了する既存バグの対策)。
         #[cfg(windows)]
@@ -108779,7 +108967,7 @@ impl App {
         {
             self.exit_music_vst_shell();
             ctx.request_repaint();
-            return;
+            return close_results;
         }
         #[cfg(windows)]
         if native_closed_idx.is_some() {
@@ -108798,7 +108986,7 @@ impl App {
             if let Some(err) = native_close_error {
                 self.show_feedback_warning(format!("動画を再生できません: {err}"));
             }
-            return;
+            return close_results;
         }
         #[cfg(windows)]
         self.publish_mounted_local_now_playing(&now_playing_successes);
@@ -108842,6 +109030,7 @@ impl App {
                 ctx.request_repaint_after(d);
             }
         }
+        close_results
     }
 }
 
@@ -109127,6 +109316,12 @@ impl App {
             gamepad_batch_for_active_context = Some(gamepad_batch);
         } else {
             let mut outcome = self.dispatch_gamepad_batch(ctx, gamepad_batch);
+            #[cfg(windows)]
+            self.finish_detached_user_close_batch(
+                ctx,
+                &outcome.close_results.detached,
+                "root_gamepad_close",
+            );
             gamepad_nav = outcome.nav.take();
             gamepad_outcome = Some(outcome);
         }
@@ -109185,6 +109380,12 @@ impl App {
         let active_detached_context_updated = false;
         if let Some(batch) = gamepad_batch_for_active_context.take() {
             let mut outcome = self.dispatch_gamepad_batch(ctx, batch);
+            #[cfg(windows)]
+            self.finish_detached_user_close_batch(
+                ctx,
+                &outcome.close_results.detached,
+                "root_gamepad_close",
+            );
             gamepad_nav = outcome.nav.take();
             gamepad_outcome = Some(outcome);
         }
@@ -109264,6 +109465,23 @@ impl App {
         } else {
             crate::ui_fullscreen::FullscreenViewerPassOutcome::default()
         };
+        #[cfg(windows)]
+        {
+            let mut owners = viewer_outcome
+                .detached_close_owner
+                .into_iter()
+                .collect::<Vec<_>>();
+            if self
+                .video_presentation_transition
+                .has_pending_terminal_close()
+            {
+                owners.extend(
+                    self.execute_video_presentation_transition_effects_owned(ctx)
+                        .detached_close_owner,
+                );
+            }
+            self.finish_detached_user_close_batch(ctx, &owners, "root_viewer_close");
+        }
         // Back in the ROOT pass, before any downstream grid/search consumers.
         if let Some(root_turn) = fullscreen_root_input {
             if let Some(destination) = root_turn.after_viewer {

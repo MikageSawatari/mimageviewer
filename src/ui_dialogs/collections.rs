@@ -9064,6 +9064,7 @@ mod tests {
                     crate::ring_shortcut::RingActionId::AddToCollection,
                     "collection-ring-test",
                 )
+                .navigation
                 .is_none()
             );
             wait_for(&mut app, |app| app.collection_ui.operation.is_idle());

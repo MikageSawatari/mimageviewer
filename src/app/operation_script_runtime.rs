@@ -179,7 +179,11 @@ pub(crate) enum ScriptRunResult {
         delegated: bool,
     },
     /// Native input completes the ordinary operation before returning.
-    NativeVideo { rejected: bool },
+    NativeVideo {
+        rejected: bool,
+        #[cfg(windows)]
+        detached_close_owner: Option<super::DetachedCloseOwner>,
+    },
 }
 
 /// Notification emitted by this invocation, independent of its navigation result.
@@ -192,7 +196,11 @@ pub(crate) enum ScriptFeedback {
 impl ScriptRunResult {
     fn empty(surface: ScriptInputSurface, native_video: bool, rejected: bool) -> Self {
         if native_video {
-            return Self::NativeVideo { rejected };
+            return Self::NativeVideo {
+                rejected,
+                #[cfg(windows)]
+                detached_close_owner: None,
+            };
         }
         match surface {
             ScriptInputSurface::Grid => Self::Grid {
@@ -211,13 +219,34 @@ impl ScriptRunResult {
         match self {
             Self::Grid { rejected, .. }
             | Self::Fullscreen { rejected, .. }
-            | Self::NativeVideo { rejected } => *rejected,
+            | Self::NativeVideo { rejected, .. } => *rejected,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn detached_close_owner(&self) -> Option<super::DetachedCloseOwner> {
+        match self {
+            Self::NativeVideo {
+                detached_close_owner,
+                ..
+            } => *detached_close_owner,
+            Self::Fullscreen { action, .. } => action.detached_close_owner,
+            Self::Grid { .. } => None,
         }
     }
 
     fn needs_postprocessing(&self) -> bool {
         match self {
-            Self::NativeVideo { .. } => false,
+            Self::NativeVideo { .. } => {
+                #[cfg(windows)]
+                {
+                    self.detached_close_owner().is_some()
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            }
             Self::Grid { nav, .. } => nav.is_some(),
             Self::Fullscreen {
                 action, delegated, ..
@@ -1185,20 +1214,30 @@ impl App {
             ScriptInputSurface::Viewer => {
                 #[cfg(windows)]
                 if native_video {
+                    let mut detached_close_owner = None;
                     let rejected = self.fullscreen_idx.is_none_or(|idx| {
                         !self.is_native_video_script_surface()
+                            || self
+                                .video_presentation_transition
+                                .has_pending_terminal_close()
                             || !self.native_video_script_action_admitted(idx, key_action)
-                            || matches!(
-                                self.execute_video_key_action(
-                                    ctx,
-                                    idx,
-                                    key_action,
-                                    super::VideoKeyActionSurface::Native,
-                                ),
-                                super::VideoKeyActionResult::Rejected
-                            )
+                            || match self.execute_video_key_action(
+                                ctx,
+                                idx,
+                                key_action,
+                                super::VideoKeyActionSurface::Native,
+                            ) {
+                                super::VideoKeyActionResult::Accepted(action) => {
+                                    detached_close_owner = action.detached_close_owner;
+                                    false
+                                }
+                                super::VideoKeyActionResult::Rejected => true,
+                            }
                     });
-                    ScriptRunResult::NativeVideo { rejected }
+                    ScriptRunResult::NativeVideo {
+                        rejected,
+                        detached_close_owner,
+                    }
                 } else {
                     let (action, rejected, delegated) =
                         self.execute_fullscreen_script_action(ctx, key_action);
@@ -1306,7 +1345,14 @@ impl App {
                 return result;
             }
             let remaining = index + 1 < output.operations().len();
-            if result.needs_postprocessing() {
+            #[cfg(windows)]
+            let native_terminal_close_pending = native_video
+                && self
+                    .video_presentation_transition
+                    .has_pending_terminal_close();
+            #[cfg(not(windows))]
+            let native_terminal_close_pending = false;
+            if result.needs_postprocessing() || native_terminal_close_pending {
                 if remaining {
                     self.script_failure(
                         number,

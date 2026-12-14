@@ -4576,12 +4576,14 @@ mod copy_action_tests {
                 assert_eq!(take_copied_text(&ctx), expected);
                 app.execute_copy_key_action(&ctx, KeyAction::GridCopyPath);
                 assert_eq!(take_copied_text(&ctx), expected);
-                let _ = app.apply_ring_action(
-                    &ctx,
-                    RingShortcutContext::Grid,
-                    RingActionId::ImageCopyPath,
-                    "bookmark-copy-test",
-                );
+                let _ = app
+                    .apply_ring_action(
+                        &ctx,
+                        RingShortcutContext::Grid,
+                        RingActionId::ImageCopyPath,
+                        "bookmark-copy-test",
+                    )
+                    .navigation;
                 assert_eq!(take_copied_text(&ctx), expected);
                 for action in [
                     KeyAction::GridCopyFileName,
@@ -4940,7 +4942,9 @@ mod copy_action_tests {
                 assert_eq!(expected.len(), 1);
                 app.execute_copy_key_action(&ctx, key);
                 assert_eq!(take_text(), expected);
-                let _ = app.apply_ring_action(&ctx, context, ring, "copy-test");
+                let _ = app
+                    .apply_ring_action(&ctx, context, ring, "copy-test")
+                    .navigation;
                 assert_eq!(take_text(), expected);
             }
         }
@@ -5302,7 +5306,8 @@ mod operation_script_grid_menu_tests {
                 assert!(matches!(
                     result,
                     crate::app::operation_script_runtime::ScriptRunResult::NativeVideo {
-                        rejected: false
+                        rejected: false,
+                        detached_close_owner: None,
                     }
                 ));
             }

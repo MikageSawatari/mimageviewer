@@ -37,12 +37,14 @@ fn native_backdrop_drive_ring_finishes_video_transition_before_resolver_admissio
             }));
             let source = search_source(&app);
             assert!(app.video_presentation_transition.is_transitioning());
-            let candidate = app.apply_ring_action(
-                &ctx,
-                RingShortcutContext::VideoFullscreen,
-                RingActionId::drive_action('Z').unwrap(),
-                "drive-native-test",
-            );
+            let candidate = app
+                .apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::VideoFullscreen,
+                    RingActionId::drive_action('Z').unwrap(),
+                    "drive-native-test",
+                )
+                .navigation;
             assert!(matches!(candidate, Some(AddressBarNav::DriveJump(_))));
             assert_close_completed(&app);
             assert!(!app.video_presentation_transition.is_transitioning());

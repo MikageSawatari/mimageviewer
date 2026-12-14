@@ -5,7 +5,10 @@ use super::*;
 mod release_tests;
 
 impl App {
-    pub(super) fn dispatch_viewer_middle_short_click(&mut self, ctx: &egui::Context) -> Option<u8> {
+    pub(super) fn dispatch_viewer_middle_short_click(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> (Option<u8>, crate::app::ViewerCloseResults) {
         let result = self.dispatch_mouse_button(
             ctx,
             crate::ring_shortcut::MouseButtonSlot::Middle,
@@ -15,7 +18,7 @@ impl App {
         if let Some(nav) = result.navigation {
             self.mouse_ring_nav = Some(Box::new(nav));
         }
-        result.script_slot
+        (result.script_slot, result.close_results)
     }
     pub(super) fn advance_viewer_primary_pointer_frame(
         &mut self,
@@ -460,7 +463,7 @@ impl App {
         secondary_in_overlay_chrome: bool,
         prev_foreground_hwnd: usize,
         front: FsFrontPointerFrameInput,
-    ) -> bool {
+    ) -> (bool, crate::app::ViewerCloseResults) {
         let action = self.recognize_viewer_right_drag_frame(
             ctx,
             full_rect,
@@ -469,11 +472,13 @@ impl App {
             prev_foreground_hwnd,
             front,
         );
-        matches!(
-            // Page overview has no ordinary fullscreen side-panel chrome.
-            self.apply_fs_secondary_input(ctx, action, FullscreenSidePanelClickChrome::default()),
-            FsSecondaryInputOutcome::CloseRequested
-        )
+        // Page overview has no ordinary fullscreen side-panel chrome.
+        match self.apply_fs_secondary_input(ctx, action, FullscreenSidePanelClickChrome::default())
+        {
+            FsSecondaryInputOutcome::CloseRequested => (true, Default::default()),
+            FsSecondaryInputOutcome::CompletedClose(results) => (false, results),
+            _ => (false, Default::default()),
+        }
     }
 
     pub(super) fn paint_viewer_presentation_interlude(

@@ -20,13 +20,13 @@ fn name() -> String {
 }
 fn request() -> Request {
     Request::new(
-        Placement {
+        Some(Placement {
             left: -800,
             top: 0,
             right: 0,
             bottom: 600,
             maximized: false,
-        },
+        }),
         std::path::absolute("日本語.png").unwrap(),
     )
 }
@@ -206,6 +206,16 @@ fn browser818_ipc_delayed_reply_read_keeps_complete_response_and_accepts_other_p
         drop(next);
         service.stop();
     }
+}
+
+#[test]
+fn section1463_ipc_named_pipe_accepts_view_without_browser_placement() {
+    let mut service = Service::start();
+    let request = Request::new(None, std::path::absolute("日本語の本.zip").unwrap());
+    let mut client = service.open(&request);
+    assert_reply(&mut client, Status::Queued);
+    drop(client);
+    service.stop();
 }
 
 #[test]

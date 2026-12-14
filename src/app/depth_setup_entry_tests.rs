@@ -380,7 +380,8 @@ pub(crate) fn assert_independent_modal_protection(
     assert!(!app.activate_detached_image_window_snapshot(ctx, sibling_window));
     assert_eq!(app.active_viewer_context_id(), Some(owner));
     assert_eq!(
-        app.accept_active_detached_window_close(ctx, window, "depth_modal_test"),
+        app.accept_active_detached_window_close(ctx, window, "depth_modal_test")
+            .map(|(accepted, _)| accepted),
         Some(false)
     );
     let requested = PathBuf::from("depth-modal-forwarded.jpg");
@@ -573,7 +574,9 @@ fn depth_setup_running_operations_remain_modeless_during_accepted_independent_tr
                 "modeless progress is not refused"
             );
             assert_eq!(
-                owner.accept_active_detached_window_close(&ctx, 80_473, "modeless_operation_close"),
+                owner
+                    .accept_active_detached_window_close(&ctx, 80_473, "modeless_operation_close")
+                    .map(|(accepted, _)| accepted),
                 Some(true)
             );
         })

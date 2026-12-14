@@ -57,7 +57,8 @@ fn spread_step_ring_and_assigned_mouse_use_the_same_execution() {
                     RingShortcutContext::ImageFullscreen,
                     RingActionId::ImageSpreadStepNext,
                     "step-ring-test",
-                );
+                )
+                .navigation;
             }
         });
         assert_eq!(app.fullscreen_idx, Some(1));

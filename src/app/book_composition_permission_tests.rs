@@ -3698,8 +3698,8 @@ fn same_page_slideshow_qualifies_requested_half_before_slice_and_timer_effects()
 #[cfg(windows)]
 #[test]
 fn browser818_open_owner_composition_requalification_preserves_overlay_and_exact_selection() {
-    let intent = crate::app::external_open::ViewerOpenIntent::BrowserOverlay {
-        placement: crate::detached_window_geometry::PhysicalWindowPlacement {
+    let intent = crate::app::external_open::ViewerOpenIntent::ExternalView {
+        placement: Some(crate::detached_window_geometry::PhysicalWindowPlacement {
             outer: crate::detached_window_geometry::PhysicalRect {
                 left: 10,
                 top: 20,
@@ -3707,7 +3707,8 @@ fn browser818_open_owner_composition_requalification_preserves_overlay_and_exact
                 bottom: 620,
             },
             maximized: false,
-        },
+        }),
+        main_return: crate::app::external_open::MainReturn::Keep,
     };
     for hidden in [false, true] {
         realmachine50_composition_open_recheck(
