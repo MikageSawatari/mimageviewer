@@ -261,7 +261,7 @@ DB書込失敗・稀な再読込失敗については次を設計責任者/利�
 | 記録/HUD共有 | helperとHUDの列/位置が同じ。Image/Video/Folder/ZipImage/PdfPageの混在、filter・通常/詳細sort・stack flat・本扱いOFF・製本順。raw idxとordinalの違い、anchor無し、0/1枚・途中・最後・後戻り、RTL Single、見開き/連結/Split/補助表紙。HUDに相手pageが出てもanchorだけ記録 |
 | 記録更新 | raw/2列の同時upsert、同idxでもtotal/ordinal/NULLが変わればdedupしない。読んで一覧へ戻るとmapが即時最新、OFFでも記録維持。内容/並びが変わっても読み直し前は保存値のまま |
 | map初回/再読込 | 初回worker全行read、NULL/不正値非表示、読込中のSet/Remove/Clear/RemoveScopeを古いsnapshotが上書きしない。再読込receiver差替え、起動回復、別viewer記録で共通map更新・他context不変 |
-| 他のDB変更 | Remoteで当該keyの値をNoneへ更新、非記録Remoteは不変。delete/rename/move/copy/内容identity復元のproduction DB結果とmapの一致。prefix境界、コピー先既存行優先、Clear後の再記録、DB再接続/reset。無関係なscopeを消さない |
+| 他のDB変更 | Remoteは検証済みの読み順のordinal/totalをwriterと共通mapに記録 (非root ZIPはArchiveLevel key)、非記録Remoteは不変。delete/rename/move/copy/内容identity復元のproduction DB結果とmapの一致。prefix境界、コピー先既存行優先、Clear後の再記録、DB再接続/reset。無関係なscopeを消さない |
 | writerとpath-key操作の順序 | Recordをworkerで決定的に未処理のまま保持してrename / purge retryを開始。開始predicateが待機し、Record commit後に操作が始まり、旧行が復活せず新行が最新となること。sleepの偶然やFIFO単体だけで検証しない。通常purgeは§7の許容競合とmap除去だけを確認 |
 | 対象セル/比率 | Folder/ZipFile/PdfFileだけ。変換書庫/Stack/個別page等は無し、旧NULL/行無し/total0はtrackも無し。1/N・途中・N/N、常に左→右、読み方向/シーク方向の変更でも保存値・塗り方向は不変 |
 | layout/snapshot | meterとbadge rect非交差 (右下filter件数を含む)、極小cellは既存badge保持/meter省略、cell_h/scroll/sort/hit-test不変。Light/Dark・最小幅/普通幅・DPI・選択/check・編集/tag/pin・形式/長名/評価/filter件数、cut opacity、動画長さ回帰。純fixtureとPreferences説明をsnapshot |
