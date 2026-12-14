@@ -1,6 +1,6 @@
 # 一覧で動画のサムネイルにマウスを乗せると、音声なしで再生する (§1.1079) 設計
 
-状態: 設計案 第 5.2 版 (2026-12-14、設計担当 ClaudeCode Opus 5.5)。第 5 版の独立レビュー (5・6 回目、どちらも REVISE、P1 なし) を反映 (§14)。利用者の判断 (12-14 朝、統括経由) で方式を替えた。
+状態: 設計案 第 5.3 版 (2026-12-14、設計担当 ClaudeCode Opus 5.5)。第 5 版の独立レビュー (5・6 回目 REVISE、7 回目 ACCEPT WITH CHANGES、どれも P1 なし) を反映 (§14)。利用者の判断 (12-14 朝、統括経由) で方式を替えた。
 第 1〜4 版 (マウスの位置でコマを選ぶ方式) の要約と計測は付録 A、そのレビューの記録は §15。第 4 版の全文は `0e4ec33cd`。
 利用者の判断待ちの点は §12。実装は v6.2 の公開の後、Codex GPT-6.1 Sol / high。
 正本の要望は [next-release-backlog.md §1.1079](next-release-backlog.md)。
@@ -174,7 +174,7 @@ struct ListVideoPreviewOwner {
     motion: Option<MotionMark>,       // 動画のセルの上での最後のマウスの動き (§4.1)
 }
 
-/// マウスが動いた事実を、ヒット判定が確定するまで (初回の `None`・描き直しのパスをまたいで) 持つ。
+/// マウスが動いた事実を、ヒット判定が確定するまで (`Response` がまだ無いパス・描き直しのパスをまたいで) 持つ。
 struct MotionMark { items_generation: u64, idx: usize, at: Instant }
 
 enum ListVideoPreview {
@@ -221,13 +221,17 @@ struct ShownFrame {
    ```
    - egui はパスの始めに前のパスの矩形でヒット判定を済ませている (`vendor/egui/src/context.rs:1791`) ので、`hovered()` は層・clip・
      同じ層の手前の widget (scrollbar など) を考慮した結果。
-   - `AwaitingHit` のときは ROOT の再描画を予約する (次のパスで `Response` を読む)。
+   - `AwaitingHit` のときは ROOT の再描画を予約する (次のパスで `Response` を読む)。`Response` 自体の `None` (未確定) と、受け付けない
+     `Blocked` は別のもの。
    - `accept_rect` はセルの `inner` と content の `ui.clip_rect()` の共通部分で、コマの有無・縦横比で変わらない。
    - **動きの印**: このパスの入力にポインターの移動があり (`i.pointer.delta() != 0` または `PointerMoved` のイベント)、ポインターの下の
      セル (幾何で求めたもの) が動画のセルなら、`Response` の有無に関わらず owner の `motion` を
      `MotionMark { items_generation, idx, at: now }` にする。egui は描き直しのパスへイベントを渡し直さない
      (`vendor/egui/src/data/input/raw_input.rs:144`) ので、印は owner に残して、`AwaitingHit` の次のパス・描き直しのパスへ引き継ぐ。
      印を消すのは §4.1.2 の取り消しだけ (`AwaitingHit` は取り消しではない)。
+   - **世代の扱い**: 印も target も `items_generation` を持つので、世代が変わると古い印は今の target と一致せず、使われない
+     (消すための別の処理は要らない)。1 パスの順序は、(1) ポインターの下のセルと今の世代を求める → (2) 動きがあれば印を今の世代・セルで
+     書き換える → (3) 入力を確定する → (4) service で遷移する。古い印を消してから新しい動きを書くので、新しい動きを消すことはない。
 2. **遷移と採用**: `service_list_video_preview(ctx, input)` を呼ぶ (§4.3・§4.4)。このパスで service を呼んだ印 (パスの番号) を残す。
 3. **描画**: `Active` の `target` と今の入力の `target` が同じで、`shown` があるセルだけ、コマを描く。
 
@@ -250,10 +254,11 @@ struct ShownFrame {
 §4.1.1 の 2 つ、上限 (§4.3)。キー操作で全画面へ入って戻った・フォーカスを失って戻った・最小化から戻ったときに、古い印で
 マウスを動かさずに始まることはない。
 
-`AwaitingHit(T)` は取り消しではない: session があり、その target が T と違えば drop する (印は残す)。T の `Dwelling` / `Active` は
+`AwaitingHit(T)` は取り消しではない: session があり、その target が T と違えば drop する。印は T と一致するものだけを残す
+(一致しない印は捨てる)。T の `Dwelling` / `Active` は
 `Response` があるはずなので起きないが、起きたら何もしない。
 
-### 4.2 入力を作らない条件 (どれか 1 つで `None`)
+### 4.2 受け付けない条件 (どれか 1 つで `Blocked`)
 
 第 4 版 §4.2 と同じ。
 
@@ -272,7 +277,7 @@ struct ShownFrame {
 | 今 | 入力 | 次 |
 | --- | --- | --- |
 | どれでも | `Blocked` | `cancel` (§4.1.2) |
-| どれでも | `AwaitingHit(T)` | T と違う session は drop して `Idle`、印は残す。再描画を予約 |
+| どれでも | `AwaitingHit(T)` | T と違う session は drop して `Idle`、T と一致する印だけ残す。再描画を予約 |
 | `Idle` | `Hovered(T)`、動きの印が T と一致 | `Dwelling { T }` |
 | `Idle` | `Hovered(T)`、印が無い・一致しない | `Idle` のまま |
 | `Dwelling { T }` | `Hovered`、同じ T、印の `at` から待ち時間未満 | そのまま。`印の at + 待ち時間` までの残りで `request_repaint_after` |
@@ -285,7 +290,7 @@ struct ShownFrame {
 - 待ちの起点は、そのセルでの**最後の動き** (印の `at`)。同じセルの中で動き続けている間は始まらず、止めてから 300 ms で始まる。
   `Active` の間の動きは何も変えない (再生をやり直さない)。
 - **開始にはマウスの動きを要る**。マウスを置いたまま、スクロール・一覧の読み直し・キー操作でセルがポインターの下へ来ただけでは
-  始まらない (印は、入力が `None` になったときと世代が変わったときに消える)。既定が ON なので、意図せずに再生が始まることを避ける。これで、第 4 版にあった「スクロールが止まった後に
+  始まらない (印は `cancel` で消え、古い世代の印は今の target と一致しない)。既定が ON なので、意図せずに再生が始まることを避ける。これで、第 4 版にあった「スクロールが止まった後に
   `Dwelling` を始めるための再描画の予約」が要らなくなる (状態が 1 つ減る)。
 - 待ち時間は 300 ms の定数 (設定にしない)。第 4 版の 200 ms より長くしたのは、一覧の上を横切るだけで動画を開かないため
   (1 コマではなく再生なので、開いた後の費用が続く)。
@@ -307,7 +312,7 @@ struct ShownFrame {
 ### 4.5 スクロールの意図
 
 第 4 版 §4.5 の条件 (そのフレームにホイール・タッチパッドの量を受けた、`last_prefetch_scroll_at` か `last_scroll_event_at` が
-300 ms 以内、タッチのスクロール・慣性・snap・ピンチ) のどれかで `None`。スクロールが止まった後の再描画の予約は**しない**
+300 ms 以内、タッチのスクロール・慣性・snap・ピンチ) のどれかで `Blocked`。スクロールが止まった後の再描画の予約は**しない**
 (§4.3 の「開始にはマウスの動き」で、止まった後はマウスを動かしたときに始まる)。
 
 ### 4.6 テクスチャの送り込みの予算
@@ -344,7 +349,7 @@ struct ShownFrame {
 
 | もの | 作る | 止める | 捨てる・返す |
 | --- | --- | --- | --- |
-| session (`ListVideoPreviewSession`) | owner の service (`Dwelling` → `Active`、枠を取れたとき) | owner (入力 `None`・別の target・上限・パスの終わりで service が呼ばれていない・`logic` の述語が偽) | owner が drop (UI thread、待たない) |
+| session (`ListVideoPreviewSession`) | owner の service (`Dwelling` → `Active`、枠を取れたとき) | owner (入力 `Blocked`・別の target・上限・パスの終わりで service が呼ばれていない・`logic` の述語が偽) | owner が drop (UI thread、待たない) |
 | player の thread | `GridPreviewPlayer::spawn` (枠を取ってから) | player の drop (`cancel` + `stop_tx` を落とす) | thread 自身: decoder・`Input` を手放し、枠を返し、ROOT を起こして終わる |
 | 最新のコマ (`Arc<PreviewFrame>`) | thread | — | 最後の参照 (thread か session) が落ちたとき |
 | egui のテクスチャ | owner (最初のコマの採用) | — | session の drop (`TextureHandle` の drop) |
@@ -526,7 +531,7 @@ struct ShownFrame {
 
 状態遷移テスト (`ListVideoPreview` の純ロジックを、player の代わりの差し替えで駆動する):
 
-- 入力 `None` で、どの状態からも `Idle` になり、session が drop される (停止の数を数える)。
+- 入力 `Blocked` で、どの状態からも `Idle` になり、session が drop される (停止の数を数える)。
 - マウスが動いていない入力では `Idle` から `Dwelling` にならない (スクロール・一覧の読み直しでポインターの下に来たセル、上限の後の同じセル)。
   動くと `Dwelling` になる。別の target へ動かずに替わったときは `Idle`。
 - 動きの印: 初回の `Response` が `None` のパスで動いて、次のパス (イベント無し) で `Dwelling` になる。描き直しのパスでも印が残る。
@@ -542,7 +547,7 @@ struct ShownFrame {
 - 別の target (別の idx・path・`items_generation`) へ移ると、前の session が drop され、前の player のコマが新しいセルに出ない。
 - `Failed` の session は開き直さない。外れて戻ると新しい session で開き直す。
 - テクスチャの差し替えは ROOT の 1 フレームに最大 1 回 (UI のパスを 2 回回しても同じ)。`poll_thumbnails` の 8 枚の数え方は変わらない。
-- 再描画の予約: セルの `Response` が初回で `None` のとき、差し替えを次のフレームへ送ったとき、次のフレームで進む。
+- 再描画の予約: `AwaitingHit` のとき、差し替えを次のフレームへ送ったとき、次のフレームで進む。
 - `read_response` の `hovered()` が偽 (ポップアップ・scrollbar の下) のとき入力にならない。
 - 入力を作らない条件 (§4.2・§4.5) を handler-level で: スクロールの各種、ボタン押下、外からのドラッグ (印の更新と再描画の要求を含む)、
   タッチ由来、モーダル、ポップアップ、フォーカス無し、最小化、詳細表示、設定 OFF。
@@ -598,6 +603,14 @@ native presenter を使わない判断 (§2.1) には異論なし。
 | P2 非描画・logic の取り消しで印が残り、戻ったときに動かさずに始まる | §4.1.2: 取り消しを `cancel` 1 つにし、session と印を一緒に捨てる (`last_upload_frame` は残す)。テスト |
 | P2 「予定が 1 秒以上先」で正常な可変 frame rate の長い間隔を飛ばす。EOF の 1 秒の上限も | §3.3: 未来の予定では置き直さない。EOF の表示の長さは直前のコマとの差、上限なし。テスト |
 | P3 起こし手は追加の再描画を予約しないだけで、公開と描画の 1 対 1 は保証しない | §3.1・§6.2・§13 の言い方を直した |
+
+### 7 回目 (2026-12-14、Sol / xhigh、基準 `4ee37c2af`、判定 ACCEPT WITH CHANGES、P1/P2 なし)
+
+前回の 4 件はどれも閉じた。時刻の規則 (予定と前の公開 + 1/30 秒の遅い方、遅れたときだけ置き直す) と EOF の待ちの後で値を消す順序は両立する。
+
+| 指摘 | 対応 |
+| --- | --- |
+| P3 古い `None` の表記が残る。世代が変わったときの印の扱いと 1 パスの順序 | 受け付けないは `Blocked` に揃え、`Response` の `None` と分けた。§4.1 に世代の扱いと順序、`AwaitingHit(T)` は T と一致する印だけ残す |
 
 
 ## 15. 独立レビューの記録 (第 1〜4 版、旧方式)
