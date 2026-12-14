@@ -58,7 +58,7 @@
 
 ### 1.1098 動画のホイールにシークを追加し、修飾なし・Ctrl・Shift で移動する秒数を使い分ける — 5ch 新スレ >>161・169 (2026-12-15 記録)
 
-- 状態: **v6.3 (間に合えば) に入れる (利用者 2026-12-15)。修飾キーは案 B に決定 (利用者「案 B (なし+Alt)」)**: ホイールの動作で「シーク」を選んだときだけ、修飾なし = シーク (秒数 1)、Alt = シーク (秒数 2)。Shift の前後ファイル移動と Ctrl のズーム (タイル表示中は列数) は今のまま。今の Alt は Shift と同じファイル移動なので、Shift で同じ操作が残る (統括のコード読み: `render_core.rs` の `immediate_native_wheel_command`)。秒数の既定値は設計で案を出して利用者が確認する。
+- 状態: **v6.3 (間に合えば) に入れる (利用者 2026-12-15)。修飾キーは案 B に決定 (利用者「案 B (なし+Alt)」)**: ホイールの動作で「シーク」を選んだときだけ、修飾なし = シーク (秒数 1)、Alt = シーク (秒数 2)。Shift の前後ファイル移動と Ctrl のズーム (タイル表示中は列数) は今のまま。今の Alt は Shift と同じファイル移動なので、Shift で同じ操作が残る (統括のコード読み: `render_core.rs` の `immediate_native_wheel_command`)。秒数の既定値は修飾なし 5 秒・Alt 30 秒 (利用者決定 2026-12-15「案 A (5秒・30秒)」)。
 - 以前の状態: **仕様・実装方法を検討、未着手、収録版・時期未定**。利用者が [>>170](https://egg.5ch.io/test/read.cgi/software/1796204217/170) で、シークを選んだ場合に通常・Ctrl 併用・Shift 併用で秒数を使い分ける方向を検討すると返信済み。3 通りの具体的な秒数や既定値を決定したものではない。
 - 要望: [>>161](https://egg.5ch.io/test/read.cgi/software/1796204217/161) は動画上のホイールをシークに割り当てたいというもの。[>>169](https://egg.5ch.io/test/read.cgi/software/1796204217/169) で、通常は 1 目盛り 3〜5 秒程度、修飾キーの併用などで異なる秒数も設定したいと回答があった。希望する移動量は回答済みなので同じ質問を繰り返さない。
 - 現状 (5ch 担当のコード読み、実アプリでは未確認): `src/ring_shortcut.rs::VideoNormalWheelActionId` は前後ファイル移動 / 音量調整の 2 択。相対シークと小・中・大の秒数設定 (`Settings::video_seek_seconds`) は既存。動画の native 側は `src/video/native_presenter/render_core.rs::immediate_native_wheel_command` が修飾なしだけを `NormalWheel` にし、Shift / Alt は前後ファイル移動へ回す。egui 側は `src/ui_fullscreen.rs::apply_fs_wheel_frame_proposal` 以下の処理があり、Ctrl+ホイールはズームへ回る経路もある。選択肢の追加だけでは修飾別のシークにならない。
