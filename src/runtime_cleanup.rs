@@ -47,8 +47,9 @@ fn pin_version_at(exe: &Path, running_version: &str) -> io::Result<Option<fs::Fi
     }) else {
         return Ok(None);
     };
-    // Lease identity follows the executable's real directory. Redirected APPDATA
-    // remains runnable; cleanup's stricter ancestor refusal only skips deletion.
+    // Lease identity follows the executable's real directory, matching cleanup
+    // through redirected data directories. Cleanup still refuses runtime itself
+    // or any deletion target that is a reparse point.
     runtime_locks::shared(&fs::canonicalize(version)?).map(Some)
 }
 
@@ -130,8 +131,8 @@ fn cleanup_with_processes(
     }
     let result = (|| -> io::Result<()> {
         let current = semver::Version::parse(version).map_err(io::Error::other)?;
-        // Check ancestors too: canonicalization must not first traverse a junction.
-        checked_ancestors(data_dir)?;
+        // Resolve user-managed links through the data directory; the owned
+        // runtime boundary and every deletion target must remain direct children.
         let data_dir = fs::canonicalize(data_dir)?;
         let runtime = checked_child(&data_dir, &data_dir.join("runtime"))?;
         // One snapshot per startup, never per candidate. Failure/truncation keeps
@@ -139,7 +140,7 @@ fn cleanup_with_processes(
         // by the native provider. Canonicalize image identities once, off the UI.
         let processes: Vec<_> = processes()?
             .into_iter()
-            .map(|(pid, image)| (pid, fs::canonicalize(&image).unwrap_or(image)))
+            .map(|(pid, image)| (pid, resolve_process_image(&image)))
             .collect();
         for entry in fs::read_dir(&runtime)? {
             let entry = match entry {
@@ -179,6 +180,16 @@ fn cleanup_with_processes(
     }
 }
 
+/// Resolve aliases even if the image or some trailing directories disappeared.
+fn resolve_process_image(image: &Path) -> PathBuf {
+    for ancestor in image.ancestors() {
+        if let Ok(resolved) = fs::canonicalize(ancestor) {
+            return resolved.join(image.strip_prefix(ancestor).unwrap());
+        }
+    }
+    image.to_path_buf()
+}
+
 fn cleanup_effetune(
     runtime: &Path,
     version: &str,
@@ -204,7 +215,6 @@ fn cleanup_effetune(
     let container = checked_child(&current, &current.join("effetune"))?;
     // Only the controller's recognized, pinned generation belongs to this sweep.
     // A development loose bundle (or a different data-dir's bundle) is not evidence.
-    checked_ancestors(bundle)?;
     let bundle = fs::canonicalize(bundle)?;
     let active = bundle
         .parent()
@@ -220,6 +230,9 @@ fn cleanup_effetune(
             "unrecognized pinned EffeTune layout; keeping generations",
         ));
     }
+
+    checked_child(&container, active)?;
+    checked_child(active, &bundle)?;
 
     let publisher = runtime_locks::exclusive(&current, runtime_locks::PUBLISHER)?;
     let legacy_publisher = runtime_locks::exclusive_legacy_publisher(&current, false)?;
@@ -270,16 +283,6 @@ fn checked_metadata(path: &Path) -> io::Result<fs::Metadata> {
         ));
     }
     Ok(metadata)
-}
-
-fn checked_ancestors(path: &Path) -> io::Result<()> {
-    let absolute = std::path::absolute(path)?;
-    let mut ancestors: Vec<_> = absolute.ancestors().collect();
-    ancestors.reverse();
-    for ancestor in ancestors {
-        bundle_location::checked_directory(ancestor)?;
-    }
-    Ok(())
 }
 
 /// Canonical direct-child check, used before enumeration and every deletion.
@@ -391,6 +394,30 @@ fn log_failure(path: &Path, error: &io::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_image_resolution_uses_existing_image_and_nearest_existing_ancestor() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("existing");
+        fs::create_dir(&directory).unwrap();
+        let image = directory.join("host.exe");
+        fs::write(&image, b"image").unwrap();
+        assert_eq!(
+            resolve_process_image(&image),
+            fs::canonicalize(&image).unwrap()
+        );
+        fs::remove_file(&image).unwrap();
+        assert_eq!(
+            resolve_process_image(&image),
+            fs::canonicalize(&directory).unwrap().join("host.exe")
+        );
+        assert_eq!(
+            resolve_process_image(&directory.join("missing/nested/host.exe")),
+            fs::canonicalize(&directory)
+                .unwrap()
+                .join("missing/nested/host.exe")
+        );
+    }
 
     const VERSION: &str = "4.3.0";
     const ACTIVE: &str = "aaaaaaaaaaaa-Abc123";
@@ -883,13 +910,301 @@ mod tests {
         }
 
         #[cfg(windows)]
+        mod redirected {
+            use super::*;
+            use crate::addon::TestJunction;
+
+            struct Fixture {
+                // Unlink before TempDir recursively removes the real directory.
+                _junction: TestJunction,
+                data: PathBuf,
+                alias: PathBuf,
+                link: PathBuf,
+                sentinel: PathBuf,
+                _temp: tempfile::TempDir,
+            }
+
+            impl Fixture {
+                fn new(data_is_link: bool) -> Self {
+                    let (temp, runtime, _) = fixture();
+                    let real = temp.path().join("real");
+                    let data = if data_is_link {
+                        real.clone()
+                    } else {
+                        real.join("data")
+                    };
+                    fs::create_dir_all(&data).unwrap();
+                    fs::rename(runtime, data.join("runtime")).unwrap();
+                    let sentinel = real.join("keep");
+                    fs::write(&sentinel, b"keep").unwrap();
+                    let link = temp.path().join("link");
+                    let junction = TestJunction::new(&link, &real);
+                    let alias = if data_is_link {
+                        link.clone()
+                    } else {
+                        link.join("data")
+                    };
+                    Self {
+                        _junction: junction,
+                        data,
+                        alias,
+                        link,
+                        sentinel,
+                        _temp: temp,
+                    }
+                }
+
+                fn runtime(&self) -> PathBuf {
+                    self.data.join("runtime")
+                }
+
+                fn container(&self) -> PathBuf {
+                    self.runtime().join(VERSION).join("effetune")
+                }
+
+                fn bundle(&self) -> PathBuf {
+                    self.alias
+                        .join("runtime")
+                        .join(VERSION)
+                        .join("effetune")
+                        .join(ACTIVE)
+                        .join(crate::miv_sound_config::BUNDLE_NAME)
+                }
+
+                fn assert_sentinel(&self) {
+                    assert_eq!(fs::read(&self.sentinel).unwrap(), b"keep");
+                    assert!(fs::symlink_metadata(&self.link).is_ok());
+                }
+            }
+
+            fn check_collection(data_is_link: bool) {
+                let fixture = Fixture::new(data_is_link);
+                let runtime = fixture.runtime();
+                for name in ["2.0.0", "3.0.0", ".locks", "notes", "v3.0.0"] {
+                    tree(&runtime.join(name));
+                }
+                cleanup(&fixture.alias, VERSION, Some(&fixture.bundle()));
+                for name in ["2.0.0", "3.0.0"] {
+                    assert!(!runtime.join(name).exists(), "{name}");
+                }
+                for name in [VERSION, ".locks", "notes", "v3.0.0"] {
+                    assert!(runtime.join(name).join("nested/asset").exists(), "{name}");
+                }
+                for generation in [ACTIVE, POINTER] {
+                    assert!(fixture.container().join(generation).exists());
+                }
+                assert!(fixture.container().join("current").is_file());
+                assert!(!fixture.container().join(OLD).exists());
+                fixture.assert_sentinel();
+            }
+
+            #[test]
+            fn ancestor_junction_collects_only_unused_runtime_trees() {
+                check_collection(false);
+            }
+
+            #[test]
+            fn data_directory_junction_collects_only_unused_runtime_trees() {
+                check_collection(true);
+            }
+
+            #[test]
+            fn ancestor_junction_still_refuses_a_redirected_runtime() {
+                let fixture = Fixture::new(false);
+                let outside = fixture._temp.path().join("outside");
+                fs::rename(fixture.runtime(), &outside).unwrap();
+                tree(&outside.join("3.0.0"));
+                let _junction = TestJunction::new(&fixture.runtime(), &outside);
+                cleanup(&fixture.alias, VERSION, Some(&fixture.bundle()));
+                assert!(outside.join("3.0.0/nested/asset").exists());
+                assert!(outside.join(VERSION).join("effetune").join(OLD).exists());
+                fixture.assert_sentinel();
+            }
+
+            #[test]
+            fn ancestor_junction_refuses_direct_and_nested_candidate_junctions() {
+                let fixture = Fixture::new(false);
+                let outside = fixture._temp.path().join("outside");
+                tree(&outside);
+                let runtime = fixture.runtime();
+                let container = fixture.container();
+                let direct_generation = "dddddddddddd-Jkl012";
+                let nested_generation = "eeeeeeeeeeee-Mno345";
+                let idle_generation = "ffffffffffff-Pqr678";
+                for path in [
+                    runtime.join("3.0.0"),
+                    runtime.join("3.1.0"),
+                    runtime.join("1.0.0"),
+                    container.join(nested_generation),
+                    container.join(idle_generation),
+                ] {
+                    tree(&path);
+                }
+                let links = [
+                    runtime.join("2.0.0"),
+                    runtime.join("3.0.0/link"),
+                    runtime.join("3.1.0/nested/link"),
+                    container.join(direct_generation),
+                    container.join(OLD).join("link"),
+                    container.join(nested_generation).join("nested/link"),
+                ];
+                let _junctions: Vec<_> = links
+                    .iter()
+                    .map(|link| TestJunction::new(link, &outside))
+                    .collect();
+                cleanup(&fixture.alias, VERSION, Some(&fixture.bundle()));
+                for link in &links {
+                    assert!(fs::symlink_metadata(link).is_ok());
+                }
+                for version in ["2.0.0", "3.0.0", "3.1.0"] {
+                    assert!(runtime.join(version).exists());
+                }
+                for generation in [direct_generation, OLD, nested_generation] {
+                    assert!(container.join(generation).exists());
+                }
+                assert!(!runtime.join("1.0.0").exists());
+                assert!(!container.join(idle_generation).exists());
+                assert_eq!(fs::read(outside.join("nested/asset")).unwrap(), b"asset");
+                fixture.assert_sentinel();
+            }
+
+            #[test]
+            fn ancestor_junction_keeps_generations_when_pinned_generation_is_redirected() {
+                let fixture = Fixture::new(false);
+                let active = fixture.container().join(ACTIVE);
+                let outside = fixture._temp.path().join("outside");
+                fs::create_dir(&outside).unwrap();
+                let destination = outside.join(ACTIVE);
+                fs::rename(&active, &destination).unwrap();
+                let _junction = TestJunction::new(&active, &destination);
+                tree(&fixture.runtime().join("3.0.0"));
+                cleanup(&fixture.alias, VERSION, Some(&fixture.bundle()));
+                assert!(fixture.container().join(OLD).exists());
+                assert!(fixture.container().join(POINTER).exists());
+                assert!(!fixture.runtime().join("3.0.0").exists());
+                assert_eq!(
+                    fs::read(
+                        destination
+                            .join(crate::miv_sound_config::BUNDLE_NAME)
+                            .join("nested/asset")
+                    )
+                    .unwrap(),
+                    b"asset"
+                );
+                fixture.assert_sentinel();
+            }
+
+            #[test]
+            fn ancestor_junction_keeps_generations_when_pinned_bundle_is_redirected() {
+                let fixture = Fixture::new(false);
+                let bundle = fixture.bundle();
+                let outside = fixture._temp.path().join("outside");
+                fs::create_dir(&outside).unwrap();
+                let destination = outside.join(crate::miv_sound_config::BUNDLE_NAME);
+                fs::rename(&bundle, &destination).unwrap();
+                let _junction = TestJunction::new(&bundle, &destination);
+                cleanup(&fixture.alias, VERSION, Some(&bundle));
+                for generation in [ACTIVE, POINTER, OLD] {
+                    assert!(fixture.container().join(generation).exists());
+                }
+                assert_eq!(
+                    fs::read(destination.join("nested/asset")).unwrap(),
+                    b"asset"
+                );
+                fixture.assert_sentinel();
+            }
+
+            #[test]
+            fn version_leases_match_link_and_real_spellings_until_drop() {
+                for lease_via_link in [false, true] {
+                    let fixture = Fixture::new(false);
+                    let old = fixture.runtime().join("3.0.0");
+                    tree(&old);
+                    let (lease_data, cleanup_data) = if lease_via_link {
+                        (&fixture.alias, &fixture.data)
+                    } else {
+                        (&fixture.data, &fixture.alias)
+                    };
+                    let exe = lease_data.join("runtime/3.0.0/mimageviewer-core.exe");
+                    let lease = pin_version_at(&exe, "3.0.0").unwrap().unwrap();
+                    cleanup(cleanup_data, VERSION, None);
+                    assert_eq!(fs::read(old.join("nested/asset")).unwrap(), b"asset");
+                    fixture.assert_sentinel();
+                    drop(lease);
+                    cleanup(cleanup_data, VERSION, None);
+                    assert!(!old.exists());
+                    fixture.assert_sentinel();
+                }
+            }
+
+            #[test]
+            fn generation_leases_match_link_and_real_spellings_until_drop() {
+                for lease_via_link in [false, true] {
+                    let fixture = Fixture::new(false);
+                    let generation = fixture.container().join(OLD);
+                    let (lease_data, cleanup_data) = if lease_via_link {
+                        (&fixture.alias, &fixture.data)
+                    } else {
+                        (&fixture.data, &fixture.alias)
+                    };
+                    let lease = runtime_locks::shared(
+                        &lease_data
+                            .join("runtime")
+                            .join(VERSION)
+                            .join("effetune")
+                            .join(OLD),
+                    )
+                    .unwrap();
+                    cleanup(cleanup_data, VERSION, Some(&fixture.bundle()));
+                    assert!(generation.exists());
+                    fixture.assert_sentinel();
+                    drop(lease);
+                    cleanup(cleanup_data, VERSION, Some(&fixture.bundle()));
+                    assert!(!generation.exists());
+                    fixture.assert_sentinel();
+                }
+            }
+
+            #[test]
+            fn linked_process_images_keep_legacy_version_with_existing_or_missing_image() {
+                for image_exists in [false, true] {
+                    let fixture = Fixture::new(false);
+                    let old = fixture.runtime().join("3.0.0");
+                    tree(&old);
+                    let image = fixture.alias.join("runtime/3.0.0/mimageviewer-core.exe");
+                    if image_exists {
+                        fs::write(&image, b"image").unwrap();
+                    }
+                    assert_eq!(
+                        resolve_process_image(&image),
+                        fs::canonicalize(&old)
+                            .unwrap()
+                            .join("mimageviewer-core.exe")
+                    );
+                    assert!(!old.join(runtime_locks::IN_USE).exists());
+                    assert!(!fixture.runtime().join(runtime_locks::LOCKS).exists());
+                    cleanup_with_processes(&fixture.data, VERSION, Some(&fixture.bundle()), || {
+                        Ok(vec![(101, image)])
+                    });
+                    assert_eq!(fs::read(old.join("nested/asset")).unwrap(), b"asset");
+                    fixture.assert_sentinel();
+                    cleanup_with_processes(&fixture.data, VERSION, Some(&fixture.bundle()), || {
+                        Ok(vec![])
+                    });
+                    assert!(!old.exists());
+                    fixture.assert_sentinel();
+                }
+            }
+        }
+
+        #[cfg(windows)]
         fn junction(link: &Path, destination: &Path) {
             use std::os::windows::process::CommandExt;
             // TempDir paths only; creates a link, never performs shell deletion.
             let output = std::process::Command::new("cmd.exe")
                 .args(["/d", "/c", "mklink", "/J"])
-                .arg(link)
-                .arg(destination)
+                .arg(link.as_os_str().to_string_lossy().replace('/', "\\"))
+                .arg(destination.as_os_str().to_string_lossy().replace('/', "\\"))
                 .creation_flags(0x08000000)
                 .output()
                 .unwrap();

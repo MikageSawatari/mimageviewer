@@ -1366,6 +1366,23 @@ pub(crate) fn scan_pack_for_startup(
     Ok(Some((index, pack)))
 }
 
+/// Finish reserved removal without recursing into unknown files in the root.
+pub(crate) fn remove_empty_root(kind: AddonKind, root: &Path) {
+    let label = kind.label();
+    let result =
+        reject_links_for_kind(kind, root, root).and_then(|()| match fs::remove_dir(root) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        });
+    if let Err(error) = result {
+        crate::logger::log(format!(
+            "[{label} addon] Keeping root {} after removal: {error}",
+            root.display()
+        ));
+    }
+}
+
 pub(crate) fn remove_tree(kind: AddonKind, root: &Path, path: &Path) -> Result<(), String> {
     let label = kind.label();
     reject_links_for_kind(kind, root, path)?;

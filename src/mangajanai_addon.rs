@@ -397,6 +397,7 @@ fn startup(root: &Path) -> Result<InstallationState, crate::addon::StartupError>
             .map_err(crate::addon::StartupError::Removal)?;
     }
     remove_file(root, &pending).map_err(crate::addon::StartupError::Removal)?;
+    crate::addon::remove_empty_root(AddonKind::MangaJaNai, root);
     Ok(InstallationState::Missing)
 }
 
