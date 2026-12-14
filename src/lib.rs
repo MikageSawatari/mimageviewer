@@ -300,7 +300,9 @@ mod final_composite;
 pub(crate) mod flipbook;
 pub mod folder_cell_background;
 pub mod image_combine;
+pub(crate) mod loop_anim;
 mod ui_flipbook;
+mod ui_loop_anim;
 #[doc(hidden)]
 pub use ui_flipbook::{
     draw_flipbook_ai_snapshot_fixture, draw_flipbook_export_snapshot_fixture,

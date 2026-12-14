@@ -1,5 +1,15 @@
 # アーキテクチャ概観
 
+## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
+
+`loop_anim` が検査済みJSONの境界、時間、素材の準備、派生の完全snapshotとGPU描画を持つ。
+`ui_loop_anim` の一つのセッションはROOT上のモーダルで、読み込み・アップロード・編集をphaseで分ける。
+補正レイヤーとは `local-adjust-core::MaskSpec` と評価関数だけを共有し、補正文書やDBは変更しない。
+静止画・ZIP内画像はcanonical decoder、PDFは既存の素材デコードで元画像を読む。
+描画用と書き出し用は同じWGSLを使い、GPU資源の会計は `VramSubsystem::LoopAnimation` に置く。
+段Aは保存済み編集の反映・DB・書き出しUIを持たない。実装状況と検証の引継ぎは
+[段 A の記録](sns-animation-tool-stage-a-implementation.md) を参照。
+
 ## 持ち込みアップスケールの登録表 (§1.1073 段3、実装済み・検証待ち)
 
 `ai::user_upscale_registry` が持ち込み ONNX の登録情報と管理ファイルの寿命を担う。

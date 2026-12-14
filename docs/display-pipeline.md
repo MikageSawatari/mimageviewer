@@ -1,5 +1,12 @@
 # 表示パイプライン (サムネイル / フルスクリーン)
 
+## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
+
+専用のモーダルとWGSLで描き、通常viewerの表示変換・補正結果cacheには接続しない。
+段Aの元画像はcanonical decoderとPDF素材デコードでworker上に準備する。
+画面とoffscreenは同じWGSLを使い、符号化sRGBのpremultiplied値から下地を合成する。
+通常viewerと別窓のviewport・述語は変更しない。[段 A の記録](sns-animation-tool-stage-a-implementation.md) を参照。
+
 ## 表示だけの色覚シミュレーション (§1.931)
 
 App 共通の ON/OFF と Settings の型・程度から `cvd_sim` が 2 行列と法線を生成する。

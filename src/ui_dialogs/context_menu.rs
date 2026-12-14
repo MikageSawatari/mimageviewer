@@ -1775,6 +1775,7 @@ impl crate::app::App {
             can_use_folder_commands: target.folder_command_target.is_some(),
             combine_target_count,
             flipbook_target_count,
+            loop_anim_disabled_reason: self.loop_anim_disabled_reason(target.item_index, target.is_folder_context),
             flipbook_disabled_reason: if target.surface == ContextMenuSurface::Grid {
                 self.flipbook_disabled_reason_for_count(flipbook_target_count)
             } else { None },
@@ -2234,6 +2235,13 @@ impl crate::app::App {
                         target.item_index,
                         target.is_folder_context,
                     );
+                }
+                None
+            }
+            MenuCommand::LoopAnimation => {
+                if target.surface == ContextMenuSurface::Grid {
+                    self.context_menu_idx = None;
+                    self.open_loop_anim(ctx, target.item_index, target.is_folder_context);
                 }
                 None
             }

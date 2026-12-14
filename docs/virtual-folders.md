@@ -1,5 +1,12 @@
 ﻿# 仮想フォルダ (ZIP / RAR / PDF / EPUB) 処理
 
+## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
+
+ループアニメーション (§1.1094 段A、実装差分・検証待ち) も一覧のZIP内画像とPDFページを1枚の元画像として読み込む。
+ZIPはcanonicalのArchiveEntryを使い、通常画像と同じアニメーション判定・EXIF・RAW規則を通す。
+PDFは既存素材デコードのHighNormalを使う。UIはパスワードの暗号文snapshotだけを取りworkerで復号する。
+書庫やPDFの内容、既存編集DBは変更しない。[段 A の記録](sns-animation-tool-stage-a-implementation.md) を参照。
+
 ## パラパラ再生 (§1.995)
 
 一覧で開いた ZIP の中の画像・PDF のページも、普通の画像と同じ選択対象にする。

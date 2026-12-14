@@ -1,5 +1,15 @@
 # 非同期・並列アーキテクチャ
 
+## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
+
+素材の読み込み・アニメーション判定・縮小・hash・PDFパスワードの復号は `loop-anim-source` workerで行う。
+派生処理は実行中1件＋待ち最新1件。要求はrevisionとdocのArcで、完全snapshotを返す。
+古い結果もworker内の再利用には使うが、UIへ採用しない。UIは単位ごとのresident/targetのArcを比較し、
+実際のupload後にresidentを更新する。maskとhalf floatのupload bytesもworkerで作る。
+取消・Remote取得・終了で受信口を捨て、UIではjoinしない。段AのworkerはGPUやAI leaseを持たない。
+保存writer・書き出しjob・後片付けの持ち主は後続段。専用upload枠と検証の引継ぎは
+[段 A の記録](sns-animation-tool-stage-a-implementation.md) を参照。
+
 ## AI 着色サービス (§1.1020)
 
 App 共通の `SanaColorizeService` は `Mutex + Condvar` の投入順の 1 列と常駐 `ai-colorize-worker` 1 本を持つ。

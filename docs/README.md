@@ -172,6 +172,7 @@
 | ドキュメント | 内容 |
 | --- | --- |
 | [spec.md](spec.md) | アプリ全体の仕様書 (設定項目・機能一覧) |
+| [sns-animation-tool-plan.md](sns-animation-tool-plan.md) / [段 A の実装記録](sns-animation-tool-stage-a-implementation.md) | §1.1094 静止画のループアニメーション。構成・派生worker・共通WGSL・確認用画面の実装差分あり。専用upload枠と種類別のぷるぷるを統括が決定済み。初回122件中9失敗への修正と再検査の引継ぎ |
 | [music-video-export-plan.md](music-video-export-plan.md) | **実装中**。音楽ビデオの共有シーンモデル、CPU ラスタライザ、MP4 書き出し、共有編集 UI、プロジェクト JSON と音付きプレビューの正本 |
 | [music-video-handoff-20260907.md](music-video-handoff-20260907.md) | **2026-09-07 引き継ぎ監査**。コードと過去報告の照合、保存・Undo の未解決事項、検証範囲、P4 前の設計課題、Astra / Sol への担当移行 |
 | [brief-musicvideo-edit-integrity.md](brief-musicvideo-edit-integrity.md) | **実装・独立レビュー完了、実機未確認**。保存要求・素材と Undo・歌詞の行編集・選択状態の所有境界、受入条件、設計判断と検証記録 |

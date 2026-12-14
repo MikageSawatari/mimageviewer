@@ -18445,6 +18445,7 @@ pub struct App {
     /// Grid image-combine state stays off the App stack, including menu snapshots.
     pub(crate) image_combine: Box<crate::ui_dialogs::image_combine::ImageCombineState>,
     pub(crate) flipbook: Option<crate::ui_flipbook::FlipbookSession>,
+    pub(crate) loop_anim: Option<crate::ui_loop_anim::LoopAnimSession>,
     /// Ctrl+E / 編集済み画像エクスポートの worker 完了待ち。単ページと一括の両方が使う。
     pub(crate) export_pending: Option<crate::export_dialog::ExportPending>,
     /// OS-global clipboard output; intentionally stays outside viewer context bundles.
@@ -22586,6 +22587,7 @@ impl App {
             export_batch_dialog: None,
             image_combine: Default::default(),
             flipbook: None,
+            loop_anim: None,
             export_pending: None,
             edited_clipboard_copy: None,
             folder_refresh_pending: None,
@@ -25761,6 +25763,7 @@ impl App {
             self.export_batch_dialog.is_some() => "export_batch_dialog",
             self.combine_dialog_modal() => "image_combine",
             self.flipbook.is_some() => "flipbook",
+            self.loop_anim.is_some() => "loop_anim",
             self.export_pending.is_some() => "export_pending",
             self.mask_detect_dialog_visible() => "mask_detect",
             self.local_adjust_add_layer_dialog_open => "local_adjust_add_layer",
@@ -47787,6 +47790,7 @@ impl App {
         }
         self.combine_dialog_modal()
             || self.flipbook.is_some()
+            || self.loop_anim.is_some()
             || self.book_structural_op.is_some()
             || self.depth_export_dialog_open()
             || self.depth_independent_addon_modal_owner().is_some()
@@ -111736,6 +111740,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.ref_board_service.retire();
         self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
+        self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();

@@ -1003,6 +1003,7 @@ impl App {
         self.show_tray_enabled_notice_dialog(ctx);
         self.draw_image_combine_dialog(ctx);
         self.draw_flipbook(ctx);
+        self.draw_loop_anim(ctx);
         if self.main_window_should_draw_export_dialogs() {
             self.draw_export_dialog(ctx);
             self.draw_export_batch_dialog(ctx);

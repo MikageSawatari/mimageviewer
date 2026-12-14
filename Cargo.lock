@@ -4094,6 +4094,7 @@ version = "6.2.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
+ "bytemuck",
  "comic-core",
  "cpal",
  "crossbeam-channel",

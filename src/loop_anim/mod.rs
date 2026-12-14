@@ -1,0 +1,6 @@
+//! A single-image animation document, worker-derived data and shared GPU renderer.
+pub(crate) mod derive;
+pub(crate) mod model;
+pub(crate) mod render;
+pub(crate) mod source;
+pub(crate) mod timing;

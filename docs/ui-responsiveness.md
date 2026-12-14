@@ -1,5 +1,14 @@
 # UI スレッドの応答性 (Ctrl+↑↓ 連打が引っかからないために)
 
+## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
+
+入口の選択走査は2件目で打ち切り、スタックを展開しない。素材のI/O・復号・デコード・縮小・hashと
+マスク評価・場の生成をworkerへ置く。UIは非待機poll、操作、GPU uploadとpaint callbackだけを行う。
+sourceと派生textureは出力frame番号で一つのupload枠を共有し、再passでも複数枚を載せない。
+viewer indexに依存する既存fs_upload_backlogとは共有しない (2026-12-15統括決定)。描画には画像サイズのCPUループを持ち込まない。
+`loop_anim/open`・`derive`・`upload`・`frame`で所要時間を記録する。Rust/GPU実行・実機計測は未実施。
+[段 A の記録](sns-animation-tool-stage-a-implementation.md) に検証filterと残る判断を記載する。
+
 ## 持ち込みアップスケールの登録 (§1.1073 段3、実装済み・検証待ち)
 
 環境設定の「アップスケールのモデル」が唯一のファイル受付で、既存と同じ OS ファイル選択の後は

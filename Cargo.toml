@@ -409,6 +409,7 @@ windows-numerics = "0.2"
 winreg = "0.52"
 
 [dependencies]
+bytemuck = "1"
 mimageviewer-capture-file = { path = "crates/capture-file" }
 mimageviewer-browser-host = { path = "crates/browser-host" }
 mimageviewer-browser-view-ipc = { path = "crates/browser-view-ipc" }
