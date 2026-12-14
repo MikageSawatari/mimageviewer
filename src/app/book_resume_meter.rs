@@ -299,8 +299,10 @@ impl App {
         });
         if recorded {
             self.book_resume_meters.record_key(&record.0, value);
+            // Deduplication represents writer admission, including for Remote.
+            // A rejected record must not make the next identical call succeed.
+            self.last_book_resume = Some(record);
         }
-        self.last_book_resume = Some(record);
         recorded
     }
 

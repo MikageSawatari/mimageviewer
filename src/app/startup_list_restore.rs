@@ -156,6 +156,32 @@ enum MainListRestoreEvent {
 }
 
 impl App {
+    /// Replace only the return refresh's cursor; preserve its scope and search state.
+    pub(crate) fn captured_book_resume_refresh_intent(
+        &self,
+        key: &crate::book_resume_key::BookResumeKey,
+        position: &crate::book_resume_db::ReadingPosition,
+    ) -> Option<StartupListIntent> {
+        if !matches!(
+            self.restorable_current_main_list(),
+            Some(StartupListTarget::PhysicalList { .. })
+        ) {
+            return None;
+        }
+        let ResolvedBookResume::Page(index) = self.resolve_captured_book_resume(key, position)
+        else {
+            return None;
+        };
+        let mut intent = self.current_list_refresh_intent();
+        if let StartupListIntent::RefreshList { cursor, .. } = &mut intent {
+            *cursor = Some(ListCursorHint {
+                name: self.items.get(index)?.name().into_owned(),
+                rows_above: None,
+            });
+        }
+        Some(intent)
+    }
+
     pub(super) fn capture_refresh_search(
         &self,
         mut intent: StartupListIntent,

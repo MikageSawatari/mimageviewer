@@ -1144,6 +1144,7 @@ pub(crate) struct ValidatedRemoteResume {
     pub(super) key: crate::book_resume_key::BookResumeKey,
     pub(super) identity: crate::book_resume_db::PageIdentity,
     pub(super) raw_index: usize,
+    pub(super) meter: Option<crate::book_resume_db::ReadingMeterValue>,
 }
 
 #[derive(Clone, Debug)]

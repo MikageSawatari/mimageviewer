@@ -73,7 +73,7 @@ import {
   seekRangeAbsoluteValue,
   seekRangePointerGestureDecision,
   appUpdateNotice,
-  resolveGridReturnViewport,
+  resolveGridInitialViewport,
   sessionOwnerBadge,
   sessionOwnerBadgeTransition,
   snappedGridOffset,
@@ -215,7 +215,7 @@ export const ViewerPositionApplyFailureReason = Object.freeze({
   OPEN: "open_position_failed",
 });
 const SESSION_PING_INTERVAL_MS = 30_000;
-const READING_PROGRESS_INTERVAL_MS = 30_000;
+export const READING_PROGRESS_INTERVAL_MS = 5_000;
 const AI_FOREGROUND_POLL_MS = 500;
 const ARCHIVE_FOREGROUND_POLL_MS = 500;
 const AI_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 5000]);
@@ -1910,6 +1910,7 @@ export function applyRemoteSessionId(
   // Identity is the admission boundary. Publish its revocation before invoking an optional
   // image-viewer hook; video owns no pending page fetch and intentionally has no such method.
   state.remoteSessionId = next;
+  discardReadingProgressForSessionChange();
   rawPrefetchPublisher.setSession(next);
   activateVideoProgressWriter(next, state.viewer?.progressRemoteSessionId);
   state.remoteSessionCorrelation = "";
@@ -4821,6 +4822,11 @@ export function containerRuntimeStateForTest() {
     seekPageGroups: state.seekPageGroups.map((group) => [...group]),
     pageGroupIndex: state.pageGroupIndex,
     imageIndex: state.imageIndex,
+    gridIndex: state.gridIndex,
+    gridScrollTop: state.virtualGrid?.scroller?.scrollTop ?? null,
+    gridColumns: state.virtualGrid?.columns ?? null,
+    gridRowHeight: state.virtualGrid?.rowHeight ?? null,
+    gridViewportHeight: state.virtualGrid?.scroller?.clientHeight ?? null,
     position: {
       requested: positionIdentity(position.requested),
       displayed: positionIdentity(position.displayed),
@@ -5879,6 +5885,17 @@ let readingProgressBatch = createReadingProgressBatch();
 let readingProgressContextIdentity = "";
 let readingProgressTimer = 0;
 let readingProgressWriteTail = Promise.resolve();
+
+function discardReadingProgressForSessionChange() {
+  if (readingProgressBatch.latest &&
+      readingProgressBatch.latest.identity !== readingProgressBatch.lastEmittedIdentity) {
+    recordClientError("reading_progress_session_mismatch", new Error("Unsent reading progress session changed; dropped"));
+  }
+  clearTimeout(readingProgressTimer);
+  readingProgressTimer = 0;
+  readingProgressBatch = createReadingProgressBatch();
+  readingProgressContextIdentity = "";
+}
 const videoProgressWriters = new Map();
 
 function activateVideoProgressWriter(sessionId, viewerSessionId = "") {
@@ -5963,8 +5980,11 @@ function readingProgressValue() {
   const imageIndex = state.images.findIndex(
     (entry) => addressIdentity(entryAddress(entry)) === addressIdentity(target.address)
   );
-  const contextIdentity = addressIdentity(contextAddress);
+  const sessionId = state.remoteSessionId;
+  if (!sessionId) return null;
+  const contextIdentity = `${sessionId}\n${addressIdentity(contextAddress)}`;
   return {
+    sessionId,
     contextIdentity,
     identity: `${contextIdentity}\n${addressIdentity(target.address)}`,
     request: {
@@ -5980,11 +6000,28 @@ function readingProgressValue() {
   };
 }
 
-function enqueueReadingProgress(effect) {
+export function enqueueReadingProgress(effect) {
   if (!effect?.request) return readingProgressWriteTail;
   readingProgressWriteTail = readingProgressWriteTail
     .catch(() => {})
-    .then(() => apiAddressPostJson("/api/write", effect.request))
+    .then(async () => {
+      if (!effect.sessionId || state.remoteSessionId !== effect.sessionId) {
+        recordClientError("reading_progress_session_mismatch", new Error("Reading progress session changed; dropped"));
+        return;
+      }
+      const request = addressedPostRequest("/api/write", effect.request);
+      const headers = remoteHeaders({ Accept: "application/json", "Content-Type": "application/json" });
+      headers.set("X-mIV-Remote-Session", effect.sessionId);
+      // Progress never acquires control or enters observedFetch's recovery/resend path.
+      const response = await fetch(request.url, {
+        method: "POST",
+        credentials: "same-origin",
+        keepalive: true,
+        headers,
+        body: JSON.stringify(request.body),
+      });
+      if (!response.ok) throw new Error(`Reading progress write failed (HTTP ${response.status})`);
+    })
     .catch((error) => {
       recordClientError("reading_progress_write_error", error);
     });
@@ -6013,7 +6050,7 @@ function scheduleReadingProgressTick() {
   }, delay);
 }
 
-function observeReadingProgress() {
+export function observeReadingProgress() {
   const value = readingProgressValue();
   if (!value) return;
   if (
@@ -6170,7 +6207,7 @@ async function openRemoteBookBookmarkTarget(target) {
   return true;
 }
 
-async function flushReadingProgress(reset = true) {
+export async function flushReadingProgress(reset = true) {
   clearTimeout(readingProgressTimer);
   readingProgressTimer = 0;
   const transition = readingProgressBatchTransition(
@@ -6178,13 +6215,24 @@ async function flushReadingProgress(reset = true) {
     { type: "flush", now: performance.now() },
     READING_PROGRESS_INTERVAL_MS
   );
-  readingProgressBatch = transition.state;
+  // A no-op lifecycle flush does not supersede a route flush's pending reset.
+  if (transition.effect) readingProgressBatch = transition.state;
+  const flushedBatch = readingProgressBatch;
   enqueueReadingProgress(transition.effect);
   await readingProgressWriteTail;
-  if (reset) {
+  // A session change or a newer observation owns a different reducer snapshot.
+  // Completion of this old flush must not clear that newer batch.
+  if (reset && readingProgressBatch === flushedBatch) {
     readingProgressBatch = createReadingProgressBatch();
     readingProgressContextIdentity = "";
   }
+}
+
+export function installReadingProgressLifecycleHandlers() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") void flushReadingProgress(false);
+  });
+  window.addEventListener("pagehide", () => { void flushReadingProgress(false); });
 }
 
 /// 戻り先は `state.gridHash` として分かっている。履歴を遡るのは、ブラウザの戻る
@@ -6967,8 +7015,7 @@ export function renderFolder(listMetrics = null, preserveRequestController = nul
     }
   );
   const gridViewport = state.gridViewportMemory.recall(state.gridHash);
-  const returnViewport = resolveGridReturnViewport({
-    ...gridViewport,
+  const returnViewport = resolveGridInitialViewport(gridViewport, {
     itemIdentities: state.virtualGrid.itemIdentities,
     columns: state.virtualGrid.columns,
     rowPitch: state.virtualGrid.rowHeight,
@@ -16708,6 +16755,10 @@ export function setRuntimeTestErrorObserver(observer) {
   runtimeTestErrorObserver = typeof observer === "function" ? observer : null;
 }
 
+export function setRuntimeTestUserActive(active) {
+  if (RUNTIME_TEST_MODE) state.remoteSessionUserActive = Boolean(active);
+}
+
 function normalizeError(error) {
   const message =
     error instanceof Error ? error.message : typeof error === "string" ? error : String(error);
@@ -16898,6 +16949,7 @@ function median(values) {
 // throughout this file. Running it earlier hits their temporal dead zone (ReferenceError)
 // before any request or telemetry is sent, and the page stays blank.
 if (!RUNTIME_TEST_MODE) {
+  installReadingProgressLifecycleHandlers();
   installDocumentDoubleTapOwner(document, {
     onDecision: recordBrowserDoubleTapDecision,
   });
