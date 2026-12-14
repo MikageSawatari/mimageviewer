@@ -100,13 +100,39 @@ impl UploadState {
     }
 
     pub fn next_upload(&self) -> Option<(UploadUnit, Arc<DerivedData>)> {
+        self.next_upload_matching(|_| true)
+    }
+
+    fn next_upload_matching(
+        &self,
+        include: impl Fn(UploadUnit) -> bool,
+    ) -> Option<(UploadUnit, Arc<DerivedData>)> {
         self.target.as_ref()?.units.iter().find_map(|(unit, data)| {
-            (!self
-                .resident
-                .get(unit)
-                .is_some_and(|old| Arc::ptr_eq(old, data)))
+            (include(*unit)
+                && !self
+                    .resident
+                    .get(unit)
+                    .is_some_and(|old| Arc::ptr_eq(old, data)))
             .then(|| (*unit, Arc::clone(data)))
         })
+    }
+
+    /// After applying the target layout, write all small uniforms immediately,
+    /// even if this frame's texture upload allowance has already been consumed.
+    /// Track each successful write in the same resident map as textures.
+    pub fn upload_uniforms(
+        &mut self,
+        mut upload: impl FnMut(UploadUnit, &DerivedData) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let mut changed = false;
+        while let Some((unit, data)) =
+            self.next_upload_matching(|unit| matches!(unit, UploadUnit::LayerUniforms(_)))
+        {
+            upload(unit, &data)?;
+            self.mark_uploaded(unit, data);
+            changed = true;
+        }
+        Ok(changed)
     }
 
     /// Call only after a successful upload. Even an outdated target upload is
@@ -893,6 +919,102 @@ mod tests {
         while let Some((unit, data)) = state.next_upload() {
             state.mark_uploaded(unit, data);
         }
+    }
+
+    #[test]
+    fn removed_mask_slots_apply_all_constants_before_pending_textures() {
+        let source = source();
+        let mut doc = document();
+        let spatial = AnimMask {
+            source: LocalMask::Raster(RasterMask {
+                width: 16,
+                height: 12,
+                alpha: MaskAlpha::new((0..192).map(|i| (i % 2) as f32).collect()),
+            }),
+            feather_px: 0.0,
+            ..Default::default()
+        };
+        let document = Arc::make_mut(&mut doc);
+        document.layers[0].mask = spatial.clone();
+        document.freeze = Some(spatial);
+        document.layers.push(LoopAnimLayer {
+            id: 2,
+            name: "pending flow".into(),
+            enabled: true,
+            effect: EffectKind::Flow.effect(),
+            mask: AnimMask {
+                feather_px: 0.0,
+                ..Default::default()
+            },
+        });
+        if let LoopAnimEffect::Flow(params) = &mut document.layers[1].effect {
+            params.paths = vec![vec![[0.0, 0.5], [1.0, 0.5]]];
+        }
+        let cancel = AtomicBool::new(false);
+        let first = derive_snapshot(&source, 0, &doc, None, &cancel).unwrap();
+        let cache = DeriveCache {
+            doc: doc.clone(),
+            snapshot: first.clone(),
+        };
+        let mut state = UploadState::default();
+        state.set_target(first, 0);
+        upload_all(&mut state);
+        assert!(state.is_current(0));
+
+        let document = Arc::make_mut(&mut doc);
+        document.layers[0].mask = AnimMask {
+            feather_px: 0.0,
+            ..Default::default()
+        };
+        document.freeze = Some(document.layers[0].mask.clone());
+        if let LoopAnimEffect::Flow(params) = &mut document.layers[1].effect {
+            params.paths = vec![vec![[0.5, 0.0], [0.5, 1.0]]];
+        }
+        let second = derive_snapshot(&source, 1, &doc, Some(&cache), &cancel).unwrap();
+        for slot in [SlotId::Layer(1), SlotId::Freeze] {
+            assert!(!second.units.contains_key(&UploadUnit::Mask(slot)));
+            let DerivedData::LayerUniforms(uniforms) =
+                state.resident[&UploadUnit::LayerUniforms(slot)].as_ref()
+            else {
+                panic!("resident uniforms")
+            };
+            assert_eq!(uniforms.mask_constant, None);
+        }
+
+        // Layout has removed both mask slots. Even when this frame's texture
+        // allowance is exhausted, all constants must be written before drawing.
+        state.set_target(second, 1);
+        let mut writes = Vec::new();
+        assert!(
+            state
+                .upload_uniforms(|unit, data| {
+                    assert!(matches!(data, DerivedData::LayerUniforms(_)));
+                    writes.push(unit);
+                    Ok(())
+                })
+                .unwrap()
+        );
+        for slot in [SlotId::Layer(1), SlotId::Freeze] {
+            let unit = UploadUnit::LayerUniforms(slot);
+            assert!(writes.contains(&unit));
+            assert!(!state.resident.contains_key(&UploadUnit::Mask(slot)));
+            let DerivedData::LayerUniforms(uniforms) = state.resident[&unit].as_ref() else {
+                panic!("resident uniforms")
+            };
+            assert_eq!(uniforms.mask_constant, Some(1.0));
+        }
+        assert_eq!(state.applied(), Some(0));
+        assert!(!state.is_current(1));
+        let (unit, data) = state.next_upload().unwrap();
+        assert_eq!(unit, UploadUnit::FlowField(SlotId::Layer(2)));
+        // A repeated pass writes nothing and still leaves the texture pending.
+        assert!(
+            !state
+                .upload_uniforms(|_, _| panic!("uniform written twice"))
+                .unwrap()
+        );
+        state.mark_uploaded(unit, data);
+        assert!(state.is_current(1));
     }
 
     #[test]

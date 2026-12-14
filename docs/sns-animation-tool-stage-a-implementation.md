@@ -1,7 +1,7 @@
 # §1.1094 段 A の実装と引継ぎ (2026-12-15 更新)
 
 対象は `loopanim-1094-stageA-brief.md` と [正本の設計](sns-animation-tool-plan.md)。
-専用ツリー `G:\home\mimageviewer-loopanim1094`、`feat/loop-anim-1094` の未コミット差分。
+専用ツリー `G:\home\mimageviewer-loopanim1094`、`feat/loop-anim-1094`。段A本体は統括が`e96b17105`としてコミット済みで、以下のレビュー指摘対応はその後の未コミット差分。
 実装担当はcargo・整形・製品起動・コミットを実行していない。統括が`render.rs`のテスト内クロージャへ`x: usize, y: usize`の型を付け、ワークスペース全体を整形した。
 統括の対象122件の実行結果は113件成功・9件失敗。以下の追加修正は再検査待ちで、成功の記録ではない。
 確認用バイナリもこのセッションでは作らない。実行時の見た目・応答時間について実装担当の観測は無い。
@@ -10,7 +10,7 @@
 
 1. 正本§13のfs_upload_backlogの「1フレーム1枚」は現コードと違う。
    `src/app.rs:106488`付近の注釈と`:106738`付近の選択は、現在ページと先読み1枚を扱う。
-   viewerのindexに結び付いた型であり、汎用の予約APIは無い。現差分はsourceと派生データで専用の1枚枠を共有する。
+   viewerのindexに結び付いた型であり、汎用の予約APIは無い。現差分はsourceと派生textureで専用の1枚枠を共有する。小さいuniformは枠を使わず即時反映する。
    統括は専用の1フレーム1枚枠を維持すると決定した。正本§13をこの規律に更新し、既存backlogは変更しない。
 2. `JiggleKind`が式を決める。弾むと呼吸は縦、柔らかく揺れるは横の式で描く。`JiggleAxis`は型・UI・JSONから廃止した。
    弾むと呼吸の違いは既定値だけ。仮に弾む／柔らかく揺れるは強さ4%・2周回、呼吸は1.5%・1周回とした。
@@ -18,9 +18,80 @@
 
 この2点は決定済みで、利用者への未回答の質問は無い。
 
-今回の変更ファイルは `src/loop_anim/model.rs`、`derive.rs`、`render.rs`、`src/ui_loop_anim.rs`、
+9失敗への対応で変更したファイルは `src/loop_anim/model.rs`、`derive.rs`、`render.rs`、`src/ui_loop_anim.rs`、
 `src/ui_loop_anim/tests.rs`、`src/context_menu_model.rs` と、`docs/` の本書・`sns-animation-tool-plan.md`・
 `README.md`・`architecture-overview.md`・`async-architecture.md`・`keymap-spec.md`・`ui-responsiveness.md`。
+
+## 統括から渡された独立実装レビューの3指摘への対応
+
+統括が3件とも事実と判断した指摘への修正。実装担当はcargo・コミット・ブランチ切り替えを行わず、変更後の実行検証は統括に引き継ぐ。
+
+- カメラ: 書き出しの基準枠と始まり／途中の枠について、X・Yの倍率比が等しいことを検査する。draftでは始まりの枠から推定した一つの基準を両方に使う。
+  比較は倍率比の相対誤差`1e-4`を基本とする。境界はf64で引き算し、f32座標の丸め幅を枠の幅・高さで割った誤差分だけ考慮する。
+  これにより1×2560／2560×1の狭い切り取りでも等方拡大を受け付け、X=1・Y=1.25などの非等方な枠は拒否する。
+- 波紋: 半径5 logical pointsのつまみの押下で既存中心を捕捉し、ドラッグで移動する。つかんだ位置と中心のずれを保ち、画像外へドラッグしたときは0〜1に制限する。
+  空の場所のクリックは4点まで追加し、つまみ上のクリックやドラッグ終了では点を追加しない。削除は1点を下限とする。
+  選択変更・枠プレビュー・フォーカス喪失では捕捉を解除する。描画とhit判定は同じ半径・同じcanvas_from_work相当の変換を使う。
+- 同型入力の確認: 流れのpathsと揺れのrootsの既定は空で、「線を消す」で全削除できる。線形／円形マスクとカメラは数値で位置を変更できる。
+  既定の点や線を変更できない同型の入力は他に見つからなかった。流れ／揺れの空の既定から線を作るhandler回帰も追加した。
+
+今回の変更ファイルは `src/loop_anim/model.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/tests.rs`、本書と`docs/sns-animation-tool-plan.md`。
+追加したテストは以下の6件（未実行）。
+
+- `camera_requires_uniform_zoom_for_the_export_aspect`
+- `camera_relative_comparison_accepts_uniform_extreme_crops`
+- `ripple_handler_moves_the_default_center_in_work_coordinates_without_adding`
+- `ripple_handler_limits_addition_keeps_handles_movable_and_deletes_to_one`
+- `ripple_handler_cancels_capture_on_selection_readonly_and_focus_changes`
+- `flow_and_sway_handlers_start_without_fixed_default_lines`
+
+絞ったnextest filterは `test(/loop_anim::model::tests::camera_/) | test(/ui_loop_anim::tests::ripple_handler_/) | test(/ui_loop_anim::tests::flow_and_sway_handlers_/)`。
+
+## 第3の意見から渡された4指摘への対応
+
+- 縮小: 使用中のfast_image_resize 5.5.0では`ResizeOptions::default().mul_div_alpha`がtrueで、U8x4の畳み込み前後にMulDivを実行する。旧ラッパーの「プレマルしない」というコメントは事実と違っていた。
+  `use_alpha(true)`を明示してコメントを直した。素材準備の画素処理を切り出し、半透明の白い境界・透明部分の黒／ゴミ色を持つ8×2画像の縮小でRGBが暗くならず、previewとmaskが同じ縮小結果から作られることを検査する。
+- ハッシュ: 作業画像の幅→高さ (各u64 little-endian) →行順のpremultiplied RGBA8画素をSHA-256に入れ、先頭8byteをu64 little-endianで読む固定規則に変更した。縮小前のcomposed_sizeは維持する。
+  固定digestのfixtureと、寸法・画素順が異なる場合の回帰を追加した。
+- Flow seed: u32の全bitをxorで0〜1023へ畳んでからf32に変換する。異なるseedの模様、高位bitの寄与、u32::MAX等でcellごとの寄与が残ることをWGSLのhash4と同じ式のCPU評価で検査する。
+- uniform: `UploadState::upload_uniforms`で未反映のuniformを全件書き、各成功を同じresidentへ記録する。UIはlayout変更→uniform全件→許可が残っていればtexture1枚→preview更新の順に進む。
+  セッション全体にあった同一フレームのearly returnをtextureの箇所へ移し、sourceや別textureが枠を使った再passでもuniformを反映する。
+  空間マスクから定数への切り替えを効果とfreezeで同時に行い、別層のFlow textureが待機中でも両方のmask_constantが反映され、appliedはtexture完了まで進まない状態遷移を検査する。再passでは同じuniformを重複して書かないことも検査する。
+
+今回の変更ファイルは `src/fast_resize.rs`、`src/loop_anim/source.rs`、`derive.rs`、`render.rs`、`render.wgsl`、`src/ui_loop_anim.rs`、本書と`docs/sns-animation-tool-plan.md`。
+追加した以下の5件は未実行で、統括がcargoで再検査する。
+
+- `source_resize_preserves_translucent_edges_and_matching_mask_pixels`
+- `composed_hash_has_a_fixed_dimensions_then_pixels_byte_contract`
+- `flow_seed_changes_the_spatial_pattern_and_uses_high_bits`
+- `large_flow_seeds_preserve_the_cell_contribution`
+- `removed_mask_slots_apply_all_constants_before_pending_textures`
+
+絞ったnextest filterは `test(/loop_anim::source::tests::/) | test(/loop_anim::render::tests::/) | test(/loop_anim::derive::tests::removed_mask_slots_/)`。既存のupload状態遷移とGPU回帰も統括の再検査対象とする。
+
+## 第3の意見の画面・App接続に関する4指摘への対応
+
+- 数値入力: `knob`・回数・線の揺れの枚数・1ループの秒数を画面内の`numeric_slider`へ通し、DragValueの応答を`track_drag_value_focus`へ登録した。
+  Slider全体の応答はレールと数字のsenseを合成するため、`read_response`で対象widget自身の応答を読み、drag-onlyのレールは除外する。PanelSlider本体と他画面の呼び出し元は変更していない。
+  モーダルのキー処理を描画前の所有取得／描画後のhandlerへ分け、Escのbegin_passやlost_focusで契約が消えた後もその押下をモーダルの閉鎖へ使わない。編集へ渡したSpaceは再生操作へ取らず、Escのnativeの残りはwidget処理後にclaimする。
+  4種類の実描画を通る数値編集、Escの編集終了、Spaceの入力欄への配送、編集終了後の固定キーをheadless handlerテストへ追加した。レールだけにfocusがある場合の固定キーも別に検査する。
+- カメラ: 縦横比変更のzoomを`CAMERA_ZOOM`へ制限した。`camera_frame_at`に枠生成を集約し、extentを0〜1に制限してから中心をclampする。
+  同じ計算を使っていた`camera_frame_controls`もこの関数へ通した。他のclampは固定の定数範囲で、この形の可変上下限は他に無い。1の直前／直後のf32、参照枠より1ULP広い枠、極端な画像寸法と全縦横比の組み合わせを検査する。
+- 線の確定: ダブルクリックの2打目では点を追加せず`finish_path`だけを呼ぶ。2点未満・全点が同一位置の線は下書きを捨て、線数の上限を消費しない。
+  流れ・揺れの両方で実際のclick→click→double-clickの順と、1点だけのダブルクリックの反復、ボタンからの長さ0の確定を検査する。
+- メニュープレビュー: 全画面／余白／複数選択／種類の順で実画面の受付条件へ合わせた。ZIP本体・スタック・音声・見つからない項目は「1 枚の静止画を選んでください」、余白／複数選択は「1 枚の画像を選んでください」とする。
+  全preview scenarioの理由・有効状態を検査し、全画面と余白では実メニュー同様に項目が無いことも検査する。
+
+今回の変更ファイルは`src/ui_loop_anim.rs`、`src/ui_loop_anim/tests.rs`、`src/context_menu_model.rs`、本書と`docs/sns-animation-tool-plan.md`、`docs/keymap-spec.md`。
+追加した以下の5件と、入力列を直した`flow_and_sway_handlers_start_without_fixed_default_lines`は未実行。
+
+- `loop_anim_numeric_editing_owns_escape_and_space_until_editing_ends`
+- `loop_anim_focused_slider_rail_keeps_modal_escape_and_space`
+- `camera_frame_edits_and_aspect_changes_bound_roundoff_before_center_clamp`
+- `flow_and_sway_handlers_discard_single_point_and_zero_length_paths`
+- `loop_anim_preview_matches_grid_admission_conditions_and_reasons`
+
+統括へのfilterは`test(/ui_loop_anim::tests::/) | test(/context_menu_model::tests::loop_anim_/)`。cargo・製品起動・コミット・ブランチ切り替えは実行せず、PNGの追加／更新も行っていない。
 
 ## 統括の9失敗への対応
 
@@ -93,6 +164,6 @@ local-adjust-coreは別に全件を実行する。GPUのみは `test(/loop_anim:
 
 - `python scripts/check_ui_glyphs.py`: 危険なUIグリフ0件。
 - `git diff --check`: 差分の空白エラーなし (既存2ファイルのLF→CRLF予告のみ)。
-- 独立実装レビューは今後、統括が別に実施する。実装担当はレビュー結果を記載しない。
+- 統括から受け取った3指摘への対応内容は上記。実行結果・再レビュー結果は未受領。
 
 製品起動・実機確認の承認は求めていない。設計担当が自動検査を通した後にビルドを用意し、利用者へ見た目確認を引き継ぐ。

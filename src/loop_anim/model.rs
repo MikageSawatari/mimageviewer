@@ -1085,33 +1085,48 @@ fn validate_camera(
     size: [u32; 2],
     aspect: Option<AspectRatio>,
 ) -> Result<()> {
-    let base = aspect.map(|a| a.crop(size));
-    let mut ratio: Option<f32> = None;
+    const RELATIVE_TOLERANCE: f64 = 1e-4;
+    // Stored bounds are f32. Measure in f64 and account for the rounding of
+    // each bound, which matters for a narrow crop centered around 0.5.
+    let measure = |frame: NormalizedRect| {
+        let extent: [f64; 2] =
+            std::array::from_fn(|axis| f64::from(frame.max[axis]) - f64::from(frame.min[axis]));
+        let error: [f64; 2] = std::array::from_fn(|axis| {
+            [frame.min[axis], frame.max[axis]]
+                .iter()
+                .map(|v| f64::from(v.abs().max(f32::MIN_POSITIVE)))
+                .sum::<f64>()
+                * f64::from(f32::EPSILON)
+                * 0.5
+        });
+        (extent, error)
+    };
+    let mut reference = aspect.map(|a| measure(a.crop(size)));
     for frame in [camera.start, camera.middle] {
         point(frame.min)?;
         point(frame.max)?;
-        let extent = frame.size();
+        let (extent, error) = measure(frame);
         if extent.iter().any(|&v| v <= 0.0) {
             return Err(invalid("カメラの枠の面積が0です"));
         }
-        let current_ratio = extent[0] / extent[1];
-        if let Some(previous) = ratio {
-            if (current_ratio - previous).abs() > 0.0001 {
-                return Err(invalid("カメラの枠の縦横比が一致しません"));
-            }
-        }
-        ratio = Some(current_ratio);
-        // A maximal crop of this ratio is the 1x frame; the frame must be 1..1.3x.
-        let reference = base.map(|r| r.size()).unwrap_or_else(|| {
-            if current_ratio > 1.0 {
-                [1.0, 1.0 / current_ratio]
-            } else {
-                [current_ratio, 1.0]
-            }
+        // Without export options (a draft), infer one maximal 1x crop from
+        // the start frame. Both frames must then use that same aspect ratio.
+        let (reference, reference_error) = *reference.get_or_insert_with(|| {
+            let long = extent[0].max(extent[1]);
+            (extent.map(|v| v / long), error.map(|v| v / long))
         });
+        let zoom: [f64; 2] = std::array::from_fn(|axis| reference[axis] / extent[axis]);
+        let rounding: [f64; 2] = std::array::from_fn(|axis| {
+            reference_error[axis] / reference[axis] + error[axis] / extent[axis]
+        });
+        if (zoom[0] / zoom[1] - 1.0).abs() > RELATIVE_TOLERANCE + rounding[0] + rounding[1] {
+            return Err(invalid("カメラの枠の縦横比が一致しません"));
+        }
         for axis in 0..2 {
-            let zoom = reference[axis] / extent[axis];
-            if zoom < limits::CAMERA_ZOOM.min - 0.0001 || zoom > limits::CAMERA_ZOOM.max + 0.0001 {
+            let tolerance = RELATIVE_TOLERANCE + rounding[axis];
+            if zoom[axis] < f64::from(limits::CAMERA_ZOOM.min) * (1.0 - tolerance)
+                || zoom[axis] > f64::from(limits::CAMERA_ZOOM.max) * (1.0 + tolerance)
+            {
                 return Err(invalid("カメラの拡大率が範囲外です"));
             }
         }
@@ -1427,6 +1442,88 @@ mod tests {
         assert!(options.validate(&doc).is_ok());
         options.gif_delay_cs = 3;
         assert!(options.validate(&doc).is_err());
+    }
+
+    #[test]
+    fn camera_requires_uniform_zoom_for_the_export_aspect() {
+        let frame = NormalizedRect {
+            min: [0.0, 0.1],
+            max: [1.0, 0.9],
+        };
+        let camera = CameraMotion {
+            start: frame,
+            middle: frame,
+        };
+        // Both axes are individually in 1..1.3 and the two frames match,
+        // but X=1 and Y=1.25 must not stretch a square export.
+        assert!(validate_camera(camera, [8, 8], None).is_ok());
+        assert!(validate_camera(camera, [8, 8], Some(AspectRatio::Square)).is_err());
+        let mut document = doc();
+        document.camera = Some(camera);
+        let mut recipe = recipe(document);
+        recipe.export.aspect = AspectRatio::Square;
+        assert!(recipe.to_json().is_err());
+        assert!(LoopAnimRecipe::from_json(&raw_recipe(&recipe)).is_err());
+
+        let almost_square = NormalizedRect {
+            min: [0.0, 0.0005],
+            max: [1.0, 0.9995],
+        };
+        assert!(
+            validate_camera(
+                CameraMotion {
+                    start: almost_square,
+                    middle: almost_square
+                },
+                [8, 8],
+                Some(AspectRatio::Square),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn camera_relative_comparison_accepts_uniform_extreme_crops() {
+        for size in [[1, 2560], [2560, 1], [2560, 1440]] {
+            for aspect in AspectRatio::ALL {
+                let base = aspect.crop(size);
+                let extent = base.size();
+                for zoom in [1.0, 1.1, 1.25, 1.3] {
+                    let frame = NormalizedRect {
+                        min: extent.map(|v| 0.5 - v / (2.0 * zoom)),
+                        max: extent.map(|v| 0.5 + v / (2.0 * zoom)),
+                    };
+                    let camera = CameraMotion {
+                        start: base,
+                        middle: frame,
+                    };
+                    assert!(
+                        validate_camera(camera, size, Some(aspect)).is_ok(),
+                        "{size:?} {aspect:?} zoom={zoom}"
+                    );
+                    assert!(
+                        validate_camera(camera, size, None).is_ok(),
+                        "draft {size:?} {aspect:?} zoom={zoom}"
+                    );
+                }
+                let stretched = NormalizedRect {
+                    min: [0.5 - extent[0] * 0.5, 0.5 - extent[1] * 0.4],
+                    max: [0.5 + extent[0] * 0.5, 0.5 + extent[1] * 0.4],
+                };
+                assert!(
+                    validate_camera(
+                        CameraMotion {
+                            start: stretched,
+                            middle: stretched
+                        },
+                        size,
+                        Some(aspect),
+                    )
+                    .is_err(),
+                    "{size:?} {aspect:?} anisotropic crop"
+                );
+            }
+        }
     }
 
     #[test]

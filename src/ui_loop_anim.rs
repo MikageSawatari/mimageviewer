@@ -47,7 +47,36 @@ struct LoopAnimUiState {
     zoom: f32,
     pan: egui::Vec2,
     path: Vec<[f32; 2]>,
+    ripple_drag: Option<RippleCenterDrag>,
     short_space: Option<(Instant, Option<egui::Pos2>)>,
+}
+
+struct RippleCenterDrag {
+    layer_id: u32,
+    index: usize,
+    center: [f32; 2],
+    pointer_work: [f32; 2],
+}
+
+const RIPPLE_HANDLE_RADIUS: f32 = 5.0;
+
+#[derive(Default)]
+struct CanvasInput {
+    pointer: Option<egui::Pos2>,
+    pressed_at: Option<egui::Pos2>,
+    held: bool,
+    released: bool,
+    clicked: bool,
+    double_clicked: bool,
+    focused: bool,
+}
+
+impl LoopAnimUiState {
+    fn select_layer(&mut self, id: Option<u32>) {
+        self.selected = id;
+        self.path.clear();
+        self.ripple_drag = None;
+    }
 }
 
 enum Playback {
@@ -240,6 +269,7 @@ impl App {
                 zoom: 1.0,
                 pan: egui::Vec2::ZERO,
                 path: Vec::new(),
+                ripple_drag: None,
                 short_space: None,
             },
             underlay: self.settings.fullscreen_image_margin_color,
@@ -322,14 +352,15 @@ impl Session {
             }
         }
         let frame = ctx.cumulative_frame_nr();
-        if self.uploaded_frame == Some(frame) {
-            return;
-        }
         let Some(render) = render else {
             self.phase = LoopAnimPhase::Failed("GPU の描画を利用できません".into());
             return;
         };
         if let LoopAnimPhase::Upload { source, prepared } = &self.phase {
+            if self.uploaded_frame == Some(frame) {
+                ctx.request_repaint();
+                return;
+            }
             let result = (|| {
                 let gpu = Arc::new(LoopAnimGpuSet::new(
                     &render.device,
@@ -389,6 +420,7 @@ impl Editing {
         render: &egui_wgpu::RenderState,
         uploaded_frame: &mut Option<u64>,
     ) -> Result<(), String> {
+        let mut gpu_changed = false;
         if let Some(result) = self.worker.poll(self.revision) {
             match result {
                 Ok(snapshot) => {
@@ -397,17 +429,34 @@ impl Editing {
                         &render.queue,
                         &snapshot,
                     );
-                    self.preview = self.preview.with_gpu(&render.device, self.gpu.clone());
                     self.uploads.set_target(snapshot, self.revision);
+                    gpu_changed = true;
                 }
                 Err(message) => return Err(message),
             }
         }
+        // Layout and its constants must reach the preview together, including
+        // on a repeated pass after the source/another texture used this frame.
+        gpu_changed |= self.uploads.upload_uniforms(|unit, data| {
+            Arc::make_mut(&mut self.gpu).upload_unit(&render.device, &render.queue, unit, data)
+        })?;
         if let Some((unit, data)) = self.uploads.next_upload() {
-            Arc::make_mut(&mut self.gpu).upload_unit(&render.device, &render.queue, unit, &data)?;
-            self.uploads.mark_uploaded(unit, data);
+            let frame = ctx.cumulative_frame_nr();
+            if *uploaded_frame != Some(frame) {
+                Arc::make_mut(&mut self.gpu).upload_unit(
+                    &render.device,
+                    &render.queue,
+                    unit,
+                    &data,
+                )?;
+                self.uploads.mark_uploaded(unit, data);
+                *uploaded_frame = Some(frame);
+                gpu_changed = true;
+            }
+            ctx.request_repaint();
+        }
+        if gpu_changed {
             self.preview = self.preview.with_gpu(&render.device, self.gpu.clone());
-            *uploaded_frame = Some(ctx.cumulative_frame_nr());
             ctx.request_repaint();
         }
         Ok(())
@@ -459,18 +508,38 @@ fn choice<T: Copy + PartialEq>(
     before != *value
 }
 
+fn numeric_slider<N: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    slider: PanelSlider<'_, N>,
+) -> egui::Response {
+    let response = ui.add(slider);
+    // Slider returns its DragValue id while the number has/gains/loses focus.
+    // Inspect that widget's own response: the rail is drag-only and can also
+    // have focus, but only the number's click/drag response is a text editor.
+    // The combined Slider response unions both senses, so don't use it here.
+    if let Some(number) = ui.ctx().read_response(response.id)
+        && number.sense.senses_click()
+    {
+        crate::ime_focus::track_drag_value_focus(&number);
+    }
+    response
+}
+
 fn knob(ui: &mut egui::Ui, label: &str, value: &mut f32, range: ParamRange) -> bool {
-    ui.add(PanelSlider::new(value, range.min..=range.max).text(label))
-        .changed()
+    numeric_slider(
+        ui,
+        PanelSlider::new(value, range.min..=range.max).text(label),
+    )
+    .changed()
 }
 
 fn cycles(ui: &mut egui::Ui, value: &mut u32, period: f32) -> bool {
-    let changed = ui
-        .add(
-            PanelSlider::new(value, limits::CYCLES.min as u32..=limits::CYCLES.max as u32)
-                .text("1 ループの回数"),
-        )
-        .changed();
+    let changed = numeric_slider(
+        ui,
+        PanelSlider::new(value, limits::CYCLES.min as u32..=limits::CYCLES.max as u32)
+            .text("1 ループの回数"),
+    )
+    .changed();
     ui.label(format!(
         "1 ループに {} 回 ({:.2} 秒ごと)",
         *value,
@@ -491,15 +560,15 @@ fn effect_controls(
         LoopAnimEffect::LineBoil(p) => {
             changed |= knob(ui, "強さ", &mut p.strength, BOIL_STRENGTH);
             changed |= knob(ui, "粒の大きさ", &mut p.grain, BOIL_GRAIN);
-            changed |= ui
-                .add(
-                    PanelSlider::new(
-                        &mut p.drawings,
-                        BOIL_DRAWINGS.min as u32..=BOIL_DRAWINGS.max as u32,
-                    )
-                    .text("描き直しの枚数"),
+            changed |= numeric_slider(
+                ui,
+                PanelSlider::new(
+                    &mut p.drawings,
+                    BOIL_DRAWINGS.min as u32..=BOIL_DRAWINGS.max as u32,
                 )
-                .changed();
+                .text("描き直しの枚数"),
+            )
+            .changed();
             changed |= knob(ui, "切り替え (枚/秒)", &mut p.rate, BOIL_RATE);
             let switches = crate::loop_anim::timing::line_boil_switches(period, p.rate, p.drawings);
             ui.label(format!(
@@ -580,8 +649,7 @@ fn effect_controls(
                 .add_enabled(p.centers.len() > 1, egui::Button::new("最後の中心を消す"))
                 .clicked()
             {
-                p.centers.pop();
-                changed = true;
+                changed |= remove_last_ripple_center(p);
             }
         }
         LoopAnimEffect::Flow(p) => {
@@ -600,6 +668,14 @@ fn effect_controls(
         }
     }
     changed
+}
+
+fn remove_last_ripple_center(params: &mut RippleParams) -> bool {
+    if params.centers.len() <= 1 {
+        return false;
+    }
+    params.centers.pop();
+    true
 }
 
 fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask) -> bool {
@@ -690,22 +766,42 @@ fn camera_frame_controls(
     let mut changed = knob(ui, "拡大率", &mut zoom, limits::CAMERA_ZOOM);
     changed |= knob(ui, "位置 X", &mut center[0], limits::UNIT);
     changed |= knob(ui, "位置 Y", &mut center[1], limits::UNIT);
-    let size = [base[0] / zoom, base[1] / zoom];
-    for axis in 0..2 {
-        center[axis] = center[axis].clamp(size[axis] * 0.5, 1.0 - size[axis] * 0.5);
-    }
-    let next = NormalizedRect {
-        min: [center[0] - size[0] * 0.5, center[1] - size[1] * 0.5],
-        max: [center[0] + size[0] * 0.5, center[1] + size[1] * 0.5],
-    };
     if changed {
-        *frame = next;
+        *frame = camera_frame_at(crop, zoom, center);
     }
     changed
 }
 
+fn camera_frame_at(crop: NormalizedRect, zoom: f32, center: [f32; 2]) -> NormalizedRect {
+    let zoom = zoom.clamp(limits::CAMERA_ZOOM.min, limits::CAMERA_ZOOM.max);
+    // Roundoff must never make an extent exceed the image, which would invert
+    // the center's clamp bounds. Both camera editing and aspect changes use this.
+    let size = crop.size().map(|edge| (edge / zoom).clamp(0.0, 1.0));
+    let mut frame = crop;
+    for axis in 0..2 {
+        let half = size[axis] * 0.5;
+        let center = center[axis].clamp(half, 1.0 - half);
+        frame.min[axis] = center - half;
+        frame.max[axis] = center + half;
+    }
+    frame
+}
+
+fn recrop_camera_frame(frame: &mut NormalizedRect, old_crop: NormalizedRect, crop: NormalizedRect) {
+    let zoom = (old_crop.size()[0] / frame.size()[0])
+        .clamp(limits::CAMERA_ZOOM.min, limits::CAMERA_ZOOM.max);
+    let center = [
+        (frame.min[0] + frame.max[0]) * 0.5,
+        (frame.min[1] + frame.max[1]) * 0.5,
+    ];
+    *frame = camera_frame_at(crop, zoom, center);
+}
+
 fn finish_path(ui_state: &mut LoopAnimUiState, doc: &mut LoopAnimDoc) -> bool {
-    if ui_state.path.len() < limits::MIN_PATH_POINTS {
+    if ui_state.path.len() < limits::MIN_PATH_POINTS
+        || !ui_state.path.windows(2).any(|pair| pair[0] != pair[1])
+    {
+        ui_state.path.clear();
         return false;
     }
     let Some(layer) = doc
@@ -762,8 +858,7 @@ fn panel_body(
                     effect,
                     mask: AnimMask::default(),
                 });
-                state.selected = Some(id);
-                state.path.clear();
+                state.select_layer(Some(id));
                 changed = true;
                 ui.close();
             }
@@ -783,8 +878,7 @@ fn panel_body(
                     .selectable_label(state.selected == Some(layer.id), &layer.name)
                     .clicked()
                 {
-                    state.selected = Some(layer.id);
-                    state.path.clear();
+                    state.select_layer(Some(layer.id));
                 }
                 if ui.small_button("削除").clicked() {
                     remove = Some(layer.id);
@@ -795,8 +889,7 @@ fn panel_body(
     if let Some(id) = remove {
         doc.layers.retain(|layer| layer.id != id);
         if state.selected == Some(id) {
-            state.selected = doc.layers.last().map(|layer| layer.id);
-            state.path.clear();
+            state.select_layer(doc.layers.last().map(|layer| layer.id));
         }
         changed = true;
     }
@@ -899,15 +992,129 @@ impl CanvasTransform {
         self.origin + egui::vec2(p[0] * self.size.x, p[1] * self.size.y)
     }
     fn inverse(&self, p: egui::Pos2) -> Option<[f32; 2]> {
-        let uv = [
+        let uv = self.work_point(p);
+        uv.iter().all(|v| (0.0..=1.0).contains(v)).then_some(uv)
+    }
+    fn work_point(&self, p: egui::Pos2) -> [f32; 2] {
+        [
             (p.x - self.origin.x) / self.size.x,
             (p.y - self.origin.y) / self.size.y,
-        ];
-        uv.iter().all(|v| (0.0..=1.0).contains(v)).then_some(uv)
+        ]
     }
     fn rect(&self) -> egui::Rect {
         egui::Rect::from_min_size(self.origin, self.size)
     }
+}
+
+fn ripple_center_at(
+    params: &RippleParams,
+    transform: &CanvasTransform,
+    position: egui::Pos2,
+) -> Option<usize> {
+    params
+        .centers
+        .iter()
+        .rposition(|point| transform.point(*point).distance(position) <= RIPPLE_HANDLE_RADIUS)
+}
+
+/// Shared by the canvas and headless handler tests. Hit testing is in logical
+/// canvas points; stored positions and drags use the one work transform.
+fn handle_canvas_input(
+    doc: &mut LoopAnimDoc,
+    state: &mut LoopAnimUiState,
+    transform: &CanvasTransform,
+    input: CanvasInput,
+) -> bool {
+    if state.export_view || !input.focused {
+        state.ripple_drag = None;
+        return false;
+    }
+    let Some(layer) = doc
+        .layers
+        .iter_mut()
+        .find(|layer| Some(layer.id) == state.selected)
+    else {
+        state.ripple_drag = None;
+        return false;
+    };
+    let mut changed = false;
+    if let LoopAnimEffect::Ripple(params) = &mut layer.effect {
+        if state
+            .ripple_drag
+            .as_ref()
+            .is_some_and(|drag| drag.layer_id != layer.id || drag.index >= params.centers.len())
+        {
+            state.ripple_drag = None;
+        }
+        // A captured press owns the gesture until release, including egui's
+        // replay of that press after a discarded pass moved the center.
+        if state.ripple_drag.is_none()
+            && let Some(position) = input.pressed_at
+        {
+            state.ripple_drag =
+                ripple_center_at(params, transform, position).map(|index| RippleCenterDrag {
+                    layer_id: layer.id,
+                    index,
+                    center: params.centers[index],
+                    pointer_work: transform.work_point(position),
+                });
+        }
+        if let Some(drag) = &state.ripple_drag {
+            if (input.held || input.released)
+                && let Some(position) = input.pointer
+            {
+                let pointer_work = transform.work_point(position);
+                let next: [f32; 2] = std::array::from_fn(|axis| {
+                    (drag.center[axis] + (pointer_work[axis] - drag.pointer_work[axis]))
+                        .clamp(0.0, 1.0)
+                });
+                if params.centers[drag.index] != next {
+                    params.centers[drag.index] = next;
+                    changed = true;
+                }
+            }
+            // A release on a captured handle must never fall through to adding
+            // another center, even when egui classifies it as a short click.
+            if input.released || !input.held {
+                state.ripple_drag = None;
+            }
+            return changed;
+        }
+        if input.clicked
+            && let Some(position) = input.pointer
+        {
+            if ripple_center_at(params, transform, position).is_none()
+                && params.centers.len() < limits::MAX_CENTERS
+            {
+                if let Some(point) = transform.inverse(position) {
+                    params.centers.push(point);
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+    state.ripple_drag = None;
+    if input.clicked && !input.double_clicked {
+        if let Some(point) = input.pointer.and_then(|p| transform.inverse(p)) {
+            let limit = match &layer.effect {
+                LoopAnimEffect::Flow(params) if params.paths.len() < limits::MAX_FLOW_PATHS => {
+                    Some(limits::MAX_PATH_POINTS)
+                }
+                LoopAnimEffect::Sway(params) if params.roots.len() < limits::MAX_ROOT_PATHS => {
+                    Some(limits::MAX_PATH_POINTS)
+                }
+                _ => None,
+            };
+            if limit.is_some_and(|limit| state.path.len() < limit) {
+                state.path.push(point);
+            }
+        }
+    }
+    if input.double_clicked {
+        changed |= finish_path(state, doc);
+    }
+    changed
 }
 
 fn canvas(
@@ -925,13 +1132,10 @@ fn canvas(
             state.pan += response.drag_delta();
         }
         if response.hovered() && !crate::keyboard_input::popup_owns_keyboard(ui.ctx()) {
-            let wheel = ui.ctx().input(|input| {
-                crate::wheel_input::remaining_wheel_delta(
-                    input,
-                    ui.ctx().options(|o| o.input_options),
-                )
-                .y
-            });
+            let wheel_options = ui.ctx().options(|o| o.input_options);
+            let wheel = ui
+                .ctx()
+                .input(|input| crate::wheel_input::remaining_wheel_delta(input, wheel_options).y);
             if wheel != 0.0 {
                 state.zoom = (state.zoom * (wheel * 0.002).exp()).clamp(0.1, 16.0);
                 crate::wheel_input::consume_raw_wheel_input(ui.ctx());
@@ -939,6 +1143,25 @@ fn canvas(
         }
     }
     let transform = CanvasTransform::fit(rect.shrink(8.0), doc.work_size, state.zoom, state.pan);
+    let primary = egui::PointerButton::Primary;
+    let clicked = response.clicked_by(primary);
+    let double_clicked = response.double_clicked_by(primary);
+    let drag_stopped = response.drag_stopped_by(primary);
+    let pointer = response.interact_pointer_pos();
+    let input = ui.ctx().input(|input| CanvasInput {
+        pointer: pointer.or(input.pointer.interact_pos()),
+        pressed_at: (input.pointer.button_pressed(primary)
+            && (response.is_pointer_button_down_on() || clicked || drag_stopped))
+            .then(|| input.pointer.press_origin())
+            .flatten()
+            .filter(|position| rect.contains(*position)),
+        held: input.pointer.button_down(primary),
+        released: input.pointer.button_released(primary),
+        clicked,
+        double_clicked,
+        focused: input.focused,
+    });
+    changed |= handle_canvas_input(doc, state, &transform, input);
     let crop = rect_array(state.aspect.crop(doc.work_size));
     let frame = camera_crop(doc, phase, crop);
     let paint = if state.export_view {
@@ -982,32 +1205,6 @@ fn canvas(
             .iter_mut()
             .find(|layer| Some(layer.id) == state.selected)
         {
-            if response.clicked() || response.double_clicked() {
-                if let Some(point) = response
-                    .interact_pointer_pos()
-                    .and_then(|p| transform.inverse(p))
-                {
-                    match &mut layer.effect {
-                        LoopAnimEffect::Ripple(p) if p.centers.len() < limits::MAX_CENTERS => {
-                            p.centers.push(point);
-                            changed = true;
-                        }
-                        LoopAnimEffect::Flow(p)
-                            if p.paths.len() < limits::MAX_FLOW_PATHS
-                                && state.path.len() < limits::MAX_PATH_POINTS =>
-                        {
-                            state.path.push(point)
-                        }
-                        LoopAnimEffect::Sway(p)
-                            if p.roots.len() < limits::MAX_ROOT_PATHS
-                                && state.path.len() < limits::MAX_PATH_POINTS =>
-                        {
-                            state.path.push(point)
-                        }
-                        _ => (),
-                    }
-                }
-            }
             let paths = match &layer.effect {
                 LoopAnimEffect::Flow(p) => Some(&p.paths),
                 LoopAnimEffect::Sway(p) => Some(&p.roots),
@@ -1030,12 +1227,13 @@ fn canvas(
             }
             if let LoopAnimEffect::Ripple(p) = &layer.effect {
                 for point in &p.centers {
-                    painter.circle_stroke(transform.point(*point), 5.0, (2.0, color));
+                    painter.circle_stroke(
+                        transform.point(*point),
+                        RIPPLE_HANDLE_RADIUS,
+                        (2.0, color),
+                    );
                 }
             }
-        }
-        if response.double_clicked() {
-            changed |= finish_path(state, doc);
         }
     }
     changed
@@ -1068,13 +1266,13 @@ fn footer(
         {
             state.playback = Playback::Paused(phase);
         }
-        changed |= ui
-            .add(
-                PanelSlider::new(&mut doc.period_s, limits::PERIOD.min..=limits::PERIOD.max)
-                    .text("1 ループ (秒)")
-                    .step_by(0.1),
-            )
-            .changed();
+        changed |= numeric_slider(
+            ui,
+            PanelSlider::new(&mut doc.period_s, limits::PERIOD.min..=limits::PERIOD.max)
+                .text("1 ループ (秒)")
+                .step_by(0.1),
+        )
+        .changed();
         ui.label(format!(
             "{}×{}・{:.1} 秒",
             doc.work_size[0], doc.work_size[1], doc.period_s
@@ -1092,17 +1290,7 @@ fn footer(
             if let Some(camera) = &mut doc.camera {
                 let crop = state.aspect.crop(doc.work_size);
                 for frame in [&mut camera.start, &mut camera.middle] {
-                    let zoom = old_crop.size()[0] / frame.size()[0];
-                    let center = [
-                        (frame.min[0] + frame.max[0]) * 0.5,
-                        (frame.min[1] + frame.max[1]) * 0.5,
-                    ];
-                    let size = crop.size().map(|v| v / zoom);
-                    for axis in 0..2 {
-                        let center = center[axis].clamp(size[axis] * 0.5, 1.0 - size[axis] * 0.5);
-                        frame.min[axis] = center - size[axis] * 0.5;
-                        frame.max[axis] = center + size[axis] * 0.5;
-                    }
+                    recrop_camera_frame(frame, old_crop, crop);
                 }
                 changed = true;
             }
@@ -1149,18 +1337,30 @@ impl ModalLayout {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ModalKeyInput {
+    WidgetOwned,
+    Playback { pressed: bool, released: bool },
+}
+
+fn modal_key_input(ctx: &egui::Context) -> ModalKeyInput {
+    // Retain ownership before widgets draw: Escape can clear focus at begin_pass,
+    // and tracking the number's lost focus will then retire its IME contract.
+    if crate::keyboard_input::popup_owns_keyboard(ctx) || text_input_owns(ctx) {
+        ModalKeyInput::WidgetOwned
+    } else {
+        let (pressed, released) = space_edges(ctx);
+        ModalKeyInput::Playback { pressed, released }
+    }
+}
+
 fn draw_session(ctx: &egui::Context, session: &mut Session, now: Instant) -> bool {
-    let popup_at_start = crate::keyboard_input::popup_owns_keyboard(ctx);
     if !ctx.input(|input| input.focused) {
         session.ui.short_space = None;
     }
     // Claim before drawing: egui otherwise turns a focused button's Space
     // press (including repeats) into a click before the short-press owner runs.
-    let space = if popup_at_start || text_input_owns(ctx) {
-        (false, false)
-    } else {
-        space_edges(ctx)
-    };
+    let keys = modal_key_input(ctx);
     let mut close = false;
     let mut changed = false;
     let mut failure = None;
@@ -1251,30 +1451,53 @@ fn draw_session(ctx: &egui::Context, session: &mut Session, now: Instant) -> boo
         session.phase = LoopAnimPhase::Failed(message);
         ctx.request_repaint();
     }
-    let widget_owns =
-        popup_at_start || crate::keyboard_input::popup_owns_keyboard(ctx) || text_input_owns(ctx);
-    if widget_owns {
-        session.ui.short_space = None;
-        return close;
+    let period = match &session.phase {
+        LoopAnimPhase::Editing(edit) => Some(edit.doc.period_s),
+        _ => None,
+    };
+    close | handle_modal_keys(ctx, &mut session.ui, period, now, keys)
+}
+
+fn handle_modal_keys(
+    ctx: &egui::Context,
+    state: &mut LoopAnimUiState,
+    period: Option<f32>,
+    now: Instant,
+    keys: ModalKeyInput,
+) -> bool {
+    if matches!(keys, ModalKeyInput::WidgetOwned)
+        || crate::keyboard_input::popup_owns_keyboard(ctx)
+        || text_input_owns(ctx)
+    {
+        state.short_space = None;
+        // Widgets have already handled cancellation. Claim the remaining native
+        // copy too, so the same Escape cannot reach a later application handler.
+        if !crate::ime_focus::ime_input_active(ctx) && local_pressed(ctx, egui::Key::Escape, true) {
+            crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
+        }
+        return false;
     }
+    let mut close = false;
     if local_pressed(ctx, egui::Key::Escape, true) && crate::keyboard_input::app_escape_allowed(ctx)
     {
         close = true;
         crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
     }
-    let (pressed, released) = space;
+    let ModalKeyInput::Playback { pressed, released } = keys else {
+        unreachable!("widget-owned keys returned above")
+    };
     let pointer = ctx.input(|input| input.pointer.interact_pos());
     if pressed {
-        session.ui.short_space = Some((now, pointer));
+        state.short_space = Some((now, pointer));
     }
     if released {
-        if let Some((started, origin)) = session.ui.short_space.take() {
+        if let Some((started, origin)) = state.short_space.take() {
             let dragged = origin
                 .zip(pointer)
                 .is_some_and(|(a, b)| a.distance(b) > 5.0);
             if now.duration_since(started).as_secs_f32() <= 0.5 && !dragged {
-                if let LoopAnimPhase::Editing(edit) = &session.phase {
-                    session.ui.playback.toggle(now, edit.doc.period_s);
+                if let Some(period) = period {
+                    state.playback.toggle(now, period);
                     ctx.request_repaint();
                 }
             }

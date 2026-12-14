@@ -41,9 +41,12 @@ impl From<Quality> for ResizeAlg {
 pub fn resize_rgba8_exact(src: &RgbaImage, new_w: u32, new_h: u32, quality: Quality) -> RgbaImage {
     let mut dst = RgbaImage::new(new_w.max(1), new_h.max(1));
     let mut resizer = Resizer::new();
-    let opts = ResizeOptions::new().resize_alg(quality.into());
+    let opts = ResizeOptions::new()
+        .resize_alg(quality.into())
+        .use_alpha(true);
     // src/dst とも `image` feature 経由で `IntoImageView`/`IntoImageViewMut`。
-    // U8x4 はアルファプレマルしない (Convolution は独立 4 ch として扱う)。
+    // Convolution の前に MulDiv で premultiply し、縮小後に unpremultiply する。
+    // 透明画素の RGB が半透明の境界へ混ざらないよう、この設定を明示する。
     resizer
         .resize(src, &mut dst, &opts)
         .expect("fast_image_resize: rgba8 resize must succeed for matching pixel types");

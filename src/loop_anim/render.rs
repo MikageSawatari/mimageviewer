@@ -387,6 +387,12 @@ impl LoopAnimGpuSet {
     }
 }
 
+// Fold all 32 bits before converting to f32. An unbounded seed in hash4's dot
+// product can round away the spatial cell coordinates used by Patchy flow.
+fn flow_noise_seed(seed: u32) -> f32 {
+    ((seed ^ (seed >> 10) ^ (seed >> 20) ^ (seed >> 30)) & 1023) as f32
+}
+
 fn frame_bytes(
     gpu: &LoopAnimGpuSet,
     doc: &LoopAnimDoc,
@@ -504,7 +510,7 @@ fn frame_bytes(
                 out[0] = 6.;
                 out[4] = p.distance * short;
                 out[5] = if p.blend == FlowBlend::Patchy { 1. } else { 0. };
-                out[6] = p.seed as f32;
+                out[6] = flow_noise_seed(p.seed);
             }
         }
     }
@@ -863,6 +869,44 @@ impl LoopAnimFrameRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // CPU evaluation of hash4(vec4(cell, seed, 0)) at noise2's lattice corners.
+    // This is test-only; rendering still uses the single common WGSL shader.
+    fn flow_cell_hash(cell: [f32; 2], seed: u32) -> f32 {
+        let dot = cell[0] * 127.1 + cell[1] * 311.7 + flow_noise_seed(seed) * 74.7;
+        let value = dot.sin() * 43758.5453;
+        value - value.floor()
+    }
+
+    #[test]
+    fn flow_seed_changes_the_spatial_pattern_and_uses_high_bits() {
+        assert_ne!(flow_noise_seed(0), flow_noise_seed(1 << 24));
+        let differs = (0..8).any(|y| {
+            (0..8).any(|x| {
+                let cell = [x as f32, y as f32];
+                (flow_cell_hash(cell, 1) - flow_cell_hash(cell, 2)).abs() > 0.05
+            })
+        });
+        assert!(differs);
+    }
+
+    #[test]
+    fn large_flow_seeds_preserve_the_cell_contribution() {
+        for seed in [0, 1, 1023, 1 << 24, 0xffff_0000, u32::MAX] {
+            assert!((0.0..=1023.0).contains(&flow_noise_seed(seed)));
+            let mut min = 1.0_f32;
+            let mut max = 0.0_f32;
+            for y in 0..8 {
+                for x in 0..8 {
+                    let value = flow_cell_hash([x as f32, y as f32], seed);
+                    min = min.min(value);
+                    max = max.max(value);
+                }
+            }
+            assert!(max - min > 0.25, "seed {seed}: {min}..{max}");
+        }
+    }
+
     #[test]
     fn loop_shader_validates_without_a_device() {
         let module = wgpu::naga::front::wgsl::parse_str(SHADER).expect("loop WGSL parses");

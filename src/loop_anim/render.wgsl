@@ -36,6 +36,8 @@ fn hash4(p: vec4<f32>) -> f32 {
     return fract(sin(dot(p,vec4(127.1,311.7,74.7,269.5)))*43758.5453);
 }
 fn noise2(p: vec2<f32>, seed: f32) -> f32 {
+    // Flow seeds are folded to 0..1023 in Rust before conversion to f32, so
+    // hash4's dot product retains the contribution from each spatial cell.
     let cell=floor(p); let f=fract(p); let u=f*f*(3.-2.*f);
     let a=hash4(vec4(cell,seed,0.));
     let b=hash4(vec4(cell+vec2(1.,0.),seed,0.));

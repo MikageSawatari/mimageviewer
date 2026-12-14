@@ -11,6 +11,7 @@ fn state() -> LoopAnimUiState {
         zoom: 1.0,
         pan: egui::Vec2::ZERO,
         path: Vec::new(),
+        ripple_drag: None,
         short_space: None,
     }
 }
@@ -41,6 +42,364 @@ fn document() -> LoopAnimDoc {
         });
     }
     doc
+}
+
+fn pointer_input(position: egui::Pos2) -> CanvasInput {
+    CanvasInput {
+        pointer: Some(position),
+        focused: true,
+        ..Default::default()
+    }
+}
+
+fn ripple_document() -> LoopAnimDoc {
+    let mut doc = document();
+    doc.layers.truncate(1);
+    doc.layers[0].effect = EffectKind::Ripple.effect();
+    doc
+}
+
+fn ripple_centers(doc: &LoopAnimDoc) -> &[[f32; 2]] {
+    let LoopAnimEffect::Ripple(params) = &doc.layers[0].effect else {
+        panic!("ripple fixture")
+    };
+    &params.centers
+}
+
+#[test]
+fn ripple_handler_moves_the_default_center_in_work_coordinates_without_adding() {
+    for zoom in [1.0, 3.0] {
+        let mut doc = ripple_document();
+        let mut state = state();
+        let transform = CanvasTransform::fit(
+            egui::Rect::from_min_size(egui::pos2(30.0, 50.0), egui::vec2(700.0, 500.0)),
+            doc.work_size,
+            zoom,
+            egui::vec2(37.0, -19.0),
+        );
+        let grab_offset = egui::vec2(RIPPLE_HANDLE_RADIUS * 0.5, 0.0);
+        let press = transform.point([0.5, 0.5]) + grab_offset;
+        assert!(!handle_canvas_input(
+            &mut doc,
+            &mut state,
+            &transform,
+            CanvasInput {
+                pressed_at: Some(press),
+                held: true,
+                ..pointer_input(press)
+            }
+        ));
+        assert!(state.ripple_drag.is_some());
+        assert_eq!(ripple_centers(&doc), [[0.5, 0.5]]);
+        let target = [0.2, 0.7];
+        let position = transform.point(target) + grab_offset;
+        assert!(handle_canvas_input(
+            &mut doc,
+            &mut state,
+            &transform,
+            CanvasInput {
+                held: true,
+                ..pointer_input(position)
+            }
+        ));
+        assert!(
+            !handle_canvas_input(
+                &mut doc,
+                &mut state,
+                &transform,
+                CanvasInput {
+                    pressed_at: Some(press),
+                    held: true,
+                    ..pointer_input(position)
+                }
+            ),
+            "replaying a pass must retain the original grab without moving twice"
+        );
+        assert!(state.ripple_drag.is_some());
+        handle_canvas_input(
+            &mut doc,
+            &mut state,
+            &transform,
+            CanvasInput {
+                released: true,
+                clicked: true,
+                ..pointer_input(position)
+            },
+        );
+        assert!(state.ripple_drag.is_none());
+        assert_eq!(ripple_centers(&doc).len(), 1);
+        for axis in 0..2 {
+            assert!((ripple_centers(&doc)[0][axis] - target[axis]).abs() < 0.00001);
+        }
+        let position = transform.point(ripple_centers(&doc)[0]);
+        assert!(!handle_canvas_input(
+            &mut doc,
+            &mut state,
+            &transform,
+            CanvasInput {
+                pressed_at: Some(position),
+                released: true,
+                clicked: true,
+                ..pointer_input(position)
+            }
+        ));
+        assert_eq!(
+            ripple_centers(&doc).len(),
+            1,
+            "clicking a handle must not add a center"
+        );
+    }
+}
+
+#[test]
+fn ripple_handler_limits_addition_keeps_handles_movable_and_deletes_to_one() {
+    let mut doc = ripple_document();
+    let mut state = state();
+    let transform = CanvasTransform::fit(
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0)),
+        doc.work_size,
+        1.0,
+        egui::Vec2::ZERO,
+    );
+    for point in [[0.1, 0.1], [0.8, 0.2], [0.8, 0.8]] {
+        let position = transform.point(point);
+        assert!(handle_canvas_input(
+            &mut doc,
+            &mut state,
+            &transform,
+            CanvasInput {
+                pressed_at: Some(position),
+                released: true,
+                clicked: true,
+                ..pointer_input(position)
+            }
+        ));
+    }
+    assert_eq!(ripple_centers(&doc).len(), limits::MAX_CENTERS);
+    let extra = transform.point([0.2, 0.8]);
+    assert!(!handle_canvas_input(
+        &mut doc,
+        &mut state,
+        &transform,
+        CanvasInput {
+            clicked: true,
+            ..pointer_input(extra)
+        }
+    ));
+    let press = transform.point([0.5, 0.5]);
+    handle_canvas_input(
+        &mut doc,
+        &mut state,
+        &transform,
+        CanvasInput {
+            pressed_at: Some(press),
+            held: true,
+            ..pointer_input(press)
+        },
+    );
+    let outside = transform.point([-0.5, 2.0]);
+    assert!(handle_canvas_input(
+        &mut doc,
+        &mut state,
+        &transform,
+        CanvasInput {
+            held: true,
+            ..pointer_input(outside)
+        }
+    ));
+    handle_canvas_input(
+        &mut doc,
+        &mut state,
+        &transform,
+        CanvasInput {
+            released: true,
+            ..pointer_input(outside)
+        },
+    );
+    assert_eq!(ripple_centers(&doc)[0], [0.0, 1.0]);
+    let LoopAnimEffect::Ripple(params) = &mut doc.layers[0].effect else {
+        unreachable!()
+    };
+    for remaining in [3, 2, 1] {
+        assert!(remove_last_ripple_center(params));
+        assert_eq!(params.centers.len(), remaining);
+    }
+    assert!(!remove_last_ripple_center(params));
+    assert_eq!(
+        params.centers,
+        [[0.0, 1.0]],
+        "a single off-center ripple remains possible"
+    );
+}
+
+#[test]
+fn ripple_handler_cancels_capture_on_selection_readonly_and_focus_changes() {
+    for cancel in 0..3 {
+        let mut doc = ripple_document();
+        let mut state = state();
+        let transform = CanvasTransform::fit(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0)),
+            doc.work_size,
+            1.0,
+            egui::Vec2::ZERO,
+        );
+        let press = transform.point([0.5, 0.5]);
+        handle_canvas_input(
+            &mut doc,
+            &mut state,
+            &transform,
+            CanvasInput {
+                pressed_at: Some(press),
+                held: true,
+                ..pointer_input(press)
+            },
+        );
+        assert!(state.ripple_drag.is_some());
+        let mut input = CanvasInput {
+            held: true,
+            ..pointer_input(transform.point([0.7, 0.7]))
+        };
+        match cancel {
+            0 => state.select_layer(None),
+            1 => state.export_view = true,
+            _ => input.focused = false,
+        }
+        assert!(!handle_canvas_input(
+            &mut doc, &mut state, &transform, input
+        ));
+        assert!(state.ripple_drag.is_none());
+        assert_eq!(ripple_centers(&doc), [[0.5, 0.5]]);
+    }
+}
+
+#[test]
+fn flow_and_sway_handlers_start_without_fixed_default_lines() {
+    for kind in [EffectKind::Flow, EffectKind::Sway] {
+        let mut doc = document();
+        doc.layers.truncate(1);
+        doc.layers[0].effect = kind.effect();
+        let paths = |doc: &LoopAnimDoc| match &doc.layers[0].effect {
+            LoopAnimEffect::Flow(params) => params.paths.clone(),
+            LoopAnimEffect::Sway(params) => params.roots.clone(),
+            _ => unreachable!(),
+        };
+        assert!(paths(&doc).is_empty());
+        let mut state = state();
+        let transform = CanvasTransform::fit(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0)),
+            doc.work_size,
+            1.0,
+            egui::Vec2::ZERO,
+        );
+        // egui reports the second press at B as both clicked and double_clicked.
+        for (index, point) in [[0.2, 0.3], [0.8, 0.7], [0.8, 0.7]].into_iter().enumerate() {
+            let changed = handle_canvas_input(
+                &mut doc,
+                &mut state,
+                &transform,
+                CanvasInput {
+                    clicked: true,
+                    double_clicked: index == 2,
+                    ..pointer_input(transform.point(point))
+                },
+            );
+            assert_eq!(changed, index == 2);
+        }
+        let result = paths(&doc);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].len(), 2);
+        for (point, expected) in result[0].iter().zip([[0.2, 0.3], [0.8, 0.7]]) {
+            for axis in 0..2 {
+                assert!((point[axis] - expected[axis]).abs() < 1.0e-6);
+            }
+        }
+        assert!(state.path.is_empty());
+    }
+}
+
+#[test]
+fn flow_and_sway_handlers_discard_single_point_and_zero_length_paths() {
+    for kind in [EffectKind::Flow, EffectKind::Sway] {
+        let mut doc = document();
+        doc.layers.truncate(1);
+        doc.layers[0].effect = kind.effect();
+        let mut state = state();
+        let transform = CanvasTransform::fit(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0)),
+            doc.work_size,
+            1.0,
+            egui::Vec2::ZERO,
+        );
+        let position = transform.point([0.3, 0.4]);
+        for _ in 0..limits::MAX_FLOW_PATHS + limits::MAX_ROOT_PATHS {
+            for double_clicked in [false, true] {
+                assert!(!handle_canvas_input(
+                    &mut doc,
+                    &mut state,
+                    &transform,
+                    CanvasInput {
+                        clicked: true,
+                        double_clicked,
+                        ..pointer_input(position)
+                    }
+                ));
+            }
+            assert!(
+                state.path.is_empty(),
+                "invalid double-click must discard the draft"
+            );
+        }
+        state.path = vec![[0.3, 0.4]; 3];
+        assert!(!finish_path(&mut state, &mut doc));
+        assert!(
+            state.path.is_empty(),
+            "explicit confirmation also rejects a zero-length path"
+        );
+        let paths = match &doc.layers[0].effect {
+            LoopAnimEffect::Flow(params) => &params.paths,
+            LoopAnimEffect::Sway(params) => &params.roots,
+            _ => unreachable!(),
+        };
+        assert!(paths.is_empty(), "invalid paths must not consume a slot");
+    }
+}
+
+#[test]
+fn camera_frame_edits_and_aspect_changes_bound_roundoff_before_center_clamp() {
+    let below_one = f32::from_bits(1.0_f32.to_bits() - 1);
+    let above_one = f32::from_bits(1.0_f32.to_bits() + 1);
+    let assert_inside = |frame: NormalizedRect| {
+        for axis in 0..2 {
+            assert!(frame.min[axis].is_finite() && frame.max[axis].is_finite());
+            assert!(
+                frame.min[axis] >= 0.0 && frame.max[axis] <= 1.0,
+                "{frame:?}"
+            );
+            assert!(frame.min[axis] <= frame.max[axis]);
+        }
+    };
+    for size in [[2560, 1440], [1, 2560], [2560, 1]] {
+        for aspect in AspectRatio::ALL {
+            let old_crop = aspect.crop(size);
+            for target in AspectRatio::ALL {
+                let crop = target.crop(size);
+                for zoom in [below_one, 1.0, above_one, limits::CAMERA_ZOOM.max] {
+                    for center in [[0.0, 1.0], [0.5, 0.5], [1.0, 0.0]] {
+                        assert_inside(camera_frame_at(crop, zoom, center));
+                    }
+                }
+                let mut frame = old_crop;
+                // A valid frame one ULP wider than its reference crop makes the
+                // inferred zoom slightly less than 1 (the original panic route).
+                if frame.max[0] < 1.0 {
+                    frame.max[0] = f32::from_bits(frame.max[0].to_bits() + 1);
+                    assert!(old_crop.size()[0] / frame.size()[0] < 1.0);
+                }
+                recrop_camera_frame(&mut frame, old_crop, crop);
+                assert_inside(frame);
+            }
+        }
+    }
 }
 
 fn app() -> AppTestEnvForTest {
@@ -255,6 +614,226 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
     after.assert_scrolled_to_end(scroll, harness.ctx.pixels_per_point());
     assert_eq!(header, after_header);
     assert_eq!(footer, after_footer);
+}
+
+#[test]
+fn loop_anim_focused_slider_rail_keeps_modal_escape_and_space() {
+    #[cfg(windows)]
+    let _guard = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
+    let now = Instant::now();
+    let mut state = state();
+    let mut value = 0.5_f32;
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for step in 0..3 {
+        let mut closed = false;
+        let events = match step {
+            1 => vec![
+                key(egui::Key::Space),
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: Some(egui::Key::Space),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            2 => vec![key(egui::Key::Escape)],
+            _ => Vec::new(),
+        };
+        let _ = crate::test_ui::headless_paint_output(ctx.run_ui(
+            egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                let keys = modal_key_input(ui.ctx());
+                let response = numeric_slider(ui, PanelSlider::new(&mut value, 0.0..=1.0));
+                if step == 0 {
+                    // Before any number edit, Slider's returned id is its rail.
+                    response.request_focus();
+                }
+                assert!(crate::ime_focus::focused_text_input(ui.ctx()).is_none());
+                closed = handle_modal_keys(ui.ctx(), &mut state, Some(3.0), now, keys);
+            },
+        ));
+        assert_eq!(closed, step == 2);
+        if step == 1 {
+            assert!(matches!(state.playback, Playback::Playing { .. }));
+        }
+    }
+}
+
+#[test]
+fn loop_anim_numeric_editing_owns_escape_and_space_until_editing_ends() {
+    use crate::ui_helpers::panel_slider::{
+        PanelSliderRecord, begin_panel_slider_recording, take_panel_slider_records,
+    };
+    use egui_kittest::kittest::Queryable;
+
+    #[cfg(windows)]
+    let _guard = crate::key_input::lock_test_input();
+    struct NumericState {
+        doc: LoopAnimDoc,
+        ui: LoopAnimUiState,
+        records: Vec<PanelSliderRecord>,
+        closed: bool,
+        forwarded_spaces: usize,
+    }
+    for label in ["強さ", "1 ループの回数", "描き直しの枚数", "1 ループ (秒)"] {
+        let mut doc = document();
+        doc.layers.truncate(1);
+        doc.layers[0].effect = if label == "描き直しの枚数" {
+            EffectKind::LineBoil.effect()
+        } else {
+            EffectKind::Turbulence.effect()
+        };
+        let epoch = Instant::now();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::ime_focus::install_ime_input_policy(ctx);
+            })
+            .with_size(egui::vec2(1100.0, 650.0))
+            .build_ui_state(
+                move |ui, data: &mut NumericState| {
+                    let now = epoch
+                        + std::time::Duration::from_millis(ui.ctx().cumulative_frame_nr() * 10);
+                    let pending_spaces = ui.ctx().input(|input| {
+                        input
+                            .events
+                            .iter()
+                            .filter(|event| {
+                                matches!(
+                                    event,
+                                    egui::Event::Key {
+                                        key: egui::Key::Space,
+                                        ..
+                                    }
+                                )
+                            })
+                            .count()
+                    });
+                    let keys = modal_key_input(ui.ctx());
+                    if matches!(keys, ModalKeyInput::WidgetOwned) && pending_spaces > 0 {
+                        let remaining = ui.ctx().input(|input| {
+                            input
+                                .events
+                                .iter()
+                                .filter(|event| {
+                                    matches!(
+                                        event,
+                                        egui::Event::Key {
+                                            key: egui::Key::Space,
+                                            ..
+                                        }
+                                    )
+                                })
+                                .count()
+                        });
+                        assert_eq!(
+                            remaining, pending_spaces,
+                            "numeric editing must receive Space"
+                        );
+                        data.forwarded_spaces += remaining;
+                    }
+                    begin_panel_slider_recording();
+                    let layer = &mut data.doc.layers[0];
+                    effect_controls(ui, &mut layer.effect, &mut layer.mask, data.doc.period_s);
+                    footer(ui, &mut data.doc, &mut data.ui, now);
+                    data.records = take_panel_slider_records();
+                    data.closed |= handle_modal_keys(
+                        ui.ctx(),
+                        &mut data.ui,
+                        Some(data.doc.period_s),
+                        now,
+                        keys,
+                    );
+                },
+                NumericState {
+                    doc,
+                    ui: state(),
+                    records: Vec::new(),
+                    closed: false,
+                    forwarded_spaces: 0,
+                },
+            );
+        harness.run_steps(3);
+        let record = harness
+            .state()
+            .records
+            .iter()
+            .find(|record| record.label == label)
+            .unwrap()
+            .clone();
+        {
+            let editors: Vec<_> = harness
+                .get_all_by_role(egui::accesskit::Role::SpinButton)
+                .filter(|node| {
+                    record.rect.expand(1.0).contains(node.rect().center())
+                        && node.rect().left() >= record.rail_rect.right() - 1.0
+                        && node.rect().bottom() > record.rail_rect.top()
+                        && node.rect().top() < record.rail_rect.bottom()
+                })
+                .collect();
+            assert_eq!(editors.len(), 1, "one number field for {label}");
+            editors[0].click();
+        }
+        harness.run_steps(2);
+        assert!(
+            crate::ime_focus::focused_text_input(&harness.ctx).is_some(),
+            "{label}"
+        );
+        harness.event(egui::Event::Text("invalid".into()));
+        harness.run_steps(1);
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(2);
+        assert!(harness.state().forwarded_spaces > 0, "{label}");
+        assert!(
+            matches!(harness.state().ui.playback, Playback::Paused(_)),
+            "{label}"
+        );
+        assert!(harness.state().ui.short_space.is_none());
+        assert!(!harness.state().closed);
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(
+            !harness.state().closed,
+            "Escape must only end {label} editing"
+        );
+        assert!(harness.ctx.memory(|memory| memory.focused()).is_none());
+        let current = harness
+            .state()
+            .records
+            .iter()
+            .find(|current| current.id == record.id)
+            .unwrap();
+        assert_eq!(
+            current.value, record.value,
+            "invalid numeric draft must be cancelled"
+        );
+        // Once numeric editing has ended, the same handlers retain modal keys.
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(2);
+        assert!(
+            matches!(harness.state().ui.playback, Playback::Playing { .. }),
+            "{label}"
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(
+            harness.state().closed,
+            "Escape closes outside {label} editing"
+        );
+    }
 }
 
 #[test]

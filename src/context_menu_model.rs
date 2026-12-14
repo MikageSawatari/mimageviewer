@@ -639,7 +639,20 @@ impl ContextMenuPreviewScenario {
             } else {
                 0
             },
-            loop_anim_disabled_reason: has_checked.then(|| "1 枚の画像を選んでください".into()),
+            loop_anim_disabled_reason: if surface == ContextMenuSurface::Fullscreen {
+                Some("一覧の準備中です".into())
+            } else if is_folder_context || has_checked {
+                Some("1 枚の画像を選んでください".into())
+            } else if !matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::ZipImage
+                    | ContextMenuItemKind::PdfPage
+            ) {
+                Some("1 枚の静止画を選んでください".into())
+            } else {
+                None
+            },
             flipbook_disabled_reason: (!has_checked).then(|| "2 枚以上選んでください".into()),
             combine_disabled_reason: (!matches!(
                 kind,
@@ -2843,6 +2856,45 @@ mod tests {
                 hidden, without_new,
                 "hiding the new slot preserves existing sections and dynamic groups"
             );
+        }
+    }
+
+    #[test]
+    fn loop_anim_preview_matches_grid_admission_conditions_and_reasons() {
+        for &scenario in ContextMenuPreviewScenario::ALL {
+            let expected = match scenario {
+                ContextMenuPreviewScenario::GridImage
+                | ContextMenuPreviewScenario::GridImageWithDynamicApps
+                | ContextMenuPreviewScenario::GridSearchImage
+                | ContextMenuPreviewScenario::GridPdfPage
+                | ContextMenuPreviewScenario::GridCollectionItem => None,
+                ContextMenuPreviewScenario::GridFolderBackground
+                | ContextMenuPreviewScenario::GridCheckedRealFiles => {
+                    Some("1 枚の画像を選んでください")
+                }
+                ContextMenuPreviewScenario::GridZipReadingHistory
+                | ContextMenuPreviewScenario::GridStack
+                | ContextMenuPreviewScenario::GridCollectionPlaceholder
+                | ContextMenuPreviewScenario::GridAudio => Some("1 枚の静止画を選んでください"),
+                ContextMenuPreviewScenario::FullscreenImage
+                | ContextMenuPreviewScenario::FullscreenVideo
+                | ContextMenuPreviewScenario::FullscreenAudio => Some("一覧の準備中です"),
+            };
+            let case = scenario.input(ContextMenuLayoutSettings::default());
+            assert_eq!(
+                case.loop_anim_disabled_reason.as_deref(),
+                expected,
+                "{scenario:?}"
+            );
+            let nodes = build_context_menu(&case);
+            let command = command_state(&nodes, MenuCommand::LoopAnimation);
+            if case.surface == ContextMenuSurface::Fullscreen || case.is_folder_context {
+                assert!(command.is_none(), "{scenario:?}");
+            } else {
+                let (_, enabled, reason) = command.unwrap();
+                assert_eq!(enabled, expected.is_none(), "{scenario:?}");
+                assert_eq!(reason.as_deref(), expected, "{scenario:?}");
+            }
         }
     }
 
