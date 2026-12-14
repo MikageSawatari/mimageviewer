@@ -1525,18 +1525,21 @@ pub(super) fn build_info_text(
             D::Waiting if label.is_empty() => "(AI 処理待ち)".to_owned(),
             D::Waiting => format!("(AI 処理待ち: {label})"),
             D::NotApplied(reason) => {
-                let reason = match reason {
-                    R::SizeLimit => "、大きさの上限",
-                    R::Failed => "、失敗",
-                    R::Animated => "、アニメーション",
+                let detail = match reason {
+                    R::Unselected(reason) => reason.note(),
+                    R::SizeLimit => "大きさの上限",
+                    R::Failed => "失敗",
+                    R::Animated => "アニメーション",
                     R::Unavailable => "",
-                    R::OriginalShown => "、元画像を表示中",
-                    R::EditingShown => "、編集中",
+                    R::OriginalShown => "元画像を表示中",
+                    R::EditingShown => "編集中",
                 };
-                if label.is_empty() {
-                    format!("(AI 未適用{reason})")
-                } else {
-                    format!("(AI 未適用: {label}{reason})")
+                match reason {
+                    R::Unselected(_) if label.is_empty() => format!("(AI 未適用: {detail})"),
+                    _ if label.is_empty() && detail.is_empty() => "(AI 未適用)".to_owned(),
+                    _ if label.is_empty() => format!("(AI 未適用、{detail})"),
+                    _ if detail.is_empty() => format!("(AI 未適用: {label})"),
+                    _ => format!("(AI 未適用: {label}、{detail})"),
                 }
             }
         };

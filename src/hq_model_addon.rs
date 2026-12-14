@@ -54,9 +54,9 @@ pub fn download_size_label() -> String {
     format!("約 {:.0} MB", download_bytes() as f64 / 1_048_576.0)
 }
 
-pub fn mode_choice_label(mode: AiFeatureMode) -> String {
+pub fn mode_choice_label(mode: AiFeatureMode, admission: Admission) -> String {
     let mut label = format!("{} - {}", mode.label(), mode.description());
-    if mode == AiFeatureMode::HighQuality {
+    if mode == AiFeatureMode::HighQuality && !admission.has_verified_models() {
         label.push_str(&format!(" (追加モデル{} を取得)", download_size_label()));
     }
     label
@@ -156,6 +156,12 @@ pub enum Admission {
 }
 
 impl Admission {
+    /// Only successful verification confirms that the HQ models are at hand.
+    /// Incomplete still admits a saved mode, but must retain the download hint.
+    pub fn has_verified_models(self) -> bool {
+        matches!(self, Self::Local | Self::Downloaded)
+    }
+
     pub fn allows_high_quality(self) -> bool {
         self != Self::Missing
     }

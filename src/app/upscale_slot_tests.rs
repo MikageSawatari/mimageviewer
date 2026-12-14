@@ -309,4 +309,10 @@ fn upscale_slot_preparing_composite_stays_provisional_then_rebuilds_from_noop() 
         entry.ai_applied.unwrap().info.upscale_unselected,
         Some(crate::ai::upscale_slots::UnselectedReason::NoUpscale)
     );
+    assert_eq!(
+        app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final),
+        DisplayedFinalAiState::NotApplied(NotAppliedReason::Unselected(
+            crate::ai::upscale_slots::UnselectedReason::NoUpscale,
+        ))
+    );
 }
