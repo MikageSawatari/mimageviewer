@@ -11906,8 +11906,12 @@ mod tests {
         app.native_video_mouse_seek_holds
             .seed_for_test(context_id, MouseButtonSlot::Back);
 
-        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
-        app.prepare_viewer_presentation_close(native_video_was_active);
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
 
         assert!(
             !app.native_video_mouse_seek_holds

@@ -70456,7 +70456,16 @@ impl App {
         //
         // Keep the active detached *sibling* context out of this current-session predicate: the main
         // context can own its own fullscreen while a media window is mounted separately.
-        self.fullscreen_idx.is_some() && !self.current_viewer_session_is_detached_or_switching()
+        self.viewer_session_blocks_main_window_for_detached_state(
+            self.current_viewer_session_is_detached_or_switching(),
+        )
+    }
+
+    fn viewer_session_blocks_main_window_for_detached_state(
+        &self,
+        detached_or_switching: bool,
+    ) -> bool {
+        self.fullscreen_idx.is_some() && !detached_or_switching
     }
 
     pub(crate) fn fullscreen_opened_at(&self) -> Option<std::time::Instant> {
@@ -90118,7 +90127,11 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn prepare_viewer_presentation_close(&mut self, native_video_was_active: bool) {
+    fn prepare_viewer_presentation_close(
+        &mut self,
+        native_video_was_active: bool,
+        closing_presentation: ViewerPresentation,
+    ) {
         self.clear_native_video_mouse_seek_holds("presentation_close");
         // A content close does not release the context's window binding. The registry
         // retains identity through initial book construction, reload and folder navigation.
@@ -90182,7 +90195,10 @@ impl App {
         // in-window モードでは presenter は main の子で、close 時も main が
         // foreground のまま。fullscreen 用の foreground 奪還は不要なのでスキップ
         // (Codex P2)。
-        if native_video_was_active && foreground_is_ours && !self.native_video_in_window_active {
+        if native_video_was_active
+            && foreground_is_ours
+            && closing_presentation == ViewerPresentation::Fullscreen
+        {
             self.pending_main_foreground_reclaim = true;
             self.pending_main_foreground_reclaim_after_hwnd =
                 self.native_video_presenter_hwnd().unwrap_or(0);
@@ -90501,13 +90517,17 @@ impl App {
         boundary: FsMetadataBoundary,
         destination: FullscreenCloseDestination,
     ) {
-        // Freeze the closing display before teardown clears music mode, settles
-        // the transition owner or commits the non-detached presentation. Session
-        // retirement may already have removed the detached runtime, but the
-        // mounted viewer still owns its closing presentation here. A terminal
-        // transition closes its last committed display, not its aborted target.
+        // The transition owner records native commit even if a same-batch close
+        // discarded ApplyPresentation and left the App projection stale. Read
+        // that display for terminal effects and direct teardown alike, before
+        // clearing music mode or replacing the projected presentation below.
         #[cfg(windows)]
-        let native_video_was_active = self.native_video_fullscreen_active_for_main_backdrop();
+        let closing_presentation = self
+            .video_presentation_transition
+            .last_committed_presentation();
+        #[cfg(windows)]
+        let native_video_was_active =
+            self.native_video_close_active_for_main_backdrop(closing_presentation);
         retire_spread_step(&mut self.spread_step);
         self.clear_fs_initial_placement_request();
         self.fs_page_scroll_animation = None;
@@ -90615,7 +90635,7 @@ impl App {
         #[cfg(windows)]
         {
             self.video_presentation_transition
-                .sync_stable(self.viewer_presentation);
+                .sync_stable(closing_presentation);
             let fs_idxs: Vec<usize> = self
                 .normalize_ui_states
                 .keys()
@@ -90626,7 +90646,7 @@ impl App {
             }
         }
         #[cfg(windows)]
-        self.prepare_viewer_presentation_close(native_video_was_active);
+        self.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         #[cfg(windows)]
         if self.show_vst3_manager || self.settings.vst3_gui_visible {
             self.native_video_owner_synced_hwnd = 0;

@@ -11732,6 +11732,16 @@ impl VideoPlayer {
         }
     }
 
+    /// Publish only the synthetic handle observed by App; no native window is created.
+    #[cfg(all(windows, test))]
+    pub(crate) fn set_native_presenter_hwnd_for_test(&self, hwnd: u64) {
+        self.native_output
+            .as_ref()
+            .expect("test native output")
+            .hwnd
+            .store(hwnd, Ordering::Release);
+    }
+
     #[cfg(test)]
     pub(crate) fn set_opened_audio_stream_for_test(
         &mut self,

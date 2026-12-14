@@ -83580,8 +83580,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         });
 
         app.fullscreen_idx = Some(first);
-        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
-        app.prepare_viewer_presentation_close(native_video_was_active);
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert_eq!(
             app.with_active_viewer_context(|active| active
                 .vst3_deferred_media_open
@@ -90767,8 +90771,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "folder-nav must not park the active detached window; it is reused in place"
         );
 
-        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
-        app.prepare_viewer_presentation_close(native_video_was_active);
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert_eq!(
             app.detached_viewer_window_id(),
             Some(42),
@@ -90785,8 +90793,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.finish_active_detached_session_close("test");
         app.fs_nav_locked_gen = None;
         app.detached_viewer_folder_nav_reuse_window_once = false;
-        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
-        app.prepare_viewer_presentation_close(native_video_was_active);
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert_eq!(
             app.detached_viewer_window_id(),
             None,
@@ -90817,8 +90829,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         // close_fullscreen が先に fullscreen_idx=None にしてから prepare を呼ぶ状況を再現。
         app.fullscreen_idx = None;
-        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
-        app.prepare_viewer_presentation_close(native_video_was_active);
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert!(
             app.detached_viewer_borderless_fullscreen,
             "F11 borderless must survive the intermediate folder-nav close (no revert to maximized)"
@@ -90827,8 +90843,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // 真の close (session を畳んでから) では borderless もクリアする。
         app.begin_active_detached_session_close("test");
         app.finish_active_detached_session_close("test");
-        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
-        app.prepare_viewer_presentation_close(native_video_was_active);
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert!(
             !app.detached_viewer_borderless_fullscreen,
             "a genuine close (session ended) clears borderless state"
@@ -90856,8 +90876,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(app.last_active_detached_window_id, Some(first));
 
         // フォルダナビの close 相当で window_id が None になる。
-        let native_video_was_active = app.native_video_fullscreen_active_for_main_backdrop();
-        app.prepare_viewer_presentation_close(native_video_was_active);
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
 
         // folder-nav reopen (grid 由来でない) は同じ window_id を再利用 → ViewportId 不変。
         app.fs_open_intent_from_grid = false.into();

@@ -5062,10 +5062,30 @@ impl App {
 
     #[cfg(windows)]
     pub(super) fn native_video_fullscreen_active_for_main_backdrop(&self) -> bool {
-        if self.viewer_session_is_detached_or_switching() {
-            return false;
-        }
-        if !self.viewer_session_blocks_main_window() {
+        self.native_video_main_backdrop_for_session(
+            self.current_viewer_session_is_detached_or_switching(),
+        )
+    }
+
+    #[cfg(windows)]
+    pub(super) fn native_video_close_active_for_main_backdrop(
+        &self,
+        closing_presentation: ViewerPresentation,
+    ) -> bool {
+        self.native_video_main_backdrop_for_session(
+            closing_presentation == ViewerPresentation::DetachedWindow,
+        )
+    }
+
+    #[cfg(windows)]
+    fn native_video_main_backdrop_for_session(&self, current_detached_or_switching: bool) -> bool {
+        // Rendering supplies its projected current session; close supplies the
+        // committed display. Both resolve main blocking with the same predicate
+        // and retain the existing exclusion for at-rest detached contexts.
+        if self.active_detached_context_is_at_rest()
+            || !self
+                .viewer_session_blocks_main_window_for_detached_state(current_detached_or_switching)
+        {
             return false;
         }
         let Some(fs_idx) = self.fullscreen_idx else {
@@ -22521,6 +22541,86 @@ mod section1463_close_route_tests {
         app
     }
 
+    fn install_reclaim_presenter(app: &mut App) -> NativeUiProbeForTest {
+        let path = app.items[0].file_operation_path().unwrap().to_path_buf();
+        if !matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Video { .. })) {
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(VideoPlayer::stream_ready_disconnected_for_test(path)),
+                    load_seq: 0,
+                },
+            );
+        }
+        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+            unreachable!();
+        };
+        let probe = player.install_native_ui_probe_for_test();
+        player.set_native_presenter_hwnd_for_test(RECLAIM_PRESENTER);
+        assert_eq!(player.native_source_epoch(), Some(0));
+        assert_eq!(app.native_video_presenter_hwnd(), Some(RECLAIM_PRESENTER));
+        probe
+    }
+
+    /// Prepare the real reducer through native prepare/commit admission. The
+    /// fixture supplies replies instead of creating a presenter or a host HWND.
+    fn prepare_reclaim_transition(app: &mut App, target: ViewerPresentation) -> u64 {
+        let from_detached = app.viewer_presentation == ViewerPresentation::DetachedWindow;
+        if target == ViewerPresentation::DetachedWindow {
+            app.detached_window_manager
+                .create_with_purpose(
+                    WINDOW,
+                    true,
+                    DetachedWindowPurpose::Normal,
+                    MainReturn::Keep,
+                )
+                .unwrap();
+            app.bind_mounted_context_for_test(WINDOW);
+        }
+        let lease = DetachedHostLease {
+            session: App::detached_session_lease(WINDOW),
+            host: Some(DetachedHostClaim {
+                lease: App::detached_session_lease(WINDOW),
+                incarnation: 1,
+                hwnd: WINDOW,
+            }),
+        };
+        let request_id = app.video_presentation_transition.request_transition(
+            target,
+            false,
+            false,
+            RECLAIM_PRESENTER,
+            from_detached.then_some(lease),
+            (target == ViewerPresentation::DetachedWindow).then_some(lease),
+        );
+        app.video_presentation_transition.take_effects();
+        app.video_presentation_transition.drive();
+        assert!(matches!(
+            app.video_presentation_transition.take_effects().as_slice(),
+            [PresentationTransitionEffect::PrepareNative { .. }]
+        ));
+        app.video_presentation_transition
+            .dispatch(PresentationTransitionEvent::NativeReady {
+                request_id,
+                candidate: PresentationCandidate {
+                    presenter_hwnd: RECLAIM_PRESENTER,
+                    native_generation: 7,
+                    host_hwnd: if target == ViewerPresentation::DetachedWindow {
+                        WINDOW
+                    } else {
+                        0
+                    },
+                    requires_retire: true,
+                },
+            });
+        app.video_presentation_transition.drive();
+        assert!(matches!(
+            app.video_presentation_transition.take_effects().as_slice(),
+            [PresentationTransitionEffect::PublishNative { .. }]
+        ));
+        request_id
+    }
+
     fn drain_reclaim_without_desktop(app: &mut App, ctx: &egui::Context) {
         app.process_pending_main_foreground_reclaim_with(
             ctx,
@@ -22695,6 +22795,7 @@ mod section1463_close_route_tests {
             for (foreground, owned) in [(RECLAIM_PRESENTER, true), (99, false), (0, false)] {
                 let _focus = crate::test_native_focus::scoped(foreground, 0, owned);
                 let mut app = main_reclaim_fixture(presentation);
+                let _probe = install_reclaim_presenter(&mut app);
                 let ctx = egui::Context::default();
                 let result = app.handle_fullscreen_close_request_owned();
                 assert_eq!(result.outcome, FullscreenCloseRequestOutcome::ClosedNow);
@@ -22704,10 +22805,10 @@ mod section1463_close_route_tests {
                 assert_eq!(app.pending_main_foreground_reclaim, reclaim);
                 if reclaim {
                     assert!(app.pending_main_foreground_reclaim_force_at.is_some());
-                    // No HWND is created by this fixture. Supply the captured
-                    // presenter's destruction witness to exercise the real
-                    // consumer with a recorded foreground request as well.
-                    app.pending_main_foreground_reclaim_after_hwnd = RECLAIM_PRESENTER;
+                    assert_eq!(
+                        app.pending_main_foreground_reclaim_after_hwnd,
+                        RECLAIM_PRESENTER
+                    );
                     drain_reclaim_without_desktop(&mut app, &ctx);
                     assert_eq!(crate::test_native_focus::requests(), [RECLAIM_MAIN]);
                     assert!(!app.pending_main_foreground_reclaim);
@@ -22776,123 +22877,327 @@ mod section1463_close_route_tests {
     fn section1463_transition_terminal_close_reclaim_follows_last_committed_display() {
         use crate::app::presentation_transition::DetachedHostLease;
 
-        for from_detached in [false, true] {
-            // Before prepare, awaiting native, awaiting commit, awaiting retire.
-            for stage in 0..4 {
-                let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
-                let mut app = if from_detached {
-                    fixture_for(DetachedWindowPurpose::Normal, MainReturn::Keep)
-                } else {
-                    main_reclaim_fixture(ViewerPresentation::Fullscreen)
-                };
-                app.main_hwnd = Some(RECLAIM_MAIN as isize);
-                let ctx = egui::Context::default();
-                let target = if from_detached {
-                    ViewerPresentation::Fullscreen
-                } else {
-                    app.detached_window_manager
-                        .create_with_purpose(
-                            WINDOW,
-                            true,
-                            DetachedWindowPurpose::Normal,
-                            MainReturn::Keep,
-                        )
-                        .unwrap();
-                    app.bind_mounted_context_for_test(WINDOW);
-                    ViewerPresentation::DetachedWindow
-                };
-                let lease = DetachedHostLease {
-                    session: App::detached_session_lease(WINDOW),
-                    host: Some(DetachedHostClaim {
-                        lease: App::detached_session_lease(WINDOW),
-                        incarnation: 1,
-                        hwnd: WINDOW,
-                    }),
-                };
-                let request_id = app.video_presentation_transition.request_transition(
-                    target,
-                    false,
-                    false,
-                    0,
-                    from_detached.then_some(lease),
-                    (!from_detached).then_some(lease),
-                );
-                app.video_presentation_transition.take_effects();
-                if stage >= 1 {
-                    app.video_presentation_transition.drive();
-                    assert!(matches!(
-                        app.video_presentation_transition.take_effects().as_slice(),
-                        [PresentationTransitionEffect::PrepareNative { .. }]
-                    ));
-                }
-                if stage >= 2 {
-                    app.video_presentation_transition.dispatch(
-                        PresentationTransitionEvent::NativeReady {
-                            request_id,
-                            candidate: PresentationCandidate {
-                                presenter_hwnd: RECLAIM_PRESENTER,
-                                native_generation: 7,
-                                host_hwnd: if from_detached { 0 } else { WINDOW },
-                                requires_retire: true,
+        for apply_commit in [false, true] {
+            for from_detached in [false, true] {
+                // Before prepare, awaiting native, awaiting commit, awaiting retire.
+                for stage in 0..4 {
+                    let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+                    let mut app = if from_detached {
+                        fixture_for(DetachedWindowPurpose::Normal, MainReturn::Keep)
+                    } else {
+                        main_reclaim_fixture(ViewerPresentation::Fullscreen)
+                    };
+                    app.main_hwnd = Some(RECLAIM_MAIN as isize);
+                    let ctx = egui::Context::default();
+                    let target = if from_detached {
+                        ViewerPresentation::Fullscreen
+                    } else {
+                        app.detached_window_manager
+                            .create_with_purpose(
+                                WINDOW,
+                                true,
+                                DetachedWindowPurpose::Normal,
+                                MainReturn::Keep,
+                            )
+                            .unwrap();
+                        app.bind_mounted_context_for_test(WINDOW);
+                        ViewerPresentation::DetachedWindow
+                    };
+                    let lease = DetachedHostLease {
+                        session: App::detached_session_lease(WINDOW),
+                        host: Some(DetachedHostClaim {
+                            lease: App::detached_session_lease(WINDOW),
+                            incarnation: 1,
+                            hwnd: WINDOW,
+                        }),
+                    };
+                    let request_id = app.video_presentation_transition.request_transition(
+                        target,
+                        false,
+                        false,
+                        0,
+                        from_detached.then_some(lease),
+                        (!from_detached).then_some(lease),
+                    );
+                    app.video_presentation_transition.take_effects();
+                    if stage >= 1 {
+                        app.video_presentation_transition.drive();
+                        assert!(matches!(
+                            app.video_presentation_transition.take_effects().as_slice(),
+                            [PresentationTransitionEffect::PrepareNative { .. }]
+                        ));
+                    }
+                    if stage >= 2 {
+                        app.video_presentation_transition.dispatch(
+                            PresentationTransitionEvent::NativeReady {
+                                request_id,
+                                candidate: PresentationCandidate {
+                                    presenter_hwnd: RECLAIM_PRESENTER,
+                                    native_generation: 7,
+                                    host_hwnd: if from_detached { 0 } else { WINDOW },
+                                    requires_retire: true,
+                                },
                             },
-                        },
-                    );
-                    app.video_presentation_transition.drive();
-                    assert!(matches!(
-                        app.video_presentation_transition.take_effects().as_slice(),
-                        [PresentationTransitionEffect::PublishNative { .. }]
-                    ));
-                }
-                if stage >= 3 {
-                    app.video_presentation_transition.dispatch(
-                        PresentationTransitionEvent::NativeCommitted {
-                            request_id,
-                            candidate_generation: 7,
-                        },
-                    );
-                    // Publish the real App presentation effect. This fixture
-                    // has no native candidate to show or retire on the desktop.
-                    for effect in app.video_presentation_transition.take_effects() {
-                        if matches!(
-                            effect,
-                            PresentationTransitionEffect::ApplyPresentation { .. }
-                        ) {
-                            app.execute_video_presentation_host_effect(&ctx, effect);
+                        );
+                        app.video_presentation_transition.drive();
+                        assert!(matches!(
+                            app.video_presentation_transition.take_effects().as_slice(),
+                            [PresentationTransitionEffect::PublishNative { .. }]
+                        ));
+                    }
+                    if stage >= 3 {
+                        app.video_presentation_transition.dispatch(
+                            PresentationTransitionEvent::NativeCommitted {
+                                request_id,
+                                candidate_generation: 7,
+                            },
+                        );
+                        // Keep both the previously tested applied commit and the
+                        // same-batch order where close discards its publication.
+                        if apply_commit {
+                            for effect in app.video_presentation_transition.take_effects() {
+                                if matches!(
+                                    effect,
+                                    PresentationTransitionEffect::ApplyPresentation { .. }
+                                ) {
+                                    app.execute_video_presentation_host_effect(&ctx, effect);
+                                }
+                            }
                         }
                     }
+                    let committed_display = if stage >= 3 {
+                        target
+                    } else if from_detached {
+                        ViewerPresentation::DetachedWindow
+                    } else {
+                        ViewerPresentation::Fullscreen
+                    };
+                    let projected_display = if stage >= 3 && apply_commit {
+                        target
+                    } else if from_detached {
+                        ViewerPresentation::DetachedWindow
+                    } else {
+                        ViewerPresentation::Fullscreen
+                    };
+                    assert_eq!(app.viewer_presentation, projected_display);
+                    assert!(app.video_presentation_transition.is_transitioning());
+                    assert_eq!(
+                        app.handle_fullscreen_close_request_owned().outcome,
+                        FullscreenCloseRequestOutcome::DeferredTerminalClose
+                    );
+                    assert!(!app.pending_main_foreground_reclaim);
+                    assert_eq!(
+                        app.video_presentation_transition.current(),
+                        committed_display
+                    );
+                    assert_eq!(
+                        app.execute_video_presentation_transition_effects_owned(&ctx)
+                            .outcome,
+                        PresentationEffectsOutcome::ClosedFullscreen
+                    );
+                    assert!(app.fullscreen_idx.is_none());
+                    let reclaim = committed_display == ViewerPresentation::Fullscreen;
+                    assert_eq!(
+                        app.pending_main_foreground_reclaim, reclaim,
+                        "from_detached={from_detached} stage={stage} apply_commit={apply_commit}"
+                    );
+                    if !reclaim {
+                        assert_no_main_reclaim(&mut app, &ctx);
+                    }
                 }
-                let committed_display = if stage >= 3 {
-                    target
-                } else if from_detached {
-                    ViewerPresentation::DetachedWindow
-                } else {
-                    ViewerPresentation::Fullscreen
-                };
-                assert_eq!(app.viewer_presentation, committed_display);
-                assert!(app.video_presentation_transition.is_transitioning());
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_committed_and_close_same_native_batch_use_owner_display() {
+        for (from, target) in [
+            (
+                ViewerPresentation::DetachedWindow,
+                ViewerPresentation::Fullscreen,
+            ),
+            (
+                ViewerPresentation::Fullscreen,
+                ViewerPresentation::DetachedWindow,
+            ),
+            (
+                ViewerPresentation::MainWindow,
+                ViewerPresentation::Fullscreen,
+            ),
+            (
+                ViewerPresentation::Fullscreen,
+                ViewerPresentation::MainWindow,
+            ),
+        ] {
+            let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+            let mut app = if from == ViewerPresentation::DetachedWindow {
+                fixture_for(DetachedWindowPurpose::Normal, MainReturn::Keep)
+            } else {
+                main_reclaim_fixture(from)
+            };
+            app.main_hwnd = Some(RECLAIM_MAIN as isize);
+            let probe = install_reclaim_presenter(&mut app);
+            let request_id = prepare_reclaim_transition(&mut app, target);
+            assert_eq!(app.viewer_presentation, from);
+            probe.send_event(NativeVideoOutputEvent::PlacementCommitted {
+                request_id,
+                placement: App::viewer_presentation_to_native_video_placement(target),
+                generation: 7,
+            });
+            probe.send_event(NativeVideoOutputEvent::Window(
+                NativeVideoWindowEvent::CloseRequested { generation: 7 },
+            ));
+            let ctx = egui::Context::default();
+            // One drain, through poll_video's production native-event batch.
+            // No ApplyPresentation is executed between these two events.
+            let closes = app.poll_video(&ctx);
+            assert!(app.fullscreen_idx.is_none(), "{from:?}->{target:?}");
+            assert!(!app.video_presentation_transition.has_pending_effects());
+            if from == ViewerPresentation::DetachedWindow {
+                assert_eq!(closes.detached.len(), 1);
+            }
+            let reclaim = target == ViewerPresentation::Fullscreen;
+            assert_eq!(
+                app.pending_main_foreground_reclaim, reclaim,
+                "{from:?}->{target:?}"
+            );
+            if reclaim {
                 assert_eq!(
-                    app.handle_fullscreen_close_request_owned().outcome,
-                    FullscreenCloseRequestOutcome::DeferredTerminalClose
+                    app.pending_main_foreground_reclaim_after_hwnd,
+                    RECLAIM_PRESENTER
                 );
-                assert!(!app.pending_main_foreground_reclaim);
-                assert_eq!(
-                    app.video_presentation_transition.current(),
-                    committed_display
-                );
-                assert_eq!(
-                    app.execute_video_presentation_transition_effects_owned(&ctx)
-                        .outcome,
-                    PresentationEffectsOutcome::ClosedFullscreen
-                );
-                assert!(app.fullscreen_idx.is_none());
-                let reclaim = committed_display == ViewerPresentation::Fullscreen;
-                assert_eq!(
-                    app.pending_main_foreground_reclaim, reclaim,
-                    "from_detached={from_detached} stage={stage}"
-                );
-                if !reclaim {
-                    assert_no_main_reclaim(&mut app, &ctx);
+                drain_reclaim_without_desktop(&mut app, &ctx);
+                assert_eq!(crate::test_native_focus::requests(), [RECLAIM_MAIN]);
+            } else {
+                assert_no_main_reclaim(&mut app, &ctx);
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_direct_close_uses_unapplied_committed_display_and_retiring_predecessor() {
+        use crate::app::presentation_transition::CommittingProgress;
+
+        for from_detached in [false, true] {
+            for successor in [false, true] {
+                for route in ["now", "archive-dialog", "book-append", "rating-boundary"] {
+                    let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+                    let mut app = if from_detached {
+                        fixture_for(DetachedWindowPurpose::Normal, MainReturn::Keep)
+                    } else {
+                        main_reclaim_fixture(ViewerPresentation::Fullscreen)
+                    };
+                    app.main_hwnd = Some(RECLAIM_MAIN as isize);
+                    // The production event handler accepts commit only for an
+                    // existing native output with the matching source epoch.
+                    let _probe = install_reclaim_presenter(&mut app);
+                    let from = app.viewer_presentation;
+                    let target = if from_detached {
+                        ViewerPresentation::Fullscreen
+                    } else {
+                        ViewerPresentation::DetachedWindow
+                    };
+                    let request_id = prepare_reclaim_transition(&mut app, target);
+                    let ctx = egui::Context::default();
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        0,
+                        0,
+                        NativeVideoOutputEvent::PlacementCommitted {
+                            request_id,
+                            placement: App::viewer_presentation_to_native_video_placement(target),
+                            generation: 7,
+                        },
+                    );
+                    if successor {
+                        app.video_presentation_transition
+                            .request_transition(from, false, false, 0, None, None);
+                        assert!(matches!(
+                            app.video_presentation_transition.state(),
+                            PresentationTransitionState::Preparing {
+                                progress: PreparingProgress::RetiringCommitted { .. },
+                                ..
+                            }
+                        ));
+                    } else {
+                        assert!(matches!(
+                            app.video_presentation_transition.state(),
+                            PresentationTransitionState::Committing {
+                                progress: CommittingProgress::AwaitingRetire,
+                                ..
+                            }
+                        ));
+                    }
+                    assert_eq!(app.viewer_presentation, from);
+                    assert_eq!(
+                        app.video_presentation_transition
+                            .last_committed_presentation(),
+                        target
+                    );
+                    assert!(
+                        !app.video_presentation_transition
+                            .has_pending_terminal_close()
+                    );
+                    match route {
+                        "now" => app.close_fullscreen_now(),
+                        "archive-dialog" => app.close_native_presentation_for_archive_dialog(),
+                        "book-append" => {
+                            let operation = crate::book_append_undo::AppendOperation {
+                                operation_id: 1,
+                                source_context: app.projected_viewer_context_id(),
+                                accepted_revision: 0,
+                            };
+                            app.close_fullscreen_now_for_destination(
+                                FsMetadataBoundary::BookAppend(operation),
+                                FullscreenCloseDestination::CurrentList,
+                            );
+                        }
+                        "rating-boundary" => app.close_fullscreen_now_with_metadata_boundary(
+                            FsMetadataBoundary::RatingMembership,
+                        ),
+                        _ => unreachable!(),
+                    }
+                    assert!(app.fullscreen_idx.is_none());
+                    assert!(
+                        !app.video_presentation_transition
+                            .has_pending_terminal_close()
+                    );
+                    assert_eq!(
+                        app.pending_main_foreground_reclaim, from_detached,
+                        "from_detached={from_detached} successor={successor} route={route}"
+                    );
+                    if !from_detached {
+                        assert_no_main_reclaim(&mut app, &ctx);
+                    }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_audio_folder_navigation_preserves_egui_viewport_from_closing_display() {
+        for audio_mode in [false, true] {
+            let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+            let mut app = main_reclaim_fixture(ViewerPresentation::Fullscreen);
+            let ctx = egui::Context::default();
+            app.video_audio_mode = audio_mode.then_some(0);
+            app.fs_viewport_shown = true;
+            app.fs_viewport_generation = 17;
+            app.begin_fs_folder_navigation_sequence(&ctx, 0);
+            assert!(app.fs_navigation_continues_viewer_during_content_teardown());
+            app.close_fullscreen_content();
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.video_audio_mode.is_none());
+            assert_eq!(app.fs_viewport_recreate_after_hide, !audio_mode);
+            assert!(app.fs_viewport_shown);
+            assert_eq!(app.fs_viewport_generation, 17);
+            assert_eq!(
+                app.fs_viewport_presentation,
+                Some(ViewerPresentation::Fullscreen)
+            );
+            assert!(app.fs_navigation_continues_viewer_during_content_teardown());
+            if audio_mode {
+                assert_no_main_reclaim(&mut app, &ctx);
             }
         }
     }
