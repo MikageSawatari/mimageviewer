@@ -514,7 +514,9 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
                 pending_nav: None,
                 pending_direct_nav: None,
                 allow_direct_read: direct,
-                completion: ArchiveConvertCompletionPolicy::Navigation,
+                completion: ArchiveConvertCompletionPolicy::Navigation(
+                    crate::app::ViewerContextId::for_test(0),
+                ),
                 restore_intent: StartupListIntent::PageContinuation,
                 pending_sibling_output: None,
                 auto_fullscreen: false,

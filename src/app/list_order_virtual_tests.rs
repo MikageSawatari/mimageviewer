@@ -615,7 +615,9 @@ fn book_1040_last_conversion_owner_preserves_position_and_retires_it() {
             pending_nav: None,
             pending_direct_nav: None,
             allow_direct_read: direct_read,
-            completion: ArchiveConvertCompletionPolicy::Navigation,
+            completion: ArchiveConvertCompletionPolicy::Navigation(
+                crate::app::ViewerContextId::for_test(0),
+            ),
             restore_intent: StartupListIntent::PageContinuation,
             pending_sibling_output: None,
             auto_fullscreen: false,

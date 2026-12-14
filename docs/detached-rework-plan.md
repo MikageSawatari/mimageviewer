@@ -1464,6 +1464,41 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-14: §1.1078 段1・§1.1065 書庫変換のモーダルと所有 context（実装済み・自動検証待ち）
+
+- 正本は [書庫変換の設計](archive-auto-cache-1078-plan.md) §4.2・§4.4・§8。
+  書庫変換は App 全体で一つとし、見える相だけを既存の開く操作の門へ接続する。
+  非表示の走査は門の外に保ち、先に受理された activation の resolver が終わるまでは
+  同じ要求の非表示相で待つ。F12 の切替も新しい受理として同じ門を通す。
+- 触れる範囲は completion の所有 context、独立 Collection の準備済み採用権限の移譲、
+  ROOT service から所有 context への検査・終端の配送、所有する窓での描画と close、
+  受理済み継続の枠の判断。変換結果を主一覧の投影で検査・採用・取消しない。
+  native 表示の退避と全画面の lock・復帰予約の終端も、その所有 context に限定する。
+- BA-7 に関連する構造的修正と判断する理由: §1.1065 は独立 Collection の要求が
+  `MainGridArchive` に包まれ、ROOT の主一覧 stamp で古いと判断される所有の欠落である。
+  所有する context と `PreparedCollectionPhysicalNavigation` を成功の採用まで運び、
+  source・items の世代・sequence・revision・exact target の既存検査は残す。
+  新しい寿命フラグ、guard による検査の緩和、delay / retry / 追加 repaint / 一括 reset は使わない。
+  App に detached 用の bool / Option は足さず、rect 捕捉・geometry 起点の再生成・placement・
+  時間窓には触れない（憲法 §2 の1〜5）。
+- 簡素化は変換が見える間の新しい開く操作をモーダルで断ることで行う。
+  既に受理した別 context の継続は、型の照合 → 既存 modal 所有者と枠の保護 → 副作用の順。
+  新たな変換や modal が不要ならその context に採用し、必要で枠を取れなければ旧表示を保って終える。
+  中断の巻戻し・再開 queue は作らない。背景の読み取りと兄弟の再生は引き続き許す。
+- 非 main DFS の PDF は従来 close の後に password の要否が分かるため、別 context の可視変換 A と
+  競合する既受理 B だけを既存 preflight worker で準備する。準備済み payload を同じ B へ渡し、
+  Ready 時点の枠を判断してから表示の close / install を行う。通常の DFS に新しい往復を足さず、
+  直接 RAR / 変換キャッシュは既存の backing・種類証明を使う。nonmain 採用へ main 専用の
+  catchup epoch 等の副作用を持ち込まない。この具体化は実装担当の会話の中の補助エージェントとも照合した (独立レビューではない)。
+- Collection / physical の未判定書庫も、既存 scan worker の結果をその要求の preflight owner で運ぶ。
+  Direct / Cached で新 modal が不要なら同じ要求へ prepared backing を渡し、必要な場合だけ Ready 時点の枠を判断する。
+  判断本体・読み口の分岐を変更せず、第2の App-global state や復旧 queue は作らない。
+- 実装担当 (Codex GPT-6.1 Sol / high) は自分の会話の中の補助エージェントに照合させたが、独立レビューではない。
+  設計担当の実装指示は同じ所有境界の修正を指定している。
+  **「症状パッチではなく構造的修正である」ことの合意は、設計担当と独立実装レビュー (実装者とは別の Sol / xhigh) で取る。現時点で未受領**。
+  **設計担当による最終合意、cargo による型確認、ビルド・テスト・実機確認は未実施**。
+  cargo（fmt 含む）・製品起動・コミット・ブランチ切替を行わず、検証は設計担当の共有 runner へ渡す。
+
 ### 2026-12-13: §1.1064 A EPUB の DFS 種類証明を既存の列挙・変換 owner へ渡す（実装・未検証）
 
 - 触れた製品経路は `load_folder_nav_target_with_search_origin` の Detached /

@@ -17510,8 +17510,9 @@ mod manual_nav_wrap_native_media_tests {
         app.fullscreen_idx = Some(0);
         let (_sender, receiver) = std::sync::mpsc::channel();
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::new(AtomicBool::new(false)),
-            rx: receiver,
+            owner: app
+                .capture_folder_nav_request_owner_with_cancel(Arc::new(AtomicBool::new(false))),
+            rx: (receiver).into(),
             forward: true,
             mode: FolderNavMode::Fullscreen,
         });

@@ -5787,8 +5787,8 @@ fn accepted_epub_retires_pending_dfs_after_classification_but_ignore_keeps_it() 
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     app.folder_nav_pending = Some(FolderNavPending {
-        cancel: std::sync::Arc::clone(&cancel),
-        rx,
+        owner: app.capture_folder_nav_request_owner_with_cancel(std::sync::Arc::clone(&cancel)),
+        rx: rx.into(),
         forward: true,
         mode: FolderNavMode::Grid,
     });
@@ -18443,6 +18443,12 @@ mod startup_open_path_resolve_tests {
         mpsc::Sender<crate::ui_dialogs::archive_convert::ArchiveConvertMsg>,
         Arc<AtomicBool>,
     ) {
+        // Replacement tests use the existing Convert-mode hidden scan. Visible Ask phases
+        // are covered separately by the modal admission regressions.
+        let suppress_confirm = matches!(
+            phase,
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning
+        );
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.archive_convert = Some(Box::new(
@@ -18462,12 +18468,13 @@ mod startup_open_path_resolve_tests {
                 allow_direct_read: false,
                 completion:
                     crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(
+                        crate::app::ViewerContextId::for_test(0),
                         owner,
                     ),
                 pending_sibling_output: None,
                 auto_fullscreen: true,
                 deferred_fullscreen: None,
-                suppress_confirm: false,
+                suppress_confirm,
                 suppress_confirm_next_time: false,
             },
         ));
@@ -18529,7 +18536,7 @@ mod startup_open_path_resolve_tests {
         assert_eq!(state.format, format);
         assert_eq!(state.src_path, source);
         assert!(matches!(state.completion,
-            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id)
+            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id)
                 if id == physical_id));
         state.cancel.store(true, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
@@ -18565,11 +18572,13 @@ mod startup_open_path_resolve_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
-                suppress_confirm: false,
+                suppress_confirm: true,
                 suppress_confirm_next_time: false,
             },
         ));
@@ -18953,11 +18962,7 @@ mod startup_open_path_resolve_tests {
             source,
             ArchiveFormat::SevenZ,
             owner,
-            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting {
-                progress: Arc::new(
-                    crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
-                ),
-            },
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
         );
         let ctx = egui::Context::default();
 
@@ -19037,11 +19042,7 @@ mod startup_open_path_resolve_tests {
             source.clone(),
             ArchiveFormat::SevenZ,
             owner,
-            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting {
-                progress: Arc::new(
-                    crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
-                ),
-            },
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
         );
         app.pending_auto_fs_open = true;
         let ctx = egui::Context::default();
@@ -22719,8 +22720,8 @@ mod folder_pane_open_nav_tests {
         let (nav_tx, nav_rx) = mpsc::channel();
         let nav_cancel = Arc::new(AtomicBool::new(false));
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::clone(&nav_cancel),
-            rx: nav_rx,
+            owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&nav_cancel)),
+            rx: (nav_rx).into(),
             forward: true,
             mode: FolderNavMode::Grid,
         });
@@ -24527,6 +24528,7 @@ mod phase_c_folder_nav_history_tests {
         match app.archive_convert.as_ref().map(|state| &state.completion) {
             Some(
                 crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                    _,
                     id,
                 ),
             ) => *id,
@@ -25296,6 +25298,9 @@ mod phase_c_folder_nav_history_tests {
             app.apply_folder_nav_result(
                 ctx,
                 super::FolderNavResult {
+                    resolution: super::FolderNavResolution::Resolved(
+                        app.capture_folder_nav_request_owner(),
+                    ),
                     target: Some(super::FolderNavTarget {
                         route: super::FolderNavRoute::FullFeature(path.clone()),
                         smart_kind: None,
@@ -25798,7 +25803,7 @@ mod phase_c_folder_nav_history_tests {
             pending_direct_nav: None,
             allow_direct_read: false,
             completion:
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(crate::app::ViewerContextId::for_test(0),
                     request_id,
                 ),
             pending_sibling_output: None,
@@ -25873,7 +25878,9 @@ mod phase_c_folder_nav_history_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -25917,7 +25924,9 @@ mod phase_c_folder_nav_history_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -25960,7 +25969,9 @@ mod phase_c_folder_nav_history_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -37758,7 +37769,7 @@ fn section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner(
                 phase: crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
                 cancel: conversion_cancel.clone(), rx, pending_nav: None, pending_direct_nav: None,
                 allow_direct_read: false,
-                completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(owner),
+                completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(context, owner),
                 pending_sibling_output: None, restore_intent: StartupListIntent::ExplicitList,
                 auto_fullscreen: false, deferred_fullscreen: None,
                 suppress_confirm: false, suppress_confirm_next_time: false,
@@ -55366,7 +55377,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55410,7 +55423,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55446,7 +55461,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: true,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55510,7 +55527,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55578,7 +55597,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -77830,7 +77851,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             pending_nav,
             pending_direct_nav,
             allow_direct_read: format == ArchiveFormat::Rar,
-            completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(
+            completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(app.locate_window_context(window_id).unwrap().0,
                 owner.clone(),
             ),
             pending_sibling_output: None,
@@ -78005,7 +78026,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .expect("candidate must retain main-owned probe state");
         assert!(matches!(
             &state.completion,
-            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(owner)
+            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(_, owner)
                 if owner.source_path == source
         ));
         assert_eq!(
@@ -80227,11 +80248,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     #[cfg(windows)]
     fn detached_folder_pending_requests_are_cancelled_on_pause_and_drop() {
-        fn nav_pending(cancel: Arc<AtomicBool>) -> FolderNavPending {
+        fn nav_pending(app: &App, cancel: Arc<AtomicBool>) -> FolderNavPending {
             let (_tx, rx) = mpsc::channel::<FolderNavThreadResult>();
             FolderNavPending {
-                cancel,
-                rx,
+                owner: app.capture_folder_nav_request_owner_with_cancel(cancel),
+                rx: rx.into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             }
@@ -80255,7 +80276,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let pause_scan_cancel = Arc::new(AtomicBool::new(false));
         let mut paused = setup_app();
         paused.navigation_scope = ViewerNavigationScope::DetachedPhysical;
-        paused.folder_nav_pending = Some(nav_pending(Arc::clone(&pause_nav_cancel)));
+        paused.folder_nav_pending = Some(nav_pending(&paused, Arc::clone(&pause_nav_cancel)));
         paused.folder_pane_open_pending =
             Some(Box::new(scan_pending(Arc::clone(&pause_scan_cancel))));
         paused.pending_folder_nav_steps = 3;
@@ -80274,7 +80295,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let drop_scan_cancel = Arc::new(AtomicBool::new(false));
         paused.build_active_context_for_test(None, DetachedSource::Image, |context| {
             context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
-            context.folder_nav_pending = Some(nav_pending(Arc::clone(&drop_nav_cancel)));
+            context.folder_nav_pending = Some(nav_pending(context, Arc::clone(&drop_nav_cancel)));
             context.folder_pane_open_pending =
                 Some(Box::new(scan_pending(Arc::clone(&drop_scan_cancel))));
         });
@@ -80297,8 +80318,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let main_cancel = Arc::new(AtomicBool::new(false));
         let (_main_tx, main_rx) = mpsc::channel::<FolderNavThreadResult>();
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::clone(&main_cancel),
-            rx: main_rx,
+            owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&main_cancel)),
+            rx: (main_rx).into(),
             forward: false,
             mode: FolderNavMode::Grid,
         });
@@ -80319,8 +80340,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             context.visible_indices = vec![0];
             context.fullscreen_idx = Some(0);
             context.folder_nav_pending = Some(FolderNavPending {
-                cancel: Arc::clone(&detached_cancel),
-                rx: detached_rx,
+                owner: context
+                    .capture_folder_nav_request_owner_with_cancel(Arc::clone(&detached_cancel)),
+                rx: (detached_rx).into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             });
@@ -81088,8 +81110,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             context.visible_indices = vec![0];
             context.fullscreen_idx = Some(0);
             context.folder_nav_pending = Some(FolderNavPending {
-                cancel,
-                rx: result_rx,
+                owner: context.capture_folder_nav_request_owner_with_cancel(cancel),
+                rx: (result_rx).into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             });
@@ -82318,7 +82340,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 pending_direct_nav: direct.then(|| target.clone()),
                 allow_direct_read: direct,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(crate::app::ViewerContextId::for_test(0)),
                 pending_sibling_output: None,
                 auto_fullscreen: true,
                 deferred_fullscreen: None,
@@ -94524,8 +94546,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let nav_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (_nav_tx, nav_rx) = std::sync::mpsc::channel::<FolderNavThreadResult>();
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: std::sync::Arc::clone(&nav_cancel),
-            rx: nav_rx,
+            owner: app
+                .capture_folder_nav_request_owner_with_cancel(std::sync::Arc::clone(&nav_cancel)),
+            rx: (nav_rx).into(),
             forward: true,
             mode: FolderNavMode::Fullscreen,
         });
@@ -101907,7 +101930,10 @@ mod smart_folder_transition_tests {
         let ctx = egui::Context::default();
         app.open_smart_folder_staged(id, false);
         wait_for_smart_folder_idle(&mut app, &ctx, id);
-        let make_result = |state| super::FolderNavResult {
+        let make_result = |app: &App, state| super::FolderNavResult {
+            resolution: super::FolderNavResolution::Resolved(
+                app.capture_folder_nav_request_owner(),
+            ),
             target: Some(super::FolderNavTarget {
                 route: super::FolderNavRoute::FullFeature(second.clone()),
                 smart_kind: Some(super::smart_folder::SmartChildKind::Pdf),
@@ -101928,13 +101954,13 @@ mod smart_folder_transition_tests {
             .smart_folder_mut()
             .unwrap()
             .refresh_navigation_entries(reversed);
-        app.apply_folder_nav_result(&ctx, make_result(captured));
+        app.apply_folder_nav_result(&ctx, make_result(&app, captured));
         assert!(app.smart_folder_transition.is_none());
         assert!(app.items_are_smart_folder_view);
 
         let captured = app.top_level_grid_view.smart_folder().unwrap().clone();
         app.remove_paths_from_smart_folder_snapshots(std::slice::from_ref(&second));
-        app.apply_folder_nav_result(&ctx, make_result(captured));
+        app.apply_folder_nav_result(&ctx, make_result(&app, captured));
         assert!(
             app.smart_folder_transition.is_none(),
             "a deleted row must not be staged while the visible order is still resident"
@@ -102951,6 +102977,7 @@ mod smart_folder_transition_tests {
             source,
             with_deferred_fullscreen,
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                app.archive_convert_context_id(),
                 MainGridArchiveTransitionIntent {
                     source_path: source.to_path_buf(),
                     reading_history_return_from: None,
@@ -103049,6 +103076,7 @@ mod smart_folder_transition_tests {
             source,
             false,
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                app.archive_convert_context_id(),
                 request_id,
             ),
         );
@@ -103388,7 +103416,7 @@ mod smart_folder_transition_tests {
             MainHistoryOperation::SameLocation
         ));
         assert!(
-            matches!(app.archive_convert.as_ref().map(|state| &state.completion), Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id)) if *id == request.request_id)
+            matches!(app.archive_convert.as_ref().map(|state| &state.completion), Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id)) if *id == request.request_id)
         );
         let cancel = std::sync::Arc::clone(&app.archive_convert.as_ref().unwrap().cancel);
         assert_eq!(app.current_folder.as_ref(), Some(&logical_zip));
@@ -103463,7 +103491,7 @@ mod smart_folder_transition_tests {
         assert!(matches!(
             app.archive_convert.as_ref().map(|state| &state.completion),
             Some(
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(_,
                     intent
                 )
             ) if matches!(intent.smart_folder_owner, SmartGridArchiveOwner::Transition(_))
@@ -103604,6 +103632,7 @@ mod smart_folder_transition_tests {
         app.settle_open_path_classification_for_test();
         let old_owner = match &app.archive_convert.as_ref().unwrap().completion {
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                _,
                 intent,
             ) => super::OpenRequestOwner::MainGridArchive(intent.clone()),
             other => panic!("expected main archive conversion, got {other:?}"),
@@ -104399,7 +104428,7 @@ mod smart_folder_transition_tests {
         assert!(matches!(
             app.archive_convert.as_ref().map(|state| &state.completion),
             Some(
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(_,
                     intent
                 )
             ) if intent.collection_grid_owner.is_some()
@@ -104622,7 +104651,7 @@ mod smart_folder_transition_tests {
         assert_eq!(app.current_folder, source_folder);
         assert!(matches!(
             app.archive_convert.as_ref().map(|state| &state.completion),
-            Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id))
+            Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id))
                 if *id == request_id
         ));
 
@@ -119215,8 +119244,8 @@ mod ring_saved_group_fullscreen_tests {
                 assert!(app.is_snapshot_active());
             } else {
                 app.folder_nav_pending = Some(FolderNavPending {
-                    cancel: Arc::clone(&cancel),
-                    rx,
+                    owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&cancel)),
+                    rx: rx.into(),
                     forward: true,
                     mode: FolderNavMode::Grid,
                 });

@@ -202,7 +202,7 @@ fn hold_folder_nav_ready(app: &mut App, origin: &Path, target: &Path) {
     // Keep the actual worker result ready for the normal arbiter, without adopting it.
     let (tx, rx) = mpsc::channel();
     tx.send(result).unwrap();
-    pending.rx = rx;
+    pending.replace_search_receiver_for_test(rx);
 }
 
 #[test]

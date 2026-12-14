@@ -325,7 +325,7 @@ fn collection_archive_with_hydration(
         app.top_level_grid_view.collection_navigation_sequence(),
         sequence
     );
-    let ArchiveConvertCompletionPolicy::StagedHistory(request_id) =
+    let ArchiveConvertCompletionPolicy::StagedHistory(_, request_id) =
         app.archive_convert.as_ref().unwrap().completion
     else {
         panic!("Collection transfer must retain its staged physical owner");
@@ -418,7 +418,7 @@ fn collection_archive_with_hydration(
                 assert!(app.fs_nav_is_locked(), "A must not release B's new lock");
                 let deadline = Instant::now() + Duration::from_secs(30);
                 while !app.archive_convert.as_ref().is_some_and(|state| {
-                    matches!(state.completion, ArchiveConvertCompletionPolicy::StagedHistory(id)
+                    matches!(state.completion, ArchiveConvertCompletionPolicy::StagedHistory(_, id)
                         if id != request_id)
                         && matches!(state.phase, ArchiveConvertPhase::Confirm { .. })
                 }) {

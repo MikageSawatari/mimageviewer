@@ -168,7 +168,7 @@ impl App {
     ) -> Option<ViewerOpenAdoption> {
         use crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy;
         match completion {
-            ArchiveConvertCompletionPolicy::StagedHistory(request_id) => {
+            ArchiveConvertCompletionPolicy::StagedHistory(_, request_id) => {
                 self.staged_conversion_viewer_adoption(*request_id)
             }
             _ => deferred_adoption,
@@ -327,7 +327,9 @@ mod tests {
             pending_nav: None,
             pending_direct_nav: None,
             allow_direct_read: false,
-            completion: ArchiveConvertCompletionPolicy::Navigation,
+            completion: ArchiveConvertCompletionPolicy::Navigation(
+                crate::app::ViewerContextId::for_test(0),
+            ),
             restore_intent: StartupListIntent::ExplicitList,
             pending_sibling_output: None,
             auto_fullscreen: false,
@@ -757,7 +759,10 @@ mod tests {
                     let _tx = archive(&mut app, false);
                     let state = app.archive_convert.as_mut().unwrap();
                     state.src_path = source;
-                    state.completion = ArchiveConvertCompletionPolicy::StagedHistory(id);
+                    state.completion = ArchiveConvertCompletionPolicy::StagedHistory(
+                        crate::app::ViewerContextId::for_test(0),
+                        id,
+                    );
                     state.phase = ArchiveConvertPhase::Confirm { summary: summary() };
                 }
                 if stale {
@@ -827,7 +832,10 @@ mod tests {
         let state = app.archive_convert.as_mut().unwrap();
         state.src_path = path.clone();
         state.format = crate::archive_converter::ArchiveFormat::SevenZ;
-        state.completion = ArchiveConvertCompletionPolicy::StagedHistory(id);
+        state.completion = ArchiveConvertCompletionPolicy::StagedHistory(
+            crate::app::ViewerContextId::for_test(0),
+            id,
+        );
         (tx, id, path)
     }
 
@@ -1013,7 +1021,9 @@ mod tests {
                         continue;
                     }
                     app.archive_convert.as_mut().unwrap().completion =
-                        ArchiveConvertCompletionPolicy::SiblingZip;
+                        ArchiveConvertCompletionPolicy::SiblingZip(
+                            crate::app::ViewerContextId::for_test(0),
+                        );
                     app.top_level_grid_view
                         .set_history_navigation_transition(None);
                 }
@@ -1666,7 +1676,10 @@ mod tests {
                         .as_mut()
                         .expect(&format!("{case}: archive conversion state"));
                     state.src_path = source.clone();
-                    state.completion = ArchiveConvertCompletionPolicy::StagedHistory(id);
+                    state.completion = ArchiveConvertCompletionPolicy::StagedHistory(
+                        crate::app::ViewerContextId::for_test(0),
+                        id,
+                    );
                     tx.send(ArchiveConvertMsg::ConvertDone(Ok((
                         summary(),
                         backing,
@@ -2264,7 +2277,10 @@ mod tests {
                         let sender = archive(&mut app, false);
                         let state = app.archive_convert.as_mut().unwrap();
                         state.src_path = source.clone();
-                        state.completion = ArchiveConvertCompletionPolicy::StagedHistory(id);
+                        state.completion = ArchiveConvertCompletionPolicy::StagedHistory(
+                            crate::app::ViewerContextId::for_test(0),
+                            id,
+                        );
                         sender
                             .send(ArchiveConvertMsg::ScanDone(Ok(
                                 ArchiveScanOutcome::NeedsConversion {

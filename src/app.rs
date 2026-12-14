@@ -783,6 +783,7 @@ pub(crate) use sidecar_restore::{
     SIDECAR_RESTORE_MODAL_GRACE, SidecarModalObservation, SidecarRestorePresentation,
 };
 use spread_shift_owner::{ViewerSpreadShift, retire_spread_step};
+mod archive_modal;
 pub(crate) mod collection_grid;
 pub(crate) mod collection_navigation;
 pub(crate) mod raw_page_store;
@@ -7245,14 +7246,95 @@ fn run_vst3_startup_load(
 
 /// 非同期で走っている `navigate_folder_with_skip` ワーカーの状態。
 pub(crate) struct FolderNavPending {
-    /// DFS キャンセル用トークン。連打の累積・モード切替・フォルダ強制切替で立てる。
-    cancel: Arc<AtomicBool>,
     /// DFS スレッドからの結果チャネル。
-    rx: mpsc::Receiver<FolderNavThreadResult>,
+    rx: FolderNavWork,
+    owner: FolderNavRequestOwner,
     /// この DFS ステップの方向 (forward=↓, backward=↑)。結果の後処理に使う。
     forward: bool,
     /// この DFS が発火された起点モード。結果の後処理に使う。
     mode: FolderNavMode,
+}
+
+pub(crate) struct FolderNavRequestOwner {
+    context: ViewerContextId,
+    request_id: u64,
+    items_generation: u64,
+    surface_generation: u64,
+    /// The same request token is moved from the accepted receiver into its result.
+    cancel: Arc<AtomicBool>,
+}
+
+impl std::ops::Deref for FolderNavPending {
+    type Target = FolderNavRequestOwner;
+    fn deref(&self) -> &Self::Target {
+        &self.owner
+    }
+}
+
+#[cfg(test)]
+impl FolderNavPending {
+    fn replace_search_receiver_for_test(&mut self, rx: mpsc::Receiver<FolderNavThreadResult>) {
+        if self.owner.cancel.load(Ordering::Relaxed) {
+            self.owner.cancel = Arc::new(AtomicBool::new(false));
+        }
+        self.rx = FolderNavWork::Searching(rx);
+    }
+}
+
+enum FolderNavWork {
+    Searching(mpsc::Receiver<FolderNavThreadResult>),
+    PreflightingTarget {
+        target: FolderNavTarget,
+        queued_steps: i32,
+        preflight: collection_navigation::PhysicalHistoryPreflight,
+        backing: PathBuf,
+        navigation: Option<MainListNavigation>,
+        hit_image_folder: bool,
+    },
+}
+
+impl From<mpsc::Receiver<FolderNavThreadResult>> for FolderNavWork {
+    fn from(rx: mpsc::Receiver<FolderNavThreadResult>) -> Self {
+        Self::Searching(rx)
+    }
+}
+
+impl FolderNavWork {
+    #[cfg(test)]
+    fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<FolderNavThreadResult, mpsc::RecvTimeoutError> {
+        match self {
+            Self::Searching(rx) => rx.recv_timeout(timeout),
+            _ => panic!("test receiver is preparing a target"),
+        }
+    }
+    #[cfg(test)]
+    fn try_recv(&self) -> Result<FolderNavThreadResult, mpsc::TryRecvError> {
+        match self {
+            Self::Searching(rx) => rx.try_recv(),
+            _ => panic!("test receiver is preparing a target"),
+        }
+    }
+}
+
+enum FolderNavResolution {
+    Resolved(FolderNavRequestOwner),
+    Prepared {
+        owner: FolderNavRequestOwner,
+        payload: collection_navigation::PhysicalHistoryPreflightPayload,
+        backing: PathBuf,
+        navigation: Option<MainListNavigation>,
+    },
+}
+
+impl FolderNavResolution {
+    fn owner(&self) -> &FolderNavRequestOwner {
+        match self {
+            Self::Resolved(owner) | Self::Prepared { owner, .. } => owner,
+        }
+    }
 }
 
 /// 1 本の DFS が進行している間に受け付ける追加移動数の上限。
@@ -7954,6 +8036,7 @@ fn resolve_converted_archive_candidate_with(
 
 /// `poll_folder_nav` がワーカー完了を検知したときに返す情報。
 pub(crate) struct FolderNavResult {
+    resolution: FolderNavResolution,
     /// DFS が見つけた次フォルダ (None なら DFS が尽きた)。
     pub target: Option<FolderNavTarget>,
     /// `folder_should_stop` をパスしたフォルダ (= 画像/動画/ZIP/PDF あり) か。
@@ -41149,10 +41232,42 @@ impl App {
                         );
                     }
                     collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
-                        let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
                         if !self.collection_history_source_is_current(&request) {
                             return;
                         }
+                        let path = match &request.phase {
+                            CollectionHistoryPhase::ChildPreflighting { target, .. } => {
+                                target.visible_path.clone()
+                            }
+                            _ => unreachable!(),
+                        };
+                        let payload = match self.prepare_accepted_archive_payload(&path, payload) {
+                            Ok(payload) => payload,
+                            Err(inspection) => {
+                                if let CollectionHistoryPhase::ChildPreflighting {
+                                    preflight, ..
+                                } = &mut request.phase
+                                {
+                                    *preflight = inspection;
+                                }
+                                self.top_level_grid_view
+                                    .set_history_navigation_transition(Some(
+                                        HistoryNavigationTransition::Collection(request),
+                                    ));
+                                return;
+                            }
+                        };
+                        let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
+                        let needs_modal = matches!(payload,
+                            collection_navigation::PhysicalHistoryPreflightPayload::PdfPasswordRequired
+                            | collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(_)
+                            | collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(_)
+                            | collection_navigation::PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
+                            | collection_navigation::PhysicalHistoryPreflightPayload::RarOpen);
+                        if self.archive_modal_refuses_new_child(needs_modal) {
+                            return;
+                        }
+
                         if let collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(failure) = &payload {
                             let path = match &request.phase {
                                 CollectionHistoryPhase::ChildPreflighting { target, .. } =>
@@ -41478,8 +41593,35 @@ impl App {
                 self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             }
             collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
-                let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
                 if self.physical_history_source_is_current(&request) {
+                    let payload =
+                        match self.prepare_accepted_archive_payload(&request.path, payload) {
+                            Ok(payload) => payload,
+                            Err(preflight) => {
+                                request.phase = PhysicalHistoryPhase::Preflighting {
+                                    preflight,
+                                    pdf_password_submission: None,
+                                };
+                                self.top_level_grid_view
+                                    .set_history_navigation_transition(Some(
+                                        HistoryNavigationTransition::Physical(request),
+                                    ));
+                                return;
+                            }
+                        };
+                    let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
+                    let needs_modal = matches!(payload,
+                        collection_navigation::PhysicalHistoryPreflightPayload::PdfPasswordRequired
+                        | collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(_)
+                        | collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(_)
+                        | collection_navigation::PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
+                        | collection_navigation::PhysicalHistoryPreflightPayload::RarOpen);
+                    if self.archive_modal_refuses_new_child(needs_modal) {
+                        self.release_failed_physical_navigation_lock(
+                            request.fs_navigation_lock_owner(),
+                        );
+                        return;
+                    }
                     if let collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(
                         failure,
                     ) = &payload
@@ -41599,16 +41741,20 @@ impl App {
     fn staged_archive_conversion_is_current(&self, request_id: u64) -> bool {
         self.archive_convert.as_ref().is_some_and(|state| {
             matches!(state.completion,
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id)
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id)
                     if id == request_id)
         })
     }
 
     fn cancel_replaced_staged_archive_conversion(&mut self) {
+        if self.archive_convert_dialog_visible() {
+            return;
+        }
         if self.archive_convert.as_ref().is_some_and(|state| {
             matches!(
                 state.completion,
                 crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                    _,
                     _
                 )
             )
@@ -41620,7 +41766,7 @@ impl App {
     pub(crate) fn discard_stale_staged_history_archive_conversion(&mut self) -> bool {
         let request_id = self.archive_convert.as_ref().and_then(|state| {
             match state.completion {
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id) => Some(id),
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id) => Some(id),
                 _ => None,
             }
         });
@@ -41673,6 +41819,7 @@ impl App {
             format,
             false,
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                self.archive_convert_context_id(),
                 request_id,
             ),
             restore_intent,
@@ -47546,6 +47693,21 @@ impl App {
             },
             Err(e) => {
                 let failure = PdfOpenFailure::from(e.clone());
+                let needs_modal = matches!(
+                    failure,
+                    PdfOpenFailure::PasswordRequired
+                        | PdfOpenFailure::NotConverted
+                        | PdfOpenFailure::EpubUnavailable(_)
+                );
+                if self.archive_modal_refuses_new_child(needs_modal) {
+                    if let Some(restore) = open_restore {
+                        self.restore_epub_open(restore);
+                    }
+                    self.resume_retained_pdf_source(phase);
+                    self.fs_nav_after_pdf_enumerate = None;
+                    self.finish_visible_container_fs_nav_failed();
+                    return;
+                }
                 let route = self.route_pdf_open_failure(
                     owner.as_ref().clone(),
                     &pdf_path,
@@ -47781,6 +47943,11 @@ impl App {
     }
 
     pub(crate) fn document_open_modal_admission_blocked(&self) -> bool {
+        self.document_open_nonarchive_modal_admission_blocked()
+            || self.archive_convert_dialog_visible()
+    }
+
+    fn document_open_nonarchive_modal_admission_blocked(&self) -> bool {
         #[cfg(windows)]
         if self.folder_target_request.is_some() {
             return true;
@@ -66075,8 +66242,8 @@ impl App {
         });
 
         self.folder_nav_pending = Some(FolderNavPending {
-            cancel,
-            rx,
+            owner: self.capture_folder_nav_request_owner_with_cancel(cancel),
+            rx: rx.into(),
             forward,
             mode,
         });
@@ -67702,37 +67869,7 @@ impl App {
     }
 
     fn poll_folder_nav(&mut self) -> Option<FolderNavResult> {
-        if self.sidecar_restore_active() {
-            return None;
-        }
-        let pending = self.folder_nav_pending.as_ref()?;
-        match pending.rx.try_recv() {
-            Ok(thread_result) => {
-                let pending = self.folder_nav_pending.take().unwrap();
-                let queued_steps = std::mem::take(&mut self.pending_folder_nav_steps);
-                self.pending_folder_nav_mode = FolderNavMode::Grid;
-                Some(FolderNavResult {
-                    target: thread_result.target,
-                    hit_image_folder: thread_result.hit_image_folder,
-                    forward: pending.forward,
-                    mode: pending.mode,
-                    queued_steps,
-                })
-            }
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                let pending = self.folder_nav_pending.take().unwrap();
-                let queued_steps = std::mem::take(&mut self.pending_folder_nav_steps);
-                self.pending_folder_nav_mode = FolderNavMode::Grid;
-                Some(FolderNavResult {
-                    target: None,
-                    hit_image_folder: false,
-                    forward: pending.forward,
-                    mode: pending.mode,
-                    queued_steps,
-                })
-            }
-        }
+        self.poll_owned_folder_navigation()
     }
 
     pub(crate) fn should_auto_fullscreen_grid_container(&self, idx: usize) -> bool {
@@ -68315,6 +68452,17 @@ impl App {
     /// DFS 完了時の後処理。モードに応じて load_folder / open_fullscreen /
     /// favsearch の stack push や sibling fallback を使い分ける。
     fn apply_folder_nav_result(&mut self, ctx: &egui::Context, result: FolderNavResult) {
+        if !self.folder_nav_request_is_current(result.resolution.owner()) {
+            self.finish_folder_nav_request(result.resolution.owner());
+            return;
+        }
+        if matches!(result.resolution, FolderNavResolution::Prepared { .. }) {
+            self.apply_prepared_folder_navigation(ctx, result);
+            return;
+        }
+        let Some(result) = self.prepare_competing_folder_navigation(result) else {
+            return;
+        };
         let restore_intent = StartupListIntent::folder_navigation(&result.mode);
 
         // perf: DFS 結果を UI スレッドで適用する区間 (close_fullscreen + load_folder +
@@ -101700,6 +101848,9 @@ impl App {
     }
 
     pub(crate) fn toggle_detached_viewer_mode(&mut self) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         #[cfg(windows)]
         if self.browser_view_blocks_detached_toggle() {
             self.show_feedback_warning(self.browser_view_detached_toggle_warning());
@@ -118071,11 +118222,15 @@ mod depth_slideshow_folder_tests {
     }
 
     fn folder_result(
+        app: &App,
         path: &Path,
         automatic: bool,
         scanned: FolderNavScanResult,
     ) -> FolderNavResult {
         FolderNavResult {
+            resolution: super::FolderNavResolution::Resolved(
+                app.capture_folder_nav_request_owner(),
+            ),
             target: Some(FolderNavTarget {
                 route: FolderNavRoute::FullFeature(path.to_path_buf()),
                 smart_kind: None,
@@ -118155,7 +118310,7 @@ mod depth_slideshow_folder_tests {
                 };
                 app.apply_folder_nav_result(
                     &ctx,
-                    folder_result(&target, automatic, FolderNavScanResult::NotNeeded),
+                    folder_result(&app, &target, automatic, FolderNavScanResult::NotNeeded),
                 );
                 app.settle_open_path_classification_for_test();
                 assert_eq!(app.current_folder.as_ref(), Some(&source));
@@ -118216,7 +118371,7 @@ mod depth_slideshow_folder_tests {
             };
             app.apply_folder_nav_result(
                 &ctx,
-                folder_result(&target, true, FolderNavScanResult::NotNeeded),
+                folder_result(&app, &target, true, FolderNavScanResult::NotNeeded),
             );
             app.settle_open_path_classification_for_test();
             assert!(matches!(
@@ -118278,7 +118433,7 @@ mod depth_slideshow_folder_tests {
         let scan = scan_directory_with_settings(&folder, &app.settings).unwrap();
         app.apply_folder_nav_result(
             &ctx,
-            folder_result(&folder, true, FolderNavScanResult::Ready(scan)),
+            folder_result(&app, &folder, true, FolderNavScanResult::Ready(scan)),
         );
         assert_eq!(
             exit_notice_count(&app),
@@ -118369,6 +118524,9 @@ mod depth_slideshow_folder_tests {
             app.slideshow_playing = automatic;
             app.feedback_toasts_for_test.clear();
             let make_result = |app: &App| FolderNavResult {
+                resolution: super::FolderNavResolution::Resolved(
+                    app.capture_folder_nav_request_owner(),
+                ),
                 target: Some(FolderNavTarget {
                     route: FolderNavRoute::FullFeature(destination.clone()),
                     smart_kind: None,
@@ -118684,3 +118842,5 @@ mod epub_cover_request_tests {
         }
     }
 }
+#[cfg(test)]
+mod archive_modal_1078_tests;

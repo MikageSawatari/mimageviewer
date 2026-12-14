@@ -542,6 +542,7 @@ impl App {
     }
 
     pub(crate) fn retire_book_deferred_open(&mut self) {
+        self.retire_competing_folder_preflight_for_open();
         self.book_composition_permission.retire_deferred_open();
     }
 

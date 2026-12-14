@@ -1414,7 +1414,7 @@ fn legacy_archive_confirmation_cancel(action: ArchiveConfirmationAction) {
                 assert!(state.deferred_fullscreen.is_none());
                 assert!(matches!(
                     state.completion,
-                    ArchiveConvertCompletionPolicy::MainGridArchive(_)
+                    ArchiveConvertCompletionPolicy::MainGridArchive(_, _)
                 ));
                 // Independent Collection windows keep the released ROOT dialog destination.
                 assert_eq!(

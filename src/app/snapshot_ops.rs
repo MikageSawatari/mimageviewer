@@ -3022,6 +3022,9 @@ impl App {
         let Some(state) = self.archive_convert.as_mut() else {
             return false;
         };
+        if state.completion.context() != owner_context {
+            return false;
+        }
         if !state.suppress_confirm && !state.allow_direct_read {
             return false;
         }

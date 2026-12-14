@@ -1443,8 +1443,10 @@ mod tests {
                 })
                 .unwrap();
                 app.folder_nav_pending = Some(super::super::FolderNavPending {
-                    cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    rx,
+                    owner: app.capture_folder_nav_request_owner_with_cancel(std::sync::Arc::new(
+                        std::sync::atomic::AtomicBool::new(false),
+                    )),
+                    rx: rx.into(),
                     forward: true,
                     mode: super::super::FolderNavMode::Grid,
                 });

@@ -2165,7 +2165,7 @@ impl App {
         let archive_response_wait_entered = self.service_archive_convert(ctx);
         self.prepare_archive_convert_dialog_presentation();
         if archive_response_wait_entered {
-            self.foreground_main_context_dialog(MainContextDialog::ArchiveConversion, ctx);
+            self.foreground_archive_convert_dialog(ctx);
         }
     }
 
@@ -2180,29 +2180,65 @@ impl App {
         self.poll_book_composition_service(ctx);
     }
 
-    pub(crate) fn prepare_archive_convert_dialog_presentation(&mut self) {
-        #[cfg(windows)]
-        if self.native_video_fullscreen_active_for_main_backdrop()
-            && self.archive_convert.as_ref().is_some_and(|state| {
-                use crate::ui_dialogs::archive_convert::ArchiveConvertPhase;
-                matches!(
-                    state.phase,
-                    ArchiveConvertPhase::Confirm { .. }
-                        | ArchiveConvertPhase::PasswordRequired { .. }
-                        | ArchiveConvertPhase::Error { .. }
-                )
-            })
-        {
-            // EPUB/PDF draw in the still viewport, but the native black backdrop
-            // has no document-dialog overlay. Retire only the presentation;
-            // Smart/Collection keep the accepted request through ROOT input.
-            self.close_native_presentation_for_archive_dialog();
-        }
+    pub(crate) fn foreground_archive_convert_dialog(&mut self, ctx: &egui::Context) {
+        let Some(context) = self
+            .archive_convert
+            .as_ref()
+            .map(|state| state.completion.context())
+        else {
+            return;
+        };
+        let _ = self.with_archive_convert_context(context, |app| {
+            app.foreground_main_context_dialog(MainContextDialog::ArchiveConversion, ctx);
+        });
     }
 
-    /// One destination for every archive phase; detached routing is unchanged.
-    /// None while native content-close is queued and ROOT is still covered.
+    pub(crate) fn prepare_archive_convert_dialog_presentation(&mut self) {
+        let Some(context) = self
+            .archive_convert
+            .as_ref()
+            .map(|state| state.completion.context())
+        else {
+            return;
+        };
+        let _ = self.with_archive_convert_context(context, |app| {
+            #[cfg(not(windows))]
+            let _ = app;
+            #[cfg(windows)]
+            if app.archive_convert_dialog_visible()
+                && app.native_video_fullscreen_active_for_main_backdrop()
+            {
+                app.close_native_presentation_for_archive_dialog();
+            }
+        });
+    }
+
+    /// The accepted owner chooses the drawing destination independently of ROOT's projection.
     pub(crate) fn archive_convert_dialog_viewport(&self) -> Option<egui::ViewportId> {
+        let Some(context) = self
+            .archive_convert
+            .as_ref()
+            .map(|state| state.completion.context())
+        else {
+            return self.main_context_dialog_viewport(MainContextDialog::ArchiveConversion);
+        };
+        #[cfg(not(windows))]
+        let _ = context;
+        #[cfg(windows)]
+        {
+            if context != self.viewer_context_main() {
+                return self
+                    .viewer_context_window(context)
+                    .map(Self::detached_image_window_viewport_id);
+            }
+            if self.projected_viewer_context_id() != context {
+                return self
+                    .with_viewer_context_ref(context, |state| {
+                        state.main_archive_dialog_viewport(self.fs_viewport_generation)
+                    })
+                    .flatten();
+            }
+        }
         self.main_context_dialog_viewport(MainContextDialog::ArchiveConversion)
     }
 

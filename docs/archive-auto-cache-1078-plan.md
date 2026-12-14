@@ -1,7 +1,7 @@
 # 書庫の自動変換とモーダルの進捗表示 — §1.1078・§1.1068 の設計 (v6.3 向け)
 
 - 状態: **設計確定 (第 4 版 + 4・5 回目の指摘 + 統括の判断、2026-12-14)**。Sol xhigh の独立レビュー 3 回 (いずれも ACCEPT_WITH_CHANGES、3 回目は P1・P2 なし) の指摘を反映した (§7)。
-  §6 の利用者の判断 (2026-12-14 朝、統括経由) を §4.1・§4.3・§4.6・§4.10〜§4.12 に反映し、その差分への 4・5 回目の独立レビュー (どちらも P1 なし) の指摘を反映した版 (§7.4・§7.5)。実装は未着手 (v6.2 の公開の後に始める)。
+  §6 の利用者の判断 (2026-12-14 朝、統括経由) を §4.1・§4.3・§4.6・§4.10〜§4.12 に反映し、その差分への 4・5 回目の独立レビュー (どちらも P1 なし) の指摘を反映した版 (§7.4・§7.5)。段1は `feat/archive-auto-1078`（基点 `20b830da6`）で実装済み、独立レビュー待ち。共有 runner の自動検証と実機確認は未実施。段1では既定 `Ask` を変更せず、段2の移行・告知は未着手。入口監査は §8、検証は設計担当の共有 runner に引き継ぐ。
 - 担当: 設計 ClaudeCode Opus 5.5 / high。独立レビュー Codex GPT-6.1 Sol / xhigh (read-only)。
 - 対象のバックログ: [§1.1078](next-release-backlog.md) (7z とソリッド RAR を、変換の確認を待たずに読み始める)、
   [§1.1068](next-release-backlog.md) (変換済みアーカイブを RAM に保持する)。同じ経路の残り: §1.1065・§1.1083・§1.1085。
@@ -22,6 +22,8 @@
 要点: 「自動キャッシュ」は今のディスクの変換キャッシュを確認なしで作ること。既存の利用者も一度だけ切り替えて 1 回知らせる。RAM (§1.1068) は v6.3 に入れない。
 
 ## 1. 今の仕組み (コード)
+
+本節は設計時の変更前コードの記録。段1の実装後の状態と未実施の検証は §9 を参照する。
 
 ### 1.1 設定
 
@@ -256,6 +258,8 @@ B 非ソリッド 7z の 2 回目だけ 31.9 秒 (1 回目 17.9 秒) で、同�
     書庫の要求は今どおり置き換えで終わる。時間で待たず、待ち行列も作らない。
   - 候補の拒否の後、判定のやり直しの前に別の要求 C が受理されて書庫を置き換えた場合は、(1) が満たされないので書庫は見える相にならず、置き換えの終端で終わる。
   - スナップショットの範囲の外として拒否される activation は、書庫の要求を壊さない (今の `defer_activation_supersede` の契約を保つ)。
+  - 先行する別の文書 modal と、開く要求が所有する Smart root / confirm、サブフォルダ展開の scan / confirm / install modal も昇格より先に保護する。
+    既存 state の所有事実を中央の昇格判定で参照し、その終端後に再判定する。一般の設定 dialog を含む全 UI の admission を変更するものではない。
 - **受理済みの継続と新しい受理を分ける**。門が拒むのは新しい開く操作の受理で、門が閉じる前に受理された要求の継続ではない。ただし継続も、
   書庫の変換の枠 (App 全体で 1 本) とモーダルの所有者を勝手に奪ってはならない。今のコードでは、別の context の受理済みの DFS・preflight B も、
   完了の時点で変換が要ると分かることがある。A が変換中なら、枠の取得は拒まれる (`src/ui_dialogs/archive_convert.rs` 726 付近)。門だけを迂回すると、
@@ -265,6 +269,22 @@ B 非ソリッド 7z の 2 回目だけ 31.9 秒 (1 回目 17.9 秒) で、同�
   2. 今のモーダルの所有者を守り、変換の枠と新しいモーダルを取れるかを決める。
   3. その後に、取消・全画面を閉じる・読み込みなどの副作用を行う。
   - 枠を取れない継続 B は、B の表示を保ったまま拒否の終端で終える (今の拒否の案内を出し、B の lock・予約を所有者の終端で外す)。保留して後で再開する仕組みは足さない。
+  - 段1の実装時の具体化: 非 main の DFS は現行では全画面を閉じてから PDF の列挙を始め、password の要否が分かる。
+    A が可視の間に、別 context の既に受理された DFS B の結果を処理するときだけ、B を同じ request / context / source stamp のまま
+    既存 worker の offscreen preflight に渡し、modal の要否が分かる payload を取得する。
+    枠は **その準備が終わった時点の** 所有者と空きを照合する（途中で A が終端したら、開始時の A を理由に B を固定拒否しない）。
+    新しい modal が不要な Folder / ZIP / PDF pages は同じ prepared payload を直接採用し、再列挙しない。
+    Smart の DFS は通常の物理地点へ採用せず、同じ Smart の root・navigation・帰路を持つ `ChildReady` 等の既存相へ渡す。
+    ここでも新しい worker を作らず、所有者を確認してから副作用を行う。
+    DFS が肯定した直接 RAR / 検証済みキャッシュは、その backing と ZIP の種類証明を既存 preflight へ渡す。読み口の判定は変えない。
+    通常の DFS は既存の経路のままとし、常に一往復を追加する方式・一律に B を断る方式は採らない。
+    これは新しい再開待ち行列ではなく、既存の DFS owner が自分の結果を準備して採用または拒否で終える相である。
+  - Collection / physical の受理済み B についても、`RarOpen` や `ConvertibleArchive(summary)` だけを
+    新 modal が必要である証明にしない。A が可視の間にそれらの結果が届いた場合は、B 自身の既存 preflight owner で
+    既存の書庫走査 worker の結果を受け取り、Direct / Cached なら確定 backing と準備済み列挙をその B に運ぶ。
+    本当に変換または password が必要な結果だけを、Ready 時点の枠の判断へ戻す。
+    第2の `ArchiveConvertState` や再開 queue は作らない。通常時の preflight は変更せず、
+    worker を呼べる範囲と型付き transport のみを追加し、既存の読み口の判断本体・`zip_loader` は変更しない。
   - 同じ context の、先に走っている移動 (DFS の folder navigation と queued steps) は、書庫の要求の受理の時点で退役させる (EPUB の §12.3 と同じ)。
   - 今のコードには、全画面を先に閉じてから読み込みが門で拒まれる順序がある (`src/app.rs` 68518 付近の `close_fullscreen_for_folder_nav_reopen` の後、
     33539 付近の `document_open_modal_admission_blocked`)。上の 1〜3 の順に揃えることで、この順序を書庫の変換中に通さない。
@@ -313,7 +333,10 @@ B 非ソリッド 7z の 2 回目だけ 31.9 秒 (1 回目 17.9 秒) で、同�
   (`PhysicalHistoryTransition`・`PreparedCollectionPhysicalNavigation` など) のまま変換の後の準備・列挙・最終の採用まで運び、末端の検査も残す。
   変換中にフォルダの監視などで一覧が読み直され、末端で拒まれた場合は、今と同じ拒否の案内で終える (今の挙動と同じ。新しい復旧は足さない)。
 - **描画先は所有者から決める**。メインは今の規則 (`archive_convert_dialog_viewport`、全画面なら全画面の viewport、連動 F12 は ROOT)、
-  独立した窓はその窓の viewport。今は投影からしか決めていない (`src/app/update_phases.rs` 2202)。
+  独立した窓はその窓の viewport。変更前は投影からしか決めていなかった (`src/app/update_phases.rs` 2202)。
+- 段1の独立 Collection の backing は `Direct` / `Cached` / `Converted` の由来を型で運ぶ。
+  Direct / Cached の Ready / Opening は通常の列挙であり非表示・門の外、Converted の採用準備だけは可視の処理を継続する。
+  未判定の bool や pending field の有無から由来を推測しない。応答待ちの前面化も所有 context へ配送し、独立窓のために main を復帰しない。
 - **終端を 1 つの関数に集める**。state を take してから completion 別に終える (成功の採用・取消・失敗・所有する窓の close・Remote)。
   全画面の lock と復帰予約は所有者の終端で外す。今は通常の取消・ダイアログの close・worker の取消に散っている (§1.1065 の案 C の 5)。
 - 走査の相の置き換えの入口 (約 20 か所) は残る。見えている相では門で到達しなくなるので、残る入口は走査の相の置き換え・所有する窓の close・Remote だけになる。
@@ -468,6 +491,10 @@ B 非ソリッド 7z の 2 回目だけ 31.9 秒 (1 回目 17.9 秒) で、同�
 統括の判断 (2026-12-14、02b33e421 への回答): 知らせの時点は更新後の最初の起動 (§4.1)、v0.8.2 以前の設定は「すべての版より古い」として扱う (§4.1、条件付き)、
 EPUB の設定は変えない。**これで設計は確定**。実装は v6.2 の公開の後。
 
+利用者の追加の判断 (2026-12-14 夜、統括経由):
+- ソリッドの書庫は案 U (展開が終わるまで進み具合の画面を見せる) で確定し、候補 2 (できたページから表示) は採らない。利用者の言葉「ソリッドは、展開完了までプログレスバーを見せる形でお願いします。一部だけ回答して開始は色々複雑になりリスクが大きそうですので。」
+- §1.1068 の RAM に置く案は v6.3 に入れない (§4.6 の R0 のまま)。利用者の意図は、RAM をずっと持つキャッシュにせず今読んでいる本だけを置き、ほかの本へ移ったら消す形 (展開後の大きさが上限以内なら SSD に書かない) で、後の版で設計する。利用者の言葉「SSDの寿命はそんなにギリギリではないとおもうので、作業量を考え後ほどでもよいかなとおもいます」。記録は master のバックログ §1.1068 (395aebe3b)。
+
 **未決 (利用者に後で聞く候補)**
 - EPUB の `epub_file_handling` (既定 `Ask`、確認してから PDF に変換) を、書庫と同じく「確認せずに変換」を既定にそろえるか (今回は変えない、§4.1)。
 
@@ -530,3 +557,288 @@ EPUB の設定は変えない。**これで設計は確定**。実装は v6.2 �
 | P2 | 最初の起動で `last_seen_version` が進むので、「最古」の未読の範囲を既読の版の項目にどう残すかを決める。テストは「設定の移行は再実行されない」と「未読の告知は閉じるまで残る」に分ける | §4.1 に `0.0.0` を bootstrap save で書く形を、§4.10 にテストの分け方を足した |
 | P3 | `IncompatibleSettings` も対象外と明記する | §4.1・§4.10 に足した |
 | (比較) | 前例の 2 つの移行まで広げる影響: クリック選択は実質変わらず、AI の先読みは 2 → 3。書庫の移行だけに限る形との比較を残す | §4.1 に (A)/(B) の比較を書いた。(A) を採用し、統括へ報告 |
+
+## 8. 段 1 の実装前入口監査 (2026-12-14)
+
+対象は `feat/archive-auto-1078` の `20b830da6`。以下の行番号はこの監査時点のコードで、実装後の行番号ではない。
+本番の呼び出しをソースで追跡した記録。製品の起動・cargo・外部取得は行っていない。テストの state 直接構築とテスト専用 wrapper は入口数に含めない。
+段 1 は既定 `Ask` を保つ。§4 が仕様の正本であり、この表はその適用先を具体化する。
+
+### 8.1 F1〜F6 の実際の生成境界と直呼び出し
+
+以下では `app` = `src/app.rs`、`ac` = `src/ui_dialogs/archive_convert.rs`、`smart` = `src/app/smart_folder.rs`、
+`startup` = `src/app/startup_ops.rs` と略記する。同じ呼び出しを上流ごとに重複して数えない。
+
+| 境界 | 本番の直呼び出し (関数と呼び出し行) | 下流・監査上の注意 |
+| --- | --- | --- |
+| F1 `load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage` (`app:33606`) | `poll_open_path_classification` (`app:32586`)、`open_direct_navigation_target_classified` (`33043`)、`load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation_and_source_kind` (`33439`)、`load_folder_or_convert_archive_with_auto_fullscreen_classified` (`33461`)、`commit_collection_navigation` (`src/app/collection_navigation.rs:4575`)、`snapshot_load_grid_with_scan` (`src/app/snapshot_ops.rs:2755`)、`apply_startup_open_path_resolve_result` (`startup:2170,2375`) | Navigation + 物理履歴を取れる場合は staged preflight → F2 (`app:33758`)。それ以外は `request_rar_open_owned` / `request_archive_convert_owned` (`33819,33853`)。`snapshot:2755` は pre-scan 済み Directory の枝なので、その枝自体は変換しない。scan 無しの snapshot は一般 wrapper (`snapshot:2765`) を通る。`app:33532` は `cfg(all(test, windows, feature="test-script"))` の wrapper なので除外 |
+| F2 `start_staged_archive_conversion` (`app:41643`) / `_with_format` (`41663`) | `poll_collection_history_transition` (`41213`)、`poll_physical_history_transition` (`41539`) → 前者 wrapper → `_with_format` (`41660`)。F5 の `offer_zip_foreign_archive_conversion_with_adoption` は `_with_format` に直行 (`45031`) | `request_archive_open_with_completion` (`41671`) が `StagedHistory(request_id)` を作る。物理 / Collection の採用権限は context 側の `HistoryNavigationTransition` に残る。request ID だけの completion から所有 context を引ける必要がある |
+| F3 `execute_detached_grid_item_open_plan_with_admission` (`app:74929`) | `open_grid_item_in_detached_book_context_classified_with_admission` (`74914`)、`activate_main_zipdir_with_admission` (`src/app/archive_inner_book.rs:229`) | RootBook は destination window を作って、その context を mount して F1 (`app:75177,75186`)。BookScope は同じ mount 内で `claim_open_request_owner` → `request_archive_convert_owned` に直行 (`75104–75113`)。どちらも `DetachedGridArchive`。`execute_detached_grid_item_open_plan` (`74924`) は wrapper に本番 caller が無いため、独立した入口として数えない |
+| F4 `begin_smart_grid_container_navigation_with_admission` (`smart:2932`) と classified 版 (`3006`) | 前者: `execute_grid_open_selected_with_flow` (`app:3138`)、`accept_grid_container_open_with_admission` (`src/app/collection_grid.rs:1550`)、`consume_root_grid_list_terminal` (`src/app/archive_root_list_fallback.rs:188`)、通常 wrapper (`smart:2923`)。classified wrapper (`smart:2993`) への本番 caller は `poll_open_path_classification` (`app:32562`) と F1 (`app:33722`) | 実際の変換生成は共通 `start_smart_archive_conversion_current` (`smart:3091`) → `request_rar_open_owned` / `request_archive_convert_owned` (`3122,3132`)。F4 だけでなく次の 3 行もこの生成境界へ来る |
+| F4 派生: 既存の物理子の再読込 | `reload_current_physical_list_with_intent` → `start_smart_archive_conversion_current` (`app:30569`) | `SameLocation` の準備 (`30545`) → `begin_smart_physical_navigation_with_backing` (`30550`)。変換を新規に作る枝は `ConvertibleArchive && archive_source_override.is_none() && zip_nav.is_none()` (`30565`)。既に開いた ZIP / 直読み RAR の通常の再読込はこの条件で変換を作らない |
+| F4 派生: Smart の DFS 完了 | `begin_smart_folder_dfs_navigation` → `start_smart_archive_conversion_current` (`smart:2879`) | `apply_folder_nav_result` (`app:68774`) が、受理済み DFS の reopen・queued steps を transition に渡してから生成する。F4 の grid wrapper は通らない |
+| F4 派生: Smart の root / history prepare 完了 | `poll_smart_folder_transition_root` → `start_smart_archive_conversion_current` (`smart:5416`) | `poll_smart_folder` (`9503`) が進める非同期継続。Root と目的の子を offscreen で準備してから生成する。F4 の grid wrapper は通らない |
+| F5 `offer_zip_foreign_archive_conversion_with_adoption` (`app:44991`) | `finish_installed_zip_first_display` (`44951`) | `resume_loading_items_after_sidecar` (`50284`) で ZIP の初回表示を終えてからの提案。main history を持つ場合 F2 (`45031`)、持たない場合 `request_archive_convert` (`45082`) → `Navigation`。`offer_zip_foreign_archive_conversion` (`44983`) は `cfg(test)` |
+| F6 `request_explicit_zip_convert` (`ac:783`) | `start_batch_convert_to_zip` (`src/ui_dialogs/batch_convert.rs:265`) の単冊・出力衝突無しの枝のみ | `SiblingZip`。利用者の設定に関係なく `suppress_confirm=false, allow_direct_read=false` (`ac:809–820`) で見える Scanning を作る。複数冊 / skip 有りは別の `BatchConvertPending` |
+| F6 `start_sibling_zip_convert` (`ac:2152`) | `start_archive_convert` (`ac:2037`) の `SiblingZip` 分岐のみ | `start_archive_convert` 自体への本番 caller は確認 UI (`ac:1695`)、`poll_archive_convert_messages` の自動確認通過 (`1977`)、`apply_archive_password` の Convert 再開 (`2015`)。新しい open として受理し直さず、同じ所有者の継続 |
+
+一般 wrapper の収束順は `...with_auto_fullscreen` (`app:33192`) → `...owned` (`33257`) → `...owned_at_stage` (`33296`) /
+`...owned_at_scan_route` (`33315`) → `...owned_at_stage_and_route` (`33333`) → `...owned_with_navigation` (`33354`) →
+`...owned_with_navigation_and_source_kind` (`33370`) → F1。`...owned_with_physical_source_kind` (`33276`) も最後の helper に収束する。
+`load_folder_with_scan_route` は F1 へ来る wrapper だが、本番 caller は無い。`load_folder_or_convert_archive` (`31887`) の本番 caller は `tag_view_back` (`38160`) のみ。
+`...owned_at_scan_route` の上流には `close_main_still_fullscreen_for_tray` (`src/app/startup_list_restore.rs:482`、採用済み親フォルダへの復帰) と
+`poll_release_check_commands` (`src/app/release_checks.rs:212`、`test-script` の診断 Open) もある。どちらも上記の F1 共通 wrapper に収束する。
+
+### 8.2 利用者・非同期入口 → context → completion → 取消の後
+
+取消の後とは現行コードで変換 state を終えた後の表示・終端であり、以前の fullscreen を新しく復元するという意味ではない。
+R1〜R6 は直後の戻り先の表を参照。分類 worker / resolver / DFS / preflight の完了は新しい利用者入力と区別する。
+
+| 利用者または非同期の入口 (上流の関数と行) | viewer context | F1〜F6 への道・completion | 取消の後 |
+| --- | --- | --- | --- |
+| キーボード Enter・明示の一覧 open: `handle_keyboard` (`app:65333`) → `execute_grid_open_selected_with_flow` (`3047`)、操作スクリプトの同じ操作: `execute_grid_key_action` (`src/app/operation_script_grid.rs:185`) → `execute_grid_open_selected` | 一覧を所有する context。main と連動 F12 は main | Smart: F4 (`app:3138`)。通常の書庫: F1 wrapper (`3150`) → `MainGridArchive` または staged → F2 `StagedHistory`。別窓に開く設定では F3 (`3090`) | main 通常 R1、Smart R3、別窓 R4 |
+| 一覧のダブルクリック: `dispatch_grid_cell_input` (`src/ui_main.rs:21594,21661,21676`) | main / 操作した一覧の context | 別窓 F3、Smart F4、通常書庫 F1。入れ子の `ZipDir` は `activate_main_zipdir_with_admission` (`src/app/archive_inner_book.rs:134,229`) → 必要なら F3 の BookScope | R1 / R3 / R4。ZIP 内の ZIP だけなら通常の閲覧で変換無し |
+| ゲームパッド決定: `handle_gamepad_grid_accept` (`src/app/gamepad_input.rs:10873,10880,10914,10924`)。リング / フォルダを開く: `apply_ring_action_in_phase` (`9373,9379`) → `open_selected_grid_container_with_mode` | main / 操作した一覧の context | F3・F4・F1。共通の `open_grid_container_with_mode` (`app:67825,67835,67846,67856`) はキーボードの明示 container open (`65319`) と `post_render_main_navigation` (`src/app/update_phases.rs:1674`) からも使う | R1 / R3 / R4 |
+| Collection 一覧の開く: `accept_grid_container_open_with_admission` (`src/app/collection_grid.rs:1550`) と通常の grid flow。Collection の Ctrl+↑↓・境界・slideshow の非同期結果: `commit_collection_navigation` (`src/app/collection_navigation.rs:4499,4575`) | main Collection または独立 Collection の context | main は `PreparedCollectionPhysicalNavigation` を保持して staged → F2。独立 Collection は F1 → 現在 `MainGridArchive` (`4575`) に包まれる。後者が §1.1065 の ownership 修正対象で、主一覧で検証しない | main R2。独立 Collection は所有 context の旧表示を維持するが、現行は lock が残る（§1.1065）。段1で所有者の終端から解放し、独立用の採用権限を §4.4 の新 variant で最後まで保持する |
+| お気に入り検索 / ★ / 閲覧履歴などの結果の開く: `start_grid_virtual_open` (`app:40681`) と `open_rating_view_zipdir_with_admission` (`45416`)、`post_render_main_navigation` (`update_phases:1597,1722,1942`) | その結果一覧の context | Direct / Collection の通常 wrapper (`app:40697,40716`) → F1 → F2、Rating は自身の prepared open へ。変換があると `StagedHistory` または `MainGridArchive`。Smart の結果なら F4 | staged R2、旧式の `MainGridArchive` R1。検索 / 帰路の権限は成功時の採用まで残す |
+| 全画面 / native 動画全画面の Ctrl+↑↓・境界・slideshow の次: `poll_folder_nav` → `apply_folder_nav_result` (`app:68697,68724,68774,68815`)、`find_fullscreen_nav_target_filtered_at` (`69147`) | 送りを所有する main / detached の context | main physical は `start_physical_history_transition_with_dfs_and_search_origin` (`68697`) → F2。Smart は F4 派生 DFS。残る非 staged 枝は `load_folder_nav_target_with_search_origin` (`33159`) → F1 `Navigation` + `ArchiveConvertDeferredFullscreen` | staged R2、Smart R3、非 staged R1。非 staged 枝は `close_fullscreen_for_folder_nav_reopen` (`68814`) の後なので、取消で旧全画面へ戻す処理は無い。native は §4.2 の可視相すべてで presentation だけ退く |
+| 履歴の戻る / 進む / 親・BS: `dispatch_folder_history_entry` (`app:28858`) / `dispatch_main_list_restore_destination` (`src/app/reading_history_origin.rs:346`) → `dispatch_owned_folder_history_destination` (`app:28895,28934,29007`) → `start_physical_navigation_owned` | 履歴を持つ context | Physical の prepared transition → F2 `StagedHistory`。Smart は `begin_staged_smart_target_navigation` (`smart:3728`) → root prepare → F4 派生 (`5416`)。タグ結果の帰路は `tag_view_back` (`app:38141,38160`) → F1 wrapper | physical R2、Smart R3、非 staged タグ帰路 R1 |
+| アドレス欄・フォルダペイン・場所へ移動・ツールバーの要求: `post_render_main_navigation` (`update_phases:2017`)、`dispatch_plain_location_jump` (`src/app/location_jump.rs:187`)、`begin_context_jump_to_folder_with_navigation` (`app:66273,66285`)、ドライブ解決の `adopt_ready_drive_jump` (`src/app/drive_jump.rs:491`) | 指定した destination context (main が通常) | `open_direct_navigation_target_at_stage` → `_classified` (`app:33043`) → F1 → F2。未分類なら worker を経て `poll_open_path_classification` (`32510,32586`)。`dispatch_main_input_nav_immediate` (`26594,26614,26648,26676,26684`) も同じ F1 wrappers / `start_grid_virtual_open` | R1 / R2。pane restore は `finish_pane_open_restore` (`app:33055`) の既存終端。`Continuation` という値だけで受理済みとしない |
+| 起動引数・二重起動: `poll_deferred_startup_open_path` (`startup:491`) / `poll_activation_open_paths` (`566`) → `start_startup_open_request_with_navigation` | main。snapshot では resolver の受理判断まで旧要求を保持 | resolver / scan の `apply_startup_open_path_resolve_result` (`startup:2170,2375`) → F1 (`Navigation`) または F2 `StagedHistory`。`poll_startup_open_path_resolve` と書庫の可視化の順を §4.2 に揃える | R1 / R2。見える間の新入力は既存の最後 1 件保留、resolver が拒否なら旧書庫を続ける |
+| MCP `open_in_viewer`: `poll_agent_open_requests` (`startup:391`) | main | 同じ resolver → F1 / F2。archive state が見える間は入口で拒否応答 | R1 / R2。activation と異なり保留しない |
+| しおり一覧: `open_bookmark_browser_row_classified_with_navigation` (`app:59564`) → `start_qualified_bookmark_book_request` (`59745`) / `start_detached_bookmark_loading_context` (`59482`) → startup resolver。分類完了も `poll_open_path_classification` (`32523`) に戻る | main、または `BookmarkOpenRequestOwner.detached_lease` の context | resolver → F1 `Bookmark`、main の physical navigation に包まれた場合 F2 `StagedHistory`。別窓は `open_converted_bookmark_in_detached_context` (`app:75277`) へ採用。動画 / 音声しおりの `open_bookmark_media_in_detached_context` (`startup:2695`) も F1 wrapper を呼ぶが、解決対象は media / 親 Directory で通常書庫変換を作る入口ではない | main R5、staged R2 + bookmark 終端、別窓 R4 / R5 |
+| detached の新しい本: `open_grid_item_in_detached_book_context_with_admission` (`app:74858`) と分類完了 `_classified` (`74874`) → `_classified_with_admission` → F3。ROOT の list-only 戻り先の完了: `update_active_viewer_context` (`75749`) → `consume_root_grid_list_terminal` | `DetachedSessionLease.window_id` の context | F3 `DetachedGridArchive` (RootBook / BookScope)。root fallback は list-only の権限を保持して F4 (`archive_root_list_fallback:188`) または F1 wrapper (`201`) / `start_grid_virtual_open` (`199`) に戻る | F3 R4。root fallback は返された main 一覧を維持 (R1 / R3) |
+| 固定 snapshot の scan / cache 完了と snapshot 内の移動: `resume_snapshot_entry_scan` (`src/app/snapshot_ops.rs:329`)、`finish_snapshot_archive_cache_open` (`2352`)、`snapshot_load_and_open_with_scan` (`2799`)、`snapshot_navigate_grid_inner` (`3593`) | snapshot を所有する context | `snapshot_load_grid_with_scan` → F1。scan 無しは wrapper (`2765`) で再分類もする。既存の snapshot 範囲の検査を維持する | R1 / R2。元 snapshot の位置と世代を使い、範囲外の activation が旧書庫を取消さない |
+| 再読込: `poll_pending_reload` (`app:30881`)、deferred folder refresh (`52685`)、`reload_top_level_grid` (`src/app/top_level_grid_view.rs:1625,1629`) → `reload_current_physical_list_with_intent` | 再読込元の context | Smart は F4 派生 (`app:30569`)、通常は一般 F1 wrapper (`30608`) または physical staged (`30589`)。利用者の更新と背景の再読込が共有する | R1 / R2 / R3。単なる背景読み取りと、SameLocation の採用要求を区別する (§8.5) |
+| ZIP 列挙 + sidecar 復元後に RAR / 7z / LZH を検出: `resume_loading_items_after_sidecar` (`app:50284`) → `finish_installed_zip_first_display` (`44951`) | 開いた ZIP の context | F5 → main history あり F2 `StagedHistory`、それ以外 `Navigation`。既に見せた ZIP の継続 | R6。再変換しない普通の ZIP / ZIP 内 ZIP は対象外 |
+| 右クリック / メニュー「ZIP ファイルに変換」: `render_menubar` の `MenuCommandId::ConvertToZip` (`src/ui_main.rs:11929`) → `start_batch_convert_to_zip` | 選択を所有する main (連動 F12 も main) | 単冊は F6 `SiblingZip`。複数冊は別 modal の `BatchConvertPending`。確認・password 再開は F6 の継続 | R6。閲覧先の変更は行わず、成功だけ必要なら出力親を再読込・ZIP を選択 (`ac:1242–1271`) |
+
+| 戻り先 | 現行の取消の終わり方・根拠 |
+| --- | --- |
+| R1: 非 staged の Navigation / 通常 MainGridArchive | 変換前に残していた一覧 / 本の表示を維持。state の drop で worker を止め、持っていた deferred fullscreen を捨てて lock を外す (`ac:942–966,1707–1775,1869–1908`)。変換の取消自体は別の本を読み込まない。既に fullscreen を close した入口は一覧のまま |
+| R2: StagedHistory | 未採用なので元の physical / Collection 表示と履歴位置を維持。次の `poll_physical_history_transition` は archive owner 消失で request を落としてその request の lock を外す (`app:41402–41410`)。Collection の `ChildArchiveConverting` も一致しなければ request を戻さない (`41279`)。明示的な abort は `abort_staged_history_archive_conversion` (`41682`)。新しい予約復元は作らない |
+| R3: Smart transition | 元の Smart root / 子の表示を維持し、`abort_smart_archive_open_for_owner` (`smart:8934`) が一致した transition だけ retire。必要な root の再 prepare は既存の `reprepare_visible_smart_root_after_staged_terminal` (`8910`)。reopen / queued steps / lock は既存の transition 終端の責任 |
+| R4: DetachedGridArchive / Preparing bookmark | `cancel_detached_grid_archive_open_owner` (`app:74722`) が request を失効させ、一致する Preparing window だけ close (`74729`)。旧 detached reader は F3 で既に park 済みであり、取消で自動で再 activate する処理は無い。main の元一覧は維持。bookmark も一致する lease の Preparing shell を close (`startup:2042–2052`) |
+| R5: Bookmark | `cancel_bookmark_open_request` (`startup:1923`) が同じ ID の resolver・staged transition・archive・pending だけを終える (`2010–2027`)。main は未採用のしおり一覧を維持して return state を clear (`2038`)。Preparing detached の close 用 target は保持する (`2029`)。後から別の bookmark を取消さない |
+| R6: SiblingZip / ZIP 再変換の提案 | SiblingZip は元一覧のまま。F5 はもう初回表示を採用した ZIP をそのまま読める (`app:44945–44947`)。キャッシュ ZIP へは切り替えない。part の処理は既存 worker / TmpCleanup に任せる |
+
+成功の出口は ROOT の `service_archive_convert_owner` に集中しており、Direct と cache ZIP の両方を監査した。
+`StagedHistory` は `complete_staged_history_archive_conversion` (`app:41712`) → backing の再 preflight →元の typed transition の採用、
+`DetachedGridArchive` は `open_converted_grid_archive_in_detached_context` (`app:75231`) → descriptor への権限移譲、
+`Bookmark` は同名の detached 採用または page wait、Smart は `supply_smart_archive_load_alias`、
+その他は通常の ZIP 列挙・`commit_main_grid_archive_transition` へ進む (`ac:1099,1114,1132,1178,1224,1348,1356,1379,1423,1442`)。
+`SiblingZip` の成功は前述の出力通知であり、閲覧 open の成功ではない。
+
+### 8.3 指定された取消 helper の全本番呼び出し箇所
+
+「全相」は現行 helper の条件に phase 制限がなく、非表示 / 可視の `Scanning`、`Confirm`、`PasswordRequired`、`Converting`、`Error`
+および state 内で完了を保持している時点に到達できるという意味。操作側の modal 入力抑止で通常到達しない場合も、非同期完了 / ROOT service は別に確認した。
+§4.2 の実装後は、新しい navigation による置換が到達できるのは非表示相だけ。owner close / 明示取消 / Remote / stale owner の終端は可視相でも必要。
+
+| 呼ばれる helper | 本番 caller と呼び出し行 (1 行につき 1 箇所) | 到達相・所有条件 / 上流 |
+| --- | --- | --- |
+| `cancel_archive_convert_for_navigation_to` | `claim_open_request_owner_with_startup_intent` (`app:34444`) | 全相。main の通常 owner claim。現在の `current_folder` と同じ path の refresh では取消しない (`ac:926`)。F1 と通常 load が共有 |
+| `cancel_archive_convert_for_navigation` | `claim_open_request_owner_with_startup_intent` (`app:34502`) | 全相。`DetachedGridArchive` の新 request ID が旧 ID を置換。別 completion が枠を持つ場合は取消ではなく拒否 (`34505`) |
+| 同上 | `cancel_replaced_staged_archive_conversion` (`app:41616`) | 全相、`StagedHistory` のみ。`admit_physical_history_phase` (`app:40560`) からの新 staged 採用 |
+| 同上 | `discard_stale_staged_history_archive_conversion` (`app:41640`) | 全相。request ID + owner source の不一致。ROOT service (`ac:1056`) と history replacement / context 終端から到達 |
+| 同上 | `cancel_transferred_collection_archive_navigation` (`src/app/collection_navigation.rs:1597`) | 全相。`MainGridArchive` 内の collection navigation の origin context 一致。`cancel_collection_navigation_intent` (`1550`) → 新要求の退役 / close / park / Remote / slideshow 終了 |
+| 同上 | `admit_explicit_main_open_request` (`startup:466`) | 全相。起動 / activation / MCP / しおりなどの明示 main open の受理。snapshot activation は resolver の受理判定を先に行う |
+| 同上 | `cancel_staged_bookmark_navigation` (`startup:1903`) | 全相、当該 Bookmark の `PhysicalHistoryIntent::Bookmark` と `StagedHistory` が一致。`cancel_bookmark_open_request` (`2010`) からのみ |
+| 同上 | `begin_smart_physical_navigation_with_backing_at_stage` (`smart:2816`) | 全相。Smart 新 transition を作った後、存在する archive を取消。F4 grid だけでなく DFS / 再読込からも到達 (§8.1・§8.5) |
+| 同上 | `cancel_archive_convert_for_detached_loading_lease` (`ac:918`) | 全相、`DetachedGridArchive.owner.lease` 一致 |
+| 同上 | `cancel_archive_convert_for_navigation_to` (`ac:939`) | 全相、違う path の navigation のみ |
+| 同上 | `cancel_archive_view_open_for_remote_session` (`ac:977`) | 全相、`SiblingZip` を除く。Remote の明示的な取消の例外 |
+| 同上 | `cancel_detached_grid_archive_open_for_replacement` (`ac:991`) | 全相、`DetachedGridArchive` を持つときだけ |
+| 同上 | `discard_stale_main_grid_archive_request` (`ac:1020`) | 全相、`MainGridArchive` が source current 検査に失敗。ROOT service の poll 前後 (`1059,1068`)。§1.1065 の誤った main 投影の検査を owner context に変える対象 |
+| `cancel_archive_convert_for_detached_loading_lease` | `cancel_detached_initial_open_for_lease` (`app:71057`) | 全相、同じ Preparing lease のみ。main からの shell 取消は `cancel_detached_loading_shell_from_main` (`71113,71119`) で mount して来る。window close / 初回 open 中断は `keep_fullscreen_viewport_alive` (`src/ui_fullscreen.rs:28941,29116`) からも来る |
+| `cancel_detached_grid_archive_open_for_replacement` | F3 `execute_detached_grid_item_open_plan_with_admission` (`app:74972`) | 全相、旧 detached archive を CollectionRootImage で置換 |
+| 同上 | F3 (`app:75009`) | 全相、旧 detached archive を新 descriptor (ZIP / PDF / 画像等) で置換 |
+| 同上 | F3 (`app:75020`) | 全相、旧 detached archive を FolderCandidate で置換 |
+| `cancel_archive_convert_for_bookmark_request` | `cancel_bookmark_open_request` (`startup:2011`) | 全相、当該 bookmark ID のみ。新 bookmark / open、timeout、resolver の拒否・失敗、park / close、Remote、archive の stale / 取消・失敗の既存終端がこの所有者に収束 |
+| 同上 | `cancel_archive_convert_for_detached_loading_lease` (`ac:913`) | 全相、`Bookmark.owner.detached_lease` 一致。単なる sibling window の close は一致しない |
+| `cancel_archive_view_open_for_remote_session` | `invalidate_local_viewer_open_intents_for_remote` (`app:73065`) | 全相。`service_remote_session_requests` (`src/remote_ipc/ui.rs:1212`) の所有権取得からの取消 |
+| 同上 | `service_archive_convert_owner` (`ac:1052`) | 全相。ROOT service の Remote control 状態検査。`SiblingZip` は viewer open でないため残す |
+
+上表は 21 箇所 (うち汎用 `_for_navigation` への直 call 12 箇所)。`src/app/collection_grid.rs:11677` はテスト内なので除外。
+これら以外に UI close / Esc (`ac:1707`) と worker `Cancelled` (`1869`) は helper を通さず state を take / drop するため、
+§4.4 の終端集約ではこの 2 本も同じ owner の終端へつなぐ。アプリ終了の state drop も token を cancel する (`ac:226`)。
+
+### 8.4 可視化・継続の監査点
+
+- 最初から見える state の生成は通常の `request_archive_open_with_completion` (`ac:715`、Ask の 7z / LZH) と F6 (`783`)。
+  非表示 Scanning からは `poll_archive_convert_messages` の NeedsConversion / password / scan failure (`1827,1849,1859,1911`) が可視化し、
+  Confirm 自動通過は `start_archive_convert` (`1977,2031`) へ行く。cache 消失による `Error` (`1285,1926`)、変換後 password / error (`1939,1950,1961`)、
+  `apply_archive_password` (`1982`) の scan / convert 再開も同じ request。これらすべてに §4.2 の一つの可視化判定を適用する。
+- 非同期完了の受理済み owner を確かめる箇所は F1 の `MainListRequestStage::Continuation` の値だけでは足りない。
+  `ClassifiedOpenContinuation`、startup resolver の owner、history transition、Collection prepared owner、Smart transition、DFS continuation、detached lease を照合し、
+  枠 / 新 modal を取れるかの判定を、`claim_open_request_owner`、Smart の request 退役 (`smart:2763`)、fullscreen close (`app:68814`) より先に行う。
+- 描画と close の所有者は一致させる。main の連動 F12 は独立 context を新設しない。独立 Collection と F3 の Preparing window、
+  detached bookmark はその context で検証・描画・採用・close し、ROOT や兄弟 context の投影は所有の根拠にしない。
+
+### 8.5 前提の差分と設計判断の範囲
+
+1. **F4 の名前だけでは入口全体を表さない。** 変換生成そのものは `start_smart_archive_conversion_current` にあり、grid・DFS・root/history prepare・再読込の 4 系統で使う。
+   §8.1 の追加 3 caller は §4.2 の既存方針 (受理済み継続の照合 → modal owner と変換枠の保護 → 副作用) を適用できる。
+   新しい利用者選択や再開 queue の設計は必要ない。
+2. **再読込は背景の読取専用観測と同一ではない。** `reload_current_physical_list_with_intent` は `SameLocation` の採用要求を作り、
+   Smart の下流は phase / kind 不問で既存 archive を取消す (`smart:2815–2816`)。普通の ZIP / RAR の再読込で新変換を作らない条件があっても、
+   この取消は別 context の A 変換を壊せる。§4.2 の「背景読み取りを許す」は A の modal owner を奪う許可ではない。
+   owner / 枠の保護を、再読込が共有するこの副作用境界にも適用する。変換も新 modal も要らない受理済み B は所有 context で採用し、
+   必要な B が枠を取れなければ表示を保つ拒否の終端とする。既存の背景読み取りを一律に止める変更にはしない。
+3. **取消後は入口ごとの現行終端を使う。** F3 で park した旧 window の自動再 activate、非 staged DFS で閉じた旧 fullscreen の再作成、
+   部分変換の再開などは現行経路にはなく、段 1 で新設しない。所有 context による cleanup と lock 解放の不足は §4.4 の終端集約で直す。
+
+監査の結論: 上の F4 派生 3 経路と背景再読込の副作用を追加で適用対象へ含めれば、§4.2 / §4.4 の既存の方針で入口を扱える。
+コードを変える前に追加 caller と再読込の A 保護を実装担当へ報告した。実装後のテスト・レビューの結果は本監査とは別に記録する。
+
+### 8.6 実装レビューで照合した、書庫 state を作らない先行 modal
+
+既存の文書 modal に加え、Smart の `staged_smart_root_modal_visible()` / `smart_folder_confirm_pending` と、
+サブフォルダ展開の `subfolder_expansion_pending` / `subfolder_expansion_confirm_pending` / `subfolder_expansion_install_pending` は
+開く要求が所有する modal であり、別 context の非表示書庫がその間に昇格しないよう §4.2 の判定対象とする。
+後者は `start_subfolder_expansion_scan_roots_with_cause` が archive を取消さず要求を作り、
+`render_subfolder_expansion_install_overlay` が上記3相を描く経路を実装担当 (Codex) の会話の中の補助エージェントがコードで照合した。
+一般設定等の全 UI modal を新しい共通 admission に足す方針は採らない。
+
+Saved Group は `saved_group_open_source_if_allowed` が既存 archive state 自体を拒否し、
+逆順でも `poll_saved_group_open` が `saved_group_other_main_nav_pending` を先に確認して B を終える。
+補助エージェントの照合では A の service より前にこの終端を通るため、追加の guard や仕様変更は行わない。
+
+## 9. 段1の実装・検証の引き継ぎ（2026-12-14、実装済み・自動検証待ち）
+
+- 対象は `feat/archive-auto-1078` の `20b830da6` からの未コミット差分。この作業ツリーだけを編集する。
+  実装は GPT-6.1 Sol / high。実装担当は自分の会話の中で補助エージェントに照合させたが、これは CLAUDE.md の独立レビュー
+  (実装者とは別の Sol / xhigh の会話) ではなく、モデル・設定も設計担当は確かめていない。独立レビューと「構造的修正である」ことの合意は §9.5 に記録する。
+- 利用者の指示により cargo（fmt 含む）・コミット・ブランチ切替・外部取得・製品起動を行わない。
+  自動テスト・コンパイル・検証バイナリのビルドは設計担当の共有 runner が所有する。
+  親の GUI のモデル設定や個人設定は変更せず、実装担当には上記の model / effort を明示した。
+- 変更前の入口別 characterization は、新しい hidden RAR fixture と既存 handler を使うテストを
+  本番変更より先に追加した。旧 fixture の `SevenZ + suppress_confirm=false` は可視 Scanning であり、
+  非表示走査の根拠にはしない。テストの実行はまだ行っておらず、変更前に成功したとは扱わない。
+- 段1は `Ask` の既定・設定の移行・告知・マニュアル・書庫読み口の振り分けを変更しない。
+  `src/zip_loader.rs` 周辺の §1.1087 の領域と、§1.1083 / §1.1085 の残件は別の作業。
+- 非 main DFS の PDF は close 後に新 modal の要否が分かるため、§4.2 の受理済み継続を実装する具体化を追加した。
+  A と競合する既受理 B だけを既存 worker で準備し、Ready 時点の枠で判断して prepared payload を再列挙せず渡す。
+  通常経路へ新しい待ちや種類判断を足さず、非 main へ main 専用の catchup epoch 等の副作用も持ち込まない。
+  この具体経路は実装担当と実装担当 (Codex) の会話の中の補助エージェントのコード照合で、明示された受入条件の範囲内と判断した。
+  完成した実装の受入・実行検証の主張ではない。
+- 実装中の補助エージェントの照合で、Collection / physical の未判定 `RarOpen` / `ConvertibleArchive` を一律に拒否すると、
+  Direct / Cached で新 modal が不要な B まで断る余地を確認した。§4.2 の受入条件をこれらの入口にも適用する。
+  既存 scan worker を B の typed preflight から再利用して outcome を運ぶ最小案を実装担当と補助エージェントが照合し、
+  判断本体を触らず実現可能と判断した。公開範囲と receiver / phase / prepared backing の transport を追加する。
+  `ArchiveConvertState` は App 全体で一つ、conversion worker も一つのまま。通常時に新しい往復は足さない。
+
+設計担当へ渡す焦点の filter（Windows、native の headless 回帰も含める `test-script` 条件）:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script -E 'test(/section1078_/)'
+cargo nextest run --locked -p mimageviewer --lib --features test-script -E 'test(/section1046_|section1062_|section1064_|section1066_|section1067_|archive_convert|snapshot_activation|section1463_archive_wait/)'
+```
+
+非テストの通常 core の型確認は feature 無しでも行う。
+新規の状態遷移・handler・owner context のテストを先に流し、関連回帰、非テスト core の型確認、
+その後の gate は [ビルド・テスト方針](development-build-and-test.md) に従う。
+共有の admission・DFS・複数 context の所有境界に触れるため、最終の `scripts/test-full.ps1` は設計担当の検証に残る。
+関連する自動確認が成功した後の検証バイナリも設計担当がビルドする（この作業中の cargo 禁止を優先する）。
+この文書のコマンドは依頼する検証であり、成功記録ではない。
+
+### 9.1 変更の中心
+
+| ファイル | 変更 |
+| --- | --- |
+| `src/app.rs` / 新規 `src/app/archive_modal.rs` | 共通 admission、型付き DFS owner と preflight、中央の昇格判定、別 context の継続の採用・拒否 |
+| `src/ui_dialogs/archive_convert.rs` | completion の context 所有、不可視待機、Direct / Cached / Converted、単一の state take と所有者への終端配送 |
+| `src/app/collection_navigation.rs` | 独立 Collection の Prepared owner、accepted archive inspection の各相・取消・最終採用 |
+| `src/app/smart_folder.rs` | 準備済み payload の再利用、SameLocation / root reprepare を含む副作用前の所有保護 |
+| `src/app/update_phases.rs` / `external_view_dialog.rs` / `viewer_context_registry.rs` | 所有 viewport・前面化・native 表示の退き・所有窓 close の終端 |
+| `src/app/book_composition_permission.rs` / `snapshot_ops.rs` / `startup_ops.rs` | 新しい継続相の退役、復帰予約と既存起動要求の型追随 |
+| 新規 `src/app/archive_modal_1078_tests.rs` / `agent_open_tests.rs` / `collection_navigation.rs` | 新規22件の回帰（下表）。その他の既存テストは owner / receiver / completion の型へ追随 |
+| `tools/viewer_context_audit/src/lib.rs` | main の immutable viewport reader の承認 signature 1件と理由だけ追加 |
+| 本書 / `detached-rework-plan.md` / `virtual-folders.md` / `ui-responsiveness.md` / `async-architecture.md` / `next-release-backlog.md` | 入口監査、所有・モーダル・構造修正と検証待ちの記録 |
+
+### 9.2 §4.10 と追加テストの対応
+
+新規 `section1078_` は22件（専用ファイル18、Collection3、MCP1）。すべて実行は共有 runner 待ち。
+
+| 観点 | テスト名 |
+| --- | --- |
+| 変更前に追加した非表示走査の characterization | `section1078_hidden_rar_scan_keeps_the_open_admission_gate_open` / `section1078_hidden_scan_same_folder_refresh_keeps_owner_but_navigation_replaces_it` / `section1078_hidden_scan_repeated_dfs_input_accumulates_without_replacing_archive` |
+| 全可視相・F12・DFS / history・8入口の handler | `section1078_all_visible_archive_phases_block_new_open_and_f12` / `section1078_input_handlers_preserve_visible_archive_and_current_display` |
+| MCP の拒否応答・activation 最後1件 | `section1078_archive_modal_refuses_mcp_open_without_deferring` / `section1078_archive_modal_preserves_only_latest_activation_after_terminal` |
+| 候補待ちと昇格・Ask の7z / LZH・拒否後 C | `section1078_modal_waits_for_a_prior_candidate_then_promotes_without_a_timer` / `section1078_ask_scanning_waits_for_candidate_and_later_C_retires_it` |
+| 既存 modal・同 context DFS・Smart / Subfolder の先行 modal | `section1078_convert_waits_for_existing_password_modal_then_starts_conversion` / `section1078_hidden_scan_new_DFS_candidate_finishes_before_promotion` / `section1078_smart_and_subfolder_open_modals_hold_detached_archive_promotion` |
+| 先に受理した別 context B の拒否・採用・A先終端後の枠取得 | `section1078_accepted_sibling_modal_refusal_keeps_both_displays_and_archive_owner` / `section1078_ready_rechecks_freed_modal_slot_and_reuses_readable_payload` / `section1078_new_open_retires_only_the_owned_preflighting_dfs` |
+| Collection B・既存 scan の transport と取消 owner | `section1078_accepted_collection_child_protects_modal_owner_and_adopts_readable_backing` / `section1078_shared_scan_outcomes_keep_inspection_and_enumeration_cancel_owners` |
+| native Convert | `section1078_native_convert_progress_retires_only_its_own_presentation` |
+| §1.1065：ROOT4回の service、Direct / Cached / Converted ×取消 / 採用、取消後の次移動、兄弟不変 | `section1078_independent_collection_archive_keeps_owner_backing_visibility_and_terminal` |
+| 所有者による描画・前面化 | `section1078_main_owner_viewport_query_from_sibling_is_read_only` / `section1078_detached_response_wait_never_foregrounds_main` |
+| 終端一回・Remote / SiblingZip | `section1078_archive_terminal_is_idempotent_and_remote_keeps_sibling_zip` |
+
+snapshot resolver の受理・拒否は既存の `admitted_snapshot_activation_holds_stale_archive_bookmark_completion_until_supersede` と
+`refused_snapshot_activation_releases_held_archive_bookmark_completion` も維持・追随した。
+Esc・ボタンの取消、§1.1046・§1.1062・§1.1064・§1.1066・§1.1067 と `archive_convert` の既存回帰は上の第2 filter に含める。
+
+### 9.3 実施済みの静的点検と残る検証
+
+- 実装担当：変更した Rust ファイルだけに単独 `rustfmt --edition 2024 --config skip_children=true` を適用し成功。
+  最終 source の `git diff --check` も成功。cargo fmt は実行していない。
+- 親：`python scripts/check_ui_glyphs.py` は exit 0（危険な glyph なし）。以後の製品文字列は既存の同一文言の再利用のみとの実装担当報告を受領し、この結果を再利用する。
+- 親：ブランチと HEAD は開始時のまま。`zip_loader.rs` / `rar_loader.rs` / `archive_converter.rs` / 設定 / Cargo 関連は差分なし。
+  既存 `spawn_archive_scan` の本文は HEAD との空白正規化比較で一致（公開範囲だけの変更）。
+- 実装担当 (Codex) の会話の中の補助エージェント：完成差分を静的に照合した (独立レビューではない)。
+  指摘した modal 競合・Smart 再読込・未判定書庫の transport・前面化の誤配送と、対応回帰の修正をコードで照合した。
+- **未実施**：Cargo の型確認・nextest・`viewer_context_audit` の test / run・lib / full gate・ビルド・製品起動・実機確認。
+  補助エージェントの照合はこれらの成功や、独立レビュー・設計担当による最終受入を意味しない。共有 runner の結果で再評価する。
+
+### 9.4 変更ファイル一覧
+
+開始時の clean な `20b830da6` からの46ファイル。新規2ファイルを含む。コミットは作っていない。
+
+```text
+docs/archive-auto-cache-1078-plan.md
+docs/async-architecture.md
+docs/detached-rework-plan.md
+docs/next-release-backlog.md
+docs/ui-responsiveness.md
+docs/virtual-folders.md
+src/app.rs
+src/app/agent_open_tests.rs
+src/app/archive_inner_book_s3.rs
+src/app/book_composition_permission.rs
+src/app/book_structural_op.rs
+src/app/collection_archive_dialog_1046_tests.rs
+src/app/collection_navigation.rs
+src/app/collection_pdf_navigation_1067_tests.rs
+src/app/drive_jump_priority_tests.rs
+src/app/external_view_dialog.rs
+src/app/list_order_everything_tests.rs
+src/app/list_order_virtual_tests.rs
+src/app/list_order_worker_tests.rs
+src/app/location_jump.rs
+src/app/main_chrome.rs
+src/app/multiwindow_scenario_tests.rs
+src/app/native_video.rs
+src/app/page_edit_admission_tests.rs
+src/app/page_edit_item_change/tests.rs
+src/app/page_overview.rs
+src/app/smart_folder.rs
+src/app/smart_folder_archive_dialog_1046_tests.rs
+src/app/snapshot_ops.rs
+src/app/startup_ops.rs
+src/app/tag_view_list_order_tests.rs
+src/app/tag_view_open_supersession_tests.rs
+src/app/tests.rs
+src/app/tests/direct_navigation_worker_scan.rs
+src/app/tests/manual_nav_wrap.rs
+src/app/tests/search_request.rs
+src/app/tests/snapshot_zip_fullscreen_repro.rs
+src/app/tests/startup_notices.rs
+src/app/tests/startup_restore.rs
+src/app/tests/ui_scan_853_tests.rs
+src/app/update_phases.rs
+src/app/viewer_context_registry.rs
+src/ui_dialogs/archive_convert.rs
+tools/viewer_context_audit/src/lib.rs
+src/app/archive_modal.rs
+src/app/archive_modal_1078_tests.rs
+```

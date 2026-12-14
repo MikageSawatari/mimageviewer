@@ -84,7 +84,9 @@ impl App {
             || self.archive_convert.as_ref().is_some_and(|conversion| {
                 !matches!(
                     conversion.completion,
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::SiblingZip
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::SiblingZip(
+                        _
+                    )
                 ) && !matches!(
                     conversion.phase,
                     crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Error { .. }

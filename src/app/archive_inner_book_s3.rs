@@ -1482,7 +1482,10 @@ fn section1675_multiwindow_scope_conversion_continuation() {
             pending_nav: (action != "password_cancel").then(|| backing.clone()),
             pending_direct_nav: None,
             allow_direct_read: true,
-            completion: ArchiveConvertCompletionPolicy::DetachedGridArchive(owner.clone()),
+            completion: ArchiveConvertCompletionPolicy::DetachedGridArchive(
+                app.locate_window_context(window).unwrap().0,
+                owner.clone(),
+            ),
             pending_sibling_output: None,
             auto_fullscreen: true,
             deferred_fullscreen: None,

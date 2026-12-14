@@ -1324,10 +1324,11 @@ mod rar_boundary_tests {
                         .is_some(),
                     "content close retains the accepted next-book owner"
                 );
-                let completion = app.archive_convert.as_ref().unwrap().completion.clone();
-                let crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(request_id) = completion else {
+                let completion = &app.archive_convert.as_ref().unwrap().completion;
+                let crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, request_id) = completion else {
                     panic!("physical traversal must retain its staged request");
                 };
+                let request_id = *request_id;
                 // Validate beyond the close frame. This is where the Smart and
                 // Collection owners were lost by the original content-close path.
                 for _ in 0..2 {
@@ -3406,7 +3407,7 @@ mod rar_boundary_tests {
         // deterministically, independently of surrounding temporary directories.
         pending.cancel.store(true, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        pending.rx = rx;
+        pending.replace_search_receiver_for_test(rx);
         tx.send(FolderNavThreadResult {
             target: outside_subtree.then(|| FolderNavTarget {
                 route: FolderNavRoute::FullFeature(next.to_path_buf()),
@@ -3776,6 +3777,9 @@ mod rar_boundary_tests {
                 app.apply_folder_nav_result(
                     &ctx,
                     FolderNavResult {
+                        resolution: super::FolderNavResolution::Resolved(
+                            app.capture_folder_nav_request_owner(),
+                        ),
                         target: Some(FolderNavTarget {
                             route: FolderNavRoute::FullFeature(next.clone()),
                             smart_kind: None,
@@ -4194,7 +4198,7 @@ mod rar_boundary_tests {
             .recv_timeout(std::time::Duration::from_secs(30))
             .unwrap();
         let (tx, rx) = mpsc::channel();
-        pending.rx = rx;
+        pending.replace_search_receiver_for_test(rx);
         tx.send(result).unwrap();
         // Dispatch only the DFS result, without classifier/preflight polling:
         // the pre-scanned ordinary folder is installed synchronously, while its
@@ -4626,7 +4630,7 @@ mod rar_boundary_tests {
                             .recv_timeout(std::time::Duration::from_secs(30))
                             .unwrap();
                         let (tx, rx) = mpsc::channel();
-                        pending.rx = rx;
+                        pending.replace_search_receiver_for_test(rx);
                         tx.send(result).unwrap();
                         let result = app.poll_folder_nav().unwrap();
                         app.apply_folder_nav_result(&ctx, result);
@@ -4888,7 +4892,7 @@ mod rar_boundary_tests {
                 second.as_path()
             );
             let (tx, rx) = mpsc::channel();
-            pending.rx = rx;
+            pending.replace_search_receiver_for_test(rx);
             tx.send(result).unwrap();
             rar_boundary_finish_metadata_worker(app);
             rar_boundary_clear_repaint(&ctx);
@@ -5196,7 +5200,7 @@ mod rar_boundary_tests {
             second.as_path()
         );
         let (tx, rx) = mpsc::channel();
-        pending.rx = rx;
+        pending.replace_search_receiver_for_test(rx);
         tx.send(result).unwrap();
         assert!(
             app.top_level_grid_view
@@ -5739,8 +5743,9 @@ fn boundary_advance_1023_no_next_folder_matches_ctrl_down_hint() {
         })
         .unwrap();
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::new(AtomicBool::new(false)),
-            rx,
+            owner: app
+                .capture_folder_nav_request_owner_with_cancel(Arc::new(AtomicBool::new(false))),
+            rx: rx.into(),
             forward: pending.forward,
             mode: pending.mode,
         });

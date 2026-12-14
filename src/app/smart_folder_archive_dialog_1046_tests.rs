@@ -22,7 +22,7 @@ fn tick(app: &mut App, ctx: &egui::Context) {
                 .as_ref()
                 .expect("accepted Smart archive DFS must start its archive owner");
             assert!(matches!(&archive.completion,
-                ArchiveConvertCompletionPolicy::MainGridArchive(owner)
+                ArchiveConvertCompletionPolicy::MainGridArchive(_, owner)
                     if matches!(owner.smart_folder_owner,
                         crate::app::SmartGridArchiveOwner::Transition(id)
                             if id == transition.request_id)));

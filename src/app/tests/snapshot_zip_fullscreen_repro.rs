@@ -1069,6 +1069,9 @@ fn start_ordinary_inner_book_preflight(app: &mut AppTestEnvForTest) -> (PathBuf,
     app.apply_folder_nav_result(
         &ctx,
         FolderNavResult {
+            resolution: super::FolderNavResolution::Resolved(
+                app.capture_folder_nav_request_owner(),
+            ),
             target: Some(FolderNavTarget {
                 route: FolderNavRoute::FullFeature(books.clone()),
                 smart_kind: None,

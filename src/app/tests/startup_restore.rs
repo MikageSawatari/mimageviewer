@@ -2528,6 +2528,9 @@ fn section1335_favorite_reading_sibling_fallbacks_preserve_last_accepted_physica
         env.favsearch.results_paths = vec![old_book.clone(), next.clone()];
         env.favsearch.nav_stack = vec![old_book.clone()];
         let mut result = Some(FolderNavResult {
+            resolution: super::FolderNavResolution::Resolved(
+                env.capture_folder_nav_request_owner(),
+            ),
             target: outside_subtree.then(|| FolderNavTarget {
                 route: FolderNavRoute::FullFeature(outside),
                 smart_kind: None,

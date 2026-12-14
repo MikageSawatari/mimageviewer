@@ -4165,7 +4165,7 @@ mod tests {
                             app.start_folder_nav(origin.clone(), true, FolderNavMode::Grid);
                             let pending = app.folder_nav_pending.as_mut().unwrap();
                             let (tx, rx) = mpsc::channel();
-                            pending.rx = rx;
+                            pending.replace_search_receiver_for_test(rx);
                             dfs = Some((tx, pending.cancel.clone()));
                         }
                         "history" => {

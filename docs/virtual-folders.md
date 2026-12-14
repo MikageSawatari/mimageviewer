@@ -893,19 +893,29 @@ importは選択originへ復元する前に対象ページ区分のsource/cache�
   staged 本移動は別の既存 owner が採用前の本を保持するため、通常静止画全画面ではその
   viewport 上に確認・パスワード・エラーを表示し、確定後は全画面で次の本の先頭に着地する。
   キャンセル時は元の本にとどまり、移動要求の終了後は前後に送れる。
-- **書庫ダイアログの回収と描画先 (§1.1046)**: `service_archive_convert` が ROOT の描画前 service
-  段で一度だけ結果を回収・採用する。ダイアログを描かない native backdrop/embedded 等の早期 return
-  でも回収する。描画先は一つに決め、通常静止画全画面では既存 EPUB/PDF と同じ callback、
-  通常表示/embedded では ROOT に描く。native 動画は文書ダイアログを presenter の上に出す経路が
-  ないため、確認・パスワード・エラー待ちになったら native 全画面を抜けて通常表示で操作する。
-  表示終了は通常 close の要求取消から分離し、Smart の採用待ち transition と Collection の sequence を
-  保持する。Collection の移管済み `PreparedCollectionPhysicalNavigation` は受理済み目的地を保持し、
-  古い fullscreen index に依存せず source/generation/sequence/revision/exact target を照合する。
-  明示 close／別移動／取消による失効は維持する。3 経路の翌フレームと確認後着地の回帰を追加した。
+- **書庫ダイアログの回収と描画先 (§1.1046・§1.1078 段1・§1.1065)**: `service_archive_convert` が ROOT の描画前 service
+  段で一度だけ結果を回収し、completion が所有する viewer context で検査・採用・終端を行う。
+  ダイアログを描かない native backdrop/embedded 等の早期 return でも回収する。
+  main は通常静止画全画面なら既存 callback、通常表示/embedded/連動 F12 なら ROOT、
+  独立した窓の要求はその窓の viewport に描く。native 動画は presenter 上に文書ダイアログを出せないため、
+  **変換中を含む可視相すべて**で所有 context の native 表示だけを退き、進捗と取消を描く。
+  表示終了は通常 close の要求取消から分離し、Smart の採用待ち transition と Collection の sequence を保持する。
+  Collection の移管済み `PreparedCollectionPhysicalNavigation` は、独立した窓でも受理済み目的地と採用権限を保持する。
+  backing の Direct / Cached / Converted を型で区別し、Direct / Cached の通常列挙は非表示のまま門の外に置く。
+  source/generation/sequence/revision/exact target の既存検査を緩めず、主一覧や兄弟の投影で検査しない。
+  成功・取消・失敗画面の close・所有窓の close・Remote は同じ所有者の終端へ接続し、lock と復帰予約もその context で外す。
   ROOT の描画は検索の Esc router より前の conversion 段で行う。embedded 等の早期 return は
   return 前に描き、通常経路と排他的にして一 pass 一回を保つ。update 後の owner 段では重ねて描かない。
-  直接読める RAR では全画面を抜けるための処理や変換確認を追加しない。detached の配送は変えない。
-  実装済み・統括のテストとレビュー待ち。実 OS viewport/native presenter の実機確認は未実施。
+  直接読める RAR では全画面を抜けるための処理や変換確認を追加しない。
+  独立レビューは未実施。自動実行は設計担当の共有 runner、実 OS viewport/native presenter は別途実機で確認する。
+- **変換中の開く操作 (§1.1078 段1)**: `archive_convert_dialog_visible()` を既存の共通 admission に使う。
+  見える走査・確認・パスワード・変換・エラーの間は、一覧・履歴・しおり・別窓・F12 などから新しい開く操作を受け付けない。
+  起動引数・二重起動は既存の最後1件保留、MCP の `open_in_viewer` は拒否応答。取消・Esc・所有窓の close と Remote 接続は既存の終端へ通す。
+  見えない走査は門の外のまま。可視化は同じ要求の所有を照合し、先に受理した未解決の activation などが終わってから service で行う。
+  受理済みの別 context の継続は、所有者照合と modal / 変換枠の判断を close・取消より先に行う。
+  変換も新しい modal も不要なら採用し、必要な枠を取れなければ旧表示を保って拒否で終える。再開 queue は作らない。
+  背景読み取りと兄弟の再生は継続する。段1では既定 `Ask` と既存設定を変えない。
+  全入口と取消後の戻り先は [設計 §8](archive-auto-cache-1078-plan.md#8-段-1-の実装前入口監査-2026-12-14) を参照。
 
 ---
 

@@ -1540,7 +1540,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | VST3 plugin GUI worker | bridge 内 per-slot STA thread (lazy) | editor を生成した slot ごと。表示した plugin 数まで増え得る | C++ bridge の plugin loader が slot ごとに STA message thread を lazy 生成し、bridge-owned editor surface と `IPlugView::attached()` を管理する。Rust 側に単一 `vst3-plugin-gui` thread はない |
 | 動画音声 RT 出力 | `cpal::Stream` 内部スレッド | 動画 1 つにつき 1 本 | WASAPI Shared モード。コールバックで ring buffer から f32 stereo を pop し、**実消費サンプル数 (= `real_consumed`) 分のみ** `next_pts_secs` を進めて `AvClock::set_audio_pts` でマスタークロックを更新。silence 出力中 (= `real_consumed=0`) は pts 進行 skip。`!clock.is_playing()` (= 一時停止 / EOF) と `pump_seek_serial < clock_serial` (= pre-seek サンプル全消去) は早期 return。`AvClock::set_audio_pts` 側に defensive wall-rate cap (= `wall_dt + 5ms` で pts 進行を頭打ち) を保持し、buffer 非空 pre-fill burst の異常前進への保険にしている (Phase 9 後の cleanup refactor、詳細は [docs/video-engine-redesign.md](video-engine-redesign.md) の「Phase 9 後の Post-cleanup refactor」節) |
 | 起動 / activation / 既定先の解決と走査 | `std::thread` (`startup-open-resolve`) | 既存 resolver pending ごとに最大 1 本 | 解決と main の実フォルダ走査を同じ worker で済ませ、UI は `pre_scan` を採用する (§1.853、上記)。400ms のパス確認通知は解決中だけ。設定不一致では同じ pending の受信口だけ交換して走査を続ける。明示 activation としおり行は共通の main 受付で先行の未採用要求を退役し、分類・走査・resolver の完了は継続として扱う（§1.419）。snapshot 中の activation は範囲判定まで先行要求を保留し、その間に開始した BookmarkRow 継続の resolver も同じ held 側へ置く。範囲内なら受付して load、拒否なら同じ receiver を再開し、しおりの各時計へ min(保留時間, その時計の経過時間) を補償する。独立 detached context のページ・動画待ちは取消しない。Remote 取得時は既存の旧 pending 終了を保ち、操作権を持つ間の二重起動パスはログ・toast とともに拒否して返却後へ持ち越さない |
-| RAR / 7z / LZH / ZIP スキャン・変換 | `std::thread` (scan / convert ごとの使い捨て) + mpsc | `ArchiveConvertState` 1 件 | 直接 RAR 判定、画像 inventory、パスワード再試行、キャッシュ ZIP 変換を行う。閲覧RARのscanはsecretなしのheaderが後続巻と示したら`Rejected`で先頭ファイルを案内する。許可された先頭巻／単巻は`ArchiveScanOutcome::Direct` / `CachedZip` / `NeedsConversion`のどれか一つを返し、password後の0画像・入れ子なしも案内付き`Rejected`とする。UI側のclicked-volume cache lookup／`fallback_cached_zip`は持たず、Directに確定したRAR backingを履歴のZip-kind prepareでcacheへ再振替しない。`ArchiveConvertState.cancel` は事前 scan から変換完了までの単一 owner で、RAR / 7z / LZH / ZIP の各 entry 境界が同じ token を確認する。`OpenRequestOwner::Navigation` はarchive種別判定より前にvisible-open lifecycleを取得し、archive Aのscan中にarchive Bを開く場合もAのtokenとreceiverを終了してからBのstateを作る。state drop、Esc / cancel、activation、競合する通常 navigation、後続 bookmark、Remote 取得も同じ規約で古いworkerとlate resultを無効化する。Remote 取得では閲覧を開く completion だけを終了し、閲覧を開かない sibling ZIP の出力は続ける。ブックマーク起点では`completion`がrequest IDとtarget identityも保持し、直接RARまたは元アーカイブ→キャッシュZIPのmount後に同じownerでページ待機へ進める。確認・パスワード・変換中は通常の45秒resolve timeoutを適用せず、完了はownerが現在値と一致する場合だけ表示へ適用する |
+| RAR / 7z / LZH / ZIP スキャン・変換 | `std::thread` (scan / convert ごとの使い捨て) + mpsc | `ArchiveConvertState` 1 件 | 直接 RAR 判定、画像 inventory、パスワード再試行、キャッシュ ZIP 変換を行う。閲覧RARのscanはsecretなしのheaderが後続巻と示したら`Rejected`で先頭ファイルを案内する。許可された先頭巻／単巻は`ArchiveScanOutcome::Direct` / `CachedZip` / `NeedsConversion`のどれか一つを返し、password後の0画像・入れ子なしも案内付き`Rejected`とする。UI側のclicked-volume cache lookup／`fallback_cached_zip`は持たず、Directに確定したRAR backingを履歴のZip-kind prepareでcacheへ再振替しない。`ArchiveConvertState.cancel` は事前 scan から変換完了までの単一 owner で、RAR / 7z / LZH / ZIP の各 entry 境界が同じ token を確認する。`OpenRequestOwner::Navigation` はarchive種別判定より前にvisible-open lifecycleを取得し、見えないarchive Aのscan中にarchive Bを受理した場合もAのtokenとreceiverを終了してからBのstateを作る。state drop、Esc / cancel、非表示相で受理された activation・競合 navigation・後続 bookmark、Remote 取得も同じ規約で古いworkerとlate resultを無効化する。可視相の間の新しい開く操作は共通 admission で断り、同じ所有者の終端は下記 §1.1078 の規約に従う。Remote 取得では閲覧を開く completion だけを終了し、閲覧を開かない sibling ZIP の出力は続ける。ブックマーク起点では`completion`がrequest IDとtarget identityも保持し、直接RARまたは元アーカイブ→キャッシュZIPのmount後に同じownerでページ待機へ進める。確認・パスワード・変換中は通常の45秒resolve timeoutを適用せず、完了はownerが現在値と一致する場合だけ表示へ適用する |
 | EPUB → PDF 変換 (S2a、呼出元は S2b) | 背景 worker + 子プロセス + Job Object + mpsc | 変換 1 冊につき子プロセス 1 本 | `epub_convert` が書き込み排除した元ファイルから一時コピーを作る。子を suspended で生成し `KILL_ON_JOB_CLOSE` の Job に割り当ててから再開する。stdout の JSON 進捗は channel へ、stderr は別スレッドでログへ流す。cancel event または timeout で Job を停止し、一時フォルダと `.part` を回収する。公開前の PDF 検証器は必須注入で、S2b 接続時に PDFium を使う。成功時の世代ファイルは不変で、廃止分と未完了予約だけを `epub_cache` の次回起動ゲートで掃除し、完了予約行を削除する。ファイル削除は root と各親ディレクトリを再解析ポイントを辿らずに開いて確認した後、対象ハンドルから行う |
 | フォルダ一覧の変換アーカイブ読み取り元判定 | `std::thread` (`archive-cache-peek`) + mpsc | viewer context / items generation ごとに最大 1 | 全候補を UI 側で `Pending` 登録するが、worker へは visible + keep + その item の pin 依存先だけを渡す。RAR は volume header 解決 → cache DB peek → miss 時だけ full inspection の順。候補ごとに `Direct` / `CachedZip` / `Unavailable` を逐次送信し、UI は通知ごとに `items_generation` を照合する。range 移動時は共有 scope を差し替え、既に開始済みの 1 冊だけを完了可として旧 range の queued 候補を skip する。現 batch 終了後に新 range の未解決候補を追加する。folder 切替・再読込・drop は cancel token を立てる。rollup edit filter 時だけ folder 全体 scope。batch 完了時は `nav/archive_cache_peek`、各候補は `nav/archive_cache_candidate` を記録する |
 | フォルダナビゲーション | `std::thread` | 1 (常時 ≤ 1 本) | 深さ優先で次フォルダを検索。連打は `pending_folder_nav_steps` に累積され、完了ごとに連鎖実行する (並行 DFS による FS 競合を避ける) |
@@ -3383,6 +3383,34 @@ viewのページ名/状態/unitの投影はdraft変更時に更新し、静止�
 poll、context退避／復帰、変換終端は同じBoxを移し、owner、modal、receiver、lease、
 取消・Dropの境界は変更しない。新しいpending stateや受付の排他は追加しない。
 Appサイズ上限と通常stackでのcapture回帰を維持し、poll／context移譲のallocation保持も検査する。
+
+### 書庫変換のモーダルと viewer context（§1.1078 段1・§1.1065）
+
+App 全体で一つの `ArchiveConvertState` が scan / password retry / conversion の worker と token を所有する。
+completion は採用先の viewer context と受理済み要求を持ち、ROOT service はその所有 context で検査・採用・終端を行う。
+独立 Collection は `PreparedCollectionPhysicalNavigation` の source・世代・sequence・revision・採用権限を最後まで運ぶ。
+主一覧の投影で独立窓の stamp を検査せず、既存の最終採用検査は維持する。
+backing の Direct / Cached / Converted も型で運び、Direct / Cached の列挙待ちを新しい modal にしない。
+確認・password などの前面化も所有者へ配送し、独立窓の応答待ちで main をトレイや最小化から復帰させない。
+
+`archive_convert_dialog_visible()` を開く操作の共通 admission に加え、可視の走査・確認・パスワード・変換・エラー中は新しい開く操作を拒む。
+確認省略時や直読み判定中の非表示 Scanning は門の外で、既存の入口別の queue / 拒否 / 置換を保つ。
+可視相を生成・遷移する前に、同じ UI service で所有者と先に受理された未解決の競合候補を照合する。
+満たさなければ同じ要求の非表示待機相に留め、候補の受理・拒否の終端後に再判定する。時間待ちや再開 queue は作らない。
+これにより、書庫完了が activation resolver を待ち、resolver が modal の解除を待つ循環を作らない。
+snapshot 範囲外の activation の拒否は先行書庫を取消さない。
+
+別 context の受理済み継続は request / context の照合 → 既存 modal と変換枠の保護 → 副作用の順。
+変換や PDF の password など新しい modal が要る継続は、枠を取れなければ旧表示を保って拒否終端へ進む。
+新しい modal が不要なら所有 context に採用する。`MainListRequestStage::Continuation` 単独を受理の証明にしない。
+Smart の再読込・DFS・root/history prepare は grid wrapper を通らず変換の共通開始処理へ入るので、
+Smart transition の置換による archive 取消より前にも同じ所有保護を適用する。
+
+成功・取消・失敗画面の close・所有窓の close・Remote の終端は state を take してから completion に配送する。
+lock と復帰予約の解放は所有 context だけに作用する。Remote は閲覧を開く completion を取消し、SiblingZip の出力は継続する。
+起動引数・二重起動の新しい要求は modal 解除後の最後1件保留を使い、MCP の開く要求は拒否で返す。
+サムネイル等の背景読み取りと兄弟の再生は継続する。段1では設定の既定 `Ask` を変えない。
+全入口・取消の相・戻り先は [設計 §8](archive-auto-cache-1078-plan.md#8-段-1-の実装前入口監査-2026-12-14) に記録する。
 
 ### 変換再開予約の所有と照会（§1.1067 r2、2026-12-13）
 

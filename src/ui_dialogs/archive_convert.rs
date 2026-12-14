@@ -60,7 +60,7 @@ pub(crate) enum ArchiveScanOutcome {
     },
 }
 
-enum ArchiveScanPurpose {
+pub(crate) enum ArchiveScanPurpose {
     Open {
         cache_db: Option<Arc<ArchiveCacheDb>>,
         visibility: crate::file_type_visibility::FileTypeVisibility,
@@ -72,31 +72,60 @@ enum ArchiveScanPurpose {
 ///
 /// Bookmark and detached-grid variants carry the same request owner used at dispatch. Keeping
 /// this as one typed policy prevents a conversion result from falling back to unowned navigation.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ArchiveConvertCompletionPolicy {
-    Navigation,
-    MainGridArchive(crate::app::MainGridArchiveTransitionIntent),
-    Bookmark(crate::bookmark_browser::BookmarkOpenRequestOwner),
-    DetachedGridArchive(crate::app::DetachedGridArchiveOpenRequestOwner),
-    StagedHistory(u64),
-    SiblingZip,
+    Navigation(crate::app::ViewerContextId),
+    MainGridArchive(
+        crate::app::ViewerContextId,
+        crate::app::MainGridArchiveTransitionIntent,
+    ),
+    Bookmark(
+        crate::app::ViewerContextId,
+        crate::bookmark_browser::BookmarkOpenRequestOwner,
+    ),
+    DetachedGridArchive(
+        crate::app::ViewerContextId,
+        crate::app::DetachedGridArchiveOpenRequestOwner,
+    ),
+    StagedHistory(crate::app::ViewerContextId, u64),
+    SiblingZip(crate::app::ViewerContextId),
+    CollectionNavigation(
+        Box<crate::app::collection_navigation::PreparedCollectionPhysicalNavigation>,
+    ),
 }
 
 impl ArchiveConvertCompletionPolicy {
+    pub(crate) fn context(&self) -> crate::app::ViewerContextId {
+        match self {
+            Self::Navigation(context)
+            | Self::SiblingZip(context)
+            | Self::MainGridArchive(context, _)
+            | Self::Bookmark(context, _)
+            | Self::DetachedGridArchive(context, _)
+            | Self::StagedHistory(context, _) => *context,
+            Self::CollectionNavigation(owner) => owner.context(),
+        }
+    }
+
+    fn take_from(state: &mut ArchiveConvertState) -> Self {
+        let context = state.completion.context();
+        std::mem::replace(&mut state.completion, Self::Navigation(context))
+    }
+
     fn is_sibling_zip(&self) -> bool {
-        matches!(self, Self::SiblingZip)
+        matches!(self, Self::SiblingZip(_))
     }
 
     pub(crate) fn bookmark_owner(
         &self,
     ) -> Option<&crate::bookmark_browser::BookmarkOpenRequestOwner> {
         match self {
-            Self::Bookmark(owner) => Some(owner),
-            Self::Navigation
-            | Self::MainGridArchive(_)
-            | Self::DetachedGridArchive(_)
-            | Self::StagedHistory(_)
-            | Self::SiblingZip => None,
+            Self::Bookmark(_, owner) => Some(owner),
+            Self::Navigation(_)
+            | Self::MainGridArchive(_, _)
+            | Self::DetachedGridArchive(_, _)
+            | Self::StagedHistory(_, _)
+            | Self::SiblingZip(_)
+            | Self::CollectionNavigation(_) => None,
         }
     }
 
@@ -104,36 +133,57 @@ impl ArchiveConvertCompletionPolicy {
         &self,
     ) -> Option<&crate::app::DetachedGridArchiveOpenRequestOwner> {
         match self {
-            Self::DetachedGridArchive(owner) => Some(owner),
-            Self::Navigation
-            | Self::MainGridArchive(_)
-            | Self::Bookmark(_)
-            | Self::StagedHistory(_)
-            | Self::SiblingZip => None,
+            Self::DetachedGridArchive(_, owner) => Some(owner),
+            Self::Navigation(_)
+            | Self::MainGridArchive(_, _)
+            | Self::Bookmark(_, _)
+            | Self::StagedHistory(_, _)
+            | Self::SiblingZip(_)
+            | Self::CollectionNavigation(_) => None,
         }
     }
 
     #[cfg(all(windows, feature = "test-script"))]
     fn starts_new_folder_load_owner(&self) -> bool {
         match self {
-            Self::StagedHistory(_) | Self::SiblingZip => false,
-            Self::MainGridArchive(intent) => !matches!(
+            Self::StagedHistory(_, _) | Self::SiblingZip(_) | Self::CollectionNavigation(_) => {
+                false
+            }
+            Self::MainGridArchive(_, intent) => !matches!(
                 intent.smart_folder_owner,
                 crate::app::SmartGridArchiveOwner::Transition(_)
             ),
-            Self::Navigation | Self::Bookmark(_) | Self::DetachedGridArchive(_) => true,
+            Self::Navigation(_) | Self::Bookmark(_, _) | Self::DetachedGridArchive(_, _) => true,
         }
     }
 
     fn open_owner(&self) -> Option<crate::app::OpenRequestOwner> {
         match self {
-            Self::Navigation => Some(crate::app::OpenRequestOwner::Navigation),
-            Self::MainGridArchive(intent) => Some(crate::app::OpenRequestOwner::MainGridArchive(
-                intent.clone(),
-            )),
-            Self::Bookmark(owner) => Some(crate::app::OpenRequestOwner::Bookmark(owner.clone())),
-            Self::DetachedGridArchive(_) | Self::StagedHistory(_) | Self::SiblingZip => None,
+            Self::Navigation(_) => Some(crate::app::OpenRequestOwner::Navigation),
+            Self::MainGridArchive(_, intent) => Some(
+                crate::app::OpenRequestOwner::MainGridArchive(intent.clone()),
+            ),
+            Self::Bookmark(_, owner) => Some(crate::app::OpenRequestOwner::Bookmark(owner.clone())),
+            Self::DetachedGridArchive(_, _)
+            | Self::StagedHistory(_, _)
+            | Self::SiblingZip(_)
+            | Self::CollectionNavigation(_) => None,
         }
+    }
+}
+
+impl std::fmt::Debug for ArchiveConvertCompletionPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self {
+            Self::Navigation(_) => "Navigation",
+            Self::MainGridArchive(..) => "MainGridArchive",
+            Self::Bookmark(..) => "Bookmark",
+            Self::DetachedGridArchive(..) => "DetachedGridArchive",
+            Self::StagedHistory(..) => "StagedHistory",
+            Self::SiblingZip(_) => "SiblingZip",
+            Self::CollectionNavigation(_) => "CollectionNavigation",
+        };
+        f.debug_tuple(kind).field(&self.context()).finish()
     }
 }
 
@@ -156,6 +206,14 @@ impl ArchiveConvertProgressShared {
 
 /// 変換ダイアログのフェーズ。
 pub(crate) enum ArchiveConvertPhase {
+    /// The worker may continue, but the accepted competing candidate must finish before
+    /// this lifecycle can acquire a visible modal. No separate queue or timer owns it.
+    WaitingForModal(Box<ArchiveConvertPhase>),
+    OpeningCollection {
+        backing: CollectionArchiveBacking,
+        preflight: crate::app::collection_navigation::PhysicalHistoryPreflight,
+    },
+    CollectionBackingReady(CollectionArchiveBacking),
     /// 事前スキャン中 (画像数カウント)
     Scanning,
     /// 変換層が再試行可能と判定したパスワード入力待ち
@@ -164,13 +222,34 @@ pub(crate) enum ArchiveConvertPhase {
         resume: ArchivePasswordResume,
     },
     /// スキャン完了、ユーザーの確認待ち
-    Confirm { summary: ArchiveImageSummary },
+    Confirm {
+        summary: ArchiveImageSummary,
+    },
     /// 変換実行中
     Converting {
         progress: Arc<ArchiveConvertProgressShared>,
     },
     /// エラー (ユーザーが閉じるまで表示)
-    Error { message: String },
+    Error {
+        message: String,
+    },
+}
+
+pub(crate) enum CollectionArchiveBacking {
+    Direct(PathBuf),
+    Cached(PathBuf),
+    Converted(PathBuf),
+}
+
+impl CollectionArchiveBacking {
+    fn path(&self) -> &PathBuf {
+        match self {
+            Self::Direct(path) | Self::Cached(path) | Self::Converted(path) => path,
+        }
+    }
+    fn is_converted(&self) -> bool {
+        matches!(self, Self::Converted(_))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,7 +321,7 @@ fn later_rar_volume_message(first: &std::path::Path) -> String {
     .expect("subsequent proof has a message")
 }
 
-fn spawn_archive_scan(
+pub(crate) fn spawn_archive_scan(
     src: PathBuf,
     format: ArchiveFormat,
     password: Option<String>,
@@ -382,7 +461,9 @@ fn archive_convert_window_suppressed(
     suppress_confirm: bool,
     allow_direct_read: bool,
 ) -> bool {
-    (suppress_confirm || allow_direct_read) && matches!(phase, ArchiveConvertPhase::Scanning)
+    matches!(phase, ArchiveConvertPhase::WaitingForModal(_))
+        || matches!(phase, ArchiveConvertPhase::CollectionBackingReady(backing) | ArchiveConvertPhase::OpeningCollection { backing, .. } if !backing.is_converted())
+        || (suppress_confirm || allow_direct_read) && matches!(phase, ArchiveConvertPhase::Scanning)
 }
 
 fn sibling_zip_path(src: &std::path::Path) -> PathBuf {
@@ -648,7 +729,7 @@ impl App {
             src,
             format,
             auto_fullscreen,
-            ArchiveConvertCompletionPolicy::Navigation,
+            ArchiveConvertCompletionPolicy::Navigation(self.archive_convert_context_id()),
             restore_intent,
         )
     }
@@ -667,31 +748,36 @@ impl App {
         if self.archive_convert.is_some() || self.batch_convert.is_some() {
             return false;
         }
+        let Some(context) = self.archive_convert_context_for_open_owner(&owner) else {
+            return false;
+        };
         let completion = match owner {
-            crate::app::OpenRequestOwner::Navigation => ArchiveConvertCompletionPolicy::Navigation,
+            crate::app::OpenRequestOwner::Navigation => {
+                ArchiveConvertCompletionPolicy::Navigation(context)
+            }
             crate::app::OpenRequestOwner::CollectionGridPhysical(_) => {
                 debug_assert!(
                     false,
                     "convertible collection items use MainGridArchive owner"
                 );
-                ArchiveConvertCompletionPolicy::Navigation
+                ArchiveConvertCompletionPolicy::Navigation(self.archive_convert_context_id())
             }
             crate::app::OpenRequestOwner::RatingPhysical(_) => {
                 debug_assert!(false, "convertible Rating items use MainGridArchive owner");
-                ArchiveConvertCompletionPolicy::Navigation
+                ArchiveConvertCompletionPolicy::Navigation(self.archive_convert_context_id())
             }
             crate::app::OpenRequestOwner::QuickFolderSwitch(_) => {
                 debug_assert!(false, "quick-folder switch preflights convertible archives");
-                ArchiveConvertCompletionPolicy::Navigation
+                ArchiveConvertCompletionPolicy::Navigation(self.archive_convert_context_id())
             }
             crate::app::OpenRequestOwner::MainGridArchive(intent) => {
-                ArchiveConvertCompletionPolicy::MainGridArchive(intent)
+                ArchiveConvertCompletionPolicy::MainGridArchive(context, intent)
             }
             crate::app::OpenRequestOwner::Bookmark(owner) => {
-                ArchiveConvertCompletionPolicy::Bookmark(owner)
+                ArchiveConvertCompletionPolicy::Bookmark(context, owner)
             }
             crate::app::OpenRequestOwner::DetachedGridArchive(owner) => {
-                ArchiveConvertCompletionPolicy::DetachedGridArchive(owner)
+                ArchiveConvertCompletionPolicy::DetachedGridArchive(context, owner)
             }
         };
         #[cfg(all(windows, feature = "test-script"))]
@@ -759,6 +845,8 @@ impl App {
             suppress_confirm,
             suppress_confirm_next_time: false,
         }));
+        self.retire_archive_competing_dfs();
+        self.defer_archive_visible_phase_if_needed();
         true
     }
 
@@ -809,7 +897,9 @@ impl App {
             pending_nav: None,
             pending_direct_nav: None,
             allow_direct_read: false,
-            completion: ArchiveConvertCompletionPolicy::SiblingZip,
+            completion: ArchiveConvertCompletionPolicy::SiblingZip(
+                self.archive_convert_context_id(),
+            ),
             restore_intent: crate::app::StartupListIntent::PreservePresentation,
             pending_sibling_output: None,
             auto_fullscreen: false,
@@ -817,7 +907,48 @@ impl App {
             suppress_confirm: false,
             suppress_confirm_next_time: false,
         }));
+        self.retire_archive_competing_dfs();
+        self.defer_archive_visible_phase_if_needed();
         true
+    }
+
+    fn defer_archive_visible_phase_if_needed(&mut self) {
+        if !self.archive_convert_dialog_visible() || self.archive_convert_may_promote_for_owner() {
+            return;
+        }
+        if let Some(state) = self.archive_convert.as_mut() {
+            let phase = std::mem::replace(&mut state.phase, ArchiveConvertPhase::Scanning);
+            state.phase = ArchiveConvertPhase::WaitingForModal(Box::new(phase));
+        }
+    }
+
+    fn promote_archive_convert_modal(&mut self) -> bool {
+        if !self.archive_convert_may_promote() {
+            return false;
+        }
+        let Some(state) = self.archive_convert.as_mut() else {
+            return false;
+        };
+        let phase = std::mem::replace(&mut state.phase, ArchiveConvertPhase::Scanning);
+        let promoted = matches!(phase, ArchiveConvertPhase::WaitingForModal(_));
+        state.phase = match phase {
+            ArchiveConvertPhase::WaitingForModal(next) => *next,
+            other => other,
+        };
+        let auto_convert =
+            state.suppress_confirm && matches!(state.phase, ArchiveConvertPhase::Confirm { .. });
+        let response_wait = matches!(
+            state.phase,
+            ArchiveConvertPhase::PasswordRequired { .. } | ArchiveConvertPhase::Error { .. }
+        ) || !state.suppress_confirm
+            && matches!(state.phase, ArchiveConvertPhase::Confirm { .. });
+        if promoted && response_wait {
+            self.clear_archive_convert_deferred_fullscreen();
+        }
+        if auto_convert {
+            self.start_archive_convert();
+        }
+        promoted && response_wait
     }
 
     /// 背面入力を止める実ダイアログが現在表示されるか。
@@ -835,6 +966,19 @@ impl App {
     }
 
     pub(crate) fn clear_archive_convert_deferred_fullscreen(&mut self) {
+        let Some(context) = self
+            .archive_convert
+            .as_ref()
+            .map(|state| state.completion.context())
+        else {
+            return;
+        };
+        let _ = self.with_archive_convert_context(context, |app| {
+            app.clear_archive_convert_deferred_fullscreen_in_context();
+        });
+    }
+
+    fn clear_archive_convert_deferred_fullscreen_in_context(&mut self) {
         let had_deferred = self
             .archive_convert
             .as_mut()
@@ -875,22 +1019,8 @@ impl App {
         if !self.archive_convert_owns_bookmark_request(request_id) {
             return false;
         }
-        let mut state = self
-            .archive_convert
-            .take()
-            .expect("matching archive conversion must still exist");
-        state.cancel.store(true, Ordering::Relaxed);
-        let had_deferred = state.deferred_fullscreen.take().is_some();
-        crate::logger::log(format!(
-            "[bookmark-open] cancel archive transition id={} source={}",
-            request_id.0,
-            state.src_path.display()
-        ));
-        drop(state);
-        if had_deferred {
-            self.release_fs_nav_lock();
-        }
-        true
+        self.finish_archive_convert_terminal("archive_bookmark_cancelled", false, None)
+            .is_some()
     }
 
     /// Cancel only the conversion/probe whose typed completion owns this detached loading
@@ -902,23 +1032,21 @@ impl App {
         lease: crate::app::DetachedSessionLease,
         reason: &'static str,
     ) -> bool {
-        let completion = self
+        let bookmark = self
             .archive_convert
             .as_ref()
-            .map(|state| state.completion.clone());
-        match completion {
-            Some(ArchiveConvertCompletionPolicy::Bookmark(owner))
-                if owner.detached_lease == Some(lease) =>
-            {
-                self.cancel_archive_convert_for_bookmark_request(owner.request_id)
-            }
-            Some(ArchiveConvertCompletionPolicy::DetachedGridArchive(owner))
-                if owner.lease == lease =>
-            {
-                self.cancel_archive_convert_for_navigation(reason)
-            }
-            _ => false,
+            .and_then(|state| state.completion.bookmark_owner())
+            .filter(|owner| owner.detached_lease == Some(lease))
+            .map(|owner| owner.request_id);
+        if let Some(id) = bookmark {
+            return self.cancel_archive_convert_for_bookmark_request(id);
         }
+        let owns = self
+            .archive_convert
+            .as_ref()
+            .and_then(|state| state.completion.detached_grid_archive_owner())
+            .is_some_and(|owner| owner.lease == lease);
+        owns && self.cancel_archive_convert_for_navigation(reason)
     }
 
     /// A new navigation owns the visible context and supersedes any archive dialog/worker.
@@ -928,7 +1056,8 @@ impl App {
         path: &std::path::Path,
         reason: &'static str,
     ) -> bool {
-        if self.archive_convert.is_none()
+        if self.archive_convert_dialog_visible()
+            || self.archive_convert.is_none()
             || self
                 .current_folder
                 .as_ref()
@@ -940,28 +1069,81 @@ impl App {
     }
 
     pub(crate) fn cancel_archive_convert_for_navigation(&mut self, reason: &'static str) -> bool {
-        let Some(mut state) = self.archive_convert.take() else {
-            return false;
-        };
-        let detached_owner = state.completion.detached_grid_archive_owner().cloned();
+        self.finish_archive_convert_terminal(reason, false, None)
+            .is_some()
+    }
+
+    pub(crate) fn cancel_archive_convert_for_context(
+        &mut self,
+        context: crate::app::ViewerContextId,
+        reason: &'static str,
+    ) {
+        if self
+            .archive_convert
+            .as_ref()
+            .is_some_and(|state| state.completion.context() == context)
+        {
+            self.finish_archive_convert_terminal(reason, false, None);
+        }
+    }
+
+    /// Sole state-taking boundary. Every terminal is dispatched inside its owning context;
+    /// callers consuming a successful backing retain the same request and reopen authority.
+    fn finish_archive_convert_terminal(
+        &mut self,
+        reason: &'static str,
+        success: bool,
+        ctx: Option<&egui::Context>,
+    ) -> Option<Box<ArchiveConvertState>> {
+        let mut state = self.archive_convert.take()?;
         state.cancel.store(true, Ordering::Relaxed);
-        let had_deferred = state.deferred_fullscreen.take().is_some();
+        if success {
+            return Some(state);
+        }
+        let context = state.completion.context();
         crate::logger::log(format!(
-            "archive transition cancelled reason={reason} source={}",
+            "archive transition terminal reason={reason} source={}",
             state.src_path.display()
         ));
-        let open_owner = state.completion.open_owner();
-        drop(state);
-        if let Some(owner) = open_owner.as_ref() {
-            self.abort_smart_archive_open_for_owner(owner);
-        }
-        if let Some(owner) = detached_owner.as_ref() {
-            self.cancel_detached_grid_archive_open_owner(owner, reason);
-        }
-        if had_deferred {
-            self.release_fs_nav_lock();
-        }
-        true
+        let _ = self.with_archive_convert_context(context, |app| {
+            if let Some(ctx) = ctx {
+                if let Some(adoption) = app.archive_conversion_viewer_adoption(
+                    &state.completion,
+                    state
+                        .deferred_fullscreen
+                        .as_ref()
+                        .map(|deferred| deferred.reopen.viewer_adoption),
+                ) {
+                    #[cfg(windows)]
+                    if matches!(state.phase, ArchiveConvertPhase::Error { .. }) {
+                        app.foreground_external_view_error_terminal(adoption, ctx);
+                    } else {
+                        app.foreground_external_view_terminal(adoption, ctx);
+                    }
+                    #[cfg(not(windows))]
+                    let _ = (adoption, ctx);
+                }
+            }
+            if let ArchiveConvertCompletionPolicy::StagedHistory(_, id) = &state.completion {
+                app.abort_staged_history_archive_conversion(*id);
+            }
+            if let ArchiveConvertCompletionPolicy::CollectionNavigation(owner) = &state.completion {
+                owner.cancel(app);
+            }
+            if let Some(owner) = state.completion.open_owner() {
+                app.abort_smart_archive_open_for_owner(&owner);
+            }
+            if let Some(owner) = state.completion.bookmark_owner() {
+                app.cancel_bookmark_open_request(owner.request_id, reason);
+            }
+            if let Some(owner) = state.completion.detached_grid_archive_owner() {
+                app.cancel_detached_grid_archive_open_owner(owner, reason);
+            }
+            if state.deferred_fullscreen.take().is_some() {
+                app.release_fs_nav_lock();
+            }
+        });
+        Some(state)
     }
 
     /// Remote acquisition retires requests that can later navigate a local viewer. A sibling
@@ -1022,6 +1204,23 @@ impl App {
 
     /// ROOT の service 段で毎フレーム一度だけ、結果回収と採用を行う。
     pub(crate) fn service_archive_convert(&mut self, ctx: &egui::Context) -> bool {
+        let Some(context) = self
+            .archive_convert
+            .as_ref()
+            .map(|state| state.completion.context())
+        else {
+            return false;
+        };
+        self.with_archive_convert_context(context, |app| {
+            app.service_archive_convert_in_context(ctx)
+        })
+        .unwrap_or_else(|| {
+            self.finish_archive_convert_terminal("archive_owner_context_closed", false, None);
+            false
+        })
+    }
+
+    fn service_archive_convert_in_context(&mut self, ctx: &egui::Context) -> bool {
         let was_error = self
             .archive_convert
             .as_ref()
@@ -1047,6 +1246,88 @@ impl App {
         })
     }
 
+    fn service_collection_archive_backing(&mut self, ctx: &egui::Context) -> bool {
+        use crate::app::collection_navigation::{
+            PhysicalHistoryPreflightPayload, PhysicalHistoryPreflightPoll,
+        };
+        if !self.archive_convert.as_ref().is_some_and(|state| {
+            matches!(
+                state.completion,
+                ArchiveConvertCompletionPolicy::CollectionNavigation(_)
+            )
+        }) {
+            return false;
+        }
+        if self.activation_open_resolve_holds_prior_completion()
+            || self
+                .archive_convert
+                .as_ref()
+                .is_some_and(|state| matches!(state.phase, ArchiveConvertPhase::WaitingForModal(_)))
+        {
+            return true;
+        }
+        let ready = self.archive_convert.as_ref().is_some_and(|state| {
+            matches!(state.phase, ArchiveConvertPhase::CollectionBackingReady(_))
+        });
+        if ready {
+            let state = self.archive_convert.as_mut().unwrap();
+            let ArchiveConvertPhase::CollectionBackingReady(backing) =
+                std::mem::replace(&mut state.phase, ArchiveConvertPhase::Scanning)
+            else {
+                unreachable!()
+            };
+            match self.start_collection_archive_backing_preflight(backing.path().clone()) {
+                Ok(preflight) => {
+                    self.archive_convert.as_mut().unwrap().phase =
+                        ArchiveConvertPhase::OpeningCollection { backing, preflight }
+                }
+                Err(error) => {
+                    self.archive_convert.as_mut().unwrap().phase =
+                        ArchiveConvertPhase::Error { message: error };
+                    self.defer_archive_visible_phase_if_needed();
+                    return true;
+                }
+            }
+        }
+        let result = match self.archive_convert.as_mut().map(|state| &mut state.phase) {
+            Some(ArchiveConvertPhase::OpeningCollection { preflight, backing }) => {
+                Some((preflight.poll(), backing.path().clone()))
+            }
+            _ => None,
+        };
+        let Some((result, backing)) = result else {
+            return false;
+        };
+        match result {
+            PhysicalHistoryPreflightPoll::Pending => ctx.request_repaint(),
+            PhysicalHistoryPreflightPoll::Failed(error) => {
+                self.archive_convert.as_mut().unwrap().phase =
+                    ArchiveConvertPhase::Error { message: error };
+                self.defer_archive_visible_phase_if_needed();
+            }
+            PhysicalHistoryPreflightPoll::Ready(payload) => {
+                let (payload, backing) = match payload {
+                    PhysicalHistoryPreflightPayload::ZipCached {
+                        enumeration,
+                        backing_path,
+                    } => (
+                        PhysicalHistoryPreflightPayload::Zip(enumeration),
+                        backing_path,
+                    ),
+                    payload => (payload, backing),
+                };
+                let mut state = self
+                    .finish_archive_convert_terminal("collection_archive_ready", true, Some(ctx))
+                    .unwrap();
+                let completion = ArchiveConvertCompletionPolicy::take_from(&mut state);
+                if let ArchiveConvertCompletionPolicy::CollectionNavigation(owner) = completion {
+                    self.adopt_collection_archive_navigation(owner, backing, payload, ctx);
+                }
+            }
+        }
+        true
+    }
+
     fn service_archive_convert_owner(&mut self, ctx: &egui::Context) -> bool {
         if self.remote_session_blocks_local_control()
             && self.cancel_archive_view_open_for_remote_session()
@@ -1062,8 +1343,18 @@ impl App {
         if self.discard_stale_archive_bookmark_request() {
             return false;
         }
+        if self.archive_convert.is_some() && !self.archive_convert_owner_is_current() {
+            self.finish_archive_convert_terminal("archive_owner_stale", false, Some(ctx));
+            return false;
+        }
+        let promoted_response_wait = self.promote_archive_convert_modal();
         // 先にメッセージ処理 (ステート遷移)
-        let response_wait_entered = self.poll_archive_convert_messages(ctx);
+        let response_wait_entered =
+            self.poll_archive_convert_messages(ctx) || promoted_response_wait;
+        let response_wait_entered = self.promote_archive_convert_modal() || response_wait_entered;
+        if self.service_collection_archive_backing(ctx) {
+            return response_wait_entered;
+        }
 
         if self.discard_stale_main_grid_archive_request() {
             return false;
@@ -1083,8 +1374,7 @@ impl App {
                 .is_some_and(|state| state.pending_direct_nav.is_some())
         {
             let mut state = self
-                .archive_convert
-                .take()
+                .finish_archive_convert_terminal("archive_direct_ready", true, Some(ctx))
                 .expect("direct archive navigation state must exist");
             let src = state
                 .pending_direct_nav
@@ -1093,10 +1383,10 @@ impl App {
             let input_seq = state.input_seq;
             let auto_fs = state.auto_fullscreen;
             let deferred = state.deferred_fullscreen.take();
-            let mut completion = state.completion.clone();
+            let mut completion = ArchiveConvertCompletionPolicy::take_from(&mut state);
             let restore_intent = state.restore_intent.clone();
             drop(state);
-            if let ArchiveConvertCompletionPolicy::StagedHistory(request_id) = &completion {
+            if let ArchiveConvertCompletionPolicy::StagedHistory(_, request_id) = &completion {
                 self.complete_staged_history_archive_conversion(*request_id, src);
                 ctx.request_repaint();
                 return response_wait_entered;
@@ -1111,7 +1401,7 @@ impl App {
                     &[],
                 );
             }
-            if let ArchiveConvertCompletionPolicy::DetachedGridArchive(owner) = &mut completion {
+            if let ArchiveConvertCompletionPolicy::DetachedGridArchive(_, owner) = &mut completion {
                 #[cfg(windows)]
                 let outcome =
                     self.open_converted_grid_archive_in_detached_context(ctx, src.clone(), owner);
@@ -1129,7 +1419,7 @@ impl App {
                 );
                 return response_wait_entered;
             }
-            if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion {
+            if let ArchiveConvertCompletionPolicy::Bookmark(_, owner) = &completion {
                 if !self.bookmark_open_owner_is_current(owner) {
                     self.cancel_bookmark_open_request(
                         owner.request_id,
@@ -1164,7 +1454,7 @@ impl App {
                     "archive direct completion refused by current snapshot scope source={}",
                     src.display()
                 ));
-                if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion {
+                if let ArchiveConvertCompletionPolicy::Bookmark(_, owner) = &completion {
                     self.cancel_bookmark_open_request(
                         owner.request_id,
                         "archive_direct_navigation_outside_snapshot_scope",
@@ -1206,7 +1496,7 @@ impl App {
                 }
                 return response_wait_entered;
             }
-            if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion {
+            if let ArchiveConvertCompletionPolicy::Bookmark(_, owner) = &completion {
                 if loaded {
                     self.begin_bookmark_page_wait(owner);
                 } else {
@@ -1245,7 +1535,7 @@ impl App {
                 .as_mut()
                 .and_then(|state| state.pending_sibling_output.take())
         {
-            self.archive_convert = None;
+            self.finish_archive_convert_terminal("archive_sibling_ready", true, Some(ctx));
             let output_name = output
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -1283,12 +1573,15 @@ impl App {
             // 短い間隔で並行 maintenance (clear_all/delete_entry) が先に削除する順序レースが
             // 残るため、navigate 直前にもう一度確認する。消えていたらエラー表示に戻す。
             if !nav.exists() {
-                self.clear_archive_convert_deferred_fullscreen();
                 if let Some(s) = self.archive_convert.as_mut() {
                     s.phase = ArchiveConvertPhase::Error {
                         message: "変換直後にキャッシュが削除されました。再度お試しください。"
                             .to_string(),
                     };
+                }
+                self.defer_archive_visible_phase_if_needed();
+                if self.archive_convert_dialog_visible() {
+                    self.clear_archive_convert_deferred_fullscreen();
                 }
             } else {
                 // 元 (RAR/7z/LZH) のパスを退避してから load_folder (キャッシュ ZIP) を実行、
@@ -1320,18 +1613,12 @@ impl App {
                     .as_ref()
                     .map(|s| s.auto_fullscreen)
                     .unwrap_or(false);
-                let mut completion = self
-                    .archive_convert
-                    .as_ref()
-                    .map(|s| s.completion.clone())
-                    .unwrap_or(ArchiveConvertCompletionPolicy::Navigation);
-                let restore_intent = self
-                    .archive_convert
-                    .as_ref()
-                    .expect("pending archive navigation owns its conversion state")
-                    .restore_intent
-                    .clone();
-                if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion
+                let mut state = self
+                    .finish_archive_convert_terminal("archive_cache_ready", true, Some(ctx))
+                    .expect("cached archive navigation state must exist");
+                let mut completion = ArchiveConvertCompletionPolicy::take_from(&mut state);
+                let restore_intent = state.restore_intent.clone();
+                if let ArchiveConvertCompletionPolicy::Bookmark(_, owner) = &completion
                     && !self.bookmark_open_owner_is_current(owner)
                 {
                     self.cancel_bookmark_open_request(
@@ -1340,12 +1627,9 @@ impl App {
                     );
                     return response_wait_entered;
                 }
-                let deferred_fullscreen = self
-                    .archive_convert
-                    .as_mut()
-                    .and_then(|s| s.deferred_fullscreen.take());
-                self.archive_convert = None;
-                if let ArchiveConvertCompletionPolicy::StagedHistory(request_id) = &completion {
+                let deferred_fullscreen = state.deferred_fullscreen.take();
+                drop(state);
+                if let ArchiveConvertCompletionPolicy::StagedHistory(_, request_id) = &completion {
                     if let Some(source) = src {
                         let _ = source;
                         self.complete_staged_history_archive_conversion(*request_id, nav);
@@ -1353,7 +1637,8 @@ impl App {
                     }
                     return response_wait_entered;
                 }
-                if let ArchiveConvertCompletionPolicy::DetachedGridArchive(owner) = &mut completion
+                if let ArchiveConvertCompletionPolicy::DetachedGridArchive(_, owner) =
+                    &mut completion
                 {
                     #[cfg(windows)]
                     let outcome = self.open_converted_grid_archive_in_detached_context(
@@ -1376,7 +1661,7 @@ impl App {
                     return response_wait_entered;
                 }
                 #[cfg(windows)]
-                if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion {
+                if let ArchiveConvertCompletionPolicy::Bookmark(_, owner) = &completion {
                     if let Some(opened) =
                         self.open_converted_bookmark_in_detached_context(ctx, nav.clone(), owner)
                     {
@@ -1404,19 +1689,20 @@ impl App {
                         self.release_fs_nav_lock();
                     }
                     match &completion {
-                        ArchiveConvertCompletionPolicy::DetachedGridArchive(owner) => self
+                        ArchiveConvertCompletionPolicy::DetachedGridArchive(_, owner) => self
                             .cancel_detached_grid_archive_open_owner(
                                 owner,
                                 "archive_detached_pending_navigation_policy_rejected",
                             ),
-                        ArchiveConvertCompletionPolicy::SiblingZip => crate::logger::log(
+                        ArchiveConvertCompletionPolicy::SiblingZip(_) => crate::logger::log(
                             "archive conversion: sibling completion rejected pending navigation"
                                 .to_string(),
                         ),
-                        ArchiveConvertCompletionPolicy::Navigation
-                        | ArchiveConvertCompletionPolicy::MainGridArchive(_)
-                        | ArchiveConvertCompletionPolicy::Bookmark(_)
-                        | ArchiveConvertCompletionPolicy::StagedHistory(_) => {}
+                        ArchiveConvertCompletionPolicy::Navigation(_)
+                        | ArchiveConvertCompletionPolicy::MainGridArchive(_, _)
+                        | ArchiveConvertCompletionPolicy::Bookmark(_, _)
+                        | ArchiveConvertCompletionPolicy::StagedHistory(_, _)
+                        | ArchiveConvertCompletionPolicy::CollectionNavigation(_) => {}
                     }
                     return response_wait_entered;
                 };
@@ -1463,7 +1749,7 @@ impl App {
                 if !loaded {
                     let current = self.effective_folder();
                     self.transition_favorite_view_for_path(current.as_deref());
-                    if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion {
+                    if let ArchiveConvertCompletionPolicy::Bookmark(_, owner) = &completion {
                         self.cancel_bookmark_open_request(
                             owner.request_id,
                             "archive_cache_navigation_blocked",
@@ -1493,7 +1779,7 @@ impl App {
                 }
                 self.commit_main_grid_archive_transition(&transition_owner);
                 self.finish_converted_archive_list_open(&nav, restore_intent);
-                if let ArchiveConvertCompletionPolicy::Bookmark(owner) = &completion {
+                if let ArchiveConvertCompletionPolicy::Bookmark(_, owner) = &completion {
                     self.begin_bookmark_page_wait(owner);
                 }
                 if self.favsearch.active {
@@ -1510,7 +1796,9 @@ impl App {
             // The native backdrop never calls the dialog renderer. Keep the existing
             // scan/convert polling cadence at the result owner instead of at the Window.
             let delay = match state.phase {
-                ArchiveConvertPhase::Scanning => Some(100),
+                ArchiveConvertPhase::Scanning
+                | ArchiveConvertPhase::OpeningCollection { .. }
+                | ArchiveConvertPhase::CollectionBackingReady(_) => Some(100),
                 ArchiveConvertPhase::Converting { .. } => Some(80),
                 _ => None,
             };
@@ -1551,7 +1839,12 @@ impl App {
         let is_zip_expand = state.format == ArchiveFormat::Zip;
         let is_sibling_zip = state.completion.is_sibling_zip();
         let title = match &state.phase {
+            ArchiveConvertPhase::WaitingForModal(_) => return,
             ArchiveConvertPhase::Scanning => format!("{fmt_label} を読み込み中..."),
+            ArchiveConvertPhase::OpeningCollection { .. }
+            | ArchiveConvertPhase::CollectionBackingReady(_) => {
+                format!("{fmt_label} を読み込み中...")
+            }
             ArchiveConvertPhase::PasswordRequired { .. } => {
                 format!("{fmt_label} パスワード入力")
             }
@@ -1593,7 +1886,8 @@ impl App {
                 }
 
                 match &state.phase {
-                    ArchiveConvertPhase::Scanning => {
+                    ArchiveConvertPhase::WaitingForModal(_) => unreachable!("hidden waiting phase"),
+                    ArchiveConvertPhase::Scanning | ArchiveConvertPhase::OpeningCollection { .. } | ArchiveConvertPhase::CollectionBackingReady(_) => {
                         should_close = draw_archive_status_content(ui, &src_name, ArchiveStatus::Scanning);
                     }
                     ArchiveConvertPhase::PasswordRequired { message, .. } => {
@@ -1699,81 +1993,10 @@ impl App {
         }
         // Button/password startup can fail synchronously outside the ROOT service.
         if (start_convert || apply_password) && self.archive_external_error_waiting() {
-            self.foreground_main_context_dialog(
-                crate::app::MainContextDialog::ArchiveConversion,
-                ctx,
-            );
+            self.foreground_archive_convert_dialog(ctx);
         }
         if should_close {
-            let error_close = self
-                .archive_convert
-                .as_ref()
-                .is_some_and(|state| matches!(state.phase, ArchiveConvertPhase::Error { .. }));
-            let completion = self
-                .archive_convert
-                .as_ref()
-                .map(|state| state.completion.clone());
-            let terminal_adoption = self.archive_convert.as_ref().and_then(|state| {
-                self.archive_conversion_viewer_adoption(
-                    &state.completion,
-                    state
-                        .deferred_fullscreen
-                        .as_ref()
-                        .map(|deferred| deferred.reopen.viewer_adoption),
-                )
-            });
-            // Scan / password retry / conversion all share this lifecycle token.
-            if let Some(state) = self.archive_convert.as_ref() {
-                state.cancel.store(true, Ordering::Relaxed);
-            }
-            let smart_owner = self
-                .archive_convert
-                .as_ref()
-                .and_then(|state| state.completion.open_owner());
-            let bookmark_owner = self
-                .archive_convert
-                .as_ref()
-                .and_then(|state| state.completion.bookmark_owner())
-                .cloned();
-            let detached_owner = self
-                .archive_convert
-                .as_ref()
-                .and_then(|state| state.completion.detached_grid_archive_owner())
-                .cloned();
-            let had_deferred_fullscreen = self
-                .archive_convert
-                .as_mut()
-                .and_then(|state| state.deferred_fullscreen.take())
-                .is_some();
-            self.archive_convert = None;
-            if error_close
-                && terminal_adoption.is_some_and(crate::app::ViewerOpenAdoption::requests_viewer)
-                && let Some(ArchiveConvertCompletionPolicy::StagedHistory(request_id)) = completion
-            {
-                self.abort_staged_history_archive_conversion(request_id);
-            }
-            #[cfg(windows)]
-            if let Some(adoption) = terminal_adoption {
-                if error_close {
-                    self.foreground_external_view_error_terminal(adoption, ctx);
-                } else {
-                    self.foreground_external_view_terminal(adoption, ctx);
-                }
-            }
-            #[cfg(not(windows))]
-            let _ = terminal_adoption;
-            if let Some(owner) = smart_owner.as_ref() {
-                self.abort_smart_archive_open_for_owner(owner);
-            }
-            if let Some(owner) = bookmark_owner {
-                self.cancel_bookmark_open_request(owner.request_id, "archive_dialog_closed");
-            }
-            if let Some(owner) = detached_owner.as_ref() {
-                self.cancel_detached_grid_archive_open_owner(owner, "archive_dialog_closed");
-            }
-            if had_deferred_fullscreen {
-                self.release_fs_nav_lock();
-            }
+            self.finish_archive_convert_terminal("archive_dialog_closed", false, Some(ctx));
         }
     }
 
@@ -1782,10 +2005,7 @@ impl App {
         let response_wait_entered = self.service_archive_convert(ctx);
         self.prepare_archive_convert_dialog_presentation();
         if response_wait_entered {
-            self.foreground_main_context_dialog(
-                crate::app::MainContextDialog::ArchiveConversion,
-                ctx,
-            );
+            self.foreground_archive_convert_dialog(ctx);
         }
         self.show_archive_convert_dialog(ctx);
     }
@@ -1795,6 +2015,9 @@ impl App {
         let Some(state) = self.archive_convert.as_mut() else {
             return false;
         };
+        if matches!(state.phase, ArchiveConvertPhase::WaitingForModal(_)) {
+            return false;
+        }
         let mut response_wait_entered = false;
         let mut start_convert_after_poll = false;
         let mut clear_deferred_fullscreen = false;
@@ -1807,7 +2030,16 @@ impl App {
                 }
                 ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::Direct { source })) => {
                     state.src_path = source;
-                    state.pending_direct_nav = Some(state.src_path.clone());
+                    if matches!(
+                        state.completion,
+                        ArchiveConvertCompletionPolicy::CollectionNavigation(_)
+                    ) {
+                        state.phase = ArchiveConvertPhase::CollectionBackingReady(
+                            CollectionArchiveBacking::Direct(state.src_path.clone()),
+                        );
+                    } else {
+                        state.pending_direct_nav = Some(state.src_path.clone());
+                    }
                     if crate::perf::is_enabled() {
                         let archive_key = crate::path_key::normalize_keep_drive(&state.src_path);
                         crate::perf::event(
@@ -1822,7 +2054,16 @@ impl App {
                 ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::CachedZip { source, path })) => {
                     state.src_path = source;
                     state.allow_direct_read = false;
-                    state.pending_nav = Some(path);
+                    if matches!(
+                        state.completion,
+                        ArchiveConvertCompletionPolicy::CollectionNavigation(_)
+                    ) {
+                        state.phase = ArchiveConvertPhase::CollectionBackingReady(
+                            CollectionArchiveBacking::Cached(path),
+                        );
+                    } else {
+                        state.pending_nav = Some(path);
+                    }
                 }
                 ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::NeedsConversion {
                     source,
@@ -1869,45 +2110,14 @@ impl App {
                 ArchiveConvertMsg::ScanDone(Err(ConvertError::Cancelled))
                 | ArchiveConvertMsg::ConvertDone(Err(ConvertError::Cancelled))
                 | ArchiveConvertMsg::SiblingConvertDone(Err(ConvertError::Cancelled)) => {
-                    // User cancellation closes every phase of the shared archive lifecycle.
-                    let completion = state.completion.clone();
-                    let deferred_adoption = state
-                        .deferred_fullscreen
-                        .as_ref()
-                        .map(|deferred| deferred.reopen.viewer_adoption);
-                    let smart_owner = state.completion.open_owner();
-                    let had_deferred = state.deferred_fullscreen.is_some();
-                    let bookmark_owner = state.completion.bookmark_owner().cloned();
-                    let detached_owner = state.completion.detached_grid_archive_owner().cloned();
-                    self.archive_convert = None;
-                    if let Some(adoption) =
-                        self.archive_conversion_viewer_adoption(&completion, deferred_adoption)
-                    {
-                        #[cfg(windows)]
-                        self.foreground_external_view_terminal(adoption, ctx);
-                        #[cfg(not(windows))]
-                        let _ = (adoption, ctx);
-                    }
-                    if let Some(owner) = smart_owner.as_ref() {
-                        self.abort_smart_archive_open_for_owner(owner);
-                    }
-                    if let Some(owner) = bookmark_owner {
-                        self.cancel_bookmark_open_request(
-                            owner.request_id,
-                            "archive_conversion_cancelled",
-                        );
-                    }
-                    if let Some(owner) = detached_owner.as_ref() {
-                        self.cancel_detached_grid_archive_open_owner(
-                            owner,
-                            "archive_conversion_cancelled",
-                        );
-                    }
-                    if had_deferred {
-                        self.release_fs_nav_lock();
-                    }
+                    self.finish_archive_convert_terminal(
+                        "archive_conversion_cancelled",
+                        false,
+                        Some(ctx),
+                    );
                     return false;
                 }
+
                 ArchiveConvertMsg::ScanDone(Err(e)) => {
                     state.phase = ArchiveConvertPhase::Error {
                         message: format!("スキャン失敗: {e}"),
@@ -1924,7 +2134,16 @@ impl App {
                     // 保守完了 → UI 受信」の順序は許容される)。
                     // ここで navigation 直前に存在確認し、削除済みなら再変換を促す。
                     if cached_zip.exists() {
-                        state.pending_nav = Some(cached_zip);
+                        if matches!(
+                            state.completion,
+                            ArchiveConvertCompletionPolicy::CollectionNavigation(_)
+                        ) {
+                            state.phase = ArchiveConvertPhase::CollectionBackingReady(
+                                CollectionArchiveBacking::Converted(cached_zip),
+                            );
+                        } else {
+                            state.pending_nav = Some(cached_zip);
+                        }
                     } else {
                         state.phase = ArchiveConvertPhase::Error {
                             message: "変換直後にキャッシュが削除されました。再度お試しください。"
@@ -1970,13 +2189,18 @@ impl App {
                 }
             }
         }
-        if clear_deferred_fullscreen {
+        self.defer_archive_visible_phase_if_needed();
+        let waiting = self
+            .archive_convert
+            .as_ref()
+            .is_some_and(|state| matches!(state.phase, ArchiveConvertPhase::WaitingForModal(_)));
+        if clear_deferred_fullscreen && !waiting {
             self.clear_archive_convert_deferred_fullscreen();
         }
-        if start_convert_after_poll && self.archive_convert.is_some() {
+        if start_convert_after_poll && !waiting && self.archive_convert.is_some() {
             self.start_archive_convert();
         }
-        response_wait_entered
+        response_wait_entered && !waiting
     }
 
     fn apply_archive_password(&mut self) {
@@ -2400,7 +2624,9 @@ mod tests {
             pending_nav: None,
             pending_direct_nav: None,
             allow_direct_read: false,
-            completion: ArchiveConvertCompletionPolicy::Navigation,
+            completion: ArchiveConvertCompletionPolicy::Navigation(
+                crate::app::ViewerContextId::for_test(0),
+            ),
             restore_intent: crate::app::StartupListIntent::PageContinuation,
             pending_sibling_output: None,
             auto_fullscreen: false,

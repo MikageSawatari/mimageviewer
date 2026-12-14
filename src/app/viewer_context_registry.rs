@@ -903,6 +903,7 @@ impl App {
     /// Terminal ownership boundary, shared by accepted viewer closes and context retirement.
     /// Content-only close/reopen never comes here. Workers/list adoption remain alive.
     pub(super) fn retire_viewer_reopen_requests(&mut self, id: ViewerContextId) {
+        self.cancel_archive_convert_for_context(id, "archive_owner_viewer_closed");
         if id == self.projected_viewer_context_id() {
             self.retire_book_deferred_open();
             if let Some(state) = self.epub_convert.as_mut() {
@@ -916,16 +917,6 @@ impl App {
                     state.retire_fullscreen_reopen();
                 }
             }
-        }
-        // This state is App-global, unlike the book permission in the context bundle.
-        // Do not release the currently projected sibling's navigation lock/holdover.
-        if self
-            .archive_convert
-            .as_ref()
-            .and_then(|state| state.deferred_fullscreen.as_ref())
-            .is_some_and(|deferred| deferred.owner_context == id)
-        {
-            self.archive_convert.as_mut().unwrap().deferred_fullscreen = None;
         }
     }
 }
@@ -3496,6 +3487,53 @@ impl<'a> ContextRef<'a> {
         match self.source {
             ContextRefSource::Mounted(app) => app.fullscreen_idx,
             ContextRefSource::AtRest(bundle) => bundle.fullscreen_idx,
+        }
+    }
+
+    pub(in crate::app) fn main_archive_dialog_viewport(
+        self,
+        viewport_generation: u64,
+    ) -> Option<egui::ViewportId> {
+        match self.source {
+            ContextRefSource::Mounted(app) => {
+                app.main_context_dialog_viewport(super::MainContextDialog::ArchiveConversion)
+            }
+            ContextRefSource::AtRest(bundle) => {
+                let idx = bundle.fullscreen_idx;
+                let music = idx.is_some_and(|idx| {
+                    bundle.video_audio_mode == Some(idx)
+                        || matches!(bundle.items.get(idx), Some(GridItem::Audio(_)))
+                });
+                if idx.is_some_and(|idx| matches!(bundle.items.get(idx), Some(GridItem::Video(_))))
+                    && !music
+                    && bundle.viewer_session.presentation == ViewerPresentation::Fullscreen
+                {
+                    return None;
+                }
+                let embedded = bundle.native_video_in_window_active
+                    && idx.is_some_and(|idx| {
+                        music
+                            || matches!(
+                                bundle.items.get(idx),
+                                Some(
+                                    GridItem::Image(_)
+                                        | GridItem::ZipImage { .. }
+                                        | GridItem::PdfPage { .. }
+                                )
+                            )
+                    });
+                if idx.is_some()
+                    && !embedded
+                    && bundle.viewer_session.presentation == ViewerPresentation::Fullscreen
+                {
+                    Some(egui::ViewportId::from_hash_of((
+                        "fullscreen_viewer",
+                        viewport_generation,
+                    )))
+                } else {
+                    Some(egui::ViewportId::ROOT)
+                }
+            }
         }
     }
 
@@ -7179,6 +7217,7 @@ impl App {
     ) -> Result<D, RetireError> {
         let reason = _reason;
         let retiring_window = self.viewer_contexts.table.window_for_context(id);
+        self.cancel_archive_convert_for_context(id, reason);
         self.close_composition_editor_for_context(id);
         self.cancel_image_folder_zip_for_context(id);
         self.viewer_contexts.table.begin_retire(id)?;
@@ -10508,8 +10547,8 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::clone(&cancel),
-            rx: receiver,
+            owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&cancel)),
+            rx: (receiver).into(),
             forward: true,
             mode: FolderNavMode::Grid,
         });

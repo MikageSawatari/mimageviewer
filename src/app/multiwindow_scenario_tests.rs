@@ -3234,7 +3234,9 @@ fn run_multiwindow_rar_tree_nav(
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
 
                 auto_fullscreen: false,

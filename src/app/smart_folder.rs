@@ -2375,6 +2375,9 @@ impl App {
         target: SmartFolderTransitionTarget,
         navigation: Option<super::MainListNavigation>,
     ) -> Result<u64, String> {
+        if self.archive_modal_refuses_new_child(true) {
+            return Err("別の本を開く処理が完了するまでお待ちください".into());
+        }
         self.capture_main_list_restore_cursor();
         let navigation = navigation
             .or_else(|| self.capture_smart_list_navigation(&intent))
@@ -2456,6 +2459,9 @@ impl App {
         intent: SmartTransitionIntent,
         navigation: Option<super::MainListNavigation>,
     ) -> Result<u64, String> {
+        if self.archive_modal_refuses_new_child(true) {
+            return Err("別の本を開く処理が完了するまでお待ちください".into());
+        }
         self.capture_main_list_restore_cursor();
         let navigation = navigation
             .or_else(|| self.capture_smart_list_navigation(&intent))
@@ -2624,7 +2630,7 @@ impl App {
         &mut self,
         path: PathBuf,
         backing: PathBuf,
-        mut kind: SmartChildKind,
+        kind: SmartChildKind,
         auto_fullscreen: bool,
         pre_scan: Option<ScannedDir>,
         source_index: Option<usize>,
@@ -2633,6 +2639,44 @@ impl App {
         stage: MainListRequestStage,
         source_kind: Option<super::OpenPathKind>,
     ) -> Result<(), Option<ScannedDir>> {
+        self.begin_smart_physical_navigation_with_prepared_child(
+            path,
+            backing,
+            kind,
+            auto_fullscreen,
+            pre_scan,
+            source_index,
+            restore_intent,
+            navigation,
+            stage,
+            source_kind,
+            None,
+        )
+    }
+
+    fn begin_smart_physical_navigation_with_prepared_child(
+        &mut self,
+        path: PathBuf,
+        backing: PathBuf,
+        mut kind: SmartChildKind,
+        auto_fullscreen: bool,
+        pre_scan: Option<ScannedDir>,
+        source_index: Option<usize>,
+        restore_intent: super::StartupListIntent,
+        navigation: Option<super::MainListNavigation>,
+        stage: MainListRequestStage,
+        source_kind: Option<super::OpenPathKind>,
+        prepared_phase: Option<SmartFolderTransitionPhase>,
+    ) -> Result<(), Option<ScannedDir>> {
+        if (stage == MainListRequestStage::Admission
+            && self.document_open_modal_admission_blocked())
+            || (self.archive_convert_dialog_visible()
+                && self.archive_convert.as_ref().is_some_and(|archive| {
+                    archive.completion.context() == self.archive_convert_context_id()
+                }))
+        {
+            return Err(pre_scan);
+        }
         let Some(mut state) = self.smart_physical_target_state(&path) else {
             return Err(pre_scan);
         };
@@ -2715,7 +2759,9 @@ impl App {
         if request_id == 0 {
             request_id = 1;
         }
-        let phase = if let Some(scan) = pre_scan {
+        let phase = if let Some(phase) = prepared_phase {
+            phase
+        } else if let Some(scan) = pre_scan {
             SmartFolderTransitionPhase::ChildReady {
                 root: SmartFolderTransitionRoot::Resident,
                 child: SmartPhysicalReady::Folder(scan),
@@ -2812,7 +2858,7 @@ impl App {
         // Archive conversion is a separate dialog/worker owner. Retire an older dialog only
         // after this request is admitted; its exact request ID prevents the old cancel callback
         // from retiring the newly staged Smart open, including a same-source re-open.
-        if self.archive_convert.is_some() {
+        if self.archive_convert.is_some() && !self.archive_convert_dialog_visible() {
             self.cancel_archive_convert_for_navigation("staged_smart_navigation_replaced_archive");
         }
         Ok(())
@@ -2879,6 +2925,144 @@ impl App {
             self.start_smart_archive_conversion_current();
         }
         Ok(())
+    }
+
+    pub(super) fn adopt_prepared_smart_dfs(
+        &mut self,
+        path: PathBuf,
+        backing: PathBuf,
+        kind: SmartChildKind,
+        payload: super::collection_navigation::PhysicalHistoryPreflightPayload,
+        navigation: Option<super::MainListNavigation>,
+        continuation: super::PhysicalHistoryDfsContinuation,
+        restore_intent: super::StartupListIntent,
+    ) -> bool {
+        use super::collection_navigation::PhysicalHistoryPreflightPayload as Payload;
+        let classified_kind = if matches!(payload, Payload::Folder(_)) {
+            super::OpenPathKind::Directory
+        } else {
+            super::OpenPathKind::File
+        };
+        let (phase, failure, convert) = match payload {
+            Payload::Folder(scan) => (
+                SmartFolderTransitionPhase::ChildReady {
+                    root: SmartFolderTransitionRoot::Resident,
+                    child: SmartPhysicalReady::Folder(scan),
+                },
+                None,
+                false,
+            ),
+            Payload::Zip(enumeration) => (
+                SmartFolderTransitionPhase::ChildReady {
+                    root: SmartFolderTransitionRoot::Resident,
+                    child: SmartPhysicalReady::Zip(enumeration),
+                },
+                None,
+                false,
+            ),
+            Payload::PdfPages(result) => (
+                SmartFolderTransitionPhase::ChildReady {
+                    root: SmartFolderTransitionRoot::Resident,
+                    child: SmartPhysicalReady::PdfPages {
+                        pages: result.pages,
+                        direction: result.direction,
+                        password: self.pdf_open_password(&path),
+                        save_password: false,
+                    },
+                },
+                None,
+                false,
+            ),
+            Payload::PdfPasswordRequired => (
+                SmartFolderTransitionPhase::ChildPreflight {
+                    root: SmartFolderTransitionRoot::Resident,
+                    child: SmartPhysicalPreflight::PdfPassword {
+                        path: path.clone(),
+                        invalid_password: false,
+                    },
+                },
+                None,
+                false,
+            ),
+            Payload::PdfOpenFailure(failure) => (
+                SmartFolderTransitionPhase::ChildPreflight {
+                    root: SmartFolderTransitionRoot::Resident,
+                    child: SmartPhysicalPreflight::EpubConvert,
+                },
+                Some(failure),
+                false,
+            ),
+            Payload::ConvertibleArchive(_)
+            | Payload::ConvertiblePasswordRequired
+            | Payload::RarOpen => (
+                SmartFolderTransitionPhase::ChildPreflight {
+                    root: SmartFolderTransitionRoot::Resident,
+                    child: SmartPhysicalPreflight::ArchiveConvert,
+                },
+                None,
+                true,
+            ),
+            Payload::ZipCached { .. } | Payload::InspectedArchive(_) => {
+                unreachable!("backing was split by the accepted DFS owner")
+            }
+        };
+        if self
+            .begin_smart_physical_navigation_with_prepared_child(
+                path.clone(),
+                backing,
+                kind,
+                false,
+                None,
+                None,
+                restore_intent.clone(),
+                navigation,
+                MainListRequestStage::Continuation,
+                Some(classified_kind),
+                Some(phase),
+            )
+            .is_err()
+        {
+            return false;
+        }
+        let transition = self
+            .smart_folder_transition
+            .as_mut()
+            .expect("prepared Smart request installed");
+        let request_id = transition.request_id;
+        transition.intent = SmartTransitionIntent::FolderNav(SmartFolderNavContinuation {
+            queued_steps: continuation.queued_steps,
+            mode: continuation.mode,
+            history_trigger: continuation.history_trigger,
+            restore_video_tile: continuation.restore_video_tile,
+        });
+        if continuation.fullscreen {
+            self.bind_smart_folder_navigation_sequence(request_id);
+        }
+        if let Some(failure) = failure {
+            let owner =
+                super::OpenRequestOwner::MainGridArchive(super::MainGridArchiveTransitionIntent {
+                    source_path: path.clone(),
+                    reading_history_return_from: None,
+                    suppress_rating_filter: false,
+                    suppress_facet_filter: false,
+                    smart_folder_owner: super::SmartGridArchiveOwner::Transition(request_id),
+                    rating_grid_owner: None,
+                    collection_grid_owner: None,
+                    collection_navigation_continuation: None,
+                });
+            if self.route_pdf_open_failure(owner, &path, failure, restore_intent)
+                != super::PdfOpenFailureRoute::ConversionDialogOpened
+            {
+                self.retire_smart_folder_transition(
+                    crate::ui_dialogs::epub_convert::EpubConvertExit::Abort,
+                );
+                return false;
+            }
+        }
+        if convert {
+            self.start_smart_archive_conversion_current();
+        }
+        true
     }
 
     /// A DFS result belongs to the exact prepared root order it captured. Visible PDF page
@@ -3119,23 +3303,24 @@ impl App {
             .and_then(|extension| extension.to_str())
             .and_then(crate::archive_converter::ArchiveFormat::from_extension);
         let started = match format {
-            Some(crate::archive_converter::ArchiveFormat::Rar) => self.request_rar_open_owned(
-                path,
-                auto_fullscreen,
-                owner,
-                transition.restore_intent.clone(),
-            ),
+            Some(crate::archive_converter::ArchiveFormat::Rar) => {
+                let restore_intent = transition.restore_intent.clone();
+                !self.archive_modal_refuses_new_child(true)
+                    && self.request_rar_open_owned(path, auto_fullscreen, owner, restore_intent)
+            }
             Some(format) => {
                 if let Some(cached) = self.try_archive_cache_lookup(&path) {
                     self.supply_smart_archive_load_alias(&cached, &owner)
                 } else {
-                    self.request_archive_convert_owned(
-                        path,
-                        format,
-                        auto_fullscreen,
-                        owner,
-                        transition.restore_intent.clone(),
-                    )
+                    let restore_intent = transition.restore_intent.clone();
+                    !self.archive_modal_refuses_new_child(true)
+                        && self.request_archive_convert_owned(
+                            path,
+                            format,
+                            auto_fullscreen,
+                            owner,
+                            restore_intent,
+                        )
                 }
             }
             None => false,
@@ -5274,6 +5459,11 @@ impl App {
                     }
                     Some(SmartFolderTransitionPhase::ChildReady { root, child })
                 }
+                SmartPhysicalPoll::PasswordRequired { .. }
+                    if self.archive_modal_refuses_new_child(true) =>
+                {
+                    None
+                }
                 SmartPhysicalPoll::PasswordRequired {
                     path,
                     invalid_password,
@@ -5292,6 +5482,11 @@ impl App {
                             invalid_password,
                         },
                     })
+                }
+                SmartPhysicalPoll::OpenFailure { .. }
+                    if self.archive_modal_refuses_new_child(true) =>
+                {
+                    None
                 }
                 SmartPhysicalPoll::OpenFailure { path, failure } => {
                     let owner = super::OpenRequestOwner::MainGridArchive(
@@ -9411,6 +9606,9 @@ impl App {
         if smart_folder_id_from_synthetic_path(path).is_none() {
             return false;
         }
+        if self.document_open_modal_admission_blocked() {
+            return true;
+        }
         let navigation = self.capture_smart_list_navigation_with_cause(
             &SmartTransitionIntent::Direct { origin: None },
             cause,
@@ -9426,6 +9624,13 @@ impl App {
         let Some(definition_id) = smart_folder_id_from_synthetic_path(path) else {
             return false;
         };
+        if self.archive_convert_dialog_visible()
+            && self.archive_convert.as_ref().is_some_and(|archive| {
+                archive.completion.context() == self.archive_convert_context_id()
+            })
+        {
+            return true;
+        }
         let Some(definition) = self
             .settings
             .smart_folders
