@@ -139,8 +139,50 @@ fontconfig-parser が roxmltree 0.21.3 に、tracing-attributes が syn 3 に。
 
 ## 検証
 
-(作業中)
+どれも設計担当が run-heavy 経由で流した (Codex にはコンパイル・テストを流させていない)。製品のバイナリはエージェントが起動していない。
+
+- `cargo check --workspace --all-targets --exclude mimageviewer-launcher --exclude mimageviewer-susie32 --exclude mimageviewer-susie-crash-plugin`:
+  成功。更新した crate に関する非推奨の警告なし (出ている非推奨の警告は vendor の egui 0.37 の `Id::new`・`ImeEvent` で、前からのもの)。
+- `python scripts/generate-pdfium-license.py --check`: 成功。`cargo fmt --all --check`: 成功。
+- 警告の検査 (`python scripts/check_rust_warnings.py`): **不合格**。dead_code が 2 か所で計 6 件増えた
+  (`src/app/native_video.rs` の `execute_video_presentation_host_effect`・`apply_video_presentation_switched`・`dispatch_native_video_key_event`、
+  `src/ui_fullscreen.rs` の `close_detached_image_windows_by_ids`・`render_fullscreen_viewport`・`begin_page_turn_viewer_frame`)。
+  6 つとも、基のコミット `eaed35ede` に入っている §1.463 Stage A (`450fc20b9`、2026-12-14) が本番側の呼び出しを `_owned` / `_with_cause` 等の版へ移し、
+  テストからしか呼ばれなくなったもの (`git log -G` で確認)。依存の更新では変わらない。master でもこの検査は同じく不合格になる見込み
+  (コードからの判断。master では流していない)。このブランチでは baseline を更新していない。
+  (Rust 1.100.0 に戻して同じ検査を流す切り分けは、`ffmpeg-sys-the-third` の build script が 1.100.0 で STATUS_ACCESS_VIOLATION で落ちて完了しなかった。
+  1.100.1 では 2 回とも成功しているので、判断には使っていない。)
+- 本体 lib 全件 (`.\scripts\test-lib-full.ps1`、run-heavy `-FullTest`): **25,981 件中 25,979 件成功 / 2 件失敗 / 149 skipped** (1,423.4 秒)。
+  - `debug_assert_audit::debug_assert_arguments_do_not_own_state_changes`: `src/app/detached_close.rs:104` の `debug_assert!(responsible.next().is_none(), ...)`
+    (引数が状態を進める) を検出。この箇所も §1.463 Stage A (`450fc20b9`) で入ったもの。依存の更新とは関係しない。単独で流しても同じく失敗する。
+  - `hq_model_addon::tests::hq_fake_server_real_identities_resume_install_and_corrupt_download_never_publishes`: この作業ツリーの `vendor/models` に
+    `2xNomosUni_esrgan_multijpg_fp32_opset17.onnx` (§1.1072) が無かったため (共有の `C:\home\mimageviewer\vendor\models` から写したが、そこにも無い)。
+    `C:\home\mimageviewer_vendor_backup\models\` から実体コピーした後は `test(/hq_model/)` の 27 件すべて成功。
+- mimageviewer の統合テスト (`cargo nextest run -p mimageviewer -E 'kind(test)'`、ui_snapshot・PDF を含む): **510 件すべて成功 / 1 skipped**。
+- リリース手順 9.5 (Rust を上げたため):
+  - bench (`bench_search --docs 50000`、release、3 回): `check_bench_regression.py` で **回帰なし**。比率だけ超えた 5 件は絶対差 0.52 ms 以下の NOISE
+    (en_ai_phrase・medium_jp_3・rare_jp_and・super_generic・unique_id)。baseline は更新していない。
+  - 製品の生成コード: `CARGO_INCREMENTAL=0`・`CARGO_PROFILE_RELEASE_STRIP=false`・`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` で
+    `cargo build --release -p mimageviewer --bin mimageviewer-core --target-dir target/core-sym --locked --offline` (25 分 46 秒)。
+    PDB (`mimageviewer_core.pdb`) の関数の位置を `llvm-pdbutil dump --symbols` で引き、`llvm-objdump -d -M intel` でその範囲だけを逆アセンブルした
+    (MSVC の dumpbin を使わなかったのは、前回 PDB を読めなかったため)。
+
+    | 製品関数 | 命令数 | unpcklps / addps / divps | mulss / addss / divss |
+    | --- | ---: | --- | --- |
+    | `score_out_of_line` (Box) | 4 | 0 / 0 / 0 | 0 / 0 / 0 (vtable の +0x98 へ jmp) |
+    | `score_out_of_line` (TermScorer) | 33 | 0 / 0 / 0 | 1 / 1 / 1 |
+    | `Intersection::score` (Box, Box) (`impl$5`) | 39 | 0 / 0 / 0 | 0 / 3 / 0 |
+    | `Intersection::score` (TermScorer, Box) (`impl$5`) | 72 | 0 / 0 / 0 | 1 / 4 / 1 |
+
+    2026-10-28 の照合と命令数・数とも同じ。2 つの `Intersection::score` は `score_out_of_line` を呼ぶ (Box 版は `0x145d05c10`、TermScorer 版は `0x145d05c30`)。
+    core の SHA-256 は `a5c54fd90b7a28363c7878ed3a32ad93108415eac19f57232af685309fba16f5`、PDB は `0f6bdb340d80a003c0e83f04282f8d4d33b56d9f370a7d6a4cceaa91aaf5eabf`。
+- 独立レビュー (gpt-6.1-sol / xhigh、read-only、`05b8516dd` まで): P1/P2 なし、**ACCEPT**。P3 2 件 (Rust の公開日、windows-sys 0.101 の経路の説明) を `325cae852` で直し、
+  レビューが挙げた rustls の鍵交換の順と chrono の保守終了を上の「中身を見ておくもの」に足した。
+  レビューの照合: PDFium の全 49 ファイルを比べ、変更は記録どおり、DLL の export 471 件は名前・ordinal とも同一、import lib は同一。
 
 ## 未確認
 
-- PDF の表示 (実機): mIV の自動テストは描画結果の画素を比べない。
+- PDF の表示 (実機): mIV の自動テストは描画結果の画素を比べない。特に JBIG2 のスキャン PDF (上流で復号を書き直した)、
+  色空間を切り替える PDF (`cs` / `CS` の変更)、文字の多い PDF、パスワード付き PDF。
+- 配布ビルドの PE 検査 (release-checklist の build-dist の中で行う)。
+- HTTPS の取得 (rustls の鍵交換の順の変更) の実際の接続。
