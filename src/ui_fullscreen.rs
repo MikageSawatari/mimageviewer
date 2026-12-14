@@ -46110,12 +46110,6 @@ impl App {
                         Some(crate::ring_shortcut::VideoNormalWheelResolvedAction::VolumeStep(
                             step,
                         )) => {
-                            if self
-                                .fullscreen_idx
-                                .is_some_and(|idx| self.music_normalize_modal_active(idx))
-                            {
-                                continue;
-                            }
                             let new_volume = self.fullscreen_idx.and_then(|idx| {
                                 let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&idx)?
                                 else {
@@ -46138,6 +46132,19 @@ impl App {
                                 delta,
                             ),
                         ) => {
+                            // A wheel segment belongs to the page captured at ingress.
+                            // Earlier navigation must not seek its destination, including
+                            // navigation whose completion is deferred past this frame.
+                            if wheel_navigation_produced
+                                || wheel_action.page_owner
+                                    != (
+                                        self.items_generation,
+                                        self.fullscreen_idx,
+                                        self.fullscreen_page_slice,
+                                    )
+                            {
+                                continue;
+                            }
                             if let Some(idx) = self.fullscreen_idx {
                                 if self.music_normalize_modal_active(idx) {
                                     continue;
@@ -85727,7 +85734,7 @@ mod tests {
     }
 
     fn run_normal_wheel_events_handler_test(
-        app: &mut crate::app::AppTestEnvForTest,
+        app: &mut App,
         ctx: &egui::Context,
         is_video: bool,
         events: Vec<egui::Event>,
@@ -86052,6 +86059,29 @@ mod tests {
                     );
                     assert!(!media_wheel_seek_player(&app).intent_playing());
 
+                    if modifiers == egui::Modifiers::NONE {
+                        app.settings.ring_shortcuts.video_normal_wheel_action =
+                            VideoNormalWheelActionId::AdjustVolume;
+                        let before = media_wheel_seek_player(&app).volume();
+                        let expected =
+                            crate::settings::step_video_volume_by_fader_key_step(before, -1);
+                        assert_eq!(
+                            run_normal_wheel_handler_test(
+                                &mut app,
+                                &ctx,
+                                is_video,
+                                -1.0,
+                                modifiers,
+                                egui::pos2(400.0, 300.0),
+                                !is_video,
+                            ),
+                            (FsPageNav::None, false)
+                        );
+                        assert_eq!(media_wheel_seek_player(&app).volume(), expected);
+                        assert_eq!(app.settings.video_volume, expected);
+                        assert_eq!(crate::settings::Settings::load().video_volume, expected);
+                    }
+
                     app.settings.ring_shortcuts.video_normal_wheel_action =
                         VideoNormalWheelActionId::NavigateItems;
                     assert_eq!(
@@ -86067,6 +86097,111 @@ mod tests {
                         (FsPageNav::Delta(1), false),
                         "scan still permits file navigation"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_mixed_navigation_keeps_source_and_destination_ownership() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let navigation_modifiers = egui::Modifiers {
+            shift: true,
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        for is_video in [false, true] {
+            for seek_first in [false, true] {
+                for complete_navigation in [false, true] {
+                    let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
+                    app.settings.audio_normalize_enabled = false;
+                    app.settings.page_turn_animation_enabled = false;
+                    let path = app.tmp.path().join("wheel-destination.flac");
+                    app.items.push(GridItem::Audio(path.clone()));
+                    app.thumbnails.push(ThumbnailState::Pending);
+                    app.visible_indices.push(1);
+                    let mut destination =
+                        crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+                    destination.set_duration_for_test(100.0);
+                    destination.set_has_video_for_test(false);
+                    destination.set_position_for_test(70.0);
+                    destination.seek(
+                        70.0,
+                        crate::video::SeekPlayback::PreserveIntent,
+                        crate::video::SeekOrigin::User,
+                    );
+                    let destination_identity = destination.media_identity();
+                    app.fs_cache.insert(
+                        1,
+                        FsCacheEntry::Video {
+                            player: Box::new(destination),
+                            load_seq: 0,
+                        },
+                    );
+                    let modifiers = if seek_first {
+                        [egui::Modifiers::NONE, navigation_modifiers]
+                    } else {
+                        [navigation_modifiers, egui::Modifiers::NONE]
+                    };
+                    let mut events = vec![egui::Event::PointerMoved(egui::pos2(400.0, 300.0))];
+                    for modifiers in modifiers {
+                        events.push(egui::Event::ModifiersChanged(modifiers));
+                        events.push(normal_wheel_test_event(-1.0, modifiers));
+                    }
+                    let run = |app: &mut App| {
+                        let result = run_normal_wheel_events_handler_test(
+                            app, &ctx, is_video, events, !is_video,
+                        );
+                        if seek_first {
+                            assert_eq!(app.fullscreen_idx, Some(0));
+                            assert_eq!(
+                                media_wheel_seek_player(app).user_seek_base_secs_for_test(),
+                                57.0,
+                                "the first segment seeks its source before final navigation"
+                            );
+                            assert_eq!(result, (FsPageNav::Delta(1), false));
+                            app.handle_fs_navigation(
+                                &ctx, false, false, None, None, None, result.0, None, 0,
+                            );
+                        } else {
+                            assert_eq!(result, (FsPageNav::None, false));
+                        }
+                        if complete_navigation {
+                            assert_eq!(
+                                app.fullscreen_idx,
+                                Some(1),
+                                "navigation completes through the real handler"
+                            );
+                        } else {
+                            assert_eq!(app.fullscreen_idx, Some(0));
+                            assert!(
+                                app.media_navigation_pending.is_some(),
+                                "navigation remains queued"
+                            );
+                            assert_eq!(
+                                media_wheel_seek_player(app).user_seek_base_secs_for_test(),
+                                if seek_first { 57.0 } else { 50.0 },
+                                "a prior navigation request consumes later seeks before it completes"
+                            );
+                        }
+                        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get(&1) else {
+                            panic!("cached destination missing");
+                        };
+                        assert_eq!(player.media_identity(), destination_identity);
+                        assert_eq!(
+                            player.user_seek_base_secs_for_test(),
+                            70.0,
+                            "a source-owned wheel must never seek the destination"
+                        );
+                    };
+                    let (candidates, count, _) = if complete_navigation {
+                        app.capture_manual_media_request_with_ready_target_for_test(1, run)
+                    } else {
+                        app.capture_manual_media_request_for_test(run)
+                    };
+                    assert_eq!(candidates, vec![1]);
+                    assert_eq!(count, 1);
                 }
             }
         }

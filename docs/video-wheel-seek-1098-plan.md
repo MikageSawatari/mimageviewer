@@ -75,7 +75,8 @@
   カーソルのタイルの位置へシークする (今のタイルの規則のまま。テストで固定する)。
 - シークバー (下部 HUD の時間のバー) の上は今も領域の所有ではないので、Seek を選べばそこでもシークする。
 - 音量の正規化のモーダルな走査中 (`normalize_scan_is_modal_for_current_player`): キーの小・中・大シークはこの間拒否され、
-  前後ファイル移動だけが通る。ホイールのシークも同じに揃え、**どの surface でも Seek の結果を捨てる** (音量も今どおり捨てる)。
+  前後ファイル移動だけが通る。ホイールのシークも同じに揃え、**どの surface でも Seek の結果を捨てる**。
+  音量は今どおり native は捨て、egui は変えて保存する (この差は変更前から。今回は変えない)。
   Seek 以外の前後移動は今どおり通す。presenter の走査中の経路 (`push_native_wheel_event` の Scanning 分岐) も同じ
   `immediate_native_wheel_command` を使うので、Alt 単独は `NormalWheel { alt: true }` になる。仮 gain 適用後
   (`provisional_applied`) は通常どおりシークする。
@@ -105,6 +106,9 @@
   `wheel_input.rs` が修飾・phase・source の同じ連続イベントを 1 つの segment にまとめ (向きは条件にしない)、その和の符号で 1 段
   (同じ segment の中の逆向きは打ち消し合う。修飾や source が違えば別の segment)。どちらも今の音量と同じ扱いで、Seek のためのノッチの積算や別の単位は入れない。連続したシークは
   既存の相対シークと同じく、保留中のシーク先 (`user_seek_base_secs` 等) から積み上がる。
+- egui のシークは入力受付時の `page_owner` (items 世代・項目・分割位置) と現在のページが一致するときだけ実行する。
+  同じフレームで先行するホイールが移動を作った後は、移動の完了前でも後続シークを捨てる。
+  シークが移動より先なら元の項目へ適用してから従来どおり移動する。native は既存の source epoch 判定で所有を保つ。
 
 ### 2.5 秒数の設定
 
@@ -262,3 +266,42 @@ runner の本体 lib 対象へ渡す substring filter とテスト名。既存�
   egui では音楽パネル・popup の所有を検査する。いずれも実テスト実行は未実施。
 - 既定値は利用者決定の 5 秒 / 30 秒 (12-15、上の §2.5)。旧版 exe に戻した際の既存設定保護 gate、VST パネルの既存 wheel 所有問題は設計時と同じ未確認事項。
   VST パネルの件は別項目として扱い、この変更では修正していない。
+
+## 8. 初回実装レビューの修正 (2026-12-15、35e5820b4 への追補)
+
+- P1: egui の音量分岐へ追加したモーダル走査中の拒否を撤去した。変更前からの
+  「native は音量を拒否、egui は音量を変更して保存」の差を維持する。シークの拒否は両方に残す。
+- P2: egui のシークは入力受付時のページ所有者と照合し、同フレームに移動を作った後は捨てる。
+  source epoch を使う native の配送は変更しない。
+- P3: 環境設定・操作カスタマイズの取消回帰は、本体の描画入口で下書きを作り、実際の
+  「キャンセル」→「破棄して閉じる」を押し、同じ入口から開き直して live と下書きの三値を検査する。
+
+変更ファイルは `src/ui_fullscreen.rs`、`src/app/native_video.rs` (テストのみ)、
+`src/ui_dialogs/preferences.rs` (テストのみ)、`src/app/gamepad_input.rs` (テスト helper のみ)、
+本書、`docs/video-architecture.md` の6つ。指示書からの仕様上の逸脱はない。
+テスト helper は既存の要求捕捉を共用し、移動先の解決結果を先にキューへ置く選択を追加した。
+実ファイル・resolver worker・新しい player の起動に依存せず、製品の移動 handler で同フレーム内の項目交代を通す。
+
+追加1本 (初回実装と合わせて31本)、変更3本:
+
+| 区分 | テスト名 | substring filter |
+| --- | --- | --- |
+| 追加 | `media_wheel_seek_mixed_navigation_keeps_source_and_destination_ownership` | `media_wheel_seek_` |
+| 変更 (egui の音楽・動画で走査中の音量変更と保存を追加検査) | `media_wheel_seek_is_blocked_during_modal_scan_and_resumes_after_provisional_gain` | `media_wheel_seek_` |
+| 変更 (現 epoch の走査中の音量拒否と非保存を追加検査) | `native_normal_wheel_seek_scan_gate_and_alt_navigation_keep_source_ownership` | `native_normal_wheel_seek_scan_gate_` |
+| 変更 (実際の取消・再表示) | `normal_wheel_group_cancel_and_reopen_keep_both_seek_amounts` | `normal_wheel_group_cancel_` |
+
+混在入力は音楽・動画、移動→シーク／シーク→移動、移動の同フレーム完了／完了待ちの8条件を検査する。
+standalone rustfmt と `git diff --check` で整形・構文・差分を確認した。指示に従い cargo・製品起動・コミット・
+ブランチ切り替えは実行せず、今回の型検査・テスト実行と指摘対応後の独立再レビューは設計担当へ引き継ぐ。
+
+### 混在入力 fixture の要求 ID 修正
+
+設計担当の共有 runner で関連348本中347本成功、混在入力の1本が同フレーム移動の assertion で失敗した。
+原因はテスト helper の要求 ID 不一致。`MediaNavigationResolver::allocate_request_id` は加算後の値を返すため、
+fixture の `next_request_id: 1` は ID 2 を発行し、先にキューへ置いた ID 1 の応答は
+`poll_media_navigation_pending` → `media_navigation_response_is_latest` で正しく破棄されていた。
+製品と同じ初期値 0 へ修正し、ready 応答と実要求の ID 一致・同フレームでの pending 解消も helper で検査する。
+製品コードと P2 の所有判定は変更せず、移動先の identity と再生位置70秒の assertion も維持した。
+対象 filter は `media_wheel_seek_mixed_navigation_keeps_source_and_destination_ownership`。
+修正後のテスト実行は未実施 (cargo 禁止)。standalone rustfmt と差分検査で確認し、再実行を設計担当へ引き継ぐ。

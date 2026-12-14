@@ -20541,6 +20541,22 @@ mod configurable_video_seek_dispatch_tests {
                 Ev::NormalWheel { delta: -120, alt },
             );
             assert_eq!(player_seek_base(&app, idx), 100.0);
+            if !alt {
+                app.settings.ring_shortcuts.video_normal_wheel_action = Action::AdjustVolume;
+                let before = player_volume(&app, idx);
+                let saved_before = app.settings.video_volume;
+                let generation = crate::settings::save_generation();
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    epoch,
+                    Ev::NormalWheel { delta: -120, alt },
+                );
+                assert_eq!(player_volume(&app, idx), before);
+                assert_eq!(app.settings.video_volume, saved_before);
+                assert_eq!(crate::settings::save_generation(), generation);
+                app.settings.ring_shortcuts.video_normal_wheel_action = Action::Seek;
+            }
             app.normalize_state.as_mut().unwrap().provisional_applied = true;
             app.handle_native_video_output_event(
                 &ctx,

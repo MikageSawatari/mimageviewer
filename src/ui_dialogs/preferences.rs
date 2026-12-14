@@ -10106,35 +10106,115 @@ mod tests {
     #[test]
     fn normal_wheel_group_cancel_and_reopen_keep_both_seek_amounts() {
         use crate::ring_shortcut::{VideoNormalWheelActionId, VideoNormalWheelSettings};
-        let mut app = crate::app::setup_app_for_test();
-        let initial = app.settings.ring_shortcuts.video_normal_wheel_settings();
-        let mut cancelled = preferences_state_for_test(&app.settings);
-        let changed = VideoNormalWheelSettings {
-            action: VideoNormalWheelActionId::Seek,
-            seek_secs: 19,
-            alt_seek_secs: 79,
-        };
-        cancelled
-            .settings
-            .ring_shortcuts
-            .set_video_normal_wheel_settings(changed);
-        drop(cancelled);
-        assert_eq!(
-            app.settings.ring_shortcuts.video_normal_wheel_settings(),
-            initial
-        );
-        app.settings
-            .ring_shortcuts
-            .set_video_normal_wheel_settings(changed);
-        let reopened = preferences_state_for_test(&app.settings);
-        assert_eq!(reopened.initial_video_normal_wheel_settings, changed);
-        assert_eq!(
-            reopened
+        use egui_kittest::kittest::Queryable;
+        for preferences in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let initial = VideoNormalWheelSettings {
+                action: VideoNormalWheelActionId::Seek,
+                seek_secs: 11,
+                alt_seek_secs: 41,
+            };
+            app.settings
+                .ring_shortcuts
+                .set_video_normal_wheel_settings(initial);
+            if preferences {
+                app.open_preferences_page(PreferencesPage::Video);
+            } else {
+                app.show_operation_customize = true;
+            }
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1200.0, 950.0))
+                .build_ui_state(
+                    move |root_ui, app| {
+                        if preferences {
+                            app.show_preferences_dialog(root_ui.ctx());
+                        } else {
+                            app.show_operation_customize_dialog(root_ui.ctx());
+                        }
+                    },
+                    app,
+                );
+            harness.run();
+            if !preferences {
+                harness.get_by_label("マウスボタン").click();
+                harness.run();
+            }
+            let draft = if preferences {
+                harness.state_mut().pref_state.as_mut().unwrap()
+            } else {
+                harness
+                    .state_mut()
+                    .operation_customize_state
+                    .as_mut()
+                    .unwrap()
+            };
+            draft
                 .settings
                 .ring_shortcuts
-                .video_normal_wheel_settings(),
-            changed
-        );
+                .set_video_normal_wheel_settings(VideoNormalWheelSettings {
+                    action: VideoNormalWheelActionId::AdjustVolume,
+                    seek_secs: 19,
+                    alt_seek_secs: 79,
+                });
+            harness.run();
+            harness.get_by_label("キャンセル").click();
+            harness.run();
+            assert!(if preferences {
+                harness.state().show_preferences_discard_confirm
+            } else {
+                harness.state().show_operation_customize_discard_confirm
+            });
+            harness.get_by_label("破棄して閉じる").click();
+            harness.run();
+            assert!(if preferences {
+                !harness.state().show_preferences && harness.state().pref_state.is_none()
+            } else {
+                !harness.state().show_operation_customize
+                    && harness.state().operation_customize_state.is_none()
+            });
+            assert_eq!(
+                harness
+                    .state()
+                    .settings
+                    .ring_shortcuts
+                    .video_normal_wheel_settings(),
+                initial
+            );
+            if preferences {
+                harness
+                    .state_mut()
+                    .open_preferences_page(PreferencesPage::Video);
+            } else {
+                harness.state_mut().show_operation_customize = true;
+            }
+            harness.run();
+            if !preferences {
+                harness.get_by_label("マウスボタン").click();
+                harness.run();
+            }
+            let reopened = if preferences {
+                harness.state().pref_state.as_ref().unwrap()
+            } else {
+                harness.state().operation_customize_state.as_ref().unwrap()
+            };
+            assert_eq!(reopened.initial_video_normal_wheel_settings, initial);
+            assert_eq!(
+                reopened
+                    .settings
+                    .ring_shortcuts
+                    .video_normal_wheel_settings(),
+                initial
+            );
+            assert_eq!(
+                harness
+                    .state()
+                    .settings
+                    .ring_shortcuts
+                    .video_normal_wheel_settings(),
+                initial
+            );
+        }
     }
 
     #[test]
