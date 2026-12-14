@@ -28976,11 +28976,19 @@ let ctx = &root_ui.ctx().clone();
             command_run.commands[0],
             NativeOverlayCommand::TileColumnsDelta { .. }
         ));
-        assert!(
-            command_run.commands[1..]
-                .iter()
-                .all(|command| matches!(command, NativeOverlayCommand::NavigateItem { .. }))
-        );
+        assert!(matches!(
+            command_run.commands[1],
+            NativeOverlayCommand::NavigateItem { .. }
+        ));
+        // Alt+wheel without Shift is a NormalWheel carrying `alt` since 1.1098;
+        // the app side decides between seek and the plain-wheel action.
+        assert!(matches!(
+            command_run.commands[2],
+            NativeOverlayCommand::NormalWheel {
+                delta: -120,
+                alt: true
+            }
+        ));
         assert!(
             command_run
                 .event_dispositions
