@@ -1071,6 +1071,7 @@ GitHub Release の公開と Phase 5 の案内が済んだら、同じ作業の�
 20. **ビルドキャッシュの整理** (作り直せるので確認不要):
     - 本体 worktree の `target/*/incremental` (`debug` / `dev-runtime` / `release` / `dev-runtime-staging/*`) を削除する。
       配布物 (`target/release/mimageviewer*.exe`、`installer/Output/`、`dist/`) は Phase 4 の添付と Store 申請が済むまで消さない。
+    - `target/debug/build/<パッケージ>/<16 桁の番号>/` と `target/dev-runtime/build/...` のうち、3 日以上前に作られたものを消す (2026-12-14 利用者指示)。Cargo 1.100 からテスト用の実行ファイル (本体は exe 約 0.9 GB + pdb 約 1.4 GB) がここに置かれ、依存物や機能の指定が変わるたびに新しい番号で増える。Cargo は古い番号を消さないので、2026-12-14 には 660 個・約 228 GB 溜まっていた。消すのは番号のフォルダだけで、ジャンクションは辿らず (`cmd /c rmdir /s /q "\\?\<フォルダ>"`)、実行中のテストが使う新しい分には触れない。
     - 撤去しない worktree も、しばらく使わないなら `target/` を削除してよい (次回ビルドが遅くなるだけ)。
     - 削除前後のサイズを報告する。
 21. **完了した worktree の撤去** (元に戻せないので、候補一覧を利用者に見せて了承を得てから):
