@@ -2555,14 +2555,32 @@ pool 上限を下回らないことを const assert で検査する。容量よ�
 
 #### 通常wheelの設定とイベント単位の消費（v3.7.0）
 
-修飾なしの動画・音声wheelは、上位のpanel / modal / seek strip / panorama / zoom / tile処理が
-所有しなかった場合に、`ring_shortcuts.video_normal_wheel_action` の前後ファイル移動（既定）か
-音量調整へ流す。native presenter / HUDで取得したAlt状態も運び、Shift / Altの従来経路は維持する。
-音量は既存dBフェーダーのstep helperとplayer / Settingsへ合流する。
+動画・音声wheelは、上位のpanel / modal / seek strip / panorama / zoom / tile処理が
+所有しなかった場合に、`ring_shortcuts.video_normal_wheel_action` の前後ファイル移動（既定）、
+音量調整、シークへ流す。§1.1098 のシーク選択時だけ、修飾なしは `video_normal_wheel_seek_secs`、
+Alt 単独は `video_normal_wheel_alt_seek_secs` を使い、下で進み、上で戻る。秒数はホイール専用で、
+既存の小・中・大シークとは独立する。読むときだけ 1〜600 秒へ丸め、保存値は書き換えない。
+Seek 以外の Alt 単独は従来どおり前後移動。Shift・Ctrl を含む入力は通常wheelの解決へ渡さず、
+既存経路を維持する（Shift 単独は native で前後移動、egui で何もしない。Shift+Alt は両方で前後移動）。
 
-native側は設定値をmetadataへ複製せず、量付き `NormalWheel` をAppへ渡す。Appが現在Settingsを
-一度だけ解決し、同じ実効操作をsource gateと実行に使う。連続ファイル送りに必要な既存
-Navigateのepoch不一致許可は保ち、Volumeにはsource epoch拒否を適用する。fs_idxの所有確認は維持する。
+native側は設定値をmetadataへ複製せず、量とAlt状態付き `NormalWheel { delta, alt }` をAppへ渡す。
+App / egui は唯一の `RingShortcutSettings::resolve_video_normal_wheel` を使い、native は同じ実効操作を
+source gateと実行に使う。連続ファイル送りに必要な既存Navigateのepoch不一致許可は保ち、
+Volume / Seekにはsource epoch拒否を適用する。fs_idxの所有確認と非アクティブ時のactivation分類も維持する。
+source swap保留中の `NormalWheel` は、AltでNavigateに解決した場合だけ従来どおり移動し、
+修飾なし・音量・シークは捨てる。Shiftを含む `NavigateItem` の前後移動は従来どおり通す。
+
+音量は既存dBフェーダーのstep helperとplayer / Settingsへ合流する。シークはキーと共通の
+surface別helperへ合流し、再生意図・端での丸め・ヒント・連続シークの保留先からの積み上げを引き継ぐ。
+正規化のモーダルな走査中はどのsurfaceでも音量・シークを拒み、前後移動は通す。
+音声VSTシェルは従来どおりホイールを受けず、動画→音声モードのVSTホスト表示では通常の設定に従う。
+タイル中も修飾なし・Altは設定に従い、シークはタイルカーソルを動かさない。Ctrl+ホイールの列数変更は維持する。
+通常・ウィンドウ表示・F12別窓で同じhandlerを使い、Remoteと診断用overlay無効の生wheel経路は対象外。
+
+入力の単位も既存の音量と同じ。nativeはpresenterのwheelイベント1つで1段、eguiは修飾・phase・sourceが
+同じ連続イベントをまとめたsegmentの和の符号で1段とする（逆向きは打ち消し合う）。ノッチの積算は追加しない。
+環境設定と操作カスタマイズは選択と2つの秒数を `VideoNormalWheelSettings` の1単位として3者比較で確定し、
+MCPの設定投影にも同じ値を渡す。詳細・検証項目は [§1.1098 設計](video-wheel-seek-1098-plan.md) を参照。
 
 `run_native_event_batch` はraw event indexごとの `Command / OverlayRegion / AppRemainder` を
 outcomeへ持たせる。commandへ変換したwheelはrawで再転送せず、領域wheelは元座標のegui handlerへ
@@ -2589,7 +2607,7 @@ demux の先読み EOF はこの例外ではない。
 | --- | --- |
 | 通常シークバーのクリック・スクラブ | PreserveIntent（coalesce あり） |
 | サムネイル／波形シークストリップの確定 | PreserveIntent（即時 precise seek） |
-| 左右キー・リング・タッチ・ゲームパッドの相対シーク | PreserveIntent |
+| 左右キー・リング・タッチ・ゲームパッド・通常ホイールの相対シーク | PreserveIntent |
 | J/K・HUD・ゲームパッドのマーカー前後ジャンプ、前が無いときの先頭 | PreserveIntent |
 | 音楽ビューのバー・timeline・ブックマーク・相対シーク・マーカー移動 | PreserveIntent |
 | HUD「最初から再生」、W、音楽ビューの頭出し | StartPlayback |

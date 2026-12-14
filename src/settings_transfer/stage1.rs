@@ -2056,7 +2056,7 @@ mod tests {
         assert!(candidate.vst3_plugins[0].state.is_none());
         let mut live = settings.clone();
         live.vst3_plugins[0].state = Some("LATEST_PLUGIN_STATE".into());
-        let initial_wheel = live.ring_shortcuts.video_normal_wheel_action;
+        let initial_wheel = live.ring_shortcuts.video_normal_wheel_settings();
         crate::ui_dialogs::preferences::prepare_preferences_edited_settings_for_commit(
             &mut candidate,
             initial_wheel,

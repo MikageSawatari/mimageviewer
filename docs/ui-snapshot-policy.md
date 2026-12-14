@@ -1,3 +1,10 @@
+§1.1098 は `ui_dialogs::preferences::pages::video_normal_wheel_setting_tests::gpu_tests::video_normal_wheel_seek_settings_snapshot_dark`
+（480×200、PNG 名 `video_normal_wheel_seek_settings_dark`）を追加する。
+環境設定と操作カスタマイズで共有する本体 renderer を使い、シーク選択・通常/Alt の秒数2欄と補足を描く。
+App・実ファイル・製品 UI は起動しない。PNG は実装担当では生成していない。
+設計担当が共有 runner で生成し、2欄・折り返し・欠けを目視後、更新指定なしで比較する。
+テスト名と filter、検証の未実施範囲は [設計書 §7](video-wheel-seek-1098-plan.md#7-実装と-runner-への引継ぎ-2026-12-15) を参照。
+
 §1.1073 段3は `ui_dialogs::user_upscale_models::tests::gpu_tests::user_upscale_list_light` /
 `user_upscale_list_dark` / `user_upscale_register_light` / `user_upscale_register_dark` の4枚を追加する。
 製品と同じ一覧・登録画面を使い、1093×614 の200%相当で描く。App・実ファイル・通信・モデル推論は起動しない。

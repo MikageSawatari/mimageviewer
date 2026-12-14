@@ -735,6 +735,63 @@ mod tests {
     }
 
     #[test]
+    fn video_normal_wheel_seek_settings_survive_bundle_export_import() {
+        use crate::ring_shortcut::{VideoNormalWheelActionId, VideoNormalWheelSettings};
+
+        let wheel = VideoNormalWheelSettings {
+            action: VideoNormalWheelActionId::Seek,
+            seek_secs: 7,
+            alt_seek_secs: 43,
+        };
+        let mut settings = Settings::default();
+        settings
+            .ring_shortcuts
+            .set_video_normal_wheel_settings(wheel);
+        let bundle = OperationCustomizeBundle::from_settings(&settings);
+        let imported = parse_json(&to_json(&bundle).unwrap()).unwrap();
+        assert_eq!(imported.ignored_items, 0);
+        assert_eq!(
+            imported.bundle.ring_shortcuts.video_normal_wheel_settings(),
+            wheel
+        );
+        let mut applied = Settings::default();
+        imported.bundle.apply_to(&mut applied);
+        assert_eq!(applied.ring_shortcuts.video_normal_wheel_settings(), wheel);
+    }
+
+    #[test]
+    fn video_normal_wheel_old_bundle_keeps_action_and_defaults_both_seek_amounts() {
+        use crate::ring_shortcut::{
+            VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS, VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS,
+            VideoNormalWheelActionId, VideoNormalWheelSettings,
+        };
+
+        for action in [
+            VideoNormalWheelActionId::NavigateItems,
+            VideoNormalWheelActionId::AdjustVolume,
+        ] {
+            let mut json = serde_json::to_value(OperationCustomizeBundle::defaults()).unwrap();
+            let ring = json["ring_shortcuts"].as_object_mut().unwrap();
+            ring.insert(
+                "video_normal_wheel_action".into(),
+                serde_json::json!(action),
+            );
+            ring.remove("video_normal_wheel_seek_secs");
+            ring.remove("video_normal_wheel_alt_seek_secs");
+            let imported = parse_json(&serde_json::to_string(&json).unwrap()).unwrap();
+            assert_eq!(imported.ignored_items, 0);
+            assert_eq!(
+                imported.bundle.ring_shortcuts.video_normal_wheel_settings(),
+                VideoNormalWheelSettings {
+                    action,
+                    seek_secs: VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS,
+                    alt_seek_secs: VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS,
+                }
+            );
+        }
+    }
+
+    #[test]
     fn primary_click_mode_survives_a_bundle_round_trip() {
         let mut settings = Settings::default();
         settings.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;

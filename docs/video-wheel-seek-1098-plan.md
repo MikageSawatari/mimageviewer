@@ -1,12 +1,13 @@
 # 動画・音声のホイールでシークする (§1.1098) 設計
 
-- 状態: 設計 (2026-12-15)。v6.3 の「間に合えば」。利用者決定: 修飾キーは案 B (修飾なし = シーク量 1、Alt = シーク量 2)。
+- 状態: 実装済み (2026-12-15)、自動検証・独立実装レビュー・実機確認は未実施。runner への引継ぎは §7。
+  v6.3 の「間に合えば」。利用者決定: 修飾キーは案 B (修飾なし = シーク量 1、Alt = シーク量 2)。
   Shift の前後ファイル移動、Ctrl のズーム / タイル列数は今のまま。通常の既定 (前後ファイル移動) は変えない。
 - 要望: 5ch >>161・169 (1 目盛り 3〜5 秒程度、修飾キーで別の秒数)。
 - 関連: [video-architecture.md](video-architecture.md) 「通常wheelの設定とイベント単位の消費（v3.7.0）」、
   [keymap-spec.md](keymap-spec.md) の動画の表、[key-customization-impl-plan.md](key-customization-impl-plan.md)。
 
-## 1. 今のコード (コード読み)
+## 1. 実装前のコード (設計時のコード読み)
 
 - 設定: `RingShortcutSettings::video_normal_wheel_action: VideoNormalWheelActionId` (`NavigateItems` 既定 / `AdjustVolume`)。
   解決は `VideoNormalWheelActionId::resolve(delta) -> VideoNormalWheelResolvedAction` の 1 か所。
@@ -115,8 +116,8 @@
   今も「操作カスタマイズ共有が正本」で対象外のまま (分類表の変更なし)。
 - 範囲は既存の `VIDEO_SEEK_SECONDS_MIN..=MAX` (1〜600 秒)。読むときに丸め、保存値は書き換えない (`video_seek_seconds` と同じ)。
 - **既定値の案: 修飾なし 5 秒、Alt 30 秒** (既存の中・大の既定と同じ。>>169 の「3〜5 秒」に収まり、Alt を長い動画を速く
-  進める用にする)。別案: 修飾なし 5 秒、Alt 1 秒 (Alt を細かい調整用にする)。→ 利用者の確認待ち。統括の指示 (12-15) で推奨の 5 秒 / 30 秒で仮に実装し、
-  既定値は `ring_shortcut.rs` の 2 つの定数の 1 か所にまとめる (未リリースの設定なので、値を変えても移行は要らない)。
+  進める用にする)。別案: 修飾なし 5 秒、Alt 1 秒 (Alt を細かい調整用にする)。→ **利用者決定 (2026-12-15): 案 A**
+  (利用者の言葉「案 A (5秒・30秒)」)。既定値は `ring_shortcut.rs` の 2 つの定数の 1 か所にまとめる。
 - 方向: 下へ回す = 進む、上へ回す = 戻る (案)。mIV の「下 = 次のファイル」と揃える (音量は上 = 大きく)。
 
 ### 2.6 リリース済みの設定との互換
@@ -199,4 +200,65 @@ key-customization-impl-plan の通常ホイールの記述、video-architecture 
   egui の Shift (P2) は事実だが、利用者決定の「今のまま」に従い egui の Shift は何もしないまま (前後移動を足さない) とした。
   VST パネルのホイールの所有 (P2) は変更前からの問題で、Seek で悪くならないため今回は直さず起票を提案する。
 - 2 回目 (同): REVISE、3 件 (egui の Shift+Alt は今も前後移動、画面の補足の Shift の記述、segment のまとめる条件)。すべて採用。
-- 3 回目 (同): ACCEPT (指摘なし)。秒数の既定値は利用者の確認待ち。
+- 3 回目 (同): ACCEPT (指摘なし)。秒数の既定値は利用者の確認待ち (その後 12-15 に利用者が案 A の 5 秒 / 30 秒に決定)。
+
+## 7. 実装と runner への引継ぎ (2026-12-15)
+
+### 変更範囲と前提確認
+
+- 設定・解決: `src/ring_shortcut.rs`。既定値は同ファイルの
+  `VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS` / `VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS` だけに定義。
+  旧 JSON は serde default で読み、保存値の範囲外は読むときだけ丸める。
+- native 配送: `src/video/native_presenter/render_core.rs`、`src/video/mod.rs`。
+  planner と Scanning が同じ immediate helper を使うこと、command→event の2つの変換を確認した。
+- 実行: `src/app.rs`、`src/app/native_video.rs`、`src/ui_fullscreen.rs`。
+  epoch gate、activation 分類、source swap drain、音声 VST シェルの許可リスト、surface ごとのキーシーク、
+  正規化の拒否を確認して接続した。detached 述語・viewport 経路は変更していない。
+- 設定の三値一括解決・共通 UI: `src/ui_dialogs/preferences.rs`、`src/ui_dialogs/preferences/pages.rs`、`src/app/agent_settings.rs`。
+- MCP・共有ファイル: `src/operation_customize_agent.rs`、`src/operation_customize_agent/tests.rs`、
+  `src/operation_customize_share.rs`、`src/app/agent_operations_tests.rs`。
+- 文書: `docs/keymap-spec.md`、`docs/key-customization-impl-plan.md`、`docs/video-architecture.md`、
+  `docs/mcp-guide-settings-plan.md`、`docs/next-release-backlog.md`、本書、`docs/ui-snapshot-policy.md`、
+  `htdocs/mimageviewer/index.html`、`htdocs/mimageviewer/manual/video.html`、`settings.html`、`shortcuts.html`。
+
+主要前提とコードの矛盾は見つからなかった。配置上の判断として、`native_video` モジュールは Windows 限定なので、
+共通の `VideoKeyActionSurface`・相対シーク helper・egui の境界ヒント関数は `app.rs` へ置いた。
+egui の正規化 gate は、Windows では同じ判定へ委譲し非 Windows では false を返す既存
+`music_normalize_modal_active` を使い、非 Windows に Windows 専用関数を参照させない。
+機能・秒数・修飾の仕様変更はない。
+
+既存テストの変更は、新 API へ呼び出しを寄せる変更、必須の `alt: false` の追加、Alt 単独の新しい command の期待、
+初期設定フィールドの三値化への追従、単一 wheel fixture の複数イベント helper への委譲に限る。
+既存の期待する再生・移動動作は変えていない。
+
+### 追加テスト (全30本、実行は未実施)
+
+runner の本体 lib 対象へ渡す substring filter とテスト名。既存の隣接回帰も合わせて確認する。
+
+| ファイル | filter | 追加したテスト名 |
+| --- | --- | --- |
+| `src/ring_shortcut.rs` | `normal_video_wheel_` | `normal_video_wheel_seek_resolver_covers_actions_modifiers_and_invalid_deltas`、`normal_video_wheel_seek_settings_round_trip_default_old_json_and_clamp_only_on_read` |
+| `src/app/native_video.rs` | `native_normal_wheel_` | `native_normal_wheel_seek_preserves_intent_bounds_and_accumulates_pending_targets`、`native_normal_wheel_seek_scan_gate_and_alt_navigation_keep_source_ownership`、`native_normal_wheel_seek_respects_parked_remote_and_distinct_vst_owners`、`native_normal_wheel_seek_leaves_tile_cursor_for_space_and_enter`、`native_normal_wheel_source_swap_only_preserves_alt_navigation` |
+| `src/video/mod.rs` | `native_normal_wheel_` | `native_normal_wheel_command_conversions_preserve_alt_delta_and_source_epoch` |
+| `src/video/native_presenter/render_core.rs` | `native_wheel_modifier_matrix_ / normalize_scanning_wheel_routes_alt_` | `normalize_scanning_wheel_routes_alt_to_app_and_preserves_shift_ctrl`、`native_wheel_modifier_matrix_preserves_shift_ctrl_and_carries_alt`、`native_wheel_modifier_matrix_preserves_region_panorama_zoom_priority` |
+| `src/ui_fullscreen.rs` | `media_wheel_seek_` | `media_wheel_seek_uses_configured_seconds_and_preserves_playback_intent`、`media_wheel_seek_clamps_at_both_ends_without_navigation`、`media_wheel_seek_preserves_shift_shift_alt_and_ctrl_routes`、`media_wheel_seek_same_frame_segments_accumulate_and_cancel_like_volume`、`media_wheel_seek_is_blocked_during_modal_scan_and_resumes_after_provisional_gain`、`media_wheel_seek_navigation_admission_uses_the_same_modifier_resolution`、`media_wheel_seek_keeps_music_panel_and_popup_ownership`、`media_wheel_seek_music_bookmark_loop_target_matches_the_real_key_handler` |
+| `src/ui_dialogs/preferences.rs` | `normal_wheel_three_values / normal_wheel_group` | `normal_wheel_three_values_merge_as_one_group_in_both_dialogs`、`normal_wheel_group_cancel_and_reopen_keep_both_seek_amounts` |
+| `src/ui_dialogs/preferences/pages.rs` | `video_normal_wheel_seek_` | `video_normal_wheel_seek_controls_only_appear_for_seek_and_keep_settings`、`video_normal_wheel_seek_controls_edit_both_values_and_preserve_unedited_raw_values`、`gpu_tests::video_normal_wheel_seek_settings_snapshot_dark` (GPU の test-group に入れるため `gpu_tests` の下、設計担当が移動) |
+| `src/operation_customize_share.rs` | `video_normal_wheel_` | `video_normal_wheel_seek_settings_survive_bundle_export_import`、`video_normal_wheel_old_bundle_keeps_action_and_defaults_both_seek_amounts` |
+| `src/operation_customize_agent/tests.rs` | `operations_video_normal_wheel_` | `operations_video_normal_wheel_seek_choices_integer_values_and_reset_round_trip`、`operations_video_normal_wheel_invalid_integer_refuses_the_entire_edit` |
+| `src/app/agent_operations_tests.rs` | `agent_operations_video_normal_wheel_` | `agent_operations_video_normal_wheel_seek_readback_and_settings_projection_keep_group`、`agent_operations_video_normal_wheel_invalid_seconds_never_save_or_publish_partial_edits` |
+
+### 確認の範囲と未実施事項
+
+- standalone `rustfmt --edition 2024 --config skip_children=true` による変更 Rust ファイルの整形・構文解析、
+  `git diff --check`、`python scripts/check_ui_glyphs.py`、`python scripts/check_site_cards.py` を実施。
+- 指示に従い cargo・製品起動・コミット・ブランチ切り替え・外部取得はしていない。
+  Rust の型検査・テスト実行、検証バイナリの作成、独立実装レビュー、実機動作は未確認。
+- 新しい snapshot は `video_normal_wheel_seek_settings_dark` (480×200) の1枚。
+  共有 runner で生成し、秒数2欄・補足の折り返し・欠けを目視後、更新指定なしで比較する。PNG は設計担当が共有 runner で生成し、目視後に更新指定なしで比較して成功 (12-15)。
+- command→event の sender 側は実 event bus を使うテスト、GPU loop 側は既存の同種回帰と同じ source 配線検査。
+  後者の実 HWND/GPU 配送を実行した証拠ではない。
+- egui fallback の seek strip 入力 consumer は `ui_fullscreen.rs` に存在せず、strip の所有は native presenter の既存・追加回帰へ委ねる。
+  egui では音楽パネル・popup の所有を検査する。いずれも実テスト実行は未実施。
+- 既定値は利用者決定の 5 秒 / 30 秒 (12-15、上の §2.5)。旧版 exe に戻した際の既存設定保護 gate、VST パネルの既存 wheel 所有問題は設計時と同じ未確認事項。
+  VST パネルの件は別項目として扱い、この変更では修正していない。

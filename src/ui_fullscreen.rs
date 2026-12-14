@@ -63,10 +63,11 @@ mod compare_original;
 mod spread_step;
 #[cfg(test)]
 mod upscale_slot_input_tests;
+#[cfg(windows)]
+use crate::app::VideoKeyActionResult;
+use crate::app::VideoKeyActionSurface;
 use crate::app::operation_script_runtime::ScriptFeedback;
 use crate::app::spread_shift_owner::retire_spread_step;
-#[cfg(windows)]
-use crate::app::{VideoKeyActionResult, VideoKeyActionSurface};
 pub(crate) mod in_page_scroll;
 mod initial_placement;
 mod pan_bounds;
@@ -45686,8 +45687,8 @@ impl App {
         if should_zoom_fullscreen_wheel(ctrl, self.is_overlay_edit_mode_active(), action.class) {
             return false;
         }
-        let unmodified = !action.input.modifiers.shift && !ctrl && !action.input.modifiers.alt;
-        !(unmodified
+        !(!action.input.modifiers.shift
+            && !ctrl
             && self.fullscreen_idx.is_some_and(|idx| {
                 matches!(
                     self.items.get(idx),
@@ -45695,11 +45696,18 @@ impl App {
                 )
             })
             && matches!(
-                self.settings
-                    .ring_shortcuts
-                    .video_normal_wheel_action
-                    .resolve(action.input.delta.y),
-                Some(crate::ring_shortcut::VideoNormalWheelResolvedAction::VolumeStep(_))
+                self.settings.ring_shortcuts.resolve_video_normal_wheel(
+                    action.input.delta.y,
+                    if action.input.modifiers.alt {
+                        crate::ring_shortcut::VideoWheelModifier::Alt
+                    } else {
+                        crate::ring_shortcut::VideoWheelModifier::None
+                    },
+                ),
+                Some(
+                    crate::ring_shortcut::VideoNormalWheelResolvedAction::VolumeStep(_)
+                        | crate::ring_shortcut::VideoNormalWheelResolvedAction::SeekSeconds(_)
+                )
             ))
     }
 
@@ -46075,19 +46083,23 @@ impl App {
                         self.maybe_rerender_pdf(self.fs_zoom);
                     }
                 } else {
-                    let unmodified = !modifiers.shift && !modifiers.ctrl && !modifiers.alt;
+                    let normal_media_modifier = !modifiers.shift && !modifiers.ctrl;
                     let normal_media_action = self
                         .fullscreen_idx
                         .filter(|idx| {
                             matches!(self.items.get(*idx), Some(GridItem::Video(_)))
                                 || self.fs_music_view_active(*idx)
                         })
-                        .filter(|_| unmodified)
+                        .filter(|_| normal_media_modifier)
                         .and_then(|_| {
-                            self.settings
-                                .ring_shortcuts
-                                .video_normal_wheel_action
-                                .resolve(wheel_y)
+                            self.settings.ring_shortcuts.resolve_video_normal_wheel(
+                                wheel_y,
+                                if modifiers.alt {
+                                    crate::ring_shortcut::VideoWheelModifier::Alt
+                                } else {
+                                    crate::ring_shortcut::VideoWheelModifier::None
+                                },
+                            )
                         });
                     match normal_media_action {
                         Some(
@@ -46098,6 +46110,12 @@ impl App {
                         Some(crate::ring_shortcut::VideoNormalWheelResolvedAction::VolumeStep(
                             step,
                         )) => {
+                            if self
+                                .fullscreen_idx
+                                .is_some_and(|idx| self.music_normalize_modal_active(idx))
+                            {
+                                continue;
+                            }
                             let new_volume = self.fullscreen_idx.and_then(|idx| {
                                 let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&idx)?
                                 else {
@@ -46113,6 +46131,27 @@ impl App {
                             if let Some(value) = new_volume {
                                 self.settings.video_volume = value;
                                 self.settings.save();
+                            }
+                        }
+                        Some(
+                            crate::ring_shortcut::VideoNormalWheelResolvedAction::SeekSeconds(
+                                delta,
+                            ),
+                        ) => {
+                            if let Some(idx) = self.fullscreen_idx {
+                                if self.music_normalize_modal_active(idx) {
+                                    continue;
+                                }
+                                let surface = if self.fs_music_view_active(idx) {
+                                    VideoKeyActionSurface::EguiMusic
+                                } else {
+                                    VideoKeyActionSurface::EguiVideo
+                                };
+                                if let Some(outcome) =
+                                    self.seek_media_relative_for_surface(surface, idx, delta)
+                                {
+                                    self.show_video_key_seek_outcome(outcome);
+                                }
                             }
                         }
                         None => {
@@ -85664,6 +85703,36 @@ mod tests {
         pointer_pos: egui::Pos2,
         route_music_keyboard_first: bool,
     ) -> (FsPageNav, bool) {
+        run_normal_wheel_events_handler_test(
+            app,
+            ctx,
+            is_video,
+            vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::PointerMoved(pointer_pos),
+                normal_wheel_test_event(delta_y, modifiers),
+            ],
+            route_music_keyboard_first,
+        )
+    }
+
+    fn normal_wheel_test_event(delta_y: f32, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, delta_y),
+            modifiers,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        }
+    }
+
+    fn run_normal_wheel_events_handler_test(
+        app: &mut crate::app::AppTestEnvForTest,
+        ctx: &egui::Context,
+        is_video: bool,
+        events: Vec<egui::Event>,
+        route_music_keyboard_first: bool,
+    ) -> (FsPageNav, bool) {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         install_fs_navigator_input_tracking(ctx);
         let state = FsFrameState {
@@ -85687,18 +85756,7 @@ mod tests {
             .run_pass(
                 egui::RawInput {
                     screen_rect: Some(screen),
-                    events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
-                        .chain(vec![
-                            egui::Event::PointerMoved(pointer_pos),
-                            egui::Event::MouseWheel {
-                                unit: egui::MouseWheelUnit::Line,
-                                delta: egui::vec2(0.0, delta_y),
-                                modifiers,
-                                phase: egui::TouchPhase::Move,
-                                source: egui::MouseWheelSource::Unknown,
-                            },
-                        ])
-                        .collect(),
+                    events,
                     ..Default::default()
                 },
                 |ctx| {
@@ -85758,6 +85816,475 @@ mod tests {
             panic!("normal-wheel fixture is missing its player");
         };
         player.volume()
+    }
+
+    #[test]
+    fn media_wheel_seek_uses_configured_seconds_and_preserves_playback_intent() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for is_video in [false, true] {
+            for playing in [false, true] {
+                for (modifiers, step) in
+                    [(egui::Modifiers::NONE, 7.0), (egui::Modifiers::ALT, 19.0)]
+                {
+                    for (wheel, direction) in [(-1.0, 1.0), (1.0, -1.0)] {
+                        let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, playing);
+                        assert_eq!(
+                            run_normal_wheel_handler_test(
+                                &mut app,
+                                &ctx,
+                                is_video,
+                                wheel,
+                                modifiers,
+                                egui::pos2(400.0, 300.0),
+                                !is_video,
+                            ),
+                            (FsPageNav::None, false),
+                        );
+                        let player = media_wheel_seek_player(&app);
+                        assert_eq!(
+                            player.user_seek_base_secs_for_test(),
+                            50.0 + direction * step
+                        );
+                        assert_eq!(player.intent_playing(), playing);
+                        assert_eq!(app.fullscreen_idx, Some(0));
+                        assert_eq!(player.volume(), 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_clamps_at_both_ends_without_navigation() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for is_video in [false, true] {
+            for modifiers in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+                for (position, wheel, expected) in [
+                    (2.0, 1.0, 0.0),
+                    (98.0, -1.0, 99.9),
+                    (0.0, 1.0, 0.0),
+                    (100.0, -1.0, 99.9),
+                ] {
+                    let (mut app, ctx) = media_wheel_seek_fixture(is_video, position, false);
+                    assert_eq!(
+                        run_normal_wheel_handler_test(
+                            &mut app,
+                            &ctx,
+                            is_video,
+                            wheel,
+                            modifiers,
+                            egui::pos2(400.0, 300.0),
+                            !is_video,
+                        ),
+                        (FsPageNav::None, false)
+                    );
+                    let player = media_wheel_seek_player(&app);
+                    assert_eq!(player.user_seek_base_secs_for_test(), expected);
+                    assert!(!player.intent_playing());
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_preserves_shift_shift_alt_and_ctrl_routes() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for is_video in [false, true] {
+            for modifiers in [
+                egui::Modifiers::SHIFT,
+                egui::Modifiers {
+                    shift: true,
+                    alt: true,
+                    ..egui::Modifiers::NONE
+                },
+                egui::Modifiers::CTRL,
+                egui::Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    ..egui::Modifiers::NONE
+                },
+            ] {
+                let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
+                let before_row_secs = app.music_timeline_row_secs;
+                let result = run_normal_wheel_handler_test(
+                    &mut app,
+                    &ctx,
+                    is_video,
+                    -1.0,
+                    modifiers,
+                    egui::pos2(400.0, 300.0),
+                    !is_video,
+                );
+                assert_eq!(
+                    result,
+                    (
+                        if modifiers.shift && modifiers.alt {
+                            FsPageNav::Delta(1)
+                        } else {
+                            FsPageNav::None
+                        },
+                        false,
+                    )
+                );
+                assert_eq!(
+                    media_wheel_seek_player(&app).user_seek_base_secs_for_test(),
+                    50.0
+                );
+                assert!(!media_wheel_seek_player(&app).intent_playing());
+                if !is_video && modifiers.ctrl {
+                    assert_ne!(app.music_timeline_row_secs, before_row_secs);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_same_frame_segments_accumulate_and_cancel_like_volume() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for is_video in [false, true] {
+            for (inputs, expected) in [
+                (
+                    vec![(-1.0, egui::Modifiers::NONE), (-1.0, egui::Modifiers::NONE)],
+                    57.0,
+                ),
+                (
+                    vec![(-1.0, egui::Modifiers::NONE), (1.0, egui::Modifiers::NONE)],
+                    50.0,
+                ),
+                (
+                    vec![(-2.0, egui::Modifiers::ALT), (1.0, egui::Modifiers::ALT)],
+                    69.0,
+                ),
+                (
+                    vec![(-1.0, egui::Modifiers::NONE), (-1.0, egui::Modifiers::ALT)],
+                    76.0,
+                ),
+                (
+                    vec![(-1.0, egui::Modifiers::NONE), (1.0, egui::Modifiers::ALT)],
+                    38.0,
+                ),
+                (
+                    vec![
+                        (-1.0, egui::Modifiers::NONE),
+                        (-1.0, egui::Modifiers::ALT),
+                        (-1.0, egui::Modifiers::NONE),
+                    ],
+                    83.0,
+                ),
+            ] {
+                let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
+                let mut events = vec![egui::Event::PointerMoved(egui::pos2(400.0, 300.0))];
+                for (delta, modifiers) in inputs {
+                    events.push(egui::Event::ModifiersChanged(modifiers));
+                    events.push(normal_wheel_test_event(delta, modifiers));
+                }
+                assert_eq!(
+                    run_normal_wheel_events_handler_test(
+                        &mut app, &ctx, is_video, events, !is_video,
+                    ),
+                    (FsPageNav::None, false)
+                );
+                assert_eq!(
+                    media_wheel_seek_player(&app).user_seek_base_secs_for_test(),
+                    expected
+                );
+                assert!(!media_wheel_seek_player(&app).intent_playing());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn media_wheel_seek_is_blocked_during_modal_scan_and_resumes_after_provisional_gain() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        use crate::ring_shortcut::VideoNormalWheelActionId;
+        for is_video in [false, true] {
+            for modifiers in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+                for provisional_applied in [false, true] {
+                    let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
+                    let path = media_wheel_seek_player(&app).path().clone();
+                    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                        owner_context_id: app.projected_viewer_context_id_for_test(),
+                        fs_idx: 0,
+                        stream_index: 1,
+                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        progress: std::sync::Arc::new(
+                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                        ),
+                        rx: std::sync::mpsc::channel().1,
+                        was_playing: false,
+                        file_path: path,
+                        target_lufs_milli: -14_000,
+                        provisional_applied,
+                        provisional_result: None,
+                        _join: std::thread::spawn(|| {}),
+                    });
+                    assert_eq!(
+                        app.normalize_scan_is_modal_for_current_player(0),
+                        !provisional_applied
+                    );
+                    assert_eq!(
+                        run_normal_wheel_handler_test(
+                            &mut app,
+                            &ctx,
+                            is_video,
+                            -1.0,
+                            modifiers,
+                            egui::pos2(400.0, 300.0),
+                            !is_video,
+                        ),
+                        (FsPageNav::None, false)
+                    );
+                    let step = if modifiers.alt { 19.0 } else { 7.0 };
+                    assert_eq!(
+                        media_wheel_seek_player(&app).user_seek_base_secs_for_test(),
+                        if provisional_applied {
+                            50.0 + step
+                        } else {
+                            50.0
+                        }
+                    );
+                    assert!(!media_wheel_seek_player(&app).intent_playing());
+
+                    app.settings.ring_shortcuts.video_normal_wheel_action =
+                        VideoNormalWheelActionId::NavigateItems;
+                    assert_eq!(
+                        run_normal_wheel_handler_test(
+                            &mut app,
+                            &ctx,
+                            is_video,
+                            -1.0,
+                            modifiers,
+                            egui::pos2(400.0, 300.0),
+                            !is_video,
+                        ),
+                        (FsPageNav::Delta(1), false),
+                        "scan still permits file navigation"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_navigation_admission_uses_the_same_modifier_resolution() {
+        use crate::ring_shortcut::VideoNormalWheelActionId::{AdjustVolume, NavigateItems, Seek};
+        for is_video in [false, true] {
+            let (mut app, _) = media_wheel_seek_fixture(is_video, 50.0, false);
+            for (setting, modifiers, expected) in [
+                (Seek, egui::Modifiers::NONE, false),
+                (Seek, egui::Modifiers::ALT, false),
+                (
+                    Seek,
+                    egui::Modifiers {
+                        shift: true,
+                        alt: true,
+                        ..egui::Modifiers::NONE
+                    },
+                    true,
+                ),
+                (Seek, egui::Modifiers::CTRL, false),
+                (AdjustVolume, egui::Modifiers::NONE, false),
+                (AdjustVolume, egui::Modifiers::ALT, true),
+                (NavigateItems, egui::Modifiers::NONE, true),
+                (NavigateItems, egui::Modifiers::ALT, true),
+            ] {
+                app.settings.ring_shortcuts.video_normal_wheel_action = setting;
+                let input = crate::wheel_input::WheelInput {
+                    delta: egui::vec2(0.0, -40.0),
+                    modifiers,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                };
+                let action = FsWheelAction {
+                    input,
+                    segment: crate::wheel_input::WheelSegment {
+                        input,
+                        vertical_before_axis_mapping: -40.0,
+                        first_raw_ordinal: Some(0),
+                        last_raw_ordinal: Some(0),
+                    },
+                    operation: None,
+                    class: FsWheelInPageClass::Legacy,
+                    scroll_origin: None,
+                    page_owner: (
+                        app.items_generation,
+                        app.fullscreen_idx,
+                        app.fullscreen_page_slice,
+                    ),
+                    seek_hover: false,
+                };
+                assert_eq!(
+                    app.fs_wheel_action_requests_navigation(&action),
+                    expected,
+                    "{is_video:?} {setting:?} {modifiers:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_keeps_music_panel_and_popup_ownership() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+            for popup in [false, true] {
+                let (mut app, ctx) = media_wheel_seek_fixture(false, 50.0, false);
+                let pointer = if popup {
+                    app.music_speed_popup_open = true;
+                    egui::pos2(400.0, 300.0)
+                } else {
+                    app.music_left_panel_active = true;
+                    app.settings.fullscreen_side_panel_mode =
+                        crate::settings::FsSidePanelMode::Hover;
+                    egui::pos2(10.0, 300.0)
+                };
+                assert_eq!(
+                    run_normal_wheel_handler_test(
+                        &mut app, &ctx, false, -1.0, modifiers, pointer, true,
+                    ),
+                    (FsPageNav::None, false)
+                );
+                assert_eq!(
+                    media_wheel_seek_player(&app).user_seek_base_secs_for_test(),
+                    50.0
+                );
+                assert!(!media_wheel_seek_player(&app).intent_playing());
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_music_bookmark_loop_target_matches_the_real_key_handler() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+            let mut snapshots = Vec::new();
+            for use_wheel in [false, true] {
+                let (mut app, ctx) = media_wheel_seek_fixture(false, 18.0, false);
+                app.settings.video_seek_medium_secs = if modifiers.alt { 19 } else { 7 };
+                app.settings.video_loop_mode = crate::settings::VideoLoopMode::Bookmark;
+                app.music_bookmarks_loaded_for = Some(media_wheel_seek_player(&app).path().clone());
+                app.music_bookmarks = [0.0, 20.0, 35.0, 60.0]
+                    .into_iter()
+                    .enumerate()
+                    .map(
+                        |(index, pts_secs)| crate::video_bookmarks::VideoBookmarkMeta {
+                            id: index as i64,
+                            pts_secs,
+                            title: None,
+                        },
+                    )
+                    .collect();
+                app.apply_music_loop_mode(0);
+                assert_eq!(media_wheel_seek_player(&app).loop_target_secs(), 0.0);
+                let result = if use_wheel {
+                    run_normal_wheel_handler_test(
+                        &mut app,
+                        &ctx,
+                        false,
+                        -1.0,
+                        modifiers,
+                        egui::pos2(400.0, 300.0),
+                        true,
+                    )
+                } else {
+                    run_normal_wheel_events_handler_test(
+                        &mut app,
+                        &ctx,
+                        false,
+                        vec![
+                            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                            egui::Event::Key {
+                                key: egui::Key::ArrowRight,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        true,
+                    )
+                };
+                assert_eq!(result, (FsPageNav::None, false));
+                let player = media_wheel_seek_player(&app);
+                snapshots.push((
+                    player.user_seek_base_secs_for_test(),
+                    player.loop_target_secs(),
+                ));
+                assert!(!player.intent_playing());
+            }
+            assert_eq!(snapshots[0], snapshots[1]);
+            assert_eq!(
+                snapshots[1],
+                if modifiers.alt {
+                    (37.0, 35.0)
+                } else {
+                    (25.0, 20.0)
+                }
+            );
+        }
+    }
+
+    fn media_wheel_seek_fixture(
+        is_video: bool,
+        position: f64,
+        playing: bool,
+    ) -> (crate::app::AppTestEnvForTest, egui::Context) {
+        let mut app = crate::app::setup_app_for_test();
+        let path = PathBuf::from(if is_video {
+            "c:/test/wheel-seek.mp4"
+        } else {
+            "c:/test/wheel-seek.flac"
+        });
+        app.items = vec![if is_video {
+            GridItem::Video(path.clone())
+        } else {
+            GridItem::Audio(path.clone())
+        }];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.visible_indices = vec![0];
+        app.fullscreen_idx = Some(0);
+        app.spread_mode = crate::settings::SpreadMode::Single;
+        app.viewer_presentation = ViewerPresentation::MainWindow;
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+        app.settings.ring_shortcuts.video_normal_wheel_action =
+            crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+        app.settings.ring_shortcuts.video_normal_wheel_seek_secs = 7;
+        app.settings.ring_shortcuts.video_normal_wheel_alt_seek_secs = 19;
+        let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+        player.set_duration_for_test(100.0);
+        player.set_has_video_for_test(is_video);
+        player.set_position_for_test(position);
+        player.set_playing(playing);
+        // Pin the requested base while playing: wall-clock advancement is not
+        // the input contract under test, and the disconnected player never completes seeks.
+        player.seek(
+            position,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        (app, egui::Context::default())
+    }
+
+    fn media_wheel_seek_player(app: &App) -> &crate::video::VideoPlayer {
+        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get(&0) else {
+            panic!("media wheel seek fixture requires its player");
+        };
+        player
     }
 
     #[test]
