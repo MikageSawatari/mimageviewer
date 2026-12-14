@@ -12,6 +12,23 @@
 
 ---
 
+## v6.2.0 (公開作業 2026-12-14)
+
+- **対象**: 操作の一覧を割り当てのある項目だけに絞る (§1.1042 の方針 1)・履歴の行ごとの × (§1.1074)・AI 着色の GPU メモリの目安と GPU メモリ不足の通知 (§1.1058)・「続きから」が効かない移動 (§1.1053)・動画の再生中に専用 GPU メモリが増え続ける (§1.1075)・本の移動の不具合 4 件 (§1.1064〜1067)・データフォルダより上のジャンクションで追加モデルが使えない (§1.1081) (CHANGELOG の v6.2.0)。
+- **配布ビルドの入力**: master `37bc37dfd`。製品のコードは `d33b8e0ca` (版上げ `efebcb6bf`・サイトマップ `d33b8e0ca`) と同じで、`37bc37dfd` は ReleaseChecks の閾値の変更 (scripts と docs) だけ。
+- **依存**: 上げない (利用者決定。PDFium・Rust・通常のクレートは §1.1070、egui 0.38 は §1.1071 で v6.2 の公開の後)。
+- **panic.log**: `check-panic-log.ps1` は 18 種 55 件すべてに処理が記録済みで OK (2026-12-14)。
+- **整形・警告**: `cargo fmt --all --check` OK。警告の増加は push 前の検査で確かめる。
+- **自動テスト**: test-script 版の lib 全件 (`d33b8e0ca`) 25,896 件成功・130 件 skip (1,133 秒)。配布ビルドの test-full も通過 (workspace 28,083 件成功・137 件 skip、ほかの群も全成功)。
+- **ReleaseChecks (サブ PC 担当がターミナル パネルから実行)**: 3 本流した。
+  - 1 本目: キット `relcheck-d33b8e0ca-20261214-025016` (manifest `aa9cce92…6169`、利用者了承「先にリリースチェックお願いします」)。最初の事前確認は NOT_READY (サブ PC で Eagle が前面。利用者がサブ PC の会話で Eagle と Adobe の終了を指示)。流し直した本番 run `release-checks-20261214-043356-b9fb2eb5` は FAIL (終了コード 1)、`Receive-ReleaseCheckResult.ps1` で照合済み。perf の 2 ケースだけが raw `pre_grid.total_ms` p95 0.346 / 0.371 ms で、当時の閾値 0.3 ms を超えた。ほかの 7 ケースは PASS。段ごとの内訳では facet_filter_bar だけが v6.1 の記録より伸びていたが、`render_facet_filter_bar` は v6.1.0 から変更が無い。
+  - 2 本目 (比較): v6.1.0 のキット `relcheck-b8e4bcb4b-20261212-143059` を同じ日に流し直した (利用者了承「リリースチェックの比較をお願いします」)。run `release-checks-20261214-060712-4bc13a93` も同じ 2 ケースが FAIL (p95 0.347 / 0.361 ms、12-12 の同じキットは PASS)。コードの差ではなく、サブ PC の日ごとの揺れと判断した。
+  - 閾値の変更: 利用者の判断 (「閾値がシビアすぎるようでしたら緩める形で良さそうです」) で、p95 の上限を 0.3 ms から 0.5 ms に緩めた (`37bc37dfd`)。この閾値が見つけたい同期 I/O の退行は数 ms 単位のため。
+  - 3 本目: 新しいキット `relcheck-37bc37dfd-20261214-113129` (manifest `681d11a1b8cde2b90eb89d69398f2b3b6bd9ee4e6257f929326da8fc72c891e0`、利用者了承「流してよい」。統括との会話で出た了承で、サブ PC の会話での直接の了承ではない)。事前確認 READY。本番 run `release-checks-20261214-113437-cb8492a1` は PASS_WITH_WARNINGS (終了コード 0)、`Receive-ReleaseCheckResult.ps1` で照合済み。静止中の 5 ケースは PASS。perf の 2 ケースは 256 フォルダ・Ctrl+Down 5 回・検索が完了、100 ms 超の gap 0 件、pre_grid の p95 は 0.352 / 0.353 ms。警告は drawn <16 ms の比率 0% (p95 32〜33 ms、これまでのサブ PC の記録と同じ傾向)。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-14 20:30 完了。1 回目は SimplySign のログインが切れていて、署名の事前確認で clean の前に止まった): 単体 exe・setup.exe・portable の exe は Authenticode の署名が Valid でタイムスタンプ付き。portable の中の exe・DLL もすべて Valid。PE 依存の閉包 (vcrt-pe) と app icon の検査も通過。ProductVersion 6.2.0。SHA-256: `mimageviewer.exe` `9046e2dcc1cf636f81799f1be517134ab7e885e40b8440a4898f1da303d5cfa4` (654,100,568 bytes)、`mImageViewer_setup.exe` `c3f4ae3e65f908c5cd4bf960b3e5017fbbaab63390d25320b95addc1c27486b9` (286,997,208)、`mImageViewer_portable_v6.2.0.zip` `f59e7f76bc0fce009c1b3fb07d38d198a94e2d0e19a86702ad760d859c274ab5` (340,977,337)。
+- **VirusTotal**: 省略。VST3 host と mIV Sound は変更なし (`git diff v6.1.0..37bc37dfd -- crates/vst3-host vendor` は空、再署名のみ)。
+- **確認**: 利用者のインストーラ版での確認を待っている。
+
 ## v6.1.0 (2026-12-13)
 
 - **対象**: 一覧の表示順で前の本を末尾から開く・操作のスクリプトの本移動 (§1.1040)・スタック表示の全画面送りの順 (§1.1045)・本移動の不整合 (§1.1047)・検索欄のカーソル (§1.1048)・警告の片付け (§1.1049)・閉じたときのページ一覧の一瞬の表示 (§1.1052)・AI 着色の案内と待ちの表示 (§1.1055〜1057)・変換した書庫の保存先 (§1.1014)・別ウィンドウの動画の描き続け (§1.1060)・性能ログの世代交代 (§1.1061)・複数ウィンドウで次の PDF へ移ると窓が閉じる (§1.1062)・キャッシュ削除の文言 (§1.1063) (CHANGELOG の v6.1.0)。
