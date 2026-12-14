@@ -3052,6 +3052,10 @@ impl App {
         use ActionAdmission::{Accepted, Rejected};
         use std::ops::ControlFlow::{Break, Continue};
         let result = |flow, admission| GridOpenSelectedResult { flow, admission };
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_open_selected");
+            return result(Break(None), Rejected);
+        }
         // Shift+Enter などに割り当てた専用コマンドで動画を外部プレイヤーで開く
         // (フルスクリーン中と
         // 同じ挙動をグリッドからも使えるようにする)。
@@ -27062,6 +27066,9 @@ impl App {
         direction: FolderHistoryDirection,
     ) -> Option<crate::ui_main::AddressBarNav> {
         if let Err(reason) = self.history_nav_availability() {
+            if self.document_open_modal_admission_blocked() {
+                self.record_document_open_modal_refusal("history_key_navigation");
+            }
             self.show_feedback_result(reason.into(), crate::feedback::FeedbackKind::Info);
             return None;
         }
@@ -28836,6 +28843,9 @@ impl App {
         direction: FolderHistoryDirection,
     ) -> Option<PathBuf> {
         if let Err(reason) = self.history_nav_availability() {
+            if self.document_open_modal_admission_blocked() {
+                self.record_document_open_modal_refusal("history_navigation_input");
+            }
             self.show_feedback_result(reason.into(), crate::feedback::FeedbackKind::Info);
             return None;
         }
@@ -31742,6 +31752,7 @@ impl App {
     /// メニュー / BS / 場所アクションからドライブ一覧を開き、直前の場所を ← 履歴へ積む。
     pub(crate) fn enter_drive_list_from_navigation(&mut self, origin: Option<PathBuf>) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("drive_list_navigation");
             return;
         }
         self.adopt_synthetic_surface(
@@ -32151,6 +32162,9 @@ impl App {
             return OpenAdmission::Refused(OpenAdmissionRefusal::RemoteControl);
         }
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("classify_open_path");
+            }
             return OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy);
         }
         let candidate_source = match crate::pdf_loader::LeasedEpubPath::try_new(path) {
@@ -32305,6 +32319,9 @@ impl App {
         file_proof: Option<PdfFileOpenProof>,
     ) -> OpenAdmission {
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("classify_open_path");
+            }
             return OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy);
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -33463,6 +33480,17 @@ impl App {
         source_kind: Option<OpenPathKind>,
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenAdmission);
+        let blocked = {
+            let _span = CloseNavSpan::new(CloseNavStage::ModalAdmission);
+            self.document_open_modal_admission_blocked()
+        };
+        if blocked {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("open_folder_or_archive");
+            }
+            span.outcome(CloseNavOutcome::ModalBlocked);
+            return FolderOpenOutcome::Ignored;
+        }
         let path = {
             let _span = CloseNavSpan::new(CloseNavStage::NormalizePath);
             crate::path_key::normalize_input_path(&path)
@@ -33474,15 +33502,6 @@ impl App {
             }
         }
 
-        let blocked = {
-            let _span = CloseNavSpan::new(CloseNavStage::ModalAdmission);
-            self.document_open_modal_admission_blocked()
-        };
-        if blocked {
-            self.record_document_open_modal_refusal("open_folder_or_archive");
-            span.outcome(CloseNavOutcome::ModalBlocked);
-            return FolderOpenOutcome::Ignored;
-        }
         let allowed = {
             let _span = CloseNavSpan::new(CloseNavStage::SnapshotAdmission);
             self.snapshot_scope_allows_open(&path, &owner)
@@ -33703,7 +33722,9 @@ impl App {
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenClassified);
         if self.document_open_modal_admission_blocked() {
-            self.record_document_open_modal_refusal("open_folder_or_archive");
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("open_folder_or_archive");
+            }
             return FolderOpenOutcome::Ignored;
         }
         let classified_kind = if pre_scan.is_some() {
@@ -34117,6 +34138,13 @@ impl App {
         root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
         source_kind: Option<OpenPathKind>,
     ) -> FolderOpenOutcome {
+        if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("load_folder");
+            }
+            return FolderOpenOutcome::Ignored;
+        }
+
         if restore_intent
             .book_append_refresh()
             .is_some_and(|refresh| !self.book_append_refresh_is_current(refresh))
@@ -34135,10 +34163,6 @@ impl App {
             self.capture_main_list_restore_cursor();
         }
 
-        if self.document_open_modal_admission_blocked() {
-            self.record_document_open_modal_refusal("load_folder");
-            return FolderOpenOutcome::Ignored;
-        }
         if !self.snapshot_scope_allows_open(&path, &owner) {
             self.show_snapshot_out_of_scope_open_feedback();
             return FolderOpenOutcome::Ignored;
@@ -34476,7 +34500,9 @@ impl App {
         // A document dialog owns its entire open until its typed retry/cancel continuation.
         // This must precede the cancellations below, including detached and bookmark owners.
         if self.document_open_modal_admission_blocked() {
-            self.record_document_open_modal_refusal("claim_open_owner");
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("claim_open_owner");
+            }
             span.outcome(CloseNavOutcome::ModalBlocked);
             return false;
         }
@@ -39676,6 +39702,10 @@ impl App {
     }
 
     fn enter_rating_view_with_history(&mut self, stars: u8, history: MainHistoryOperation) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("rating_navigation");
+            return;
+        }
         self.capture_main_list_restore_cursor();
         let stars = stars.clamp(1, 5);
         let cause = if matches!(
@@ -40381,6 +40411,13 @@ impl App {
         search_origin: Option<crate::global_search_ui::SearchOpenOrigin>,
         search_admission: SearchNavigationAdmission,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("physical_history_navigation");
+            }
+            return false;
+        }
+
         let path = crate::path_key::normalize_input_path(&path);
         let restore_intent = if matches!(intent, PhysicalHistoryIntent::RequiredFullscreen { .. })
             || dfs_continuation
@@ -40396,9 +40433,6 @@ impl App {
             self.capture_main_list_restore_cursor();
         }
 
-        if self.document_open_modal_admission_blocked() {
-            return false;
-        }
         if !self.main_folder_history_available() {
             return false;
         }
@@ -43512,6 +43546,10 @@ impl App {
         intent: RatingNavigationIntent,
         return_to: Option<Box<top_level_grid_view::TopLevelGridOrigin>>,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("rating_navigation");
+            return;
+        }
         let history = match &intent {
             RatingNavigationIntent::Direct => {
                 MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation)
@@ -46061,6 +46099,10 @@ impl App {
 
         restore_intent: crate::app::StartupListIntent,
     ) -> FolderOpenOutcome {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("load_pdf");
+            return FolderOpenOutcome::Ignored;
+        }
         self.load_pdf_as_folder_owned_with_source_kind(pdf_path, owner, restore_intent, None)
     }
 
@@ -65598,6 +65640,7 @@ impl App {
         mode: FolderNavMode,
     ) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_refresh_book_navigation");
             return;
         }
         if self.is_snapshot_active() {
@@ -65621,6 +65664,11 @@ impl App {
         ctrl_page_up: bool,
     ) {
         if self.document_open_modal_admission_blocked() {
+            for pressed in [ctrl_down, ctrl_up, ctrl_page_down, ctrl_page_up] {
+                if pressed {
+                    self.record_document_open_modal_refusal("grid_book_navigation_keys");
+                }
+            }
             return;
         }
         let in_favsearch = self.favsearch.active;
@@ -65846,7 +65894,8 @@ impl App {
             if matches!(
                 admission,
                 book_composition_permission::BookDfsAdmission::NewRequest
-            ) && self.document_open_modal_admission_blocked()
+            ) && !matches!(mode, FolderNavMode::SlideshowNext)
+                && self.document_open_modal_admission_blocked()
             {
                 self.record_document_open_modal_refusal("start_folder_navigation");
             }
@@ -66797,6 +66846,9 @@ impl App {
             FolderOpenScanPurpose::CurrentViewOrderRefresh { .. }
         ) && self.document_open_modal_admission_blocked()
         {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("folder_open_scan");
+            }
             return FolderOpenScanAdmission::Refused;
         }
         // A pane click is an independent main-context open even before its worker scan finishes.
@@ -73686,6 +73738,7 @@ impl App {
             return false;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("activate_parked_media_window");
             return false;
         }
         let Some(pos) = self
@@ -73969,6 +74022,7 @@ impl App {
         preserve_fullfeature_linked_still: bool,
     ) -> bool {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("park_detached_handoff");
             return false;
         }
         let source_at_rest =
@@ -75044,6 +75098,7 @@ impl App {
             return ActionRouteResult::new(false, ActionAdmission::Rejected);
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_detached_open");
             return ActionRouteResult::new(true, ActionAdmission::Rejected);
         }
         // Resolve the accepted row's meaning before an asynchronous classifier
@@ -75148,6 +75203,10 @@ impl App {
         plan: DetachedGridItemOpenPlan,
         classified_kind: Option<OpenPathKind>,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("detached_grid_open_plan");
+            return false;
+        }
         self.execute_detached_grid_item_open_plan_with_admission(ctx, plan, classified_kind)
             .handled
     }
@@ -75614,6 +75673,7 @@ impl App {
             return false;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("activate_detached_window");
             return false;
         }
         if self.detached_window_state_is_parked_live(id) {
@@ -90524,8 +90584,8 @@ impl App {
     }
 
     /// End only the native presentation of an accepted archive-open request.
-    /// Smart/Collection already own its continuation; an explicit viewer close
-    /// still goes through close_fullscreen_content and cancels those owners.
+    /// Smart/Collection already own its continuation. An explicit presentation
+    /// close retires reopen authority at the true-close boundary, before teardown.
     #[cfg(windows)]
     fn close_native_presentation_for_archive_dialog(&mut self) {
         self.retire_book_presentation_permission();
@@ -90552,7 +90612,8 @@ impl App {
         // A staged Ctrl traversal still leaves the old fullscreen visible. If that fullscreen
         // is explicitly closed before adoption, it no longer authorizes a deferred reopen.
         self.retire_staged_smart_fullscreen_nav_for_close();
-        self.cancel_collection_navigation_intent();
+        // Navigation ownership ends at admission, explicit cancellation, or the
+        // true-close boundary. Pixel teardown must not cancel an accepted open.
         #[cfg(windows)]
         if self.video_presentation_transition.is_transitioning() {
             self.video_presentation_transition
@@ -101928,6 +101989,7 @@ impl App {
 
     pub(crate) fn toggle_detached_viewer_mode(&mut self) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("toggle_detached_viewer");
             return;
         }
         #[cfg(windows)]
@@ -108113,6 +108175,7 @@ impl App {
         landing: ManualMediaNavigationLanding,
     ) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("manual_media_navigation");
             return;
         }
         if self.start_collection_manual_navigation(ctx, fs_idx, delta, landing, wrap) {

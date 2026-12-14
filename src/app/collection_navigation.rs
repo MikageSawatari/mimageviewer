@@ -256,6 +256,13 @@ enum PreparedCollectionPresentation {
     Retired,
 }
 
+/// A viewer can end its presentation while its accepted target still owns list adoption.
+#[derive(Clone, Copy)]
+pub(in crate::app) enum CollectionNavigationEnd {
+    CancelRequest,
+    PresentationClosed,
+}
+
 impl PreparedCollectionPhysicalNavigation {
     pub(crate) fn context(&self) -> super::ViewerContextId {
         self.request.origin.context_id
@@ -298,11 +305,12 @@ impl PreparedCollectionPhysicalNavigation {
     pub(crate) fn is_current(&self, app: &App) -> bool {
         // Transfer accepted an exact target, so its continuation no longer
         // depends on the old player's fullscreen_idx/slideshow presentation.
-        // Explicit close/supersession still invalidates the origin sequence.
+        // Request cancellation/supersession still invalidates the origin sequence.
         app.collection_navigation_prepared_target_is_current(
             &self.request,
             &self.root,
             &self.target,
+            &self.presentation,
         ) && match observe_revision(&self.watch, self.request.origin.collection_id) {
             RevisionObservation::Unchanged => true,
             RevisionObservation::Revision(revision) => revision <= self.root.collection_revision,
@@ -1890,6 +1898,43 @@ impl App {
     }
 
     pub(crate) fn cancel_collection_navigation_intent(&mut self) {
+        self.finish_collection_navigation_intent(CollectionNavigationEnd::CancelRequest);
+    }
+
+    pub(in crate::app) fn finish_collection_navigation_intent(
+        &mut self,
+        end: CollectionNavigationEnd,
+    ) {
+        let context = self.collection_grid_context_id();
+        if let CollectionNavigationEnd::PresentationClosed = end {
+            // The physical request and its native sequence are the accepted adoption proof.
+            // Closing pixels must not invalidate that proof or disconnect its worker.
+            let physical = match self.top_level_grid_view.history_navigation_transition_mut() {
+                Some(super::HistoryNavigationTransition::Physical(request)) => {
+                    match &mut request.intent {
+                        super::PhysicalHistoryIntent::CollectionNavigation { owner }
+                            if owner.context() == context
+                                && owner.target.resolved_kind
+                                    == CollectionResolvedKind::ConvertibleArchive =>
+                        {
+                            owner.retire_fullscreen_reopen();
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            let transferred = self.archive_convert.as_ref().is_some_and(|state| {
+                matches!(&state.completion,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::CollectionNavigation(owner)
+                        if owner.context() == context)
+            });
+            self.retire_archive_convert_viewer_reopen_for_context(context);
+            if physical || transferred {
+                return;
+            }
+        }
         self.cancel_transferred_collection_archive_navigation("collection_navigation_cancelled");
         // A transferred request has no Collection pending left. End that unique physical
         // owner before advancing the native sequence or admitting a replacement lock.
@@ -2418,6 +2463,9 @@ impl App {
         page_landing: Option<crate::ui_fullscreen::FsPageLanding>,
     ) -> bool {
         if self.document_open_modal_admission_blocked() {
+            if delta != 0 {
+                self.record_document_open_modal_refusal("collection_manual_navigation");
+            }
             return false;
         }
         if delta == 0 {
@@ -2608,6 +2656,7 @@ impl App {
         sibling: bool,
     ) -> bool {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("list_origin_grid_navigation");
             return true;
         }
         if sibling
@@ -2691,6 +2740,9 @@ impl App {
         admission: &BookDfsAdmission,
     ) -> bool {
         if !admission.allows(self) {
+            if matches!(admission, BookDfsAdmission::NewRequest) {
+                self.record_document_open_modal_refusal("list_origin_fullscreen_navigation");
+            }
             return true;
         }
         if (!sibling || self.collection_sibling_navigation_origin_available())
@@ -2735,6 +2787,7 @@ impl App {
         sibling: bool,
     ) -> bool {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("accumulate_list_origin_fullscreen_navigation");
             return true;
         }
         if (!sibling || self.collection_sibling_navigation_origin_available())
@@ -2767,6 +2820,7 @@ impl App {
         forward: bool,
     ) -> bool {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("collection_outer_grid_navigation");
             return false;
         }
         if self
@@ -2831,6 +2885,9 @@ impl App {
         admission: &BookDfsAdmission,
     ) -> bool {
         if !admission.allows(self) {
+            if !resume_slideshow && matches!(admission, BookDfsAdmission::NewRequest) {
+                self.record_document_open_modal_refusal("collection_outer_fullscreen_navigation");
+            }
             return false;
         }
         if self
@@ -4231,10 +4288,13 @@ impl App {
         request: &CollectionNavigationRequest,
         prepared: &CollectionPreparedSnapshot,
         target: &CollectionPreparedNavigationTarget,
+        presentation: &PreparedCollectionPresentation,
     ) -> bool {
-        // Only MAIN's native archive dialog retires its presentation before
-        // adoption. Other context owners keep their existing action contract.
-        if request.origin.context_id != self.viewer_context_main() {
+        // Continuing independent requests still validate their displayed action. Once the
+        // accepted owner retires presentation, source authority remains in this typed owner.
+        if request.origin.context_id != self.viewer_context_main()
+            && !matches!(presentation, PreparedCollectionPresentation::Retired)
+        {
             return self.collection_navigation_exact_target_is_current(request, prepared, target);
         }
         let origin_current = !self
@@ -4242,11 +4302,12 @@ impl App {
             .collection_session()
             .is_some_and(|session| matches!(session.load, CollectionGridLoadState::Deleted { .. }))
             && self.collection_navigation_origin_is_current(request);
-        let action_current = match request.action {
-            CollectionNavigationAction::OuterFullscreen { .. }
-            | CollectionNavigationAction::Slideshow { .. } => true,
-            _ => self.collection_navigation_action_is_current(request),
-        };
+        let action_current = matches!(presentation, PreparedCollectionPresentation::Retired)
+            || match request.action {
+                CollectionNavigationAction::OuterFullscreen { .. }
+                | CollectionNavigationAction::Slideshow { .. } => true,
+                _ => self.collection_navigation_action_is_current(request),
+            };
         origin_current
             && action_current
             && self.collection_navigation_target_membership_is_current(request, prepared, target)
@@ -8231,6 +8292,210 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn section1078_main_collection_staged_archive_true_close_keeps_list_adoption() {
+        use crate::ui_dialogs::archive_convert::{
+            ArchiveConvertCompletionPolicy, ArchiveConvertMsg,
+        };
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+                let temp = tempfile::tempdir().unwrap();
+                let page = temp.path().join("source.png");
+                image::RgbImage::new(2, 3).save(&page).unwrap();
+                let archive = temp.path().join("target.7z");
+                std::fs::write(&archive, b"controlled scan").unwrap();
+                let backing = temp.path().join("prepared.zip");
+                write_single_page_zip(&backing, "page.png");
+                let (mut env, client) = start_ready_app(&temp.path().join("collection.db"));
+                let app = &mut env.app;
+                app.indexer_init.mark_unavailable_if_not_ready();
+                app.settings.sidecar_backup_enabled = false;
+                app.settings.tag_sidecar_backup_enabled = false;
+                app.settings.auto_fullscreen_zip_pdf = false;
+                app.settings.page_turn_animation_enabled = false;
+                app.settings
+                    .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
+                let created = recv(client.create_collection("close staged".into()).unwrap());
+                let added =
+                    recv(
+                        client
+                            .add_batch(
+                                created.collection_id(),
+                                created.revision(),
+                                vec![
+                    crate::collection_store::CollectionRegistration::from_trusted_path(
+                        &page, CollectionResolvedKind::Image,
+                    ).unwrap(),
+                    crate::collection_store::CollectionRegistration::from_trusted_path(
+                        &archive, CollectionResolvedKind::ConvertibleArchive,
+                    ).unwrap(),
+                ],
+                            )
+                            .unwrap(),
+                    );
+                let ctx = egui::Context::default();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !app.collection_catalog_contains(added.snapshot.collection_id()) {
+                    assert!(Instant::now() < deadline);
+                    app.poll_collection_ui(&ctx);
+                    std::thread::yield_now();
+                }
+                let root = prepare_snapshot(&added.snapshot);
+                app.top_level_grid_view.begin(
+                    TopLevelGridSurface::Collection(CollectionGridIdentity {
+                        collection_id: root.collection_id,
+                    }),
+                    None,
+                );
+                app.apply_collection_grid_prepared(Arc::clone(&root), None);
+                app.finish_page_identity_preparation_for_test();
+                app.fullscreen_idx = Some(0);
+                app.selected = Some(0);
+                crate::app::source_texture_test_support::seed(app, &ctx, 0);
+                app.capture_fs_nav_holdover(0);
+                app.fs_nav_locked_gen = Some(app.items_generation);
+                let sibling = app.build_window_context_for_test(10793, |owner| {
+                    owner.items = vec![GridItem::Image(page.clone())];
+                    owner.selected = Some(0);
+                    owner.fs_nav_locked_gen = Some(owner.items_generation);
+                });
+                let foreign_state = |owner: &mut App| {
+                    (
+                        owner.items.clone(),
+                        owner.items_generation,
+                        owner.selected,
+                        owner.fullscreen_idx,
+                        owner.fs_nav_locked_gen,
+                    )
+                };
+                let sibling_before = app.with_window_context_for_test(sibling, foreign_state);
+                let mut request = manual_navigation_request(app, 0);
+                request.action = CollectionNavigationAction::OuterFullscreen {
+                    fs_idx: 0,
+                    forward: true,
+                    resume_slideshow: true,
+                    native_toast: false,
+                    queued_steps: 2,
+                };
+                request.navigation = Some(app.capture_main_list_navigation(
+                    crate::app::MainHistoryOperation::Restore { route: None },
+                    crate::app::MainListSourceProof::Row,
+                ));
+                let source_proof = request.clone();
+                let source_generation = app.items_generation;
+                app.commit_collection_navigation(
+                    &ctx,
+                    request,
+                    client.subscribe().unwrap(),
+                    Arc::clone(&root),
+                    CollectionNavigationPreflightReady {
+                        target: prepared_target(
+                            &root.entries[1],
+                            CollectionResolvedKind::ConvertibleArchive,
+                        ),
+                        owner: crate::pdf_loader::LeasedEpubPath::try_new(archive.clone()).unwrap(),
+                        payload: CollectionNavigationPreflightPayload::ConvertibleArchive(
+                            crate::archive_converter::ArchiveImageSummary {
+                                image_count: 1,
+                                total_uncompressed_bytes: 1,
+                                nested_archive_count: 0,
+                            },
+                        ),
+                        rejected: Vec::new(),
+                    },
+                );
+                let state = app.archive_convert.as_mut().unwrap();
+                let ArchiveConvertCompletionPolicy::StagedHistory(context, id) = state.completion
+                else {
+                    panic!("main Collection retains staged history owner");
+                };
+                state.cancel.store(true, Ordering::Relaxed);
+                let cancel = Arc::new(AtomicBool::new(false));
+                state.cancel = Arc::clone(&cancel);
+                let (tx, rx) = std::sync::mpsc::channel();
+                state.rx = rx;
+                state.phase = crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting {
+                    progress: Arc::new(
+                        crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
+                    ),
+                };
+                app.close_fullscreen();
+                assert!(app.fullscreen_idx.is_none(), "actual content teardown");
+                assert!(!cancel.load(Ordering::Relaxed));
+                let Some(crate::app::HistoryNavigationTransition::Physical(physical)) =
+                    app.top_level_grid_view.history_navigation_transition()
+                else {
+                    panic!("physical adoption survives viewer close");
+                };
+                assert_eq!(physical.request_id, id);
+                assert_eq!(physical.source_context, context);
+                let crate::app::PhysicalHistoryIntent::CollectionNavigation { owner } =
+                    &physical.intent
+                else {
+                    panic!("same typed Collection adoption owner");
+                };
+                // Navigation and the target lease moved at transfer; the original source
+                // stamp and action must remain exact through the presentation close.
+                assert_eq!(owner.request.origin, source_proof.origin);
+                assert_eq!(owner.request.action, source_proof.action);
+                assert_eq!(
+                    owner.request.root_thumbnail_sources,
+                    source_proof.root_thumbnail_sources
+                );
+                assert_eq!(owner.request.lease, source_proof.lease);
+                assert!(owner.request.navigation.is_none());
+                assert!(Arc::ptr_eq(&owner.root, &root));
+                assert!(owner.is_current(app));
+                assert!(app.physical_history_source_is_current(physical));
+                assert!(!owner.reopens_fullscreen());
+                assert!(!owner.resume_slideshow());
+                assert!(owner.continuation().is_none());
+                assert_eq!(app.items_generation, source_generation);
+                assert!(!app.fs_nav_is_locked());
+                tx.send(ArchiveConvertMsg::ConvertDone(Ok((
+                    crate::archive_converter::ArchiveImageSummary {
+                        image_count: 1,
+                        total_uncompressed_bytes: 1,
+                        nested_archive_count: 0,
+                    },
+                    backing,
+                    1,
+                ))))
+                .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while app.archive_convert.is_some()
+                    || app
+                        .top_level_grid_view
+                        .history_navigation_transition()
+                        .is_some()
+                {
+                    assert!(Instant::now() < deadline, "accepted archive list adoption");
+                    app.service_archive_convert(&ctx);
+                    app.poll_history_navigation_transition_for_test(&ctx);
+                    std::thread::yield_now();
+                }
+                app.finish_page_identity_preparation_for_test();
+                assert_eq!(app.effective_folder().as_ref(), Some(&archive));
+                assert!(app.fullscreen_idx.is_none());
+                assert!(!app.slideshow_playing);
+                assert!(!app.top_level_grid_view.collection_navigation_pending());
+                assert!(app.fs_nav_after_pdf_enumerate.is_none());
+                assert!(!app.pending_auto_fs_open);
+                assert!(!app.fs_nav_deferred_reopen_wait_active());
+                assert_eq!(
+                    app.with_window_context_for_test(sibling, foreign_state),
+                    sibling_before
+                );
+                app.shutdown_collection_runtime_for_exit();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn section1078_collection_archive_response_wait_retires_only_automatic_presentation() {
         use crate::ui_dialogs::archive_convert::{
             ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase,
@@ -8246,6 +8511,7 @@ mod tests {
                     "opening_error",
                     "convert",
                     "viewer_close",
+                    "viewer_close_slideshow",
                 ] {
                     let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
                     let temp = tempfile::tempdir().unwrap();
@@ -8263,7 +8529,10 @@ mod tests {
                     app.settings.auto_fullscreen_zip_pdf = false;
                     app.settings.page_turn_animation_enabled = false;
                     app.settings.set_archive_file_handling(
-                        if matches!(response, "convert" | "opening_error" | "viewer_close") {
+                        if matches!(
+                            response,
+                            "convert" | "opening_error" | "viewer_close" | "viewer_close_slideshow"
+                        ) {
                             crate::settings::ArchiveFileHandling::Convert
                         } else {
                             crate::settings::ArchiveFileHandling::Ask
@@ -8346,6 +8615,14 @@ mod tests {
                                 native_toast: true,
                                 queued_steps: 2,
                             };
+                            if response == "viewer_close_slideshow" {
+                                owner.slideshow_playing = true;
+                                request.action = CollectionNavigationAction::Slideshow {
+                                    fs_idx: 0,
+                                    end_action: owner.settings.slideshow_end_action,
+                                    outer: true,
+                                };
+                            }
                             owner.commit_collection_navigation(
                                 &ctx,
                                 request,
@@ -8379,7 +8656,9 @@ mod tests {
                             };
                             assert!(prepared.reopens_fullscreen());
                             assert!(prepared.resume_slideshow());
-                            assert_eq!(prepared.continuation().unwrap().steps, 2);
+                            if response != "viewer_close_slideshow" {
+                                assert_eq!(prepared.continuation().unwrap().steps, 2);
+                            }
                             (
                                 tx,
                                 prepared.request.clone(),
@@ -8392,19 +8671,23 @@ mod tests {
                         "error" => Err(crate::archive_converter::ConvertError::Archive(
                             "controlled failure".into(),
                         )),
-                        "confirm" | "convert" | "opening_error" | "viewer_close" => {
-                            Ok(ArchiveScanOutcome::NeedsConversion {
-                                source: archive.clone(),
-                                summary,
-                            })
-                        }
+                        "confirm"
+                        | "convert"
+                        | "opening_error"
+                        | "viewer_close"
+                        | "viewer_close_slideshow" => Ok(ArchiveScanOutcome::NeedsConversion {
+                            source: archive.clone(),
+                            summary,
+                        }),
                         _ => unreachable!(),
                     };
                     tx.send(ArchiveConvertMsg::ScanDone(outcome)).unwrap();
                     app.service_archive_convert(&ctx);
-                    if response == "viewer_close" {
+                    let viewer_closed = response.starts_with("viewer_close");
+                    if viewer_closed {
                         app.with_window_context_for_test(context, |owner| {
-                            owner.finish_fullscreen_navigation_for_true_close();
+                            owner.close_fullscreen();
+                            assert!(owner.fullscreen_idx.is_none(), "actual content teardown");
                             assert!(
                                 !owner
                                     .archive_convert
@@ -8455,8 +8738,8 @@ mod tests {
                         assert_eq!(prepared.resume_slideshow(), continuing);
                         assert_eq!(prepared.continuation().is_some(), continuing);
                         assert_eq!(owner.fs_nav_is_locked(), continuing);
-                        assert_eq!(owner.fullscreen_idx, Some(0));
-                        if continuing || response == "viewer_close" {
+                        assert_eq!(owner.fullscreen_idx, (!viewer_closed).then_some(0));
+                        if continuing || viewer_closed {
                             assert!(matches!(
                                 state.phase,
                                 ArchiveConvertPhase::Converting { .. }
@@ -8505,7 +8788,7 @@ mod tests {
                                 .unwrap();
                                 owner.service_archive_convert(&ctx);
                             }
-                            if !matches!(response, "convert" | "viewer_close") {
+                            if response != "convert" && !viewer_closed {
                                 owner.confirm_archive_convert_for_test();
                             }
                             let state = owner.archive_convert.as_mut().unwrap();

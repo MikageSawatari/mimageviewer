@@ -8960,6 +8960,7 @@ impl App {
         source: &'static str,
     ) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_tree_folder_navigation");
             return;
         }
         self.bump_input_seq(
@@ -8997,6 +8998,7 @@ impl App {
         source: &'static str,
     ) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("sibling_folder_navigation");
             return;
         }
         if let Some(fs_idx) = self.fullscreen_idx {
@@ -10803,6 +10805,7 @@ impl App {
 
     fn handle_gamepad_grid_folder_nav(&mut self, ctx: &egui::Context, forward: bool) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("gamepad_grid_folder_navigation");
             return;
         }
         if self.block_gamepad_grid_folder_nav_for_detached_foreground(

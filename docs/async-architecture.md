@@ -3420,6 +3420,8 @@ root delivery が欠ける Prepared owner は、独立・main staged・outer の
 成功・取消・失敗画面の close・所有窓の close・Remote の終端は state を take してから completion に配送する。
 通常の viewer presentation だけを閉じる場合は、同じ context の復帰予約（移管済み Collection の slideshow・累積送りも含む）だけを退役し、
 worker と一覧採用の権限を保つ。実際の owner context / window の破棄では state 全体を取消す。
+Collection は typed terminal で presentation 終了と要求取消を選び、content teardown 自体は要求を取り消さない。
+close 用の slideshow 停止は timer / playback だけを終え、移管済み archive owner の一覧採用を保持する。
 staged owner の stale 判定は completion の context と投影 context の一致を先に確認し、兄弟の履歴では判定しない。
 新規 open / bookmark / gamepad / DFS の拒否は受付境界から logger と perf の `nav/document_open_modal_refused` に
 入口・理由・操作側 context を記録する。modal の read-only 照会や timer の各 pass では出さず、拒否された要求の待機状態は作らない。

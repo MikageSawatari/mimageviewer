@@ -1464,6 +1464,25 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1078 段1 修正7・表示終了と要求取消の分離（実装・backend lifetime は設計確認待ち）
+
+- 基準 `c46561162`。設計担当の指摘 P1 / P2 と共有 runner の lib 2失敗を照合した。
+  原因・テスト・入口の全表・filter は正本 `archive-auto-cache-1078-plan.md` §9.11。
+- Collection の終端を `CollectionNavigationEnd::{PresentationClosed, CancelRequest}` で選ぶ。
+  presentation close は accepted archive の Physical / native owner と source・sequence・revision・exact target を保持し、
+  復帰・累積・slideshow の権限だけを退役する。非書庫・未移管の pending は従来の取消へ進める。
+  content teardown は要求を取り消さず、true close の受付と要求取消を区別する。手動停止・Remote の取消は維持する。
+  独立 Collection の Retired owner は fullscreen index の代わりに型が持つ受理済み target を使い、source の厳密な照合は残す。
+- 構造的修正の根拠は request lifetime の判断を typed terminal に集め、pixel teardown から要求の操作を除くこと。
+  App の detached bool / Option、geometry / HWND / placement、viewport 再生成、時間窓・retry は追加しない（憲法 §2-1〜5）。
+  main / 独立 Collection / slideshow 起点の実 close → worker 結果 → 一覧採用の回帰を追加・拡張した（未実行）。
+- 新規入力の拒否診断は実入力境界だけに追加。per-frame / timer / pure query で反復記録しない。
+  direct load の門を cursor / Undo の変更より前へ移し、拒否前の DataDir mutex 取得という本番不備を修正する。
+- 残る既存 startup notices の最初の取消は、backend_detached の fixture が actual owner context を退役するためだった。
+  「表示だけの close」という指示の前提と実コードが異なるため設計担当へ照会中。このテストの期待と actual context の取消は変更していない。
+  presentation close の修正と context lifetime の仕様判断を混同しない。
+  会話内の補助エージェントによる実装・照合は独立レビューではない。cargo・製品起動・commit・branch 切替・外部取得は未実施。
+
 ### 2026-12-15: §1.1078 段1 修正6・統括判断による可視拒否と context 退役の回帰分離（実装・未検証）
 
 - 設計担当から統括の判断（2026-12-15）を受領。可視の変換中の新しい開く・移動は兄弟窓も含め拒否し、

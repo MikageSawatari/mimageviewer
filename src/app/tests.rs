@@ -78794,7 +78794,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let rejecting_context = app.projected_viewer_context_id().serial();
         let capture = crate::perf::close_nav::TestCapture::begin(None);
 
+        let append_revision = app.book_append_undo_revision;
         app.load_folder_and_finish_for_test(destination);
+        assert_eq!(app.book_append_undo_revision, append_revision);
 
         assert!(
             capture
@@ -78809,7 +78811,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             !capture
                 .events()
                 .iter()
-                .any(|event| matches!(event, crate::perf::close_nav::TestEvent::Acquired(_)))
+                .any(|event| matches!(event, crate::perf::close_nav::TestEvent::Acquired(_))),
+            "refusal must precede synchronous acquisition: {:?}",
+            capture.events()
         );
         crate::app::tests::assert_archive_modal_rejection_has_no_navigation_effects(&app);
         assert_convertible_archive_main_grid_unchanged(

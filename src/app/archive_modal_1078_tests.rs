@@ -8,6 +8,735 @@ use crate::ui_dialogs::archive_convert::{
     ArchiveConvertMsg, ArchiveConvertProgressShared, ArchiveScanOutcome,
 };
 
+pub(super) fn visible_archive_for_refusal_diagnostics(app: &mut App) -> Arc<AtomicBool> {
+    let cancel = hidden_rar_scan(app);
+    app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
+        progress: Arc::new(ArchiveConvertProgressShared::new()),
+    };
+    assert!(app.document_open_modal_admission_blocked());
+    cancel
+}
+
+type RefusedInputCase = (&'static str, bool, fn(&mut App, &egui::Context));
+
+/// Exercise the dispatchers, including wrappers that could otherwise duplicate
+/// the downstream record. Every row represents one already resolved input.
+#[test]
+fn section1078_modal_refusal_input_boundaries_record_exactly_once() {
+    use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+    let cases: &[RefusedInputCase] = &[
+        ("grid_book_navigation_keys", false, |app, ctx| {
+            app.handle_grid_book_navigation_keys(ctx, true, false, false, false);
+        }),
+        ("grid_book_navigation_keys", false, |app, ctx| {
+            app.handle_grid_book_navigation_keys(ctx, false, true, false, false);
+        }),
+        ("grid_book_navigation_keys", false, |app, ctx| {
+            app.handle_grid_book_navigation_keys(ctx, false, false, true, false);
+        }),
+        ("grid_book_navigation_keys", false, |app, ctx| {
+            app.handle_grid_book_navigation_keys(ctx, false, false, false, true);
+        }),
+        ("grid_refresh_book_navigation", false, |app, ctx| {
+            app.execute_grid_refresh_book_navigation(ctx, true, FolderNavMode::Grid);
+        }),
+        ("toggle_detached_viewer", false, |app, _| {
+            app.toggle_detached_viewer_mode();
+        }),
+        ("fullscreen_ctrl_navigation", true, |app, ctx| {
+            app.handle_fullscreen_ctrl_nav_context(ctx, 0, true, false);
+        }),
+        ("fullscreen_ctrl_navigation", true, |app, ctx| {
+            app.handle_fullscreen_ctrl_nav_context(ctx, 0, false, false);
+        }),
+        ("fullscreen_list_order_navigation", true, |app, ctx| {
+            app.handle_fullscreen_list_order_nav_context(ctx, 0, true, false);
+        }),
+        ("fullscreen_list_order_navigation", true, |app, ctx| {
+            app.handle_fullscreen_list_order_nav_context(ctx, 0, false, false);
+        }),
+        ("fullscreen_list_order_navigation", true, |app, ctx| {
+            app.handle_fullscreen_list_order_nav_context_with_position(
+                ctx,
+                0,
+                false,
+                false,
+                None,
+                BookOpenPosition::Last,
+            );
+        }),
+        ("fullscreen_sibling_navigation", true, |app, ctx| {
+            app.handle_fullscreen_sibling_nav_context(ctx, 0, true, false);
+        }),
+        ("fullscreen_sibling_navigation", true, |app, ctx| {
+            app.handle_fullscreen_sibling_nav_context(ctx, 0, false, false);
+        }),
+        ("fullscreen_sibling_navigation", true, |app, ctx| {
+            app.handle_fullscreen_sibling_nav_context_with_position(
+                ctx,
+                0,
+                false,
+                false,
+                BookOpenPosition::Last,
+            );
+        }),
+        ("grid_tree_folder_navigation", false, |app, ctx| {
+            app.apply_ring_action(
+                ctx,
+                RingShortcutContext::Grid,
+                RingActionId::TreeFolderNext,
+                "test",
+            );
+        }),
+        ("grid_tree_folder_navigation", false, |app, ctx| {
+            app.apply_ring_action(
+                ctx,
+                RingShortcutContext::Grid,
+                RingActionId::TreeFolderPrev,
+                "test",
+            );
+        }),
+        ("sibling_folder_navigation", false, |app, ctx| {
+            app.apply_ring_action(
+                ctx,
+                RingShortcutContext::Grid,
+                RingActionId::SiblingFolderNext,
+                "test",
+            );
+        }),
+        ("sibling_folder_navigation", false, |app, ctx| {
+            app.apply_ring_action(
+                ctx,
+                RingShortcutContext::Grid,
+                RingActionId::SiblingFolderPrev,
+                "test",
+            );
+        }),
+        ("sibling_folder_navigation", true, |app, ctx| {
+            app.apply_ring_action(
+                ctx,
+                RingShortcutContext::ImageFullscreen,
+                RingActionId::SiblingFolderNext,
+                "test",
+            );
+        }),
+        ("fullscreen_ctrl_navigation", true, |app, ctx| {
+            app.apply_ring_action(
+                ctx,
+                RingShortcutContext::ImageFullscreen,
+                RingActionId::TreeFolderNext,
+                "test",
+            );
+        }),
+        ("gamepad_grid_folder_navigation", false, |app, ctx| {
+            app.handle_gamepad_folder_nav_for_test(ctx, true);
+        }),
+        ("gamepad_grid_folder_navigation", false, |app, ctx| {
+            app.handle_gamepad_folder_nav_for_test(ctx, false);
+        }),
+        ("gamepad_grid_accept", false, |app, ctx| {
+            assert!(app.handle_gamepad_grid_accept(ctx).is_none());
+        }),
+        ("bookmark_row", false, |app, ctx| {
+            let path = PathBuf::from("C:/refused.mp4");
+            let row = crate::bookmark_browser::BookmarkBrowserRow {
+                source: crate::bookmark_browser::BookmarkRowSource::Media {
+                    id: 1078,
+                    path: path.clone(),
+                    pts_secs: 0.0,
+                    title: None,
+                    is_audio: false,
+                },
+                item: GridItem::Video(path),
+                relative_page_provenance: None,
+                image_meta: None,
+                marker_thumbnail: None,
+                created_at_ms: 1,
+                missing: false,
+            };
+            app.open_bookmark_browser_row(ctx, &row);
+        }),
+        ("manual_media_navigation", true, |app, ctx| {
+            app.start_manual_media_navigation(
+                ctx,
+                &[0],
+                0,
+                1,
+                false,
+                "test",
+                ManualMediaNavigationLanding::Fullscreen,
+            );
+        }),
+        ("open_folder_or_archive", false, |app, _| {
+            app.load_folder_or_convert_archive_with_auto_fullscreen(
+                PathBuf::from("C:/refused.zip"),
+                false,
+            );
+        }),
+        ("open_folder_or_archive", false, |app, _| {
+            app.load_folder_or_convert_archive_with_auto_fullscreen_classified(
+                PathBuf::from("C:/refused.zip"),
+                false,
+                OpenRequestOwner::Navigation,
+                None,
+                None,
+                StartupListIntent::ExplicitList,
+            );
+        }),
+        ("load_folder", false, |app, _| {
+            app.load_folder_with_scan(PathBuf::from("C:/refused"), None);
+        }),
+        ("claim_open_owner", false, |app, _| {
+            assert!(!app.claim_open_request_owner(
+                &PathBuf::from("C:/refused"),
+                &OpenRequestOwner::Navigation
+            ));
+        }),
+        ("start_folder_navigation", false, |app, _| {
+            app.start_folder_nav(PathBuf::from("C:/refused"), true, FolderNavMode::Grid);
+        }),
+        ("drive_list_navigation", false, |app, _| {
+            app.enter_drive_list_from_navigation(None);
+        }),
+        ("history_key_navigation", false, |app, _| {
+            assert!(
+                app.history_key_navigation(FolderHistoryDirection::Back)
+                    .is_none()
+            );
+        }),
+        ("history_navigation_input", false, |app, _| {
+            app.dispatch_folder_history_input_for_test(FolderHistoryDirection::Forward);
+        }),
+        ("classify_open_path", false, |app, _| {
+            app.start_open_path_classification(
+                PathBuf::from("C:/refused.rar"),
+                ClassifiedOpenContinuation::Direct {
+                    auto_fullscreen: false,
+                    owner: OpenRequestOwner::Navigation,
+                    restore_intent: StartupListIntent::ExplicitList,
+                },
+            );
+        }),
+        ("classify_open_path", false, |app, _| {
+            let source =
+                crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::from("C:/refused.rar"))
+                    .unwrap();
+            app.start_open_path_classification_owned(
+                source,
+                ClassifiedOpenContinuation::Direct {
+                    auto_fullscreen: false,
+                    owner: OpenRequestOwner::Navigation,
+                    restore_intent: StartupListIntent::ExplicitList,
+                },
+            );
+        }),
+        ("physical_history_navigation", false, |app, _| {
+            app.start_physical_history_transition(
+                PhysicalHistoryIntent::Navigation {
+                    replay: None,
+                    auto_fullscreen: false,
+                },
+                PathBuf::from("C:/refused"),
+                StartupListIntent::ExplicitList,
+            );
+        }),
+        ("grid_open_selected", false, |app, ctx| {
+            app.execute_grid_open_selected(ctx, false);
+        }),
+        ("zipdir_open", false, |app, ctx| {
+            assert_eq!(
+                app.activate_main_zipdir_with_admission(0, ctx, ZipDirOpenRequest::Activation),
+                (ZipDirActivationOutcome::Refused, ActionAdmission::Rejected)
+            );
+        }),
+        ("zipdir_open", false, |app, ctx| {
+            assert_eq!(
+                app.activate_main_zipdir_with_admission(0, ctx, ZipDirOpenRequest::ExplicitList),
+                (ZipDirActivationOutcome::Refused, ActionAdmission::Rejected)
+            );
+        }),
+        ("rating_navigation", false, |app, _| {
+            app.start_rating_navigation(1, RatingNavigationIntent::Direct, None);
+        }),
+        ("rating_navigation", false, |app, _| {
+            app.enter_rating_view(1);
+        }),
+        ("load_pdf", false, |app, _| {
+            app.load_pdf_as_folder_owned(
+                PathBuf::from("C:/refused.pdf"),
+                OpenRequestOwner::Navigation,
+                StartupListIntent::ExplicitList,
+            );
+        }),
+        ("folder_open_scan", false, |app, _| {
+            app.start_folder_open_scan(
+                PathBuf::from("C:/refused"),
+                FolderOpenScanPurpose::PaneNavigation,
+            );
+        }),
+        ("collection_grid_navigation", false, |app, _| {
+            app.open_collection_grid_from_navigation(crate::collection_store::CollectionId::new());
+        }),
+        ("collection_grid_manager", false, |app, _| {
+            app.global_search.active = true;
+            app.open_collection_grid_from_manager(crate::collection_store::CollectionId::new());
+        }),
+        ("grid_physical_parent", false, |app, _| {
+            app.current_folder = Some(PathBuf::from("C:/shown"));
+            app.handle_grid_physical_parent_action();
+        }),
+        ("tag_grid_book_navigation", false, |app, ctx| {
+            app.route_tag_view_grid_book_navigation(ctx, true);
+        }),
+        ("location_jump", false, |app, _| {
+            app.dispatch_location_jump(crate::ui_main::LocationJumpTarget::Physical(
+                PathBuf::from("C:/refused"),
+            ));
+        }),
+        ("smart_folder_navigation", false, |app, _| {
+            app.open_smart_folder_staged(uuid::Uuid::from_u128(1078), false);
+        }),
+        ("smart_folder_restore_navigation", false, |app, _| {
+            app.restore_smart_folder_for_synthetic_path_with_cause(
+                &smart_folder::smart_folder_synthetic_path(uuid::Uuid::from_u128(1078)),
+                AutoAspectResetCause::Navigation,
+            );
+        }),
+        ("startup_open_request", false, |app, ctx| {
+            app.start_startup_open_path_resolve(
+                PathBuf::from("C:/refused"),
+                StartupOpenPathSource::Agent,
+                ctx,
+            );
+        }),
+        ("startup_open_request", false, |app, ctx| {
+            app.start_startup_open_path_resolve(
+                PathBuf::from("C:/refused"),
+                StartupOpenPathSource::Activation,
+                ctx,
+            );
+        }),
+        #[cfg(windows)]
+        ("detached_activation_input", false, |app, ctx| {
+            let request = app.detached_activation_request(
+                ctx,
+                1078,
+                detached_activation::DetachedActivationSource::ClientClick,
+            );
+            app.accept_discrete_detached_activation(ctx, request);
+        }),
+        ("collection_manual_navigation", true, |app, ctx| {
+            app.start_collection_manual_navigation(
+                ctx,
+                0,
+                1,
+                ManualMediaNavigationLanding::Fullscreen,
+                false,
+            );
+        }),
+        (
+            "collection_outer_fullscreen_navigation",
+            true,
+            |app, ctx| {
+                app.start_collection_outer_fullscreen_navigation(ctx, 0, true, false, false);
+            },
+        ),
+        ("list_origin_fullscreen_navigation", true, |app, ctx| {
+            app.start_list_origin_fullscreen_navigation(ctx, 0, true, false, false);
+        }),
+        (
+            "accumulate_list_origin_fullscreen_navigation",
+            true,
+            |app, _| {
+                app.accumulate_list_origin_fullscreen_navigation(true, false);
+            },
+        ),
+        ("list_origin_grid_navigation", false, |app, ctx| {
+            app.start_list_origin_grid_navigation(ctx, true, false);
+        }),
+        ("collection_outer_grid_navigation", false, |app, ctx| {
+            app.start_collection_outer_grid_navigation(ctx, true);
+        }),
+        #[cfg(windows)]
+        ("activate_parked_media_window", false, |app, ctx| {
+            assert!(!app.activate_parked_live_media_window_snapshot(ctx, 1078));
+        }),
+        #[cfg(windows)]
+        ("park_detached_handoff", false, |app, ctx| {
+            assert!(!app.park_detached_viewer_for_handoff(ctx, None, false));
+        }),
+        #[cfg(windows)]
+        ("grid_detached_open", false, |app, ctx| {
+            app.settings.detached_viewer_open_images_in_window = true;
+            app.open_grid_item_in_detached_book_context_with_admission(ctx, 0, false);
+        }),
+        #[cfg(windows)]
+        ("activate_detached_window", false, |app, ctx| {
+            assert!(!app.activate_detached_image_window_snapshot(ctx, 1078));
+        }),
+        #[cfg(windows)]
+        ("detached_grid_open_plan", false, |app, ctx| {
+            app.execute_detached_grid_item_open_plan(
+                ctx,
+                DetachedGridItemOpenPlan::FolderCandidate {
+                    path: PathBuf::from("C:/refused"),
+                    collection_owner: None,
+                },
+                None,
+            );
+        }),
+    ];
+    for &(entry, fullscreen, invoke) in cases {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.items = vec![GridItem::Image(app.tmp.path().join("shown.jpg"))];
+        if entry == "zipdir_open" {
+            app.items = vec![GridItem::ZipDir {
+                zip_path: app.tmp.path().join("shown.zip"),
+                dir_prefix: "chapter/".into(),
+                is_archive: false,
+                representative: Some("chapter/page.jpg".into()),
+            }];
+        }
+        app.visible_indices = vec![0];
+        app.fullscreen_idx = fullscreen.then_some(0);
+        let cancel = visible_archive_for_refusal_diagnostics(&mut app);
+        let before = (app.items.clone(), app.items_generation, app.fullscreen_idx);
+        let context = app.archive_convert_context_id().serial();
+        let capture = crate::perf::close_nav::TestCapture::begin(None);
+        invoke(&mut app, &ctx);
+        for _ in 0..2 {
+            app.handle_grid_book_navigation_keys(&ctx, false, false, false, false);
+            assert!(app.document_open_modal_admission_blocked());
+        }
+        let refused: Vec<_> = capture
+            .events()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    crate::perf::close_nav::TestEvent::ModalRefused { .. }
+                )
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            vec![crate::perf::close_nav::TestEvent::ModalRefused {
+                entry,
+                reason: "archive_convert",
+                context,
+            }],
+            "{entry}, fullscreen={fullscreen}"
+        );
+        assert_eq!(
+            (app.items.clone(), app.items_generation, app.fullscreen_idx),
+            before,
+            "{entry}"
+        );
+        assert!(!cancel.load(Ordering::Relaxed), "{entry}");
+        assert!(
+            matches!(
+                app.archive_convert.as_ref().unwrap().phase,
+                ArchiveConvertPhase::Converting { .. }
+            ),
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn section1078_modal_refusal_queries_and_idle_frames_are_silent() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    visible_archive_for_refusal_diagnostics(&mut app);
+    let capture = crate::perf::close_nav::TestCapture::begin(None);
+    for _ in 0..3 {
+        assert!(app.document_open_modal_admission_blocked());
+        assert!(app.archive_convert_dialog_visible());
+        let _ = app.history_nav_availability();
+        let _ = app.activation_open_precheck(None);
+        #[cfg(windows)]
+        {
+            assert!(!app.detached_window_can_activate(1078));
+            let request = app.detached_activation_request(
+                &ctx,
+                1078,
+                detached_activation::DetachedActivationSource::ClientClick,
+            );
+            let _ = app.detached_activation_admission(&ctx, &request);
+            app.sync_detached_native_input_targets(&ctx);
+        }
+        app.handle_grid_book_navigation_keys(&ctx, false, false, false, false);
+        app.dispatch_neutral_gamepad_poll_for_test(&ctx);
+    }
+    assert!(!capture.events().iter().any(|event| matches!(
+        event,
+        crate::perf::close_nav::TestEvent::ModalRefused { .. }
+    )));
+}
+
+#[test]
+fn section1078_modal_refusal_grid_frame_records_each_resolved_input() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let cancel = visible_archive_for_refusal_diagnostics(&mut app);
+    let context = app.archive_convert_context_id().serial();
+    for mask in 0u8..16 {
+        let capture = crate::perf::close_nav::TestCapture::begin(None);
+        app.handle_grid_book_navigation_keys(
+            &ctx,
+            mask & 1 != 0,
+            mask & 2 != 0,
+            mask & 4 != 0,
+            mask & 8 != 0,
+        );
+        for _ in 0..2 {
+            app.handle_grid_book_navigation_keys(&ctx, false, false, false, false);
+        }
+        let refused: Vec<_> = capture
+            .events()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    crate::perf::close_nav::TestEvent::ModalRefused { .. }
+                )
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            vec![
+                crate::perf::close_nav::TestEvent::ModalRefused {
+                    entry: "grid_book_navigation_keys",
+                    reason: "archive_convert",
+                    context,
+                };
+                mask.count_ones() as usize
+            ],
+            "resolved inputs mask={mask:04b}"
+        );
+        assert!(!cancel.load(Ordering::Relaxed));
+    }
+}
+
+#[test]
+fn section1078_modal_refusal_automatic_timers_and_continuations_are_silent() {
+    type AutomaticCase = (&'static str, fn(&mut App, &egui::Context));
+    let cases: &[AutomaticCase] = &[
+        ("slideshow step", |app, ctx| app.advance_slideshow(ctx, 0)),
+        ("slideshow folder", |app, ctx| {
+            app.try_start_slideshow_next_folder(ctx, 0);
+        }),
+        ("collection slideshow folder", |app, ctx| {
+            app.start_collection_outer_fullscreen_navigation(ctx, 0, true, true, false);
+        }),
+        ("neutral collection step", |app, ctx| {
+            app.start_collection_manual_navigation(
+                ctx,
+                0,
+                0,
+                ManualMediaNavigationLanding::Fullscreen,
+                false,
+            );
+        }),
+        ("physical slideshow folder", |app, _| {
+            app.start_folder_nav(
+                PathBuf::from("C:/refused"),
+                true,
+                FolderNavMode::SlideshowNext,
+            );
+        }),
+        ("slideshow inputless frame", |app, ctx| {
+            app.handle_fs_navigation(
+                ctx,
+                false,
+                false,
+                None,
+                None,
+                None,
+                crate::ui_fullscreen::FsPageNav::None,
+                None,
+                0,
+            );
+        }),
+        ("video eof", |app, ctx| {
+            app.handle_video_continuous_eof(ctx, 0, 1)
+        }),
+        #[cfg(windows)]
+        ("video audio eof", |app, ctx| {
+            app.handle_video_audio_mode_continuous_eof(ctx, 0, 1)
+        }),
+        ("music eof", |app, ctx| {
+            app.handle_music_continuous_eof(ctx, 0, 1)
+        }),
+        ("reload poll", |app, ctx| {
+            app.pending_reload = true;
+            app.poll_pending_reload(ctx);
+        }),
+        ("classification poll", |app, ctx| {
+            app.poll_open_path_classification(ctx)
+        }),
+        ("pdf poll", |app, _| app.poll_pdf_enumerate()),
+        ("refresh poll", |app, ctx| {
+            app.consume_folder_refresh_pending(ctx)
+        }),
+        ("initial startup deferral", |app, ctx| {
+            app.start_startup_open_path_resolve(
+                PathBuf::from("C:/refused"),
+                StartupOpenPathSource::InitialStartup,
+                ctx,
+            );
+        }),
+        ("deferred startup poll", |app, ctx| {
+            app.set_startup_open_path(PathBuf::from("C:/refused"));
+            app.poll_deferred_startup_open_path(ctx);
+        }),
+        ("idle activation poll", |app, ctx| {
+            app.poll_activation_open_paths(ctx)
+        }),
+        ("smart restore continuation", |app, _| {
+            let navigation = app.capture_main_list_navigation(
+                MainHistoryOperation::Restore { route: None },
+                app.copied_destination_source_proof(),
+            );
+            app.restore_smart_folder_for_synthetic_path_with_navigation(
+                &smart_folder::smart_folder_synthetic_path(uuid::Uuid::from_u128(1078)),
+                Some(navigation),
+            );
+        }),
+        ("classification continuation", |app, _| {
+            app.start_open_path_classification_at_stage(
+                PathBuf::from("C:/refused.rar"),
+                ClassifiedOpenContinuation::Direct {
+                    auto_fullscreen: false,
+                    owner: OpenRequestOwner::Navigation,
+                    restore_intent: StartupListIntent::ExplicitList,
+                },
+                MainListRequestStage::Continuation,
+            );
+        }),
+        ("owned classification continuation", |app, _| {
+            let source =
+                crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::from("C:/refused.rar"))
+                    .unwrap();
+            app.start_open_path_classification_owned_at_stage(
+                source,
+                ClassifiedOpenContinuation::Direct {
+                    auto_fullscreen: false,
+                    owner: OpenRequestOwner::Navigation,
+                    restore_intent: StartupListIntent::ExplicitList,
+                },
+                MainListRequestStage::Continuation,
+            );
+        }),
+        ("folder scan continuation", |app, _| {
+            app.start_folder_open_scan_with_restore_and_navigation_at_stage(
+                PathBuf::from("C:/refused"),
+                FolderOpenScanPurpose::PaneNavigation,
+                None,
+                None,
+                MainListRequestStage::Continuation,
+            );
+        }),
+        ("classified open continuation", |app, _| {
+            app.load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
+                PathBuf::from("C:/refused.zip"), false, OpenRequestOwner::Navigation,
+                None, None, StartupListIntent::ExplicitList, None,
+                MainListRequestStage::Continuation, DirectoryScanRoute::MainWorker,
+            );
+        }),
+        ("unclassified open continuation", |app, _| {
+            app.load_folder_or_convert_archive_with_auto_fullscreen_owned_at_stage(
+                PathBuf::from("C:/refused.zip"),
+                false,
+                OpenRequestOwner::Navigation,
+                StartupListIntent::ExplicitList,
+                MainListRequestStage::Continuation,
+            );
+        }),
+        ("owned collection history continuation", |app, _| {
+            let navigation = app.capture_main_list_navigation(
+                MainHistoryOperation::Restore { route: None },
+                app.copied_destination_source_proof(),
+            );
+            app.start_collection_history_transition_owned(
+                FolderNavHistoryTarget::Path(PathBuf::from("C:/refused")),
+                CollectionHistoryIntent::Restore,
+                None,
+                navigation,
+            );
+        }),
+        ("owned rating continuation", |app, _| {
+            let navigation = app.capture_main_list_navigation(
+                MainHistoryOperation::Restore { route: None },
+                app.copied_destination_source_proof(),
+            );
+            app.start_rating_navigation_owned(1, RatingNavigationIntent::Restore, None, navigation);
+        }),
+        ("pdf continuation", |app, _| {
+            app.load_pdf_as_folder_owned_with_source_kind(
+                PathBuf::from("C:/refused.pdf"),
+                OpenRequestOwner::Navigation,
+                StartupListIntent::ExplicitList,
+                Some(OpenPathKind::File),
+            );
+        }),
+        #[cfg(windows)]
+        ("detached grid plan continuation", |app, ctx| {
+            app.execute_detached_grid_item_open_plan_with_admission(
+                ctx,
+                DetachedGridItemOpenPlan::FolderCandidate {
+                    path: PathBuf::from("C:/refused"),
+                    collection_owner: None,
+                },
+                None,
+            );
+        }),
+        ("media resolver continuation", |app, ctx| {
+            app.start_media_navigation_candidate_resolution(
+                ctx,
+                Vec::new(),
+                1,
+                "timer",
+                MediaNavigationAction::MusicContinuousEof {
+                    fs_idx: 0,
+                    seek_serial: 1,
+                    player_identity: 1,
+                },
+            );
+        }),
+        #[cfg(windows)]
+        ("accepted hidden snapshot continuation", |app, ctx| {
+            app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+            let owner = app.accepted_book_dfs_continuation(
+                book_composition_permission::BookDfsContinuation::Navigation { forward: true },
+            );
+            app.continue_book_zip_dfs_after_hidden(ctx, owner);
+        }),
+    ];
+    for &(name, invoke) in cases {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.items = vec![GridItem::Image(app.tmp.path().join("shown.jpg"))];
+        app.visible_indices = vec![0];
+        app.thumbnails = vec![ThumbnailState::Failed];
+        app.image_metas = vec![None];
+        app.fullscreen_idx = Some(0);
+        app.slideshow_playing = true;
+        app.slideshow_next_at = std::time::Instant::now();
+        visible_archive_for_refusal_diagnostics(&mut app);
+        let capture = crate::perf::close_nav::TestCapture::begin(None);
+        invoke(&mut app, &ctx);
+        assert!(
+            !capture.events().iter().any(|event| matches!(
+                event,
+                crate::perf::close_nav::TestEvent::ModalRefused { .. }
+            )),
+            "{name}"
+        );
+    }
+}
+
 pub(super) fn hidden_rar_scan(app: &mut App) -> Arc<AtomicBool> {
     let (_tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));

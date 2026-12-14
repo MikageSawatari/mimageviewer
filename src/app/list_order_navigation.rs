@@ -257,6 +257,7 @@ impl App {
         forward: bool,
     ) -> bool {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("tag_grid_book_navigation");
             return true;
         }
         if !self.tag_view.active {

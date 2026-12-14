@@ -804,6 +804,8 @@ App / state の drop は同じ cancel token を立てる。
 取消の本番 call は22箇所のまま。修正6では、通常 open / owner claim・bookmark row・gamepad accept・新規 DFS / Ctrl の
 拒否境界に `record_document_open_modal_refusal` を接続した。§8.2 の通常移動・しおり・gamepad・兄弟窓からの新規入力は、
 可視相で A の取消・park・lock 取得へ進まず、操作側 context と拒否理由を記録する。不可視の置換と受理済み継続は従来どおり。
+修正7では Collection の明示取消と presentation 終了を typed terminal で分け、content teardown の無条件取消を除いた。
+actual context 退役は全取消を維持する。入力記録の全境界と backend fixture の lifetime の確認事項は §9.11。
 
 ## 9. 段1の実装・検証の引き継ぎ（2026-12-14、実装済み・自動検証待ち）
 
@@ -1375,3 +1377,133 @@ cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fai
 その後は前節までの `section1078_`・書庫・既存 §1.1046〜§1.1067 の関連 filter を維持し、lib 全件へ戻す。
 変更した Rust 8ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と `git diff --check` は exit 0。
 HEAD `96251e0b5`・ブランチ `feat/archive-auto-1078` は開始時のまま。実行時の結果・コンパイル結果は未取得。
+
+### 9.11 修正7: presentation 終端・拒否診断と lib 全件2件（2026-12-15）
+
+基準 `c46561162`。設計担当の共有 runner は lib 26,210件中2件失敗、単独再実行も同じ失敗と報告した。
+以下は提供結果と source の照合。本差分のコンパイル・テスト・実機動作を実装者が観測したものではない。
+
+#### lib 失敗の原因と、設計確認が必要な境界
+
+- **1(b) は本番の順序の退行。** direct load は modal 拒否前に Undo の退役と cursor 捕捉を実行していた。
+  `capture_main_list_restore_cursor` → `restorable_current_main_list` → `is_synthetic_view_path` → `data_dir::get()` が
+  `Acquired(DataDirOverride)` を記録する。capture 前の準備や test helper の後段 settle に由来するものではない。
+  共通の門を関数先頭へ移し、高位 open / physical transition の同型の cursor 捕捉も門より後へ揃えた。
+  「Acquired が無い」という検査は維持し、Undo revision 不変の検査と失敗時のイベント表示を追加した。
+- **1(a) の最初の取消は `direct=false / backend_detached`。** `register_waiting_viewer` は
+  `stash_mounted_as_active_for_test` で元の Navigation owner context を独立窓へ移す。backend close は
+  `accept_viewport_close_request` → `accept_active_detached_window_close` → `take_and_close_context_with_cause` →
+  `close_and_retire_context_with_close_owner` → `retire_context_with_close_owner` を通り、元の context 自体を破棄する。
+  そこでの取消は §4.4 の規則どおりで、Collection の content teardown の取消とは別の原因だった。
+  「残る backend は表示だけの close」という今回の前提と実 lifetime が食い違うため設計担当へ照会した。
+  **回答待ちの間、この既存テストの期待値と context 退役時の取消は変更しない。**
+  actual context の取消検査へ分類するか、本当に context を保持する表示 close の fixture へ組み直すか、
+  backend の context lifetime 自体を改めるかの判断が必要。指示外のテスト変更は行わない。
+  以下の P1 修正をもって、この backend 失敗も解消したとは扱わない。
+
+#### P1: 表示を終える操作と、要求を取り消す操作
+
+`CollectionNavigationEnd::{PresentationClosed, CancelRequest}` で Collection の終端を選ぶ。
+true close は timer / playback だけを止める `stop_projected_slideshow_for_presentation_close` の後、
+`PresentationClosed` を配送する。main の typed Physical Collection owner の書庫 target と、独立 Collection の
+移管済み archive owner は source / sequence / revision / exact target を保持し、復帰・slideshow・累積送りだけを退役する。
+通常の未移管要求、非書庫の Physical / PDF password 等は従来の取消へ進む。
+明示取消・置換・Remote・actual context 退役は既存の全取消を維持する。
+
+content teardown から無条件の Collection 取消を除いた。内容だけの teardown は内部 reopen にも使われ、
+ここで受理済みの要求を終えてはいけない。表示 close の予約退役は true-close 境界が担い、内部 reopen は予約を保持する。
+同型 caller（snapshot / Smart / grid parent / ZIP の採用、stack の park、native transition）も照合した。
+要求の取消・移譲は各 admission / source adoption が所有する。
+既存の手動停止・Remote 用 `stop_projected_slideshow_playback` は取消規約を保ち、close 用の表示終了だけを別操作にした。
+Prepared の `Retired` は離れた fullscreen index / 再生中を権限の代わりにせず、型が保持する受理済み target を使う。
+context・source・items 世代・sequence・revision・membership の検査は残す。App field、時間待ち、queue は追加しない。
+
+| 回帰（未実行） | 覆う実終端 |
+| --- | --- |
+| `section1078_main_collection_staged_archive_true_close_keeps_list_adoption`（新規） | main StagedHistory の実 close → 元 Physical / worker / receiver 保持 → ConvertDone → 一覧採用。復帰・累積送りは終了、兄弟は不変 |
+| `section1078_collection_archive_response_wait_retires_only_automatic_presentation`（拡張） | `viewer_close` を実 `close_fullscreen` に変更し採用まで検査。`viewer_close_slideshow` を追加し、停止から移管済み owner を全取消しないことも検査 |
+
+#### P2: 実入力の拒否を記録する入口の表
+
+共通の可視述語に副作用を足さず、**54記録箇所・49ラベル** を以下の受付へ接続した。
+下位へ進む前に戻るので wrapper / 下流で二重記録しない。形式は修正6の `nav/document_open_modal_refused` のまま。
+一覧の4個の resolved key は同じ frame でも各入力につき1件、全 false なら0件。
+Admission / Continuation の区別は診断の有無だけに使い、受理の権限の証明には使わない。
+
+| ラベル | 実入力の受付境界 |
+| --- | --- |
+| `grid_open_selected` | `execute_grid_open_selected_with_flow` |
+| `grid_book_navigation_keys` | `handle_grid_book_navigation_keys` の Ctrl ↑ / ↓ / PageUp / PageDown |
+| `grid_refresh_book_navigation` | `execute_grid_refresh_book_navigation` |
+| `toggle_detached_viewer` | F12 の `toggle_detached_viewer_mode` |
+| `fullscreen_ctrl_navigation` | `handle_fullscreen_ctrl_nav_context_with_admission` の NewRequest |
+| `fullscreen_list_order_navigation` | `handle_fullscreen_list_order_nav_context_with_position` |
+| `fullscreen_sibling_navigation` | `handle_fullscreen_sibling_nav_context_with_position` |
+| `grid_tree_folder_navigation` | gamepad / ring の `handle_grid_tree_folder_nav` |
+| `sibling_folder_navigation` | gamepad / ring の `apply_sibling_folder_nav` |
+| `gamepad_grid_folder_navigation` | `handle_gamepad_grid_folder_nav` |
+| `gamepad_grid_accept` | `handle_gamepad_grid_accept` |
+| `history_key_navigation` | 履歴キーの availability を消費する入力側 |
+| `history_navigation_input` | `dispatch_main_folder_history_input` |
+| `drive_list_navigation` | `enter_drive_list_from_navigation` |
+| `grid_physical_parent` | `handle_grid_physical_parent_action` |
+| `tag_grid_book_navigation` | `route_tag_view_grid_book_navigation` |
+| `location_jump` | address / favorite / ring の `location_jump_admission_blocked` |
+| `classify_open_path` | classification の2受付（Admission） |
+| `physical_history_navigation` | `start_physical_history_transition_with_dfs_and_search_origin`（Admission） |
+| `open_folder_or_archive` | 高位 open / classified open（Admission） |
+| `load_folder` | direct scan 付き load の共通受付（Admission） |
+| `claim_open_owner` | `claim_open_request_owner_with_startup_intent`（Admission） |
+| `folder_open_scan` | scan の Admission（order refresh を除く） |
+| `rating_navigation` | rating の明示 enter / navigation の2入口 |
+| `load_pdf` | `load_pdf_as_folder_owned` の入力 wrapper |
+| `bookmark_row` | `open_bookmark_browser_row_with_admission` |
+| `manual_media_navigation` | `start_manual_media_navigation` |
+| `start_folder_navigation` | NewRequest（SlideshowNext を除く） |
+| `collection_grid_navigation` | `open_collection_grid_from_navigation` |
+| `collection_grid_manager` | `open_collection_grid_from_manager` |
+| `collection_manual_navigation` | manual（delta 0 を除く） |
+| `collection_outer_fullscreen_navigation` | outer fullscreen の NewRequest（自動再生を除く） |
+| `collection_outer_grid_navigation` | Collection outer grid |
+| `list_origin_grid_navigation` | Collection / Smart の grid list-origin |
+| `list_origin_fullscreen_navigation` | 同 fullscreen の NewRequest |
+| `accumulate_list_origin_fullscreen_navigation` | list-origin 要求への新しい追加入力 |
+| `smart_physical_navigation` | Smart physical の Admission |
+| `smart_grid_container_navigation` | Smart の grid container input |
+| `smart_folder_navigation` | Smart staged の Direct intent |
+| `smart_folder_restore_navigation` | 明示 synthetic restore の外側 wrapper |
+| `snapshot_book_navigation` | valid entry を持つ手動 book open（slideshow を除く） |
+| `grid_detached_open` | `open_grid_item_in_detached_book_context_with_admission` |
+| `detached_grid_open_plan` | 明示 plan wrapper（分類完了の下位関数は無記録） |
+| `activate_detached_window` | `activate_detached_image_window_snapshot` |
+| `activate_parked_media_window` | `activate_parked_live_media_window_snapshot` |
+| `park_detached_handoff` | `park_detached_viewer_for_handoff` |
+| `detached_activation_input` | `accept_discrete_detached_activation` |
+| `startup_open_request` | Agent precheck、Agent / Activation の明示要求の fallback（3箇所） |
+| `zipdir_open` | `activate_main_zipdir_with_admission` の ZipDir 入力 |
+
+`section1078_modal_refusal_input_boundaries_record_exactly_once` は64入力経路・46ラベルを表で検査する。
+残る Smart の2ラベルは `section1078_smart_input_boundaries_record_modal_refusal_once`、Snapshot の1ラベルは
+`section1078_snapshot_book_modal_refusal_records_manual_input_but_not_slideshow` で検査する。
+1入力の後に入力なしの frame を重ねても、理由・context・entry が一致する記録はちょうど1件のまま。
+`section1078_modal_refusal_grid_frame_records_each_resolved_input` は4入力の全16組を検査する。
+`section1078_modal_refusal_automatic_timers_and_continuations_are_silent` は28形の timer / EOF / poll / accepted 継続を表で検査し、
+`section1078_modal_refusal_queries_and_idle_frames_are_silent` は idle / neutral gamepad / pure query を重ねる。
+Smart の継続は `section1078_smart_accepted_continuations_do_not_record_new_input` でも検査する。
+disabled UI の enablement、history / detached の availability 照会、viewport view 構築には記録を入れない。
+非 navigation の編集・書き出し等の modal gate はこの入力表の対象外。
+
+本書・detached §11・async architecture を更新。マニュアル・既定 Ask・読み口は変更していない。
+`CHANGELOG.md` は未編集。下書きで close を説明する場合は「表示 close は復帰だけ退役し変換継続」と
+「actual owner context 退役は取消」を区別する必要がある。backend fixture の扱いは判断待ちなので確定変更として書かない。
+会話内の補助エージェントによる実装・source 照合は独立レビューではない。
+
+共有 runner ではまず以下を流す（1(a) の期待値は未変更で、解決済みとは扱わない）:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1078_main_collection_staged_archive_true_close_|section1078_collection_archive_response_wait_|section1078_visible_detached_grid_archive_refuses_|section1078_modal_refusal_|section1078_smart_input_boundaries_|section1078_smart_accepted_continuations_|section1078_snapshot_book_modal_refusal_|startup_notices_archive_wait_escape_and_close_|section1078_startup_notices_archive_context_retirement_/)'
+```
+
+続いて既報の §1.1046 / §1.1062 / §1.1064 / §1.1066 / §1.1067・archive_convert・slideshow・close_nav_801 を維持して広げる。
+変更した Rust 15ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と `git diff --check` は exit 0。
+HEAD `c46561162`・ブランチ `feat/archive-auto-1078` は開始時のまま。cargo・コンパイル・テスト・製品起動は未実施。

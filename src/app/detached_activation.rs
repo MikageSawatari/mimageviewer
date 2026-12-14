@@ -210,6 +210,11 @@ impl App {
         request: DetachedActivationRequest,
     ) -> DetachedActivationDecision {
         let mut decision = self.detached_activation_admission(ctx, &request);
+        if decision == DetachedActivationDecision::ModalOwned
+            && self.document_open_modal_admission_blocked()
+        {
+            self.record_document_open_modal_refusal("detached_activation_input");
+        }
         if decision == DetachedActivationDecision::Accepted {
             if !self
                 .detached_window_manager

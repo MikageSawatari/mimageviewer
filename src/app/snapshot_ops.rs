@@ -2410,6 +2410,13 @@ impl App {
             kind: entry.kind,
             target: entry.target.clone(),
         };
+        if self.document_open_modal_admission_blocked() {
+            if !resume_slideshow {
+                self.record_document_open_modal_refusal("snapshot_book_navigation");
+            }
+            self.show_open_admission_refusal(super::OpenAdmissionRefusal::DocumentOpenBusy);
+            return false;
+        }
         // These fixed book/container-page entries identify a file. Bypassing the ordinary
         // dispatcher must not bypass its format policy, even while the fixed rows persist.
         if let Some(reason) =
@@ -2447,11 +2454,7 @@ impl App {
         if !Self::path_needs_open_classification(&path) {
             // ZIP/CBZ entries already identify a file. Keep their released direct
             // preflight route, whose LocationNavigation owner also gates grid input.
-            // Retain the modal admission that the classifier otherwise performs.
-            if self.document_open_modal_admission_blocked() {
-                self.show_open_admission_refusal(super::OpenAdmissionRefusal::DocumentOpenBusy);
-                return false;
-            }
+            // The source-proof boundary above shares the classifier's modal admission.
             let accepted = self.start_physical_history_transition_classified_with_search_origin(
                 intent,
                 path,
@@ -2944,7 +2947,10 @@ impl App {
     pub(crate) fn finish_fullscreen_navigation_for_true_close(&mut self) {
         // A live return can defer content teardown until the main UI dispatcher.
         // Its accepted Close already ends this viewer's automatic navigation owner.
-        self.stop_projected_slideshow_playback();
+        self.stop_projected_slideshow_for_presentation_close();
+        self.finish_collection_navigation_intent(
+            super::collection_navigation::CollectionNavigationEnd::PresentationClosed,
+        );
         self.cancel_sidecar_restore_fullscreen_reopen();
         self.cancel_required_fullscreen_folder_open();
         self.cancel_snapshot_entry_scan_for_true_close();
@@ -3778,6 +3784,68 @@ mod tests {
         app.visible_indices = (0..app.items.len()).collect();
         app.current_folder = Some(PathBuf::from(r"E:\test"));
         app
+    }
+
+    #[test]
+    fn section1078_snapshot_book_modal_refusal_records_manual_input_but_not_slideshow() {
+        for resume_slideshow in [false, true] {
+            let book = PathBuf::from(r"E:\test\book.zip");
+            let mut app = test_app_with_items(vec![GridItem::ZipFile(book.clone())]);
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            let cancel =
+                crate::app::archive_modal_1078_tests::visible_archive_for_refusal_diagnostics(
+                    &mut app,
+                );
+            let context = app.projected_viewer_context_id().serial();
+            let before = (app.items.clone(), app.items_generation, app.fullscreen_idx);
+            let capture = crate::perf::close_nav::TestCapture::begin(None);
+            assert!(!app.start_snapshot_book_reading(
+                0,
+                book,
+                None,
+                resume_slideshow,
+                if resume_slideshow {
+                    crate::app::HistoryTrigger::AutoAdvance
+                } else {
+                    crate::app::HistoryTrigger::UserChosen
+                },
+                None,
+            ));
+            let refused: Vec<_> = capture
+                .events()
+                .into_iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        crate::perf::close_nav::TestEvent::ModalRefused { .. }
+                    )
+                })
+                .collect();
+            if resume_slideshow {
+                assert!(refused.is_empty(), "timer continuation remains quiet");
+            } else {
+                assert_eq!(
+                    refused,
+                    vec![crate::perf::close_nav::TestEvent::ModalRefused {
+                        entry: "snapshot_book_navigation",
+                        reason: "archive_convert",
+                        context,
+                    }]
+                );
+            }
+            assert_eq!(
+                (app.items.clone(), app.items_generation, app.fullscreen_idx),
+                before
+            );
+            assert!(
+                app.top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+            );
+            assert!(app.top_level_grid_view.open_path_classification().is_none());
+            assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+        }
     }
 
     #[cfg(windows)]

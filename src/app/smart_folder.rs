@@ -2675,6 +2675,9 @@ impl App {
                     archive.completion.context() == self.archive_convert_context_id()
                 }))
         {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("smart_physical_navigation");
+            }
             return Err(pre_scan);
         }
         let Some(mut state) = self.smart_physical_target_state(&path) else {
@@ -3125,6 +3128,7 @@ impl App {
             return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("smart_grid_container_navigation");
             return super::ActionRouteResult::new(true, super::ActionAdmission::Rejected);
         }
         if super::App::path_needs_open_classification(&path) {
@@ -8641,6 +8645,7 @@ impl App {
         if matches!(&intent, SmartTransitionIntent::Direct { .. })
             && self.document_open_modal_admission_blocked()
         {
+            self.record_document_open_modal_refusal("smart_folder_navigation");
             return None;
         }
         let Some(definition) = self
@@ -9624,6 +9629,7 @@ impl App {
             return false;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("smart_folder_restore_navigation");
             return true;
         }
         let navigation = self.capture_smart_list_navigation_with_cause(
@@ -10909,6 +10915,111 @@ mod tests {
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn section1078_smart_input_boundaries_record_modal_refusal_once() {
+        use crate::perf::close_nav::{TestCapture, TestEvent};
+        type SmartInputCase = (&'static str, fn(&mut App, PathBuf));
+        let cases: &[SmartInputCase] = &[
+            ("smart_grid_container_navigation", |app, path| {
+                let outcome = app.begin_smart_grid_container_navigation_with_admission(
+                    0,
+                    path,
+                    false,
+                    crate::app::StartupListIntent::ExplicitList,
+                );
+                assert!(outcome.handled);
+                assert_eq!(outcome.admission, crate::app::ActionAdmission::Rejected);
+            }),
+            ("smart_physical_navigation", |app, path| {
+                assert!(
+                    app.begin_smart_physical_navigation_with_backing_at_stage(
+                        path.clone(),
+                        path,
+                        SmartChildKind::Zip,
+                        false,
+                        None,
+                        Some(0),
+                        crate::app::StartupListIntent::ExplicitList,
+                        None,
+                        MainListRequestStage::Admission,
+                        None,
+                    )
+                    .is_err()
+                );
+            }),
+        ];
+        for &(entry, attempt) in cases {
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            let path = app.tmp.path().join("refused.zip");
+            install_proof_grid_418(&mut app, GridItem::ZipFile(path.clone()));
+            let cancel =
+                crate::app::archive_modal_1078_tests::visible_archive_for_refusal_diagnostics(
+                    &mut app,
+                );
+            let context = app.projected_viewer_context_id().serial();
+            let items = app.items.clone();
+            let generation = app.items_generation;
+            let capture = TestCapture::begin(None);
+
+            attempt(&mut app, path);
+
+            assert_eq!(
+                capture.events(),
+                vec![TestEvent::ModalRefused {
+                    entry,
+                    reason: "archive_convert",
+                    context,
+                }],
+                "{entry}"
+            );
+            assert_eq!(app.items, items);
+            assert_eq!(app.items_generation, generation);
+            assert!(app.smart_folder_transition.is_none());
+            assert!(!cancel.load(Ordering::Relaxed));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1078_smart_accepted_continuations_do_not_record_new_input() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("waiting.zip");
+        install_proof_grid_418(&mut app, GridItem::ZipFile(path.clone()));
+        let definition_id = app
+            .top_level_grid_view
+            .smart_folder_session()
+            .unwrap()
+            .definition_id;
+        let synthetic = smart_folder_synthetic_path(definition_id);
+        let cancel =
+            crate::app::archive_modal_1078_tests::visible_archive_for_refusal_diagnostics(&mut app);
+        let capture = crate::perf::close_nav::TestCapture::begin(None);
+
+        assert!(
+            app.begin_smart_physical_navigation_with_backing_at_stage(
+                path.clone(),
+                path,
+                SmartChildKind::Zip,
+                false,
+                None,
+                Some(0),
+                crate::app::StartupListIntent::ExplicitList,
+                None,
+                MainListRequestStage::Continuation,
+                None,
+            )
+            .is_err()
+        );
+        assert!(app.restore_smart_folder_for_synthetic_path_with_navigation(&synthetic, None));
+
+        assert!(capture.events().iter().all(|event| !matches!(
+            event,
+            crate::perf::close_nav::TestEvent::ModalRefused { .. }
+        )));
+        assert!(!cancel.load(Ordering::Relaxed));
+    }
 
     #[cfg(windows)]
     fn install_proof_grid_418(app: &mut crate::app::App, item: GridItem) {

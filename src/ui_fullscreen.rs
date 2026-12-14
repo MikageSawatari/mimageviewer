@@ -47570,6 +47570,12 @@ impl App {
     /// App 全体の popup 状態は変更しない。
     pub(crate) fn stop_projected_slideshow_playback(&mut self) -> bool {
         self.cancel_collection_slideshow_navigation_intent();
+        self.stop_projected_slideshow_for_presentation_close()
+    }
+
+    /// End presentation timing without cancelling an accepted collection open
+    /// that has already transferred to the archive-conversion owner.
+    pub(crate) fn stop_projected_slideshow_for_presentation_close(&mut self) -> bool {
         let was_playing = self.slideshow_playing;
         self.discard_depth_slideshow_prefetch();
         self.slideshow_playing = false;
@@ -48699,6 +48705,7 @@ impl App {
         position: crate::app::BookOpenPosition,
     ) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("fullscreen_list_order_navigation");
             return;
         }
         if self.viewer_mutation_modal_active() {
@@ -48871,7 +48878,11 @@ impl App {
         if !admission.allows(self)
             || (self.is_snapshot_active() && self.document_open_modal_admission_blocked())
         {
-            if self.document_open_modal_admission_blocked() {
+            if matches!(
+                admission,
+                crate::app::book_composition_permission::BookDfsAdmission::NewRequest
+            ) && self.document_open_modal_admission_blocked()
+            {
                 self.record_document_open_modal_refusal("fullscreen_ctrl_navigation");
             }
             // A pinned target needs its own new Snapshot admission, including
@@ -49114,6 +49125,7 @@ impl App {
         position: crate::app::BookOpenPosition,
     ) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("fullscreen_sibling_navigation");
             return;
         }
         if self.fs_list_order_navigation_blocks_new_target() {

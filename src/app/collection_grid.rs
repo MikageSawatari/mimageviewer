@@ -2256,6 +2256,7 @@ impl App {
             return;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("collection_grid_navigation");
             return;
         }
         let cause = if matches!(
@@ -2293,6 +2294,9 @@ impl App {
         {
             if self.location_jump_snapshot_blocked() || self.document_open_modal_admission_blocked()
             {
+                if self.document_open_modal_admission_blocked() {
+                    self.record_document_open_modal_refusal("collection_grid_manager");
+                }
                 return;
             }
             self.start_search_collection_navigation(collection_id);

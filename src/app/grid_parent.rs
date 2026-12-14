@@ -444,7 +444,11 @@ impl App {
 
     pub(crate) fn handle_grid_physical_parent_action(&mut self) -> Option<AddressBarNav> {
         let action = self.grid_physical_parent_action();
-        if !action.available() || self.document_open_modal_admission_blocked() {
+        if !action.available() {
+            return None;
+        }
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_physical_parent");
             return None;
         }
         // A physical child may have been opened from a fixed list. Explicitly leaving
