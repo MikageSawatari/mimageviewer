@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "egui"
-version = "0.37.0"
+version = "0.38.0"
 authors = ["Emil Ernerfeldt <emil.ernerfeldt@gmail.com>"]
 build = false
 include = [
@@ -54,7 +54,6 @@ targets = [
 ]
 
 [features]
-miv-repaint-witness = []
 _override_unity = ["epaint/_override_unity"]
 bytemuck = ["epaint/bytemuck"]
 callstack = ["dep:backtrace"]
@@ -90,8 +89,16 @@ path = "src/lib.rs"
 name = "drop_zone"
 path = "tests/drop_zone.rs"
 
+[[test]]
+name = "ime"
+path = "tests/ime.rs"
+
+[[test]]
+name = "sizing_pass"
+path = "tests/sizing_pass.rs"
+
 [dependencies.accesskit]
-version = "0.25.0"
+version = "0.25.2"
 
 [dependencies.ahash]
 version = "0.8.12"
@@ -113,18 +120,18 @@ version = "0.2.12"
 optional = true
 
 [dependencies.emath]
-version = "0.37.0"
+version = "0.38.0"
 default-features = false
 
 [dependencies.epaint]
-version = "0.37.0"
+version = "0.38.0"
 default-features = false
 
 [dependencies.itertools]
 version = "0.15.0"
 
 [dependencies.log]
-version = "0.4.34"
+version = "0.4.35"
 features = ["std"]
 
 [dependencies.nohash-hasher]
@@ -135,7 +142,7 @@ version = "1.0"
 default-features = false
 
 [dependencies.ron]
-version = "0.12.2"
+version = "0.12.3"
 optional = true
 
 [dependencies.serde]
@@ -280,11 +287,21 @@ level = "warn"
 priority = -1
 
 [lints.rust]
+ambiguous_negative_literals = "warn"
+deprecated_in_future = "warn"
+impl_trait_redundant_captures = "warn"
+macro_use_extern_crate = "warn"
+meta_variable_misuse = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
 trivial_casts = "allow"
 trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unnameable_types = "warn"
 unsafe_code = "deny"
 unused_import_braces = "warn"
 unused_lifetimes = "warn"
+unused_macro_rules = "warn"
 unused_qualifications = "allow"
 
 [lints.rust.future_incompatible]
@@ -306,11 +323,3 @@ check-cfg = ["cfg(web_sys_unstable_apis)"]
 
 [lints.rustdoc]
 all = "warn"
-
-[workspace]
-
-[patch.crates-io]
-egui = { path = "." }
-egui-winit = { path = "../egui-winit" }
-egui-wgpu = { path = "../egui-wgpu" }
-eframe = { path = "../eframe" }

@@ -186,17 +186,7 @@ impl Response {
     /// You can use [`Self::interact`] to sense more things *after* adding a widget.
     #[inline(always)]
     pub fn clicked(&self) -> bool {
-        self.clicked_with_keyboard_or_accessibility() || self.clicked_by(PointerButton::Primary)
-    }
-
-    /// Whether an existing keyboard or accessibility action activated this widget.
-    ///
-    /// Unlike [`Self::clicked`], this excludes pointer input, even when pointer
-    /// and keyboard actions arrive in the same frame. This lets an application
-    /// route pointer gestures through their own owner without losing other input.
-    #[inline(always)]
-    pub fn clicked_with_keyboard_or_accessibility(&self) -> bool {
-        self.flags.contains(Flags::FAKE_PRIMARY_CLICKED)
+        self.flags.contains(Flags::FAKE_PRIMARY_CLICKED) || self.clicked_by(PointerButton::Primary)
     }
 
     /// Returns true if this widget was clicked this frame by the given mouse button.
@@ -421,6 +411,28 @@ impl Response {
         self.ctx.memory(|mem| mem.gained_focus(self.id))
     }
 
+    /// How the keyboard focus got to this widget.
+    ///
+    /// Returns `None` if this widget doesn't have the focus.
+    ///
+    /// This is [`crate::FocusDirection::Next`] after Tab and [`crate::FocusDirection::Previous`]
+    /// after Shift-Tab.
+    ///
+    /// It is [`crate::FocusDirection::None`] if the widget got the focus without a direction,
+    /// such as by a click or [`Self::request_focus`].
+    ///
+    /// Use it together with [`Self::gained_focus`] in a widget that has focusable parts of its
+    /// own. It tells you whether to start at the first or the last part.
+    pub fn focused_via(&self) -> Option<crate::FocusDirection> {
+        self.ctx.memory(|mem| {
+            if mem.has_focus(self.id) {
+                mem.focused_via()
+            } else {
+                None
+            }
+        })
+    }
+
     /// The widget had keyboard focus and lost it,
     /// either because the user pressed tab or clicked somewhere else,
     /// or (in case of a [`crate::TextEdit`]) because the user pressed enter.
@@ -517,26 +529,6 @@ impl Response {
         self.drag_stopped() && self.ctx.input(|i| i.pointer.button_released(button))
     }
 
-    /// Actual position that ended the previous drag, in this response's layer.
-    /// A positionless terminal or non-pointer cancellation returns `None`.
-    /// This is distinct from `interact_pointer_pos`: a fresh held press can
-    /// coexist with an old stopped drag on the same widget in one input batch.
-    pub fn drag_stopped_pos(&self) -> Option<Pos2> {
-        if !self.drag_stopped() {
-            return None;
-        }
-        let pos = self.ctx.interaction_snapshot(|snapshot| {
-            (snapshot.drag_stopped == Some(self.id))
-                .then_some(snapshot.drag_stopped_pos)
-                .flatten()
-        })?;
-        Some(
-            self.ctx
-                .layer_transform_from_global(self.layer_id)
-                .map_or(pos, |transform| transform * pos),
-        )
-    }
-
     /// If dragged, how many points were we dragged in since last frame?
     #[inline]
     pub fn drag_delta(&self) -> Vec2 {
@@ -611,19 +603,15 @@ impl Response {
 
     /// Drag-and-Drop: Return what is being dropped onto this widget, if any.
     ///
-    /// Only returns something if the payload's actual release position hits
-    /// this widget, with the normal layer/widget occlusion rules. A later hover
-    /// or a positionless terminal cannot authorize a drop.
+    /// Only returns something if [`Self::contains_pointer`] is true,
+    /// the user is drag-dropping something of this type,
+    /// and they released it this frame.
     #[doc(alias = "drag and drop")]
     pub fn dnd_release_payload<Payload: Any + Send + Sync>(&self) -> Option<Arc<Payload>> {
         // NOTE: we use `response.contains_pointer` here instead of `hovered`, because
         // `hovered` is always false when another widget is being dragged.
-        let pos = crate::DragAndDrop::release_position(&self.ctx)?;
-        if self
-            .ctx
-            .widget_contains_pointer_at(self.id, self.layer_id, pos)
-        {
-            crate::DragAndDrop::take_released_payload::<Payload>(&self.ctx)
+        if self.contains_pointer() && self.ctx.input(|i| i.pointer.any_released()) {
+            crate::DragAndDrop::take_payload::<Payload>(&self.ctx)
         } else {
             None
         }
@@ -819,28 +807,13 @@ impl Response {
     pub fn on_hover_text(self, text: impl Into<WidgetText>) -> Self {
         let text = text.into();
         self.describe_for_accessibility(text.text());
-        self.on_hover_ui(|ui| Self::hover_text_contents(ui, text))
-    }
+        self.on_hover_ui(|ui| {
+            // Prevent `Area` auto-sizing from shrinking tooltips with dynamic content.
+            // See https://github.com/emilk/egui/issues/5167
+            ui.set_max_width(ui.spacing().tooltip_width);
 
-    /// Show this text when hovering an enabled widget, even if its layer has an open popup.
-    ///
-    /// Use this for e.g. a menu row that opens a submenu on hover. Only the suppression
-    /// caused by an open popup in the same layer is bypassed; delay, hover, interaction,
-    /// accessibility, and all other tooltip rules match [`Self::on_hover_text`].
-    #[doc(alias = "tooltip")]
-    pub fn on_hover_text_in_popup(self, text: impl Into<WidgetText>) -> Self {
-        let text = text.into();
-        self.describe_for_accessibility(text.text());
-        Tooltip::for_enabled_in_popup(&self).show(|ui| Self::hover_text_contents(ui, text));
-        self
-    }
-
-    fn hover_text_contents(ui: &mut Ui, text: WidgetText) {
-        // Prevent `Area` auto-sizing from shrinking tooltips with dynamic content.
-        // See https://github.com/emilk/egui/issues/5167
-        ui.set_max_width(ui.spacing().tooltip_width);
-
-        ui.add(crate::widgets::Label::new(text));
+            ui.add(crate::widgets::Label::new(text));
+        })
     }
 
     /// Use the tooltip text as the accessible description of the widget,
@@ -1340,84 +1313,5 @@ impl<R> InnerResponse<R> {
     #[inline]
     pub fn new(inner: R, response: Response) -> Self {
         Self { inner, response }
-    }
-}
-
-#[cfg(test)]
-mod non_pointer_click_tests {
-    use super::*;
-
-    fn response_for_input(keyboard: bool, pointer: bool) -> Response {
-        let ctx = Context::default();
-        let mut response = None;
-        let screen = Rect::from_min_size(Pos2::ZERO, crate::vec2(400.0, 300.0));
-        ctx.run_ui(
-            crate::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |ui| {
-                response = Some(ui.button("close"));
-            },
-        )
-        .drop_without_applying_deltas();
-        let previous = response.take().unwrap();
-        ctx.memory_mut(|memory| memory.request_focus(previous.id));
-        let mut events = Vec::new();
-        if keyboard {
-            events.push(crate::Event::Key {
-                key: crate::Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: crate::Modifiers::NONE,
-            });
-        }
-        if pointer {
-            let pos = previous.rect.center();
-            events.push(crate::Event::PointerMoved(pos));
-            for pressed in [true, false] {
-                events.push(crate::Event::PointerButton {
-                    pos,
-                    pressed,
-                    button: PointerButton::Primary,
-                    modifiers: crate::Modifiers::NONE,
-                });
-            }
-        }
-        ctx.run_ui(
-            crate::RawInput {
-                screen_rect: Some(screen),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                response = Some(ui.button("close"));
-            },
-        )
-        .drop_without_applying_deltas();
-        response.unwrap()
-    }
-
-    #[test]
-    fn non_pointer_click_excludes_pointer_only_input() {
-        let response = response_for_input(false, true);
-        assert!(response.clicked_by(PointerButton::Primary));
-        assert!(!response.clicked_with_keyboard_or_accessibility());
-    }
-
-    #[test]
-    fn non_pointer_click_keeps_keyboard_input() {
-        let response = response_for_input(true, false);
-        assert!(response.clicked_with_keyboard_or_accessibility());
-        assert!(!response.clicked_by(PointerButton::Primary));
-    }
-
-    #[test]
-    fn non_pointer_click_keeps_keyboard_with_simultaneous_pointer() {
-        let response = response_for_input(true, true);
-        assert!(response.clicked_by(PointerButton::Primary));
-        assert!(response.interact_pointer_pos().is_some());
-        assert!(response.clicked_with_keyboard_or_accessibility());
     }
 }

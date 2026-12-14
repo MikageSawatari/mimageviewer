@@ -7,11 +7,11 @@ use emath::GuiRounding as _;
 use epaint::{
     ClippedPrimitive, ClippedShape, Color32, ImageData, Pos2, Rect, StrokeKind,
     TessellationOptions, TextureId, Vec2,
-    emath::{self, TSTransform},
+    emath::TSTransform,
     mutex::RwLock,
     stats::PaintStats,
     tessellator,
-    text::{FontInsert, FontPriority, Fonts, FontsView, ViewportKey},
+    text::{FontInsert, FontPriority, Fonts, FontsView, TextOptions, ViewportKey},
     vec2,
 };
 
@@ -26,7 +26,6 @@ use crate::{
     animation_manager::AnimationManager,
     containers::{self, area::AreaState},
     data::output::PlatformOutput,
-    epaint,
     hit_test::WidgetHits,
     input_state::{InputState, MultiTouchInfo, PointerEvent, SurrenderFocusOn},
     interaction::InteractionSnapshot,
@@ -215,7 +214,6 @@ enum RootUi {
 /// Things here may move and change without warning.
 #[derive(Default)]
 pub struct ViewportState {
-    lifetime: crate::viewport::ViewportLifetime,
     /// The type of viewport.
     ///
     /// This will never be [`ViewportClass::EmbeddedWindow`],
@@ -230,6 +228,7 @@ pub struct ViewportState {
     /// `None` for immediate viewports.
     pub viewport_ui_cb: Option<Arc<DeferredViewportUiCallback>>,
 
+    /// The input for this viewport, for the current pass.
     pub input: InputState,
 
     /// State that is collected during a pass and then cleared.
@@ -252,9 +251,6 @@ pub struct ViewportState {
     /// Which widgets are under the pointer?
     pub hits: WidgetHits,
 
-    // Immutable press witnesses for integrations replaying batched pointer input.
-    pointer_button_targets: Vec<(Pos2, crate::PointerButton, bool, Option<Id>, bool)>,
-
     /// What widgets are being interacted with this pass?
     ///
     /// Based on the widgets from last pass, and input in this pass.
@@ -263,13 +259,20 @@ pub struct ViewportState {
     // ----------------------
     // The output of a pass:
     //
+    /// The shapes painted this pass, per layer.
     pub graphics: GraphicLayers,
-    // Most of the things in `PlatformOutput` are not actually viewport dependent.
+
+    /// The platform output of this pass.
+    ///
+    /// Most of the things in `PlatformOutput` are not actually viewport dependent.
     pub output: PlatformOutput,
+
+    /// Commands sent to this viewport this pass.
     pub commands: Vec<ViewportCommand>,
 
     // ----------------------
     // Cross-frame statistics:
+    /// How many frames in a row used more than one pass.
     pub num_multipass_in_row: usize,
 
     /// The last theme we sent to the native window via [`ViewportCommand::SetTheme`],
@@ -439,9 +442,6 @@ struct ContextImpl {
     /// How deeply nested are we?
     viewport_stack: Vec<ViewportIdPair>,
 
-    /// Dynamic run nesting, including discard gaps between passes.
-    run_depth: usize,
-
     /// What is the last viewport rendered?
     last_viewport: ViewportId,
 
@@ -487,9 +487,14 @@ impl ContextImpl {
             let ratio = self.memory.options.zoom_factor / new_zoom_factor;
             self.memory.options.zoom_factor = new_zoom_factor;
 
-            let input = &viewport.input;
-            // This is a bit hacky, but is required to avoid jitter:
-            let mut rect = input.content_rect();
+            // This is a bit hacky, but is required to avoid jitter.
+            // Before the first pass the previous input is only a placeholder,
+            // so scale the rect the backend measured at the old zoom factor instead.
+            let first_pass = viewport.repaint.cumulative_pass_nr == 0;
+            let mut rect = match new_raw_input.screen_rect {
+                Some(screen_rect) if first_pass => screen_rect,
+                _ => viewport.input.content_rect(),
+            };
             rect.min = (ratio * rect.min.to_vec2()).to_pos2();
             rect.max = (ratio * rect.max.to_vec2()).to_pos2();
             new_raw_input.screen_rect = Some(rect);
@@ -544,52 +549,6 @@ impl ContextImpl {
                 WidgetHits::default()
             };
 
-            // Unlike the aggregate Response, this read-only witness resolves each
-            // press at its own position. Preserve the single cross-button capture:
-            // another press cannot replace it, and every release retires it.
-            let mut capture = self
-                .memory
-                .interaction_mut()
-                .potential_click_id
-                .filter(|id| viewport.prev_pass.widgets.contains(*id));
-            viewport.pointer_button_targets.clear();
-            for event in &viewport.input.events {
-                match *event {
-                    crate::Event::WindowFocused(false) => capture = None,
-                    crate::Event::PointerButtonReleased { .. } => capture = None,
-                    crate::Event::PointerButton {
-                        pos,
-                        button,
-                        pressed,
-                        ..
-                    } => {
-                        if pressed && capture.is_none() {
-                            capture = crate::hit_test::hit_test(
-                                &viewport.prev_pass.widgets,
-                                &layers,
-                                &self.memory.to_global,
-                                pos,
-                                self.memory.options.style().interaction.interact_radius,
-                            )
-                            .click
-                            .map(|widget| widget.id);
-                        }
-                        let allowed = capture.is_none_or(|id| {
-                            viewport.prev_pass.widgets.get(id).is_some_and(|widget| {
-                                widget.enabled && self.memory.allows_interaction(widget.layer_id)
-                            })
-                        });
-                        viewport
-                            .pointer_button_targets
-                            .push((pos, button, pressed, capture, allowed));
-                        if !pressed {
-                            capture = None;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
             viewport.interact_widgets = crate::interaction::interact(
                 &viewport.interact_widgets,
                 &viewport.prev_pass.widgets,
@@ -633,12 +592,53 @@ impl ContextImpl {
         }
     }
 
-    /// Load fonts unless already loaded.
+    /// Apply queued font changes, and load fonts unless already loaded.
     fn update_fonts_mut(&mut self) {
         profiling::function_scope!();
-        let input = &self.viewport().input;
-        let max_texture_side = input.max_texture_side;
+        self.apply_font_changes();
+        let text_options = self.text_options();
+        let viewport_id = self.viewport_id();
+        let fonts = self.fonts_or_create();
+        {
+            profiling::scope!("Fonts::begin_pass");
+            fonts.begin_pass(text_options, ViewportKey::new(viewport_id.0.value()));
+        }
+    }
 
+    /// The [`Fonts`], created from the current font definitions if there are none yet.
+    ///
+    /// Before the first pass, that applies the queued font changes too.
+    fn fonts_or_create(&mut self) -> &mut Fonts {
+        if self.fonts.is_none() {
+            self.apply_font_changes();
+        }
+        let text_options = self.text_options();
+        self.fonts.get_or_insert_with(|| {
+            log::trace!("Creating new Fonts");
+            profiling::scope!("Fonts::new");
+            let mut fonts = Fonts::new(text_options, self.font_definitions.clone())
+                .with_font_providers(self.font_providers.clone())
+                .with_missing_glyph_policy(self.missing_glyph_policy);
+            fonts.set_glyph_rasterizers(self.glyph_rasterizers.clone());
+            fonts
+        })
+    }
+
+    /// The [`TextOptions`] for the [`Fonts`] of the current viewport.
+    fn text_options(&mut self) -> TextOptions {
+        let max_texture_side = self.viewport().input.max_texture_side;
+        let Visuals {
+            mut text_options, ..
+        } = self.memory.options.style().visuals;
+        text_options.max_texture_side = max_texture_side;
+        text_options
+    }
+
+    /// Apply the font changes queued by [`Context::set_fonts`], [`Context::add_font`], and
+    /// changes to the rasterizers or providers.
+    ///
+    /// The [`Fonts`] are dropped if anything changed, so that they are recreated.
+    fn apply_font_changes(&mut self) {
         if core::mem::take(&mut self.reload_fonts) {
             // The rasterizers or providers changed during the last pass.
             self.fonts = None;
@@ -673,31 +673,6 @@ impl ContextImpl {
             }
 
             log::trace!("Adding new fonts");
-        }
-
-        let Visuals {
-            mut text_options, ..
-        } = self.memory.options.style().visuals;
-        text_options.max_texture_side = max_texture_side;
-
-        let mut is_new = false;
-        let viewport_id = self.viewport_id();
-
-        let fonts = self.fonts.get_or_insert_with(|| {
-            log::trace!("Creating new Fonts");
-
-            is_new = true;
-            profiling::scope!("Fonts::new");
-            let mut fonts = Fonts::new(text_options, self.font_definitions.clone())
-                .with_font_providers(self.font_providers.clone())
-                .with_missing_glyph_policy(self.missing_glyph_policy);
-            fonts.set_glyph_rasterizers(self.glyph_rasterizers.clone());
-            fonts
-        });
-
-        {
-            profiling::scope!("Fonts::begin_pass");
-            fonts.begin_pass(text_options, ViewportKey::new(viewport_id.0.value()));
         }
     }
 
@@ -831,80 +806,6 @@ impl ContextImpl {
 /// ```
 #[derive(Clone)]
 pub struct Context(Arc<RwLock<ContextImpl>>);
-
-#[derive(Clone)]
-struct DiscardTextureDelivery {
-    context: Context,
-    consume: alloc::rc::Rc<dyn Fn(crate::TexturesDelta)>,
-}
-
-std::thread_local! {
-    // A dispatcher only: texture ownership stays in FullOutput or the renderer.
-    static DISCARD_TEXTURE_DELIVERY: RefCell<Option<DiscardTextureDelivery>> = const { RefCell::new(None) };
-}
-
-struct DiscardTextureDeliveryScope(Option<DiscardTextureDelivery>);
-
-impl Drop for DiscardTextureDeliveryScope {
-    fn drop(&mut self) {
-        let current = DISCARD_TEXTURE_DELIVERY.with(|slot| slot.replace(self.0.take()));
-        // User-owned captures must be dropped outside the TLS registration borrow.
-        drop(current);
-    }
-}
-
-impl Context {
-    /// Install a thread-local integration resource consumer for this Context.
-    ///
-    /// Before an actual discard retry, transfers the completed passes' texture
-    /// delta once, after output plugins and before the next pass starts. Other
-    /// output still returns normally. The consumer must complete resource
-    /// delivery or transfer ownership to its existing renderer pending owner;
-    /// it must not execute UI, plugins, lifecycle cleanup, paint or present.
-    ///
-    /// Keep the returned guard alive through the outer native Full operation.
-    /// Nested immediate passes share this scope. Dropping it restores the prior
-    /// registration, including on unwind. The guard cannot move between threads.
-    /// Contexts without a matching scope keep their usual FullOutput ownership.
-    #[must_use]
-    pub fn enter_discard_texture_delivery<F: Fn(crate::TexturesDelta) + 'static>(
-        &self,
-        consume: F,
-    ) -> impl Drop + use<F> {
-        let registration = DiscardTextureDelivery {
-            context: self.clone(),
-            consume: alloc::rc::Rc::new(consume),
-        };
-        DiscardTextureDeliveryScope(
-            DISCARD_TEXTURE_DELIVERY.with(|slot| slot.replace(Some(registration))),
-        )
-    }
-
-    /// Whether this Context has an integration resource scope on this thread.
-    pub fn has_discard_texture_delivery(&self) -> bool {
-        DISCARD_TEXTURE_DELIVERY.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .is_some_and(|sink| sink.context == *self)
-        })
-    }
-
-    fn deliver_discard_textures(&self, delta: &mut crate::TexturesDelta) {
-        if delta.is_empty() {
-            return;
-        }
-        let consume = DISCARD_TEXTURE_DELIVERY.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .filter(|sink| sink.context == *self)
-                .map(|sink| sink.consume.clone())
-        });
-        if let Some(consume) = consume {
-            // No Context, texture-manager or registration borrow crosses this call.
-            consume(core::mem::take(delta));
-        }
-    }
-}
 
 impl core::fmt::Debug for Context {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -1207,7 +1108,6 @@ impl Context {
     fn run_dyn(&self, mut new_input: RawInput, run_ui: &mut dyn FnMut(&Self)) -> FullOutput {
         profiling::function_scope!();
         let viewport_id = new_input.viewport_id;
-        self.write(|ctx| ctx.run_depth += 1);
         let max_passes = self.write(|ctx| ctx.memory.options.max_passes.get());
 
         let mut output = FullOutput::default();
@@ -1257,7 +1157,6 @@ impl Context {
 
                 break;
             }
-            self.deliver_discard_textures(&mut output.textures_delta);
         }
 
         self.write(|ctx| {
@@ -1271,14 +1170,6 @@ impl Context {
             viewport.repaint.cumulative_frame_nr += 1;
         });
 
-        self.write(|ctx| {
-            ctx.run_depth -= 1;
-            if ctx.run_depth == 0 && ctx.viewport_stack.is_empty() {
-                if let Some(root) = output.viewport_output.get_mut(&ViewportId::ROOT) {
-                    root.commands.extend(ctx.take_approved_retirements());
-                }
-            }
-        });
         output
     }
 
@@ -1314,7 +1205,6 @@ impl Context {
         let viewport_id = new_input.viewport_id;
 
         self.write(|ctx| {
-            ctx.run_depth += 1;
             // Consume any outstanding repaint request, so that a new request from `logic`
             // reaches the integration instead of being considered already served:
             ctx.begin_pass_repaint_logic(viewport_id);
@@ -1328,24 +1218,14 @@ impl Context {
 
         logic(self);
 
-        self.write(|ctx| {
-            ctx.run_depth -= 1;
-            let keep_approvals = ctx.run_depth > 0 || !ctx.viewport_stack.is_empty();
-            LogicOutput {
-                platform_output: core::mem::take(&mut ctx.viewport_for(viewport_id).output),
-                viewport_commands: ctx
-                    .viewports
-                    .iter_mut()
-                    .filter(|(_, viewport)| !viewport.commands.is_empty())
-                    .map(|(&id, viewport)| {
-                        (
-                            id,
-                            ContextImpl::take_commands(&mut viewport.commands, keep_approvals),
-                        )
-                    })
-                    .filter(|(_, commands)| !commands.is_empty())
-                    .collect(),
-            }
+        self.write(|ctx| LogicOutput {
+            platform_output: core::mem::take(&mut ctx.viewport_for(viewport_id).output),
+            viewport_commands: ctx
+                .viewports
+                .iter_mut()
+                .filter(|(_, viewport)| !viewport.commands.is_empty())
+                .map(|(&id, viewport)| (id, core::mem::take(&mut viewport.commands)))
+                .collect(),
         })
     }
 
@@ -1500,43 +1380,34 @@ impl Context {
 
     /// Read-only access to [`Fonts`].
     ///
-    /// Not valid until first call to [`Context::run_ui()`].
-    /// That's because since we don't know the proper `pixels_per_point` until then.
+    /// Before the first pass, this creates the fonts from the font definitions set so far,
+    /// with the `pixels_per_point` that egui knows so far.
     #[inline]
     pub fn fonts<R>(&self, reader: impl FnOnce(&FontsView<'_>) -> R) -> R {
         self.write(move |ctx| {
             let pixels_per_point = ctx.pixels_per_point();
             let viewport_id = ctx.viewport_id();
-            reader(
-                &ctx.fonts
-                    .as_mut()
-                    .expect("No fonts available until first call to Context::run()")
-                    .with_pixels_per_point_for_viewport(
-                        pixels_per_point,
-                        ViewportKey::new(viewport_id.0.value()),
-                    ),
-            )
+            reader(&ctx.fonts_or_create().with_pixels_per_point_for_viewport(
+                pixels_per_point,
+                ViewportKey::new(viewport_id.0.value()),
+            ))
         })
     }
 
     /// Read-write access to [`Fonts`].
     ///
-    /// Not valid until first call to [`Context::run_ui()`].
-    /// That's because since we don't know the proper `pixels_per_point` until then.
+    /// Before the first pass, this creates the fonts from the font definitions set so far,
+    /// with the `pixels_per_point` that egui knows so far.
     #[inline]
     pub fn fonts_mut<R>(&self, reader: impl FnOnce(&mut FontsView<'_>) -> R) -> R {
         self.write(move |ctx| {
             let pixels_per_point = ctx.pixels_per_point();
             let viewport_id = ctx.viewport_id();
             reader(
-                &mut ctx
-                    .fonts
-                    .as_mut()
-                    .expect("No fonts available until first call to Context::run()")
-                    .with_pixels_per_point_for_viewport(
-                        pixels_per_point,
-                        ViewportKey::new(viewport_id.0.value()),
-                    ),
+                &mut ctx.fonts_or_create().with_pixels_per_point_for_viewport(
+                    pixels_per_point,
+                    ViewportKey::new(viewport_id.0.value()),
+                ),
             )
         })
     }
@@ -1720,19 +1591,12 @@ impl Context {
 
         self.write(|ctx| {
             use crate::{Align, pass_state::ScrollTarget, style::ScrollAnimation};
-            let allows_interaction = ctx.memory.allows_interaction(w.layer_id);
             let viewport = ctx.viewport_for(ctx.viewport_id());
 
             viewport
                 .input
                 .consume_accesskit_action_requests(res.id, |request| {
                     use accesskit::Action;
-
-                    // Modal layers own all input, including accessibility
-                    // scrolling/value actions that bypass pointer hit testing.
-                    if !allows_interaction {
-                        return true;
-                    }
 
                     // TODO(lucasmerlin): Correctly handle the scroll unit:
                     // https://github.com/AccessKit/accesskit/blob/e639c0e0d8ccbfd9dff302d972fa06f9766d608e/common/src/lib.rs#L2621
@@ -1819,23 +1683,6 @@ impl Context {
         .map(|widget_rect| self.get_response(widget_rect))
     }
 
-    /// Immutable per-edge widget owners, captured at begin_pass from the previous
-    /// widget tree with the normal hit-test, layer/modal gates and button capture.
-    /// Each entry carries the raw position, button, edge, captured id and eligibility so integrations can reject
-    /// input consumed by an earlier handler instead of shifting the witnesses.
-    /// This does not change the aggregate Response or normal egui interaction.
-    #[must_use]
-    pub fn pointer_button_targets(
-        &self,
-    ) -> Vec<(Pos2, crate::PointerButton, bool, Option<Id>, bool)> {
-        self.read(|ctx| {
-            ctx.viewports
-                .get(&ctx.viewport_id())
-                .map(|viewport| viewport.pointer_button_targets.clone())
-                .unwrap_or_default()
-        })
-    }
-
     /// Rectangles that could receive pointer input in the last completed pass.
     ///
     /// This exposes the same widget rectangles egui uses for hit-testing, after
@@ -1917,12 +1764,6 @@ impl Context {
         res.flags.set(Flags::HIGHLIGHTED, highlighted);
 
         self.write(|ctx| {
-            // A capture can predate the modal. Check eligibility when producing
-            // every response, including releases and ongoing window/resize drags.
-            // Keep visual enabled state intact so blocked windows do not fade.
-            if !ctx.memory.allows_interaction(layer_id) {
-                return;
-            }
             let viewport = ctx.viewports.entry(ctx.viewport_id()).or_default();
 
             res.flags.set(
@@ -1995,8 +1836,8 @@ impl Context {
                             res.flags.set(Flags::CLICKED, true);
                         }
 
-                        // Final memory/snapshot above owns these levels. An
-                        // older release must not erase a later fresh drag.
+                        res.flags.set(Flags::IS_POINTER_BUTTON_DOWN_ON, false);
+                        res.flags.set(Flags::DRAGGED, false);
                     }
                 }
             }
@@ -2007,32 +1848,7 @@ impl Context {
                 || res.long_touched()
                 || clicked
                 || res.drag_stopped();
-            let operation_pos =
-                if res.is_pointer_button_down_on() || res.dragged() || res.long_touched() {
-                    input.pointer.interact_pos()
-                } else if clicked {
-                    // A fresh completed click can coexist with an older stopped
-                    // drag. Its own release point wins over both the old terminal
-                    // and any movement delivered after the click.
-                    input
-                        .pointer
-                        .pointer_events
-                        .iter()
-                        .rev()
-                        .find_map(|event| match event {
-                            PointerEvent::Released {
-                                click: Some(click), ..
-                            } => Some(click.pos),
-                            _ => None,
-                        })
-                } else if res.drag_stopped() {
-                    // The previous drag ends at its first terminal, not at a later
-                    // move or another gesture's point in the same batch.
-                    viewport.interact_widgets.drag_stopped_pos
-                } else {
-                    input.pointer.interact_pos()
-                };
-            if is_interacted_with && let Some(mut pos) = operation_pos {
+            if is_interacted_with && let Some(mut pos) = input.pointer.interact_pos() {
                 if let Some(to_global) = memory.to_global.get(&res.layer_id) {
                     pos = to_global.inverse() * pos;
                 }
@@ -2443,22 +2259,6 @@ impl Context {
     #[must_use]
     pub fn has_requested_repaint(&self) -> bool {
         self.has_requested_repaint_for(&self.viewport_id())
-    }
-
-    /// Read-only diagnostic for the current pass, including delayed requests.
-    /// Unlike the previous-pass witness, this can describe an early-return tail.
-    #[cfg(feature = "miv-repaint-witness")]
-    pub fn miv_requested_repaint_delay(&self) -> Option<Duration> {
-        self.read(|ctx| {
-            let repaint = &ctx.viewports.get(&ctx.viewport_id())?.repaint;
-            if repaint.outstanding > 0 {
-                Some(Duration::ZERO)
-            } else if repaint.repaint_delay < Duration::MAX {
-                Some(repaint.repaint_delay)
-            } else {
-                None
-            }
-        })
     }
 
     /// Has a repaint been requested for the given viewport?
@@ -3160,12 +2960,12 @@ impl Context {
         self.sync_window_theme();
 
         #[cfg(debug_assertions)]
-        self.debug_painting();
+        {
+            self.debug_painting();
+            crate::id::id_source::end_pass();
+        }
 
-        let (mut output, retired) = self.write(|ctx| ctx.end_pass());
-        // Deferred callbacks and other user-owned values may access Context
-        // when dropped. Neither GC nor explicit retirement drops them locked.
-        drop(retired);
+        let mut output = self.write(|ctx| ctx.end_pass());
 
         let plugins = self.read(|ctx| ctx.plugins.ordered_plugins());
         plugins.on_output(self, &mut output);
@@ -3260,7 +3060,6 @@ impl Context {
                     drag_started: _,
                     dragged,
                     drag_stopped: _,
-                    drag_stopped_pos: _,
                     contains_pointer,
                     hovered,
                 } = interact_widgets;
@@ -3349,7 +3148,11 @@ impl Context {
         }
 
         let num_multipass_in_row = self.viewport(|vp| vp.num_multipass_in_row);
-        if 3 <= num_multipass_in_row {
+        let cutoff = self
+            .global_style()
+            .debug
+            .consecutive_multipass_warning_cutoff;
+        if cutoff.is_some_and(|cutoff| cutoff <= num_multipass_in_row) {
             // If you see this message, it means we've been paying the cost of multi-pass for multiple frames in a row.
             // This is likely a bug. `request_discard` should only be called in rare situations, when some layout changes.
 
@@ -3369,87 +3172,7 @@ impl Context {
 }
 
 impl ContextImpl {
-    fn consume_close_metadata(&mut self, id: ViewportId) {
-        for viewport in self.viewports.values_mut() {
-            if let Some(info) = viewport.input.raw.viewports.get_mut(&id) {
-                info.events
-                    .retain(|event| *event != crate::ViewportEvent::Close);
-            }
-        }
-    }
-
-    fn take_commands(
-        commands: &mut Vec<ViewportCommand>,
-        keep_approvals: bool,
-    ) -> Vec<ViewportCommand> {
-        if !keep_approvals {
-            return core::mem::take(commands);
-        }
-        let mut output = Vec::new();
-        for command in core::mem::take(commands) {
-            if matches!(command, ViewportCommand::RetireApproved(_)) {
-                commands.push(command);
-            } else {
-                output.push(command);
-            }
-        }
-        output
-    }
-
-    fn take_approved_retirements(&mut self) -> Vec<ViewportCommand> {
-        let mut approved = Vec::new();
-        if let Some(root) = self.viewports.get_mut(&ViewportId::ROOT) {
-            for command in core::mem::take(&mut root.commands) {
-                if matches!(command, ViewportCommand::RetireApproved(_)) {
-                    approved.push(command);
-                } else {
-                    root.commands.push(command);
-                }
-            }
-        }
-        approved
-    }
-
-    /// Common finalization for normal GC and backend-approved retirement.
-    /// Return removed states so their user-owned values can be dropped unlocked.
-    fn retire_viewports(
-        &mut self,
-        mut retired_ids: ViewportIdSet,
-    ) -> Vec<(ViewportId, ViewportState)> {
-        retired_ids.remove(&ViewportId::ROOT);
-        // A child's lifetime ends with its parent. Complete that same ownership
-        // transition now, rather than emitting orphaned descendants for a pass.
-        let mut parents: Vec<_> = retired_ids.iter().copied().collect();
-        while let Some(parent) = parents.pop() {
-            for (&child, &owner) in &self.viewport_parents {
-                if child != ViewportId::ROOT && owner == parent && retired_ids.insert(child) {
-                    parents.push(child);
-                }
-            }
-        }
-        let retired = retired_ids
-            .iter()
-            .filter_map(|id| self.viewports.remove(id).map(|state| (*id, state)))
-            .collect();
-        self.viewport_parents
-            .retain(|id, parent| !retired_ids.contains(id) && !retired_ids.contains(parent));
-        self.memory.remove_viewports(&retired_ids);
-        if retired_ids.contains(&self.last_viewport) {
-            self.last_viewport = ViewportId::ROOT;
-        }
-
-        let live_viewport_keys: Vec<_> = self
-            .all_viewport_ids()
-            .into_iter()
-            .map(|id| ViewportKey::new(id.0.value()))
-            .collect();
-        if let Some(fonts) = self.fonts.as_mut() {
-            fonts.retain_galley_caches(|key| live_viewport_keys.contains(&key));
-        }
-        retired
-    }
-
-    fn end_pass(&mut self) -> (FullOutput, Vec<(ViewportId, ViewportState)>) {
+    fn end_pass(&mut self) -> FullOutput {
         let ended_viewport_id = self.viewport_id();
         let viewport = self.viewports.entry(ended_viewport_id).or_default();
         let pixels_per_point = viewport.input.pixels_per_point;
@@ -3472,6 +3195,16 @@ impl ContextImpl {
         let textures_delta = self.tex_manager.0.write().take_delta();
 
         let mut platform_output: PlatformOutput = core::mem::take(&mut viewport.output);
+
+        // This has to come after `Memory::end_pass`, which sorts the layers into their paint
+        // order for this pass.
+        platform_output.embedded_views = crate::embedded_view::outputs(
+            &viewport.this_pass.embedded_views,
+            &self.memory,
+            &viewport.this_pass.widgets,
+            &viewport.graphics,
+            pixels_per_point,
+        );
 
         if self.memory.should_interrupt_ime()
             && let Some(ime) = &mut platform_output.ime
@@ -3545,10 +3278,9 @@ impl ContextImpl {
 
         self.last_viewport = ended_viewport_id;
 
-        let mut retired_ids = ViewportIdSet::default();
-        for (&id, viewport) in &mut self.viewports {
+        self.viewports.retain(|&id, viewport| {
             if id == ViewportId::ROOT {
-                continue; // never remove the root
+                return true; // never remove the root
             }
 
             let parent = *self.viewport_parents.entry(id).or_default();
@@ -3560,8 +3292,7 @@ impl ContextImpl {
                     viewport.builder.title
                 );
 
-                retired_ids.insert(id);
-                continue;
+                return false;
             }
 
             let is_our_child = parent == ended_viewport_id && id != ViewportId::ROOT;
@@ -3573,14 +3304,14 @@ impl ContextImpl {
                         viewport.builder.title
                     );
 
-                    retired_ids.insert(id);
-                    continue; // Only keep children that have been updated this pass
+                    return false; // Only keep children that have been updated this pass
                 }
 
                 viewport.used = false; // reset so we can check again next pass
             }
-        }
-        let retired = self.retire_viewports(retired_ids);
+
+            true
+        });
 
         // If we are an immediate viewport, this will resume the previous viewport.
         self.viewport_stack.pop();
@@ -3589,20 +3320,6 @@ impl ContextImpl {
         // just the top _immediate_ viewport.
         let is_last = self.viewport_stack.is_empty();
 
-        let registrations: ViewportIdMap<_> = self
-            .viewports
-            .iter()
-            .map(|(&id, state)| {
-                (
-                    id,
-                    crate::ViewportRegistration {
-                        id,
-                        lifetime: state.lifetime,
-                    },
-                )
-            })
-            .collect();
-        let keep_approvals = self.run_depth > 0;
         let viewport_output = self
             .viewports
             .iter_mut()
@@ -3612,7 +3329,7 @@ impl ContextImpl {
                     // Let the primary immediate viewport handle the commands of its children too.
                     // This can make things easier for the backend, as otherwise we may get commands
                     // that affect a viewport while its egui logic is running.
-                    Self::take_commands(&mut viewport.commands, keep_approvals)
+                    core::mem::take(&mut viewport.commands)
                 } else {
                     vec![]
                 };
@@ -3620,8 +3337,6 @@ impl ContextImpl {
                 (
                     id,
                     ViewportOutput {
-                        registration: registrations[&id],
-                        parent_registration: registrations.get(&parent).copied(),
                         parent,
                         class: viewport.class,
                         builder: viewport.builder.clone(),
@@ -3633,256 +3348,44 @@ impl ContextImpl {
             })
             .collect();
 
-        debug_assert!(
-            self.viewports.contains_key(&ViewportId::ROOT),
-            "Bug in egui: we removed the root viewport"
-        );
-        if !is_last {
+        if is_last {
+            // Remove dead viewports:
+            self.viewports.retain(|id, _| all_viewport_ids.contains(id));
+            debug_assert!(
+                self.viewports.contains_key(&ViewportId::ROOT),
+                "Bug in egui: we removed the root viewport"
+            );
+            self.viewport_parents
+                .retain(|id, _| all_viewport_ids.contains(id));
+
+            let live_viewport_keys: Vec<_> = self
+                .viewports
+                .keys()
+                .map(|viewport_id| ViewportKey::new(viewport_id.0.value()))
+                .collect();
+            if let Some(fonts) = self.fonts.as_mut() {
+                fonts.retain_galley_caches(|viewport_key| {
+                    live_viewport_keys.contains(&viewport_key)
+                });
+            }
+        } else {
             let viewport_id = self.viewport_id();
             self.memory.set_viewport_id(viewport_id);
         }
 
         platform_output.num_completed_passes += 1;
 
-        (
-            FullOutput {
-                platform_output,
-                textures_delta,
-                shapes,
-                pixels_per_point,
-                viewport_output,
-            },
-            retired,
-        )
+        FullOutput {
+            platform_output,
+            textures_delta,
+            shapes,
+            pixels_per_point,
+            viewport_output,
+        }
     }
 }
 
 impl Context {
-    /// Look up an existing registration without creating a viewport.
-    pub fn viewport_registration(&self, id: ViewportId) -> Option<crate::ViewportRegistration> {
-        self.read(|ctx| {
-            ctx.viewports
-                .get(&id)
-                .map(|state| crate::ViewportRegistration {
-                    id,
-                    lifetime: state.lifetime,
-                })
-        })
-    }
-
-    /// Transfer an approved lifetime to the existing root command output.
-    /// Valid during logic/UI or an out-of-pass close hook. Does not run cleanup,
-    /// create the target, request a repaint, or call the application's close hook.
-    /// A retained App binding may supply a registration already removed by GC.
-    pub fn approve_viewport_retirement(&self, registration: crate::ViewportRegistration) {
-        assert_ne!(
-            registration.id,
-            ViewportId::ROOT,
-            "cannot approve root retirement"
-        );
-        self.write(|ctx| {
-            let owners: Vec<_> = ctx
-                .viewports
-                .iter()
-                .map(|(&id, state)| {
-                    let parent = ctx.viewport_parents.get(&id).and_then(|parent| {
-                        ctx.viewports
-                            .get(parent)
-                            .map(|state| crate::ViewportRegistration {
-                                id: *parent,
-                                lifetime: state.lifetime,
-                            })
-                    });
-                    (
-                        crate::ViewportRegistration {
-                            id,
-                            lifetime: state.lifetime,
-                        },
-                        parent,
-                    )
-                })
-                .collect();
-            let mut approval = crate::ApprovedViewportRetirement {
-                registrations: vec![registration],
-            };
-            approval.include_descendants(&owners);
-            let commands = &mut ctx
-                .viewports
-                .get_mut(&ViewportId::ROOT)
-                .expect("root registered")
-                .commands;
-            // Normalize overlap in the existing command column, without history.
-            commands.retain(|command| {
-                if let ViewportCommand::RetireApproved(existing) = command {
-                    for &registration in &existing.registrations {
-                        if !approval.registrations.contains(&registration) {
-                            approval.registrations.push(registration);
-                        }
-                    }
-                    false
-                } else {
-                    true
-                }
-            });
-            commands.push(ViewportCommand::RetireApproved(approval));
-        });
-    }
-
-    /// Whether authority still waits in the existing root output column.
-    pub fn has_pending_viewport_retirements(&self) -> bool {
-        self.read(|ctx| {
-            ctx.viewports.get(&ViewportId::ROOT).is_some_and(|root| {
-                root.commands
-                    .iter()
-                    .any(|command| matches!(command, ViewportCommand::RetireApproved(_)))
-            })
-        })
-    }
-
-    /// Drain close-hook output at a completed non-drawing boundary.
-    pub fn take_approved_viewport_retirements(&self) -> Vec<ViewportCommand> {
-        self.write(|ctx| {
-            assert!(
-                ctx.viewport_stack.is_empty() && ctx.run_depth == 0,
-                "retirement transfer requires a completed outer run"
-            );
-            ctx.take_approved_retirements()
-        })
-    }
-
-    /// Complete exact approved lifetimes after native publication has stopped.
-    /// User callback owners drop after releasing the Context lock.
-    pub fn retire_approved_viewports(
-        &self,
-        approval: &crate::ApprovedViewportRetirement,
-    ) -> Vec<ViewportId> {
-        let retired = self.write(|ctx| {
-            assert!(
-                ctx.viewport_stack.is_empty() && ctx.run_depth == 0,
-                "retirement requires a completed outer run"
-            );
-            let ids = approval
-                .registrations
-                .iter()
-                .filter_map(|registration| {
-                    ctx.viewports
-                        .get(&registration.id)
-                        .filter(|state| state.lifetime == registration.lifetime)
-                        .map(|_| registration.id)
-                })
-                .collect();
-            ctx.retire_viewports(ids)
-        });
-        let ids = retired.iter().map(|(id, _)| *id).collect();
-        drop(retired);
-        ids
-    }
-
-    /// Drain shared changes produced by callback/TextureHandle drops after cleanup.
-    /// The shared renderer must apply these even when no surface is painted.
-    /// Before the first font atlas publication, keep all changes with their
-    /// TextureManager owner: Managed(0) is only a 0x0 reservation until end_pass
-    /// replaces it with the real atlas. A non-drawing boundary cannot publish
-    /// that reservation. No updates are discarded or moved to another queue.
-    pub fn take_viewport_retirement_texture_delta(&self) -> crate::TexturesDelta {
-        self.read(|ctx| {
-            assert!(
-                ctx.viewport_stack.is_empty() && ctx.run_depth == 0,
-                "retirement delta collection requires a completed outer run"
-            )
-        });
-        let manager = self.tex_manager();
-        let mut manager = manager.write();
-        let atlas_published = manager
-            .meta(TextureId::default())
-            .is_some_and(|meta| meta.size[0] > 0 && meta.size[1] > 0);
-        if atlas_published {
-            manager.take_delta()
-        } else {
-            crate::TexturesDelta::default()
-        }
-    }
-
-    /// Retire a child viewport after its lifecycle owner has approved closing it.
-    ///
-    /// This backend entry point removes the viewport and its descendants using
-    /// the same finalization as normal viewport GC. It returns the IDs whose
-    /// registrations were actually removed; an unknown/already retired ID is a
-    /// no-op. Visibility and minimization alone never call this method.
-    ///
-    /// Call only after the complete `run_ui`/`run_pass`/`run_logic` operation has
-    /// returned, outside plugin callbacks and outside all backend/Context locks.
-    /// The backend must first stop publishing the closed viewport and arrange
-    /// delivery of any previously produced output/texture deltas. This does not
-    /// drain, discard or reset the shared texture manager, application widget
-    /// data, or plugin-owned state. Explicitly opening the same ID again is allowed.
-    /// Removed callback owners are dropped after the Context lock is released.
-    ///
-    /// # Panics
-    /// Panics for [`ViewportId::ROOT`] or while a UI pass is active.
-    #[must_use]
-    pub fn retire_viewport(&self, viewport_id: ViewportId) -> Vec<ViewportId> {
-        assert!(
-            viewport_id != ViewportId::ROOT,
-            "cannot retire the root viewport"
-        );
-        let retired = self.write(|ctx| {
-            assert!(
-                ctx.viewport_stack.is_empty() && ctx.run_depth == 0,
-                "viewport retirement requires no active UI pass"
-            );
-            if !ctx.viewports.contains_key(&viewport_id) {
-                return Vec::new();
-            }
-            ctx.retire_viewports(core::iter::once(viewport_id).collect())
-        });
-        let ids = retired.iter().map(|(id, _)| *id).collect();
-        drop(retired);
-        ids
-    }
-
-    /// Consume cached Close metadata only while it still belongs to the captured
-    /// registration. A close hook may explicitly reopen the same viewport ID.
-    pub fn consume_registered_viewport_close(&self, registration: crate::ViewportRegistration) {
-        assert_ne!(
-            registration.id,
-            ViewportId::ROOT,
-            "root close uses CancelClose"
-        );
-        self.write(|ctx| {
-            assert!(
-                ctx.viewport_stack.is_empty() && ctx.run_depth == 0,
-                "close consumption requires a completed outer run"
-            );
-            if ctx
-                .viewports
-                .get(&registration.id)
-                .is_some_and(|state| state.lifetime == registration.lifetime)
-            {
-                ctx.consume_close_metadata(registration.id);
-            }
-        });
-    }
-
-    /// Consume a child close request from existing cached viewport metadata.
-    ///
-    /// Native integrations call this outside UI passes after an application has
-    /// accepted or rejected that request. It changes no ordinary input events,
-    /// creates no viewport registration and does not suppress future requests.
-    pub fn consume_viewport_close(&self, viewport_id: ViewportId) {
-        assert!(
-            viewport_id != ViewportId::ROOT,
-            "root close uses CancelClose"
-        );
-        self.write(|ctx| {
-            assert!(
-                ctx.viewport_stack.is_empty() && ctx.run_depth == 0,
-                "close consumption requires no active UI pass"
-            );
-            ctx.consume_close_metadata(viewport_id);
-        });
-    }
-
     /// Tessellate the given shapes into triangle meshes.
     ///
     /// `pixels_per_point` is used for feathering (anti-aliasing).
@@ -3918,7 +3421,7 @@ impl Context {
                 tessellator::Tessellator::new(
                     pixels_per_point,
                     tessellation_options,
-                    texture_atlas.size(),
+                    texture_atlas.resolution(),
                     texture_atlas.prepared_discs(),
                 )
                 .tessellate_shapes(shapes)
@@ -4177,38 +3680,6 @@ impl Context {
     /// Retrieve the [`LayerId`] of the top level windows.
     pub fn top_layer_id(&self) -> Option<LayerId> {
         self.memory(|mem| mem.areas().top_layer_id(Order::Middle))
-    }
-
-    /// Same widget/layer hit-test as the normal pointer snapshot, evaluated at
-    /// an explicit physical release point. Never borrows the final hover point.
-    pub(crate) fn widget_contains_pointer_at(&self, id: Id, layer_id: LayerId, pos: Pos2) -> bool {
-        self.read(|ctx| {
-            if !ctx.memory.allows_interaction(layer_id) {
-                return false;
-            }
-            let Some(viewport) = ctx.viewports.get(&ctx.viewport_id()) else {
-                return false;
-            };
-            let mut layers: Vec<_> = viewport
-                .prev_pass
-                .widgets
-                .layer_ids()
-                .filter(|layer| ctx.memory.areas().is_interactable(*layer))
-                .collect();
-            layers.sort_by(|&a, &b| ctx.memory.areas().compare_order(a, b));
-            let hits = crate::hit_test::hit_test(
-                &viewport.prev_pass.widgets,
-                &layers,
-                &ctx.memory.to_global,
-                pos,
-                ctx.memory.options.style().interaction.interact_radius,
-            );
-            hits.contains_pointer
-                .iter()
-                .chain(hits.click.iter())
-                .chain(hits.drag.iter())
-                .any(|widget| widget.id == id && widget.layer_id == layer_id)
-        })
     }
 
     /// Does the given rectangle contain the mouse pointer?
@@ -4507,7 +3978,7 @@ impl Context {
         CollapsingHeader::new("🔠 Font texture")
             .default_open(false)
             .show(ui, |ui| {
-                let font_image_size = self.fonts(|f| f.font_image_size());
+                let font_image_size = self.fonts(|f| f.font_image_resolution());
                 crate::introspection::font_texture_ui(ui, font_image_size);
             });
 
@@ -4561,11 +4032,11 @@ impl Context {
                     Grid::new("textures")
                         .striped(true)
                         .num_columns(4)
-                        .spacing(vec2(16.0, 2.0))
+                        .cell_margin([8, 2])
                         .min_row_height(max_preview_size.y)
                         .show(ui, |ui| {
                             for (&texture_id, meta) in textures {
-                                let [w, h] = meta.size;
+                                let [w, h] = meta.resolution;
                                 let point_size = vec2(w as f32, h as f32) / pixels_per_point;
 
                                 let mut size = point_size;
@@ -5304,54 +4775,6 @@ impl Context {
         self.write(|w| reader(&w.viewport().interact_widgets))
     }
 
-    /// Cancel an integration-owned pointer button before processing new input.
-    ///
-    /// Unlike an ordinary release this never completes a click or drag. The
-    /// caller must still own the continuing gesture for `button` and `owner`;
-    /// it must relinquish that ownership before accepting physical takeover.
-    /// Call once from an input plugin, outside Context accessors, before the
-    /// new raw input is processed. Do not replay cancellation after new input
-    /// has acquired the button. Other buttons, widgets, keys and IME are kept.
-    /// A retired logical registration is a no-op and is never recreated.
-    pub fn cancel_pointer_button_for(
-        &self,
-        registration: crate::ViewportRegistration,
-        button: crate::PointerButton,
-        owner: Id,
-    ) {
-        self.write(|ctx| {
-            let Some(viewport) = ctx.viewports.get_mut(&registration.id) else {
-                return;
-            };
-            if viewport.lifetime != registration.lifetime {
-                return;
-            }
-            viewport.input.pointer.cancel_button(button);
-            for captured in [
-                &mut viewport.interact_widgets.clicked,
-                &mut viewport.interact_widgets.long_touched,
-                &mut viewport.interact_widgets.drag_started,
-                &mut viewport.interact_widgets.dragged,
-                &mut viewport.interact_widgets.drag_stopped,
-            ] {
-                if *captured == Some(owner) {
-                    *captured = None;
-                }
-            }
-            if viewport.interact_widgets.drag_stopped.is_none() {
-                viewport.interact_widgets.drag_stopped_pos = None;
-            }
-            if let Some(interaction) = ctx.memory.interactions.get_mut(&registration.id) {
-                if interaction.potential_click_id == Some(owner) {
-                    interaction.potential_click_id = None;
-                }
-                if interaction.potential_drag_id == Some(owner) {
-                    interaction.potential_drag_id = None;
-                }
-            }
-        });
-    }
-
     /// The widget currently being dragged, if any.
     ///
     /// For widgets that sense both clicks and drags, this will
@@ -5391,9 +4814,6 @@ impl Context {
             let vp = ctx.viewport();
             let i = &mut vp.interact_widgets;
             if i.dragged != Some(id) {
-                if i.dragged.is_some() {
-                    i.drag_stopped_pos = None;
-                }
                 i.drag_stopped = i.dragged.or(i.drag_stopped);
                 i.dragged = Some(id);
                 i.drag_started = Some(id);
@@ -5410,7 +4830,6 @@ impl Context {
             let i = &mut vp.interact_widgets;
             if i.dragged.is_some() {
                 i.drag_stopped = i.dragged;
-                i.drag_stopped_pos = None;
                 i.dragged = None;
             }
 
@@ -5633,130 +5052,10 @@ fn flatten_labelled_by(nodes: &mut [(accesskit::NodeId, accesskit::Node)]) {
 }
 
 #[cfg(test)]
-mod ime_interrupt_tests;
-
-#[cfg(test)]
-mod pointer_cancellation_tests;
-
-#[cfg(test)]
-mod modal_capture_response_tests {
-    use super::*;
-    use crate::PointerButton;
-
-    fn pass(ctx: &Context, events: Vec<crate::Event>, modal: bool) -> Response {
-        let mut response = None;
-        ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                response = Some(ui.interact(
-                    Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(100.0)),
-                    Id::unique("captured-before-modal"),
-                    Sense::click_and_drag(),
-                ));
-                if modal {
-                    crate::Modal::new(Id::unique("capture-modal")).show(ui.ctx(), |ui| {
-                        ui.label("Modal");
-                    });
-                }
-            },
-        )
-        .drop_without_applying_deltas();
-        response.unwrap()
-    }
-
-    #[test]
-    fn modal_rejects_pointer_response_flags_from_an_existing_capture() {
-        for modal in [false, true] {
-            for drag in [false, true] {
-                let ctx = Context::default();
-                let start = Pos2::new(40.0, 40.0);
-                let edge = |pos, pressed| crate::Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                };
-                pass(&ctx, vec![], false);
-                let pressed = pass(
-                    &ctx,
-                    vec![crate::Event::PointerMoved(start), edge(start, true)],
-                    false,
-                );
-                assert!(pressed.is_pointer_button_down_on());
-                pass(&ctx, vec![], modal); // Display the modal while capture is held.
-                let end = if drag {
-                    start + Vec2::splat(30.0)
-                } else {
-                    start
-                };
-                let held = pass(&ctx, vec![crate::Event::PointerMoved(end)], modal);
-                assert!(
-                    held.enabled(),
-                    "modal blocking must preserve the visual enabled state"
-                );
-                assert_eq!(held.is_pointer_button_down_on(), !modal);
-                assert_eq!(held.dragged(), drag && !modal);
-                assert_eq!(held.drag_started(), drag && !modal);
-                if modal {
-                    assert!(held.interact_pointer_pos().is_none());
-                }
-                let released = pass(&ctx, vec![edge(end, false)], modal);
-                assert_eq!(released.clicked(), !drag && !modal);
-                assert_eq!(released.drag_stopped(), drag && !modal);
-                if modal {
-                    assert!(!released.double_clicked() && !released.triple_clicked());
-                    assert!(
-                        !released.long_touched() && !released.dragged() && !released.drag_started()
-                    );
-                    assert!(released.interact_pointer_pos().is_none());
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod viewport_retirement_tests;
-
-#[cfg(test)]
 mod test {
     use crate::{FontDefinitions, Panel};
 
     use super::Context;
-
-    #[cfg(feature = "miv-repaint-witness")]
-    #[test]
-    fn miv_repaint_witness_reads_current_scheduler_without_mutation() {
-        use std::time::Duration;
-        let ctx = Context::default();
-        for (outstanding, delay, expected) in [
-            (0, Duration::MAX, None),
-            (
-                0,
-                Duration::from_millis(50),
-                Some(Duration::from_millis(50)),
-            ),
-            (0, Duration::ZERO, Some(Duration::ZERO)),
-            (1, Duration::MAX, Some(Duration::ZERO)),
-        ] {
-            ctx.write(|state| {
-                let id = state.viewport_id();
-                let repaint = &mut state.viewports.get_mut(&id).unwrap().repaint;
-                repaint.outstanding = outstanding;
-                repaint.repaint_delay = delay;
-            });
-            assert_eq!(ctx.miv_requested_repaint_delay(), expected);
-            ctx.read(|state| {
-                let repaint = &state.viewports.get(&state.viewport_id()).unwrap().repaint;
-                assert_eq!(repaint.outstanding, outstanding);
-                assert_eq!(repaint.repaint_delay, delay);
-            });
-        }
-    }
 
     #[cfg(debug_assertions)]
     #[test]
@@ -5907,6 +5206,22 @@ mod test {
             ui.label("before");
             ui.ctx().set_font_providers(vec![]);
             ui.label("after");
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn test_fonts_before_first_pass() {
+        let ctx = Context::default();
+        ctx.set_fonts(FontDefinitions::empty());
+        ctx.fonts(|fonts| assert_eq!(fonts.definitions(), &FontDefinitions::empty()));
+
+        // The fonts exist now, but nothing is laid out with them, so this applies right away.
+        ctx.set_fonts(FontDefinitions::default());
+        ctx.fonts(|fonts| assert_eq!(fonts.definitions(), &FontDefinitions::default()));
+
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.label("text");
         });
         output.drop_without_applying_deltas();
     }
@@ -6142,577 +5457,41 @@ mod test {
             output.drop_without_applying_deltas();
         }
     }
-}
 
-#[cfg(test)]
-mod child_close_consumption_tests {
-    use super::*;
-
-    #[test]
-    fn child_close_consumption_changes_only_existing_cached_lifecycle_metadata() {
-        let ctx = Context::default();
-        let child = ViewportId::from_hash_of("close-cache-child");
-        let sibling = ViewportId::from_hash_of("close-cache-sibling");
-        let events = vec![
-            crate::Event::Text("keep".to_owned()),
-            crate::Event::WindowFocused(false),
-        ];
-        for id in [ViewportId::ROOT, child, sibling] {
-            let mut raw = RawInput {
-                viewport_id: id,
-                events: events.clone(),
-                ..Default::default()
-            };
-            for target in [ViewportId::ROOT, child, sibling] {
-                raw.viewports.insert(
-                    target,
-                    crate::ViewportInfo {
-                        events: vec![crate::ViewportEvent::Close],
-                        ..Default::default()
-                    },
-                );
-            }
-            let _ = ctx.run_logic(&raw, |_| {});
-            ctx.input_mut_for(id, |input| input.raw.events = events.clone());
-        }
-        ctx.consume_viewport_close(child);
-        for id in [ViewportId::ROOT, child, sibling] {
-            ctx.input_for(id, |input| {
-                assert_eq!(input.raw.events, events);
-                assert!(!input.raw.viewports[&child].close_requested());
-                assert!(input.raw.viewports[&sibling].close_requested());
-                assert!(input.raw.viewports[&ViewportId::ROOT].close_requested());
-            });
-        }
-        let unknown = ViewportId::from_hash_of("never-created-close-owner");
-        ctx.consume_viewport_close(unknown);
-        assert!(ctx.retire_viewport(unknown).is_empty());
-        let mut raw = RawInput::default();
-        raw.viewports.insert(
-            child,
-            crate::ViewportInfo {
-                events: vec![crate::ViewportEvent::Close],
-                ..Default::default()
-            },
-        );
-        let _ = ctx.run_logic(&raw, |_| {});
-        assert!(
-            ctx.input(|input| input.raw.viewports[&child].close_requested()),
-            "a newly received request must remain eligible"
-        );
-    }
-}
-
-#[cfg(test)]
-mod stage3_viewport_retirement_tests {
-    use super::*;
-    use crate::ApprovedViewportRetirement;
-
-    #[test]
-    fn viewport_retirement_before_first_full_preserves_unpublished_sets_partials_and_frees() {
-        let ctx = Context::default();
-        let mut texture = ctx.load_texture(
-            "created before Full",
-            crate::ColorImage::filled([2, 2], Color32::WHITE),
-            Default::default(),
-        );
-        texture.set_partial(
-            [1, 1],
-            crate::ColorImage::filled([1, 1], Color32::RED),
-            Default::default(),
-        );
-        let canceled = ctx.load_texture(
-            "dropped before Full",
-            crate::ColorImage::filled([1, 1], Color32::BLACK),
-            Default::default(),
-        );
-        let canceled_id = canceled.id();
-        drop(canceled);
-        for _ in 0..3 {
-            let _ = ctx.run_logic(&RawInput::default(), |_| {});
-            let mut delta = ctx.take_viewport_retirement_texture_delta();
-            let empty = delta.is_empty();
-            delta.clear(); // Preserve the primary assertion on a broken collector.
-            assert!(empty, "pre-Full changes must remain with TextureManager");
-        }
-        let mut output = ctx.run_ui(Default::default(), |_| {});
-        let delta = &mut output.textures_delta;
-        let atlas = &delta.set[&TextureId::default()];
-        assert_eq!(atlas.len(), 1);
-        assert!(atlas[0].image.width() > 0 && atlas[0].image.height() > 0);
-        let updates = &delta.set[&texture.id()];
-        assert_eq!(updates.len(), 2);
-        assert_eq!(updates[0].pos, None);
-        assert_eq!(updates[1].pos, Some([1, 1]));
-        // TextureManager preserves its local set followed by free; only the
-        // generic TexturesDelta::append optimizes a superseded set away.
-        assert_eq!(delta.set[&canceled_id].len(), 1);
-        assert!(delta.free.contains(&canceled_id));
-        output.drop_without_applying_deltas();
-        assert!(ctx.take_viewport_retirement_texture_delta().is_empty());
-
-        // Reload requests do not revoke an already published atlas. A handle
-        // drop still belongs to the non-drawing consumer, without another Full.
-        let family = crate::FontFamily::Name("retirement-reload-regression".into());
-        let mut definitions = crate::FontDefinitions::default();
-        definitions.families.insert(family.clone(), Vec::new());
-        ctx.set_fonts(definitions);
-        assert!(ctx.read(|ctx| {
-            ctx.fonts
-                .as_ref()
-                .unwrap()
-                .definitions()
-                .families
-                .contains_key(&family)
-        }));
-        let id = texture.id();
-        drop(texture);
-        let mut delta = ctx.take_viewport_retirement_texture_delta();
-        assert!(delta.set.is_empty());
-        assert_eq!(delta.free.iter().copied().collect::<Vec<_>>(), [id]);
-        delta.clear();
-        assert!(ctx.take_viewport_retirement_texture_delta().is_empty());
-        let output = ctx.run_ui(Default::default(), |_| {});
-        assert!(!output.textures_delta.set.contains_key(&id));
-        assert!(!output.textures_delta.free.contains(&id));
-        output.drop_without_applying_deltas();
-    }
-
-    fn declare(ctx: &Context, id: ViewportId) {
-        ctx.show_viewport_deferred(id, ViewportBuilder::default(), |_, _| {});
-    }
-
-    fn input(ctx: &Context, viewport_id: ViewportId, parent: ViewportId) -> RawInput {
-        let mut input = RawInput {
-            viewport_id,
+    fn content_rect_after_pass(ctx: &Context, screen_size: crate::Vec2) -> crate::Rect {
+        let input = crate::RawInput {
+            screen_rect: Some(crate::Rect::from_min_size(crate::Pos2::ZERO, screen_size)),
             ..Default::default()
         };
-        let parents: Vec<_> = ctx.read(|ctx| {
-            ctx.viewports
-                .keys()
-                .map(|&id| (id, ctx.viewport_parents.get(&id).copied()))
-                .collect()
-        });
-        for (id, parent) in parents {
-            input.viewports.entry(id).or_insert(crate::ViewportInfo {
-                parent,
-                ..Default::default()
-            });
-        }
-        input.viewports.entry(parent).or_default();
-        if viewport_id != ViewportId::ROOT {
-            input.viewports.entry(viewport_id).or_default().parent = Some(parent);
-        }
-        input
-    }
-
-    fn fixture() -> (Context, ViewportId, ViewportId, ViewportId) {
-        let ctx = Context::default();
-        ctx.set_embed_viewports(false);
-        let child = ViewportId::from_hash_of("retirement-child");
-        let grandchild = ViewportId::from_hash_of("retirement-grandchild");
-        let sibling = ViewportId::from_hash_of("retirement-sibling");
-        ctx.run_ui(input(&ctx, ViewportId::ROOT, ViewportId::ROOT), |ui| {
-            declare(ui.ctx(), child);
-            declare(ui.ctx(), sibling);
-        })
-        .drop_without_applying_deltas();
-        ctx.run_ui(input(&ctx, child, ViewportId::ROOT), |ui| {
-            declare(ui.ctx(), grandchild)
-        })
-        .drop_without_applying_deltas();
-        (ctx, child, grandchild, sibling)
-    }
-
-    fn approval(commands: &[ViewportCommand]) -> &ApprovedViewportRetirement {
-        assert_eq!(
-            commands
-                .iter()
-                .filter(|command| matches!(command, ViewportCommand::RetireApproved(_)))
-                .count(),
-            1
-        );
-        commands
-            .iter()
-            .find_map(|command| match command {
-                ViewportCommand::RetireApproved(approval) => Some(approval),
-                _ => None,
-            })
-            .unwrap()
-    }
-
-    #[test]
-    fn viewport_retirement_logic_transfer_exact_descendants_and_no_phantom_registration() {
-        let (ctx, child, grandchild, sibling) = fixture();
-        let registration = ctx.viewport_registration(child).unwrap();
-        let unknown = ViewportId::from_hash_of("not-registered");
-        assert!(ctx.viewport_registration(unknown).is_none());
-        let sibling_before = ctx.viewport_registration(sibling);
-        let output = ctx.run_logic(&input(&ctx, ViewportId::ROOT, ViewportId::ROOT), |ctx| {
-            ctx.approve_viewport_retirement(registration);
-            assert!(ctx.has_pending_viewport_retirements());
-            assert_eq!(ctx.viewport_registration(child), Some(registration));
-        });
-        assert!(!ctx.has_pending_viewport_retirements());
-        let approval = approval(&output.viewport_commands[&ViewportId::ROOT]);
-        assert!(
-            approval
-                .registrations()
-                .contains(&ctx.viewport_registration(grandchild).unwrap())
-        );
-        assert_eq!(ctx.retire_approved_viewports(approval).len(), 2);
-        assert!(ctx.retire_approved_viewports(approval).is_empty());
-        assert!(ctx.viewport_registration(child).is_none());
-        assert!(ctx.viewport_registration(grandchild).is_none());
-        assert_eq!(ctx.viewport_registration(sibling), sibling_before);
-        assert!(ctx.viewport_registration(unknown).is_none());
-    }
-
-    #[test]
-    fn viewport_retirement_gc_discard_keeps_authority_in_root_until_outer_return() {
-        let (ctx, child, _, sibling) = fixture();
-        let registration = ctx.viewport_registration(child).unwrap();
-        let mut passes = 0;
-        let output = ctx.run_ui(input(&ctx, ViewportId::ROOT, ViewportId::ROOT), |ui| {
-            let ctx = ui.ctx();
-            if passes == 0 {
-                ctx.approve_viewport_retirement(registration);
-                ctx.request_discard("retirement regression");
-            }
-            // The second App::logic opportunity must still observe the transfer.
-            assert!(ctx.has_pending_viewport_retirements());
-            declare(ctx, sibling);
-            passes += 1;
-        });
-        assert_eq!(passes, 2);
-        assert!(
-            ctx.viewport_registration(child).is_none(),
-            "real end_pass GC ran"
-        );
-        assert!(!ctx.has_pending_viewport_retirements());
-        assert!(
-            approval(&output.viewport_output[&ViewportId::ROOT].commands)
-                .registrations()
-                .contains(&registration)
-        );
+        let mut content_rect = None;
+        let output = ctx.run_ui(input, |ui| content_rect = Some(ui.ctx().content_rect()));
         output.drop_without_applying_deltas();
+        content_rect.expect("the ui closure runs")
     }
 
     #[test]
-    fn viewport_retirement_immediate_nested_pass_defers_transfer_and_cleanup() {
+    fn test_zoom_factor_set_before_the_first_pass() {
         let ctx = Context::default();
-        ctx.set_embed_viewports(false);
-        let child = ViewportId::from_hash_of("retirement-immediate");
-        Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
-            let output = ctx.run_ui(input(ctx, viewport.ids.this, viewport.ids.parent), |ui| {
-                (viewport.viewport_ui_cb)(ui)
-            });
-            assert!(output.viewport_output.values().all(|output| {
-                !output
-                    .commands
-                    .iter()
-                    .any(|command| matches!(command, ViewportCommand::RetireApproved(_)))
-            }));
-            assert!(ctx.has_pending_viewport_retirements());
-            output.drop_without_applying_deltas();
-        });
-        let output = ctx.run_ui(input(&ctx, ViewportId::ROOT, ViewportId::ROOT), |ui| {
-            ui.ctx()
-                .show_viewport_immediate(child, ViewportBuilder::default(), |ui, _| {
-                    let registration = ui.ctx().viewport_registration(child).unwrap();
-                    ui.ctx().approve_viewport_retirement(registration);
-                });
-            assert!(ui.ctx().viewport_registration(child).is_some());
-            assert!(ui.ctx().has_pending_viewport_retirements());
-        });
-        let approval = approval(&output.viewport_output[&ViewportId::ROOT].commands);
-        assert_eq!(ctx.retire_approved_viewports(approval), vec![child]);
-        output.drop_without_applying_deltas();
+        ctx.set_fonts(FontDefinitions::empty());
+        ctx.set_zoom_factor(0.5);
+
+        // The backend measured the window at the old zoom factor of 1.
+        let content_rect = content_rect_after_pass(&ctx, crate::vec2(400.0, 300.0));
+
+        assert_eq!(content_rect.size(), crate::vec2(800.0, 600.0));
     }
 
     #[test]
-    fn viewport_retirement_old_output_append_and_reopen_never_mix_lifetimes() {
-        let (ctx, child, _, _) = fixture();
-        let mut old = ctx.run_ui(input(&ctx, ViewportId::ROOT, ViewportId::ROOT), |ui| {
-            declare(ui.ctx(), child);
-            ui.ctx()
-                .send_viewport_cmd_to(child, ViewportCommand::Title("old".into()));
-        });
-        let old_registration = old.viewport_output[&child].registration;
-        ctx.approve_viewport_retirement(old_registration);
-        let commands = ctx.take_approved_viewport_retirements();
-        let approval = approval(&commands);
-        let _ = ctx.retire_approved_viewports(approval);
-        let newer = ctx.run_ui(input(&ctx, ViewportId::ROOT, ViewportId::ROOT), |ui| {
-            declare(ui.ctx(), child);
-            ui.ctx()
-                .send_viewport_cmd_to(child, ViewportCommand::Title("new".into()));
-        });
-        let registration = newer.viewport_output[&child].registration;
-        assert_ne!(old_registration, registration);
-        old.append(newer);
-        assert_eq!(old.viewport_output[&child].registration, registration);
-        assert!(
-            !old.viewport_output[&child]
-                .commands
-                .contains(&ViewportCommand::Title("old".into()))
-        );
-        let stale = ctx.run_logic(&input(&ctx, ViewportId::ROOT, ViewportId::ROOT), |ctx| {
-            ctx.approve_viewport_retirement(old_registration)
-        });
-        assert!(
-            ctx.retire_approved_viewports(approval_from_logic(&stale))
-                .is_empty()
-        );
-        assert_eq!(ctx.viewport_registration(child), Some(registration));
-        old.drop_without_applying_deltas();
-    }
-
-    fn approval_from_logic(output: &LogicOutput) -> &ApprovedViewportRetirement {
-        approval(&output.viewport_commands[&ViewportId::ROOT])
-    }
-
-    #[test]
-    fn viewport_retirement_overlapping_approvals_normalize_and_direct_end_pass_transfers() {
-        let (ctx, child, grandchild, sibling) = fixture();
-        let child_registration = ctx.viewport_registration(child).unwrap();
-        let grandchild_registration = ctx.viewport_registration(grandchild).unwrap();
-        ctx.begin_pass(input(&ctx, ViewportId::ROOT, ViewportId::ROOT));
-        declare(&ctx, child);
-        declare(&ctx, sibling);
-        ctx.approve_viewport_retirement(grandchild_registration);
-        ctx.approve_viewport_retirement(child_registration);
-        let output = ctx.end_pass();
-        let approval = approval(&output.viewport_output[&ViewportId::ROOT].commands);
-        assert_eq!(approval.registrations().len(), 2);
-        assert!(approval.registrations().contains(&child_registration));
-        assert!(approval.registrations().contains(&grandchild_registration));
-        assert!(!ctx.has_pending_viewport_retirements());
-        output.drop_without_applying_deltas();
-    }
-
-    #[test]
-    fn viewport_retirement_callback_drop_is_unlocked_and_free_is_available_without_repaint() {
+    fn test_zoom_factor_changed_after_the_first_pass() {
         let ctx = Context::default();
-        ctx.set_embed_viewports(false);
-        let child = ViewportId::from_hash_of("retirement-drop");
-        struct DropOwner {
-            ctx: Context,
-            texture: Option<crate::TextureHandle>,
-        }
-        impl Drop for DropOwner {
-            fn drop(&mut self) {
-                // Deadlocks if either GC or explicit cleanup drops under Context lock.
-                assert!(self.ctx.viewport_registration(child_id()).is_none());
-                self.texture.take();
-            }
-        }
-        fn child_id() -> ViewportId {
-            ViewportId::from_hash_of("retirement-drop")
-        }
-        let mut texture_id = None;
-        ctx.run_ui(input(&ctx, ViewportId::ROOT, ViewportId::ROOT), |ui| {
-            let texture = ctx.load_texture(
-                "retire-drop",
-                crate::ColorImage::filled([2, 2], crate::Color32::WHITE),
-                Default::default(),
-            );
-            texture_id = Some(texture.id());
-            let owner = DropOwner {
-                ctx: ctx.clone(),
-                texture: Some(texture),
-            };
-            ui.ctx()
-                .show_viewport_deferred(child, ViewportBuilder::default(), move |_, _| {
-                    let _ = &owner;
-                });
-        })
-        .drop_without_applying_deltas();
-        ctx.approve_viewport_retirement(ctx.viewport_registration(child).unwrap());
-        let commands = ctx.take_approved_viewport_retirements();
-        let _ = ctx.retire_approved_viewports(approval(&commands));
-        let mut delta = ctx.take_viewport_retirement_texture_delta();
-        assert!(delta.free.contains(&texture_id.unwrap()));
-        delta.clear(); // inspected headless output, no renderer destination
-    }
-}
+        ctx.set_fonts(FontDefinitions::empty());
+        content_rect_after_pass(&ctx, crate::vec2(400.0, 300.0));
+        ctx.set_zoom_factor(0.5);
 
-#[cfg(test)]
-#[path = "discard_texture_delivery_tests.rs"]
-mod discard_texture_delivery_tests;
+        // A later zoom change scales the previous pass's rect, whatever size the
+        // backend sends with it.
+        let content_rect = content_rect_after_pass(&ctx, crate::vec2(123.0, 45.0));
 
-#[cfg(test)]
-mod miv_pointer_button_target_tests {
-    use super::*;
-    use crate::{Event, Modifiers, PointerButton, RawInput, Sense};
-
-    fn rect(index: usize) -> Rect {
-        Rect::from_min_size(
-            Pos2::new(20.0 + 100.0 * index as f32, 20.0),
-            Vec2::splat(80.0),
-        )
-    }
-    fn id(index: usize) -> Id {
-        Id::unique(("press_target_test", index))
-    }
-    fn edge(index: usize, button: PointerButton, pressed: bool) -> Event {
-        Event::PointerButton {
-            pos: rect(index).center(),
-            button,
-            pressed,
-            modifiers: Modifiers::NONE,
-        }
-    }
-    fn pass(ctx: &Context, events: Vec<Event>, overlay: Option<bool>) {
-        ctx.run_pass(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0))),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                ctx.root_ui(|ui| {
-                    for index in 0..2 {
-                        ui.interact(rect(index), id(index), Sense::click());
-                    }
-                    if let Some(enabled) = overlay {
-                        ui.add_enabled_ui(enabled, |ui| {
-                            ui.interact(rect(1), id(2), Sense::click());
-                        });
-                    }
-                });
-            },
-        )
-        .drop_without_applying_deltas();
-    }
-    #[test]
-    fn witnesses_keep_edge_positions_and_shared_button_capture() {
-        let ctx = Context::default();
-        pass(&ctx, vec![], None);
-        pass(
-            &ctx,
-            vec![
-                edge(0, PointerButton::Primary, true),
-                edge(1, PointerButton::Secondary, true),
-                edge(1, PointerButton::Secondary, false),
-                edge(0, PointerButton::Primary, false),
-                edge(1, PointerButton::Primary, true),
-                edge(1, PointerButton::Primary, false),
-            ],
-            None,
-        );
-        let witnesses = ctx.pointer_button_targets();
-        assert_eq!(
-            witnesses.iter().map(|edge| edge.3).collect::<Vec<_>>(),
-            vec![
-                Some(id(0)),
-                Some(id(0)),
-                Some(id(0)),
-                None,
-                Some(id(1)),
-                Some(id(1))
-            ]
-        );
-        assert_eq!(witnesses[1].0, rect(1).center());
-        assert_eq!(witnesses[1].1, PointerButton::Secondary);
-        assert!(witnesses[1].2 && witnesses[1].4);
-        assert!(!witnesses[2].2);
-    }
-    #[test]
-    fn carried_capture_release_precedes_a_new_widget_click() {
-        let ctx = Context::default();
-        pass(&ctx, vec![], None);
-        pass(&ctx, vec![edge(0, PointerButton::Secondary, true)], None);
-        pass(
-            &ctx,
-            vec![
-                edge(0, PointerButton::Secondary, false),
-                edge(1, PointerButton::Primary, true),
-                edge(1, PointerButton::Primary, false),
-            ],
-            None,
-        );
-        assert_eq!(
-            ctx.pointer_button_targets()
-                .iter()
-                .map(|edge| edge.3)
-                .collect::<Vec<_>>(),
-            vec![Some(id(0)), Some(id(1)), Some(id(1))]
-        );
-    }
-    #[test]
-    fn vanished_capture_does_not_block_a_new_press() {
-        let ctx = Context::default();
-        pass(&ctx, vec![], None);
-        ctx.write(|inner| {
-            inner.memory.interaction_mut().potential_click_id = Some(Id::unique("vanished"))
-        });
-        pass(&ctx, vec![edge(1, PointerButton::Primary, true)], None);
-        assert_eq!(ctx.pointer_button_targets()[0].3, Some(id(1)));
-    }
-    #[test]
-    fn same_layer_overlay_preserves_its_identity_and_disabled_gate() {
-        for enabled in [false, true] {
-            let ctx = Context::default();
-            pass(&ctx, vec![], Some(enabled));
-            pass(
-                &ctx,
-                vec![edge(1, PointerButton::Primary, true)],
-                Some(enabled),
-            );
-            let witness = ctx.pointer_button_targets()[0];
-            assert_eq!(witness.3, Some(id(if enabled { 2 } else { 1 })));
-            assert!(witness.4);
-            if !enabled {
-                ctx.write(|inner| inner.memory.interaction_mut().potential_click_id = Some(id(2)));
-                pass(
-                    &ctx,
-                    vec![edge(1, PointerButton::Secondary, true)],
-                    Some(false),
-                );
-                let blocked = ctx.pointer_button_targets()[0];
-                assert_eq!(blocked.3, Some(id(2)));
-                assert!(!blocked.4);
-            }
-        }
-    }
-    #[test]
-    fn first_child_pass_initializes_capture_without_retiring_root() {
-        let ctx = Context::default();
-        pass(&ctx, vec![], None);
-        pass(&ctx, vec![edge(0, PointerButton::Primary, true)], None);
-        let child = ViewportId::from_hash_of("press-target-child");
-        for events in [
-            vec![],
-            vec![
-                edge(1, PointerButton::Secondary, true),
-                edge(1, PointerButton::Secondary, false),
-            ],
-        ] {
-            let mut raw = RawInput {
-                viewport_id: child,
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0))),
-                events: events.clone(),
-                ..Default::default()
-            };
-            raw.viewports.entry(child).or_default().parent = Some(ViewportId::ROOT);
-            ctx.run_pass(raw, |ctx| {
-                assert_eq!(ctx.viewport_id(), child);
-                let witnesses = ctx.pointer_button_targets();
-                if events.is_empty() {
-                    assert!(witnesses.is_empty());
-                } else {
-                    assert!(witnesses.iter().all(|edge| edge.3 == Some(id(1)) && edge.4));
-                }
-                ctx.root_ui(|ui| {
-                    for index in 0..2 {
-                        ui.interact(rect(index), id(index), Sense::click());
-                    }
-                });
-            })
-            .drop_without_applying_deltas();
-        }
-        pass(&ctx, vec![edge(0, PointerButton::Primary, false)], None);
-        assert_eq!(ctx.pointer_button_targets()[0].3, Some(id(0)));
+        assert_eq!(content_rect.size(), crate::vec2(800.0, 600.0));
     }
 }

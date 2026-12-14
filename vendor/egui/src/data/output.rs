@@ -40,7 +40,7 @@ pub struct FullOutput {
 }
 
 impl FullOutput {
-    /// Add on new output from the same viewport.
+    /// Add on new output.
     pub fn append(&mut self, newer: Self) {
         use alloc::collections::btree_map::Entry;
 
@@ -199,6 +199,11 @@ pub struct PlatformOutput {
     /// If empty, there was never any calls.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub request_discard_reasons: Vec<RepaintCause>,
+
+    /// Where the embedded views that are on screen this pass go. See [`crate::EmbeddedView`].
+    ///
+    /// The integration should hide every embedded view that is missing from this list.
+    pub embedded_views: Vec<crate::EmbeddedViewOutput>,
 }
 
 impl PlatformOutput {
@@ -220,7 +225,7 @@ impl PlatformOutput {
         Default::default()
     }
 
-    /// Add on new output from the same viewport.
+    /// Add on new output.
     pub fn append(&mut self, newer: Self) {
         let Self {
             mut commands,
@@ -232,6 +237,7 @@ impl PlatformOutput {
             accesskit_update,
             num_completed_passes,
             mut request_discard_reasons,
+            embedded_views,
         } = newer;
 
         self.commands.append(&mut commands);
@@ -239,20 +245,16 @@ impl PlatformOutput {
         self.cursor_image = cursor_image;
         self.events.append(&mut events);
         self.mutable_text_under_cursor = mutable_text_under_cursor;
-        if let Some(mut ime) = ime {
-            // Newer metadata wins, but an interruption requested by any of the
-            // undelivered passes must survive (e.g. after request_discard).
-            ime.should_interrupt_composition |= self
-                .ime
-                .is_some_and(|previous| previous.should_interrupt_composition);
-            self.ime = Some(ime);
-        }
+        self.ime = ime.or(self.ime);
         self.num_completed_passes += num_completed_passes;
         self.request_discard_reasons
             .append(&mut request_discard_reasons);
 
         // egui produces a complete AccessKit tree for each frame, so overwrite rather than append:
         self.accesskit_update = accesskit_update;
+
+        // Only the latest pass says where the views go.
+        self.embedded_views = embedded_views;
     }
 
     /// Take everything ephemeral (everything except `cursor_icon` and

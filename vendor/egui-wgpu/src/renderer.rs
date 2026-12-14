@@ -121,6 +121,7 @@ pub trait CallbackTrait: Send + Sync {
 }
 
 /// Information about the screen used for rendering.
+#[derive(Clone, Copy)]
 pub struct ScreenDescriptor {
     /// Size of the window in physical pixels.
     pub size_in_pixels: [u32; 2],
@@ -168,15 +169,6 @@ pub struct Texture {
     /// Options describing the sampler used in the bind group. This may be None if the `TextureId`
     /// is just a handle to a user-provided bind-group.
     pub options: Option<epaint::textures::TextureOptions>,
-}
-
-/// What this upload did to the queue's pending writes. The delivery owner can avoid an empty
-/// submission after mip generation already submitted them, without losing a later base-level write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextureUpdateSubmission {
-    Unchanged,
-    Pending,
-    Submitted,
 }
 
 /// Ways to configure [`Renderer`] during creation.
@@ -246,6 +238,10 @@ impl Default for RendererOptions {
 pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
 
+    /// Draws [`Primitive::Clear`]: overwrites the pixels inside the scissor rect with transparent
+    /// black, without blending.
+    clear_pipeline: wgpu::RenderPipeline,
+
     index_buffer: SlicedBuffer,
     vertex_buffer: SlicedBuffer,
 
@@ -265,12 +261,8 @@ pub struct Renderer {
     textures: HashMap<epaint::TextureId, Texture>,
     next_user_texture_id: u64,
     samplers: HashMap<epaint::textures::TextureOptions, wgpu::Sampler>,
-    mipmap_generator: Option<crate::mipmap::MipmapGenerator>,
 
     options: RendererOptions,
-
-    /// mIV: distinguishes the main renderer from the native presenter's renderer in atlas dumps.
-    diag_id: u64,
 
     /// Storage for resources shared with all invocations of [`CallbackTrait`]'s methods.
     ///
@@ -475,6 +467,56 @@ impl Renderer {
         )
         };
 
+        let clear_pipeline = {
+            profiling::scope!("create_clear_pipeline");
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("egui_clear"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("clear.wgsl"))),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("egui_clear_pipeline_layout"),
+                bind_group_layouts: &[],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("egui_clear_pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    entry_point: Some("vs_main"),
+                    module: &module,
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: options
+                    .depth_stencil_format
+                    .map(|format| wgpu::DepthStencilState {
+                        format,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                multisample: wgpu::MultisampleState {
+                    alpha_to_coverage_enabled: false,
+                    count: options.msaa_samples.max(1),
+                    mask: !0,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: output_color_format,
+                        blend: None, // Overwrite the target instead of blending with it.
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
         const VERTEX_BUFFER_START_CAPACITY: wgpu::BufferAddress =
             (core::mem::size_of::<Vertex>() * 1024) as _;
         const INDEX_BUFFER_START_CAPACITY: wgpu::BufferAddress =
@@ -482,6 +524,7 @@ impl Renderer {
 
         Self {
             pipeline,
+            clear_pipeline,
             vertex_buffer: SlicedBuffer {
                 buffer: create_vertex_buffer(device, VERTEX_BUFFER_START_CAPACITY),
                 slices: Vec::with_capacity(64),
@@ -501,9 +544,7 @@ impl Renderer {
             textures: HashMap::default(),
             next_user_texture_id: 0,
             samplers: HashMap::default(),
-            mipmap_generator: None,
             options,
-            diag_id: crate::atlas_diag::next_renderer_id(),
             callback_resources: CallbackResources::default(),
         }
     }
@@ -642,6 +683,19 @@ impl Renderer {
                         cbfn.0.paint(info, render_pass, &self.callback_resources);
                     }
                 }
+                Primitive::Clear(rect) => {
+                    let rect = ScissorRect::new(
+                        &clip_rect.intersect(*rect),
+                        pixels_per_point,
+                        size_in_pixels,
+                    );
+                    if rect.width > 0 && rect.height > 0 {
+                        render_pass.set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+                        render_pass.set_pipeline(&self.clear_pipeline);
+                        render_pass.draw(0..3, 0..1);
+                        needs_reset = true;
+                    }
+                }
             }
         }
 
@@ -656,16 +710,6 @@ impl Renderer {
         id: epaint::TextureId,
         image_delta: &epaint::ImageDelta,
     ) {
-        self.update_texture_with_submission(device, queue, id, image_delta);
-    }
-
-    pub fn update_texture_with_submission(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        id: epaint::TextureId,
-        image_delta: &epaint::ImageDelta,
-    ) -> TextureUpdateSubmission {
         profiling::function_scope!();
 
         let width = image_delta.image.width() as u32;
@@ -677,17 +721,9 @@ impl Renderer {
             depth_or_array_layers: 1,
         };
 
-        let data_color32 = match &image_delta.image {
-            epaint::ImageData::Color(image) => {
-                assert_eq!(
-                    width as usize * height as usize,
-                    image.pixels.len(),
-                    "Mismatch between texture size and texel count"
-                );
-                Cow::Borrowed(&image.pixels)
-            }
+        let data_bytes: &[u8] = match &image_delta.image {
+            epaint::ImageData::Color(image) => bytemuck::cast_slice(image.pixels()),
         };
-        let data_bytes: &[u8] = bytemuck::cast_slice(data_color32.as_slice());
 
         let queue_write_data_to_texture = |texture, origin| {
             profiling::scope!("write_texture");
@@ -724,28 +760,6 @@ impl Renderer {
                 .expect("Tried to update a texture that has not been allocated yet.");
             let texture = texture.expect("Tried to update user texture.");
             let options = options.expect("Tried to update user texture.");
-
-            // mIV: preserve the existing diagnostic skip-write guard. A stale partial delta
-            // would otherwise panic before the batch (including a later full repair) is logged.
-            let existing = texture.size();
-            if pos[0] as u32 + width > existing.width || pos[1] as u32 + height > existing.height {
-                crate::atlas_diag::report_overflow(
-                    id,
-                    self.diag_id,
-                    pos,
-                    [width as usize, height as usize],
-                    [existing.width, existing.height],
-                );
-                self.textures.insert(
-                    id,
-                    Texture {
-                        texture: Some(texture),
-                        bind_group,
-                        options: Some(options),
-                    },
-                );
-                return TextureUpdateSubmission::Unchanged;
-            }
             let origin = wgpu::Origin3d {
                 x: pos[0] as u32,
                 y: pos[1] as u32,
@@ -765,28 +779,16 @@ impl Renderer {
             )
         } else {
             // allocate a new texture
-            // Keep the upstream one-level allocation unless the caller opts into mipmaps.
-            let mip_level_count = if image_delta.options.mipmap_mode.is_some() {
-                crate::mipmap::mip_level_count(width, height)
-            } else {
-                1
-            };
             let texture = {
                 profiling::scope!("create_texture");
                 device.create_texture(&wgpu::TextureDescriptor {
                     label,
                     size,
-                    mip_level_count,
+                    mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_DST
-                        | if mip_level_count > 1 {
-                            wgpu::TextureUsages::RENDER_ATTACHMENT
-                        } else {
-                            wgpu::TextureUsages::empty()
-                        },
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
                 })
             };
@@ -808,19 +810,9 @@ impl Renderer {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&texture.create_view(
-                            &wgpu::TextureViewDescriptor {
-                                // Disabling mipmaps also hides lower levels after an options change.
-                                mip_level_count: Some(
-                                    if image_delta.options.mipmap_mode.is_some() {
-                                        texture.mip_level_count()
-                                    } else {
-                                        1
-                                    },
-                                ),
-                                ..Default::default()
-                            },
-                        )),
+                        resource: wgpu::BindingResource::TextureView(
+                            &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                        ),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -836,15 +828,6 @@ impl Renderer {
         });
 
         queue_write_data_to_texture(&texture, origin);
-        let submission = if texture.mip_level_count() > 1 {
-            // Partial level-0 writes invalidate the entire lower chain too.
-            self.mipmap_generator
-                .get_or_insert_with(|| crate::mipmap::MipmapGenerator::new(device))
-                .generate(device, queue, &texture);
-            TextureUpdateSubmission::Submitted
-        } else {
-            TextureUpdateSubmission::Pending
-        };
 
         // A full update must (re)create the texture at exactly the delta's size,
         // or glyph UVs (normalized by the CPU atlas size) will sample the wrong rows.
@@ -863,25 +846,10 @@ impl Renderer {
                 options: Some(image_delta.options),
             },
         );
-        submission
-    }
-
-    /// Size currently allocated by this renderer, used to diagnose atlas delta delivery.
-    pub fn texture_size(&self, id: &epaint::TextureId) -> Option<[u32; 2]> {
-        let texture = self.textures.get(id)?.texture.as_ref()?;
-        let size = texture.size();
-        Some([size.width, size.height])
-    }
-
-    /// Stable identity of this renderer in atlas diagnostic dumps.
-    pub fn diag_id(&self) -> u64 {
-        self.diag_id
     }
 
     pub fn free_texture(&mut self, id: &epaint::TextureId) {
         if let Some(texture) = self.textures.remove(id).and_then(|t| t.texture) {
-            let size = texture.size();
-            crate::atlas_diag::record_freed(*id, self.diag_id, [size.width, size.height]);
             texture.destroy();
         }
     }
@@ -1098,6 +1066,7 @@ impl Renderer {
                         }
                         acc
                     }
+                    Primitive::Clear(_) => acc,
                 }
             })
         };
@@ -1142,7 +1111,7 @@ impl Renderer {
                         self.index_buffer.slices.push(slice);
                         index_offset += size;
                     }
-                    Primitive::Callback(_) => {}
+                    Primitive::Callback(_) | Primitive::Clear(_) => {}
                 }
             }
         }
@@ -1188,7 +1157,7 @@ impl Renderer {
                         self.vertex_buffer.slices.push(slice);
                         vertex_offset += size;
                     }
-                    Primitive::Callback(_) => {}
+                    Primitive::Callback(_) | Primitive::Clear(_) => {}
                 }
             }
         }
@@ -1282,17 +1251,12 @@ fn create_sampler(
         epaint::textures::TextureWrapMode::Repeat => wgpu::AddressMode::Repeat,
         epaint::textures::TextureWrapMode::MirroredRepeat => wgpu::AddressMode::MirrorRepeat,
     };
-    let mipmap_filter = match options.mipmap_mode {
-        None | Some(epaint::textures::TextureFilter::Nearest) => wgpu::MipmapFilterMode::Nearest,
-        Some(epaint::textures::TextureFilter::Linear) => wgpu::MipmapFilterMode::Linear,
-    };
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some(&format!(
-            "egui sampler (mag: {mag_filter:?}, min: {min_filter:?}, mip: {mipmap_filter:?})"
+            "egui sampler (mag: {mag_filter:?}, min {min_filter:?})"
         )),
         mag_filter,
         min_filter,
-        mipmap_filter,
         address_mode_u: address_mode,
         address_mode_v: address_mode,
         ..Default::default()
@@ -1371,7 +1335,3 @@ const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Renderer>();
 };
-
-#[cfg(test)]
-#[path = "renderer_tests.rs"]
-pub(crate) mod tests;

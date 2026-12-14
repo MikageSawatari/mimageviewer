@@ -514,16 +514,6 @@ impl InputState {
         self.viewport_rect - self.safe_area_insets
     }
 
-    /// Discard the remaining smoothed wheel input when its UI owner closes.
-    ///
-    /// Call this at the owner's termination boundary, after handling this pass's
-    /// input. This discards queued scroll and wheel-zoom deltas, leaving current
-    /// deltas, events, touch gestures and the wheel's gesture/modifier state intact.
-    /// A new wheel event in the next pass is processed normally.
-    pub fn discard_pending_scroll(&mut self) {
-        self.wheel.unprocessed_wheel_delta = Vec2::ZERO;
-    }
-
     /// Returns the full area available to egui, including parts that might be partially covered,
     /// for example, by the OS status bar or notches (see [`Self::safe_area_insets`]).
     ///
@@ -697,7 +687,7 @@ impl InputState {
         if self.any_touches() && !self.pointer.is_decidedly_dragging() {
             // We need to wake up and check for press-and-hold for the context menu.
             if let Some(press_start_time) = self.pointer.press_start_time {
-                let press_duration = self.time - press_start_time.1.observed();
+                let press_duration = self.time - press_start_time;
                 if self.options.max_click_duration.is_finite()
                     && press_duration < self.options.max_click_duration
                 {
@@ -982,68 +972,10 @@ pub(crate) enum PointerEvent {
     Pressed {
         position: Pos2,
         button: PointerButton,
-        time: EdgeTime,
     },
     Released {
         click: Option<Click>,
         button: PointerButton,
-        position: Option<Pos2>,
-        time: EdgeTime,
-    },
-}
-
-/// The pass clock and, when known, the actual input time on that same clock.
-/// Only two known input times may be compared on the input clock. Mixed pairs
-/// retain the integration's original pass-time behavior.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
-pub struct EdgeTime {
-    pub pass: f64,
-    pub input: Option<f64>,
-}
-
-impl EdgeTime {
-    /// Signed elapsed time; callers retain their own interval bounds.
-    pub fn since(self, earlier: Self) -> f64 {
-        match (self.input, earlier.input) {
-            (Some(later), Some(earlier)) => later - earlier,
-            _ => self.pass - earlier.pass,
-        }
-    }
-
-    /// Wall time for ongoing drag/long-press/tooltip observations.
-    fn observed(self) -> f64 {
-        self.input.unwrap_or(self.pass)
-    }
-}
-
-impl From<f64> for EdgeTime {
-    fn from(pass: f64) -> Self {
-        Self { pass, input: None }
-    }
-}
-
-/// A button edge adjudicated by egui, in raw input order.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointerButtonEdge {
-    pub button: PointerButton,
-    pub pressed: bool,
-    pub time: EdgeTime,
-    pub pos: Option<Pos2>,
-    pub click: Option<(Pos2, u32)>,
-}
-
-/// Ordered physical button facts. A release without a position ends its hold
-/// but cannot authorize a click, drop, seek, or other pointer operation.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PointerButtonEvent {
-    Pressed {
-        button: PointerButton,
-        pos: Pos2,
-    },
-    Released {
-        button: PointerButton,
-        pos: Option<Pos2>,
     },
 }
 
@@ -1119,7 +1051,7 @@ pub struct PointerState {
 
     /// When did the current click/drag originate?
     /// `None` if no mouse button is down.
-    press_start_time: Option<(PointerButton, EdgeTime)>,
+    press_start_time: Option<f64>,
 
     /// Set to `true` if the pointer has moved too much (since being pressed)
     /// for it to be registered as a click.
@@ -1144,11 +1076,11 @@ pub struct PointerState {
 
     /// When did the pointer get click last?
     /// Used to check for double-clicks.
-    last_click_time: EdgeTime,
+    last_click_time: f64,
 
     /// When did the pointer get click two clicks ago?
     /// Used to check for triple-clicks.
-    last_last_click_time: EdgeTime,
+    last_last_click_time: f64,
 
     /// When was the pointer last moved?
     /// Used for things like showing hover ui/tooltip with a delay.
@@ -1181,8 +1113,8 @@ impl Default for PointerState {
             started_decidedly_dragging: false,
             press_click_count: 0,
             last_click_pos: None,
-            last_click_time: f64::NEG_INFINITY.into(),
-            last_last_click_time: f64::NEG_INFINITY.into(),
+            last_click_time: f64::NEG_INFINITY,
+            last_last_click_time: f64::NEG_INFINITY,
             last_move_time: f64::NEG_INFINITY,
             pointer_events: vec![],
             options: Default::default(),
@@ -1191,28 +1123,6 @@ impl Default for PointerState {
 }
 
 impl PointerState {
-    /// Withdraw an owned button without creating a release or click.
-    pub(crate) fn cancel_button(&mut self, button: PointerButton) {
-        self.down[button as usize] = false;
-        self.pointer_events.retain(|event| match event {
-            PointerEvent::Pressed {
-                button: event_button,
-                ..
-            }
-            | PointerEvent::Released {
-                button: event_button,
-                ..
-            } => *event_button != button,
-            PointerEvent::Moved(_) => true,
-        });
-        if !self.any_down() {
-            self.press_origin = None;
-            self.press_start_time = None;
-            self.has_moved_too_much_for_a_click = false;
-            self.started_decidedly_dragging = false;
-        }
-    }
-
     #[must_use]
     pub(crate) fn begin_pass(mut self, time: f64, new: &RawInput, options: InputOptions) -> Self {
         let was_decidedly_dragging = self.is_decidedly_dragging();
@@ -1229,43 +1139,7 @@ impl PointerState {
         }
 
         let mut clear_history_after_velocity_calculation = false;
-        let mut annotation = None;
         for event in &new.events {
-            let edge_time = match event {
-                Event::PointerButtonTime {
-                    button,
-                    pressed,
-                    time,
-                } => {
-                    annotation = Some((*button, *pressed, *time));
-                    continue;
-                }
-                Event::PointerInputProvenance(_) => continue,
-                Event::PointerButton {
-                    button, pressed, ..
-                } => {
-                    let mut input = annotation
-                        .take()
-                        .and_then(|(b, p, input)| (b == *button && p == *pressed).then_some(input))
-                        .zip(new.input_clock)
-                        .and_then(|(input, clock)| {
-                            let converted = time - (clock - input);
-                            converted.is_finite().then_some(converted.min(time))
-                        });
-                    if !pressed
-                        && let Some((press_button, start)) = self.press_start_time
-                        && press_button == *button
-                        && let (Some(release), Some(press)) = (input, start.input)
-                    {
-                        input = Some(release.max(press).min(time));
-                    }
-                    EdgeTime { pass: time, input }
-                }
-                _ => {
-                    annotation = None;
-                    time.into()
-                }
-            };
             match event {
                 Event::PointerMoved(pos) => {
                     let pos = *pos;
@@ -1303,26 +1177,25 @@ impl PointerState {
 
                     if pressed {
                         self.press_origin = Some(pos);
-                        self.press_start_time = Some((button, edge_time));
+                        self.press_start_time = Some(time);
                         self.has_moved_too_much_for_a_click = false;
 
                         // Would a click ending this press be a double- or triple-click?
-                        self.press_click_count = self.click_count(edge_time, pos);
+                        self.press_click_count = self.click_count(time, pos);
 
                         self.pointer_events.push(PointerEvent::Pressed {
                             position: pos,
                             button,
-                            time: edge_time,
                         });
                     } else {
                         // Released
-                        let clicked = self.could_any_button_be_click_at(edge_time);
+                        let clicked = self.could_any_button_be_click();
 
                         let click = if clicked {
-                            let count = self.click_count(edge_time, pos);
+                            let count = self.click_count(time, pos);
 
                             self.last_last_click_time = self.last_click_time;
-                            self.last_click_time = edge_time;
+                            self.last_click_time = time;
                             self.last_click_pos = Some(pos);
 
                             Some(Click {
@@ -1334,33 +1207,14 @@ impl PointerState {
                             None
                         };
 
-                        self.pointer_events.push(PointerEvent::Released {
-                            click,
-                            button,
-                            position: Some(pos),
-                            time: edge_time,
-                        });
+                        self.pointer_events
+                            .push(PointerEvent::Released { click, button });
 
                         self.press_origin = None;
                         self.press_start_time = None;
                     }
 
                     self.down[button as usize] = pressed; // must be done after the above call to `could_any_button_be_click`
-                }
-                Event::PointerButtonReleased { button, .. } => {
-                    let button = *button;
-                    // The integration owns a real press/release pair but has no
-                    // release coordinate. Do not reuse the old interact_pos for
-                    // a click or restore hover after PointerGone.
-                    self.pointer_events.push(PointerEvent::Released {
-                        click: None,
-                        button,
-                        position: None,
-                        time: time.into(),
-                    });
-                    self.down[button as usize] = false;
-                    self.press_origin = None;
-                    self.press_start_time = None;
                 }
                 Event::PointerGone => {
                     self.latest_pos = None;
@@ -1463,7 +1317,7 @@ impl PointerState {
     /// `None` if no mouse button is down.
     #[inline(always)]
     pub fn press_start_time(&self) -> Option<f64> {
-        self.press_start_time.map(|(_, time)| time.observed())
+        self.press_start_time
     }
 
     /// Latest reported pointer position.
@@ -1520,7 +1374,7 @@ impl PointerState {
     /// How long has it been (in seconds) since the pointer was clicked?
     #[inline(always)]
     pub fn time_since_last_click(&self) -> f32 {
-        (self.time - self.last_click_time.observed()) as f32
+        (self.time - self.last_click_time) as f32
     }
 
     /// How many clicks (1, 2 or 3) a click at the given time and place would count as,
@@ -1528,15 +1382,15 @@ impl PointerState {
     ///
     /// Used both when a button is pressed (for [`Self::press_click_count`])
     /// and when it is released (for [`Click::count`]), so that the two always agree.
-    fn click_count(&self, time: EdgeTime, pos: Pos2) -> u32 {
+    fn click_count(&self, time: f64, pos: Pos2) -> u32 {
         let click_dist_sq = self
             .last_click_pos
             .map_or(0.0, |last_pos| last_pos.distance_sq(pos));
 
-        let double_click = time.since(self.last_click_time) < self.options.max_double_click_delay
+        let double_click = (time - self.last_click_time) < self.options.max_double_click_delay
             && click_dist_sq < self.options.max_click_dist * self.options.max_click_dist;
         let triple_click = double_click
-            && self.last_click_time.since(self.last_last_click_time)
+            && (self.last_click_time - self.last_last_click_time)
                 < self.options.max_double_click_delay;
 
         if triple_click {
@@ -1567,7 +1421,6 @@ impl PointerState {
     }
 
     /// Was any pointer button released (`down -> !down`) this frame?
-    /// Includes positionless hold termination; this does not authorize an operation.
     pub fn any_released(&self) -> bool {
         self.pointer_events.iter().any(|event| event.is_release())
     }
@@ -1580,53 +1433,10 @@ impl PointerState {
     }
 
     /// Was the button given released this frame?
-    /// Includes positionless hold termination. Use the ordered position fact to
-    /// authorize an operation, rather than a retained pointer position.
     pub fn button_released(&self, button: PointerButton) -> bool {
         self.pointer_events
             .iter()
             .any(|event| matches!(event, &PointerEvent::Released{button: b, ..} if button == b))
-    }
-
-    /// Canonical button edges in input order. In particular, a positionless
-    /// terminal before a new press cannot terminate or authorize the new hold.
-    pub fn button_events(&self) -> impl DoubleEndedIterator<Item = PointerButtonEvent> + '_ {
-        self.pointer_events.iter().filter_map(|event| match *event {
-            PointerEvent::Pressed {
-                position, button, ..
-            } => Some(PointerButtonEvent::Pressed {
-                button,
-                pos: position,
-            }),
-            PointerEvent::Released {
-                position, button, ..
-            } => Some(PointerButtonEvent::Released {
-                button,
-                pos: position,
-            }),
-            PointerEvent::Moved(_) => None,
-        })
-    }
-
-    /// Ordered releases, including terminal-only `(button, None)` edges.
-    /// Do not substitute hover/interact/press positions for the missing point.
-    pub fn button_releases(
-        &self,
-    ) -> impl DoubleEndedIterator<Item = (PointerButton, Option<Pos2>)> + '_ {
-        self.button_events().filter_map(|event| match event {
-            PointerButtonEvent::Released { button, pos } => Some((button, pos)),
-            PointerButtonEvent::Pressed { .. } => None,
-        })
-    }
-
-    /// Actual point of the last release of this button. `None` for a
-    /// positionless release or no release. Hold cleanup uses `button_released`;
-    /// ordered recognizers should use `button_events` to preserve fresh presses.
-    pub fn button_release_position(&self, button: PointerButton) -> Option<Pos2> {
-        self.button_releases()
-            .rev()
-            .find(|(released, _)| *released == button)
-            .and_then(|(_, pos)| pos)
     }
 
     /// Was the primary button pressed this frame?
@@ -1670,72 +1480,7 @@ impl PointerState {
     pub fn button_clicked(&self, button: PointerButton) -> bool {
         self.pointer_events
             .iter()
-            .any(|event| matches!(event, &PointerEvent::Released { button: b, click: Some(_), .. } if button == b))
-    }
-
-    /// Actual point of the last adjudicated click for this button this pass.
-    /// Later movement or a fresh held press does not replace that click's point.
-    pub fn button_click_position(&self, button: PointerButton) -> Option<Pos2> {
-        self.pointer_events
-            .iter()
-            .rev()
-            .find_map(|event| match event {
-                PointerEvent::Released {
-                    button: released,
-                    click: Some(click),
-                    ..
-                } if *released == button => Some(click.pos),
-                _ => None,
-            })
-    }
-
-    /// Returns all pointer-button releases from this pass in raw-event order, together with
-    /// egui's adjudicated click position and count.
-    ///
-    /// A release that egui did not classify as a click is returned with `None`. This is useful
-    /// when an input owner needs to combine egui's click classification with other ordered raw
-    /// events, such as focus changes, without implementing a second click timer.
-    pub fn released_buttons_with_click_counts(
-        &self,
-    ) -> impl Iterator<Item = (PointerButton, Option<(Pos2, u32)>)> + '_ {
-        self.pointer_events.iter().filter_map(|event| match event {
-            PointerEvent::Released { click, button, .. } => Some((
-                *button,
-                click.as_ref().map(|click| (click.pos, click.count)),
-            )),
-            PointerEvent::Moved(_) | PointerEvent::Pressed { .. } => None,
-        })
-    }
-
-    /// Canonical edge facts, including positionless hold termination. Cancelled
-    /// buttons are removed from this same record by `cancel_button`.
-    pub fn button_edges(&self) -> impl DoubleEndedIterator<Item = PointerButtonEdge> + '_ {
-        self.pointer_events.iter().filter_map(|event| match event {
-            PointerEvent::Pressed {
-                position,
-                button,
-                time,
-            } => Some(PointerButtonEdge {
-                button: *button,
-                pressed: true,
-                time: *time,
-                pos: Some(*position),
-                click: None,
-            }),
-            PointerEvent::Released {
-                click,
-                button,
-                position,
-                time,
-            } => Some(PointerButtonEdge {
-                button: *button,
-                pressed: false,
-                time: *time,
-                pos: *position,
-                click: click.as_ref().map(|click| (click.pos, click.count)),
-            }),
-            PointerEvent::Moved(_) => None,
-        })
+            .any(|event| matches!(event, &PointerEvent::Released { button: b, click: Some(_) } if button == b))
     }
 
     /// Was the button given double clicked this frame?
@@ -1746,7 +1491,6 @@ impl PointerState {
                 PointerEvent::Released {
                     click: Some(click),
                     button: b,
-                    ..
                 } if *b == button && click.is_double()
             )
         })
@@ -1760,7 +1504,6 @@ impl PointerState {
                 PointerEvent::Released {
                     click: Some(click),
                     button: b,
-                    ..
                 } if *b == button && click.is_triple()
             )
         })
@@ -1800,7 +1543,7 @@ impl PointerState {
             }
 
             if let Some(press_start_time) = self.press_start_time
-                && self.time - press_start_time.1.observed() > self.options.max_click_duration
+                && self.time - press_start_time > self.options.max_click_duration
             {
                 return false;
             }
@@ -1809,14 +1552,6 @@ impl PointerState {
         } else {
             false
         }
-    }
-
-    fn could_any_button_be_click_at(&self, time: EdgeTime) -> bool {
-        (self.any_down() || self.any_released())
-            && !self.has_moved_too_much_for_a_click
-            && self
-                .press_start_time
-                .is_none_or(|start| time.since(start.1) <= self.options.max_click_duration)
     }
 
     /// Just because the mouse is down doesn't mean we are dragging.
@@ -1844,7 +1579,7 @@ impl PointerState {
             && !self.has_moved_too_much_for_a_click
             && self.button_down(PointerButton::Primary)
             && self.press_start_time.is_some_and(|press_start_time| {
-                self.time - press_start_time.1.observed() > self.options.max_click_duration
+                self.time - press_start_time > self.options.max_click_duration
             })
     }
 
@@ -2016,242 +1751,5 @@ impl PointerState {
         ui.label(format!("last_last_click_time: {last_last_click_time:#?}"));
         ui.label(format!("last_move_time: {last_move_time:#?}"));
         ui.label(format!("pointer_events: {pointer_events:?}"));
-    }
-}
-
-#[cfg(test)]
-mod timestamp_tests;
-
-#[cfg(test)]
-mod tests {
-    use crate::{Context, Event, Modifiers, PointerButton, RawInput, pos2};
-
-    use super::{InputOptions, InputState};
-
-    fn button(pos: crate::Pos2, button: PointerButton, pressed: bool) -> Event {
-        Event::PointerButton {
-            pos,
-            button,
-            pressed,
-            modifiers: Modifiers::NONE,
-        }
-    }
-
-    fn next_pass(state: InputState, time: f64, events: Vec<Event>, scale: f32) -> InputState {
-        state.begin_pass(
-            RawInput {
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            false,
-            scale,
-            InputOptions::default(),
-        )
-    }
-
-    fn click_pass(state: InputState, time: f64, x: f32, scale: f32) -> InputState {
-        let pos = pos2(x, 20.0);
-        next_pass(
-            state,
-            time,
-            vec![
-                button(pos, PointerButton::Primary, true),
-                button(pos, PointerButton::Primary, false),
-            ],
-            scale,
-        )
-    }
-
-    fn projected_count(state: &InputState) -> u32 {
-        let releases = state
-            .pointer
-            .released_buttons_with_click_counts()
-            .collect::<Vec<_>>();
-        assert_eq!(releases.len(), 1);
-        assert_eq!(releases[0].0, PointerButton::Primary);
-        releases[0].1.unwrap().1
-    }
-
-    #[test]
-    fn adjudicated_releases_use_upstream_six_point_click_distance() {
-        assert_eq!(InputOptions::default().max_click_dist, 6.0);
-        for scale in [1.0, 2.0] {
-            for (distance, expected) in [(5.999, 2), (6.0, 1), (6.001, 1)] {
-                let first = click_pass(InputState::default(), 0.0, 20.0, scale);
-                assert_eq!(projected_count(&first), 1);
-                let second = click_pass(first, 0.1, 20.0 + distance, scale);
-                assert_eq!(projected_count(&second), expected);
-            }
-        }
-    }
-
-    #[test]
-    fn adjudicated_releases_use_upstream_strict_time_and_triple_intervals() {
-        let delay = InputOptions::default().max_double_click_delay;
-        for (times, expected) in [
-            ([0.0, delay - 0.001, 2.0 * (delay - 0.001)], [1, 2, 3]),
-            ([0.0, delay, delay + 0.1], [1, 1, 2]),
-            // The old total-window rule would classify the last release as triple.
-            ([0.0, delay + 0.1, delay + 0.2], [1, 1, 2]),
-            ([0.0, 0.1, 0.1 + delay + 0.001], [1, 2, 1]),
-        ] {
-            let mut state = InputState::default();
-            for (time, count) in times.into_iter().zip(expected) {
-                state = click_pass(state, time, 20.0, 1.0);
-                assert_eq!(projected_count(&state), count, "times={times:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn discard_pending_scroll_ends_scroll_and_zoom_remainders_only() {
-        use crate::{MouseWheelSource, MouseWheelUnit, TouchPhase, Vec2, vec2};
-
-        for modifiers in [Modifiers::NONE, Modifiers::COMMAND] {
-            let wheel = || Event::MouseWheel {
-                unit: MouseWheelUnit::Line,
-                delta: vec2(0.0, 3.0),
-                phase: TouchPhase::Move,
-                source: MouseWheelSource::Unknown,
-                modifiers,
-            };
-            let mut state = next_pass(
-                InputState::default(),
-                0.0,
-                vec![
-                    button(pos2(10.0, 10.0), PointerButton::Primary, true),
-                    wheel(),
-                ],
-                1.0,
-            );
-            assert_ne!(state.wheel.unprocessed_wheel_delta, Vec2::ZERO);
-            let before = state.clone();
-            // Without termination, the same queued wheel would reach the next pass.
-            let baseline = next_pass(before.clone(), 0.01, vec![], 1.0);
-            assert!(baseline.smooth_scroll_delta() != Vec2::ZERO || baseline.zoom_delta() != 1.0);
-
-            state.discard_pending_scroll();
-            assert_eq!(state.wheel.unprocessed_wheel_delta, Vec2::ZERO);
-            assert_eq!(state.wheel.status, before.wheel.status);
-            assert_eq!(state.wheel.source, before.wheel.source);
-            assert_eq!(state.wheel.modifiers, before.wheel.modifiers);
-            assert_eq!(state.wheel.last_wheel_event, before.wheel.last_wheel_event);
-            assert_eq!(
-                state.wheel.smooth_wheel_delta,
-                before.wheel.smooth_wheel_delta
-            );
-            assert_eq!(state.smooth_scroll_delta(), before.smooth_scroll_delta());
-            assert_eq!(state.zoom_delta(), before.zoom_delta());
-            assert_eq!(state.events, before.events);
-            assert_eq!(state.raw.events, before.raw.events);
-            assert!(state.pointer.primary_down());
-            assert!(state.focused);
-
-            let idle = next_pass(state, 0.01, vec![], 1.0);
-            assert_eq!(idle.smooth_scroll_delta(), Vec2::ZERO);
-            assert_eq!(idle.zoom_delta(), 1.0);
-            let fresh = next_pass(idle, 0.02, vec![wheel()], 1.0);
-            if modifiers == Modifiers::NONE {
-                assert_ne!(fresh.smooth_scroll_delta(), Vec2::ZERO);
-                assert_eq!(fresh.zoom_delta(), 1.0);
-            } else {
-                assert_eq!(fresh.smooth_scroll_delta(), Vec2::ZERO);
-                assert_ne!(fresh.zoom_delta(), 1.0);
-            }
-        }
-    }
-
-    #[test]
-    fn adjudicated_releases_preserve_raw_order_clicks_and_non_clicks() {
-        for (positions, counts) in [
-            ([20.0, 30.0, 40.0, 50.0], [1, 1, 1, 1]),
-            ([20.0, 21.0, 22.0, 23.0], [1, 2, 3, 3]),
-        ] {
-            let [a, b, c, d] = positions.map(|p| pos2(p, p));
-            let ctx = Context::default();
-            let mut input = RawInput {
-                time: Some(1.0),
-                focused: true,
-                ..Default::default()
-            };
-            input.events = vec![
-                button(pos2(10.0, 10.0), PointerButton::Primary, true),
-                Event::PointerMoved(pos2(100.0, 100.0)),
-                button(pos2(100.0, 100.0), PointerButton::Primary, false),
-                Event::WindowFocused(false),
-                button(a, PointerButton::Secondary, true),
-                button(a, PointerButton::Secondary, false),
-                Event::WindowFocused(true),
-                button(b, PointerButton::Middle, true),
-                button(b, PointerButton::Middle, false),
-                Event::PointerGone,
-                button(c, PointerButton::Extra1, true),
-                button(c, PointerButton::Extra1, false),
-                button(d, PointerButton::Extra2, true),
-                button(d, PointerButton::Extra2, false),
-            ];
-
-            let mut releases = Vec::new();
-            let output = ctx.run_ui(input, |ui| {
-                let ctx = ui.ctx();
-                releases = ctx.input(|input| {
-                    input
-                        .pointer
-                        .released_buttons_with_click_counts()
-                        .collect::<Vec<_>>()
-                });
-            });
-            output.drop_without_applying_deltas();
-
-            assert_eq!(
-                releases,
-                vec![
-                    (PointerButton::Primary, None),
-                    (PointerButton::Secondary, Some((a, counts[0]))),
-                    (PointerButton::Middle, Some((b, counts[1]))),
-                    (PointerButton::Extra1, Some((c, counts[2]))),
-                    (PointerButton::Extra2, Some((d, counts[3]))),
-                ]
-            );
-        }
-    }
-
-    #[test]
-    fn adjudicated_releases_are_not_replayed_in_a_discarded_second_pass() {
-        let ctx = Context::default();
-        let pos = pos2(12.0, 34.0);
-        let mut input = RawInput {
-            time: Some(1.0),
-            focused: true,
-            ..Default::default()
-        };
-        input.events = vec![
-            button(pos, PointerButton::Primary, true),
-            button(pos, PointerButton::Primary, false),
-        ];
-        let mut releases_by_pass = Vec::new();
-
-        let output = ctx.run_ui(input, |ui| {
-            let ctx = ui.ctx();
-            releases_by_pass.push(ctx.input(|input| {
-                input
-                    .pointer
-                    .released_buttons_with_click_counts()
-                    .collect::<Vec<_>>()
-            }));
-            if ctx.current_pass_index() == 0 {
-                ctx.request_discard("exercise release ordering across passes");
-            }
-        });
-        output.drop_without_applying_deltas();
-
-        assert_eq!(releases_by_pass.len(), 2);
-        assert_eq!(
-            releases_by_pass[0],
-            vec![(PointerButton::Primary, Some((pos, 1)))]
-        );
-        assert!(releases_by_pass[1].is_empty());
     }
 }

@@ -32,17 +32,13 @@ use egui::{
 };
 #[cfg(feature = "accesskit")]
 use egui_winit::accesskit_winit;
+use log::warn;
 
 use super::{
     epi_integration, event_loop_context,
-    frame_output::{
-        ImmediateViewportBackend, PassDecision, WinitImmediateOutputTarget, WinitOutputTarget,
-        finish_main_viewport_output, run_immediate_viewport,
+    winit_integration::{
+        EventResult, PassMode, UserEvent, WinitApp, create_egui_context, shows_views_below,
     },
-    viewport_lifecycle::{
-        ChildCloseBackend, consume_close_in_input, dispatch_child_close_requests,
-    },
-    winit_integration::{EventResult, PassMode, UserEvent, WinitApp, create_egui_context},
 };
 use crate::epaint::textures::TexturesDelta;
 use crate::{
@@ -83,13 +79,16 @@ struct GlowWinitRunning<'app> {
     painter: Rc<RefCell<egui_glow::Painter>>,
 
     /// Any not yet applied deltas for this app.
-    pending_deltas: Rc<RefCell<TexturesDelta>>,
+    pending_deltas: TexturesDelta,
+
+    /// Set once we warned that a view below egui's surface can't show through it.
+    warned_about_opaque_surface: bool,
 }
 
 impl Drop for GlowWinitRunning<'_> {
     fn drop(&mut self) {
         // Avoid debug panic when dropping unapplied deltas on teardown
-        self.pending_deltas.borrow_mut().clear();
+        self.pending_deltas.clear();
     }
 }
 
@@ -139,17 +138,14 @@ struct GlutinWindowContext {
 
 struct Viewport {
     ids: ViewportIdPair,
-    native_input: Option<crate::native_window_input::NativeWindowAllocationLease>,
-    registration: Option<egui::ViewportRegistration>,
-    parent_registration: Option<egui::ViewportRegistration>,
     class: ViewportClass,
     builder: ViewportBuilder,
     deferred_commands: Vec<egui::viewport::ViewportCommand>,
     info: ViewportInfo,
     actions_requested: Vec<egui_winit::ActionRequested>,
 
-    /// Input not consumed by a UI pass yet, owned only by this viewport.
-    pending_raw_input: egui::RawInput,
+    /// Any not yet applied deltas for this viewport.
+    pending_delta: TexturesDelta,
 
     /// The user-callback that shows the ui.
     /// None for immediate viewports.
@@ -194,43 +190,9 @@ impl Viewport {
 
 impl Drop for Viewport {
     fn drop(&mut self) {
-        if let Some(mut input) = self.native_input.take() {
-            input.retire();
-        }
+        // Avoid debug panic when dropping unapplied deltas on teardown
+        self.pending_delta.clear();
     }
-}
-
-impl Drop for GlutinWindowContext {
-    fn drop(&mut self) {
-        self.retire_native_input();
-    }
-}
-
-impl GlutinWindowContext {
-    fn retire_native_input(&mut self) {
-        retire_glow_native_input(
-            &mut self.viewports,
-            &mut self.viewport_from_window,
-            &mut self.window_from_viewport,
-        );
-    }
-}
-
-/// Shutdown ends input ownership without depending on the GL/window objects'
-/// final destruction. The headless lifecycle adapter uses this same boundary.
-fn retire_glow_native_input(
-    viewports: &mut OrderedViewportIdMap<Viewport>,
-    from_window: &mut HashMap<WindowId, ViewportId>,
-    from_viewport: &mut OrderedViewportIdMap<WindowId>,
-) {
-    for viewport in viewports.values_mut() {
-        crate::native_window_input::retire_window(
-            &mut viewport.native_input,
-            viewport.ids.this,
-            from_window,
-        );
-    }
-    from_viewport.clear();
 }
 
 // ----------------------------------------------------------------------------
@@ -469,36 +431,28 @@ impl<'app> GlowWinitApp<'app> {
                 window: Some(Arc::clone(&window)),
                 raw_display_handle: window.display_handle().map(|h| h.as_raw()),
                 raw_window_handle: window.window_handle().map(|h| h.as_raw()),
+                embedded_views: integration.frame.embedded_views().clone(),
             };
             profiling::scope!("app_creator");
             app_creator(&cc).map_err(crate::Error::AppCreation)?
         };
 
         let glutin = Rc::new(RefCell::new(glutin));
-        let pending_deltas = Rc::new(RefCell::new(TexturesDelta::default()));
 
         {
             // Create weak pointers so that we don't keep
             // state alive for too long.
             let glutin = Rc::downgrade(&glutin);
             let painter = Rc::downgrade(&painter);
-            let pending_deltas = Rc::downgrade(&pending_deltas);
             let beginning = integration.beginning;
 
             egui::Context::set_immediate_viewport_renderer(move |egui_ctx, immediate_viewport| {
-                if let (Some(glutin), Some(painter), Some(pending_deltas)) = (
-                    glutin.upgrade(),
-                    painter.upgrade(),
-                    pending_deltas.upgrade(),
-                ) {
+                if let (Some(glutin), Some(painter)) = (glutin.upgrade(), painter.upgrade()) {
                     render_immediate_viewport(
-                        &mut NativeGlowImmediateBackend {
-                            egui_ctx,
-                            glutin: &glutin,
-                            painter: &painter,
-                            pending_deltas: &pending_deltas,
-                            beginning,
-                        },
+                        egui_ctx,
+                        &glutin,
+                        &painter,
+                        beginning,
                         immediate_viewport,
                     );
                 } else {
@@ -512,7 +466,8 @@ impl<'app> GlowWinitApp<'app> {
             app,
             glutin,
             painter,
-            pending_deltas,
+            pending_deltas: Default::default(),
+            warned_about_opaque_surface: false,
         }))
     }
 }
@@ -561,30 +516,12 @@ impl WinitApp for GlowWinitApp<'_> {
         if let Some(mut running) = self.running.take() {
             profiling::function_scope!();
 
-            let ctx = running.integration.egui_ctx.clone();
-            super::viewport_lifecycle::finish_pending_retirements(
-                &ctx,
-                &mut GlowChildCloseBackend {
-                    glutin: &running.glutin,
-                    painter: &running.painter,
-                    pending_deltas: &running.pending_deltas,
-                },
-            );
-            ctx.on_exit();
+            running.integration.egui_ctx.on_exit();
             running.integration.save(
                 running.app.as_mut(),
                 Some(&running.glutin.borrow().window(ViewportId::ROOT)),
             );
-            running.app.on_exit();
-            super::viewport_lifecycle::finish_pending_retirements(
-                &ctx,
-                &mut GlowChildCloseBackend {
-                    glutin: &running.glutin,
-                    painter: &running.painter,
-                    pending_deltas: &running.pending_deltas,
-                },
-            );
-            running.glutin.borrow_mut().retire_native_input();
+            running.app.on_exit(Some(running.painter.borrow().gl()));
             running.painter.borrow_mut().destroy();
         }
     }
@@ -695,18 +632,6 @@ impl WinitApp for GlowWinitApp<'_> {
 }
 
 impl GlowWinitRunning<'_> {
-    fn dispatch_child_close_requests(&mut self) {
-        dispatch_child_close_requests(
-            &self.integration.egui_ctx,
-            self.app.as_mut(),
-            &mut GlowChildCloseBackend {
-                glutin: &self.glutin,
-                painter: &self.painter,
-                pending_deltas: &self.pending_deltas,
-            },
-        );
-    }
-
     fn run_ui_and_paint(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -714,10 +639,6 @@ impl GlowWinitRunning<'_> {
         mode: PassMode,
     ) -> Result<EventResult> {
         profiling::function_scope!();
-
-        // Close is a lifecycle request, and must precede input acquisition even
-        // for an immediate viewport or a LogicOnly/otherwise skipped child.
-        self.dispatch_child_close_requests();
 
         let Some(viewport_id) = self
             .glutin
@@ -750,7 +671,7 @@ impl GlowWinitRunning<'_> {
             }
         }
 
-        let (raw_input, viewport_ui_cb, paint, show_ui) = {
+        let (raw_input, viewport_ui_cb, is_visible, show_ui) = {
             let mut glutin = self.glutin.borrow_mut();
             let egui_ctx = glutin.egui_ctx.clone();
             let Some(viewport) = glutin.viewports.get_mut(&viewport_id) else {
@@ -761,54 +682,34 @@ impl GlowWinitRunning<'_> {
             };
             egui_winit::update_viewport_info(&mut viewport.info, &egui_ctx, window, false);
 
-            let viewport_ui_cb = viewport.viewport_ui_cb.clone();
-            let info = viewport.info.clone();
-            let actions_want_paint = viewport
-                .actions_requested
-                .iter()
-                .any(egui_winit::ActionRequested::wants_paint);
-            let decision = PassDecision::for_viewport(
-                mode,
-                &info,
-                is_viewport_or_descendant_visible(&glutin.viewports, viewport_id),
-                actions_want_paint,
-                cfg!(target_os = "windows"),
-            );
-            let show_ui = decision.run_ui;
+            // A hidden window is not painted, since nothing would be shown — unless someone
+            // wants the pixels anyway, e.g. to screenshot an app that is in the background:
+            let is_visible = viewport.info.visible().unwrap_or(true)
+                || viewport
+                    .actions_requested
+                    .iter()
+                    .any(egui_winit::ActionRequested::wants_paint);
 
-            let viewport = glutin.viewports.get_mut(&viewport_id).unwrap();
-            let Some(window) = viewport.window.as_ref() else {
-                return Ok(EventResult::Wait);
-            };
             let Some(egui_winit) = viewport.egui_winit.as_mut() else {
                 return Ok(EventResult::Wait);
             };
-            // A skipped child must retain its input in State. Only root logic consumes
-            // an input batch without a UI pass, and returns it to this viewport below.
-            let raw_input = epi_integration::take_viewport_input_if(
-                show_ui || viewport_id == ViewportId::ROOT,
-                &mut viewport.pending_raw_input,
-                || egui_winit.take_egui_input(window),
-            );
+            let mut raw_input = egui_winit.take_egui_input(window);
+            let viewport_ui_cb = viewport.viewport_ui_cb.clone();
 
-            let raw_input = raw_input.map(|mut raw_input| {
-                self.integration.pre_update();
-                let input_now = web_time::Instant::now();
-                raw_input.time = Some(
-                    input_now
-                        .duration_since(self.integration.beginning)
-                        .as_secs_f64(),
-                );
-                raw_input.input_clock = Some(egui_winit::input_clock::at(input_now));
-                raw_input.viewports = glutin
-                    .viewports
-                    .iter()
-                    .map(|(id, viewport)| (*id, viewport.info.clone()))
-                    .collect();
-                raw_input
-            });
+            let show_ui = mode == PassMode::Full
+                && (is_visible
+                    || is_viewport_or_descendant_visible(&glutin.viewports, viewport_id));
 
-            (raw_input, viewport_ui_cb, decision.paint, show_ui)
+            self.integration.pre_update();
+
+            raw_input.time = Some(self.integration.beginning.elapsed().as_secs_f64());
+            raw_input.viewports = glutin
+                .viewports
+                .iter()
+                .map(|(id, viewport)| (*id, viewport.info.clone()))
+                .collect();
+
+            (raw_input, viewport_ui_cb, is_visible, show_ui)
         };
 
         if !show_ui {
@@ -818,34 +719,16 @@ impl GlowWinitRunning<'_> {
             let is_root_viewport = viewport_ui_cb.is_none();
             if is_root_viewport {
                 // The app logic keeps ticking, so it can e.g. ask to be shown again:
-                let (mut logic_output, unused_input) = self.integration.update_logic_only(
-                    self.app.as_mut(),
-                    raw_input.expect("root logic always acquires its own input"),
-                );
-
-                {
-                    let mut backend = GlowChildCloseBackend {
-                        glutin: &self.glutin,
-                        painter: &self.painter,
-                        pending_deltas: &self.pending_deltas,
-                    };
-                    super::viewport_lifecycle::finish_logic_output(
-                        &self.integration.egui_ctx,
-                        &mut backend,
-                        &mut logic_output,
-                    );
-                }
                 let egui::LogicOutput {
                     platform_output,
                     viewport_commands,
-                } = logic_output;
+                } = self
+                    .integration
+                    .update_logic_only(self.app.as_mut(), raw_input);
+
                 let mut glutin = self.glutin.borrow_mut();
                 if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
-                    epi_integration::finish_root_logic_input(
-                        &mut viewport.pending_raw_input,
-                        &mut viewport.info,
-                        unused_input,
-                    );
+                    viewport.info.events.clear(); // they should have been processed
                     if let Some(window) = viewport.window.clone()
                         && let Some(egui_winit) = viewport.egui_winit.as_mut()
                     {
@@ -871,17 +754,12 @@ impl GlowWinitRunning<'_> {
                     .and_then(|viewport| viewport.window.as_deref()),
             );
 
-            // Logic commands can close a child without producing a UI pass.
-            self.dispatch_child_close_requests();
-
             return Ok(if self.integration.should_close() {
                 EventResult::CloseRequested
             } else {
                 EventResult::Wait
             });
         }
-
-        let raw_input = raw_input.expect("a UI pass always acquires its viewport input");
 
         // HACK: In order to get the right clear_color, the system theme needs to be set, which
         // usually only happens in the `update` call. So we call Options::begin_pass early
@@ -896,8 +774,7 @@ impl GlowWinitRunning<'_> {
         let has_many_viewports = self.glutin.borrow().viewports.len() > 1;
         let clear_before_update = !has_many_viewports; // HACK: for some reason, an early clear doesn't "take" on Mac with multiple viewports.
 
-        let cleared_before_update = paint && clear_before_update;
-        if cleared_before_update {
+        if is_visible && clear_before_update {
             // clear before we call update, so users can paint between clear-color and egui windows:
 
             let mut glutin = self.glutin.borrow_mut();
@@ -939,106 +816,67 @@ impl GlowWinitRunning<'_> {
         // The update function, which could call immediate viewports,
         // so make sure we don't hold any locks here required by the immediate viewports rendeer.
 
-        let _discard_texture_scope = enter_discard_texture_delivery(
-            &self.integration.egui_ctx,
-            &self.glutin,
-            &self.painter,
-            &self.pending_deltas,
-        );
-        let mut full_output =
+        let full_output =
             self.integration
                 .update(self.app.as_mut(), viewport_ui_cb.as_deref(), raw_input);
-
-        super::viewport_lifecycle::append_texture_delta(
-            &mut self.pending_deltas.borrow_mut(),
-            core::mem::take(&mut full_output.textures_delta),
-        );
-        super::viewport_lifecycle::finish_full_output(
-            &self.integration.egui_ctx,
-            &mut GlowChildCloseBackend {
-                glutin: &self.glutin,
-                painter: &self.painter,
-                pending_deltas: &self.pending_deltas,
-            },
-            &mut full_output,
-        );
 
         // ------------------------------------------------------------
 
         let Self {
             integration,
             app,
-            glutin: glutin_cell,
-            painter: painter_cell,
-            pending_deltas: pending_deltas_cell,
+            glutin,
+            painter,
+            pending_deltas,
+            warned_about_opaque_surface,
             ..
         } = self;
 
-        let mut glutin = glutin_cell.borrow_mut();
-        let mut painter = painter_cell.borrow_mut();
-        let mut pending_deltas = pending_deltas_cell.borrow_mut();
+        let mut glutin = glutin.borrow_mut();
+        let mut painter = painter.borrow_mut();
 
         let egui::FullOutput {
             platform_output,
             textures_delta,
             shapes,
             pixels_per_point,
-            mut viewport_output,
+            viewport_output,
         } = full_output;
-        super::viewport_lifecycle::append_texture_delta(&mut pending_deltas, textures_delta);
+        pending_deltas.append(textures_delta);
 
-        let window = glutin
-            .viewports
-            .get(&viewport_id)
-            .and_then(|viewport| viewport.window.clone());
-        let paint = if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
-            viewport.info.events.clear(); // they should have been processed
-            if let Some(egui_winit) = viewport.egui_winit.as_mut()
-                && let Some(window) = &window
-                && let Some(output) = viewport_output.get_mut(&viewport_id)
-            {
-                // Current-UI actions and platform/IME output complete before
-                // painting is decided, including when the surface is hidden.
-                finish_main_viewport_output(
-                    platform_output,
-                    &mut output.commands,
-                    &mut viewport.actions_requested,
-                    &mut WinitOutputTarget {
-                        state: egui_winit,
-                        window,
-                        event_loop,
-                    },
-                );
-            }
-            PassDecision::for_viewport(
-                mode,
-                &viewport.info,
-                false,
-                viewport
-                    .actions_requested
-                    .iter()
-                    .any(ActionRequested::wants_paint),
-                cfg!(target_os = "windows"),
-            )
-            .paint
-                && window.is_some()
-                && viewport.egui_winit.is_some()
-                && viewport.gl_surface.is_some()
-        } else {
-            false
+        glutin.remove_viewports_not_in(&viewport_output);
+
+        let GlutinWindowContext {
+            viewports,
+            current_gl_context,
+            not_current_gl_context,
+            current_viewport,
+            ..
+        } = &mut *glutin;
+
+        let Some(viewport) = viewports.get_mut(&viewport_id) else {
+            return Ok(EventResult::Wait);
         };
 
-        if paint {
-            let GlutinWindowContext {
-                viewports,
-                current_gl_context,
-                not_current_gl_context,
-                current_viewport,
-                ..
-            } = &mut *glutin;
-            let viewport = viewports.get_mut(&viewport_id).unwrap();
-            let window = window.as_ref().unwrap();
-            let gl_surface = viewport.gl_surface.as_ref().unwrap();
+        // Unlike with wgpu, the GL surface can't be made transparent after it was created.
+        if !*warned_about_opaque_surface
+            && viewport.builder.transparent != Some(true)
+            && shows_views_below(&platform_output)
+        {
+            *warned_about_opaque_surface = true;
+            log::warn!(
+                "An embedded view below egui's surface is shown, but the glow renderer can't make the surface transparent. Create the window with `ViewportBuilder::with_transparent(true)`, or use the wgpu renderer."
+            );
+        }
+
+        viewport.info.events.clear(); // they should have been processed
+        let window = viewport.window.clone().unwrap();
+        let gl_surface = viewport.gl_surface.as_ref().unwrap();
+        let egui_winit = viewport.egui_winit.as_mut().unwrap();
+
+        egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
+
+        if is_visible {
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
 
             {
@@ -1056,7 +894,7 @@ impl GlowWinitRunning<'_> {
 
             let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
 
-            if !cleared_before_update {
+            if !clear_before_update {
                 painter.clear(screen_size_in_pixels, clear_color);
             }
 
@@ -1064,7 +902,7 @@ impl GlowWinitRunning<'_> {
                 screen_size_in_pixels,
                 pixels_per_point,
                 &clipped_primitives,
-                &mut pending_deltas,
+                pending_deltas,
             );
 
             {
@@ -1077,8 +915,27 @@ impl GlowWinitRunning<'_> {
                         ActionRequested::PaintWhileHidden => {
                             // Painting this frame is all it asked for.
                         }
-                        ActionRequested::Cut | ActionRequested::Copy | ActionRequested::Paste => {
-                            unreachable!("clipboard actions are consumed before painting");
+                        ActionRequested::Cut => {
+                            egui_winit.egui_input_mut().events.push(egui::Event::Cut);
+                        }
+                        ActionRequested::Copy => {
+                            egui_winit.egui_input_mut().events.push(egui::Event::Copy);
+                        }
+                        ActionRequested::Paste => {
+                            if let Some(contents) = egui_winit.clipboard_text() {
+                                let contents = contents.replace("\r\n", "\n");
+                                if !contents.is_empty() {
+                                    egui_winit
+                                        .egui_input_mut()
+                                        .events
+                                        .push(egui::Event::Paste(contents));
+                                }
+                            } else if let Some(image) = egui_winit.clipboard_image() {
+                                egui_winit
+                                    .egui_input_mut()
+                                    .events
+                                    .push(egui::Event::PasteImage(std::sync::Arc::new(image)));
+                            }
                         }
                     }
                 }
@@ -1090,7 +947,7 @@ impl GlowWinitRunning<'_> {
                     }
                 }
 
-                integration.post_rendering(window);
+                integration.post_rendering(&window);
             }
 
             {
@@ -1119,15 +976,6 @@ impl GlowWinitRunning<'_> {
             {
                 save_screenshot_and_exit(&path, &painter, screen_size_in_pixels);
             }
-        } else if !pending_deltas.is_empty() {
-            // A UI pass can generate textures without painting any surface.
-            // Apply them now on a valid shared context; if no surface exists,
-            // the existing renderer owner retains them until one is available.
-            finish_glow_texture_delta(
-                glutin.make_resource_context_current(viewport_id),
-                &mut *painter,
-                &mut pending_deltas,
-            );
         }
 
         glutin.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output);
@@ -1136,29 +984,10 @@ impl GlowWinitRunning<'_> {
 
         integration.maybe_autosave(
             app.as_mut(),
-            (viewport_id == ViewportId::ROOT)
-                .then_some(window.as_deref())
-                .flatten(),
+            (viewport_id == ViewportId::ROOT).then_some(&window),
         );
 
-        sleep_if_invisible_or_minimized(window.as_deref());
-
-        // Nested immediate output is now merged into this outer output and all
-        // commands/GC and shared texture ownership have completed. App hooks
-        // and Context retirement must run outside every renderer/native borrow.
-        drop(window);
-        drop(pending_deltas);
-        drop(painter);
-        drop(glutin);
-        dispatch_child_close_requests(
-            &integration.egui_ctx,
-            app.as_mut(),
-            &mut GlowChildCloseBackend {
-                glutin: glutin_cell,
-                painter: &*painter_cell,
-                pending_deltas: &*pending_deltas_cell,
-            },
-        );
+        sleep_if_invisible_or_minimized(Some(&window));
 
         if integration.should_close() {
             Ok(EventResult::CloseRequested)
@@ -1172,25 +1001,8 @@ impl GlowWinitRunning<'_> {
         window_id: WindowId,
         event: &winit::event::WindowEvent,
     ) -> EventResult {
-        let result = self.on_window_event_inner(window_id, event);
-        // on_window_event_inner has released GlutinWindowContext and State.
-        self.dispatch_child_close_requests();
-        result
-    }
-
-    fn on_window_event_inner(
-        &mut self,
-        window_id: WindowId,
-        event: &winit::event::WindowEvent,
-    ) -> EventResult {
         let mut glutin = self.glutin.borrow_mut();
-        let viewport_id = viewport_for_native_event(&glutin.viewport_from_window, window_id);
-        crate::native_window_input::log_unmapped_primary_press(
-            "glow",
-            window_id,
-            viewport_id,
-            event,
-        );
+        let viewport_id = glutin.viewport_from_window.get(&window_id).copied();
 
         // On Windows, if a window is resized by the user, it should repaint synchronously, inside the
         // event handler.
@@ -1327,299 +1139,6 @@ impl GlowWinitRunning<'_> {
     }
 }
 
-/// Short native borrows only: neither the App hook nor Context retirement may
-/// hold the RefCell borrowed by the immediate viewport renderer.
-struct GlowChildCloseBackend<'a> {
-    glutin: &'a RefCell<GlutinWindowContext>,
-    painter: &'a RefCell<egui_glow::Painter>,
-    pending_deltas: &'a RefCell<TexturesDelta>,
-}
-
-impl ChildCloseBackend for GlowChildCloseBackend<'_> {
-    fn close_requests(&self) -> Vec<ViewportId> {
-        glow_child_close_requests(&self.glutin.borrow().viewports)
-    }
-
-    fn consume_close(&mut self, id: ViewportId) {
-        consume_glow_child_close(&mut self.glutin.borrow_mut().viewports, id);
-    }
-
-    fn registration(
-        &self,
-        ctx: &egui::Context,
-        id: ViewportId,
-    ) -> Option<egui::ViewportRegistration> {
-        self.glutin
-            .borrow()
-            .viewports
-            .get(&id)
-            .and_then(|vp| vp.registration)
-            .or_else(|| ctx.viewport_registration(id))
-    }
-
-    fn retire(&mut self, ctx: &egui::Context, approval: &egui::ApprovedViewportRetirement) {
-        let (approval, retired) = super::viewport_lifecycle::native_retirement_ids(
-            ctx,
-            approval,
-            self.glutin
-                .borrow()
-                .viewports
-                .iter()
-                .map(|(id, vp)| (*id, vp.registration, vp.parent_registration)),
-        );
-        retire_glow_native_resources(self.glutin, &retired);
-        super::viewport_lifecycle::finish_context_retirement(ctx, &approval);
-    }
-
-    fn gc(&mut self, ctx: &egui::Context) {
-        let retired = self
-            .glutin
-            .borrow()
-            .viewports
-            .iter()
-            .filter_map(|(id, vp)| {
-                (*id != ViewportId::ROOT
-                    && vp.registration.is_some_and(|registration| {
-                        ctx.viewport_registration(*id) != Some(registration)
-                    }))
-                .then_some(*id)
-            })
-            .collect();
-        retire_glow_native_resources(self.glutin, &retired);
-        let ime_ids: Vec<_> = retired
-            .into_iter()
-            .filter(|id| ctx.viewport_registration(*id).is_none())
-            .collect();
-        egui_ime::retire_viewport_ime_policy(ctx, &ime_ids);
-    }
-
-    fn collect_retirement_delta(&mut self, ctx: &egui::Context) {
-        super::viewport_lifecycle::append_texture_delta(
-            &mut self.pending_deltas.borrow_mut(),
-            ctx.take_viewport_retirement_texture_delta(),
-        );
-    }
-
-    fn finish_retirement(&mut self, ctx: &egui::Context) {
-        super::viewport_lifecycle::finish_retirement_texture_delta(
-            ctx,
-            &mut self.pending_deltas.borrow_mut(),
-            |delta| {
-                let current = self
-                    .glutin
-                    .borrow_mut()
-                    .make_resource_context_current(ViewportId::ROOT);
-                finish_glow_texture_delta(current, &mut *self.painter.borrow_mut(), delta);
-            },
-        );
-    }
-}
-
-fn enter_discard_texture_delivery(
-    ctx: &egui::Context,
-    glutin: &Rc<RefCell<GlutinWindowContext>>,
-    painter: &Rc<RefCell<egui_glow::Painter>>,
-    pending: &Rc<RefCell<TexturesDelta>>,
-) -> impl Drop + use<> {
-    let glutin = Rc::downgrade(glutin);
-    let painter = Rc::downgrade(painter);
-    let pending = Rc::downgrade(pending);
-    ctx.enter_discard_texture_delivery(move |delta| {
-        let glutin = glutin
-            .upgrade()
-            .expect("native Full GL context must outlive its scope");
-        let painter = painter
-            .upgrade()
-            .expect("native Full painter must outlive its scope");
-        let pending = pending
-            .upgrade()
-            .expect("native Full pending owner must outlive its scope");
-        super::viewport_lifecycle::append_texture_delta(&mut pending.borrow_mut(), delta);
-        if !pending.borrow().is_empty() {
-            let current = glutin
-                .borrow_mut()
-                .make_resource_context_current(ViewportId::ROOT);
-            finish_glow_texture_delta(
-                current,
-                &mut *painter.borrow_mut(),
-                &mut pending.borrow_mut(),
-            );
-        }
-    })
-}
-
-fn replace_stale_glow_viewport(
-    glutin: &RefCell<GlutinWindowContext>,
-    pending: &RefCell<TexturesDelta>,
-    ctx: &egui::Context,
-    id: ViewportId,
-) {
-    let stale = super::viewport_lifecycle::stale_native_subtree(
-        ctx,
-        id,
-        glutin
-            .borrow()
-            .viewports
-            .iter()
-            .map(|(id, vp)| (*id, vp.registration, vp.parent_registration)),
-    );
-    if !stale.is_empty() {
-        retire_glow_native_resources(glutin, &stale);
-        super::viewport_lifecycle::append_texture_delta(
-            &mut pending.borrow_mut(),
-            ctx.tex_manager().write().take_delta(),
-        );
-    }
-}
-
-fn retire_glow_native_resources(
-    glutin: &RefCell<GlutinWindowContext>,
-    retired: &egui::ViewportIdSet,
-) {
-    let removed = {
-        let mut glutin = glutin.borrow_mut();
-        let order = super::viewport_lifecycle::child_first_ids(
-            retired,
-            glutin.viewports.iter().map(|(id, vp)| (*id, vp.ids.parent)),
-        );
-        let removed: Vec<_> = order
-            .into_iter()
-            .filter_map(|id| glutin.viewports.remove(&id))
-            .collect();
-        glutin.retire_viewport_resources(retired);
-        removed
-    };
-    drop(removed);
-}
-
-fn glow_child_close_requests<Owner: std::borrow::Borrow<Viewport>>(
-    viewports: &OrderedViewportIdMap<Owner>,
-) -> Vec<ViewportId> {
-    viewports
-        .iter()
-        .filter_map(|(id, vp)| {
-            let vp = vp.borrow();
-            (*id != ViewportId::ROOT
-                && (vp.info.close_requested()
-                    || vp.deferred_commands.contains(&egui::ViewportCommand::Close)))
-            .then_some(*id)
-        })
-        .collect()
-}
-
-fn consume_glow_child_close<Owner: std::borrow::BorrowMut<Viewport>>(
-    viewports: &mut OrderedViewportIdMap<Owner>,
-    id: ViewportId,
-) {
-    for (owner, vp) in viewports {
-        let vp = vp.borrow_mut();
-        if *owner == id {
-            vp.info
-                .events
-                .retain(|event| !matches!(event, egui::ViewportEvent::Close));
-            vp.deferred_commands
-                .retain(|command| !matches!(command, egui::ViewportCommand::Close));
-        }
-        // Every snapshot can mention the target; only its Close flag is
-        // consumed. Ordinary events, metadata and sibling flags stay intact.
-        consume_close_in_input(&mut vp.pending_raw_input, id);
-        if let Some(state) = &mut vp.egui_winit {
-            consume_close_in_input(state.egui_input_mut(), id);
-        }
-    }
-}
-
-#[cfg(test)]
-fn glow_viewport_subtree(
-    root: ViewportId,
-    parents: impl Iterator<Item = (ViewportId, ViewportId)>,
-) -> egui::ViewportIdSet {
-    let parents: Vec<_> = parents.collect();
-    let mut retired = egui::ViewportIdSet::from_iter([root]);
-    loop {
-        let count = retired.len();
-        for (id, parent) in &parents {
-            if *id != ViewportId::ROOT && retired.contains(parent) {
-                retired.insert(*id);
-            }
-        }
-        if retired.len() == count {
-            return retired;
-        }
-    }
-}
-
-/// Common resource-owner cleanup for normal output GC and approved child
-/// retirement. Generic owners let headless tests observe real map removals and
-/// destruction without constructing a GL context or a native window.
-fn retire_glow_viewport_resources<Owner, WindowKey: Eq + std::hash::Hash>(
-    viewports: &mut OrderedViewportIdMap<Owner>,
-    viewport_from_window: &mut HashMap<WindowKey, ViewportId>,
-    window_from_viewport: &mut OrderedViewportIdMap<WindowKey>,
-    current_viewport: &mut Option<ViewportId>,
-    focused_viewport: &mut Option<ViewportId>,
-    retired: &egui::ViewportIdSet,
-) {
-    if current_viewport.is_some_and(|id| retired.contains(&id)) {
-        // The shared GL context survives; its cached surface identity does not.
-        *current_viewport = None;
-    }
-    if focused_viewport.is_some_and(|id| retired.contains(&id)) {
-        *focused_viewport = None;
-    }
-    viewport_from_window.retain(|_, id| !retired.contains(id));
-    window_from_viewport.retain(|id, _| !retired.contains(id));
-    // Drop each target's State, pending input, surface and window together.
-    viewports.retain(|id, _| !retired.contains(id));
-}
-
-/// Resource updates use a surviving shared-context surface, independent of
-/// whether the viewport that produced them still exists or will be painted.
-fn select_glow_resource_viewport(
-    preferred: ViewportId,
-    current: Option<ViewportId>,
-    available: impl Iterator<Item = ViewportId>,
-) -> Option<ViewportId> {
-    available.max_by_key(|id| (*id == preferred, Some(*id) == current))
-}
-
-trait GlowTexturePainter {
-    fn set_texture(&mut self, id: egui::TextureId, delta: &egui::epaint::ImageDelta);
-    fn free_texture(&mut self, id: egui::TextureId);
-}
-
-impl GlowTexturePainter for egui_glow::Painter {
-    fn set_texture(&mut self, id: egui::TextureId, delta: &egui::epaint::ImageDelta) {
-        Self::set_texture(self, id, delta);
-    }
-
-    fn free_texture(&mut self, id: egui::TextureId) {
-        Self::free_texture(self, id);
-    }
-}
-
-/// Complete a non-paint FullOutput's resource work on a current GL context.
-/// Without one, keep the existing renderer-owned delta intact.
-fn finish_glow_texture_delta(
-    has_current_context: bool,
-    painter: &mut impl GlowTexturePainter,
-    pending: &mut TexturesDelta,
-) {
-    if !has_current_context {
-        return;
-    }
-    #[expect(clippy::iter_over_hash_type)] // Different texture IDs are independent.
-    for (id, image_deltas) in pending.set.drain() {
-        for delta in image_deltas {
-            painter.set_texture(id, &delta);
-        }
-    }
-    #[expect(clippy::iter_over_hash_type)] // Free order does not matter.
-    for id in pending.free.drain() {
-        painter.free_texture(id);
-    }
-}
-
 fn change_gl_context(
     current_gl_context: &mut Option<glutin::context::PossiblyCurrentContext>,
     not_current_gl_context: &mut Option<glutin::context::NotCurrentContext>,
@@ -1664,30 +1183,6 @@ fn change_gl_context(
 }
 
 impl GlutinWindowContext {
-    fn make_resource_context_current(&mut self, preferred: ViewportId) -> bool {
-        let viewport_id = select_glow_resource_viewport(
-            preferred,
-            self.current_viewport,
-            self.viewports
-                .iter()
-                .filter_map(|(id, viewport)| viewport.gl_surface.as_ref().map(|_| *id)),
-        );
-        let Some(viewport_id) = viewport_id else {
-            return false;
-        };
-        if self.current_gl_context.is_none() && self.not_current_gl_context.is_none() {
-            return false;
-        }
-        change_gl_context(
-            &mut self.current_gl_context,
-            &mut self.not_current_gl_context,
-            &mut self.current_viewport,
-            viewport_id,
-            self.viewports[&viewport_id].gl_surface.as_ref().unwrap(),
-        );
-        true
-    }
-
     #[expect(unsafe_code)]
     unsafe fn new(
         egui_ctx: &egui::Context,
@@ -1802,8 +1297,6 @@ impl GlutinWindowContext {
             default_attributes,
             fallback_attributes,
             |context_attributes| unsafe {
-                #[cfg(test)]
-                crate::test_gpu_group::assert_gpu_test_group();
                 profiling::scope!("create_context");
                 gl_config
                     .display()
@@ -1838,15 +1331,12 @@ impl GlutinWindowContext {
             ViewportId::ROOT,
             Viewport {
                 ids: ViewportIdPair::ROOT,
-                native_input: None,
-                registration: egui_ctx.viewport_registration(ViewportId::ROOT),
-                parent_registration: None,
                 class: ViewportClass::Root,
                 builder: viewport_builder,
                 deferred_commands: vec![],
                 info: viewport_info,
                 actions_requested: Default::default(),
-                pending_raw_input: Default::default(),
+                pending_delta: Default::default(),
                 viewport_ui_cb: None,
                 gl_surface: None,
                 window: window.map(Arc::new),
@@ -1993,13 +1483,6 @@ impl GlutinWindowContext {
             self.current_gl_context = Some(current_gl_context);
         }
 
-        if viewport.native_input.is_none() {
-            viewport.native_input = Some(crate::native_window_input::register_window(
-                &self.egui_ctx,
-                viewport_id,
-                window,
-            ));
-        }
         self.viewport_from_window.insert(window.id(), viewport_id);
         self.window_from_viewport.insert(viewport_id, window.id());
 
@@ -2010,20 +1493,6 @@ impl GlutinWindowContext {
     fn on_suspend(&mut self) -> Result {
         log::debug!("received suspend event. dropping window and surface");
         for viewport in self.viewports.values_mut() {
-            if let Some(state) = viewport.egui_winit.as_mut() {
-                epi_integration::retain_viewport_input_before_state_replacement(
-                    viewport.ids.this,
-                    &mut viewport.pending_raw_input,
-                    state,
-                );
-            }
-            crate::native_window_input::retire_window(
-                &mut viewport.native_input,
-                viewport.ids.this,
-                &mut self.viewport_from_window,
-            );
-            self.window_from_viewport.remove(&viewport.ids.this);
-            viewport.egui_winit = None;
             viewport.gl_surface = None;
             viewport.window = None;
         }
@@ -2080,15 +1549,24 @@ impl GlutinWindowContext {
         self.gl_config.display().get_proc_address(addr)
     }
 
-    fn retire_viewport_resources(&mut self, retired: &egui::ViewportIdSet) {
-        retire_glow_viewport_resources(
-            &mut self.viewports,
-            &mut self.viewport_from_window,
-            &mut self.window_from_viewport,
-            &mut self.current_viewport,
-            &mut self.focused_viewport,
-            retired,
-        );
+    pub(crate) fn remove_viewports_not_in(
+        &mut self,
+        viewport_output: &OrderedViewportIdMap<ViewportOutput>,
+    ) {
+        if let Some(current_viewport) = self.current_viewport
+            && !viewport_output.contains_key(&current_viewport)
+        {
+            // The context is still current, but on a surface we are about to drop.
+            self.current_viewport = None;
+        }
+
+        // GC old viewports
+        self.viewports
+            .retain(|id, _| viewport_output.contains_key(id));
+        self.viewport_from_window
+            .retain(|_, id| viewport_output.contains_key(id));
+        self.window_from_viewport
+            .retain(|id, _| viewport_output.contains_key(id));
     }
 
     fn handle_viewport_output(
@@ -2102,8 +1580,6 @@ impl GlutinWindowContext {
         for (
             viewport_id,
             ViewportOutput {
-                registration,
-                parent_registration,
                 parent,
                 class,
                 builder,
@@ -2113,14 +1589,6 @@ impl GlutinWindowContext {
             },
         ) in viewport_output.clone()
         {
-            if egui_ctx.viewport_registration(viewport_id) != Some(registration)
-                || self
-                    .viewports
-                    .get(&viewport_id)
-                    .is_some_and(|vp| vp.registration.is_some_and(|native| native != registration))
-            {
-                continue; // replacement belongs to outer cleanup or immediate prepare
-            }
             let ids = ViewportIdPair::from_self_and_parent(viewport_id, parent);
 
             let viewport = initialize_or_update_viewport(
@@ -2130,12 +1598,8 @@ impl GlutinWindowContext {
                 class,
                 builder,
                 viewport_ui_cb,
-                &mut self.viewport_from_window,
-                &mut self.window_from_viewport,
             );
 
-            viewport.registration = Some(registration);
-            viewport.parent_registration = parent_registration;
             let old_inner_size = viewport.window.as_ref().map(|window| window.inner_size());
 
             viewport.process_commands(egui_ctx, commands);
@@ -2154,42 +1618,9 @@ impl GlutinWindowContext {
 
         // Create windows for any new viewports:
         self.initialize_all_windows(event_loop);
+
+        self.remove_viewports_not_in(viewport_output);
     }
-}
-
-/// This is the native WindowEvent source lookup, independent of logical input
-/// retention. Recreation removes the old source before a new State is visible.
-fn viewport_for_native_event(
-    viewport_from_window: &HashMap<WindowId, ViewportId>,
-    source: WindowId,
-) -> Option<ViewportId> {
-    viewport_from_window.get(&source).copied()
-}
-
-/// The allocation preparation of the native immediate backend. Native GL/window
-/// creation follows this boundary; the headless adapter supplies its own window.
-fn prepare_immediate_viewport<'a>(
-    ctx: &egui::Context,
-    viewports: &'a mut OrderedViewportIdMap<Viewport>,
-    current: &mut Option<ViewportId>,
-    ids: ViewportIdPair,
-    builder: ViewportBuilder,
-    sources: &mut HashMap<WindowId, ViewportId>,
-    reverse: &mut OrderedViewportIdMap<WindowId>,
-) -> &'a mut Viewport {
-    let viewport = initialize_or_update_viewport(
-        viewports,
-        current,
-        ids,
-        ViewportClass::Immediate,
-        builder,
-        None,
-        sources,
-        reverse,
-    );
-    viewport.registration = ctx.viewport_registration(ids.this);
-    viewport.parent_registration = ctx.viewport_registration(ids.parent);
-    viewport
 }
 
 fn initialize_or_update_viewport<'a>(
@@ -2199,8 +1630,6 @@ fn initialize_or_update_viewport<'a>(
     class: ViewportClass,
     mut builder: ViewportBuilder,
     viewport_ui_cb: Option<Arc<dyn Fn(&mut egui::Ui) + Send + Sync>>,
-    viewport_from_window: &mut HashMap<WindowId, ViewportId>,
-    window_from_viewport: &mut OrderedViewportIdMap<WindowId>,
 ) -> &'a mut Viewport {
     profiling::function_scope!();
 
@@ -2227,15 +1656,12 @@ fn initialize_or_update_viewport<'a>(
             log::debug!("Creating new viewport {:?} ({:?})", ids.this, builder.title);
             entry.insert(Viewport {
                 ids,
-                native_input: None,
-                registration: None,
-                parent_registration: None,
                 class,
                 builder,
                 deferred_commands: vec![],
                 info: Default::default(),
                 actions_requested: Default::default(),
-                pending_raw_input: Default::default(),
+                pending_delta: Default::default(),
                 viewport_ui_cb,
                 window: None,
                 egui_winit: None,
@@ -2259,19 +1685,6 @@ fn initialize_or_update_viewport<'a>(
                     ids.this,
                     viewport.builder.title
                 );
-                if let Some(state) = viewport.egui_winit.as_mut() {
-                    epi_integration::retain_viewport_input_before_state_replacement(
-                        viewport.ids.this,
-                        &mut viewport.pending_raw_input,
-                        state,
-                    );
-                }
-                crate::native_window_input::retire_window(
-                    &mut viewport.native_input,
-                    ids.this,
-                    viewport_from_window,
-                );
-                window_from_viewport.remove(&ids.this);
                 viewport.window = None;
                 viewport.egui_winit = None;
                 viewport.gl_surface = None;
@@ -2312,240 +1725,157 @@ fn is_viewport_or_descendant_visible(
 /// This is called (via a callback) by user code to render immediate viewports,
 /// i.e. viewport that are directly nested inside a parent viewport.
 fn render_immediate_viewport(
-    backend: &mut impl ImmediateViewportBackend,
+    egui_ctx: &egui::Context,
+    glutin: &RefCell<GlutinWindowContext>,
+    painter: &RefCell<egui_glow::Painter>,
+    beginning: Instant,
     immediate_viewport: ImmediateViewport<'_>,
 ) {
     profiling::function_scope!();
-    run_immediate_viewport(backend, immediate_viewport);
-}
 
-struct NativeGlowImmediateBackend<'a> {
-    egui_ctx: &'a egui::Context,
-    glutin: &'a RefCell<GlutinWindowContext>,
-    painter: &'a RefCell<egui_glow::Painter>,
-    pending_deltas: &'a RefCell<TexturesDelta>,
-    beginning: Instant,
-}
+    let ImmediateViewport {
+        ids,
+        builder,
+        mut viewport_ui_cb,
+    } = immediate_viewport;
 
-impl ImmediateViewportBackend for NativeGlowImmediateBackend<'_> {
-    fn prepare(
-        &mut self,
-        ids: ViewportIdPair,
-        builder: ViewportBuilder,
-    ) -> Option<(egui::Context, egui::RawInput)> {
-        assert!(
-            self.egui_ctx.has_discard_texture_delivery(),
-            "native immediate requires its Full resource scope"
-        );
-        replace_stale_glow_viewport(self.glutin, self.pending_deltas, self.egui_ctx, ids.this);
-        let mut glutin = self.glutin.borrow_mut();
+    let viewport_id = ids.this;
+
+    {
+        let mut glutin = glutin.borrow_mut();
         let glutin = &mut *glutin;
-        prepare_immediate_viewport(
-            self.egui_ctx,
+
+        initialize_or_update_viewport(
             &mut glutin.viewports,
             &mut glutin.current_viewport,
             ids,
+            ViewportClass::Immediate,
             builder,
-            &mut glutin.viewport_from_window,
-            &mut glutin.window_from_viewport,
+            None,
         );
+
         let ret = event_loop_context::with_current_event_loop(|event_loop| {
-            glutin.initialize_window(ids.this, event_loop)
+            glutin.initialize_window(viewport_id, event_loop)
         });
+
         if let Some(Err(err)) = ret {
             log::error!(
-                "Failed to initialize a window for immediate viewport {:?}: {err}",
-                ids.this
+                "Failed to initialize a window for immediate viewport {viewport_id:?}: {err}"
             );
-            return None;
+            return;
         }
+    }
 
-        let viewport = glutin.viewports.get_mut(&ids.this)?;
-        let (Some(state), Some(window)) = (&mut viewport.egui_winit, &viewport.window) else {
-            return None;
+    let input = {
+        let mut glutin = glutin.borrow_mut();
+
+        let Some(viewport) = glutin.viewports.get_mut(&viewport_id) else {
+            return;
         };
-        egui_winit::update_viewport_info(&mut viewport.info, self.egui_ctx, window, false);
-        let mut input =
-            epi_integration::take_viewport_input(&mut viewport.pending_raw_input, || {
-                state.take_egui_input(window)
-            });
-        input.viewports = glutin
+        let (Some(egui_winit), Some(window)) = (&mut viewport.egui_winit, &viewport.window) else {
+            return;
+        };
+        egui_winit::update_viewport_info(&mut viewport.info, egui_ctx, window, false);
+
+        let mut raw_input = egui_winit.take_egui_input(window);
+        raw_input.viewports = glutin
             .viewports
             .iter()
             .map(|(id, viewport)| (*id, viewport.info.clone()))
             .collect();
-        let input_now = web_time::Instant::now();
-        input.time = Some(input_now.duration_since(self.beginning).as_secs_f64());
-        input.input_clock = Some(egui_winit::input_clock::at(input_now));
-        Some((self.egui_ctx.clone(), input))
-        // All native borrows end before the shared driver calls user UI.
+        raw_input.time = Some(beginning.elapsed().as_secs_f64());
+        raw_input
+    };
+
+    // ---------------------------------------------------
+    // Call the user ui-code, which could re-entrantly call this function again!
+    // No locks may be hold while calling this function.
+
+    let egui::FullOutput {
+        platform_output,
+        textures_delta,
+        shapes,
+        pixels_per_point,
+        viewport_output,
+    } = egui_ctx.run_ui(input, |ui| {
+        viewport_ui_cb(ui);
+    });
+
+    // ---------------------------------------------------
+
+    let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+
+    let mut glutin = glutin.borrow_mut();
+
+    let GlutinWindowContext {
+        current_gl_context,
+        not_current_gl_context,
+        current_viewport,
+        viewports,
+        ..
+    } = &mut *glutin;
+
+    let Some(viewport) = viewports.get_mut(&viewport_id) else {
+        warn!("Viewport disappeared unexpectedly!");
+        return;
+    };
+    viewport.pending_delta.append(textures_delta);
+
+    viewport.info.events.clear(); // they should have been processed
+
+    let (Some(egui_winit), Some(window), Some(gl_surface)) = (
+        &mut viewport.egui_winit,
+        &viewport.window,
+        &viewport.gl_surface,
+    ) else {
+        return;
+    };
+
+    let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
+
+    change_gl_context(
+        current_gl_context,
+        not_current_gl_context,
+        current_viewport,
+        viewport_id,
+        gl_surface,
+    );
+
+    let current_gl_context = current_gl_context.as_ref().unwrap();
+
+    if !gl_surface.is_current(current_gl_context) {
+        log::error!(
+            "egui::show_viewport_immediate: viewport {:?} ({:?}) was not created on main thread.",
+            viewport.ids.this,
+            viewport.builder.title
+        );
     }
 
-    fn accept_textures(
-        &mut self,
-        _ids: ViewportIdPair,
-        _ctx: &egui::Context,
-        textures_delta: TexturesDelta,
-    ) {
-        // This renderer owner survives a child's disappearance or missing surface.
-        super::viewport_lifecycle::append_texture_delta(
-            &mut self.pending_deltas.borrow_mut(),
-            textures_delta,
-        );
-    }
+    egui_glow::painter::clear(
+        painter.borrow().gl(),
+        screen_size_in_pixels,
+        [0.0, 0.0, 0.0, 0.0],
+    );
 
-    fn finish_output(
-        &mut self,
-        ids: ViewportIdPair,
-        ctx: &egui::Context,
-        platform: egui::PlatformOutput,
-        viewport_output: &mut OrderedViewportIdMap<ViewportOutput>,
-    ) -> Option<(ViewportInfo, bool)> {
-        let mut glutin = self.glutin.borrow_mut();
-        let viewport = glutin.viewports.get_mut(&ids.this)?;
-        viewport.info.events.clear();
-        let (Some(state), Some(window), Some(output)) = (
-            &mut viewport.egui_winit,
-            &viewport.window,
-            viewport_output.get_mut(&ids.this),
-        ) else {
-            return None;
-        };
-        finish_main_viewport_output(
-            platform,
-            &mut output.commands,
-            &mut viewport.actions_requested,
-            &mut WinitImmediateOutputTarget { state, window },
-        );
-        egui_winit::update_viewport_info(&mut viewport.info, ctx, window, false);
-        // Metadata stays truthful. A missing native surface has no paint target,
-        // but its output and shared texture work have already been accepted.
-        viewport.gl_surface.as_ref()?;
-        Some((
-            viewport.info.clone(),
-            viewport
-                .actions_requested
-                .iter()
-                .any(ActionRequested::wants_paint),
-        ))
-    }
+    painter.borrow_mut().paint_and_update_textures(
+        screen_size_in_pixels,
+        pixels_per_point,
+        &clipped_primitives,
+        &mut viewport.pending_delta,
+    );
 
-    fn paint(
-        &mut self,
-        ids: ViewportIdPair,
-        ctx: &egui::Context,
-        clipped_primitives: Vec<egui::ClippedPrimitive>,
-        pixels_per_point: f32,
-    ) {
-        let mut glutin = self.glutin.borrow_mut();
-        if glutin
-            .viewports
-            .get(&ids.this)
-            .is_none_or(|viewport| viewport.window.is_none() || viewport.gl_surface.is_none())
-        {
-            drop(glutin);
-            self.apply_resources(ids, ctx);
-            return;
-        }
-        let GlutinWindowContext {
-            current_gl_context,
-            not_current_gl_context,
-            current_viewport,
-            viewports,
-            ..
-        } = &mut *glutin;
-        let viewport = viewports.get_mut(&ids.this).unwrap();
-        let window = viewport.window.as_ref().unwrap();
-        let gl_surface = viewport.gl_surface.as_ref().unwrap();
-        let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
-        change_gl_context(
-            current_gl_context,
-            not_current_gl_context,
-            current_viewport,
-            ids.this,
-            gl_surface,
-        );
-        let current_gl_context = current_gl_context.as_ref().unwrap();
-        if !gl_surface.is_current(current_gl_context) {
-            log::error!(
-                "egui::show_viewport_immediate: viewport {:?} ({:?}) was not created on main thread.",
-                viewport.ids.this,
-                viewport.builder.title
-            );
-        }
-        let mut painter = self.painter.borrow_mut();
-        painter.clear(screen_size_in_pixels, [0.0, 0.0, 0.0, 0.0]);
-        painter.paint_and_update_textures(
-            screen_size_in_pixels,
-            pixels_per_point,
-            &clipped_primitives,
-            &mut self.pending_deltas.borrow_mut(),
-        );
-        complete_immediate_screenshots(&mut viewport.actions_requested, || {
-            Arc::new(painter.read_screen_rgba(screen_size_in_pixels))
-        });
-        viewport
-            .actions_requested
-            .retain(|action| !matches!(action, ActionRequested::PaintWhileHidden));
+    {
         profiling::scope!("swap_buffers");
         if let Err(err) = gl_surface.swap_buffers(current_gl_context) {
             log::error!("swap_buffers failed: {err}");
         }
     }
 
-    fn apply_resources(&mut self, ids: ViewportIdPair, _ctx: &egui::Context) {
-        if !self.pending_deltas.borrow().is_empty() {
-            let has_context = self
-                .glutin
-                .borrow_mut()
-                .make_resource_context_current(ids.this);
-            finish_glow_texture_delta(
-                has_context,
-                &mut *self.painter.borrow_mut(),
-                &mut self.pending_deltas.borrow_mut(),
-            );
-        }
-    }
+    egui_winit.handle_platform_output(window, platform_output);
 
-    fn finish_viewports(
-        &mut self,
-        _ids: ViewportIdPair,
-        ctx: &egui::Context,
-        viewport_output: OrderedViewportIdMap<ViewportOutput>,
-    ) {
-        event_loop_context::with_current_event_loop(|event_loop| {
-            self.glutin
-                .borrow_mut()
-                .handle_viewport_output(event_loop, ctx, &viewport_output);
-        });
-    }
-
-    fn finished(&mut self, ids: ViewportIdPair, ctx: &egui::Context) {
-        // Command processing can create the first available shared-context
-        // surface. Finish retained work there without repainting that surface.
-        self.apply_resources(ids, ctx);
-    }
-}
-
-fn complete_immediate_screenshots(
-    actions: &mut Vec<ActionRequested>,
-    read_screen: impl FnOnce() -> Arc<egui::ColorImage>,
-) {
-    let mut callbacks = Vec::new();
-    actions.retain(|action| {
-        if let ActionRequested::Screenshot(callback) = action {
-            callbacks.push(callback.clone());
-            false
-        } else {
-            true
-        }
+    event_loop_context::with_current_event_loop(|event_loop| {
+        glutin.handle_viewport_output(event_loop, egui_ctx, &viewport_output);
     });
-    if !callbacks.is_empty() {
-        let image = read_screen();
-        for callback in callbacks {
-            callback.complete(Arc::clone(&image));
-        }
-    }
 }
 
 /// The OpenGL contexts to ask for, in order of preference.
@@ -2676,1478 +2006,5 @@ mod tests {
         });
         assert_eq!(result, Ok("compat"));
         assert_eq!(tried, ["core", "es", "compat"]);
-    }
-}
-
-#[cfg(test)]
-mod minimized_full_tests {
-    use super::*;
-
-    #[derive(Clone)]
-    struct HeadlessDelta(TexturesDelta);
-
-    impl std::ops::Deref for HeadlessDelta {
-        type Target = TexturesDelta;
-        fn deref(&self) -> &TexturesDelta {
-            &self.0
-        }
-    }
-
-    impl std::ops::DerefMut for HeadlessDelta {
-        fn deref_mut(&mut self) -> &mut TexturesDelta {
-            &mut self.0
-        }
-    }
-
-    impl Drop for HeadlessDelta {
-        fn drop(&mut self) {
-            // Explicitly end headless ownership even if a regression assertion
-            // fails, so an unapplied-delta assertion does not mask that failure.
-            self.0.clear();
-        }
-    }
-
-    #[derive(Default)]
-    struct ResourcePainter {
-        calls: Vec<(&'static str, egui::TextureId, Option<[usize; 2]>)>,
-    }
-
-    impl GlowTexturePainter for ResourcePainter {
-        fn set_texture(&mut self, id: egui::TextureId, delta: &egui::epaint::ImageDelta) {
-            self.calls.push(("set", id, delta.pos));
-        }
-
-        fn free_texture(&mut self, id: egui::TextureId) {
-            self.calls.push(("free", id, None));
-        }
-    }
-
-    fn texture_delta(id: egui::TextureId) -> HeadlessDelta {
-        let mut delta = TexturesDelta::default();
-        delta.push(
-            id,
-            egui::epaint::ImageDelta::full(
-                egui::ColorImage::filled([2, 2], egui::Color32::RED),
-                egui::TextureOptions::LINEAR,
-            ),
-        );
-        delta.push(
-            id,
-            egui::epaint::ImageDelta::partial(
-                [0, 0],
-                egui::ColorImage::filled([1, 1], egui::Color32::BLUE),
-                egui::TextureOptions::LINEAR,
-            ),
-        );
-        delta.free(id);
-        HeadlessDelta(delta)
-    }
-
-    #[test]
-    fn minimized_full_glow_resource_work_completes_once_without_surface_paint() {
-        let id = egui::TextureId::Managed(42);
-        let mut pending = texture_delta(id);
-        let mut painter = ResourcePainter::default();
-        // This production helper exposes resource operations only: neither
-        // clear/paint/swap nor post_rendering/visible ACK can run through it.
-        finish_glow_texture_delta(true, &mut painter, &mut pending);
-        assert_eq!(
-            painter.calls,
-            vec![
-                ("set", id, None),
-                ("set", id, Some([0, 0])),
-                ("free", id, None),
-            ]
-        );
-        assert!(pending.is_empty());
-        finish_glow_texture_delta(true, &mut painter, &mut pending);
-        assert_eq!(painter.calls.len(), 3);
-    }
-
-    #[test]
-    fn minimized_full_glow_missing_viewport_uses_surviving_resource_context() {
-        let removed = ViewportId::from_hash_of("removed");
-        let sibling = ViewportId::from_hash_of("sibling");
-        let available = [ViewportId::ROOT, sibling];
-        let selected = select_glow_resource_viewport(removed, Some(sibling), available.into_iter());
-        assert_eq!(selected, Some(sibling));
-        assert_eq!(
-            select_glow_resource_viewport(removed, Some(removed), [sibling].into_iter()),
-            Some(sibling)
-        );
-        assert_eq!(
-            select_glow_resource_viewport(ViewportId::ROOT, Some(sibling), available.into_iter()),
-            Some(ViewportId::ROOT)
-        );
-        let mut pending = texture_delta(egui::TextureId::Managed(43));
-        let mut painter = ResourcePainter::default();
-        finish_glow_texture_delta(selected.is_some(), &mut painter, &mut pending);
-        assert!(pending.is_empty());
-        assert_eq!(painter.calls.len(), 3);
-    }
-
-    #[test]
-    fn minimized_full_glow_no_context_keeps_existing_renderer_delta_until_available() {
-        let mut pending = texture_delta(egui::TextureId::Managed(44));
-        let expected = pending.clone();
-        let mut painter = ResourcePainter::default();
-        let selected = select_glow_resource_viewport(ViewportId::ROOT, None, [].into_iter());
-        finish_glow_texture_delta(selected.is_some(), &mut painter, &mut pending);
-        assert!(pending.0 == expected.0);
-        assert!(painter.calls.is_empty());
-        // The old owner still has all work; once a context exists, apply it
-        // without requiring the original producing viewport to return.
-        finish_glow_texture_delta(true, &mut painter, &mut pending);
-        assert!(pending.is_empty());
-        assert_eq!(painter.calls.len(), 3);
-        let mut expected = expected;
-        expected.clear();
-    }
-}
-
-#[cfg(test)]
-mod viewport_input_tests {
-    use super::*;
-
-    struct NoDisplay;
-
-    impl raw_window_handle::HasDisplayHandle for NoDisplay {
-        fn display_handle(
-            &self,
-        ) -> std::result::Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
-        {
-            Err(raw_window_handle::HandleError::Unavailable)
-        }
-    }
-
-    #[test]
-    fn pending_input_follows_viewport_lifetime_across_recreation_and_class_change() {
-        let child = ViewportId::from_hash_of("input-child");
-        let sibling = ViewportId::from_hash_of("input-sibling");
-        let mut viewports = OrderedViewportIdMap::default();
-        let mut current = None;
-        for (id, event) in [(child, "old-child"), (sibling, "old-sibling")] {
-            let viewport = initialize_or_update_viewport(
-                &mut viewports,
-                &mut current,
-                ViewportIdPair::from_self_and_parent(id, ViewportId::ROOT),
-                ViewportClass::Deferred,
-                ViewportBuilder::default(),
-                Some(Arc::new(|_| {})),
-                &mut Default::default(),
-                &mut Default::default(),
-            );
-            viewport.pending_raw_input = egui::RawInput {
-                viewport_id: id,
-                events: vec![egui::Event::Text(event.into())],
-                ..Default::default()
-            };
-        }
-
-        let queued_terminal_events = vec![
-            egui::Event::Key {
-                key: egui::Key::A,
-                physical_key: Some(egui::Key::A),
-                pressed: false,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-            egui::Event::WindowFocused(false),
-            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-            egui::Event::Ime(egui::ImeEvent::Commit(String::new())),
-        ];
-        let viewport = viewports.get_mut(&child).unwrap();
-        let mut state = egui_winit::State::new(
-            egui::Context::default(),
-            child,
-            &NoDisplay,
-            None,
-            None,
-            None,
-        );
-        state.egui_input_mut().events = queued_terminal_events.clone();
-        viewport.egui_winit = Some(state);
-        // Explicit LogicOnly child skip retains the batch in the real State.
-        assert!(
-            epi_integration::take_viewport_input_if(false, &mut viewport.pending_raw_input, || {
-                viewport
-                    .egui_winit
-                    .as_mut()
-                    .unwrap()
-                    .egui_input_mut()
-                    .take()
-            },)
-            .is_none()
-        );
-
-        current = Some(child);
-        let viewport = initialize_or_update_viewport(
-            &mut viewports,
-            &mut current,
-            ViewportIdPair::from_self_and_parent(child, ViewportId::ROOT),
-            ViewportClass::Immediate,
-            // Changing active requires native window recreation, but does not
-            // end the viewport's lifetime or its unconsumed input ownership.
-            ViewportBuilder::default().with_active(false),
-            None,
-            &mut Default::default(),
-            &mut Default::default(),
-        );
-        assert!(current.is_none());
-        assert!(viewport.class == ViewportClass::Immediate);
-        assert!(viewport.egui_winit.is_none());
-        let mut expected_events = vec![egui::Event::Text("old-child".into())];
-        expected_events.extend(queued_terminal_events);
-        assert_eq!(viewport.pending_raw_input.viewport_id, child);
-        assert_eq!(viewport.pending_raw_input.events, expected_events);
-        let input = epi_integration::take_viewport_input(&mut viewport.pending_raw_input, || {
-            egui::RawInput {
-                viewport_id: child,
-                events: vec![egui::Event::Text("new-child".into())],
-                ..Default::default()
-            }
-        });
-        assert_eq!(input.viewport_id, child);
-        expected_events.push(egui::Event::Text("new-child".into()));
-        assert_eq!(input.events, expected_events);
-        assert!(viewport.pending_raw_input.events.is_empty());
-
-        // A removed viewport is a different lifetime even if the ID is reused.
-        viewport.pending_raw_input.events = vec![egui::Event::Text("retired-child".into())];
-        viewports.remove(&child);
-        let recreated = initialize_or_update_viewport(
-            &mut viewports,
-            &mut current,
-            ViewportIdPair::from_self_and_parent(child, ViewportId::ROOT),
-            ViewportClass::Deferred,
-            ViewportBuilder::default(),
-            Some(Arc::new(|_| {})),
-            &mut Default::default(),
-            &mut Default::default(),
-        );
-        assert!(recreated.pending_raw_input.events.is_empty());
-        let sibling_input = &viewports[&sibling].pending_raw_input;
-        assert_eq!(sibling_input.viewport_id, sibling);
-        assert_eq!(
-            sibling_input.events,
-            vec![egui::Event::Text("old-sibling".into())]
-        );
-    }
-}
-
-#[cfg(test)]
-mod child_close_tests {
-    use super::*;
-
-    struct NoDisplay;
-
-    impl raw_window_handle::HasDisplayHandle for NoDisplay {
-        fn display_handle(
-            &self,
-        ) -> std::result::Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
-        {
-            Err(raw_window_handle::HandleError::Unavailable)
-        }
-    }
-
-    fn viewports(ids: &[ViewportId]) -> OrderedViewportIdMap<Viewport> {
-        let mut viewports = OrderedViewportIdMap::default();
-        for &id in ids {
-            let vp = initialize_or_update_viewport(
-                &mut viewports,
-                &mut None,
-                ViewportIdPair::from_self_and_parent(id, ViewportId::ROOT),
-                ViewportClass::Deferred,
-                ViewportBuilder::default(),
-                Some(Arc::new(|_| {
-                    panic!("Close must not invoke a child callback")
-                })),
-                &mut Default::default(),
-                &mut Default::default(),
-            );
-            vp.info.minimized = Some(true);
-            vp.egui_winit = Some(egui_winit::State::new(
-                egui::Context::default(),
-                id,
-                &NoDisplay,
-                None,
-                None,
-                None,
-            ));
-        }
-        viewports
-    }
-
-    #[test]
-    fn glow_child_close_sources_share_dispatch_selection_and_exclude_root() {
-        let child = ViewportId::from_hash_of("close-child");
-        let mut viewports = viewports(&[ViewportId::ROOT, child]);
-        // The OS producer publishes this same authoritative info event.
-        viewports.get_mut(&child).unwrap().info.events = vec![egui::ViewportEvent::Close];
-        viewports.get_mut(&ViewportId::ROOT).unwrap().info.events =
-            vec![egui::ViewportEvent::Close];
-        assert_eq!(glow_child_close_requests(&viewports), vec![child]);
-        consume_glow_child_close(&mut viewports, child);
-        assert!(glow_child_close_requests(&viewports).is_empty());
-        assert!(viewports[&ViewportId::ROOT].info.close_requested());
-
-        // Before native window initialization, programmatic Close remains a
-        // deferred command. It must not depend on window creation or first UI.
-        let ctx = egui::Context::default();
-        viewports
-            .get_mut(&child)
-            .unwrap()
-            .process_commands(&ctx, vec![egui::ViewportCommand::Close]);
-        assert_eq!(glow_child_close_requests(&viewports), vec![child]);
-        consume_glow_child_close(&mut viewports, child);
-        assert!(glow_child_close_requests(&viewports).is_empty());
-        viewports.get_mut(&child).unwrap().info.events = vec![egui::ViewportEvent::Close];
-        assert_eq!(glow_child_close_requests(&viewports), vec![child]);
-    }
-
-    #[test]
-    fn glow_child_close_consumption_preserves_normal_events_and_sibling_requests() {
-        let child = ViewportId::from_hash_of("cancel-child");
-        let sibling = ViewportId::from_hash_of("cancel-sibling");
-        let ids = [ViewportId::ROOT, child, sibling];
-        let mut viewports = viewports(&ids);
-        let ordinary = vec![
-            egui::Event::Text("keep".into()),
-            egui::Event::PointerGone,
-            egui::Event::WindowFocused(false),
-            egui::Event::Ime(egui::ImeEvent::Commit(String::new())),
-            egui::Event::Key {
-                key: egui::Key::A,
-                physical_key: Some(egui::Key::A),
-                pressed: false,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ];
-        for &owner in &ids {
-            let vp = viewports.get_mut(&owner).unwrap();
-            vp.info.events = vec![egui::ViewportEvent::Close];
-            let input = egui::RawInput {
-                viewport_id: owner,
-                events: ordinary.clone(),
-                viewports: ids
-                    .iter()
-                    .map(|id| {
-                        (
-                            *id,
-                            ViewportInfo {
-                                events: vec![egui::ViewportEvent::Close],
-                                minimized: Some(true),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            vp.pending_raw_input = input.clone();
-            *vp.egui_winit.as_mut().unwrap().egui_input_mut() = input;
-        }
-
-        consume_glow_child_close(&mut viewports, child);
-        assert!(!viewports[&child].info.close_requested());
-        assert!(viewports[&sibling].info.close_requested());
-        for &owner in &ids {
-            let vp = &viewports[&owner];
-            for input in [
-                &vp.pending_raw_input,
-                vp.egui_winit.as_ref().unwrap().egui_input(),
-            ] {
-                assert_eq!(input.events, ordinary);
-                assert_eq!(input.viewport_id, owner);
-                assert!(!input.viewports[&child].close_requested());
-                assert!(input.viewports[&sibling].close_requested());
-                assert!(input.viewports[&ViewportId::ROOT].close_requested());
-                assert_eq!(input.viewports[&child].minimized, Some(true));
-            }
-        }
-        // Refusing one request neither retains it nor suppresses a fresh one.
-        viewports.get_mut(&child).unwrap().info.events = vec![egui::ViewportEvent::Close];
-        assert!(glow_child_close_requests(&viewports).contains(&child));
-    }
-
-    struct NativeResource {
-        id: ViewportId,
-        kind: &'static str,
-        dropped: Rc<RefCell<Vec<(ViewportId, &'static str)>>>,
-    }
-
-    impl Drop for NativeResource {
-        fn drop(&mut self) {
-            self.dropped.borrow_mut().push((self.id, self.kind));
-        }
-    }
-
-    struct ResourceOwner {
-        // Real State/pending/callback ownership plus headless native handles.
-        viewport: Viewport,
-        _window: NativeResource,
-        _surface: NativeResource,
-    }
-
-    impl std::borrow::Borrow<Viewport> for ResourceOwner {
-        fn borrow(&self) -> &Viewport {
-            &self.viewport
-        }
-    }
-
-    impl std::borrow::BorrowMut<Viewport> for ResourceOwner {
-        fn borrow_mut(&mut self) -> &mut Viewport {
-            &mut self.viewport
-        }
-    }
-
-    struct SharedDelta(TexturesDelta);
-
-    impl Drop for SharedDelta {
-        fn drop(&mut self) {
-            self.0.clear();
-        }
-    }
-
-    struct HeadlessNativeResources {
-        owners: OrderedViewportIdMap<ResourceOwner>,
-        from_window: HashMap<usize, ViewportId>,
-        from_viewport: OrderedViewportIdMap<usize>,
-        current: Option<ViewportId>,
-        focused: Option<ViewportId>,
-        pending_delta: SharedDelta,
-    }
-
-    impl ChildCloseBackend for Rc<RefCell<HeadlessNativeResources>> {
-        fn close_requests(&self) -> Vec<ViewportId> {
-            glow_child_close_requests(&self.borrow().owners)
-        }
-
-        fn consume_close(&mut self, id: ViewportId) {
-            consume_glow_child_close(&mut self.borrow_mut().owners, id);
-        }
-
-        fn retire(&mut self, ctx: &egui::Context, approval: &egui::ApprovedViewportRetirement) {
-            let (approval, retired) = super::super::viewport_lifecycle::native_retirement_ids(
-                ctx,
-                approval,
-                self.borrow().owners.iter().map(|(id, owner)| {
-                    (
-                        *id,
-                        owner.viewport.registration,
-                        owner.viewport.parent_registration,
-                    )
-                }),
-            );
-            {
-                let mut resources = self.borrow_mut();
-                let HeadlessNativeResources {
-                    owners,
-                    from_window,
-                    from_viewport,
-                    current,
-                    focused,
-                    ..
-                } = &mut *resources;
-                retire_glow_viewport_resources(
-                    owners,
-                    from_window,
-                    from_viewport,
-                    current,
-                    focused,
-                    &retired,
-                );
-            }
-            super::super::viewport_lifecycle::finish_context_retirement(ctx, &approval);
-        }
-    }
-
-    #[test]
-    fn glow_child_close_dispatch_cancels_then_retires_native_and_context_without_ui() {
-        let child = ViewportId::from_hash_of("dispatch-child");
-        let sibling = ViewportId::from_hash_of("dispatch-sibling");
-        let ctx = egui::Context::default();
-        ctx.set_embed_viewports(false);
-        ctx.run_ui(Default::default(), |ui| {
-            for id in [child, sibling] {
-                ui.ctx()
-                    .show_viewport_deferred(id, ViewportBuilder::default(), |_, _| {
-                        panic!("lifecycle must not run deferred UI")
-                    });
-            }
-        })
-        .drop_without_applying_deltas();
-        let dropped = Rc::new(RefCell::new(Vec::new()));
-        let owners: OrderedViewportIdMap<_> = viewports(&[ViewportId::ROOT, child, sibling])
-            .into_iter()
-            .map(|(id, mut viewport)| {
-                if id != sibling {
-                    viewport.info.events.push(egui::ViewportEvent::Close);
-                }
-                viewport.pending_raw_input.events = vec![egui::Event::Text("kept".into())];
-                let resource = |kind| NativeResource {
-                    id,
-                    kind,
-                    dropped: Rc::clone(&dropped),
-                };
-                (
-                    id,
-                    ResourceOwner {
-                        viewport,
-                        _window: resource("window"),
-                        _surface: resource("surface"),
-                    },
-                )
-            })
-            .collect();
-        let from_window: HashMap<_, _> = owners
-            .keys()
-            .enumerate()
-            .map(|(window, id)| (window, *id))
-            .collect();
-        let from_viewport = from_window
-            .iter()
-            .map(|(window, id)| (*id, *window))
-            .collect();
-        let mut pending_delta = SharedDelta(TexturesDelta::default());
-        pending_delta.0.free(egui::TextureId::Managed(851));
-        let expected_delta = SharedDelta(pending_delta.0.clone());
-        let mut backend = Rc::new(RefCell::new(HeadlessNativeResources {
-            owners,
-            from_window,
-            from_viewport,
-            current: Some(child),
-            focused: Some(child),
-            pending_delta,
-        }));
-        struct CloseOwner {
-            backend: Rc<RefCell<HeadlessNativeResources>>,
-            response: crate::ViewportCloseResponse,
-            calls: Vec<ViewportId>,
-        }
-        impl App for CloseOwner {
-            fn ui(&mut self, _: &mut egui::Ui, _: &mut crate::Frame) {
-                panic!("Close dispatch must not call App::ui");
-            }
-
-            fn on_viewport_close_requested(
-                &mut self,
-                ctx: &egui::Context,
-                id: ViewportId,
-            ) -> crate::ViewportCloseResponse {
-                // A real hook can enter its own owner and inspect Context.
-                let _exclusive_access = self.backend.borrow_mut();
-                ctx.input(|_| {});
-                self.calls.push(id);
-                self.response
-            }
-        }
-        let mut app = CloseOwner {
-            backend: Rc::clone(&backend),
-            response: crate::ViewportCloseResponse::Cancel,
-            calls: Vec::new(),
-        };
-        dispatch_child_close_requests(&ctx, &mut app, &mut backend);
-        dispatch_child_close_requests(&ctx, &mut app, &mut backend);
-        assert_eq!(app.calls, [child]);
-        assert!(dropped.borrow().is_empty());
-        assert!(
-            !backend.borrow().owners[&child]
-                .viewport
-                .info
-                .close_requested()
-        );
-
-        // The modal has ended and the child is restored through an ordinary
-        // child Full, then a parent Full. Neither may rediscover the rejection.
-        let input = {
-            let mut resources = backend.borrow_mut();
-            let vp = &mut resources.owners.get_mut(&child).unwrap().viewport;
-            vp.info.minimized = Some(false);
-            let mut input = epi_integration::take_viewport_input(&mut vp.pending_raw_input, || {
-                vp.egui_winit.as_mut().unwrap().egui_input_mut().take()
-            });
-            input.viewport_id = child;
-            input.viewports = resources
-                .owners
-                .iter()
-                .map(|(id, owner)| (*id, owner.viewport.info.clone()))
-                .collect();
-            input
-        };
-        let mut normal_child_calls = 0;
-        ctx.run_ui(input, |ui| {
-            normal_child_calls += 1;
-            assert!(!ui.input(|input| input.viewport().close_requested()));
-        })
-        .drop_without_applying_deltas();
-        ctx.run_ui(Default::default(), |ui| {
-            for id in [child, sibling] {
-                ui.ctx()
-                    .show_viewport_deferred(id, ViewportBuilder::default(), |_, _| {});
-            }
-        })
-        .drop_without_applying_deltas();
-        dispatch_child_close_requests(&ctx, &mut app, &mut backend);
-        assert_eq!(normal_child_calls, 1);
-        assert_eq!(app.calls, [child]);
-
-        // A fresh programmatic request uses the same production selector and
-        // consumer, without requiring native initialization or another UI pass.
-        backend
-            .borrow_mut()
-            .owners
-            .get_mut(&child)
-            .unwrap()
-            .viewport
-            .process_commands(&ctx, vec![egui::ViewportCommand::Close]);
-        app.response = crate::ViewportCloseResponse::Close;
-        dispatch_child_close_requests(&ctx, &mut app, &mut backend);
-        dispatch_child_close_requests(&ctx, &mut app, &mut backend);
-        assert_eq!(app.calls, [child, child]);
-        {
-            let backend = backend.borrow();
-            assert!(!backend.owners.contains_key(&child));
-            assert_eq!(backend.owners.len(), 2);
-            assert_eq!(backend.from_window.len(), 2);
-            assert_eq!(backend.from_viewport.len(), 2);
-            assert!(backend.current.is_none());
-            assert!(backend.focused.is_none());
-            assert!(
-                backend.owners[&ViewportId::ROOT]
-                    .viewport
-                    .info
-                    .close_requested()
-            );
-            assert_eq!(
-                backend.owners[&sibling].viewport.pending_raw_input.events,
-                vec![egui::Event::Text("kept".into())]
-            );
-            assert!(backend.pending_delta.0 == expected_delta.0);
-        }
-        assert_eq!(
-            dropped.borrow().as_slice(),
-            [(child, "window"), (child, "surface")]
-        );
-        // The adapter used the actual non-drawing Context retirement, not just
-        // native bookkeeping. Later sibling/root Full outputs cannot recreate it.
-        assert!(ctx.retire_viewport(child).is_empty());
-        for id in [sibling, ViewportId::ROOT] {
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    viewport_id: id,
-                    viewports: backend
-                        .borrow()
-                        .owners
-                        .iter()
-                        .map(|(id, owner)| (*id, owner.viewport.info.clone()))
-                        .collect(),
-                    ..Default::default()
-                },
-                |_| {},
-            );
-            assert!(!output.viewport_output.contains_key(&child));
-            output.drop_without_applying_deltas();
-        }
-    }
-
-    #[test]
-    fn glow_child_close_retirement_drops_native_owners_and_subtree_using_normal_gc_cleanup() {
-        let child = ViewportId::from_hash_of("retire-child");
-        let descendant = ViewportId::from_hash_of("retire-descendant");
-        let sibling = ViewportId::from_hash_of("retire-sibling");
-        let dropped = Rc::new(RefCell::new(Vec::new()));
-        let mut viewports = viewports(&[ViewportId::ROOT, child, descendant, sibling]);
-        viewports.get_mut(&descendant).unwrap().ids.parent = child;
-        viewports
-            .get_mut(&sibling)
-            .unwrap()
-            .pending_raw_input
-            .events = vec![egui::Event::Text("sibling pending".into())];
-        viewports
-            .get_mut(&sibling)
-            .unwrap()
-            .egui_winit
-            .as_mut()
-            .unwrap()
-            .egui_input_mut()
-            .events = vec![egui::Event::Text("sibling State".into())];
-        let retired =
-            glow_viewport_subtree(child, viewports.iter().map(|(id, vp)| (*id, vp.ids.parent)));
-        assert_eq!(retired, egui::ViewportIdSet::from_iter([child, descendant]));
-
-        let mut owners: OrderedViewportIdMap<_> = viewports
-            .into_iter()
-            .map(|(id, viewport)| {
-                let resource = |kind| NativeResource {
-                    id,
-                    kind,
-                    dropped: Rc::clone(&dropped),
-                };
-                (
-                    id,
-                    ResourceOwner {
-                        viewport,
-                        _window: resource("window"),
-                        _surface: resource("surface"),
-                    },
-                )
-            })
-            .collect();
-        let mut from_window: HashMap<_, _> = owners
-            .keys()
-            .enumerate()
-            .map(|(index, id)| (index, *id))
-            .collect();
-        let mut from_viewport: OrderedViewportIdMap<_> = from_window
-            .iter()
-            .map(|(window, id)| (*id, *window))
-            .collect();
-        let sibling_window = from_viewport[&sibling];
-        let mut current = Some(descendant);
-        let mut focused = Some(child);
-        let mut pending_delta = SharedDelta(TexturesDelta::default());
-        pending_delta.0.free(egui::TextureId::Managed(850));
-        let expected_delta = SharedDelta(pending_delta.0.clone());
-
-        retire_glow_viewport_resources(
-            &mut owners,
-            &mut from_window,
-            &mut from_viewport,
-            &mut current,
-            &mut focused,
-            &retired,
-        );
-        assert_eq!(owners.len(), 2);
-        assert!(owners.contains_key(&ViewportId::ROOT));
-        assert!(owners.contains_key(&sibling));
-        assert!(!owners.contains_key(&child));
-        assert!(!owners.contains_key(&descendant));
-        assert_eq!(from_window.len(), 2);
-        assert_eq!(from_viewport.len(), 2);
-        assert_eq!(from_window[&sibling_window], sibling);
-        assert!(current.is_none());
-        assert!(focused.is_none());
-        assert_eq!(dropped.borrow().len(), 4);
-        for &id in &[child, descendant] {
-            for kind in ["window", "surface"] {
-                assert!(dropped.borrow().contains(&(id, kind)));
-            }
-        }
-        assert_eq!(
-            owners[&sibling]
-                .viewport
-                .egui_winit
-                .as_ref()
-                .unwrap()
-                .egui_input()
-                .events,
-            vec![egui::Event::Text("sibling State".into())]
-        );
-        assert_eq!(
-            owners[&sibling].viewport.pending_raw_input.events,
-            vec![egui::Event::Text("sibling pending".into())]
-        );
-        assert!(pending_delta.0 == expected_delta.0);
-
-        // Reusing the same GC helper is idempotent; a surviving resource
-        // context can apply the original shared delta later.
-        current = Some(sibling);
-        focused = Some(sibling);
-        retire_glow_viewport_resources(
-            &mut owners,
-            &mut from_window,
-            &mut from_viewport,
-            &mut current,
-            &mut focused,
-            &retired,
-        );
-        assert_eq!(current, Some(sibling));
-        assert_eq!(focused, Some(sibling));
-        assert_eq!(dropped.borrow().len(), 4);
-    }
-}
-
-#[cfg(test)]
-mod immediate_screenshot_tests {
-    use super::*;
-    use std::sync::Mutex;
-
-    #[test]
-    fn minimized_full_immediate_real_entry_preserves_child_output_and_paint_ownership() {
-        super::super::frame_output::immediate_tests::check_immediate_entry(|backend, viewport| {
-            render_immediate_viewport(backend, viewport);
-        });
-    }
-
-    #[test]
-    fn queued_child_screenshots_complete_once_and_preserve_other_actions() {
-        let images = Arc::new(Mutex::new(Vec::new()));
-        let received = Arc::clone(&images);
-        let callback =
-            egui::ScreenshotCallback::new(move |image| received.lock().unwrap().push(image));
-        let mut actions = vec![
-            ActionRequested::Copy,
-            ActionRequested::Screenshot(callback.clone()),
-            ActionRequested::PaintWhileHidden,
-            ActionRequested::Screenshot(callback.clone()),
-            ActionRequested::Paste,
-        ];
-        let image = Arc::new(egui::ColorImage::filled([2, 1], egui::Color32::RED));
-        let mut reads = 0;
-        complete_immediate_screenshots(&mut actions, || {
-            reads += 1;
-            Arc::clone(&image)
-        });
-        assert_eq!(reads, 1);
-        assert!(matches!(
-            actions.as_slice(),
-            [
-                ActionRequested::Copy,
-                ActionRequested::PaintWhileHidden,
-                ActionRequested::Paste
-            ]
-        ));
-        assert_eq!(images.lock().unwrap().len(), 1);
-        assert!(Arc::ptr_eq(&images.lock().unwrap()[0], &image));
-        complete_immediate_screenshots(&mut actions, || panic!("no capture remains"));
-        callback.complete(Arc::clone(&image));
-        assert_eq!(images.lock().unwrap().len(), 1);
-    }
-}
-
-#[cfg(test)]
-mod viewport_retirement_tests {
-    use super::super::viewport_lifecycle::{
-        self as lifecycle,
-        viewport_retirement_tests::{self as scenarios, Adapter},
-    };
-    use super::*;
-
-    struct Headless {
-        viewports: OrderedViewportIdMap<Viewport>,
-        from_window: HashMap<WindowId, ViewportId>,
-        from_viewport: OrderedViewportIdMap<WindowId>,
-        current: Option<ViewportId>,
-        focused: Option<ViewportId>,
-        delta: TexturesDelta,
-    }
-    impl Drop for Headless {
-        fn drop(&mut self) {
-            self.delta.clear();
-        }
-    }
-    impl Headless {
-        fn remove(&mut self, retired: &egui::ViewportIdSet) {
-            // Same child-first map/surface/input ownership removal as native
-            // GlutinWindowContext, with fake WindowKeys and no GL/desktop use.
-            let order = lifecycle::child_first_ids(
-                retired,
-                self.viewports.iter().map(|(id, vp)| (*id, vp.ids.parent)),
-            );
-            let removed: Vec<_> = order
-                .into_iter()
-                .filter_map(|id| self.viewports.remove(&id))
-                .collect();
-            retire_glow_viewport_resources(
-                &mut self.viewports,
-                &mut self.from_window,
-                &mut self.from_viewport,
-                &mut self.current,
-                &mut self.focused,
-                retired,
-            );
-            drop(removed);
-        }
-    }
-    impl ChildCloseBackend for Headless {
-        fn close_requests(&self) -> Vec<ViewportId> {
-            glow_child_close_requests(&self.viewports)
-        }
-        fn consume_close(&mut self, id: ViewportId) {
-            consume_glow_child_close(&mut self.viewports, id);
-        }
-        fn registration(
-            &self,
-            _: &egui::Context,
-            id: ViewportId,
-        ) -> Option<egui::ViewportRegistration> {
-            self.viewports.get(&id).and_then(|vp| vp.registration)
-        }
-        fn retire(&mut self, ctx: &egui::Context, approval: &egui::ApprovedViewportRetirement) {
-            let (approval, retired) = lifecycle::native_retirement_ids(
-                ctx,
-                approval,
-                self.viewports
-                    .iter()
-                    .map(|(id, vp)| (*id, vp.registration, vp.parent_registration)),
-            );
-            self.remove(&retired);
-            lifecycle::finish_context_retirement(ctx, &approval);
-        }
-        fn gc(&mut self, ctx: &egui::Context) {
-            let retired: egui::ViewportIdSet = self
-                .viewports
-                .iter()
-                .filter_map(|(id, vp)| {
-                    (*id != ViewportId::ROOT && ctx.viewport_registration(*id) != vp.registration)
-                        .then_some(*id)
-                })
-                .collect();
-            self.remove(&retired);
-            let ids: Vec<_> = retired
-                .into_iter()
-                .filter(|id| ctx.viewport_registration(*id).is_none())
-                .collect();
-            egui_ime::retire_viewport_ime_policy(ctx, &ids);
-        }
-        fn collect_retirement_delta(&mut self, ctx: &egui::Context) {
-            lifecycle::append_texture_delta(
-                &mut self.delta,
-                ctx.take_viewport_retirement_texture_delta(),
-            );
-        }
-    }
-
-    fn bind_headless_native_input(
-        ctx: &egui::Context,
-        viewports: &mut OrderedViewportIdMap<Viewport>,
-        sources: &mut HashMap<WindowId, ViewportId>,
-        reverse: &mut OrderedViewportIdMap<WindowId>,
-    ) {
-        for (id, viewport) in viewports {
-            if viewport.native_input.is_none() {
-                let source = WindowId::from(id.0.value());
-                viewport.native_input = Some(
-                    crate::native_window_input::register_native_window_allocation(
-                        ctx,
-                        crate::native_window_input::NativeWindowAllocation {
-                            viewport_id: *id,
-                            registration: viewport.registration.unwrap(),
-                            window_id: source,
-                            windows_hwnd: Some(id.0.value() as isize),
-                        },
-                    ),
-                );
-                sources.insert(source, *id);
-                reverse.insert(*id, source);
-            }
-        }
-    }
-    impl Adapter for Headless {
-        fn new(_: &egui::Context) -> Self {
-            Self {
-                viewports: Default::default(),
-                from_window: Default::default(),
-                from_viewport: Default::default(),
-                current: None,
-                focused: None,
-                delta: Default::default(),
-            }
-        }
-        fn sync(&mut self, ctx: &egui::Context, outputs: &OrderedViewportIdMap<ViewportOutput>) {
-            for (&id, output) in outputs {
-                if ctx.viewport_registration(id) != Some(output.registration) {
-                    continue;
-                }
-                let viewport = initialize_or_update_viewport(
-                    &mut self.viewports,
-                    &mut self.current,
-                    ViewportIdPair::from_self_and_parent(id, output.parent),
-                    output.class,
-                    output.builder.clone(),
-                    output.viewport_ui_cb.clone(),
-                    &mut self.from_window,
-                    &mut self.from_viewport,
-                );
-                viewport.registration = Some(output.registration);
-                viewport.parent_registration = output.parent_registration;
-                viewport.deferred_commands.extend(output.commands.clone());
-                viewport.pending_raw_input.viewport_id = id;
-                if id != ViewportId::ROOT {
-                    viewport
-                        .pending_raw_input
-                        .viewports
-                        .entry(id)
-                        .or_default()
-                        .parent = Some(viewport.ids.parent);
-                }
-                if viewport.pending_raw_input.events.is_empty() {
-                    viewport
-                        .pending_raw_input
-                        .events
-                        .push(egui::Event::Text(format!("pending-{id:?}")));
-                }
-            }
-            bind_headless_native_input(
-                ctx,
-                &mut self.viewports,
-                &mut self.from_window,
-                &mut self.from_viewport,
-            );
-        }
-
-        fn prepare_immediate(
-            &mut self,
-            ctx: &egui::Context,
-            ids: ViewportIdPair,
-            builder: ViewportBuilder,
-        ) {
-            self.replace_stale_native(ctx, ids.this);
-            prepare_immediate_viewport(
-                ctx,
-                &mut self.viewports,
-                &mut self.current,
-                ids,
-                builder,
-                &mut self.from_window,
-                &mut self.from_viewport,
-            );
-            bind_headless_native_input(
-                ctx,
-                &mut self.viewports,
-                &mut self.from_window,
-                &mut self.from_viewport,
-            );
-        }
-        fn registration_for(&self, id: ViewportId) -> Option<egui::ViewportRegistration> {
-            self.viewports.get(&id).and_then(|vp| vp.registration)
-        }
-        fn set_close(&mut self, id: ViewportId) {
-            self.viewports
-                .get_mut(&id)
-                .unwrap()
-                .info
-                .events
-                .push(egui::ViewportEvent::Close);
-        }
-        fn pending(&self, id: ViewportId) -> Vec<egui::Event> {
-            self.viewports[&id].pending_raw_input.events.clone()
-        }
-        fn accept_delta(&mut self, delta: egui::TexturesDelta) {
-            lifecycle::append_texture_delta(&mut self.delta, delta);
-        }
-        fn take_delta(&mut self) -> egui::TexturesDelta {
-            core::mem::take(&mut self.delta)
-        }
-        fn replace_stale_native(&mut self, ctx: &egui::Context, id: ViewportId) {
-            let stale = lifecycle::stale_native_subtree(
-                ctx,
-                id,
-                self.viewports
-                    .iter()
-                    .map(|(id, vp)| (*id, vp.registration, vp.parent_registration)),
-            );
-            if !stale.is_empty() {
-                self.remove(&stale);
-                lifecycle::append_texture_delta(
-                    &mut self.delta,
-                    ctx.tex_manager().write().take_delta(),
-                );
-            }
-        }
-        fn seed_stale_native(&mut self, ctx: &egui::Context, id: ViewportId) -> egui::TextureId {
-            let texture = scenarios::stale_texture(ctx);
-            let texture_id = texture.id();
-            let viewport = self.viewports.get_mut(&id).unwrap();
-            viewport
-                .pending_raw_input
-                .events
-                .push(scenarios::stale_event());
-            viewport
-                .deferred_commands
-                .push(egui::ViewportCommand::Close);
-            let mut input = egui_winit::State::new(
-                ctx.clone(),
-                id,
-                &scenarios::HeadlessDisplay,
-                None,
-                None,
-                None,
-            );
-            *input.egui_input_mut() = scenarios::input(id, false);
-            input.egui_input_mut().events.push(scenarios::stale_event());
-            viewport.egui_winit = Some(input);
-            viewport.viewport_ui_cb = Some(Arc::new(move |_| {
-                let _ = &texture;
-            }));
-            texture_id
-        }
-        fn native_input(&self, id: ViewportId) -> Vec<egui::Event> {
-            let viewport = &self.viewports[&id];
-            let mut events = viewport.pending_raw_input.events.clone();
-            if let Some(input) = &viewport.egui_winit {
-                events.extend(input.egui_input().events.clone());
-            }
-            events
-        }
-        fn allocation_sources(&self) -> Vec<(WindowId, ViewportId, ViewportClass)> {
-            self.from_window
-                .iter()
-                .map(|(source, id)| {
-                    assert_eq!(self.from_viewport.get(id), Some(source));
-                    (*source, *id, self.viewports[id].class)
-                })
-                .collect()
-        }
-        fn shutdown_native_input(&mut self) {
-            retire_glow_native_input(
-                &mut self.viewports,
-                &mut self.from_window,
-                &mut self.from_viewport,
-            );
-        }
-    }
-    #[test]
-    fn realmachine55_glow_repeated_park_main_retirement_keeps_native_source() {
-        scenarios::realmachine55_repeated_park_main_retirement::<Headless>();
-    }
-
-    #[test]
-    fn native_window_input_glow_gc_terminal_close_shutdown() {
-        scenarios::native_window_input_lifecycle::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_full_logic_gc_discard() {
-        scenarios::full_logic_gc_discard::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_logic_only() {
-        scenarios::logic_only_and_pass_outside_hook::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_close_request_separation() {
-        scenarios::close_request_separation::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_context_gc_native_descendants_ime() {
-        scenarios::context_gc_native_descendants_and_ime::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_old_output_reopen_duplicate() {
-        scenarios::old_output_reopen_and_duplicate::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_overlapping_gc_root_close() {
-        scenarios::overlapping_gc_and_root_close::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_delta_callback_drop() {
-        scenarios::delta_and_callback_drop::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_immediate_nested() {
-        scenarios::immediate_nested::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_hook_captures_lifetime_before_reopen() {
-        scenarios::legacy_hook_captures_lifetime_before_reopen::<Headless>();
-    }
-    #[test]
-    fn viewport_retirement_glow_discard_immediate_reopen_replaces_native() {
-        scenarios::discard_immediate_reopen_replaces_native::<Headless>();
-    }
-    #[test]
-    fn discard_texture_delivery_glow_native_callback_drop_gc_reopen_ime() {
-        scenarios::discard_texture_delivery_native_reopen::<Headless>();
-    }
-
-    #[test]
-    fn discard_texture_delivery_glow_resource_consumer_pending_unavailable_order() {
-        // Fake GL calls through the production resource consumer: this proves
-        // adapter order only. No real GL context/window was created.
-        #[derive(Default)]
-        struct Painter(Vec<(egui::TextureId, Option<[usize; 2]>, bool)>);
-        impl GlowTexturePainter for Painter {
-            fn set_texture(&mut self, id: egui::TextureId, delta: &egui::epaint::ImageDelta) {
-                self.0.push((id, delta.pos, false));
-            }
-            fn free_texture(&mut self, id: egui::TextureId) {
-                self.0.push((id, None, true));
-            }
-        }
-        let ctx = egui::Context::default();
-        let mut handle = Some(scenarios::stale_texture(&ctx));
-        let id = handle.as_ref().unwrap().id();
-        let pending = Rc::new(RefCell::new(TexturesDelta::default()));
-        let sink = pending.clone();
-        let _scope = ctx.enter_discard_texture_delivery(move |delta| {
-            lifecycle::append_texture_delta(&mut sink.borrow_mut(), delta);
-        });
-        let mut pass = 0;
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            if pass == 0 {
-                ui.ctx().request_discard("GL unavailable");
-            } else {
-                drop(handle.take());
-            }
-            pass += 1;
-        });
-        lifecycle::append_texture_delta(
-            &mut pending.borrow_mut(),
-            core::mem::take(&mut output.textures_delta),
-        );
-        output.drop_without_applying_deltas();
-        let mut painter = Painter::default();
-        finish_glow_texture_delta(false, &mut painter, &mut pending.borrow_mut());
-        assert!(painter.0.is_empty());
-        assert_eq!(pending.borrow().set[&id].len(), 2);
-        assert!(pending.borrow().free.contains(&id));
-        finish_glow_texture_delta(true, &mut painter, &mut pending.borrow_mut());
-        let calls: Vec<_> = painter.0.into_iter().filter(|call| call.0 == id).collect();
-        assert_eq!(
-            calls,
-            [
-                (id, None, false),
-                (id, Some([1, 0]), false),
-                (id, None, true)
-            ]
-        );
-        assert!(pending.borrow().is_empty());
-    }
-
-    #[test]
-    fn retirement_texture_delivery_glow_skips_empty_context_and_delivers_free_only() {
-        // Fake GL calls through the real consumer and lazy retirement dispatcher.
-        // No GL context or native window is created by this regression.
-        #[derive(Default)]
-        struct Painter(Vec<(egui::TextureId, bool)>);
-        impl GlowTexturePainter for Painter {
-            fn set_texture(&mut self, id: egui::TextureId, delta: &egui::epaint::ImageDelta) {
-                assert!(delta.image.width() > 0 && delta.image.height() > 0);
-                self.0.push((id, false));
-            }
-            fn free_texture(&mut self, id: egui::TextureId) {
-                self.0.push((id, true));
-            }
-        }
-        let ctx = egui::Context::default();
-        let mut painter = Painter::default();
-        let mut pending = TexturesDelta::default();
-        let mut context_entries = 0;
-        let deliver = |pending: &mut TexturesDelta, painter: &mut Painter, entries: &mut usize| {
-            lifecycle::finish_retirement_texture_delta(&ctx, pending, |delta| {
-                *entries += 1; // Represents make_resource_context_current, before GL calls.
-                finish_glow_texture_delta(true, painter, delta);
-            });
-        };
-        deliver(&mut pending, &mut painter, &mut context_entries);
-        assert_eq!(
-            context_entries, 0,
-            "pre-Full reservation must stay with Context"
-        );
-        assert!(painter.0.is_empty());
-        let mut output = ctx.run_ui(Default::default(), |_| {});
-        lifecycle::append_texture_delta(&mut pending, core::mem::take(&mut output.textures_delta));
-        output.drop_without_applying_deltas();
-        deliver(&mut pending, &mut painter, &mut context_entries);
-        assert_eq!(painter.0, [(egui::TextureId::default(), false)]);
-        painter.0.clear();
-        context_entries = 0;
-        for _ in 0..32 {
-            deliver(&mut pending, &mut painter, &mut context_entries);
-        }
-        assert_eq!(context_entries, 0, "idle events must not switch GL context");
-        assert!(painter.0.is_empty());
-
-        let texture = ctx.load_texture(
-            "retirement-delivery",
-            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
-            egui::TextureOptions::NEAREST,
-        );
-        let id = texture.id();
-        deliver(&mut pending, &mut painter, &mut context_entries);
-        assert_eq!(painter.0, [(id, false)]);
-        drop(texture);
-        deliver(&mut pending, &mut painter, &mut context_entries);
-        let free_batch_consumed = pending.is_empty();
-        // Headless negative-control cleanup avoids masking the primary assertion
-        // with a second panic from an unapplied TexturesDelta's Drop.
-        pending.clear();
-        assert_eq!(painter.0, [(id, false), (id, true)]);
-        assert!(free_batch_consumed, "free-only batch must be consumed");
-        assert_eq!(context_entries, 2, "free-only must enter the consumer");
-        deliver(&mut pending, &mut painter, &mut context_entries);
-        assert_eq!(context_entries, 2);
-        assert!(pending.is_empty());
-    }
-}
-
-#[cfg(test)]
-mod native_allocation_input_tests {
-    use super::*;
-    use crate::native_window_input::{
-        NativeWindowAllocation, native_window_allocation, register_native_window_allocation,
-    };
-
-    struct NoDisplay;
-    impl raw_window_handle::HasDisplayHandle for NoDisplay {
-        fn display_handle(
-            &self,
-        ) -> std::result::Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
-        {
-            Err(raw_window_handle::HandleError::Unavailable)
-        }
-    }
-
-    #[test]
-    fn native_window_input_glow_recreate_revokes_old_source_before_successor_state() {
-        let ctx = egui::Context::default();
-        ctx.set_embed_viewports(false);
-        let child = ViewportId::from_hash_of("native allocation child");
-        let sibling = ViewportId::from_hash_of("native allocation sibling");
-        ctx.run_ui(Default::default(), |ui| {
-            for id in [child, sibling] {
-                ui.ctx()
-                    .show_viewport_deferred(id, Default::default(), |_, _| {});
-            }
-        })
-        .drop_without_applying_deltas();
-        let old_source = WindowId::from(501);
-        let new_source = WindowId::from(502);
-        let sibling_source = WindowId::from(503);
-        let allocation = |id, source| NativeWindowAllocation {
-            viewport_id: id,
-            registration: ctx.viewport_registration(id).unwrap(),
-            window_id: source,
-            windows_hwnd: Some(u64::from(source) as isize),
-        };
-        let mut viewports = OrderedViewportIdMap::default();
-        let mut sources = HashMap::default();
-        let mut current = None;
-        let mut reverse = OrderedViewportIdMap::default();
-
-        for (id, source) in [(child, old_source), (sibling, sibling_source)] {
-            let ids = ViewportIdPair::from_self_and_parent(id, ViewportId::ROOT);
-
-            initialize_or_update_viewport(
-                &mut viewports,
-                &mut current,
-                ids,
-                ViewportClass::Deferred,
-                ViewportBuilder::default(),
-                None,
-                &mut sources,
-                &mut reverse,
-            );
-            reverse.insert(id, source);
-
-            let viewport = viewports.get_mut(&id).unwrap();
-            viewport.registration = ctx.viewport_registration(id);
-            viewport.native_input = Some(register_native_window_allocation(
-                &ctx,
-                allocation(id, source),
-            ));
-            viewport.egui_winit = Some(egui_winit::State::new(
-                ctx.clone(),
-                id,
-                &NoDisplay,
-                None,
-                None,
-                None,
-            ));
-            sources.insert(source, id);
-        }
-        let ime = egui::Event::Ime(egui::ImeEvent::Commit("unconsumed logical input".into()));
-        viewports
-            .get_mut(&child)
-            .unwrap()
-            .egui_winit
-            .as_mut()
-            .unwrap()
-            .egui_input_mut()
-            .events
-            .push(ime.clone());
-        let registration = viewports[&child].registration;
-        let ids = ViewportIdPair::from_self_and_parent(child, ViewportId::ROOT);
-
-        initialize_or_update_viewport(
-            &mut viewports,
-            &mut current,
-            ids,
-            ViewportClass::Immediate,
-            ViewportBuilder::default().with_active(false),
-            None,
-            &mut sources,
-            &mut reverse,
-        );
-        assert!(!reverse.contains_key(&child));
-        assert_eq!(reverse[&sibling], sibling_source);
-
-        assert!(native_window_allocation(&ctx, child).is_none());
-        assert!(viewport_for_native_event(&sources, old_source).is_none());
-        assert_eq!(
-            viewport_for_native_event(&sources, sibling_source),
-            Some(sibling)
-        );
-        assert_eq!(viewports[&child].registration, registration);
-        assert_eq!(viewports[&child].pending_raw_input.events, vec![ime]);
-        assert!(viewports[&child].egui_winit.is_none());
-
-        // The successor belongs to the same logical registration. Late native
-        // events still use the production source lookup, not that registration.
-        let viewport = viewports.get_mut(&child).unwrap();
-        viewport.native_input = Some(register_native_window_allocation(
-            &ctx,
-            allocation(child, new_source),
-        ));
-        viewport.egui_winit = Some(egui_winit::State::new(
-            ctx.clone(),
-            child,
-            &NoDisplay,
-            None,
-            None,
-            None,
-        ));
-        sources.insert(new_source, child);
-        for (source, text) in [
-            (old_source, "stale"),
-            (new_source, "new"),
-            (sibling_source, "sibling"),
-        ] {
-            if let Some(id) = viewport_for_native_event(&sources, source) {
-                viewports
-                    .get_mut(&id)
-                    .unwrap()
-                    .egui_winit
-                    .as_mut()
-                    .unwrap()
-                    .egui_input_mut()
-                    .events
-                    .push(egui::Event::Text(text.into()));
-            }
-        }
-        assert_eq!(
-            viewports
-                .get_mut(&child)
-                .unwrap()
-                .egui_winit
-                .as_mut()
-                .unwrap()
-                .egui_input_mut()
-                .events,
-            vec![egui::Event::Text("new".into())]
-        );
-        assert_eq!(
-            viewports
-                .get_mut(&sibling)
-                .unwrap()
-                .egui_winit
-                .as_mut()
-                .unwrap()
-                .egui_input_mut()
-                .events,
-            vec![egui::Event::Text("sibling".into())]
-        );
-        assert_eq!(
-            native_window_allocation(&ctx, child),
-            Some(allocation(child, new_source))
-        );
-        // Releasing the logical backend owner ends its input even with Context
-        // (and therefore the query registry) still alive.
-        drop(viewports);
-        assert!(native_window_allocation(&ctx, child).is_none());
-        assert!(native_window_allocation(&ctx, sibling).is_none());
     }
 }

@@ -83,6 +83,9 @@ pub struct CreationContext<'s> {
     #[cfg(feature = "wgpu_no_default_features")]
     pub wgpu_render_state: Option<egui_wgpu::RenderState>,
 
+    /// See [`Self::embedded_views`].
+    pub(crate) embedded_views: crate::EmbeddedViews,
+
     /// The root [`winit::window::Window`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) window: Option<std::sync::Arc<winit::window::Window>>,
@@ -94,6 +97,14 @@ pub struct CreationContext<'s> {
     /// Raw platform display handle for window
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) raw_display_handle: Result<RawDisplayHandle, HandleError>,
+}
+
+impl CreationContext<'_> {
+    /// The [`EmbeddedViews`](crate::EmbeddedViews) of the root window, which report where egui
+    /// placed the views that the platform draws, such as web views.
+    pub fn embedded_views(&self) -> &crate::EmbeddedViews {
+        &self.embedded_views
+    }
 }
 
 #[expect(unsafe_code)]
@@ -134,6 +145,7 @@ impl CreationContext<'_> {
             raw_window_handle: Err(HandleError::NotSupported),
             #[cfg(not(target_arch = "wasm32"))]
             raw_display_handle: Err(HandleError::NotSupported),
+            embedded_views: crate::EmbeddedViews::detached(),
         }
     }
 
@@ -148,41 +160,8 @@ impl CreationContext<'_> {
 
 // ----------------------------------------------------------------------------
 
-/// The application's decision for one child viewport close request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViewportCloseResponse {
-    /// Preserve the existing close event for the viewport's UI callback.
-    DelegateToUi,
-    /// Consume this request; a later, newly received request may be handled again.
-    Cancel,
-    /// The application owner has ended this child; retire its native and egui registrations.
-    Close,
-    /// Consume the request; the App already transferred exact retirement authority
-    /// into Context's root command output before removing its binding.
-    RetirementTransferred,
-}
-
 /// Implement this trait to write apps that can be compiled for both web/wasm and desktop/native using [`eframe`](https://github.com/emilk/egui/tree/main/crates/eframe).
 pub trait App {
-    /// Handle one native child-viewport close request without running UI.
-    ///
-    /// Called outside UI passes and backend locks, for both OS and programmatic
-    /// close requests. `Close`, `Cancel` and `RetirementTransferred` consume this
-    /// request, including its pending input snapshots. `Close` is normalized to
-    /// approval of the registration captured before the hook. Prefer transferring
-    /// approval with `Context::approve_viewport_retirement` before ending an App
-    /// binding and returning `RetirementTransferred`. Native/Context cleanup then
-    /// completes at this same pass-outside boundary, without calling UI.
-    /// Root close handling remains with `logic`/`ui` and `CancelClose`.
-    /// The default preserves the existing UI callback contract.
-    fn on_viewport_close_requested(
-        &mut self,
-        _ctx: &egui::Context,
-        _viewport_id: egui::ViewportId,
-    ) -> ViewportCloseResponse {
-        ViewportCloseResponse::DelegateToUi
-    }
-
     /// Called once before each call to [`Self::ui`],
     /// and additionally also called when the UI is hidden, but [`egui::Context::request_repaint`] was called.
     ///
@@ -216,22 +195,6 @@ pub trait App {
     /// Use [`egui::Context::show_viewport_deferred`] to spawn additional viewports (windows).
     /// (A "viewport" in egui means an native OS window).
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame);
-
-    /// Called once after native wgpu ROOT Full output (including all retries) is final,
-    /// before its texture delta is handed to the renderer. Not called for children,
-    /// LogicOnly, Glow or Web. The frame number is captured before the ROOT run;
-    /// the Context's ROOT counter has already advanced when this hook runs.
-    ///
-    /// May reconcile existing resources, register textures, and request a future repaint.
-    /// Must not run UI, input delivery, viewport creation, passes, or request discard.
-    /// All TextureManager changes, including frees, join this same output's delivery.
-    fn on_native_wgpu_root_output_finalized(
-        &mut self,
-        _ctx: &egui::Context,
-        _producing_root_frame: u64,
-        _num_completed_passes: usize,
-    ) {
-    }
 
     /// Get a handle to the app.
     ///
@@ -268,8 +231,15 @@ pub trait App {
     /// If you need to abort an exit check `ctx.input(|i| i.viewport().close_requested())`
     /// and respond with [`egui::ViewportCommand::CancelClose`].
     ///
-    /// This hook has the same signature for all renderer features and does not
-    /// receive a graphics context.
+    /// To get a [`glow`] context you need to compile with the `glow` feature flag,
+    /// and run eframe with the glow backend.
+    #[cfg(feature = "glow")]
+    fn on_exit(&mut self, _gl: Option<&glow::Context>) {}
+
+    /// Called once on shutdown, after [`Self::save`].
+    ///
+    /// If you need to abort an exit use [`Self::on_close_event`].
+    #[cfg(not(feature = "glow"))]
     fn on_exit(&mut self) {}
 
     // ---------
@@ -322,6 +292,20 @@ pub trait App {
     ///
     /// This function does not return a value. Any changes to the input should be made directly to `_raw_input`.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, _raw_input: &mut egui::RawInput) {}
+
+    /// A hook for inspecting or changing the output of each pass of the root viewport, before
+    /// eframe acts on it and paints the frame.
+    ///
+    /// It is the counterpart of [`Self::raw_input_hook`]. eframe calls it right after the pass,
+    /// before it handles the output's commands and before it paints
+    /// [`egui::FullOutput::shapes`]. It isn't called while the window is hidden, because then
+    /// no pass runs.
+    ///
+    /// Use it to act on output that must be handled before the frame is painted, such as placing
+    /// the embedded views ([`egui::PlatformOutput::embedded_views`]) that the pass reserved rects
+    /// for with [`egui::EmbeddedView`]: the code that shows a view moves it there, or hides it
+    /// when its view is missing from the output.
+    fn output_hook(&mut self, _ctx: &egui::Context, _output: &mut egui::FullOutput) {}
 }
 
 /// Options controlling the behavior of a native window.
@@ -464,6 +448,22 @@ pub struct NativeOptions {
     /// Defaults to true.
     pub clipboard_shortcuts: bool,
 
+    /// On Windows, run any due win32 timers (`WM_TIMER`) right before each repaint.
+    ///
+    /// Windows delivers the inertia of a precision touchpad flick through such a timer,
+    /// but timers only run once nothing else, not even a repaint, is pending.
+    /// Without this, the inertia stalls while egui animates the scroll,
+    /// and then arrives all at once, as one big jump.
+    /// See <https://github.com/emilk/egui/issues/4350>.
+    ///
+    /// The touchpad timer can't be singled out, so this runs the due timers of
+    /// all windows on the thread. Turn this off if that causes problems.
+    ///
+    /// Has no effect on other platforms.
+    ///
+    /// Defaults to true.
+    pub dispatch_timers_before_paint: bool,
+
     /// Android application for `winit`'s event loop.
     ///
     /// This value is required on Android to correctly create the event loop. See
@@ -542,6 +542,8 @@ impl Default for NativeOptions {
             dithering: true,
 
             clipboard_shortcuts: true,
+
+            dispatch_timers_before_paint: true,
 
             #[cfg(target_os = "android")]
             android_app: None,
@@ -777,14 +779,13 @@ pub struct Frame {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) raw_display_handle: Result<RawDisplayHandle, HandleError>,
 
-    /// Historical receipt replacing the native integration's `is_first_frame` flag.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) native_window_visible_commit_completed: bool,
-
     /// The activation token the windowing system last handed us, waiting to be
     /// taken by the app. See [`Frame::request_activation_token`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) activation_token: Option<String>,
+
+    /// See [`Self::embedded_views`].
+    pub(crate) embedded_views: crate::EmbeddedViews,
 }
 
 // Implementing `Clone` would violate the guarantees of `HasWindowHandle` and `HasDisplayHandle`.
@@ -824,8 +825,6 @@ impl Frame {
             #[cfg(not(target_arch = "wasm32"))]
             raw_window_handle: Err(HandleError::NotSupported),
             #[cfg(not(target_arch = "wasm32"))]
-            native_window_visible_commit_completed: false,
-            #[cfg(not(target_arch = "wasm32"))]
             window: None,
             #[cfg(not(target_arch = "wasm32"))]
             activation_token: None,
@@ -834,7 +833,14 @@ impl Frame {
             wgpu_render_state: None,
             #[cfg(feature = "wgpu_no_default_features")]
             wgpu_surface_config: None,
+            embedded_views: crate::EmbeddedViews::detached(),
         }
+    }
+
+    /// The [`EmbeddedViews`](crate::EmbeddedViews) of the root window, which report where egui
+    /// placed the views that the platform draws, such as web views.
+    pub fn embedded_views(&self) -> &crate::EmbeddedViews {
+        &self.embedded_views
     }
 
     /// True if you are in a web environment.
@@ -848,23 +854,6 @@ impl Frame {
     /// Information about the integration.
     pub fn info(&self) -> &IntegrationInfo {
         &self.info
-    }
-
-    /// Whether the root's initial post-paint `set_visible(true)` call has returned.
-    ///
-    /// This historical receipt is not the current visibility (e.g. after tray hide),
-    /// nor proof of a successful GPU present. It is false during the initial update.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn native_window_visible_commit_completed(&self) -> bool {
-        self.native_window_visible_commit_completed
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn commit_initial_native_visibility(&mut self, show: impl FnOnce()) {
-        if !self.native_window_visible_commit_completed {
-            show();
-            self.native_window_visible_commit_completed = true;
-        }
     }
 
     /// A place where you can store custom data in a way that persists when you restart the app.
@@ -1163,18 +1152,47 @@ pub trait Storage {
 }
 
 /// Get and deserialize the [RON](https://github.com/ron-rs/ron) stored at the given key.
+///
+/// Returns `None` if the key is missing or deserialization fails.
+/// Use [`try_get_value`] to distinguish between these cases.
 #[cfg(feature = "ron")]
 pub fn get_value<T: serde::de::DeserializeOwned>(storage: &dyn Storage, key: &str) -> Option<T> {
-    profiling::function_scope!(key);
-    let value = storage.get_string(key)?;
-    match ron::from_str(&value) {
-        Ok(value) => Some(value),
+    match try_get_value(storage, key) {
+        Ok(value) => value,
         Err(err) => {
-            // This happens on when we break the format, e.g. when updating egui.
+            // This happens when we break the format, e.g. when updating egui.
             log::debug!("Failed to decode RON: {err}");
             None
         }
     }
+}
+
+/// Get and deserialize the [RON](https://github.com/ron-rs/ron) stored at the given key.
+///
+/// Returns `Ok(None)` if the key is missing, or `Ok(Some(value))` on success.
+/// Unlike [`get_value`], this function returns deserialization errors.
+///
+/// # Errors
+///
+/// Returns an error if the stored value cannot be deserialized as `T`.
+///
+/// # Example
+///
+/// ```
+/// fn load_count(storage: &dyn eframe::Storage) -> eframe::Result<u32, ron::error::SpannedError> {
+///     Ok(eframe::try_get_value(storage, "count")?.unwrap_or_default())
+/// }
+/// ```
+#[cfg(feature = "ron")]
+pub fn try_get_value<T: serde::de::DeserializeOwned>(
+    storage: &dyn Storage,
+    key: &str,
+) -> Result<Option<T>, ron::error::SpannedError> {
+    profiling::function_scope!(key);
+    storage
+        .get_string(key)
+        .map(|value| ron::from_str(&value))
+        .transpose()
 }
 
 /// Serialize the given value as [RON](https://github.com/ron-rs/ron) and store with the given key.
@@ -1190,28 +1208,68 @@ pub fn set_value<T: serde::Serialize>(storage: &mut dyn Storage, key: &str, valu
 /// [`Storage`] key used for app
 pub const APP_KEY: &str = "app";
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod native_initial_visibility_tests {
-    use super::Frame;
+#[cfg(all(test, feature = "ron"))]
+mod tests {
+    use super::{Storage, get_value, set_value, try_get_value};
 
-    #[test]
-    fn visible_commit_receipt_is_set_only_after_show_returns_and_show_runs_once() {
-        let mut frame = Frame::_new_kittest();
-        assert!(!frame.native_window_visible_commit_completed());
-        let mut shows = 0;
-        frame.commit_initial_native_visibility(|| shows += 1);
-        assert!(frame.native_window_visible_commit_completed());
-        frame.commit_initial_native_visibility(|| shows += 1);
-        assert_eq!(shows, 1);
+    #[derive(Default)]
+    struct MemoryStorage(std::collections::HashMap<String, String>);
+
+    impl Storage for MemoryStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_owned(), value);
+        }
+
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+
+        fn flush(&mut self) {}
     }
 
     #[test]
-    fn interrupted_show_does_not_publish_a_visible_commit_receipt() {
-        let mut frame = Frame::_new_kittest();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            frame.commit_initial_native_visibility(|| panic!("show did not return"));
-        }));
-        assert!(result.is_err());
-        assert!(!frame.native_window_visible_commit_completed());
+    fn try_get_value_missing_key() {
+        let storage = MemoryStorage::default();
+        assert!(
+            matches!(try_get_value::<u32>(&storage, "missing"), Ok(None)),
+            "a missing key should not be an error"
+        );
+        assert_eq!(get_value::<u32>(&storage, "missing"), None);
+    }
+
+    #[test]
+    fn try_get_value_valid_value() {
+        let mut storage = MemoryStorage::default();
+        set_value(&mut storage, "value", &42_u32);
+        assert_eq!(try_get_value::<u32>(&storage, "value").unwrap(), Some(42));
+        assert_eq!(get_value::<u32>(&storage, "value"), Some(42));
+    }
+
+    #[test]
+    fn try_get_value_stored_none() {
+        let mut storage = MemoryStorage::default();
+        set_value(&mut storage, "value", &None::<u32>);
+        assert_eq!(
+            try_get_value::<Option<u32>>(&storage, "value").unwrap(),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn try_get_value_invalid_value() {
+        let mut storage = MemoryStorage::default();
+        for value in ["(", "\"not a number\""] {
+            storage.set_string("value", value.to_owned());
+            let expected = ron::from_str::<u32>(value);
+            let actual = try_get_value::<u32>(&storage, "value");
+            assert!(expected.is_err(), "invalid test input: {value}");
+            assert_eq!(actual, expected.map(Some));
+            assert_eq!(get_value::<u32>(&storage, "value"), None);
+            assert_eq!(storage.get_string("value").as_deref(), Some(value));
+        }
     }
 }
