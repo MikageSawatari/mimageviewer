@@ -5,6 +5,22 @@ use crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy;
 static NEXT_FOLDER_NAV_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 impl App {
+    /// Report a refused input at its admission boundary, without acquiring any
+    /// lock, changing the modal owner, or making read-only modal queries noisy.
+    pub(crate) fn record_document_open_modal_refusal(&self, entry: &'static str) {
+        let reason = if self.archive_convert_dialog_visible() {
+            "archive_convert"
+        } else {
+            "document_open_busy"
+        };
+        crate::perf::close_nav::document_open_modal_refused(
+            entry,
+            reason,
+            self.archive_convert_context_id().serial(),
+            self.input_seq,
+        );
+    }
+
     pub(super) fn prepare_accepted_archive_payload(
         &self,
         path: &Path,

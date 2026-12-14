@@ -33479,6 +33479,7 @@ impl App {
             self.document_open_modal_admission_blocked()
         };
         if blocked {
+            self.record_document_open_modal_refusal("open_folder_or_archive");
             span.outcome(CloseNavOutcome::ModalBlocked);
             return FolderOpenOutcome::Ignored;
         }
@@ -33702,6 +33703,7 @@ impl App {
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenClassified);
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("open_folder_or_archive");
             return FolderOpenOutcome::Ignored;
         }
         let classified_kind = if pre_scan.is_some() {
@@ -34134,6 +34136,7 @@ impl App {
         }
 
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("load_folder");
             return FolderOpenOutcome::Ignored;
         }
         if !self.snapshot_scope_allows_open(&path, &owner) {
@@ -34473,6 +34476,7 @@ impl App {
         // A document dialog owns its entire open until its typed retry/cancel continuation.
         // This must precede the cancellations below, including detached and bookmark owners.
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("claim_open_owner");
             span.outcome(CloseNavOutcome::ModalBlocked);
             return false;
         }
@@ -59731,6 +59735,7 @@ impl App {
             return ActionAdmission::Rejected;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("bookmark_row");
             return ActionAdmission::Rejected;
         }
         #[cfg(windows)]
@@ -65838,6 +65843,13 @@ impl App {
         // cancellation or pending-state changes. Accepted Hidden-book work retains
         // its original permission/index owner instead of being admitted again.
         if !admission.allows(self) || self.viewer_mutation_modal_active() {
+            if matches!(
+                admission,
+                book_composition_permission::BookDfsAdmission::NewRequest
+            ) && self.document_open_modal_admission_blocked()
+            {
+                self.record_document_open_modal_refusal("start_folder_navigation");
+            }
             return;
         }
         if let FolderNavMode::ListOrder {

@@ -472,8 +472,6 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
             "backend_fullscreen",
             "backend_detached",
             "backend_detached_mounted",
-            "context_retire",
-            "retired_owner_at_completion",
             "internal_reopen_then_backend_fullscreen",
         ]
         .into_iter()
@@ -535,12 +533,6 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
                 false,
                 HistoryTrigger::UserChosen
             ));
-            let original_reopen = app
-                .archive_convert
-                .as_ref()
-                .unwrap()
-                .deferred_fullscreen
-                .clone();
             if direct {
                 // Suppressed scanning is not modal. A sibling viewer may close while
                 // main's archive request is still pending; that is not its cancellation.
@@ -622,19 +614,6 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
                     close.starts_with("backend_detached"),
                     close == "backend_detached_mounted",
                 );
-            } else if matches!(close, "context_retire" | "retired_owner_at_completion") {
-                let retired = app.stash_mounted_as_active_for_test(1236);
-                // Retirement must not clear the currently mounted sibling's holdover.
-                app.fs_nav_locked_gen = Some(app.items_generation);
-                app.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(
-                    None,
-                    crate::app::FsFolderNavigationOrigin::Ordinary,
-                )));
-                app.retire_context(retired, "notice_test_source_retired", |_| ())
-                    .unwrap();
-                assert!(app.fs_nav_is_locked());
-                assert!(app.fs_holdover_tex.is_some());
-                app.release_fs_nav_lock();
             } else {
                 ctx.run_pass(input, |ctx| {
                     ctx.root_ui(|ui| app.render_fullscreen_viewport(ui));
@@ -664,14 +643,10 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
             assert!(app.fs_holdover_tex.is_none());
             assert!(!app.fs_nav_is_locked());
 
-            if close == "retired_owner_at_completion" {
-                // Exercise completion's identity check independently of eager retirement:
-                // even a stale reservation carrying the old identity cannot authorize open.
-                app.archive_convert.as_mut().unwrap().deferred_fullscreen = original_reopen;
-            }
-
             // Deliver the original lifecycle's success only AFTER the real close.
-            // Its list adoption remains useful, but it no longer owns a viewer open.
+            // These presentation-close routes keep the list owner alive. Actual
+            // context retirement is tested separately below: §1.1078 §4.4 で変更
+            // (統括の判断 2026-12-15), so its result cannot adopt into a sibling.
             let message = if direct {
                 ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::Direct {
                     source: backing.clone(),
@@ -726,6 +701,157 @@ fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reope
             assert!(app.fullscreen_idx.is_none());
             assert!(app.fs_nav_after_pdf_enumerate.is_none());
             assert!(!app.pending_auto_fs_open);
+            assert!(app.whats_new_visible());
+            assert_eq!(
+                app.settings.whats_new_acknowledged_version.as_deref(),
+                Some("3.9.0")
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn section1078_startup_notices_archive_context_retirement_cancels_without_sibling_adoption() {
+    use crate::ui_dialogs::archive_convert::{
+        ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase,
+        ArchiveConvertProgressShared, ArchiveConvertState, ArchiveScanOutcome,
+    };
+    // §1.1078 §4.4 で変更 (統括の判断 2026-12-15): an owner that no
+    // longer exists cannot deliver its list into another context. Only unfinished,
+    // rebuildable conversion is lost; a later open can create its cache again.
+    for direct in [false, true] {
+        // false: context_retire; true: retired_owner_at_completion.
+        for late_owner_check in [false, true] {
+            let mut app = setup_app();
+            request_whats_new(&mut app);
+            let context = app.projected_viewer_context_id();
+            let backing = app.tmp.path().join("retired-result.zip");
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (deliver, rx) = mpsc::channel();
+            app.archive_convert = Some(Box::new(ArchiveConvertState {
+                src_path: app.tmp.path().join("retired-source.7z"),
+                input_seq: 1232,
+                format: if direct {
+                    ArchiveFormat::Rar
+                } else {
+                    ArchiveFormat::SevenZ
+                },
+                password: None,
+                password_input: String::new(),
+                phase: if direct {
+                    ArchiveConvertPhase::Scanning
+                } else {
+                    ArchiveConvertPhase::Converting {
+                        progress: Arc::new(ArchiveConvertProgressShared::new()),
+                    }
+                },
+                cancel: Arc::clone(&cancel),
+                rx,
+                pending_nav: None,
+                pending_direct_nav: None,
+                allow_direct_read: direct,
+                completion: ArchiveConvertCompletionPolicy::Navigation(context),
+                restore_intent: StartupListIntent::PageContinuation,
+                pending_sibling_output: None,
+                auto_fullscreen: false,
+                deferred_fullscreen: None,
+                suppress_confirm: true,
+                suppress_confirm_next_time: false,
+            }));
+            app.fs_nav_locked_gen = Some(app.items_generation);
+            app.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(
+                None,
+                crate::app::FsFolderNavigationOrigin::Ordinary,
+            )));
+            assert!(app.attach_archive_convert_deferred_fullscreen(
+                false,
+                false,
+                HistoryTrigger::UserChosen
+            ));
+            let retired = app.stash_mounted_as_active_for_test(1236);
+            assert_eq!(retired, context);
+            // Keep the original receiver outside App only in the late-delivery
+            // fixture, to exercise ROOT's owner lookup independently of eager cancel.
+            let delayed = late_owner_check.then(|| app.archive_convert.take().unwrap());
+            app.fs_nav_locked_gen = Some(app.items_generation);
+            app.fs_holdover_tex = Some(Box::new(FsHoldover::FolderNavigation(
+                None,
+                crate::app::FsFolderNavigationOrigin::Ordinary,
+            )));
+            let sibling_before = (
+                app.projected_viewer_context_id(),
+                app.current_folder.clone(),
+                app.items.clone(),
+                app.items_generation,
+                app.fullscreen_idx,
+            );
+            app.retire_context(retired, "notice_test_source_retired", |_| ())
+                .unwrap();
+            assert!(
+                app.fs_nav_is_locked(),
+                "sibling's lock must survive owner retirement"
+            );
+            assert!(app.fs_holdover_tex.is_some());
+            let message = if direct {
+                ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::Direct {
+                    source: backing.clone(),
+                }))
+            } else {
+                ArchiveConvertMsg::ConvertDone(Ok((
+                    crate::archive_converter::ArchiveImageSummary {
+                        image_count: 1,
+                        total_uncompressed_bytes: 4,
+                        nested_archive_count: 0,
+                    },
+                    backing,
+                    4,
+                )))
+            };
+            let ctx = egui::Context::default();
+            if let Some(state) = delayed {
+                assert!(!cancel.load(Ordering::Relaxed));
+                assert_eq!(
+                    state.deferred_fullscreen.as_ref().unwrap().owner_context,
+                    retired
+                );
+                app.archive_convert = Some(state);
+                deliver.send(message).unwrap();
+                app.service_archive_convert(&ctx);
+            } else {
+                assert!(cancel.load(Ordering::Relaxed));
+                assert!(
+                    deliver.send(message).is_err(),
+                    "eager retirement drops the receiver"
+                );
+            }
+            assert!(cancel.load(Ordering::Relaxed));
+            assert!(app.archive_convert.is_none());
+            for _ in 0..4 {
+                app.service_archive_convert(&ctx);
+            }
+            assert_eq!(
+                (
+                    app.projected_viewer_context_id(),
+                    app.current_folder.clone(),
+                    app.items.clone(),
+                    app.items_generation,
+                    app.fullscreen_idx,
+                ),
+                sibling_before,
+            );
+            assert!(app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_some());
+            assert!(app.fs_nav_after_pdf_enumerate.is_none());
+            assert!(app.zip_enumerate_pending.is_none());
+            assert!(app.top_level_grid_view.open_path_classification().is_none());
+            assert!(
+                app.top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+            );
+            assert!(!app.pending_auto_fs_open);
+            app.release_fs_nav_lock();
             assert!(app.whats_new_visible());
             assert_eq!(
                 app.settings.whats_new_acknowledged_version.as_deref(),

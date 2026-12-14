@@ -799,7 +799,11 @@ close には二つの所有境界がある。`finish_fullscreen_navigation_for_t
 実際の context / window lifetime 終了は `retire_context_with_close_owner` が begin_retire より前に
 `cancel_archive_convert_for_context` を呼ぶ。close / park / viewport finalization の経路もこの終端を保つ。
 App / state の drop は同じ cancel token を立てる。
-実際の context 破棄後にも一覧採用を求める既存テストと §4.4 の衝突は §9.9 に記録し、期待値は変更していない。
+実際の context 破棄後にも一覧採用を求める既存テストと §4.4 の衝突は §9.9 に記録した。
+そのうち指定の2分岐は統括の判断（2026-12-15）を受け、§9.10 で context 終端の回帰に分けた。
+取消の本番 call は22箇所のまま。修正6では、通常 open / owner claim・bookmark row・gamepad accept・新規 DFS / Ctrl の
+拒否境界に `record_document_open_modal_refusal` を接続した。§8.2 の通常移動・しおり・gamepad・兄弟窓からの新規入力は、
+可視相で A の取消・park・lock 取得へ進まず、操作側 context と拒否理由を記録する。不可視の置換と受理済み継続は従来どおり。
 
 ## 9. 段1の実装・検証の引き継ぎ（2026-12-14、実装済み・自動検証待ち）
 
@@ -1314,3 +1318,60 @@ cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fai
 統括の承認前に protected expectation を変更していない。本差分への独立レビュー判定も未受領。
 変更した Rust 6ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と `git diff --check` は exit 0。
 コンパイル・回帰テストは未実行。HEAD `71a89c897` と `feat/archive-auto-1078` は開始時のまま。
+
+### 9.10 修正6: 統括の判断に沿った可視拒否・非表示置換・context 終端の分離（2026-12-15）
+
+基準は設計担当が修正5をコミットした `96251e0b5`。前節の判断待ち5件について、設計担当から統括の判断
+（2026-12-15）を受領した。期待値の変更は指定された5件の対象部分だけで、ほかの既存テストの期待値は変更しない。
+
+**A: 可視中の新規受付。** CLAUDE.md「長い処理はモーダルにして割り込みを消す」は、開く・移動・履歴・
+別ウィンドウへの切り替えを受け付けないことを明記し、兄弟窓もその範囲に含む。§4.2・Q5 の利用者決定および
+先の §1.1046 と同じ扱い。元の4件は、可視 A に対する新規入力 B の拒否と、不可視 scan の従来の置換・継続の2件ずつに分ける。
+bookmark の resolver のみの分岐は期待を変えない。multiwindow の不可視 A は、兄弟 B の移動だけでは置換されず main に残る
+という元の性質を先に検査し、その後 main C を受理して A を退役させ、A の遅い完了が C / B を壊さないことも加える。
+
+| 経路 | 可視中の拒否を検査するテスト | 非表示走査中の従来の置換・継続を残すテスト |
+| --- | --- | --- |
+| DetachedGridArchive A → main の通常移動 B | `section1078_visible_detached_grid_archive_refuses_normal_navigation_and_preserves_owner`（新規） | `normal_navigation_explicitly_cancels_stale_detached_grid_archive_request` |
+| Smart A → 同じ source の新しい cache open B | `section1078_visible_same_source_smart_archive_refuses_new_open_and_preserves_owner`（新規） | `stale_same_source_archive_dialog_cannot_cancel_new_smart_zip_request` |
+| detached Bookmark A → bookmark click B | `section1078_visible_archive_conversion_refuses_bookmark_click_and_preserves_owner`（新規） | `section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner`（conversion=false の期待は維持） |
+| main A → 兄弟窓の Ctrl DFS B | `multiwindow_rar_nav_visible_main_conversion_refuses_sibling_ctrl_dfs`（分割） | `multiwindow_rar_nav_hidden_main_scan_keeps_conversion_request_and_grid`（分割） |
+
+**黙って捨てない本番修正。** 対象の早期拒否には記録の無いものがあったため、要求の受付境界で
+`record_document_open_modal_refusal` を呼ぶ。既存 logger へ `document open refused`、perf を有効にしているときは
+`nav/document_open_modal_refused` を記録し、entry・reason（`archive_convert` / `document_open_busy`）・操作側 context・input seq を対応させる。
+通常 open / classified open / owner claim、bookmark row、gamepad accept、start DFS / fullscreen Ctrl の各境界が対象。
+gamepad は既存の `grid_item_input_allowed` や folder pane の操作より前に同じ共通の門で拒否する。
+可視の述語と共通の門は変更せず、受理済みの継続も一律に新規受付へ戻さない。
+
+テストは既存 `perf::close_nav::TestCapture` の `ModalRefused` を捕捉し、entry・理由・拒否された context を検査する。
+新規 B による lock / holdover / fullscreen 復帰・自動 open / slideshow の予約が増えず、表示・世代・request ID が変わらないことも検査する。
+A が既に所有する lock は保持し、無関係な兄弟の lock・slideshow を消さない。A の元 receiver への送信は可視拒否後も可能で、
+不可視の置換後は cancel token が立ち古い receiver が閉じる。Smart は古い owner の abort が新しい request を消さない検査も残す。
+新規入力の副作用前で止まるため、拒否した B のための解放・復帰予約・追加 repaint は不要。
+read-only の modal 照会や timer / renderer の各 pass から拒否イベントを出す仕組みは加えない。
+
+**B: actual context の破棄。** §4.4 どおり、要求を所有する窓が無くなったら要求を終え、別の場所へ採用しない。
+統括の理由は、状態の組み合わせを減らせること、失うのは作り直せる途中の変換だけで次に開けば再作成できること。
+`startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reopen` から、指定の `context_retire` /
+`retired_owner_at_completion` だけを
+`section1078_startup_notices_archive_context_retirement_cancels_without_sibling_adoption`（新規）へ分けた。
+即時の context 退役では token と receiver を終了し、late 側は元の receiver / 復帰予約を持つ結果を制御して戻し、ROOT の owner 消失検査でも
+同じ取消へ終わることを検査する。Direct / Convert の双方で、ROOT service を重ねても兄弟の一覧・世代・lock・holdover を変えず、
+列挙・分類・fullscreen 復帰を作らない。escape / ui_close / backend_* 等の残る close の期待値は維持した。
+`retire_context_with_close_owner` の退役前の取消と ROOT の owner 消失終端は既に実装されており、今回 B の本番修正は不要。
+通常 presentation close の復帰だけの退役と、actual context lifetime の取消は混同しない。
+
+文書は本書 §8.8 / §9.10 と detached 計画 §11、async architecture の拒否診断を更新。
+読み口、既定 Ask、移行、マニュアル、HQ addon は変更しない。会話内の補助エージェントのテスト実装・照合は独立レビューではなく、
+本差分の独立レビュー判定は未受領。cargo・コンパイル・テスト・製品起動は未実施で、自動検証は設計担当の共有 runner に渡す。
+
+まず分割した対象と診断周辺を流す:
+
+```powershell
+cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fail-fast -E 'test(/section1078_visible_archive_conversion_refuses_|section1078_visible_detached_grid_archive_refuses_|section1078_visible_same_source_smart_archive_refuses_|section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner|normal_navigation_explicitly_cancels_stale_detached_grid_archive_request|stale_same_source_archive_dialog_cannot_cancel_new_smart_zip_request|multiwindow_rar_nav_|startup_notices_archive_wait_escape_and_close_|section1078_startup_notices_archive_context_retirement_|close_nav_801/)'
+```
+
+その後は前節までの `section1078_`・書庫・既存 §1.1046〜§1.1067 の関連 filter を維持し、lib 全件へ戻す。
+変更した Rust 8ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と `git diff --check` は exit 0。
+HEAD `96251e0b5`・ブランチ `feat/archive-auto-1078` は開始時のまま。実行時の結果・コンパイル結果は未取得。

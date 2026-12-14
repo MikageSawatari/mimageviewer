@@ -10844,6 +10844,10 @@ impl App {
         &mut self,
         ctx: &egui::Context,
     ) -> Option<AddressBarNav> {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("gamepad_grid_accept");
+            return None;
+        }
         if self.folder_pane_blocks_grid_keyboard() {
             if let Some(FolderPaneCommand::Open(path)) =
                 self.folder_pane.handle_tree_key(FolderPaneTreeKey::Enter)

@@ -1464,6 +1464,22 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1078 段1 修正6・統括判断による可視拒否と context 退役の回帰分離（実装・未検証）
+
+- 設計担当から統括の判断（2026-12-15）を受領。可視の変換中の新しい開く・移動は兄弟窓も含め拒否し、
+  owner context の実際の破棄は要求を取り消す。CLAUDE.md の長い処理をモーダルにする方針と §4.2 / §4.4 / Q5 に従う。
+  許可された既存5件の対象部分だけを、可視拒否 / 非表示置換・継続 / context 終端の回帰へ分ける。
+  テスト名と filter、判断の理由は正本 `archive-auto-cache-1078-plan.md` §9.10。
+- 本番の変更は、通常 open・bookmark・gamepad・新規 DFS / fullscreen Ctrl の拒否境界から、
+  既存 logger / perf へ entry・reason・操作側 context を記録すること。拒否のための lock / holdover / reopen は取らない。
+  gamepad の決定は folder pane の操作より前に共通の門を見る。modal の read-only 照会・timer の予約の仕組みは変えない。
+- 構造的修正の根拠は、既にある新規受付の所有境界に診断を接続し、拒否された要求の副作用が発生しないことを固定すること。
+  App にフラグを足さず、geometry / HWND / placement / viewport の生成・破棄・registry の mount / swap・時間窓へ触れない（憲法 §2-1〜5）。
+  actual context の退役前の取消と、ROOT の owner 消失終端は維持し、別の context への fallback は作らない。
+- A の request / token / receiver / lock と無関係な兄弟の状態保持、B の不要な待機状態がないこと、拒否理由を回帰で検査する（未実行）。
+  通常の presentation close の残る既存期待は変えない。会話内の補助エージェントによるテスト実装・照合は独立レビューではない。
+  本差分の独立レビュー判定は未受領。cargo・製品起動・コミット・branch 切替・外部取得は実施しない。
+
 ### 2026-12-15: §1.1078 段1 修正5・presentation と context 終了の所有境界（実装・設計判断待ちを含む）
 
 - 設計担当の共有 runner は `71a89c897` の lib 26,203件中10件失敗を報告した。

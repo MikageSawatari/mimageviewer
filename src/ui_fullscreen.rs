@@ -48871,6 +48871,9 @@ impl App {
         if !admission.allows(self)
             || (self.is_snapshot_active() && self.document_open_modal_admission_blocked())
         {
+            if self.document_open_modal_admission_blocked() {
+                self.record_document_open_modal_refusal("fullscreen_ctrl_navigation");
+            }
             // A pinned target needs its own new Snapshot admission, including
             // when a previous archive DFS has just completed a Hidden level.
             return;

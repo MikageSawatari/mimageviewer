@@ -3421,6 +3421,8 @@ root delivery が欠ける Prepared owner は、独立・main staged・outer の
 通常の viewer presentation だけを閉じる場合は、同じ context の復帰予約（移管済み Collection の slideshow・累積送りも含む）だけを退役し、
 worker と一覧採用の権限を保つ。実際の owner context / window の破棄では state 全体を取消す。
 staged owner の stale 判定は completion の context と投影 context の一致を先に確認し、兄弟の履歴では判定しない。
+新規 open / bookmark / gamepad / DFS の拒否は受付境界から logger と perf の `nav/document_open_modal_refused` に
+入口・理由・操作側 context を記録する。modal の read-only 照会や timer の各 pass では出さず、拒否された要求の待機状態は作らない。
 lock と復帰予約の解放は所有 context だけに作用する。Remote は閲覧を開く completion を取消し、SiblingZip の出力は継続する。
 起動引数・二重起動の新しい要求は modal 解除後の最後1件保留を使い、MCP の開く要求は拒否で返す。
 サムネイル等の背景読み取りと兄弟の再生は継続する。段1では設定の既定 `Ask` を変えない。
