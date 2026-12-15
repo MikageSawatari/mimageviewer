@@ -10,6 +10,30 @@
 採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
 それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
 
+## §1.1074 P2: 押下の位置から click / drag の候補を決める（段2、2026-12-16）
+
+0.38.0 判定: 実装。押下と移動が同じ pass、離しが次の pass になると、
+上流の集約は pass 最後のポインタ位置を押下先として持ち越す。
+履歴行と × などの境界で押した側と違う操作になるため、押下位置の hit-test を共有する。
+設計の正本は [更新計画 §5](../../docs/egui-0.38-update-plan.md#5-段-2-11074-p2-の-egui-側の修正-押下先を押下の位置で決める)。
+
+| ファイル / hunk | 変更と保持する規則 |
+| --- | --- |
+| `src/context.rs` / `ContextImpl::begin_pass` の `viewport.hits` 計算直後 | raw `PointerButton { pressed: true }` ごとに押下位置の `WidgetHits` を押下順で1回だけ作る。既存の `pointer_button_targets` と `interact` が同じ pass-local 列を読み、証跡内の重複 hit-test は撤去する。最後の位置の `viewport.hits` は hover / drag 継続用に残す |
+| `src/interaction.rs` / `interact` の引数と `PointerEvent::Pressed` | n番目の押下は列のn番目の click / drag 候補を使う。候補が `None` のときだけ置く既存条件、Escape・long touch の前処理順、release、drag 継続・終端はそのまま。列長不一致は debug assertion、release は新しい候補を置かない。`InteractionState` の field は増やさない |
+| `src/context.rs` / test module 宣言、`src/context/press_position_tests.rs`、`src/interaction.rs` / `press_hit_count_tests` | 実 Context / RawInput の入力遷移と、候補列の長さの契約を検査する |
+
+証跡は focus 喪失で capture を外し、集約は外さない既存の違いを維持する。
+この不整合の統合は段2の範囲外であり、対照テストで今の結果を固定する。
+viewport の生成・退役や、本体の部品側に独自の押下保持は足さない。
+今回の cargo・コンパイル・テスト・製品起動は未実施。
+
+段2修正1 (2026-12-16): 親子viewportのテストはResponseをpass外で評価せず、
+`facts` 内でbutton別のclickと各flagを値へ固定する。`clicked_by` が現在のviewport入力を
+読むため、子pass終了後の評価は親の入力を混ぜていた。全9件の共通観測を修正し、
+親子の別buttonの非発火と、後続pass後の記録済み結果の保持も検査する。
+hit-test / captureの製品実装は変更しない。修正後のコンパイル・実行は未確認。
+
 ## §1.1071: #8925 の再右クリックでの開き直しを戻す（2026-12-15）
 
 0.38.0 判定: **リリース済みの挙動を保つため、#8925 の再右クリックの開き直しを戻す (統括判断 2026-12-15)。** 開いているメニューの持ち主をもう一度右クリックすると、0.37 と同じく閉じる。上流の新しい挙動に合わせるかは、必要になったときに別件として相談する。

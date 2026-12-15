@@ -433,6 +433,51 @@ fit単体には距離が同じ・1物理px差・明確差の3件を追加し、P
 - 証跡 (`pointer_button_targets`) は `WindowFocused(false)` で押下先を外すが、集約 (`interact`) は外さない。「A を押したまま focus を失う → B を押す」で両者が食い違い得る (第1版レビューの指摘、コード上の反例、実行は未確認)。集約側を直すには、進行中の drag の継続・取消と終端の位置の資格、Escape・long touch との順序まで含めて所有を 1 つに集める設計が要る (第2版レビューの指摘)。今からある不整合で段 2 が悪化させるものではないので、本ブランチでは直さず、別項目として統括へ起票を提案する。
 - 第2版でこの集約を段 2 に入れる案を検討したが、扱う組み合わせ (focus の喪失 × 進行中の drag × Escape × long touch × 新しい押下) が増えて v6.3 までに独立レビューを閉じられる見込みが低く、§1.1074 の P2 の原因 (ヒットテストの位置) を直すのに必要でもないため採らなかった (CLAUDE.md「状態の組み合わせを減らす」)。
 
+### 5.6 段2の実装記録 (2026-12-16、コンパイル・実行未確認)
+
+- `vendor/egui/src/context.rs::ContextImpl::begin_pass`: `viewport.hits` の計算後、raw Event の各押下に対して `Vec<WidgetHits>` を作る。押下位置の hit-test の書き手はここだけで、証跡の event loop は同じ列の iterator を進め、集約には同じ slice を渡す。列は pass-local であり、discard の次 pass や他 viewport に保持しない。
+- `vendor/egui/src/interaction.rs::interact`: 各 `PointerEvent::Pressed` の通し番号で slice を読む。既存の候補が空のときだけ置く条件、Escape → long touch → pointer events → drag開始判定・終端という順序はそのまま。`InteractionState` は変更しない。押下数と列長の不一致は debug assertion、release では新しい候補を置かず、最後の位置へ頼らない。§5.2 からの設計逸脱はない。
+- `src/ui_history_field.rs` の変更は以下のテスト2件だけ。本体の受付・保持・取消のコードは変更しない。focus 喪失時の証跡と集約の既存差は §5.5 のまま残す。detached の生成・退役や述語も変更しない。
+
+追加回帰 (vendor の先頭9件は `context::press_position_tests::`):
+
+| テスト名 | 検査する境界 |
+| --- | --- |
+| `boundary_move_in_press_pass_keeps_click_on_pressed_side_in_both_directions` | 押下と移動が同pass、離しが次pass。両方向で証跡・候補・clickが押下側 |
+| `boundary_move_in_press_pass_starts_drag_on_pressed_side_in_both_directions` | dragの開始先・候補・終端位置。両方向 |
+| `secondary_press_keeps_a_primary_capture_from_the_previous_pass` | 左保持中の右押下は既存ownerを置き換えない |
+| `two_presses_in_one_pass_consume_hits_in_order_and_preserve_capture_rules` | 同passの2押下。間のrelease有無で既存owner保持と新owner採用を区別 |
+| `escape_and_fresh_press_use_new_drag_geometry_without_reviving_the_old_candidate` | 実drag / pending dragをEscapeで外した後、新しい押下位置を使う。click候補の既存温存も固定 |
+| `touch_boundary_move_keeps_long_touch_context_menu_on_pressed_side` | touch押下後の長押しmenuは押下側、次passでは再発しない |
+| `discarded_second_pass_does_not_accumulate_or_replay_press_hits` | discardの2回目で証跡の押下が再生・蓄積されず、保持先は同じ |
+| `parent_and_child_viewports_keep_press_hits_and_capture_separate` | 親子の押下・保持・離しを相互に分離 |
+| `focus_loss_retains_the_existing_witness_and_aggregate_capture_difference` | focus喪失では証跡だけが旧captureを外す既存の対照 |
+| `interaction::press_hit_count_tests::empty_press_hit_does_not_use_last_position_hit` | 正しい長さの空hitでも最後の位置へ頼らない |
+| `interaction::press_hit_count_tests::missing_press_hit_is_a_debug_assertion` / `extra_press_hit_is_a_debug_assertion` | debugでは列不足・余剰とも契約違反 |
+| `interaction::press_hit_count_tests::missing_press_hit_does_not_use_last_position_hit_in_release` | release限定で列不足を別位置の候補へ置き換えない |
+| `ui_history_field::tests::history_row_boundary_move_in_press_pass_preserves_owner_until_release` | 履歴行 / × の境界で、押下+2pt移動→次pass離し。Pick / Delete両方向 |
+| `ui_history_field::breadcrumb_button_tests::breadcrumb_history_boundary_move_in_press_pass_preserves_owner_until_release` | 階層表示の履歴で同じ2pass入力、Pick / Deleteと開閉・件数 |
+
+統括が流す対象:
+
+```powershell
+cargo nextest run --manifest-path vendor/egui/Cargo.toml --lib -E 'test(context::press_position_tests::) | test(interaction::press_hit_count_tests::) | test(context::miv_pointer_button_target_tests::) | test(context::pointer_cancellation_tests::)'
+cargo nextest run --manifest-path vendor/egui/Cargo.toml --lib --release -E 'test(interaction::press_hit_count_tests::)'
+cargo nextest run -p mimageviewer --lib -E 'test(ui_history_field::)'
+cargo nextest run -p mimageviewer --lib --features test-script -E 'test(ui_history_field::) | test(test_script::pointer_input::tests::) | test(test_script::observation_tests::integration::)'
+```
+
+上記コマンドは引き継ぎ用であり、本実装担当は実行していない。実機・full gate・独立実装レビューの結果は本記録に含めない。
+着手時の `71d5b9169` では `docs/next-release-backlog.md` に §1.1074 の節が見当たらないため、今回の範囲と根拠は本節と `history-row-delete-plan.md` §11 のP2を使った。backlog自体は変更しない。
+
+段2修正1 (2026-12-16、修正後のコンパイル・実行未確認): 統括の実行で親子viewportの1件が `Response::clicked_by` の検査に失敗した。
+原因はテストが `Response` をpass外へ保存し、子passの終了後に `clicked_by` を呼んだこと。
+`response.rs::clicked_by` は保存済みflagだけでなく `Context::input` の現在viewportを読むが、`ContextImpl::end_pass` はviewport stackをpopするため、子のSecondaryの検査が親のPrimaryの入力を読んでいた。
+`press_position_tests.rs::facts` で、そのpass中に各buttonの `clicked_by` とその他のResponse結果を値へ固定するようにした。
+全9件が同じ観測helperを使い、入力・ヒット登録・期待するownerの検査は維持する。親子の別buttonが混ざらない負の検査と、子pass後も記録済みの親の結果が変わらない検査を追加した。
+残り8件はROOTだけを使い、入力を読む検査の時点でも該当passのROOT入力が残るので、同じviewport取り違えはない。drag / 押下中のflagはもともとResponse内の値だが、こちらも同じ観測時点で固定した。
+§5.2の実装・所有規則は変更しない。再実行対象は `context::press_position_tests::` の全9件 (`--lib` と `--tests` の両方)。
+
 ## 6. detached-rework-plan §2 との関係
 
 - 段 1 は detached の述語・viewport の生成と退役の経路を**変えない** (mIV の所有の構造を残して上流の追加を合わせるだけ)。§3.2 の `Moved` の差分は 0.37 の挙動を保つもの。§3.1 は 0.37 の挙動を保つ設定。

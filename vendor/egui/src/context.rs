@@ -556,15 +556,36 @@ impl ContextImpl {
                 WidgetHits::default()
             };
 
-            // Unlike the aggregate Response, this read-only witness resolves each
-            // press at its own position. Preserve the single cross-button capture:
-            // another press cannot replace it, and every release retires it.
+            // §1.1074: resolve each press once at its own position, in input order.
+            // Both the read-only witness and interact consume this pass-local
+            // geometry; only interact owns the aggregate capture transitions.
+            let press_hits: Vec<WidgetHits> = viewport
+                .input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    crate::Event::PointerButton {
+                        pos, pressed: true, ..
+                    } => Some(crate::hit_test::hit_test(
+                        &viewport.prev_pass.widgets,
+                        &layers,
+                        &self.memory.to_global,
+                        *pos,
+                        self.memory.options.style().interaction.interact_radius,
+                    )),
+                    _ => None,
+                })
+                .collect();
+
+            // Preserve the witness's single cross-button capture: another press
+            // cannot replace it, and every release retires it.
             let mut capture = self
                 .memory
                 .interaction_mut()
                 .potential_click_id
                 .filter(|id| viewport.prev_pass.widgets.contains(*id));
             viewport.pointer_button_targets.clear();
+            let mut press_hits_iter = press_hits.iter();
             for event in &viewport.input.events {
                 match *event {
                     crate::Event::WindowFocused(false) => capture = None,
@@ -575,16 +596,11 @@ impl ContextImpl {
                         pressed,
                         ..
                     } => {
-                        if pressed && capture.is_none() {
-                            capture = crate::hit_test::hit_test(
-                                &viewport.prev_pass.widgets,
-                                &layers,
-                                &self.memory.to_global,
-                                pos,
-                                self.memory.options.style().interaction.interact_radius,
-                            )
-                            .click
-                            .map(|widget| widget.id);
+                        if pressed {
+                            let hits = press_hits_iter.next();
+                            if capture.is_none() {
+                                capture = hits.and_then(|hits| hits.click).map(|widget| widget.id);
+                            }
                         }
                         let allowed = capture.is_none_or(|id| {
                             viewport.prev_pass.widgets.get(id).is_some_and(|widget| {
@@ -606,6 +622,7 @@ impl ContextImpl {
                 &viewport.interact_widgets,
                 &viewport.prev_pass.widgets,
                 &viewport.hits,
+                &press_hits,
                 &viewport.input,
                 self.memory.interaction_mut(),
             );
@@ -5673,6 +5690,9 @@ mod ime_interrupt_tests;
 
 #[cfg(test)]
 mod pointer_cancellation_tests;
+
+#[cfg(test)]
+mod press_position_tests;
 
 #[cfg(test)]
 mod modal_capture_response_tests {

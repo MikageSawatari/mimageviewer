@@ -115,6 +115,7 @@ pub(crate) fn interact(
     prev_snapshot: &InteractionSnapshot,
     widgets: &WidgetRects,
     hits: &WidgetHits,
+    press_hits: &[WidgetHits],
     input: &InputState,
     interaction: &mut InteractionState,
 ) -> InteractionSnapshot {
@@ -161,19 +162,41 @@ pub(crate) fn interact(
     }
 
     // Note: in the current code a press-release in the same frame is NOT considered a drag.
+    let press_count = input
+        .pointer
+        .pointer_events
+        .iter()
+        .filter(|event| matches!(event, PointerEvent::Pressed { .. }))
+        .count();
+    debug_assert_eq!(
+        press_hits.len(),
+        press_count,
+        "press hit-tests must match the ordered pointer presses"
+    );
+    // An inconsistent column supplies no new candidates in release builds.
+    let press_hits = if press_hits.len() == press_count {
+        press_hits
+    } else {
+        &[]
+    };
+    let mut press_index = 0;
     for pointer_event in &input.pointer.pointer_events {
         match pointer_event {
             PointerEvent::Moved(_) => {}
 
             PointerEvent::Pressed { .. } => {
+                // §1.1074: last-position hits remain for hover/drag continuation.
+                // A missing entry must never assign a different-position target.
+                let hits = press_hits.get(press_index);
+                press_index += 1;
                 // Maybe new click?
                 if interaction.potential_click_id.is_none() {
-                    interaction.potential_click_id = hits.click.map(|w| w.id);
+                    interaction.potential_click_id = hits.and_then(|hits| hits.click).map(|w| w.id);
                 }
 
                 // Maybe new drag?
                 if interaction.potential_drag_id.is_none() {
-                    interaction.potential_drag_id = hits.drag.map(|w| w.id);
+                    interaction.potential_drag_id = hits.and_then(|hits| hits.drag).map(|w| w.id);
                 }
             }
 
@@ -330,5 +353,89 @@ pub(crate) fn interact(
         drag_stopped_pos,
         hovered,
         contains_pointer,
+    }
+}
+
+#[cfg(test)]
+mod press_hit_count_tests {
+    use super::*;
+    use crate::{
+        Event, LayerId, Modifiers, PointerButton, RawInput, Rect, Sense, WidgetRect, pos2,
+    };
+
+    fn click_with_press_hits(press_hits: &[WidgetHits]) -> InteractionSnapshot {
+        let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(90.0, 50.0));
+        let widget = WidgetRect {
+            id: Id::unique("last-position-only"),
+            parent_id: Id::NULL,
+            layer_id: LayerId::background(),
+            rect,
+            interact_rect: rect,
+            sense: Sense::click_and_drag(),
+            enabled: true,
+            visible: true,
+        };
+        let mut widgets = WidgetRects::default();
+        widgets.insert(widget.layer_id, widget, Default::default());
+        let input = InputState::default().begin_pass(
+            RawInput {
+                events: [true, false]
+                    .into_iter()
+                    .map(|pressed| Event::PointerButton {
+                        pos: rect.center(),
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            false,
+            1.0,
+            Default::default(),
+        );
+        interact(
+            &InteractionSnapshot::default(),
+            &widgets,
+            &WidgetHits {
+                click: Some(widget),
+                drag: Some(widget),
+                ..Default::default()
+            },
+            press_hits,
+            &input,
+            &mut InteractionState::default(),
+        )
+    }
+
+    #[test]
+    fn empty_press_hit_does_not_use_last_position_hit() {
+        assert!(
+            click_with_press_hits(&[WidgetHits::default()])
+                .clicked
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "press hit-tests must match the ordered pointer presses")]
+    fn missing_press_hit_is_a_debug_assertion() {
+        click_with_press_hits(&[]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "press hit-tests must match the ordered pointer presses")]
+    fn extra_press_hit_is_a_debug_assertion() {
+        click_with_press_hits(&[WidgetHits::default(), WidgetHits::default()]);
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn missing_press_hit_does_not_use_last_position_hit_in_release() {
+        let snapshot = click_with_press_hits(&[]);
+        assert!(snapshot.clicked.is_none());
+        assert!(snapshot.drag_started.is_none());
     }
 }
