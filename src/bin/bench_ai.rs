@@ -519,7 +519,7 @@ fn file_identity(path: &Path) -> Value {
 /// Full stored premultiplied bytes including alpha; never derived from a PNG.
 fn color_image_hash(image: &egui::ColorImage) -> String {
     let mut hash = Sha256::new();
-    for pixel in &image.pixels {
+    for pixel in image.pixels() {
         hash.update(pixel.to_array());
     }
     format!("{:x}", hash.finalize())
@@ -1051,16 +1051,16 @@ fn run_record(
     let hash = color_image_hash(output);
     let same = baseline
         .as_ref()
-        .is_none_or(|(size, baseline_hash)| *size == output.size && *baseline_hash == hash);
+        .is_none_or(|(size, baseline_hash)| *size == output.resolution() && *baseline_hash == hash);
     if baseline.is_none() {
-        *baseline = Some((output.size, hash.clone()));
+        *baseline = Some((output.resolution(), hash.clone()));
     }
     let incomplete = t.unaccounted_ms.abs() > t.total_ms * 0.03;
     let exclusive = tile_exclusive(t);
     println!(
         "  {phase}={run} output={}x{} sha256={} match={} total={:.3} caller={:.3} delta={:+.3} unaccounted={:+.3}{}",
-        output.size[0],
-        output.size[1],
+        output.resolution()[0],
+        output.resolution()[1],
         hash,
         same,
         t.total_ms,
@@ -1091,7 +1091,7 @@ fn run_record(
     let timing_json = serde_json::to_value(t).expect("serialize timings");
     let routes: Vec<_> = t.tiles.iter().enumerate().map(|(index, tile)| json!({"tile": index, "route": tile.route, "fallback": tile.route.contains("fallback")})).collect();
     let worker: Vec<_> = t.tiles.iter().enumerate().map(|(index, tile)| json!({"tile": index, "read_input_ms": tile.read_input_ms, "tensor_build_ms": tile.worker_tensor_build_ms, "session_run_ms": tile.worker_session_run_ms, "extract_and_write_ms": tile.extract_and_write_ms})).collect();
-    json!({"phase": phase, "run": run, "output_w": output.size[0], "output_h": output.size[1], "output_sha256_premultiplied_rgba": hash, "matches_first_run": same, "caller_wall_ms": caller_ms, "caller_minus_internal_ms": caller_ms-t.total_ms, "accounting_incomplete": incomplete, "tile_routes": routes, "tile_exclusive": exclusive, "worker_within_ipc": worker, "parallel_blender": {"convert_ms_sum": t.convert_ms_sum, "blend_ms_sum": t.blend_ms_sum}, "timings": timing_json})
+    json!({"phase": phase, "run": run, "output_w": output.resolution()[0], "output_h": output.resolution()[1], "output_sha256_premultiplied_rgba": hash, "matches_first_run": same, "caller_wall_ms": caller_ms, "caller_minus_internal_ms": caller_ms-t.total_ms, "accounting_incomplete": incomplete, "tile_routes": routes, "tile_exclusive": exclusive, "worker_within_ipc": worker, "parallel_blender": {"convert_ms_sum": t.convert_ms_sum, "blend_ms_sum": t.blend_ms_sum}, "timings": timing_json})
 }
 fn interval_distributions(runs: &[Value]) -> Value {
     fn map_fields(runs: &[Value], category: &str, fields: &[&str]) -> Value {
@@ -1176,12 +1176,12 @@ fn interval_distributions(runs: &[Value]) -> Value {
 }
 
 fn save_color_image_png(img: &egui::ColorImage, path: &std::path::Path) -> Result<(), String> {
-    let w = img.size[0] as u32;
-    let h = img.size[1] as u32;
+    let w = img.resolution()[0] as u32;
+    let h = img.resolution()[1] as u32;
     let mut rgba = image::RgbaImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
-            let c = img.pixels[(y as usize) * (w as usize) + (x as usize)];
+            let c = img.pixels()[(y as usize) * (w as usize) + (x as usize)];
             rgba.put_pixel(x, y, image::Rgba([c.r(), c.g(), c.b(), c.a()]));
         }
     }
@@ -1216,9 +1216,9 @@ mod tests {
             vec![egui::Color32::from_rgba_premultiplied(10, 20, 30, 40); 2],
         );
         let baseline = color_image_hash(&image);
-        image.pixels[1] = egui::Color32::from_rgba_premultiplied(10, 20, 30, 41);
+        image.pixels_mut()[1] = egui::Color32::from_rgba_premultiplied(10, 20, 30, 41);
         assert_ne!(baseline, color_image_hash(&image));
-        image.pixels[1] = egui::Color32::from_rgba_premultiplied(11, 20, 30, 40);
+        image.pixels_mut()[1] = egui::Color32::from_rgba_premultiplied(11, 20, 30, 40);
         assert_ne!(baseline, color_image_hash(&image));
     }
     #[test]

@@ -171,7 +171,7 @@ impl App {
                 };
                 return (Arc::ptr_eq(&comic.base, &final_entry.pixels)
                     && comic.comic_gen == self.comic_generation
-                    && comic.dims == final_entry.pixels.size
+                    && comic.dims == final_entry.pixels.resolution()
                     && comic.preview_scale == preview_scale
                     && self.display_texture_matches_page(&comic.texture, idx))
                 .then(|| {
@@ -209,7 +209,7 @@ impl App {
                 crate::adjustment::PostFilter::None | crate::adjustment::PostFilter::Nearest
             )
             || self
-                .final_ai_key_for_pixels(edit_key, pixels.size, params)
+                .final_ai_key_for_pixels(edit_key, pixels.resolution(), params)
                 .is_some_and(|key| !self.final_ai_failed.contains(&key))
         {
             return None;
@@ -425,7 +425,7 @@ impl App {
             ResidentFinalPrepareInput::ResidentEdited { key, pixels }
             | ResidentFinalPrepareInput::Unedited { key, pixels } => (key, pixels),
         };
-        if let Some(ai_key) = self.final_ai_key_for_pixels(edit_key, pixels.size, params) {
+        if let Some(ai_key) = self.final_ai_key_for_pixels(edit_key, pixels.resolution(), params) {
             if !self.final_ai_failed.contains(&ai_key) {
                 return None;
             }
@@ -439,9 +439,9 @@ impl App {
             return None;
         }
         Some((
-            self.final_composite_key_for_pixels(edit_key, pixels.size, params),
+            self.final_composite_key_for_pixels(edit_key, pixels.resolution(), params),
             pixels.clone(),
-            pixels.size,
+            pixels.resolution(),
             {
                 let mut plan = build_final_composite_plan_without_ai(params, lut);
                 plan.ai_colorize = self.ai_colorize_stage(
@@ -855,7 +855,9 @@ impl App {
             .tex_manager()
             .read()
             .meta(texture.id())
-            .is_some_and(|meta| meta.size == ready.pixels.size && meta.options == options);
+            .is_some_and(|meta| {
+                meta.resolution == ready.pixels.resolution() && meta.options == options
+            });
         (matches && self.display_texture_matches_page(texture, key.edit_key.idx))
             .then(|| texture.clone())
     }
@@ -877,7 +879,7 @@ impl App {
             crate::final_composite::AiColorizeStage::Finish { .. }
         );
         let wake = self.final_prepare_wake(ctx);
-        let Some(bytes) = prepared_output_bytes(source.size, plan.post_filter) else {
+        let Some(bytes) = prepared_output_bytes(source.resolution(), plan.post_filter) else {
             return false;
         };
         let requested_position = self.final_prepare_unit_position(&unit);
@@ -1049,7 +1051,7 @@ impl App {
                                 key.edit_key.idx,
                                 finish_display,
                                 elapsed_ms,
-                                pixels.pixels.len(),
+                                pixels.pixels().len(),
                             ),
                         );
                     }
@@ -1057,8 +1059,8 @@ impl App {
                     let upload = final_upload_pixels(&pixels);
                     let clamp_ms = started.elapsed().as_secs_f64() * 1000.0;
                     if !worker_cancel.load(Ordering::Relaxed) {
-                        let size = pixels.size;
-                        let upload_size = upload.size;
+                        let size = pixels.resolution();
+                        let upload_size = upload.resolution();
                         diagnostic_stage(&_diagnostic.0, JobStage::FinalEffectPending);
                         let sent = tx.send(PreparedFinalPixels {
                             ai_colorize,

@@ -474,7 +474,7 @@ impl EditorState {
         let mut response = EditorResponse::default();
         if let Some((id, name, conflict)) = pending {
             let mut action = None;
-            egui::Modal::new(egui::Id::new("musicvideo-pending-lyrics")).show(context, |ui| {
+            egui::Modal::new(egui::Id::unique("musicvideo-pending-lyrics")).show(context, |ui| {
                 ui.heading(name);
                 action = draw_lyrics_resolution(ui, &conflict);
             });
@@ -1218,7 +1218,7 @@ fn panel_scroll(
     id: impl std::hash::Hash + std::fmt::Debug,
     draw: impl FnOnce(&mut egui::Ui),
 ) {
-    let id = egui::Id::new(id);
+    let id = egui::Id::unique(id);
     let size = ui.available_size().max(egui::Vec2::ZERO);
     ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::LEFT), |ui| {
         ui.set_min_size(size);
@@ -1337,7 +1337,7 @@ fn draw_layer_delete_confirmation(
     let layer_name = layer.name.clone();
     let mut confirmed = false;
     let mut cancelled = false;
-    let response = egui::Modal::new(egui::Id::new("musicvideo-delete-layer-confirmation")).show(
+    let response = egui::Modal::new(egui::Id::unique("musicvideo-delete-layer-confirmation")).show(
         context,
         |ui| {
             ui.set_min_width(320.0);
@@ -3478,7 +3478,7 @@ mod tests {
                 checkpoint,
                 true,
                 false,
-                Some(egui::Id::new("layer-name")),
+                Some(egui::Id::unique("layer-name")),
             );
         }
         let focus_lost = state.begin_external_edit(&project);
@@ -3510,7 +3510,7 @@ mod tests {
             text_start,
             true,
             false,
-            Some(egui::Id::new("layer-name")),
+            Some(egui::Id::unique("layer-name")),
         );
         let after_text = project.clone();
 
@@ -3746,7 +3746,7 @@ mod tests {
         });
         let edited = project.clone();
         let context = test_context();
-        let text_id = egui::Id::new("undo-owned-by-text-edit");
+        let text_id = egui::Id::unique("undo-owned-by-text-edit");
         let mut text = "入力中".to_owned();
         let _ = crate::headless_paint_output(context.run_ui(Default::default(), |context| {
             egui::CentralPanel::default().show(context, |ui| {

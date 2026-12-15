@@ -788,7 +788,7 @@ impl Session {
                     image,
                     source_size,
                 }) => {
-                    let bytes = image.pixels.len().saturating_mul(4);
+                    let bytes = image.pixels().len().saturating_mul(4);
                     let start = Instant::now();
                     self.frames[index] = Some(FlipbookFrame {
                         source_size,
@@ -1377,7 +1377,7 @@ fn ui_flipbook(
         egui::Color32::from_rgb(margin[0], margin[1], margin[2]),
     );
     if let Some(Some(frame)) = state.frames.get(plan.frame_index) {
-        let size = frame.texture.size_vec2();
+        let size = frame.texture.resolution_vec2();
         let scale = (screen.width() / size.x).min(screen.height() / size.y);
         let rect = egui::Rect::from_center_size(screen.center(), size * scale);
         paint_transparent_background(&painter, rect, transparent);

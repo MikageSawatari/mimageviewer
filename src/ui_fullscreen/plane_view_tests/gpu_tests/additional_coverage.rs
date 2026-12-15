@@ -98,7 +98,7 @@ fn plane_modifier_hold_selects_original_with_custom_binding_and_keeps_plane_pain
         ));
         let original = app.resolve_original_preview_tex(0).unwrap();
         let pixels = Arc::new(egui::ColorImage::filled(
-            original.size(),
+            original.resolution(),
             egui::Color32::RED,
         ));
         let final_texture = viewer.ctx.load_texture(
@@ -108,7 +108,7 @@ fn plane_modifier_hold_selects_original_with_custom_binding_and_keeps_plane_pain
         );
         let key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(0),
-            original.size(),
+            original.resolution(),
             app.effective_params(0),
         );
         app.bind_display_texture_identity(&final_texture, key.edit_key.item_id);
@@ -116,7 +116,7 @@ fn plane_modifier_hold_selects_original_with_custom_binding_and_keeps_plane_pain
             key,
             crate::app::FinalCompositeEntry::raster(
                 None,
-                original.size(),
+                original.resolution(),
                 pixels,
                 final_texture.clone(),
                 crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
@@ -378,7 +378,7 @@ fn install_pdf_raster(
         app.source_material_for_idx(0)
             .unwrap()
             .source_texture()
-            .size(),
+            .resolution(),
         size
     );
 }

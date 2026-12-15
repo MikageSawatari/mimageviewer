@@ -186,7 +186,7 @@ mod app_icon_color_tests {
     fn app_icon_color_samples_keep_one_small_texture_per_context() {
         let ctx = egui::Context::default();
         let first = app_icon_sample_texture(&ctx);
-        assert_eq!(first.size(), [32 * AppIconColor::ALL.len(), 32]);
+        assert_eq!(first.resolution(), [32 * AppIconColor::ALL.len(), 32]);
         for _ in 0..3 {
             assert_eq!(app_icon_sample_texture(&ctx).id(), first.id());
         }
@@ -682,10 +682,10 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
             // width must still fit the page when the preferences window is narrow.
             ui.set_min_width(420.0_f32.min(ui.available_width()));
             if let Some(texture) = &state.ui_font_preview_texture {
-                let available = ui.available_width().min(texture.size_vec2().x);
+                let available = ui.available_width().min(texture.resolution_vec2().x);
                 let size = egui::vec2(
                     available,
-                    texture.size_vec2().y * available / texture.size_vec2().x,
+                    texture.resolution_vec2().y * available / texture.resolution_vec2().x,
                 );
                 ui.image((texture.id(), size));
             } else if state.ui_font_preview_error.is_none() {
@@ -6147,8 +6147,8 @@ pub(super) fn draw_context_menu_layout_settings(
                                 .map(|candidate| candidate.label())
                                 .collect::<Vec<_>>()
                                 .join("、");
-                            // Start at the Grid cursor, so the recorded cell rect
-                            // spans all wrapped content without a centered offset.
+                            // Start at the Grid's content origin, so the recorded
+                            // cell spans all wrapped content without a centered offset.
                             let changed = ui
                                 .scope_builder(
                                     egui::UiBuilder::new()
@@ -6518,14 +6518,18 @@ pub(super) fn draw_context_menu_layout_settings(
     }
 }
 
-// Only single-line controls use this frame. Growable item content starts at the Grid cursor directly.
+// Only single-line controls use this frame. Use the same Grid content origin as
+// the growable item cell; the raw cursor is outside the cell margin in egui 0.38.
 fn context_menu_control_cell<R>(
     ui: &mut egui::Ui,
     width: f32,
     first_line_height: f32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, first_line_height));
+    let rect = egui::Rect::from_min_size(
+        ui.available_rect_before_wrap().min,
+        egui::vec2(width, first_line_height),
+    );
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -17189,20 +17193,21 @@ mod tests {
     fn command_chords_keep_one_line_and_reserve_measured_column_width() {
         use egui_kittest::kittest::Queryable;
 
-        for (width, zoom, font_size) in [(760.0, 1.0, 13.0), (300.0, 1.0, 20.0), (760.0, 2.0, 17.0)]
+        for (width, scale, font_size) in
+            [(760.0, 1.0, 13.0), (300.0, 1.0, 20.0), (760.0, 2.0, 17.0)]
         {
             let state = command_chord_layout_state();
             let mut harness = crate::test_ui::builder()
-                .with_size(egui::vec2(width, 720.0))
+                .with_size(egui::vec2(width, 720.0) / scale)
+                .with_pixels_per_point(scale)
+                .with_context_setup(crate::ui_fonts::configure_fonts)
                 .build_ui_state(
-                    move |ui, (state, expected, fonts_ready)| {
-                        if !*fonts_ready {
-                            crate::ui_fonts::configure_fonts(ui.ctx());
-                            ui.ctx().set_zoom_factor(zoom);
-                            *fonts_ready = true;
-                            ui.ctx().request_repaint();
-                            return;
-                        }
+                    move |ui, (state, expected)| {
+                        crate::test_ui::assert_logical_viewport(
+                            ui.ctx(),
+                            egui::vec2(width, 720.0) / scale,
+                            scale,
+                        );
                         ui.style_mut().text_styles.insert(
                             egui::TextStyle::Monospace,
                             egui::FontId::monospace(font_size),
@@ -17224,7 +17229,7 @@ mod tests {
                         }
                         super::command_list(ui, state, &keymap);
                     },
-                    (state, Vec::<(String, egui::Vec2)>::new(), false),
+                    (state, Vec::<(String, egui::Vec2)>::new()),
                 );
             harness.run();
             let expected = &harness.state().1;

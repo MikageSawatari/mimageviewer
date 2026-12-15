@@ -87,15 +87,15 @@ fn luma(c: Color32) -> u8 {
 
 /// 検出用に luma バッファへ縮小する (面積平均)。長辺が `DETECT_LONG_SIDE` 以下ならそのまま。
 fn downscale_luma(img: &ColorImage) -> (usize, usize, Vec<u8>) {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let factor = (w.max(h)).div_ceil(DETECT_LONG_SIDE).max(1);
     if factor == 1 {
-        let lum: Vec<u8> = img.pixels.iter().map(|&c| luma(c)).collect();
+        let lum: Vec<u8> = img.pixels().iter().map(|&c| luma(c)).collect();
         return (w, h, lum);
     }
     let sw = w.div_ceil(factor);
     let sh = h.div_ceil(factor);
-    let px = &img.pixels;
+    let px = img.pixels();
     let mut lum = vec![0u8; sw * sh];
     for by in 0..sh {
         let y0 = by * factor;
@@ -245,7 +245,7 @@ fn union_bbox_of_large_components(
 /// 画像の中身 (非余白) の bounding box を正規化座標 (0..1) で返す。検出できない /
 /// フルブリード / トリム量が極小 のときは `None` (= 通常フィットにフォールバック)。
 pub fn detect_content_bbox(img: &ColorImage, tol: u8) -> Option<Rect> {
-    let [ow, oh] = img.size;
+    let [ow, oh] = img.resolution();
     if ow < 8 || oh < 8 {
         return None;
     }
@@ -432,11 +432,8 @@ mod tests {
                     pixels[y * width + width - 1] = egui::Color32::from_rgb(200, 200, 200);
                 }
             }
-            ColorImage {
-                size: [width, height],
-                pixels,
-                source_size: egui::vec2(width as f32, height as f32),
-            }
+            ColorImage::new([width, height], pixels)
+                .with_source_size(egui::vec2(width as f32, height as f32))
         }
 
         let trimmed =
@@ -455,8 +452,8 @@ mod tests {
         ColorImage::new([w, h], vec![Color32::WHITE; w * h])
     }
     fn set(img: &mut ColorImage, x: usize, y: usize, c: Color32) {
-        let w = img.size[0];
-        img.pixels[y * w + x] = c;
+        let w = img.resolution()[0];
+        img.pixels_mut()[y * w + x] = c;
     }
     fn fill(img: &mut ColorImage, x0: usize, y0: usize, x1: usize, y1: usize, c: Color32) {
         for y in y0..y1 {

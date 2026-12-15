@@ -2,23 +2,38 @@ use super::*;
 use crate::page_dims::{CanonicalPageDimensions, PagePixelDimensions};
 use crate::source_coverage::{EditPreviewGeometry, SourceCoverage};
 
-fn draw_spread(app: &mut App, ctx: &egui::Context) -> [DisplayedImageTransform; 2] {
-    draw_spread_using(app, ctx, None)
+fn draw_spread(
+    app: &mut App,
+    ctx: &egui::Context,
+    native_ppp: f32,
+) -> [DisplayedImageTransform; 2] {
+    draw_spread_using(app, ctx, None, native_ppp)
 }
 
 fn draw_spread_using(
     app: &mut App,
     ctx: &egui::Context,
     held: Option<&FsDisplayUnitHoldover>,
+    native_ppp: f32,
 ) -> [DisplayedImageTransform; 2] {
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 950.0));
     let _ = ctx
         .run_pass(
             egui::RawInput {
                 screen_rect: Some(viewport),
+                viewports: [(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        native_pixels_per_point: Some(native_ppp),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
                 ..Default::default()
             },
             |ctx| {
+                crate::test_ui::assert_logical_viewport(ctx, viewport.size(), native_ppp);
                 ctx.root_ui(|root| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
@@ -74,7 +89,6 @@ fn cropped_spread_draw_entry_keeps_layout_in_both_arrival_orders_and_all_fits() 
     for ppp in [1.0, 1.25, 1.5] {
         for crop_idx in [0, 1] {
             let ctx = egui::Context::default();
-            ctx.set_pixels_per_point(ppp);
             let mut app = crate::app::setup_app_for_test();
             app.items = (0..2)
                 .map(|idx| GridItem::Image(app.tmp.path().join(format!("spread-{idx}.png"))))
@@ -134,7 +148,7 @@ fn cropped_spread_draw_entry_keeps_layout_in_both_arrival_orders_and_all_fits() 
                 for order in [[0, 1], [1, 0]] {
                     app.fs_cache.clear();
                     app.fs_early_dims.clear();
-                    let before = draw_spread(&mut app, &ctx);
+                    let before = draw_spread(&mut app, &ctx, ppp);
                     let held = app
                         .capture_fs_display_unit_with_rendition_for_pair(
                             None,
@@ -145,15 +159,15 @@ fn cropped_spread_draw_entry_keeps_layout_in_both_arrival_orders_and_all_fits() 
                     let mut transitions = vec![before];
                     for idx in order {
                         app.fs_early_dims.insert(idx, [600, 800]);
-                        transitions.push(draw_spread(&mut app, &ctx));
+                        transitions.push(draw_spread(&mut app, &ctx, ppp));
                         install_original(&mut app, &ctx, idx);
-                        transitions.push(draw_spread(&mut app, &ctx));
+                        transitions.push(draw_spread(&mut app, &ctx, ppp));
                     }
                     let originals = *transitions.last().unwrap();
-                    transitions.push(draw_spread_using(&mut app, &ctx, Some(&held)));
+                    transitions.push(draw_spread_using(&mut app, &ctx, Some(&held), ppp));
                     app.fs_cache.clear();
                     app.fs_early_dims.clear();
-                    transitions.push(draw_spread(&mut app, &ctx));
+                    transitions.push(draw_spread(&mut app, &ctx, ppp));
                     for state in transitions {
                         let actual = state[crop_idx];
                         let expected = originals[crop_idx];

@@ -2432,6 +2432,9 @@ mod tests {
 
         let mut fonts_ready = false;
         let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+            })
             .with_size(egui::vec2(760.0, 420.0))
             .build_ui(move |root_ui| {
                 crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
@@ -2756,18 +2759,17 @@ mod small_screen_tests {
         use egui_kittest::kittest::NodeT;
         for scale in [1.0, 2.0] {
             let backups = restore_backup_snapshot_fixture();
-            let mut fonts_ready = false;
             let mut harness = crate::test_ui::builder()
-                .with_size(egui::vec2(1093.0, 614.0))
+                .with_size(egui::vec2(1093.0, 614.0) / scale)
+                .with_pixels_per_point(scale)
+                .with_context_setup(crate::ui_fonts::configure_fonts)
                 .build_ui(move |root_ui| {
                     let ctx = &root_ui.ctx().clone();
-                    if !fonts_ready {
-                        crate::ui_fonts::configure_fonts(ctx);
-                        fonts_ready = true;
-                        ctx.request_repaint();
-                        return;
-                    }
-                    crate::settings::apply_ui_scale_factor(ctx, scale);
+                    crate::test_ui::assert_logical_viewport(
+                        ctx,
+                        egui::vec2(1093.0, 614.0) / scale,
+                        scale,
+                    );
                     egui::Window::new("設定の復元")
                         .drag_area(egui::WindowDrag::Anywhere)
                         .fixed_size(egui::vec2(200.0, ctx.content_rect().height() - 80.0))

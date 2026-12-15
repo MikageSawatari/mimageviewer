@@ -666,7 +666,7 @@ mod tests {
         assert!(matches!(&app.thumbnails[idx], ThumbnailState::Loaded {
             tex, cover: LoadedCoverIdentity::Legacy { scope: Some(_) },
             origin: crate::thumb_loader::ThumbLoadOrigin::FinalCache, ..
-        } if tex.id() == texture && tex.size() == [12, 8]));
+        } if tex.id() == texture && tex.resolution() == [12, 8]));
         assert!(
             legacy_book_cover_needs_reload(
                 &app.items[idx],

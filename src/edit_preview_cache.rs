@@ -62,13 +62,13 @@ pub fn composite_cached_annotation_layers(
     base: &egui::ColorImage,
     layers: &[CachedAnnotationLayer],
 ) -> egui::ColorImage {
-    let [width, height] = base.size;
-    let mut pixels = base.pixels.clone();
+    let [width, height] = base.resolution();
+    let mut pixels = base.pixels().to_vec();
     if width == 0 || height == 0 {
         return egui::ColorImage::new([width, height], pixels);
     }
     for layer in layers {
-        let [layer_width, layer_height] = layer.image.size;
+        let [layer_width, layer_height] = layer.image.resolution();
         let copy_width = width.min(layer_width);
         let copy_height = height.min(layer_height);
         if copy_width == 0 || copy_height == 0 {
@@ -79,7 +79,7 @@ pub fn composite_cached_annotation_layers(
             .take(copy_height)
             .enumerate()
             .for_each(|(y, row)| {
-                let layer_row = &layer.image.pixels[y * layer_width..][..copy_width];
+                let layer_row = &layer.image.pixels()[y * layer_width..][..copy_width];
                 for (dst, src) in row[..copy_width].iter_mut().zip(layer_row) {
                     match layer.blend {
                         CachedAnnotationBlend::Normal => {
@@ -505,7 +505,7 @@ impl EditPreviewCacheDb {
             );
             None
         })?;
-        let cached_preview_size = adjustment_base.size;
+        let cached_preview_size = adjustment_base.resolution();
         let display_dims = fit_output_dims(cached_preview_size, display_px)?;
         let adjustment_base = resize_color_image_to_dims(adjustment_base, display_dims)?;
         let mut annotation_layers = Vec::with_capacity(records.len());
@@ -514,7 +514,8 @@ impl EditPreviewCacheDb {
                 .ok()
                 .filter(|bytes| !bytes.is_empty())
                 .and_then(|bytes| crate::catalog::decode_thumb_to_color_image(&bytes));
-            let Some(image) = layer.filter(|image| image.size == cached_preview_size) else {
+            let Some(image) = layer.filter(|image| image.resolution() == cached_preview_size)
+            else {
                 self.delete_if_row_matches(
                     item_key,
                     stored_mtime,
@@ -1255,7 +1256,7 @@ fn bake_cached_annotation_layers(
     base: &egui::ColorImage,
     annotations: EditPreviewAnnotations,
 ) -> Vec<CachedAnnotationLayer> {
-    let [width, height] = base.size;
+    let [width, height] = base.resolution();
     let source_long = annotations.source_dims[0]
         .max(annotations.source_dims[1])
         .max(1);
@@ -1326,8 +1327,11 @@ fn crop_preview_components(
     Vec<CachedAnnotationLayer>,
     EditPreviewGeometry,
 )> {
-    let [width, height] = prepared.size;
-    if layers.iter().any(|layer| layer.image.size != prepared.size) {
+    let [width, height] = prepared.resolution();
+    if layers
+        .iter()
+        .any(|layer| layer.image.resolution() != prepared.resolution())
+    {
         return None;
     }
     let (x, y, w, h) = crop
@@ -1374,12 +1378,12 @@ fn preview_output_dims(size: [usize; 2]) -> Option<(u32, u32)> {
 }
 
 fn color_image_to_premultiplied_rgba(pixels: &egui::ColorImage) -> Option<image::RgbaImage> {
-    let [width, height] = pixels.size;
-    if width == 0 || height == 0 || pixels.pixels.len() != width.saturating_mul(height) {
+    let [width, height] = pixels.resolution();
+    if width == 0 || height == 0 || pixels.pixels().len() != width.saturating_mul(height) {
         return None;
     }
-    let mut rgba = Vec::with_capacity(pixels.pixels.len().saturating_mul(4));
-    for pixel in &pixels.pixels {
+    let mut rgba = Vec::with_capacity(pixels.pixels().len().saturating_mul(4));
+    for pixel in pixels.pixels() {
         // Color32 は gamma-space premultiplied alpha。透明画素の黒 RGB を
         // 隣接色へ混ぜないよう、縮小中もその表現を保つ。
         rgba.extend_from_slice(&pixel.to_array());
@@ -1402,7 +1406,7 @@ fn resize_color_image_to_dims(
     pixels: egui::ColorImage,
     output_dims: (u32, u32),
 ) -> Option<egui::ColorImage> {
-    if pixels.size == [output_dims.0 as usize, output_dims.1 as usize] {
+    if pixels.resolution() == [output_dims.0 as usize, output_dims.1 as usize] {
         return Some(pixels);
     }
     let rgba = color_image_to_premultiplied_rgba(&pixels)?;
@@ -1443,18 +1447,18 @@ fn encode_preview_exact(
 
 #[cfg(test)]
 fn encode_preview(pixels: &egui::ColorImage) -> Option<Vec<u8>> {
-    encode_preview_exact(pixels, preview_output_dims(pixels.size)?, false)
+    encode_preview_exact(pixels, preview_output_dims(pixels.resolution())?, false)
 }
 
 fn encode_preview_components(
     base: &egui::ColorImage,
     layers: &[CachedAnnotationLayer],
 ) -> Option<(Vec<u8>, Vec<EncodedAnnotationLayer>)> {
-    let output_dims = preview_output_dims(base.size)?;
+    let output_dims = preview_output_dims(base.resolution())?;
     let base_webp = encode_preview_exact(base, output_dims, false)?;
     let mut encoded_layers = Vec::with_capacity(layers.len());
     for layer in layers {
-        if layer.image.size != base.size {
+        if layer.image.resolution() != base.resolution() {
             return None;
         }
         encoded_layers.push(EncodedAnnotationLayer {
@@ -2158,8 +2162,8 @@ mod tests {
     #[test]
     fn display_resize_filters_transparent_edges_as_premultiplied_alpha() {
         let resized = resize_color_image_to_dims(red_transparent_edge(), (1, 1)).unwrap();
-        assert_eq!(resized.size, [1, 1]);
-        assert_half_transparent_red(resized.pixels[0]);
+        assert_eq!(resized.resolution(), [1, 1]);
+        assert_half_transparent_red(resized.pixels()[0]);
     }
 
     #[test]
@@ -2278,8 +2282,8 @@ mod tests {
     fn lossless_preview_encode_unmultiplies_only_after_resize() {
         let webp = encode_preview_exact(&red_transparent_edge(), (1, 1), true).unwrap();
         let decoded = crate::catalog::decode_thumb_to_color_image(&webp).unwrap();
-        assert_eq!(decoded.size, [1, 1]);
-        assert_half_transparent_red(decoded.pixels[0]);
+        assert_eq!(decoded.resolution(), [1, 1]);
+        assert_half_transparent_red(decoded.pixels()[0]);
     }
 
     #[test]
@@ -2304,7 +2308,7 @@ mod tests {
 
         let hit = db.load("page-a", 10, 20, 2048).unwrap();
         assert_eq!(hit.source_dims, (8, 4));
-        assert_eq!(hit.image.size, [8, 4]);
+        assert_eq!(hit.image.resolution(), [8, 4]);
         assert!(db.load("page-a", 11, 20, 2048).is_none());
         assert_eq!(db.total_bytes(), 0);
     }
@@ -2462,13 +2466,13 @@ mod tests {
         .unwrap();
 
         let hit = db.load("page-layers", 10, 20, 2048).unwrap();
-        assert_eq!(hit.adjustment_base.size, [8, 4]);
+        assert_eq!(hit.adjustment_base.resolution(), [8, 4]);
         assert_eq!(hit.annotation_layers.len(), 1);
         assert_eq!(
             hit.annotation_layers[0].blend,
             CachedAnnotationBlend::Normal
         );
-        assert_ne!(hit.image.pixels[0], hit.adjustment_base.pixels[0]);
+        assert_ne!(hit.image.pixels()[0], hit.adjustment_base.pixels()[0]);
     }
 
     #[test]
@@ -2497,10 +2501,10 @@ mod tests {
 
         let hit = db.load("page-display", 10, 20, 24).unwrap();
         assert_eq!(hit.source_dims, (80, 40));
-        assert_eq!(hit.adjustment_base.size, [24, 12]);
-        assert_eq!(hit.annotation_layers[0].image.size, [24, 12]);
-        assert_eq!(hit.image.size, [24, 12]);
-        assert_ne!(hit.image.pixels[0], hit.adjustment_base.pixels[0]);
+        assert_eq!(hit.adjustment_base.resolution(), [24, 12]);
+        assert_eq!(hit.annotation_layers[0].image.resolution(), [24, 12]);
+        assert_eq!(hit.image.resolution(), [24, 12]);
+        assert_ne!(hit.image.pixels()[0], hit.adjustment_base.pixels()[0]);
     }
 
     #[test]
@@ -2537,8 +2541,8 @@ mod tests {
             CanonicalPageDimensions::new(12, 8),
         )
         .unwrap();
-        assert_eq!(prepared.size, [8, 6]);
-        assert_eq!(prepared.pixels.len(), 48);
+        assert_eq!(prepared.resolution(), [8, 6]);
+        assert_eq!(prepared.pixels().len(), 48);
         assert!(layers.is_empty());
         assert_eq!(geometry.raster_dims, (12, 8));
         assert_eq!(geometry.pixel_bounds, (2, 1, 8, 6));
@@ -2579,12 +2583,12 @@ mod tests {
         assert_eq!(geometry.pixel_bounds, (2, 1, 8, 6));
         assert_eq!(geometry.raster_dims, (12, 8));
         assert_eq!(geometry.coordinate_dims.as_tuple(), (1200, 800));
-        assert_eq!(base.size, [8, 6]);
-        assert_eq!(base.pixels[0], pixels.pixels[14]);
-        assert_eq!(*base.pixels.last().unwrap(), pixels.pixels[81]);
+        assert_eq!(base.resolution(), [8, 6]);
+        assert_eq!(base.pixels()[0], pixels.pixels()[14]);
+        assert_eq!(*base.pixels().last().unwrap(), pixels.pixels()[81]);
         for layer in &layers {
-            assert_eq!(layer.image.size, base.size);
-            assert_eq!(layer.image.pixels, base.pixels);
+            assert_eq!(layer.image.resolution(), base.resolution());
+            assert_eq!(layer.image.pixels(), base.pixels());
         }
 
         let (temp, db) = test_db();
@@ -2605,7 +2609,7 @@ mod tests {
         let db = EditPreviewCacheDb::open_at(&path).unwrap();
         let loaded = db.load("fractional", 10, 20, 4).unwrap();
         assert_eq!(loaded.source_dims, (8, 6), "listing aspect remains cropped");
-        assert_eq!(loaded.adjustment_base.size, [4, 3]);
+        assert_eq!(loaded.adjustment_base.resolution(), [4, 3]);
         assert_eq!(loaded.coverage, SourceCoverage::Known(geometry));
         assert_eq!(
             loaded.annotation_layers[0].blend,
@@ -2619,7 +2623,7 @@ mod tests {
             loaded
                 .annotation_layers
                 .iter()
-                .all(|layer| layer.image.size == [4, 3])
+                .all(|layer| layer.image.resolution() == [4, 3])
         );
         assert_eq!(
             loaded.coverage.source_uv_rect(),
@@ -2664,7 +2668,7 @@ mod tests {
             loaded.coverage.source_uv_rect(),
             SourceCoverage::FullSource.source_uv_rect()
         );
-        assert_eq!(loaded.image.size, [4, 3]);
+        assert_eq!(loaded.image.resolution(), [4, 3]);
         assert_eq!(loaded.layout_dims, None);
     }
 
@@ -2697,7 +2701,7 @@ mod tests {
         let loaded = db.load("pdf::page_0", 10, 20, 2).unwrap();
         assert_eq!(loaded.layout_dims, Some(pagebox));
         assert_eq!(loaded.source_dims, (4, 4));
-        assert_eq!(loaded.image.size, [2, 2]);
+        assert_eq!(loaded.image.resolution(), [2, 2]);
         assert_eq!(loaded.coverage, SourceCoverage::Known(geometry));
         assert_eq!(
             loaded.coverage.coordinate_dims().unwrap().as_tuple(),
@@ -2928,9 +2932,9 @@ mod tests {
         let adjusted_base = crate::adjustment::apply_adjustments_fast(&base, &params);
         let output = composite_cached_annotation_layers(&adjusted_base, &[layer]);
 
-        assert_ne!(adjusted_base.pixels[0], base.pixels[0]);
+        assert_ne!(adjusted_base.pixels()[0], base.pixels()[0]);
         assert_eq!(
-            output.pixels[0],
+            output.pixels()[0],
             egui::Color32::from_rgb(240, 120, 160),
             "注釈は gamma の後段なので色を変えない"
         );

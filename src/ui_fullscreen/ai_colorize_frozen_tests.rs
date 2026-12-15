@@ -35,12 +35,12 @@ fn install_final(
     app.bind_display_texture_identity(&texture, app.item_id(0));
     let key = app.final_composite_key_for_pixels(
         app.current_edit_result_key(0),
-        pixels.size,
+        pixels.resolution(),
         app.effective_params(0),
     );
     let mut entry = crate::app::FinalCompositeEntry::raster(
         None,
-        pixels.size,
+        pixels.resolution(),
         pixels,
         texture,
         egui::TextureOptions::LINEAR,

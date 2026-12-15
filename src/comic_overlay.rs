@@ -107,8 +107,8 @@ pub(crate) fn load_comic_fonts_for(objects: &[AnnotationObject]) -> Option<FontS
 /// 重なり矩形にクリップして安全に動く(防御的)。
 pub fn composite_overlay_over(base: &ColorImage, overlay: &RgbaOverlay) -> ColorImage {
     use rayon::prelude::*;
-    let [w, h] = base.size;
-    let mut pixels = base.pixels.clone();
+    let [w, h] = base.resolution();
+    let mut pixels = base.pixels().to_vec();
     let cw = w.min(overlay.w);
     let ch = h.min(overlay.h);
     // 防御: 空画像 / 重なり無しは合成不要。`par_chunks_mut(0)` は panic するので w==0 を弾く
@@ -165,8 +165,8 @@ pub fn composite_annotation_layers(base: &ColorImage, layers: &[AnnotationLayer]
         return composite_overlay_over(base, overlay);
     }
 
-    let [w, h] = base.size;
-    let mut pixels = base.pixels.clone();
+    let [w, h] = base.resolution();
+    let mut pixels = base.pixels().to_vec();
     if w == 0 || h == 0 {
         return ColorImage::new([w, h], pixels);
     }
@@ -296,8 +296,8 @@ mod tests {
         }
         // 逐次参照 (旧実装と同じロジック)。
         let seq = |base: &ColorImage, overlay: &RgbaOverlay| -> ColorImage {
-            let [w, h] = base.size;
-            let mut pixels = base.pixels.clone();
+            let [w, h] = base.resolution();
+            let mut pixels = base.pixels().to_vec();
             let cw = w.min(overlay.w);
             let ch = h.min(overlay.h);
             for y in 0..ch {
@@ -344,8 +344,8 @@ mod tests {
         let par_ms = t1.elapsed().as_secs_f64() * 1000.0 / N as f64;
         // 結果が一致することも確認 (並列化で画素が変わらない)。
         assert_eq!(
-            seq(&base, &ov).pixels,
-            composite_overlay_over(&base, &ov).pixels,
+            seq(&base, &ov).pixels(),
+            composite_overlay_over(&base, &ov).pixels(),
             "parallel result must match sequential"
         );
         eprintln!(
@@ -362,9 +362,9 @@ mod tests {
         ov.pixels[0..4].copy_from_slice(&[255, 0, 0, 255]); // px0 opaque red
         // px1 は new() で 0,0,0,0 のまま (透明)
         let out = composite_overlay_over(&base, &ov);
-        assert_eq!(out.pixels[0].to_srgba_unmultiplied(), [255, 0, 0, 255]);
+        assert_eq!(out.pixels()[0].to_srgba_unmultiplied(), [255, 0, 0, 255]);
         assert_eq!(
-            out.pixels[1].to_srgba_unmultiplied(),
+            out.pixels()[1].to_srgba_unmultiplied(),
             [0, 0, 0, 255],
             "透明部は下地のまま"
         );
@@ -377,7 +377,7 @@ mod tests {
         let mut ov = RgbaOverlay::new(1, 1);
         ov.pixels[0..4].copy_from_slice(&[255, 255, 255, 128]);
         let out = composite_overlay_over(&base, &ov);
-        let [r, g, b, a] = out.pixels[0].to_srgba_unmultiplied();
+        let [r, g, b, a] = out.pixels()[0].to_srgba_unmultiplied();
         assert_eq!(a, 255, "不透明下地への合成は不透明のまま");
         for c in [r, g, b] {
             assert!((c as i32 - 128).abs() <= 2, "~50% グレー: {c}");
@@ -391,7 +391,7 @@ mod tests {
         let mut ov = RgbaOverlay::new(1, 1);
         ov.pixels[0..4].copy_from_slice(&[10, 20, 30, 100]);
         let out = composite_overlay_over(&base, &ov);
-        let [r, g, b, a] = out.pixels[0].to_srgba_unmultiplied();
+        let [r, g, b, a] = out.pixels()[0].to_srgba_unmultiplied();
         // 低 alpha では egui Color32 の乗算済み内部表現への往復で ±1 LSB の丸め誤差が
         // 出る (30→31 等)。合成自体は正しいので許容差で判定する。
         for (got, want) in [(r, 10), (g, 20), (b, 30)] {
@@ -406,8 +406,8 @@ mod tests {
         let base = ColorImage::new([2, 2], vec![Color32::BLACK; 4]);
         let ov = RgbaOverlay::new(1, 1); // all transparent
         let out = composite_overlay_over(&base, &ov);
-        assert_eq!(out.size, [2, 2]);
-        assert_eq!(out.pixels.len(), 4);
+        assert_eq!(out.resolution(), [2, 2]);
+        assert_eq!(out.pixels().len(), 4);
     }
 
     #[test]
@@ -421,7 +421,7 @@ mod tests {
         overlay.pixels[4..8].copy_from_slice(&[10, 220, 40, 255]);
         let legacy = composite_overlay_over(&base, &overlay);
         let layered = composite_annotation_layers(&base, &[AnnotationLayer::Normal(overlay)]);
-        assert_eq!(layered.pixels, legacy.pixels);
+        assert_eq!(layered.pixels(), legacy.pixels());
     }
 
     #[test]
@@ -432,8 +432,8 @@ mod tests {
             pixel.copy_from_slice(&[255, 235, 59, 255]);
         }
         let out = composite_annotation_layers(&base, &[AnnotationLayer::Multiply(factors)]);
-        assert_eq!(out.pixels[0].to_srgba_unmultiplied(), [255, 235, 59, 255]);
-        assert_eq!(out.pixels[1].to_srgba_unmultiplied(), [0, 0, 0, 255]);
+        assert_eq!(out.pixels()[0].to_srgba_unmultiplied(), [255, 235, 59, 255]);
+        assert_eq!(out.pixels()[1].to_srgba_unmultiplied(), [0, 0, 0, 255]);
     }
 
     #[test]
@@ -455,12 +455,12 @@ mod tests {
             ],
         );
         assert_eq!(
-            marker_above.pixels[0].to_srgba_unmultiplied(),
+            marker_above.pixels()[0].to_srgba_unmultiplied(),
             [255, 235, 120, 255],
             "marker above multiplies the opaque bubble fill"
         );
         assert_eq!(
-            marker_above.pixels[1].to_srgba_unmultiplied(),
+            marker_above.pixels()[1].to_srgba_unmultiplied(),
             [0, 0, 0, 255],
             "black bubble text stays black under multiply"
         );
@@ -473,13 +473,13 @@ mod tests {
             ],
         );
         assert_eq!(
-            marker_below.pixels[0].to_srgba_unmultiplied(),
+            marker_below.pixels()[0].to_srgba_unmultiplied(),
             [255, 255, 255, 255]
         );
         assert_eq!(
-            marker_below.pixels[1].to_srgba_unmultiplied(),
+            marker_below.pixels()[1].to_srgba_unmultiplied(),
             [0, 0, 0, 255]
         );
-        assert_ne!(marker_above.pixels, marker_below.pixels);
+        assert_ne!(marker_above.pixels(), marker_below.pixels());
     }
 }

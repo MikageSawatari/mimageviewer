@@ -65,6 +65,8 @@ fn setup_fonts(ctx: &egui::Context) {
 
 fn main() -> eframe::Result {
     let native_options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         system_font_fallback: false,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([720.0, 520.0])

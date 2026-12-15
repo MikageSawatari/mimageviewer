@@ -73,13 +73,17 @@ japanese (Yu Gothic → Meiryo → MS Gothic)
 - 既存のシンボル／絵文字／数学英字の routing より後ろなので、それらの routing は不変。
 - フォントが見つからない環境では `install_fallback_font` が静かにスキップする
   （`std::fs::read` 失敗時 `false`）ので、CJK フォント未導入環境でも安全。
-- **y_offset は egui の配置式込みで導出**する。CJK は全角グリフで、egui は fallback
+- **導入時 (epaint 0.37) の y_offset は当時の配置式込みで導出**した。CJK は全角グリフで、egui は fallback
   glyph を「fallback font の ascent + primary row height との差分中央寄せ」で置いた後に
   `FontTweak` を足す。単純な glyph 中心合わせだけでは YaHei/JhengHei/Malgun と
   Yu Gothic の ascent / row-height 差が残るため、`AlignRowVisualCenter` で実 glyph bounds
   と row metrics の両方から補正値を計算する。
   混在テキスト（日本語+簡体字+ハングル）を実描画して残差を測り、cjk_sc=0.090 /
   cjk_tc=0.035 / korean=0.150 に調整した（factor はフォントサイズ相対なので DPI 非依存）。
+- **0.38 移行時の変更**: 代替 glyph も primary の ascent を基準線に使う配置へ変わったため、
+  上記の ascent / row-height 差の補正は廃止した。現在は字面中心
+  `A_p - scale*c_f + scale*factor` を primary の字面中心 `A_p - c_p` に揃える
+  `factor = c_f - c_p/scale` を使う。カスタム UI フォント時も選択 face を primary とする。
 - コスト: 3 つの大型 TTC/TTF（計 ~55MB）を起動時にロード。メモリと起動パースが
   わずかに増えるが、あらゆる言語の CJK サイドカーを表示できる堅牢性を優先（ユーザー合意）。
 

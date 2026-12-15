@@ -1167,7 +1167,7 @@ pub fn render_settle_overlay(
         let adjusted = crate::adjustment::apply_adjustments_fast(&ci, params);
         // ColorImage → Vec<u8> (Color32 は repr(C) RGBA8 連続だが、安全に flatten する)
         out = adjusted
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|c| {
                 let [r, g, b, a] = c.to_array();

@@ -6069,7 +6069,7 @@ pub(crate) struct CompareSourceGeometry {
 impl CompareSourceGeometry {
     pub(crate) fn from_job(job: &crate::capture::CapturePixelJob) -> Self {
         Self {
-            processed_source_size: job.source.size,
+            processed_source_size: job.source.resolution(),
             crop: job.crop,
             rotation: job.rotation,
         }
@@ -6559,7 +6559,7 @@ fn run_local_adjust_render(
     if cancel.load(Ordering::Relaxed) {
         return LocalAdjustRenderResult::Cancelled;
     }
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let rgba = crate::capture::color_image_to_rgba(&source);
     let src = local_adjust_core::RgbaImageRef {
         width,
@@ -6743,7 +6743,7 @@ fn run_conceal_materialize(
     preset: Option<crate::conceal::ConcealPreset>,
     cancel: Arc<AtomicBool>,
 ) -> EditMaterializeResult {
-    let [w, h] = source.size;
+    let [w, h] = source.resolution();
     let perf_key = match &mask_source {
         ConcealMaterializeMask::Database { page_key, .. } => Some(page_key.clone()),
         ConcealMaterializeMask::Memory { .. } => None,
@@ -6993,7 +6993,8 @@ impl ComparePreparedPixels {
     pub(crate) fn allocated_bytes(&self) -> u64 {
         let rgba_bytes = |rgba: &Arc<Vec<u8>>| rgba.capacity() as u64;
         let color_bytes = |pixels: &Arc<egui::ColorImage>| {
-            (pixels.pixels.capacity() * std::mem::size_of::<egui::Color32>()) as u64
+            // ColorImage exposes pixel length, not Vec capacity; count initialized pixels.
+            (pixels.pixels().len() * std::mem::size_of::<egui::Color32>()) as u64
         };
         match self {
             Self::ShaderPair {
@@ -7022,7 +7023,7 @@ impl ComparePreparedPixels {
         };
         let rgba_valid = |rgba: &Arc<Vec<u8>>| rgba.len() == expected_rgba;
         let color_valid = |pixels: &Arc<egui::ColorImage>| {
-            pixels.size == size && pixels.pixels.len() == expected_pixels
+            pixels.resolution() == size && pixels.pixels().len() == expected_pixels
         };
         match self {
             Self::ShaderPair {
@@ -11298,7 +11299,7 @@ fn composite_comic_objects_for_export(
     fonts: &comic_core::FontSet,
     stamps: &comic_core::StampImages,
 ) -> egui::ColorImage {
-    let [w, h] = base.size;
+    let [w, h] = base.resolution();
     let layers = comic_core::bake_annotation_layers(objects, w, h, fonts, stamps);
     crate::comic_overlay::composite_annotation_layers(base, &layers)
 }
@@ -11449,8 +11450,8 @@ impl std::ops::Deref for EraseBaseSource {
 impl EraseBaseSource {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>) -> Self {
         let display_basis = normal_raster_material_basis(
-            material_sampler_size(pixels.size),
-            pixels.size,
+            material_sampler_size(pixels.resolution()),
+            pixels.resolution(),
             None,
             false,
         );
@@ -13005,13 +13006,13 @@ impl FinalCompositeEntry {
         complete: bool,
     ) -> Self {
         let display_basis =
-            normal_raster_material_basis(texture.size(), source_size, canonical_dims, true);
+            normal_raster_material_basis(texture.resolution(), source_size, canonical_dims, true);
         Self {
             canonical_dims,
             colorize_applicability: None,
             colorize_stats: None,
             source_size,
-            has_transparency: pixels.pixels.iter().any(|pixel| pixel.a() != 255),
+            has_transparency: pixels.pixels().iter().any(|pixel| pixel.a() != 255),
             ai_colorize_fade: None,
             pixels,
             texture,
@@ -13032,9 +13033,9 @@ impl EditResultEntry {
     ) -> Self {
         let sampler = texture
             .as_ref()
-            .map(|texture| texture.size())
-            .unwrap_or_else(|| material_sampler_size(pixels.size));
-        let display_basis = normal_raster_material_basis(sampler, pixels.size, None, false);
+            .map(|texture| texture.resolution())
+            .unwrap_or_else(|| material_sampler_size(pixels.resolution()));
+        let display_basis = normal_raster_material_basis(sampler, pixels.resolution(), None, false);
         Self {
             pixels,
             texture,
@@ -13046,7 +13047,8 @@ impl EditResultEntry {
 #[cfg(test)]
 impl LocalAdjustCacheEntry {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>, texture: egui::TextureHandle) -> Self {
-        let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
+        let display_basis =
+            normal_raster_material_basis(texture.resolution(), pixels.resolution(), None, false);
         Self {
             texture_options: DISPLAY_IMAGE_TEXTURE_OPTIONS,
             pixels,
@@ -13063,7 +13065,8 @@ impl ConcealCacheEntry {
         texture: egui::TextureHandle,
         generation: u64,
     ) -> Self {
-        let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
+        let display_basis =
+            normal_raster_material_basis(texture.resolution(), pixels.resolution(), None, false);
         Self {
             texture_options: DISPLAY_IMAGE_TEXTURE_OPTIONS,
             pixels,
@@ -13077,7 +13080,8 @@ impl ConcealCacheEntry {
 #[cfg(test)]
 impl EraseResultCacheEntry {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>, texture: egui::TextureHandle) -> Self {
-        let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
+        let display_basis =
+            normal_raster_material_basis(texture.resolution(), pixels.resolution(), None, false);
         Self {
             texture_options: DISPLAY_IMAGE_TEXTURE_OPTIONS,
             pixels,
@@ -13090,7 +13094,8 @@ impl EraseResultCacheEntry {
 #[cfg(test)]
 impl ErasePreviewCacheEntry {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>, texture: egui::TextureHandle) -> Self {
-        let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
+        let display_basis =
+            normal_raster_material_basis(texture.resolution(), pixels.resolution(), None, false);
         Self {
             pixels,
             texture,
@@ -24189,10 +24194,10 @@ impl App {
             crate::material_display_basis::MaterialLegacyBasis::SourceLayout { basis } => {
                 basis.reference_size
             }
-            _ => egui::vec2(tex.size()[0] as f32, tex.size()[1] as f32),
+            _ => egui::vec2(tex.resolution()[0] as f32, tex.resolution()[1] as f32),
         };
         let basis = Self::accept_pdf_display_basis(
-            tex.size(),
+            tex.resolution(),
             reference_size,
             Some(metadata.layout_dims),
             Some(metadata.content_type),
@@ -24239,7 +24244,7 @@ impl App {
         let layout_dims = *layout_dims;
         let basis = self.accept_thumbnail_display_basis(
             idx,
-            tex.size(),
+            tex.resolution(),
             *source_coverage,
             *source_dims,
             layout_dims,
@@ -24554,7 +24559,7 @@ impl App {
                 ..
             } = state
             {
-                let size = tex.size();
+                let size = tex.resolution();
                 let view = crate::cover_auto_material::auto_crop_view(
                     source_dims.unwrap_or((size[0] as u32, size[1] as u32)),
                     if *from_edit_preview {
@@ -58020,7 +58025,7 @@ impl App {
                 );
                 self.pinned_compare_slot = Some(PinnedCompareSlot {
                     original_source,
-                    source_size: pixels.size,
+                    source_size: pixels.resolution(),
                     pixels: Arc::new(pixels),
                     indicator_pixels: Arc::new(indicator_pixels),
                     indicator_texture: None,
@@ -59700,7 +59705,7 @@ impl App {
             .enumerate()
             .filter_map(|(idx, row)| row.marker_thumbnail.as_ref().map(|image| (idx, image)))
         {
-            let [width, height] = image.size;
+            let [width, height] = image.resolution();
             let Some(id) = self.requested.begin(
                 idx,
                 self.items_generation,
@@ -62640,7 +62645,7 @@ impl App {
             let treat_as_in_range = self.keep_set.contains(&i)
                 || (is_video && consumption.keeps_out_of_range_video_texture());
             if treat_as_in_range {
-                let [w, h] = color_image.size;
+                let [w, h] = color_image.resolution();
                 let rendered_at_px = w.max(h) as u32;
                 let prev_state_was_loaded =
                     matches!(self.thumbnails[i], ThumbnailState::Loaded { .. });
@@ -62690,7 +62695,7 @@ impl App {
                 }
                 let display_basis = self.accept_thumbnail_display_basis(
                     i,
-                    handle.size(),
+                    handle.resolution(),
                     source_coverage,
                     source_dims,
                     layout_dims,
@@ -64549,7 +64554,7 @@ impl App {
                         auto_material,
                         crate::cover_auto_material::AutoMaterial::Automatic(_)
                     ) {
-                        let [w, h] = tex.size();
+                        let [w, h] = tex.resolution();
                         let (w, h) = crate::cover_auto_material::auto_crop_view(
                             (w as u32, h as u32),
                             None,
@@ -89476,7 +89481,7 @@ impl App {
                         animation,
                     }
                     .into_gpu_raster();
-                    let (w, h) = (raster.pixels.size[0], raster.pixels.size[1]);
+                    let (w, h) = (raster.pixels.resolution()[0], raster.pixels.resolution()[1]);
                     let ci = raster.pixels;
                     let source_dims = raster.source_dims;
                     let elapsed = t.elapsed().as_secs_f64() * 1000.0;
@@ -89577,7 +89582,7 @@ impl App {
             Some(crate::pdf_loader::PdfPageContentType::Raster { w, h }) => (w as f32, h as f32),
             _ => match self.fs_cache.get(&idx) {
                 Some(FsCacheEntry::Static { pixels, .. }) => {
-                    (pixels.size[0] as f32, pixels.size[1] as f32)
+                    (pixels.resolution()[0] as f32, pixels.resolution()[1] as f32)
                 }
                 _ => return None,
             },
@@ -89764,10 +89769,10 @@ impl App {
             };
         if continuous
             && let Some(FsCacheEntry::Static { pixels, .. }) = self.fs_cache.get(&idx)
-            && (pixels.size[0].max(pixels.size[1]) as f32 >= target as f32 * 0.9
+            && (pixels.resolution()[0].max(pixels.resolution()[1]) as f32 >= target as f32 * 0.9
                 || self.pdf_raster_matches_target(
                     idx,
-                    pixels.size[0].max(pixels.size[1]) as u32,
+                    pixels.resolution()[0].max(pixels.resolution()[1]) as u32,
                     target,
                 ))
         {
@@ -89858,7 +89863,9 @@ impl App {
             _ => return,
         };
         let cached_long = match self.fs_cache.get(&idx) {
-            Some(FsCacheEntry::Static { pixels, .. }) => pixels.size[0].max(pixels.size[1]) as u32,
+            Some(FsCacheEntry::Static { pixels, .. }) => {
+                pixels.resolution()[0].max(pixels.resolution()[1]) as u32
+            }
             _ => return,
         };
         let Some(target_px) =
@@ -89985,7 +89992,7 @@ impl App {
 
         // 既に同じ解像度のキャッシュがあれば不要
         if let Some(FsCacheEntry::Static { pixels, .. }) = self.fs_cache.get(&idx) {
-            let cached_long = pixels.size[0].max(pixels.size[1]) as u32;
+            let cached_long = pixels.resolution()[0].max(pixels.resolution()[1]) as u32;
             if self.pdf_raster_matches_target(idx, cached_long, target_px) {
                 return;
             }
@@ -91521,7 +91528,9 @@ impl App {
     /// fs_cache の Static 元画像が透過 (alpha<255) を含むか。
     pub(crate) fn fs_static_has_alpha(&self, idx: usize) -> bool {
         match self.fs_cache.get(&idx) {
-            Some(FsCacheEntry::Static { pixels, .. }) => pixels.pixels.iter().any(|p| p.a() < 255),
+            Some(FsCacheEntry::Static { pixels, .. }) => {
+                pixels.pixels().iter().any(|p| p.a() < 255)
+            }
             _ => false,
         }
     }
@@ -91545,7 +91554,7 @@ impl App {
         idx: usize,
         pixels: Arc<egui::ColorImage>,
     ) -> Arc<egui::ColorImage> {
-        if self.fs_static_has_alpha(idx) || pixels.pixels.iter().any(|p| p.a() < 255) {
+        if self.fs_static_has_alpha(idx) || pixels.pixels().iter().any(|p| p.a() < 255) {
             match Self::black_flatten_if_transparent(&pixels) {
                 Some(flat) => Arc::new(flat),
                 None => pixels,
@@ -91958,7 +91967,7 @@ impl App {
             self.ai_upscale_pending.remove(&key);
             let pixels = std::sync::Arc::new(result.image);
             let upload = clamp_for_gpu(&pixels);
-            let [w, h] = pixels.size;
+            let [w, h] = pixels.resolution();
             let upload_t0 = std::time::Instant::now();
             self.speculative_gpu_frame.note_ordinary_upload();
             let handle = ctx.load_texture(
@@ -92057,7 +92066,10 @@ impl App {
             _ => return,
         };
 
-        let (w, h) = (source_image.size[0] as u32, source_image.size[1] as u32);
+        let (w, h) = (
+            source_image.resolution()[0] as u32,
+            source_image.resolution()[1] as u32,
+        );
         let upscale_in_range =
             crate::ai::upscale::should_process_rect(w, h, self.settings.ai_upscale_limit());
         let denoise_in_range =
@@ -92526,7 +92538,7 @@ impl App {
         if self.upscale_selection_pending(idx, params) {
             return FinalAiJobState::Waiting;
         }
-        let Some(key) = self.final_ai_key_for_pixels(edit_key, pixels.size, params) else {
+        let Some(key) = self.final_ai_key_for_pixels(edit_key, pixels.resolution(), params) else {
             return if !self.upscale_candidate(params)
                 && self.effective_denoise_request(params).is_none()
             {
@@ -92536,7 +92548,7 @@ impl App {
             };
         };
         if self.final_ai_cache.contains_key(&key)
-            || self.has_retained_final_ai(idx, key, pixels.size)
+            || self.has_retained_final_ai(idx, key, pixels.resolution())
         {
             FinalAiJobState::Ready
         } else if self.final_ai_failed.contains(&key) {
@@ -92583,7 +92595,7 @@ impl App {
                         return D::NotApplied(R::Unselected(reason));
                     }
                 }
-                let [width, height] = entry.texture.size();
+                let [width, height] = entry.texture.resolution();
                 return D::Applied {
                     width: width as u32,
                     height: height as u32,
@@ -92896,7 +92908,7 @@ impl App {
                 continue;
             };
             let final_key =
-                self.final_composite_key_for_pixels(edit_key, edit_pixels.size, &params);
+                self.final_composite_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
             if self
                 .final_composite_cache
                 .get(&final_key)
@@ -92906,7 +92918,7 @@ impl App {
                 continue;
             }
 
-            let ai_key = self.final_ai_key_for_pixels(edit_key, edit_pixels.size, &params);
+            let ai_key = self.final_ai_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
             let ai_disabled = ai_key.is_none();
             let (source, used_upscale, adjust_before_effect, ai_applied) = match ai_key {
                 Some(key) => {
@@ -92959,7 +92971,7 @@ impl App {
                 ctx,
                 final_key,
                 source,
-                edit_pixels.size,
+                edit_pixels.resolution(),
                 plan,
                 true,
                 true,
@@ -93082,12 +93094,14 @@ impl App {
             let Some((edit_key, edit_pixels)) = self.ensure_edit_result_pixels_cpu(ctx, idx) else {
                 continue;
             };
-            let Some(key) = self.final_ai_key_for_pixels(edit_key, edit_pixels.size, &params)
+            let Some(key) =
+                self.final_ai_key_for_pixels(edit_key, edit_pixels.resolution(), &params)
             else {
                 continue;
             };
             if !self.final_ai_cache.contains_key(&key)
-                && let Some(entry) = self.lookup_retained_final_ai(idx, key, edit_pixels.size)
+                && let Some(entry) =
+                    self.lookup_retained_final_ai(idx, key, edit_pixels.resolution())
             {
                 self.final_ai_cache.insert(key, entry);
                 continue;
@@ -93119,10 +93133,10 @@ impl App {
     ) -> Option<[usize; 2]> {
         let edit_key = self.current_edit_result_key(idx);
         if let Some(entry) = self.edit_result_cache.get(&edit_key) {
-            return Some(entry.pixels.size);
+            return Some(entry.pixels.resolution());
         }
         if let Some(pixels) = self.current_raw_source_pixels(idx) {
-            return Some(pixels.size);
+            return Some(pixels.resolution());
         }
         if let Some(size) = self
             .final_ai_cache
@@ -93384,14 +93398,14 @@ impl App {
         let pixels = Arc::clone(&entry.pixels);
         let coordinate_dims = self.canonical_source_dimensions(idx).unwrap_or_else(|| {
             crate::page_dims::CanonicalPageDimensions::new(
-                pixels.size[0].max(1) as u32,
-                pixels.size[1].max(1) as u32,
+                pixels.resolution()[0].max(1) as u32,
+                pixels.resolution()[1].max(1) as u32,
             )
         });
         let layout_dims = matches!(self.items.get(idx), Some(GridItem::PdfPage { .. }))
             .then(|| self.page_dims_cache.get_layout(self.items_generation, idx))
             .flatten();
-        let crop = self.export_crop_rect_for_pixels(idx, pixels.size);
+        let crop = self.export_crop_rect_for_pixels(idx, pixels.resolution());
         let annotations = if let Some(objects) = annotation_objects {
             // fullscreen の comic 表示時に解決済みの FontSet を Arc clone する。close / page
             // navigation 境界で新しいフォント列挙やファイル読み込みを同期実行しない。
@@ -93407,7 +93421,7 @@ impl App {
             };
             let (source_w, source_h) = self
                 .source_dims_for_idx(idx)
-                .unwrap_or((pixels.size[0] as f32, pixels.size[1] as f32));
+                .unwrap_or((pixels.resolution()[0] as f32, pixels.resolution()[1] as f32));
             Some(crate::edit_preview_cache::EditPreviewAnnotations {
                 objects,
                 fonts,
@@ -94404,7 +94418,7 @@ impl App {
         let Some(source) = self.current_local_adjust_source_pixels(idx) else {
             return false;
         };
-        let [width, height] = source.size;
+        let [width, height] = source.resolution();
         let width = width.max(1);
         let height = height.max(1);
         let needs_resize = self
@@ -94581,7 +94595,7 @@ impl App {
                     resource.source_coverage(),
                     crate::source_coverage::SourceCoverage::FullSource
                 )
-                .then(|| resource.source_texture().size())
+                .then(|| resource.source_texture().resolution())
             })
     }
 
@@ -94968,9 +94982,10 @@ impl App {
             return !self.local_adjust_pages.contains(&idx);
         };
         if let Some(source) = self.current_local_adjust_source_pixels(idx)
-            && layers
-                .iter()
-                .any(|layer| !layer.masks_match_dims(source.size[0].max(1), source.size[1].max(1)))
+            && layers.iter().any(|layer| {
+                !layer
+                    .masks_match_dims(source.resolution()[0].max(1), source.resolution()[1].max(1))
+            })
         {
             return false;
         }
@@ -95220,7 +95235,7 @@ impl App {
             }
             return;
         };
-        let [width, height] = source.size;
+        let [width, height] = source.resolution();
         let masks_need_resize = self
             .local_adjust_page_layers
             .get(&idx)
@@ -95532,8 +95547,8 @@ impl App {
                             texture_options: Self::resident_texture_options(ctx, &texture),
                             display_basis: self.accept_current_producer_display_basis(
                                 key.idx,
-                                texture.size(),
-                                pixels.size,
+                                texture.resolution(),
+                                pixels.resolution(),
                                 false,
                             ),
                             pixels,
@@ -95632,8 +95647,8 @@ impl App {
                             texture_options: Self::resident_texture_options(ctx, &texture),
                             display_basis: self.accept_current_producer_display_basis(
                                 idx,
-                                texture.size(),
-                                pixels.size,
+                                texture.resolution(),
+                                pixels.resolution(),
                                 false,
                             ),
                             pixels,
@@ -95671,8 +95686,8 @@ impl App {
                         EditResultEntry {
                             display_basis: self.accept_current_producer_display_basis(
                                 idx,
-                                material_sampler_size(source.size),
-                                source.size,
+                                material_sampler_size(source.resolution()),
+                                source.resolution(),
                                 false,
                             ),
                             pixels: source,
@@ -95784,8 +95799,8 @@ impl App {
                         texture_options: Self::resident_texture_options(ctx, &texture),
                         display_basis: self.accept_current_producer_display_basis(
                             key.idx,
-                            texture.size(),
-                            pixels.size,
+                            texture.resolution(),
+                            pixels.resolution(),
                             false,
                         ),
                         pixels,
@@ -95866,8 +95881,8 @@ impl App {
                         texture_options: Self::resident_texture_options(ctx, &texture),
                         display_basis: self.accept_current_producer_display_basis(
                             key.idx,
-                            texture.size(),
-                            pixels.size,
+                            texture.resolution(),
+                            pixels.resolution(),
                             false,
                         ),
                         pixels,
@@ -96285,7 +96300,8 @@ impl App {
             pixels.as_ref().clone(),
             self.display_texture_options(idx),
         );
-        let basis = Self::accept_comic_material_display_basis(source.display_basis, texture.size());
+        let basis =
+            Self::accept_comic_material_display_basis(source.display_basis, texture.resolution());
         let material = self.fs_resource_for_accepted_texture(
             idx,
             texture,
@@ -96312,9 +96328,9 @@ impl App {
                 .map(|[w, h]| crate::page_dims::CanonicalPageDimensions::new(w as u32, h as u32));
             self.accept_raster_display_basis(
                 idx,
-                material_sampler_size(pixels.size),
+                material_sampler_size(pixels.resolution()),
                 canonical,
-                pixels.size,
+                pixels.resolution(),
                 None,
                 false,
             )
@@ -96328,9 +96344,9 @@ impl App {
                 .map(|[w, h]| crate::page_dims::CanonicalPageDimensions::new(w as u32, h as u32));
             self.accept_raster_display_basis(
                 idx,
-                material_sampler_size(pixels.size),
+                material_sampler_size(pixels.resolution()),
                 canonical,
-                pixels.size,
+                pixels.resolution(),
                 *pdf_metadata,
                 false,
             )
@@ -96493,7 +96509,7 @@ impl App {
             }
             return;
         };
-        let [w, h] = source.size;
+        let [w, h] = source.resolution();
         if w == 0 || h == 0 {
             return;
         }
@@ -96671,8 +96687,8 @@ impl App {
         let edit_key = self.current_edit_result_key(idx);
         if let Some(entry) = self.edit_result_cache.get(&edit_key) {
             return Some(egui::vec2(
-                entry.pixels.size[0] as f32,
-                entry.pixels.size[1] as f32,
+                entry.pixels.resolution()[0] as f32,
+                entry.pixels.resolution()[1] as f32,
             ));
         }
         let params = self.effective_params(idx);
@@ -96772,7 +96788,8 @@ impl App {
         let tex = candidate.source_texture();
         // Release the manager read lock before retaining the allocation.
         let matches = ctx.tex_manager().read().meta(tex.id()).is_some_and(|meta| {
-            meta.size == edit_pixels.size && meta.options == DISPLAY_IMAGE_TEXTURE_OPTIONS
+            meta.resolution == edit_pixels.resolution()
+                && meta.options == DISPLAY_IMAGE_TEXTURE_OPTIONS
         });
         if matches && self.display_texture_matches_page(tex, key.idx) {
             Some(candidate)
@@ -96848,8 +96865,8 @@ impl App {
             .unwrap_or_else(|| {
                 self.accept_current_producer_display_basis(
                     idx,
-                    material_sampler_size(pixels.size),
-                    pixels.size,
+                    material_sampler_size(pixels.resolution()),
+                    pixels.resolution(),
                     false,
                 )
             });
@@ -96911,8 +96928,8 @@ impl App {
                     .unwrap_or_else(|| {
                         self.accept_current_producer_display_basis(
                             idx,
-                            material_sampler_size(pixels.size),
-                            pixels.size,
+                            material_sampler_size(pixels.resolution()),
+                            pixels.resolution(),
                             false,
                         )
                     }),
@@ -97175,12 +97192,16 @@ impl App {
             crate::logger::log(format!(
                 "[PDF] Retained page keep final-ai idx={idx} item={} raster={}x{} \
                  source={}x{} reason=raster_store_after_matching_final_ai",
-                key.item_key, pixels.size[0], pixels.size[1], source_dims[0], source_dims[1],
+                key.item_key,
+                pixels.resolution()[0],
+                pixels.resolution()[1],
+                source_dims[0],
+                source_dims[1],
             ));
             return true;
         }
         let bytes = Self::retained_pdf_page_image_bytes(&pixels);
-        let render_long_edge = pixels.size[0].max(pixels.size[1]) as u32;
+        let render_long_edge = pixels.resolution()[0].max(pixels.resolution()[1]) as u32;
         if render_long_edge == 0 {
             return false;
         }
@@ -97188,14 +97209,18 @@ impl App {
             crate::logger::log(format!(
                 "[PDF] Retained page skip idx={idx} item={} kind=raster raster={}x{} \
                  source={}x{} bytes={bytes} max_bytes={max_bytes} reason=too_large",
-                key.item_key, pixels.size[0], pixels.size[1], source_dims[0], source_dims[1],
+                key.item_key,
+                pixels.resolution()[0],
+                pixels.resolution()[1],
+                source_dims[0],
+                source_dims[1],
             ));
             return false;
         }
 
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
         let key_log = key.clone();
-        let raster_size = pixels.size;
+        let raster_size = pixels.resolution();
         let replaced_kind = self
             .retained_pdf_page_cache
             .get(&key_log)
@@ -97260,7 +97285,7 @@ impl App {
             .and_then(|key| self.retained_pdf_page_cache.get(&key))
             .and_then(|entry| match &entry.kind {
                 RetainedPdfPageCacheKind::Raster { pixels, .. } => {
-                    Some((pixels.size[0] as f32, pixels.size[1] as f32))
+                    Some((pixels.resolution()[0] as f32, pixels.resolution()[1] as f32))
                 }
                 RetainedPdfPageCacheKind::FinalAi { .. } => None,
             });
@@ -97338,7 +97363,7 @@ impl App {
                     );
                     return None;
                 }
-                (*render_long_edge, pixels.size, *source_dims)
+                (*render_long_edge, pixels.resolution(), *source_dims)
             }
             RetainedPdfPageCacheKind::FinalAi { .. } => {
                 self.log_retained_pdf_page_raster_miss(
@@ -97410,7 +97435,7 @@ impl App {
                 sana_input.clone(),
                 *edit_size,
                 entry.bytes,
-                pixels.size,
+                pixels.resolution(),
             )
         };
         crate::logger::log(format!(
@@ -97464,7 +97489,7 @@ impl App {
                 color_ai_hash,
                 bg,
                 ..
-            } => (*edit_size, *color_ai_hash, *bg, pixels.size),
+            } => (*edit_size, *color_ai_hash, *bg, pixels.resolution()),
             RetainedPdfPageCacheKind::Raster { .. } => return None,
         };
         if entry_edit_size != edit_size || color_ai_hash != key.color_ai_hash || bg != key.bg {
@@ -97621,8 +97646,8 @@ impl App {
                 key.item_key,
                 retained_key.edit_size[0],
                 retained_key.edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 retained_key.color_ai_hash,
                 retained_key.bg,
             ));
@@ -97638,7 +97663,7 @@ impl App {
             })
             .unwrap_or("none");
         let key_log = key.clone();
-        let output_size = pixels.size;
+        let output_size = pixels.resolution();
         // Orphan AI jobs retain the metadata already filed under their computed
         // source key; they never borrow metadata from the current index's new page.
         let metadata = if self.retained_pdf_page_key_for(idx).as_ref() == Some(&key) {
@@ -98537,8 +98562,8 @@ impl App {
                  bytes={} reason=index_no_longer_means_the_requested_page requested={} now={}",
                 edit_size[0],
                 edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 Self::retained_final_ai_image_bytes(&pixels),
                 key.edit_key.item_id,
                 self.item_id(idx),
@@ -98551,8 +98576,8 @@ impl App {
                  bytes={} reason=no_item_key",
                 edit_size[0],
                 edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 Self::retained_final_ai_image_bytes(&pixels),
             ));
             return false;
@@ -98643,8 +98668,8 @@ impl App {
                 retained_key.item_key,
                 edit_size[0],
                 edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 Self::retained_final_ai_image_bytes(&pixels),
                 retained_epoch,
                 self.retained_final_ai_epoch,
@@ -98678,8 +98703,8 @@ impl App {
                 retained_key.item_key,
                 edit_size[0],
                 edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 Self::retained_final_ai_image_bytes(&pixels),
                 self.settings.retained_final_ai_cache_max_entries,
                 self.settings.retained_final_ai_cache_max_mib,
@@ -98691,12 +98716,16 @@ impl App {
             crate::logger::log(format!(
                 "[AI] Retained final AI skip idx={idx} item={} source={}x{} output={}x{} \
                 bytes={bytes} max_bytes={max_bytes} reason=too_large",
-                retained_key.item_key, edit_size[0], edit_size[1], pixels.size[0], pixels.size[1],
+                retained_key.item_key,
+                edit_size[0],
+                edit_size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
             ));
             return false;
         }
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let output_size = pixels.size;
+        let output_size = pixels.resolution();
         let retained_key_log = retained_key.clone();
         let replaced = self
             .retained_final_ai_cache
@@ -98765,7 +98794,7 @@ impl App {
                 entry.info,
                 entry.sana_input.clone(),
                 entry.bytes,
-                entry.pixels.size,
+                entry.pixels.resolution(),
             )
         };
         crate::logger::log(format!(
@@ -99178,7 +99207,12 @@ impl App {
         if self.final_ai_failed.contains(&key) {
             return false;
         }
-        self.log_retained_final_ai_miss(idx, key, source_image.size, "queue_after_retained_lookup");
+        self.log_retained_final_ai_miss(
+            idx,
+            key,
+            source_image.resolution(),
+            "queue_after_retained_lookup",
+        );
 
         if self.fullscreen_idx == Some(idx) {
             // display 経路: 編集が進んだ同じ idx の古い key (= stale request) のみ
@@ -99248,7 +99282,7 @@ impl App {
             }
             return true;
         }
-        let stages = self.final_ai_stages_in_range(&params, source_image.size);
+        let stages = self.final_ai_stages_in_range(&params, source_image.resolution());
         if !stages.upscale && !stages.denoise {
             return false;
         }
@@ -99277,7 +99311,7 @@ impl App {
         } else {
             AiJobPriority::Prefetch
         };
-        let retained_key = self.retained_final_ai_key_for(idx, key, source_image.size);
+        let retained_key = self.retained_final_ai_key_for(idx, key, source_image.resolution());
         let allow_retained_orphan = matches!(self.items.get(idx), Some(GridItem::PdfPage { .. }))
             && priority == AiJobPriority::Display
             && retained_key.is_some()
@@ -99295,7 +99329,7 @@ impl App {
             FinalAiPending {
                 feedback_request: FinalAiFeedbackRequest {
                     priority,
-                    source: source_image.size,
+                    source: source_image.resolution(),
                 },
                 job_id,
                 cancel: Arc::clone(&cancel),
@@ -99310,7 +99344,7 @@ impl App {
                 self.diagnostic_job_metadata(
                     job_id,
                     key,
-                    source_image.size,
+                    source_image.resolution(),
                     upscale_model,
                     denoise_model,
                 ),
@@ -99575,11 +99609,11 @@ impl App {
                 }
                 let upload_size = match &pending.state {
                     FinalEffectState::CpuReady(FinalEffectReady::Prepared(ready)) => {
-                        ready.upload.size
+                        ready.upload.resolution()
                     }
                     FinalEffectState::CpuReady(FinalEffectReady::Legacy(
                         FinalCompositeResult::Ready { pixels, .. },
-                    )) => gpu_clamped_dimensions(pixels.size),
+                    )) => gpu_clamped_dimensions(pixels.resolution()),
                     _ => continue,
                 };
                 let options = if pending.nearest_sampler {
@@ -99699,7 +99733,7 @@ impl App {
                     });
                     let load_texture_ms = load_texture_started.elapsed().as_secs_f64() * 1000.0;
                     let upload_ms = upload_started.elapsed().as_secs_f64() * 1000.0;
-                    let [width, height] = pixels.size;
+                    let [width, height] = pixels.resolution();
                     // Identity comes from the key the work was *requested* with, not from whatever
                     // sits at this index now. A composite that started under one document and
                     // landed after the switch to the next is a fresh upload, so first sight at the
@@ -99708,7 +99742,7 @@ impl App {
                     self.bind_display_texture_identity(&texture, key.edit_key.item_id);
                     let display_basis = self.accept_raster_display_basis(
                         key.edit_key.idx,
-                        texture.size(),
+                        texture.resolution(),
                         pending.canonical_dims,
                         pending.source_size,
                         pending.pdf_metadata,
@@ -99826,7 +99860,7 @@ impl App {
                                     "bytes",
                                     crate::vram_budget::rgba8_texels_to_bytes(
                                         crate::vram_budget::texture_size_texels(
-                                            texture.size(),
+                                            texture.resolution(),
                                             !pending.nearest_sampler
                                                 && DISPLAY_IMAGE_TEXTURE_OPTIONS
                                                     .mipmap_mode
@@ -100140,7 +100174,7 @@ impl App {
                                 key.edit_key.idx,
                                 finish_display,
                                 *elapsed_ms,
-                                pixels.pixels.len(),
+                                pixels.pixels().len(),
                             ),
                         );
                     }
@@ -100299,7 +100333,7 @@ impl App {
         } else {
             DISPLAY_IMAGE_TEXTURE_OPTIONS
         };
-        let [fc_w, fc_h] = post_filtered.size;
+        let [fc_w, fc_h] = post_filtered.resolution();
         let t_up0 = perf_on.then(std::time::Instant::now);
         self.speculative_gpu_frame.note_ordinary_upload();
         let texture = ctx.load_texture(
@@ -100316,7 +100350,7 @@ impl App {
         let fc_upload_ms = t_up0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         let canonical_dims = self.canonical_source_dimensions(idx);
         let display_basis =
-            self.accept_current_producer_display_basis(idx, texture.size(), edit_size, true);
+            self.accept_current_producer_display_basis(idx, texture.resolution(), edit_size, true);
         let ai_applied =
             Some(self.final_ai_result_stages(params, edit_size, base_used_upscale, info));
         self.final_composite_cache.insert(
@@ -100461,12 +100495,15 @@ impl App {
         let (edit_key, edit_pixels) = self.ensure_edit_result_pixels(ctx, idx)?;
         let fc_edit_ms = fc_build_start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         let params = self.effective_params(idx).clone();
-        let final_key = self.final_composite_key_for_pixels(edit_key, edit_pixels.size, &params);
-        let ai_key = self.final_ai_key_for_pixels(edit_key, edit_pixels.size, &params);
+        let final_key =
+            self.final_composite_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
+        let ai_key = self.final_ai_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
         let ai_ready = if let Some(key) = ai_key {
             if let Some(entry) = self.final_ai_cache.get(&key).cloned() {
                 Some(entry)
-            } else if let Some(entry) = self.lookup_retained_final_ai(idx, key, edit_pixels.size) {
+            } else if let Some(entry) =
+                self.lookup_retained_final_ai(idx, key, edit_pixels.resolution())
+            {
                 self.final_ai_cache.insert(key, entry.clone());
                 Some(entry)
             } else {
@@ -100508,7 +100545,7 @@ impl App {
         let diagnostic = ai_ready.as_ref().and_then(|_| {
             self.diagnostic_post_ai(
                 final_key,
-                edit_pixels.size,
+                edit_pixels.resolution(),
                 Arc::new(AtomicBool::new(false)),
             )
         });
@@ -100610,7 +100647,7 @@ impl App {
                 final_key,
                 &params,
                 sharpened,
-                edit_pixels.size,
+                edit_pixels.resolution(),
                 complete,
                 ai_applied,
                 sana_input,
@@ -100625,7 +100662,7 @@ impl App {
         } else {
             DISPLAY_IMAGE_TEXTURE_OPTIONS
         };
-        let [fc_w, fc_h] = post_filtered.size;
+        let [fc_w, fc_h] = post_filtered.resolution();
         // 二重 GPU アップロード回避: 色補正/AI/シャープ/ポストフィルタがすべて無変換のとき、
         // post_filtered は edit_pixels と同一 Arc。その場合は既にアップロード済みの edit-result
         // テクスチャ (LINEAR) をそのまま再利用し、同じ画素の再アップロード (~45MP で 50-88ms) を
@@ -100663,8 +100700,12 @@ impl App {
         };
         diagnostic_stage(&diagnostic, JobStage::Completed);
         let canonical_dims = self.canonical_source_dimensions(idx);
-        let display_basis =
-            self.accept_current_producer_display_basis(idx, texture.size(), edit_pixels.size, true);
+        let display_basis = self.accept_current_producer_display_basis(
+            idx,
+            texture.resolution(),
+            edit_pixels.resolution(),
+            true,
+        );
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
@@ -100676,7 +100717,7 @@ impl App {
                 display_basis,
                 texture_options: tex_opts,
                 canonical_dims,
-                source_size: edit_pixels.size,
+                source_size: edit_pixels.resolution(),
                 pixels: post_filtered,
                 texture: texture.clone(),
                 complete,
@@ -101068,8 +101109,8 @@ impl App {
             }) => {
                 // `source_dims` は GPU 上限 (8192) clamp **前** のデコード寸法。注釈は
                 // canonical ソース px で持つ (D8) ので、>8K 画像でも clamp 後の
-                // `pixels.size` ではなく真のソース寸法を使う (Codex P1)。
-                let [w, h] = source_dims.unwrap_or(pixels.size);
+                // `pixels.resolution()` ではなく真のソース寸法を使う (Codex P1)。
+                let [w, h] = source_dims.unwrap_or(pixels.resolution());
                 Some(CanonicalPageDimensions::new(
                     w.max(1) as u32,
                     h.max(1) as u32,
@@ -101254,7 +101295,7 @@ impl App {
         // 下地は AI 完了済み (complete) の最終 composite。AI 待ちの間は None が返るので
         // comic はまだ出ない (= comic は AI より後段、正しい)。
         let (_, base, base_display_basis) = self.ensure_final_composite_input(ctx, idx)?;
-        let [w, h] = base.size;
+        let [w, h] = base.resolution();
         let comic_gen = self.comic_generation;
         // テキスト編集中のみプレビュー解像度を下げる (R2 perf)。ツールを閉じると 1 に戻り、
         // キャッシュ miss → フル解像度で焼き直す (= 閉じたタイミングで鮮明化)。
@@ -101365,7 +101406,7 @@ impl App {
             self.comic_preview_base = None;
             Arc::clone(&base)
         };
-        let [bw, bh] = bake_base.size;
+        let [bw, bh] = bake_base.resolution();
         // ベイク + 合成は CPU 重め (テキスト効果) なので worker スレッドへ投入する (B)。
         // UI は下地 (注釈なし) を表示し続け、完了したら `poll_comic_bake` が GPU upload して
         // `comic_cache` に挿入する。進行中は `draw_comic_bake_overlay` が中央トーストを出す。
@@ -101404,7 +101445,7 @@ impl App {
                 ComicCacheEntry {
                     display_basis: Self::accept_comic_material_display_basis(
                         base_display_basis,
-                        texture.size(),
+                        texture.resolution(),
                     ),
                     pixels: composed,
                     texture: texture.clone(),
@@ -101551,7 +101592,7 @@ impl App {
             return None;
         }
         let base = self.ensure_final_composite_pixels(ctx, idx)?;
-        let [w, h] = base.size;
+        let [w, h] = base.resolution();
         let key = self.page_path_key(idx)?;
         self.ensure_comic_doc_loaded(&key);
         let objects = self.comic_docs.get(&key).cloned().unwrap_or_default();
@@ -101954,11 +101995,11 @@ impl App {
         else {
             return None;
         };
-        // 現在レンダ済みのピクセル寸法 (final AI ゲートが見る pixels.size と同じ)。
+        // 現在レンダ済みのピクセル寸法 (final AI ゲートが見る pixels.resolution() と同じ)。
         let FsCacheEntry::Static { pixels, .. } = self.fs_cache.get(&idx)? else {
             return None;
         };
-        let (cur_w, cur_h) = (pixels.size[0] as u32, pixels.size[1] as u32);
+        let (cur_w, cur_h) = (pixels.resolution()[0] as u32, pixels.resolution()[1] as u32);
         let params = self.effective_params(idx);
         let upscale_on = self.upscale_candidate(params);
         let denoise_on = self.effective_denoise_request(params).is_some();
@@ -104500,7 +104541,7 @@ impl App {
         }
         let apply_ms = build_started.map(|started| started.elapsed().as_secs_f64() * 1000.0);
         let texture_started = build_started.map(|_| std::time::Instant::now());
-        let image_size = adjusted.size;
+        let image_size = adjusted.resolution();
         let handle = ctx.load_texture(
             format!("thumb_adj_{idx}"),
             adjusted,
@@ -105517,7 +105558,7 @@ impl App {
             return;
         }
         // 源解像度を取得。**`source_dims` のみを信頼**する (Codex P1 第 5、2026-05):
-        // `pixels.size` は GPU clamp 後 (= 通常 8192 cap) の縮小寸法なので、巨大 source を
+        // `pixels.resolution()` は GPU clamp 後 (= 通常 8192 cap) の縮小寸法なので、巨大 source を
         // 8K に縮小したケースで「実際は 1.25 GP の画像が 33 MP に見える」誤認が起きる。
         // 結果 SettleReady に化けて、後段の `start_pano_high_res_load` がフル解像度
         // RGBA をデコードして OOM 寸前に。`source_dims` が無いフレーム (= 動画 /
@@ -105904,7 +105945,7 @@ impl App {
         // **fs_cache が evict された / Animated / 未ロード**等で見つからない場合は
         // 他の cache 層 (adjustment_cache / ai_upscale_cache) からも探す (Codex P3 第 5、
         // 2026-05): cache が複数層に分散したフレームでも、360 のソース選択が AI の
-        // 実効有無を誤らないようにする。後段の cache 層は pixels.size しか持たない (= GPU clamp 後の
+        // 実効有無を誤らないようにする。後段の cache 層は pixels.resolution() しか持たない (= GPU clamp 後の
         // 8K cap dims) ので、AI 適用サイズ上限 (最大でも数 K) との比較なら問題ない。
         let bg = self.effective_upscale_bg_mode();
         let dims: Option<(u32, u32)> = match self.fs_cache.get(&fs_idx) {
@@ -105916,17 +105957,17 @@ impl App {
                 source_dims: None,
                 pixels,
                 ..
-            }) => Some((pixels.size[0] as u32, pixels.size[1] as u32)),
+            }) => Some((pixels.resolution()[0] as u32, pixels.resolution()[1] as u32)),
             _ => {
-                // fs_cache 不在: adjustment_cache / ai_upscale_cache から pixels.size を借用
+                // fs_cache 不在: adjustment_cache / ai_upscale_cache から pixels.resolution() を借用
                 if let Some(FsCacheEntry::Static { pixels, .. }) =
                     self.adjustment_cache.get(&fs_idx)
                 {
-                    Some((pixels.size[0] as u32, pixels.size[1] as u32))
+                    Some((pixels.resolution()[0] as u32, pixels.resolution()[1] as u32))
                 } else if let Some(FsCacheEntry::Static { pixels, .. }) =
                     self.ai_upscale_cache.get(&(fs_idx, bg))
                 {
-                    Some((pixels.size[0] as u32, pixels.size[1] as u32))
+                    Some((pixels.resolution()[0] as u32, pixels.resolution()[1] as u32))
                 } else {
                     None
                 }
@@ -105976,8 +106017,8 @@ impl App {
         }
         match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Static { pixels, .. }) => {
-                let w = pixels.size[0] as u32;
-                let h = pixels.size[1] as u32;
+                let w = pixels.resolution()[0] as u32;
+                let h = pixels.resolution()[1] as u32;
                 let upscale_active = self.ai_upscale_enabled
                     && crate::ai::upscale::should_process_rect(
                         w,
@@ -106244,7 +106285,7 @@ impl App {
         }
 
         // ColorImage → RGBA8 → wgpu::Texture (8K で 134 MB、~10-30 ms PCIe 転送)
-        let [w_usize, h_usize] = resolution.pixels.size;
+        let [w_usize, h_usize] = resolution.pixels.resolution();
         let w = w_usize as u32;
         let h = h_usize as u32;
         let t0 = std::time::Instant::now();
@@ -106466,7 +106507,7 @@ impl App {
             self.insert_retained_pdf_page_raster(key, source_dims, Arc::clone(&pixels));
         }
         let upload = clamp_for_gpu(&pixels);
-        let [w, h] = pixels.size;
+        let [w, h] = pixels.resolution();
         mark_poll_prefetch_perf(
             prefetch_perf,
             PollPrefetchPerfStage::BuildStaticFsCacheEntry,
@@ -106798,7 +106839,7 @@ impl App {
             }
         };
         if let Some(perf_call) = perf_call.as_deref_mut() {
-            let [source_width, source_height] = source_pixels.size;
+            let [source_width, source_height] = source_pixels.resolution();
             perf_call.source_width = Some(source_width);
             perf_call.source_height = Some(source_height);
             perf_call.from_edit_preview = Some(from_edit_preview);
@@ -106815,7 +106856,7 @@ impl App {
         }
         let key = self.final_composite_key_for_pixels(
             self.current_edit_result_key(idx),
-            source_pixels.size,
+            source_pixels.resolution(),
             &params,
         );
         let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
@@ -106913,7 +106954,7 @@ impl App {
                     ),
                     (
                         "source_pixels",
-                        serde_json::Value::from(source_pixels.pixels.len()),
+                        serde_json::Value::from(source_pixels.pixels().len()),
                     ),
                 ],
             );
@@ -107020,7 +107061,7 @@ impl App {
         let pixels = self.thumb_pixels.get(&idx)?;
         let key = self.final_composite_key_for_pixels(
             self.current_edit_result_key(idx),
-            pixels.size,
+            pixels.resolution(),
             self.effective_params(idx),
         );
         let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
@@ -107639,7 +107680,7 @@ impl App {
                     // 3. pano_quality_state: SettleReady (≤200MP) or SettleApproved
                     let pixels = std::sync::Arc::new(ci);
                     let upload = clamp_for_gpu(&pixels);
-                    let [w, h] = pixels.size;
+                    let [w, h] = pixels.resolution();
                     self.speculative_gpu_frame.note_ordinary_upload();
                     let handle = ctx.load_texture(
                         format!("fs_{key}"),
@@ -114955,12 +114996,12 @@ fn gpu_clamped_dimensions([w, h]: [usize; 2]) -> [usize; 2] {
 /// `clamp_dynamic_for_gpu` を掛けているので、ここは通常 `Cow::Borrowed` のみを
 /// 辿る前提になっている。異常経路の安全網として残してある。
 pub(crate) fn clamp_for_gpu(ci: &egui::ColorImage) -> std::borrow::Cow<'_, egui::ColorImage> {
-    let [w, h] = ci.size;
+    let [w, h] = ci.resolution();
     if w <= MAX_TEXTURE_DIM && h <= MAX_TEXTURE_DIM {
         return std::borrow::Cow::Borrowed(ci);
     }
     // 長辺を MAX_TEXTURE_DIM に収めるスケール
-    let [new_w, new_h] = gpu_clamped_dimensions(ci.size);
+    let [new_w, new_h] = gpu_clamped_dimensions(ci.resolution());
     let t0 = std::time::Instant::now();
     let dynimg = color_image_to_dynamic(ci);
     let resized = dynimg.resize_exact(
@@ -114987,7 +115028,7 @@ pub(crate) fn clamp_for_gpu(ci: &egui::ColorImage) -> std::borrow::Cow<'_, egui:
 /// リサイズし、premultiplied のまま `ColorImage` に戻す (unmultiply 往復による
 /// 精度損失と余分な変換コストを避ける)。
 pub(crate) fn clamp_color_image_for_gpu(ci: egui::ColorImage) -> egui::ColorImage {
-    let [w, h] = ci.size;
+    let [w, h] = ci.resolution();
     if w <= MAX_TEXTURE_DIM && h <= MAX_TEXTURE_DIM {
         return ci;
     }
@@ -115192,7 +115233,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     };
     let execution = if models.denoise.is_none() && models.upscale.is_none() {
         Ok(crate::ai::final_pipeline::FinalAiExecutionOutput {
-            source_size: request.source.size,
+            source_size: request.source.resolution(),
             image: (*request.source).clone(),
             used_upscale: false,
             info: models.info,
@@ -115261,13 +115302,13 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
 /// egui::ColorImage → image::DynamicImage 変換ヘルパー。
 /// AI 推論の入力に使う。
 pub(crate) fn color_image_to_dynamic(ci: &egui::ColorImage) -> image::DynamicImage {
-    let w = ci.size[0] as u32;
-    let h = ci.size[1] as u32;
+    let w = ci.resolution()[0] as u32;
+    let h = ci.resolution()[1] as u32;
     // Color32 は premultiplied で格納されているため、unmultiply してから書き出す。
     let mut buf = image::RgbaImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
-            let c = ci.pixels[(y * w + x) as usize];
+            let c = ci.pixels()[(y * w + x) as usize];
             buf.put_pixel(x, y, image::Rgba(c.to_srgba_unmultiplied()));
         }
     }
@@ -115280,7 +115321,7 @@ pub(crate) fn downsample_color_image(ci: &egui::ColorImage, scale: u32) -> egui:
     if scale <= 1 {
         return ci.clone();
     }
-    let [w, h] = ci.size;
+    let [w, h] = ci.resolution();
     let nw = (w / scale as usize).max(1) as u32;
     let nh = (h / scale as usize).max(1) as u32;
     let dynimg = color_image_to_dynamic(ci);
@@ -115294,12 +115335,12 @@ pub(crate) fn color_image_to_dynamic_composited(
     ci: &egui::ColorImage,
     bg: [u8; 3],
 ) -> image::DynamicImage {
-    let w = ci.size[0] as u32;
-    let h = ci.size[1] as u32;
+    let w = ci.resolution()[0] as u32;
+    let h = ci.resolution()[1] as u32;
     let mut buf = image::RgbImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
-            let c = ci.pixels[(y * w + x) as usize];
+            let c = ci.pixels()[(y * w + x) as usize];
             // Color32 は premultiplied 格納。 result = fg_premul + bg * (1 - a)
             let a = c.a() as u32;
             let inv = 255 - a;
@@ -118340,9 +118381,9 @@ impl App {
                 });
                 let basis = self.accept_raster_display_basis(
                     idx,
-                    tex.size(),
+                    tex.resolution(),
                     canonical,
-                    tex.size(),
+                    tex.resolution(),
                     *pdf_metadata,
                     false,
                 );
@@ -118364,9 +118405,9 @@ impl App {
                 ));
                 let basis = self.accept_raster_display_basis(
                     idx,
-                    preview.tex.size(),
+                    preview.tex.resolution(),
                     canonical,
-                    preview.pixels.size,
+                    preview.pixels.resolution(),
                     None,
                     false,
                 );
@@ -118385,9 +118426,9 @@ impl App {
                 let (texture, _) = frames.get(*current_frame)?;
                 let basis = self.accept_raster_display_basis(
                     idx,
-                    texture.size(),
+                    texture.resolution(),
                     None,
-                    texture.size(),
+                    texture.resolution(),
                     None,
                     false,
                 );

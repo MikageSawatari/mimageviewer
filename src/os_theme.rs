@@ -11,6 +11,9 @@
 use crate::settings::{TextContrast, UiTheme};
 use egui::style::StyleModifier;
 
+/// egui 0.37 の既定値。mIV と動画編集で同じ部品間隔を保つ。
+pub const LEGACY_ITEM_SPACING: egui::Vec2 = egui::vec2(8.0, 3.0);
+
 /// 実際に egui に適用する解決後のテーマ (Light / Dark のみ)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResolvedTheme {
@@ -69,7 +72,7 @@ pub fn apply_resolved_with_contrast(
     };
     ctx.set_theme(preference);
     ctx.data_mut(|data| data.insert_temp(text_contrast_id(), contrast));
-    apply_scrollbar_visibility_style(ctx);
+    apply_legacy_spacing_and_scrollbar_style(ctx);
 }
 
 /// 選択されたテーマを `ctx` に適用する (`resolve` + `apply_resolved`)。
@@ -282,12 +285,14 @@ pub(crate) fn with_dark_context_style<R>(
     result
 }
 
-/// mImageViewer 向けにスクロールバーだけを少し見つけやすくする。
+/// mIV の従来の部品間隔と、見つけやすいスクロールバーを両テーマで保つ。
 ///
-/// 色味は egui のテーマ既定に任せ、幅と opacity だけを調整する。
-fn apply_scrollbar_visibility_style(ctx: &egui::Context) {
+/// スクロールバーの色味は egui のテーマ既定に任せ、幅と opacity を調整する。
+fn apply_legacy_spacing_and_scrollbar_style(ctx: &egui::Context) {
     for theme in [egui::Theme::Light, egui::Theme::Dark] {
         let mut style = (*ctx.style_of(theme)).clone();
+        // 0.38 で縦の既定が 3.0 → 4.0 になった。mIV は 0.37 の詰め具合を保つ。
+        style.spacing.item_spacing = LEGACY_ITEM_SPACING;
         let scroll = &mut style.spacing.scroll;
         // Keep the pre-0.37 ScrollArea edge appearance in both themes.
         scroll.fade.strength = 0.0;
@@ -578,6 +583,23 @@ mod tests {
             ratio >= 7.0,
             "Fullscreen white on black contrast = {ratio:.2} (< 7.0 AAA)",
         );
+    }
+
+    #[test]
+    fn apply_resolved_with_contrast_preserves_egui_037_spacing_in_both_themes() {
+        for resolved in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+            for contrast in [TextContrast::Standard, TextContrast::Strong] {
+                let ctx = egui::Context::default();
+                apply_resolved_with_contrast(&ctx, resolved, contrast);
+                for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                    assert_eq!(
+                        ctx.style_of(theme).spacing.item_spacing,
+                        egui::vec2(8.0, 3.0),
+                        "{resolved:?}/{contrast:?}/{theme:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

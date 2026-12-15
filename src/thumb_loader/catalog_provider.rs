@@ -1175,7 +1175,7 @@ mod tests {
                 &RwLock::default(),
             );
             let pixels = messages[0].pixels().unwrap();
-            let pixel = pixels.image.pixels[0];
+            let pixel = pixels.image.pixels()[0];
             assert_eq!(pixel.r() > pixel.b(), red);
             assert_eq!(pixels.origin, ThumbLoadOrigin::UpgradeableCache);
         }
@@ -1392,7 +1392,7 @@ mod tests {
             )
             .unwrap();
         let messages = run(&mut req, &provider, CachePolicy::Always, &map);
-        let pixel = messages[0].pixels().unwrap().image.pixels[0];
+        let pixel = messages[0].pixels().unwrap().image.pixels()[0];
         assert!(pixel.r() > 200 && pixel.b() < 20);
         assert!(!successor.is_retired());
         // The old writer admission has not been upgraded by the RO continuation.

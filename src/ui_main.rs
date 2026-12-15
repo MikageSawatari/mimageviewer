@@ -5174,7 +5174,7 @@ mod details_thumbnail_preview_tests {
                     egui::vec2(128.0, 64.0)
                 };
                 assert_eq!(
-                    details_thumbnail_preview_size(view, texture.size(), rotation),
+                    details_thumbnail_preview_size(view, texture.resolution(), rotation),
                     expected
                 );
             }
@@ -9250,8 +9250,19 @@ mod details_column_context_menu_layout_tests {
                 *measured_in_ui.lock().unwrap() =
                     Some((area.inner, area.response.rect, ctx.content_rect()));
             });
-        harness.ctx.options_mut(|options| options.zoom_factor = 1.3);
-        harness.run_steps(3);
+        harness.ctx.set_zoom_factor(1.3);
+        // 0736fb97f changed options directly, keeping the checked area at 900pt.
+        // The public zoom API first rescales the preceding input; a size submitted
+        // in that pass would be overwritten and consumed. Keep the original three steps.
+        harness.run_steps(1);
+        harness.set_size(egui::vec2(900.0, 900.0));
+        harness.run_steps(2);
+        crate::test_ui::assert_zoomed_logical_viewport(
+            &harness.ctx,
+            egui::vec2(900.0, 900.0),
+            1.25,
+            1.3,
+        );
 
         let (layout, menu_rect, content_rect) = measured.lock().unwrap().unwrap();
         assert!(
@@ -10193,21 +10204,34 @@ mod fixed_sort_control_tests {
                     labels.push("最新の情報に更新");
                 }
                 let mut harness = crate::test_ui::builder()
-                    .with_size(egui::vec2(1093.0, 614.0))
+                    .with_size(egui::vec2(1093.0, 614.0) * 1.5)
                     .with_context_setup(|ctx| {
                         crate::ui_fonts::configure_fonts(ctx);
-                        crate::settings::apply_ui_scale_factor(ctx, 1.5);
                     })
                     .build_ui(move |root_ui| {
+                        let ctx = root_ui.ctx();
+                        assert_eq!(ctx.native_pixels_per_point(), Some(1.0));
                         egui::CentralPanel::default().show(root_ui, |ui| {
                             super::apply_toolbar_style(ui);
                             app.draw_grid_sort_dropdown(ui, placement);
                         });
                     });
+                // The zoom-change pass maps the preceding size * zoom back to the old checked area.
+                // set_size here would be overwritten and consumed by that same pass.
+                crate::settings::apply_ui_scale_factor(&harness.ctx, 1.5);
+                // Acquire the zoomed layout before generating a pointer click,
+                // as a user does after the changed screen has been presented.
+                harness.step();
                 harness.get_by_role(egui::accesskit::Role::ComboBox).click();
                 harness.run();
                 assert_eq!(harness.ctx.content_rect().size(), egui::vec2(1093.0, 614.0));
                 assert!((harness.ctx.zoom_factor() - 1.5).abs() < 0.01);
+                crate::test_ui::assert_zoomed_logical_viewport(
+                    &harness.ctx,
+                    egui::vec2(1093.0, 614.0),
+                    1.0,
+                    1.5,
+                );
                 // ComboBox gives popup_id an accessibility role but Area's geometry
                 // belongs to a separate widget (popup_id.with("move")), not that node.
                 let popup_id =
@@ -10301,12 +10325,13 @@ mod fixed_sort_control_tests {
                     let app = Rc::new(RefCell::new(app));
                     let render_app = Rc::clone(&app);
                     let mut harness = crate::test_ui::builder()
-                        .with_size(egui::vec2(1093.0, 614.0))
+                        .with_size(egui::vec2(1093.0, 614.0) * 1.5)
                         .with_context_setup(|ctx| {
                             crate::ui_fonts::configure_fonts(ctx);
-                            crate::settings::apply_ui_scale_factor(ctx, 1.5);
                         })
                         .build_ui(move |root_ui| {
+                            let ctx = root_ui.ctx();
+                            assert_eq!(ctx.native_pixels_per_point(), Some(1.0));
                             egui::CentralPanel::default().show(root_ui, |ui| {
                                 super::apply_toolbar_style(ui);
                                 render_app
@@ -10314,10 +10339,22 @@ mod fixed_sort_control_tests {
                                     .draw_grid_sort_dropdown(ui, placement);
                             });
                         });
+                    // The zoom-change pass maps size * zoom back to the old checked area.
+                    // No backend resize is needed; set_size in that pass would be consumed.
+                    crate::settings::apply_ui_scale_factor(&harness.ctx, 1.5);
+                    // Acquire the zoomed layout before generating a pointer click,
+                    // as a user does after the changed screen has been presented.
+                    harness.step();
                     harness.get_by_role(egui::accesskit::Role::ComboBox).click();
                     harness.run();
                     assert_eq!(harness.ctx.content_rect().size(), egui::vec2(1093.0, 614.0));
                     assert!((harness.ctx.zoom_factor() - 1.5).abs() < 0.01);
+                    crate::test_ui::assert_zoomed_logical_viewport(
+                        &harness.ctx,
+                        egui::vec2(1093.0, 614.0),
+                        1.0,
+                        1.5,
+                    );
                     let popup_id =
                         egui::Popup::current_open_id_for(&harness.ctx, egui::ViewportId::ROOT)
                             .unwrap();
@@ -10694,26 +10731,28 @@ mod fixed_sort_control_tests {
         let initial_wal = std::fs::read(&wal_path).ok();
         let app = Rc::new(RefCell::new(app));
         let render_app = Rc::clone(&app);
-        let fonts_set = Cell::new(false);
         let mut harness = crate::test_ui::builder()
-            .with_size(egui::vec2(1093.0, 614.0))
-            .with_context_setup(|ctx| {
-                crate::settings::apply_ui_scale_factor(ctx, 1.5);
-            })
+            .with_size(egui::vec2(1093.0, 614.0) * 1.5)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui(move |root_ui| {
-                let ctx = &root_ui.ctx().clone();
-                if !fonts_set.replace(true) {
-                    crate::ui_fonts::configure_fonts(ctx);
-                    ctx.request_repaint();
-                    return;
-                }
+                let ctx = root_ui.ctx();
+                assert_eq!(ctx.native_pixels_per_point(), Some(1.0));
                 render_app.borrow_mut().render_menubar(root_ui);
                 render_app.borrow_mut().render_toolbar(root_ui);
             });
+        // The zoom-change pass maps size * zoom back to the old checked area.
+        // No backend resize is needed; set_size in that pass would be consumed.
+        crate::settings::apply_ui_scale_factor(&harness.ctx, 1.5);
         harness.run();
         harness.run();
         assert_eq!(harness.ctx.content_rect().size(), egui::vec2(1093.0, 614.0));
         assert!((harness.ctx.zoom_factor() - 1.5).abs() < 0.01);
+        crate::test_ui::assert_zoomed_logical_viewport(
+            &harness.ctx,
+            egui::vec2(1093.0, 614.0),
+            1.0,
+            1.5,
+        );
         for order in SortOrder::all()
             .iter()
             .copied()
@@ -13276,7 +13315,7 @@ impl App {
                                                 let image_rect =
                                                     rect.shrink2(egui::vec2(6.0, 18.0));
                                                 if let Some(tex) = texture {
-                                                    let tex_size = tex.size_vec2();
+                                                    let tex_size = tex.resolution_vec2();
                                                     let scale = (image_rect.width() / tex_size.x)
                                                         .min(image_rect.height() / tex_size.y)
                                                         .min(1.0);
@@ -13321,7 +13360,7 @@ impl App {
                                                 );
                                                 let response = response.on_hover_ui(|ui| {
                                                     if let Some(tex) = texture {
-                                                        let tex_size = tex.size_vec2();
+                                                        let tex_size = tex.resolution_vec2();
                                                         let max_side = 360.0;
                                                         let scale = (max_side / tex_size.x)
                                                             .min(max_side / tex_size.y)
@@ -22680,7 +22719,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let image_size = view
             .as_ref()
             .zip(texture.as_ref())
-            .map(|(view, texture)| details_thumbnail_preview_size(*view, texture.size(), rotation))
+            .map(|(view, texture)| {
+                details_thumbnail_preview_size(*view, texture.resolution(), rotation)
+            })
             .unwrap_or_else(|| egui::vec2(180.0, 120.0));
         let padding = 8.0;
         let viewport_size = image_size + egui::vec2(padding * 2.0, padding * 2.0);
@@ -30274,6 +30315,10 @@ mod compute_cell_size_tests {
 
             let _ = ctx
                 .run_pass(raw_input, |ctx| {
+                    assert_eq!(ctx.zoom_factor(), pixels_per_point);
+                    assert_eq!(ctx.native_pixels_per_point(), Some(1.0));
+                    assert_eq!(ctx.pixels_per_point(), pixels_per_point);
+                    assert_eq!(ctx.content_rect(), viewport_rect);
                     ctx.root_ui(|root_ui| {
                         egui::CentralPanel::default().show(root_ui, |ui| {
                             let viewport = ui.available_rect_before_wrap();
@@ -38656,7 +38701,11 @@ mod decide_drag_payload_tests {
             "this test must not queue an OS drag"
         );
         assert_eq!(
-            app.final_composite_cache.get(&keys[1]).unwrap().pixels.size,
+            app.final_composite_cache
+                .get(&keys[1])
+                .unwrap()
+                .pixels
+                .resolution(),
             [8, 12]
         );
     }
@@ -38945,11 +38994,13 @@ mod toolbar_wrap_tests {
             let observed_rows = row_geometry.clone();
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(move |ctx| {
+                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
                     crate::ui_fonts::configure_fonts(ctx);
-                    crate::settings::apply_ui_scale_factor(ctx, ui_scale);
                 })
-                .with_size(screen_size)
+                .with_size(screen_size * ui_scale)
                 .build_ui(move |root_ui| {
+                    let ctx = root_ui.ctx();
+                    assert_eq!(ctx.native_pixels_per_point(), Some(1.0));
                     egui::CentralPanel::default().show(root_ui, |ui| {
                         ui.spacing_mut().interact_size.y = 22.0;
                         ui.spacing_mut().button_padding.y = 1.0;
@@ -38998,6 +39049,9 @@ mod toolbar_wrap_tests {
                         *observed_id.lock().unwrap() = Some(combo.response.id);
                     });
                 });
+            // The zoom-change pass maps size * zoom back to the old checked area.
+            // No resize is needed; during a pending zoom it would be overwritten and consumed.
+            crate::settings::apply_ui_scale_factor(&harness.ctx, ui_scale);
             harness.run();
             let popup_id = combo_id.lock().unwrap().expect("sort combo").with("popup");
             egui::Popup::open_id(&harness.ctx, popup_id);
@@ -39005,6 +39059,12 @@ mod toolbar_wrap_tests {
             harness.run();
             assert_eq!(harness.ctx.content_rect().size(), screen_size);
             assert!((harness.ctx.zoom_factor() - ui_scale).abs() < 0.01);
+            crate::test_ui::assert_zoomed_logical_viewport(
+                &harness.ctx,
+                screen_size,
+                1.0,
+                ui_scale,
+            );
             let popup_rect = harness
                 .ctx
                 .memory(|memory| memory.area_rect(popup_id))
@@ -39088,19 +39148,12 @@ mod toolbar_wrap_tests {
         let observed = rows.clone();
         let id = std::sync::Arc::new(std::sync::Mutex::new(None));
         let observed_id = id.clone();
-        let fonts_set = std::cell::Cell::new(false);
         let mut harness = crate::test_ui::builder()
-            .with_size(screen_size)
-            .with_context_setup(|ctx| {
-                crate::settings::apply_ui_scale_factor(ctx, 1.5);
-            })
+            .with_size(screen_size * 1.5)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui(move |root_ui| {
-                let ctx = &root_ui.ctx().clone();
-                if !fonts_set.replace(true) {
-                    crate::ui_fonts::configure_fonts(ctx);
-                    ctx.request_repaint();
-                    return;
-                }
+                let ctx = root_ui.ctx();
+                assert_eq!(ctx.native_pixels_per_point(), Some(1.0));
                 egui::Panel::top("probe").show(root_ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(screen_size.x - 153.0);
@@ -39156,10 +39209,14 @@ mod toolbar_wrap_tests {
                     });
                 });
             });
+        // The zoom-change pass maps size * zoom back to the old checked area.
+        // No backend resize is needed; set_size in that pass would be consumed.
+        crate::settings::apply_ui_scale_factor(&harness.ctx, 1.5);
         harness.run();
         harness.run();
         assert_eq!(harness.ctx.content_rect().size(), screen_size);
         assert!((harness.ctx.zoom_factor() - 1.5).abs() < 0.01);
+        crate::test_ui::assert_zoomed_logical_viewport(&harness.ctx, screen_size, 1.0, 1.5);
         assert!((harness.ctx.pixels_per_point() - 1.5).abs() < 0.01);
         let combo_id = id.lock().unwrap().unwrap();
         let popup_id = combo_id.with("popup");
@@ -40689,17 +40746,18 @@ mod section207_tests {
                             if new_row { vec![TS::Folder] } else { vec![] };
                         let render = Rc::new(RefCell::new(app));
                         let state = render.clone();
-                        let fonts = Cell::new(false);
+                        // Preserve the old callback-zoom layout: requested size divided by zoom.
                         let mut harness = crate::test_ui::builder()
-                            .with_size(egui::vec2(width * zoom, 400.0 * zoom))
+                            .with_size(egui::vec2(width, 400.0))
+                            .with_pixels_per_point(zoom)
+                            .with_context_setup(crate::ui_fonts::configure_fonts)
                             .build_ui(move |root_ui| {
                                 let ctx = &root_ui.ctx().clone();
-                                ctx.set_zoom_factor(zoom);
-                                if !fonts.replace(true) {
-                                    crate::ui_fonts::configure_fonts(ctx);
-                                    ctx.request_repaint();
-                                    return;
-                                }
+                                crate::test_ui::assert_logical_viewport(
+                                    ctx,
+                                    egui::vec2(width, 400.0),
+                                    zoom,
+                                );
                                 // Production receives the full viewport root Ui. kittest's
                                 // build_ui adds an outer 8pt frame around this closure.
                                 root_ui.scope_builder(
@@ -40822,17 +40880,18 @@ mod section207_tests {
                 env.settings.toolbar_section_new_row =
                     if new_row { vec![TS::Folder] } else { vec![] };
                 let render = Rc::new(RefCell::new(env));
-                let fonts = Cell::new(false);
+                // Preserve the old callback-zoom layout at the reported width.
                 let mut harness = crate::test_ui::builder()
-                    .with_size(egui::vec2(width, 400.0 * zoom))
+                    .with_size(egui::vec2(width / zoom, 400.0))
+                    .with_pixels_per_point(zoom)
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
                     .build_ui(move |root_ui| {
                         let ctx = &root_ui.ctx().clone();
-                        ctx.set_zoom_factor(zoom);
-                        if !fonts.replace(true) {
-                            crate::ui_fonts::configure_fonts(ctx);
-                            ctx.request_repaint();
-                            return;
-                        }
+                        crate::test_ui::assert_logical_viewport(
+                            ctx,
+                            egui::vec2(width / zoom, 400.0),
+                            zoom,
+                        );
                         // Production receives the full viewport root Ui. kittest's
                         // build_ui adds an outer 8pt frame around this closure.
                         root_ui.scope_builder(
@@ -41865,6 +41924,12 @@ mod section207_tests {
                     // A changed TopBottomPanel height updates its clip on the next frame.
                     harness.step();
                     harness.run();
+                    crate::test_ui::assert_zoomed_logical_viewport(
+                        &harness.ctx,
+                        egui::vec2(1200.0, 280.0) / zoom,
+                        1.0,
+                        zoom,
+                    );
                     let old = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
                     // The reference's real TopBottomPanel paints its own separator, independently
                     // of the shared folder widgets. Compare pixels too, not only TextEdit bounds.
@@ -41874,6 +41939,12 @@ mod section207_tests {
                     harness.run();
                     harness.step();
                     harness.run();
+                    crate::test_ui::assert_zoomed_logical_viewport(
+                        &harness.ctx,
+                        egui::vec2(1200.0, 280.0) / zoom,
+                        1.0,
+                        zoom,
+                    );
                     let new = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
                     let new_image = harness.render().unwrap();
                     assert_eq!(
@@ -42580,28 +42651,35 @@ mod cvd_grid_indicator_tests {
                     app.settings.cvd_sim_severity_percent = 50;
 
                     let ctx = egui::Context::default();
-                    ctx.set_pixels_per_point(pixels_per_point);
                     crate::ui_fonts::configure_fonts(&ctx);
                     app.sync_cvd_sim_display(&ctx);
                     let probe = Arc::new(std::sync::Mutex::new(IndicatorProbe::default()));
                     ctx.add_plugin(IndicatorProbePlugin(Arc::clone(&probe)));
                     let mut indicator_rows = Vec::new();
                     for _ in 0..3 {
-                        let output = ctx.run_ui(
-                            egui::RawInput {
-                                screen_rect: Some(egui::Rect::from_min_size(
-                                    egui::Pos2::ZERO,
-                                    egui::vec2(640.0, 480.0),
-                                )),
-                                ..Default::default()
-                            },
-                            |root_ui| {
-                                // render_grid creates the actual CentralPanel. It inherits
-                                // this Background layer and needs no surface exemption.
-                                assert_eq!(root_ui.layer_id().order, egui::Order::Background);
-                                let _ = app.render_grid(root_ui);
-                            },
-                        );
+                        let mut raw_input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(640.0, 480.0),
+                            )),
+                            ..Default::default()
+                        };
+                        raw_input
+                            .viewports
+                            .get_mut(&egui::ViewportId::ROOT)
+                            .unwrap()
+                            .native_pixels_per_point = Some(pixels_per_point);
+                        let output = ctx.run_ui(raw_input, |root_ui| {
+                            crate::test_ui::assert_logical_viewport(
+                                root_ui.ctx(),
+                                egui::vec2(640.0, 480.0),
+                                pixels_per_point,
+                            );
+                            // render_grid creates the actual CentralPanel. It inherits
+                            // this Background layer and needs no surface exemption.
+                            assert_eq!(root_ui.layer_id().order, egui::Order::Background);
+                            let _ = app.render_grid(root_ui);
+                        });
                         indicator_rows.clear();
                         let indicator = probe.lock().unwrap().indicator;
                         for shape in &output.shapes {

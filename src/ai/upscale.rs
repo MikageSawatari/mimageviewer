@@ -514,7 +514,7 @@ pub fn should_process_rect(width: u32, height: u32, limit: AiProcessSizeLimit) -
 
 /// 指定寸法の画像に AI (アップスケール / デノイズ) が実効適用されるか。
 /// = 設定 ON かつ寸法がどちらかのサイズ上限内。判定には **実際のピクセル寸法**
-/// (final AI ゲートが見る `fs_cache` の pixels.size と同じ意味の値) を渡す。
+/// (final AI ゲートが見る `fs_cache` の pixels.resolution() と同じ意味の値) を渡す。
 pub fn ai_would_apply_at_dims(
     w: u32,
     h: u32,

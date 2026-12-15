@@ -252,6 +252,8 @@ fn sample(
         .fold((0, 0), |(v, i), p| match &p.primitive {
             Primitive::Mesh(mesh) => (v + mesh.vertices.len(), i + mesh.indices.len()),
             Primitive::Callback(_) => (v, i),
+            // Clear is a render command with no mesh vertices or indices.
+            Primitive::Clear(_) => (v, i),
         });
     (
         json!({"frame": frame, "phase": if stopped {"stopped"} else {"moving"},

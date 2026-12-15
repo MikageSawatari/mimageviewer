@@ -201,7 +201,7 @@ fn nomosuni_fixture_produces_two_times_dimensions_without_trt() {
         &|_, _| panic!("fixture must retain its acquired lease"),
     )
     .unwrap();
-    assert_eq!(output.image.size, [140, 130]);
+    assert_eq!(output.image.resolution(), [140, 130]);
     assert_eq!(
         runtime.model_lease_count_for_test(ModelKind::UpscaleNomosUni2x),
         0
@@ -243,9 +243,9 @@ fn prepared_request_is_pinned_before_inference_and_through_last_tile() {
         timings.tiles.len() + 1
     );
     assert_eq!(runtime.model_lease_count_for_test(X), 0);
-    assert_eq!(output.image.size, [80, 74]);
+    assert_eq!(output.image.resolution(), [80, 74]);
     let expected = egui::Color32::from_rgba_unmultiplied(51, 102, 153, 127).to_array();
-    assert!(output.image.pixels.iter().all(|pixel| {
+    assert!(output.image.pixels().iter().all(|pixel| {
         pixel
             .to_array()
             .iter()
@@ -283,7 +283,7 @@ fn cpu_session_does_not_start_gpu_pressure_monitor_with_directml_or_trt_runtime(
             pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None)
         });
         let (output, timings) = result.unwrap();
-        assert_eq!(output.image.size, [80, 74]);
+        assert_eq!(output.image.resolution(), [80, 74]);
         assert!(!timings.tiles.is_empty());
         assert_eq!(starts, 0, "actual CPU session must not query DXGI");
         assert_eq!(runtime.model_lease_count_for_test(X), 0);
@@ -326,7 +326,7 @@ fn another_thread_can_evict_between_tiles_without_removing_request_model() {
     assert_eq!(runtime.model_lease_count_for_test(X), 1);
     resume_tx.send(()).unwrap();
     let (output, timings) = request.join().unwrap().unwrap();
-    assert_eq!(output.image.size, [80, 74]);
+    assert_eq!(output.image.resolution(), [80, 74]);
     assert!(timings.tiles.len() > 1);
     assert_eq!(runtime.model_lease_count_for_test(X), 0);
 }
@@ -653,7 +653,7 @@ fn ordinary_video_frame_continues_tiles_and_finish_under_still_image_eviction_pr
     resume_tx.send(()).unwrap();
     let (output, timings) = frame.join().unwrap().unwrap();
     assert!(timings.tiles.len() > 1);
-    assert_eq!(output.image.size, [80, 74]);
+    assert_eq!(output.image.resolution(), [80, 74]);
     assert_eq!(runtime.model_lease_count_for_test(video), 0);
     assert!(
         !runtime.is_loaded(video),

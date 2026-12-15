@@ -205,9 +205,12 @@ fn legacy_prefetch(app: &mut App, ctx: &egui::Context, idx: usize, lut: bool) ->
         FsCacheEntry::Static { pixels, .. } => pixels.clone(),
         _ => panic!("resident static fixture required"),
     };
-    let key =
-        app.final_composite_key_for_pixels(app.current_edit_result_key(idx), pixels.size, &params);
-    let size = pixels.size;
+    let key = app.final_composite_key_for_pixels(
+        app.current_edit_result_key(idx),
+        pixels.resolution(),
+        &params,
+    );
+    let size = pixels.resolution();
     let plan = build_final_composite_plan_without_ai(&params, app.resolved_creative_lut(&params));
     assert!(app.spawn_final_effect_job(ctx, key, pixels, size, plan, true, true, None));
     assert!(matches!(

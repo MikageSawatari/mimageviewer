@@ -16,7 +16,11 @@ use crate::test_gpu_group;
 
 fn find_models_dir() -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/models");
-    assert!(directory.is_dir(), "Development model originals missing: {}", directory.display());
+    assert!(
+        directory.is_dir(),
+        "Development model originals missing: {}",
+        directory.display()
+    );
     directory
 }
 
@@ -55,7 +59,7 @@ fn generate_screentone(width: u32, height: u32, period: u32, radius: f32) -> ima
 /// 出力画像のタイル境界付近の平均輝度と中央部の平均輝度を比較する。
 /// 差が大きいほどタイル境界が目立つ。
 fn analyze_tile_boundaries(img: &egui::ColorImage, tile_size: u32, scale: u32) -> (f64, f64, f64) {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let scaled_tile = (tile_size * scale) as usize;
 
     let mut boundary_sum = 0.0_f64;
@@ -67,7 +71,7 @@ fn analyze_tile_boundaries(img: &egui::ColorImage, tile_size: u32, scale: u32) -
 
     for y in 0..h {
         for x in 0..w {
-            let c = img.pixels[y * w + x];
+            let c = img.pixels()[y * w + x];
             let lum = c.r() as f64 * 0.299 + c.g() as f64 * 0.587 + c.b() as f64 * 0.114;
 
             // タイル境界からの距離
@@ -115,14 +119,24 @@ fn analyze_tile_boundaries(img: &egui::ColorImage, tile_size: u32, scale: u32) -
 #[test]
 fn test_manga_tile_blend() {
     let (img, img_path) = match std::env::var("TEST_IMAGE_PATH") {
-        Ok(path) => (image::open(&path).expect("TEST_IMAGE_PATH must be a readable image"), path),
-        Err(std::env::VarError::NotPresent) => (generate_screentone(400, 400, 12, 3.0), "generated screentone".into()),
+        Ok(path) => (
+            image::open(&path).expect("TEST_IMAGE_PATH must be a readable image"),
+            path,
+        ),
+        Err(std::env::VarError::NotPresent) => (
+            generate_screentone(400, 400, 12, 3.0),
+            "generated screentone".into(),
+        ),
         Err(error) => panic!("TEST_IMAGE_PATH: {error}"),
     };
 
     let models_dir = find_models_dir();
     let cugan_path = models_dir.join("realcugan_4x_conservative.onnx");
-    assert!(cugan_path.is_file(), "Required development model missing: {}", cugan_path.display());
+    assert!(
+        cugan_path.is_file(),
+        "Required development model missing: {}",
+        cugan_path.display()
+    );
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
@@ -147,14 +161,14 @@ fn test_manga_tile_blend() {
         .expect("Upscale failed");
     let elapsed = t0.elapsed();
 
-    let [w, h] = result.size;
+    let [w, h] = result.resolution();
     println!("Output: {}x{} in {:.2}s", w, h, elapsed.as_secs_f64());
 
     // 出力保存
     let mut rgb_buf = image::RgbImage::new(w as u32, h as u32);
     for y in 0..h {
         for x in 0..w {
-            let c = result.pixels[y * w + x];
+            let c = result.pixels()[y * w + x];
             rgb_buf.put_pixel(x as u32, y as u32, image::Rgb([c.r(), c.g(), c.b()]));
         }
     }
@@ -175,7 +189,11 @@ fn test_manga_tile_blend() {
 fn test_screentone_patterns() {
     let models_dir = find_models_dir();
     let cugan_path = models_dir.join("realcugan_4x_conservative.onnx");
-    assert!(cugan_path.is_file(), "Required development model missing: {}", cugan_path.display());
+    assert!(
+        cugan_path.is_file(),
+        "Required development model missing: {}",
+        cugan_path.display()
+    );
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
@@ -282,11 +300,11 @@ fn generate_screentone_with_bg(
 }
 
 fn save_color_image(img: &egui::ColorImage, path: &str) {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let mut rgb = image::RgbImage::new(w as u32, h as u32);
     for y in 0..h {
         for x in 0..w {
-            let c = img.pixels[y * w + x];
+            let c = img.pixels()[y * w + x];
             rgb.put_pixel(x as u32, y as u32, image::Rgb([c.r(), c.g(), c.b()]));
         }
     }
@@ -299,7 +317,11 @@ fn save_color_image(img: &egui::ColorImage, path: &str) {
 fn test_screentone_tile_blend() {
     let models_dir = find_models_dir();
     let cugan_path = models_dir.join("realcugan_4x_conservative.onnx");
-    assert!(cugan_path.is_file(), "Required development model missing: {}", cugan_path.display());
+    assert!(
+        cugan_path.is_file(),
+        "Required development model missing: {}",
+        cugan_path.display()
+    );
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
@@ -329,14 +351,14 @@ fn test_screentone_tile_blend() {
         .expect("Upscale failed");
     let elapsed = t0.elapsed();
 
-    let [w, h] = result.size;
+    let [w, h] = result.resolution();
     println!("Output: {}x{} in {:.2}s", w, h, elapsed.as_secs_f64());
 
     // 出力画像を保存
     let mut rgb_buf = image::RgbImage::new(w as u32, h as u32);
     for y in 0..h {
         for x in 0..w {
-            let c = result.pixels[y * w + x];
+            let c = result.pixels()[y * w + x];
             rgb_buf.put_pixel(x as u32, y as u32, image::Rgb([c.r(), c.g(), c.b()]));
         }
     }

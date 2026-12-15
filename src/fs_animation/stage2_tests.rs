@@ -51,7 +51,7 @@ fn anim_stream_1082_head_is_sent_at_second_decode_and_messages_are_ordered() {
     else {
         panic!("expected stream head");
     };
-    assert_eq!(first_frame.0.pixels[0].r(), 0);
+    assert_eq!(first_frame.0.pixels()[0].r(), 0);
     assert_eq!(source_dims, [1, 1]);
     assert_eq!(total_frames, Some(2));
     assert_eq!(format, CanonicalAnimatedFormat::WebP);
@@ -59,7 +59,7 @@ fn anim_stream_1082_head_is_sent_at_second_decode_and_messages_are_ordered() {
     let Ok(AnimationStreamMessage::Frame(second, delay)) = rx.try_recv() else {
         panic!("second frame follows Start");
     };
-    assert_eq!(second.pixels[0].r(), 1);
+    assert_eq!(second.pixels()[0].r(), 1);
     assert_eq!(delay, 0.04);
     assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::End)));
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
@@ -81,7 +81,7 @@ fn anim_stream_1082_head_callback_already_contains_start_and_second_frame() {
             let Ok(AnimationStreamMessage::Frame(second, delay)) = rx.try_recv() else {
                 panic!("the second frame must already follow Start before publishing the head");
             };
-            assert_eq!(second.pixels[0].r(), 1);
+            assert_eq!(second.pixels()[0].r(), 1);
             assert_eq!(delay, 0.04);
             assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
             *head.borrow_mut() = Some(rx);
@@ -114,7 +114,7 @@ fn anim_stream_1082_head_callback_already_contains_start_and_second_frame() {
             let Ok(AnimationStreamMessage::Frame(image, delay)) = rx.try_recv() else {
                 panic!("remaining frames must follow the prequeued pair");
             };
-            assert_eq!(image.pixels[0].r(), index);
+            assert_eq!(image.pixels()[0].r(), index);
             assert_eq!(delay, 0.04);
         }
         assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::End)));
@@ -221,7 +221,7 @@ fn anim_stream_1082_start_is_sent_once_before_end_with_later_frames() {
         match message {
             AnimationStreamMessage::Frame(ci, delay) => {
                 assert_eq!(received_starts, 1, "Start precedes every Frame");
-                assert_eq!(ci.pixels[0].r(), received_frames as u8);
+                assert_eq!(ci.pixels()[0].r(), received_frames as u8);
                 assert_eq!(delay, 0.04);
                 received_frames += 1;
             }
@@ -592,8 +592,8 @@ fn anim_stream_1082_real_decoders_preserve_collect_and_confirmation() {
         assert_eq!(stats.frames, 2);
         assert_eq!(stats.source_dims, Some([1, 1]));
         assert_eq!(stats.frame_dims, Some([1, 1]));
-        assert_eq!(frames[0].0.pixels[0].r(), 0);
-        assert_eq!(frames[1].0.pixels[0].r(), 1);
+        assert_eq!(frames[0].0.pixels()[0].r(), 0);
+        assert_eq!(frames[1].0.pixels()[0].r(), 1);
         assert_eq!(frames[0].1, 0.04);
         assert_eq!(frames[1].1, 0.04);
         assert_eq!(

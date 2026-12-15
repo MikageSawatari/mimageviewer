@@ -115,7 +115,7 @@ pub(super) mod gpu_tests {
             for delta in deltas {
                 // These tests can deliver image backing before the first UI
                 // pass ends, while egui's font atlas is still a placeholder.
-                if delta.image.size().contains(&0) {
+                if delta.image.resolution().contains(&0) {
                     assert_eq!(*id, egui::TextureId::Managed(0));
                     continue;
                 }

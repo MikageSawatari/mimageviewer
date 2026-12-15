@@ -619,7 +619,10 @@ fn image_combine_preview_generation_discards_stale_results_and_reorder_keeps_lab
     }
     state.poll(&ctx);
     assert_eq!(state.preview.as_ref().unwrap().generation, 8);
-    assert_eq!(state.preview.as_ref().unwrap().texture.size(), [10, 12]);
+    assert_eq!(
+        state.preview.as_ref().unwrap().texture.resolution(),
+        [10, 12]
+    );
     state.move_item(2, Some(0));
     assert_eq!(state.items[0].id, 2);
     assert_eq!(state.items[0].spec.label_override.as_deref(), Some("商品3"));
@@ -1068,20 +1071,16 @@ struct WindowState {
     cancels: usize,
 }
 fn harness(size: egui::Vec2, scale: f32, band: bool) -> Harness<'static, WindowState> {
-    let mut ready = false;
     crate::test_ui::builder()
-        .with_size(size)
+        .with_size(size / scale)
+        .with_pixels_per_point(scale)
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
             crate::ime_focus::install_ime_input_policy(ctx);
         })
         .build_ui_state(
             move |ui, state: &mut WindowState| {
-                if !ready {
-                    crate::settings::apply_ui_scale_factor(ui.ctx(), scale);
-                    ready = true;
-                    return;
-                }
+                crate::test_ui::assert_logical_viewport(ui.ctx(), size / scale, scale);
                 let dialog = state
                     .dialog
                     .get_or_insert_with(|| fixture_state(ui.ctx(), band));

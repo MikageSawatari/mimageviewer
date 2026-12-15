@@ -306,7 +306,7 @@ impl LyricsTextBuffer {
     }
 
     pub(crate) fn widget_id(&self, layer: LayerId) -> Id {
-        Id::new(("musicvideo-lyrics", self.widget_generation, layer.0))
+        Id::unique(("musicvideo-lyrics", self.widget_generation, layer.0))
     }
 
     pub(crate) fn identity_snapshot(&self) -> LyricsIdentitySnapshot {
@@ -2136,7 +2136,7 @@ mod tests {
     #[test]
     fn cancelling_pending_native_restore_can_restore_cursor_and_undoer() {
         let context = crate::test_context();
-        let id = Id::new("lyrics-native-rollback");
+        let id = Id::unique("lyrics-native-rollback");
         let mut native_state = TextEditState::default();
         let old_cursor = CCursorRange::one(CCursor::new(1));
         native_state.cursor.set_char_range(Some(old_cursor));

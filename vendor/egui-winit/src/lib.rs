@@ -166,6 +166,9 @@ pub struct State {
     /// See [`Self::set_clipboard_shortcuts`].
     clipboard_shortcuts: bool,
 
+    /// The IME cursor area that the IME was last told, if it still has it.
+    ///
+    /// Reset when the IME may have lost it, so that it is sent again.
     ime_cursor_rect_px: Option<egui::Rect>,
     old_ime_purpose: egui::IMEPurpose,
 
@@ -708,8 +711,8 @@ impl State {
             WindowEvent::RedrawRequested
             | WindowEvent::Destroyed
             | WindowEvent::Occluded(_)
-            | WindowEvent::Resized(_)
             | WindowEvent::Moved(_)
+            | WindowEvent::Resized(_)
             | WindowEvent::TouchpadPressure { .. }
             | WindowEvent::CloseRequested => EventResponse {
                 repaint: true,
@@ -837,6 +840,8 @@ impl State {
             // legacy Enabled notification too; TextEdit itself ignores both.
             #[expect(deprecated, reason = "mIV IME normalization compatibility boundary")]
             winit::event::Ime::Enabled => {
+                // Enabling text input can reset the native IME cursor area.
+                self.ime_cursor_rect_px = None;
                 // Preserve the old X11/Wayland exception; non-empty Preedit
                 // itself starts composition in the shared policy.
                 if !cfg!(target_os = "linux") {
@@ -1231,8 +1236,11 @@ impl State {
             // Releases may go to another window while unfocused.
             self.key_holds.clear();
         }
-        if !focused {
-            // As upstream 0.37: avoid sticky modifiers (InputState clears too).
+        if focused {
+            // The IME may have forgotten the cursor area while the window was unfocused.
+            self.ime_cursor_rect_px = None;
+        } else {
+            // As upstream 0.38: avoid sticky modifiers (InputState clears too).
             self.modifiers = egui::Modifiers::default();
         }
         self.egui_input.focused = focused;
@@ -1291,6 +1299,7 @@ impl State {
             accesskit_update,
             num_completed_passes: _,    // `egui::Context::run` handles this
             request_discard_reasons: _, // `egui::Context::run` handles this
+            embedded_views: _,          // eframe's `EmbeddedViews` handles this
         } = platform_output;
 
         for command in commands {
@@ -1318,6 +1327,7 @@ impl State {
             self.allow_ime = allow_ime;
             profiling::scope!("set_ime_allowed");
             window.set_ime_allowed(allow_ime);
+            self.ime_cursor_rect_px = None;
         }
 
         if let Some(ime) = ime {
@@ -1327,6 +1337,7 @@ impl State {
 
                 window.set_ime_allowed(false);
                 window.set_ime_allowed(true);
+                self.ime_cursor_rect_px = None;
             }
 
             if ime.purpose != self.old_ime_purpose {
@@ -1336,9 +1347,10 @@ impl State {
 
             let pixels_per_point = pixels_per_point(&self.egui_ctx, window);
             let ime_cursor_rect_px = pixels_per_point * ime.cursor_rect;
-            if self.ime_cursor_rect_px != Some(ime_cursor_rect_px)
-                || self.egui_ctx.input(|i| !i.events.is_empty())
-            {
+            // Only when it changed, or the IME may have lost it. Calling `set_ime_cursor_area` in
+            // every frame would repaint in every frame on Wayland, where winit answers each call
+            // with an `Ime::Preedit`.
+            if self.ime_cursor_rect_px != Some(ime_cursor_rect_px) {
                 self.ime_cursor_rect_px = Some(ime_cursor_rect_px);
                 profiling::scope!("set_ime_cursor_area");
                 window.set_ime_cursor_area(
@@ -1529,13 +1541,16 @@ pub fn update_viewport_info(
         None
     };
 
-    let monitor_size = {
-        profiling::scope!("monitor_size");
+    let (monitor_size, monitor_refresh_rate) = {
+        profiling::scope!("monitor");
         if let Some(monitor) = window.current_monitor() {
             let size = monitor.size().to_logical::<f32>(pixels_per_point.into());
-            Some(egui::vec2(size.width, size.height))
+            let refresh_rate = monitor
+                .refresh_rate_millihertz()
+                .map(|millihertz| millihertz as f32 / 1000.0);
+            (Some(egui::vec2(size.width, size.height)), refresh_rate)
         } else {
-            None
+            (None, None)
         }
     };
 
@@ -1543,6 +1558,7 @@ pub fn update_viewport_info(
     viewport_info.native_pixels_per_point = Some(window.scale_factor() as f32);
 
     viewport_info.monitor_size = monitor_size;
+    viewport_info.monitor_refresh_rate = monitor_refresh_rate;
     viewport_info.inner_rect = inner_rect;
     viewport_info.outer_rect = outer_rect;
 

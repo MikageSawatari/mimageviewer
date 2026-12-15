@@ -132,7 +132,7 @@ fn ai_colorize_perf_completion_uses_ticket_publication_and_keeps_deferral_reason
     let pixels = Arc::new(egui::ColorImage::filled([32, 32], egui::Color32::GRAY));
     let key = app.final_composite_key_for_pixels(
         app.current_edit_result_key(0),
-        pixels.size,
+        pixels.resolution(),
         app.effective_params(0),
     );
     let texture = ctx.load_texture(
@@ -142,7 +142,7 @@ fn ai_colorize_perf_completion_uses_ticket_publication_and_keeps_deferral_reason
     );
     let mut entry = FinalCompositeEntry::raster(
         None,
-        pixels.size,
+        pixels.resolution(),
         pixels.clone(),
         texture,
         DISPLAY_IMAGE_TEXTURE_OPTIONS,
@@ -219,7 +219,7 @@ fn ai_colorize_fullscreen_mount_and_park_preserve_service_admission_and_ticket()
             owner.adjustment_page_params.insert(0, params);
             let key = owner.final_composite_key_for_pixels(
                 owner.current_edit_result_key(0),
-                base.size,
+                base.resolution(),
                 owner.effective_params(0),
             );
             let texture = ctx.load_texture(
@@ -229,7 +229,7 @@ fn ai_colorize_fullscreen_mount_and_park_preserve_service_admission_and_ticket()
             );
             let mut entry = FinalCompositeEntry::raster(
                 None,
-                base.size,
+                base.resolution(),
                 base.clone(),
                 texture,
                 DISPLAY_IMAGE_TEXTURE_OPTIONS,
@@ -324,7 +324,7 @@ fn ai_colorize_observation_preserves_parked_sibling_ticket_pixels_and_cache() {
             owner.adjustment_page_params.insert(0, params);
             let key = owner.final_composite_key_for_pixels(
                 owner.current_edit_result_key(0),
-                base.size,
+                base.resolution(),
                 owner.effective_params(0),
             );
             let texture = ctx.load_texture(
@@ -334,7 +334,7 @@ fn ai_colorize_observation_preserves_parked_sibling_ticket_pixels_and_cache() {
             );
             let mut entry = FinalCompositeEntry::raster(
                 None,
-                base.size,
+                base.resolution(),
                 base.clone(),
                 texture,
                 DISPLAY_IMAGE_TEXTURE_OPTIONS,

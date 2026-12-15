@@ -2437,7 +2437,7 @@ fn compose_book_page_with_cancel(
     let mut used_diffusion_fallback = false;
 
     if let Some(erase) = &edits.erase {
-        let mask = resize_book_mask(&erase.mask, image.size)?;
+        let mask = resize_book_mask(&erase.mask, image.resolution())?;
         let result = (erase.run)(&image, &mask.bitmap, &mask.shapes, &cancel)?;
         image = result.image;
         used_diffusion_fallback = result.used_diffusion_fallback;
@@ -2445,7 +2445,7 @@ fn compose_book_page_with_cancel(
     }
 
     if let Some(layers) = &edits.local_adjust {
-        let [width, height] = image.size;
+        let [width, height] = image.resolution();
         let mut layers = local_adjust_core::LocalAdjustmentLayers::clone(layers);
         for layer in std::sync::Arc::make_mut(&mut layers) {
             layer.resize_masks_to(width, height);
@@ -2471,12 +2471,12 @@ fn compose_book_page_with_cancel(
     }
 
     if let Some(conceal) = &edits.conceal {
-        let mut mask = resize_book_mask(&conceal.mask, image.size)?;
+        let mut mask = resize_book_mask(&conceal.mask, image.resolution())?;
         if !crate::mask_db::rasterize_shapes_into_cancel(
             &mut mask.bitmap,
             &mask.shapes,
-            image.size[0],
-            image.size[1],
+            image.resolution()[0],
+            image.resolution()[1],
             cancel.as_ref(),
         ) {
             return Err(materialization_cancelled_error());
@@ -2512,7 +2512,7 @@ fn compose_book_page_with_cancel(
     // スタック内ページは `comic_source_dims` を持てず、AI を通しても注釈だけ元の位置と
     // 大きさに残っていた (v3.5.0 レビュー R06)。**index の有無で注釈座標の意味を変えない。**
     // 旧形式 crop の基準寸法も AI 前で補完し、切り出し時だけ出力寸法へ拡縮する。
-    let source_dims_before_ai = image.size;
+    let source_dims_before_ai = image.resolution();
     let mut used_ai_upscale = false;
     let mut info = crate::ai::upscale_selection::AiResultInfo::default();
     if edits.stage.includes_ai()
@@ -2554,8 +2554,8 @@ fn compose_book_page_with_cancel(
     ensure_materialization_not_cancelled(cancel.as_ref())?;
     let crop = if let Some((crop, source_size)) = crop_override {
         Some(crop_after_rotation(
-            scale_export_crop_override(crop, source_size, image.size)?,
-            image.size,
+            scale_export_crop_override(crop, source_size, image.resolution())?,
+            image.resolution(),
             edits.rotation,
         ))
     } else {
@@ -2579,8 +2579,8 @@ fn compose_book_page_with_cancel(
                 )),
             }
         }
-        let crop = resolved.scaled_to(image.size).rect;
-        crop_after_rotation(crop, image.size, edits.rotation)
+        let crop = resolved.scaled_to(image.resolution()).rect;
+        crop_after_rotation(crop, image.resolution(), edits.rotation)
         })
     };
     if !edits.rotation.is_none() {
@@ -2645,7 +2645,8 @@ pub(crate) fn bake_comic_annotations(
     cancel: &AtomicBool,
 ) -> Result<egui::ColorImage, String> {
     let scaled_objects = source_dims.and_then(|[source_w, source_h]| {
-        let s_bake = image.size[0].max(image.size[1]) as f32 / source_w.max(source_h).max(1) as f32;
+        let s_bake = image.resolution()[0].max(image.resolution()[1]) as f32
+            / source_w.max(source_h).max(1) as f32;
         ((s_bake - 1.0).abs() > 1e-4).then(|| comic_core::scale_scene(&comic.objects, s_bake))
     });
     let objects = scaled_objects.as_deref().unwrap_or(&comic.objects);
@@ -2658,8 +2659,8 @@ pub(crate) fn bake_comic_annotations(
     ensure_materialization_not_cancelled(cancel)?;
     let layers = comic_core::bake_annotation_layers(
         objects,
-        image.size[0],
-        image.size[1],
+        image.resolution()[0],
+        image.resolution()[1],
         &comic.fonts,
         &stamps,
     );
@@ -3747,9 +3748,9 @@ mod tests {
                         continue;
                     }
                     assert!(result.used_upscale);
-                    assert_eq!(result.image.size, [16, 4]);
-                    let first = result.image.pixels[0];
-                    let last = *result.image.pixels.last().unwrap();
+                    assert_eq!(result.image.resolution(), [16, 4]);
+                    let first = result.image.pixels()[0];
+                    let last = *result.image.pixels().last().unwrap();
                     match strength {
                         0 => {
                             assert_eq!(first, dark);
@@ -4197,7 +4198,7 @@ mod tests {
         let dims = crate::raw::raw_decoder::info(crate::raw::RawSource::Path(source))
             .unwrap()
             .developed_dims;
-        assert_eq!(image.size, [dims[0] as usize, dims[1] as usize]);
+        assert_eq!(image.resolution(), [dims[0] as usize, dims[1] as usize]);
     }
 
     #[test]
@@ -4264,7 +4265,7 @@ mod tests {
         );
         service.seed_memory_for_test(key, Arc::clone(&result));
         let adjusted = crate::adjustment::apply_adjustments_fast(&source, &edits.params);
-        let output_base = egui::ColorImage::filled([64, 64], adjusted.pixels[128]);
+        let output_base = egui::ColorImage::filled([64, 64], adjusted.pixels()[128]);
         let ai_output = output_base.clone();
         edits.ai = Some(BookAiSnapshot {
             run: Box::new(move |_, _| {
@@ -4498,7 +4499,7 @@ mod tests {
         let rendered =
             crate::export_dialog::render_export_composite_owned(decoded, None, None, &cancel)
                 .unwrap();
-        assert_eq!(rendered.image.size, [64, 32]);
+        assert_eq!(rendered.image.resolution(), [64, 32]);
         assert_eq!(rendered.ai_results.len(), 2);
         let mut counts = crate::ai::upscale_selection::AiNoteCounts::default();
         for info in rendered.ai_results {
@@ -4566,7 +4567,7 @@ mod tests {
             .image;
         assert_eq!(
             predicted_export_entry_size([6, 4], [6, 4], &plain, None).unwrap(),
-            actual.size
+            actual.resolution()
         );
 
         let mut rotated = empty_baked_edits();
@@ -4577,7 +4578,7 @@ mod tests {
                 .image;
         assert_eq!(
             predicted_export_entry_size([6, 4], [6, 4], &rotated, None).unwrap(),
-            actual.size
+            actual.resolution()
         );
 
         let mut cropped = empty_baked_edits();
@@ -4597,7 +4598,7 @@ mod tests {
                 .image;
         assert_eq!(
             predicted_export_entry_size([6, 4], [6, 4], &cropped, None).unwrap(),
-            actual.size
+            actual.resolution()
         );
 
         let sns_crop = crate::export_crop::CropRect {
@@ -4611,9 +4612,9 @@ mod tests {
             .image;
         assert_eq!(
             predicted_export_entry_size([6, 4], [6, 4], &plain, Some((sns_crop, [3, 2]))).unwrap(),
-            actual.size
+            actual.resolution()
         );
-        assert_eq!(actual.size, [4, 4]);
+        assert_eq!(actual.resolution(), [4, 4]);
     }
 
     #[test]
@@ -4643,9 +4644,9 @@ mod tests {
                 .unwrap()
                 .image;
 
-        assert_eq!(actual.size, [2, 1]);
+        assert_eq!(actual.resolution(), [2, 1]);
         assert_eq!(
-            actual.pixels,
+            actual.pixels(),
             vec![egui::Color32::GREEN, egui::Color32::BLUE]
         );
     }
@@ -4672,8 +4673,8 @@ mod tests {
                 .unwrap()
                 .image;
 
-        assert_eq!(actual.size, [2, 2]);
-        assert_eq!(actual.pixels, vec![px(5), px(2), px(6), px(3)]);
+        assert_eq!(actual.resolution(), [2, 2]);
+        assert_eq!(actual.pixels(), vec![px(5), px(2), px(6), px(3)]);
     }
 
     #[test]
@@ -4715,8 +4716,8 @@ mod tests {
         .unwrap()
         .image;
 
-        assert_eq!(actual.size, [1, 1]);
-        assert_eq!(actual.pixels, vec![egui::Color32::RED]);
+        assert_eq!(actual.resolution(), [1, 1]);
+        assert_eq!(actual.pixels(), vec![egui::Color32::RED]);
         assert_eq!(
             predicted_export_entry_size([4, 1], [4, 1], &edits, Some((entry_crop, [4, 1])))
                 .unwrap(),
@@ -4742,7 +4743,7 @@ mod tests {
         assert!(!export_entry_requires_composite(&edits, None, None));
 
         let bypass_source = source.clone();
-        let source_pixels = bypass_source.pixels.as_ptr();
+        let source_pixels = bypass_source.pixels().as_ptr();
         let bypassed = compose_export_entry(
             bypass_source,
             &edits,
@@ -4753,7 +4754,7 @@ mod tests {
         .unwrap()
         .image;
         assert_eq!(
-            bypassed.pixels.as_ptr(),
+            bypassed.pixels().as_ptr(),
             source_pixels,
             "identity entry must move the decoded pixels without allocating a replacement"
         );
@@ -5164,13 +5165,18 @@ mod tests {
         let deep = compose_book_page(base.clone(), &edits).unwrap();
 
         assert_eq!(
-            shallow.image.pixels, base.pixels,
+            shallow.image.pixels(),
+            base.pixels(),
             "「編集まで」は表示専用効果を焼かない"
         );
-        assert_ne!(deep.image.pixels, base.pixels, "「表示用補正まで」は焼く");
+        assert_ne!(
+            deep.image.pixels(),
+            base.pixels(),
+            "「表示用補正まで」は焼く"
+        );
         assert_eq!(
-            deep.image.pixels,
-            crate::post_filter::apply(&base, crate::adjustment::PostFilter::Sepia).pixels,
+            deep.image.pixels(),
+            crate::post_filter::apply(&base, crate::adjustment::PostFilter::Sepia).pixels(),
             "表示側と同じ関数・同じ順序を通っている"
         );
     }
@@ -5200,7 +5206,8 @@ mod tests {
         // AI が無い段では `used_upscale = false` 扱いなので、シャープが掛かる。
         let without_ai = compose_book_page(base.clone(), &edits).unwrap();
         assert_ne!(
-            without_ai.image.pixels, base.pixels,
+            without_ai.image.pixels(),
+            base.pixels(),
             "AI を通していない出力にはシャープが掛かる"
         );
 
@@ -5216,7 +5223,8 @@ mod tests {
         });
         let with_upscale = compose_book_page(base.clone(), &edits).unwrap();
         assert_eq!(
-            with_upscale.image.pixels, base.pixels,
+            with_upscale.image.pixels(),
+            base.pixels(),
             "アップスケールした出力にはシャープを掛けない"
         );
     }
@@ -5243,19 +5251,19 @@ mod tests {
             comic_core::AnnotationObject::new_bubble(1, center, bubble)
         }
         fn painted(image: &egui::ColorImage, x: usize, y: usize) -> bool {
-            image.pixels[y * image.size[0] + x] != egui::Color32::BLACK
+            image.pixels()[y * image.resolution()[0] + x] != egui::Color32::BLACK
         }
         fn doubling_runner() -> BookAiSnapshot {
             BookAiSnapshot {
                 run: Box::new(|image, _cancel| {
-                    let [w, h] = image.size;
+                    let [w, h] = image.resolution();
                     let mut out = egui::ColorImage::new(
                         [w * 2, h * 2],
                         vec![egui::Color32::BLACK; w * h * 4],
                     );
                     for y in 0..h * 2 {
                         for x in 0..w * 2 {
-                            out.pixels[y * w * 2 + x] = image.pixels[(y / 2) * w + (x / 2)];
+                            out.pixels_mut()[y * w * 2 + x] = image.pixels()[(y / 2) * w + (x / 2)];
                         }
                     }
                     Ok(BookAiResult {
@@ -5281,7 +5289,7 @@ mod tests {
 
         let composed = compose_book_page(base, &edits).unwrap().image;
 
-        assert_eq!(composed.size, [32, 32], "AI が 2 倍にしている");
+        assert_eq!(composed.resolution(), [32, 32], "AI が 2 倍にしている");
         assert!(
             painted(&composed, 16, 16),
             "拡大後の中心 (16,16) に注釈がある"
@@ -5329,7 +5337,7 @@ mod tests {
         // 上限外。AI を通さないので、runtime が無くてもそのまま返す。
         let big = egui::ColorImage::new([4096, 4], vec![egui::Color32::BLACK; 4096 * 4]);
         let passed_through = (snapshot.run)(&big, &cancel).expect("対象外は無処理で成功");
-        assert_eq!(passed_through.image.size, [4096, 4]);
+        assert_eq!(passed_through.image.resolution(), [4096, 4]);
         assert!(!passed_through.used_upscale);
 
         // 上限内。ここで初めて runtime が要る。
@@ -5443,7 +5451,7 @@ mod tests {
         );
         let input = egui::ColorImage::filled([2, 3], egui::Color32::WHITE);
         let result = (runner.run)(&input, &Arc::new(AtomicBool::new(false))).unwrap();
-        assert_eq!(result.image.size, input.size);
+        assert_eq!(result.image.resolution(), input.resolution());
         assert!(!result.used_upscale);
         assert_eq!(
             result.info.upscale_unselected,
@@ -5544,8 +5552,8 @@ mod tests {
 
         let result = compose_book_page(base, &edits).unwrap();
 
-        assert_eq!(result.image.size, [4, 2]);
-        assert_eq!(result.image.pixels, expected.pixels);
+        assert_eq!(result.image.resolution(), [4, 2]);
+        assert_eq!(result.image.pixels(), expected.pixels());
     }
 
     #[test]
@@ -5565,7 +5573,7 @@ mod tests {
         };
         let run: BookEraseRunner = Box::new(|base, _, _, _| {
             let mut image = base.clone();
-            image.pixels[1] = egui::Color32::WHITE;
+            image.pixels_mut()[1] = egui::Color32::WHITE;
             Ok(BookEraseResult {
                 image,
                 used_diffusion_fallback: true,
@@ -5588,7 +5596,7 @@ mod tests {
         let result = compose_book_page(base, &edits).unwrap();
 
         assert!(result.used_diffusion_fallback);
-        let middle = result.image.pixels[1].to_srgba_unmultiplied();
+        let middle = result.image.pixels()[1].to_srgba_unmultiplied();
         assert!(middle[0] >= 126 && middle[0] <= 129);
         assert_eq!(middle[0], middle[1]);
         assert_eq!(middle[1], middle[2]);
@@ -5623,8 +5631,11 @@ mod tests {
 
         let result = compose_book_page(base, &edits).unwrap();
 
-        assert_eq!(result.image.size, [1, 1]);
-        assert_ne!(result.image.pixels[0], egui::Color32::from_rgb(10, 20, 30));
+        assert_eq!(result.image.resolution(), [1, 1]);
+        assert_ne!(
+            result.image.pixels()[0],
+            egui::Color32::from_rgb(10, 20, 30)
+        );
     }
 
     #[test]
@@ -5660,7 +5671,7 @@ mod tests {
         assert!(
             result
                 .image
-                .pixels
+                .pixels()
                 .iter()
                 .any(|pixel| pixel.r() > 0 && pixel.g() == 0 && pixel.b() == 0)
         );
@@ -5692,7 +5703,7 @@ mod tests {
         let result = compose_book_page(base, &edits).unwrap();
 
         assert_eq!(
-            result.image.pixels[4 * 8 + 4].to_srgba_unmultiplied(),
+            result.image.pixels()[4 * 8 + 4].to_srgba_unmultiplied(),
             [255, 235, 59, 255]
         );
     }
@@ -5729,7 +5740,7 @@ mod tests {
         let result = compose_book_page(base, &edits).unwrap();
         let red_pixels = result
             .image
-            .pixels
+            .pixels()
             .iter()
             .enumerate()
             .filter_map(|(index, pixel)| (pixel.r() > 0).then_some((index % 8, index / 8)))
@@ -5762,9 +5773,9 @@ mod tests {
 
         let result = compose_book_page(base, &edits).unwrap();
 
-        assert_eq!(result.image.size, [4, 4]);
-        assert_eq!(result.image.pixels[0], egui::Color32::from_rgb(80, 0, 0));
-        assert_eq!(result.image.pixels[3], egui::Color32::from_rgb(140, 0, 0));
+        assert_eq!(result.image.resolution(), [4, 4]);
+        assert_eq!(result.image.pixels()[0], egui::Color32::from_rgb(80, 0, 0));
+        assert_eq!(result.image.pixels()[3], egui::Color32::from_rgb(140, 0, 0));
     }
 
     #[test]
@@ -5793,7 +5804,7 @@ mod tests {
 
         let result = compose_book_page(base, &edits).unwrap();
 
-        assert_eq!(result.image.size, [4, 2]);
+        assert_eq!(result.image.resolution(), [4, 2]);
         assert_eq!(
             crate::export_crop::CropDb::open_at(&db_path)
                 .unwrap()
@@ -5841,7 +5852,7 @@ mod tests {
         let base = egui::ColorImage::filled([8, 4], egui::Color32::WHITE);
         assert!(
             legacy
-                .with_legacy_source_size(base.size)
+                .with_legacy_source_size(base.resolution())
                 .valid_source_size()
                 .is_none()
         );
@@ -5854,9 +5865,9 @@ mod tests {
     #[test]
     fn legacy_crop_uses_pre_ai_basis_for_pixels_writeback_and_prediction() {
         fn double_pixels(image: &egui::ColorImage) -> egui::ColorImage {
-            let [width, height] = image.size;
+            let [width, height] = image.resolution();
             let pixels = (0..height * 2)
-                .flat_map(|y| (0..width * 2).map(move |x| image.pixels[(y / 2) * width + x / 2]))
+                .flat_map(|y| (0..width * 2).map(move |x| image.pixels()[(y / 2) * width + x / 2]))
                 .collect();
             egui::ColorImage::new([width * 2, height * 2], pixels)
         }
@@ -5883,9 +5894,9 @@ mod tests {
         );
         let plain_expected = egui::ColorImage::new(
             [4, 2],
-            base.pixels[10..14]
+            base.pixels()[10..14]
                 .iter()
-                .chain(&base.pixels[18..22])
+                .chain(&base.pixels()[18..22])
                 .copied()
                 .collect(),
         );
@@ -5906,9 +5917,13 @@ mod tests {
                     }),
                 });
             }
-            let predicted =
-                predicted_export_entry_size([8 * factor, 4 * factor], base.size, &edits, None)
-                    .unwrap();
+            let predicted = predicted_export_entry_size(
+                [8 * factor, 4 * factor],
+                base.resolution(),
+                &edits,
+                None,
+            )
+            .unwrap();
             assert_eq!(
                 db.get(key).unwrap(),
                 legacy,
@@ -5920,11 +5935,11 @@ mod tests {
             } else {
                 plain_expected.clone()
             };
-            assert_eq!(actual.size, expected.size);
-            assert_eq!(actual.pixels, expected.pixels);
-            assert_eq!(predicted, actual.size);
+            assert_eq!(actual.resolution(), expected.resolution());
+            assert_eq!(actual.pixels(), expected.pixels());
+            assert_eq!(predicted, actual.resolution());
             let saved = db.get(key).unwrap();
-            assert_eq!(saved.source_size, Some(base.size));
+            assert_eq!(saved.source_size, Some(base.resolution()));
             assert_eq!(saved.rect, legacy.rect);
             assert_eq!(saved.aspect_mode, legacy.aspect_mode);
         }

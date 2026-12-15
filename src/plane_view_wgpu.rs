@@ -240,7 +240,11 @@ impl PlaneRenderParams {
             crate::ui_fullscreen::FsBgStyle::Checker(texture) => (
                 [0; 4],
                 1.,
-                Vec2::new(texture.size()[0] as f32, texture.size()[1] as f32) * ppp * 0.5,
+                Vec2::new(
+                    texture.resolution()[0] as f32,
+                    texture.resolution()[1] as f32,
+                ) * ppp
+                    * 0.5,
             ),
         };
         let crop = transform.uv_rect;

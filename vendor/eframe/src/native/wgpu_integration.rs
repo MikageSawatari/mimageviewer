@@ -492,6 +492,7 @@ impl<'app> WgpuWinitApp<'app> {
             window: Some(Arc::clone(&window)),
             raw_display_handle: window.display_handle().map(|h| h.as_raw()),
             raw_window_handle: window.window_handle().map(|h| h.as_raw()),
+            embedded_views: integration.frame.embedded_views().clone(),
         };
         // ROOT follows the same allocation contract as immediate/deferred
         // children. App creation can attach a listener and replay ROOT now.
@@ -1118,6 +1119,19 @@ impl WgpuWinitRunning<'_> {
             painter.set_surface_config(surface_config);
         }
 
+        // A view below egui's surface shows through it, so the surface has to keep its alpha.
+        // It stays that way once it is: a view that was shown is likely shown again, and each
+        // switch reconfigures the surface.
+        let shows_views_below = winit_integration::shows_views_below(&platform_output);
+        if shows_views_below {
+            painter.set_transparent(viewport_id, true);
+        }
+
+        // Otherwise a view below egui moves before the frame that cleared its new rect appears,
+        // and the window background shows through the old rect.
+        // Switching is cheap, so turn it off again to avoid the added latency.
+        painter.set_present_with_transaction(viewport_id, shows_views_below);
+
         // Completing this output never depends on a live surface. In particular,
         // a source viewport disappearing must not skip other viewports' commands.
         let vsync_secs = if let Some(viewport) = viewports.get_mut(&viewport_id) {
@@ -1365,7 +1379,9 @@ impl WgpuWinitRunning<'_> {
                 let physical_size = viewport_id
                     .and_then(|id| shared.viewports.get(&id))
                     .and_then(|viewport| viewport.window.as_ref())
-                    .map_or(*physical_size, |window| window.inner_size());
+                    .map_or(*physical_size, |window| {
+                        egui_wgpu::winit::surface_size(window)
+                    });
 
                 // Resize with 0 width and height is used by winit to signal a minimize event on Windows.
                 // See: https://github.com/rust-windowing/winit/issues/208
@@ -1995,7 +2011,7 @@ fn texture_delta_stats(delta: &TexturesDelta) -> (usize, usize, usize) {
         .values()
         .flatten()
         .map(|delta| match &delta.image {
-            egui::ImageData::Color(image) => image.pixels.len() * 4,
+            egui::ImageData::Color(image) => image.pixels().len() * 4,
         })
         .sum();
     (update_count, delta.free.len(), bytes)
@@ -2039,7 +2055,9 @@ fn finish_wgpu_main_render<P>(
 fn egui_installed_atlas_size(egui_ctx: &egui::Context) -> Option<[usize; 2]> {
     let tex_manager = egui_ctx.tex_manager();
     let guard = tex_manager.read();
-    guard.meta(egui::TextureId::default()).map(|meta| meta.size)
+    guard
+        .meta(egui::TextureId::default())
+        .map(|meta| meta.resolution)
 }
 
 #[cfg(test)]
@@ -2417,9 +2435,17 @@ fn initialize_or_update_viewport<'a>(
             .and_then(|vp| vp.builder.icon.clone());
     }
 
+    let root_transparent = viewports
+        .get(&ViewportId::ROOT)
+        .and_then(|viewport| viewport.builder.transparent);
+
     match viewports.entry(ids.this) {
         Entry::Vacant(entry) => {
             // New viewport:
+            if ids.this != ViewportId::ROOT && builder.transparent.is_none() {
+                // Child viewports inherit the root setting unless they explicitly override it.
+                builder.transparent = root_transparent;
+            }
             log::debug!("Creating new viewport {:?} ({:?})", ids.this, builder.title);
             entry.insert(Viewport {
                 ids,
@@ -2835,10 +2861,10 @@ mod stage2c1_tests {
         let (sender, receiver) = mpsc::channel();
         let first_sender = sender.clone();
         let first = egui::ScreenshotCallback::new(move |image| {
-            first_sender.send((17, image.size)).unwrap();
+            first_sender.send((17, image.resolution())).unwrap();
         });
         let second = egui::ScreenshotCallback::new(move |image| {
-            sender.send((29, image.size)).unwrap();
+            sender.send((29, image.resolution())).unwrap();
         });
         let mut child_actions = vec![
             ActionRequested::Copy,

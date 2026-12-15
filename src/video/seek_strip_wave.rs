@@ -1882,8 +1882,8 @@ fn render_coarse_raster(
         0,
         true,
     );
-    let mut rgba = Vec::with_capacity(image.pixels.len().saturating_mul(4));
-    for pixel in image.pixels {
+    let mut rgba = Vec::with_capacity(image.pixels().len().saturating_mul(4));
+    for pixel in image.pixels() {
         rgba.extend_from_slice(&pixel.to_srgba_unmultiplied());
     }
     emit_wave_coarse_serve(coarse, signature);
@@ -2119,8 +2119,8 @@ fn process_wave_request(
         true,
     );
     let raster_elapsed = raster_t0.elapsed();
-    let mut rgba = Vec::with_capacity(image.pixels.len().saturating_mul(4));
-    for pixel in image.pixels {
+    let mut rgba = Vec::with_capacity(image.pixels().len().saturating_mul(4));
+    for pixel in image.pixels() {
         rgba.extend_from_slice(&pixel.to_srgba_unmultiplied());
     }
     let raster = Arc::new(WaveRaster {

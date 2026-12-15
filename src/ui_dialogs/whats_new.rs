@@ -172,22 +172,17 @@ mod tests {
         use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
         for size in [egui::vec2(1093.0, 614.0), egui::vec2(1366.0, 728.0)] {
             for scale in [1.0, 2.0] {
-                let mut fonts_ready = false;
-                let mut harness =
-                    crate::test_ui::builder()
-                        .with_size(size)
-                        .build_ui(move |root_ui| {
-                            let ctx = &root_ui.ctx().clone();
-                            if !fonts_ready {
-                                crate::ui_fonts::configure_fonts(ctx);
-                                crate::settings::apply_ui_scale_factor(ctx, scale);
-                                fonts_ready = true;
-                                return;
-                            }
-                            let entries: Vec<_> =
-                                crate::version_highlights::table().iter().rev().collect();
-                            draw_whats_new_dialog(ctx, &mut true, &entries);
-                        });
+                let mut harness = crate::test_ui::builder()
+                    .with_size(size / scale)
+                    .with_pixels_per_point(scale)
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui(move |root_ui| {
+                        let ctx = &root_ui.ctx().clone();
+                        crate::test_ui::assert_logical_viewport(ctx, size / scale, scale);
+                        let entries: Vec<_> =
+                            crate::version_highlights::table().iter().rev().collect();
+                        draw_whats_new_dialog(ctx, &mut true, &entries);
+                    });
                 harness.run_steps(12);
                 let dir = std::path::Path::new("target/egui037-stage4b-compare/current-materials");
                 std::fs::create_dir_all(dir).unwrap();
@@ -257,33 +252,35 @@ mod tests {
     fn version_highlights_wrapped_content_does_not_expand_parent_width() {
         for width in [440.0, 507.0, 640.0, 860.0] {
             for scale in [1.0, 2.0] {
-                let mut fonts_ready = false;
-                let mut harness = crate::test_ui::builder().build_ui(move |root_ui| {
-                    let ctx = &root_ui.ctx().clone();
-                    if !fonts_ready {
-                        crate::ui_fonts::configure_fonts(ctx);
-                        crate::settings::apply_ui_scale_factor(ctx, scale);
-                        fonts_ready = true;
-                        return;
-                    }
-                    egui::CentralPanel::default().show(root_ui, |ui| {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(width, 500.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                let right = ui.max_rect().right();
-                                let entries: Vec<_> =
-                                    crate::version_highlights::table().iter().rev().collect();
-                                crate::version_highlights::render(ui, &entries);
-                                assert!(
-                                    ui.min_rect().right() <= right,
-                                    "width={width} scale={scale}: {:?}",
-                                    ui.min_rect()
-                                );
-                            },
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(800.0, 600.0) / scale)
+                    .with_pixels_per_point(scale)
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui(move |root_ui| {
+                        let ctx = &root_ui.ctx().clone();
+                        crate::test_ui::assert_logical_viewport(
+                            ctx,
+                            egui::vec2(800.0, 600.0) / scale,
+                            scale,
                         );
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(width, 500.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    let right = ui.max_rect().right();
+                                    let entries: Vec<_> =
+                                        crate::version_highlights::table().iter().rev().collect();
+                                    crate::version_highlights::render(ui, &entries);
+                                    assert!(
+                                        ui.min_rect().right() <= right,
+                                        "width={width} scale={scale}: {:?}",
+                                        ui.min_rect()
+                                    );
+                                },
+                            );
+                        });
                     });
-                });
                 harness.run_steps(3);
             }
         }
@@ -316,16 +313,23 @@ mod tests {
                 if extended {
                     entries.insert(0, &LONG_ENTRY);
                 }
-                let mut fonts_ready = false;
+                let mut first_draw = true;
                 let mut harness = crate::test_ui::builder()
-                    .with_size(egui::vec2(1093.0, 614.0))
+                    .with_size(egui::vec2(1093.0, 614.0) / scale)
+                    .with_pixels_per_point(scale)
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
                     .build_ui(move |root_ui| {
                         let ctx = &root_ui.ctx().clone();
-                        if !fonts_ready {
-                            crate::ui_fonts::configure_fonts(ctx);
-                            crate::settings::apply_ui_scale_factor(ctx, scale);
-                            fonts_ready = true;
-                            return;
+                        assert!((ctx.pixels_per_point() - scale).abs() < 0.01);
+                        assert_eq!(ctx.native_pixels_per_point(), Some(scale));
+                        assert_eq!(ctx.zoom_factor(), 1.0);
+                        if first_draw {
+                            crate::test_ui::assert_logical_viewport(
+                                ctx,
+                                egui::vec2(1093.0, 614.0) / scale,
+                                scale,
+                            );
+                            first_draw = false;
                         }
                         draw_whats_new_dialog(ctx, &mut true, &entries);
                     });
@@ -336,6 +340,7 @@ mod tests {
                 ] {
                     harness.set_size(size / scale);
                     harness.run_steps(12);
+                    crate::test_ui::assert_logical_viewport(&harness.ctx, size / scale, scale);
                     let window = harness
                         .ctx
                         .memory(|memory| memory.area_rect(egui::Id::unique(Some("重要な変更点"))))

@@ -231,7 +231,7 @@ pub(crate) fn materialize_erase(
     edit: EraseMaterialize,
     cancel: &Arc<AtomicBool>,
 ) -> Result<EraseMaterializeOutput, EditSourceError> {
-    let mask = resize_mask_snapshot(edit.mask, source.size, cancel)?;
+    let mask = resize_mask_snapshot(edit.mask, source.resolution(), cancel)?;
     let outcome = crate::ui_erase::erase_from_saved_mask(
         edit.runtime.as_ref(),
         &edit.manager,
@@ -260,7 +260,7 @@ pub(crate) fn materialize_local_adjust(
     mut layers: local_adjust_core::LocalAdjustmentLayers,
     cancel: &Arc<AtomicBool>,
 ) -> Result<LocalAdjustMaterializeOutput, EditSourceError> {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     // 文書は共有所有なので、寸法を直す必要があるときだけ実複製を払う。
     if layers
         .iter()
@@ -310,12 +310,12 @@ pub(crate) fn materialize_conceal(
     edit: ConcealMaterialize,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Arc<egui::ColorImage>, EditSourceError> {
-    let mut mask = resize_mask_snapshot(edit.mask, source.size, cancel)?;
+    let mut mask = resize_mask_snapshot(edit.mask, source.resolution(), cancel)?;
     if !crate::mask_db::rasterize_shapes_into_cancel(
         &mut mask.bitmap,
         &mask.shapes,
-        source.size[0],
-        source.size[1],
+        source.resolution()[0],
+        source.resolution()[1],
         cancel,
     ) {
         return Ok(Arc::clone(source));
@@ -453,7 +453,7 @@ pub(crate) fn comic_composite(
     }
     // Saved annotation coordinates use the original raster's pixel space. Catalog layout/aspect
     // dimensions (notably PDF page-box fixed-point values) must never be passed here.
-    let scale = base.size[0].max(base.size[1]) as f32
+    let scale = base.resolution()[0].max(base.resolution()[1]) as f32
         / stored_edit_space[0].max(stored_edit_space[1]).max(1) as f32;
     let scaled = if (scale - 1.0).abs() > 1e-4 {
         comic_core::scale_scene(objects, scale)
@@ -462,8 +462,13 @@ pub(crate) fn comic_composite(
     };
     let (stamps, _, _) =
         crate::comic_stamp::build_stamp_images_from_cache_snapshot(&scaled, stamp_cache, cancel);
-    let layers =
-        comic_core::bake_annotation_layers(&scaled, base.size[0], base.size[1], fonts, &stamps);
+    let layers = comic_core::bake_annotation_layers(
+        &scaled,
+        base.resolution()[0],
+        base.resolution()[1],
+        fonts,
+        &stamps,
+    );
     Arc::new(crate::comic_overlay::composite_annotation_layers(
         base, &layers,
     ))
@@ -531,7 +536,7 @@ mod tests {
             panic!("expected ready");
         };
         assert!(Arc::ptr_eq(&raw, &output.pixels));
-        assert_eq!(raw.pixels, output.pixels.pixels);
+        assert_eq!(raw.pixels(), output.pixels.pixels());
     }
 
     #[test]
@@ -575,8 +580,8 @@ mod tests {
         let EditSourceResult::Ready(output) = result else {
             panic!("expected ready");
         };
-        assert_eq!(output.pixels.pixels[0], egui::Color32::BLACK);
-        assert_eq!(output.pixels.pixels[1], egui::Color32::GREEN);
+        assert_eq!(output.pixels.pixels()[0], egui::Color32::BLACK);
+        assert_eq!(output.pixels.pixels()[1], egui::Color32::GREEN);
     }
 
     #[test]
@@ -590,8 +595,8 @@ mod tests {
         let rgba = crate::capture::color_image_to_rgba(&source);
         let expected = local_adjust_core::apply_layers_with_progress(
             local_adjust_core::RgbaImageRef {
-                width: source.size[0],
-                height: source.size[1],
+                width: source.resolution()[0],
+                height: source.resolution()[1],
                 pixels: &rgba,
             },
             &layers,
@@ -602,7 +607,10 @@ mod tests {
         let actual =
             materialize_local_adjust(&source, Arc::new(layers), &Arc::new(AtomicBool::new(false)))
                 .unwrap();
-        assert_eq!(actual.pixels.size, [expected.width, expected.height]);
+        assert_eq!(
+            actual.pixels.resolution(),
+            [expected.width, expected.height]
+        );
         assert_eq!(
             crate::capture::color_image_to_rgba(&actual.pixels),
             expected.pixels

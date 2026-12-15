@@ -408,7 +408,8 @@ impl Coordinator {
             if eframe::miv_test_script_window_witness::capture_probe_detail_allowed() {
                 crate::logger::log(format!(
                     "[capture-probe] callback frame={} viewport={viewport_id:?} token={token:?} image_size={:?}",
-                    self.probe_epoch, image.size
+                    self.probe_epoch,
+                    image.resolution()
                 ));
             }
             if token.run_nonce != self.run_nonce {
@@ -548,11 +549,11 @@ impl Output {
 
     fn write(&self, shot: &Shot, image: &egui::ColorImage, frame: u64) -> Result<(), String> {
         no_reparse(&self.dir)?;
-        let [width, height] = image.size;
+        let [width, height] = image.resolution();
         let pixels = width
             .checked_mul(height)
             .ok_or_else(|| "screenshot dimensions overflow".to_string())?;
-        if width == 0 || height == 0 || pixels > MAX_PIXELS || pixels != image.pixels.len() {
+        if width == 0 || height == 0 || pixels > MAX_PIXELS || pixels != image.pixels().len() {
             return Err(format!("invalid screenshot dimensions: {width}x{height}"));
         }
         let width_u32 = u32::try_from(width).map_err(|error| error.to_string())?;
@@ -565,7 +566,7 @@ impl Output {
             .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
         let result = (|| {
             let mut bytes = Vec::with_capacity(pixels * 4);
-            for pixel in &image.pixels {
+            for pixel in image.pixels() {
                 bytes.extend_from_slice(&pixel.to_array());
             }
             let mut writer = BufWriter::new(file);

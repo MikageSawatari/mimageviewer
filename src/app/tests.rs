@@ -9713,7 +9713,7 @@ fn single_folder_navigation_holdover(page_idx: usize, texture: egui::TextureHand
                 occurrence: crate::ui_fullscreen::SpreadPageOccurrence::navigation(
                     page_idx, page_idx,
                 ),
-                layout_size: texture.size_vec2(),
+                layout_size: texture.resolution_vec2(),
                 post_filter: crate::adjustment::PostFilter::None,
                 trace_key: None,
                 trace_load_seq: 0,
@@ -13474,7 +13474,7 @@ fn comic_export_composition_applies_multiply_marker() {
     );
 
     assert_eq!(
-        result.pixels[4 * 8 + 4].to_srgba_unmultiplied(),
+        result.pixels()[4 * 8 + 4].to_srgba_unmultiplied(),
         [255, 235, 59, 255]
     );
 }
@@ -15882,8 +15882,8 @@ fn clamp_dynamic_for_gpu_scales_landscape_oversize() {
 fn clamp_color_image_for_gpu_noop_within_limit() {
     let ci = egui::ColorImage::filled([8192, 16], egui::Color32::from_rgb(10, 20, 30));
     let out = clamp_color_image_for_gpu(ci);
-    assert_eq!(out.size, [8192, 16]);
-    assert_eq!(out.pixels[0], egui::Color32::from_rgb(10, 20, 30));
+    assert_eq!(out.resolution(), [8192, 16]);
+    assert_eq!(out.pixels()[0], egui::Color32::from_rgb(10, 20, 30));
 }
 
 #[test]
@@ -15892,13 +15892,13 @@ fn clamp_color_image_for_gpu_scales_oversize() {
     // ピクセル数を抑えるため細長い 16384x64 で長辺超過だけ検証する → 8192x32。
     let ci = egui::ColorImage::filled([16384, 64], egui::Color32::from_rgb(100, 50, 25));
     let out = clamp_color_image_for_gpu(ci);
-    assert_eq!(out.size, [8192, 32], "長辺 8192 + アスペクト比保持");
+    assert_eq!(out.resolution(), [8192, 32], "長辺 8192 + アスペクト比保持");
     assert!(
-        out.size[0] <= MAX_TEXTURE_DIM && out.size[1] <= MAX_TEXTURE_DIM,
+        out.resolution()[0] <= MAX_TEXTURE_DIM && out.resolution()[1] <= MAX_TEXTURE_DIM,
         "final AI 結果は幅・高さとも MAX_TEXTURE_DIM 以下"
     );
     // 均一色入力は縮小後も均一色 (premultiplied roundtrip の検証)
-    assert_eq!(out.pixels[0], egui::Color32::from_rgb(100, 50, 25));
+    assert_eq!(out.pixels()[0], egui::Color32::from_rgb(100, 50, 25));
 }
 
 /// 半透明ピクセル (premultiplied 格納) も縮小後に値が保持される (Codex P3)。
@@ -15909,12 +15909,13 @@ fn clamp_color_image_for_gpu_preserves_premultiplied_alpha() {
     let c = egui::Color32::from_rgba_unmultiplied(200, 100, 40, 128);
     let ci = egui::ColorImage::filled([16384, 64], c);
     let out = clamp_color_image_for_gpu(ci);
-    assert_eq!(out.size, [8192, 32]);
+    assert_eq!(out.resolution(), [8192, 32]);
     assert_eq!(
-        out.pixels[0], c,
+        out.pixels()[0],
+        c,
         "uniform semi-transparent color must roundtrip premultiplied"
     );
-    assert_eq!(out.pixels[out.pixels.len() / 2], c);
+    assert_eq!(out.pixels()[out.pixels().len() / 2], c);
 }
 
 // =======================================================================
@@ -21651,7 +21652,7 @@ mod phase_c_key_tests {
             None,
         );
         assert_eq!(
-            rx.try_recv().unwrap().into_pixels().unwrap().image.pixels[0].r(),
+            rx.try_recv().unwrap().into_pixels().unwrap().image.pixels()[0].r(),
             32
         );
     }
@@ -22016,7 +22017,7 @@ mod phase_c_key_tests {
                 let red = msg
                     .pixels()
                     .map(|pixels| &pixels.image)
-                    .map(|image| image.pixels[0].r());
+                    .map(|image| image.pixels()[0].r());
                 if msg.pixels().is_some_and(|pixels| {
                     pixels.origin == crate::thumb_loader::ThumbLoadOrigin::DriveListChildSeed
                 }) {
@@ -22529,7 +22530,7 @@ mod phase_c_key_tests {
             None,
         );
         assert_eq!(
-            rx.try_recv().unwrap().into_pixels().unwrap().image.pixels[0].r(),
+            rx.try_recv().unwrap().into_pixels().unwrap().image.pixels()[0].r(),
             40
         );
     }
@@ -53170,7 +53171,7 @@ mod favorite_adjustment_defaults_tests {
         app.fullscreen_idx = Some(idx);
         app.fs_zoom = 1.0;
 
-        // FsCacheEntry の tex は判定に使われない (pixels.size を読む) ので、テスト
+        // FsCacheEntry の tex は判定に使われない (pixels.resolution() を読む) ので、テスト
         // Context のテクスチャ上限 (2048) を超える pixels でも 1x1 ダミーテクスチャで足りる。
         let dummy_tex = ctx.load_texture(
             "pdf_ai_dummy",
@@ -54103,19 +54104,23 @@ mod favorite_adjustment_defaults_tests {
         ];
         let img = egui::ColorImage::new([3, 1], pixels);
         let flat = crate::app::App::black_flatten_if_transparent(&img).expect("has transparency");
-        assert!(flat.pixels.iter().all(|p| p.a() == 255), "all opaque");
+        assert!(flat.pixels().iter().all(|p| p.a() == 255), "all opaque");
         assert_eq!(
-            flat.pixels[0],
+            flat.pixels()[0],
             Color32::from_rgb(0, 0, 0),
             "transparent → black"
         );
         assert_eq!(
-            (flat.pixels[1].r(), flat.pixels[1].g(), flat.pixels[1].b()),
+            (
+                flat.pixels()[1].r(),
+                flat.pixels()[1].g(),
+                flat.pixels()[1].b()
+            ),
             (100, 0, 0),
             "semi-transparent keeps premultiplied (= composited over black)"
         );
         assert_eq!(
-            flat.pixels[2],
+            flat.pixels()[2],
             Color32::from_rgb(10, 20, 30),
             "opaque unchanged"
         );
@@ -54223,7 +54228,7 @@ mod favorite_adjustment_defaults_tests {
         let committed = app
             .current_erase_result_pixels(idx)
             .expect("preview should be promoted into erase_result_cache");
-        assert_eq!(committed.pixels, preview_pixels.pixels);
+        assert_eq!(committed.pixels(), preview_pixels.pixels());
         assert!(
             app.erase_inpaint_pending.is_empty(),
             "no extra MI-GAN job should be queued when preview is available"
@@ -54362,12 +54367,13 @@ mod favorite_adjustment_defaults_tests {
         let inpaint_input = app.apply_erase_adjustments_to_source(idx, source, true);
 
         assert_eq!(
-            edit_base.pixels[0],
+            edit_base.pixels()[0],
             egui::Color32::from_rgb(20, 80, 200),
             "edit base display bypasses post-filter"
         );
         assert_ne!(
-            inpaint_input.pixels[0], edit_base.pixels[0],
+            inpaint_input.pixels()[0],
+            edit_base.pixels()[0],
             "inpaint input keeps display-pipeline order: post-filter before erase"
         );
     }
@@ -54403,12 +54409,12 @@ mod favorite_adjustment_defaults_tests {
         let current = app
             .current_erase_result_pixels(idx)
             .expect("conceal entry must not invalidate the erase result");
-        assert_eq!(current.pixels, erase_pixels.pixels);
+        assert_eq!(current.pixels(), erase_pixels.pixels());
         let base = app
             .conceal_base_cache
             .get(&idx)
             .expect("conceal should capture the erase result as edit base");
-        assert_eq!(base.pixels, erase_pixels.pixels);
+        assert_eq!(base.pixels(), erase_pixels.pixels());
     }
 
     #[test]
@@ -54437,7 +54443,7 @@ mod favorite_adjustment_defaults_tests {
         let current = app
             .current_erase_result_pixels(idx)
             .expect("conceal reset must not invalidate the erase result");
-        assert_eq!(current.pixels, erase_pixels.pixels);
+        assert_eq!(current.pixels(), erase_pixels.pixels());
     }
 
     #[test]
@@ -54464,7 +54470,7 @@ mod favorite_adjustment_defaults_tests {
         let current = app
             .current_erase_result_pixels(idx)
             .expect("analysis bypass must not invalidate the erase result");
-        assert_eq!(current.pixels, erase_pixels.pixels);
+        assert_eq!(current.pixels(), erase_pixels.pixels());
     }
 
     /// Cache 復元した Auto 比率は、前回の根拠 sample 数に追いつくまで
@@ -55322,7 +55328,7 @@ mod favorite_adjustment_defaults_tests {
                 .try_iter()
                 .find_map(|message| message.into_pixels().map(|pixels| pixels.image))
                 .unwrap_or_else(|| panic!("{name} did not resolve archive WebP"));
-            let pixel = image.pixels[0].to_srgba_unmultiplied();
+            let pixel = image.pixels()[0].to_srgba_unmultiplied();
             assert!(pixel[2] > pixel[0], "{name} should use the cached archive");
             let key = request.cache_key_override.as_deref().unwrap();
             let row = catalog.load_one(key).unwrap().unwrap();
@@ -57094,7 +57100,7 @@ mod favorite_adjustment_defaults_tests {
             .get(&idx)
             .expect("erase base should be recreated");
         assert_eq!(
-            base.pixels.pixels[0],
+            base.pixels.pixels()[0],
             egui::Color32::from_rgb(10, 20, 30),
             "stale adjusted erase_base_cache must be overwritten by raw fs_cache"
         );
@@ -57163,7 +57169,7 @@ mod favorite_adjustment_defaults_tests {
             "new empty mask should be allocated at the source-resolution work size"
         );
         assert_eq!(
-            app.erase_base_cache.get(&idx).map(|p| p.size),
+            app.erase_base_cache.get(&idx).map(|p| p.resolution()),
             Some([1, 1]),
             "raw erase_base_cache is rebuilt from fs_cache"
         );
@@ -58083,7 +58089,7 @@ mod pipeline_cache_refactor_tests {
                 let edit = &app.edit_result_cache[&edit_key];
                 let params = app.effective_params(idx);
                 let final_key =
-                    app.final_composite_key_for_pixels(edit_key, edit.pixels.size, params);
+                    app.final_composite_key_for_pixels(edit_key, edit.pixels.resolution(), params);
                 let final_entry = &app.final_composite_cache[&final_key];
                 assert_eq!(edit.texture.as_ref().unwrap().id(), ids[idx]);
                 assert_eq!(final_tex.id(), ids[idx]);
@@ -58190,7 +58196,11 @@ mod pipeline_cache_refactor_tests {
                     let texture = ctx.load_texture(
                         "incompatible",
                         egui::ColorImage::filled(
-                            if case == "size" { [2, 3] } else { pixels.size },
+                            if case == "size" {
+                                [2, 3]
+                            } else {
+                                pixels.resolution()
+                            },
                             egui::Color32::WHITE,
                         ),
                         if case == "options" {
@@ -58255,7 +58265,7 @@ mod pipeline_cache_refactor_tests {
             assert_ne!(final_tex.id(), id, "{case}");
             assert_eq!(app.current_edit_result_texture(idx).unwrap().id(), id);
             assert_eq!(
-                app.current_raw_source_pixels(idx).unwrap().pixels[0],
+                app.current_raw_source_pixels(idx).unwrap().pixels()[0],
                 egui::Color32::from_rgb(60, 120, 180)
             );
             let expected_options = if case == "nearest" {
@@ -58325,7 +58335,7 @@ mod pipeline_cache_refactor_tests {
                     occurrence: crate::ui_fullscreen::SpreadPageOccurrence::navigation(
                         page_idx, target_idx,
                     ),
-                    layout_size: texture.size_vec2(),
+                    layout_size: texture.resolution_vec2(),
                     post_filter: crate::adjustment::PostFilter::None,
                     trace_key: None,
                     trace_load_seq: 0,
@@ -58414,7 +58424,7 @@ mod pipeline_cache_refactor_tests {
         let source_size = app
             .current_raw_source_pixels(idx)
             .expect("pano final fixture requires raw pixels")
-            .size;
+            .resolution();
         let edit_key = dummy_edit_key(app, idx);
         let params = app.effective_params(idx).clone();
         let final_key = app.final_composite_key_for_pixels(edit_key, source_size, &params);
@@ -58436,7 +58446,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                pixels.size,
+                pixels.resolution(),
                 Arc::clone(&pixels),
                 texture,
                 egui::TextureOptions::LINEAR,
@@ -58571,7 +58581,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                pixels.size,
+                pixels.resolution(),
                 pixels,
                 final_tex,
                 egui::TextureOptions::LINEAR,
@@ -59444,9 +59454,10 @@ mod pipeline_cache_refactor_tests {
         params.upscale_model = Some("realesr_general_v3".to_string());
         app.adjustment_page_params.insert(idx, params.clone());
         let ai_key = app
-            .final_ai_key_for_pixels(edit_key, edit_pixels.size, &params)
+            .final_ai_key_for_pixels(edit_key, edit_pixels.resolution(), &params)
             .expect("AI-enabled params must produce a final AI key");
-        let final_key = app.final_composite_key_for_pixels(edit_key, edit_pixels.size, &params);
+        let final_key =
+            app.final_composite_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
         let provisional_pixels = Arc::new(egui::ColorImage::filled(
             [2, 2],
             egui::Color32::from_rgb(120, 100, 80),
@@ -59461,7 +59472,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                edit_pixels.size,
+                edit_pixels.resolution(),
                 Arc::clone(&provisional_pixels),
                 provisional,
                 egui::TextureOptions::LINEAR,
@@ -59484,7 +59495,7 @@ mod pipeline_cache_refactor_tests {
                 key: ai_key,
                 retained_key: None,
                 retained_epoch: 0,
-                source_size: edit_pixels.size,
+                source_size: edit_pixels.resolution(),
                 image: egui::ColorImage::filled([4, 4], egui::Color32::from_rgb(140, 130, 120)),
                 used_upscale: true,
             })
@@ -59544,7 +59555,7 @@ mod pipeline_cache_refactor_tests {
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
-                source_size: edit_pixels.size,
+                source_size: edit_pixels.resolution(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(final_effect_rx)),
                 items_generation,
@@ -59590,14 +59601,14 @@ mod pipeline_cache_refactor_tests {
         ));
         let mut params = crate::adjustment::AdjustParams::default();
         params.colorize.mode = ColorizeMode::AllImages;
-        let final_key = app.final_composite_key_for_pixels(edit_key, source.size, &params);
+        let final_key = app.final_composite_key_for_pixels(edit_key, source.resolution(), &params);
 
         let first = app.start_final_effect_worker(
             &ctx,
             final_key,
             &params,
             Arc::clone(&source),
-            source.size,
+            source.resolution(),
             false,
             None,
         );
@@ -59625,7 +59636,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                cached_pixels.size,
+                cached_pixels.resolution(),
                 cached_pixels,
                 cached_texture,
                 egui::TextureOptions::LINEAR,
@@ -59638,7 +59649,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             &params,
             Arc::clone(&source),
-            source.size,
+            source.resolution(),
             true,
             None,
         );
@@ -59660,7 +59671,7 @@ mod pipeline_cache_refactor_tests {
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
-                source_size: source.size,
+                source_size: source.resolution(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(prefetch_rx)),
                 items_generation,
@@ -59676,7 +59687,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             &params,
             Arc::clone(&source),
-            source.size,
+            source.resolution(),
             true,
             None,
         );
@@ -59724,7 +59735,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                provisional_pixels.size,
+                provisional_pixels.resolution(),
                 Arc::clone(&provisional_pixels),
                 provisional,
                 egui::TextureOptions::LINEAR,
@@ -59802,7 +59813,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                complete_pixels.size,
+                complete_pixels.resolution(),
                 complete_pixels,
                 complete,
                 egui::TextureOptions::LINEAR,
@@ -60163,8 +60174,8 @@ mod pipeline_cache_refactor_tests {
         let raw_rgba = crate::capture::color_image_to_rgba(&raw);
         let edited = local_adjust_core::apply_layers(
             local_adjust_core::RgbaImageRef {
-                width: raw.size[0],
-                height: raw.size[1],
+                width: raw.resolution()[0],
+                height: raw.resolution()[1],
                 pixels: &raw_rgba,
             },
             std::slice::from_ref(&layer),
@@ -60908,9 +60919,9 @@ mod pipeline_cache_refactor_tests {
         assert!(app.conceal_cache.contains_key(&idx));
         let mask_shape = &app.conceal_cache[&idx];
 
-        assert_ne!(opaque.pixels, mask_shape.pixels.pixels);
+        assert_ne!(opaque.pixels(), mask_shape.pixels.pixels());
         assert_eq!(
-            mask_shape.pixels.pixels[1],
+            mask_shape.pixels.pixels()[1],
             egui::Color32::GREEN,
             "マスク外は新しい MaskShape 境界で元画素を維持する"
         );
@@ -61002,12 +61013,14 @@ mod pipeline_cache_refactor_tests {
         let expected = crate::post_filter::apply(&raw_pixels, crate::adjustment::PostFilter::Sepia);
 
         assert_eq!(
-            edit_pixels.pixels[0], raw_color,
+            edit_pixels.pixels()[0],
+            raw_color,
             "edit cache must stay in source-resolution, pre-post-filter space"
         );
-        assert_eq!(final_pixels.pixels[0], expected.pixels[0]);
+        assert_eq!(final_pixels.pixels()[0], expected.pixels()[0]);
         assert_ne!(
-            final_pixels.pixels[0], edit_pixels.pixels[0],
+            final_pixels.pixels()[0],
+            edit_pixels.pixels()[0],
             "post_filter should be visible only at the final composite stage"
         );
         assert_eq!(
@@ -61015,7 +61028,7 @@ mod pipeline_cache_refactor_tests {
                 .get(&edit_key)
                 .expect("edit cache entry should remain")
                 .pixels
-                .pixels[0],
+                .pixels()[0],
             raw_color
         );
     }
@@ -63325,7 +63338,7 @@ mod pipeline_cache_refactor_tests {
             let Some(FsCacheEntry::Static { pixels, .. }) = app.fs_cache.get(&idx) else {
                 panic!("static PDF fixture");
             };
-            assert!((pixels.size[0].max(pixels.size[1]) as f32) < fit as f32 * 0.9);
+            assert!((pixels.resolution()[0].max(pixels.resolution()[1]) as f32) < fit as f32 * 0.9);
             let pending = app.fs_pending.get(&idx).unwrap();
             assert_eq!(pending.pdf_rerender.as_ref().unwrap().target_px, fit * 2);
             let cancel = Arc::clone(&pending.cancel);
@@ -63459,7 +63472,7 @@ mod pipeline_cache_refactor_tests {
         assert!(!app.fs_pending.contains_key(&partner));
         assert!(
             matches!(app.fs_cache.get(&partner), Some(FsCacheEntry::Static { pixels, .. })
-            if pixels.size == [110, 120])
+            if pixels.resolution() == [110, 120])
         );
         app.ensure_pdf_display_resolution(partner, None);
         assert!(
@@ -63472,7 +63485,7 @@ mod pipeline_cache_refactor_tests {
         assert!(!app.fs_upload_backlog_contains(partner));
         assert!(
             matches!(app.fs_cache.get(&partner), Some(FsCacheEntry::Static { pixels, .. })
-            if pixels.size == size)
+            if pixels.resolution() == size)
         );
         app.ensure_pdf_display_resolution(partner, None);
         assert!(
@@ -63521,7 +63534,7 @@ mod pipeline_cache_refactor_tests {
         assert!(!app.fs_upload_backlog_contains(partner));
         assert!(
             matches!(app.fs_cache.get(&partner), Some(FsCacheEntry::Static { pixels, .. })
-            if pixels.size == [110, 120])
+            if pixels.resolution() == [110, 120])
         );
         let fit = app
             .pdf_display_render_long_edge_for_idx(
@@ -63567,7 +63580,7 @@ mod pipeline_cache_refactor_tests {
         assert!(!app.fs_upload_backlog_contains(current));
         assert!(
             matches!(app.fs_cache.get(&current), Some(FsCacheEntry::Static { pixels, .. })
-            if pixels.size == size)
+            if pixels.resolution() == size)
         );
         app.ensure_pdf_display_resolution(current, None);
         assert!(probe.take_requests().is_empty());
@@ -65238,7 +65251,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                monochrome.size,
+                monochrome.resolution(),
                 Arc::clone(&monochrome),
                 final_texture,
                 egui::TextureOptions::LINEAR,
@@ -66280,7 +66293,7 @@ ar{n}.png"
         assert!(
             app.final_composite_cache
                 .values()
-                .any(|entry| entry.complete && entry.pixels.size == [8, 8]),
+                .any(|entry| entry.complete && entry.pixels.resolution() == [8, 8]),
             "direct restore should build a complete final composite from retained AI pixels"
         );
     }
@@ -66959,7 +66972,7 @@ ar{n}.png"
         let mut params = crate::adjustment::AdjustParams::default();
         params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
         app.adjustment_page_params.insert(target, params.clone());
-        let final_key = app.final_composite_key_for_pixels(edit_key, source.size, &params);
+        let final_key = app.final_composite_key_for_pixels(edit_key, source.resolution(), &params);
 
         app.prefetch_final_effects(&ctx, current, None);
         assert!(
@@ -67005,7 +67018,7 @@ ar{n}.png"
             .get(&final_key)
             .expect("completed prefetched composite");
         assert!(entry.complete);
-        let color = entry.pixels.pixels[0];
+        let color = entry.pixels.pixels()[0];
         assert!(
             color.r() != color.g() || color.g() != color.b(),
             "prefetched result must already be colorized"
@@ -67033,7 +67046,7 @@ ar{n}.png"
         let mut params = crate::adjustment::AdjustParams::default();
         params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
         app.adjustment_page_params.insert(target, params.clone());
-        let final_key = app.final_composite_key_for_pixels(edit_key, source.size, &params);
+        let final_key = app.final_composite_key_for_pixels(edit_key, source.resolution(), &params);
 
         app.prefetch_final_effects(&ctx, current, None);
         let original_cancel = Arc::clone(
@@ -67048,7 +67061,7 @@ ar{n}.png"
             final_key,
             &params,
             Arc::clone(&source),
-            source.size,
+            source.resolution(),
             true,
             None,
         );
@@ -67100,7 +67113,7 @@ ar{n}.png"
             current_key,
             FinalCompositeEntry::raster(
                 None,
-                current_pixels.size,
+                current_pixels.resolution(),
                 current_pixels,
                 current_texture,
                 egui::TextureOptions::LINEAR,
@@ -67125,7 +67138,7 @@ ar{n}.png"
                 pdf_metadata: None,
                 tex: target_texture,
                 pixels: Arc::clone(&target_pixels),
-                source_dims: Some(target_pixels.size),
+                source_dims: Some(target_pixels.resolution()),
                 load_seq: 0,
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
@@ -67134,8 +67147,11 @@ ar{n}.png"
             target_edit_key,
             EditResultEntry::raster(Arc::clone(&target_pixels), None),
         );
-        let target_final_key =
-            app.final_composite_key_for_pixels(target_edit_key, target_pixels.size, &params);
+        let target_final_key = app.final_composite_key_for_pixels(
+            target_edit_key,
+            target_pixels.resolution(),
+            &params,
+        );
         let prefetched_pixels = Arc::new(egui::ColorImage::filled(
             [8, 8],
             egui::Color32::from_rgb(125, 105, 85),
@@ -67149,7 +67165,7 @@ ar{n}.png"
             target_final_key,
             FinalCompositeEntry::raster(
                 None,
-                prefetched_pixels.size,
+                prefetched_pixels.resolution(),
                 prefetched_pixels,
                 prefetched_texture,
                 egui::TextureOptions::LINEAR,
@@ -67475,7 +67491,8 @@ ar{n}.png"
         };
         let expected = crate::adjustment::apply_adjustments_fast(&source, &params);
         assert_eq!(
-            pixels.pixels, expected.pixels,
+            pixels.pixels(),
+            expected.pixels(),
             "legacy adjustment_cache must not bake final-stage smart sharpen"
         );
     }
@@ -67919,9 +67936,10 @@ ar{n}.png"
             .ensure_final_composite_texture(&ctx, idx)
             .expect("composite with upscaled AI result");
         let skipped = composite_pixels(&app);
-        assert_eq!(skipped.size, [4, 1], "AI 結果のサイズで合成される");
+        assert_eq!(skipped.resolution(), [4, 1], "AI 結果のサイズで合成される");
         assert_eq!(
-            skipped.pixels, ai_image.pixels,
+            skipped.pixels(),
+            ai_image.pixels(),
             "同サイズへ着地した AI アップスケール出力にもシャープを掛けない (固定動作)"
         );
 
@@ -67961,9 +67979,10 @@ ar{n}.png"
             .ensure_final_composite_texture(&ctx, idx)
             .expect("composite with denoise-only AI result");
         let sharpened = composite_pixels(&app);
-        assert_eq!(sharpened.size, [4, 1]);
+        assert_eq!(sharpened.resolution(), [4, 1]);
         assert_ne!(
-            sharpened.pixels, dn_image.pixels,
+            sharpened.pixels(),
+            dn_image.pixels(),
             "サイズ不変の AI 結果 (デノイズのみ) には通常どおりシャープが掛かる"
         );
     }
@@ -68349,8 +68368,8 @@ mod pipeline_display_edit_split_tests {
         );
         let flattened = app.black_flatten_erase_source_if_needed(idx, Arc::clone(&raw));
         assert!(!Arc::ptr_eq(&flattened, &raw));
-        assert_eq!(flattened.pixels[0].a(), 255);
-        assert_eq!(raw.pixels[0].a(), 100);
+        assert_eq!(flattened.pixels()[0].a(), 255);
+        assert_eq!(raw.pixels()[0].a(), 100);
         assert!(
             app.shared_source_texture_for_edit(&ctx, &app.current_edit_result_key(idx), &flattened)
                 .is_none()
@@ -68363,8 +68382,8 @@ mod pipeline_display_edit_split_tests {
         assert!(app.ensure_final_composite_texture(&ctx, idx).is_none());
         assert!(!app.current_final_composite_is_complete(idx));
         assert_eq!(
-            app.current_raw_source_pixels(idx).unwrap().pixels,
-            raw.pixels
+            app.current_raw_source_pixels(idx).unwrap().pixels(),
+            raw.pixels()
         );
 
         let edited =
@@ -68376,10 +68395,10 @@ mod pipeline_display_edit_split_tests {
             app.edit_result_cache[&key].texture.as_ref().unwrap().id(),
             id
         );
-        assert_eq!(raw.pixels[0].a(), 100);
+        assert_eq!(raw.pixels()[0].a(), 100);
         assert_eq!(
-            app.current_raw_source_pixels(idx).unwrap().pixels,
-            raw.pixels
+            app.current_raw_source_pixels(idx).unwrap().pixels(),
+            raw.pixels()
         );
     }
 
@@ -68442,7 +68461,7 @@ mod pipeline_display_edit_split_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                image.size,
+                image.resolution(),
                 Arc::new(image),
                 texture,
                 egui::TextureOptions::LINEAR,
@@ -68519,13 +68538,13 @@ mod pipeline_display_edit_split_tests {
         let local_source = app
             .current_local_adjust_source_pixels(idx)
             .expect("raw fs source should be available for local adjust");
-        assert_eq!(local_source.pixels[0], raw.pixels[0]);
+        assert_eq!(local_source.pixels()[0], raw.pixels()[0]);
 
         let (conceal_source, kind) = app
             .current_conceal_source_pixels(idx)
             .expect("raw fs source should be available for conceal");
         assert_eq!(kind, "fs");
-        assert_eq!(conceal_source.pixels[0], raw.pixels[0]);
+        assert_eq!(conceal_source.pixels()[0], raw.pixels()[0]);
     }
 
     #[test]
@@ -68567,8 +68586,8 @@ mod pipeline_display_edit_split_tests {
             .current_local_adjust_source_pixels(idx)
             .expect("erase result should be the local-adjust source");
 
-        assert_eq!(local_source.size, [1, 1]);
-        assert_eq!(local_source.pixels[0], erase.pixels[0]);
+        assert_eq!(local_source.resolution(), [1, 1]);
+        assert_eq!(local_source.pixels()[0], erase.pixels()[0]);
     }
 
     #[test]
@@ -68603,7 +68622,7 @@ mod pipeline_display_edit_split_tests {
             .expect("completed local-adjust result should feed conceal");
 
         assert_eq!(kind, "local_adjust");
-        assert_eq!(conceal_source.pixels[0], local.pixels[0]);
+        assert_eq!(conceal_source.pixels()[0], local.pixels()[0]);
     }
 }
 
@@ -81076,7 +81095,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     msg.items_gen,
                     msg.pixels()
                         .map(|pixels| &pixels.image)
-                        .map(|image| image.size),
+                        .map(|image| image.resolution()),
                 )
             })
             .collect::<Vec<_>>();
@@ -81132,7 +81151,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     msg.items_gen,
                     msg.pixels()
                         .map(|pixels| &pixels.image)
-                        .map(|image| image.size),
+                        .map(|image| image.resolution()),
                 )
             })
             .collect::<Vec<_>>();
@@ -81149,7 +81168,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 ThumbnailState::Loaded { .. }
             ));
             assert_eq!(
-                detached.thumb_pixels.get(&0).map(|pixels| pixels.size),
+                detached
+                    .thumb_pixels
+                    .get(&0)
+                    .map(|pixels| pixels.resolution()),
                 Some([4, 6]),
                 "the owner context must retain CPU pixels for pass-through rendition"
             );
@@ -81258,7 +81280,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 "a main font-setting update must not defer a detached owner's ready texture"
             );
             assert_eq!(
-                detached.thumb_pixels.get(&0).map(|pixels| pixels.size),
+                detached
+                    .thumb_pixels
+                    .get(&0)
+                    .map(|pixels| pixels.resolution()),
                 Some([5, 7])
             );
         })
@@ -100735,7 +100760,7 @@ mod ai_upscale_livelock_tests {
         );
     }
 
-    /// Static な fs_cache エントリを作るテストヘルパ (`pixels.size` = w×h)。
+    /// Static な fs_cache エントリを作るテストヘルパ (`pixels.resolution()` = w×h)。
     fn static_fs_entry(ctx: &egui::Context, w: usize, h: usize) -> FsCacheEntry {
         let tex = ctx.load_texture(
             "test_dummy",
@@ -100900,13 +100925,13 @@ mod pano_settle_size_tests {
         // テキストプレビュー解像度の縮小: 1/N で寸法が w/N, h/N になる。
         let ci = egui::ColorImage::new([800, 400], vec![egui::Color32::RED; 800 * 400]);
         assert_eq!(
-            downsample_color_image(&ci, 1).size,
+            downsample_color_image(&ci, 1).resolution(),
             [800, 400],
             "原寸は素通し"
         );
-        assert_eq!(downsample_color_image(&ci, 2).size, [400, 200]);
-        assert_eq!(downsample_color_image(&ci, 4).size, [200, 100]);
-        assert_eq!(downsample_color_image(&ci, 8).size, [100, 50]);
+        assert_eq!(downsample_color_image(&ci, 2).resolution(), [400, 200]);
+        assert_eq!(downsample_color_image(&ci, 4).resolution(), [200, 100]);
+        assert_eq!(downsample_color_image(&ci, 8).resolution(), [100, 50]);
     }
 
     #[test]
@@ -100914,7 +100939,11 @@ mod pano_settle_size_tests {
         // 極小画像でも 0 寸法にならず最低 1px を保つ (panic 防止)。
         let ci = egui::ColorImage::new([3, 1], vec![egui::Color32::WHITE; 3]);
         let out = downsample_color_image(&ci, 8);
-        assert!(out.size[0] >= 1 && out.size[1] >= 1, "got {:?}", out.size);
+        assert!(
+            out.resolution()[0] >= 1 && out.resolution()[1] >= 1,
+            "got {:?}",
+            out.resolution()
+        );
     }
 }
 #[test]
@@ -117507,9 +117536,19 @@ mod background_click_scroll_regression_tests {
         size: egui::Vec2,
         step_dt: f32,
     ) -> Harness<'static, State> {
+        harness_with_size_step_dt_and_native_scale(app, size, step_dt, 1.0)
+    }
+
+    fn harness_with_size_step_dt_and_native_scale(
+        app: AppTestEnvForTest,
+        size: egui::Vec2,
+        step_dt: f32,
+        native_ppp: f32,
+    ) -> Harness<'static, State> {
         let mut fonts_set = false;
-        crate::test_ui::builder()
+        let harness = crate::test_ui::builder()
             .with_size(size)
+            .with_pixels_per_point(native_ppp)
             .with_step_dt(step_dt)
             .build_ui_state(
                 move |root_ui, state| {
@@ -117519,6 +117558,9 @@ mod background_click_scroll_regression_tests {
                     state.root_ui_origin = root_ui.available_rect_before_wrap().min;
 
                     if !fonts_set {
+                        // Construction owns this fixed geometry. Later callers
+                        // may resize; they check their new input at that stage.
+                        crate::test_ui::assert_logical_viewport(ctx, size, native_ppp);
                         crate::ui_fonts::configure_fonts(ctx);
                         fonts_set = true;
                         ctx.request_repaint();
@@ -117569,7 +117611,11 @@ mod background_click_scroll_regression_tests {
                     parent_return_scroll: Vec::new(),
                     root_ui_origin: egui::Pos2::ZERO,
                 },
-            )
+            );
+        // build_ui_state consumes the first RawInput synchronously. Check its
+        // resulting geometry too, before the caller can issue a later resize.
+        crate::test_ui::assert_logical_viewport(&harness.ctx, size, native_ppp);
+        harness
     }
 
     fn click(harness: &mut Harness<'_, State>, pos: egui::Pos2) {
@@ -117988,6 +118034,13 @@ mod background_click_scroll_regression_tests {
     }
 
     fn letterbox_harness(size: [usize; 2]) -> Harness<'static, State> {
+        letterbox_harness_at_native_scale(size, 1.0)
+    }
+
+    fn letterbox_harness_at_native_scale(
+        size: [usize; 2],
+        native_ppp: f32,
+    ) -> Harness<'static, State> {
         let mut app = setup_app_for_test();
         let child = app.tmp.path().join("child");
         install_items(&mut app, &child, 1);
@@ -117996,7 +118049,12 @@ mod background_click_scroll_regression_tests {
         app.selected = Some(0);
         // A square four-column row at this width is taller than the old 480pt viewport.
         // Keep the complete painted cell, including its bottom badges/caption, visible.
-        let mut harness = harness_with_size(app, egui::vec2(2000.0, 720.0));
+        let mut harness = harness_with_size_step_dt_and_native_scale(
+            app,
+            egui::vec2(2000.0, 720.0) / native_ppp,
+            0.01,
+            native_ppp,
+        );
         harness.run_steps(6);
         let tex = harness.ctx.load_texture(
             "letterbox-test",
@@ -118293,8 +118351,7 @@ mod background_click_scroll_regression_tests {
     #[test]
     fn letterbox_real_grid_rotation_and_dpi_follow_drawn_image() {
         for ppp in [1.0, 1.25, 2.0] {
-            let mut harness = letterbox_harness([40, 120]);
-            harness.ctx.set_pixels_per_point(ppp);
+            let mut harness = letterbox_harness_at_native_scale([40, 120], ppp);
             let app = &mut harness.state_mut().app;
             let GridItem::ZipFile(path) = &app.items[0] else {
                 panic!("letterbox fixture must be a book tile");
@@ -118313,7 +118370,14 @@ mod background_click_scroll_regression_tests {
                 app.grid_tile_rotation(0),
                 crate::rotation_db::Rotation::Cw90
             );
-            harness.run_steps(6);
+            for _ in 0..6 {
+                harness.run_steps(1);
+                crate::test_ui::assert_logical_viewport(
+                    &harness.ctx,
+                    egui::vec2(2000.0, 720.0) / ppp,
+                    ppp,
+                );
+            }
             let rect = cell_rect(&harness);
             // Rotated landscape texture leaves a top letterbox rather than a side letterbox.
             let background = rect.min + egui::vec2(rect.width() * 0.5, 5.0);
@@ -118381,8 +118445,15 @@ mod background_click_scroll_regression_tests {
     fn audio_art_harness(
         indicator: crate::settings::AudioThumbnailIndicator,
     ) -> Harness<'static, State> {
+        audio_art_harness_at_native_scale(indicator, 1.0)
+    }
+
+    fn audio_art_harness_at_native_scale(
+        indicator: crate::settings::AudioThumbnailIndicator,
+        native_ppp: f32,
+    ) -> Harness<'static, State> {
         // Deliberately narrow: some of the drawn music mark is outside the art.
-        let mut harness = letterbox_harness([4, 120]);
+        let mut harness = letterbox_harness_at_native_scale([4, 120], native_ppp);
         harness.state_mut().app.items[0] = GridItem::Audio("song.mp3".into());
         harness.state_mut().app.settings.audio_thumbnail_indicator = indicator;
         harness.run_steps(4);
@@ -118437,9 +118508,15 @@ mod background_click_scroll_regression_tests {
     fn letterbox_real_grid_audio_art_letterbox_is_background_for_every_indicator_and_dpi() {
         for &indicator in crate::settings::AudioThumbnailIndicator::all() {
             for ppp in [1.0, 1.25, 2.0] {
-                let mut harness = audio_art_harness(indicator);
-                harness.ctx.set_pixels_per_point(ppp);
-                harness.run_steps(4);
+                let mut harness = audio_art_harness_at_native_scale(indicator, ppp);
+                for _ in 0..4 {
+                    harness.run_steps(1);
+                    crate::test_ui::assert_logical_viewport(
+                        &harness.ctx,
+                        egui::vec2(2000.0, 720.0) / ppp,
+                        ppp,
+                    );
+                }
                 let cell = cell_rect(&harness);
                 let pos = cell.min + egui::vec2(5.0, cell.height() * 0.5);
                 click(&mut harness, pos);
@@ -118985,13 +119062,15 @@ mod background_click_scroll_regression_tests {
 
     fn small_cell_harness(item: GridItem, thumb: ThumbnailState) -> Harness<'static, State> {
         let mut harness = letterbox_harness([40, 120]);
-        harness.set_size(egui::vec2(640.0, 480.0));
+        let logical_size = egui::vec2(640.0, 480.0);
+        harness.set_size(logical_size);
         let app = &mut harness.state_mut().app;
         app.settings.grid_cols = crate::settings::MAX_GRID_COLS;
         app.settings.thumb_show_resume_meter = false;
         app.items[0] = item;
         app.thumbnails[0] = thumb;
         harness.run_steps(4);
+        crate::test_ui::assert_logical_viewport(&harness.ctx, logical_size, 1.0);
         assert!(cell_rect(&harness).width() < 40.0);
         harness
     }

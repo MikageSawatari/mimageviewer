@@ -100,7 +100,10 @@ mod composite_tests {
         let DecodedExportComposite::Single(page) = decoded else {
             panic!("expected one page")
         };
-        assert_eq!(page.image.size, [dims[0] as usize, dims[1] as usize]);
+        assert_eq!(
+            page.image.resolution(),
+            [dims[0] as usize, dims[1] as usize]
+        );
     }
 
     fn perf_identity_edits() -> crate::books::BakedEditSnapshot {
@@ -163,7 +166,7 @@ mod composite_tests {
             has_conceal_mask: false,
         };
         let image = egui::ColorImage::new([2, 1], vec![egui::Color32::RED, egui::Color32::BLUE]);
-        let decoded_pixels = image.pixels.as_ptr();
+        let decoded_pixels = image.pixels().as_ptr();
         let decoded = DecodedExportComposite::Single(DecodedExportPage {
             edits: &page.edits,
             image,
@@ -172,9 +175,9 @@ mod composite_tests {
 
         let rendered = render_export_composite_owned(decoded, None, None, &cancel).unwrap();
 
-        assert_eq!(rendered.pixels.as_ptr(), decoded_pixels);
+        assert_eq!(rendered.pixels().as_ptr(), decoded_pixels);
         assert_eq!(
-            rendered.pixels,
+            rendered.pixels(),
             vec![egui::Color32::RED, egui::Color32::BLUE]
         );
     }
@@ -270,7 +273,7 @@ mod composite_tests {
             millis(decode + compose + scale + rgba_conversion + encode),
             encoded.len(),
         );
-        assert_eq!(scaled.size, [WIDTH, HEIGHT]);
+        assert_eq!(scaled.resolution(), [WIDTH, HEIGHT]);
     }
 
     #[test]
@@ -1358,7 +1361,7 @@ pub(crate) fn scale_export_pixels<'a>(
     if scale == ExportScale::Full {
         return Ok(pixels);
     }
-    let [w, h] = pixels.size;
+    let [w, h] = pixels.resolution();
     let [new_w, new_h] = scale.scaled_size([w, h]);
     if [new_w, new_h] == [w, h] {
         return Ok(pixels);
@@ -1376,9 +1379,9 @@ pub(crate) fn resize_export_pixels<'a>(
     target: [usize; 2],
     quality: crate::fast_resize::Quality,
 ) -> Result<Cow<'a, egui::ColorImage>, String> {
-    let [w, h] = pixels.size;
+    let [w, h] = pixels.resolution();
     let [new_w, new_h] = target;
-    if target == pixels.size {
+    if target == pixels.resolution() {
         return Ok(pixels);
     }
     let src_w = u32::try_from(w).map_err(|_| "エクスポート画像の幅が大きすぎます".to_string())?;

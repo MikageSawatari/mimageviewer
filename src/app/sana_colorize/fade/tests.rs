@@ -76,7 +76,7 @@ fn pending(
     let payload = FullscreenPaintResource::direct(texture.clone()).into();
     let mut entry = FinalCompositeEntry::raster(
         None,
-        pixels.size,
+        pixels.resolution(),
         pixels.clone(),
         texture,
         egui::TextureOptions::LINEAR,
@@ -147,7 +147,7 @@ fn publish_colored(
     let payload = FullscreenPaintResource::direct(texture.clone()).into();
     let mut entry = FinalCompositeEntry::raster(
         None,
-        pixels.size,
+        pixels.resolution(),
         pixels,
         texture,
         egui::TextureOptions::LINEAR,

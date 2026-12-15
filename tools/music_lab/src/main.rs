@@ -83,6 +83,8 @@ const TRANSIENT_ACCENT_MIN: f32 = 0.42;
 fn main() -> eframe::Result {
     let startup_path = std::env::args_os().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         system_font_fallback: false,
         viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]),
         ..Default::default()
@@ -139,7 +141,7 @@ fn apply_dark_visuals(ctx: &egui::Context) {
     visuals.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 82, 94));
     visuals.extreme_bg_color = app_bg();
     visuals.faint_bg_color = egui::Color32::from_rgb(13, 16, 19);
-    visuals.code_bg_color = egui::Color32::from_rgb(14, 18, 22);
+    visuals.code.bg_color = egui::Color32::from_rgb(14, 18, 22);
     visuals.text_edit_bg_color = Some(egui::Color32::from_rgb(13, 16, 19));
     visuals.widgets.noninteractive.bg_fill = app_panel_bg();
     visuals.widgets.noninteractive.weak_bg_fill = app_soft_bg();

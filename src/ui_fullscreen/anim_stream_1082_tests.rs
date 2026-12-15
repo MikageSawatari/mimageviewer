@@ -251,7 +251,7 @@ fn anim_stream_1082_s_slow_first_loop_waits_without_skipping_then_obeys_second_l
         assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
             stream: None, frames, frame_pixels, ..
         }) if frames.iter().map(|(_, delay)| *delay).collect::<Vec<_>>() == vec![0.04, 0.08, 0.12]
-            && frame_pixels.iter().map(|pixels| pixels.pixels[0]).collect::<Vec<_>>()
+            && frame_pixels.iter().map(|pixels| pixels.pixels()[0]).collect::<Vec<_>>()
                 == vec![egui::Color32::RED, egui::Color32::GREEN, egui::Color32::BLUE]));
         // The complete second loop uses each frame's delay, without decoder stalls.
         service_and_draw(&mut app, 13.13);

@@ -17230,7 +17230,9 @@ impl NativeEguiOverlayState {
             {
                 let tex_manager = self.egui_ctx.tex_manager();
                 let guard = tex_manager.read();
-                guard.meta(egui::TextureId::default()).map(|meta| meta.size)
+                guard
+                    .meta(egui::TextureId::default())
+                    .map(|meta| meta.resolution)
             },
         );
         let repaint_delay = full_output
@@ -25000,7 +25002,7 @@ mod tests {
                                 &preview_painter,
                                 layout,
                                 NativeSeekPreviewVisualState {
-                                    thumbnail: Some((thumbnail.id(), thumbnail.size_vec2())),
+                                    thumbnail: Some((thumbnail.id(), thumbnail.resolution_vec2())),
                                     thumbnail_matches: false,
                                     pin_hovered: true,
                                     pin_active: false,
@@ -25128,7 +25130,7 @@ mod tests {
                                 &legacy_painter,
                                 layout,
                                 NativeSeekPreviewVisualState {
-                                    thumbnail: Some((thumbnail.id(), thumbnail.size_vec2())),
+                                    thumbnail: Some((thumbnail.id(), thumbnail.resolution_vec2())),
                                     thumbnail_matches: false,
                                     pin_hovered: true,
                                     pin_active: false,
@@ -28116,28 +28118,26 @@ let ctx = &root_ui.ctx().clone();
     #[test]
     fn native_overlay_uses_shared_strong_dark_text_style() {
         let ctx = egui::Context::default();
-        configure_overlay_style(&ctx, crate::settings::TextContrast::Strong);
+        for contrast in [
+            crate::settings::TextContrast::Strong,
+            crate::settings::TextContrast::Standard,
+        ] {
+            configure_overlay_style(&ctx, contrast);
 
-        assert!(ctx.global_style().visuals.dark_mode);
-        assert_eq!(
-            crate::os_theme::current_text_contrast(&ctx),
-            crate::settings::TextContrast::Strong
-        );
-        assert_eq!(ctx.global_style().interaction.tooltip_delay, 0.0);
-        assert_eq!(
-            ctx.global_style().visuals.text_color(),
-            crate::os_theme::dark_visuals(crate::settings::TextContrast::Strong).text_color()
-        );
-
-        configure_overlay_style(&ctx, crate::settings::TextContrast::Standard);
-        assert_eq!(
-            crate::os_theme::current_text_contrast(&ctx),
-            crate::settings::TextContrast::Standard
-        );
-        assert_eq!(
-            ctx.global_style().visuals.text_color(),
-            crate::os_theme::dark_visuals(crate::settings::TextContrast::Standard).text_color()
-        );
+            assert!(ctx.global_style().visuals.dark_mode);
+            assert_eq!(crate::os_theme::current_text_contrast(&ctx), contrast);
+            assert_eq!(ctx.global_style().interaction.tooltip_delay, 0.0);
+            assert_eq!(
+                ctx.global_style().visuals.text_color(),
+                crate::os_theme::dark_visuals(contrast).text_color()
+            );
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                assert_eq!(
+                    ctx.style_of(theme).spacing.item_spacing,
+                    crate::os_theme::LEGACY_ITEM_SPACING
+                );
+            }
+        }
     }
 
     #[test]
@@ -28582,9 +28582,11 @@ let ctx = &root_ui.ctx().clone();
         for interrupt in [true, false] {
             let mut logical = target.batch_render_logical_once(false).unwrap();
             let output = context.run_ui(raw(), |ui| {
-                let response = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
                 if interrupt {
-                    response.request_focus();
+                    // Re-requesting the focused field no longer interrupts IME in 0.38.
+                    // Generate one explicit pulse to exercise batch output accumulation.
+                    ui.memory_mut(|memory| memory.interrupt_ime());
                 }
             });
             assert_eq!(

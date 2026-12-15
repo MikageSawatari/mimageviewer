@@ -714,8 +714,8 @@ impl MaterializeSession {
                         lease.file_mut()?,
                         crate::capture::CaptureFormat::Png,
                         crate::capture::JpegMatte::Black,
-                        image.size[0] as u32,
-                        image.size[1] as u32,
+                        image.resolution()[0] as u32,
+                        image.resolution()[1] as u32,
                         &rgba,
                     )
                 }
@@ -2262,7 +2262,7 @@ mod tests {
         let png = image::open(prepared.path()).unwrap().to_rgba8();
         assert_eq!(
             png.dimensions(),
-            (pixels.size[0] as u32, pixels.size[1] as u32)
+            (pixels.resolution()[0] as u32, pixels.resolution()[1] as u32)
         );
         assert_eq!(
             png.as_raw(),
@@ -2299,8 +2299,12 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let pixels = render_request_pixels(&mut EditRenderer::new(None), &request, &cancel);
 
-        assert_eq!(pixels.size, [3, 2], "worker-loaded rotation is applied");
-        assert_ne!(pixels.pixels[0], egui::Color32::from_rgb(40, 160, 220));
+        assert_eq!(
+            pixels.resolution(),
+            [3, 2],
+            "worker-loaded rotation is applied"
+        );
+        assert_ne!(pixels.pixels()[0], egui::Color32::from_rgb(40, 160, 220));
         assert_pixels_match_materialized_png(
             &data.path().join("materialized"),
             &request,
@@ -2353,10 +2357,10 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let pixels = render_request_pixels(&mut EditRenderer::new(None), &request, &cancel);
 
-        assert_eq!(pixels.size, [3, 3]);
-        assert_eq!(pixels.pixels[0], egui::Color32::from_rgb(40, 160, 220));
-        assert_ne!(pixels.pixels[2], egui::Color32::from_rgb(220, 40, 80));
-        assert_eq!(pixels.pixels[6], egui::Color32::TRANSPARENT);
+        assert_eq!(pixels.resolution(), [3, 3]);
+        assert_eq!(pixels.pixels()[0], egui::Color32::from_rgb(40, 160, 220));
+        assert_ne!(pixels.pixels()[2], egui::Color32::from_rgb(220, 40, 80));
+        assert_eq!(pixels.pixels()[6], egui::Color32::TRANSPARENT);
         assert_pixels_match_materialized_png(
             &data.path().join("materialized"),
             &request,
@@ -3221,7 +3225,7 @@ mod tests {
         let dims = crate::raw::raw_decoder::info(crate::raw::RawSource::Path(&cr2))
             .unwrap()
             .developed_dims;
-        assert_eq!(file.size, [dims[0] as usize, dims[1] as usize]);
+        assert_eq!(file.resolution(), [dims[0] as usize, dims[1] as usize]);
 
         let dng = PathBuf::from("vendor/raw-samples/885.dng");
         assert!(dng.is_file(), "Run .\\scripts\\setup-raw-samples.ps1");
@@ -3244,7 +3248,7 @@ mod tests {
         let dims = crate::raw::raw_decoder::info(crate::raw::RawSource::Bytes(&bytes))
             .unwrap()
             .developed_dims;
-        assert_eq!(zip.size, [dims[0] as usize, dims[1] as usize]);
+        assert_eq!(zip.resolution(), [dims[0] as usize, dims[1] as usize]);
     }
 
     fn write_test_zip(path: &Path, entry_name: &str, bytes: &[u8]) {
@@ -3635,8 +3639,8 @@ mod tests {
         let adjusted =
             render_materialize_source(&source, Some(&display), 4096, &cancel, None, None).unwrap();
 
-        assert_eq!(plain.size, adjusted.size);
-        assert_ne!(plain.pixels, adjusted.pixels);
+        assert_eq!(plain.resolution(), adjusted.resolution());
+        assert_ne!(plain.pixels(), adjusted.pixels());
     }
 
     #[test]

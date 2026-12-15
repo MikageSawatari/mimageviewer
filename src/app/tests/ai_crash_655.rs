@@ -87,7 +87,7 @@ fn trace(app: &App, label: &str) {
                         job.job_id,
                         job.key.edit_key.idx,
                         job.cancel.load(Ordering::Relaxed),
-                        job.source.pixels.len() * std::mem::size_of::<egui::Color32>(),
+                        job.source.pixels().len() * std::mem::size_of::<egui::Color32>(),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -137,7 +137,11 @@ fn enter(app: &mut App, ctx: &egui::Context, idx: usize) -> Option<FinalAiKey> {
     });
     let params = app.effective_params(idx).clone();
     let source = app.current_raw_source_pixels(idx).unwrap();
-    let key = app.final_ai_key_for_pixels(app.current_edit_result_key(idx), source.size, &params);
+    let key = app.final_ai_key_for_pixels(
+        app.current_edit_result_key(idx),
+        source.resolution(),
+        &params,
+    );
     // The normal selector starts Display work and consults retained results.
     let _ = app.ensure_final_composite_texture(ctx, idx);
     app.evict_final_pipeline_cache(idx);
@@ -280,7 +284,11 @@ fn ai_crash_655_headless_zip_navigation() {
         let params = env.effective_params(10).clone();
         let source = env.current_raw_source_pixels(10).unwrap();
         let key = env
-            .final_ai_key_for_pixels(env.current_edit_result_key(10), source.size, &params)
+            .final_ai_key_for_pixels(
+                env.current_edit_result_key(10),
+                source.resolution(),
+                &params,
+            )
             .unwrap();
         wait_until(&mut env, &ctx, "last page AI", |app| {
             app.final_ai_cache.contains_key(&key) || app.final_ai_failed.contains(&key)

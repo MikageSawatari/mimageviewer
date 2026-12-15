@@ -92,7 +92,7 @@ fn catalog_path(path: &Path, options: &AudioThumbnailOptions) -> PathBuf {
 
 fn assert_color(pixels: &AudioThumbnailPixels, expected: [u8; 4]) {
     assert_eq!(
-        pixels.image.pixels[0],
+        pixels.image.pixels()[0],
         egui::Color32::from_rgba_unmultiplied(expected[0], expected[1], expected[2], expected[3])
     );
 }

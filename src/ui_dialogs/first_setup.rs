@@ -374,19 +374,27 @@ mod tests {
         }
         for scale in [1.0, 2.0] {
             for max_passes in [1, 2] {
-                let mut fonts_ready = false;
+                let mut first_draw = true;
                 let mut harness = crate::test_ui::builder()
-                    .with_size(egui::vec2(1920.0, 1440.0))
+                    .with_size(egui::vec2(1920.0, 1440.0) / scale)
+                    .with_pixels_per_point(scale)
+                    .with_context_setup(move |ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        ctx.options_mut(|o| o.max_passes = max_passes.try_into().unwrap());
+                    })
                     .build_ui_state(
                         move |root_ui, state: &mut State| {
                             let ctx = &root_ui.ctx().clone();
-                            ctx.options_mut(|o| o.max_passes = max_passes.try_into().unwrap());
-                            crate::settings::apply_ui_scale_factor(ctx, scale);
-                            if !fonts_ready {
-                                crate::ui_fonts::configure_fonts(ctx);
-                                fonts_ready = true;
-                                ctx.request_repaint();
-                                return;
+                            assert!((ctx.pixels_per_point() - scale).abs() < 0.01);
+                            assert_eq!(ctx.native_pixels_per_point(), Some(scale));
+                            assert_eq!(ctx.zoom_factor(), 1.0);
+                            if first_draw {
+                                crate::test_ui::assert_logical_viewport(
+                                    ctx,
+                                    egui::vec2(1920.0, 1440.0) / scale,
+                                    scale,
+                                );
+                                first_draw = false;
                             }
                             let response = draw_first_setup_dialog(
                                 ctx,
@@ -429,6 +437,7 @@ mod tests {
                         // may settle the new placement. Never force settling frames.
                         harness.run();
                     }
+                    crate::test_ui::assert_logical_viewport(&harness.ctx, size / scale, scale);
                     let viewport = harness.ctx.content_rect();
                     assert!(
                         (viewport.size() * scale - size).length() < 1.0,

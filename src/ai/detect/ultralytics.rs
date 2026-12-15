@@ -110,8 +110,8 @@ fn preprocess(
     image: &egui::ColorImage,
     lb: Letterbox,
 ) -> Result<ndarray::Array4<f32>, DetectError> {
-    let [w, h] = image.size;
-    if w.checked_mul(h) != Some(image.pixels.len()) {
+    let [w, h] = image.resolution();
+    if w.checked_mul(h) != Some(image.pixels().len()) {
         return Err(DetectError::InvalidInput(
             "invalid source dimensions/pixels".into(),
         ));
@@ -124,10 +124,10 @@ fn preprocess(
         let (y0, y1, fy) = sample_axis((y as f64 + 0.5) * h as f64 / lb.resized[1] as f64 - 0.5, h);
         for (x, &(x0, x1, fx)) in x_samples.iter().enumerate() {
             let pixels = [
-                image.pixels[y0 * w + x0],
-                image.pixels[y0 * w + x1],
-                image.pixels[y1 * w + x0],
-                image.pixels[y1 * w + x1],
+                image.pixels()[y0 * w + x0],
+                image.pixels()[y0 * w + x1],
+                image.pixels()[y1 * w + x0],
+                image.pixels()[y1 * w + x1],
             ];
             for c in 0..3 {
                 let values = pixels.map(|pixel| [pixel.r(), pixel.g(), pixel.b()][c] as f64);
@@ -195,7 +195,7 @@ pub(crate) fn detect_ultralytics_with_trace(
         image,
         params,
         contour,
-        dilation_radius(image.size, params.contour_margin_percent),
+        dilation_radius(image.resolution(), params.contour_margin_percent),
         cancel,
         trace_label,
     )
@@ -216,11 +216,11 @@ fn detect_with_radius(
 ) -> Result<UltralyticsOutput, DetectError> {
     check_cancel(cancel)?;
     validate_params(detector, params, contour)?;
-    let lb = Letterbox::new(image.size, detector.input_size)?;
+    let lb = Letterbox::new(image.resolution(), detector.input_size)?;
     let pre = UltraPerf::new(
         "detect_ultralytics_preprocess",
         detector,
-        image.size,
+        image.resolution(),
         trace_label,
     );
     let input = preprocess(image, lb)?;
@@ -239,7 +239,7 @@ fn detect_with_radius(
                 let inference = UltraPerf::new(
                     "detect_ultralytics_inference",
                     detector,
-                    image.size,
+                    image.resolution(),
                     trace_label,
                 );
                 let tensor = ort::value::Tensor::from_array(input).map_err(|e| {
@@ -259,7 +259,7 @@ fn detect_with_radius(
                 let mut post = UltraPerf::new(
                     "detect_ultralytics_postprocess",
                     detector,
-                    image.size,
+                    image.resolution(),
                     trace_label,
                 );
                 let expected = if detector.format == DetectorFormat::UltralyticsSegment {

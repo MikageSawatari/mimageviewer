@@ -46,6 +46,7 @@ fn draw(
     rotation: crate::rotation_db::Rotation,
     free: f32,
     trim: Option<egui::Rect>,
+    native_ppp: f32,
 ) -> DisplayedImageTransform {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
     let thumb = app.fs_thumbnail_resource_for_display(0).ok();
@@ -54,9 +55,19 @@ fn draw(
         .run_pass(
             egui::RawInput {
                 screen_rect: Some(rect),
+                viewports: [(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        native_pixels_per_point: Some(native_ppp),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
                 ..Default::default()
             },
             |ctx| {
+                crate::test_ui::assert_logical_viewport(ctx, rect.size(), native_ppp);
                 ctx.root_ui(|root_ui| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
@@ -110,7 +121,6 @@ fn crop_coverage_thin_integer_rounded_preview_keeps_frame_and_shared_pixels_acro
     ] {
         for ppp in [1.25, 1.375, 1.5] {
             let ctx = egui::Context::default();
-            ctx.set_pixels_per_point(ppp);
             let mut app = fixture(&ctx);
             let coverage = SourceCoverage::Known(
                 EditPreviewGeometry::new(
@@ -154,7 +164,7 @@ fn crop_coverage_thin_integer_rounded_preview_keeps_frame_and_shared_pixels_acro
                 app.settings.fullscreen_fit_mode = mode;
                 for rotation in [Rotation::None, Rotation::Cw90] {
                     app.fs_cache.clear();
-                    let before = draw(&mut app, &ctx, None, rotation, 0.0, None);
+                    let before = draw(&mut app, &ctx, None, rotation, 0.0, None, ppp);
                     assert!((before.pixels_per_point - ppp).abs() < 0.001);
                     app.fs_cache.insert(
                         0,
@@ -169,7 +179,7 @@ fn crop_coverage_thin_integer_rounded_preview_keeps_frame_and_shared_pixels_acro
                         },
                     );
                     let resource = app.fixture_raster_paint_resource(0, raw.clone());
-                    let after = draw(&mut app, &ctx, Some(&resource), rotation, 0.0, None);
+                    let after = draw(&mut app, &ctx, Some(&resource), rotation, 0.0, None, ppp);
                     close_rect(before.layout_full_image_rect, after.layout_full_image_rect);
                     close_rect(before.full_image_rect, after.full_image_rect);
                     assert!(
@@ -217,9 +227,9 @@ fn crop_coverage_single_arrival_and_eviction_keep_whole_frame_and_source_mapping
                 ] {
                     app.fs_cache.clear();
                     app.fs_early_dims.clear();
-                    let before = draw(&mut app, &ctx, None, rotation, free, trim);
+                    let before = draw(&mut app, &ctx, None, rotation, free, trim, 1.0);
                     app.fs_early_dims.insert(0, [800, 600]);
-                    let dims = draw(&mut app, &ctx, None, rotation, free, trim);
+                    let dims = draw(&mut app, &ctx, None, rotation, free, trim, 1.0);
                     close_rect(before.full_image_rect, dims.full_image_rect);
                     let pixels =
                         Arc::new(egui::ColorImage::filled([800, 600], egui::Color32::WHITE));
@@ -241,7 +251,15 @@ fn crop_coverage_single_arrival_and_eviction_keep_whole_frame_and_source_mapping
                         },
                     );
                     let raw_resource = app.fixture_raster_paint_resource(0, raw);
-                    let after = draw(&mut app, &ctx, Some(&raw_resource), rotation, free, trim);
+                    let after = draw(
+                        &mut app,
+                        &ctx,
+                        Some(&raw_resource),
+                        rotation,
+                        free,
+                        trim,
+                        1.0,
+                    );
                     close_rect(before.full_image_rect, after.full_image_rect);
                     let final_size = if mode == FullscreenFitMode::Original {
                         [800, 600]
@@ -254,8 +272,15 @@ fn crop_coverage_single_arrival_and_eviction_keep_whole_frame_and_source_mapping
                         egui::TextureOptions::LINEAR,
                     );
                     let ai_resource = app.fixture_raster_paint_resource(0, ai);
-                    let final_transform =
-                        draw(&mut app, &ctx, Some(&ai_resource), rotation, free, trim);
+                    let final_transform = draw(
+                        &mut app,
+                        &ctx,
+                        Some(&ai_resource),
+                        rotation,
+                        free,
+                        trim,
+                        1.0,
+                    );
                     close_rect(before.full_image_rect, final_transform.full_image_rect);
                     let source = egui::pos2(0.37, 0.48);
                     assert!(
@@ -266,12 +291,12 @@ fn crop_coverage_single_arrival_and_eviction_keep_whole_frame_and_source_mapping
                     );
                     app.fs_cache.clear();
                     app.fs_early_dims.clear();
-                    let evicted = draw(&mut app, &ctx, None, rotation, free, trim);
+                    let evicted = draw(&mut app, &ctx, None, rotation, free, trim, 1.0);
                     close_rect(before.full_image_rect, evicted.full_image_rect);
                     let held = app.fs_thumbnail_resource_for_display(0).unwrap();
                     let thumbnail = app.thumbnails[0].clone();
                     app.thumbnails[0] = ThumbnailState::Evicted;
-                    let held_draw = draw(&mut app, &ctx, Some(&held), rotation, free, trim);
+                    let held_draw = draw(&mut app, &ctx, Some(&held), rotation, free, trim, 1.0);
                     close_rect(before.full_image_rect, held_draw.full_image_rect);
                     app.thumbnails[0] = thumbnail;
                 }

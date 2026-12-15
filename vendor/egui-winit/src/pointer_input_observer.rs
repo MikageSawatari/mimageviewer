@@ -63,7 +63,7 @@ pub(crate) fn log_pressed_discard(
 }
 
 fn observer_id() -> egui::Id {
-    egui::Id::new("egui_winit::pointer_input_observer")
+    egui::Id::unique("egui_winit::pointer_input_observer")
 }
 
 /// Install or remove the observer shared by all window States of this Context.
@@ -549,7 +549,7 @@ mod tests {
         dispatch(&mut state, &mouse(true, MouseButton::Left));
         dispatch(&mut state, &mouse(false, MouseButton::Left));
         let old = state.egui_input.events.clone();
-        let provenance = egui::Id::new("fresh-owner");
+        let provenance = egui::Id::unique("fresh-owner");
         return_provenance(&state, provenance);
         let fresh = dispatch(&mut state, &mouse(true, MouseButton::Left));
         assert_eq!(&state.egui_input.events[..old.len()], old);
@@ -564,7 +564,7 @@ mod tests {
     #[test]
     fn timestamp_919_observer_keeps_time_provenance_button_order() {
         let (state, _) = fixture();
-        let provenance = egui::Id::new("timestamp-owner");
+        let provenance = egui::Id::unique("timestamp-owner");
         return_provenance(&state, provenance);
         let mut events = vec![
             Event::PointerButtonTime {
@@ -610,7 +610,7 @@ mod tests {
     fn pointer_input_observer_provenance_tags_raw_touch_start_once_with_or_without_promotion() {
         for promoted in [false, true] {
             let (mut state, _) = fixture();
-            let provenance = egui::Id::new(("touch-owner", promoted));
+            let provenance = egui::Id::unique(("touch-owner", promoted));
             return_provenance(&state, provenance);
             if !promoted {
                 state.pointer_touch_id = Some(1);
@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn pointer_input_observer_provenance_some_without_raw_press_creates_no_marker() {
         let (mut state, _) = fixture();
-        return_provenance(&state, egui::Id::new("no-raw-press"));
+        return_provenance(&state, egui::Id::unique("no-raw-press"));
         assert!(dispatch(&mut state, &mouse(true, MouseButton::Left)).is_empty());
         assert!(state.egui_input.events.is_empty());
     }
@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn pointer_input_observer_provenance_return_value_for_release_or_cancel_is_ignored() {
         let (mut state, _) = fixture();
-        return_provenance(&state, egui::Id::new("terminal-return"));
+        return_provenance(&state, egui::Id::unique("terminal-return"));
         for positioned in [true, false] {
             state.pointer_pos_in_points = positioned.then_some(egui::Pos2::ZERO);
             let events = dispatch(&mut state, &mouse(false, MouseButton::Left));
@@ -671,7 +671,7 @@ mod tests {
     #[test]
     fn pointer_input_observer_provenance_survives_raw_take_append_and_prepended_key_release() {
         let (mut state, _) = fixture();
-        let provenance = egui::Id::new("take-append-owner");
+        let provenance = egui::Id::unique("take-append-owner");
         return_provenance(&state, provenance);
         state.pointer_pos_in_points = Some(egui::Pos2::ZERO);
         dispatch(&mut state, &mouse(true, MouseButton::Left));
@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn pointer_input_observer_provenance_and_start_are_not_replayed_on_egui_discard_repass() {
         let (mut state, _) = fixture();
-        let provenance = egui::Id::new("discard-repass-owner");
+        let provenance = egui::Id::unique("discard-repass-owner");
         return_provenance(&state, provenance);
         state.pointer_pos_in_points = Some(egui::Pos2::ZERO);
         dispatch(&mut state, &mouse(true, MouseButton::Left));
@@ -1012,7 +1012,7 @@ mod tests {
         set_observer(
             &state.egui_ctx,
             Some(Arc::new(move |ctx, viewport, phase| {
-                ctx.data_mut(|data| data.insert_temp(egui::Id::new("observer-reentry"), 42_u32));
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("observer-reentry"), 42_u32));
                 set_observer(ctx, None);
                 sink.lock().unwrap().push((viewport, phase));
                 None
@@ -1028,7 +1028,7 @@ mod tests {
         assert_eq!(
             state
                 .egui_ctx
-                .data(|data| data.get_temp::<u32>(egui::Id::new("observer-reentry"))),
+                .data(|data| data.get_temp::<u32>(egui::Id::unique("observer-reentry"))),
             Some(42)
         );
     }

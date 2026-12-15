@@ -1506,7 +1506,7 @@ fn draw_preview(ui: &mut egui::Ui, state: &mut CombineDialogState, height: f32) 
         );
         return;
     };
-    let size = preview.texture.size_vec2();
+    let size = preview.texture.resolution_vec2();
     let fit = (area.width() / size.x).min(area.height() / size.y);
     let image_rect = egui::Rect::from_center_size(area.center(), size * fit);
     paint_preview_image(ui.painter(), preview, image_rect);

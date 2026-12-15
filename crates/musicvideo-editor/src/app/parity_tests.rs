@@ -228,8 +228,8 @@ fn preview(app: &mut MusicVideoLabApp, ctx: &egui::Context, position: f64, seek:
         .chunks_exact(4)
         .map(|p| egui::Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]))
         .collect::<Vec<_>>();
-    assert_eq!(result.image.size, [160, 90]);
-    assert_eq!(result.image.pixels, expected_pixels);
+    assert_eq!(result.image.resolution(), [160, 90]);
+    assert_eq!(result.image.pixels(), expected_pixels);
     let hash = Sha256::digest(&result.rgba).into();
     let expected_time = result.time_secs;
     // Feed the worker result through the real admission/adoption path.
@@ -247,7 +247,8 @@ fn preview(app: &mut MusicVideoLabApp, ctx: &egui::Context, position: f64, seek:
     assert_eq!(uploads.len(), 1);
     let egui::ImageData::Color(image) = &uploads[0].image;
     assert_eq!(
-        image.pixels, expected_pixels,
+        image.pixels(),
+        expected_pixels,
         "adoption only uploads the worker image"
     );
     hash

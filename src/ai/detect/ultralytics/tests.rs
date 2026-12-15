@@ -627,8 +627,8 @@ fn detect_ultralytics_rejects_invalid_options_and_honors_cancel() {
     }
     assert!(Letterbox::new([8, 8], usize::MAX).is_err());
     let lb = Letterbox::new([8, 8], 8).unwrap();
-    let mut image = egui::ColorImage::filled([8, 8], egui::Color32::BLACK);
-    image.pixels.clear();
+    // Invalid storage is only constructed for validation; never render this fixture.
+    let image = egui::ColorImage::metadata_only([8, 8]);
     assert!(matches!(
         preprocess(&image, lb),
         Err(DetectError::InvalidInput(_))

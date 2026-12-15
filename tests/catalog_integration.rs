@@ -110,8 +110,8 @@ fn encode_decode_webp_pipeline() {
     let color_image = catalog::decode_thumb_to_color_image(&webp_data);
     assert!(color_image.is_some());
     let ci = color_image.unwrap();
-    assert_eq!(ci.size[0], w as usize);
-    assert_eq!(ci.size[1], h as usize);
+    assert_eq!(ci.resolution()[0], w as usize);
+    assert_eq!(ci.resolution()[1], h as usize);
 }
 
 #[test]

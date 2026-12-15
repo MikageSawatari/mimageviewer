@@ -50,15 +50,15 @@ impl ColorizeStatistics {
         ai_state: ColorizeAiState,
         lut_applied: bool,
     ) -> Self {
-        debug_assert_eq!(input.size, output.size);
-        debug_assert_eq!(input.pixels.len(), output.pixels.len());
+        debug_assert_eq!(input.resolution(), output.resolution());
+        debug_assert_eq!(input.pixels().len(), output.pixels().len());
         let mut valid_samples = 0usize;
         let mut saturation_sum = 0u64;
         let mut colored_samples = 0usize;
         let mut midtone_samples = 0usize;
-        for index in sample_indices(input.pixels.len()) {
-            let before = input.pixels[index];
-            let after = output.pixels[index];
+        for index in sample_indices(input.pixels().len()) {
+            let before = input.pixels()[index];
+            let after = output.pixels()[index];
             if before.a() == 0 || after.a() == 0 {
                 continue;
             }
@@ -205,10 +205,11 @@ mod tests {
         for period in [2, 3, 8, 16, 64, 256] {
             // Every phase, including the phases a regular sampling grid misses.
             for phase in 0..period {
-                for index in sample_indices(input.pixels.len()) {
+                for index in sample_indices(input.pixels().len()) {
                     let stripe = ((index % size[0]) + phase) % period == 0;
-                    input.pixels[index] = egui::Color32::from_gray(if stripe { 128 } else { 0 });
-                    output.pixels[index] = if stripe {
+                    input.pixels_mut()[index] =
+                        egui::Color32::from_gray(if stripe { 128 } else { 0 });
+                    output.pixels_mut()[index] = if stripe {
                         egui::Color32::from_rgb(200, 40, 100)
                     } else {
                         egui::Color32::BLACK
@@ -322,8 +323,8 @@ mod tests {
         for count in [199, 200, 201] {
             let mut input = egui::ColorImage::filled([count, 1], egui::Color32::WHITE);
             let mut output = input.clone();
-            input.pixels[0] = egui::Color32::from_gray(128);
-            output.pixels[0] = egui::Color32::from_rgb(8, 0, 0);
+            input.pixels_mut()[0] = egui::Color32::from_gray(128);
+            output.pixels_mut()[0] = egui::Color32::from_rgb(8, 0, 0);
             let measured = measure(&input, &output);
             assert_eq!(
                 should_suggest_tone_conversion(&params, &measured),

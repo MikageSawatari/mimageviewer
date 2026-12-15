@@ -571,8 +571,8 @@ fn cover_identity_drive_seed_same_bytes_with_changed_identity_sends_terminal_pix
             assert!(matches!(messages[1].payload, ThumbMsgPayload::Pixels(_)));
             assert_eq!(messages[1].pixels().unwrap().cover, expected);
             assert_eq!(
-                messages[0].pixels().unwrap().image.pixels,
-                messages[1].pixels().unwrap().image.pixels
+                messages[0].pixels().unwrap().image.pixels(),
+                messages[1].pixels().unwrap().image.pixels()
             );
         }
     }
@@ -657,7 +657,7 @@ fn cover_identity_edit_preview_manual_representative_and_compiled_page_use_their
             pixels.origin,
             ThumbLoadOrigin::EditPreviewCache { epoch: db.epoch() }
         );
-        assert_eq!(pixels.image.size, [12, 8]);
+        assert_eq!(pixels.image.resolution(), [12, 8]);
     }
 }
 

@@ -1872,20 +1872,27 @@ fn mask_detect_expanded_dialog_keeps_actions_outside_scroll_at_small_screen() {
             (true, false)
         );
         let ctx = egui::Context::default();
+        crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Dark);
         crate::ui_fonts::configure_fonts(&ctx);
-        ctx.set_pixels_per_point(scale);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0) / scale);
         let frame = |app: &mut App, events: Vec<egui::Event>| {
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    app.show_mask_detect_dialog(ui.ctx());
-                },
-            )
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            // The screen is already in logical points. A queued zoom change would
+            // divide it again on the first pass and retain an undersized Window.
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale);
+            ctx.run_ui(input, |ui| {
+                assert_eq!(ui.ctx().content_rect(), screen);
+                assert_eq!(ui.ctx().pixels_per_point(), scale);
+                app.show_mask_detect_dialog(ui.ctx());
+            })
             .drop_without_applying_deltas();
         };
         for _ in 0..4 {

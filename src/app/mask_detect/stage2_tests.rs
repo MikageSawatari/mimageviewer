@@ -700,16 +700,21 @@ fn mask_detect_many_readable_and_unreadable_rows_scroll_with_visible_actions() {
         app.mask_detect.context.dialog = Some(MaskDetectTool::Erase);
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
-        ctx.set_pixels_per_point(scale);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0) / scale);
         for _ in 0..4 {
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ui| app.show_mask_detect_dialog(ui.ctx()),
-            )
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            ctx.run_ui(input, |ui| {
+                crate::test_ui::assert_logical_viewport(ui.ctx(), screen.size(), scale);
+                app.show_mask_detect_dialog(ui.ctx());
+            })
             .drop_without_applying_deltas();
         }
         let layout = ctx

@@ -42,7 +42,9 @@ use super::{
     viewport_lifecycle::{
         ChildCloseBackend, consume_close_in_input, dispatch_child_close_requests,
     },
-    winit_integration::{EventResult, PassMode, UserEvent, WinitApp, create_egui_context},
+    winit_integration::{
+        EventResult, PassMode, UserEvent, WinitApp, create_egui_context, shows_views_below,
+    },
 };
 use crate::epaint::textures::TexturesDelta;
 use crate::{
@@ -84,6 +86,9 @@ struct GlowWinitRunning<'app> {
 
     /// Any not yet applied deltas for this app.
     pending_deltas: Rc<RefCell<TexturesDelta>>,
+
+    /// Set once a below-surface embedded view cannot show through the GL surface.
+    warned_about_opaque_surface: bool,
 }
 
 impl Drop for GlowWinitRunning<'_> {
@@ -469,6 +474,7 @@ impl<'app> GlowWinitApp<'app> {
                 window: Some(Arc::clone(&window)),
                 raw_display_handle: window.display_handle().map(|h| h.as_raw()),
                 raw_window_handle: window.window_handle().map(|h| h.as_raw()),
+                embedded_views: integration.frame.embedded_views().clone(),
             };
             profiling::scope!("app_creator");
             app_creator(&cc).map_err(crate::Error::AppCreation)?
@@ -513,6 +519,7 @@ impl<'app> GlowWinitApp<'app> {
             glutin,
             painter,
             pending_deltas,
+            warned_about_opaque_surface: false,
         }))
     }
 }
@@ -971,6 +978,7 @@ impl GlowWinitRunning<'_> {
             glutin: glutin_cell,
             painter: painter_cell,
             pending_deltas: pending_deltas_cell,
+            warned_about_opaque_surface,
             ..
         } = self;
 
@@ -992,6 +1000,17 @@ impl GlowWinitRunning<'_> {
             .get(&viewport_id)
             .and_then(|viewport| viewport.window.clone());
         let paint = if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
+            // Unlike with wgpu, the GL surface can't be made transparent after it was created.
+            if !*warned_about_opaque_surface
+                && viewport.builder.transparent != Some(true)
+                && shows_views_below(&platform_output)
+            {
+                *warned_about_opaque_surface = true;
+                log::warn!(
+                    "An embedded view below egui's surface is shown, but the glow renderer can't make the surface transparent. Create the window with `ViewportBuilder::with_transparent(true)`, or use the wgpu renderer."
+                );
+            }
+
             viewport.info.events.clear(); // they should have been processed
             if let Some(egui_winit) = viewport.egui_winit.as_mut()
                 && let Some(window) = &window

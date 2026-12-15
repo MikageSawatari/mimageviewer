@@ -556,8 +556,8 @@ fn material_renderer(raw: Option<crate::raw::RawDecodeContext>, mut file: FileDe
                 )?;
                 let rgba = crate::capture::color_image_to_rgba(&pixels.image);
                 image::RgbaImage::from_raw(
-                    pixels.image.size[0] as u32,
-                    pixels.image.size[1] as u32,
+                    pixels.image.resolution()[0] as u32,
+                    pixels.image.resolution()[1] as u32,
                     rgba,
                 )
                 .ok_or_else(|| "画像の寸法が不正です".into())

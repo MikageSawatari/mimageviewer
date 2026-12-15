@@ -72,12 +72,12 @@ fn pending_app(
         app.bind_display_texture_identity(&texture, app.item_id(idx));
         let key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(idx),
-            base.size,
+            base.resolution(),
             app.effective_params(idx),
         );
         let mut entry = crate::app::FinalCompositeEntry::raster(
             None,
-            base.size,
+            base.resolution(),
             base.clone(),
             texture,
             egui::TextureOptions::LINEAR,

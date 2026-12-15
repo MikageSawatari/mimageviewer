@@ -886,7 +886,7 @@ fn plane_revision2_locked_capture_copy_and_export_keep_the_displayed_uniform() {
             frozen.params.values[2][0]
         );
         assert_eq!(
-            request.color_image().unwrap().size,
+            request.color_image().unwrap().resolution(),
             [request.size[0] as usize, request.size[1] as usize]
         );
     }

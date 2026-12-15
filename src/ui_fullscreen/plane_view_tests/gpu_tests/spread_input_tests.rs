@@ -809,7 +809,7 @@ fn extracted_permission_spread(
         assert_eq!(
             app.current_raw_source_pixels(page)
                 .expect("synthetic PDF completion must be adopted before material registration")
-                .size,
+                .resolution(),
             [317, 409]
         );
         register_page(app, viewer, page);

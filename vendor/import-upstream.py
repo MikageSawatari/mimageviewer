@@ -21,22 +21,23 @@ def sha256(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", required=True, help="Exact upstream crate version to import")
     parser.add_argument("packages", nargs="*", default=["egui", "egui-winit"])
     args = parser.parse_args()
     provenance = BASE / "upstream-provenance.json"
     records = json.loads(provenance.read_text(encoding="utf-8")) if provenance.exists() else {}
     imported = {}
     for name in args.packages:
-        if name not in ("egui", "egui-winit", "egui-wgpu", "eframe"):
+        if name not in ("egui", "egui-winit", "egui-wgpu", "eframe", "epaint"):
             raise RuntimeError(f"Unsupported package: {name}")
-        package = f"{name}-0.37.0"
+        package = f"{name}-{args.version}"
         source = REGISTRY / "src" / INDEX / package
         archive = REGISTRY / "cache" / INDEX / f"{package}.crate"
         index = REGISTRY / "index" / INDEX / ".cache" / name[:2] / name[2:4] / name
         entry = next(
             json.loads(part)
             for part in index.read_bytes().split(b"\0")
-            if part.startswith(b'{"name":') and json.loads(part)["vers"] == "0.37.0"
+            if part.startswith(b'{"name":') and json.loads(part)["vers"] == args.version
         )
         package_hash = sha256(archive.read_bytes())
         if package_hash != entry["cksum"]:
@@ -60,7 +61,7 @@ def main():
                 target.write_bytes(data)
                 files[relative.as_posix()] = sha256(data)
         records[name] = {
-            "version": "0.37.0",
+            "version": args.version,
             "archive": str(archive),
             "registry_source": str(source),
             "package_sha256": package_hash,

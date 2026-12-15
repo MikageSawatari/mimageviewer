@@ -840,7 +840,7 @@ fn anim_stream_1082_late_display_head_is_adopted_then_demoted_in_viewport_poll()
     assert!(tx.send(AnimationStreamMessage::Start).is_err());
     assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Static {
         pixels, animation: StaticAnimationState::FirstFrameOnly(FORMAT), ..
-    }) if pixels.pixels[0] == egui::Color32::RED));
+    }) if pixels.pixels()[0] == egui::Color32::RED));
     app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
     assert!(matches!(
         app.fs_cache.get(&0),
@@ -1617,7 +1617,7 @@ fn anim_stream_1082_gif_collects_before_start_and_only_reports_playing_tail_stal
     assert_eq!(frame_count(app, 0), 3);
     assert!(
         matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated { frame_pixels, .. })
-        if frame_pixels.iter().map(|image| image.pixels[0]).collect::<Vec<_>>()
+        if frame_pixels.iter().map(|image| image.pixels()[0]).collect::<Vec<_>>()
             == vec![egui::Color32::RED, egui::Color32::GREEN, egui::Color32::BLUE])
     );
     app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);

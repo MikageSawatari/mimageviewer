@@ -691,8 +691,8 @@ fn encode_remote_page_jpeg_timed(
 ) -> Option<(Vec<u8>, u32, u32)> {
     let page_perf = timing.as_ref().map(|timing| timing.perf.clone());
     let mut trim_stage = timing.map(|timing| timing.trim);
-    let image_width = image.size[0];
-    let image_height = image.size[1];
+    let image_width = image.resolution()[0];
+    let image_height = image.resolution()[1];
     let (x, y, width, height) = if let Some(bbox) = view_trim_bbox {
         let rect = crate::export_crop::CropRect {
             min_x: bbox.min.x * image_width as f32,
@@ -716,7 +716,7 @@ fn encode_remote_page_jpeg_timed(
     let needs_resize = (output_width, output_height) != (width_u32, height_u32);
     let use_zero_copy = !needs_resize && {
         let started = Instant::now();
-        let is_opaque = image.pixels.iter().all(|pixel| pixel.a() == 255);
+        let is_opaque = image.pixels().iter().all(|pixel| pixel.a() == 255);
         // 走査はこの段の中で起きているので、この段の区間として記録する。
         // 段をまたいで時間を付け替えると、段の ms が「その段にかかった時間」でなくなる。
         if let Some(stage) = trim_stage.as_mut() {
@@ -1085,7 +1085,7 @@ fn crop_with_stored_edit_space(
         // saved rectangle in the current request raster. Return the full page unchanged.
         return Ok(pixels);
     };
-    let rect = stored_edit_space.crop_rect(crop, pixels.size);
+    let rect = stored_edit_space.crop_rect(crop, pixels.resolution());
     crate::export_crop::crop_color_image(&pixels, rect).map(Arc::new)
 }
 
@@ -2039,7 +2039,7 @@ impl RemoteCompositeCache {
 
     fn insert(&mut self, key: RemoteCompositeCacheKey, pixels: Arc<egui::ColorImage>) {
         let bytes = pixels
-            .pixels
+            .pixels()
             .len()
             .saturating_mul(std::mem::size_of::<egui::Color32>());
         if bytes > REMOTE_COMPOSITE_CACHE_BYTES {
@@ -5932,7 +5932,7 @@ impl ContainerEngine {
             .then_some(decoded_source_dims);
             let stored_edit_space = StoredEditSpace::for_remote_source(
                 &page.address.subresource,
-                source.size,
+                source.resolution(),
                 Some(decoded_source_dims),
                 pdf_canonical_raster_dims,
             );
@@ -5984,7 +5984,7 @@ impl ContainerEngine {
             let admitted = crate::ai::final_pipeline::final_ai_stages_in_range(
                 ai_selection.mode,
                 &ai_selection.params,
-                materialized.pixels.size,
+                materialized.pixels.resolution(),
                 ai_selection.upscale_limit,
                 ai_selection.manga_upscale_limit,
                 ai_selection.denoise_limit,
@@ -6015,7 +6015,7 @@ impl ContainerEngine {
                 mtime,
                 file_size,
                 raw_brightness: prepared.key.raw_brightness,
-                source_size: materialized.pixels.size,
+                source_size: materialized.pixels.resolution(),
                 pre_ai_params: remote_ai_pre_params(&prepared.params),
                 pre_ai_edit_fingerprint,
                 ai_feature_mode: prepared.settings.ai_feature_mode,
@@ -6069,7 +6069,7 @@ impl ContainerEngine {
                             RemoteAiRunError::Failed(error.to_string())
                         }
                     })? } else {
-                        crate::ai::final_pipeline::FinalAiExecutionOutput { source_size: adjusted.size, image: (*adjusted).clone(), used_upscale: false, info: selected.info, routes: Default::default() }
+                        crate::ai::final_pipeline::FinalAiExecutionOutput { source_size: adjusted.resolution(), image: (*adjusted).clone(), used_upscale: false, info: selected.info, routes: Default::default() }
                     };
                     let storage_key = RemoteAiNativeCacheKey {
                         model_epoch: native_key.model_epoch.with_routes(output.routes),
@@ -8658,7 +8658,11 @@ impl ContainerEngine {
                     timing.resolve.finish(remote_page_file_metrics(file_size));
                 }
                 if let Some(perf) = page_perf.as_ref() {
-                    let metrics = RemotePageStageMetrics::buffer(pixels.size[0], pixels.size[1], 4);
+                    let metrics = RemotePageStageMetrics::buffer(
+                        pixels.resolution()[0],
+                        pixels.resolution()[1],
+                        4,
+                    );
                     perf.record_skipped(RemotePageStage::Source, metrics, "composite_cache_hit");
                 }
                 let mut compose_stage = page_perf
@@ -8671,7 +8675,11 @@ impl ContainerEngine {
                 );
                 if let Some(stage) = compose_stage.as_mut() {
                     stage.finish_with_outcome(
-                        RemotePageStageMetrics::buffer(pixels.size[0], pixels.size[1], 4),
+                        RemotePageStageMetrics::buffer(
+                            pixels.resolution()[0],
+                            pixels.resolution()[1],
+                            4,
+                        ),
                         "composite_cache_hit",
                     );
                 }
@@ -8861,7 +8869,11 @@ impl ContainerEngine {
         };
         if let Some(stage) = source_stage.as_mut() {
             stage.finish_with_outcome(
-                RemotePageStageMetrics::buffer(color_image.size[0], color_image.size[1], 4),
+                RemotePageStageMetrics::buffer(
+                    color_image.resolution()[0],
+                    color_image.resolution()[1],
+                    4,
+                ),
                 source_outcome.as_str(),
             );
         }
@@ -8913,7 +8925,7 @@ impl ContainerEngine {
             };
         let stored_edit_space = StoredEditSpace::for_remote_source(
             &address.subresource,
-            color_image.size,
+            color_image.resolution(),
             decoded_source_dims.map(|(width, height)| [width as usize, height as usize]),
             pdf_canonical_raster_dims,
         );
@@ -8959,8 +8971,8 @@ impl ContainerEngine {
             let result = loaded_image_from_color_image(&pixels, auto_trim_bbox, identity);
             if let Some(stage) = compose_stage.as_mut() {
                 stage.finish(RemotePageStageMetrics::buffer(
-                    pixels.size[0],
-                    pixels.size[1],
+                    pixels.resolution()[0],
+                    pixels.resolution()[1],
                     4,
                 ));
             }
@@ -9076,8 +9088,8 @@ impl ContainerEngine {
             && let Some(stage) = compose_stage.as_mut()
         {
             stage.finish(RemotePageStageMetrics::buffer(
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 4,
             ));
         }
@@ -9847,8 +9859,8 @@ fn loaded_image_from_color_image(
 }
 
 fn color_image_to_dynamic_image(pixels: &egui::ColorImage) -> Option<image::DynamicImage> {
-    let width = u32::try_from(pixels.size[0]).ok()?;
-    let height = u32::try_from(pixels.size[1]).ok()?;
+    let width = u32::try_from(pixels.resolution()[0]).ok()?;
+    let height = u32::try_from(pixels.resolution()[1]).ok()?;
     let rgba = crate::capture::color_image_to_rgba(pixels);
     let image =
         image::RgbaImage::from_raw(width, height, rgba).map(image::DynamicImage::ImageRgba8)?;
@@ -10724,7 +10736,7 @@ pub(super) mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        assert_eq!(result.pixels, source.pixels);
+        assert_eq!(result.pixels(), source.pixels());
         match super::remote_ai_colorize_stage() {
             crate::final_composite::AiColorizeStage::Skipped(availability) => {
                 assert_eq!(
@@ -15765,7 +15777,7 @@ pub(super) mod tests {
             first.raster.cover,
             crate::cover_identity::CoverIdentity::Legacy
         );
-        assert_eq!(second.raster.pixels.pixels[0], egui::Color32::BLUE);
+        assert_eq!(second.raster.pixels.pixels()[0], egui::Color32::BLUE);
         assert_eq!(
             second.raster.cover,
             crate::cover_identity::CoverIdentity::Page("test-page.png".into())
@@ -16147,7 +16159,7 @@ pub(super) mod tests {
         let page = Arc::new(stored_edit_test_raster([70, 110]));
         let stored_edit_space = StoredEditSpace::for_remote_source(
             &RemoteSubresource::PdfPage { page_number: 4 },
-            page.size,
+            page.resolution(),
             Some([468_600, 714_360]),
             None,
         );
@@ -16163,7 +16175,7 @@ pub(super) mod tests {
         )
         .expect("missing canonical space skips the crop instead of failing the page");
         assert!(Arc::ptr_eq(&output, &page));
-        assert_eq!(output.size, [70, 110]);
+        assert_eq!(output.resolution(), [70, 110]);
         assert!(
             stored_edit_space.is_none(),
             "the same unavailable space also prevents comic composition"
@@ -16192,16 +16204,16 @@ pub(super) mod tests {
         let raster = stored_edit_test_raster([70, 110]);
         let stored_edit_space = StoredEditSpace::for_remote_source(
             &RemoteSubresource::File,
-            raster.size,
+            raster.resolution(),
             Some([140, 220]),
             None,
         )
         .unwrap();
 
         assert_eq!(stored_edit_space.canonical_dims, [140, 220]);
-        let crop = stored_edit_space.crop_rect(stored_edit_test_crop(), raster.size);
+        let crop = stored_edit_space.crop_rect(stored_edit_test_crop(), raster.resolution());
         let output = crate::export_crop::crop_color_image(&raster, crop).unwrap();
-        assert_eq!(output.size, [56, 88]);
+        assert_eq!(output.resolution(), [56, 88]);
     }
 
     #[test]
@@ -16805,7 +16817,7 @@ pub(super) mod tests {
                         None,
                     )
                     .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
-                assert!(!loaded.pixels.pixels.is_empty());
+                assert!(!loaded.pixels.pixels().is_empty());
                 let catalog =
                     crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), path)
                         .unwrap();
@@ -17301,8 +17313,8 @@ pub(super) mod tests {
         long_side: u32,
         view_trim_bbox: Option<egui::Rect>,
     ) -> Option<(Vec<u8>, u32, u32)> {
-        let width = u32::try_from(image.size[0]).ok()?;
-        let height = u32::try_from(image.size[1]).ok()?;
+        let width = u32::try_from(image.resolution()[0]).ok()?;
+        let height = u32::try_from(image.resolution()[1]).ok()?;
         let rgba = crate::capture::color_image_to_rgba(image);
         let source =
             image::RgbaImage::from_raw(width, height, rgba).map(image::DynamicImage::ImageRgba8)?;
@@ -17350,9 +17362,9 @@ pub(super) mod tests {
     #[test]
     fn remote_page_jpeg_translucent_pixel_falls_back_byte_identical_to_legacy() {
         let mut image = remote_page_test_image(40, 20);
-        image.pixels[17] = egui::Color32::from_rgba_unmultiplied(220, 140, 60, 64);
+        image.pixels_mut()[17] = egui::Color32::from_rgba_unmultiplied(220, 140, 60, 64);
         let raw = &image.as_raw()[17 * 4..17 * 4 + 4];
-        assert_ne!(raw, image.pixels[17].to_srgba_unmultiplied());
+        assert_ne!(raw, image.pixels()[17].to_srgba_unmultiplied());
 
         let actual = encode_remote_page_jpeg(&image, 8192, None).expect("JPEG encode");
         let legacy = encode_remote_page_jpeg_legacy(&image, 8192, None).expect("legacy encode");
@@ -17366,12 +17378,13 @@ pub(super) mod tests {
         let image = remote_page_test_image(13, 9);
         let bbox = egui::Rect::from_min_max(egui::pos2(0.2, 0.2), egui::pos2(0.5, 0.8));
         let rect = crate::export_crop::CropRect {
-            min_x: bbox.min.x * image.size[0] as f32,
-            min_y: bbox.min.y * image.size[1] as f32,
-            max_x: bbox.max.x * image.size[0] as f32,
-            max_y: bbox.max.y * image.size[1] as f32,
+            min_x: bbox.min.x * image.resolution()[0] as f32,
+            min_y: bbox.min.y * image.resolution()[1] as f32,
+            max_x: bbox.max.x * image.resolution()[0] as f32,
+            max_y: bbox.max.y * image.resolution()[1] as f32,
         };
-        let (_, _, crop_width, crop_height) = rect.pixel_bounds(image.size[0], image.size[1]);
+        let (_, _, crop_width, crop_height) =
+            rect.pixel_bounds(image.resolution()[0], image.resolution()[1]);
         assert_eq!((crop_width, crop_height), (5, 7));
 
         let actual = encode_remote_page_jpeg(&image, 8192, Some(bbox)).expect("JPEG encode");
@@ -17400,7 +17413,7 @@ pub(super) mod tests {
     #[test]
     fn remote_page_rotation_matches_all_saved_quarter_turns() {
         let source = Arc::new(remote_page_test_image(3, 2));
-        let original = source.pixels.clone();
+        let original = source.pixels().to_vec();
 
         let cases = [
             (
@@ -17427,9 +17440,9 @@ pub(super) mod tests {
 
         for (rotation, expected_size, expected_indices) in cases {
             let actual = apply_remote_page_rotation(Arc::clone(&source), rotation);
-            assert_eq!(actual.size, expected_size);
+            assert_eq!(actual.resolution(), expected_size);
             assert_eq!(
-                actual.pixels,
+                actual.pixels(),
                 expected_indices
                     .into_iter()
                     .map(|index| original[index])
@@ -17557,7 +17570,7 @@ pub(super) mod tests {
         let mut image = egui::ColorImage::new([200, 200], vec![egui::Color32::WHITE; 200 * 200]);
         for y in top..(200 - bottom) {
             for x in 20..180 {
-                image.pixels[y * 200 + x] = egui::Color32::BLACK;
+                image.pixels_mut()[y * 200 + x] = egui::Color32::BLACK;
             }
         }
         image
@@ -19448,7 +19461,7 @@ pub(super) mod tests {
             mtime: prepared.key.mtime,
             file_size: prepared.key.file_size,
             raw_brightness: prepared.key.raw_brightness,
-            source_size: source.size,
+            source_size: source.resolution(),
             pre_ai_params: remote_ai_pre_params(&prepared.params),
             pre_ai_edit_fingerprint: prepared.edits.pre_ai_fingerprint,
             ai_feature_mode: prepared.settings.ai_feature_mode,
@@ -19692,8 +19705,8 @@ pub(super) mod tests {
 
         assert_eq!(actual_dims, [4, 3]);
         assert_eq!(actual_dims, expected_dims);
-        assert_eq!(actual.size, expected.size);
-        assert_eq!(actual.pixels, expected.pixels);
+        assert_eq!(actual.resolution(), expected.resolution());
+        assert_eq!(actual.pixels(), expected.pixels());
     }
 
     #[test]
@@ -19718,7 +19731,7 @@ pub(super) mod tests {
         .unwrap();
 
         assert!(Arc::ptr_eq(&result, &source));
-        assert_eq!(result.pixels, source.pixels);
+        assert_eq!(result.pixels(), source.pixels());
     }
 
     #[test]
@@ -19905,8 +19918,8 @@ pub(super) mod tests {
                 &Arc::new(AtomicBool::new(false)),
             )
             .unwrap();
-        assert_eq!(result.pixels.pixels[0], egui::Color32::BLACK);
-        assert_eq!(result.pixels.pixels[1], egui::Color32::GREEN);
+        assert_eq!(result.pixels.pixels()[0], egui::Color32::BLACK);
+        assert_eq!(result.pixels.pixels()[1], egui::Color32::GREEN);
     }
 
     #[test]

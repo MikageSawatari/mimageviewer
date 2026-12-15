@@ -2255,7 +2255,7 @@ impl App {
             let comic = self.comic_cache.get(&idx).filter(|comic| {
                 comic.comic_gen == self.comic_generation
                     && comic.preview_scale == 1
-                    && comic.dims == entry.pixels.size
+                    && comic.dims == entry.pixels.resolution()
                     && Arc::ptr_eq(&comic.base, &entry.pixels)
             });
             if let Some(comic) = comic {
@@ -4389,7 +4389,7 @@ mod tests {
             let (payload, material) = app.resolve_fs_processed_payload_and_depth(&ctx, 0, false);
             if let DepthSourceMaterial::Ready { texture } = material {
                 assert_ne!(texture.id(), source_id);
-                assert_eq!(texture.size(), [4, 6]);
+                assert_eq!(texture.resolution(), [4, 6]);
                 assert_eq!(payload.unwrap().source_texture_id(), texture.id());
                 assert!(app.current_final_composite_is_complete(0));
                 break;
@@ -5623,14 +5623,14 @@ mod tests {
         assert_eq!(thumbnail.display_basis(), thumbnail_basis);
 
         let final_basis =
-            MaterialDisplayBasis::from_sampler(texture.size(), SourceCoverage::FullSource);
+            MaterialDisplayBasis::from_sampler(texture.resolution(), SourceCoverage::FullSource);
         assert_ne!(
             final_basis, thumbnail_basis,
             "logical producers retain their own accepted fit facts"
         );
         let key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(0),
-            pixels.size,
+            pixels.resolution(),
             app.effective_params(0),
         );
         app.final_composite_cache.insert(
@@ -5643,7 +5643,7 @@ mod tests {
                 has_transparency: false,
                 display_basis: final_basis,
                 canonical_dims: None,
-                source_size: pixels.size,
+                source_size: pixels.resolution(),
                 pixels,
                 texture: texture.clone(),
                 texture_options: egui::TextureOptions::LINEAR,

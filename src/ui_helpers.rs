@@ -142,8 +142,8 @@ pub(crate) fn load_snapshot_texture(
     let key = egui::Id::unique((
         "snapshot-texture-asset",
         &name,
-        image.size,
-        &image.pixels,
+        image.resolution(),
+        image.pixels(),
         options,
     ));
     if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(key)) {
@@ -179,6 +179,7 @@ mod calculated_grid_height_tests {
     fn calculated_reorder_grid_slots_fit_and_scroll_to_last_row() {
         for height in [440.0, 140.0] {
             let ctx = egui::Context::default();
+            crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Light);
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, height));
             let draw = |events| {
                 let mut measured = None;
@@ -273,7 +274,7 @@ mod calculated_grid_height_tests {
             }
             assert_eq!(
                 ctx.global_style().spacing.item_spacing.y,
-                3.0,
+                crate::os_theme::LEGACY_ITEM_SPACING.y,
                 "local row-slot style must not leak"
             );
         }
@@ -1579,7 +1580,6 @@ mod accessibility_names_tests {
     fn tooltip_text_wraps_inside_zoomed_viewport_after_resize_in_both_themes() {
         for dark in [false, true] {
             let ctx = egui::Context::default();
-            ctx.set_zoom_factor(2.0);
             // Reuse one tooltip Area while the physical work area gets smaller.
             for width in [960.0, 640.0, 480.0] {
                 for _ in 0..3 {
@@ -1589,9 +1589,22 @@ mod accessibility_names_tests {
                                 egui::Pos2::ZERO,
                                 egui::vec2(width / 2.0, 290.0),
                             )),
+                            viewports: [(
+                                egui::ViewportId::ROOT,
+                                egui::ViewportInfo {
+                                    native_pixels_per_point: Some(2.0),
+                                    ..Default::default()
+                                },
+                            )]
+                            .into_iter().collect(),
                             ..Default::default()
                         },
                         |ctx| {
+                            crate::test_ui::assert_logical_viewport(
+                                ctx,
+                                egui::vec2(width / 2.0, 290.0),
+                                2.0,
+                            );
                             ctx.root_ui(|ui| {
                                 let response = ui.button("Anchor");
                                 show_offset_tooltip_with_observer(

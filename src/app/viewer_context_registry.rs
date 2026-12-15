@@ -418,7 +418,7 @@ mod ai_size_limit_context_tests {
                     texture_options: DISPLAY_IMAGE_TEXTURE_OPTIONS,
                     base: base.clone(),
                     comic_gen: 0,
-                    dims: base.size,
+                    dims: base.resolution(),
                     preview_scale: 1,
                 },
             );
@@ -429,7 +429,7 @@ mod ai_size_limit_context_tests {
                     comic_gen: 0,
                     items_gen: bundle.items_generation,
                     base: base.clone(),
-                    dims: base.size,
+                    dims: base.resolution(),
                     preview_scale: 1,
                     started: std::time::Instant::now(),
                     cancel: comic_cancel.clone(),

@@ -55,7 +55,7 @@ fn colorize_mono_worker_and_summary_results_publish_their_residual_to_the_entry(
             panic!("uncancelled result");
         };
         let expected_stats = timing.colorize_stats.expect("measured even without perf");
-        let key = app.final_composite_key_for_pixels(edit_key, source.size, &params);
+        let key = app.final_composite_key_for_pixels(edit_key, source.resolution(), &params);
         let (tx, rx) = mpsc::channel();
         assert!(tx.send(result).is_ok());
         let items_generation = app.items_generation;
@@ -67,7 +67,7 @@ fn colorize_mono_worker_and_summary_results_publish_their_residual_to_the_entry(
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
-                source_size: source.size,
+                source_size: source.resolution(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(rx)),
                 items_generation,

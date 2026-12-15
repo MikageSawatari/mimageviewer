@@ -542,19 +542,36 @@ TTF/OTF/TTC/OTC の日本語 upright face を選べる。日本語なし / Itali
 [src/ui_font_catalog.rs](../src/ui_font_catalog.rs))。通常 UI と native overlay は同じ
 `ui_fonts::configure_fonts_with_settings()` を通り、動画メタデータなどユーザー由来テキスト向けに
 `miv-user-text` family を別途登録する。この family は text-presentation 記号、
-数学英字、絵文字の fallback を明示し、ttf-parser で選択 face / Yu Gothic の代表 glyph と
-Segoe UI Emoji の代表 glyph の中心を読んで
-baseline 補正を計算する。計測は egui 0.33 の `ab_glyph` outline 描画に合わせて
-outline bbox を優先し、raster image bounds は bbox が取れない場合の fallback とする。
-egui 0.37 (Skrifa + vello_cpu) への更新後もこの計測を使い、文字の見え方は 2026-10-17 に
-利用者が旧版と比較して採択した ([egui 0.37 更新計画 §5](egui-0.37-update-plan.md))。動画・音声 HUD の固定サイズ control label は選択 face ではなく `miv-hud-text`
+数学英字、絵文字の fallback を明示し、代表 glyph の中心から縦位置補正を計算する。
+0.38への移行では、案A換算でfallbackを0.37に近づけつつ、0.38の丸め順序による
+縦約1pxの差は受け入れる。互換設定は設けず、epaintの配置を変えない
+(2026-12-15夜の利用者決定、[0.38 更新計画 §3.6](egui-0.38-update-plan.md))。
+旧 `278789bcf` と同じサンプル、ttf-parser の outline bbox 優先 (無ければ raster image
+bounds)、中央値で `AlignGlyphCenter` / `AlignRowVisualCenter` の旧補正 `f37` を求め、
+旧式の段で ±0.24 に clamp する。`Fixed` は旧定数を使う。COLR の中心をラスタ計測する
+経路や、そのprocess cacheは使わない。旧補正の後に
+`f38 = f37 + (s*A_f + (H_p-s*H_f)/2-A_p)/s` と案A換算する。
+`s`はfallbackのscale、`A_p` / `A_f`と`H_p` / `H_f`はprimary / fallbackのascentと行高 (em単位)。
+換算後は再clampしない。カスタムprimary下の既定日本語も、旧 `row_alignment_factor` の
+入力・式・clampの後に同じ換算を行う。primary自身のtoolbar補正とHUD登録は維持する。
+この換算は丸め前の位置を近づけるものであり、両版のpixel snapの位相差による約1pxを許容する。
+マーカーの衝突回避は `fit_content_marker` 共通規則で、同scale・近距離なら縦移動を減らす。
+字やセルごとにフォントをずらす補正、互換設定は追加しない。
+既存のフォントファイル I/O と定義 build は残り、直近 1 設定の FontDefinitions cache と
+`ui_fonts/font_definitions_build` (ms / cache=hit・miss・bypass) で観測する。Windows の
+ignored test `ui_fonts::perf_tests::measure_font_definitions_builds` は、定義 cache を空にした
+既定 build と別設定の Meiryo build を各 3 回測り最小値 / 中央値を出す。OS のファイル
+cache の cold や実機 UI の応答性を証明するものではない。0.37 時点の見た目の採択記録は
+[egui 0.37 更新計画 §5](egui-0.37-update-plan.md) を参照。動画・音声 HUD の固定サイズ control label は選択 face ではなく `miv-hud-text`
 (無補正の既定日本語フォント) を使い、VST 等の固定 glyph はベクター描画する。
 複数サンプルは中央値で扱う。ツールバーは既定 Yu Gothic の実測補正値に
-選択 face との差分を加え、環境設定の ±4pt 微調整を最後に加える。`✉` / `⋈` のような text-presentation 記号は
+選択 face との差分を加え、環境設定の ±4pt 微調整を最後に加える。この差分は primary
+自身の行の中央への補正なので、その primary の row height は引き続き使う。代替の
+行高による中央寄せとは区別する。`✉` / `⋈` のような text-presentation 記号は
 Cambria Math や Segoe UI Emoji より前の Meiryo fallback で拾わせ、ブラウザに近い
 文字表示へ寄せる。数学英字は Cambria Math、色付き絵文字は Segoe UI Emoji へ回す。
 Cambria Math の数学英字も代表 glyph の中心から `FontTweak` 補正を導出し、`…` など
-主フォント側の句読点と極端に上下ずれしないようにする。
+主フォント側の句読点との位置関係も 0.37 の実位置を保つ。
 Segoe UI Historic / Segoe UI Symbol も
 縦位置補正付きで使う。通常 UI の proportional family では選択 face を先頭、既定日本語
 font を次順位に置き、各 fallback は egui 既定 font の後ろに置く。選択 face が持たない
