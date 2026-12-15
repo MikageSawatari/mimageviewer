@@ -10108,7 +10108,7 @@ pub(crate) fn animation_expansion_progress_visible(
     })
 }
 
-/// One projection for the three animation waits (decode, start, next frame).
+/// One projection for decode, frame loading, and unknown-total tail waits.
 pub(crate) struct AnimationExpansionProgress {
     pub(crate) started_at: std::time::Instant,
     pub(crate) frames: Option<usize>,
@@ -98068,7 +98068,9 @@ impl App {
                 ..
             }) = self.fs_cache.get(&idx)
             {
-                if !stream.playable {
+                if stream.total_frames.is_some() || !stream.playable {
+                    // Known totals report loading until End, including while playing or paused.
+                    // Keep the inherited origin so tail waits cannot restart the visibility gate.
                     if let Some(started_at) = stream.expansion_started_at {
                         return Some(AnimationExpansionProgress {
                             started_at,

@@ -989,6 +989,132 @@ fn anim_stream_1082_backlog_replacement_and_generation_cancel_obsolete_heads() {
 }
 
 #[test]
+fn anim_stream_1082_s_head_start_is_consumed_only_by_background_service() {
+    for origin in [
+        PollPrefetchOrigin::TopLevel,
+        PollPrefetchOrigin::FullscreenViewport,
+    ] {
+        let mut env = tests::phase_c_support::setup_app();
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        seed_pages(app, 1);
+        let service = |app: &mut App, origin| {
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
+                app.poll_prefetch(ctx, origin)
+            })
+            .drop_without_applying_deltas();
+        };
+        let (tx, cancel) = backlog_head(app, 0, FsLoadPurpose::Display, None);
+        tx.send(AnimationStreamMessage::Start).unwrap();
+        send_frames(&tx, 2);
+        service(app, origin);
+        assert_eq!(frame_count(app, 0), 1);
+        assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
+            stream: Some(stream), ..
+        }) if stream.playable == (origin == PollPrefetchOrigin::TopLevel)));
+        if origin == PollPrefetchOrigin::FullscreenViewport {
+            service(app, PollPrefetchOrigin::TopLevel);
+            assert_eq!(
+                frame_count(app, 0),
+                1,
+                "the next background service consumes Start only"
+            );
+            assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
+                stream: Some(stream), ..
+            }) if stream.playable));
+        }
+        service(app, PollPrefetchOrigin::TopLevel);
+        assert_eq!(frame_count(app, 0), 2);
+        service(app, PollPrefetchOrigin::FullscreenViewport);
+        assert_eq!(
+            frame_count(app, 0),
+            2,
+            "viewport polls never append another frame"
+        );
+        assert!(!cancel.load(Ordering::Relaxed));
+        drop(env);
+        ctx.tex_manager().write().take_delta().clear();
+    }
+}
+
+#[test]
+fn anim_stream_1082_s_known_total_progress_stays_until_end_while_playing_or_paused() {
+    for format in [CanonicalAnimatedFormat::WebP, CanonicalAnimatedFormat::Apng] {
+        let mut env = tests::phase_c_support::setup_app();
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        seed_pages(app, 1);
+        let resident = resident_stream(app, &ctx, 0);
+        let started_at = Instant::now();
+        if let Some(FsCacheEntry::Animated {
+            stream: Some(stream),
+            ..
+        }) = app.fs_cache.get_mut(&0)
+        {
+            stream.format = format;
+            stream.expansion_started_at = Some(started_at);
+        }
+        resident.tx.send(AnimationStreamMessage::Start).unwrap();
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+        for expected_frames in 1..=4 {
+            for paused in [false, true] {
+                for tail in [false, true] {
+                    if let Some(FsCacheEntry::Animated {
+                        playback,
+                        current_frame,
+                        ..
+                    }) = app.fs_cache.get_mut(&0)
+                    {
+                        *playback = if paused {
+                            crate::fs_animation::AnimationPlayback::Paused
+                        } else {
+                            crate::fs_animation::AnimationPlayback::Playing {
+                                next_frame_at: 10.0,
+                            }
+                        };
+                        *current_frame = if tail { expected_frames - 1 } else { 0 };
+                    }
+                    for lateness in [0.0, 0.149, 0.151, 5.0] {
+                        for elapsed_ms in [149, 150, 300] {
+                            let now = started_at + Duration::from_millis(elapsed_ms);
+                            let progress = app
+                                .current_animation_expansion_progress(now, 10.0 + lateness)
+                                .unwrap();
+                            assert_eq!(progress.started_at, started_at);
+                            assert_eq!(
+                                (progress.frames, progress.total_frames),
+                                (Some(expected_frames), Some(4))
+                            );
+                            assert_eq!(
+                                animation_expansion_progress_visible(
+                                    Some(progress.started_at),
+                                    now
+                                ),
+                                elapsed_ms >= 150
+                            );
+                        }
+                    }
+                }
+            }
+            if expected_frames < 4 {
+                send_frames(&resident.tx, 1);
+                app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+                assert_eq!(frame_count(app, 0), expected_frames + 1);
+            }
+        }
+        resident.tx.send(AnimationStreamMessage::End).unwrap();
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+        assert!(
+            app.current_animation_expansion_progress(started_at + Duration::from_secs(1), 20.0)
+                .is_none()
+        );
+        assert!(!resident.cancel.load(Ordering::Relaxed));
+        drop(env);
+        ctx.tex_manager().write().take_delta().clear();
+    }
+}
+
+#[test]
 fn anim_stream_1082_progress_preserves_decode_and_promotion_start_through_head_adoption() {
     for promotion in [false, true] {
         let mut env = tests::phase_c_support::setup_app();
@@ -1033,7 +1159,14 @@ fn anim_stream_1082_progress_preserves_decode_and_promotion_start_through_head_a
         ));
         stream_tx.send(AnimationStreamMessage::Start).unwrap();
         app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+        let playing = app.current_animation_expansion_progress(now, 0.0).unwrap();
+        assert_eq!(playing.started_at, started_at);
+        assert_eq!((playing.frames, playing.total_frames), (Some(1), Some(4)));
+        stream_tx.send(AnimationStreamMessage::End).unwrap();
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
         assert!(app.current_animation_expansion_progress(now, 0.0).is_none());
+        drop(env);
+        ctx.tex_manager().write().take_delta().clear();
     }
 }
 
@@ -1066,25 +1199,95 @@ fn anim_stream_1082_progress_backlog_and_gif_keep_existing_origin_and_unknown_to
     let progress = app.current_animation_expansion_progress(now, 0.0).unwrap();
     assert_eq!((progress.frames, progress.total_frames), (Some(1), None));
     assert_eq!(progress.started_at, started_at);
+    drop(env);
+    ctx.tex_manager().write().take_delta().clear();
 }
 
 #[test]
-fn anim_stream_1082_playing_stall_progress_uses_deadline_and_excludes_paused_or_buffered() {
+fn anim_stream_1082_gif_collects_before_start_and_only_reports_playing_tail_stalls() {
     let mut env = tests::phase_c_support::setup_app();
     let app = &mut env.app;
     let ctx = egui::Context::default();
     seed_pages(app, 1);
-    let stream = resident_stream(app, &ctx, 0);
-    if let Some(FsCacheEntry::Animated {
-        stream: Some(stream),
-        ..
-    }) = app.fs_cache.get_mut(&0)
+    app.items[0] = GridItem::Image(PathBuf::from("C:/missing/anim-1082.gif"));
+    let mut bytes = Vec::new();
     {
-        stream.playable = true;
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        for color in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]] {
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(1, 1, image::Rgba(color)),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(40, 1),
+                ))
+                .unwrap();
+        }
     }
+    let source = resolve_canonical_source(
+        CanonicalImageSource::File {
+            path: Path::new("animation.gif"),
+            verified_bytes: Some(&bytes),
+        },
+        None,
+    )
+    .unwrap();
+    let decoded = crate::canonical_image_loader::decode_canonical_resolved_streaming(
+        source,
+        CanonicalDecodeOptions::fullscreen(AnimationPolicy::FullFrames, RawStage::Full),
+        crate::fs_animation::AnimationStreamCallbacks {
+            send_head: &|_| panic!("GIF must collect every frame before publishing a head"),
+            on_start: Some(&|_| panic!("GIF must keep its collected delivery")),
+        },
+    )
+    .unwrap();
+    let CanonicalDecodeCompletion::Image(CanonicalImageDecode::Animated {
+        format,
+        frames,
+        stats,
+    }) = decoded
+    else {
+        panic!("GIF must finish collecting before its head is made");
+    };
+    assert_eq!(format, CanonicalAnimatedFormat::Gif);
+    assert_eq!(stats.frames, 3);
+    assert_eq!(stats.total_frames, None);
+    assert_eq!(frames.len(), 3);
+    let mut upload = FsUploadResult::new(
+        0,
+        FsLoadResult::from_animation_frames(frames, format, [1, 1], None),
+        1082,
+        FsLoadPurpose::Display,
+    );
+    upload.animation_ticket = Some(ticket(0));
+    upload.animation_expansion_started_at = Some(Instant::now() - Duration::from_secs(1));
+    app.fs_upload_backlog.push(upload);
+    app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+    assert_eq!(
+        frame_count(app, 0),
+        1,
+        "Start must precede all remaining GIF frames"
+    );
+    assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
+        stream: Some(stream), ..
+    }) if stream.playable && stream.total_frames.is_none()));
+    let deadline = match app.fs_cache.get(&0).unwrap() {
+        FsCacheEntry::Animated {
+            playback: crate::fs_animation::AnimationPlayback::Playing { next_frame_at },
+            ..
+        } => *next_frame_at,
+        _ => panic!("GIF must start playing"),
+    };
     let now = Instant::now();
-    for lateness in [0.149, 0.151] {
-        let progress = app.current_animation_expansion_progress(now, 10.0 + lateness);
+    for lateness in [0.0, 0.149, 0.151] {
+        let progress = app.current_animation_expansion_progress(now, deadline + lateness);
+        if let Some(progress) = &progress {
+            assert_eq!(
+                (progress.frames, progress.total_frames),
+                (None, None),
+                "GIF keeps its flowing band"
+            );
+        }
         let visible = progress.as_ref().is_some_and(|progress| {
             animation_expansion_progress_visible(Some(progress.started_at), now)
         });
@@ -1102,7 +1305,6 @@ fn anim_stream_1082_playing_stall_progress_uses_deadline_and_excludes_paused_or_
             next_frame_at: 10.0,
         };
     }
-    send_frames(&stream.tx, 1);
     app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
     assert_eq!(frame_count(app, 0), 2);
     assert!(
@@ -1110,6 +1312,20 @@ fn anim_stream_1082_playing_stall_progress_uses_deadline_and_excludes_paused_or_
             .is_none(),
         "next frame is already available"
     );
+    app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+    assert_eq!(frame_count(app, 0), 3);
+    assert!(
+        matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated { frame_pixels, .. })
+        if frame_pixels.iter().map(|image| image.pixels[0]).collect::<Vec<_>>()
+            == vec![egui::Color32::RED, egui::Color32::GREEN, egui::Color32::BLUE])
+    );
+    app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+    assert!(matches!(
+        app.fs_cache.get(&0),
+        Some(FsCacheEntry::Animated { stream: None, .. })
+    ));
+    drop(env);
+    ctx.tex_manager().write().take_delta().clear();
 }
 
 #[cfg(windows)]

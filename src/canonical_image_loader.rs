@@ -1234,12 +1234,16 @@ mod tests {
         actl.extend_from_slice(&0_u32.to_be_bytes());
         png.extend_from_slice(&png_chunk(b"acTL", &actl));
 
-        for (frame, rgba) in [[255, 0, 0, 255], [0, 255, 0, 255]]
+        for (frame, rgba) in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
             .into_iter()
             .take(frame_count as usize)
             .enumerate()
         {
-            let sequence = if frame == 0 { 0_u32 } else { 1_u32 };
+            let sequence = if frame == 0 {
+                0_u32
+            } else {
+                2 * frame as u32 - 1
+            };
             let mut fctl = Vec::new();
             fctl.extend_from_slice(&sequence.to_be_bytes());
             for value in [1_u32, 1, 0, 0] {
@@ -1253,7 +1257,7 @@ mod tests {
             if frame == 0 {
                 png.extend_from_slice(&png_chunk(b"IDAT", &compressed));
             } else {
-                let mut fdat = 2_u32.to_be_bytes().to_vec();
+                let mut fdat = (2 * frame as u32).to_be_bytes().to_vec();
                 fdat.extend_from_slice(&compressed);
                 png.extend_from_slice(&png_chunk(b"fdAT", &fdat));
             }
@@ -1305,6 +1309,10 @@ mod tests {
     }
 
     fn animated_webp_bytes() -> Vec<u8> {
+        webp_fixture_bytes(2)
+    }
+
+    fn webp_fixture_bytes(frame_count: usize) -> Vec<u8> {
         let mut chunks = Vec::new();
         let mut vp8x = vec![0b0000_0010, 0, 0, 0];
         vp8x.extend_from_slice(&u24(0));
@@ -1314,7 +1322,14 @@ mod tests {
         let mut anim = vec![0, 0, 0, 0];
         anim.extend_from_slice(&0_u16.to_le_bytes());
         chunks.extend_from_slice(&riff_chunk(b"ANIM", &anim));
-        for (rgba, delay_ms) in [([255, 0, 0, 255], 40_u32), ([0, 255, 0, 255], 80)] {
+        for (rgba, delay_ms) in [
+            ([255, 0, 0, 255], 40_u32),
+            ([0, 255, 0, 255], 80),
+            ([0, 0, 255, 255], 120),
+        ]
+        .into_iter()
+        .take(frame_count)
+        {
             let mut frame = Vec::new();
             for value in [0_u32, 0, 0, 0, delay_ms] {
                 frame.extend_from_slice(&u24(value));
@@ -1750,12 +1765,12 @@ mod tests {
             ),
             (
                 "animated.png",
-                animated_apng_bytes(),
+                apng_fixture_bytes(3),
                 CanonicalAnimatedFormat::Apng,
             ),
             (
                 "animated.webp",
-                animated_webp_bytes(),
+                webp_fixture_bytes(3),
                 CanonicalAnimatedFormat::WebP,
             ),
         ];
@@ -1814,7 +1829,7 @@ mod tests {
                     } => {
                         assert_ne!(format, CanonicalAnimatedFormat::Gif);
                         assert_eq!(decoded_format, format);
-                        assert_eq!((stats.frames, stats.total_frames), (2, Some(2)));
+                        assert_eq!((stats.frames, stats.total_frames), (3, Some(3)));
                         assert_eq!(starts.get(), 1);
                         assert_eq!(heads.borrow().len(), 1);
                         heads.borrow_mut().pop().unwrap()
@@ -1843,15 +1858,12 @@ mod tests {
                 };
                 assert_eq!(head_format, format);
                 assert_eq!(first_frame, expected[0]);
-                if format == CanonicalAnimatedFormat::Gif {
-                    assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::Start)));
-                }
-                let Ok(AnimationStreamMessage::Frame(ci, delay)) = rx.try_recv() else {
-                    panic!("the second frame must preserve its place in the stream");
-                };
-                assert_eq!((ci, delay), expected[1]);
-                if format != CanonicalAnimatedFormat::Gif {
-                    assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::Start)));
+                assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::Start)));
+                for expected_frame in &expected[1..] {
+                    let Ok(AnimationStreamMessage::Frame(ci, delay)) = rx.try_recv() else {
+                        panic!("all remaining frames must follow Start in source order");
+                    };
+                    assert_eq!(&(ci, delay), expected_frame);
                 }
                 assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::End)));
                 assert!(matches!(

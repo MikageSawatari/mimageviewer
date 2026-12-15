@@ -547,30 +547,10 @@ pub(crate) struct AnimationStreamCallbacks<'a> {
     pub on_start: Option<&'a dyn Fn(usize)>,
 }
 
-/// Test both ends of the unread frame range using only its minimum delay.
-fn animation_stream_can_start(n: usize, total: u32, delay_sum: f64, mean_decode_secs: f64) -> bool {
-    if n >= total as usize {
-        return true;
-    }
-    if n < 2 {
-        return false;
-    }
-    let remaining = total as usize - n;
-    let decode_with_margin = mean_decode_secs * 1.25;
-    decode_with_margin <= delay_sum
-        && remaining as f64 * decode_with_margin <= delay_sum + (remaining - 1) as f64 * 0.02
-}
-
-enum AnimationStreamStart {
-    Waiting,
-    Started,
-}
-
 enum AnimationFrameOutput {
     Buffered(Vec<(egui::ColorImage, f64)>),
     Streaming {
         tx: std::sync::mpsc::Sender<AnimationStreamMessage>,
-        start: AnimationStreamStart,
     },
 }
 
@@ -596,8 +576,6 @@ where
         ..Default::default()
     };
     let mut confirmation = Some(AnimationConfirmedCallback(on_second_frame));
-    let mut delay_sum = 0.0;
-    let mut subsequent_decode = Duration::ZERO;
     loop {
         let decode_t0 = Instant::now();
         let Some(frame) = it.next() else { break };
@@ -632,12 +610,8 @@ where
         stats.convert += convert_duration;
         if stats.frames == 0 {
             stats.frame_dims = Some(ci.size);
-        } else {
-            // Exclude first-frame setup, header probes, notifications and channel sends.
-            subsequent_decode += decode_duration + convert_duration;
         }
         stats.frames += 1;
-        delay_sum += delay.max(0.02);
         match stats.frames {
             1 => stats.first_frame_at = Some(Instant::now()),
             2 => {
@@ -672,7 +646,14 @@ where
                 format,
                 source_dims,
                 total_frames,
-            }) || tx
+            }) || tx.send(AnimationStreamMessage::Start).is_err()
+            {
+                return AnimationDecodeResult::Cancelled;
+            }
+            if let Some(on_start) = callbacks.on_start {
+                on_start(stats.frames);
+            }
+            if tx
                 .send(AnimationStreamMessage::Frame(
                     second_frame.0,
                     second_frame.1,
@@ -681,29 +662,7 @@ where
             {
                 return AnimationDecodeResult::Cancelled;
             }
-            output = AnimationFrameOutput::Streaming {
-                tx,
-                start: AnimationStreamStart::Waiting,
-            };
-        }
-        if let AnimationFrameOutput::Streaming { tx, start } = &mut output
-            && matches!(start, AnimationStreamStart::Waiting)
-            && animation_stream_can_start(
-                stats.frames,
-                total_frames.unwrap(),
-                delay_sum,
-                subsequent_decode.as_secs_f64() / (stats.frames - 1) as f64,
-            )
-        {
-            if tx.send(AnimationStreamMessage::Start).is_err() {
-                return AnimationDecodeResult::Cancelled;
-            }
-            *start = AnimationStreamStart::Started;
-            if let AnimationFrameTarget::Stream(callbacks) = target
-                && let Some(on_start) = callbacks.on_start
-            {
-                on_start(stats.frames);
-            }
+            output = AnimationFrameOutput::Streaming { tx };
         }
     }
     match output {

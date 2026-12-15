@@ -89,7 +89,7 @@ fn anim_stream_1082_stage2_callbacks_keep_decode_permit_through_completion() {
     let on_start = |frames| {
         assert!(head.borrow().is_some());
         assert_eq!(scheduler.stats().running, 1);
-        assert!((2..=3).contains(&frames));
+        assert_eq!(frames, 2);
         starts.borrow_mut().push(frames);
     };
     let completion = decode_fullscreen_resolved_with_permit(
@@ -123,11 +123,12 @@ fn anim_stream_1082_stage2_callbacks_keep_decode_permit_through_completion() {
         assert!(!ended, "End must be the final message");
         match message {
             AnimationStreamMessage::Frame(image, delay) => {
+                assert_eq!(start_count, 1, "Start precedes the second frame");
                 colors.push(image.pixels[0]);
                 assert_eq!(delay, 0.04);
             }
             AnimationStreamMessage::Start => {
-                assert!(!colors.is_empty(), "the second frame precedes Start");
+                assert!(colors.is_empty(), "Start precedes the second frame");
                 start_count += 1;
             }
             AnimationStreamMessage::End => ended = true,
@@ -279,11 +280,12 @@ fn anim_stream_1082_stage2_live_head_adoption_allows_prefetch_before_decode_ends
         let mut env = env.borrow_mut();
         let app = &mut env.app;
         poll(app, &ctx, PollPrefetchOrigin::TopLevel);
-        assert_eq!(frame_count(app), 2, "one background poll appends one frame");
-        for _ in 0..decoded_frames {
-            poll(app, &ctx, PollPrefetchOrigin::TopLevel);
-        }
-        assert_eq!(frame_count(app), decoded_frames);
+        assert_eq!(decoded_frames, 2);
+        assert_eq!(
+            frame_count(app),
+            1,
+            "the first background poll receives Start only"
+        );
         assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
             stream: Some(stream), ..
         }) if stream.playable));

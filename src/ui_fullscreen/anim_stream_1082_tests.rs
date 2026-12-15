@@ -181,6 +181,97 @@ fn anim_stream_1082_tail_wait_keeps_deadline_then_appends_and_loops_after_end() 
 }
 
 #[test]
+fn anim_stream_1082_s_slow_first_loop_waits_without_skipping_then_obeys_second_loop_delays() {
+    for format in [CanonicalAnimatedFormat::WebP, CanonicalAnimatedFormat::Apng] {
+        let ctx = egui::Context::default();
+        let (mut app, tx) = fixture(
+            &ctx,
+            0,
+            AnimationPlayback::Playing { next_frame_at: 0.0 },
+            false,
+        );
+        if let Some(FsCacheEntry::Animated {
+            frames,
+            frame_pixels,
+            stream: Some(stream),
+            ..
+        }) = app.fs_cache.get_mut(&0)
+        {
+            frames.truncate(1);
+            frame_pixels.truncate(1);
+            stream.format = format;
+        }
+        let service_and_draw = |app: &mut App, now| {
+            ctx.run_pass(
+                egui::RawInput {
+                    time: Some(now),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.poll_prefetch(ctx, PollPrefetchOrigin::TopLevel);
+                    app.poll_prefetch(ctx, PollPrefetchOrigin::FullscreenViewport);
+                    app.advance_animation(ctx, 0);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let assert_position = |app: &App, frame, deadline: f64, count| {
+            let actual = position_and_deadline(app);
+            assert_eq!((actual.0, actual.2), (frame, count));
+            assert!(
+                (actual.1.unwrap() - deadline).abs() < 1e-9,
+                "deadline={actual:?}, expected={deadline}"
+            );
+        };
+        tx.send(AnimationStreamMessage::Start).unwrap();
+        service_and_draw(&mut app, 10.0);
+        assert_position(&app, 0, 10.04, 1);
+        assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
+            stream: Some(stream), ..
+        }) if stream.playable));
+        service_and_draw(&mut app, 10.1);
+        service_and_draw(&mut app, 10.5);
+        assert_position(&app, 0, 10.04, 1);
+        for (color, delay) in [(egui::Color32::GREEN, 0.08), (egui::Color32::BLUE, 0.12)] {
+            tx.send(AnimationStreamMessage::Frame(
+                egui::ColorImage::filled([1, 1], color),
+                delay,
+            ))
+            .unwrap();
+        }
+        service_and_draw(&mut app, 11.0);
+        assert_position(&app, 1, 11.08, 2);
+        service_and_draw(&mut app, 12.0);
+        assert_position(&app, 2, 12.12, 3);
+        service_and_draw(&mut app, 13.0);
+        assert_position(&app, 2, 12.12, 3);
+        tx.send(AnimationStreamMessage::End).unwrap();
+        service_and_draw(&mut app, 13.1);
+        assert_position(&app, 0, 13.14, 3);
+        assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
+            stream: None, frames, frame_pixels, ..
+        }) if frames.iter().map(|(_, delay)| *delay).collect::<Vec<_>>() == vec![0.04, 0.08, 0.12]
+            && frame_pixels.iter().map(|pixels| pixels.pixels[0]).collect::<Vec<_>>()
+                == vec![egui::Color32::RED, egui::Color32::GREEN, egui::Color32::BLUE]));
+        // The complete second loop uses each frame's delay, without decoder stalls.
+        service_and_draw(&mut app, 13.13);
+        assert_eq!(position_and_deadline(&app).0, 0);
+        service_and_draw(&mut app, 13.15);
+        assert_position(&app, 1, 13.23, 3);
+        service_and_draw(&mut app, 13.22);
+        assert_eq!(position_and_deadline(&app).0, 1);
+        service_and_draw(&mut app, 13.24);
+        assert_position(&app, 2, 13.36, 3);
+        service_and_draw(&mut app, 13.35);
+        assert_eq!(position_and_deadline(&app).0, 2);
+        service_and_draw(&mut app, 13.37);
+        assert_position(&app, 0, 13.41, 3);
+        drop(app);
+        ctx.tex_manager().write().take_delta().clear();
+    }
+}
+
+#[test]
 fn anim_stream_1082_split_source_repeated_advance_never_drains_or_uploads_frames() {
     let ctx = egui::Context::default();
     let (mut app, tx) = fixture(

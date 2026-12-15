@@ -10,48 +10,6 @@ fn frame(index: usize) -> image::Frame {
     )
 }
 
-fn first_start(total: u32, decode: f64) -> usize {
-    (2..=total as usize)
-        .find(|n| animation_stream_can_start(*n, total, *n as f64 * 0.033, decode))
-        .unwrap()
-}
-
-#[test]
-fn anim_stream_1082_start_thresholds_match_measurements() {
-    assert_eq!(first_start(30, 0.011), 2);
-    assert_eq!(first_start(60, 0.010), 2);
-    assert_eq!(first_start(60, 0.024), 15);
-    assert_eq!(first_start(240, 0.025), 62);
-    assert_eq!(first_start(120, 0.092), 90);
-}
-
-#[test]
-fn anim_stream_1082_start_requires_both_endpoints() {
-    // Next frame is timely, but the final unread frame would be late.
-    assert!(!animation_stream_can_start(2, 60, 0.066, 0.024));
-    // The final endpoint fits, but the very next frame would be late.
-    assert!(!animation_stream_can_start(2, 4, 0.005, 0.008));
-    assert!(animation_stream_can_start(2, 4, 0.010, 0.008));
-}
-
-#[test]
-fn anim_stream_1082_long_first_delay_does_not_predict_unread_delays() {
-    assert!(!animation_stream_can_start(2, 120, 1.02, 0.092));
-    assert!(!animation_stream_can_start(
-        60,
-        120,
-        1.0 + 59.0 * 0.02,
-        0.092
-    ));
-}
-
-#[test]
-fn anim_stream_1082_complete_starts_without_unsigned_underflow() {
-    assert!(animation_stream_can_start(1, 1, 1.0, 0.0));
-    assert!(animation_stream_can_start(2, 2, 0.0, f64::INFINITY));
-    assert!(animation_stream_can_start(60, 60, 0.0, 100.0));
-}
-
 #[test]
 fn anim_stream_1082_head_is_sent_at_second_decode_and_messages_are_ordered() {
     let decoded = Cell::new(0);
@@ -97,12 +55,12 @@ fn anim_stream_1082_head_is_sent_at_second_decode_and_messages_are_ordered() {
     assert_eq!(source_dims, [1, 1]);
     assert_eq!(total_frames, Some(2));
     assert_eq!(format, CanonicalAnimatedFormat::WebP);
+    assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::Start)));
     let Ok(AnimationStreamMessage::Frame(second, delay)) = rx.try_recv() else {
-        panic!("second frame precedes Start");
+        panic!("second frame follows Start");
     };
     assert_eq!(second.pixels[0].r(), 1);
     assert_eq!(delay, 0.04);
-    assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::Start)));
     assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::End)));
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
 }
@@ -171,7 +129,10 @@ fn anim_stream_1082_start_is_sent_once_before_end_with_later_frames() {
         *head.borrow_mut() = Some(result);
         true
     };
-    let on_start = |_| starts.set(starts.get() + 1);
+    let on_start = |n| {
+        assert_eq!(n, 2);
+        starts.set(starts.get() + 1);
+    };
     let result = decode_animation_frames(
         (0..4).map(|index| Ok(frame(index))),
         CanonicalAnimatedFormat::WebP,
@@ -198,12 +159,13 @@ fn anim_stream_1082_start_is_sent_once_before_end_with_later_frames() {
         assert_eq!(received_ends, 0, "End must be the last message");
         match message {
             AnimationStreamMessage::Frame(ci, delay) => {
+                assert_eq!(received_starts, 1, "Start precedes every Frame");
                 assert_eq!(ci.pixels[0].r(), received_frames as u8);
                 assert_eq!(delay, 0.04);
                 received_frames += 1;
             }
             AnimationStreamMessage::Start => {
-                assert!(received_frames >= 2);
+                assert_eq!(received_frames, 1, "Start is the first message");
                 received_starts += 1;
                 assert_eq!(received_starts, 1);
             }
@@ -252,17 +214,12 @@ fn anim_stream_1082_stream_cancellation_stops_at_existing_frame_boundary() {
     let Some(FsLoadResult::AnimatedStream { rx, .. }) = head.into_inner() else {
         panic!("head preceded cancellation");
     };
+    assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::Start)));
     assert!(matches!(
         rx.try_recv(),
         Ok(AnimationStreamMessage::Frame(..))
     ));
-    match rx.try_recv() {
-        Ok(AnimationStreamMessage::Start) => {
-            assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
-        }
-        Err(TryRecvError::Disconnected) => {}
-        _ => panic!("cancellation must not publish remaining frames or another terminal result"),
-    }
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
 }
 
 #[test]
@@ -415,13 +372,16 @@ fn anim_stream_1082_midstream_failure_polls_to_promotion_failed() {
     ctx.run_pass(Default::default(), |ctx| {
         assert_eq!(
             entry.poll_animation_stream(ctx, 42, 0.0),
+            AnimationStreamPoll::Started
+        );
+        assert_eq!(
+            entry.poll_animation_stream(ctx, 42, 0.0),
             AnimationStreamPoll::Frame
         );
-        let mut next = entry.poll_animation_stream(ctx, 42, 0.0);
-        if next == AnimationStreamPoll::Started {
-            next = entry.poll_animation_stream(ctx, 42, 0.0);
-        }
-        assert_eq!(next, AnimationStreamPoll::Failed);
+        assert_eq!(
+            entry.poll_animation_stream(ctx, 42, 0.0),
+            AnimationStreamPoll::Failed
+        );
         assert!(matches!(
             &entry,
             FsCacheEntry::Static {

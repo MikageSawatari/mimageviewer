@@ -4744,9 +4744,10 @@ fullscreen の canonical decode は `AnimationPolicy` を正本にする。現�
 時間窓ではなく、短時間処理を提示するかどうかだけの UI ゲートである。
 
 §1.1082 段2では、総コマ数が分かるWebP/APNGは2コマ目ができた時点で頭を送り、
-残りも1枚ずつ送る。workerは2コマ目からのデコード・変換の平均時間に固定の余裕1.25を掛け、
-既読のdelay合計と未読の最短delay 20msから、普通の速さで最後まで間に合うと見込めた最初のコマでStartを1回送る。
-全コマがそろった場合は条件を使わず開始する。総数不明のGIF/APNGは従来どおり全コマをデコード後、
+直後にStartを1回、次に2コマ目のFrame、残りのFrame、Endを順に送る (案S)。開始のための速度予測や待ち時間は設けない。
+背景serviceで頭を採用したpassは先頭のStartを受信して再生可能になり、2コマ目は次のpassで取り込む。
+viewport pollで採用した場合は次の背景serviceでStartを受信する。読み込みが追いつかなければ末尾で待ち、コマを飛ばさない。
+全コマがそろった2周目からは各コマのdelayどおりに再生する。総数不明のGIF/APNGは従来どおり全コマをデコード後、
 Startを先頭に積んで頭を送る。1コマだけの入力は静止画fallbackを保つ。
 ticket は fs_pending → upload backlog の頭 → エントリの `AnimationStream` へ移し、
 `End` で disarm する。置換・破棄・取消では Drop がそのストリームだけを止める。
@@ -4763,8 +4764,10 @@ CPU画素の Arc をテクスチャ登録にも共有し、全画素の複製を
 退避は所有contextの頭を捨て、未完エントリを第1フレームへ戻す。既存snapshotと兄弟contextは変えない。
 
 待つ表示は pending → backlog → 表示中stream の順に1つの helper で求める。
-開始待ちは同じ150msの起点を引き継ぎ、総コマ数があれば「n / N」と割合、GIFは流れる帯とコマ数を示す。
-開始後は Playing で末尾の期限を150ms過ぎた場合だけ表示する。未完の表示ページがある間は既存と同じ毎passのpoll/repaintを続ける。
+総コマ数のあるstreamは再生・一時停止の状態によらずEndまで「n / N」と割合を示す。
+pendingから同じexpansion_started_atと最初の150msの表示ゲートを引き継ぐため、末尾で待つ長さによって表示が途切れない。
+GIFなど総数不明のstreamは開始待ちに流れる帯とコマ数を示し、開始後はPlayingで末尾の期限を150ms過ぎた場合だけ流れる帯を表示する。
+未完の表示ページがある間は既存と同じ毎passのpoll/repaintを続ける。
 `fs.ready` は頭の1枚、`fs.anim_complete` は End 受信時のコマ数と頭からの時間を記録する。
 workerの `fs.anim_start` はStartを送ったコマ数nとworker開始からのelapsed_msを記録する。
 頭の送信後もdecode permitは終端まで保持する。送信失敗は残りをデコードせず終了し、

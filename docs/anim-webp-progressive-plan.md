@@ -520,6 +520,8 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
 
 ## 実装の記録 (段 2)
 
+この節は第6版の開始条件を実装した時点の記録。現在の開始規則は末尾の「実装の記録 (案S)」を参照。
+
 2026-12-15。段1のa5d21ef3fから実装。今回の実装担当はcargo・ビルド・テスト・agy・独立レビューを実行していない。
 コンパイルと試験の成功証拠は、設計担当の共有runnerへ引き継ぐ。設計の前提とコードの追加の食い違いは見つからなかった。
 
@@ -591,3 +593,53 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
     (静止画のみなら表示集合を作らない)。
   - `anim_stream_1082_real_full_discard_services_each_stream_once_per_pass`
     (実際のegui再passと本番の背景service経路、2ページ各1枚/pass)。
+
+## 実装の記録 (案S)
+
+- 2026-12-15夜の利用者の決定と、送信順の訂正 (`87538ee59`、§5・§10) を反映。
+  `src/fs_animation.rs::decode_animation_frames` は既知NのWebP/APNGで2コマ目ができると、
+  頭→Start→2コマ目のFrame→残りのFrame→Endの順に送る。
+  `animation_stream_can_start`、`AnimationStreamStart`、delay合計と2コマ目以降の平均時間の計測を削除。
+  `on_start` はStart送信の直後にn=2で呼び、既存の `fs.anim_start` を維持する。
+  通常ファイル・ZIPは同じdecode経路。GIF/未知NのAPNGの収集、1コマfallback、取消位置、permitの寿命は維持。
+- `src/app.rs::current_animation_expansion_progress` は総数のあるstreamをEndまで進行表示の対象にする。
+  Playing/Paused、末尾の待ちの長さによらず同じ `expansion_started_at` と150msの表示ゲートを引き継ぐ。
+  総数不明のstreamの開始後は従来のPlayingかつ末尾の期限超過150msの判定を保つ。
+  `advance_animation`、1通/passの受信規則、detachedの述語・viewport経路の製品コード変更はない。
+- 文書は `docs/display-pipeline.md` のアニメーション節、`docs/async-architecture.md` のstream受渡し、
+  `htdocs/mimageviewer/manual/fullscreen.html` のアニメーション説明を更新。UI文字列・表示部品は追加しない。
+- 追加試験:
+  - `src/app/anim_stream_1082_tests.rs`:
+    - `anim_stream_1082_s_head_start_is_consumed_only_by_background_service`
+      (TopLevelでの頭採用passはStartのみ受信、viewport採用は次のTopLevelで開始、次passから1枚ずつ)。
+    - `anim_stream_1082_s_known_total_progress_stays_until_end_while_playing_or_paused`
+      (WebP/APNG、各コマ数、末尾/途中、短い/長い待ち、一時停止、固定起点と初回150ms、Endで消える)。
+  - `src/ui_fullscreen/anim_stream_1082_tests.rs`:
+    - `anim_stream_1082_s_slow_first_loop_waits_without_skipping_then_obeys_second_loop_delays`
+      (両形式、背景serviceとviewport pollを通すpass、末尾待ち、1枚ずつの取り込み/再生、End後の各delay)。
+- 改名して送り方も合わせて検証する試験:
+  `anim_stream_1082_playing_stall_progress_uses_deadline_and_excludes_paused_or_buffered` を
+  `anim_stream_1082_gif_collects_before_start_and_only_reports_playing_tail_stalls` に変更。
+  実GIFを全コマ収集してからStart先頭で渡し、Playingでの150ms境界・Paused/後続コマありで非表示・流れる帯用の値を固定する。
+- 更新した既存試験:
+  - `src/fs_animation/stage2_tests.rs`:
+    `anim_stream_1082_head_is_sent_at_second_decode_and_messages_are_ordered`、
+    `anim_stream_1082_start_is_sent_once_before_end_with_later_frames`、
+    `anim_stream_1082_stream_cancellation_stops_at_existing_frame_boundary`、
+    `anim_stream_1082_midstream_failure_polls_to_promotion_failed` はStart先頭の厳密な順序へ変更。
+  - `src/canonical_image_loader.rs`:
+    `anim_stream_1082_stage2_canonical_six_sources_preserve_frames_and_start_order` はWebP/APNGを3コマにし、
+    通常ファイル/ZIP/verified bytesで頭→Start→後続各Frame→Endと既存収集経路との画素/delay一致を検証。
+    既存2コマfixtureは保持し、fixture helperだけ3コマにも対応させた。
+  - `src/app/anim_stream_1082_stage2_tests.rs`:
+    `anim_stream_1082_stage2_callbacks_keep_decode_permit_through_completion`、
+    `anim_stream_1082_stage2_live_head_adoption_allows_prefetch_before_decode_ends` はn=2のStartと先頭受信を検証。
+  - `src/app/anim_stream_1082_tests.rs`:
+    `anim_stream_1082_progress_preserves_decode_and_promotion_start_through_head_adoption` はStart後も同じ起点の進捗が続きEndで消えることへ変更。
+    `anim_stream_1082_progress_backlog_and_gif_keep_existing_origin_and_unknown_total` は内容を維持してtexture deltaの後片付けを追加。
+- 削除した試験 (開始条件そのものの撤去に伴う):
+  `anim_stream_1082_start_thresholds_match_measurements`、`anim_stream_1082_start_requires_both_endpoints`、
+  `anim_stream_1082_long_first_delay_does_not_predict_unread_delays`、`anim_stream_1082_complete_starts_without_unsigned_underflow`。
+  汎用のStart待ち/Paused/Start無しEndのプロトコル試験、texture名/順序/delay/画素の既存試験は維持。
+- 設計との差異はない。cargo・ビルド・試験は実行せず、検証は設計担当のrunner待ち。
+  Rustはrustfmtを直接実行して整形する。変更したegui試験は終了時に未適用のtexture deltaを破棄する。

@@ -2363,8 +2363,11 @@ stream は受信口・開始可否・総コマ数・進行表示の起点を一�
 退避時はそのcontextの頭とstreamを停止し、FullscreenDecodeのpending判定にも両方を含める。
 ページめくり開始時は移動先の表示unitに属するstreamと頭を保持し、追記には既存backlogと同じadmissionを使う。
 詳細は [アニメーション計画 §4](anim-webp-progressive-plan.md#4-受け渡しの形-段-1段-2-共通)。
-段2のWebP/APNGは総数が分かれば2コマ目で頭を送り、後続コマと一度だけのStartを順に送る。
-開始判定は既読delay合計、2コマ目からの平均デコード・変換時間、固定の余裕1.25と未読delay下限20msだけを使う。
+段2のWebP/APNGは総数が分かれば2コマ目で頭を送り、Startを1回、2コマ目のFrame、残りのFrame、Endの順に送る (案S)。
+開始の速度予測は使わず、受信側は各passで1通の規則を保つ。頭をTopLevelで採用した場合は先頭のStartで再生可能になり、
+FullscreenViewportで採用した場合は次のTopLevelでStartを受ける。追いつかなければ末尾で待ち、コマを飛ばさない。
+総数のあるstreamの進行表示は再生・一時停止によらずEndまで同じexpansion_started_atを使い、最初の150msの表示ゲートを引き継ぐ。
+GIFなど総数不明のstreamは開始後の末尾待ちが150msを超えたPlaying中だけ表示する従来の規則を保つ。
 permitは頭の送信では返さず、同じ同期decode呼出の終端までworkerが保持する。
 受信口の破棄でsendが失敗すればそこで終了する。頭を送った後のdecode失敗はFailedで閉じ、静止画への再decodeはしない。
 総数不明のGIF/APNGは全コマを収集しStart先頭の送り方を維持する。通常canonical読取・Remoteは収集のまま。
