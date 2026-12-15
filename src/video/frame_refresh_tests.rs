@@ -332,8 +332,11 @@ impl Harness {
         let wake = Arc::new(VideoUiWake::default());
         let (engine_tx, engine_rx) = crossbeam_channel::bounded(8);
         let (_video_tx, video_rx) = crossbeam_channel::bounded(8);
-        let (event_tx, event_rx) =
-            native_output_event_bus(8, Arc::new(AtomicBool::new(false)), wake.clone());
+        let (event_tx, event_rx) = native_output_event_bus(
+            8,
+            Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default()),
+            wake.clone(),
+        );
         let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
         clock.set_paused_position(5.0);
         let source = PresenterSourceState::new(SwitchSourcePayload {
@@ -827,7 +830,10 @@ fn display_mirror_1039_native_initial_prime_applies_accepted_pose_geometry_and_v
     ));
     let orientation = display_metadata::VideoOrientation::new(90, false);
     let geometry = Some((4, 3, orientation));
-    let (tx, rx) = native_command_bus(16, Arc::new(AtomicBool::new(false)));
+    let (tx, rx) = native_command_bus(
+        16,
+        Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default()),
+    );
     tx.send(NativeVideoOutputCommand::SetPanoramaPose {
         panorama_pose: pose,
     })
@@ -939,7 +945,10 @@ fn native_initial_prime_ordered_barrier_preserves_deferred_order_across_attempts
         crate::panorama::PanoPose::new(0.5, 0.0, 1.0, Default::default()),
         crate::panorama::PanoUvTransform::IDENTITY,
     ));
-    let (tx, rx) = native_command_bus(16, Arc::new(AtomicBool::new(false)));
+    let (tx, rx) = native_command_bus(
+        16,
+        Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default()),
+    );
     tx.send(NativeVideoOutputCommand::SetChecked { checked: true })
         .unwrap();
     tx.send(NativeVideoOutputCommand::SetPanoramaPose {
@@ -1062,7 +1071,10 @@ fn check_initial_prime_scale_notification_boundary(exit: InitialScaleStartupExit
     h.source.queue.push_back(frame(6.0));
     // Even a request already accepted by the source must survive the prime.
     h.request_scale();
-    let (tx, rx) = native_command_bus(8, Arc::new(AtomicBool::new(false)));
+    let (tx, rx) = native_command_bus(
+        8,
+        Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default()),
+    );
     tx.send(NativeVideoOutputCommand::SetAnime4kState {
         budget: Default::default(),
         status: native_presenter::NativeVideoAnime4kStatus::Waiting,
@@ -1371,7 +1383,10 @@ fn display_mirror_1039_hidden_and_panorama_requests_are_retained_without_renderi
 
 #[test]
 fn display_mirror_1039_latest_slot_and_initial_visual_routing() {
-    let (tx, rx) = native_command_bus(16, Arc::new(AtomicBool::new(false)));
+    let (tx, rx) = native_command_bus(
+        16,
+        Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default()),
+    );
     for mirror_x in [true, false, true] {
         let command = NativeVideoOutputCommand::SetVideoDisplayMirror { mirror_x };
         assert!(native_initial_frame_visual_command(&command));
@@ -1613,7 +1628,10 @@ fn video_rotation_1039_panorama_retains_rotation_request_and_restores_on_exit() 
 #[test]
 fn video_rotation_1039_latest_rotation_is_epoch_tagged_and_initial_visual() {
     use crate::rotation_db::Rotation;
-    let (tx, rx) = native_command_bus(16, Arc::new(AtomicBool::new(false)));
+    let (tx, rx) = native_command_bus(
+        16,
+        Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default()),
+    );
     for (source_epoch, rotation) in [(10, Rotation::Cw90), (11, Rotation::Cw270)] {
         let command = NativeVideoOutputCommand::SetVideoSourceRotation {
             source_epoch,

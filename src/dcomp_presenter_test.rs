@@ -107,9 +107,10 @@ fn parse_size(s: &str) -> Option<(u32, u32)> {
 
 pub fn run(config: DcompPresenterTestConfig) -> Result<(), String> {
     let _com = ComApartment::init()?;
-    let overflow_fault = Arc::new(AtomicBool::new(false));
-    let (pump_route, _pump_rx) = native_window_event_route(256, Arc::clone(&overflow_fault));
-    let (event_route, event_rx) = native_window_event_route(256, overflow_fault);
+    let channel_fault =
+        Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
+    let (pump_route, _pump_rx) = native_window_event_route(256, Arc::clone(&channel_fault));
+    let (event_route, event_rx) = native_window_event_route(256, channel_fault);
     let event_sink = NativeVideoWindowEventSink::new(
         0,
         0,

@@ -1,3 +1,6 @@
+use super::native_channel_fault::{
+    NativeChannelFaultKind, NativeChannelFaults, NativeChannelRoute,
+};
 use std::ffi::c_void;
 
 use std::sync::Arc;
@@ -200,7 +203,7 @@ struct NativeWindowEventRouteShared {
     /// Read-only projection of the pump's existing Visible input owner.
     native_input_epoch: Arc<AtomicU64>,
     latest: Vec<LatestWindowEventSlot>,
-    overflow_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
     raise_diagnostics: Option<NativeRaiseRouteDiagnostics>,
 }
 
@@ -266,18 +269,18 @@ pub(crate) struct NativeWindowEventReceiver {
 
 pub(crate) fn native_window_event_route(
     lossless_capacity: usize,
-    overflow_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
 ) -> (NativeWindowEventRoute, NativeWindowEventReceiver) {
     native_window_event_route_with_diagnostics(
         lossless_capacity,
-        overflow_fault,
+        channel_fault,
         crate::perf::is_enabled(),
     )
 }
 
 fn native_window_event_route_with_diagnostics(
     lossless_capacity: usize,
-    overflow_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
     collect_raise: bool,
 ) -> (NativeWindowEventRoute, NativeWindowEventReceiver) {
     let (lossless_tx, lossless_rx) = crossbeam_channel::bounded(lossless_capacity);
@@ -295,7 +298,7 @@ fn native_window_event_route_with_diagnostics(
         latest: (0..WINDOW_EVENT_LATEST_SLOTS)
             .map(|_| LatestWindowEventSlot::empty())
             .collect(),
-        overflow_fault,
+        channel_fault,
         raise_diagnostics,
     });
     (
@@ -347,9 +350,15 @@ impl NativeWindowEventRoute {
         }
         match self.lossless_tx.try_send(envelope) {
             Ok(()) => {}
-            Err(crossbeam_channel::TrySendError::Full(_))
-            | Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
-                self.shared.overflow_fault.store(true, Ordering::Release)
+            Err(crossbeam_channel::TrySendError::Full(_)) => self.shared.channel_fault.record(
+                NativeChannelRoute::WindowEvent,
+                NativeChannelFaultKind::Overflow,
+            ),
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                self.shared.channel_fault.record(
+                    NativeChannelRoute::WindowEvent,
+                    NativeChannelFaultKind::Disconnected,
+                )
             }
         }
     }
@@ -3473,7 +3482,7 @@ mod tests {
 
     #[test]
     fn lifecycle_cleanup_emits_one_lossless_release_for_each_reported_button() {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let (render_route, render_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let sink = NativeVideoWindowEventSink::new(
@@ -3521,12 +3530,12 @@ mod tests {
         };
         assert_releases(pump_rx.drain());
         assert_releases(render_rx.drain());
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 
     #[test]
     fn one_xbutton_receipt_survives_distinct_pump_and_render_sequences() {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let (render_route, render_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let sink = NativeVideoWindowEventSink::new(
@@ -3573,14 +3582,14 @@ mod tests {
         assert_eq!(receipt_id(&render_mouse), 77);
         assert_eq!(pump_mouse.sequence, 2);
         assert_eq!(render_mouse.sequence, 1);
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 
     #[test]
     fn processkey_presses_do_not_publish_jis_shortcuts_but_releases_remain() {
         use crate::keymap::KeyName;
 
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let (render_route, render_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let sink = NativeVideoWindowEventSink::new(
@@ -3650,7 +3659,7 @@ mod tests {
                         if key.matches_win32(event.virtual_key, event.scan_code, event.extended))));
             }
         }
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 
     #[test]
@@ -3785,7 +3794,7 @@ mod tests {
 
     #[test]
     fn window_event_sink_coalesces_mouse_and_keeps_key_ime_lossless() {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let (render_route, render_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let sink = NativeVideoWindowEventSink::new(
@@ -3847,12 +3856,12 @@ mod tests {
             render[2].event,
             NativeVideoWindowEvent::MouseMove(NativeVideoMouseEvent { x: 30, y: 40, .. })
         ));
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 
     #[test]
     fn touch_events_are_lossless_and_route_to_pump_and_render() {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let (render_route, render_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let sink = NativeVideoWindowEventSink::new(
@@ -3896,12 +3905,12 @@ mod tests {
         ];
         assert_eq!(phases(pump_rx.drain()), expected);
         assert_eq!(phases(render_rx.drain()), expected);
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 
     #[test]
     fn hud_lifecycle_cleanup_cancels_and_releases_all_owned_streams() {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let (render_route, render_rx) = native_window_event_route(8, Arc::clone(&overflow));
         let sink = NativeVideoWindowEventSink::new(
@@ -3938,12 +3947,12 @@ mod tests {
         };
         assert_cancels(pump_rx.drain());
         assert_cancels(render_rx.drain());
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 
     #[test]
     fn hud_raise_producer_coalesce_preserves_displaced_epoch_flags_and_sequence() {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump, receiver) =
             native_window_event_route_with_diagnostics(1, Arc::clone(&overflow), true);
         let (render, _render_receiver) =
@@ -3988,12 +3997,12 @@ mod tests {
             (0x10, -1, 101)
         );
         assert!(surviving.sequence > samples[0].0.sequence);
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 
     #[test]
     fn hud_raise_diagnostics_off_skip_clock_and_overflow_never_faults_product_route() {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump, receiver) =
             native_window_event_route_with_diagnostics(1, Arc::clone(&overflow), false);
         let (render, _render_receiver) =
@@ -4030,12 +4039,12 @@ mod tests {
             1,
             "product latest event survives diagnostic overflow"
         );
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 
     #[test]
     fn lossless_window_event_overflow_is_an_explicit_session_fault() {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (route, _rx) = native_window_event_route(1, Arc::clone(&overflow));
         route.send(NativeVideoWindowEventEnvelope {
             raise_diagnostic: None,
@@ -4057,13 +4066,42 @@ mod tests {
             #[cfg(feature = "test-script")]
             smoke_metadata: None,
         });
-        assert!(overflow.load(Ordering::Acquire));
+        assert!(overflow.take().contains(
+            NativeChannelRoute::WindowEvent,
+            NativeChannelFaultKind::Overflow
+        ));
+    }
+
+    #[test]
+    fn native_channel_fault_window_sender_records_disconnect_without_overflow() {
+        let faults = Arc::new(NativeChannelFaults::default());
+        let (route, receiver) = native_window_event_route(1, Arc::clone(&faults));
+        drop(receiver);
+        route.send(NativeVideoWindowEventEnvelope {
+            raise_diagnostic: None,
+            sequence: 0,
+            epoch: 1,
+            generation: 1,
+            source: NativeVideoWindowSource::Presenter,
+            event: NativeVideoWindowEvent::Destroyed,
+            #[cfg(feature = "test-script")]
+            smoke_metadata: None,
+        });
+        let fault = faults.take();
+        assert!(fault.contains(
+            NativeChannelRoute::WindowEvent,
+            NativeChannelFaultKind::Disconnected
+        ));
+        assert!(!fault.contains(
+            NativeChannelRoute::WindowEvent,
+            NativeChannelFaultKind::Overflow
+        ));
     }
 
     #[cfg(feature = "test-script")]
     #[test]
     fn coalesced_mouse_move_keeps_only_the_metadata_of_the_surviving_event() {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (route, rx) = native_window_event_route(1, Arc::clone(&overflow));
         let mouse = |x, token| NativeVideoWindowEventEnvelope {
             raise_diagnostic: None,
@@ -4096,7 +4134,7 @@ mod tests {
             NativeVideoWindowEvent::MouseMove(NativeVideoMouseEvent { x: 30, .. })
         ));
         assert_eq!(events[0].smoke_metadata.unwrap().token, 42);
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 
     #[test]
@@ -4150,7 +4188,7 @@ mod tests {
             )
             .expect("show initial cover test window");
         }
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_rx) = native_window_event_route(16, Arc::clone(&overflow));
         let (render_route, _render_rx) = native_window_event_route(16, Arc::clone(&overflow));
         let sink = NativeVideoWindowEventSink::new(
@@ -4212,6 +4250,6 @@ mod tests {
             let _ = ShowWindow(cover.0, SW_HIDE);
         }
         assert!(!unsafe { IsWindowVisible(cover.0).as_bool() });
-        assert!(!overflow.load(Ordering::Acquire));
+        assert!(overflow.snapshot().is_empty());
     }
 }

@@ -830,7 +830,7 @@ mod tests {
         let _allocation =
             crate::key_input::register_test_native_input_allocation(registration, 0x7559);
         app.sync_detached_native_input_targets(&ctx);
-        let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump, _pump_rx) = native_window_event_route(16, Arc::clone(&fault));
         pump.publish_native_input_epoch(31);
         let (render, render_rx) = native_window_event_route(16, fault);
