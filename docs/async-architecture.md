@@ -527,6 +527,16 @@ musicは同じbuilderとrendererを使い、panelの一時状態をnativeと共�
 
 ## 3D 写真の書き出し worker（2026-11-07、段 C）
 
+`DepthExportWorkers::spawn_typed<T>` は進捗と `Finished(Result<T, String>)` / `Cancelled` を
+同一の要求channelへ順に送る。型にかかわらず同じprocess ownerのworker一覧へ登録し、
+受付・retire・終了時joinの所有関係を共有する。従来の `spawn` / `spawn_publishing` は
+worker上で公開後のサイズを取得して `DepthExportSummary` を返すadapterで、UIの結果型は変えない。
+パラパラ再生は `anim_export::encode_with_workers` へステップ→RGBAと並行数を渡す。
+8ステップの受付上限、順序付き消費、子workerの取消とscope joinは切り出し前と同じ。
+画像結合のworkerは `export_material` にPDF注釈準備・出力許可確認・decode/合成を委ね、
+同じ編集snapshotとAI着色export leaseを下見から保存まで保持する。resolverのPDF認証取得の
+差し替えはUIでsnapshotを捕捉する既存位置のままで、同期I/Oの呼び出しは増やさない。
+
 `depth_export.rs` はモーダル操作ごとに `depth-export` thread を1本作る。App の単一
 `depth_export::Operation` が設定画面→実行中→終端表示を所有し、表示素材・設定・回転・UV・
 寸法・下地を凍結する。Remote の local-modal lease は設定画面を開く前に取得し、終端表示を

@@ -1102,6 +1102,8 @@ synthetic keyもlogical registration／key単位で終端権限を持ち、physi
 | `addon.rs` / `vlm_addon_download.rs` | VLM / 深度アドオン共通の schema・HTTP・分割結合・SHA-256・一時ファイルからの配置・取消・再開。`AddonKind` と App 所有の管理 owner が導入／取消／削除を完了通知まで排他にし、状態確認・HTTP・配置・削除は worker 上だけで行う。リンクの拒否は追加モデルの置き場所の根から下に限る (根そのものも拒否、データフォルダ・`addons` を含む根より上は許す。§1.1081)。起動時の確認失敗は未導入 (TRT は破損) とし、削除の印を確認した後の削除失敗だけを削除待ちにする |
 | `vlm_addon.rs` / `depth_addon.rs` | 種別ごとの配布契約。VLM の GGUF / model ID / 4 ファイル検証と互換 API を残し、深度は固定 ONNX / LICENSE / NOTICE を検証。深度保存先は `<data_dir>/addons/depth/` |
 | `depth_export.rs` / `depth_parallax_wgpu/export.rs` / `app/depth_export.rs` / `ui_depth_export.rs` | 3D写真のモーダル書き出し。操作 owner が表示素材・設定とRemote leaseを保持し、workerが画面と同じWGSLでGPU描画・読み戻し・GIF/APNG/映像だけのMP4出力を行う。進行通知で再描画し、一時ファイルは完了時だけ公開する |
+| `anim_export.rs` | セッション非依存のMP4/GIFエンコード。ステップ→RGBA、寸法・時間、呼び出し側の並行数を受け、最大8ステップの順序付き読込とRename/Skip/Replace公開を所有する。パラパラ再生は最大4本（AI時1本）のまま使う |
+| `export_material.rs` | App非依存のworker用素材準備。PDF注釈の座標基準を確定し、出力許可・RAW decode・保存済み編集snapshotの合成を既存順で行う。AI着色のexport leaseを素材準備の所有者の寿命まで保持する |
 | `depth_estimation.rs` | 3D 写真の要求ごとの pending / cancel / reply と process 共通 worker。Condvar と最新 1 件の slot、context 別の supersession、共通 runtime の初期化待ち・固定 504² DA3 推論・要求元 viewport の repaint。段 A は viewer 状態未接続 |
 | `depth_preprocess.rs` | worker 専用の視差正規化・bicubic・guided filter・長辺比例の膨張とぼかし・中央値。R16Float 用 f16 を返し、ガンマ・焦点は描画側へ残す |
 | `ui_dialogs/depth_addon.rs` / `ui_dialogs/model_addon.rs` | App の導入状態 cache から深度の設定ページ・取得／削除 UI を描く。VLM とボタン・進捗を共用し、UI にファイル I/O を追加しない。深度・VLM・ASR・白黒漫画の取得は量の判明後、段階と量を一緒に受け取り、バーと下の段階行を常に描く |
@@ -1227,6 +1229,9 @@ UI の texture 登録は出力フレームごとに 32 MiB / 8 枚まで (最初
 各コマの spec が見えている元パスと名前の材料を保持し、除外後の先頭から保存先と名前を決める。
 名前の展開と元ファイルの実体パス照合は画像エクスポートと共有する。
 保存ファイルは `PartialOutput` で確定し、公開時の連番・スキップ・上書きを worker が扱う。
+エンコードは `anim_export::encode_with_workers` に集約し、再生順・保存先・名前・UIはパラパラ再生側に残す。
+`depth_export::spawn_typed<T>` は進捗と型付き結果を1本のchannelで返す。同じprocess ownerへ登録し、
+既存の3D写真・パラパラ再生は既定型 `DepthExportSummary` と従来のメタデータ取得を保つ。
 AI 拡大 (§23) はセッションの元画像 / AI 拡大の variant と、既存の準備に属する Open / Switch の目的で所有する。
 開くたびに元画像から始め、全画面の自動 AI 拡大の ON/OFF とは連動しない。
 切り替え中は再生操作を止め、専用 worker 1 本から本の AI runner を呼ぶ。runtime の準備待ちから実終了まで活動 lease を保持する。
@@ -1241,6 +1246,9 @@ App は `image_combine: Box<ImageCombineState>` の1ポインタを持ち、sess
 (テスト時の作業量カウンタも含む) をその中にまとめる。`image_combine.session` が
 ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き出し以外は共通モーダルと document-open admission の両方へ登録する。
 専用スレッド1本が batch の編集snapshotを下見から出力まで保持し、共通 `ExportPending` へ Step / Completed / 終端を送る。
+1件の準備は `export_material::prepare_export_material` と `ExportMaterializer::load` を呼び、
+受け付けたsnapshotは保存時も再利用する。resolverのPDF認証取得は呼び出し側が渡せるが、
+画像の結合は従来の `image_combine_pdf_password` を渡す。
 `ExportOrigin::Combine` の終端・切断・完了後の閉じるは同じ finish handlerへ入り、sessionのtakeで1回だけ採用する。
 保存通知の OpenInViewer は既存の明示パス activation へ渡す。前回値とプリセットは Settings 内にあり、
 構成は worker が `combine.db` へ保存し、画像・フォルダ側サイドカー・設定の持ち運び・メタ情報転送には入れない。

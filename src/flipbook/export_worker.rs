@@ -1,23 +1,22 @@
 //! Ordered CPU decoding and encoding, inside the process-owned export worker.
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, atomic::AtomicBool};
+use std::time::Instant;
 
 use super::ai::FlipbookAi;
 use super::export_model::{ExportFormat, ExportPlan, FlipbookOverwrite};
 use super::worker::{FlipbookFrameSpec, load_rotated_frame};
+use crate::anim_export::check_cancel;
+#[cfg(test)]
+use crate::anim_export::{DECODE_WINDOW, ordered_decode};
 use crate::depth_export::{DepthExportJob, DepthExportWorkers, ExportFailure};
 use crate::pdf_passwords::PdfPasswordSnapshot;
-use crate::video::mvexport::{
-    EncoderPreference, PartialOutput, VideoOnlyMp4Options, VideoOnlyMp4Writer,
+#[cfg(test)]
+use std::{
+    sync::{Mutex, atomic::Ordering, mpsc},
+    time::Duration,
 };
 
-const DECODE_WINDOW: u32 = 8;
 const MAX_DECODERS: usize = 4;
 
 pub(crate) struct ExportRequest {
@@ -198,106 +197,6 @@ fn decoder_count() -> usize {
         .min(MAX_DECODERS)
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), ExportFailure> {
-    if cancel.load(Ordering::Relaxed) {
-        Err(ExportFailure::Cancelled)
-    } else {
-        Ok(())
-    }
-}
-
-/// The queue, results and currently encoded image together cover at most eight
-/// steps. Admission advances only after `consume` has handed a step to the encoder.
-/// Dropping the sender and cancelling children precedes the scope's join on every exit.
-fn ordered_decode<T: Send>(
-    steps: u32,
-    workers: usize,
-    cancel: &AtomicBool,
-    load: impl Fn(u32, &Arc<AtomicBool>) -> Result<T, String> + Sync,
-    mut consume: impl FnMut(u32, T) -> Result<(), ExportFailure>,
-) -> Result<(), ExportFailure> {
-    let child_cancel = Arc::new(AtomicBool::new(false));
-    let (jobs, pending) = mpsc::channel::<u32>();
-    let pending = Mutex::new(pending);
-    let (finished, results) = mpsc::channel();
-    std::thread::scope(|scope| {
-        for _ in 0..workers.clamp(1, MAX_DECODERS) {
-            let pending = &pending;
-            let load = &load;
-            let child_events = finished.clone();
-            let decode_cancel = child_cancel.clone();
-            let child = std::thread::Builder::new()
-                .name("flipbook-export-decode".into())
-                .spawn_scoped(scope, move || {
-                    loop {
-                        if decode_cancel.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let Ok(step) = pending.lock().unwrap().recv() else {
-                            break;
-                        };
-                        if decode_cancel.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let result = load(step, &decode_cancel);
-                        if decode_cancel.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        if child_events.send((step, result)).is_err() {
-                            break;
-                        }
-                    }
-                });
-            if let Err(error) = child {
-                child_cancel.store(true, Ordering::Relaxed);
-                drop(jobs);
-                return Err(ExportFailure::Failed(format!(
-                    "画像の読み込みを開始できません: {error}"
-                )));
-            }
-        }
-        drop(finished);
-        let result = (|| {
-            let mut next = 0;
-            let mut admitted = 0;
-            let mut ready = BTreeMap::new();
-            while next < steps {
-                check_cancel(cancel)?;
-                while admitted < steps && admitted < next.saturating_add(DECODE_WINDOW) {
-                    jobs.send(admitted).map_err(|_| {
-                        ExportFailure::Failed("画像の読み込みが終了しました".into())
-                    })?;
-                    admitted += 1;
-                }
-                if let Some(image) = ready.remove(&next) {
-                    check_cancel(cancel)?;
-                    consume(next, image)?;
-                    next += 1;
-                    continue;
-                }
-                match results.recv_timeout(Duration::from_millis(20)) {
-                    Ok((step, Ok(image))) => {
-                        ready.insert(step, image);
-                    }
-                    Ok((_, Err(error))) => {
-                        check_cancel(cancel)?;
-                        return Err(ExportFailure::Failed(error));
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err(ExportFailure::Failed("画像の読み込みが終了しました".into()));
-                    }
-                }
-            }
-            Ok(())
-        })();
-        child_cancel.store(true, Ordering::Relaxed);
-        drop(jobs);
-        // scope joins all decoding children before the export owner sees a result.
-        result
-    })
-}
-
 fn fit_canvas(rgba: image::RgbaImage, size: [u32; 2], margin: [u8; 3]) -> image::RgbaImage {
     let scale = (size[0] as f64 / rgba.width() as f64).min(size[1] as f64 / rgba.height() as f64);
     let width = ((rgba.width() as f64 * scale).round() as u32).clamp(1, size[0]);
@@ -362,98 +261,29 @@ fn encode_with_workers(
     progress: &dyn Fn(u32, u32),
     before_publish: &dyn Fn(),
 ) -> Result<(PathBuf, bool), ExportFailure> {
-    check_cancel(cancel)?;
-    if overwrite == FlipbookOverwrite::Skip && output.exists() {
-        return Ok((output.to_owned(), true));
-    }
-    let total = plan.steps;
-    progress(0, total);
-    match plan.format {
-        ExportFormat::Mp4 => {
-            let mut writer = VideoOnlyMp4Writer::new(
-                output,
-                VideoOnlyMp4Options {
-                    width: plan.size[0],
-                    height: plan.size[1],
-                    fps: plan.out_fps,
-                    video_bitrate_bps: plan.bitrate,
-                    encoder: EncoderPreference::Auto,
-                    replace_existing: true,
-                },
-            )?;
-            ordered_decode(plan.steps, workers, cancel, load, |step, rgba| {
-                for _ in 0..plan.copies {
-                    check_cancel(cancel)?;
-                    writer.write_rgba(rgba.as_raw(), cancel)?;
-                }
-                progress(step + 1, total);
-                Ok(())
-            })?;
-            before_publish();
-            match overwrite {
-                FlipbookOverwrite::Rename => Ok((
-                    writer.finish_unique(
-                        output.parent().unwrap(),
-                        output.file_stem().unwrap().to_str().unwrap(),
-                        plan.format.extension(),
-                        cancel,
-                    )?,
-                    false,
-                )),
-                FlipbookOverwrite::Skip => Ok((output.to_owned(), !writer.finish_skip(cancel)?)),
-                FlipbookOverwrite::Replace => {
-                    writer.finish(cancel)?;
-                    Ok((output.to_owned(), false))
-                }
-            }
-        }
-        ExportFormat::Gif => {
-            let partial = PartialOutput::new(output)?;
-            let file = std::fs::File::create(partial.path()).map_err(|e| e.to_string())?;
-            let mut buffer = std::io::BufWriter::new(file);
-            {
-                let mut writer = image::codecs::gif::GifEncoder::new_with_speed(&mut buffer, 10);
-                writer
-                    .set_repeat(image::codecs::gif::Repeat::Infinite)
-                    .map_err(|e| e.to_string())?;
-                ordered_decode(plan.steps, workers, cancel, load, |step, rgba| {
-                    check_cancel(cancel)?;
-                    writer
-                        .encode_frame(image::Frame::from_parts(
-                            rgba,
-                            0,
-                            0,
-                            image::Delay::from_numer_denom_ms(plan.gif_delay_ticks(step) * 10, 1),
-                        ))
-                        .map_err(|e| e.to_string())?;
-                    progress(step + 1, total);
-                    Ok(())
-                })?;
-            }
-            std::io::Write::flush(&mut buffer).map_err(|e| e.to_string())?;
-            drop(buffer);
-            check_cancel(cancel)?;
-            before_publish();
-            match overwrite {
-                FlipbookOverwrite::Rename => Ok((
-                    partial.commit_unique(
-                        output.parent().unwrap(),
-                        output.file_stem().unwrap().to_str().unwrap(),
-                        plan.format.extension(),
-                        cancel,
-                    )?,
-                    false,
-                )),
-                FlipbookOverwrite::Skip => {
-                    Ok((output.to_owned(), !partial.commit_skip(output, cancel)?))
-                }
-                FlipbookOverwrite::Replace => {
-                    partial.commit(output, true, cancel)?;
-                    Ok((output.to_owned(), false))
-                }
-            }
-        }
-    }
+    let encoding = crate::anim_export::FrameEncodingPlan {
+        format: plan.format,
+        size: plan.size,
+        steps: plan.steps,
+        out_fps: plan.out_fps,
+        copies: plan.copies,
+        bitrate: plan.bitrate,
+        gif_delay_ticks: if plan.format == ExportFormat::Gif {
+            plan.gif_delay_ticks(0)
+        } else {
+            0
+        },
+    };
+    crate::anim_export::encode_with_workers(
+        output,
+        &encoding,
+        overwrite,
+        cancel,
+        workers,
+        load,
+        progress,
+        before_publish,
+    )
 }
 
 #[cfg(test)]

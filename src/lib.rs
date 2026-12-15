@@ -269,6 +269,7 @@ mod window_activation;
 pub mod dwm_transitions {
     pub fn disable_transitions_for_thread_windows() {}
 }
+pub(crate) mod anim_export;
 pub mod edit_bundle;
 mod edit_bundle_app;
 mod edit_bundle_bulk;
@@ -287,6 +288,7 @@ pub mod explorer_integration;
 pub mod export_batch;
 pub mod export_crop;
 pub mod export_dialog;
+pub(crate) mod export_material;
 pub mod external_links;
 pub mod external_metadata;
 pub mod external_tool;

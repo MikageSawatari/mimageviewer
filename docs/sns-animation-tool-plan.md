@@ -1038,3 +1038,14 @@ Remoteの終端の回収はbarrierより前のApp-global logicで行い、描画
 入口のpage edit待ちは既存Appの述語を読むだけ。detached述語・viewport経路・IPCの型と版は変更なし。
 自動保存はcloseの取消後に足す位置のコメントだけ。書き出しや段C以降のダミーはない。
 変更ファイル・閉じる表・追加回帰・未実行の検証は[段B記録のB3節](sns-animation-tool-stage-b-implementation.md#b3の実装-2026-12-15実行検証待ち)を参照。
+
+## 24. 段 C1 の実装差分 (2026-12-15、実行検証待ち)
+
+段CをC1（挙動不変の共通化）とC2（ループアニメの書き出しと保存）に分ける。
+C1で素材準備を `export_material`、MP4/GIFエンコードを `anim_export` へ切り出し、
+既存の画像結合とパラパラ再生が実際に共通関数を呼ぶ形にした。
+resolverにはPDF認証取得の注入、`DepthExportWorkers` には型付き結果の入口を追加した。
+既存の認証取得方針、snapshot/leaseの寿命、並行数、公開方針、processのjoin所有者は維持する。
+書き出しUIはsessionとの結び付きが大きく、C1では切り出さない。C2で判断する。
+C2の呼び出し側・DB・自動保存・開き直しは今回追加しない。
+関数と検証の対応は[段Cの実装記録](sns-animation-tool-stage-c-implementation.md)を参照。

@@ -6,30 +6,7 @@ use crate::rotation_db::Rotation;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum ExportFormat {
-    #[default]
-    Mp4,
-    Gif,
-}
-
-impl ExportFormat {
-    pub(crate) const ALL: [Self; 2] = [Self::Mp4, Self::Gif];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Mp4 => "MP4",
-            Self::Gif => "GIF",
-        }
-    }
-
-    pub(crate) fn extension(self) -> &'static str {
-        match self {
-            Self::Mp4 => "mp4",
-            Self::Gif => "gif",
-        }
-    }
-}
+pub(crate) use crate::anim_export::ExportFormat;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ExportAspect {

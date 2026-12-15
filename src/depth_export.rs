@@ -119,14 +119,14 @@ pub(crate) struct DepthExportSummary {
     pub bytes: Option<u64>,
     pub skipped: bool,
 }
-pub(crate) enum DepthExportEvent {
+pub(crate) enum DepthExportEvent<T = DepthExportSummary> {
     Progress { completed: u32, total: u32 },
-    Finished(Result<DepthExportSummary, String>),
+    Finished(Result<T, String>),
     Cancelled,
 }
-pub(crate) struct DepthExportJob {
+pub(crate) struct DepthExportJob<T = DepthExportSummary> {
     cancel: Arc<AtomicBool>,
-    rx: mpsc::Receiver<DepthExportEvent>,
+    rx: mpsc::Receiver<DepthExportEvent<T>>,
 }
 
 struct ExportWorker {
@@ -197,8 +197,8 @@ impl DepthExportWorkers {
     }
 }
 
+#[cfg(test)]
 impl DepthExportJob {
-    #[cfg(test)]
     pub(crate) fn controlled_for_test() -> (Self, mpsc::Sender<DepthExportEvent>, Arc<AtomicBool>) {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -211,7 +211,10 @@ impl DepthExportJob {
             cancel,
         )
     }
-    pub(crate) fn try_recv(&self) -> Result<DepthExportEvent, mpsc::TryRecvError> {
+}
+
+impl<T> DepthExportJob<T> {
+    pub(crate) fn try_recv(&self) -> Result<DepthExportEvent<T>, mpsc::TryRecvError> {
         self.rx.try_recv()
     }
     pub(crate) fn cancel(&self) {
@@ -283,6 +286,30 @@ impl DepthExportWorkers {
         + Send
         + 'static,
     ) -> Result<DepthExportJob, String> {
+        self.spawn_typed(ctx, viewport, move |cancel, progress| {
+            let (output, skipped) = run(cancel, progress)?;
+            // Publication and size lookup both remain on the worker.
+            let bytes = if skipped {
+                None
+            } else {
+                std::fs::metadata(&output).ok().map(|file| file.len())
+            };
+            Ok(DepthExportSummary {
+                output,
+                bytes,
+                skipped,
+            })
+        })
+    }
+
+    /// One channel carries ordered progress and the caller's typed terminal
+    /// result. Registration/cancellation/join use the same process owner as 3D.
+    pub(crate) fn spawn_typed<T: Send + 'static>(
+        &self,
+        ctx: egui::Context,
+        viewport: egui::ViewportId,
+        run: impl FnOnce(&AtomicBool, &dyn Fn(u32, u32)) -> Result<T, ExportFailure> + Send + 'static,
+    ) -> Result<DepthExportJob<T>, String> {
         // Serialize admission, spawn and registration with retire/drain. The
         // worker never takes this lock and no GPU/encode/I/O runs under it.
         let mut state = self.0.lock().unwrap();
@@ -307,20 +334,7 @@ impl DepthExportWorkers {
                         crate::logger::log(format!("[DepthExport] {error}"));
                         DepthExportEvent::Finished(Err(error))
                     }
-                    Ok((output, skipped)) => {
-                        // run returns after publication or a confirmed skip.
-                        // Size lookup belongs to this worker, never the UI.
-                        let bytes = if skipped {
-                            None
-                        } else {
-                            std::fs::metadata(&output).ok().map(|file| file.len())
-                        };
-                        DepthExportEvent::Finished(Ok(DepthExportSummary {
-                            output,
-                            bytes,
-                            skipped,
-                        }))
-                    }
+                    Ok(result) => DepthExportEvent::Finished(Ok(result)),
                 };
                 let _ = tx.send(event);
                 ctx.request_repaint_of(viewport);
@@ -333,7 +347,7 @@ impl DepthExportWorkers {
         Ok(DepthExportJob { cancel, rx })
     }
 }
-impl Drop for DepthExportJob {
+impl<T> Drop for DepthExportJob<T> {
     fn drop(&mut self) {
         self.cancel();
     }

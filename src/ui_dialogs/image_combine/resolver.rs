@@ -137,6 +137,28 @@ impl App {
         composition_identity: Option<&crate::book_resume_db::PageIdentity>,
         mounted_idx: Option<usize>,
     ) -> Result<BatchExportItem, String> {
+        self.image_combine_item_for_source_with_credentials(
+            source,
+            prepared,
+            annotation_space,
+            composition_identity,
+            mounted_idx,
+            App::image_combine_pdf_password,
+        )
+    }
+
+    /// Credential acquisition is a caller policy; snapshot and permission rules
+    /// remain identical for mounted and absent sources. `|_, _| None` leaves PDF
+    /// authentication unresolved without consulting DPAPI on this path.
+    pub(crate) fn image_combine_item_for_source_with_credentials(
+        &mut self,
+        source: &CombineSourceRef,
+        prepared: &SourcePreparation,
+        annotation_space: Option<[u32; 2]>,
+        composition_identity: Option<&crate::book_resume_db::PageIdentity>,
+        mounted_idx: Option<usize>,
+        mut credentials: impl FnMut(&App, &Path) -> Option<String>,
+    ) -> Result<BatchExportItem, String> {
         if annotation_space.is_some_and(|[width, height]| width == 0 || height == 0) {
             return Err("結合の構成に無効な注釈の基準寸法があります".into());
         }
@@ -161,7 +183,7 @@ impl App {
             if let CombineSourceRef::PdfPage { pdf_path, .. } = source
                 && let crate::books::CompositeSource::PdfPage { password, .. } = &mut item.source
             {
-                *password = self.image_combine_pdf_password(pdf_path);
+                *password = credentials(self, pdf_path);
             }
             // Reopen uses the recorded authoring canvas, including for a page
             // currently mounted at a different PDF render size. Missing PDF
@@ -212,7 +234,7 @@ impl App {
                 crate::books::CompositeSource::PdfPage {
                     pdf_path: pdf_path.clone(),
                     page_num: *page_num,
-                    password: self.image_combine_pdf_password(pdf_path),
+                    password: credentials(self, pdf_path),
                 },
             ),
         };
@@ -827,6 +849,60 @@ mod tests {
         assert!(
             matches!(actual.source, crate::books::CompositeSource::PdfPage { password: Some(password), .. } if password == "unrelated-secret")
         );
+    }
+
+    #[test]
+    fn image_combine_pdf_credentials_are_injected_for_mounted_and_absent_sources() {
+        let mut app = crate::app::setup_app_for_test();
+        let pdf_path = app.tmp.path().join("policy.pdf");
+        let source = CombineSourceRef::PdfPage {
+            pdf_path: pdf_path.clone(),
+            page_num: 0,
+        };
+        let prepared = SourcePreparation {
+            page_key: source_page_key(&source),
+            page_params: None,
+        };
+        app.current_folder = Some(pdf_path.clone());
+        app.pdf_current_password = Some("session-secret".into());
+        for mounted in [false, true] {
+            app.items = if mounted {
+                vec![source_grid_item(&source)]
+            } else {
+                Vec::new()
+            };
+            for resolved in [false, true] {
+                let mut calls = 0;
+                let item = app
+                    .image_combine_item_for_source_with_credentials(
+                        &source,
+                        &prepared,
+                        None,
+                        None,
+                        mounted.then_some(0),
+                        |_, path| {
+                            assert_eq!(path, pdf_path.as_path());
+                            calls += 1;
+                            resolved.then(|| "injected-secret".to_string())
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(calls, 1);
+                let crate::books::CompositeSource::PdfPage { password, .. } = item.source else {
+                    panic!("PDF source must be retained")
+                };
+                assert_eq!(password, resolved.then(|| "injected-secret".to_string()));
+            }
+            // The ordinary combine entry still uses the original scoped policy.
+            let item = app
+                .image_combine_item_for_source(&source, &prepared, None, None, mounted.then_some(0))
+                .unwrap();
+            assert!(
+                matches!(item.source, crate::books::CompositeSource::PdfPage {
+                password: Some(password), ..
+            } if password == "session-secret")
+            );
+        }
     }
 
     #[cfg(windows)]

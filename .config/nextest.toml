@@ -131,6 +131,7 @@ filter = '''
     | test(/^flipbook::export_worker::tests::(flipbook_export_ai_failure_removes_partial_and_preserves_destination|flipbook_export_cancel_and_decode_failure_remove_partial_preserve_destination|flipbook_export_mp4_roundtrip_preserves_copies_size_and_duration)$/)
     | test(=flipbook::export_worker::tests::flipbook_export_mp4_publication_policy_results_and_preflight)
     | test(=flipbook::export_worker::tests::flipbook_export_mp4_and_gif_progress_counts_steps)
+    | test(=anim_export::tests::anim_export_generic_mp4_gif_keep_frames_timing_and_publication_policies)
     | test(=ui_flipbook::export::destination_tests::flipbook_export_worker_request_captures_the_current_format_template)
     | test(=ui_flipbook::export::destination_tests::flipbook_export_gif_settings_small_screen_snapshot)
     | test(/^depth_export::tests::(depth_export_cancel_removes_each_partial_and_preserves_destination|depth_export_job_drop_cancels_and_cleans_each_format_without_ui_wait|depth_export_mp4_roundtrip_has_even_size_two_cycles_and_cfr_timestamps|depth_export_process_exit_reaps_partial_files_after_on_exit_and_app_drop)$/)
