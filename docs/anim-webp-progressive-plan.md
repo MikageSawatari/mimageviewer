@@ -328,8 +328,13 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
 ## 6. GIF・APNG
 
 - 3 つのデコーダは同じ形 (`into_frames()` のループ、毎コマの縮小と変換) なので、§4・§5 をそのまま使う。
-- 通常のファイルの GIF / APNG と、通常のファイル・ZIP 内の WebP がアニメになる。ZIP 内の GIF / APNG は今どおり 1 コマ目の静止画で、
-  この変更の範囲外 ([表示の設計](display-pipeline.md) のアニメーションの節)。
+- 通常のファイルと ZIP 内の GIF / APNG / WebP が、どれもアニメになる (§1.90 [`0940ff1e5`] から。`src/app.rs` の全画面の読み込みが ZIP を
+  `CanonicalImageSource::ArchiveEntry` で渡し、`Display` では全コマを指定する。既存のテスト `full_frames_returns_animated_for_all_archive_entry_formats`)。
+  6 つとも同じストリームの経路に移し、今の挙動を残す。第 6 版までは「ZIP 内の GIF / APNG は 1 コマ目の静止画」と書いていたが、
+  これは [表示の設計](display-pipeline.md) のアニメーションの節の古い記述を写したもので、コードと食い違っていた (段 1 の実装担当の指摘、2026-12-15)。
+  表示の設計の記述も、段 1 の実装で直す。
+- 総コマ数 `total_frames` は、`image` の公開の wrapper からは取れない。WebP は `image-webp` の `num_frames`、APNG は `png` の
+  `animation_control` を、デコードに使うのと同じ bytes / reader から読む (どちらも今の依存に含まれる crate。取り出し方は実装でコードを確かめる)。
 - GIF・APNG の速さは未計測。計測テストは拡張子で GIF・APNG も読めるので、試験画像を足せば同じ形で測れる。
 
 ## 7. 状態を減らす工夫 (検討した結果)
