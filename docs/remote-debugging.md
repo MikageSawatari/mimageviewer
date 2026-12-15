@@ -36,6 +36,17 @@
 `spread_load_error` など)。**`window_error` と `unhandled_rejection` は
 クライアントの未捕捉例外**で、`window.addEventListener` から拾っている。
 
+起動失敗は通常の認証済み queue を通さず、`sendBeacon` で `/api/telemetry` へ 1 件だけ送る。
+`type: "error"` の `category` は次の 2 種類で、詳細記録 ON でも本文・stack・URL は含めない。
+
+- `boot_error`: `stage` (`initial_render` / `auth_status` / `pin_login` / `authenticated_startup`) と `error_name`。
+- `boot_fallback`: 8 秒後に空画面の受け皿を出した記録。`failed_file_count` (重複を除いた読込失敗数)、
+  `window_error_seen` (ページ全体の error を観測したか)、`error_name` (最後に観測した例外の種類)。
+
+`error_name` は `Error` / `EvalError` / `RangeError` / `ReferenceError` / `SyntaxError` /
+`TypeError` / `URIError` / `AggregateError` だけを許し、それ以外・種類不明は `other`。
+両方とも PIN 認証 cookie が必要で、認証切れなら 401 となり記録されない。送信失敗は再送せず捨てる。
+
 ### 読み方の例
 
 ```python

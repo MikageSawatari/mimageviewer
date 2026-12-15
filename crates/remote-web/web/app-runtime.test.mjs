@@ -160,6 +160,7 @@ const {
   applyContainerData,
   applyCollectionData,
   applyRemoteSessionId,
+  boot,
   browserDoubleTapTelemetryEvent,
   commandTelemetryEvent,
   collectionImageHash,
@@ -267,6 +268,89 @@ const {
   viewerMenuDefinitions,
   viewerImageUpdateContextExitReason,
 } = await import("./app.js");
+
+function captureBootBeacons(t, sendResult = true) {
+  const calls = [];
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+  Object.defineProperty(navigator, "sendBeacon", {
+    configurable: true,
+    value(url, body) {
+      calls.push({ url, body });
+      if (sendResult instanceof Error) throw sendResult;
+      return sendResult;
+    },
+  });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(navigator, "sendBeacon", descriptor);
+    else delete navigator.sendBeacon;
+    delete window.__mivRemoteAppStarted;
+  });
+  return calls;
+}
+
+test("boot catches the first render before authentication and sends only fixed error facts", async (t) => {
+  const calls = captureBootBeacons(t);
+  const originalAppend = app.append;
+  const privateMessage = "private https://example.test/book?pin=123456 C:/private/book.pdf";
+  t.mock.method(globalThis, "fetch", () => assert.fail("first render must precede authentication"));
+  for (const name of [
+    "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError",
+    "TypeError", "URIError", "AggregateError", "private-custom-error", undefined,
+  ]) {
+    delete window.__mivRemoteAppStarted;
+    const error = new TypeError(privateMessage);
+    error.name = name;
+    t.mock.method(app, "append", function (...nodes) {
+      assert.equal(window.__mivRemoteAppStarted, undefined);
+      app.append = originalAppend;
+      throw error;
+    });
+    await boot();
+    assert.equal(window.__mivRemoteAppStarted, undefined);
+    assert.equal(app.children[0].children[0].textContent, "表示できません");
+    assert.equal(calls.length, 1, "one immediate event without an authenticated telemetry queue");
+    const { url, body } = calls.pop();
+    assert.equal(url, "/api/telemetry");
+    assert.equal(body.type, "application/json");
+    const raw = await body.text();
+    const payload = JSON.parse(raw);
+    assert.deepEqual(Object.keys(payload).sort(), ["client_timestamp_ms", "events"]);
+    assert.equal(typeof payload.client_timestamp_ms, "number");
+    assert.deepEqual(payload.events, [{
+      type: "error", category: "boot_error", stage: "initial_render",
+      error_name: name === "private-custom-error" || name === undefined ? "other" : name,
+    }]);
+    assert.equal(raw.includes(privateMessage), false);
+  }
+});
+
+test("boot marks the rendered screen before checking authentication and records a failed check", async (t) => {
+  const calls = captureBootBeacons(t);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "/api/auth/status");
+    assert.equal(window.__mivRemoteAppStarted, true);
+    assert.equal(app.children[0].children[1].textContent, "接続を確認しています");
+    throw new SyntaxError("private response body");
+  });
+  await boot();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(await calls[0].body.text()).events, [{
+    type: "error", category: "boot_error", stage: "auth_status", error_name: "SyntaxError",
+  }]);
+  assert.equal(app.children[0].children[0].textContent, "表示できません");
+});
+
+test("boot still displays its error when the single beacon is refused or throws", async (t) => {
+  for (const result of [false, new Error("beacon unavailable")]) {
+    await t.test(String(result), async (t) => {
+      const calls = captureBootBeacons(t, result);
+      t.mock.method(globalThis, "fetch", async () => { throw new TypeError("private network error"); });
+      await boot();
+      assert.equal(calls.length, 1);
+      assert.equal(app.children[0].children[0].textContent, "表示できません");
+    });
+  }
+});
 
 test("organize destinations render in server order and use the usual folder route", () => {
   const content = new FakeElement();

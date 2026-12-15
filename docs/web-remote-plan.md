@@ -1512,6 +1512,9 @@ tail の完了を待つため、遷移後も書き込みを継続する方式へ
 
 ### 12.12 PWA / standalone 起動 (2026-08-01)
 
+§1.311: `boot()` の最初の描画も try 内へ含め、描画成功後だけ `__mivRemoteAppStarted` を立てる。空画面の 8 秒後の受け皿は維持する。
+起動失敗 (`error/boot_error`) と受け皿表示 (`error/boot_fallback`) は固定分類だけを既存 `/api/telemetry` へ各 1 件送る。PIN cookie が無効なら記録されず、送信失敗は捨てる ([詳細](remote-debugging.md))。
+
 `manifest.webmanifest` は配信位置からの相対 `start_url: "./"` / `scope: "./"`、
 `display: "standalone"`、暗色 shell と同じ `#111318` の background / theme color を持つ。
 通常アイコン 192 / 512 と maskable 192 / 512 を manifest へ登録し、iOS は 180 の

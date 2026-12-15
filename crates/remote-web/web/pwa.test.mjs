@@ -890,8 +890,121 @@ test("a page that never boots says so instead of staying black", async () => {
     html.indexOf("<script>") < html.indexOf('<script type="module"'),
     "the fallback must be installed before the module that may fail"
   );
-  // 本体側は「実行され始めた」ことだけを伝える。以降の遅さは自分で画面に出す。
-  assert.match(app, /window\.__mivRemoteAppStarted = true/);
+  // モジュールの評価開始だけでは抑止しない。最初の描画成功後にだけ印を立てる。
+  const boot = app.match(/export async function boot\(\)[\s\S]*?\n}\n/)?.[0] ?? "";
+  assert.equal(app.match(/window\.__mivRemoteAppStarted = true/g)?.length, 1);
+  assert.match(boot, /try\s*\{\s*renderLoading\("接続を確認しています"\);[\s\S]*window\.__mivRemoteAppStarted = true/);
+  assert.match(boot, /catch \(error\)\s*\{\s*sendBootFailureTelemetry\(stage, error\);\s*renderError\(error\);/);
+  assert.match(boot, /stage = "pin_login";\s*renderPinLogin/);
+  assert.match(boot, /stage = "authenticated_startup";\s*await enterAuthenticatedApp\(\)/);
+});
+
+async function loadBootFallback({ started = false, occupied = false, beaconResult = true } = {}) {
+  const html = await readFile(new URL("index.html", here), "utf8");
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script);
+  const element = () => ({
+    children: [],
+    get childElementCount() { return this.children.length; },
+    setAttribute() {},
+    appendChild(child) { this.children.push(child); },
+    addEventListener() {},
+  });
+  const app = element();
+  if (occupied) app.appendChild(element());
+  const window = { __mivRemoteAppStarted: started };
+  const calls = [];
+  let onError;
+  let onTimeout;
+  runInNewContext(script, {
+    window,
+    document: { querySelector: () => app, createElement: element },
+    Blob,
+    navigator: { sendBeacon(url, body) {
+      calls.push({ url, body });
+      if (beaconResult instanceof Error) throw beaconResult;
+      return beaconResult;
+    } },
+    addEventListener(type, listener, capture) {
+      assert.equal(type, "error");
+      assert.equal(capture, true);
+      onError = listener;
+    },
+    setTimeout(callback, delay) {
+      assert.equal(delay, 8000);
+      onTimeout = callback;
+    },
+  });
+  return { app, window, calls, onError, onTimeout };
+}
+
+test("boot fallback reports counts and a module evaluation error without URLs or messages", async () => {
+  const fallback = await loadBootFallback();
+  const privateUrl = "https://example.test/private/app.js?token=secret";
+  fallback.onError({ target: { src: privateUrl } });
+  fallback.onError({ target: { src: privateUrl } });
+  fallback.onError({ target: { href: "https://example.test/private/style.css" } });
+  fallback.onError({
+    target: fallback.window,
+    error: new ReferenceError("private module message"),
+    message: "private message", filename: privateUrl,
+  });
+  fallback.onTimeout();
+  assert.equal(fallback.app.children[0].children[0].textContent, "アプリを読み込めませんでした。");
+  assert.ok(fallback.app.children[0].children[2].textContent.includes(privateUrl), "existing display is preserved");
+  assert.equal(fallback.calls.length, 1);
+  const { url, body } = fallback.calls[0];
+  assert.equal(url, "/api/telemetry");
+  assert.equal(body.type, "application/json");
+  const raw = await body.text();
+  const payload = JSON.parse(raw);
+  assert.deepEqual(Object.keys(payload).sort(), ["client_timestamp_ms", "events"]);
+  assert.equal(typeof payload.client_timestamp_ms, "number");
+  assert.deepEqual(payload.events, [{
+    type: "error", category: "boot_fallback", failed_file_count: 2,
+    window_error_seen: true, error_name: "ReferenceError",
+  }]);
+  assert.doesNotMatch(raw, /private|https:|token|message|stack|filename/);
+  fallback.onTimeout();
+  assert.equal(fallback.calls.length, 1, "the occupied fallback cannot send twice");
+});
+
+test("boot fallback uses only the same fixed exception names as boot", async () => {
+  for (const name of [
+    "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError",
+    "TypeError", "URIError", "AggregateError", "private-error-name", undefined,
+  ]) {
+    const fallback = await loadBootFallback();
+    fallback.onError({ target: fallback.window, error: { name, message: "private" } });
+    fallback.onTimeout();
+    const event = JSON.parse(await fallback.calls[0].body.text()).events[0];
+    assert.equal(event.error_name, name === "private-error-name" || name === undefined ? "other" : name);
+    assert.equal(event.window_error_seen, true);
+  }
+});
+
+test("boot fallback distinguishes no page error and skips screens that already rendered", async () => {
+  const fallback = await loadBootFallback();
+  fallback.onTimeout();
+  assert.deepEqual(JSON.parse(await fallback.calls[0].body.text()).events, [{
+    type: "error", category: "boot_fallback", failed_file_count: 0,
+    window_error_seen: false, error_name: "other",
+  }]);
+  for (const options of [{ started: true }, { occupied: true }]) {
+    const skipped = await loadBootFallback(options);
+    skipped.onTimeout();
+    assert.equal(skipped.calls.length, 0);
+    assert.equal(skipped.app.childElementCount, options.occupied ? 1 : 0);
+  }
+});
+
+test("boot fallback stays visible after one refused or throwing beacon", async () => {
+  for (const beaconResult of [false, new Error("private send failure")]) {
+    const fallback = await loadBootFallback({ beaconResult });
+    assert.doesNotThrow(() => fallback.onTimeout());
+    assert.equal(fallback.calls.length, 1);
+    assert.equal(fallback.app.childElementCount, 1);
+  }
 });
 
 test("sorting hands the bar back, and form controls keep the page typography", async () => {
