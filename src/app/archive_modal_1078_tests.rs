@@ -168,19 +168,25 @@ fn section1078_modal_refusal_input_boundaries_record_exactly_once() {
             );
         }),
         ("open_folder_or_archive", false, |app, _| {
-            app.load_folder_or_convert_archive_with_auto_fullscreen(
-                PathBuf::from("C:/refused.zip"),
-                false,
+            assert_eq!(
+                app.load_folder_or_convert_archive_with_auto_fullscreen(
+                    PathBuf::from("C:/refused.zip"),
+                    false,
+                ),
+                FolderOpenOutcome::Ignored
             );
         }),
         ("open_folder_or_archive", false, |app, _| {
-            app.load_folder_or_convert_archive_with_auto_fullscreen_classified(
-                PathBuf::from("C:/refused.zip"),
-                false,
-                OpenRequestOwner::Navigation,
-                None,
-                None,
-                StartupListIntent::ExplicitList,
+            assert_eq!(
+                app.load_folder_or_convert_archive_with_auto_fullscreen_classified(
+                    PathBuf::from("C:/refused.zip"),
+                    false,
+                    OpenRequestOwner::Navigation,
+                    None,
+                    None,
+                    StartupListIntent::ExplicitList,
+                ),
+                FolderOpenOutcome::Ignored
             );
         }),
         ("load_folder", false, |app, _| {
@@ -208,26 +214,32 @@ fn section1078_modal_refusal_input_boundaries_record_exactly_once() {
             app.dispatch_folder_history_input_for_test(FolderHistoryDirection::Forward);
         }),
         ("classify_open_path", false, |app, _| {
-            app.start_open_path_classification(
-                PathBuf::from("C:/refused.rar"),
-                ClassifiedOpenContinuation::Direct {
-                    auto_fullscreen: false,
-                    owner: OpenRequestOwner::Navigation,
-                    restore_intent: StartupListIntent::ExplicitList,
-                },
+            assert_eq!(
+                app.start_open_path_classification(
+                    PathBuf::from("C:/refused.rar"),
+                    ClassifiedOpenContinuation::Direct {
+                        auto_fullscreen: false,
+                        owner: OpenRequestOwner::Navigation,
+                        restore_intent: StartupListIntent::ExplicitList,
+                    },
+                ),
+                OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy)
             );
         }),
         ("classify_open_path", false, |app, _| {
             let source =
                 crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::from("C:/refused.rar"))
                     .unwrap();
-            app.start_open_path_classification_owned(
-                source,
-                ClassifiedOpenContinuation::Direct {
-                    auto_fullscreen: false,
-                    owner: OpenRequestOwner::Navigation,
-                    restore_intent: StartupListIntent::ExplicitList,
-                },
+            assert_eq!(
+                app.start_open_path_classification_owned(
+                    source,
+                    ClassifiedOpenContinuation::Direct {
+                        auto_fullscreen: false,
+                        owner: OpenRequestOwner::Navigation,
+                        restore_intent: StartupListIntent::ExplicitList,
+                    },
+                ),
+                OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy)
             );
         }),
         ("physical_history_navigation", false, |app, _| {
@@ -262,10 +274,13 @@ fn section1078_modal_refusal_input_boundaries_record_exactly_once() {
             app.enter_rating_view(1);
         }),
         ("load_pdf", false, |app, _| {
-            app.load_pdf_as_folder_owned(
-                PathBuf::from("C:/refused.pdf"),
-                OpenRequestOwner::Navigation,
-                StartupListIntent::ExplicitList,
+            assert_eq!(
+                app.load_pdf_as_folder_owned(
+                    PathBuf::from("C:/refused.pdf"),
+                    OpenRequestOwner::Navigation,
+                    StartupListIntent::ExplicitList,
+                ),
+                FolderOpenOutcome::Ignored
             );
         }),
         ("folder_open_scan", false, |app, _| {
@@ -605,28 +620,34 @@ fn section1078_modal_refusal_automatic_timers_and_continuations_are_silent() {
             );
         }),
         ("classification continuation", |app, _| {
-            app.start_open_path_classification_at_stage(
-                PathBuf::from("C:/refused.rar"),
-                ClassifiedOpenContinuation::Direct {
-                    auto_fullscreen: false,
-                    owner: OpenRequestOwner::Navigation,
-                    restore_intent: StartupListIntent::ExplicitList,
-                },
-                MainListRequestStage::Continuation,
+            assert_eq!(
+                app.start_open_path_classification_at_stage(
+                    PathBuf::from("C:/refused.rar"),
+                    ClassifiedOpenContinuation::Direct {
+                        auto_fullscreen: false,
+                        owner: OpenRequestOwner::Navigation,
+                        restore_intent: StartupListIntent::ExplicitList,
+                    },
+                    MainListRequestStage::Continuation,
+                ),
+                OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy)
             );
         }),
         ("owned classification continuation", |app, _| {
             let source =
                 crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::from("C:/refused.rar"))
                     .unwrap();
-            app.start_open_path_classification_owned_at_stage(
-                source,
-                ClassifiedOpenContinuation::Direct {
-                    auto_fullscreen: false,
-                    owner: OpenRequestOwner::Navigation,
-                    restore_intent: StartupListIntent::ExplicitList,
-                },
-                MainListRequestStage::Continuation,
+            assert_eq!(
+                app.start_open_path_classification_owned_at_stage(
+                    source,
+                    ClassifiedOpenContinuation::Direct {
+                        auto_fullscreen: false,
+                        owner: OpenRequestOwner::Navigation,
+                        restore_intent: StartupListIntent::ExplicitList,
+                    },
+                    MainListRequestStage::Continuation,
+                ),
+                OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy)
             );
         }),
         ("folder scan continuation", |app, _| {
@@ -639,19 +660,25 @@ fn section1078_modal_refusal_automatic_timers_and_continuations_are_silent() {
             );
         }),
         ("classified open continuation", |app, _| {
-            app.load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
-                PathBuf::from("C:/refused.zip"), false, OpenRequestOwner::Navigation,
-                None, None, StartupListIntent::ExplicitList, None,
-                MainListRequestStage::Continuation, DirectoryScanRoute::MainWorker,
+            assert_eq!(
+                app.load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
+                    PathBuf::from("C:/refused.zip"), false, OpenRequestOwner::Navigation,
+                    None, None, StartupListIntent::ExplicitList, None,
+                    MainListRequestStage::Continuation, DirectoryScanRoute::MainWorker,
+                ),
+                FolderOpenOutcome::Ignored
             );
         }),
         ("unclassified open continuation", |app, _| {
-            app.load_folder_or_convert_archive_with_auto_fullscreen_owned_at_stage(
-                PathBuf::from("C:/refused.zip"),
-                false,
-                OpenRequestOwner::Navigation,
-                StartupListIntent::ExplicitList,
-                MainListRequestStage::Continuation,
+            assert_eq!(
+                app.load_folder_or_convert_archive_with_auto_fullscreen_owned_at_stage(
+                    PathBuf::from("C:/refused.zip"),
+                    false,
+                    OpenRequestOwner::Navigation,
+                    StartupListIntent::ExplicitList,
+                    MainListRequestStage::Continuation,
+                ),
+                FolderOpenOutcome::Ignored
             );
         }),
         ("owned collection history continuation", |app, _| {
@@ -674,11 +701,14 @@ fn section1078_modal_refusal_automatic_timers_and_continuations_are_silent() {
             app.start_rating_navigation_owned(1, RatingNavigationIntent::Restore, None, navigation);
         }),
         ("pdf continuation", |app, _| {
-            app.load_pdf_as_folder_owned_with_source_kind(
-                PathBuf::from("C:/refused.pdf"),
-                OpenRequestOwner::Navigation,
-                StartupListIntent::ExplicitList,
-                Some(OpenPathKind::File),
+            assert_eq!(
+                app.load_pdf_as_folder_owned_with_source_kind(
+                    PathBuf::from("C:/refused.pdf"),
+                    OpenRequestOwner::Navigation,
+                    StartupListIntent::ExplicitList,
+                    Some(OpenPathKind::File),
+                ),
+                FolderOpenOutcome::Ignored
             );
         }),
         #[cfg(windows)]
@@ -995,11 +1025,14 @@ fn section1078_input_handlers_preserve_visible_archive_and_current_display() {
                 app.with_window_context_for_test(sibling, |app| {
                     let rows = app.items.clone();
                     let generation = app.items_generation;
-                    app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-                        target.clone(),
-                        false,
-                        OpenRequestOwner::Navigation,
-                        StartupListIntent::ExplicitList,
+                    assert_eq!(
+                        app.load_folder_or_convert_archive_with_auto_fullscreen_owned(
+                            target.clone(),
+                            false,
+                            OpenRequestOwner::Navigation,
+                            StartupListIntent::ExplicitList,
+                        ),
+                        FolderOpenOutcome::Ignored
                     );
                     assert_eq!(app.items, rows);
                     assert_eq!(app.items_generation, generation);
@@ -1096,7 +1129,7 @@ fn section1078_archive_terminal_is_idempotent_and_remote_keeps_sibling_zip() {
 }
 
 #[test]
-fn section1078_ask_scanning_waits_for_candidate_and_later_C_retires_it() {
+fn section1078_ask_scanning_waits_for_candidate_and_later_c_retires_it() {
     for format in [ArchiveFormat::SevenZ, ArchiveFormat::Lzh] {
         for later_open in [false, true] {
             let mut app = setup_app_for_test();
@@ -1191,7 +1224,7 @@ fn section1078_convert_waits_for_existing_password_modal_then_starts_conversion(
 }
 
 #[test]
-fn section1078_hidden_scan_new_DFS_candidate_finishes_before_promotion() {
+fn section1078_hidden_scan_new_dfs_candidate_finishes_before_promotion() {
     let mut app = setup_app_for_test();
     let current = app.tmp.path().join("current");
     std::fs::create_dir(&current).unwrap();

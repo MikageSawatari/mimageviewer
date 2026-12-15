@@ -440,6 +440,8 @@ fn animated_auto_trim_retains_the_known_untrimmed_value_without_analysis() {
     app.fs_cache.insert(
         0,
         FsCacheEntry::Animated {
+            stream: None,
+            source_dims: None,
             frames: vec![(tex.clone(), 1.0), (tex, 1.0)],
             frame_pixels: vec![pixels.clone(), pixels],
             current_frame: 0,

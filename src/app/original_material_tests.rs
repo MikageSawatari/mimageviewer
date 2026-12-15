@@ -329,10 +329,12 @@ fn erase_prefetch_source_acceptance_is_purpose_independent_and_idempotent() {
         let final_pixels = Arc::clone(&app.final_composite_cache[&final_key].pixels);
         let final_texture = app.final_composite_cache[&final_key].texture.id();
         let result = if purpose.promotion_started_at_for(0).is_some() {
-            FsLoadResult::Animated(vec![(
-                egui::ColorImage::filled([4, 6], egui::Color32::BLUE),
-                0.1,
-            )])
+            FsLoadResult::from_animation_frames(
+                vec![(egui::ColorImage::filled([4, 6], egui::Color32::BLUE), 0.1)],
+                CanonicalAnimatedFormat::Gif,
+                [4, 6],
+                None,
+            )
         } else {
             let mut result = original_result();
             if let FsLoadResult::Static { ci, .. } = &mut result {
@@ -341,8 +343,12 @@ fn erase_prefetch_source_acceptance_is_purpose_independent_and_idempotent() {
             result
         };
         let generation = app.items_generation;
+        let mut upload = FsUploadResult::new(0, result, 99, purpose);
+        if matches!(upload.result, FsLoadResult::AnimatedStream { .. }) {
+            upload = upload.with_animation_ticket_for_test();
+        }
         app.fs_upload_backlog
-            .push_for_generation(generation, FsUploadResult::new(0, result, 99, purpose));
+            .push_for_generation(generation, upload);
         app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
         assert!(
             app.commit_pending_matches_current_erase_key(0),

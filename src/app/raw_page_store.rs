@@ -1230,7 +1230,8 @@ pub(crate) mod tests {
                     FsLoadPurpose::Display,
                 ),
             );
-            app.defer_page_turn_full_resolution_work();
+            let target_idx = app.fullscreen_idx.unwrap_or(0);
+            app.defer_page_turn_full_resolution_work(target_idx);
             assert!(app.fs_pending.is_empty());
             assert_eq!(
                 app.raw_pages.classify(0),

@@ -20312,28 +20312,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             // ワンクリック導線を出す (Ctrl+G と同等。タグ自体は Ctrl+F の検索対象外)。
             let mut open_tag_bridge: Option<String> = None;
             if !self.search_tag_bridge.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_space(44.0);
-                    ui.label(
-                        egui::RichText::new("タグ候補:")
-                            .size(11.0)
-                            .color(ui.visuals().weak_text_color()),
-                    )
-                    .on_hover_text(
-                        "mIV タグは Ctrl+F の絞り込み対象には混ぜません。\n\
-                         ここからタグビューを開いて tags.db のタグ付き項目を表示できます。",
-                    );
-                    for suggestion in self.search_tag_bridge.clone() {
-                        let label = format!("#{} ({}件)", suggestion.tag, suggestion.count);
-                        if ui
-                            .small_button(label)
-                            .on_hover_text("タグビューで表示")
-                            .clicked()
-                        {
-                            open_tag_bridge = Some(suggestion.tag);
-                        }
-                    }
-                });
+                open_tag_bridge = crate::global_search_ui::draw_tag_bridge_suggestions(
+                    ui,
+                    &self.search_tag_bridge,
+                    44.0,
+                    "mIV タグは Ctrl+F の絞り込み対象には混ぜません。\n\
+                     ここからタグビューを開いて tags.db のタグ付き項目を表示できます。",
+                );
             }
             ui.add_space(2.0);
             if let Some(tag) = open_tag_bridge {

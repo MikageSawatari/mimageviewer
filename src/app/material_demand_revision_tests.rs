@@ -410,6 +410,8 @@ fn section1839_animated_display_allows_neighbor_prefetch() {
     app.fs_cache.insert(
         1,
         FsCacheEntry::Animated {
+            stream: None,
+            source_dims: None,
             frames: Vec::new(),
             current_frame: 0,
             frame_pixels: Vec::new(),

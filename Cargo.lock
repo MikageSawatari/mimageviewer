@@ -4136,6 +4136,7 @@ dependencies = [
  "gilrs",
  "half",
  "image",
+ "image-webp",
  "libavif-sys",
  "libc",
  "libraw-sys",

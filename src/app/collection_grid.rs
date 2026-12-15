@@ -1429,10 +1429,6 @@ impl App {
     ) -> Option<CollectionGridSourceOpenOwner> {
         Some(CollectionGridSourceOpenOwner {
             physical: self.collection_grid_physical_load_owner(index, path)?,
-            navigation_prepared: None,
-            navigation_origin: None,
-            navigation_request: None,
-            navigation_watch: None,
         })
     }
 
@@ -1789,65 +1785,7 @@ impl App {
         owner: &CollectionGridSourceOpenOwner,
         path: &std::path::Path,
     ) -> bool {
-        if owner.physical.intent != CollectionGridPhysicalLoadIntent::Playback {
-            return self.collection_grid_physical_load_owner_is_current(&owner.physical, path);
-        }
-        if !self.collection_grid_stamp_is_current(owner.physical.stamp) {
-            return false;
-        }
-        let Some(session) = self.top_level_grid_view.collection_session() else {
-            return false;
-        };
-        if matches!(session.load, CollectionGridLoadState::Deleted { .. }) {
-            return false;
-        }
-        if let Some(prepared) = owner.navigation_prepared.as_ref() {
-            // The grid and navigation use independent revision watches. Navigation may already
-            // own exact revision N while the mounted grid still reports N-1, then the grid watch
-            // may catch up to N while an archive conversion is pending. Only a revision newer
-            // than the transferred exact prepared snapshot makes that navigation owner stale.
-            if session.wanted_revision > prepared.collection_revision {
-                return false;
-            }
-        } else if session.accepted_revision != owner.physical.accepted_revision
-            || session.wanted_revision != owner.physical.wanted_revision
-        {
-            return false;
-        }
-        if !self.collection_navigation_source_owner_is_current(owner) {
-            return false;
-        }
-        if let Some(origin) = &owner.navigation_origin {
-            if !matches!(
-                &session.position,
-                CollectionGridPosition::PhysicalSource {
-                    entry_id,
-                    source_key,
-                    ..
-                } if *entry_id == origin.entry_id && *source_key == origin.source_key
-            ) && !(matches!(session.position, CollectionGridPosition::Root)
-                && session.installed_items_generation == Some(self.items_generation))
-            {
-                return false;
-            }
-        } else if !matches!(session.position, CollectionGridPosition::Root)
-            || session.installed_items_generation != Some(self.items_generation)
-        {
-            return false;
-        }
-        owner
-            .navigation_prepared
-            .as_ref()
-            .or_else(|| session.prepared())
-            .is_some_and(|prepared| {
-                (owner.navigation_prepared.is_some()
-                    || prepared.collection_revision == owner.physical.accepted_revision)
-                    && prepared.entries.iter().any(|entry| {
-                        entry.entry_id == owner.physical.anchor.entry_id
-                            && entry.source_key == owner.physical.anchor.source_key
-                            && crate::folder_tree::path_eq(&entry.source_path, path)
-                    })
-            })
+        self.collection_grid_physical_load_owner_is_current(&owner.physical, path)
     }
 
     pub(crate) fn commit_collection_grid_source_open_owned(
@@ -1855,14 +1793,7 @@ impl App {
         owner: &CollectionGridSourceOpenOwner,
         path: std::path::PathBuf,
     ) -> bool {
-        if owner.physical.intent != CollectionGridPhysicalLoadIntent::Playback {
-            return self.commit_collection_grid_physical_load(&owner.physical, &path);
-        }
-        if !self.collection_grid_source_open_owner_landed_is_current(owner, &path) {
-            return false;
-        }
-        self.install_collection_grid_source_open_owned(owner, path);
-        true
+        self.commit_collection_grid_physical_load(&owner.physical, &path)
     }
 
     /// Infallible presentation install; validation and history belong to the caller's adopter.
@@ -1871,90 +1802,7 @@ impl App {
         owner: &CollectionGridSourceOpenOwner,
         path: std::path::PathBuf,
     ) {
-        if owner.physical.intent != CollectionGridPhysicalLoadIntent::Playback {
-            self.install_collection_grid_physical_load(&owner.physical, &path);
-            return;
-        }
-        if let Some(prepared) = owner.navigation_prepared.clone() {
-            let previous_edit_snapshot = self
-                .top_level_grid_view
-                .collection_session()
-                .and_then(CollectionGridSession::installed_presentation)
-                .filter(|presentation| {
-                    Arc::ptr_eq(&presentation.prepared, &prepared)
-                        && presentation.page_edit_revision == self.page_edit_revision
-                        && presentation
-                            .page_edit_snapshot
-                            .as_ref()
-                            .and_then(|snapshot| snapshot.stamp)
-                            .is_some_and(|stamp| {
-                                crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(stamp)
-                            })
-                })
-                .and_then(|presentation| presentation.page_edit_snapshot.clone());
-            let presentation = owner
-                .navigation_request
-                .as_ref()
-                .and_then(|request| request.root_thumbnail_sources.as_ref())
-                .map(|source_owner| {
-                    let mut presentation = CollectionGridInstalledPresentation::new(
-                        Arc::clone(&prepared),
-                        source_owner.presentation.clone(),
-                        source_owner.reuse_key.clone(),
-                        Arc::clone(&source_owner.page_identity_index),
-                    );
-                    presentation.page_edit_snapshot = source_owner
-                        .retained_edit_snapshot
-                        .clone()
-                        .filter(|_| {
-                            source_owner.page_edit_revision == self.page_edit_revision
-                                && source_owner.page_edit_stamp_is_current()
-                        })
-                        .or_else(|| previous_edit_snapshot.clone());
-                    presentation.page_edit_revision = self.page_edit_revision;
-                    Arc::new(presentation)
-                })
-                .unwrap_or_else(|| {
-                    let page_identity_index = self
-                        .top_level_grid_view
-                        .collection_session()
-                        .and_then(CollectionGridSession::installed_presentation)
-                        .filter(|presentation| Arc::ptr_eq(&presentation.prepared, &prepared))
-                        .map(|presentation| Arc::clone(&presentation.page_identity_index))
-                        .unwrap_or_else(|| {
-                            Arc::new(super::file_type_resume::PreparedPageIdentityIndex::empty(
-                                self.settings.file_type_visibility.clone(),
-                            ))
-                        });
-                    let mut presentation = CollectionGridInstalledPresentation::new(
-                        prepared,
-                        CollectionGridPresentationSources::Oversized(
-                            CollectionGridThumbnailSourceIdentity::default(),
-                        ),
-                        self.collection_grid_prepare_reuse_key(
-                            owner.physical.stamp.collection_id,
-                            owner.physical.accepted_revision,
-                        ),
-                        page_identity_index,
-                    );
-                    presentation.page_edit_snapshot = previous_edit_snapshot;
-                    presentation.page_edit_revision = self.page_edit_revision;
-                    Arc::new(presentation)
-                });
-            if let Some(session) = self.top_level_grid_view.collection_session_mut() {
-                session.accepted_revision = presentation.prepared.collection_revision;
-                session.wanted_revision = session
-                    .wanted_revision
-                    .max(presentation.prepared.collection_revision);
-                session.load = if presentation.prepared.entries.is_empty() {
-                    CollectionGridLoadState::Empty(presentation)
-                } else {
-                    CollectionGridLoadState::Ready(presentation)
-                };
-                session.installed_items_generation = None;
-            }
-        }
-        self.commit_collection_grid_source_open(owner.physical.anchor.clone(), path);
+        self.install_collection_grid_physical_load(&owner.physical, &path);
     }
 
     pub(crate) fn collection_grid_source_open_owner_landed_is_current(
@@ -1962,26 +1810,7 @@ impl App {
         owner: &CollectionGridSourceOpenOwner,
         path: &std::path::Path,
     ) -> bool {
-        if owner.physical.intent != CollectionGridPhysicalLoadIntent::Playback {
-            return self.collection_grid_source_open_owner_is_current(owner, path);
-        }
-        if !self.collection_grid_stamp_is_current(owner.physical.stamp)
-            || !self.collection_navigation_source_owner_landed_is_current(owner)
-            || !self
-                .effective_folder()
-                .as_deref()
-                .is_some_and(|current| crate::folder_tree::path_eq(current, path))
-        {
-            return false;
-        }
-        let Some(session) = self.top_level_grid_view.collection_session() else {
-            return false;
-        };
-        session.identity.collection_id == owner.physical.stamp.collection_id
-            && owner
-                .navigation_prepared
-                .as_ref()
-                .is_some_and(|prepared| session.wanted_revision <= prepared.collection_revision)
+        self.collection_grid_source_open_owner_is_current(owner, path)
     }
 
     pub(crate) fn commit_collection_grid_source_open(
@@ -13097,7 +12926,17 @@ mod tests {
                 let owner = if descendant {
                     // Cover the archive continuation carrying the Collection return owner too.
                     let owner = app.collection_grid_source_open_owner(index, &book).unwrap();
-                    app.collection_archive_open_owner(&book, owner, None)
+                    super::super::OpenRequestOwner::MainGridArchive(
+                        super::super::MainGridArchiveTransitionIntent {
+                            source_path: book.clone(),
+                            reading_history_return_from: None,
+                            suppress_rating_filter: false,
+                            suppress_facet_filter: false,
+                            smart_folder_owner: super::super::SmartGridArchiveOwner::None,
+                            rating_grid_owner: None,
+                            collection_grid_owner: Some(owner),
+                        },
+                    )
                 } else {
                     super::super::OpenRequestOwner::CollectionGridPhysical(
                         app.collection_grid_physical_load_owner(index, &book)

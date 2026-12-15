@@ -1464,7 +1464,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
-### 2026-12-15: §1.1071 egui 0.38 移植の viewport 境界（実装記録・未検証）
+### 2026-12-15: §1.1071 egui 0.38 移植の viewport 境界（段 1 は実装・検証済み、段 2 は未着手）
 
 - 正本は [egui 0.38 更新計画](egui-0.38-update-plan.md) §3・§4・§6。
   vendor の eframe / egui-winit の viewport lifecycle・入力・出力経路へ上流追加を合わせる。
@@ -1478,9 +1478,36 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - IME の同じ widget への focus 再要求は3入口とも中断なしに統一し、別 widget / 明示中断の
   viewport 隔離、Enabled / Disabled 配送を維持する。候補位置の失効は各 State が所有する。
 - 症状パッチを加えず既存挙動と所有を保つ移植、というのが更新計画の判断根拠。
-  この記録はレビュー合意・受入れを示さない。cargo・製品起動・実機確認は未実施で、
-  構造判断のレビューと複数 viewport / IME / placement の検証は未確認。
+- 合意 (段 1、2026-12-16 追記): 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と
+  独立レビュー (GPT-6.1 Sol / xhigh、更新計画の設計レビュー 1 回目) の双方が合意した。
+  - 対象は Moved の分類と dispatch_timers_before_paint。
+  - レビュー担当の言葉: 「前二者は既存の配送契約を保つ移植であり、症状パッチには当たらないという主張に合意します。」
+  - 設計レビュー 2 回目でもこの合意は維持された。
+- 実装レビュー (別の会話の Sol xhigh):
+  - 1 回目は REVISE。指摘は keyboard_input の互換テスト 1 件で、viewport 境界ではない。同じレビューで NativeOptions 全 8 か所・Moved の repaint・IME の 3 入口と viewport 隔離が確かめられている。
+  - 2〜4 回目は ACCEPT。
+- 統括の実行結果 (4f78c7d45):
+  - 本体 lib 全件: 通常版はすべて成功。test-script 版は、このブランチと関係のない負荷由来の 1 件を除いて成功 (詳細は更新計画 §8)。
+  - eframe の実 Window witness: 69 件成功。
+- 製品の起動と、複数 viewport / IME / placement の実機確認は、まだ行っていない (利用者に依頼する予定)。
 
+### 2026-12-15: §1.1082 アニメーションの読み込み中の仕事の置き場所の移動に合わせ、止める境界と処理中の判定を広げる (設計の合意、実装前)
+
+- 設計: [anim-webp-progressive-plan.md](anim-webp-progressive-plan.md) 第 6 版 + B′ の利用者の判断 (§4.7)。実装前の記録 (コードは未変更、ブランチ `feat/anim-webp-1082`)。
+- 触れる範囲 (この 3 つと追記の場所だけ):
+  1. `ContextAsyncOwner::FullscreenDecode::terminate_on_park` (`src/app/viewer_context_registry.rs` 3382 付近)。本番の呼び出しは、active の detached context を手放す `pause_viewer_context_for_handoff` (`src/app.rs` 71804 付近) → `pause_mounted_background_work_keep_current_frame` だけ。今の fs_pending の drain と取消に、同じ context の fs_cache で未完のストリームを持つエントリを 1 コマ目の静止画に戻すこと (ticket の Drop で取消が立つ) と、`fs_upload_backlog` にあるストリームの頭を捨てることを足す。退避の窓の表示は、取消の前に作る既存の snapshot が持つ (再生の途中ならそのコマが残る)。変えるのは context のキャッシュの側だけで、snapshot と snapshot 専用の park の経路 (`src/app.rs` 76966 付近) は変えない。
+  2. `FullscreenDecode` の `is_pending` (同 3207 付近、今は「fs_pending が空でない」)。未完のストリームを持つエントリと backlog の頭も処理中に数える (Mounted・AtRest とも)。読み手は park の後の debug_assert (同 4445 付近) と列挙 (`pending_context_async_owners`)。`needs_mounted_service` は FullscreenDecode なら先に false を返し、test-script の安定判定 (`src/app/test_script_support/stability.rs` 116 付近) は FullscreenDecode を除外しているので、どちらも挙動は変わらない。
+  3. `defer_page_turn_full_resolution_work` (`src/app.rs` 98315 付近、ページめくりの開始)。detached 固有ではないが同じ所有境界。
+  4. 追記 (1 枚ずつのテクスチャ化) は背景の service (`FullscreenDecode.service(..Background)` → `poll_prefetch(TopLevel)`) の upload の後で行う。fullscreen viewport の poll (`PollPrefetchOrigin::FullscreenViewport`) では追記せず、寿命の判定 (表示中でない未完を 1 コマ目に戻す) だけを通す。
+- 触れないもの: viewport の生成・破棄・mount・registry・host・rect・F11・placement。App に detached 用の bool / Option を足さない (ストリームは `FsCacheEntry::Animated` の中にあり、context ごとの bundle の fs_cache に属する)。時間窓・retry・guard・追加 repaint を足さない (描き直しは今の読み込み中と同じ poll の方式)。Remote の `retire_local_document_open_intents_for_remote` は FullscreenDecode を含まないので変えない。
+- 判断理由: これらの境界は「デコード中の仕事 = fs_pending」として止めている。この変更で、デコード中の仕事の一部が fs_pending から fs_cache のエントリと backlog の頭へ移る。止める対象と処理中の数え方をその新しい置き場所へ広げるだけで、新しい状態は足さない。ストリームの寿命はエントリの寿命と一致し、fs_cache・backlog・fs_pending は context 単位で交換され (`src/app/viewer_context_registry.rs` 5010 付近)、ticket の取消も要求単位なので、兄弟の context には作用しない (憲法 §2-3・§2-5・§2-7)。
+- 統括の合意の条件 (実装とテストに入れる):
+  - (1) ページめくりの開始で戻す・捨てる対象は「めくった先の表示対象ではないエントリ・頭」に限る。先読み済みのめくった先のストリームを 1 コマ目に戻して読み直させない。めくった先のストリームが続くことをテストで確かめる。
+  - (2) is_pending を広げたことによる test-script の安定判定への影響を確かめる (独立レビューで、安定判定は FullscreenDecode を除外していると確認済み。該当するシナリオがあれば流す)。
+  - (3) 寿命の判定が、fullscreen viewport の poll と背景の service のどちらから呼ばれても、同じフレームで 2 回呼ばれても結果が同じ (冪等) ことをテストで固定する。
+- 合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode (§1.1082 の担当と統括 Opus 5.5) と独立レビュー (GPT-6.1 Sol / xhigh、read-only、設計レビューの会話 `01a27057-e865-7340-98ae-4bf651f5f233` の 7 回目、master 7095681ae の作業ツリーで照合) の双方が合意した。レビュー担当の言葉: 「§4.7は、進行中の仕事の所有先が変わることに伴う取消・処理中判定の拡張であり、症状パッチではありません。」 P1・P2 は無く、P3 の 2 点 (退避の窓の表示は既存の snapshot が持つこと、安定判定は FullscreenDecode を除外していること) は上の記録に入れた。統括の言葉: 「「これは症状パッチではなく構造的修正である」に AGREE します。」 (条件は上の 3 つ)。実装のレビューで、触れた範囲がこの記録と一致するかを確かめ、結果を追記する。
+- 実装後の確認 (2026-12-15): 段 1 (`a5d21ef3f`)・段 2 (`980f6c041`)・レビュー対応 (`5070f5406`) で、触れた範囲は上の記録と一致した (停止の境界 3 か所・処理中の判定・追記の場所。detached の述語と viewport の経路は足していない)。独立実装レビュー (GPT-6.1 Sol / xhigh、実装とは別の会話 `01a2789d-6137-7343-95d6-2a04abeefc45`) の 1 回目 (`980f6c041`) は ACCEPT_WITH_CHANGES (P3 1 件、試験の不足) で `§4.7: AGREE`、2 回目 (`5070f5406`) は ACCEPT で `§4.7: AGREE`。2 回目の言葉: 「追加された取消によって移動先・見開きの相方・連結読みの現在unitの昇格を誤取消する経路は見つかりませんでした。」統括の条件 (1)〜(3) は試験で固定した (`anim_stream_1082_page_turn_preserves_*`・`anim_stream_1082_stability_observation_excludes_stream_and_head_async_owners`・両 poll からの冪等の試験)。レビュー対応で、表示から外れた昇格の取消を両 poll の寿命の判定 (`reconcile_animation_stream_lifetimes`) へ移した (ページ一覧を開いた間に昇格が止まらなかったため。detached 固有の経路ではない)。
+- 案 S (2026-12-15 夜、利用者の決定で WebP・APNG の開始の規則を置き換え、`909938077`・`17ed20907`) は、開始の合図と待つ間の表示だけを変え、停止の境界・処理中の判定・追記の場所には触れていない。同じ独立実装レビューの会話の 3 回目 (`909938077`、REVISE: 表示と開始の順番の P2 2 件・P3 1 件) と 4 回目 (`17ed20907`、ACCEPT) で、どちらも `§4.7: AGREE`。
 
 ### 2026-12-15: §1.1078 段1 修正8・backend close の lifetime 分類（テスト・文書、未実行）
 

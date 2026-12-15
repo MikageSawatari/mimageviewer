@@ -58,6 +58,8 @@ pub(crate) enum SpreadPresentationPersistence {
 mod ai_colorize_draw_tests;
 #[cfg(all(test, windows))]
 mod ai_colorize_frozen_tests;
+#[cfg(test)]
+mod anim_stream_1082_tests;
 pub(crate) mod canonical_demand;
 mod compare_original;
 mod spread_step;
@@ -33051,10 +33053,17 @@ impl App {
             frames,
             current_frame,
             playback: AnimationPlayback::Playing { next_frame_at },
+            stream,
             ..
         }) = self.fs_cache.get_mut(&fs_idx)
         {
+            if stream.as_ref().is_some_and(|stream| !stream.playable) {
+                return;
+            }
             if now >= *next_frame_at && !frames.is_empty() {
+                if *current_frame + 1 == frames.len() && stream.is_some() {
+                    return;
+                }
                 *current_frame = (*current_frame + 1) % frames.len();
                 let delay = frames[*current_frame].1.max(0.02);
                 *next_frame_at = now + delay;
@@ -48210,7 +48219,7 @@ impl App {
         };
         if !matches!(materialization, FsOpenMaterialization::Eager) {
             let defer_full_resolution_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
-            self.defer_page_turn_full_resolution_work();
+            self.defer_page_turn_full_resolution_work(idx);
             finish_fs_navigation_perf_span(
                 fs_navigation_perf,
                 FsNavigationPerfSpan::LandOpenOtherDeferPageTurnFullResolutionWork,
@@ -52910,6 +52919,42 @@ impl App {
         Some((image_units, pos))
     }
 
+    /// Animation expansion belongs to the current presentation unit, including
+    /// its spread companion. Split continuous rows still name one source only.
+    /// The explicit anchor also resolves the destination before a turn is landed.
+    pub(crate) fn animation_display_set_at(&mut self, idx: usize) -> HashSet<usize> {
+        if self.page_overview.session().is_some() {
+            return HashSet::new();
+        }
+        if self.continuous_reading_active_for_idx(idx) {
+            // The continuous builder uses one source per unit whenever splitting
+            // is active (including unsplit portrait rows). Resolve just this unit;
+            // rebuilding every row would also re-enter rotation lookup on the UI.
+            if self.split_direction_now().is_some() || !self.spread_mode.is_spread() {
+                return HashSet::from([idx]);
+            }
+            return self
+                .spread_display_composition_for_anchor(idx)
+                .pages_in_reading_order()
+                .iter()
+                .map(|page| page.idx)
+                .collect();
+        }
+        let partner = if self.fullscreen_idx == Some(idx) {
+            self.displayed_spread_partner(idx)
+        } else {
+            self.current_permitted_paged_composition(idx)
+                .and_then(|composition| {
+                    composition
+                        .pages_in_reading_order()
+                        .iter()
+                        .find(|page| page.idx != idx)
+                        .map(|page| page.idx)
+                })
+        };
+        std::iter::once(idx).chain(partner).collect()
+    }
+
     fn vertical_reading_base_size(
         &mut self,
         idx: usize,
@@ -54076,7 +54121,7 @@ impl App {
         // display-critical. Canonical prepare/keep sources remain ordinary prefetch.
         // Animation expansion retains its released current-unit lifetime, shared
         // with promotion admission and result adoption. Raw display demand is wider.
-        let animation_displayed = units[current_pos].source_indices().collect::<HashSet<_>>();
+        let animation_displayed = self.animation_display_set();
         let displayed_partner = animation_displayed
             .iter()
             .copied()
@@ -54085,18 +54130,7 @@ impl App {
             current_idx,
             displayed_partner,
         );
-        let stale_promotions = self
-            .fs_pending
-            .iter()
-            .filter_map(|(&idx, pending)| {
-                (!animation_displayed.contains(&idx)
-                    && pending.purpose.promotion_started_at_for(idx).is_some())
-                .then_some(idx)
-            })
-            .collect::<Vec<_>>();
-        for idx in stale_promotions {
-            self.cancel_fs_page_load(idx);
-        }
+        self.cancel_animation_promotions_outside(&animation_displayed);
         self.fs_upload_backlog.retain(|entry| {
             entry.purpose.promotion_started_at_for(entry.idx).is_none()
                 || animation_displayed.contains(&entry.idx)
@@ -60978,11 +61012,7 @@ fn fs_fit_popup_axis(
         } else {
             // A genuinely narrow viewport wraps the same controls below the
             // toggle; their actual child height remains in the scroll layout.
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(16.0);
-                controls(ui)
-            })
-            .inner
+            crate::ui_helpers::indented_wrapped(ui, 16.0, controls).inner
         }
     })
     .inner
@@ -61010,10 +61040,7 @@ fn fs_fit_popup_max_scale(ui: &mut egui::Ui, max_tenths: &mut u32) {
             );
             controls(&mut child);
         } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(16.0);
-                controls(ui);
-            });
+            crate::ui_helpers::indented_wrapped(ui, 16.0, controls);
         }
     });
 }
@@ -62008,7 +62035,7 @@ impl App {
 
     /// 現ページの全フレーム展開中に、初回 decode / 先読み後の昇格を問わず出すステータス。
     fn draw_animation_expansion_progress(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         full_rect: egui::Rect,
         ctx: &egui::Context,
@@ -62017,10 +62044,13 @@ impl App {
         if drawing_surface != crate::app::ActionSurface::Viewer {
             return;
         }
-        let Some(started_at) = self.current_animation_expansion_started_at() else {
+        let now = std::time::Instant::now();
+        let Some(progress) =
+            self.current_animation_expansion_progress(now, ctx.input(|input| input.time))
+        else {
             return;
         };
-        let now = std::time::Instant::now();
+        let started_at = progress.started_at;
         // 150ms は競合を時間窓で吸収するものではなく、短い処理を提示するかだけを決める
         // UI のちらつき防止ゲート。展開の生存・完了・stale 判定は typed in-flight 状態に従う。
         if !crate::app::animation_expansion_progress_visible(Some(started_at), now) {
@@ -62028,11 +62058,17 @@ impl App {
             return;
         }
 
-        let text = "アニメーションを読み込み中…";
+        let text = match (progress.frames, progress.total_frames) {
+            (Some(frames), Some(total)) => {
+                format!("アニメーションを読み込み中… {frames} / {total}")
+            }
+            (Some(frames), None) => format!("アニメーションを読み込み中… {frames}"),
+            (None, _) => "アニメーションを読み込み中…".to_owned(),
+        };
         let font = egui::FontId::proportional(17.0);
-        let galley =
-            ui.painter()
-                .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::WHITE);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE);
         let padding = egui::vec2(14.0, 9.0);
         let indicator_h = 3.0;
         let box_size = egui::vec2(
@@ -62065,10 +62101,21 @@ impl App {
             indicator_h * 0.5,
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 45),
         );
-        let segment_w = (track.width() * 0.28).max(20.0).min(track.width());
+        let fraction = progress
+            .frames
+            .zip(progress.total_frames)
+            .filter(|(_, total)| *total > 0)
+            .map(|(frames, total)| (frames as f32 / total as f32).clamp(0.0, 1.0));
+        let segment_w = fraction
+            .map(|fraction| track.width() * fraction)
+            .unwrap_or_else(|| (track.width() * 0.28).max(20.0).min(track.width()));
         let travel = (track.width() - segment_w).max(0.0);
         let elapsed = now.duration_since(started_at);
-        let phase = (elapsed.as_secs_f32() * 0.8) % 1.0;
+        let phase = if fraction.is_some() {
+            0.0
+        } else {
+            (elapsed.as_secs_f32() * 0.8) % 1.0
+        };
         let segment = egui::Rect::from_min_size(
             egui::pos2(track.min.x + travel * phase, track.min.y),
             egui::vec2(segment_w, indicator_h),
@@ -67987,6 +68034,73 @@ mod music_full_width_hud_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fit_popup_1095_narrow_axis_rows_max_bounds_and_unit_popup() {
+        use egui_kittest::kittest::Queryable;
+
+        for width in [120.0, 220.0] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(width, 400.0))
+                .build_ui_state(
+                    |ui,
+                     state: &mut (
+                        crate::settings::SpecifiedScaleAxisSetting,
+                        u32,
+                        egui::Rect,
+                        Option<egui::Rect>,
+                        egui::Rect,
+                    )| {
+                        state.2 = ui.available_rect_before_wrap();
+                        state.3 = super::fs_fit_popup_axis(ui, "幅", &mut state.0);
+                        super::fs_fit_popup_max_scale(ui, &mut state.1);
+                        state.4 = ui.label("after").rect;
+                    },
+                    (
+                        crate::settings::SpecifiedScaleAxisSetting {
+                            enabled: true,
+                            ..Default::default()
+                        },
+                        crate::settings::FULLSCREEN_SPECIFIED_SCALE_MAX_DEFAULT_TENTHS,
+                        egui::Rect::NOTHING,
+                        None,
+                        egui::Rect::NOTHING,
+                    ),
+                );
+            harness.run();
+            let parent = harness.state().2;
+            let number = harness.get_by_label("幅").rect();
+            let unit = harness.get_by_label("幅 / 単位").rect();
+            let max = harness
+                .get_by_label("自動フィットの最大倍率（共通）")
+                .rect();
+            for rect in [number, unit, max] {
+                assert!(rect.left() >= parent.left() + 16.0 - 0.5, "{rect:?}");
+                assert!(rect.right() <= parent.right() + 0.5, "{rect:?}");
+            }
+            assert!((number.left() - parent.left() - 16.0).abs() <= 0.5);
+            assert!((max.left() - number.left()).abs() <= 0.5);
+            if width == 120.0 {
+                crate::ui_helpers::wrapped_layout_tests::assert_wrapped_rows(
+                    &[number, unit],
+                    parent,
+                    16.0,
+                );
+                assert!(unit.top() > number.bottom());
+            }
+            // The maximum-scale control is a single widget, so it cannot
+            // form multiple rows; check its inset and following allocation.
+            assert!(max.top() > unit.bottom());
+            assert!(harness.state().4.top() > max.bottom());
+            harness.get_by_label("幅 / 単位").click();
+            harness.run();
+            assert!(
+                harness.state().3.is_some(),
+                "axis .inner forwards the open popup rect"
+            );
+        }
+    }
+
     include!("ui_fullscreen/spread_step_tests.rs");
     include!("ui_fullscreen/cvd_indicator_tests.rs");
     include!("ui_fullscreen/compare_original_tests.rs");
@@ -102753,6 +102867,8 @@ mod tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Animated {
+                stream: None,
+                source_dims: None,
                 frames: Vec::new(),
                 current_frame: 0,
                 frame_pixels: Vec::new(),

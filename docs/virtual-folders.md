@@ -691,9 +691,9 @@ comic-book 別名 (`.cbz`/`.cbr`/`.cb7`) は実体フォーマットと同一扱
 | 外側 | 入れ子 | 挙動 |
 | --- | --- | --- |
 | 非ソリッド RAR/CBR | なし | **直接閲覧**。`GridItem::ZipImage { zip_path: 元 RAR, entry_name }` を使い、永続 ZIP キャッシュは作らない |
-| ソリッド RAR/CBR、または入れ子あり RAR/CBR | 任意 | 従来どおり ZIP 変換キャッシュを作成して閲覧 |
+| ソリッド RAR/CBR、または入れ子あり RAR/CBR | 任意 | 設定に従い ZIP 変換キャッシュを作成して閲覧。既定は確認なしの `Convert` |
 | ZIP/CBZ | ZIP/CBZ のみ | 従来どおり**無変換**でネスト ZIP ツリー表示 (`entry_name` 不変、一般ケース最速) |
-| ZIP/CBZ | RAR/CBR/7z/CB7/LZH/LHA を含む | 列挙 (`enumerate_image_entries_detailed`) が `has_foreign_archives` フラグを立て、`finalize_zip_enumerate` → `offer_zip_foreign_archive_conversion` が **`ArchiveFormat::Zip` で変換ダイアログを提案**。キャンセルしても非 ZIP の中身が見えないだけでツリー閲覧は継続できる |
+| ZIP/CBZ | RAR/CBR/7z/CB7/LZH/LHA を含む | 列挙 (`enumerate_image_entries_detailed`) が `has_foreign_archives` フラグを立て、`finalize_zip_enumerate` → `offer_zip_foreign_archive_conversion` が **`ArchiveFormat::Zip` で設定に従い変換を提案・開始**（既定 `Convert` では確認を省略）。キャンセルしても非 ZIP の中身が見えないだけでツリー閲覧は継続できる |
 | RAR/7z/LZH | 任意のアーカイブ | 変換時に**再帰展開** (従来は skip で中身が消えていた) |
 
 変換器 (`archive_converter`) の再帰展開は `ConvertCtx` + `expand_{zip,rar,7z,lzh}` で行い、
@@ -917,7 +917,10 @@ importは選択originへ復元する前に対象ページ区分のsource/cache�
   見えない走査は門の外のまま。可視化は同じ要求の所有を照合し、先に受理した未解決の activation などが終わってから service で行う。
   受理済みの別 context の継続は、所有者照合と modal / 変換枠の判断を close・取消より先に行う。
   変換も新しい modal も不要なら採用し、必要な枠を取れなければ旧表示を保って拒否で終える。再開 queue は作らない。
-  背景読み取りと兄弟の再生は継続する。段1では既定 `Ask` と既存設定を変えない。
+  背景読み取りと兄弟の再生は継続する。段1では既定を保ち、段2で新規の既定を `Convert`（旧 bool true）へ変更。
+  v6.3.0 の境界をまたぐ保存済みの `Ask` は一度だけ移し、`Ignore`・`Convert` と移行後の選び直しは保つ。
+  `UpgradeOrigin` が BootSource で新規と版記録のない保存済み設定を区別し、後者には前例2つの移行も適用する。
+  後者の既読版は書庫の告知の版定数から求めた直前の区切りとし、書庫の変更以降の累積告知を閉じるまで保つ。移行判定の0.0.0は維持し、新規は今の版で初期化する。復旧失敗・非互換の起動は対象外。
   slideshow・連続 scroll・EOF が新しい送りを始める場合も、副作用前の門で断り、別経路へ fallback しない。
   timer・連続 scroll・進捗 ring も、拒否後に即時 / 0ms の再描画を反復しない。保持した期限は modal の解除通知で再評価する。
   独立 Collection の応答待ちでは、所有する採用権限を残して全画面復帰・slideshow・累積送りの予約を退役させる。
