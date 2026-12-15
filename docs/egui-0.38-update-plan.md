@@ -1,15 +1,15 @@
 # egui 一式 0.37 → 0.38 更新の計画 (§1.1071)
 
-- 版: 第1版 — 2026-12-15 (設計担当 ClaudeCode Opus 5.5。独立レビュー前)
+- 版: 第2版 — 2026-12-15 (設計担当 ClaudeCode Opus 5.5)。第1版への独立レビュー (Sol xhigh、REVISE、P2 4 件・P3 1 件) を反映。反映の一覧は §12。
 - ブランチ: `chore/egui-038-1071` (worktree `G:\home\mimageviewer-egui038`、基点 master `0736fb97f`)
 - 正本の項目: [next-release-backlog.md](next-release-backlog.md) の §1.1071。前回の更新記録は [egui-0.37-update-plan.md](egui-0.37-update-plan.md)。
 - 出どころの表記: 本書の事実は (a) コードの参照 (上流 crate の展開物と vendor の比較)、(b) 上流 CHANGELOG の記述、(c) 未確認 の 3 つに限る。実行時の挙動の観測は無い (エージェントは製品を起動しない)。
 
 ## 0. 結論
 
-- **wgpu と winit の版は変わらない** (egui-wgpu 0.38 の依存は `wgpu = "30.0"`、egui-winit / egui-wgpu は `winit = "0.30.13"`。0.37 と同じ)。統括への wgpu の相談は不要。変わる依存は `accesskit_winit` 0.34.0 → 0.34.2 (semver 内) だけ。MSRV は 1.95 のまま。
+- **wgpu と winit の版は変わらない** (egui-wgpu 0.38 の依存は `wgpu = "30.0"`、egui-winit / egui-wgpu は `winit = "0.30.13"`。0.37 と同じ)。統括への wgpu の相談は不要。MSRV は 1.95 のまま。ただし epaint 0.38 の依存で**文字の解析・shaping・描画の crate が上がる** (`harfrust` 0.12.0 → 0.15.0、`skrifa` 0.44.0 → 0.49.0、`vello_cpu` 0.2.0 → 0.4.0。`Cargo.lock` と上流 `epaint/Cargo.toml` の比較)。ほかに `accesskit_winit` 0.34.0 → 0.34.2。§2.4。
 - vendor の 5 crate (egui・eframe・egui-wgpu・egui-winit・epaint) の mIV 差分は、試しの 3-way merge (`git merge-file`、基点 = 0.37.0 原本、相手 = 0.38.0 原本) で **衝突 29 hunk** (egui 4 / eframe 10 / egui-wgpu 12 / egui-winit 2 / epaint 1)。残り 42 ファイルは自動で合わさる (意味の確認は要る)。0.37 の更新 (非表示処理の大改修) より小さい。
-- 本体側の最大の作業は **`ColorImage` の内部の非公開化** (#8714)。`ColorImage { size, pixels, source_size }` の構築が本体に約 100 か所、`.size` / `.pixels` の読み書きが数百か所 (grep の概数、コンパイラで確定する)。機械的に `ColorImage::new` / `.size()` / `.pixels()` / `.pixels_mut()` / `.with_source_size()` へ移す。
+- 本体の最大の作業は **`ColorImage` の内部の非公開化** (#8714)。構造体の直書きの構築は約 10 か所 (grep の `ColorImage {` 103 件の大半は戻り値の型の宣言)、`.size` / `.pixels` の読み書きは多数 (コンパイラで確定する)。`ColorImage::new` / `.resolution()` / `.pixels()` / `.pixels_mut()` / `.with_source_size()` へ移す (`.size()` は 0.38 で既に非推奨)。寸法だけを模擬する空の画素の fixture は機械的に移せないので §2.1 で方針を決める。
 - 上流の挙動の変更のうち、**複数ウィンドウ・IME・入力の所有に触れる 4 件**は §3 で 1 件ずつ採否を決める。方針は「この更新では mIV の今の挙動を変えない。上流の改善を入れるのは、mIV の今の挙動と矛盾しないことをコードで確かめたものだけ」。
 - §1.1074 の P2 (× を押した後、同じ pass の中でカーソルが境界をまたぐと押下先が変わる) は **egui 側の欠陥で、0.38 でも直っていない** (`interaction.rs` の差分は doc コメント 1 行だけ)。本ブランチの **段 2** として、段 1 (版の更新) と別のコミットで直す (§5)。段 2 だけを外せる形にする。
 - §1.1031 (数値欄の確定) は今回入れない (統括の指示)。
@@ -37,8 +37,11 @@
 
 | 上流の変更 | mIV への影響 | 方針 |
 | --- | --- | --- |
-| `ColorImage` の内部を非公開 (#8714) | 本体の構築約 100 か所・読み書き多数。vendor の mIV 新規ファイル (`egui-wgpu/src/display_color.rs`・`renderer.rs`・`winit.rs`・`capture.rs`、eframe `wgpu_integration.rs`) も `.pixels` を使う | 機械的に置き換える。0.38 には所有権を取り出す API (`into_pixels` 相当) が無い。本体で `raster.pixels` 等を move している箇所は mIV 独自の型が大半 (grep では `ColorImage` の move は未確認)。`ColorImage` から Vec を取り出す必要が出たら、複製で済ませず epaint に `into_pixels(self)` を足す mIV 差分 1 件で受ける (大きな画像の複製を毎フレームに足さないため。§1 の取り込み時に PATCHES.md へ記録) |
-| `UiBuilder::sizing_pass` がメソッドに (kittest の差分から) | vendor・本体で `builder.sizing_pass = true` を使っていればコンパイルエラー | `.sizing_pass()` へ |
+| `ColorImage` の内部を非公開 (#8714) | 本体の直書きの構築約 10 か所・読み書き多数。移行先は `.resolution()` (`.size()` は 0.38 で非推奨、警告 0 を保つため使わない)。vendor の mIV 新規ファイル (`egui-wgpu/src/display_color.rs`・`renderer.rs`・`winit.rs`・`capture.rs`、eframe `wgpu_integration.rs`) も `.pixels` を使う | 機械的に置き換える。0.38 には所有権を取り出す API (`into_pixels` 相当) が無い。本体で `raster.pixels` 等を move している箇所は mIV 独自の型が大半 (grep では `ColorImage` の move は未確認)。`ColorImage` から Vec を取り出す必要が出たら、複製で済ませず epaint に `into_pixels(self)` を足す mIV 差分 1 件で受ける (大きな画像の複製を毎フレームに足さないため。§1 の取り込み時に PATCHES.md へ記録) |
+| 寸法だけを模擬する `ColorImage` (非ゼロの寸法 + 空の画素) | `src/gpu_lanczos.rs` の `metadata_only_texture` (最大 4000×4096)、`src/ui_fullscreen/display_basis_tests.rs::image_metadata`、`src/ui_fullscreen/page_turn/material_budget_tests.rs::metadata_texture`。0.38 の `ColorImage::new` は寸法と画素数の一致を assert する | 実際の画素を確保しない・検査の寸法を縮めない。**epaint に test 専用の feature `miv-test-metadata-image` を足し、`ColorImage::metadata_only(resolution)` (画素は空、`source_size` は寸法) を出す mIV 差分 1 件**。本体は `[dev-dependencies]` からだけこの feature を有効にする (既存の `eframe/miv-test-script-window-witness` と同じ形。通常のビルドには入らない)。この値を renderer へ渡さないことを doc に書く |
+| `UiBuilder::sizing_pass` が `bool` → `Option<bool>` (上流 `ui_builder.rs`) | vendor・本体で `builder.sizing_pass = true` を使っていればコンパイルエラー | `.sizing_pass()` (メソッド) か `Some(true)` |
+| `TextureMeta::size` → `resolution` | 本体・vendor の texture の寸法の読み | 置き換え |
+| `epaint::Primitive::Clear` の追加 (`Shape::Clear`、EmbeddedView 用) | 本体の網羅 match (例 `src/gpu_lanczos.rs` の primitive の match) がコンパイルエラー | mIV は `Shape::Clear` を作らない。match の腕は、その match の目的に合わせて上流の意味 (矩形を透明で消す) で扱う。黙って無視する腕にしない (到達しないなら `unreachable!` ではなくテストで固定できる扱いを選び、理由を書く) |
 | `CollapsingHeader` が atoms を取る (#8780) | `RichText` / `&str` は `IntoAtoms` で通る見込み (未確認) | コンパイラに従う |
 | `Style::compact_menu_style` の削除 (#8909) | 本体の使用は grep で 0 件 | 無し |
 | `Visuals::striped` の非推奨化 | 本体の使用は grep で 0 件 | 無し。ただし非推奨の警告が増えたら `scripts/check_rust_warnings.py` の基準で 0 件に保つ |
@@ -63,6 +66,13 @@
 | immediate viewport の `about_to_wait` で event loop context を有効に (#8832) | mIV の `run.rs` は既に `about_to_wait` 全体を `with_event_loop_context` で包んでいる (衝突 hunk の mIV 側)。同じ修正を mIV が先に持っている | mIV 側を残す |
 | immediate viewport の `ViewportCommand::Screenshot` (#8743) | mIV の capture 差分と同じ関数 | 両方を合わせる |
 | kittest の `Harness::run` が単一 pass のフレームまで待つ (#8926) | `request_discard` を毎フレーム出す UI のテストが `max_steps` で失敗し得る | 失敗したらテストの UI が毎フレーム discard していないかを調べる。テストの期待を弱めない |
+
+### 2.4 文字の crate の更新 (harfrust・skrifa・vello_cpu)
+
+- epaint 0.38 は shaping (`harfrust`)・フォントの解析 (`skrifa`)・字形の描画 (`vello_cpu`) の版を上げ、`font_face.rs` の shaper の保持構造も変えた (上流 `font_face.rs`)。
+- 影響: 文字の見た目の差分を §2.2 の列挙済みの修正だけに帰属させられない。スナップショットの変化は「§2.2 のどれか、または文字の crate の更新」と書き、どちらにも説明できない変化 (欠け・重なり・幅の大きな変化) は不具合として調べる。
+- §1.443 の差分は `skrifa::bitmap::BitmapData::Mask` を使う。skrifa 0.49 で型が残っているかはコンパイルで確かめる。`font_color_tests.rs` (Windows の実フォント 7 face の色分類・mesh 頂点色) を必ず流す。
+- ライセンス: どれも MIT OR Apache-2.0 で、配布物の同梱の扱いは変わらない見込み (未確認、`Cargo.lock` の更新後に `cargo metadata` で確かめる)。
 
 ### 2.3 不具合修正で mIV が恩恵を受けるもの (採る、確認は通常の回帰で)
 
@@ -89,6 +99,8 @@
 - 上流 (egui `memory/mod.rs`): 既にフォーカスを持つ widget へ `request_focus` しても IME を中断しない。mIV の段2a-2 の差分 (IME 中断要求の生成・集約、`vendor/egui/PATCHES.md`) は同じ `interrupt_ime` の経路。自動では合わさったが、mIV の `crate::ime_focus` の helper が「毎フレーム `request_focus` を呼ぶことで中断を起こす」ことに頼っていないかを確かめる (取り込み時。頼っていれば、その helper は中断を明示の要求で出すよう直す。黙って上流を戻さない)。
 - 上流 (egui-winit `lib.rs`): `set_ime_cursor_area` を「位置が変わったとき」と「IME が位置を失ったかもしれないとき (focus を得た・`Ime::Enabled`・`set_ime_allowed` を切り替えた)」だけ送る。以前は入力イベントのあるフレームでも毎回送っていた。mIV の衝突 hunk は 2 つ: (1) focus の処理を mIV が `on_focused` へ切り出している、(2) mIV は `Ime::Enabled` / `Disabled` を egui の `ImeEvent` として配る (共有の正規化の終端に要る)。
 - mIV の vendor には `request_focus` の仲間が 2 つある (`memory/mod.rs`): §1.748 の `request_focus_with_filter` と `request_focus_next_frame`。どちらも無条件に `interrupt_ime()` を呼ぶ。上流の規則 (既に持つ widget への再要求は中断しない) を `request_focus` だけに入れると、同じ「再要求」に 2 つの規則ができる。**判断: 3 つとも上流と同じ規則にする** (再要求が対象の widget のフォーカスを変えないときは中断しない。filter の差し替えは中断の理由にしない)。本体の `crate::ime_focus` の helper は `request_focus` を初回の 1 回だけ呼ぶ形 (`Option<&mut bool>` を消費、`src/ime_focus.rs` の `add_singleline*`) なので、毎フレームの再要求で中断を起こすことには頼っていない (コード読み)。ほかの本体の `request_focus` の呼び出し元は取り込み時に列挙して、中断を前提にしたものがないかを確かめる。
+- 上流は TextEdit 側にも「新しい押下では明示的に中断、続けてドラッグしている間は中断しない」を足した (上流 `widgets/text_edit/builder.rs` の 891 行付近、統合テスト `tests/ime.rs`)。mIV の §1.691 (primary 以外の押下で選択を保つ) と同じファイル。両方を残す。
+- 既存の mIV の回帰 `vendor/egui/src/context/ime_interrupt_tests.rs` は、同じ id への再要求 (`Request::Focus` / `NextFrameFocus`) でも中断することを期待している。**期待を分ける**: (a) フォーカスの無い widget への要求・明示の `interrupt_ime` は今までどおり中断し、子 viewport と親 viewport が互いに影響しない (隔離の保証は変えない)、(b) 既にフォーカスを持つ widget への再要求は中断しない。テストを弱めず、(b) の場合を足して (a) の隔離の検査を残す。
 - 判断: (1) 上流の「focus を得たら `ime_cursor_rect_px = None`」を `on_focused` に入れる。(2) mIV の `ImeEvent::Enabled/Disabled` の配送を残し、`Ime::Enabled` で `ime_cursor_rect_px = None` も行う (両方)。送り直しの条件の縮小は採る (Windows の IME も「失ったかもしれないとき」に送り直すので、候補窓の位置は保たれる見込み。**未確認**で、利用者の実機確認の重点にする)。mIV の detached / 複数 viewport では viewport ごとに `egui_winit::State` があり、`ime_cursor_rect_px` も窓ごと (取り込み時に確かめる)。
 
 ### 3.4 その他の所有の境界
@@ -165,14 +177,16 @@
 
 ### 5.2 修正 (構造)
 
-- `context.rs` で、各 `PointerButton { pressed: true }` のヒットテスト結果 (`WidgetHits`: click と drag) を押下の順に 1 回だけ作り、それを `pointer_button_targets` の証跡と `interaction::interact` の両方に渡す。`interact` は `PointerEvent::Pressed` の n 番目に、n 番目の押下の `WidgetHits` を使う。押下の位置の情報が無い経路 (合成の押下など) は今の `hits` を使う (その経路を列挙して PATCHES.md に書く)。
-- 押下先の持ち越し規則 (`potential_click_id.is_none()` のときだけ設定、離しで解除、`WindowFocused(false)` で解除) は変えない。証跡側の `capture` の規則と同じであることをテストで固定する。
+- **押下先の決定を 1 か所にする。** 今は証跡 (`context.rs` の `pointer_button_targets`、生の `Event` を順に読む) と集約 (`interaction.rs::interact`、`PointerEvent` を順に読む) が別々に持ち越しの状態を決めていて、規則も違う: 証跡は `WindowFocused(false)` で押下先を外すが、集約は外さない (focus の事件は `PointerEvent` に入らない)。このため「A を押したまま → focus を失う → B を押す」で、押下ごとの hits を共有しても証跡は B、集約は A になり得る (レビュー指摘、コード上の反例。実行は未確認)。
+- 修正: `context.rs` の 1 つの関数が、その pass の生の `Event` を順に読み、持ち越しの押下先 (前の pass からの `potential_click_id` / `potential_drag_id`) から始めて、押下ごとに押下の位置でヒットテストし (click と drag)、終端 (離し・位置なしの離し・`WindowFocused(false)`) で押下先を外す。その結果を順序付きの列として作り、証跡 (`pointer_button_targets`) と `interact` の両方がそれを読む。`interact` は自分では押下先を決めない (`PointerEvent::Pressed` の n 番目に列の n 番目を使う)。
+- **終端の規則は証跡の規則を正とする** (離しと `WindowFocused(false)` の両方で外す)。集約から見ると、focus を失った時点で押下先と drag の候補を外すことになる (今は外さず、focus を失った後の別の押下を無視し、その離しで前の widget が click になり得る)。これは今の集約の不整合を直す変更で、利用者の通常の操作 (押したまま Alt+Tab、戻って別の所をクリック) で結果が変わる。押して動かさない・focus を失わない通常の操作は変わらない。進行中の drag (`dragged`) の終わり方は変えない (離し・Escape・位置なしの離しの既存の規則)。
+- 位置の無い押下は、今の生成元に無い (`PointerEvent::Pressed` は位置が必須、`input_state/mod.rs`)。位置の無い押下のための fallback は作らない。
 - 新しい状態・時間窓・再試行は足さない。`InteractionState` に field を足さない (押下ごとの hits は pass の中だけの値)。
 - 影響: すべての widget のクリックとドラッグの開始の押下先。同じ pass で押して動かす場合だけ結果が変わる (今は最後の位置、修正後は押した位置)。押して動かさない・pass をまたいで動かす通常の操作は変わらない。
 
 ### 5.3 回帰
 
-- `vendor/egui` に: 押下と境界をまたぐ移動が同じ pass、離しが次の pass で、押した側が click になる (両方向)。drag の開始も押した側。証跡と集約の押下先が一致する。
+- `vendor/egui` に: 押下と境界をまたぐ移動が同じ pass、離しが次の pass で、押した側が click になる (両方向)。drag の開始も押した側。どの形でも証跡と集約の押下先が一致する。次の形を各 1 件以上: focus の喪失 (押したまま focus を失い、別の位置で押す)、複数ボタン (左を押したまま右を押す)、位置なしの離し、touch の押下と long touch (長押しのメニュー)、discard (同じ pass の 2 回目に押下先を二重に決めない)、親と子の viewport (片方の押下先がもう片方に影響しない)。
 - 本体: `src/ui_history_field.rs` の tests と `breadcrumb_button_tests` の境界のテスト (§1.1074 §7) に「押下と移動が同じ束、離しが次の pass」の形を足し、`Pick` / `Delete` が押した側になることを確かめる。§1.1074 の部品側の回避は無いので、部品のコードは変えない。
 
 ### 5.4 段 2 を入れない場合
@@ -199,18 +213,32 @@
 
 ## 8. 検証
 
-- vendor: `cargo test --manifest-path vendor/<crate>/Cargo.toml --lib` (epaint は `--features default_fonts,color_fonts`、0.37 と同じ)。
+- vendor: `scripts/test-full.ps1` の vendor の行列と同じ形で流す (既定の feature では重点の回帰が走らないため): `vendor/egui --lib` と **`vendor/egui --tests`** (上流の `tests/ime.rs`・`tests/sizing_pass.rs` を含む)、`vendor/epaint --features default_fonts,color_fonts --lib`、`vendor/egui-winit --lib`、`vendor/egui-wgpu --features winit --lib` (surface・表示の色変換の `winit.rs` のテスト)、`vendor/eframe --no-default-features --features default_fonts,wgpu --lib`、同 `default_fonts,glow --lib`。
+- `test-script` の版: `cargo check -p mimageviewer --features test-script` と、eframe の witness の回帰 (`miv-test-script-window-witness`・`miv-test-script-wait-witness`)。
 - 本体: `cargo check -p mimageviewer --bin mimageviewer-core`、`scripts/check_rust_warnings.py` (警告 0 の維持)、`cargo test -p mimageviewer --test integration ui_snapshot::`、`.\scripts\test-lib-full.ps1`。
 - workspace の他 crate (musicvideo-editor / musicvideo-ui / egui-ime / vst3-host-tester) の check とテスト (vst3-host-tester は glow)。
-- スナップショットが変わったら、変わった画像ごとに理由 (§2.2 のどの変更か) を記録する。理由が §2.2 に無い変化は不具合として調べる。
+- スナップショットが変わったら、変わった画像ごとに理由 (§2.2 のどの変更か、または §2.4 の文字の crate) を記録する。どちらでも説明できない変化は不具合として調べる。
+- 順序: 段 1 のコミットで上の全部 (lib 全件を含む) を緑にする。段 2 を足したら、段 2 の関連 (vendor/egui の lib と tests、`src/ui_history_field.rs`・breadcrumb の tests) を流してから、lib 全件と `ui_snapshot` をもう一度流す (段 2 はすべての widget の押下先に効くため)。段 2 を外す場合は段 1 の結果がそのまま有効。
 
 ## 9. 利用者に実機で見てほしい点 (案、最終報告で確定)
 
 - 日本語の IME: 検索欄・名前変更・タグ入力で変換中の文字と候補窓の位置。別の窓 (F12 の別ウィンドウ) へ移って戻った後、別の入力欄へクリックで移った後。
 - 文字の見た目: 日本語の文字の上下位置・欠け (全角記号)、入力欄の文字の縦位置。
 - スクロール: 一覧のホイール・touchpad・タッチのスクロール、スクロールバーの hover の表示。
-- 複数ウィンドウ: F12 の別ウィンドウの開閉、窓を動かした直後に閉じて開き直したときの位置、窓をまたぐ D&D。
+- 複数ウィンドウ: F12 の別ウィンドウの開閉、窓を動かした直後に閉じて開き直したときの位置、窓をまたぐ D&D、DPI の違うモニタの間の移動、窓の大きさの変更と最小化からの復帰。
+- 動画・音声: 一覧から動画を全画面で開いて戻る、動画→音声モードの往復 (native presenter と egui の surface の行き来)。
+- 表示の色変換 (§1.931) を入れた状態と切った状態で、画面の取り込み (スクリーンショット・コピー) が今までどおりか。
 - 段 2 を入れた場合: 履歴の × と行の境界で押してずらして離す操作、ボタンを押したまま少し動かして離す操作。
+
+## 12. 第2版の反映 (独立レビュー 1 回目、Sol xhigh、REVISE)
+
+| 指摘 | 確認 | 反映 |
+| --- | --- | --- |
+| P2: 証跡と集約の押下先の持ち越し規則が違う (focus の喪失) | `context.rs` の証跡は `WindowFocused(false)` で外し、`interaction.rs::interact` は `PointerEvent` だけを読むので外さない。指摘どおり | §5.2 を「押下先の決定を 1 か所にし、終端の規則は証跡を正とする」に改め、集約の挙動の変化を明記。位置なしの押下の fallback を外した。§5.3 に形を足した |
+| P2: 寸法だけの `ColorImage` fixture は機械的に移せない | 3 ファイル、最大 4000×4096、0.38 の `new` は一致を assert。指摘どおり | §2.1 に test 専用 feature の `ColorImage::metadata_only` を足す方針 |
+| P2: 文字の crate (harfrust・skrifa・vello_cpu) も上がる | `Cargo.lock` と上流 `epaint/Cargo.toml` で確認 | §0・§2.4 |
+| P2: §8 のコマンドでは重点の回帰が走らない。上流 TextEdit の IME 中断と既存の IME 隔離テストの期待 | `test-full.ps1` の vendor の行列、`egui-wgpu` の既定 feature に `winit` が無いこと、`ime_interrupt_tests.rs` の再要求の期待を確認 | §8 を行列に、§3.3 に TextEdit と期待の分け方、§9 に確認の観点 |
+| P3: `.size()` は非推奨、`sizing_pass` は `Option<bool>`、`TextureMeta::resolution`、`Primitive::Clear`、構築の件数 | 上流の該当箇所で確認 | §0・§2.1 |
 
 ## 10. まれな失敗
 
