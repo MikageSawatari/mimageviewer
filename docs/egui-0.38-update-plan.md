@@ -1,6 +1,6 @@
 # egui 一式 0.37 → 0.38 更新の計画 (§1.1071)
 
-- 版: 第2版 — 2026-12-15 (設計担当 ClaudeCode Opus 5.5)。第1版への独立レビュー (Sol xhigh、REVISE、P2 4 件・P3 1 件) を反映。反映の一覧は §12。
+- 版: 第3版 — 2026-12-15 (設計担当 ClaudeCode Opus 5.5)。第1版・第2版への独立レビュー (Sol xhigh、どちらも REVISE) を反映。反映の一覧は §12。
 - ブランチ: `chore/egui-038-1071` (worktree `G:\home\mimageviewer-egui038`、基点 master `0736fb97f`)
 - 正本の項目: [next-release-backlog.md](next-release-backlog.md) の §1.1071。前回の更新記録は [egui-0.37-update-plan.md](egui-0.37-update-plan.md)。
 - 出どころの表記: 本書の事実は (a) コードの参照 (上流 crate の展開物と vendor の比較)、(b) 上流 CHANGELOG の記述、(c) 未確認 の 3 つに限る。実行時の挙動の観測は無い (エージェントは製品を起動しない)。
@@ -38,7 +38,7 @@
 | 上流の変更 | mIV への影響 | 方針 |
 | --- | --- | --- |
 | `ColorImage` の内部を非公開 (#8714) | 本体の直書きの構築約 10 か所・読み書き多数。移行先は `.resolution()` (`.size()` は 0.38 で非推奨、警告 0 を保つため使わない)。vendor の mIV 新規ファイル (`egui-wgpu/src/display_color.rs`・`renderer.rs`・`winit.rs`・`capture.rs`、eframe `wgpu_integration.rs`) も `.pixels` を使う | 機械的に置き換える。0.38 には所有権を取り出す API (`into_pixels` 相当) が無い。本体で `raster.pixels` 等を move している箇所は mIV 独自の型が大半 (grep では `ColorImage` の move は未確認)。`ColorImage` から Vec を取り出す必要が出たら、複製で済ませず epaint に `into_pixels(self)` を足す mIV 差分 1 件で受ける (大きな画像の複製を毎フレームに足さないため。§1 の取り込み時に PATCHES.md へ記録) |
-| 寸法だけを模擬する `ColorImage` (非ゼロの寸法 + 空の画素) | `src/gpu_lanczos.rs` の `metadata_only_texture` (最大 4000×4096)、`src/ui_fullscreen/display_basis_tests.rs::image_metadata`、`src/ui_fullscreen/page_turn/material_budget_tests.rs::metadata_texture`。0.38 の `ColorImage::new` は寸法と画素数の一致を assert する | 実際の画素を確保しない・検査の寸法を縮めない。**epaint に test 専用の feature `miv-test-metadata-image` を足し、`ColorImage::metadata_only(resolution)` (画素は空、`source_size` は寸法) を出す mIV 差分 1 件**。本体は `[dev-dependencies]` からだけこの feature を有効にする (既存の `eframe/miv-test-script-window-witness` と同じ形。通常のビルドには入らない)。この値を renderer へ渡さないことを doc に書く |
+| 寸法だけを模擬する `ColorImage` (非ゼロの寸法 + 空の画素) | `src/gpu_lanczos.rs` の `metadata_only_texture` (最大 8000×8192)、`src/ui_fullscreen/display_basis_tests.rs::image_metadata`、`src/ui_fullscreen/page_turn/material_budget_tests.rs::metadata_texture`。0.38 の `ColorImage::new` は寸法と画素数の一致を assert する | 実際の画素を確保しない・検査の寸法を縮めない。**epaint に test 専用の feature `miv-test-metadata-image` を足し、`ColorImage::metadata_only(resolution)` (画素は空、`source_size` は寸法) を出す mIV 差分 1 件**。本体は `[dev-dependencies]` からだけこの feature を有効にする (既存の `eframe/miv-test-script-window-witness` と同じ形。通常のビルドには入らない)。この値を renderer へ渡さないことを doc に書く |
 | `UiBuilder::sizing_pass` が `bool` → `Option<bool>` (上流 `ui_builder.rs`) | vendor・本体で `builder.sizing_pass = true` を使っていればコンパイルエラー | `.sizing_pass()` (メソッド) か `Some(true)` |
 | `TextureMeta::size` → `resolution` | 本体・vendor の texture の寸法の読み | 置き換え |
 | `epaint::Primitive::Clear` の追加 (`Shape::Clear`、EmbeddedView 用) | 本体の網羅 match (例 `src/gpu_lanczos.rs` の primitive の match) がコンパイルエラー | mIV は `Shape::Clear` を作らない。match の腕は、その match の目的に合わせて上流の意味 (矩形を透明で消す) で扱う。黙って無視する腕にしない (到達しないなら `unreachable!` ではなくテストで固定できる扱いを選び、理由を書く) |
@@ -177,21 +177,28 @@
 
 ### 5.2 修正 (構造)
 
-- **押下先の決定を 1 か所にする。** 今は証跡 (`context.rs` の `pointer_button_targets`、生の `Event` を順に読む) と集約 (`interaction.rs::interact`、`PointerEvent` を順に読む) が別々に持ち越しの状態を決めていて、規則も違う: 証跡は `WindowFocused(false)` で押下先を外すが、集約は外さない (focus の事件は `PointerEvent` に入らない)。このため「A を押したまま → focus を失う → B を押す」で、押下ごとの hits を共有しても証跡は B、集約は A になり得る (レビュー指摘、コード上の反例。実行は未確認)。
-- 修正: `context.rs` の 1 つの関数が、その pass の生の `Event` を順に読み、持ち越しの押下先 (前の pass からの `potential_click_id` / `potential_drag_id`) から始めて、押下ごとに押下の位置でヒットテストし (click と drag)、終端 (離し・位置なしの離し・`WindowFocused(false)`) で押下先を外す。その結果を順序付きの列として作り、証跡 (`pointer_button_targets`) と `interact` の両方がそれを読む。`interact` は自分では押下先を決めない (`PointerEvent::Pressed` の n 番目に列の n 番目を使う)。
-- **終端の規則は証跡の規則を正とする** (離しと `WindowFocused(false)` の両方で外す)。集約から見ると、focus を失った時点で押下先と drag の候補を外すことになる (今は外さず、focus を失った後の別の押下を無視し、その離しで前の widget が click になり得る)。これは今の集約の不整合を直す変更で、利用者の通常の操作 (押したまま Alt+Tab、戻って別の所をクリック) で結果が変わる。押して動かさない・focus を失わない通常の操作は変わらない。進行中の drag (`dragged`) の終わり方は変えない (離し・Escape・位置なしの離しの既存の規則)。
-- 位置の無い押下は、今の生成元に無い (`PointerEvent::Pressed` は位置が必須、`input_state/mod.rs`)。位置の無い押下のための fallback は作らない。
+- **所有の規則は動かさず、押下の位置のヒットテストだけを正す。** 欠陥の原因は「押下先の候補を決めるヒットテストの位置」(pass の最後の位置) であって、持ち越し・終端の規則ではない。
+- `context.rs` で、その pass の各 `PointerButton { pressed: true }` について、押下の位置でのヒットテストの結果 (`WidgetHits` の click と drag。所有の状態を持たない、幾何だけの値) を押下の順に 1 回だけ作る。今の証跡 (`pointer_button_targets`) が押下ごとに行っているヒットテストと同じ値で、両者はこの 1 つの列を読む (ヒットテストの書き手を 1 つにする)。
+- `interaction::interact` は、`PointerEvent::Pressed` の n 番目で `hits` (最後の位置) の代わりに列の n 番目を使う。それ以外 (Escape での drag 候補の解除、long touch、`potential_click_id.is_none()` のときだけ候補を置く、離しでの解除、進行中の drag の継続と終端) は**今のまま `interact` が唯一の持ち主**。前処理の順序も変えない。
+- 証跡の持ち越しの規則 (`WindowFocused(false)` で外す) も今のまま。証跡と集約が focus の喪失で食い違い得るのは今からある別の不整合で、段 2 は変えない (§5.5)。
+- 押下の数と列の長さは同じ生の `Event` 列から作るので一致する。一致しないときは debug_assert で止め、release では最後の位置の `hits` を使わず候補を置かない (黙って別の位置に頼らない)。位置の無い押下は今の生成元に無い (`PointerEvent::Pressed` は位置が必須、`input_state/mod.rs`) ので、そのための経路は作らない。
 - 新しい状態・時間窓・再試行は足さない。`InteractionState` に field を足さない (押下ごとの hits は pass の中だけの値)。
-- 影響: すべての widget のクリックとドラッグの開始の押下先。同じ pass で押して動かす場合だけ結果が変わる (今は最後の位置、修正後は押した位置)。押して動かさない・pass をまたいで動かす通常の操作は変わらない。
+- 影響: クリックとドラッグの開始の押下先。**同じ pass の中で押して動かした場合だけ**結果が変わる (今は pass の最後の位置、修正後は押した位置)。押して動かさない・pass をまたいで動かす通常の操作は変わらない。Escape・long touch・focus の喪失の扱いは変わらない。
 
 ### 5.3 回帰
 
-- `vendor/egui` に: 押下と境界をまたぐ移動が同じ pass、離しが次の pass で、押した側が click になる (両方向)。drag の開始も押した側。どの形でも証跡と集約の押下先が一致する。次の形を各 1 件以上: focus の喪失 (押したまま focus を失い、別の位置で押す)、複数ボタン (左を押したまま右を押す)、位置なしの離し、touch の押下と long touch (長押しのメニュー)、discard (同じ pass の 2 回目に押下先を二重に決めない)、親と子の viewport (片方の押下先がもう片方に影響しない)。
+- `vendor/egui` に: 押下と境界をまたぐ移動が同じ pass、離しが次の pass で、押した側が click になる (両方向)。drag の開始も押した側。証跡と集約の押下先が一致する。次の形を各 1 件以上: 複数ボタン (左を押したまま右を押す、2 つの押下が同じ pass)、Escape と新しい押下が同じ pass (drag 候補の解除の後に押した側が入る、前の候補を戻さない)、touch の押下と long touch (長押しのメニューは押した側)、discard (同じ pass の 2 回目に列を二重に作らない)、親と子の viewport (片方の列がもう片方に影響しない)。focus の喪失は今の挙動を固定する対照テストを 1 件 (段 2 で変えないことの確認)。
 - 本体: `src/ui_history_field.rs` の tests と `breadcrumb_button_tests` の境界のテスト (§1.1074 §7) に「押下と移動が同じ束、離しが次の pass」の形を足し、`Pick` / `Delete` が押した側になることを確かめる。§1.1074 の部品側の回避は無いので、部品のコードは変えない。
+- `test-script` の合成 pointer の所有・配送の回帰 (`src/test_script/pointer_input.rs`、`src/test_script/observation_integration_tests.rs`) を feature 付きで流す (§8)。
 
 ### 5.4 段 2 を入れない場合
 
 - 段 1 だけで master に入れられる (段 2 は別コミット)。段 2 の独立レビューで合意が取れなければ外し、§1.1074 の P2 は「egui 側の未修正の制限」として backlog に残す。
+
+### 5.5 段 2 の範囲の外に残すもの (起票の候補)
+
+- 証跡 (`pointer_button_targets`) は `WindowFocused(false)` で押下先を外すが、集約 (`interact`) は外さない。「A を押したまま focus を失う → B を押す」で両者が食い違い得る (第1版レビューの指摘、コード上の反例、実行は未確認)。集約側を直すには、進行中の drag の継続・取消と終端の位置の資格、Escape・long touch との順序まで含めて所有を 1 つに集める設計が要る (第2版レビューの指摘)。今からある不整合で段 2 が悪化させるものではないので、本ブランチでは直さず、別項目として統括へ起票を提案する。
+- 第2版でこの集約を段 2 に入れる案を検討したが、扱う組み合わせ (focus の喪失 × 進行中の drag × Escape × long touch × 新しい押下) が増えて v6.3 までに独立レビューを閉じられる見込みが低く、§1.1074 の P2 の原因 (ヒットテストの位置) を直すのに必要でもないため採らなかった (CLAUDE.md「状態の組み合わせを減らす」)。
 
 ## 6. detached-rework-plan §2 との関係
 
@@ -214,7 +221,7 @@
 ## 8. 検証
 
 - vendor: `scripts/test-full.ps1` の vendor の行列と同じ形で流す (既定の feature では重点の回帰が走らないため): `vendor/egui --lib` と **`vendor/egui --tests`** (上流の `tests/ime.rs`・`tests/sizing_pass.rs` を含む)、`vendor/epaint --features default_fonts,color_fonts --lib`、`vendor/egui-winit --lib`、`vendor/egui-wgpu --features winit --lib` (surface・表示の色変換の `winit.rs` のテスト)、`vendor/eframe --no-default-features --features default_fonts,wgpu --lib`、同 `default_fonts,glow --lib`。
-- `test-script` の版: `cargo check -p mimageviewer --features test-script` と、eframe の witness の回帰 (`miv-test-script-window-witness`・`miv-test-script-wait-witness`)。
+- `test-script` の版: 入力の所有の境界を変えるので、`.\scripts\test-lib-full.ps1 -Features test-script` (feature 付きの lib 全件、合成 pointer の `src/test_script/pointer_input.rs`・`observation_integration_tests.rs` を含む) と、eframe の実 Window witness `cargo test --manifest-path vendor/eframe/Cargo.toml --no-default-features --features wgpu,miv-test-script-window-witness --lib` ([development-build-and-test.md](development-build-and-test.md) の test-script の節)。段 1 の後に 1 回、段 2 の後にもう 1 回。
 - 本体: `cargo check -p mimageviewer --bin mimageviewer-core`、`scripts/check_rust_warnings.py` (警告 0 の維持)、`cargo test -p mimageviewer --test integration ui_snapshot::`、`.\scripts\test-lib-full.ps1`。
 - workspace の他 crate (musicvideo-editor / musicvideo-ui / egui-ime / vst3-host-tester) の check とテスト (vst3-host-tester は glow)。
 - スナップショットが変わったら、変わった画像ごとに理由 (§2.2 のどの変更か、または §2.4 の文字の crate) を記録する。どちらでも説明できない変化は不具合として調べる。
@@ -235,10 +242,19 @@
 | 指摘 | 確認 | 反映 |
 | --- | --- | --- |
 | P2: 証跡と集約の押下先の持ち越し規則が違う (focus の喪失) | `context.rs` の証跡は `WindowFocused(false)` で外し、`interaction.rs::interact` は `PointerEvent` だけを読むので外さない。指摘どおり | §5.2 を「押下先の決定を 1 か所にし、終端の規則は証跡を正とする」に改め、集約の挙動の変化を明記。位置なしの押下の fallback を外した。§5.3 に形を足した |
-| P2: 寸法だけの `ColorImage` fixture は機械的に移せない | 3 ファイル、最大 4000×4096、0.38 の `new` は一致を assert。指摘どおり | §2.1 に test 専用 feature の `ColorImage::metadata_only` を足す方針 |
+| P2: 寸法だけの `ColorImage` fixture は機械的に移せない | 3 ファイル、最大 8000×8192、0.38 の `new` は一致を assert。指摘どおり | §2.1 に test 専用 feature の `ColorImage::metadata_only` を足す方針 |
 | P2: 文字の crate (harfrust・skrifa・vello_cpu) も上がる | `Cargo.lock` と上流 `epaint/Cargo.toml` で確認 | §0・§2.4 |
 | P2: §8 のコマンドでは重点の回帰が走らない。上流 TextEdit の IME 中断と既存の IME 隔離テストの期待 | `test-full.ps1` の vendor の行列、`egui-wgpu` の既定 feature に `winit` が無いこと、`ime_interrupt_tests.rs` の再要求の期待を確認 | §8 を行列に、§3.3 に TextEdit と期待の分け方、§9 に確認の観点 |
 | P3: `.size()` は非推奨、`sizing_pass` は `Option<bool>`、`TextureMeta::resolution`、`Primitive::Clear`、構築の件数 | 上流の該当箇所で確認 | §0・§2.1 |
+
+第3版の反映 (独立レビュー 2 回目、REVISE):
+
+| 指摘 | 確認 | 反映 |
+| --- | --- | --- |
+| P2: focus の喪失で候補だけ外し進行中の drag を残すと所有が分かれる | `interact` は前の `dragged` を引き継ぎ、新しい drag は `dragged` が空のときだけ。指摘どおり | 段 2 で所有の規則を動かさない設計に絞った (§5.2)。focus の喪失の不整合は範囲外の起票候補 (§5.5) |
+| P2: 事前計算に Escape・long touch の所有の変更が入らない | `interact` の前処理の順序を確認 | 事前に作るのは幾何のヒットテストの列だけにし、所有の変更は `interact` に残した (§5.2)。Escape + 押下の回帰を足した (§5.3) |
+| P2: 本体の `test-script` の回帰が実行計画に無い | `src/test_script/pointer_input.rs` 等を確認 | §8 に feature 付きの lib 全件と実 Window witness |
+| P3: 影響範囲の記述の矛盾、fixture の最大寸法 | `gpu_lanczos.rs` の `[8000, 8192]` | §5.2 の影響の記述、§2.1・§12 の寸法 |
 
 ## 10. まれな失敗
 
