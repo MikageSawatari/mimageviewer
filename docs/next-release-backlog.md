@@ -194,12 +194,13 @@
 
 ### 1.1086 全画面の左下の AI 状態の枠が、ページのサムネイル列を表示しているとき列に重なる (v6.2 より前から、v6.3) — 2026-12-14
 
-- 状態: **実装済み (`claude/fix-ai-status-1086-e23646`)・独立レビュー前・実機未確認 (v6.3)**。2026-12-16、実装担当 Codex がコードと回帰テストを追加。指示により cargo は実行しておらず、ビルド・テストは設計担当の共有 runner 待ち。§1.1058 の段 B の独立レビューで見つかった (コード読み)。サムネイル列は既定では表示しない。
+- 状態: **独立レビュー r1 の指摘に対応 (constrain を戻す・待機表示の変更を戻す)・再レビュー前・実機未確認 (`claude/fix-ai-status-1086-e23646`、v6.3)**。2026-12-16、実装担当 Codex が Sol xhigh と agy の指摘に対する設計担当の方針を反映した。今回の修正では指示により cargo は実行しておらず、ビルド・テストは設計担当の共有 runner 待ち。§1.1058 の段 B の独立レビューで見つかった (コード読み)。サムネイル列は既定では表示しない。
 - 経緯: §1.1058 段 B の独立レビュー (Codex Sol xhigh、2026-12-14) の P2 で見つかった。段 B で左下の枠に GPU メモリ不足の 1 行を足すと覆う範囲が広がるため、段 B は左下の行をやめてトーストだけにした (統括の条件 3)。枠そのものの重なりは段 B より前からある。
 - 修正前のコードの事実: 位置は `fs_ai_status_bottom_offset` が決める。シーク表示中は固定の `SEEK_BAR_AVOID = -58.0`、それ以外は画面下 12 pt。読み込みラベル (`fs_loading_label_top`) があればその上辺から 6 pt 上へ逃げるが、サムネイル列の高さは見ない。シークバーは `FS_SEEK_BAR_HEIGHT = 38.0`、サムネイル列 (`still_seek_strip_visible`、既定 OFF) の高さは設定で 36〜144 pt、既定の「大」は 104 pt。列を表示すると、枠の下端 58 pt に対し列の上端は約 142 pt で、枠の下側が列に重なる (独立レビュー担当のコード読み。実機では未確認)。
 - 重なる表示: 「AI 着色中」「AI 処理中」「AI 先読み中」、先読みの点、RAW の先読み表示など、左下の AI 状態の枠に出るもの全部。
-- 実装: シーク描画へ渡した同じフレームの `StillSeekGeometry` と `full_rect` を AI 状態描画へ渡し、panel の上辺から 20 pt 上へ退避する。`content_rect` と描画領域の下端が違っても同じ座標空間へ換算する。非表示時の 12 pt と読み込みラベルの退避は維持。Area の自動位置制約で panel 側へ押し戻さない。3D 写真の待機表示の固定 48 pt も監査し、共通 geometry の高さと従来のページ情報用余白の大きいほうへ変更した。動画 HUD と viewer context のフィールド・swap は変更していない。
-- 回帰: `ai_status_box_retreats_above_the_loading_label_it_would_cover` を更新し、`ai_status_box_avoids_resolved_seek_geometry_and_loading_label`、`ai_status_box_rendered_area_stays_above_the_drawn_seek_strip`、`depth_wait_overlay_avoids_the_resolved_seek_strip_on_short_viewports` を追加。純関数の組合せと headless の実 Area / 描画 panel、狭い画面の待機表示を検査する。runner の重点 nextest filter は `test(ai_status_box_) | test(depth_wait_overlay_)`。既存描画の関連回帰は `test(ai_status_) | test(fs_ai_status_) | test(ai_colorize_) | test(mangajanai_) | test(depth_wait_overlay_) | test(depth_main_window_)`。いずれも実装担当による実行・mutation 確認は未実施。
+- 実装: シーク描画へ渡した同じフレームの `StillSeekGeometry` と `full_rect` を AI 状態描画へ渡し、panel の上辺から 20 pt 上へ退避する。`content_rect` と描画領域の下端が違っても同じ座標空間へ換算する。非表示時の 12 pt と読み込みラベルの退避は維持。r1 対応で `.constrain(false)` を削除し、空きが足りない極小画面では既定の画面内への位置制約を優先して列との重なりを許容する。本番の退避条件は `fs_ai_status_seek_avoidance` に切り出し、動画・シーク非表示・静止画の表示中を単体テストで検査する。動画 HUD と viewer context のフィールド・swap は変更していない。
+- 監査: 3D 写真の待機表示の固定 48 pt は監査で見つけたが、同じフレームの geometry を渡す配線が要るので別件にした。
+- 回帰: `ai_status_box_retreats_above_the_loading_label_it_would_cover`、`ai_status_box_avoids_resolved_seek_geometry_and_loading_label`、`ai_status_box_rendered_area_stays_above_the_drawn_seek_strip`、r1 で追加した `ai_status_seek_avoidance_is_limited_to_visible_still_overlays`。描画テストは通常の 700 pt で非重複と間隔を、極小の 90 pt で枠が画面内に収まることを検査し、どちらも文言を検査する。3D 待機表示の追加テストと既存テストの変更は修正前へ戻した。runner の重点 nextest filter は `test(ai_status_box_) | test(ai_status_seek_avoidance_)`。既存描画の関連回帰は `test(ai_status_) | test(fs_ai_status_) | test(ai_colorize_) | test(mangajanai_) | test(depth_wait_overlay_repaint_)`。今回の実装担当による実行・mutation 確認は未実施。
 - 規模 / 優先度: 小 / P3 (列は既定で非表示、表示は数秒で消える)。
 
 ### 1.1085 本の移動の lock が、完了時の採用の拒否や古い要求の解放で残る余地 (agy の第 3 の意見 F3・F4・#2・#6、v6.3) — 2026-12-13

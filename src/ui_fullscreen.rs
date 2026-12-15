@@ -32295,8 +32295,10 @@ impl App {
                         }
 
                         // ── フルスクリーン左下ステータス表示 ──
-                        let visible_seek_overlay = (!state.is_video && self.fs_seek_overlay_visible)
-                            .then_some((full_rect, still_seek_geometry));
+                        let visible_seek_overlay = fs_ai_status_seek_avoidance(
+                            state.is_video, self.fs_seek_overlay_visible,
+                            full_rect, still_seek_geometry,
+                        );
                         self.draw_fs_ai_status_if_needed(
                             ui, fs_idx, display_stage, visible_seek_overlay,
                         );
@@ -60642,12 +60644,23 @@ fn fullscreen_processing_status_visible(setting_visible: bool, active: bool) -> 
     setting_visible && active
 }
 
+/// Only the still seek overlay actually painted in this frame owns an avoidance band.
+fn fs_ai_status_seek_avoidance(
+    is_video: bool,
+    seek_overlay_visible: bool,
+    full_rect: egui::Rect,
+    geometry: StillSeekGeometry,
+) -> Option<(egui::Rect, StillSeekGeometry)> {
+    (!is_video && seek_overlay_visible).then_some((full_rect, geometry))
+}
+
 /// 左下ステータス枠を画面下端からどれだけ上げるか (`Align2::LEFT_BOTTOM` のオフセット)。
 ///
 /// 画像左下の読み込みラベルは同じ条件で出るので、そのままでは後から描くこの枠が覆う。
 /// ラベルの上辺が分かっているときは、その上へ退く。シーク表示は同じフレームの
 /// StillSeekGeometry が決めた panel の上辺を使い、Area の基準と同じ座標空間で計算する。
 /// 両方が出ているときは、より高く上げるほうを採る。
+/// これは希望位置であり、空きが足りない極小画面では Area の画面内への位置制約を優先する。
 fn fs_ai_status_bottom_offset(
     seek_overlay_top: Option<f32>,
     loading_label_top: Option<f32>,
@@ -61601,9 +61614,6 @@ impl App {
         );
         let status_area = egui::Area::new(egui::Id::unique("fs_ai_status_overlay"))
             .order(egui::Order::Foreground)
-            // Keep the resolved bottom even when the popup is taller than the space
-            // above the seek panel. Area's default clamp would push it back over it.
-            .constrain(false)
             .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, bottom_offset))
             .show(&ctx, |ui| {
                 ui.set_opacity(alpha);
@@ -61977,7 +61987,7 @@ impl App {
 
     /// A visual hint for the existing pending Depth owner, independent of its panel.
     pub(crate) fn draw_depth_wait_indicator(
-        &mut self,
+        &self,
         ui: &egui::Ui,
         full_rect: egui::Rect,
         ctx: &egui::Context,
@@ -62016,16 +62026,7 @@ impl App {
         // Reserve hover chrome as well as locked chrome; page info lives at the
         // bottom and must not compete with the waiting message on small screens.
         available.min.y = available.min.y.max(full_rect.top() + 160.0);
-        // This shared toast entry also serves frames outside the ordinary canvas paint.
-        // Resolve through the same owner rather than assuming a bar-only bottom band.
-        let seek_height = self.fullscreen_idx.map_or(0.0, |idx| {
-            self.still_seek_geometry_for_idx(full_rect, idx, false)
-                .total_height
-        });
-        available.max.y = available
-            .max
-            .y
-            .min(full_rect.bottom() - seek_height.max(48.0));
+        available.max.y = available.max.y.min(full_rect.bottom() - 48.0);
         if let Some(panel) = self.visible_depth_panel_rect(ctx)
             && panel.intersects(available)
         {
@@ -72983,6 +72984,34 @@ mod tests {
             3,
             opened_at + std::time::Duration::from_secs(1),
         ));
+    }
+
+    #[test]
+    fn ai_status_seek_avoidance_is_limited_to_visible_still_overlays() {
+        use crate::settings::{BottomBarLock, StillSeekBarWithStrip};
+
+        let full = egui::Rect::from_min_size(egui::pos2(23.0, 41.0), egui::vec2(640.0, 480.0));
+        let geometry = StillSeekGeometry::resolve(
+            full,
+            true,
+            true,
+            144.0,
+            StillSeekBarWithStrip::Hide,
+            BottomBarLock::BarAndStrip,
+            16,
+        );
+        for (is_video, visible, expected) in [
+            (true, false, None),
+            (true, true, None),
+            (false, false, None),
+            (false, true, Some((full, geometry))),
+        ] {
+            assert_eq!(
+                fs_ai_status_seek_avoidance(is_video, visible, full, geometry),
+                expected,
+                "is_video={is_video}, visible={visible}"
+            );
+        }
     }
 
     #[test]
@@ -95326,11 +95355,17 @@ mod tests {
                                     );
                                     assert!(app.fs_seek_overlay_visible);
                                     drawn_panel = Some(geometry.panel_rect(full));
+                                    let visible_seek_overlay = fs_ai_status_seek_avoidance(
+                                        false,
+                                        app.fs_seek_overlay_visible,
+                                        full,
+                                        geometry,
+                                    );
                                     app.draw_fs_ai_status_if_needed(
                                         ui,
                                         3,
                                         FsDisplayStage::Final,
-                                        Some((full, geometry)),
+                                        visible_seek_overlay,
                                     );
                                 })
                         });
@@ -95345,18 +95380,25 @@ mod tests {
                     for shape in &output.shapes {
                         ai_status_text_lines(&shape.shape, &mut lines);
                     }
-                    if viewport_height == 700.0 {
-                        assert!(lines.iter().any(|line| line == "消去補完済み"));
-                    }
+                    assert!(lines.iter().any(|line| line == "消去補完済み"));
                     let status = ctx
                         .memory(|memory| memory.area_rect(egui::Id::unique("fs_ai_status_overlay")))
                         .expect("the status Area was drawn");
                     assert!(status.is_positive());
-                    assert!(
-                        !status.intersects(panel),
-                        "status={status:?}, panel={panel:?}"
-                    );
-                    assert!(status.bottom() <= panel.top() - 19.0);
+                    if viewport_height == 700.0 {
+                        assert!(
+                            !status.intersects(panel),
+                            "status={status:?}, panel={panel:?}"
+                        );
+                        assert!(status.bottom() <= panel.top() - 19.0);
+                    } else {
+                        // On tiny screens, keep the information visible even when it
+                        // cannot fit above the strip. The default Area clamp owns this.
+                        assert!(
+                            screen.contains_rect(status),
+                            "screen={screen:?}, status={status:?}"
+                        );
+                    }
                 }
                 output.drop_without_applying_deltas();
             }
