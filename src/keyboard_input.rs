@@ -162,10 +162,10 @@ pub(crate) fn popup_owns_keyboard(ctx: &egui::Context) -> bool {
     egui::Popup::is_any_open(ctx) || ctx.any_popup_open()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct PassEscapeOwner {
     pass: u64,
-    popup_id: Option<egui::Id>,
+    popups: egui::ViewportIdMap<egui::Id>,
 }
 
 fn escape_owner_id(viewport: egui::ViewportId) -> egui::Id {
@@ -181,11 +181,20 @@ impl egui::Plugin for PopupEscapeInputPolicy {
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         // The input hook runs before Memory switches to the incoming viewport.
-        // Observe that viewport explicitly, before any widget can open/close a menu.
+        // Snapshot every reported viewport before any widget can open/close a
+        // menu. ROOT may handle a key for a child before that child starts its
+        // next pass; its previous pass's snapshot is already expired then.
         let viewport = input.viewport_id;
+        let popups = input
+            .viewports
+            .keys()
+            .copied()
+            .chain(std::iter::once(viewport))
+            .filter_map(|id| egui::Popup::current_open_id_for(ctx, id).map(|popup| (id, popup)))
+            .collect();
         let snapshot = PassEscapeOwner {
             pass: ctx.cumulative_pass_nr_for(viewport),
-            popup_id: egui::Popup::current_open_id_for(ctx, viewport),
+            popups,
         };
         ctx.data_mut(|data| data.insert_temp(escape_owner_id(viewport), snapshot));
     }
@@ -196,12 +205,16 @@ pub(crate) fn install_popup_escape_policy(ctx: &egui::Context) {
 }
 
 fn retained_escape_popup(ctx: &egui::Context) -> Option<egui::Id> {
+    retained_escape_popup_for(ctx, ctx.viewport_id())
+}
+
+fn retained_escape_popup_for(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<egui::Id> {
     let pass = ctx.cumulative_pass_nr();
     let id = escape_owner_id(ctx.viewport_id());
     ctx.data(|data| {
         data.get_temp::<PassEscapeOwner>(id)
             .filter(|snapshot| snapshot.pass == pass)
-            .and_then(|snapshot| snapshot.popup_id)
+            .and_then(|snapshot| snapshot.popups.get(&viewport).copied())
     })
 }
 
@@ -215,6 +228,16 @@ pub(crate) fn app_escape_allowed(ctx: &egui::Context) -> bool {
 
 pub(crate) fn popup_owned_escape_at_pass_start(ctx: &egui::Context, popup_id: egui::Id) -> bool {
     retained_escape_popup(ctx) == Some(popup_id)
+}
+
+/// Read the display viewport's popup from the receiving pass's pre-input
+/// snapshot. Never use the child's expired previous pass or live popup memory.
+pub(crate) fn popup_owned_escape_at_pass_start_for(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    popup_id: egui::Id,
+) -> bool {
+    retained_escape_popup_for(ctx, viewport) == Some(popup_id)
 }
 
 /// The menu receives the egui copy; native-only deliveries use the same local

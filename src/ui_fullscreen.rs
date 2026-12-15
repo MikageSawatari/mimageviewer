@@ -37970,10 +37970,14 @@ impl App {
         // so an already dismissed menu still owns both copies of this Escape.
         if fullscreen_raw_key_permit.is_some()
             && input_permits.discrete.is_some()
-            && crate::keyboard_input::popup_owned_escape_at_pass_start(ctx, fs_rotation_popup_id())
+            && crate::keyboard_input::popup_owned_escape_at_pass_start_for(
+                ctx,
+                self.fullscreen_popup_display_viewport(ctx),
+                fs_rotation_popup_id(),
+            )
             && crate::keyboard_input::popup_escape_pressed(ctx)
         {
-            egui::Popup::close_id(ctx, fs_rotation_popup_id());
+            self.close_fullscreen_popup_in_display_viewport(ctx, fs_rotation_popup_id());
             crate::keyboard_input::claim_popup_escape(ctx);
         }
         let escape_close = !fixed_escape_shared
@@ -38159,6 +38163,7 @@ impl App {
         embedded: bool,
         close_results: &mut crate::app::ViewerCloseResults,
     ) -> PageTurnFrameEntry {
+        self.apply_fullscreen_popup_close_request(ctx);
         self.observe_live_paged_for_final_prepare();
         if !self.page_turn_barrier_active() {
             self.page_turn_pre_draw(ctx);

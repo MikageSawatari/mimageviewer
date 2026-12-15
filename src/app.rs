@@ -4267,6 +4267,10 @@ impl App {
         {
             if let Some(binding) =
                 viewport_retirement::ViewportCommandBinding::capture(ctx, viewport_id)
+                && self
+                    .fullscreen_viewport_binding
+                    .as_ref()
+                    .is_none_or(|current| current.registration() != binding.registration())
             {
                 self.fullscreen_viewport_binding = Some(binding);
             }
