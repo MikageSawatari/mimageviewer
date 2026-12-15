@@ -217,14 +217,14 @@ fn two_presses_in_one_pass_consume_hits_in_order_and_preserve_capture_rules() {
     for release_between in [false, true] {
         let ctx = Context::default();
         frame(&ctx, 0.9, vec![], Sense::click());
+        let owner = usize::from(release_between);
         let mut events = vec![button(0, PointerButton::Primary, true)];
         if release_between {
             events.push(button(0, PointerButton::Primary, false));
         }
         events.push(button(1, PointerButton::Secondary, true));
-        events.push(Event::PointerMoved(point(0)));
+        events.push(Event::PointerMoved(point(1 - owner)));
         let pressed = frame(&ctx, 1.0, events, Sense::click());
-        let owner = usize::from(release_between);
         assert_eq!(pressed.witnesses.len(), if release_between { 3 } else { 2 });
         assert_eq!(pressed.witnesses[0].3, Some(id(0)));
         assert_eq!(pressed.witnesses.last().unwrap().3, Some(id(owner)));
@@ -372,6 +372,38 @@ fn parent_and_child_viewports_keep_press_hits_and_capture_separate() {
         raw.viewports.entry(child).or_default().parent = Some(ViewportId::ROOT);
         run(&ctx, raw, Sense::click(), None)
     };
+    // Read stored state by viewport ID, without advancing a pass that could
+    // clear witnesses/clicks or repair a corrupted capture before we inspect it.
+    let live_state = |viewport_id| {
+        ctx.read(|inner| {
+            let viewport = inner.viewports.get(&viewport_id).unwrap();
+            let interaction = inner.memory.interactions.get(&viewport_id).unwrap();
+            let snapshot = &viewport.interact_widgets;
+            (
+                viewport.pointer_button_targets.clone(),
+                (
+                    interaction.potential_click_id,
+                    interaction.potential_drag_id,
+                ),
+                (
+                    snapshot.clicked,
+                    snapshot.long_touched,
+                    snapshot.drag_started,
+                    snapshot.dragged,
+                    snapshot.drag_stopped,
+                    snapshot.drag_stopped_pos,
+                ),
+                (
+                    viewport.hits.click.map(|widget| widget.id),
+                    viewport.hits.drag.map(|widget| widget.id),
+                ),
+                (
+                    viewport.input.pointer.primary_down(),
+                    viewport.input.pointer.secondary_down(),
+                ),
+            )
+        })
+    };
     root_pass(0.9, vec![]);
     child_pass(0.9, vec![]);
     let root = root_pass(
@@ -381,6 +413,7 @@ fn parent_and_child_viewports_keep_press_hits_and_capture_separate() {
             Event::PointerMoved(point(1)),
         ],
     );
+    let root_before_child_press = live_state(ViewportId::ROOT);
     let child_pressed = child_pass(
         1.0,
         vec![
@@ -388,22 +421,25 @@ fn parent_and_child_viewports_keep_press_hits_and_capture_separate() {
             Event::PointerMoved(point(0)),
         ],
     );
+    assert_eq!(live_state(ViewportId::ROOT), root_before_child_press);
     assert_eq!(root.witnesses[0].3, Some(id(0)));
     assert_eq!(root.click_candidate, Some(id(0)));
     assert_eq!(child_pressed.witnesses[0].3, Some(id(1)));
     assert_eq!(child_pressed.click_candidate, Some(id(1)));
+    let child_before_root_release = live_state(child);
     let root_released = root_pass(1.01, vec![button(1, PointerButton::Primary, false)]);
+    assert_eq!(live_state(child), child_before_root_release);
     assert_eq!(root_released.witnesses.len(), 1);
     assert_eq!(root_released.witnesses[0].3, Some(id(0)));
     assert_clicked(&root_released, 0, PointerButton::Primary);
     assert!(!root_released.responses[0].clicked_by[PointerButton::Secondary as usize]);
+    let root_before_child_release = live_state(ViewportId::ROOT);
     let child_released = child_pass(1.01, vec![button(0, PointerButton::Secondary, false)]);
     assert_eq!(child_released.witnesses.len(), 1);
     assert_eq!(child_released.witnesses[0].3, Some(id(1)));
     assert_clicked(&child_released, 1, PointerButton::Secondary);
     assert!(!child_released.responses[1].clicked_by[PointerButton::Primary as usize]);
-    // The child pass must not change the already observed root result.
-    assert_clicked(&root_released, 0, PointerButton::Primary);
+    assert_eq!(live_state(ViewportId::ROOT), root_before_child_release);
 }
 
 #[test]

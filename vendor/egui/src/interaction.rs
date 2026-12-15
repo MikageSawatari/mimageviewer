@@ -363,26 +363,43 @@ mod press_hit_count_tests {
         Event, LayerId, Modifiers, PointerButton, RawInput, Rect, Sense, WidgetRect, pos2,
     };
 
-    fn click_with_press_hits(press_hits: &[WidgetHits]) -> InteractionSnapshot {
+    fn last_position_widget(sense: Sense) -> WidgetRect {
         let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(90.0, 50.0));
-        let widget = WidgetRect {
+        WidgetRect {
             id: Id::unique("last-position-only"),
             parent_id: Id::NULL,
             layer_id: LayerId::background(),
             rect,
             interact_rect: rect,
-            sense: Sense::click_and_drag(),
+            sense,
             enabled: true,
             visible: true,
-        };
+        }
+    }
+
+    fn last_position_hits(sense: Sense) -> WidgetHits {
+        let widget = last_position_widget(sense);
+        WidgetHits {
+            click: sense.senses_click().then_some(widget),
+            drag: sense.senses_drag().then_some(widget),
+            ..Default::default()
+        }
+    }
+
+    fn interact_with_press_hits(
+        press_hits: &[WidgetHits],
+        edges: &[bool],
+        sense: Sense,
+    ) -> (InteractionSnapshot, InteractionState) {
+        let widget = last_position_widget(sense);
         let mut widgets = WidgetRects::default();
         widgets.insert(widget.layer_id, widget, Default::default());
         let input = InputState::default().begin_pass(
             RawInput {
-                events: [true, false]
-                    .into_iter()
-                    .map(|pressed| Event::PointerButton {
-                        pos: rect.center(),
+                events: edges
+                    .iter()
+                    .map(|&pressed| Event::PointerButton {
+                        pos: widget.rect.center(),
                         button: PointerButton::Primary,
                         pressed,
                         modifiers: Modifiers::NONE,
@@ -394,18 +411,42 @@ mod press_hit_count_tests {
             1.0,
             Default::default(),
         );
-        interact(
+        let mut interaction = InteractionState::default();
+        let snapshot = interact(
             &InteractionSnapshot::default(),
             &widgets,
-            &WidgetHits {
-                click: Some(widget),
-                drag: Some(widget),
-                ..Default::default()
-            },
+            &last_position_hits(sense),
             press_hits,
             &input,
-            &mut InteractionState::default(),
-        )
+            &mut interaction,
+        );
+        (snapshot, interaction)
+    }
+
+    fn click_with_press_hits(press_hits: &[WidgetHits]) -> InteractionSnapshot {
+        interact_with_press_hits(press_hits, &[true, false], Sense::click_and_drag()).0
+    }
+
+    fn assert_no_held_candidates(press_hits: &[WidgetHits], sense: Sense) {
+        // No release: it must not erase a wrongly assigned drag candidate.
+        // Drag-only sense starts immediately if a last-position fallback leaks in.
+        let (snapshot, interaction) = interact_with_press_hits(press_hits, &[true], sense);
+        assert_eq!(interaction.potential_click_id, None);
+        assert_eq!(interaction.potential_drag_id, None);
+        assert_eq!(snapshot.drag_started, None);
+        assert_eq!(snapshot.dragged, None);
+    }
+
+    #[test]
+    fn matching_press_hit_starts_drag_without_release() {
+        let sense = Sense::drag();
+        let (snapshot, interaction) =
+            interact_with_press_hits(&[last_position_hits(sense)], &[true], sense);
+        let owner = Some(last_position_widget(sense).id);
+        assert_eq!(interaction.potential_click_id, None);
+        assert_eq!(interaction.potential_drag_id, owner);
+        assert_eq!(snapshot.drag_started, owner);
+        assert_eq!(snapshot.dragged, owner);
     }
 
     #[test]
@@ -415,6 +456,9 @@ mod press_hit_count_tests {
                 .clicked
                 .is_none()
         );
+        for sense in [Sense::click_and_drag(), Sense::drag()] {
+            assert_no_held_candidates(&[WidgetHits::default()], sense);
+        }
     }
 
     #[test]
@@ -436,6 +480,21 @@ mod press_hit_count_tests {
     fn missing_press_hit_does_not_use_last_position_hit_in_release() {
         let snapshot = click_with_press_hits(&[]);
         assert!(snapshot.clicked.is_none());
-        assert!(snapshot.drag_started.is_none());
+        for sense in [Sense::click_and_drag(), Sense::drag()] {
+            assert_no_held_candidates(&[], sense);
+        }
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn extra_press_hit_does_not_use_any_candidate_in_release() {
+        let sense = Sense::click_and_drag();
+        let extra_hits = [last_position_hits(sense), last_position_hits(sense)];
+        assert!(click_with_press_hits(&extra_hits).clicked.is_none());
+        for sense in [sense, Sense::drag()] {
+            // A valid first entry makes accepting an overlong prefix observable.
+            let extra_hits = [last_position_hits(sense), last_position_hits(sense)];
+            assert_no_held_candidates(&extra_hits, sense);
+        }
     }
 }
