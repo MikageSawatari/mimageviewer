@@ -542,15 +542,32 @@ TTF/OTF/TTC/OTC の日本語 upright face を選べる。日本語なし / Itali
 [src/ui_font_catalog.rs](../src/ui_font_catalog.rs))。通常 UI と native overlay は同じ
 `ui_fonts::configure_fonts_with_settings()` を通り、動画メタデータなどユーザー由来テキスト向けに
 `miv-user-text` family を別途登録する。この family は text-presentation 記号、
-数学英字、絵文字の fallback を明示し、ttf-parser で選択 face / Yu Gothic の代表 glyph と
-Segoe UI Emoji の代表 glyph の中心を読んで
-baseline 補正を計算する。計測は egui 0.33 の `ab_glyph` outline 描画に合わせて
-outline bbox を優先し、raster image bounds は bbox が取れない場合の fallback とする。
-egui 0.37 (Skrifa + vello_cpu) への更新後もこの計測を使い、文字の見え方は 2026-10-17 に
-利用者が旧版と比較して採択した ([egui 0.37 更新計画 §5](egui-0.37-update-plan.md))。動画・音声 HUD の固定サイズ control label は選択 face ではなく `miv-hud-text`
+数学英字、絵文字の fallback を明示し、代表 glyph の中心から縦位置補正を計算する。
+通常の outline 字形は ttf-parser の outline bbox を使い、bbox が取れない場合は
+raster image bounds を使う。COLR (Segoe UI Emoji) は基の outline や clip box ではなく、
+epaint の vello_cpu 描画後の非透明画素の crop 範囲を使う。見本を同じ epaint の経路で
+128ppem に描き、UV の中心を em に正規化する。中心の結果 (失敗も含む) はフォントの
+path / face index / 見本の並びを鍵にプロセス中 1 回だけ計測して保持する。primary や
+縦位置設定の変更、直近 1 設定の FontDefinitions cache の入れ替えでは再計測しない。
+一時計測用の Fonts と登録用の FontData は読み込み済みのバイト列を Arc で共有し、
+中心の cache にはフォントや atlas の画素を残さない。初回の同期計測費用は残るため、
+`ui_fonts/colr_center_measure` (ms / samples / ok) と `font_definitions_build`
+(ms / cache=hit・miss・bypass / colr_measured / colr_measurements) で分けて観測する。
+計測の有無は当該スレッドで実行した回数から求める。Windows の ignored test
+`ui_fonts::perf_tests::measure_font_definitions_and_colr_centers` はプロセス cache の cold / warm
+を比較するもので、OS のファイル cache の cold や実機 UI の応答性を証明するものではない。
+epaint 0.38 は代替 face も primary の ascent `A_p` を
+基準線に使う。em 単位の字面中心は `A_p - scale*c_f + scale*factor` なので、primary の
+字面中心 `A_p - c_p` に揃える補正は `factor = c_f - c_p/scale` とする。カスタム UI
+フォント選択時の primary はその選択 face であり、代替 face の ascent / row height は
+この式に入れない。text symbols / Historic / Symbol の固定補正は、0.37 の見た目の位置を
+保つため旧基準線と新基準線の差から換算する。0.37 時点の見た目の採択記録は
+[egui 0.37 更新計画 §5](egui-0.37-update-plan.md) を参照。動画・音声 HUD の固定サイズ control label は選択 face ではなく `miv-hud-text`
 (無補正の既定日本語フォント) を使い、VST 等の固定 glyph はベクター描画する。
 複数サンプルは中央値で扱う。ツールバーは既定 Yu Gothic の実測補正値に
-選択 face との差分を加え、環境設定の ±4pt 微調整を最後に加える。`✉` / `⋈` のような text-presentation 記号は
+選択 face との差分を加え、環境設定の ±4pt 微調整を最後に加える。この差分は primary
+自身の行の中央への補正なので、その primary の row height は引き続き使う。代替の
+行高による中央寄せとは区別する。`✉` / `⋈` のような text-presentation 記号は
 Cambria Math や Segoe UI Emoji より前の Meiryo fallback で拾わせ、ブラウザに近い
 文字表示へ寄せる。数学英字は Cambria Math、色付き絵文字は Segoe UI Emoji へ回す。
 Cambria Math の数学英字も代表 glyph の中心から `FontTweak` 補正を導出し、`…` など

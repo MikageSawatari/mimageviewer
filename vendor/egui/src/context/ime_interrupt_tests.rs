@@ -83,20 +83,43 @@ impl Request {
                     "same-focus requests must start focused"
                 );
             }
-            match self {
-                Self::None => {}
-                Self::Interrupt => memory.interrupt_ime(),
-                Self::Focus => memory.request_focus(id),
-                Self::FocusWithFilter => memory.request_focus_with_filter(
-                    id,
-                    crate::EventFilter {
-                        horizontal_arrows: true,
-                        vertical_arrows: true,
-                        ..Default::default()
-                    },
-                ),
-                Self::NextFrameFocus => memory.request_focus_next_frame(id),
-            }
+            self.issue(memory, id);
+        });
+    }
+
+    fn issue(self, memory: &mut crate::Memory, id: Id) {
+        match self {
+            Self::None => {}
+            Self::Interrupt => memory.interrupt_ime(),
+            Self::Focus => memory.request_focus(id),
+            Self::FocusWithFilter => memory.request_focus_with_filter(
+                id,
+                crate::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            ),
+            Self::NextFrameFocus => memory.request_focus_next_frame(id),
+        }
+    }
+
+    fn apply_between_widgets(self, ctx: &Context, from: Id, to: Id) {
+        assert_ne!(from, to);
+        ctx.memory_mut(|memory| {
+            assert_eq!(memory.focused(), Some(from));
+            assert!(!memory.has_focus(to));
+            assert!(!memory.should_interrupt_ime());
+            // Keep A focused while requesting B: checking only focused().is_none()
+            // instead of !has_focus(B) would miss this interruption.
+            self.issue(memory, to);
+            assert!(memory.should_interrupt_ime(), "{self:?}");
+            let expected = if matches!(self, Self::NextFrameFocus) {
+                from
+            } else {
+                to
+            };
+            assert_eq!(memory.focused(), Some(expected));
         });
     }
 }
@@ -189,6 +212,56 @@ impl NestedViewports {
             1,
             "one real nested child run_ui per parent pass"
         );
+        let child = outputs.pop().unwrap();
+        assert_eq!(parent.passes, 1);
+        assert_eq!(child.passes, 1);
+        (parent, child)
+    }
+
+    fn run_focus_switch(
+        &self,
+        request: Request,
+        parent_switch: bool,
+        child_switch: bool,
+        switch_now: bool,
+    ) -> (OutputSnapshot, OutputSnapshot) {
+        let draw = |ui: &mut Ui, id: Id, password: bool, switches: bool| {
+            let target = id.with("switch-target");
+            field(ui, id, pos2(10.0, 10.0), password, false);
+            field(ui, target, pos2(10.0, 60.0), password, false);
+            if switch_now && switches {
+                request.apply_between_widgets(ui.ctx(), id, target);
+            } else {
+                let expected = if switches { target } else { id };
+                ui.memory(|memory| assert_eq!(memory.focused(), Some(expected)));
+            }
+        };
+        let output = self.ctx.run_ui(input(ViewportId::ROOT, self.child), |ui| {
+            draw(
+                ui,
+                Id::unique("ime-interrupt-parent-field"),
+                false,
+                parent_switch,
+            );
+            self.ctx.show_viewport_immediate(
+                self.child,
+                ViewportBuilder::default(),
+                |ui, class| {
+                    assert!(class == ViewportClass::Immediate);
+                    assert_eq!(ui.ctx().viewport_id(), self.child);
+                    draw(
+                        ui,
+                        Id::unique("ime-interrupt-child-field"),
+                        true,
+                        child_switch,
+                    );
+                },
+            );
+            assert_eq!(self.ctx.viewport_id(), ViewportId::ROOT);
+        });
+        let parent = snapshot(output);
+        let mut outputs = self.child_outputs.borrow_mut();
+        assert_eq!(outputs.len(), 1);
         let child = outputs.pop().unwrap();
         assert_eq!(parent.passes, 1);
         assert_eq!(child.passes, 1);
@@ -301,6 +374,49 @@ fn ime_interrupt_same_focus_rerequests_do_not_interrupt_either_viewport() {
             );
         }
     }
+}
+
+fn assert_other_widget_focus_switch(parent_switch: bool, child_switch: bool) {
+    for request in [
+        Request::Focus,
+        Request::FocusWithFilter,
+        Request::NextFrameFocus,
+    ] {
+        let harness = NestedViewports::new();
+        let (parent, child) =
+            ime_outputs(harness.run_focus_switch(request, parent_switch, child_switch, true));
+        assert_eq!(
+            parent.should_interrupt_composition, parent_switch,
+            "parent: {request:?}"
+        );
+        assert_eq!(
+            child.should_interrupt_composition, child_switch,
+            "child: {request:?}"
+        );
+
+        // Also apply the deferred focus, and check that neither viewport replays
+        // the request in the next run while both TextEdits remain registered.
+        let (parent, child) =
+            ime_outputs(harness.run_focus_switch(request, parent_switch, child_switch, false));
+        assert!(
+            !parent.should_interrupt_composition,
+            "parent next run: {request:?}"
+        );
+        assert!(
+            !child.should_interrupt_composition,
+            "child next run: {request:?}"
+        );
+    }
+}
+
+#[test]
+fn ime_interrupt_parent_focus_switch_to_another_widget_is_isolated() {
+    assert_other_widget_focus_switch(true, false);
+}
+
+#[test]
+fn ime_interrupt_child_focus_switch_to_another_widget_is_isolated() {
+    assert_other_widget_focus_switch(false, true);
 }
 
 #[test]

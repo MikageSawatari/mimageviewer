@@ -230,8 +230,6 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.38.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21e2d10b3623c6d8f717d1aade61137eda2a4c40d99d4ddb06395712d3a560ac"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -967,3 +965,15 @@ dependencies = [
  "syn 3.0.10",
  "synstructure",
 ]
+
+[[patch.unused]]
+name = "eframe"
+version = "0.38.0"
+
+[[patch.unused]]
+name = "egui-wgpu"
+version = "0.38.0"
+
+[[patch.unused]]
+name = "egui-winit"
+version = "0.38.0"

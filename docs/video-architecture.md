@@ -2333,9 +2333,15 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
   ユーザー由来の長文だけ Meiryo text symbols / Cambria Math / Segoe UI Emoji /
   Segoe UI Historic / Segoe UI Symbol を優先する。絵文字の縦位置は ttf-parser で Yu Gothic の日本語 glyph と
   Segoe UI Emoji の代表 glyph の中心を読み、egui の `FontTweak` に入れる補正量を
-  起動時に計算してベースラインずれを抑える。egui 0.33 は `ab_glyph` の outline
-  描画を使うため、計測も outline bbox を優先し、raster image bounds は bbox が
-  取れない場合の fallback にする。サンプルの外れ値は中央値で抑える。`✉` / `⋈`
+  起動時に計算して字面の縦位置を揃える。epaint 0.38 では代替 glyph も primary の
+  基準線に載るため、字面中心 `A_p - scale*c_f + scale*factor` を primary の字面中心に
+  揃える。カスタム UI フォント時も選択 face の中心を目標にし、代替 face の ascent /
+  row height による中央寄せは使わない。通常の字形は outline bbox を優先し、raster image
+  bounds は bbox が取れない場合の fallback にする。COLR 絵文字は基の outline を使わず、
+  epaint の vello_cpu 描画・非透明画素 crop の範囲を 128ppem で計測する。中心は
+  path / face index / 見本の並びごとに失敗を含めプロセス中保持し、選択 primary や
+  微調整の変更では再計測しない。読み込み済みのフォント bytes は計測と登録で Arc 共有する。
+  サンプルの外れ値は中央値で抑える。`✉` / `⋈`
   のような text-presentation 記号は Cambria Math や Segoe UI Emoji より前の
   Meiryo fallback で拾わせ、数学英字は Cambria Math、色付き絵文字は
   Segoe UI Emoji へ回す。Cambria Math の数学英字も代表 glyph の中心から

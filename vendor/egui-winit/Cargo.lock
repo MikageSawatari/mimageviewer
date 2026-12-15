@@ -699,8 +699,6 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.38.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e31ec8afef9124ff0d878187fc02023e61af8823e328bbefd4a4c2b112ca438b"
 dependencies = [
  "accesskit",
  "ahash",
@@ -717,6 +715,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-ime"
+version = "0.1.0"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "egui-winit"
 version = "0.38.0"
 dependencies = [
@@ -726,6 +731,7 @@ dependencies = [
  "bytemuck",
  "document-features",
  "egui",
+ "egui-ime",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -799,13 +805,12 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.38.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21e2d10b3623c6d8f717d1aade61137eda2a4c40d99d4ddb06395712d3a560ac"
 dependencies = [
  "ahash",
  "bytemuck",
  "ecolor",
  "emath",
+ "epaint_default_fonts",
  "font-types",
  "harfrust",
  "log",
@@ -821,6 +826,12 @@ dependencies = [
  "unicode-segmentation",
  "vello_cpu",
 ]
+
+[[package]]
+name = "epaint_default_fonts"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0ae6efb3ef44405ea764cb736c6886414b9b9dc4cc0ffb6fb0fb68dbc42da64"
 
 [[package]]
 name = "equivalent"
@@ -3633,3 +3644,11 @@ dependencies = [
  "syn 3.0.10",
  "winnow",
 ]
+
+[[patch.unused]]
+name = "eframe"
+version = "0.38.0"
+
+[[patch.unused]]
+name = "egui-wgpu"
+version = "0.38.0"

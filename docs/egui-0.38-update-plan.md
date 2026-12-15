@@ -57,6 +57,7 @@
 | atoms の中の文字の配置 (#8997)、inline code の見た目 (#8872) | ボタン・ラベルの文字位置 | 採る |
 | `Grid` が `GridStyle` / cell margin を持つ (#8981・#8987・#8989) | `GridStyle::striped` の既定は false。cell margin は `item_spacing` から作り、合計の間隔は同じ (`grid.rs::cell_margin_from_spacing`)。見た目は変わらない見込み | 採る。変わっていたらスナップショットで理由を調べる |
 | 縦横の resize 線とスクロールバーの hover の強調を遅らせてフェード (#8902) | スクロールバーの hover 表示が遅れる。mIV の一覧スクロール (自前の offset 管理) の位置計算には触れない | 採る。スクロールバーの見た目を実機で確認してもらう |
+| **`Spacing::default().item_spacing` が `vec2(8.0, 3.0)` → `vec2(8.0, 4.0)`** (0.37 `style.rs` → 0.38 `style/spacing.rs:117`。**CHANGELOG に記載なし**。段 1 の UI スナップショットで見つけた) | 縦に並ぶ部品ごとに 1 px 伸びる。実際の画面でも同じだけ伸びる。段 1 の 1 回目の ui_snapshot は 317 件中 218 件が変わり、環境設定などの 9 枚は内容が描画領域の下端に届いた | §3.5。mIV 側で 0.37 の値に戻す |
 | `request_focus` が既にフォーカスを持つ widget では IME を中断しない (#8885) | §3.3 | §3.3 |
 | egui-winit の IME 候補位置の送り直しを「変わったとき・失ったかもしれないとき」だけに | §3.3 | §3.3 |
 | `WindowEvent::Moved` で再描画しない (#8947) | §3.2 | §3.2 |
@@ -108,6 +109,24 @@
 - egui `context.rs` の上流の変更 (フォントの遅延生成 `fonts_or_create`、`text_options`、zoom の初回) は mIV の Stage 7 (未公開のフォント予約の保持) と同じ領域。自動で合わさったが、予約の寿命が変わらないことをテスト (`vendor/egui` の既存回帰) で確かめる。
 - egui-wgpu `winit.rs` の衝突 12 hunk は、mIV の surface 寸法制約 (§1.395)・既定構成の失敗 (§1.429)・表示の色変換 (§1.931)・texture の配送 (Stage 3) と、上流の `transparent` / `present_with_transaction` / `surface_size` / drop-before-recreate の重なり。上流の macOS 専用の部分は Windows では空になる。mIV の各差分の不変条件 (PATCHES.md の各節) を 1 つずつ残す。
 - eframe `wgpu_integration.rs` の衝突 3 hunk・`glow_integration.rs` の衝突 5 hunk (glow は vst3-host-tester だけ)・`epi.rs` のテストモジュールの衝突 1 hunk は、両方を残す。
+
+### 3.5 縦の間隔 `item_spacing` を 0.37 の値に保つ (段 1 の実装中に追加)
+
+- 事実: 0.38 で egui の既定 `item_spacing` の縦が 3.0 → 4.0 になった (上流の CHANGELOG に記載なし)。縦に並ぶ widget ごとに 1 px 伸び、ラベル・チェックボックス・折りたたみ見出し・ボタンの列の全部に効く。実際の画面でも同じだけ伸びる。
+- 判断: mIV 側で 0.37 の値 `vec2(8.0, 3.0)` に戻す。0.38 の見た目として受け入れない。
+- 理由: (1) mIV のダイアログ・固定パネルは 0.37 の詰め具合で大きさを決めている。起動時ダイアログの「1093×614 で確定・閉じる操作が全部見える」の決まりと、`tests/support/scroll_layout.rs` の高さの計算が前提にしている値で、1 行 1 px の積み重ねで 1 画面に収まる量が減る (利用者に相談の要る通常の使い方の退行になり得る)。(2) 上流が告知していない既定値の変更で、上流の不具合修正 (§2.2 の CJK の基準線など) とは違い、mIV が受け取る利点が無い。(3) 前例: os_theme は 0.37 より前の ScrollArea の見た目を同じ所有境界で保っている (この判断で helper を `apply_legacy_spacing_and_scrollbar_style` に改名し、間隔も同じ所で入れる)。
+- 実装: `os_theme` の `apply_resolved_with_contrast` から Light / Dark の両 Style に当てる (UI スナップショットも同じ helper を通るので、テストと実際の画面が同じ値になる)。値は 0.37 の既定を写した定数にし、`Spacing::default()` を参照しない。os_theme を通らない動画編集 (別 exe) も起動時に同じ値を入れる。開発用の vst3-host-tester・tools/*_lab は触らない。
+- 症状パッチではない: スタイルの値を明示して選ぶ設計の判断で、§3.1・§3.2 と同じく 0.37 の挙動を保つ移植である。
+- 段 1 の修正 2 回目でスナップショット 9 枚の描画領域を +24 px 広げたのは、この判断の前の手当てで、修正 3 回目で元に戻す。
+
+### 3.6 代替フォントの縦位置の補正を 0.38 の字の置き方に合わせて導き直す (段 1 の実装中に追加)
+
+- 事実: 0.38 の epaint は、行の中のすべての字を primary の書体の ascent を基準線に置く (`glyph.pos.y = font_ascent + 0.5 * (line_height - font_height)`)。0.37 の、代替書体ごとの ascent と行高差の項は無くなった。`src/ui_fonts.rs` の代替フォントの補正 (`AlignRowVisualCenter`・`AlignGlyphCenter`・`Fixed`) は 0.37 の置き方を式に持っていたため、そのままでは簡体字・ハングルが日本語より約 3 px 上に浮き、Meiryo Bold を選んだ行では絵文字が沈んだ (UI スナップショットで統括が目視)。
+- 判断: 補正の式を 0.38 の置き方から導き直す (`factor = (目標の中心 - A_p) / s + c_f`)。式に代替書体の ascent・行高は入らない。`Fixed` の 3 つは、実際のフォントのメトリクスから 0.37 と 0.38 の基準線の差を求めて換算し、0.37 の見た目の位置を保つ。ツールバーの 3.5 pt は primary 自身の基準線なので変えない。
+- 色付き絵文字 (Segoe UI Emoji、COLR): 基の glyph の外形と、epaint が実際に描く範囲 (vello_cpu で描いてから不透明でない画素へ切り詰める) は縦の範囲が違う。中心は epaint と同じ経路で見本の 4 字を 128 ppem に描いて測る。0.37 ではこの測り違いを旧式の行高差の項が一部打ち消していた。数学文字 (Cambria) は色付きではないので外形で測る。
+- 費用 (ui-responsiveness §4): 絵文字の計測はフォント定義の組み立ての中で走り、起動時は UI スレッドで行う。結果は (フォントの path・face index・見本の並び) を鍵にプロセスで 1 回だけ保持し、フォントや微調整を変えても測り直さない。失敗も保持する。計測用にフォントファイルを複製しない。perf の `ui_fonts` / `colr_center_measure` (ms・見本の数・成否) と `ui_fonts` / `font_definitions_build` (ms・cache の当たり外れ・絵文字を測ったか) を出す。dev-runtime (opt-level 2) の実測 (各 3 回の最小 / 中央値): 冷えた状態の既定の組み立て 30.1 / 31.7 ms、絵文字の計測だけ 4.1 / 4.5 ms、Meiryo への切り替え (絵文字は保持済み) 26.1 / 31.5 ms。絵文字の計測はプロセスで 1 回の 4 ms 台で、組み立ての残り (約 26 ms) は従来からあるフォントファイルの読み込み。固定の値を前もって求めて計測を省く案 (Segoe UI Emoji の版ごとの表) は、Windows の更新でフォントが変わると外れ、外れたことに気づく手段が要るため採らない。
+- テスト: `ui_fonts::placement_tests` が、既定・Meiryo・Meiryo Bold・BIZ UDPGothic を primary にして `今测這한💗𝓈` を 1 行に置き、glyph の位置と atlas の範囲から描かれる矩形の中心を求め、日本語との差を許容幅 (epaint の丸めの段の和から導いた、通常の字で 1.53 物理 px) で検査する。外れた字は全部まとめて報告する。
+- 見た目の変化 (0.37 との比較): 絵文字は UI の各所で 0.37 より 2〜3 px 上 (サムネイルの大きなフォルダの絵文字は 4〜5 px 上) になり、日本語の中心に揃う。簡体字・ハングルは 1〜3 px 動いて日本語に揃う。色付き字の描き方 (vello_cpu) が変わったので、絵文字の輪郭のにじみも少し変わる。
 
 ## 4. PATCHES の付け直し表
 
@@ -220,7 +239,7 @@
 
 ## 8. 検証
 
-- vendor: `scripts/test-full.ps1` の vendor の行列と同じ形で流す (既定の feature では重点の回帰が走らないため): `vendor/egui --lib` と **`vendor/egui --tests`** (上流の `tests/ime.rs`・`tests/sizing_pass.rs` を含む)、`vendor/epaint --features default_fonts,color_fonts --lib`、`vendor/egui-winit --lib`、`vendor/egui-wgpu --features winit --lib` (surface・表示の色変換の `winit.rs` のテスト)、`vendor/eframe --no-default-features --features default_fonts,wgpu --lib`、同 `default_fonts,glow --lib`。
+- vendor: `scripts/test-full.ps1` の vendor の行列と同じ形で流す (段 1 で追記: test-full と同じく **cargo-nextest** で流す。`vendor/egui-wgpu` の実 HWND のテストは 1 プロセスで winit の EventLoop を 1 回しか作れないので、`cargo test` で同じプロセスに 2 本並ぶと `RecreationAttempt` で落ちる。nextest はテストごとに別プロセス) (既定の feature では重点の回帰が走らないため): `vendor/egui --lib` と **`vendor/egui --tests`** (上流の `tests/ime.rs`・`tests/sizing_pass.rs` を含む)、`vendor/epaint --features default_fonts,color_fonts --lib`、`vendor/egui-winit --lib`、`vendor/egui-wgpu --features winit --lib` (surface・表示の色変換の `winit.rs` のテスト)、`vendor/eframe --no-default-features --features default_fonts,wgpu --lib`、同 `default_fonts,glow --lib`。
 - `test-script` の版: 入力の所有の境界を変えるので、`.\scripts\test-lib-full.ps1 -Features test-script` (feature 付きの lib 全件、合成 pointer の `src/test_script/pointer_input.rs`・`observation_integration_tests.rs` を含む) と、eframe の実 Window witness `cargo test --manifest-path vendor/eframe/Cargo.toml --no-default-features --features wgpu,miv-test-script-window-witness --lib` ([development-build-and-test.md](development-build-and-test.md) の test-script の節)。段 1 の後に 1 回、段 2 の後にもう 1 回。
 - 本体: `cargo check -p mimageviewer --bin mimageviewer-core`、`scripts/check_rust_warnings.py` (警告 0 の維持)、`cargo test -p mimageviewer --test integration ui_snapshot::`、`.\scripts\test-lib-full.ps1`。
 - workspace の他 crate (musicvideo-editor / musicvideo-ui / egui-ime / vst3-host-tester) の check とテスト (vst3-host-tester は glow)。
