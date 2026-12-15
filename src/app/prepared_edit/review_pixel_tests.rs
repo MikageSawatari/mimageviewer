@@ -7,11 +7,11 @@ use crate::edit_source::{
 };
 
 fn patterned_source(app: &mut App, ctx: &egui::Context) -> Arc<egui::ColorImage> {
-    let size = app.current_raw_source_pixels(1).unwrap().size;
+    let size = app.current_raw_source_pixels(1).unwrap().resolution();
     let mut image = egui::ColorImage::filled(size, egui::Color32::BLACK);
     for y in 0..size[1] {
         for x in 0..size[0] {
-            image.pixels[y * size[0] + x] = egui::Color32::from_rgb(
+            image.pixels_mut()[y * size[0] + x] = egui::Color32::from_rgb(
                 (25 + (x * 7 + y * 3) % 180) as u8,
                 (35 + (x * 2 + y * 11) % 170) as u8,
                 (45 + (x * 13 + y * 5) % 160) as u8,
@@ -175,13 +175,13 @@ fn ordinary_final(
 }
 
 fn ordinary_comic(base: &egui::ColorImage, comic: &ComicInput) -> egui::ColorImage {
-    let scale = base.size[0].max(base.size[1]) as f32
+    let scale = base.resolution()[0].max(base.resolution()[1]) as f32
         / comic.canonical_size[0].max(comic.canonical_size[1]) as f32;
     let doc = comic_core::scale_scene(comic.doc.as_ref().unwrap(), scale);
     let layers = comic_core::bake_annotation_layers(
         &doc,
-        base.size[0],
-        base.size[1],
+        base.resolution()[0],
+        base.resolution()[1],
         comic.fonts.as_ref().unwrap(),
         &comic_core::StampImages::new(),
     );
@@ -245,7 +245,7 @@ fn effective_masked_local_conceal_final_and_comic_match_independent_ordinary_pix
         let ctx = egui::Context::default();
         let mut app = app(&ctx);
         let raw = patterned_source(&mut app, &ctx);
-        let layers = effective_local(raw.size);
+        let layers = effective_local(raw.resolution());
         app.local_adjust_pages.insert(1);
         app.local_adjust_page_layers.insert(1, layers.clone());
         configure_conceal(&mut app);
@@ -256,7 +256,7 @@ fn effective_masked_local_conceal_final_and_comic_match_independent_ordinary_pix
             crate::adjustment::PostFilter::None
         };
         let mut input = app.prepared_edit_input(1).unwrap();
-        let mask = conceal_snapshot(raw.size);
+        let mask = conceal_snapshot(raw.resolution());
         use_conceal_database(&app, &mut input, &mask);
         let preset = &input.conceal.as_ref().unwrap().1;
         let local = ordinary_edit(&raw, Some(&layers), None);
@@ -265,7 +265,10 @@ fn effective_masked_local_conceal_final_and_comic_match_independent_ordinary_pix
         let reversed = ordinary_edit(&without_local, Some(&layers), None);
         // The fixture must distinguish omitted stages and reversed stage order.
         assert_ne!(local.as_ref(), raw.as_ref());
-        assert_eq!(local.pixels[raw.size[0] - 1], raw.pixels[raw.size[0] - 1]);
+        assert_eq!(
+            local.pixels()[raw.resolution()[0] - 1],
+            raw.pixels()[raw.resolution()[0] - 1]
+        );
         assert_ne!(edit.as_ref(), local.as_ref());
         assert_ne!(edit.as_ref(), without_local.as_ref());
         assert_ne!(edit.as_ref(), reversed.as_ref());
@@ -351,7 +354,7 @@ fn conceal_only_matches_ordinary_pixels_and_publishes_shared_edit_arc() {
     configure_conceal(&mut app);
     let mut input = app.prepared_edit_input(1).unwrap();
     assert!(input.local.is_none());
-    let mask = conceal_snapshot(raw.size);
+    let mask = conceal_snapshot(raw.resolution());
     use_conceal_database(&app, &mut input, &mask);
     let edit = ordinary_edit(
         &raw,
@@ -544,7 +547,7 @@ fn conceal_and_final_publish_when_a_cached_or_cold_doc_has_one_missing_font() {
         if cold {
             cold_document(&app, &mut input, &doc);
         }
-        let mask = conceal_snapshot(raw.size);
+        let mask = conceal_snapshot(raw.resolution());
         use_conceal_database(&app, &mut input, &mask);
         let edit = ordinary_edit(
             &raw,
@@ -596,7 +599,7 @@ fn full_comic_capacity_skips_annotation_only_but_preserves_lower_stage_publicati
         } else {
             let mut input = app.prepared_edit_input(1).unwrap();
             assert!(input.comic.is_none());
-            let mask = conceal_snapshot(raw.size);
+            let mask = conceal_snapshot(raw.resolution());
             use_conceal_database(&app, &mut input, &mask);
             let expected = ordinary_edit(
                 &raw,
@@ -638,7 +641,7 @@ fn set_sampler(app: &mut App, nearest: bool) -> egui::TextureOptions {
 }
 
 fn texture_texels(texture: &egui::TextureHandle, options: egui::TextureOptions) -> usize {
-    crate::vram_budget::texture_size_texels(texture.size(), options.mipmap_mode.is_some())
+    crate::vram_budget::texture_size_texels(texture.resolution(), options.mipmap_mode.is_some())
 }
 
 #[test]

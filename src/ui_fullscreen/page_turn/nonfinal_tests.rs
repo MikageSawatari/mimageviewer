@@ -331,7 +331,7 @@ fn publish_larger_raster_and_final_for_idx(
     idx: usize,
 ) -> egui::TextureHandle {
     let color = match app.fs_cache.get(&idx) {
-        Some(FsCacheEntry::Static { pixels, .. }) => pixels.pixels[0],
+        Some(FsCacheEntry::Static { pixels, .. }) => pixels.pixels()[0],
         _ => egui::Color32::from_rgb(180, 100, 40),
     };
     let pixels = Arc::new(egui::ColorImage::filled([160, 240], color));

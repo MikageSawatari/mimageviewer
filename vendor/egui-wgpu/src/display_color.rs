@@ -188,8 +188,8 @@ mod gpu_tests {
             })
             .unwrap();
         let image = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(image.pixels.iter().all(|p| *p == image.pixels[0]));
-        image.pixels[0].to_array()
+        assert!(image.pixels().iter().all(|p| *p == image.pixels()[0]));
+        image.pixels()[0].to_array()
     }
 
     #[test]

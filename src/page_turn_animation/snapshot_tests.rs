@@ -135,7 +135,7 @@ fn load_textures(ctx: &egui::Context, opaque: bool, resident_quality: bool) -> S
     let page = |name: &str, letter, number, base, divisor: usize| {
         let mut image = page_image(letter, number, base);
         if opaque {
-            for pixel in &mut image.pixels {
+            for pixel in image.pixels_mut() {
                 if pixel.a() == 0 {
                     *pixel = base;
                 }
@@ -144,7 +144,10 @@ fn load_textures(ctx: &egui::Context, opaque: bool, resident_quality: bool) -> S
         if divisor > 1 {
             // Sample the same repo-native print at preview/thumbnail size.
             // Its lower texel count must never become canonical page geometry.
-            let size = [image.size[0] / divisor, image.size[1] / divisor];
+            let size = [
+                image.resolution()[0] / divisor,
+                image.resolution()[1] / divisor,
+            ];
             let mut reduced = egui::ColorImage::filled(size, Color32::TRANSPARENT);
             for y in 0..size[1] {
                 for x in 0..size[0] {
@@ -836,7 +839,7 @@ fn source_image_for_rotation(
     rotation: crate::rotation_db::Rotation,
 ) -> egui::ColorImage {
     use crate::rotation_db::Rotation;
-    let [width, height] = displayed.size;
+    let [width, height] = displayed.resolution();
     let size = match rotation {
         Rotation::Cw90 | Rotation::Cw270 => [height, width],
         Rotation::None | Rotation::Cw180 => [width, height],

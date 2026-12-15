@@ -482,22 +482,22 @@ mod ai_failure_ui_tests {
     }
 
     fn harness(scale: f32) -> egui_kittest::Harness<'static, State> {
-        let mut fonts_ready = false;
+        let logical_size = egui::vec2(1093.0, 614.0);
         crate::test_ui::builder()
-            .with_size(egui::vec2(1093.0, 614.0))
+            .with_size(logical_size / scale)
+            .with_pixels_per_point(scale)
+            .with_theme(egui::Theme::Light)
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::os_theme::apply_resolved(ctx, ResolvedTheme::Light);
+                for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                    ctx.style_mut_of(theme, |style| style.interaction.tooltip_delay = 0.0);
+                }
+            })
             .build_ui_state(
                 move |ui, state: &mut State| {
                     let ctx = ui.ctx().clone();
-                    crate::os_theme::apply_resolved(&ctx, ResolvedTheme::Light);
-                    if !fonts_ready {
-                        crate::ui_fonts::configure_fonts(&ctx);
-                        crate::settings::apply_ui_scale_factor(&ctx, scale);
-                        fonts_ready = true;
-                        return;
-                    }
-                    for theme in [egui::Theme::Light, egui::Theme::Dark] {
-                        ctx.style_mut_of(theme, |style| style.interaction.tooltip_delay = 0.0);
-                    }
+                    crate::test_ui::assert_logical_viewport(&ctx, logical_size / scale, scale);
                     crate::test_ui::full_viewport_ui(ui, |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
                             state.rect = draw_ai_failure_feedback_snapshot_fixture(ui, (0.0, 34.0));

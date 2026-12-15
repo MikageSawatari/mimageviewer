@@ -3266,7 +3266,7 @@ mod tests {
         }
         assert_eq!(restored_bits, original_bits);
         assert_eq!(restored_bits, reference_bits);
-        assert_eq!(restored.image.pixels, initial.image.pixels);
+        assert_eq!(restored.image.pixels(), initial.image.pixels());
     }
 
     #[test]
@@ -3500,8 +3500,8 @@ mod tests {
         );
         assert_eq!(preview.frame_index, 12);
         assert_eq!(
-            preview.image.pixels,
-            egui::ColorImage::from_rgba_unmultiplied([16, 16], same_frame.as_raw()).pixels
+            preview.image.pixels(),
+            egui::ColorImage::from_rgba_unmultiplied([16, 16], same_frame.as_raw()).pixels()
         );
     }
 
@@ -3710,8 +3710,8 @@ mod tests {
         let updates = updates.expect("texture upload");
         assert_eq!(updates.len(), 1);
         let egui::ImageData::Color(image) = &updates[0].image;
-        assert_eq!(image.size, [160, 90]);
-        assert!(image.pixels.iter().all(|pixel| *pixel == color));
+        assert_eq!(image.resolution(), [160, 90]);
+        assert!(image.pixels().iter().all(|pixel| *pixel == color));
         assert!(!freed);
     }
 

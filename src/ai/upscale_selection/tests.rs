@@ -438,7 +438,7 @@ fn mangajanai_two_phase_resolution_uses_adjusted_pixels_before_denoise_and_backg
         models.upscale,
         Some(ModelKind::UpscaleMangaJaNai2x1920p.into())
     );
-    assert_eq!(gray.size, [2, 1761]);
+    assert_eq!(gray.resolution(), [2, 1761]);
     let composited = crate::ai::final_pipeline::final_ai_input(&gray, true, [255; 3]).to_rgba8();
     assert_eq!(composited.get_pixel(0, 0)[3], 255);
     let selected = select_final_ai_models(
@@ -469,7 +469,7 @@ fn mangajanai_user_tolerance_controls_resolution_independently_of_colorize() {
     for y in 0..64 {
         for x in 0..64 {
             let v = ((x + y) * 2) as u8;
-            image.pixels[y * 64 + x] = egui::Color32::from_rgb(
+            image.pixels_mut()[y * 64 + x] = egui::Color32::from_rgb(
                 v.saturating_add((x % 2) as u8 * 4),
                 v.saturating_add(18),
                 v.saturating_add(28),
@@ -580,7 +580,7 @@ fn mangajanai_snapshot_keeps_the_verified_path_after_removal_and_size_gates_do_n
     limited.upscale_limit = AiProcessSizeLimit::square(1024);
     limited.manga_upscale_limit = AiProcessSizeLimit::square(1024);
     let (source, models) = prepare_final_ai(Arc::new(image), true, &limited);
-    assert_eq!(source.size, [2, 1761]);
+    assert_eq!(source.resolution(), [2, 1761]);
     assert!(models.upscale.is_none());
     assert!(models.info.note().is_none());
 }

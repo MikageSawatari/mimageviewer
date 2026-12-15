@@ -16,12 +16,47 @@ struct SurfaceState {
     surface: wgpu::Surface<'static>,
     #[cfg(windows)]
     hwnd: isize,
+    transparent: bool,
     alpha_mode: wgpu::CompositeAlphaMode,
     width: u32,
     height: u32,
     resizing: bool,
+
+    /// See [`Painter::set_present_with_transaction`].
+    present_with_transaction: bool,
+
     needs_reconfigure: bool,
     needs_recreate: bool,
+}
+
+impl SurfaceState {
+    /// Makes a Metal surface present in the current Core Animation transaction, or not.
+    ///
+    /// Does nothing for other surfaces.
+    fn update_present_with_transaction(&self) {
+        cfg_select! {
+            all(target_os = "macos", feature = "macos-window-resize-jitter-fix") => {
+                // Resizing is a bit tricky on macOS.
+                // It requires enabling ["present_with_transaction"](https://developer.apple.com/documentation/quartzcore/cametallayer/presentswithtransaction)
+                // flag to avoid jittering during the resize. Even though resize jittering on macOS
+                // is common across rendering backends, the solution for wgpu/metal is known.
+                //
+                // See https://github.com/emilk/egui/issues/903
+                // SAFETY: `as_hal::<Metal>()` returns `None` unless this surface is backed by
+                // wgpu's Metal backend.
+                if let Some(hal_surface) = unsafe { self.surface.as_hal::<wgpu::hal::api::Metal>() }
+                {
+                    hal_surface
+                        .render_layer()
+                        .lock()
+                        .setPresentsWithTransaction(self.resizing || self.present_with_transaction);
+                }
+            }
+            _ => {
+                _ = self;
+            }
+        }
+    }
 }
 
 /// Everything you need to paint egui with [`wgpu`] on [`winit`].
@@ -290,6 +325,93 @@ impl Painter {
         }
     }
 
+    /// Makes the surface of `viewport_id` keep its alpha, or makes it opaque again.
+    ///
+    /// A surface that keeps its alpha shows what is behind it where egui paints nothing or
+    /// clears it. That is the window's background, or a view below egui's surface,
+    /// e.g. an [`egui::EmbeddedView`] with [`egui::EmbeddedViewPlacement::Below`].
+    ///
+    /// Each surface starts out with the `support_transparent_backbuffer` passed to [`Self::new`].
+    /// Call this after [`Self::set_window`] for the viewport, since it does nothing for a
+    /// viewport that has no surface yet.
+    ///
+    /// The surface is reconfigured before the next paint.
+    ///
+    /// This is cheap to call every frame.
+    pub fn set_transparent(&mut self, viewport_id: ViewportId, transparent: bool) {
+        let Some(render_state) = &self.render_state else {
+            return;
+        };
+        let Some(surface) = self.surfaces.get_mut(&viewport_id) else {
+            return;
+        };
+        if surface.transparent == transparent {
+            return;
+        }
+
+        surface.transparent = transparent;
+        surface.alpha_mode = Self::alpha_mode(&surface.surface, render_state, transparent);
+        surface.needs_reconfigure = true;
+    }
+
+    /// Presents the frames of `viewport_id` together with the changes to the native views of
+    /// its window, or stops doing so.
+    ///
+    /// Use this when a native view must move in step with what egui paints, e.g. an
+    /// [`egui::EmbeddedView`]. Otherwise the frame can appear after the view has moved.
+    ///
+    /// On macOS with Metal, this sets
+    /// [`presentsWithTransaction`](https://developer.apple.com/documentation/quartzcore/cametallayer/presentswithtransaction),
+    /// and requires the `macos-window-resize-jitter-fix` feature. It adds a frame of latency.
+    /// It does nothing on other platforms.
+    ///
+    /// Call this after [`Self::set_window`] for the viewport, since it does nothing for a
+    /// viewport that has no surface yet.
+    ///
+    /// The surface is reconfigured before the next paint.
+    ///
+    /// This is cheap to call every frame.
+    pub fn set_present_with_transaction(
+        &mut self,
+        viewport_id: ViewportId,
+        present_with_transaction: bool,
+    ) {
+        let Some(surface) = self.surfaces.get_mut(&viewport_id) else {
+            return;
+        };
+        if surface.present_with_transaction == present_with_transaction {
+            return;
+        }
+
+        surface.present_with_transaction = present_with_transaction;
+        surface.update_present_with_transaction();
+        surface.needs_reconfigure = true;
+    }
+
+    /// The alpha mode for `surface`. If `transparent`, it is one that keeps the alpha, if the
+    /// surface supports one.
+    fn alpha_mode(
+        surface: &wgpu::Surface<'static>,
+        render_state: &RenderState,
+        transparent: bool,
+    ) -> wgpu::CompositeAlphaMode {
+        if !transparent {
+            return wgpu::CompositeAlphaMode::Auto;
+        }
+        let supported_alpha_modes = surface.get_capabilities(&render_state.adapter).alpha_modes;
+        // Prefer pre multiplied over post multiplied!
+        if supported_alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+            wgpu::CompositeAlphaMode::PreMultiplied
+        } else if supported_alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
+            wgpu::CompositeAlphaMode::PostMultiplied
+        } else {
+            log::warn!(
+                "A transparent surface was requested, but the active wgpu surface does not support a `CompositeAlphaMode` with transparency."
+            );
+            wgpu::CompositeAlphaMode::Auto
+        }
+    }
+
     // Runtime entry points keep the original fatal contract, independent of
     // whether the startup presentation observer is still pending.
     fn configure_surface(
@@ -325,14 +447,16 @@ impl Painter {
             desired_maximum_frame_latency,
         } = config.surface;
 
-        // Transaction presentation can hold a drawable during AppKit live resize. Keep the
-        // configured low-latency path normally, but use three Metal drawables while resizing.
+        // Transaction presentation can hold a drawable until the transaction commits. Keep the
+        // configured low-latency path normally, but use three Metal drawables while presenting
+        // with a transaction. Otherwise the frame rate drops to a fraction.
         #[cfg(all(target_os = "macos", feature = "macos-window-resize-jitter-fix"))]
-        let desired_maximum_frame_latency = if surface_state.resizing {
-            Some(desired_maximum_frame_latency.unwrap_or(2).max(2))
-        } else {
-            desired_maximum_frame_latency
-        };
+        let desired_maximum_frame_latency =
+            if surface_state.resizing || surface_state.present_with_transaction {
+                Some(desired_maximum_frame_latency.unwrap_or(2).max(2))
+            } else {
+                desired_maximum_frame_latency
+            };
 
         let width = surface_state.width;
         let height = surface_state.height;
@@ -396,10 +520,15 @@ impl Painter {
 
         // DXGI allows only one flip-model swap chain per HWND. End the old surface before
         // configuring its replacement; keep only the already validated size/owner values.
-        let (width, height, resizing) = (old_state.width, old_state.height, old_state.resizing);
+        let (width, height, resizing, transparent, present_with_transaction) = (
+            old_state.width,
+            old_state.height,
+            old_state.resizing,
+            old_state.transparent,
+            old_state.present_with_transaction,
+        );
         #[cfg(windows)]
         let hwnd = old_state.hwnd;
-        #[cfg(windows)]
         drop(old_state);
 
         let surface = self.instance.create_surface(Arc::clone(window))?;
@@ -409,10 +538,12 @@ impl Painter {
             width,
             height,
             resizing,
+            transparent,
             #[cfg(windows)]
             hwnd,
             SurfaceConfigurationFailure::Runtime,
         )?;
+        self.set_present_with_transaction(viewport_id, present_with_transaction);
         Ok(())
     }
 
@@ -551,13 +682,14 @@ impl Painter {
             );
         })?;
         #[cfg(not(windows))]
-        let size = window.inner_size();
+        let size = surface_size(window);
         self.install_surface(
             surface,
             viewport_id,
             size.width,
             size.height,
             false,
+            self.support_transparent_backbuffer,
             #[cfg(windows)]
             hwnd,
             failure,
@@ -576,6 +708,7 @@ impl Painter {
         width: u32,
         height: u32,
         resizing: bool,
+        transparent: bool,
         #[cfg(windows)] hwnd: isize,
         failure: SurfaceConfigurationFailure,
     ) -> Result<(), crate::WgpuError> {
@@ -603,7 +736,7 @@ impl Painter {
                 .render_state
                 .as_ref()
                 .expect("install_surface called before render_state initialization");
-            if self.support_transparent_backbuffer {
+            if transparent {
                 let observe = viewport_id == ViewportId::ROOT && self.startup_present.pending();
                 if observe {
                     self.config
@@ -637,10 +770,12 @@ impl Painter {
                 surface,
                 #[cfg(windows)]
                 hwnd,
+                transparent,
                 width,
                 height,
                 alpha_mode,
                 resizing,
+                present_with_transaction: false,
                 needs_reconfigure: false,
                 needs_recreate: false,
             },
@@ -820,36 +955,17 @@ impl Painter {
 
         // Set before reconfiguring so macOS live resize uses the temporary latency bump above.
         state.resizing = resizing;
+        state.update_present_with_transaction();
 
-        // Resizing is a bit tricky on macOS.
-        // It requires enabling ["present_with_transaction"](https://developer.apple.com/documentation/quartzcore/cametallayer/presentswithtransaction)
-        // flag to avoid jittering during the resize. Even though resize jittering on macOS
-        // is common across rendering backends, the solution for wgpu/metal is known.
-        //
-        // See https://github.com/emilk/egui/issues/903
         #[cfg(all(target_os = "macos", feature = "macos-window-resize-jitter-fix"))]
-        {
-            // SAFETY: `as_hal::<Metal>()` returns `None` unless this surface is backed by wgpu's
-            // Metal backend.
-            unsafe {
-                if let (Some(render_state), Some(hal_surface)) = (
-                    self.render_state.as_ref(),
-                    state.surface.as_hal::<wgpu::hal::api::Metal>(),
-                ) {
-                    hal_surface
-                        .render_layer()
-                        .lock()
-                        .setPresentsWithTransaction(resizing);
-
-                    Self::configure_surface(
-                        state,
-                        render_state,
-                        &self.config,
-                        viewport_id,
-                        self.startup_present.pending(),
-                    );
-                }
-            }
+        if let Some(render_state) = &self.render_state {
+            Self::configure_surface(
+                state,
+                render_state,
+                &self.config,
+                viewport_id,
+                self.startup_present.pending(),
+            );
         }
     }
 
@@ -1991,8 +2107,8 @@ mod gpu_tests {
     }
 
     fn assert_original(image: &ColorImage) {
-        assert_eq!(image.size, [5, 3]);
-        for pixel in &image.pixels {
+        assert_eq!(image.resolution(), [5, 3]);
+        for pixel in image.pixels() {
             for (actual, expected) in pixel.to_array().into_iter().zip([230_u8, 90, 25, 255]) {
                 assert!(actual.abs_diff(expected) <= 1, "original pixel {pixel:?}");
             }
@@ -2023,14 +2139,14 @@ mod gpu_tests {
                 assert_original(&baseline[0]);
                 let off = draw_frame(&mut painter, true, true);
                 assert_original(&off[0]);
-                assert_eq!(off[0].pixels, off[1].pixels);
-                assert_eq!(off[1].pixels, baseline[0].pixels);
+                assert_eq!(off[0].pixels(), off[1].pixels());
+                assert_eq!(off[1].pixels(), baseline[0].pixels());
                 painter.screen_capture_state = None;
                 crate::set_display_color_transform(&painter.context, Some(gray_transform()));
                 let on = draw_frame(&mut painter, true, true);
                 assert_original(&on[0]);
-                assert_eq!(on[0].pixels, off[0].pixels);
-                for pixel in &on[1].pixels {
+                assert_eq!(on[0].pixels(), off[0].pixels());
+                for pixel in on[1].pixels() {
                     assert!(
                         pixel.r().abs_diff(pixel.g()) <= 1 && pixel.g().abs_diff(pixel.b()) <= 1
                     );
@@ -2060,7 +2176,7 @@ mod gpu_tests {
                 );
                 crate::set_display_color_transform(&painter.context, None);
                 let restored = draw_frame(&mut painter, false, true);
-                assert_eq!(restored[0].pixels, baseline[0].pixels);
+                assert_eq!(restored[0].pixels(), baseline[0].pixels());
                 assert!(painter.display_color_passes.is_empty());
                 assert!(
                     events
@@ -2284,5 +2400,19 @@ impl Drop for DeliveryProbe {
                 self.viewport_id, self.outcome
             ));
         }
+    }
+}
+
+/// The size a window's surface should have: the area egui lays out over.
+///
+/// That is [`winit::window::Window::inner_size`], except on iOS where it is
+/// [`winit::window::Window::outer_size`]: there `inner_size` is only the safe area, while
+/// `egui_winit::screen_size_in_pixels` lays egui out over the whole screen. A surface sized
+/// to the safe area would be stretched over the screen by the OS.
+pub fn surface_size(window: &winit::window::Window) -> winit::dpi::PhysicalSize<u32> {
+    if cfg!(target_os = "ios") {
+        window.outer_size()
+    } else {
+        window.inner_size()
     }
 }

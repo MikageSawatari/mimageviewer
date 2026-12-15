@@ -77,12 +77,12 @@ fn install_final(
     app.bind_display_texture_identity(&texture, app.item_id(0));
     let key = app.final_composite_key_for_pixels(
         app.current_edit_result_key(0),
-        pixels.size,
+        pixels.resolution(),
         app.effective_params(0),
     );
     let mut entry = FinalCompositeEntry::raster(
         None,
-        pixels.size,
+        pixels.resolution(),
         pixels.clone(),
         texture,
         DISPLAY_IMAGE_TEXTURE_OPTIONS,
@@ -255,7 +255,10 @@ fn ai_colorize_pixel_output_waits_while_display_and_panorama_keep_pending_pixels
         crate::panorama::SOURCE_KIND_FINAL_COMPOSITE
     );
 
-    let colored = Arc::new(egui::ColorImage::filled(base.size, egui::Color32::RED));
+    let colored = Arc::new(egui::ColorImage::filled(
+        base.resolution(),
+        egui::Color32::RED,
+    ));
     let entry = app.final_composite_cache.get_mut(&key).unwrap();
     entry.pixels = colored.clone();
     entry.ai_colorize = EntryAiColorize::Applied(result([255, 0, 0]));

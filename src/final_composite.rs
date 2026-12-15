@@ -525,7 +525,7 @@ fn finish_composite_tail(
     if cancel.load(Ordering::Relaxed) {
         FinalCompositeResult::Cancelled
     } else {
-        timing.has_transparency = pixels.pixels.iter().any(|pixel| pixel.a() != 255);
+        timing.has_transparency = pixels.pixels().iter().any(|pixel| pixel.a() != 255);
         FinalCompositeResult::Ready {
             pixels,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -675,7 +675,7 @@ mod tests {
             panic!("finish stage applies");
         };
         assert!(Arc::ptr_eq(&actual_result, &result));
-        assert_eq!(actual.pixels, expected.pixels);
+        assert_eq!(actual.pixels(), expected.pixels());
         assert_eq!(timing.colorize_stats, Some(expected_stats));
         assert!(timing.colorize_applied);
         assert_eq!(
@@ -703,7 +703,8 @@ mod tests {
                     // Transparency is deliberately only in the last pixel.
                     let mut source =
                         egui::ColorImage::filled([3, 2], egui::Color32::from_gray(120));
-                    source.pixels[5] = egui::Color32::from_rgba_unmultiplied(120, 120, 120, alpha);
+                    source.pixels_mut()[5] =
+                        egui::Color32::from_rgba_unmultiplied(120, 120, 120, alpha);
                     let mut plan = ai_colorize_plan();
                     plan.post_filter = post_filter;
                     if finishing {
@@ -717,7 +718,7 @@ mod tests {
                     else {
                         panic!("uncancelled worker must complete");
                     };
-                    assert_eq!(pixels.pixels[5].a(), alpha);
+                    assert_eq!(pixels.pixels()[5].a(), alpha);
                     assert_eq!(
                         timing.has_transparency,
                         alpha != 255,
@@ -775,7 +776,7 @@ mod tests {
             assert_eq!(stats.midtone_fraction, Some(1.0));
             assert_eq!(stats.ai_state, ColorizeAiState::NotApplicable);
             assert!(!stats.lut_applied);
-            assert!(pixels.pixels.iter().any(|pixel| pixel.r() != pixel.b()));
+            assert!(pixels.pixels().iter().any(|pixel| pixel.r() != pixel.b()));
         });
     }
 
@@ -803,7 +804,7 @@ mod tests {
         assert!(matches!(ai_colorize, AiColorizeOutcome::Applied(_)));
         assert!(
             pixels
-                .pixels
+                .pixels()
                 .iter()
                 .all(|pixel| pixel.r() > pixel.g() && pixel.r() > pixel.b())
         );
@@ -1068,7 +1069,7 @@ mod tests {
         };
         assert!(timing.colorize_applied);
         assert_eq!(timing.colorize_stats, Some(expected_stats));
-        assert_eq!(pixels.size, expected.size);
-        assert_eq!(pixels.pixels, expected.pixels);
+        assert_eq!(pixels.resolution(), expected.resolution());
+        assert_eq!(pixels.pixels(), expected.pixels());
     }
 }

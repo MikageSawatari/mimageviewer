@@ -535,7 +535,10 @@ pub(super) mod immediate_tests {
     ) -> egui::ScreenshotCallback {
         let completed = Arc::clone(completed);
         egui::ScreenshotCallback::new(move |image| {
-            assert_eq!(image.size, if label == "parent" { [9, 7] } else { [2, 2] });
+            assert_eq!(
+                image.resolution(),
+                if label == "parent" { [9, 7] } else { [2, 2] }
+            );
             completed.lock().unwrap().push(label);
         })
     }

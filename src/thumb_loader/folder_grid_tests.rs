@@ -272,8 +272,9 @@ fn folder_grid_selection_directory_stamp_survives_change_before_composition() {
     ));
     assert!(first[1].is_finalized());
     let old_pixels = first[0].pixels().unwrap();
-    let old_center = old_pixels.image.pixels
-        [(old_pixels.image.size[1] / 4) * old_pixels.image.size[0] + old_pixels.image.size[0] / 4];
+    let old_center = old_pixels.image.pixels()[(old_pixels.image.resolution()[1] / 4)
+        * old_pixels.image.resolution()[0]
+        + old_pixels.image.resolution()[0] / 4];
     assert!(old_center.r() > old_center.b());
     let old_row = catalog.load_one(&key).unwrap().unwrap();
     let old_proof = old_row.selection_proof.as_ref().unwrap();
@@ -310,8 +311,9 @@ fn folder_grid_selection_directory_stamp_survives_change_before_composition() {
     ));
     assert!(second[1].is_finalized());
     let new_pixels = second[0].pixels().unwrap();
-    let new_center = new_pixels.image.pixels
-        [(new_pixels.image.size[1] / 4) * new_pixels.image.size[0] + new_pixels.image.size[0] / 4];
+    let new_center = new_pixels.image.pixels()[(new_pixels.image.resolution()[1] / 4)
+        * new_pixels.image.resolution()[0]
+        + new_pixels.image.resolution()[0] / 4];
     assert!(new_center.b() > new_center.r());
     let new_row = catalog.load_one(&key).unwrap().unwrap();
     let new_proof = new_row.selection_proof.as_ref().unwrap();
@@ -887,10 +889,13 @@ fn folder_grid_worker_partial_success_has_source_and_finalized_with_cache_on_and
         assert!(pixels.composite_rotation.is_some());
         assert_eq!(pixels.layout_dims, None);
         assert!(pixels.source_dims.unwrap().0 > 160);
-        let width = pixels.image.size[0];
-        let height = pixels.image.size[1];
-        assert_eq!(pixels.image.pixels[(height / 4) * width + width / 4].a(), 0);
-        assert!(pixels.image.pixels[(height / 4) * width + width * 3 / 4].a() > 240);
+        let width = pixels.image.resolution()[0];
+        let height = pixels.image.resolution()[1];
+        assert_eq!(
+            pixels.image.pixels()[(height / 4) * width + width / 4].a(),
+            0
+        );
+        assert!(pixels.image.pixels()[(height / 4) * width + width * 3 / 4].a() > 240);
         let row = catalog.load_one(&key).unwrap();
         assert_eq!(row.is_some(), cache_enabled);
         if let Some(row) = row {
@@ -986,12 +991,12 @@ fn folder_grid_worker_source_cache_and_repeated_upgrade_keep_logical_dimensions(
     let upgraded_pixels = upgraded[0].pixels().unwrap();
     assert!(upgraded[1].is_finalized());
     assert_eq!(upgraded_pixels.source_dims, logical);
-    assert!(upgraded_pixels.image.size[1] > source_pixels.image.size[1]);
+    assert!(upgraded_pixels.image.resolution()[1] > source_pixels.image.resolution()[1]);
     let repeated = run_worker(&mut request, &map, Some(&catalog), 256, true, None, None);
     assert_eq!(repeated[0].pixels().unwrap().source_dims, logical);
     assert_eq!(
-        repeated[0].pixels().unwrap().image.size,
-        upgraded_pixels.image.size
+        repeated[0].pixels().unwrap().image.resolution(),
+        upgraded_pixels.image.resolution()
     );
     assert_ne!(source[0].request_id, upgraded[0].request_id);
     assert_ne!(source[0].items_gen, upgraded[0].items_gen);
@@ -1000,8 +1005,8 @@ fn folder_grid_worker_source_cache_and_repeated_upgrade_keep_logical_dimensions(
 fn assert_single_grid_parity(single: &[ThumbMsg], grid: &[ThumbMsg]) {
     let single = single.iter().find_map(ThumbMsg::pixels).unwrap();
     let grid = grid.iter().find_map(ThumbMsg::pixels).unwrap();
-    assert_eq!(single.image.size, grid.image.size);
-    assert_eq!(single.image.pixels, grid.image.pixels);
+    assert_eq!(single.image.resolution(), grid.image.resolution());
+    assert_eq!(single.image.pixels(), grid.image.pixels());
     assert_eq!(single.cover, grid.cover);
     assert_eq!(single.auto_material, grid.auto_material);
     assert_eq!(single.source_dims, grid.source_dims);

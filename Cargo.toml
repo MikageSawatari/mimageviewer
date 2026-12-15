@@ -326,7 +326,7 @@ bench = false
 required-features = ["manual-e2e"]
 
 [target.'cfg(windows)'.dependencies]
-egui-winit = { version = "0.37.0", default-features = false }
+egui-winit = { version = "0.38.0", default-features = false }
 libraw-sys = { path = "crates/libraw-sys" }
 libavif-sys = { path = "crates/libavif-sys" }
 windows-sys = { version = "0.61.2", features = [
@@ -416,10 +416,10 @@ miv-startup = { path = "crates/startup-diagnostics" }
 # GL backend は使わず、wgpu_backend_policy.rs が DX12 | VULKAN だけを要求する。
 # opengl32.dll の終了待ちを避けるため、eframe / egui-wgpu / wgpu の既定 feature から
 # glow / gles を入れない (docs/test-speed-report.md)。dev-dependencies は別途維持する。
-eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wgpu_no_default_features"] }
-egui = "0.37.0"
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wgpu_no_default_features"] }
+egui = "0.38.0"
 egui-ime = { path = "crates/egui-ime" }
-egui-wgpu = { version = "0.37.0", default-features = false }
+egui-wgpu = { version = "0.38.0", default-features = false }
 # 静止画縮小・比較・パノラマと native presenter の HUD overlay に使う。
 # eframe[wgpu_no_default_features] / egui-wgpu が使う版に揃える。動画本体は D3D11 native presenter。
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
@@ -544,18 +544,20 @@ regex = "1"
 mimalloc = { version = "0.1.52", default-features = false }
 
 [dev-dependencies]
+# Dimension-only image fixtures; never send these images to a renderer.
+epaint = { version = "0.38.0", features = ["miv-test-metadata-image"] }
 rhai = { version = "1", features = ["metadata"] }
 libc = "0.2"
 winit = "0.30.13"
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression", "miv-test-hooks"] }
 tempfile = "3"
-eframe = { version = "0.37.0", features = ["miv-test-script-window-witness"] }
+eframe = { version = "0.38.0", features = ["miv-test-script-window-witness"] }
 # `examples/bench_pdf_count.rs` (PDFium vs lopdf 比較ベンチマーク) でのみ使用。
 # 本体には組み込まれない (= 配布バイナリサイズに影響なし)。MIT.
 lopdf = "0.36"
 # egui UI の回帰テスト用 (WCAG 検証 + 見た目のスナップショット)。
 # egui 0.33 系統に合わせて 0.33.x を指定。
-egui_kittest = { version = "0.37.0", features = ["snapshot", "wgpu"] }
+egui_kittest = { version = "0.38.0", features = ["snapshot", "wgpu"] }
 
 [build-dependencies]
 winresource = "0.1"

@@ -354,7 +354,7 @@ fn mono_tone_axis_with(
     samples: &mut Vec<[f32; 3]>,
     residuals: &mut Vec<f32>,
 ) -> Option<MonoToneAxis> {
-    let total = src.pixels.len();
+    let total = src.pixels().len();
     if total == 0 {
         return None;
     }
@@ -367,7 +367,7 @@ fn mono_tone_axis_with(
     samples.clear();
     samples.reserve(MONO_SAMPLE_LIMIT);
     samples.extend(
-        src.pixels
+        src.pixels()
             .iter()
             .step_by(stride)
             .filter(|pixel| pixel.a() >= 16)
@@ -528,14 +528,14 @@ pub(crate) fn apply_applicable_with_cancel(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let [width, height] = src.size;
+    let [width, height] = src.resolution();
     if width == 0 || height == 0 {
         return Some(src.clone());
     }
-    let effective_tone_radius = effective_tone_radius(params.tone_radius, src.size);
+    let effective_tone_radius = effective_tone_radius(params.tone_radius, src.resolution());
     let lut = build_lut(params);
     let mut luma: Vec<u8> = src
-        .pixels
+        .pixels()
         .par_iter()
         .map(|pixel| {
             (crate::adjustment::pixel_lum_f32(*pixel) * 255.0)
@@ -579,7 +579,7 @@ pub(crate) fn apply_applicable_with_cancel(
     });
 
     let pixels: Vec<Color32> = src
-        .pixels
+        .pixels()
         .par_iter()
         .enumerate()
         .map(|(index, pixel)| {
@@ -639,10 +639,10 @@ fn normalize_density_luma(
 }
 
 fn density_normalization_bounds(src: &ColorImage, luma: &[u8]) -> Option<(u8, u8)> {
-    if src.pixels.len() != luma.len() || luma.is_empty() {
+    if src.pixels().len() != luma.len() || luma.is_empty() {
         return None;
     }
-    density_bounds_from_luma(luma, |index| src.pixels[index].a() >= 16)
+    density_bounds_from_luma(luma, |index| src.pixels()[index].a() >= 16)
 }
 
 /// Shared density sampling policy. Callers own luminance conversion and sample
@@ -1233,13 +1233,13 @@ mod tests {
     }
 
     fn legacy_is_near_monochrome(src: &ColorImage, tolerance: u8) -> bool {
-        let total = src.pixels.len();
+        let total = src.pixels().len();
         if total == 0 {
             return true;
         }
         let stride = total.div_ceil(MONO_SAMPLE_LIMIT).max(1);
         let samples: Vec<[f32; 3]> = src
-            .pixels
+            .pixels()
             .iter()
             .step_by(stride)
             .filter(|pixel| pixel.a() >= 16)
@@ -1432,13 +1432,13 @@ mod tests {
     // Frozen pre-extraction policy: keep this independent of the shared helper
     // so sampling, alpha eligibility and rank regressions change actual pixels.
     fn legacy_density_bounds_977(src: &ColorImage, luma: &[u8]) -> Option<(u8, u8)> {
-        if src.pixels.len() != luma.len() || luma.is_empty() {
+        if src.pixels().len() != luma.len() || luma.is_empty() {
             return None;
         }
         let mut histogram = [0_u32; 256];
         let mut sample_count = 0_u32;
         let mut add_sample = |index: usize| {
-            if src.pixels[index].a() < 16 {
+            if src.pixels()[index].a() < 16 {
                 return;
             }
             histogram[luma[index] as usize] += 1;
@@ -1487,7 +1487,7 @@ mod tests {
 
     fn legacy_density_luma_977(source: &ColorImage, strength: u8) -> Vec<u8> {
         let mut luma: Vec<u8> = source
-            .pixels
+            .pixels()
             .iter()
             .map(|pixel| {
                 (crate::adjustment::pixel_lum_f32(*pixel) * 255.0)
@@ -1540,9 +1540,10 @@ mod tests {
                 let mut actual_luma = original.clone();
                 normalize_density_luma(&source, &mut actual_luma, strength, &cancel).unwrap();
                 assert_eq!(
-                    actual_luma, expected_luma,
+                    actual_luma,
+                    expected_luma,
                     "size={:?} strength={strength}",
-                    source.size
+                    source.resolution()
                 );
                 for palette in [
                     ColorizePalette::Legacy4Color,
@@ -1559,7 +1560,7 @@ mod tests {
                     };
                     let lut = build_lut(&params);
                     let pixels = source
-                        .pixels
+                        .pixels()
                         .iter()
                         .zip(&expected_luma)
                         .map(|(pixel, value)| {
@@ -1578,9 +1579,9 @@ mod tests {
                         .collect();
                     assert_eq!(
                         apply_applicable_with_cancel(&source, &params, &cancel).unwrap(),
-                        ColorImage::new(source.size, pixels),
+                        ColorImage::new(source.resolution(), pixels),
                         "size={:?} strength={strength} palette={palette:?}",
-                        source.size
+                        source.resolution()
                     );
                 }
             }
@@ -1736,8 +1737,8 @@ mod tests {
             ..ColorizeParams::default()
         };
         let output = apply(&source, &params);
-        assert_eq!(output.size, source.size);
-        for (actual, original) in output.pixels.iter().zip(&source.pixels) {
+        assert_eq!(output.resolution(), source.resolution());
+        for (actual, original) in output.pixels().iter().zip(source.pixels()) {
             assert_eq!(actual.a(), original.a());
         }
     }
@@ -1924,8 +1925,8 @@ mod tests {
             }
         });
         let output = apply(&source, &params);
-        assert_eq!(output.pixels[0], Color32::from_rgb(10, 20, 30));
-        assert_eq!(output.pixels[1], Color32::from_rgb(210, 220, 230));
+        assert_eq!(output.pixels()[0], Color32::from_rgb(10, 20, 30));
+        assert_eq!(output.pixels()[1], Color32::from_rgb(210, 220, 230));
     }
 
     #[test]
@@ -1945,7 +1946,7 @@ mod tests {
 
         let preview = preview_lut(&params);
         let output = apply(&source, &params);
-        for (index, pixel) in output.pixels.iter().enumerate() {
+        for (index, pixel) in output.pixels().iter().enumerate() {
             assert_eq!(
                 [pixel.r(), pixel.g(), pixel.b()],
                 preview[index],
@@ -2055,9 +2056,9 @@ mod tests {
             )
             .to_rgba8();
             let source = ColorImage::from_rgba_unmultiplied([width, height], resized.as_raw());
-            assert_eq!(source.size, [width, height]);
+            assert_eq!(source.resolution(), [width, height]);
             let luma: Vec<u8> = source
-                .pixels
+                .pixels()
                 .par_iter()
                 .map(|pixel| {
                     (crate::adjustment::pixel_lum_f32(*pixel) * 255.0)
@@ -2065,7 +2066,8 @@ mod tests {
                         .clamp(0.0, 255.0) as u8
                 })
                 .collect();
-            let tone_radius = effective_tone_radius(colorize_params.tone_radius, source.size);
+            let tone_radius =
+                effective_tone_radius(colorize_params.tone_radius, source.resolution());
 
             let (adjust_median, adjust_max) = measure_ms(RUNS, || {
                 crate::adjustment::apply_adjustments_fast(

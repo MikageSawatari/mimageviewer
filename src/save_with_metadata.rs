@@ -217,8 +217,10 @@ pub fn encode_image_with_metadata_report(
     src_format: SrcFormat,
     options: &SaveOptions,
 ) -> Result<EncodedImage, SaveError> {
-    let (w, h) = (pixels.size[0], pixels.size[1]);
-    if w > u32::MAX as usize || h > u32::MAX as usize || pixels.pixels.len() != w.saturating_mul(h)
+    let (w, h) = (pixels.resolution()[0], pixels.resolution()[1]);
+    if w > u32::MAX as usize
+        || h > u32::MAX as usize
+        || pixels.pixels().len() != w.saturating_mul(h)
     {
         return Err(SaveError::InvalidPixels(format!("size {w}x{h}")));
     }
@@ -1019,8 +1021,8 @@ fn vp8l_has_alpha(data: &[u8]) -> bool {
 /// premultiplied 値で書かれてしまい、PNG / WebP デコーダで暗く再現される
 /// (Codex P1)。
 pub(crate) fn color_image_to_rgba(image: &ColorImage) -> Vec<u8> {
-    let mut out = Vec::with_capacity(image.pixels.len() * 4);
-    for px in &image.pixels {
+    let mut out = Vec::with_capacity(image.pixels().len() * 4);
+    for px in image.pixels() {
         let [r, g, b, a] = px.to_srgba_unmultiplied();
         out.extend_from_slice(&[r, g, b, a]);
     }
@@ -1069,8 +1071,8 @@ mod tests {
     ) -> Result<Vec<u8>, SaveError> {
         encode_rgba_with_metadata(
             &color_image_to_rgba(pixels),
-            pixels.size[0] as u32,
-            pixels.size[1] as u32,
+            pixels.resolution()[0] as u32,
+            pixels.resolution()[1] as u32,
             None,
             src,
             format,
@@ -1089,11 +1091,7 @@ mod tests {
                 egui::Color32::from_rgba_unmultiplied(r, g, b, 255)
             })
             .collect();
-        ColorImage {
-            size: [w, h],
-            pixels,
-            source_size: egui::vec2(w as f32, h as f32),
-        }
+        ColorImage::new([w, h], pixels).with_source_size(egui::vec2(w as f32, h as f32))
     }
 
     fn build_jpeg_with_app1(payload: &[u8]) -> Vec<u8> {
@@ -1336,11 +1334,11 @@ mod tests {
     /// (200, 100, 50, 128) に戻る (= premultiplied 中間値 (100, 50, 25, 128) にならない)。
     #[test]
     fn color_image_to_rgba_returns_unmultiplied() {
-        let img = ColorImage {
-            size: [1, 1],
-            pixels: vec![egui::Color32::from_rgba_unmultiplied(200, 100, 50, 128)],
-            source_size: egui::vec2(1.0, 1.0),
-        };
+        let img = ColorImage::new(
+            [1, 1],
+            vec![egui::Color32::from_rgba_unmultiplied(200, 100, 50, 128)],
+        )
+        .with_source_size(egui::vec2(1.0, 1.0));
         let rgba = color_image_to_rgba(&img);
         assert_eq!(rgba.len(), 4);
         // unmultiplied なら 200, 100, 50 のまま (= premultiplied だと丸誤差 ±1 で
@@ -1536,11 +1534,7 @@ mod tests {
                 egui::Color32::from_rgba_unmultiplied(200, 100, 50, a)
             })
             .collect();
-        let img = ColorImage {
-            size: [16, 16],
-            pixels,
-            source_size: egui::vec2(16.0, 16.0),
-        };
+        let img = ColorImage::new([16, 16], pixels).with_source_size(egui::vec2(16.0, 16.0));
 
         // 元 WebP も透過付きで作って metadata を inject
         let rgba = color_image_to_rgba(&img);
@@ -1656,11 +1650,7 @@ mod tests {
                 egui::Color32::from_rgba_unmultiplied(200, 100, 50, a)
             })
             .collect();
-        let img = ColorImage {
-            size: [16, 16],
-            pixels,
-            source_size: egui::vec2(16.0, 16.0),
-        };
+        let img = ColorImage::new([16, 16], pixels).with_source_size(egui::vec2(16.0, 16.0));
         let rgba = color_image_to_rgba(&img);
         let raw = webp::Encoder::from_rgba(&rgba, 16, 16).encode_lossless();
         let raw_bytes = raw.as_ref();

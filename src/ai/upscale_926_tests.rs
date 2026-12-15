@@ -296,10 +296,10 @@ fn upscale_926_cpu_pipeline_dimensions_pixels_and_perf() {
                             &mut observations,
                         )
                         .unwrap();
-                        assert_eq!(result.image.size, reference.size);
+                        assert_eq!(result.image.resolution(), reference.resolution());
                         assert_eq!(
-                            result.image.pixels,
-                            reference.pixels,
+                            result.image.pixels(),
+                            reference.pixels(),
                             "{w}x{h}, scale={scale}, alpha={alpha}, capped={max_dim:?}, \
                              perf={perf}, route={route:?}, parallel={}",
                             cpu_pool.is_some()

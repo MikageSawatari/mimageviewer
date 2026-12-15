@@ -1342,7 +1342,7 @@ mod tests {
     ) -> NativeClientInputBoundary {
         let operation = if boundary == NativeClientBoundary::Pressed {
             static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            egui::Id::new((
+            egui::Id::unique((
                 "fixture-canonical-operation",
                 SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             ))
@@ -2959,7 +2959,7 @@ mod tests {
         owner.feed_native_scoped_boundary(
             scope.clone(),
             NativeClientInputBoundary {
-                operation: egui::Id::new("retired-other-operation"),
+                operation: egui::Id::unique("retired-other-operation"),
                 boundary: NativeClientBoundary::Cancelled(NativeInputCancelReason::CaptureLost),
             },
         );

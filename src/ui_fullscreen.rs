@@ -6577,7 +6577,7 @@ fn paint_still_seek_preview(
         .iter()
         .map(|page| {
             page.as_ref()
-                .map(|page| rotated_display_size(page.texture.size_vec2(), page.rotation))
+                .map(|page| rotated_display_size(page.texture.resolution_vec2(), page.rotation))
         })
         .collect();
     let Some(layout) =
@@ -6622,7 +6622,7 @@ fn paint_still_seek_preview(
                     painter,
                     page.texture.id(),
                     fit_texture_rect(
-                        rotated_display_size(page.texture.size_vec2(), page.rotation),
+                        rotated_display_size(page.texture.resolution_vec2(), page.rotation),
                         pane_bounds,
                     ),
                     page.rotation,
@@ -12760,7 +12760,7 @@ impl App {
         texture: egui::TextureHandle,
     ) -> FullscreenPaintResource {
         let basis = crate::material_display_basis::MaterialDisplayBasis::from_sampler(
-            texture.size(),
+            texture.resolution(),
             crate::source_coverage::SourceCoverage::FullSource,
         );
         self.fs_resource_for_accepted_texture(
@@ -13908,7 +13908,9 @@ impl App {
     /// 返し、従来どおり切替を許可する (誤って無効化しないため)。
     pub(crate) fn fs_image_has_alpha(&self, idx: usize) -> bool {
         match self.fs_cache.get(&idx) {
-            Some(FsCacheEntry::Static { pixels, .. }) => pixels.pixels.iter().any(|p| p.a() < 255),
+            Some(FsCacheEntry::Static { pixels, .. }) => {
+                pixels.pixels().iter().any(|p| p.a() < 255)
+            }
             _ => true,
         }
     }
@@ -17401,8 +17403,8 @@ fn align_compare_color_image_to_canvas(
 ) -> Result<Vec<u8>, String> {
     let rgba = crate::capture::color_image_to_rgba(pixels);
     crate::capture::align_rgba_to_canvas_lanczos(
-        pixels.size[0] as u32,
-        pixels.size[1] as u32,
+        pixels.resolution()[0] as u32,
+        pixels.resolution()[1] as u32,
         &rgba,
         target_size[0] as u32,
         target_size[1] as u32,
@@ -18156,8 +18158,8 @@ fn known_page_dims(
         ) {
             return page_dims_cache.get(items_generation, idx);
         }
-        let width = u32::try_from(tex.size()[0]).unwrap_or(u32::MAX);
-        let height = u32::try_from(tex.size()[1]).unwrap_or(u32::MAX);
+        let width = u32::try_from(tex.resolution()[0]).unwrap_or(u32::MAX);
+        let height = u32::try_from(tex.resolution()[1]).unwrap_or(u32::MAX);
         return Some((width, height));
     }
     // live texture が退去済みでも、一度判明した同世代の寸法は忘れない。
@@ -18177,10 +18179,10 @@ pub(crate) fn fs_cache_entry_page_dims(
         FsCacheEntry::RawPreview { developed_dims, .. } => from_usize(*developed_dims),
         FsCacheEntry::Static {
             tex, source_dims, ..
-        } => from_usize(source_dims.unwrap_or_else(|| tex.size())),
-        FsCacheEntry::Animated { frames, .. } => {
-            frames.first().and_then(|(tex, _)| from_usize(tex.size()))
-        }
+        } => from_usize(source_dims.unwrap_or_else(|| tex.resolution())),
+        FsCacheEntry::Animated { frames, .. } => frames
+            .first()
+            .and_then(|(tex, _)| from_usize(tex.resolution())),
         FsCacheEntry::Video { player, .. } => player.info().map(|info| {
             crate::video::display_metadata::display_pixel_dimensions(
                 info.width,
@@ -28274,7 +28276,7 @@ impl App {
                         .rotation_cache
                         .get(&idx)
                         .map_or(StillSeekStripThumbnail::Unavailable, |&rotation| {
-                            StillSeekStripThumbnail::Loaded(tex.size_vec2(), rotation)
+                            StillSeekStripThumbnail::Loaded(tex.resolution_vec2(), rotation)
                         }),
                     Some(ThumbnailState::Failed | ThumbnailState::NoArt) => {
                         StillSeekStripThumbnail::Failed
@@ -28438,7 +28440,7 @@ impl App {
                     egui::Color32::from_gray(30),
                 );
                 if let Some(ThumbnailState::Loaded { tex, .. }) = self.thumbnails.get(cell.idx) {
-                    let display_size = rotated_display_size(tex.size_vec2(), cell.rotation);
+                    let display_size = rotated_display_size(tex.resolution_vec2(), cell.rotation);
                     crate::app::draw_rotated_image(
                         &strip_painter,
                         tex.id(),
@@ -32679,7 +32681,7 @@ impl App {
                     fs_vp_size = [vp_rect.width(), vp_rect.height()];
                     fs_vp_max_tex = ctx.input(|i| i.max_texture_side);
                     ctx.fonts(|f| {
-                        fs_vp_atlas = f.font_image_size();
+                        fs_vp_atlas = f.font_image_resolution();
                         fs_vp_atlas_fill = f.font_atlas_fill_ratio();
                         fs_vp_galleys = f.num_galleys_in_cache();
                     });
@@ -34629,7 +34631,7 @@ impl App {
                 Some(FsCacheEntry::Static {
                     tex, source_dims, ..
                 }) => {
-                    let tex_size = tex.size_vec2();
+                    let tex_size = tex.resolution_vec2();
                     match source_dims {
                         Some([sw, sh]) => {
                             let clamped = (*sw, *sh) != (tex_size.x as usize, tex_size.y as usize);
@@ -34644,7 +34646,7 @@ impl App {
                     ..
                 }) => {
                     let dims = frames.get(*current_frame).map(|(h, _)| {
-                        let s = h.size_vec2();
+                        let s = h.resolution_vec2();
                         (s.x as u32, s.y as u32)
                     });
                     (dims, false)
@@ -35077,7 +35079,7 @@ impl App {
             Some(FsCacheEntry::Static {
                 tex, source_dims, ..
             }) => {
-                let tex_size = tex.size_vec2();
+                let tex_size = tex.resolution_vec2();
                 match source_dims {
                     Some([w, h]) => (
                         Some((*w as u32, *h as u32)),
@@ -35092,7 +35094,7 @@ impl App {
                 ..
             }) => (
                 frames.get(*current_frame).map(|(texture, _)| {
-                    let size = texture.size_vec2();
+                    let size = texture.resolution_vec2();
                     (size.x as u32, size.y as u32)
                 }),
                 false,
@@ -35116,7 +35118,7 @@ impl App {
                             ..
                         }) => Some((*w, *h)),
                         Some(ThumbnailState::Loaded { tex, .. }) => {
-                            let size = tex.size_vec2();
+                            let size = tex.resolution_vec2();
                             Some((size.x as u32, size.y as u32))
                         }
                         _ => None,
@@ -37303,7 +37305,7 @@ impl App {
             let limit = self.settings.ai_upscale_limit();
             for page in &pages {
                 if let Some(FsCacheEntry::Static { pixels, .. }) = self.fs_cache.get(&page.idx) {
-                    let [w, h] = [pixels.size[0] as u32, pixels.size[1] as u32];
+                    let [w, h] = [pixels.resolution()[0] as u32, pixels.resolution()[1] as u32];
                     if !crate::ai::upscale::should_process_rect(w, h, limit) {
                         let line = crate::ui_helpers::processing_size_disabled_toast_line(
                             "通常のモデルのアップスケール",
@@ -50599,8 +50601,8 @@ impl App {
         crate::logger::log(format!(
             "[margin-fit diag] idx={} orig={}x{} downscaled={}x{} margin_luma={} border_frac={:.2} min_area={} tol={} 成分数={} 最終bbox={}",
             idx,
-            pixels.size[0],
-            pixels.size[1],
+            pixels.resolution()[0],
+            pixels.resolution()[1],
             diag.downscaled.0,
             diag.downscaled.1,
             diag.margin_luma,
@@ -50673,7 +50675,7 @@ impl App {
         asset: &crate::similar_preview::SimilarPreviewAsset,
         bg_style: &FsBgStyle,
     ) -> Option<SimilarPreviewFramePresentation> {
-        let texture_size = asset.texture.size_vec2();
+        let texture_size = asset.texture.resolution_vec2();
         let pixels_per_point = ui.ctx().pixels_per_point();
         let layout_source_size = Some(asset.layout_source_size.unwrap_or(asset.source_size));
         let mut zoom_pan = self.fs_zoom_pan();
@@ -55187,7 +55189,9 @@ impl App {
             let tex = ctx.load_texture(
                 format!(
                     "compare_pin_indicator_{}_{}x{}",
-                    slot.source_idx, slot.indicator_pixels.size[0], slot.indicator_pixels.size[1]
+                    slot.source_idx,
+                    slot.indicator_pixels.resolution()[0],
+                    slot.indicator_pixels.resolution()[1]
                 ),
                 slot.indicator_pixels.as_ref().clone(),
                 egui::TextureOptions::LINEAR,
@@ -55236,10 +55240,13 @@ impl App {
             return Ok(CapturePixelJobPreparation::WaitingForSource);
         };
         let canonical_size = self.source_dims_for_idx(idx);
-        if !compare_source_size_matches_canonical(job.source.size, canonical_size) {
+        if !compare_source_size_matches_canonical(job.source.resolution(), canonical_size) {
             crate::logger::log(format!(
                 "compare source withheld: idx={} source={}x{} canonical={:?}",
-                idx, job.source.size[0], job.source.size[1], canonical_size,
+                idx,
+                job.source.resolution()[0],
+                job.source.resolution()[1],
+                canonical_size,
             ));
             return Ok(CapturePixelJobPreparation::WaitingForSource);
         }
@@ -56451,7 +56458,7 @@ impl App {
                 // 線 / clip はフィット後の実表示画像矩形基準にして、画像の切り替え位置と一致させる。
                 let ref_rect = Self::compare_image_draw_rect(
                     image_rect,
-                    current.size(),
+                    current.resolution(),
                     zoom_pan,
                     fit_scale_limits,
                 )
@@ -56521,7 +56528,7 @@ impl App {
     ) {
         let Some(img_rect) = Self::compare_image_draw_rect(
             full_rect,
-            [tex.size()[0], tex.size()[1]],
+            [tex.resolution()[0], tex.resolution()[1]],
             zoom_pan,
             fit_scale_limits,
         ) else {
@@ -56635,7 +56642,7 @@ impl App {
             egui::Color32::from_rgba_unmultiplied(35, 35, 35, 230),
         );
         if let Some(tex) = tex.as_ref() {
-            let tex_size = tex.size_vec2();
+            let tex_size = tex.resolution_vec2();
             if tex_size.x > 0.0 && tex_size.y > 0.0 {
                 let scale = (thumb_rect.width() / tex_size.x).min(thumb_rect.height() / tex_size.y);
                 let draw_rect = egui::Rect::from_center_size(thumb_rect.center(), tex_size * scale);
@@ -61814,7 +61821,7 @@ impl App {
                 crate::app::ComicCacheEntry {
                     display_basis: Self::accept_comic_material_display_basis(
                         p.display_basis,
-                        texture.size(),
+                        texture.resolution(),
                     ),
                     pixels: composed,
                     texture,
@@ -62930,7 +62937,7 @@ impl App {
         idx: usize,
     ) -> Result<[usize; 2], String> {
         let job = self.prepare_capture_pixel_job_with_output_crop(ctx, idx, None, false)?;
-        Ok(job.source.size)
+        Ok(job.source.resolution())
     }
 
     /// 範囲コピー用に、**描いた矩形の中で**元画像座標へ写す transform を作る。
@@ -63423,7 +63430,7 @@ impl App {
                 None => return Ok(CapturePixelJobPreparation::WaitingForSource),
             },
         };
-        let size = pixels.size;
+        let size = pixels.resolution();
         let rotation = self.get_rotation(idx);
         let mut job = crate::capture::CapturePixelJob::already_adjusted(basename, pixels)
             .with_rotation(rotation);
@@ -64419,7 +64426,7 @@ impl App {
         idx: usize,
         job: crate::capture::CapturePixelJob,
     ) -> crate::capture::CapturePixelJob {
-        let [w, h] = job.source.size;
+        let [w, h] = job.source.resolution();
         let mut job = if let Some(mask) = self.conceal_composite_mask_for_export(idx, w, h) {
             job.with_conceal(Arc::new(mask), self.current_conceal_preset_from_settings())
         } else {
@@ -64806,7 +64813,7 @@ impl App {
         let display_dims = if ai_will_run {
             self.ensure_final_composite_pixels(ctx, idx)
                 .ok_or_else(|| "最終合成の完了後にエクスポートしてください".to_string())?
-                .size
+                .resolution()
         } else {
             source_dims
         };
@@ -74897,20 +74904,18 @@ mod tests {
             .find(|row| row.item == FullscreenOverflowItemId::PageTurnAnimationToggle)
             .unwrap();
         drop(app);
-        let mut fonts_ready = false;
         let mut harness = crate::test_ui::builder()
-            .with_size(size)
+            .with_size(size / ui_scale)
+            .with_pixels_per_point(ui_scale)
+            .with_theme(egui::Theme::Dark)
+            .with_context_setup(|ctx| {
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
             .build_ui(move |root_ui| {
+                crate::test_ui::assert_logical_viewport(root_ui.ctx(), size / ui_scale, ui_scale);
                 crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
                     let ctx = &root_ui.ctx().clone();
-                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
-                    if !fonts_ready {
-                        crate::settings::apply_ui_scale_factor(ctx, ui_scale);
-                        crate::ui_fonts::configure_fonts(ctx);
-                        fonts_ready = true;
-                        ctx.request_repaint();
-                        return;
-                    }
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
                         .show(root_ui, |ui| {
@@ -76573,7 +76578,7 @@ mod tests {
             fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
             fit_scale_limits: FullscreenFitScaleLimits::default(),
             occurrence: SpreadPageOccurrence::navigation(idx, idx),
-            layout_size: texture.size_vec2(),
+            layout_size: texture.resolution_vec2(),
             post_filter: crate::adjustment::PostFilter::None,
             trace_key: None,
             trace_load_seq: 0,
@@ -78785,7 +78790,7 @@ mod tests {
                 occurrence: SpreadPageOccurrence::navigation(0, 0),
                 texture: FullscreenPaintResource::direct(old.clone()),
                 rotation: crate::rotation_db::Rotation::None,
-                layout_size: old.size_vec2(),
+                layout_size: old.resolution_vec2(),
                 post_filter: crate::adjustment::PostFilter::None,
                 trace_key: None,
                 trace_load_seq: 0,
@@ -79933,7 +79938,7 @@ mod tests {
                 fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                 fit_scale_limits: FullscreenFitScaleLimits::default(),
                 occurrence: SpreadPageOccurrence::navigation(4, 4),
-                layout_size: held.size_vec2(),
+                layout_size: held.resolution_vec2(),
                 post_filter: crate::adjustment::PostFilter::None,
                 trace_key: None,
                 trace_load_seq: 0,
@@ -82930,7 +82935,7 @@ mod tests {
                                 mirror_x: false,
                                 viewport_rect: body_rect,
                                 source_size,
-                                texture_size: texture.size_vec2(),
+                                texture_size: texture.resolution_vec2(),
                                 rotation: crate::rotation_db::Rotation::None,
                                 free_rotation_rad: 0.0,
                                 content_bbox: None,
@@ -87303,7 +87308,7 @@ mod tests {
                         fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                         fit_scale_limits: FullscreenFitScaleLimits::default(),
                         occurrence: SpreadPageOccurrence::navigation(0, 0),
-                        layout_size: texture.size_vec2(),
+                        layout_size: texture.resolution_vec2(),
                         post_filter: crate::adjustment::PostFilter::None,
                         trace_key: None,
                         trace_load_seq: 0,
@@ -87337,7 +87342,7 @@ mod tests {
                     fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                     fit_scale_limits: FullscreenFitScaleLimits::default(),
                     occurrence: SpreadPageOccurrence::navigation(0, 0),
-                    layout_size: texture.size_vec2(),
+                    layout_size: texture.resolution_vec2(),
                     post_filter: crate::adjustment::PostFilter::None,
                     trace_key: None,
                     trace_load_seq: 0,
@@ -95418,32 +95423,43 @@ mod tests {
         full: egui::Rect,
         events: Vec<egui::Event>,
     ) -> StillSeekOverlayTestFrame {
+        still_seek_edge_frame_at_native_scale(app, ctx, full, 1.0, events)
+    }
+
+    fn still_seek_edge_frame_at_native_scale(
+        app: &mut crate::app::App,
+        ctx: &egui::Context,
+        full: egui::Rect,
+        native_pixels_per_point: f32,
+        events: Vec<egui::Event>,
+    ) -> StillSeekOverlayTestFrame {
         let mut frame = StillSeekOverlayTestFrame {
             target: None,
             track: None,
             strip: None,
             shapes: Vec::new(),
         };
-        let output = crate::test_ui::headless_paint_output(ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(full),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                ctx.root_ui(|root_ui| {
-                    egui::CentralPanel::default().show(root_ui, |ui| {
-                        frame.target =
-                            app.draw_fullscreen_seek_overlay(ui, ctx, full, 3, false, false);
-                        frame.track =
-                            ctx.read_response(ui.make_persistent_id("fullscreen_seek_track"));
-                        frame.strip = ctx.read_response(
-                            ui.make_persistent_id("fullscreen_still_seek_strip_row"),
-                        );
-                    })
-                });
-            },
-        ));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(full),
+            events,
+            ..Default::default()
+        };
+        // The rectangle and pointer positions already use logical points at this
+        // monitor scale. A queued user zoom would rescale the first input again.
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(native_pixels_per_point);
+        let output = crate::test_ui::headless_paint_output(ctx.run_pass(raw, |ctx| {
+            ctx.root_ui(|root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    frame.target = app.draw_fullscreen_seek_overlay(ui, ctx, full, 3, false, false);
+                    frame.track = ctx.read_response(ui.make_persistent_id("fullscreen_seek_track"));
+                    frame.strip =
+                        ctx.read_response(ui.make_persistent_id("fullscreen_still_seek_strip_row"));
+                })
+            });
+        }));
         frame.shapes = output.shapes.clone();
         output.drop_without_applying_deltas();
         frame
@@ -96127,7 +96143,6 @@ mod tests {
                             app.settings.set_still_bottom_lock(lock);
                             app.reading_direction = direction;
                             let ctx = egui::Context::default();
-                            ctx.set_pixels_per_point(ppp);
                             let full = egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
                                 egui::vec2(1920.0, 1080.0) / ppp,
@@ -96139,23 +96154,28 @@ mod tests {
                             // Start inside the cell near its top so even Smallest permits
                             // the shared >24pt downward gesture before reaching the last pixel.
                             let origin = egui::pos2(strip.center().x, strip.top() + 6.0);
-                            still_seek_edge_frame(
+                            still_seek_edge_frame_at_native_scale(
                                 &mut app,
                                 &ctx,
                                 full,
+                                ppp,
                                 vec![egui::Event::PointerMoved(origin)],
                             );
-                            still_seek_edge_frame(
+                            assert_eq!(ctx.pixels_per_point(), ppp);
+                            assert_eq!(ctx.content_rect(), full);
+                            still_seek_edge_frame_at_native_scale(
                                 &mut app,
                                 &ctx,
                                 full,
+                                ppp,
                                 vec![still_seek_pointer_button_event(origin, true)],
                             );
                             let last_pixel = egui::pos2(origin.x, full.bottom() - 1.0 / ppp);
-                            let drag = still_seek_edge_frame(
+                            let drag = still_seek_edge_frame_at_native_scale(
                                 &mut app,
                                 &ctx,
                                 full,
+                                ppp,
                                 vec![egui::Event::PointerMoved(last_pixel)],
                             );
                             assert!(drag.strip.unwrap().dragged());
@@ -96360,7 +96380,7 @@ mod tests {
                                 let tex = texture.as_ref().unwrap();
                                 ui.painter().image(
                                     tex.id(),
-                                    fit_texture_rect(tex.size_vec2(), media),
+                                    fit_texture_rect(tex.resolution_vec2(), media),
                                     egui::Rect::from_min_max(
                                         egui::Pos2::ZERO,
                                         egui::pos2(1.0, 1.0),
@@ -103829,12 +103849,12 @@ mod tests {
             app.bind_display_texture_identity(&texture, app.item_id(idx));
             let key = app.final_composite_key_for_pixels(
                 app.current_edit_result_key(idx),
-                pixels.size,
+                pixels.resolution(),
                 app.effective_params(idx),
             );
             let mut entry = crate::app::FinalCompositeEntry::raster(
                 None,
-                pixels.size,
+                pixels.resolution(),
                 pixels.clone(),
                 texture,
                 egui::TextureOptions::LINEAR,
@@ -103971,12 +103991,12 @@ mod tests {
         app.bind_display_texture_identity(&texture, app.item_id(0));
         let key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(0),
-            pixels.size,
+            pixels.resolution(),
             app.effective_params(0),
         );
         let mut entry = crate::app::FinalCompositeEntry::raster(
             None,
-            pixels.size,
+            pixels.resolution(),
             pixels.clone(),
             texture,
             egui::TextureOptions::LINEAR,
@@ -105566,7 +105586,7 @@ mod specified_scale_consumer_tests {
         app.final_composite_cache.clear();
         app.edit_result_cache.clear();
         let restored_tex = app.ensure_final_composite_texture(&ctx, 0).unwrap();
-        assert_eq!(restored_tex.size(), [160, 240]);
+        assert_eq!(restored_tex.resolution(), [160, 240]);
         assert_eq!(
             app.pre_ai_display_size_for_idx(0),
             Some(egui::vec2(40.0, 60.0))
@@ -108837,23 +108857,49 @@ pub(crate) mod page_turn_submission_tests {
         ctx: &egui::Context,
         run: impl FnMut(&mut egui::Ui, &egui::Context),
     ) -> egui::FullOutput {
+        // Existing unscaled fixtures default to native 1; subsequent passes retain
+        // explicitly supplied monitor DPI rather than queuing a user-zoom change.
+        frame_with_native_scale(ctx, ctx.native_pixels_per_point().unwrap_or(1.0), run)
+    }
+
+    pub(crate) fn frame_with_native_scale(
+        ctx: &egui::Context,
+        native_ppp: f32,
+        run: impl FnMut(&mut egui::Ui, &egui::Context),
+    ) -> egui::FullOutput {
         let mut run = run;
-        crate::test_ui::headless_paint_output(ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600.0, 400.0),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                ctx.root_ui(|root_ui| {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show(root_ui, |ui| run(ui, ctx))
-                });
-            },
-        ))
+        crate::test_ui::headless_paint_output(
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    viewports: [(
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(native_ppp),
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                },
+                |ctx| {
+                    crate::test_ui::assert_logical_viewport(
+                        ctx,
+                        egui::vec2(600.0, 400.0),
+                        native_ppp,
+                    );
+                    ctx.root_ui(|root_ui| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(root_ui, |ui| run(ui, ctx))
+                    });
+                },
+            ),
+        )
     }
 
     pub(crate) fn seed_leaf(ctx: &egui::Context, app: &mut App) {

@@ -297,8 +297,8 @@ pub fn srgb_to_lab(rgb: [u8; 3]) -> [f32; 3] {
 }
 
 pub fn extract_palette_from_color_image(image: &egui::ColorImage) -> Palette {
-    let [w, h] = image.size;
-    if w == 0 || h == 0 || image.pixels.is_empty() {
+    let [w, h] = image.resolution();
+    if w == 0 || h == 0 || image.pixels().is_empty() {
         return Palette::default();
     }
 
@@ -307,7 +307,7 @@ pub fn extract_palette_from_color_image(image: &egui::ColorImage) -> Palette {
     let mut samples: Vec<[u8; 3]> = Vec::with_capacity((total / stride).min(MAX_SAMPLE_PIXELS));
     for y in (0..h).step_by(stride) {
         for x in (0..w).step_by(stride) {
-            let p = image.pixels[y * w + x];
+            let p = image.pixels()[y * w + x];
             if p.a() < 16 {
                 continue;
             }

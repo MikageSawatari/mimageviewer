@@ -162,36 +162,39 @@ mod tests {
         theme: ResolvedTheme,
         report: PreviousRunReport,
     ) -> Harness<'static, State> {
-        let mut fonts_ready = false;
-        crate::test_ui::builder().with_size(size).build_ui_state(
-            move |ui, state: &mut State| {
-                let ctx = &ui.ctx().clone();
+        crate::test_ui::builder()
+            .with_size(size / scale)
+            .with_pixels_per_point(scale)
+            .with_theme(match theme {
+                ResolvedTheme::Light => egui::Theme::Light,
+                ResolvedTheme::Dark => egui::Theme::Dark,
+            })
+            .with_context_setup(move |ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
                 crate::os_theme::apply_resolved(ctx, theme);
-                if !fonts_ready {
-                    crate::ui_fonts::configure_fonts(ctx);
-                    crate::settings::apply_ui_scale_factor(ctx, scale);
-                    fonts_ready = true;
-                    ctx.request_repaint();
-                    return;
-                }
-                crate::test_ui::full_viewport_ui(ui, |ui| {
-                    egui::CentralPanel::default().show(ui, |_| {});
-                });
-                state.result = draw_notice(ctx, &report);
-                state.closed |= state.result.closed;
-                state.copied.extend(ctx.output_mut(|out| {
-                    std::mem::take(&mut out.commands)
-                        .into_iter()
-                        .filter_map(|command| match command {
-                            egui::OutputCommand::CopyText(text) => Some(text),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                }));
-                state.title_close = state.watched.and_then(|id| ctx.read_response(id));
-            },
-            State::default(),
-        )
+            })
+            .build_ui_state(
+                move |ui, state: &mut State| {
+                    let ctx = &ui.ctx().clone();
+                    crate::test_ui::assert_logical_viewport(ctx, size / scale, scale);
+                    crate::test_ui::full_viewport_ui(ui, |ui| {
+                        egui::CentralPanel::default().show(ui, |_| {});
+                    });
+                    state.result = draw_notice(ctx, &report);
+                    state.closed |= state.result.closed;
+                    state.copied.extend(ctx.output_mut(|out| {
+                        std::mem::take(&mut out.commands)
+                            .into_iter()
+                            .filter_map(|command| match command {
+                                egui::OutputCommand::CopyText(text) => Some(text),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    }));
+                    state.title_close = state.watched.and_then(|id| ctx.read_response(id));
+                },
+                State::default(),
+            )
     }
 
     fn watch_title_close(h: &mut Harness<'_, State>) {

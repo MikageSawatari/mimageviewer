@@ -42,7 +42,11 @@ fn get_test_image() -> image::DynamicImage {
 /// モデルファイルのディレクトリを探す。
 fn find_models_dir() -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/models");
-    assert!(directory.is_dir(), "Development model originals missing: {}", directory.display());
+    assert!(
+        directory.is_dir(),
+        "Development model originals missing: {}",
+        directory.display()
+    );
     directory
 }
 
@@ -51,14 +55,23 @@ fn find_models_dir() -> PathBuf {
 fn test_nomosuni_2x_real_model_dimensions() {
     test_gpu_group::assert_gpu_test_group();
     let path = find_models_dir().join("2xNomosUni_esrgan_multijpg_fp32_opset17.onnx");
-    assert!(path.is_file(), "Required development model missing: {}", path.display());
+    assert!(
+        path.is_file(),
+        "Required development model missing: {}",
+        path.display()
+    );
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
-    let prepared = PreparedModel::prepare(&runtime,
-        mimageviewer::ai::ModelKind::UpscaleNomosUni2x, path, &cancel).unwrap();
+    let prepared = PreparedModel::prepare(
+        &runtime,
+        mimageviewer::ai::ModelKind::UpscaleNomosUni2x,
+        path,
+        &cancel,
+    )
+    .unwrap();
     let input = get_test_image().resize_exact(70, 65, image::imageops::FilterType::Triangle);
     let output = mimageviewer::ai::upscale::upscale(&runtime, prepared, &input, &cancel).unwrap();
-    assert_eq!(output.size, [140, 130]);
+    assert_eq!(output.resolution(), [140, 130]);
 }
 
 /// ONNX Runtime + DirectML で各モデルをロードし、タイル1枚で推論できるか確認。
@@ -97,7 +110,11 @@ fn test_runtime_and_model_loading() {
 
     for (kind, filename) in &models {
         let path = models_dir.join(filename);
-        assert!(path.is_file(), "Required development model missing: {}", path.display());
+        assert!(
+            path.is_file(),
+            "Required development model missing: {}",
+            path.display()
+        );
         print!("Loading {:?} ({})... ", kind, filename);
         match runtime.acquire_model(*kind, &path) {
             Ok(_lease) => println!("OK"),
@@ -164,7 +181,11 @@ fn test_upscale_all_models() {
 
     for (kind, filename, expected_scale) in &upscale_models {
         let path = models_dir.join(filename);
-        assert!(path.is_file(), "Required development model missing: {}", path.display());
+        assert!(
+            path.is_file(),
+            "Required development model missing: {}",
+            path.display()
+        );
 
         println!("\n--- Testing {:?} ({}) ---", kind, filename);
         let prepared = PreparedModel::prepare(&runtime, *kind, path, &cancel)
@@ -176,7 +197,7 @@ fn test_upscale_all_models() {
 
         match result {
             Ok(upscaled) => {
-                let [w, h] = upscaled.size;
+                let [w, h] = upscaled.resolution();
                 println!(
                     "OK: {}x{} → {}x{} in {:.2}s",
                     small.width(),
@@ -207,7 +228,10 @@ fn test_upscale_full_size() {
     // フルサイズのまま（64x64にリサイズしない）
     println!("Full-size test image: {}x{}", img.width(), img.height());
 
-    assert!(img.width() > 64 || img.height() > 64, "Image too small for the full-size test");
+    assert!(
+        img.width() > 64 || img.height() > 64,
+        "Image too small for the full-size test"
+    );
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
@@ -215,7 +239,11 @@ fn test_upscale_full_size() {
 
     let kind = mimageviewer::ai::ModelKind::UpscaleRealCugan4x;
     let model_path = models_dir.join("realcugan_4x_conservative.onnx");
-    assert!(model_path.is_file(), "Required development model missing: {}", model_path.display());
+    assert!(
+        model_path.is_file(),
+        "Required development model missing: {}",
+        model_path.display()
+    );
     let prepared = PreparedModel::prepare(&runtime, kind, model_path, &cancel).unwrap();
 
     let t0 = std::time::Instant::now();
@@ -224,7 +252,7 @@ fn test_upscale_full_size() {
 
     match result {
         Ok(upscaled) => {
-            let [w, h] = upscaled.size;
+            let [w, h] = upscaled.resolution();
             println!(
                 "Full-size OK: {}x{} → {}x{} in {:.2}s",
                 img.width(),
@@ -241,7 +269,7 @@ fn test_upscale_full_size() {
             let mut rgb_buf = image::RgbImage::new(w as u32, h as u32);
             for y in 0..h {
                 for x in 0..w {
-                    let c = upscaled.pixels[y * w + x];
+                    let c = upscaled.pixels()[y * w + x];
                     rgb_buf.put_pixel(x as u32, y as u32, image::Rgb([c.r(), c.g(), c.b()]));
                 }
             }

@@ -53,6 +53,7 @@ pub fn create_assets(font: Option<&FontData>) -> Result<Arc<Assets>, String> {
 }
 
 pub fn setup_egui(ctx: &egui::Context, font: Option<&FontData>) {
+    configure_startup_style(ctx);
     musicvideo_ui::install_input_policy(ctx);
     if let Some(font) = font {
         let mut fonts = egui::FontDefinitions::default();
@@ -72,6 +73,30 @@ pub fn setup_egui(ctx: &egui::Context, font: Option<&FontData>) {
     ctx.set_visuals(egui::Visuals::dark());
 }
 
+fn configure_startup_style(ctx: &egui::Context) {
+    // 0.38 changed the default vertical gap from 3.0 to 4.0; retain mIV's 0.37 density.
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = mimageviewer::os_theme::LEGACY_ITEM_SPACING;
+    });
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+
+    #[test]
+    fn startup_style_preserves_egui_037_spacing_in_both_themes() {
+        let ctx = egui::Context::default();
+        configure_startup_style(&ctx);
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            assert_eq!(
+                ctx.style_of(theme).spacing.item_spacing,
+                egui::vec2(8.0, 3.0)
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 pub fn test_context() -> egui::Context {
     let context = egui::Context::default();
@@ -87,8 +112,8 @@ mod input_policy_tests {
     fn setup_registers_tab_and_ime_before_first_pass_and_preserves_composition_on_reregistration() {
         let context = egui::Context::default();
         setup_egui(&context, None);
-        let first_id = egui::Id::new("host-input-first");
-        let second_id = egui::Id::new("host-input-second");
+        let first_id = egui::Id::unique("host-input-first");
+        let second_id = egui::Id::unique("host-input-second");
         let mut first = "original".to_owned();
         let mut second = String::new();
         let mut frame = |events: Vec<egui::Event>, request_focus: bool| {

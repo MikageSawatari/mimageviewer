@@ -965,6 +965,10 @@ fn painted_texture_ids(ctx: &egui::Context, output: egui::FullOutput) -> Vec<egu
         .filter_map(|primitive| match primitive.primitive {
             egui::epaint::Primitive::Mesh(mesh) => Some(mesh.texture_id),
             egui::epaint::Primitive::Callback(_) => None,
+            // A clear could erase previously collected page meshes, so reject it in this fixture.
+            egui::epaint::Primitive::Clear(rect) => {
+                panic!("unexpected clear in book composition: {rect:?}")
+            }
         })
         .collect();
     output.drop_without_applying_deltas();

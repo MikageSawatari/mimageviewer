@@ -51,6 +51,8 @@ mod gpu_startup_diagnostics;
 mod previous_run_diagnostics;
 mod render_failure_diagnostics;
 mod run_native_failure;
+#[cfg(all(test, windows))]
+mod startup_scale_parity_tests;
 mod ui_previous_run_notice;
 pub use run_native_failure::PreparedRunExit;
 #[cfg(test)]
@@ -2151,6 +2153,8 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     }
 
     let options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         system_font_fallback: false,
         viewport,
         wgpu_options,

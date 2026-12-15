@@ -1464,6 +1464,33 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1071 egui 0.38 移植の viewport 境界（段 1 は実装・検証済み、段 2 は未着手）
+
+- 正本は [egui 0.38 更新計画](egui-0.38-update-plan.md) §3・§4・§6。
+  vendor の eframe / egui-winit の viewport lifecycle・入力・出力経路へ上流追加を合わせる。
+  既存 mIV の登録・生成・退役・非描画・texture 配送の所有境界を維持する移植で、detached の述語は変えない。
+- 上流 #8947 の Moved 分類だけは0.37と同じ再描画へ戻す。frame の outer_rect を読む
+  placement 保存・monitor 判定・popup へ最新位置を渡す既存契約を保つため（BA-6）。
+  placement の新しい保存先・同期経路、geometry 由来の再生成、guard・時間窓・retry は加えない。
+- dispatch_timers_before_paint は本体の NativeOptions で false を明示し、独自窓の timer と
+  native 入力所有へ新しい再入を混ぜない。上流既定の採用と問題後の切替は通常操作の順序を変えるため採らない。
+  about_to_wait 全体の event loop context は上流 #8832 と同等でも mIV 側を残す。
+- IME の同じ widget への focus 再要求は3入口とも中断なしに統一し、別 widget / 明示中断の
+  viewport 隔離、Enabled / Disabled 配送を維持する。候補位置の失効は各 State が所有する。
+- 症状パッチを加えず既存挙動と所有を保つ移植、というのが更新計画の判断根拠。
+- 合意 (段 1、2026-12-16 追記): 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と
+  独立レビュー (GPT-6.1 Sol / xhigh、更新計画の設計レビュー 1 回目) の双方が合意した。
+  - 対象は Moved の分類と dispatch_timers_before_paint。
+  - レビュー担当の言葉: 「前二者は既存の配送契約を保つ移植であり、症状パッチには当たらないという主張に合意します。」
+  - 設計レビュー 2 回目でもこの合意は維持された。
+- 実装レビュー (別の会話の Sol xhigh):
+  - 1 回目は REVISE。指摘は keyboard_input の互換テスト 1 件で、viewport 境界ではない。同じレビューで NativeOptions 全 8 か所・Moved の repaint・IME の 3 入口と viewport 隔離が確かめられている。
+  - 2〜4 回目は ACCEPT。
+- 統括の実行結果 (4f78c7d45):
+  - 本体 lib 全件: 通常版はすべて成功。test-script 版は、このブランチと関係のない負荷由来の 1 件を除いて成功 (詳細は更新計画 §8)。
+  - eframe の実 Window witness: 69 件成功。
+- 製品の起動と、複数 viewport / IME / placement の実機確認は、まだ行っていない (利用者に依頼する予定)。
+
 ### 2026-12-15: §1.1082 アニメーションの読み込み中の仕事の置き場所の移動に合わせ、止める境界と処理中の判定を広げる (設計の合意、実装前)
 
 - 設計: [anim-webp-progressive-plan.md](anim-webp-progressive-plan.md) 第 6 版 + B′ の利用者の判断 (§4.7)。実装前の記録 (コードは未変更、ブランチ `feat/anim-webp-1082`)。

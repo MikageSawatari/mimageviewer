@@ -393,7 +393,7 @@ pub(crate) fn resolve_upscale(
 ) -> AiResultInfo {
     let params = &selection.params;
     let mode = selection.mode;
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     if !upscale_candidate(mode, params) {
         return AiResultInfo::default();
     }

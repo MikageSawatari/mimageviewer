@@ -735,6 +735,7 @@ pub(crate) fn fit_content_marker(
     source: egui::Rect,
     cell: egui::Rect,
     protected: &[egui::Rect],
+    pixels_per_point: f32,
 ) -> egui::Rect {
     if !protected.iter().any(|r| r.intersects(source)) {
         return source;
@@ -746,9 +747,10 @@ pub(crate) fn fit_content_marker(
     if free.is_empty() {
         free = unreserved_areas(cell, &reserved);
     }
-    let mut best = egui::Rect::NOTHING;
+    let source_center = source.center();
+    let mut candidates = Vec::with_capacity(free.len());
     let mut best_scale = 0.0;
-    let mut best_distance = f32::INFINITY;
+    let mut shortest_distance = f32::INFINITY;
     for area in free {
         if !source.is_positive() {
             break;
@@ -759,20 +761,49 @@ pub(crate) fn fit_content_marker(
         let size = (source.size() * scale).min(area.size());
         let half = size * 0.5;
         let center = egui::pos2(
-            source.center().x.clamp(
+            source_center.x.clamp(
                 area.min.x + half.x,
                 (area.max.x - half.x).max(area.min.x + half.x),
             ),
-            source.center().y.clamp(
+            source_center.y.clamp(
                 area.min.y + half.y,
                 (area.max.y - half.y).max(area.min.y + half.y),
             ),
         );
-        let distance = center.distance_sq(source.center());
-        if scale > best_scale || (scale == best_scale && distance < best_distance) {
+        let distance = center.distance(source_center);
+        if scale > best_scale {
             best_scale = scale;
+            shortest_distance = f32::INFINITY;
+            candidates.clear();
+        }
+        if scale == best_scale {
+            shortest_distance = shortest_distance.min(distance);
+            candidates.push((egui::Rect::from_center_size(center, size), distance));
+        }
+    }
+
+    // With fixed free areas and scale, moving each source edge by <= 1 physical
+    // pixel changes each clamped displacement component by <= 1/ppp points.
+    // One candidate's Euclidean distance changes by <= sqrt(2)/ppp; the
+    // difference between two distances can therefore change by <= 2*sqrt(2)/ppp.
+    // Within that band prefer staying on the original row. Compare every
+    // candidate to the GLOBAL shortest distance, not the last winner: pairwise
+    // near-ties would be non-transitive and could drift with enumeration order.
+    let distance_budget = 2.0 * std::f32::consts::SQRT_2 / pixels_per_point;
+    let mut best = egui::Rect::NOTHING;
+    let mut best_vertical_move = f32::INFINITY;
+    let mut best_distance = f32::INFINITY;
+    for (candidate, distance) in candidates {
+        if distance > shortest_distance + distance_budget {
+            continue;
+        }
+        let vertical_move = (candidate.center().y - source_center.y).abs();
+        if vertical_move < best_vertical_move
+            || (vertical_move == best_vertical_move && distance < best_distance)
+        {
+            best = candidate;
+            best_vertical_move = vertical_move;
             best_distance = distance;
-            best = egui::Rect::from_center_size(center, size);
         }
     }
     best
@@ -1690,10 +1721,59 @@ mod tests {
         let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 68.0));
         let obstacle = type_icon_slot(cell);
         let source = egui::Rect::from_center_size(egui::pos2(26.0, 26.0), egui::vec2(70.0, 40.0));
-        let fitted = fit_content_marker(source, cell, &[obstacle]);
+        let fitted = fit_content_marker(source, cell, &[obstacle], 1.0);
         assert_eq!(fitted.size(), source.size());
         assert!(cell.shrink(4.0).contains_rect(fitted));
         assert!(!fitted.intersects(obstacle));
+    }
+
+    #[test]
+    fn content_marker_equal_distance_keeps_original_row() {
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(128.0, 96.0));
+        let obstacle = type_icon_slot(cell);
+        let source = egui::Rect::from_min_size(egui::pos2(11.0, 11.0), egui::vec2(16.0, 15.0));
+        // Both full-size moves are 17.5pt: right to x=28.5 or down to y=28.5.
+        let expected = egui::Rect::from_min_size(egui::pos2(28.5, 11.0), source.size());
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            assert_eq!(fit_content_marker(source, cell, &[obstacle], ppp), expected);
+        }
+    }
+
+    #[test]
+    fn content_marker_one_physical_pixel_distance_difference_keeps_original_row() {
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(128.0, 96.0));
+        let obstacle = type_icon_slot(cell);
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            for direction in [-1.0, 1.0] {
+                let source = egui::Rect::from_min_size(
+                    egui::pos2(11.0, 11.0 + direction / ppp),
+                    egui::vec2(16.0, 15.0),
+                );
+                // The below candidate is one physical pixel nearer or farther
+                // than the 17.5pt right move. Neither reverses the row preference.
+                let expected = egui::Rect::from_center_size(
+                    egui::pos2(36.5, source.center().y),
+                    source.size(),
+                );
+                assert_eq!(
+                    fit_content_marker(source, cell, &[obstacle], ppp),
+                    expected,
+                    "ppp={ppp}, direction={direction}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn content_marker_clearly_shorter_move_wins_over_row_preference() {
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(128.0, 96.0));
+        let obstacle = type_icon_slot(cell);
+        let source = egui::Rect::from_min_size(egui::pos2(8.0, 24.0), egui::vec2(16.0, 15.0));
+        // Down is 4.5pt; right is 20.5pt. This is not a pixel-rounding near-tie.
+        let expected = egui::Rect::from_min_size(egui::pos2(8.0, 28.5), source.size());
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            assert_eq!(fit_content_marker(source, cell, &[obstacle], ppp), expected);
+        }
     }
 
     #[test]
@@ -1844,7 +1924,7 @@ mod tests {
                     .chain(layout.book_resume_meter)
                     .collect();
                 let source = type_icon_slot(cell).expand(5.0);
-                let target = fit_content_marker(source, cell, &reserved);
+                let target = fit_content_marker(source, cell, &reserved, 1.0);
                 assert!(target.is_positive());
                 assert!(cell.contains_rect(target));
                 assert!(
@@ -2908,7 +2988,7 @@ mod tests {
         let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(28.0, 100.0));
         let source = egui::Rect::from_min_size(egui::pos2(2.0, 5.0), egui::vec2(32.61314, 20.0));
         let obstacle = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(28.0, 10.0));
-        let target = fit_content_marker(source, cell, &[obstacle]);
+        let target = fit_content_marker(source, cell, &[obstacle], 1.0);
         assert!(target.is_positive());
         assert!(cell.contains_rect(target));
         assert!(!target.intersects(obstacle));

@@ -44,7 +44,6 @@ fn cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds() {
         for scale in [1.0, 1.5] {
             for mode in ["normal", "analysis", "trim", "crop", "sns", "local", "erase", "conceal", "text", "overflow"] {
                 let ctx = egui::Context::default();
-                ctx.set_pixels_per_point(scale);
                 crate::ui_fonts::configure_fonts(&ctx);
                 install_fs_navigator_input_tracking(&ctx);
                 let mut app = super::page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
@@ -90,8 +89,12 @@ fn cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds() {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,
                             egui::vec2(width / scale, 614.0 / scale))),
                         time: Some(frame as f64 / 60.0),
+                        viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo {
+                            native_pixels_per_point: Some(scale), ..Default::default()
+                        })].into_iter().collect(),
                         ..Default::default()
                     }, |root_ui| {
+                        crate::test_ui::assert_logical_viewport(root_ui.ctx(), egui::vec2(width / scale, 614.0 / scale), scale);
                         // Exercise the production screen entry and its real mode dispatch.
                         // No layout is published and no panel is drawn by this test.
                         app.render_fullscreen_viewport(root_ui);
@@ -403,7 +406,6 @@ fn cvd_indicator_fullscreen_plugin_avoids_pill_seek_pin_and_visible_info_panel()
                     });
 
                     let ctx = egui::Context::default();
-                    ctx.set_pixels_per_point(scale);
                     crate::ui_fonts::configure_fonts(&ctx);
                     app.sync_cvd_sim_display(&ctx);
                     let probe = std::sync::Arc::new(std::sync::Mutex::new(CvdIndicatorFrameProbe::default()));
@@ -419,9 +421,13 @@ fn cvd_indicator_fullscreen_plugin_avoids_pill_seek_pin_and_visible_info_panel()
                                 screen_rect: Some(egui::Rect::from_min_size(
                                     egui::Pos2::ZERO, egui::vec2(width / scale, 614.0 / scale),
                                 )),
+                                viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo {
+                                    native_pixels_per_point: Some(scale), ..Default::default()
+                                })].into_iter().collect(),
                                 ..Default::default()
                             },
                             |root_ui| {
+                                crate::test_ui::assert_logical_viewport(root_ui.ctx(), egui::vec2(width / scale, 614.0 / scale), scale);
                                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(root_ui, |ui| {
                                     full = ui.max_rect();
                                     // Simulate an earlier grid publication in the same viewport.
@@ -516,7 +522,6 @@ fn cvd_indicator_music_plugin_avoids_bottom_hud_and_visible_info_panel() {
                 app.fs_info_panel.locked = right_panel;
                 app.cvd_sim.enabled = true;
                 let ctx = egui::Context::default();
-                ctx.set_pixels_per_point(scale);
                 crate::ui_fonts::configure_fonts(&ctx);
                 app.sync_cvd_sim_display(&ctx);
                 let probe = std::sync::Arc::new(std::sync::Mutex::new(CvdIndicatorFrameProbe::default()));
@@ -527,8 +532,12 @@ fn cvd_indicator_music_plugin_avoids_bottom_hud_and_visible_info_panel() {
                     ctx.run_ui(egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,
                             egui::vec2(width / scale, 614.0 / scale))),
+                        viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo {
+                            native_pixels_per_point: Some(scale), ..Default::default()
+                        })].into_iter().collect(),
                         ..Default::default()
                     }, |root_ui| {
+                        crate::test_ui::assert_logical_viewport(root_ui.ctx(), egui::vec2(width / scale, 614.0 / scale), scale);
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(root_ui, |ui| {
                             full = ui.max_rect();
                             hud = music_hud_rects(full)[1];

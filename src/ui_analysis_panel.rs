@@ -196,7 +196,7 @@ fn hue_diff(h1: f32, h2: f32) -> f32 {
 }
 
 fn sample_pixel(pixels: &egui::ColorImage, x: usize, y: usize) -> [u8; 4] {
-    let c = pixels.pixels[y * pixels.size[0] + x];
+    let c = pixels.pixels()[y * pixels.resolution()[0] + x];
     [c.r(), c.g(), c.b(), c.a()]
 }
 
@@ -208,9 +208,9 @@ fn compute_hsv_histograms(
     zc: &ZoomCtx,
     image_rect: egui::Rect,
 ) -> ([u32; 360], [u32; 256], [u32; 256]) {
-    let [img_w, _img_h] = pixels.size;
+    let [img_w, _img_h] = pixels.resolution();
     let (px_x0, px_y0, px_x1, px_y1) =
-        zc.visible_bounds(image_rect, pixels.size[0], pixels.size[1]);
+        zc.visible_bounds(image_rect, pixels.resolution()[0], pixels.resolution()[1]);
     let area = (px_x1.saturating_sub(px_x0)) * (px_y1.saturating_sub(px_y0));
     let step = if area > 2_000_000 {
         3
@@ -225,7 +225,7 @@ fn compute_hsv_histograms(
     let mut v_hist = [0u32; 256];
     for py in (px_y0..px_y1).step_by(step) {
         for px in (px_x0..px_x1).step_by(step) {
-            let c = pixels.pixels[py * img_w + px];
+            let c = pixels.pixels()[py * img_w + px];
             let (h, s, v) = rgb_to_hsv(c.r(), c.g(), c.b());
             h_hist[(h as usize).min(359)] += 1;
             s_hist[(s * 255.0) as usize] += 1;
@@ -404,9 +404,9 @@ fn draw_sv_map(
     image_rect: egui::Rect,
 ) {
     painter.rect_filled(rect, 2.0, egui::Color32::from_gray(12));
-    let [img_w, _] = pixels.size;
+    let [img_w, _] = pixels.resolution();
     let (px_x0, px_y0, px_x1, px_y1) =
-        zc.visible_bounds(image_rect, pixels.size[0], pixels.size[1]);
+        zc.visible_bounds(image_rect, pixels.resolution()[0], pixels.resolution()[1]);
     let area = (px_x1.saturating_sub(px_x0)) * (px_y1.saturating_sub(px_y0));
     let step = if area > 1_000_000 { 3 } else { 2 };
 
@@ -414,7 +414,7 @@ fn draw_sv_map(
     let mut sv_count = [0u32; BINS * BINS];
     for py in (px_y0..px_y1).step_by(step) {
         for px in (px_x0..px_x1).step_by(step) {
-            let c = pixels.pixels[py * img_w + px];
+            let c = pixels.pixels()[py * img_w + px];
             let (_, s, v) = rgb_to_hsv(c.r(), c.g(), c.b());
             let si = ((s * (BINS - 1) as f32) as usize).min(BINS - 1);
             let vi = (BINS - 1) - ((v * (BINS - 1) as f32) as usize).min(BINS - 1);
@@ -458,7 +458,7 @@ fn generate_filter_texture(
     pick: [u8; 4],
     mag: f32,
 ) -> egui::TextureHandle {
-    let mut out = pixels.pixels.clone();
+    let mut out = pixels.pixels().to_vec();
     let (pr, pg, pb) = (pick[0] as f32, pick[1] as f32, pick[2] as f32);
     for c in out.iter_mut() {
         *c = egui::Color32::from_rgb(
@@ -467,11 +467,10 @@ fn generate_filter_texture(
             (pb + (c.b() as f32 - pb) * mag).clamp(0.0, 255.0) as u8,
         );
     }
-    let ci = egui::ColorImage {
-        size: pixels.size,
-        pixels: out,
-        source_size: egui::Vec2::new(pixels.size[0] as f32, pixels.size[1] as f32),
-    };
+    let ci = egui::ColorImage::new(pixels.resolution(), out).with_source_size(egui::Vec2::new(
+        pixels.resolution()[0] as f32,
+        pixels.resolution()[1] as f32,
+    ));
     ctx.load_texture(
         "analysis_filter_tex",
         ci,
@@ -483,16 +482,15 @@ fn generate_grayscale_texture(
     ctx: &egui::Context,
     pixels: &egui::ColorImage,
 ) -> egui::TextureHandle {
-    let mut out = pixels.pixels.clone();
+    let mut out = pixels.pixels().to_vec();
     for c in out.iter_mut() {
         let g = (rgb_to_lab(c.r(), c.g(), c.b()).0.clamp(0.0, 100.0) / 100.0 * 255.0) as u8;
         *c = egui::Color32::from_rgb(g, g, g);
     }
-    let ci = egui::ColorImage {
-        size: pixels.size,
-        pixels: out,
-        source_size: egui::Vec2::new(pixels.size[0] as f32, pixels.size[1] as f32),
-    };
+    let ci = egui::ColorImage::new(pixels.resolution(), out).with_source_size(egui::Vec2::new(
+        pixels.resolution()[0] as f32,
+        pixels.resolution()[1] as f32,
+    ));
     ctx.load_texture(
         "analysis_gray_tex",
         ci,
@@ -847,7 +845,7 @@ impl App {
     ) -> bool {
         let mods = ctx.input(|i| i.modifiers);
         let is_drag_mod = mods.shift || mods.ctrl || mods.alt;
-        let (iw, ih) = pixels.map_or((1usize, 1usize), |p| (p.size[0], p.size[1]));
+        let (iw, ih) = pixels.map_or((1usize, 1usize), |p| (p.resolution()[0], p.resolution()[1]));
         let zc = ZoomCtx::new(image_rect, iw, ih, self.analysis_zoom, self.analysis_pan);
 
         // ── 入力処理 ──

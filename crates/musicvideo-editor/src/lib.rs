@@ -163,6 +163,8 @@ fn run_preview_benchmark(frames: usize) -> Result<(), String> {
         project::synthetic_background(3000, 1687),
     );
     let options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]),
         ..Default::default()
     };
@@ -249,6 +251,8 @@ fn run_gui() -> eframe::Result {
     let font = project::load_default_font();
     let assets = create_gui_assets(font.as_ref(), diagnostic_tx.as_ref());
     let options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]),
         ..Default::default()
     };

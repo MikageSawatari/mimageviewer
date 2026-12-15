@@ -271,7 +271,7 @@ fn assert_final_only(app: &App) {
         Some(egui::vec2(4.0, 6.0))
     );
     assert_eq!(
-        app.current_final_composite_texture(0).unwrap().size(),
+        app.current_final_composite_texture(0).unwrap().resolution(),
         [8, 12]
     );
 }
@@ -362,7 +362,7 @@ fn retained_material_entry_capture_and_region_selection_use_completed_output() {
     let crate::capture::CapturePixelWork::Single(job) = work else {
         panic!("single-page capture");
     };
-    assert_eq!(job.source.size, [8, 12]);
+    assert_eq!(job.source.resolution(), [8, 12]);
     app.begin_capture_region_selection(&ctx, 0);
     assert!(app.capture_region_selection.is_some());
     assert_final_only(&app);
@@ -559,8 +559,8 @@ fn retained_material_entry_local_adjustment_uses_current_edit_stage_without_orig
 
     assert!(app.local_adjust_mode);
     assert_eq!(
-        app.current_local_adjust_source_pixels(0).unwrap().pixels,
-        pixels.pixels
+        app.current_local_adjust_source_pixels(0).unwrap().pixels(),
+        pixels.pixels()
     );
     assert_eq!(app.input_generation.get(&0).copied(), generation);
     assert!(!app.fs_cache.contains_key(&0));
@@ -586,8 +586,8 @@ fn retained_material_entry_conceal_uses_current_edit_stage_without_original_relo
 
     assert!(app.conceal_mode);
     assert_eq!(
-        app.conceal_base_cache.get(&0).unwrap().pixels,
-        pixels.pixels
+        app.conceal_base_cache.get(&0).unwrap().pixels(),
+        pixels.pixels()
     );
     assert_eq!(app.input_generation.get(&0).copied(), generation);
     assert!(!app.fs_cache.contains_key(&0));
@@ -632,10 +632,10 @@ fn retained_material_entry_original_completion_resumes_the_requested_erase_entry
         "original adoption must resume the accepted operation"
     );
     let base = app.erase_base_cache.get(&0).unwrap();
-    assert_eq!(base.size, [4, 6]);
+    assert_eq!(base.resolution(), [4, 6]);
     assert!(
         base.pixels
-            .pixels
+            .pixels()
             .iter()
             .all(|&pixel| pixel == egui::Color32::GREEN)
     );
@@ -711,7 +711,7 @@ fn retained_material_entry_original_preview_selects_only_the_requested_original(
         .resolve_fs_processed_texture(&ctx, 0, true)
         .expect("original preview must become ready on source adoption");
     assert_eq!(
-        original.size(),
+        original.resolution(),
         [4, 6],
         "preview must not sample the enlarged final output"
     );

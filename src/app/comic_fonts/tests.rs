@@ -196,7 +196,8 @@ fn assert_drawable(owner: &ComicFontOwner) {
         comic_core::bake_annotation_layers(&doc, 100, 80, fonts, &comic_core::StampImages::new());
     let output = crate::comic_overlay::composite_annotation_layers(&base, &layers);
     assert_ne!(
-        output.pixels, base.pixels,
+        output.pixels(),
+        base.pixels(),
         "display fonts must render annotation text"
     );
 }

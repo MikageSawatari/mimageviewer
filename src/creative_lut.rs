@@ -909,7 +909,7 @@ pub fn apply_to_color_image(
         return source.clone();
     }
     let pixels = source
-        .pixels
+        .pixels()
         .iter()
         .map(|pixel| {
             let [r, g, b, a] = pixel.to_srgba_unmultiplied();
@@ -926,7 +926,7 @@ pub fn apply_to_color_image(
             )
         })
         .collect();
-    egui::ColorImage::new(source.size, pixels)
+    egui::ColorImage::new(source.resolution(), pixels)
 }
 
 #[cfg(test)]
@@ -1190,7 +1190,7 @@ LUT_3D_SIZE 2
         );
 
         let output = apply_to_color_image(&source, &lut, 0.5);
-        let [r, g, b, a] = output.pixels[0].to_srgba_unmultiplied();
+        let [r, g, b, a] = output.pixels()[0].to_srgba_unmultiplied();
 
         assert!((127..=129).contains(&r));
         assert!((127..=129).contains(&g));

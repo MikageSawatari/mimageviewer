@@ -87,6 +87,8 @@ fn sticker_key(
 fn main() -> eframe::Result<()> {
     let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
     let mut options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         system_font_fallback: false,
         viewport: egui::ViewportBuilder::default()
             .with_title("comic_lab")
@@ -2362,7 +2364,7 @@ impl ComicLab {
             self.font_sample_cached(key)
         };
         if let Some(tex) = tex {
-            let sz = tex.size_vec2();
+            let sz = tex.resolution_vec2();
             let scale = (sample_area.width() / sz.x)
                 .min(sample_area.height() / sz.y)
                 .min(1.0);
@@ -3314,7 +3316,7 @@ impl ComicLab {
         );
         painter.rect_filled(preview_area, 3.0, Color32::from_rgb(34, 34, 38));
         if let Some(tex) = self.onomatopoeia_thumb_texture(ctx, preset) {
-            let sz = tex.size_vec2();
+            let sz = tex.resolution_vec2();
             if sz.x > 0.0 && sz.y > 0.0 {
                 let scale = (preview_area.width() / sz.x)
                     .min(preview_area.height() / sz.y)

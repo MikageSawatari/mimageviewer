@@ -79,8 +79,8 @@ fn anim_stream_1082_stage2_callbacks_keep_decode_permit_through_completion() {
         assert_eq!(format, FORMAT);
         assert_eq!(source_dims, [2, 3]);
         assert_eq!(total_frames, Some(3));
-        assert_eq!(first_frame.0.size, [2, 3]);
-        assert_eq!(first_frame.0.pixels[0], egui::Color32::RED);
+        assert_eq!(first_frame.0.resolution(), [2, 3]);
+        assert_eq!(first_frame.0.pixels()[0], egui::Color32::RED);
         assert_eq!(first_frame.1, 0.04);
         *head.borrow_mut() = Some(rx);
         true
@@ -123,7 +123,7 @@ fn anim_stream_1082_stage2_callbacks_keep_decode_permit_through_completion() {
         match message {
             AnimationStreamMessage::Frame(image, delay) => {
                 assert_eq!(start_count, 1, "Start precedes the second frame");
-                colors.push(image.pixels[0]);
+                colors.push(image.pixels()[0]);
                 assert_eq!(delay, 0.04);
             }
             AnimationStreamMessage::Start => {
@@ -343,7 +343,7 @@ fn verify_live_head_adoption_before_decode_ends(adoption_origin: PollPrefetchOri
         assert_eq!(frame_count(app), 3);
         assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
             frame_pixels, frames, stream: None, ..
-        }) if frame_pixels.iter().map(|image| image.pixels[0]).collect::<Vec<_>>()
+        }) if frame_pixels.iter().map(|image| image.pixels()[0]).collect::<Vec<_>>()
             == vec![egui::Color32::RED, egui::Color32::GREEN, egui::Color32::BLUE]
             && frames.iter().all(|(_, delay)| *delay == 0.04)));
         assert!(

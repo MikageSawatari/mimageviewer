@@ -11367,7 +11367,10 @@ mod tests {
     fn video_seek_strip_height_settings_snapshot(size: egui::Vec2, name: &str) {
         let mut settings = crate::settings::Settings::default();
         let mut harness = crate::test_ui::builder()
-            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+            })
             .with_size(size)
             .build_ui(|root_ui| {
                 crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
@@ -11508,7 +11511,10 @@ mod tests {
     ) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
         app.open_preferences_page(page);
         let mut harness = crate::test_ui::builder()
-            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+            })
             .with_size(egui::vec2(1093.0, 614.0))
             .build_ui_state(
                 move |root_ui, app| {

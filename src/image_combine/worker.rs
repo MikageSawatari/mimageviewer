@@ -244,8 +244,8 @@ fn materialize(
     check_cancel(cancel)?;
     let compose_ms = start.elapsed().as_secs_f64() * 1000.0;
     let rgba = RgbaImage::from_raw(
-        pixels.size[0] as u32,
-        pixels.size[1] as u32,
+        pixels.resolution()[0] as u32,
+        pixels.resolution()[1] as u32,
         crate::save_with_metadata::color_image_to_rgba(&pixels),
     )
     .ok_or("画像の寸法が無効です")?;

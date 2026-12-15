@@ -262,9 +262,9 @@ fn section1674_visible_pages_converge_to_full_resolution_for_pdf_and_zip() {
                             "no source request for visible idx={idx}: {case} mode={mode:?}"
                         );
                         let texture = page.resource.source_texture().unwrap();
-                        result.push((idx, texture.size()));
+                        result.push((idx, texture.resolution()));
                         assert!(
-                            texture.size()[1] > 561,
+                            texture.resolution()[1] > 561,
                             "catalog sampler still painted for idx={idx}: {case} mode={mode:?}"
                         );
                     }
@@ -413,7 +413,7 @@ fn section1674_grid_double_click_direct_open_and_scroll_share_display_loading() 
                             "no visible request: {case} entry={entry} idx={}",
                             page.occurrence.idx
                         );
-                        let size = page.resource.source_texture().unwrap().size();
+                        let size = page.resource.source_texture().unwrap().resolution();
                         assert!(
                             size[1] > 561,
                             "catalog sampler still painted: {case} entry={entry} idx={}",
@@ -572,7 +572,7 @@ fn section1674_paged_continuous_round_trip_refreshes_pdf_geometry_and_visible_qu
                     let layout = app.fullscreen_page_layout.page_by_idx(idx).expect(&case);
                     let rect = layout.transform.layout_full_image_rect;
                     let required = rect.width().max(rect.height()) * ctx.pixels_per_point();
-                    let size = page.resource.source_texture().expect(&case).size();
+                    let size = page.resource.source_texture().expect(&case).resolution();
                     assert!(
                         size[0].max(size[1]) as f32 >= required && size[1] > 561,
                         "visible page is undersampled: idx={idx} raster={size:?} required={required} {case}"
@@ -640,7 +640,7 @@ fn section1674_paged_continuous_round_trip_refreshes_pdf_geometry_and_visible_qu
                     .layout_full_image_rect;
                 let required = rect.width().max(rect.height()) * ctx.pixels_per_point();
                 let resource = app.resolve_fs_display_material(idx, false).expect(&case);
-                let size = resource.source_texture().size();
+                let size = resource.source_texture().resolution();
                 assert!(
                     size[0].max(size[1]) as f32 >= required && size[1] > 561,
                     "reverse paged current is undersampled: idx={idx} {case}"

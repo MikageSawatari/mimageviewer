@@ -149,7 +149,7 @@ pub(crate) fn select_final_ai_models(
     let stages = final_ai_stages_in_range(
         mode,
         params,
-        source.size,
+        source.resolution(),
         upscale_limit,
         manga_upscale_limit,
         denoise_limit,
@@ -212,7 +212,7 @@ pub(crate) fn execute_selected_final_ai(
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
     }
-    let source_size = request.source.size;
+    let source_size = request.source.resolution();
     let trt_source = request.upscale_kind.and_then(|kind| {
         kind.builtin().and_then(|kind| {
             super::trt_model_source::TrtModelSource::from_admitted(kind, &request.snapshot)
@@ -411,7 +411,10 @@ fn apply_manga_levels(
     }
     let started = crate::perf::is_enabled().then(std::time::Instant::now);
     let mut rgb = image.to_rgb8();
-    debug_assert_eq!(source.size, [rgb.width() as usize, rgb.height() as usize]);
+    debug_assert_eq!(
+        source.resolution(),
+        [rgb.width() as usize, rgb.height() as usize]
+    );
     let luma: Vec<u8> = rgb
         .as_raw()
         .par_chunks_exact(3)
@@ -427,7 +430,7 @@ fn apply_manga_levels(
         return None;
     }
     let bounds =
-        crate::colorize::density_bounds_from_luma(&luma, |index| source.pixels[index].a() >= 16);
+        crate::colorize::density_bounds_from_luma(&luma, |index| source.pixels()[index].a() >= 16);
     let mix = f32::from(strength) / 100.0;
     rgb.as_mut()
         .par_chunks_exact_mut(3)
@@ -878,7 +881,7 @@ mod manga_levels_tests {
     fn manga_levels_runtime_denoise_only_preserves_pixels_and_transparency() {
         let (_directory, manager, admitted) = fixture();
         let mut source = source(true);
-        source.pixels[0] = Color32::from_rgba_unmultiplied(100, 150, 200, 128);
+        source.pixels_mut()[0] = Color32::from_rgba_unmultiplied(100, 150, 200, 128);
         let mut outputs = Vec::new();
         for strength in [0, 100] {
             let pipeline = test_support::fake_pipeline();
@@ -892,11 +895,16 @@ mod manga_levels_tests {
             )
             .unwrap_or_else(|_| panic!("denoise-only inference failed"));
             assert!(!output.used_upscale);
-            assert_eq!(output.image.pixels[0].a(), 128);
+            assert_eq!(output.image.pixels()[0].a(), 128);
             outputs.push(output.image);
         }
         assert_eq!(outputs[0], outputs[1]);
-        assert!(outputs[0].pixels.iter().any(|pixel| pixel.r() != pixel.g()));
+        assert!(
+            outputs[0]
+                .pixels()
+                .iter()
+                .any(|pixel| pixel.r() != pixel.g())
+        );
     }
 
     #[test]
@@ -904,7 +912,7 @@ mod manga_levels_tests {
         let (_directory, manager, admitted) = fixture();
         for background_mode in [0, 1] {
             let mut source = source(false);
-            source.pixels[..256].fill(Color32::TRANSPARENT);
+            source.pixels_mut()[..256].fill(Color32::TRANSPARENT);
             let observed = Arc::new(Mutex::new(Vec::new()));
             let captured = observed.clone();
             let pipeline = test_support::observed_pipeline(move |kind, input, _, shape| {

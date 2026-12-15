@@ -1,6 +1,18 @@
-# egui-winit 0.37.0 のローカル変更（段2a-1）
+# egui-winit 0.38.0 のローカル変更（段2a-1）
+
+更新基準: [egui 0.38 更新計画](../../docs/egui-0.38-update-plan.md) §1・§3・§4（2026-12-15）。
+原本: crates.io `egui-winit` 0.38.0、archive SHA-256 `716ad746afba4b2d6ce5983692f33289f0b2d262fcf9a6ba08f10a420c0aa8bf`。
+上流 commit: `21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67`（`crates/egui-winit`）。
+原本ファイル inventory は [upstream-provenance.json](../upstream-provenance.json)。
+再取り込みは `python vendor/import-upstream.py --version 0.38.0 egui-winit`（既存の配置先は上書きしない）。
+
+各節の「0.38.0 判定」が今回の採否。既存 mIV 差分は上流と重なる箇所も含めて維持し、
+採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
+それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
 
 ## §1.919: Process input clock and wndproc timestamp ownership (2026-11-27)
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 `input_clock` は全 State / 窓世代で共通の OnceLock 起点。Windows の `native_pointer_time` は
 winit msg hook の MSG を一度だけ受信し、別 id の subclass が全メッセージの呼出枠を管理する。
@@ -15,6 +27,8 @@ README、Cargo.toml.orig、同梱Cargo.lockと、元のclipboard等の他ソー�
 準備graphは親の [Cargo.toml](../Cargo.toml)、製品graphは旧vendorのままである。
 
 ## 差分と分類
+
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
 
 | 項目 | 分類 | 実装・根拠 |
 | --- | --- | --- |
@@ -37,6 +51,8 @@ README、Cargo.toml.orig、同梱Cargo.lockと、元のclipboard等の他ソー�
 
 ## 回帰の境界
 
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
+
 Disabledは同一/別pass、focus喪失後、Commit後、重複通知/空Commit、通常選択、兄弟State/viewport、
 直後の通常Enter/Escapeを検査する。Disabledでphysical holdが消えないことも別に検査する。
 Unicode byte→character範囲変換、invalid/None範囲、Enabled配送、modifierイベント順、
@@ -54,6 +70,8 @@ vendor削除は、Hidden/Forwardedの配送保証とDisabled取消が本家同�
 
 ## ライセンス
 
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
+
 宣言`MIT OR Apache-2.0`を維持。原本archiveに本文がないため、旧vendorの同名本文を
 byte変更なしで同梱する。
 
@@ -65,11 +83,15 @@ byte変更なしで同梱する。
 
 ## Stage 3: terminal command ownership (design revision 4.5, 2026-10-17)
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 RetireApproved belongs to the eframe pass-outside consumer. Reaching ordinary
 window-command processing is a contract violation, rather than a Close event or
 a silently dropped command. Existing Close/CancelClose behavior is preserved.
 
 ## Stage 3: formal vendor graph
+
+0.38.0 判定: 判断変更。正式 vendor と root / standalone graph を0.38へそろえる。以下の準備 graph の記述・結果は履歴。
 
 Earlier descriptions of vendor-next/preparation-only graphs are historical.
 Stage 3 uses the formal vendor/ crates from the root Cargo.toml and Cargo.lock.
@@ -85,6 +107,9 @@ were moved to vendor/upstream-provenance.json. Graph migration is not evidence
 that runtime checks or release gates have passed.
 
 ## 依頼50 A: normalized pointer observer（2026-11-14）
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+固定文字列・tuple から作る observer / 回帰の大域 ID は、同じ hash を生成する `Id::unique` へ改名し、登録・取得・解除のキーを維持する（`Id::new` は0.38で非推奨）。
 
 Parked静止画の復帰gestureを、後続passでRawInputを読む時点ではなく、実入力を生成した時点の
 ownerに所属させるための観測APIを追加した。Active時に蓄積したDown/Upを、Immediateから
@@ -124,6 +149,8 @@ RawInputの実take/appendとkey先頭追加、eguiのdiscardによる実再pass�
 単なるnative Down/Up通知やbatch内FIFO/indexで置換してはならない。
 ## 依頼55 独立レビュー: 位置なしreleaseと診断sink（2026-11-15）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 再レビュー§5.9では、simulate_touch_screenの位置なしmouse Upから出すraw Touchを
 EndではなくCancelに変更した。最後の検出点をTouch Endへ渡すとtap等の認可になり得るため、
 接点保持だけを終える。physical `PointerButtonReleased`とobserverのReleasedは維持し、
@@ -149,6 +176,8 @@ caption buttonの判定はvendorで推測せず、既存native ownerの解放hit
 
 ## 依頼55: client入力破棄の診断（2026-11-15）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 primary押下の境界だけで `PointerInputDiscardReason` を通常ログへ出す。
 Stateにpointer位置がない場合は `PointerPositionUnavailable`、raw押下が生成されても
 Context共有observerが未設置なら `ObserverNotInstalled`。viewportと現在registrationを併記する。
@@ -156,6 +185,8 @@ Context共有observerが未設置なら `ObserverNotInstalled`。viewportと現�
 上流移植時は観測と対処を分け、この診断の代わりに位置推定や入力再生を導入しないこと。
 
 ## 依頼55 A: Windowsの同座標再入とpointer位置の寿命（2026-11-15）
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 winit 0.30.13のWindows backendはWM_MOUSELEAVEでCursorLeftを出すが、
 MouseState::last_positionを保持する。再入時のWM_MOUSEMOVEはCursorEnteredを出しても、
@@ -180,3 +211,24 @@ root／child分離、新Stateの履歴なし、observer一回を検査する。
 実機の依頼55との対応とpart3の座標差は未観測で、原因機構の証明とは区別する。
 上流へ戻す際はwinitのlast_position／Entered／Movedの契約を再確認し、
 入力の位置推定・OS照会・rect探索・次frameの再送へ置換しないこと。
+
+## 0.38: WindowEvent::Moved の再描画を維持（2026-12-15）
+
+0.38.0 判定: 判断変更。上流 #8947 で外れた Moved を再描画する分類へ戻す（更新計画 §3.2）。
+
+mIV は frame 内の ViewportInfo::outer_rect を placement 保存・monitor 判定・画面座標の popup に使う。
+窓の移動を次の入力まで未反映にしないため、0.37 と同じ再描画を保つ。guard・遅延・再試行、
+viewport の生成・退役、placement の保存先・同期経路は追加しない。
+位置を読む各 consumer が Moved の事実を自分で受ける構造になった時点で、上流へ合わせて撤去を検討する。
+
+## 0.38: IME 候補位置の送り直し（2026-12-15）
+
+0.38.0 判定: 判断変更。上流の位置変更 / 失効時だけの送り直しと、mIV の Enabled / Disabled 配送を両方残す（更新計画 §3.3）。
+
+focus を得た時の `ime_cursor_rect_px = None` を既存 `on_focused` へ入れ、Ime::Enabled でも
+同じ失効処理を行う。set_ime_allowed の切替でも上流どおり送り直す。IME 正規化の終端に必要な
+Enabled / Disabled の配送を削除しない。位置 cache は viewport ごとの State に属し、共有しない。
+Windows の候補窓位置を保つかは未検証で、実機確認の対象。上流 monitor_refresh_rate も取り込む。
+
+???????? `disabled_ime_tests::ime_cursor_area_reset_is_owned_by_the_focused_or_enabled_state`?
+focus ???? Enabled ??? State ??????????????????? Enabled / Disabled ??????????????

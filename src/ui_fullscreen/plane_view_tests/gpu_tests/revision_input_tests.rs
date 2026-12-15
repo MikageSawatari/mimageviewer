@@ -228,16 +228,28 @@ fn plane_revision_cover_producer_rebinds_current_canvas_dpi_rotation_and_fit() {
     app.rotation_cache
         .insert(0, crate::rotation_db::Rotation::Cw90);
     app.settings.fullscreen_fit_mode = FullscreenFitMode::Width;
-    viewer.ctx.set_pixels_per_point(1.25);
     viewer
         .ctx
         .run_pass(
             egui::RawInput {
                 screen_rect: Some(canvas),
+                viewports: [(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        native_pixels_per_point: Some(1.25),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
                 time: Some((app.frame_counter + 1) as f64 / 60.),
                 ..Default::default()
             },
             |ctx| {
+                assert_eq!(ctx.zoom_factor(), 1.0);
+                assert_eq!(ctx.native_pixels_per_point(), Some(1.25));
+                assert_eq!(ctx.pixels_per_point(), 1.25);
+                assert_eq!(ctx.content_rect(), canvas);
                 let input = app.plane_cover_input_for_canvas(ctx, canvas).unwrap();
                 assert_eq!(input.material, accepted.material);
                 assert_eq!(input.transform.texture_size, accepted.input.texture_size);

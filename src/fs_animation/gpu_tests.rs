@@ -20,7 +20,11 @@ fn decode_measurement(
     frames: &[(egui::ColorImage, f64)],
     stats: &AnimationDecodeStats,
 ) -> Value {
-    let [w, h] = frames.first().expect("animated fixture has frames").0.size;
+    let [w, h] = frames
+        .first()
+        .expect("animated fixture has frames")
+        .0
+        .resolution();
     json!({
         "ms": ms(elapsed),
         "frames": frames.len(),

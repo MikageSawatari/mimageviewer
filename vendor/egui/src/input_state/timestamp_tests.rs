@@ -84,7 +84,7 @@ fn timestamp_919_slow_clicks_batched_together_are_not_double() {
 
 #[test]
 fn timestamp_919_annotation_allows_only_provenance_and_matching_button() {
-    let marker = Event::PointerInputProvenance(crate::Id::new("timestamp proof"));
+    let marker = Event::PointerInputProvenance(crate::Id::unique("timestamp proof"));
     let annotation = edge(true, Some(0.1)).remove(0);
     for (middle, valid) in [
         (vec![marker], true),

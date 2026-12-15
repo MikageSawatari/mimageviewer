@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 pub const USER_TEXT_FAMILY_NAME: &str = "miv-user-text";
 /// 動画 / 音楽 HUD の固定サイズ control label 用。任意 UI フォントの字幅・字面に
@@ -7,14 +9,15 @@ pub const USER_TEXT_FAMILY_NAME: &str = "miv-user-text";
 pub const HUD_TEXT_FAMILY_NAME: &str = "miv-hud-text";
 /// ツールバー専用フォント family。Yu Gothic/Meiryo の glyph が egui の line box 内で
 /// 視覚的に上寄りに見える問題 (Codex 助言 2026-05) を `FontTweak.y_offset` で補正する。
-/// ComboBox / Button などのツールバー widget 内 text を 1px 下に寄せて、widget の
+/// ComboBox / Button などのツールバー widget 内 text を下に寄せて、widget の
 /// 縦中央に視覚的に揃える。
 pub const TOOLBAR_TEXT_FAMILY_NAME: &str = "miv-toolbar-text";
-/// ツールバー用日本語フォントの y_offset (line box 内で文字を下に寄せる、ピクセル単位)。
+/// ツールバー用日本語フォントの y_offset (line box 内で文字を下に寄せる、logical point 単位)。
 /// 正の値で下方向。実機調整 (Yu Gothic Medium, 2026-05):
 ///   1.5 → まだ上寄り
 ///   3.5 → 中央寄り (現在採用値)
-/// 環境やフォントによってさらに調整が必要なら 1px 単位で動かす。
+/// 環境やフォントによってさらに調整が必要なら 1pt 単位で動かす。
+/// 0.38 でも primary 自身の基準線は変わらないため、この point 単位の校正値は維持する。
 const TOOLBAR_Y_OFFSET: f32 = 3.5;
 const DERIVED_Y_OFFSET_CLAMP: f32 = 0.24;
 const MAX_UI_FONT_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -32,13 +35,34 @@ struct FallbackFont {
     y_offset: FallbackYOffset,
 }
 
+// Normal and toolbar variants share the font bytes through FontData::clone.
+// This owner is not a raster-measurement cache; no temporary Fonts are created.
+struct FontFile {
+    font: egui::FontData,
+}
+
+impl FontFile {
+    fn load(path: impl AsRef<Path>, index: u32) -> std::io::Result<Self> {
+        Ok(Self {
+            font: font_data(std::fs::read(path)?, index, egui::FontTweak::default()),
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.font.bytes()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FallbackYOffset {
+    /// A visually calibrated 0.37 offset, converted to the 0.38 primary baseline.
     Fixed(f32),
+    /// The released glyph-center calibration, before the baseline conversion.
     AlignGlyphCenter {
         samples: &'static [char],
         fallback: f32,
     },
+    /// The released row-center calibration, before the baseline conversion.
     AlignRowVisualCenter {
         samples: &'static [char],
         fallback: f32,
@@ -65,6 +89,7 @@ const USER_TEXT_FALLBACKS: &[FallbackFont] = &[
         name: "text_symbols",
         path: r"C:\Windows\Fonts\meiryo.ttc",
         scale: 1.0,
+        // 0.37 calibration, converted below to preserve its visual position.
         // Snapshot-locked to align text symbols with nearby Latin lowercase
         // and separator strokes; this is a visual text-presentation target,
         // not the Yu Gothic ideographic center used for emoji.
@@ -85,9 +110,9 @@ const USER_TEXT_FALLBACKS: &[FallbackFont] = &[
         name: "emoji",
         path: r"C:\Windows\Fonts\seguiemj.ttf",
         scale: 0.90,
-        // Target: leading emoji in metadata lines should visually sit on the
-        // same center line as Japanese body text, not below it. Compute the
-        // tweak from real glyph bounds to avoid hand-tuning magic numbers.
+        // Preserve the 0.37 calibration from the representative glyph outlines,
+        // including COLR base outlines. Re-centering on the painted color bounds
+        // would move the released position; only convert its old baseline.
         y_offset: FallbackYOffset::AlignGlyphCenter {
             samples: &['🐾', '🧠', '🍧', '💗'],
             fallback: -0.12,
@@ -113,8 +138,10 @@ const USER_TEXT_FALLBACKS: &[FallbackFont] = &[
     // is unchanged. Han code points shared with Japanese resolve to "japanese"
     // first (kept above), so only Chinese/Korean-only glyphs fall through here.
     //
-    // Keep full-em CJK fallbacks visually centered with Yu Gothic. Fixed
-    // offsets are too brittle here: a Chinese sentence can mix shared Han
+    // Retain the 0.37 row-visual-center calculation against the selected
+    // primary (Yu Gothic by default), then convert its baseline for 0.38.
+    // The legacy derived offsets avoid hand-tuned per-face constants: a Chinese
+    // sentence can mix shared Han
     // glyphs from "japanese" with simplified/traditional-only glyphs from the
     // fallback, making even a 1-2 px mismatch obvious within one word.
     // Simplified Chinese (Microsoft YaHei). Comes before Traditional so that
@@ -202,13 +229,14 @@ fn font_settings_cache_key(settings: &crate::settings::UiFontSettings) -> String
 fn base_font_definitions_cached(
     settings: &crate::settings::UiFontSettings,
 ) -> egui::FontDefinitions {
-    static BASES: OnceLock<Mutex<HashMap<String, egui::FontDefinitions>>> = OnceLock::new();
-    let cache = BASES.get_or_init(|| Mutex::new(HashMap::new()));
+    let started = Instant::now();
+    let cache = font_definitions_cache();
     let key = font_settings_cache_key(settings);
     if let Some(fonts) = cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        emit_font_definitions_build(started, "hit");
         return fonts;
     }
-    let fonts = mimageviewer_font_definitions_for(settings);
+    let fonts = build_font_definitions(settings, "miss");
     if let Ok(mut cache) = cache.lock() {
         // フォント定義は CJK fallback を含みサイズが大きい。微調整 slider の値ごとに
         // 永続保持すると短時間で数百 MiB へ膨らむため、直近 1 設定だけを保持する。
@@ -220,12 +248,49 @@ fn base_font_definitions_cached(
     fonts
 }
 
+fn font_definitions_cache() -> &'static Mutex<HashMap<String, egui::FontDefinitions>> {
+    static BASES: OnceLock<Mutex<HashMap<String, egui::FontDefinitions>>> = OnceLock::new();
+    BASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(all(test, windows))]
 fn mimageviewer_font_definitions_for(
     settings: &crate::settings::UiFontSettings,
 ) -> egui::FontDefinitions {
+    build_font_definitions(settings, "bypass")
+}
+
+fn build_font_definitions(
+    settings: &crate::settings::UiFontSettings,
+    cache: &str,
+) -> egui::FontDefinitions {
+    let started = Instant::now();
     let mut fonts = egui::FontDefinitions::default();
     install_mimageviewer_fonts_with_settings(&mut fonts, settings);
+    emit_font_definitions_build(started, cache);
     fonts
+}
+
+fn emit_font_definitions_build(started: Instant, cache: &str) {
+    if crate::perf::is_enabled() {
+        crate::perf::event(
+            "ui_fonts",
+            "font_definitions_build",
+            None,
+            0,
+            &[
+                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
+                ("cache", cache.into()),
+            ],
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+fn clear_font_caches_for_measurement() {
+    // Explicit ignored timing tests only; production retains the last settings
+    // entry and never calls this reset. OS filesystem caches are not cleared.
+    font_definitions_cache().lock().unwrap().clear();
 }
 
 pub fn install_mimageviewer_fonts(fonts: &mut egui::FontDefinitions) {
@@ -318,19 +383,19 @@ struct PrimaryFonts {
     alignment_target: Option<FontAlignmentTarget>,
 }
 
-fn load_default_japanese_font() -> Option<(Vec<u8>, u32)> {
+fn load_default_japanese_font() -> Option<FontFile> {
     for path in JAPANESE_FONT_PATHS {
-        let Ok(data) = std::fs::read(path) else {
+        let Ok(file) = FontFile::load(path, 0) else {
             continue;
         };
-        if ttf_parser::Face::parse(&data, 0).is_ok() {
-            return Some((data, 0));
+        if ttf_parser::Face::parse(file.bytes(), 0).is_ok() {
+            return Some(file);
         }
     }
     None
 }
 
-fn load_selected_font(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+fn load_selected_font(path: &std::path::Path, index: u32) -> std::io::Result<FontFile> {
     let metadata = std::fs::metadata(path)?;
     if metadata.len() > MAX_UI_FONT_FILE_BYTES {
         return Err(std::io::Error::new(
@@ -338,7 +403,7 @@ fn load_selected_font(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
             "UI font exceeds 256 MiB",
         ));
     }
-    std::fs::read(path)
+    FontFile::load(path, index)
 }
 
 fn font_data(data: Vec<u8>, index: u32, tweak: egui::FontTweak) -> egui::FontData {
@@ -358,11 +423,11 @@ fn selected_face_is_eligible(data: &[u8], index: u32) -> bool {
     })
 }
 
-fn alignment_target(data: &[u8], index: u32) -> Option<FontAlignmentTarget> {
+fn alignment_target(file: &FontFile) -> Option<FontAlignmentTarget> {
     const SAMPLES: &[char] = &['今', 'あ', 'A', 'a', '0'];
-    let metrics = font_row_metrics_at(data, index)?;
-    let center_y = font_center_y_for_samples_at(data, index, SAMPLES)
-        .or_else(|| font_metric_center_y_at(data, index))?;
+    let metrics = font_row_metrics_at(file.bytes(), file.font.index)?;
+    let center_y = font_center_y_for_samples(file, SAMPLES)
+        .or_else(|| font_metric_center_y_at(file.bytes(), file.font.index))?;
     Some(FontAlignmentTarget {
         ascent: metrics.ascent,
         center_y,
@@ -371,30 +436,38 @@ fn alignment_target(data: &[u8], index: u32) -> Option<FontAlignmentTarget> {
 }
 
 fn visual_centering_factor(target: FontAlignmentTarget) -> f32 {
+    // Primary's own baseline did not change. Preserve 278789bcf's operation
+    // order and clamp, including the toolbar difference between selected/default.
     let visual_center_from_top = target.ascent - target.center_y;
     (0.5 * target.row_height - visual_center_from_top)
         .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP)
 }
 
-fn row_alignment_factor(
-    data: &[u8],
-    index: u32,
+fn legacy_037_row_alignment_factor(
+    file: &FontFile,
     samples: &[char],
     target: FontAlignmentTarget,
 ) -> f32 {
-    let Some(metrics) = font_row_metrics_at(data, index) else {
+    let Some(metrics) = font_row_metrics_at(file.bytes(), file.font.index) else {
         return 0.0;
     };
-    let Some(center) = font_center_y_for_samples_at(data, index, samples)
-        .or_else(|| font_metric_center_y_at(data, index))
+    let Some(center) = font_center_y_for_samples(file, samples)
+        .or_else(|| font_metric_center_y_at(file.bytes(), file.font.index))
     else {
         return 0.0;
     };
+    // 278789bcf: the selected primary is the target even when the fallback
+    // here is Yu Gothic. Clamp this old result before the baseline conversion.
     let target_visual_center = target.ascent - target.center_y;
     let fallback_visual_center =
         0.5 * target.row_height + metrics.ascent - 0.5 * metrics.row_height - center;
     (target_visual_center - fallback_visual_center)
         .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP)
+}
+
+fn row_alignment_factor(file: &FontFile, samples: &[char], target: FontAlignmentTarget) -> f32 {
+    let old_factor = legacy_037_row_alignment_factor(file, samples, target);
+    convert_037_offset_factor(file, Some(target), 1.0, old_factor)
 }
 
 fn clone_font_with_toolbar_shift(
@@ -409,6 +482,8 @@ fn clone_font_with_toolbar_shift(
     };
     let mut data = (*source).clone();
     let scale = data.tweak.scale.max(0.01);
+    // Both epaint versions apply tweaks in the glyph's UV offset, not its
+    // baseline. Divide by scale to add the same em displacement to both faces.
     data.tweak.y_offset_factor += shift_factor / scale;
     data.tweak.y_offset += shift_points;
     fonts
@@ -422,15 +497,13 @@ fn install_primary_fonts(
     settings: &crate::settings::UiFontSettings,
 ) -> PrimaryFonts {
     let default_face = load_default_japanese_font();
-    let default_target = default_face
-        .as_ref()
-        .and_then(|(data, index)| alignment_target(data, *index));
+    let default_target = default_face.as_ref().and_then(alignment_target);
 
     let custom_face = match &settings.selection {
         crate::settings::UiFontSelection::Face {
             path, face_index, ..
-        } => match load_selected_font(path) {
-            Ok(data) if selected_face_is_eligible(&data, *face_index) => Some((data, *face_index)),
+        } => match load_selected_font(path, *face_index) {
+            Ok(file) if selected_face_is_eligible(file.bytes(), file.font.index) => Some(file),
             Ok(_) => {
                 crate::logger::log(format!(
                     "ui_fonts: selected face is not an eligible Japanese upright font path={} index={face_index}; using default",
@@ -454,7 +527,7 @@ fn install_primary_fonts(
     let custom_selected = custom_face.is_some();
     let selected_target = custom_face
         .as_ref()
-        .and_then(|(data, index)| alignment_target(data, *index))
+        .and_then(alignment_target)
         .or(default_target);
     let default_centering = default_target.map(visual_centering_factor).unwrap_or(0.0);
     let selected_centering = selected_target
@@ -470,44 +543,32 @@ fn install_primary_fonts(
     let mut normal_names = Vec::new();
     let mut toolbar_names = Vec::new();
     let mut hud_names = Vec::new();
-    if let Some((data, index)) = custom_face {
-        fonts.font_data.insert(
-            "ui_primary".to_owned(),
-            Arc::new(font_data(data.clone(), index, egui::FontTweak::default())),
-        );
+    if let Some(file) = custom_face {
+        fonts
+            .font_data
+            .insert("ui_primary".to_owned(), Arc::new(file.font.clone()));
         fonts.font_data.insert(
             "ui_primary_toolbar".to_owned(),
-            Arc::new(font_data(
-                data,
-                index,
-                egui::FontTweak {
-                    y_offset_factor: toolbar_shift_factor,
-                    y_offset: toolbar_shift_points,
-                    ..Default::default()
-                },
-            )),
+            Arc::new(file.font.tweak(egui::FontTweak {
+                y_offset_factor: toolbar_shift_factor,
+                y_offset: toolbar_shift_points,
+                ..Default::default()
+            })),
         );
         normal_names.push("ui_primary".to_owned());
         toolbar_names.push("ui_primary_toolbar".to_owned());
 
         // 選択 face が持たない日本語 glyph も UI を豆腐化させない。既定日本語
         // フォントを次順位に置き、その見た目中心を選択フォントへ合わせる。
-        if let Some((data, index)) = default_face {
-            let default_font = Arc::new(font_data(data, index, egui::FontTweak::default()));
+        if let Some(file) = default_face {
+            let relative = selected_target
+                .map(|target| row_alignment_factor(&file, &['今', 'あ'], target))
+                .unwrap_or(0.0);
+            let default_font = Arc::new(file.font);
             fonts
                 .font_data
                 .insert("ui_hud_default".to_owned(), default_font.clone());
             hud_names.push("ui_hud_default".to_owned());
-            let relative = selected_target
-                .map(|target| {
-                    row_alignment_factor(
-                        default_font.font.as_ref().as_ref(),
-                        index,
-                        &['今', 'あ'],
-                        target,
-                    )
-                })
-                .unwrap_or(0.0);
             let mut japanese = (*default_font).clone();
             japanese.tweak.y_offset_factor = relative;
             fonts
@@ -524,8 +585,8 @@ fn install_primary_fonts(
                 toolbar_names.push("japanese_toolbar".to_owned());
             }
         }
-    } else if let Some((data, index)) = default_face {
-        let default_font = Arc::new(font_data(data, index, egui::FontTweak::default()));
+    } else if let Some(file) = default_face {
+        let default_font = Arc::new(file.font);
         fonts
             .font_data
             .insert("ui_hud_default".to_owned(), default_font.clone());
@@ -553,13 +614,13 @@ fn install_fallback_font(
     fallback: &FallbackFont,
     alignment_target: Option<FontAlignmentTarget>,
 ) -> bool {
-    let Ok(data) = std::fs::read(fallback.path) else {
+    let Ok(file) = FontFile::load(fallback.path, 0) else {
         return false;
     };
-    let y_offset_factor = fallback_y_offset_factor(fallback, &data, alignment_target);
+    let y_offset_factor = fallback_y_offset_factor(fallback, &file, alignment_target);
     fonts.font_data.insert(
         fallback.name.to_owned(),
-        Arc::new(egui::FontData::from_owned(data).tweak(egui::FontTweak {
+        Arc::new(file.font.tweak(egui::FontTweak {
             scale: fallback.scale,
             y_offset_factor,
             ..Default::default()
@@ -570,13 +631,25 @@ fn install_fallback_font(
 
 fn fallback_y_offset_factor(
     fallback: &FallbackFont,
-    data: &[u8],
+    file: &FontFile,
     alignment_target: Option<FontAlignmentTarget>,
 ) -> f32 {
+    let old_factor = legacy_037_fallback_y_offset_factor(fallback, file, alignment_target);
+    convert_037_offset_factor(file, alignment_target, fallback.scale.max(0.01), old_factor)
+}
+
+fn legacy_037_fallback_y_offset_factor(
+    fallback: &FallbackFont,
+    file: &FontFile,
+    alignment_target: Option<FontAlignmentTarget>,
+) -> f32 {
+    let data = file.bytes();
+    // Restore 278789bcf exactly: sample outlines (including COLR base glyphs),
+    // selected-primary target and clamp stage. Conversion is a separate step.
     match fallback.y_offset {
         FallbackYOffset::Fixed(value) => {
             crate::logger::log(format!(
-                "ui_fonts: {} alignment fixed scale={:.3} factor={:.4}",
+                "ui_fonts: {} legacy037 alignment fixed scale={:.3} factor={:.4}",
                 fallback.name, fallback.scale, value
             ));
             value
@@ -586,17 +659,16 @@ fn fallback_y_offset_factor(
             fallback: fallback_offset,
         } => alignment_target
             .and_then(|target| {
-                let fallback_center = font_center_y_for_samples(data, samples)?;
+                let fallback_center = font_center_y_for_samples(file, samples)?;
                 let scale = fallback.scale.max(0.01);
-                // egui 0.33 applies y_offset_factor after multiplying it by
-                // FontTweak::scale. Font coordinates are positive-up, so aligning
-                // normalized glyph centers yields:
+                // The released 0.37 glyph-center calibration used this formula.
+                // Keep it even where it did not exactly align the painted ink:
                 //   factor * size * scale - fallback_center * size * scale
                 //     == -target_center * size
                 let factor = (fallback_center - target.center_y / scale)
                     .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
                 crate::logger::log(format!(
-                    "ui_fonts: {} alignment derived target_center={:.4} fallback_center={:.4} scale={:.3} factor={:.4} samples={}",
+                    "ui_fonts: {} legacy037 alignment derived target_center={:.4} fallback_center={:.4} scale={:.3} factor={:.4} samples={}",
                     fallback.name,
                     target.center_y,
                     fallback_center,
@@ -613,9 +685,9 @@ fn fallback_y_offset_factor(
         } => alignment_target
             .and_then(|target| {
                 let fallback_metrics = font_row_metrics(data)?;
-                let fallback_center = font_center_y_for_samples(data, samples)?;
+                let fallback_center = font_center_y_for_samples(file, samples)?;
                 let scale = fallback.scale.max(0.01);
-                // egui lays out fallback glyphs with the fallback font's
+                // Legacy epaint 0.37 laid out fallback glyphs with the fallback font's
                 // ascent, then centers the fallback row height inside the
                 // primary row height:
                 //   baseline = A_f + 0.5 * (H_primary - H_f)
@@ -632,7 +704,7 @@ fn fallback_y_offset_factor(
                 let factor = ((target_visual_center - fallback_visual_center) / scale)
                     .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
                 crate::logger::log(format!(
-                    "ui_fonts: {} row alignment target_center={:.4} fallback_center={:.4} target_ascent={:.4} fallback_ascent={:.4} target_row={:.4} fallback_row={:.4} scale={:.3} factor={:.4} samples={}",
+                    "ui_fonts: {} legacy037 row alignment target_center={:.4} fallback_center={:.4} target_ascent={:.4} fallback_ascent={:.4} target_row={:.4} fallback_row={:.4} scale={:.3} factor={:.4} samples={}",
                     fallback.name,
                     target.center_y,
                     fallback_center,
@@ -650,12 +722,31 @@ fn fallback_y_offset_factor(
     }
 }
 
-fn font_center_y_for_samples(data: &[u8], samples: &[char]) -> Option<f32> {
-    font_center_y_for_samples_at(data, 0, samples)
+fn convert_037_offset_factor(
+    file: &FontFile,
+    primary: Option<FontAlignmentTarget>,
+    scale: f32,
+    old_factor: f32,
+) -> f32 {
+    // Plan A keeps the released calibration, then moves only its baseline
+    // difference into the fallback UV offset:
+    //   B_037 = scale*A_f + (H_p - scale*H_f)/2
+    //   factor_038 = factor_037 + (B_037 - A_p)/scale.
+    // Do not clamp again after conversion: the old clamp belongs to the
+    // calibration. epaint 0.38 still pixel-snaps the baseline before adding
+    // this UV offset, so equivalent raw positions can differ by one pixel.
+    let Some((primary, face)) = primary.zip(font_row_metrics_at(file.bytes(), file.font.index))
+    else {
+        return old_factor;
+    };
+    let old_baseline = scale * face.ascent + 0.5 * (primary.row_height - scale * face.row_height);
+    old_factor + (old_baseline - primary.ascent) / scale
 }
 
-fn font_center_y_for_samples_at(data: &[u8], index: u32, samples: &[char]) -> Option<f32> {
-    let face = ttf_parser::Face::parse(data, index).ok()?;
+// 278789bcf used ttf-parser's outline bounding box first, including for COLR.
+// Reproduce that input rather than measuring a new visual center with epaint.
+fn font_center_y_for_samples(file: &FontFile, samples: &[char]) -> Option<f32> {
+    let face = ttf_parser::Face::parse(file.bytes(), file.font.index).ok()?;
     let mut centers = samples
         .iter()
         .filter_map(|sample| glyph_center_y(&face, *sample))
@@ -670,11 +761,6 @@ fn font_center_y_for_samples_at(data: &[u8], index: u32, samples: &[char]) -> Op
     } else {
         Some(centers[mid])
     }
-}
-
-#[cfg(all(test, windows))]
-fn font_metric_center_y(data: &[u8]) -> Option<f32> {
-    font_metric_center_y_at(data, 0)
 }
 
 fn font_metric_center_y_at(data: &[u8], index: u32) -> Option<f32> {
@@ -724,6 +810,12 @@ fn extend_unique(fonts: &mut Vec<String>, names: impl IntoIterator<Item = String
 }
 
 #[cfg(all(test, windows))]
+mod placement_tests;
+
+#[cfg(all(test, windows))]
+mod perf_tests;
+
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -769,10 +861,11 @@ mod tests {
             .unwrap_or_else(|| panic!("{path} should contain the {family} face"))
     }
 
-    fn japanese_alignment_target(data: &[u8]) -> FontAlignmentTarget {
-        let metrics = font_row_metrics(data).expect("Japanese row metrics should be measurable");
-        let center_y = font_center_y_for_samples(data, &['今', 'あ'])
-            .or_else(|| font_metric_center_y(data))
+    fn japanese_alignment_target(file: &FontFile) -> FontAlignmentTarget {
+        let metrics = font_row_metrics_at(file.bytes(), file.font.index)
+            .expect("Japanese row metrics should be measurable");
+        let center_y = font_center_y_for_samples(file, &['今', 'あ'])
+            .or_else(|| font_metric_center_y_at(file.bytes(), file.font.index))
             .expect("Japanese glyph center should be measurable");
         FontAlignmentTarget {
             ascent: metrics.ascent,
@@ -783,11 +876,9 @@ mod tests {
 
     #[test]
     fn emoji_offset_is_derived_from_real_glyph_centers() {
-        let japanese = JAPANESE_FONT_PATHS
-            .iter()
-            .find_map(|path| std::fs::read(path).ok())
-            .expect("Windows Japanese font should be available");
-        let emoji = std::fs::read(r"C:\Windows\Fonts\seguiemj.ttf")
+        let japanese =
+            load_default_japanese_font().expect("Windows Japanese font should be available");
+        let emoji = FontFile::load(r"C:\Windows\Fonts\seguiemj.ttf", 0)
             .expect("Segoe UI Emoji should be available");
         let body_text = japanese_alignment_target(&japanese);
         let emoji_font = USER_TEXT_FALLBACKS
@@ -799,26 +890,34 @@ mod tests {
         let fallback_center =
             font_center_y_for_samples(&emoji, &samples).expect("emoji center should be measurable");
         let offset = fallback_y_offset_factor(emoji_font, &emoji, Some(body_text));
-        let expected = (fallback_center - body_text.center_y / emoji_font.scale)
+        let old_factor = (fallback_center - body_text.center_y / emoji_font.scale)
             .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
-        assert!(
-            (offset - expected).abs() < f32::EPSILON,
-            "emoji offset should follow egui's scaled y_offset formula: {offset} vs {expected}",
+        let face = font_row_metrics(emoji.bytes()).unwrap();
+        let scale = emoji_font.scale;
+        let old_baseline =
+            scale * face.ascent + 0.5 * (body_text.row_height - scale * face.row_height);
+        let expected = old_factor + (old_baseline - body_text.ascent) / scale;
+        assert_eq!(
+            legacy_037_fallback_y_offset_factor(emoji_font, &emoji, Some(body_text)),
+            old_factor,
+            "the 278789bcf glyph-center input and clamp must be retained"
         );
         assert!(
-            (-0.24..=0.0).contains(&offset),
-            "emoji should be nudged upward from measured glyph centers, got {offset}",
+            (offset - expected).abs() < f32::EPSILON,
+            "emoji offset must convert the released 0.37 glyph-center calibration: {offset} vs {expected}",
+        );
+        assert!(
+            (-0.24..=0.0).contains(&old_factor),
+            "the legacy emoji calibration should remain upward, got {old_factor}",
         );
     }
 
     #[test]
     fn math_offset_is_derived_from_script_glyph_centers() {
-        let japanese = JAPANESE_FONT_PATHS
-            .iter()
-            .find_map(|path| std::fs::read(path).ok())
-            .expect("Windows Japanese font should be available");
-        let math =
-            std::fs::read(r"C:\Windows\Fonts\cambria.ttc").expect("Cambria should be available");
+        let japanese =
+            load_default_japanese_font().expect("Windows Japanese font should be available");
+        let math = FontFile::load(r"C:\Windows\Fonts\cambria.ttc", 0)
+            .expect("Cambria should be available");
         let body_text = japanese_alignment_target(&japanese);
         let math_font = USER_TEXT_FALLBACKS
             .iter()
@@ -828,15 +927,25 @@ mod tests {
         let fallback_center = font_center_y_for_samples(&math, &samples)
             .expect("math script center should be measurable");
         let offset = fallback_y_offset_factor(math_font, &math, Some(body_text));
-        let expected = (fallback_center - body_text.center_y / math_font.scale)
+        let old_factor = (fallback_center - body_text.center_y / math_font.scale)
             .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
-        assert!(
-            (offset - expected).abs() < f32::EPSILON,
-            "math offset should follow egui's scaled y_offset formula: {offset} vs {expected}",
+        let face = font_row_metrics(math.bytes()).unwrap();
+        let scale = math_font.scale;
+        let old_baseline =
+            scale * face.ascent + 0.5 * (body_text.row_height - scale * face.row_height);
+        let expected = old_factor + (old_baseline - body_text.ascent) / scale;
+        assert_eq!(
+            legacy_037_fallback_y_offset_factor(math_font, &math, Some(body_text)),
+            old_factor,
+            "the 278789bcf glyph-center input and clamp must be retained"
         );
         assert!(
-            offset < 0.0,
-            "math script should be nudged upward to sit with Yu Gothic punctuation, got {offset}",
+            (offset - expected).abs() < f32::EPSILON,
+            "math offset must convert the released 0.37 glyph-center calibration: {offset} vs {expected}",
+        );
+        assert!(
+            old_factor < 0.0,
+            "the legacy math calibration should remain upward, got {old_factor}",
         );
     }
 
@@ -976,6 +1085,10 @@ mod tests {
             .expect("custom toolbar face should be installed");
         assert_eq!(primary.index, face_index);
         assert_eq!(toolbar.index, face_index);
+        assert!(
+            Arc::ptr_eq(&primary.font, &toolbar.font),
+            "normal/toolbar variants must share file bytes"
+        );
         assert!((toolbar.tweak.y_offset - (TOOLBAR_Y_OFFSET + 1.25)).abs() < f32::EPSILON);
     }
 
@@ -984,17 +1097,17 @@ mod tests {
     /// typographic point を egui logical point (1px at 100%) へ換算して評価する。
     #[test]
     fn recommended_windows_fonts_auto_align_at_preferred_sizes() {
-        let (default_data, default_index) =
+        let default_data =
             load_default_japanese_font().expect("default Japanese font should be available");
-        let default_target = alignment_target(&default_data, default_index)
+        let default_target = alignment_target(&default_data)
             .expect("default Japanese alignment target should be measurable");
         let default_centering = visual_centering_factor(default_target);
 
         for candidate in RECOMMENDED_WINDOWS_FONTS {
-            let data = std::fs::read(candidate.path)
-                .unwrap_or_else(|err| panic!("{} should load: {err}", candidate.label));
             let face_index = collection_face_index(candidate.path, candidate.family);
-            let selected_target = alignment_target(&data, face_index)
+            let data = FontFile::load(candidate.path, face_index)
+                .unwrap_or_else(|err| panic!("{} should load: {err}", candidate.label));
+            let selected_target = alignment_target(&data)
                 .unwrap_or_else(|| panic!("{} metrics should be measurable", candidate.label));
             let selected_centering = visual_centering_factor(selected_target);
             let expected_factor = selected_centering - default_centering;
@@ -1037,12 +1150,12 @@ mod tests {
             );
             assert_eq!(
                 hud.font.as_ref().as_ref(),
-                default_data.as_slice(),
+                default_data.bytes(),
                 "{} must not change the fixed HUD font",
                 candidate.label,
             );
             assert_eq!(
-                hud.index, default_index,
+                hud.index, default_data.font.index,
                 "{} HUD face index",
                 candidate.label
             );
@@ -1071,10 +1184,10 @@ mod tests {
                 candidate.typographic_points,
             );
 
-            // 記号・絵文字・CJK fallback も既定フォントではなく、選択した face の
-            // 実メトリクスを基準に再計算されていることを確認する。
+            // Preserve 278789bcf calibration and its old clamp, then convert
+            // only the baseline difference into the fallback offset (Plan A).
             for fallback in USER_TEXT_FALLBACKS {
-                let Ok(fallback_data) = std::fs::read(fallback.path) else {
+                let Ok(fallback_data) = FontFile::load(fallback.path, 0) else {
                     continue;
                 };
                 let expected =
@@ -1092,7 +1205,7 @@ mod tests {
                     .y_offset_factor;
                 assert!(
                     (actual - expected).abs() < f32::EPSILON,
-                    "{} fallback {} should align to the selected face: {actual} vs {expected}",
+                    "{} fallback {} should retain the selected face's 0.37 calibration: {actual} vs {expected}",
                     candidate.label,
                     fallback.name,
                 );
@@ -1162,15 +1275,13 @@ mod tests {
     }
 
     #[test]
-    fn cjk_offsets_include_egui_row_metrics() {
+    fn cjk_offsets_preserve_the_037_row_alignment() {
         const SC_SAMPLES: &[char] = &['这', '哪', '衣', '约', '轮', '苏', '恶', '觉'];
         const TC_SAMPLES: &[char] = &['這', '哪', '衣', '約', '輪', '蘇', '惡', '覺'];
         const KO_SAMPLES: &[char] = &['한', '글', '가', '나', '다', '라'];
 
-        let japanese = JAPANESE_FONT_PATHS
-            .iter()
-            .find_map(|path| std::fs::read(path).ok())
-            .expect("Windows Japanese font should be available");
+        let japanese =
+            load_default_japanese_font().expect("Windows Japanese font should be available");
         let body_text = japanese_alignment_target(&japanese);
 
         for (name, path, samples) in [
@@ -1178,30 +1289,120 @@ mod tests {
             ("cjk_tc", r"C:\Windows\Fonts\msjh.ttc", TC_SAMPLES),
             ("korean", r"C:\Windows\Fonts\malgun.ttf", KO_SAMPLES),
         ] {
-            let data = std::fs::read(path).unwrap_or_else(|e| panic!("{name} should load: {e}"));
+            let data =
+                FontFile::load(path, 0).unwrap_or_else(|e| panic!("{name} should load: {e}"));
             let font = USER_TEXT_FALLBACKS
                 .iter()
                 .find(|font| font.name == name)
                 .expect("fallback definition should exist");
             let fallback_center = font_center_y_for_samples(&data, samples)
                 .unwrap_or_else(|| panic!("{name} center should be measurable"));
-            let fallback_metrics = font_row_metrics(&data)
-                .unwrap_or_else(|| panic!("{name} row metrics should be measurable"));
             let offset = fallback_y_offset_factor(font, &data, Some(body_text));
             let scale = font.scale.max(0.01);
+            let face = font_row_metrics(data.bytes()).unwrap();
+            let old_baseline =
+                scale * face.ascent + 0.5 * (body_text.row_height - scale * face.row_height);
             let target_visual_center = body_text.ascent - body_text.center_y;
-            let fallback_visual_center = 0.5 * body_text.row_height
-                + scale
-                    * (fallback_metrics.ascent
-                        - 0.5 * fallback_metrics.row_height
-                        - fallback_center);
-            let expected = ((target_visual_center - fallback_visual_center) / scale)
+            // Preserve 278789bcf's operation order and its old clamp stage.
+            let old_visual_center = 0.5 * body_text.row_height
+                + scale * (face.ascent - 0.5 * face.row_height - fallback_center);
+            let old_factor = ((target_visual_center - old_visual_center) / scale)
                 .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
+            assert_eq!(
+                legacy_037_fallback_y_offset_factor(font, &data, Some(body_text)),
+                old_factor
+            );
+            let expected = old_factor + (old_baseline - body_text.ascent) / scale;
             assert!(
                 (offset - expected).abs() < f32::EPSILON,
-                "{name} offset should include egui row metrics: {offset} vs {expected}",
+                "{name} must convert the 0.37 row calibration: {offset} vs {expected}",
+            );
+            let actual_visual_center = body_text.ascent - scale * fallback_center + scale * offset;
+            let released_visual_center =
+                old_baseline - scale * fallback_center + scale * old_factor;
+            assert!(
+                (actual_visual_center - released_visual_center).abs() < 1e-6,
+                "{name} must retain the released center, including old clamp effects"
             );
         }
+    }
+
+    #[test]
+    fn all_offsets_preserve_the_037_visual_position_with_each_primary() {
+        let japanese = load_default_japanese_font().expect("Japanese font should load");
+        let mut primaries = vec![alignment_target(&japanese).unwrap()];
+        for candidate in RECOMMENDED_WINDOWS_FONTS {
+            let index = collection_face_index(candidate.path, candidate.family);
+            let data = FontFile::load(candidate.path, index).expect("recommended font should load");
+            primaries.push(alignment_target(&data).unwrap());
+        }
+        for primary in primaries {
+            for fallback in USER_TEXT_FALLBACKS {
+                let data = FontFile::load(fallback.path, 0).expect("fallback should load");
+                let metrics = font_row_metrics(data.bytes()).unwrap();
+                let scale = fallback.scale;
+                let old_factor = match fallback.y_offset {
+                    FallbackYOffset::Fixed(value) => value,
+                    FallbackYOffset::AlignGlyphCenter { samples, fallback } => {
+                        font_center_y_for_samples(&data, samples)
+                            .map(|center| {
+                                (center - primary.center_y / scale)
+                                    .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP)
+                            })
+                            .unwrap_or(fallback)
+                    }
+                    FallbackYOffset::AlignRowVisualCenter { samples, fallback } => {
+                        font_center_y_for_samples(&data, samples)
+                            .map(|center| {
+                                let target_center = primary.ascent - primary.center_y;
+                                let face_center = 0.5 * primary.row_height
+                                    + scale * (metrics.ascent - 0.5 * metrics.row_height - center);
+                                ((target_center - face_center) / scale)
+                                    .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP)
+                            })
+                            .unwrap_or(fallback)
+                    }
+                };
+                let old_baseline = scale * metrics.ascent
+                    + 0.5 * (primary.row_height - scale * metrics.row_height);
+                let installed_factor = fallback_y_offset_factor(fallback, &data, Some(primary));
+                let expected = old_factor + (old_baseline - primary.ascent) / scale;
+                assert_eq!(
+                    installed_factor, expected,
+                    "{} Plan A factor",
+                    fallback.name
+                );
+                assert!(
+                    (primary.ascent + scale * installed_factor
+                        - (old_baseline + scale * old_factor))
+                        .abs()
+                        < 1e-6,
+                    "{} must preserve its released 0.37 position",
+                    fallback.name,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_baseline_conversion_is_not_clamped_after_calibration() {
+        let file = load_default_japanese_font().expect("Japanese font should load");
+        let face = font_row_metrics_at(file.bytes(), file.font.index).unwrap();
+        // A synthetic target isolates conversion from glyph-center calibration.
+        // Its baseline is one em below this face's old equal-height baseline.
+        let primary = FontAlignmentTarget {
+            ascent: face.ascent + 1.0,
+            row_height: face.row_height,
+            center_y: 0.0,
+        };
+        let old_factor = DERIVED_Y_OFFSET_CLAMP;
+        let converted = convert_037_offset_factor(&file, Some(primary), 1.0, old_factor);
+        assert!(converted < -DERIVED_Y_OFFSET_CLAMP);
+        assert!((converted - (old_factor - 1.0)).abs() < 1e-6);
+        assert!(
+            (primary.ascent + converted - (face.ascent + old_factor)).abs() < 1e-6,
+            "clamping after conversion would move the released position"
+        );
     }
 
     #[test]

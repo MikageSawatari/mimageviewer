@@ -1179,8 +1179,8 @@ fn apply_registered_folder_pin(
 }
 
 fn color_image_to_dynamic(image: &egui::ColorImage) -> Option<image::DynamicImage> {
-    let width = u32::try_from(image.size[0]).ok()?;
-    let height = u32::try_from(image.size[1]).ok()?;
+    let width = u32::try_from(image.resolution()[0]).ok()?;
+    let height = u32::try_from(image.resolution()[1]).ok()?;
     let rgba = crate::capture::color_image_to_rgba(image);
     image::RgbaImage::from_raw(width, height, rgba).map(image::DynamicImage::ImageRgba8)
 }

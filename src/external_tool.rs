@@ -4074,7 +4074,11 @@ mod tests {
         assert!(!app.fs_pending.contains_key(&0));
         assert!(!app.fs_upload_backlog_contains(0));
         assert_eq!(
-            app.final_composite_cache.get(&keys[1]).unwrap().pixels.size,
+            app.final_composite_cache
+                .get(&keys[1])
+                .unwrap()
+                .pixels
+                .resolution(),
             [8, 12]
         );
         assert!(matches!(

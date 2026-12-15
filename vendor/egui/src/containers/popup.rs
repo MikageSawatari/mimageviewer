@@ -783,3 +783,7 @@ impl Popup<'_> {
         ctx.memory(|mem| mem.popup_position(popup_id))
     }
 }
+
+#[cfg(test)]
+#[path = "popup_tests.rs"]
+mod tests;

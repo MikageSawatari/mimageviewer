@@ -276,8 +276,8 @@ fn rating_install_preserves_legacy_synthetic_pixels_and_initial_samples_without_
         .pixels()
         .expect("legacy memory row must provide cache pixels");
     assert!(pixels.origin.from_cache());
-    assert_eq!(pixels.image.size, expected_pixels.size);
-    assert_eq!(pixels.image.pixels, expected_pixels.pixels);
+    assert_eq!(pixels.image.resolution(), expected_pixels.resolution());
+    assert_eq!(pixels.image.pixels(), expected_pixels.pixels());
     assert!(
         !parent_db_path.exists(),
         "memory hit must not create a Parent catalog"

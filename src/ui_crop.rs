@@ -267,7 +267,7 @@ fn crop_handle_cursor(handle: CropHandle) -> egui::CursorIcon {
 pub(crate) fn auto_export_crop_rect_from_pixels(pixels: &egui::ColorImage) -> Option<CropRect> {
     let bbox =
         crate::margin_fit::detect_content_bbox(pixels, crate::margin_fit::DEFAULT_TOLERANCE)?;
-    let [w, h] = pixels.size;
+    let [w, h] = pixels.resolution();
     Some(
         CropRect {
             min_x: bbox.min.x * w.max(1) as f32,
@@ -714,7 +714,7 @@ impl App {
         let Some(rect) = auto_export_crop_rect_from_pixels(&source) else {
             return false;
         };
-        let image_size = source.size;
+        let image_size = source.resolution();
         self.export_crop_aspect_mode = CropAspectMode::Free;
         self.set_export_crop_for_idx(
             fs_idx,
@@ -2223,10 +2223,10 @@ mod tests {
         y1: usize,
         color: egui::Color32,
     ) {
-        let [w, h] = img.size;
+        let [w, h] = img.resolution();
         for y in y0.min(h)..y1.min(h) {
             for x in x0.min(w)..x1.min(w) {
-                img.pixels[y * w + x] = color;
+                img.pixels_mut()[y * w + x] = color;
             }
         }
     }

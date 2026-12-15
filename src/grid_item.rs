@@ -674,7 +674,7 @@ impl ThumbnailState {
         layout_dims: Option<(u32, u32)>,
     ) -> Self {
         let display_basis =
-            Self::raster_thumbnail_display_basis(tex.size(), source_coverage, source_dims);
+            Self::raster_thumbnail_display_basis(tex.resolution(), source_coverage, source_dims);
         Self::Loaded {
             composite_rotation: None,
             converted_source_binding: None,
@@ -699,7 +699,7 @@ impl ThumbnailState {
         tex: &egui::TextureHandle,
         angle: crate::rotation_db::Rotation,
     ) -> crate::cover_auto_material::AutoCropView {
-        let [width, height] = tex.size();
+        let [width, height] = tex.resolution();
         let raster_dims = (width as u32, height as u32);
         if let Self::Loaded {
             auto_material: material @ crate::cover_auto_material::AutoMaterial::Automatic(_),

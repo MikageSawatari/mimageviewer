@@ -44,7 +44,7 @@ impl WatermarkAssets {
         if matches!(self, Self::None) || options.opacity_percent == 0 {
             return Ok(None);
         }
-        let size = base.size.map(|n| n as u32);
+        let size = base.resolution().map(|n| n as u32);
         let margin = margin(size, options.margin_percent);
         let overlay = match self {
             Self::None => return Ok(None),

@@ -646,9 +646,12 @@ fn image_combine_snapshot_with_background(
     transparent: bool,
 ) {
     let mut ready = false;
+    let logical_size = egui::vec2(1093.0, 614.0);
     let mut harness = test_ui::builder()
-        .with_size(egui::vec2(1093.0, 614.0))
+        .with_size(logical_size / scale)
+        .with_pixels_per_point(scale)
         .build_ui(move |ui| {
+            test_ui::assert_logical_viewport(ui.ctx(), logical_size / scale, scale);
             let ctx = &ui.ctx().clone();
             mimageviewer::os_theme::apply_resolved(
                 ctx,
@@ -660,7 +663,6 @@ fn image_combine_snapshot_with_background(
             );
             if !ready {
                 install_app_fonts(ctx);
-                mimageviewer::settings::apply_ui_scale_factor(ctx, scale);
                 ready = true;
                 ctx.request_repaint();
                 return;
@@ -742,13 +744,15 @@ fn cover_crop_snapshot_with_auto(
     auto_enabled: bool,
 ) {
     let mut fonts_ready = false;
+    let logical_size = egui::vec2(1093.0, 614.0);
     let mut harness = test_ui::builder()
-        .with_size(egui::vec2(1093.0, 614.0))
+        .with_size(logical_size / scale)
+        .with_pixels_per_point(scale)
         .build_ui(move |ui| {
+            test_ui::assert_logical_viewport(ui.ctx(), logical_size / scale, scale);
             mimageviewer::os_theme::apply_resolved(ui.ctx(), theme);
             if !fonts_ready {
                 install_app_fonts(ui.ctx());
-                mimageviewer::settings::apply_ui_scale_factor(ui.ctx(), scale);
                 fonts_ready = true;
                 ui.ctx().request_repaint();
                 return;
@@ -2242,26 +2246,29 @@ fn everything_search_disabled_menu_hover_fits_small_viewports_and_ui_zoom() {
             (egui::vec2(480.0, 580.0), 2.0),
         ] {
             let mut fonts_ready = false;
-            let mut harness = test_ui::builder().with_size(size).build_ui(move |ui| {
-                let ctx = &ui.ctx().clone();
-                mimageviewer::os_theme::apply_resolved(ctx, theme);
-                if !fonts_ready {
-                    install_app_fonts(ctx);
-                    mimageviewer::settings::apply_ui_scale_factor(ctx, scale);
-                    fonts_ready = true;
-                    ctx.request_repaint();
-                    return;
-                }
-                ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
-                test_ui::full_viewport_ui(ui, |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        mimageviewer::draw_everything_search_disabled_menu_snapshot_fixture(
-                            ui,
-                            SNAPSHOT_CURSOR_EXTENT_PHYSICAL,
-                        );
+            let mut harness = test_ui::builder()
+                .with_size(size / scale)
+                .with_pixels_per_point(scale)
+                .build_ui(move |ui| {
+                    let ctx = &ui.ctx().clone();
+                    test_ui::assert_logical_viewport(ctx, size / scale, scale);
+                    mimageviewer::os_theme::apply_resolved(ctx, theme);
+                    if !fonts_ready {
+                        install_app_fonts(ctx);
+                        fonts_ready = true;
+                        ctx.request_repaint();
+                        return;
+                    }
+                    ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+                    test_ui::full_viewport_ui(ui, |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            mimageviewer::draw_everything_search_disabled_menu_snapshot_fixture(
+                                ui,
+                                SNAPSHOT_CURSOR_EXTENT_PHYSICAL,
+                            );
+                        });
                     });
                 });
-            });
             harness.run();
             let button = harness.get_by_label("Everything ファイル名検索…  Ctrl+R");
             assert!(button.accesskit_node().is_disabled());
@@ -2345,21 +2352,24 @@ fn everything_search_progress_snapshot(
 ) {
     let size = egui::vec2(1093.0, 614.0);
     let mut fonts_ready = false;
-    let mut harness = test_ui::builder().with_size(size).build_ui(move |ui| {
-        let ctx = &ui.ctx().clone();
-        mimageviewer::os_theme::apply_resolved(ctx, theme);
-        if !fonts_ready {
-            install_app_fonts(ctx);
-            mimageviewer::settings::apply_ui_scale_factor(ctx, scale);
-            fonts_ready = true;
-            ctx.request_repaint();
-            return;
-        }
-        test_ui::full_viewport_ui(ui, |ui| {
-            egui::CentralPanel::default().show(ui, |_| {});
+    let mut harness = test_ui::builder()
+        .with_size(size / scale)
+        .with_pixels_per_point(scale)
+        .build_ui(move |ui| {
+            let ctx = &ui.ctx().clone();
+            test_ui::assert_logical_viewport(ctx, size / scale, scale);
+            mimageviewer::os_theme::apply_resolved(ctx, theme);
+            if !fonts_ready {
+                install_app_fonts(ctx);
+                fonts_ready = true;
+                ctx.request_repaint();
+                return;
+            }
+            test_ui::full_viewport_ui(ui, |ui| {
+                egui::CentralPanel::default().show(ui, |_| {});
+            });
+            mimageviewer::draw_everything_progress_snapshot_fixture(ctx);
         });
-        mimageviewer::draw_everything_progress_snapshot_fixture(ctx);
-    });
     // The shared production body has an intentionally animated progress spinner.
     harness.run_steps(12);
     assert!((harness.ctx.content_rect().size() * scale - size).length() < 1.0);
@@ -2580,37 +2590,40 @@ fn startup_dialogs_small_viewport() {
             for &(kind, buttons) in STARTUP_DIALOG_CASES {
                 let size = egui::vec2(width as f32, height as f32);
                 let mut fonts_ready = false;
-                let mut harness = test_ui::builder().with_size(size).build_ui_state(
-                    move |ui, actions: &mut Actions| {
-                        let ctx = &ui.ctx().clone();
-                        mimageviewer::os_theme::apply_resolved(
-                            ctx,
-                            mimageviewer::os_theme::ResolvedTheme::Light,
-                        );
-                        if !fonts_ready {
-                            install_app_fonts(ctx);
-                            mimageviewer::settings::apply_ui_scale_factor(ctx, scale);
-                            fonts_ready = true;
-                            ctx.request_repaint();
-                            return;
-                        }
-                        test_ui::full_viewport_ui(ui, |ui| {
-                            egui::CentralPanel::default()
+                let mut harness = test_ui::builder()
+                    .with_size(size / scale)
+                    .with_pixels_per_point(scale)
+                    .build_ui_state(
+                        move |ui, actions: &mut Actions| {
+                            let ctx = &ui.ctx().clone();
+                            test_ui::assert_logical_viewport(ctx, size / scale, scale);
+                            mimageviewer::os_theme::apply_resolved(
+                                ctx,
+                                mimageviewer::os_theme::ResolvedTheme::Light,
+                            );
+                            if !fonts_ready {
+                                install_app_fonts(ctx);
+                                fonts_ready = true;
+                                ctx.request_repaint();
+                                return;
+                            }
+                            test_ui::full_viewport_ui(ui, |ui| {
+                                egui::CentralPanel::default()
                                 .frame(egui::Frame::NONE)
                                 .show(ui, |ui| {
                                     mimageviewer::ui_dialogs::draw_startup_dialog_snapshot_fixture(
                                         ui, kind,
                                     );
                                 });
-                        });
-                        for &id in &actions.watched {
-                            if ctx.read_response(id).is_some_and(|r| r.clicked()) {
-                                actions.clicked.insert(id);
+                            });
+                            for &id in &actions.watched {
+                                if ctx.read_response(id).is_some_and(|r| r.clicked()) {
+                                    actions.clicked.insert(id);
+                                }
                             }
-                        }
-                    },
-                    Actions::default(),
-                );
+                        },
+                        Actions::default(),
+                    );
                 // Scanning/quarantine spinners intentionally repaint continuously.
                 // Fixed steps also settle Area sizing without relying on immediate repaint.
                 harness.run_steps(12);
@@ -2722,14 +2735,17 @@ fn startup_dialogs_refit_after_viewport_resize() {
     for scale in [1.0, 2.0] {
         for &(kind, buttons) in STARTUP_DIALOG_CASES {
             let mut fonts_ready = false;
+            let logical_size = std::rc::Rc::new(std::cell::Cell::new(egui::vec2(1920.0, 1440.0) / scale));
+            let draw_logical_size = logical_size.clone();
             let mut harness = test_ui::builder()
-                .with_size(egui::vec2(1920.0, 1440.0))
+                .with_size(logical_size.get())
+                .with_pixels_per_point(scale)
                 .build_ui_state(
                     move |ui, state: &mut (Vec<egui::Id>, Vec<egui::Response>)| {
                         let ctx = &ui.ctx().clone();
+                        test_ui::assert_logical_viewport(ctx, draw_logical_size.get(), scale);
                         if !fonts_ready {
                             install_app_fonts(ctx);
-                            mimageviewer::settings::apply_ui_scale_factor(ctx, scale);
                             fonts_ready = true;
                             ctx.request_repaint();
                             return;
@@ -2774,7 +2790,8 @@ fn startup_dialogs_refit_after_viewport_resize() {
                 egui::vec2(1920.0, 1440.0),
                 egui::vec2(1093.0, 614.0),
             ] {
-                // Match egui-winit: resized RawInput is already in zoomed points.
+                // Match egui-winit: resized RawInput is already in logical points.
+                logical_size.set(size / scale);
                 harness.set_size(size / scale);
                 // Some fixtures animate spinners, so cannot run to idle.
                 // At most two native frames, never twelve settling frames.
@@ -2898,11 +2915,14 @@ fn folder_toolbar_snapshot_status_label() {
                 };
                 let mut fonts_ready = false;
                 let mut path = String::from(r"C:\Pictures\日本語フォルダ");
+                // Preserve the old callback-zoom layout at every native scale.
+                let logical_size = egui::vec2(width, 120.0);
                 let mut harness = test_ui::builder()
-                    .with_size(egui::vec2(width * zoom, 120.0 * zoom))
+                    .with_size(logical_size)
+                    .with_pixels_per_point(zoom)
                     .build_ui(move |ui| {
                         let ctx = &ui.ctx().clone();
-                        ctx.set_zoom_factor(zoom);
+                        test_ui::assert_logical_viewport(ctx, logical_size, zoom);
                         mimageviewer::os_theme::apply_resolved(
                             ctx,
                             mimageviewer::os_theme::ResolvedTheme::Dark,
@@ -2977,10 +2997,12 @@ fn assert_folder_toolbar_snapshot_nodes_inside(ctx: &egui::Context, nodes: [egui
 #[test]
 fn folder_toolbar_snapshot_status_label_rejects_high_dpi_overflow() {
     use egui_kittest::kittest::Queryable;
+    let physical = egui::vec2(360.0, 180.0);
     let mut harness = test_ui::builder()
-        .with_size(egui::vec2(360.0, 180.0))
+        .with_size(physical / 1.5)
+        .with_pixels_per_point(1.5)
         .build_ui(|ui| {
-            ui.ctx().set_zoom_factor(1.5);
+            test_ui::assert_logical_viewport(ui.ctx(), physical / 1.5, 1.5);
             ui.put(
                 egui::Rect::from_min_size(egui::pos2(260.0, 30.0), egui::vec2(70.0, 24.0)),
                 egui::Label::new("Outside toolbar"),
@@ -3018,11 +3040,13 @@ fn folder_toolbar_flexible_snapshots() {
                 for buttons in [true, false] {
                     let mut fonts_ready = false;
                     let mut path = String::from(r"C:\Pictures\日本語フォルダ");
+                    let logical_size = egui::vec2(width / zoom, 240.0);
                     let mut harness = test_ui::builder()
-                        .with_size(egui::vec2(width, 240.0 * zoom))
+                        .with_size(logical_size)
+                        .with_pixels_per_point(zoom)
                         .build_ui(move |ui| {
                             let ctx = &ui.ctx().clone();
-                            ctx.set_zoom_factor(zoom);
+                            test_ui::assert_logical_viewport(ctx, logical_size, zoom);
                             mimageviewer::os_theme::apply_resolved(
                                 ctx,
                                 mimageviewer::os_theme::ResolvedTheme::Dark,
@@ -3126,11 +3150,13 @@ fn egui037_stage4_folder_toolbar_comparison_materials() {
     ] {
         let mut fonts_ready = false;
         let mut path = String::from(r"C:\Pictures\日本語フォルダ");
+        let logical_size = egui::vec2(width / zoom, 240.0);
         let mut harness = test_ui::builder()
-            .with_size(egui::vec2(width, 240.0 * zoom))
+            .with_size(logical_size)
+            .with_pixels_per_point(zoom)
             .build_ui(move |ui| {
                 let ctx = ui.ctx().clone();
-                ctx.set_zoom_factor(zoom);
+                test_ui::assert_logical_viewport(&ctx, logical_size, zoom);
                 mimageviewer::os_theme::apply_resolved(
                     &ctx,
                     mimageviewer::os_theme::ResolvedTheme::Dark,
@@ -7107,21 +7133,24 @@ fn image_folder_zip_harness(
         mimageviewer::os_theme::ResolvedTheme::Dark
     };
     let mut fonts_ready = false;
-    test_ui::builder().with_size(size).build_ui(move |ui| {
-        let ctx = &ui.ctx().clone();
-        mimageviewer::os_theme::apply_resolved(ctx, theme);
-        if !fonts_ready {
-            install_app_fonts(ctx);
-            mimageviewer::settings::apply_ui_scale_factor(ctx, scale);
-            fonts_ready = true;
-            ctx.request_repaint();
-            return;
-        }
-        test_ui::full_viewport_ui(ui, |ui| {
-            egui::CentralPanel::default().show(ui, |_| {});
-        });
-        mimageviewer::draw_image_folder_zip_snapshot(ctx, phase);
-    })
+    test_ui::builder()
+        .with_size(size / scale)
+        .with_pixels_per_point(scale)
+        .build_ui(move |ui| {
+            let ctx = &ui.ctx().clone();
+            test_ui::assert_logical_viewport(ctx, size / scale, scale);
+            mimageviewer::os_theme::apply_resolved(ctx, theme);
+            if !fonts_ready {
+                install_app_fonts(ctx);
+                fonts_ready = true;
+                ctx.request_repaint();
+                return;
+            }
+            test_ui::full_viewport_ui(ui, |ui| {
+                egui::CentralPanel::default().show(ui, |_| {});
+            });
+            mimageviewer::draw_image_folder_zip_snapshot(ctx, phase);
+        })
 }
 
 fn assert_image_folder_zip_controls(harness: &Harness<'_>, phase: &str, name: &str) {

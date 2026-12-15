@@ -7,11 +7,7 @@ use crate::vram_budget::{VramAccountant, VramBudgetMode, VramPoolBudget};
 // ownership/accounting/state transitions. Actual native rendering is covered by roi_tests.
 fn metadata_texture(ctx: &egui::Context, idx: usize, size: [usize; 2]) -> egui::TextureHandle {
     let manager = ctx.tex_manager();
-    let image = egui::ColorImage {
-        size,
-        source_size: egui::vec2(size[0] as f32, size[1] as f32),
-        pixels: Vec::new(),
-    };
+    let image = egui::ColorImage::metadata_only(size);
     let id = manager.write().alloc(
         format!("measured-source-{idx}"),
         egui::ImageData::Color(Arc::new(image)),

@@ -125,7 +125,7 @@ fn page_overview_loaded_thumbnail(
     let offset = (rotation.degrees() / 90) as usize;
     PageOverviewThumbnail::Loaded {
         texture_id: texture.id(),
-        display_size: rotated_display_size(texture.size_vec2(), rotation),
+        display_size: rotated_display_size(texture.resolution_vec2(), rotation),
         uv_corners: std::array::from_fn(|i| corners[(i + 4 - offset) % 4]),
     }
 }
@@ -1580,7 +1580,7 @@ mod thumbnail_tests {
             };
             assert_eq!(texture_id, expected.id());
             assert_eq!(retained.id(), texture_id);
-            assert_eq!(display_size, expected.size_vec2());
+            assert_eq!(display_size, expected.resolution_vec2());
         }
     }
 
