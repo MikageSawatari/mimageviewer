@@ -303,8 +303,9 @@ pub(crate) fn project_document_composition(
     )
 }
 
-/// `None` preserves the legacy child-first order (Remote normal list and rating history).
-/// Other surfaces retain their existing configured category placement.
+/// `None` preserves the legacy child-first order used by `ZipTree::materialize_level`,
+/// including rating-history ZIP directory restores. Main and Remote normal lists
+/// pass their configured category placement.
 pub(crate) fn materialize_archive_level(
     tree: &ZipTree,
     prefix: &[String],

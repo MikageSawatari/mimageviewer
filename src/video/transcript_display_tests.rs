@@ -48,7 +48,10 @@ fn transcript_nonzero_ts_origin_uses_saved_media_seconds_and_normal_player_clamp
 #[test]
 fn transcript_latest_command_keeps_barrier_order_and_deduplicates_unchanged_arc() {
     let mut output = NativeVideoOutput::disconnected_for_test();
-    let (tx, rx) = native_command_bus(8, Arc::new(AtomicBool::new(false)));
+    let (tx, rx) = native_command_bus(
+        8,
+        Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default()),
+    );
     output.command_tx = tx;
     let first = TranscriptSnapshot {
         key: "a".into(),

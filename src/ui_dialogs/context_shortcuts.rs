@@ -259,10 +259,6 @@ const LOCAL_ADJUST_FIXED_SHORTCUT_ROWS: &[FixedShortcutRow] = &[
         description: "編集中の図形操作を解除する。解除対象がなければ補正レイヤーパネルを閉じる",
     },
     FixedShortcutRow {
-        keys: "Delete",
-        description: "選択中の図形マスクを削除する",
-    },
-    FixedShortcutRow {
         keys: "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z",
         description: "多角形入力中は頂点を戻す。それ以外は補正レイヤー操作を取り消し / やり直し",
     },
@@ -887,6 +883,48 @@ mod tests {
             supplemental_action_shortcut_label(&Keymap::from_settings(&settings), action),
             "未設定"
         );
+    }
+
+    #[test]
+    fn local_adjust_delete_shape_help_follows_assignment_without_fixed_delete() {
+        let context = ShortcutHelpContext::LocalAdjust;
+        assert!(
+            context
+                .fixed_rows()
+                .iter()
+                .all(|row| { !row.keys.split(" / ").any(|key| key == "Delete") })
+        );
+
+        let action = KeyAction::LaDeleteShape;
+        let mut settings = KeymapSettings::default();
+        settings.set_override_chords(action, vec![Chord::key(crate::keymap::KeyName::F24)]);
+        for (keymap, expected_label) in [
+            (Keymap::empty(), "Delete"),
+            (Keymap::from_settings(&settings), "F24"),
+        ] {
+            let rows = keymap
+                .command_display_rows_for_active_scopes(context.active_scopes(), false)
+                .into_iter()
+                .filter(|row| context.includes_row(row))
+                .collect::<Vec<_>>();
+            let delete_rows = rows
+                .iter()
+                .filter(|row| row.spec.action == action)
+                .collect::<Vec<_>>();
+            assert_eq!(delete_rows.len(), 1);
+            assert_eq!(delete_rows[0].spec.scope, super::CommandScope::LocalAdjust);
+            assert_eq!(
+                delete_rows[0].shortcut_labels,
+                vec![expected_label.to_owned()]
+            );
+            assert_eq!(
+                rows.iter()
+                    .flat_map(|row| &row.shortcut_labels)
+                    .filter(|label| label.as_str() == "Delete")
+                    .count(),
+                usize::from(expected_label == "Delete")
+            );
+        }
     }
 
     #[test]

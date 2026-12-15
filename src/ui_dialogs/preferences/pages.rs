@@ -236,6 +236,29 @@ mod app_icon_color_tests {
     }
 }
 
+fn draw_image_folder_book_setting(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    multi_window_row: bool,
+) {
+    let current_mode_row = state.settings.detached_viewer_open_images_in_window == multi_window_row;
+    let enabled = current_mode_row && (multi_window_row || state.settings.auto_fullscreen_zip_pdf);
+    let draw = |ui: &mut egui::Ui, state: &mut PreferencesState| {
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.checkbox(
+                &mut state.settings.auto_fullscreen_image_folders,
+                "画像のみのフォルダは、PDF/ZIP のように本として扱う",
+            );
+        });
+    };
+    if current_mode_row {
+        anchored(ui, state, "general/image-folder-book", draw);
+    } else {
+        // Keep the same row layout, but only the current mode owns the search target.
+        ui.scope(|ui| draw(ui, state));
+    }
+}
+
 pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if state.transfer_feedback.is_some() {
         super::transfer::render_transfer_feedback(ui, state.transfer_feedback.as_ref());
@@ -377,14 +400,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             );
         });
         });
-        anchored(ui, state, "general/image-folder-book", |ui, state| {
-        ui.add_enabled_ui(full_mode && state.settings.auto_fullscreen_zip_pdf, |ui| {
-            ui.checkbox(
-                &mut state.settings.auto_fullscreen_image_folders,
-                "画像のみのフォルダは、PDF/ZIP のように本として扱う",
-            );
-        });
-        });
+        draw_image_folder_book_setting(ui, state, false);
         ui.add_space(4.0);
         anchored(ui, state, "general/media-window", |ui, state| {
         ui.add_enabled_ui(full_mode, |ui| {
@@ -416,14 +432,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .weak(),
         );
         ui.add_space(4.0);
-        anchored(ui, state, "general/image-folder-book", |ui, state| {
-        ui.add_enabled_ui(state.settings.detached_viewer_open_images_in_window, |ui| {
-            ui.checkbox(
-                &mut state.settings.auto_fullscreen_image_folders,
-                "画像のみのフォルダは、PDF/ZIP のように本として扱う",
-            );
-        });
-        });
+        draw_image_folder_book_setting(ui, state, true);
     });
 
         ui.label(
@@ -445,6 +454,96 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         .weak(),
     );
     });
+}
+
+#[cfg(test)]
+mod general_anchor_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn image_folder_book_search_scrolls_and_highlights_only_the_current_mode_row() {
+        fn collect_highlights(
+            shape: &egui::Shape,
+            stroke: egui::Stroke,
+            rects: &mut Vec<egui::Rect>,
+        ) {
+            match shape {
+                egui::Shape::Rect(rect) if rect.stroke == stroke => rects.push(rect.rect),
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        collect_highlights(child, stroke, rects);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let anchor = "general/image-folder-book";
+        let label = "画像のみのフォルダは、PDF/ZIP のように本として扱う";
+        let highlight_stroke = egui::Stroke::new(3.0, egui::Color32::from_rgb(1, 2, 3));
+        for multi_window in [false, true] {
+            let settings = Settings {
+                detached_viewer_open_images_in_window: multi_window,
+                auto_fullscreen_zip_pdf: true,
+                ..Settings::default()
+            };
+            let draft = PreferencesState::for_commit(
+                &settings,
+                #[cfg(windows)]
+                &[],
+            );
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(720.0, 300.0))
+                .build_ui_state(
+                    move |root_ui, state| {
+                        root_ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
+                        root_ui.visuals_mut().selection.stroke = highlight_stroke;
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            let output = egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    page_general(ui, &mut state.0);
+                                    // Allow either row to land at the viewport center.
+                                    ui.add_space(400.0);
+                                });
+                            state.1 = output.inner_rect;
+                            state.2 = output.state.clamped_offset().y;
+                        });
+                    },
+                    (draft, egui::Rect::NOTHING, 0.0_f32),
+                );
+            harness.run_steps(3);
+            assert_eq!(harness.state().2, 0.0);
+            harness.state_mut().0.pending_anchor = Some(anchor);
+            harness.run_steps(3);
+            assert_eq!(harness.state().0.pending_anchor, None);
+            assert_eq!(
+                harness.state().0.highlight.map(|value| value.0),
+                Some(anchor)
+            );
+            assert!(harness.state().2 > 0.0);
+
+            let mut rows = harness.query_all_by_label(label).collect::<Vec<_>>();
+            rows.sort_by(|left, right| left.rect().top().total_cmp(&right.rect().top()));
+            assert_eq!(rows.len(), 2);
+            let active = &rows[usize::from(multi_window)];
+            let inactive = &rows[usize::from(!multi_window)];
+            assert!(!active.accesskit_node().is_disabled());
+            assert!(inactive.accesskit_node().is_disabled());
+            assert!(harness.state().1.contains_rect(active.rect()));
+            assert!((active.rect().center().y - harness.state().1.center().y).abs() < 8.0);
+
+            let mut highlights = Vec::new();
+            for clipped in &harness.output().shapes {
+                collect_highlights(&clipped.shape, highlight_stroke, &mut highlights);
+            }
+            assert_eq!(highlights.len(), 1, "multi_window={multi_window}");
+            assert!(highlights[0].contains_rect(active.rect()));
+            assert!(!highlights[0].intersects(inactive.rect()));
+        }
+    }
 }
 
 pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -10021,16 +10120,30 @@ pub(super) fn page_vst3(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(8.0);
 
     // ポータブル配布物の host が欠けている場合も、起動時の能力判定に合わせる。
-    if !crate::video::dsp::vst3_supported() {
+    let supported = crate::video::dsp::vst3_supported();
+    if !supported {
         state.settings.vst3_enabled = false;
-        anchored(ui, state, "vst3/enabled", |ui, _state| {
+    }
+    anchored(ui, state, "vst3/enabled", |ui, state| {
+        if supported {
+            ui.checkbox(
+                &mut state.settings.vst3_enabled,
+                "VST3 プラグイン処理を有効にする",
+            )
+            .on_hover_text(
+                "ON: 動画再生時に下のチェーンのプラグインを順番に通します。\n\
+         OFF (既定): プラグイン処理なし (= 通常再生)。",
+            );
+        } else {
             let mut off = false;
             ui.add_enabled(
                 false,
                 egui::Checkbox::new(&mut off, "VST3 プラグイン処理を有効にする"),
             )
             .on_hover_text("VST3 ホストのファイルが見つかりません");
-        });
+        }
+    });
+    if !supported {
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(
@@ -10042,17 +10155,6 @@ pub(super) fn page_vst3(ui: &mut egui::Ui, state: &mut PreferencesState) {
         );
         return;
     }
-
-    anchored(ui, state, "vst3/enabled", |ui, state| {
-        ui.checkbox(
-            &mut state.settings.vst3_enabled,
-            "VST3 プラグイン処理を有効にする",
-        )
-        .on_hover_text(
-            "ON: 動画再生時に下のチェーンのプラグインを順番に通します。\n\
-         OFF (既定): プラグイン処理なし (= 通常再生)。",
-        );
-    });
 
     if !state.settings.vst3_enabled {
         ui.add_space(4.0);

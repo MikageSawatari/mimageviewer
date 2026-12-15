@@ -1225,7 +1225,6 @@ unsafe extern "system" fn hud_wnd_proc(
 mod tests {
     use super::*;
     use crate::video::native_window::{NativeWindowEventReceiver, native_window_event_route};
-    use std::sync::atomic::AtomicBool;
     use windows::Win32::UI::WindowsAndMessaging::{
         GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowRect, HWND_BOTTOM,
         HWND_NOTOPMOST, HWND_TOP, IsWindowVisible,
@@ -1235,7 +1234,7 @@ mod tests {
     // anything. Production create() shows the HUD, so build only its hidden HWND here.
     fn hidden_hud() -> (HudOverlayWindow, NativeWindowEventReceiver) {
         register_window_class().expect("register HUD class");
-        let fault = Arc::new(AtomicBool::new(false));
+        let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_events) = native_window_event_route(16, Arc::clone(&fault));
         let (render_route, _render_events) = native_window_event_route(16, fault);
         let state = Box::into_raw(Box::new(WindowState {

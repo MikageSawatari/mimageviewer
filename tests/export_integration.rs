@@ -151,6 +151,7 @@ fn page_from_source(
         source,
         edits,
         pdf_render_long_edge: 4096,
+        source_size_before_ai: predicted_size,
         predicted_size,
         has_conceal_mask: false,
     }
@@ -250,7 +251,9 @@ fn selected_bake_stage_controls_ai_and_display_adjust() {
         ("ai", BakeStage::Ai, [6, 4]),
         ("display", BakeStage::DisplayAdjust, [6, 4]),
     ] {
-        let composite = ExportComposite::Single(page(&source, staged_edits(stage), predicted));
+        let mut composite_page = page(&source, staged_edits(stage), predicted);
+        composite_page.source_size_before_ai = [3, 2];
+        let composite = ExportComposite::Single(composite_page);
         assert_eq!(composite.render_size().unwrap(), predicted);
         let pending = spawn_export_worker(request(
             &source,
@@ -451,11 +454,13 @@ fn sns_frames_are_scaled_against_the_actual_composed_dimensions() {
             crop_override: Some((crop, [5, 2])),
         })
         .collect();
+    let mut composite_page = page(&source, snapshot, [10, 4]);
+    composite_page.source_size_before_ai = [5, 2];
     let pending = spawn_export_worker(request(
         &source,
         temp.path(),
         "sns",
-        ExportComposite::Single(page(&source, snapshot, [10, 4])),
+        ExportComposite::Single(composite_page),
         entries,
     ))
     .unwrap();

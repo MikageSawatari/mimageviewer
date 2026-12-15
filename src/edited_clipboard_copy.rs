@@ -445,6 +445,7 @@ mod worker_tests {
             edits: page.edits,
             pdf_render_long_edge: 4096,
             predicted_size: [8, 4],
+            source_size_before_ai: [8, 4],
             has_conceal_mask: false,
         }
     }

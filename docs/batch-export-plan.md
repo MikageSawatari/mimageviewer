@@ -1,5 +1,7 @@
 # 一括エクスポート (Ctrl+E) の拡張 設計 (§1.362)
 
+§1.640（2026-12-16、実装済み・関連テスト成功・実機未確認）: 共通 compositor の旧形式 crop はデコード後・AI 前の寸法で補完・書き戻し、切り出し時だけ AI 後へ拡縮する。予測と PDF 注釈の残件、既存 DB 行の扱いは [補正設計](preset-and-adjustment.md) の §1.640 記録を参照。
+
 - 状態: **段 A・B・C 実装済み。独立実装レビューは各段で ACCEPT** (段 A 5 回目・段 B 1 回目・段 C 1 回目、Codex gpt-6.1-sol / xhigh、2026-11-25)。検証は共有ランナーでの関連テストと UI snapshot (本体 lib の全件は別に記録、実機の操作は未実施)。設計は独立設計レビュー 9 回目で ACCEPT。§13 の利用者の判断はすべて回答済み。
 - 調査: `internal/batch-convert-2026-10/report.md` (2026-10-10 時点。§1 で今のコードと照合した)。
 - 関連: [preset-and-adjustment.md](preset-and-adjustment.md) (焼き込みの段・合成順)、

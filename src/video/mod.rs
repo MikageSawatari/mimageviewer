@@ -55,6 +55,10 @@ pub(crate) mod keyframe_seek_test_support;
 pub(crate) mod media_timeline;
 pub mod mvexport;
 #[cfg(windows)]
+pub(crate) mod native_channel_fault;
+#[cfg(windows)]
+use native_channel_fault::{NativeChannelFaultKind, NativeChannelFaults, NativeChannelRoute};
+#[cfg(windows)]
 pub(crate) mod native_cursor;
 #[cfg(windows)]
 pub(crate) mod native_diagnostics;
@@ -759,7 +763,10 @@ mod chrome_suppression_transport_tests {
     #[test]
     fn chrome_suppression_command_bus_defers_one_latest_policy_across_commit_and_abort() {
         for (abort, retire_phase) in [(false, false), (true, false), (true, true)] {
-            let (tx, rx) = native_command_bus(8, Arc::new(AtomicBool::new(false)));
+            let (tx, rx) = native_command_bus(
+                8,
+                Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default()),
+            );
             let mut first = policy();
             first.info_locked = false;
             tx.send(NativeVideoOutputCommand::SetChromeSnapshot {
@@ -1475,7 +1482,7 @@ pub(crate) struct NativeVideoOutputEventEnvelope {
 struct NativeOutputEventBusShared {
     next_sequence: AtomicU64,
     latest: Mutex<Vec<Option<SequencedNativeOutputEvent>>>,
-    overflow_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
     ui_wake: Arc<VideoUiWake>,
 }
 
@@ -1495,14 +1502,14 @@ struct NativeOutputEventReceiver {
 #[cfg(windows)]
 fn native_output_event_bus(
     capacity: usize,
-    overflow_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
     ui_wake: Arc<VideoUiWake>,
 ) -> (NativeOutputEventSender, NativeOutputEventReceiver) {
     let (lossless_tx, lossless_rx) = crossbeam_channel::bounded(capacity);
     let shared = Arc::new(NativeOutputEventBusShared {
         next_sequence: AtomicU64::new(1),
         latest: Mutex::new((0..OUTPUT_EVENT_LATEST_SLOTS).map(|_| None).collect()),
-        overflow_fault,
+        channel_fault,
         ui_wake,
     });
     (
@@ -1557,16 +1564,25 @@ impl NativeOutputEventSender {
         if let Some(slot) = native_output_event_latest_slot(&queued.event) {
             match self.shared.latest.lock() {
                 Ok(mut latest) => latest[slot] = Some(queued),
-                Err(_) => self.shared.overflow_fault.store(true, Ordering::Release),
+                Err(_) => self.shared.channel_fault.record(
+                    NativeChannelRoute::OutputEvent,
+                    NativeChannelFaultKind::Poisoned,
+                ),
             }
             self.shared.ui_wake.wake();
             return;
         }
         match self.lossless_tx.try_send(queued) {
             Ok(()) => {}
-            Err(crossbeam_channel::TrySendError::Full(_))
-            | Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
-                self.shared.overflow_fault.store(true, Ordering::Release)
+            Err(crossbeam_channel::TrySendError::Full(_)) => self.shared.channel_fault.record(
+                NativeChannelRoute::OutputEvent,
+                NativeChannelFaultKind::Overflow,
+            ),
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                self.shared.channel_fault.record(
+                    NativeChannelRoute::OutputEvent,
+                    NativeChannelFaultKind::Disconnected,
+                )
             }
         }
         self.shared.ui_wake.wake();
@@ -1596,7 +1612,10 @@ impl NativeOutputEventSender {
                 Ok(())
             }
             Err(_) => {
-                self.shared.overflow_fault.store(true, Ordering::Release);
+                self.shared.channel_fault.record(
+                    NativeChannelRoute::OutputEvent,
+                    NativeChannelFaultKind::Poisoned,
+                );
                 self.shared.ui_wake.wake();
                 Err(())
             }
@@ -1610,7 +1629,10 @@ impl NativeOutputEventReceiver {
         let mut events: Vec<_> = self.lossless_rx.try_iter().collect();
         match self.shared.latest.lock() {
             Ok(mut latest) => events.extend(latest.iter_mut().filter_map(Option::take)),
-            Err(_) => self.shared.overflow_fault.store(true, Ordering::Release),
+            Err(_) => self.shared.channel_fault.record(
+                NativeChannelRoute::OutputEvent,
+                NativeChannelFaultKind::Poisoned,
+            ),
         }
         events.sort_unstable_by_key(|event| event.sequence);
         events
@@ -2199,7 +2221,7 @@ mod cvd_transport_tests {
     #[test]
     fn native_cvd_transport_uses_latest_slot_and_exact_deduplication() {
         let mut output = NativeVideoOutput::disconnected_for_test();
-        let fault = Arc::new(AtomicBool::new(false));
+        let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = native_command_bus(8, Arc::clone(&fault));
         output.command_tx = tx;
         assert!(
@@ -2239,7 +2261,7 @@ mod cvd_transport_tests {
             &rx.drain()[..],
             [NativeVideoOutputCommand::SetDisplayColorTransform { snapshot: None }]
         ));
-        assert!(!fault.load(Ordering::Acquire));
+        assert!(fault.snapshot().is_empty());
     }
 
     #[test]
@@ -2667,7 +2689,7 @@ struct NativeCommandBusShared {
     raise_diagnostics: Option<NativeRaiseCommandDiagnostics>,
     next_sequence: AtomicU64,
     latest: Mutex<Vec<Option<SequencedNativeCommand>>>,
-    overflow_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
 }
 
 #[cfg(windows)]
@@ -2840,15 +2862,15 @@ impl NativeUiProbeForTest {
 #[cfg(windows)]
 fn native_command_bus(
     capacity: usize,
-    overflow_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
 ) -> (NativeCommandSender, NativeCommandReceiver) {
-    native_command_bus_with_diagnostics(capacity, overflow_fault, crate::perf::is_enabled())
+    native_command_bus_with_diagnostics(capacity, channel_fault, crate::perf::is_enabled())
 }
 
 #[cfg(windows)]
 fn native_command_bus_with_diagnostics(
     capacity: usize,
-    overflow_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
     diagnostics_enabled: bool,
 ) -> (NativeCommandSender, NativeCommandReceiver) {
     let (lossless_tx, lossless_rx) = crossbeam_channel::bounded(capacity);
@@ -2863,7 +2885,7 @@ fn native_command_bus_with_diagnostics(
         }),
         next_sequence: AtomicU64::new(1),
         latest: Mutex::new((0..NATIVE_COMMAND_LATEST_SLOTS).map(|_| None).collect()),
-        overflow_fault,
+        channel_fault,
     });
     (
         NativeCommandSender {
@@ -2914,18 +2936,27 @@ impl NativeCommandSender {
                     }
                     latest[slot] = Some(queued);
                 }
-                Err(_) => self.shared.overflow_fault.store(true, Ordering::Release),
+                Err(_) => self.shared.channel_fault.record(
+                    NativeChannelRoute::Command,
+                    NativeChannelFaultKind::Poisoned,
+                ),
             }
             return Ok(());
         }
         match self.lossless_tx.try_send(queued) {
             Ok(()) => Ok(()),
             Err(crossbeam_channel::TrySendError::Full(_)) => {
-                self.shared.overflow_fault.store(true, Ordering::Release);
+                self.shared.channel_fault.record(
+                    NativeChannelRoute::Command,
+                    NativeChannelFaultKind::Overflow,
+                );
                 Err(NativeCommandSendFailure::QueueFull)
             }
             Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
-                self.shared.overflow_fault.store(true, Ordering::Release);
+                self.shared.channel_fault.record(
+                    NativeChannelRoute::Command,
+                    NativeChannelFaultKind::Disconnected,
+                );
                 Err(NativeCommandSendFailure::OutputClosed)
             }
         }
@@ -2950,7 +2981,10 @@ impl NativeCommandReceiver {
         let mut commands: Vec<_> = self.lossless_rx.try_iter().collect();
         match self.shared.latest.lock() {
             Ok(mut latest) => commands.extend(latest.iter_mut().filter_map(Option::take)),
-            Err(_) => self.shared.overflow_fault.store(true, Ordering::Release),
+            Err(_) => self.shared.channel_fault.record(
+                NativeChannelRoute::Command,
+                NativeChannelFaultKind::Poisoned,
+            ),
         }
         commands.sort_unstable_by_key(|command| command.sequence);
         commands.into_iter().map(|queued| queued.command).collect()
@@ -3550,7 +3584,8 @@ impl NativeVideoOutput {
     fn disconnected_for_test_with_event_sender(
         ui_wake: Arc<VideoUiWake>,
     ) -> (Self, NativeOutputEventSender) {
-        let channel_fault = Arc::new(AtomicBool::new(false));
+        let channel_fault =
+            Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (command_tx, _command_rx) = native_command_bus(8, Arc::clone(&channel_fault));
         let (event_tx, event_rx) = native_output_event_bus(8, channel_fault, ui_wake);
         let hwnd = Arc::new(AtomicU64::new(0));
@@ -3647,7 +3682,8 @@ impl NativeVideoOutput {
         let initial_display_color_transform = config.display_color_transform.clone();
         let display_color_failure = Arc::new(Mutex::new(None));
         let thread_display_color_failure = Arc::clone(&display_color_failure);
-        let channel_fault = Arc::new(AtomicBool::new(false));
+        let channel_fault =
+            Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let health = native_window_health::NativeWindowHealth::new_registered();
         let (event_tx, event_rx) =
             native_output_event_bus(512, Arc::clone(&channel_fault), ui_wake);
@@ -11720,7 +11756,10 @@ impl VideoPlayer {
     pub(crate) fn install_native_ui_probe_for_test(&mut self) -> NativeUiProbeForTest {
         let (mut output, event_tx) =
             NativeVideoOutput::disconnected_for_test_with_event_sender(Arc::clone(&self.ui_wake));
-        let (command_tx, command_rx) = native_command_bus(16, Arc::new(AtomicBool::new(false)));
+        let (command_tx, command_rx) = native_command_bus(
+            16,
+            Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default()),
+        );
         output.command_tx = command_tx.clone();
         output.visibility_gate = Arc::new(NativeVideoOutputVisibilityGate::new(
             true,
@@ -20355,7 +20394,8 @@ mod tests {
         let packed = super::pack_native_video_canvas_color(color);
         assert_eq!(super::unpack_native_video_canvas_color(packed), color);
 
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_command_bus(8, std::sync::Arc::clone(&fault));
         tx.send(super::NativeVideoOutputCommand::SetVideoCanvasColor { color: [1, 2, 3] })
             .unwrap();
@@ -20367,7 +20407,7 @@ mod tests {
             commands[0],
             super::NativeVideoOutputCommand::SetVideoCanvasColor { color: actual } if actual == color
         ));
-        assert!(!fault.load(std::sync::atomic::Ordering::Acquire));
+        assert!(fault.snapshot().is_empty());
     }
 
     #[cfg(windows)]
@@ -20389,7 +20429,7 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         };
 
-        let fault = Arc::new(AtomicBool::new(false));
+        let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_command_bus_with_diagnostics(4, Arc::clone(&fault), true);
         for epoch in [7, 8, 8] {
             tx.send(super::NativeVideoOutputCommand::RaiseHudToTop {
@@ -20440,7 +20480,7 @@ mod tests {
                 > 0
         );
         assert!(
-            !fault.load(Ordering::Relaxed),
+            fault.snapshot().is_empty(),
             "diagnostic loss cannot quarantine a product session"
         );
         let (off, _) = super::native_command_bus_with_diagnostics(4, fault, false);
@@ -20452,7 +20492,8 @@ mod tests {
 
     #[test]
     fn native_command_bus_coalesces_hud_state_and_keeps_actions_lossless() {
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_command_bus(8, std::sync::Arc::clone(&fault));
         tx.send(super::NativeVideoOutputCommand::SetChecked { checked: false })
             .unwrap();
@@ -20487,13 +20528,118 @@ mod tests {
             commands[2],
             super::NativeVideoOutputCommand::ShowToast { ref text, .. } if text == "second"
         ));
-        assert!(!fault.load(std::sync::atomic::Ordering::Acquire));
+        assert!(fault.snapshot().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_channel_fault_output_sender_records_full_disconnect_and_all_poison_paths() {
+        use super::native_channel_fault::{
+            NativeChannelFaultKind as Kind, NativeChannelFaults, NativeChannelRoute as Route,
+        };
+        use std::sync::Arc;
+        let faults = Arc::new(NativeChannelFaults::default());
+        let (tx, rx) = super::native_output_event_bus(
+            1,
+            Arc::clone(&faults),
+            Arc::new(super::VideoUiWake::default()),
+        );
+        tx.send(1, super::NativeVideoOutputEvent::Seek { target_secs: 1.0 });
+        tx.send(1, super::NativeVideoOutputEvent::Seek { target_secs: 2.0 });
+        assert!(faults.take().contains(Route::OutputEvent, Kind::Overflow));
+        drop(rx);
+        tx.send(1, super::NativeVideoOutputEvent::Seek { target_secs: 3.0 });
+        let fault = faults.take();
+        assert!(fault.contains(Route::OutputEvent, Kind::Disconnected));
+        assert!(!fault.contains(Route::OutputEvent, Kind::Overflow));
+
+        let (tx, rx) = super::native_output_event_bus(
+            1,
+            Arc::clone(&faults),
+            Arc::new(super::VideoUiWake::default()),
+        );
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = tx.shared.latest.lock().unwrap();
+            panic!("poison output latest slot for test");
+        }));
+        tx.send(
+            1,
+            super::NativeVideoOutputEvent::OverlayInputRouting(Default::default()),
+        );
+        assert!(faults.take().contains(Route::OutputEvent, Kind::Poisoned));
+        let _ = rx.drain();
+        assert!(faults.take().contains(Route::OutputEvent, Kind::Poisoned));
+        assert!(
+            tx.publish_seek_strip_presentation(
+                1,
+                super::seek_strip::SeekStripPresentationEvent::Hidden(
+                    super::seek_strip::SeekStripSessionEventStamp {
+                        session_id: super::seek_strip::SeekStripSessionId(1),
+                        generation: 1
+                    }
+                )
+            )
+            .is_err()
+        );
+        assert!(faults.take().contains(Route::OutputEvent, Kind::Poisoned));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_channel_fault_command_sender_and_receiver_record_exact_reasons() {
+        use super::native_channel_fault::{
+            NativeChannelFaultKind as Kind, NativeChannelFaults, NativeChannelRoute as Route,
+        };
+        use std::sync::Arc;
+        let faults = Arc::new(NativeChannelFaults::default());
+        let (tx, rx) = super::native_command_bus(1, Arc::clone(&faults));
+        tx.send(super::NativeVideoOutputCommand::ShowToast {
+            text: "first".into(),
+            kind: crate::feedback::FeedbackKind::Info,
+            centered: false,
+            linger: None,
+        })
+        .unwrap();
+        assert!(
+            tx.send(super::NativeVideoOutputCommand::ShowToast {
+                text: "full".into(),
+                kind: crate::feedback::FeedbackKind::Info,
+                centered: false,
+                linger: None,
+            })
+            .is_err()
+        );
+        assert!(faults.take().contains(Route::Command, Kind::Overflow));
+        drop(rx);
+        assert!(
+            tx.send(super::NativeVideoOutputCommand::ShowToast {
+                text: "closed".into(),
+                kind: crate::feedback::FeedbackKind::Info,
+                centered: false,
+                linger: None,
+            })
+            .is_err()
+        );
+        let fault = faults.take();
+        assert!(fault.contains(Route::Command, Kind::Disconnected));
+        assert!(!fault.contains(Route::Command, Kind::Overflow));
+
+        let (tx, rx) = super::native_command_bus(1, Arc::clone(&faults));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = tx.shared.latest.lock().unwrap();
+            panic!("poison command latest slot for test");
+        }));
+        let _ = tx.send(super::NativeVideoOutputCommand::SetChecked { checked: true });
+        assert!(faults.take().contains(Route::Command, Kind::Poisoned));
+        let _ = rx.drain();
+        assert!(faults.take().contains(Route::Command, Kind::Poisoned));
     }
 
     #[cfg(windows)]
     #[test]
     fn native_output_event_bus_coalesces_mouse_and_keeps_key_lossless() {
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_output_event_bus(
             8,
             std::sync::Arc::clone(&fault),
@@ -20557,13 +20703,14 @@ mod tests {
                 crate::video::native_window::NativeVideoWindowEvent::KeyDown(_)
             )
         ));
-        assert!(!fault.load(std::sync::atomic::Ordering::Acquire));
+        assert!(fault.snapshot().is_empty());
     }
 
     #[cfg(windows)]
     #[test]
     fn seek_strip_presented_snapshot_coalesces_visibility_and_window_atomically() {
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_output_event_bus(
             8,
             std::sync::Arc::clone(&fault),
@@ -20640,7 +20787,7 @@ mod tests {
             super::NativeVideoOutputEvent::PlacementCommitted { generation: 3, .. }
         ));
 
-        assert!(!fault.load(std::sync::atomic::Ordering::Acquire));
+        assert!(fault.snapshot().is_empty());
     }
 
     #[cfg(windows)]
@@ -20668,7 +20815,9 @@ mod tests {
     fn native_normal_wheel_command_conversions_preserve_alt_delta_and_source_epoch() {
         for alt in [false, true] {
             for delta in [-120, 120] {
-                let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let fault = std::sync::Arc::new(
+                    crate::video::native_channel_fault::NativeChannelFaults::default(),
+                );
                 let (tx, rx) = super::native_output_event_bus(
                     8,
                     fault,
@@ -20712,7 +20861,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn native_detached_toggle_command_conversions_keep_source_epoch() {
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_output_event_bus(
             8,
             fault,
@@ -20745,7 +20895,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn display_mirror_1039_native_overlay_command_preserves_source_epoch() {
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_output_event_bus(
             8,
             fault,
@@ -20769,7 +20920,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn native_strip_config_commands_preserve_the_full_expected_layout_stamp() {
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_output_event_bus(
             8,
             std::sync::Arc::clone(&fault),
@@ -20866,13 +21018,14 @@ mod tests {
                 expected: Some(actual),
             } if actual == expected
         ));
-        assert!(!fault.load(std::sync::atomic::Ordering::Acquire));
+        assert!(fault.snapshot().is_empty());
     }
 
     #[cfg(all(windows, feature = "test-script"))]
     #[test]
     fn native_output_event_bus_keeps_exact_button_dispatch_on_existing_toggle_variant() {
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_output_event_bus(
             8,
             std::sync::Arc::clone(&fault),
@@ -20899,7 +21052,7 @@ mod tests {
         ));
         assert_eq!(events[1].source_epoch, 11);
         assert_eq!(events[1].ui_smoke_button_dispatch, Some(dispatch));
-        assert!(!fault.load(std::sync::atomic::Ordering::Acquire));
+        assert!(fault.snapshot().is_empty());
     }
 
     #[cfg(windows)]
@@ -20931,7 +21084,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn panorama_projection_selection_preserves_mode_through_overlay_event_routing() {
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_output_event_bus(
             8,
             std::sync::Arc::clone(&fault),
@@ -20955,7 +21109,7 @@ mod tests {
                 crate::panorama::PanoProjection::Equidistant
             )
         ));
-        assert!(!fault.load(std::sync::atomic::Ordering::Acquire));
+        assert!(fault.snapshot().is_empty());
     }
 
     #[test]
@@ -21081,7 +21235,8 @@ mod tests {
         let (ctx, requests) = repaint_probe();
         let wake = std::sync::Arc::new(super::VideoUiWake::default());
         wake.bind_egui_context(&ctx);
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, _rx) = super::native_output_event_bus(8, fault, wake);
 
         tx.send(
@@ -21104,7 +21259,8 @@ mod tests {
         let (ctx, requests) = repaint_probe();
         let wake = std::sync::Arc::new(super::VideoUiWake::default());
         wake.bind_egui_context(&ctx);
-        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault =
+            std::sync::Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, _rx) = super::native_output_event_bus(8, fault, wake);
 
         let event = super::NativeVideoOutputEvent::Seek { target_secs: 12.0 };

@@ -528,6 +528,7 @@ RAR / CBR / 変換キャッシュ ZIP のページと ZIP 内階層は、常に�
 (`SortOrder::FileName`、Windows に近い自然順) で materialize する。画像のみの通常フォルダも
 「画像のみのフォルダを本として扱う」が実効 ON のときは同じ順序を使う。通常フォルダ browse、
 製本した本 (`Numeric`)、PDF の enumerate 順は従来どおりである。
+ZIP 階層のカテゴリ配置は本体・Remote とも `materialize_archive_level` で `grid_display_order` を適用し、構成の raw index と読書位置の番号はその配置後・構成投影前の並びを基準にする（§1.246）。
 
 ### 製本への追加 (v1.7.0)
 

@@ -89,6 +89,7 @@ fn export_page(page: EditedClipboardPage) -> ExportPageComposite {
         edits: page.edits,
         pdf_render_long_edge: 4096,
         predicted_size: SOURCE_SIZE,
+        source_size_before_ai: SOURCE_SIZE,
         has_conceal_mask: false,
     }
 }

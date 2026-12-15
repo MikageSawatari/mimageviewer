@@ -259,6 +259,25 @@ mIV Remote の音声は headless player が開いた stream index で始まり�
 
 ### Native presenter の待ち・送信の取り消し (§1.1010)
 
+§1.1011（2026-12-16、実装済み・関連テスト成功・実機未確認）:
+セッション単位の `channel_fault` は `NativeChannelFaults` の atomic bitset とし、
+output-event／command／window-event／pump-control／lifecycle の route と、Full／Disconnected／poison を保持する。
+Full は従来の `native video bounded event route overflow`、poison は `lock poisoned`、
+稼働中の切断は `disconnected` として quarantine し、記録には route と理由を付ける。
+停止開始後の切断だけは正常終了とし、Full／poison は停止中も異常として扱う。
+停止開始は cancel の Acquire 観測、既存 `shutdown_request != 0`、quitting のいずれか。
+loop 先頭の cancel と Full／poison の優先順は保ち、切断は同じ周回の command drain 後に分類する。
+先行 snapshot と新 snapshot を合成してから cancel を再読し、queued Shutdown と同時に届いた切断を誤分類しない。
+loop 終了時も最後の snapshot を分類し、Shutdown の最終送信で立った Full を見落とさない。
+`send_lifecycle` の切断も同じ停止条件で正常終了とし、String エラー経由の再 quarantine を防ぐ。
+§1.1010 の pump-control Disconnected（既に読む pump が無い）は印を立てない規則を維持する。
+UI の `NativeVideoOutput::drop` は cancel を公開してから受信口を破棄し、join は既存 worker に任せる。
+render が先に lifecycle 受信口を落とすと pump の最終 Shutdown 送信で切断が起き得るが、
+サブ PC の観測を生んだ送信元の実機特定はできていない。全 route を分類し、推測で一経路だけを除外しない。
+各 placement は同じ output／pump／共有印を使う。detached 述語・viewport・停止の所有者は変更せず、
+既存テストの共有印の初期化だけを型へ追従させる。停止をモーダルに制限する案は既存操作を変えるため採らず、
+既存の停止条件と型付き理由の分類に集約した。
+
 実装 2026-12-07 (ブランチ `fix-1010-publish-wait-cancel`、3a096f61c)。関連 nextest 52 件が成功 (3a096f61c、設計担当が run-heavy で実行)、`cargo check --bin mimageviewer-core --features test-script` も成功。独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話 `01a24edf-c072-7ad3-92ab-c74a6f1a01b2`) は 1 往復目で ACCEPT (P1〜P3 なし)。実行時の観測はまだ無い (実機確認は未実施)。
 出力 thread の終了を `NativeOutputExit::{Stopped, Failed(String)}` に一般化した。
 `From<String>` は常に Failed。取消文字列や wrapper の cancel guard では判断しない。

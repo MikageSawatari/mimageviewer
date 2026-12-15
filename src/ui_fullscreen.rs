@@ -127,6 +127,8 @@ mod prepared_edit_entry_tests;
 #[cfg(test)]
 mod retained_material_entry_tests;
 #[cfg(test)]
+mod rotation_popup_escape_tests;
+#[cfg(test)]
 pub(crate) mod side_panel_secondary_input_tests;
 #[cfg(test)]
 mod slideshow_settings_tests;
@@ -8196,7 +8198,11 @@ fn set_still_touch_chrome_latch(ctx: &egui::Context, latch: StillTouchChromeLatc
 }
 
 fn fs_rotation_popup_open(ctx: &egui::Context) -> bool {
-    egui::Popup::is_id_open(ctx, egui::Id::unique("fs_rotation_btn").with("popup"))
+    egui::Popup::is_id_open(ctx, fs_rotation_popup_id())
+}
+
+fn fs_rotation_popup_id() -> egui::Id {
+    egui::Id::unique("fs_rotation_btn").with("popup")
 }
 
 const FULLSCREEN_STILL_SEEK_STRIP_BUTTON_ID: &str = "fullscreen_still_seek_strip";
@@ -37967,6 +37973,21 @@ impl App {
             .keyboard_owner_for_pass(ctx)
             .fullscreen_raw_key_permit();
         let input_permits = crate::keyboard_input::keyboard_input_permits(ctx);
+        // The viewer's early close pass can precede Popup::show, while root
+        // forwarding can follow it. Ownership comes from the pre-input snapshot,
+        // so an already dismissed menu still owns both copies of this Escape.
+        if fullscreen_raw_key_permit.is_some()
+            && input_permits.discrete.is_some()
+            && crate::keyboard_input::popup_owned_escape_at_pass_start_for(
+                ctx,
+                self.fullscreen_popup_display_viewport(ctx),
+                fs_rotation_popup_id(),
+            )
+            && crate::keyboard_input::popup_escape_pressed(ctx)
+        {
+            self.close_fullscreen_popup_in_display_viewport(ctx, fs_rotation_popup_id());
+            crate::keyboard_input::claim_popup_escape(ctx);
+        }
         let escape_close = !fixed_escape_shared
             && fullscreen_raw_key_permit.is_some_and(|permit| {
                 crate::keyboard_input::consume_fullscreen_raw_key(
@@ -38150,6 +38171,7 @@ impl App {
         embedded: bool,
         close_results: &mut crate::app::ViewerCloseResults,
     ) -> PageTurnFrameEntry {
+        self.apply_fullscreen_popup_close_request(ctx);
         self.observe_live_paged_for_final_prepare();
         if !self.page_turn_barrier_active() {
             self.page_turn_pre_draw(ctx);
@@ -64832,6 +64854,7 @@ impl App {
             source,
             edits,
             pdf_render_long_edge: PDF_RENDER_LONG_EDGE,
+            source_size_before_ai: source_dims,
             predicted_size,
             has_conceal_mask,
         })
