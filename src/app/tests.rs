@@ -20365,6 +20365,8 @@ mod animated_playback_only_pipeline_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Animated {
+                stream: None,
+                source_dims: None,
                 frames: vec![(tex0, 0.1), (tex1, 0.1)],
                 frame_pixels: vec![Arc::new(frame0), Arc::new(frame1)],
                 current_frame: 0,
@@ -20416,6 +20418,8 @@ mod animated_playback_only_pipeline_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Animated {
+                stream: None,
+                source_dims: None,
                 frames: vec![(tex0, 0.1), (tex1, 0.1)],
                 frame_pixels: vec![Arc::new(frame0), Arc::new(frame1)],
                 current_frame: 1,
@@ -64650,7 +64654,8 @@ mod pipeline_cache_refactor_tests {
             },
         );
 
-        app.defer_page_turn_full_resolution_work();
+        let target_idx = app.fullscreen_idx.unwrap_or(0);
+        app.defer_page_turn_full_resolution_work(target_idx);
 
         assert!(fs_cancel.load(Ordering::Relaxed));
         assert!(ai_cancel.load(Ordering::Relaxed));
@@ -65550,7 +65555,8 @@ ar{n}.png"
         );
     }
 
-    /// `poll_prefetch` の二つのループは、相方を要素ごとに解き直さない。
+    /// `poll_prefetch` はループ前に `animation_display_set` を一度だけ解き、
+    /// pending drain / 完了 / 切断は `animation_displayed.contains` を共有する。
     #[test]
     fn poll_prefetch_resolves_the_displayed_spread_once_before_its_loops() {
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -65564,7 +65570,23 @@ ar{n}.png"
             .expect("function after poll_prefetch")
             .0;
 
-        assert_eq!(body.matches("displayed_spread_partner(").count(), 1);
+        assert_eq!(
+            body.matches("animation_display_set(").count(),
+            1,
+            "animation_display_set はループ前に一度だけ解く"
+        );
+        assert!(
+            body.find("animation_display_set(").unwrap()
+                < body
+                    .find("for (&key, items_generation, pending)")
+                    .expect("pending drain loop"),
+            "animation_display_set の解決は pending drain ループより前に置く"
+        );
+        assert_eq!(
+            body.matches("displayed_spread_partner(").count(),
+            0,
+            "相方を直接解かず animation_display_set を使う"
+        );
         assert_eq!(
             body.matches("page_is_displayed_now(").count(),
             0,
@@ -65572,8 +65594,13 @@ ar{n}.png"
         );
         assert_eq!(
             body.matches("Self::page_is_displayed(").count(),
+            0,
+            "旧述語ではなく animation_displayed.contains を使う"
+        );
+        assert_eq!(
+            body.matches("animation_displayed.contains(").count(),
             3,
-            "pending drain / 完了 / 切断の全経路が唯一の共有述語を使う"
+            "pending drain / 完了 / 切断の全経路が animation_displayed.contains を使う"
         );
     }
 
@@ -65618,7 +65645,10 @@ ar{n}.png"
                     || window.contains("== Some(key)")
                     || window.contains("fullscreen_idx == Some")
                     || window.contains("fullscreen_idx != Some");
-                if compares_directly && !window.contains("page_is_displayed") {
+                if compares_directly
+                    && !window.contains("page_is_displayed")
+                    && !window.contains("animation_displayed.contains")
+                {
                     offenders.push(format!("{relative}:{}: {}", index + 1, line.trim()));
                 }
             }
@@ -65739,18 +65769,23 @@ ar{n}.png"
         assert!(cancel.load(Ordering::Relaxed));
         assert!(!app.fs_pending.contains_key(&old));
 
-        app.fs_upload_backlog.push(FsUploadResult::new(
-            old,
-            FsLoadResult::Animated(vec![(
-                egui::ColorImage::filled([2, 2], egui::Color32::RED),
-                0.1,
-            )]),
-            input_seq,
-            FsLoadPurpose::AnimationPromotion {
-                target_idx: old,
-                started_at,
-            },
-        ));
+        app.fs_upload_backlog.push(
+            FsUploadResult::new(
+                old,
+                FsLoadResult::from_animation_frames(
+                    vec![(egui::ColorImage::filled([2, 2], egui::Color32::RED), 0.1)],
+                    crate::canonical_image_loader::CanonicalAnimatedFormat::Gif,
+                    [2, 2],
+                    None,
+                ),
+                input_seq,
+                FsLoadPurpose::AnimationPromotion {
+                    target_idx: old,
+                    started_at,
+                },
+            )
+            .with_animation_ticket_for_test(),
+        );
         app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
 
         assert!(app.fs_upload_backlog.is_empty());
@@ -65956,7 +65991,8 @@ ar{n}.png"
         pending.animation_expansion_started_at = Some(std::time::Instant::now());
         app.fs_pending.insert(idx, pending);
 
-        app.defer_page_turn_full_resolution_work();
+        let target_idx = app.fullscreen_idx.unwrap_or(0);
+        app.defer_page_turn_full_resolution_work(target_idx);
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(!app.fs_pending.contains_key(&idx));
@@ -82086,6 +82122,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fs_cache.insert(
             animated,
             FsCacheEntry::Animated {
+                stream: None,
+                source_dims: None,
                 frames: vec![(texture, 0.1)],
                 frame_pixels: vec![std::sync::Arc::new(pixels)],
                 current_frame: 0,

@@ -451,6 +451,8 @@ fn edited_clipboard_animation_is_accepted_and_renders_the_first_frame() {
     app.fs_cache.insert(
         0,
         crate::fs_animation::FsCacheEntry::Animated {
+            stream: None,
+            source_dims: None,
             frames: vec![(texture.clone(), 0.1), (texture, 0.1)],
             frame_pixels: vec![Arc::clone(&pixels), pixels],
             current_frame: 1,

@@ -3204,7 +3204,21 @@ impl ContextAsyncOwner {
                     Self::ZipEnumeration => $owner.zip_enumerate_pending.is_some(),
                     Self::EpubConversion => $owner.epub_convert.is_some(),
                     Self::PdfPassword => $owner.pdf_password_request.is_some(),
-                    Self::FullscreenDecode => $owner.fs_pending.iter().next().is_some(),
+                    Self::FullscreenDecode => {
+                        $owner.fs_pending.iter().next().is_some()
+                            || $owner.fs_cache.values().any(|entry| {
+                                matches!(
+                                    entry,
+                                    FsCacheEntry::Animated {
+                                        stream: Some(_),
+                                        ..
+                                    }
+                                )
+                            })
+                            || $owner.fs_upload_backlog.iter().any(|head| {
+                                matches!(head.result, FsLoadResult::AnimatedStream { .. })
+                            })
+                    }
                     Self::RawPages => $owner.raw_pages.has_pending(),
                     Self::FinalAi => !$owner.final_ai_pending.is_empty(),
                     Self::LocalAdjustment => !$owner.local_adjust_pending.is_empty(),
@@ -3380,6 +3394,7 @@ impl ContextAsyncOwner {
             }
             Self::RawPages => app.raw_pages.park(),
             Self::FullscreenDecode => {
+                app.stop_animation_streams_outside(&HashSet::new());
                 for (_, pending) in app.fs_pending.drain() {
                     pending.cancel();
                 }
