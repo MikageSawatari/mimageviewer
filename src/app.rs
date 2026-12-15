@@ -90335,18 +90335,7 @@ impl App {
             displayed_partner,
         );
         let animation_displayed = self.animation_display_set();
-        let stale_promotions: Vec<usize> = self
-            .fs_pending
-            .iter()
-            .filter_map(|(&idx, pending)| {
-                (!animation_displayed.contains(&idx)
-                    && pending.purpose.promotion_started_at_for(idx).is_some())
-                .then_some(idx)
-            })
-            .collect();
-        for idx in stale_promotions {
-            self.cancel_fs_page_load(idx);
-        }
+        self.cancel_animation_promotions_outside(&animation_displayed);
         // 昇格の upload も、表示中のページのぶんだけ残す。
         self.fs_upload_backlog.retain(|entry| {
             entry.purpose.promotion_started_at_for(entry.idx).is_none()
@@ -90372,18 +90361,15 @@ impl App {
 
         let to_cancel: Vec<usize> = self
             .fs_pending
-            .iter()
-            .filter_map(|(&k, pending)| {
+            .keys()
+            .filter_map(|&k| {
                 if k == current_idx {
                     return None;
                 }
                 // 現在画像がロード中なら全 pending をキャンセル。そうでなければ KEEP 範囲外のみ。
-                // 昇格は表示中のページのぶんだけ生かす。ここを「current 以外は全部」に
-                // すると、見開きの相方が開始と同時にキャンセルされ続ける (§1.157)。
+                // 表示から外れた昇格は、上の共通の取消処理で既に除いている。
                 ((current_loading && !self.raw_pages.demand.contains_key(&k))
-                    || !keep_set.contains(&k)
-                    || (pending.purpose.promotion_started_at_for(k).is_some()
-                        && !animation_displayed.contains(&k)))
+                    || !keep_set.contains(&k))
                 .then_some(k)
             })
             .collect();
@@ -97978,10 +97964,42 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// Idempotent from either poll origin: only the cache's unfinished entries
-    /// participate. A head in the upload backlog is checked after adoption.
+    pub(crate) fn cancel_animation_promotions_outside(&mut self, displayed: &HashSet<usize>) {
+        let stale = self
+            .fs_pending
+            .iter()
+            .filter_map(|(&idx, pending)| {
+                (pending.purpose.promotion_started_at_for(idx).is_some()
+                    && !displayed.contains(&idx))
+                .then_some(idx)
+            })
+            .collect::<Vec<_>>();
+        for idx in stale {
+            self.cancel_fs_page_load(idx);
+        }
+    }
+
+    /// Both poll origins enforce the same idempotent lifetime for pre-head
+    /// promotions and resident streams. Display loads and backlog heads keep
+    /// their existing lifetime; a head is checked after adoption.
     pub(crate) fn reconcile_animation_stream_lifetimes(&mut self) {
+        if !self.fs_cache.values().any(|entry| {
+            matches!(
+                entry,
+                FsCacheEntry::Animated {
+                    stream: Some(_),
+                    ..
+                }
+            )
+        }) && !self
+            .fs_pending
+            .iter()
+            .any(|(&idx, pending)| pending.purpose.promotion_started_at_for(idx).is_some())
+        {
+            return;
+        }
         let displayed = self.animation_display_set();
+        self.cancel_animation_promotions_outside(&displayed);
         for (&idx, entry) in self.fs_cache.iter_mut() {
             if !displayed.contains(&idx) {
                 entry.demote_animation_stream(false);

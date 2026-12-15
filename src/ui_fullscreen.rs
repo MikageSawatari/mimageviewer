@@ -54128,18 +54128,7 @@ impl App {
             current_idx,
             displayed_partner,
         );
-        let stale_promotions = self
-            .fs_pending
-            .iter()
-            .filter_map(|(&idx, pending)| {
-                (!animation_displayed.contains(&idx)
-                    && pending.purpose.promotion_started_at_for(idx).is_some())
-                .then_some(idx)
-            })
-            .collect::<Vec<_>>();
-        for idx in stale_promotions {
-            self.cancel_fs_page_load(idx);
-        }
+        self.cancel_animation_promotions_outside(&animation_displayed);
         self.fs_upload_backlog.retain(|entry| {
             entry.purpose.promotion_started_at_for(entry.idx).is_none()
                 || animation_displayed.contains(&entry.idx)

@@ -173,6 +173,236 @@ fn rendition_sequence(app: &mut App, phase: FsNavigationTargetPhase) {
     )));
 }
 
+fn first_frame_only(
+    app: &mut App,
+    ctx: &egui::Context,
+    idx: usize,
+    format: CanonicalAnimatedFormat,
+) {
+    let pixels = Arc::new(image(egui::Color32::RED));
+    let tex = ctx.load_texture(
+        format!("first-{idx}"),
+        Arc::clone(&pixels),
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+    );
+    app.fs_cache.insert(
+        idx,
+        FsCacheEntry::Static {
+            pdf_metadata: None,
+            pdf_rerender_failures: Vec::new(),
+            tex,
+            pixels,
+            source_dims: Some([200, 300]),
+            load_seq: 1082,
+            animation: StaticAnimationState::FirstFrameOnly(format),
+        },
+    );
+}
+
+fn prepare_overview(app: &mut App) {
+    app.page_identity_index = Arc::new(file_type_resume::PreparedPageIdentityIndex::prepare(
+        &app.items,
+        None,
+        app.settings.file_type_visibility.clone(),
+    ));
+}
+
+#[test]
+fn anim_stream_1082_overview_cancels_pre_head_promotions_and_reopens_via_display_owner() {
+    use crate::app::page_overview::PageOverviewCommand;
+    use crate::page_overview::PageOverviewDirection;
+    for (extension, format) in [("gif", CanonicalAnimatedFormat::Gif), ("webp", FORMAT)] {
+        for target_idx in [0, 1] {
+            let mut env = tests::phase_c_support::setup_app();
+            let app = &mut env.app;
+            let ctx = egui::Context::default();
+            let probe = fs_load_test_probe::Probe::start();
+            seed_pages(app, 2);
+            for idx in 0..2 {
+                if let GridItem::Image(path) = &mut app.items[idx] {
+                    path.set_extension(extension);
+                }
+                first_frame_only(app, &ctx, idx, format);
+            }
+            prepare_overview(app);
+            assert!(app.ensure_fs_display_page_load(0).is_display_ready());
+            let pending = app.fs_pending.get(&0).unwrap();
+            assert!(pending.purpose.promotion_started_at_for(0).is_some());
+            let cancel = pending.ticket.cancel_token();
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 660.0));
+            let direction = PageOverviewDirection::LeftToRight;
+            assert!(app.open_page_overview(viewport, direction));
+            // No stream head exists: GIF is still collecting, or WebP has not
+            // delivered its second frame. Both polls must retire the same owner.
+            for origin in [
+                PollPrefetchOrigin::FullscreenViewport,
+                PollPrefetchOrigin::TopLevel,
+                PollPrefetchOrigin::FullscreenViewport,
+            ] {
+                app.poll_prefetch(&ctx, origin);
+                assert!(cancel.load(Ordering::Relaxed));
+                assert!(!app.fs_pending.contains_key(&0));
+                assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Static {
+                    animation: StaticAnimationState::FirstFrameOnly(found), ..
+                }) if *found == format));
+            }
+            let view = app.page_overview_view().unwrap();
+            let command = if target_idx == 0 {
+                PageOverviewCommand::Cancel { stamp: view.stamp }
+            } else {
+                PageOverviewCommand::Select(view.capture_select(target_idx).unwrap())
+            };
+            let active_context = app.page_overview_active_context_serial();
+            assert!(app.handle_page_overview_command(
+                &ctx,
+                &command,
+                viewport,
+                direction,
+                active_context
+            ));
+            assert_eq!(app.fullscreen_idx, Some(target_idx));
+            assert!(
+                app.ensure_fs_display_page_load(target_idx)
+                    .is_display_ready()
+            );
+            let pending = app.fs_pending.get(&target_idx).unwrap();
+            assert!(
+                pending
+                    .purpose
+                    .promotion_started_at_for(target_idx)
+                    .is_some()
+            );
+            let restarted = pending.ticket.cancel_token();
+            assert!(!Arc::ptr_eq(&cancel, &restarted));
+            assert!(!restarted.load(Ordering::Relaxed));
+            assert!(
+                probe
+                    .take_requests()
+                    .iter()
+                    .any(|request| request.idx == target_idx)
+            );
+            drop(env);
+            ctx.tex_manager().write().take_delta().clear();
+        }
+    }
+}
+
+#[test]
+fn anim_stream_1082_overview_keeps_display_pending_across_both_poll_origins() {
+    let mut env = tests::phase_c_support::setup_app();
+    let app = &mut env.app;
+    let ctx = egui::Context::default();
+    seed_pages(app, 1);
+    prepare_overview(app);
+    let ticket = ticket(0);
+    let cancel = ticket.cancel_token();
+    let (_tx, rx) = mpsc::channel();
+    app.fs_pending.insert(
+        0,
+        FsPendingValue::scheduled(ticket, rx, 1082, FsLoadPurpose::Display),
+    );
+    assert!(app.open_page_overview(
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 660.0)),
+        crate::page_overview::PageOverviewDirection::LeftToRight,
+    ));
+    for origin in [
+        PollPrefetchOrigin::TopLevel,
+        PollPrefetchOrigin::FullscreenViewport,
+        PollPrefetchOrigin::TopLevel,
+    ] {
+        app.poll_prefetch(&ctx, origin);
+        assert!(app.fs_pending.contains_key(&0));
+        assert!(!cancel.load(Ordering::Relaxed));
+    }
+    drop(env);
+    ctx.tex_manager().write().take_delta().clear();
+}
+
+#[test]
+fn anim_stream_1082_idle_lifetime_check_skips_display_set_resolution() {
+    let mut env = tests::phase_c_support::setup_app();
+    let app = &mut env.app;
+    let ctx = egui::Context::default();
+    seed_pages(app, 2);
+    app.spread_mode = crate::settings::SpreadMode::Ltr;
+    for idx in 0..2 {
+        first_frame_only(app, &ctx, idx, FORMAT);
+        if let Some(FsCacheEntry::Static { animation, .. }) = app.fs_cache.get_mut(&idx) {
+            *animation = StaticAnimationState::Still;
+        }
+    }
+    crate::ui_fullscreen::reset_spread_display_units_build_count_for_test();
+    app.reconcile_animation_stream_lifetimes();
+    app.reconcile_animation_stream_lifetimes();
+    assert_eq!(
+        crate::ui_fullscreen::spread_display_units_build_count_for_test(),
+        0
+    );
+    assert_eq!(app.animation_display_set(), HashSet::from([0, 1]));
+    assert_eq!(
+        crate::ui_fullscreen::spread_display_units_build_count_for_test(),
+        1,
+        "without the early return, resolving this uncached display set would build its units"
+    );
+    drop(env);
+    ctx.tex_manager().write().take_delta().clear();
+}
+
+#[test]
+fn anim_stream_1082_page_turn_landing_keeps_target_promotion_during_presentation() {
+    let mut env = tests::phase_c_support::setup_app();
+    let app = &mut env.app;
+    let ctx = egui::Context::default();
+    let _probe = fs_load_test_probe::Probe::start();
+    seed_pages(app, 2);
+    for idx in 0..2 {
+        first_frame_only(app, &ctx, idx, FORMAT);
+    }
+    // The old anchor is still published immediately after deferral, but that
+    // boundary has retired every pending load. No future promotion exists yet.
+    app.defer_page_turn_full_resolution_work(1);
+    assert_eq!(app.fullscreen_idx, Some(0));
+    assert!(app.fs_pending.is_empty());
+    app.reconcile_animation_stream_lifetimes();
+    // Use the real navigation owner to publish the destination before any of
+    // its promotion admission paths run, rather than assigning fullscreen_idx.
+    app.land_still_page_navigation_target(&ctx, 0, 1, FsPageLoadContract::Sequential, &mut None);
+    assert_eq!(app.fullscreen_idx, Some(1));
+    assert!(app.ensure_fs_display_page_load(1).is_display_ready());
+    let pending = app.fs_pending.get(&1).unwrap();
+    assert!(pending.purpose.promotion_started_at_for(1).is_some());
+    let cancel = pending.ticket.cancel_token();
+    rendition_sequence(
+        app,
+        FsNavigationTargetPhase::presenting_navigation(
+            1,
+            vec![1],
+            FsNavigationPresentation::Rendition,
+        ),
+    );
+    ctx.run_pass(Default::default(), |_| {})
+        .drop_without_applying_deltas();
+    assert!(
+        !app.fs_page_turn_decision_for_frame(&ctx, 1)
+            .admits_backlog_upload(true)
+    );
+    for origin in [
+        PollPrefetchOrigin::FullscreenViewport,
+        PollPrefetchOrigin::TopLevel,
+        PollPrefetchOrigin::FullscreenViewport,
+    ] {
+        app.poll_prefetch(&ctx, origin);
+        let pending = app
+            .fs_pending
+            .get(&1)
+            .expect("the unpainted target still owns its promotion");
+        assert!(Arc::ptr_eq(&pending.ticket.cancel_token(), &cancel));
+        assert!(!cancel.load(Ordering::Relaxed));
+    }
+    drop(env);
+    ctx.tex_manager().write().take_delta().clear();
+}
+
 #[test]
 fn anim_stream_1082_overview_open_demotes_and_close_reenables_promotion() {
     use crate::app::page_overview::PageOverviewCommand;

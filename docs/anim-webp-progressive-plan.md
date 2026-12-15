@@ -521,3 +521,40 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
   `src/app/anim_stream_1082_stage2_tests.rs` の3本は頭/Start/終端までのpermit、受信口の取消、
   実Appの頭採用→追記→Endと未完中の隣先読みを検証する。既存の全形式archiveテストとtextureの名前/順序/delay/画素検証は維持する。
   eguiを使う追加試験はrun_pass出力を明示破棄し、末尾でtake_delta().clear()を呼ぶ。
+
+### 段1・段2のレビュー指摘への対応
+
+2026-12-15、980f6c041からの修正。以下は設計担当がコード照合して採用した指摘への対応であり、
+今回の実装担当はcargo・テスト・agy・独立レビューを実行していない。
+
+- 第3の意見の指摘: 一覧中の表示集合は空になるが、現在ページが既に表示可能でkeep範囲も変わらないと、
+  `reconcile_paged_prefetch_window` は `update_prefetch_window` を呼ばない。連結読み側にも既存の昇格取消はあるが、
+  一覧中はその描画・先読み更新を必ず通るわけではない。このため、頭の前のAnimationPromotionが残っていた。
+  `reconcile_animation_stream_lifetimes` が表示集合外の昇格pendingも取り消すよう修正した。
+  Displayのpendingと未採用のDisplay頭の寿命は変更しない。
+- pending取消の判定は `cancel_animation_promotions_outside` にまとめた。
+  pollの冪等な寿命判定、`update_prefetch_window` と連結読みの既存の即時取消経路が同じ関数を使う。
+  既存の先読み更新直後の取消保証を維持するため、呼出箇所は残す。
+- ページめくりのdeferは従来どおり全pendingを退役し、移動先の頭・streamを保持する。
+  land-openは同期して進み、`open_fullscreen_with_metadata_boundary_inner` がfullscreen_idxを移動先へ
+  採用してからそのページのload/promotionを受け付ける。旧idxの期間に新しい移動先昇格を作らない。
+  この順序と、移動先のpresentation確定待ち中に両pollが同じ昇格ticketを保つことを試験で固定する。
+  新しい時間窓・例外用フラグ・detached経路は追加しない。
+- 独立実装レビュー (1回目) のP3: 直接pollを2回呼ぶ試験に加え、既存のHeadlessEpiIntegrationから実App更新を
+  実行し、既存のDiscardFirst pluginでrequest_discardを起こす試験を追加。
+  App::ui→update_frame→FullscreenDecodeの背景serviceという本番の配線を通し、
+  同じフレームのpass 0/1で見開き両streamのコマ数が1枚ずつ増えることを既存の観測点で調べる。
+  この試験のための製品コードの変更はない。
+- 寿命判定は、未完streamも昇格pendingも無ければ表示集合の作成前にreturnする。
+  未キャッシュの見開きunitのbuild counterで、不要な表示集合の解決をしないことを検証する。
+- 追加試験:
+  - `anim_stream_1082_overview_cancels_pre_head_promotions_and_reopens_via_display_owner`
+    (GIF/WebPの頭前、両pollの冪等性、Cancelで元ページ・Selectで別アニメへ戻る本番経路)。
+  - `anim_stream_1082_overview_keeps_display_pending_across_both_poll_origins`
+    (Displayのpendingを保持)。
+  - `anim_stream_1082_page_turn_landing_keeps_target_promotion_during_presentation`
+    (defer→本番landing→表示確定待ちで同じ移動先ticketを保持)。
+  - `anim_stream_1082_idle_lifetime_check_skips_display_set_resolution`
+    (静止画のみなら表示集合を作らない)。
+  - `anim_stream_1082_real_full_discard_services_each_stream_once_per_pass`
+    (実際のegui再passと本番の背景service経路、2ページ各1枚/pass)。
