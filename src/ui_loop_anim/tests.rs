@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 pub(super) fn state() -> LoopAnimUiState {
     LoopAnimUiState {
-        selected: Some(1),
+        selected_layer: Some(1),
         playback: Playback::Paused(0.0),
         aspect: AspectRatio::Source,
         export_view: false,

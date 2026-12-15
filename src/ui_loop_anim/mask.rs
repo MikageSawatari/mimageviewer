@@ -983,7 +983,7 @@ pub(super) fn tool_panel(
     doc: &mut LoopAnimDoc,
     state: &mut LoopAnimUiState,
 ) -> bool {
-    let slot = state.selected.map_or(SlotId::Freeze, SlotId::Layer);
+    let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     ui.horizontal(|ui| {
         ui.checkbox(&mut state.mask.active, "マスクを編集");
         ui.checkbox(&mut state.mask.show, "マスクを表示");

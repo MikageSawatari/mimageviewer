@@ -557,7 +557,7 @@ preset-and-adjustment、keymap-spec、README。`src/undo_ops.rs`は持ち主修�
 | release: 短い囲みでもtake、3点以上だけfill | `src/ui_adjustment_panel.rs:12468` | `src/ui_loop_anim/mask.rs:732` | 一致 | 未成立なら履歴無し。 |
 | release: 両端点をtakeして図形作成 | `src/ui_adjustment_panel.rs:12476` | `src/ui_loop_anim/mask.rs:742` | 一致 | 退化図形はmake_local_adjust_shapeの結果に従う。 |
 | 中断: appliedだけ確定し未完構築を捨てる | `src/ui_adjustment_panel.rs:15512` | `src/ui_loop_anim.rs:1811` | 一致 | PointerGone／focus喪失／座標無しrelease／道具変更／close。Escの取消と区別。 |
-| 明示Esc: key編集は確定、pointer編集はbeforeへ | `src/ui_adjustment_panel.rs:11682` | `src/ui_loop_anim.rs:2386` | 一致 | ループは独立workを捨て、doc／revision／履歴と既存pending previewを保持。 |
+| 明示Esc: key編集は確定、pointer編集はbeforeへ | `src/ui_adjustment_panel.rs:11682` | `src/ui_loop_anim.rs:2390` | 一致 | ループは独立workを捨て、doc／revision／履歴と既存pending previewを保持。 |
 | fold: 点列・端点・選択を外す | `src/ui_adjustment_panel.rs:12175` | `src/ui_loop_anim.rs:642` | 一致 | マスク編集OFFで共通cleanup(true)。Delete／Confirmもactiveで保護。 |
 | 同じフレームの最終move→release | `src/app/canvas_gesture.rs:273` | `src/ui_loop_anim/canvas_input.rs:124` | 一致 | 正常releaseだけ最終位置を加えてから確定する。 |
 | 座標無しreleaseはCancel | `src/app/canvas_gesture.rs:215` | `src/ui_loop_anim/canvas_input.rs:124` | 一致 | 最後の保存位置から架空のreleaseを作らない。 |
@@ -565,20 +565,20 @@ preset-and-adjustment、keymap-spec、README。`src/undo_ops.rs`は持ち主修�
 | 押したownerが移動とreleaseを所有、同frameは1回 | `src/app/canvas_gesture.rs:157` | `src/ui_loop_anim/canvas_input.rs:124` | 一致 | 補正側はcontext/page/tool、ループはsession内slot/tool/target。 |
 | 入力無しheld frameでも修飾キーを反映 | `src/app/canvas_gesture.rs:309` | `src/ui_loop_anim/canvas_input.rs:124` | 一致 | 共通の順序付きサンプルに合わせMove／Hoverを作る。 |
 | 対象切替: 確定→選択解除、点列は保持 | `src/ui_adjustment_panel.rs:15400` | `src/ui_loop_anim.rs:638` | 一致 | 共通判断。図形indexを別planeへ持ち越さない。 |
-| 道具切替: 変更時だけ確定→点列破棄、選択は保持 | `src/ui_adjustment_panel.rs:10937` | `src/ui_loop_anim.rs:2305` | 一致 | panelとLa shortcutを同じcleanupへ。同一toolでは打切らない。 |
+| 道具切替: 変更時だけ確定→点列破棄、選択は保持 | `src/ui_adjustment_panel.rs:10937` | `src/ui_loop_anim.rs:2309` | 一致 | panelとLa shortcutを同じcleanupへ。同一toolでは打切らない。 |
 | mask種類変更: source対象へ戻し選択解除 | `src/ui_adjustment_panel.rs:14073` | `src/ui_loop_anim.rs:1525` | 一致 | 共通effective_target(None)から新sourceの編集対象を得る。 |
-| 塗る／消す: 進行中の筆はpress時のpaintを保持 | `src/ui_fullscreen.rs:39079` | `src/ui_loop_anim.rs:2316` | 一致 | ショートカットで筆を打ち切らない。囲み／図形作成はrelease時のpaint。 |
+| 塗る／消す: 進行中の筆はpress時のpaintを保持 | `src/ui_fullscreen.rs:39079` | `src/ui_loop_anim.rs:2320` | 一致 | ショートカットで筆を打ち切らない。囲み／図形作成はrelease時のpaint。 |
 | region sourceの追加／解除ボタン | `src/ui_adjustment_panel.rs:8499` | `src/ui_loop_anim/mask.rs:1013` | 一致 | 元の範囲でも塗る／消すを表示する。 |
-| 頂点戻しは文書Undoより先 | `src/ui_fullscreen.rs:39046` | `src/ui_loop_anim.rs:2289` | 一致 | toolと点数の判断は共有。未確定点を持つPolygonはpress保持中でも頂点戻しを先に消費。 |
-| 文書Redo→実効割当Undo、permitはAppの所有 | `src/undo_ops.rs:376` | `src/ui_loop_anim.rs:2347` | 一致 | mask_editは文書キーを知らない。ループは設計§5.2に従いdrag中の文書履歴を拒否。 |
+| 頂点戻しは文書Undoより先 | `src/ui_fullscreen.rs:39046` | `src/ui_loop_anim.rs:2293` | 一致 | toolと点数の判断は共有。未確定点を持つPolygonはpress保持中でも頂点戻しを先に消費。 |
+| 文書Redo→実効割当Undo、permitはAppの所有 | `src/undo_ops.rs:376` | `src/ui_loop_anim.rs:2351` | 一致 | mask_editは文書キーを知らない。ループは設計§5.2に従いdrag中の文書履歴を拒否。 |
 | Undo/Redoの点列・端点を捨て、layer選択を範囲内へ | `src/undo_ops.rs:202` | `src/ui_loop_anim.rs:649` | 一致 | ループはstable IDを検証し、消えたIDは旧indexをclamp。選択図形・path・捕捉も退役。 |
 | ページownerとstable保存先の取得 | `src/ui_adjustment_panel.rs:12243` | `src/ui_loop_anim/mask.rs:569` | 対象外（所有境界） | ループはsessionのArc<Doc>とslotが所有者。ページ切替／DB保存は無い。 |
 | 効果固有pickのsample radius／通知 | `src/ui_adjustment_panel.rs:12847` | `src/ui_loop_anim/mask.rs:357` | 対象外 | ループのカラー範囲スポイトは半径0。補正効果pickの更新と通知は対象外。 |
-| global Undoのbook append／tag待ち | `src/undo_ops.rs:383` | `src/ui_loop_anim.rs:2375` | 対象外（所有境界） | 独立セッション履歴はApp-globalのbook/tagを変更しない。 |
+| global Undoのbook append／tag待ち | `src/undo_ops.rs:383` | `src/ui_loop_anim.rs:2379` | 対象外（所有境界） | 独立セッション履歴はApp-globalのbook/tagを変更しない。 |
 | 実保存と孤立beforeの掃除 | `src/ui_adjustment_panel.rs:12140` | `src/ui_loop_anim.rs:753` | 対象外（所有境界） | ループのbefore/workは一つのstrokeが所有。孤立before欄とDB保存処理を追加しない。 |
-| 入力blocked／AI・子画面の所有 | `src/ui_adjustment_panel.rs:12255` | `src/ui_loop_anim.rs:2281` | 対象外（状態所有） | ループはLoading／MaskJobPendingを型で分離。Editingのcanvas・キーへ配送しない。 |
+| 入力blocked／AI・子画面の所有 | `src/ui_adjustment_panel.rs:12255` | `src/ui_loop_anim.rs:2285` | 対象外（状態所有） | ループはLoading／MaskJobPendingを型で分離。Editingのcanvas・キーへ配送しない。 |
 | 現在の素材とmask寸法を揃えてから入力 | `src/ui_adjustment_panel.rs:12313` | `src/ui_loop_anim.rs:563` | 対象外（状態所有） | ループは素材準備後にEditingへ入り、work寸法はセッション中固定。各targetはB1のprepareを使う。 |
-| keyboard所有権／popup／文字・数値・IME | `src/keyboard_input.rs:477` | `src/ui_loop_anim.rs:2278` | 一致 | Appの所有権とpermitを保ち、loopのpopup／文字・数値保護を先に判定。数値wrapperは変更しない。 |
+| keyboard所有権／popup／文字・数値・IME | `src/keyboard_input.rs:477` | `src/ui_loop_anim.rs:2282` | 一致 | Appの所有権とpermitを保ち、loopのpopup／文字・数値保護を先に判定。数値wrapperは変更しない。 |
 | Space panの開始座標と絶対delta | `src/ui_fullscreen.rs:16818` | `src/ui_loop_anim.rs:1725` | 一致 | pressの座標とpanを捕捉し、現在位置との差を加える。押下前の移動をdeltaへ混ぜない。 |
 | pan／scrubのchord解除とprimary所有 | `src/ui_fullscreen.rs:16799` | `src/ui_loop_anim.rs:1726` | 一致 | chord解除後は移動を止め、離上まで別の道具へ渡さない。Spaceの短い押下にも戻さない。 |
 | scrubの閾値・倍率・pivot保存 | `src/ui_fullscreen.rs:17013` | `src/ui_loop_anim.rs:1726` | 一致（範囲はcanvas固有） | 4pt・100ptで2倍・押下点の固定を一致。FSのzoom owner／pan制限は対象外、work canvasの0.1〜16倍を保持。 |
@@ -861,3 +861,17 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::|keymap::|key_in
 ModifiersChangedを渡した。Key／PointerButtonのmodifiersと疑似物理Ctrlも保持し、期待値は未変更。
 canvasの未使用response束縛はallocate_exact_sizeのRectだけを受け取る形へ整理した。
 変更したcanvasテストのRawInput／Key／PointerButton／離上／wheelのfieldと、Context／Uiの利用APIをvendor定義と照合した。
+
+
+### lib全件の一覧カーソル監査・UIのレイヤー選択名 (2026-12-15)
+
+統括のlib全件実行で、一覧カーソルの所有者監査が`LoopAnimUiState::select_layer`の
+`self.selected`への書き込みを誤検知した。allowlistは変えず、フィールドを意味に合わせて
+`selected_layer: Option<u32>`へ改名し、初期化・選択切替・Undo後の選択補正・canvas・mask UI・job・テストを追従した。
+`Some(id)`は効果レイヤーのstable ID、`None`は動かさない範囲。保存形式・選択動作は変更しない。
+`loop_anim`のRegionMaskの`selected`（領域ごとの選択フラグ）とmask編集対象のローカル変数は別物なので維持した。
+補正側・一覧カーソルの監査／allowlistは未変更。ループ側に一覧監査対象の直接書き込み／可変借用が残らないことを確認する。
+cargo・コミット・ブランチ切替は行わず、Rustテスト実行は統括が担当する。
+
+静的確認: 一覧カーソル監査と同じmutation／caller／allowlist条件をPythonでsrc全体へ適用し、
+違反0件を確認した。Rustの監査テストそのものは実行していない。

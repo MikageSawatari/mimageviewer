@@ -13,6 +13,8 @@
 配送時の最新canvas変換で決め、受理したPressだけを捕捉する。wheelもこの順に反映する。
 保持キーは補正側と同じ`key_held_action`をframe単位で読む。独自のキーedge追跡・物理slotの変換は持たない。
 Appに残す境界とループ側の各file:lineを[段Bの分岐対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)へ記録した。
+`LoopAnimUiState::selected_layer`は選択中の効果レイヤーのstable ID（`None`は動かさない範囲）。
+Appの一覧カーソルとは別の所有者で、一覧の`selected`と名前を共有しない。
 `loop_anim::history` はセッション内の50手／512 MiBのUndo。文書とマスクplaneはArcで共有する。
 ドラッグ中のR8マスクはresident/appliedと別の資源。筆の円／線分の矩形だけをUIで書き、
 確定後の拡張・ぼかし・場は既存の派生workerに任せる。

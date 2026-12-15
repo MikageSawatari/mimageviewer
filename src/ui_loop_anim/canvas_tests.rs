@@ -1903,7 +1903,7 @@ pub(super) mod gpu_tests {
         layer.id = 99;
         next.layers.push(layer);
         edit_mut(&mut s).adopt(next, false).unwrap();
-        s.ui.selected = Some(99);
+        s.ui.selected_layer = Some(99);
         s.ui.mask.selected_shape = Some(5);
         s.ui.mask.polygon = vec![[2., 2.], [4., 4.]];
         s.ui.path.push([0.2, 0.2]);
@@ -1913,7 +1913,7 @@ pub(super) mod gpu_tests {
             &mut s,
             key(egui::Key::Z, egui::Modifiers::CTRL),
         );
-        assert_eq!(s.ui.selected, Some(1));
+        assert_eq!(s.ui.selected_layer, Some(1));
         assert!(s.ui.mask.polygon.is_empty());
         assert!(s.ui.mask.selected_shape.is_none());
         assert!(s.ui.path.is_empty());

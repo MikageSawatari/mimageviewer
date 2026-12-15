@@ -106,7 +106,11 @@ impl App {
         let LoopAnimPhase::Editing(edit) = &mut session.0.phase else {
             return;
         };
-        let slot = session.0.ui.selected.map_or(SlotId::Freeze, SlotId::Layer);
+        let slot = session
+            .0
+            .ui
+            .selected_layer
+            .map_or(SlotId::Freeze, SlotId::Layer);
         if mask::mask_ref(&edit.doc, slot).is_none() {
             return;
         }

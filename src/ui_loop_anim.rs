@@ -68,7 +68,7 @@ struct Editing {
 }
 
 struct LoopAnimUiState {
-    selected: Option<u32>,
+    selected_layer: Option<u32>,
     playback: Playback,
     aspect: AspectRatio,
     export_view: bool,
@@ -127,7 +127,7 @@ struct CanvasInput {
 
 impl LoopAnimUiState {
     fn select_layer(&mut self, id: Option<u32>) {
-        self.selected = id;
+        self.selected_layer = id;
         self.path.clear();
         self.ripple_drag = None;
         self.mask.polygon.clear();
@@ -323,7 +323,7 @@ impl App {
         self.loop_anim = Some(LoopAnimSession(Box::new(Session {
             phase: LoopAnimPhase::Loading(Loading::Source { source, job }),
             ui: LoopAnimUiState {
-                selected: None,
+                selected_layer: None,
                 playback: Playback::Paused(0.0),
                 aspect: AspectRatio::Source,
                 export_view: false,
@@ -652,10 +652,10 @@ impl Editing {
             crate::mask_edit::mask_interruption_cleanup(true),
         );
         if state
-            .selected
+            .selected_layer
             .is_some_and(|id| !self.doc.layers.iter().any(|l| l.id == id))
         {
-            state.selected = self
+            state.selected_layer = self
                 .doc
                 .layers
                 .get(
@@ -665,7 +665,7 @@ impl Editing {
                 )
                 .map(|l| l.id);
         }
-        let slot = state.selected.map_or(SlotId::Freeze, SlotId::Layer);
+        let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
         if let Some(mask) = mask::mask_ref(&self.doc, slot) {
             state.mask.target = mask::effective_target(mask, state.mask.target)
                 .unwrap_or(crate::app::LocalAdjustMaskEditTarget::None);
@@ -1309,7 +1309,7 @@ fn finish_path(ui_state: &mut LoopAnimUiState, doc: &mut LoopAnimDoc) -> bool {
     let Some(layer) = doc
         .layers
         .iter_mut()
-        .find(|layer| Some(layer.id) == ui_state.selected)
+        .find(|layer| Some(layer.id) == ui_state.selected_layer)
     else {
         return false;
     };
@@ -1336,7 +1336,7 @@ fn panel_body(
     state: &mut LoopAnimUiState,
     warnings: Option<&DeriveWarnings>,
 ) -> bool {
-    let before_slot = state.selected.map_or(SlotId::Freeze, SlotId::Layer);
+    let before_slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     let before_source_kind =
         mask::mask_ref(doc, before_slot).map(|m| std::mem::discriminant(&m.source));
     let mut changed = false;
@@ -1387,7 +1387,7 @@ fn panel_body(
                     .add_sized(
                         [name_width, ui.spacing().interact_size.y],
                         egui::Button::selectable(
-                            state.selected == Some(layer.id),
+                            state.selected_layer == Some(layer.id),
                             egui::RichText::new(&layer.name),
                         )
                         .truncate(),
@@ -1420,7 +1420,7 @@ fn panel_body(
     }
     if let Some(id) = remove {
         doc.layers.retain(|layer| layer.id != id);
-        if state.selected == Some(id) {
+        if state.selected_layer == Some(id) {
             state.select_layer(doc.layers.last().map(|layer| layer.id));
         }
         changed = true;
@@ -1443,7 +1443,7 @@ fn panel_body(
             changed = true;
         }
         if ui
-            .selectable_label(state.selected.is_none(), "動かさない範囲")
+            .selectable_label(state.selected_layer.is_none(), "動かさない範囲")
             .clicked()
         {
             state.select_layer(None);
@@ -1475,7 +1475,7 @@ fn panel_body(
     if let Some(layer) = doc
         .layers
         .iter_mut()
-        .find(|layer| Some(layer.id) == state.selected)
+        .find(|layer| Some(layer.id) == state.selected_layer)
     {
         ui.push_id(layer.id, |ui| {
             ui.heading(layer.effect.kind().label());
@@ -1514,12 +1514,12 @@ fn panel_body(
             changed |= mask_controls(ui, &mut layer.mask, doc.work_size);
         });
     }
-    if state.selected.is_none()
+    if state.selected_layer.is_none()
         && let Some(mask) = &mut doc.freeze
     {
         changed |= mask_controls(ui, mask, doc.work_size);
     }
-    let slot = state.selected.map_or(SlotId::Freeze, SlotId::Layer);
+    let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     if slot == before_slot
         && let Some(mask) = mask::mask_ref(doc, slot)
         && before_source_kind != Some(std::mem::discriminant(&mask.source))
@@ -1611,7 +1611,7 @@ fn handle_canvas_input(
     let Some(layer) = doc
         .layers
         .iter_mut()
-        .find(|layer| Some(layer.id) == state.selected)
+        .find(|layer| Some(layer.id) == state.selected_layer)
     else {
         state.ripple_drag = None;
         return false;
@@ -1726,7 +1726,7 @@ fn canvas(
     let middle = egui::PointerButton::Middle;
     use crate::app::canvas_gesture::CanvasPointerInput as I;
     let scope = mask::PointerScope {
-        slot: state.selected.map_or(SlotId::Freeze, SlotId::Layer),
+        slot: state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer),
         tool: state.mask.tool,
         target: state.mask.target,
         mask_active: state.mask.active,
@@ -2109,7 +2109,11 @@ fn canvas(
                     );
                 }
             }
-        } else if let Some(layer) = doc.layers.iter().find(|l| Some(l.id) == state.selected) {
+        } else if let Some(layer) = doc
+            .layers
+            .iter()
+            .find(|l| Some(l.id) == state.selected_layer)
+        {
             let paths = match &layer.effect {
                 LoopAnimEffect::Flow(p) => Some(&p.paths),
                 LoopAnimEffect::Sway(p) => Some(&p.roots),
@@ -2283,7 +2287,7 @@ fn canvas_shortcuts(
         return Ok(());
     };
     let state = &mut session.ui;
-    let slot = state.selected.map_or(SlotId::Freeze, SlotId::Layer);
+    let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     // The unfinished polygon owns its vertex key before tool/document keys.
     if state.mask.active
         && !state.export_view
@@ -2354,7 +2358,7 @@ fn canvas_shortcuts(
                     .doc
                     .layers
                     .iter()
-                    .position(|l| Some(l.id) == state.selected);
+                    .position(|l| Some(l.id) == state.selected_layer);
                 if edit.history.redo(&mut edit.doc) {
                     edit.history_ui_boundary(state, previous_index);
                     edit.changed()?;
@@ -2372,7 +2376,7 @@ fn canvas_shortcuts(
                     .doc
                     .layers
                     .iter()
-                    .position(|l| Some(l.id) == state.selected);
+                    .position(|l| Some(l.id) == state.selected_layer);
                 if edit.history.undo(&mut edit.doc) {
                     edit.history_ui_boundary(state, previous_index);
                     edit.changed()?;
@@ -2524,7 +2528,7 @@ fn draw_session_with_input(
                                                 )
                                             })
                                             .inner;
-                                        let slot = session.ui.selected.map_or(SlotId::Freeze, SlotId::Layer);
+                                        let slot = session.ui.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
                                         if let Some(mask) = mask::mask_ref(&next, slot) {
                                             let kind = match mask.source {
                                                 local_adjust_core::LocalMask::Subject(_) => Some(MaskJobKind::Subject),
