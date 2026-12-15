@@ -2345,6 +2345,25 @@ mod tests {
     }
 
     #[test]
+    fn page_anchor_calls_are_unique_across_preferences_sources() {
+        let mut placed = HashSet::new();
+        let mut duplicates = Vec::new();
+        for anchor in anchors_in_pages_source(PAGES_SOURCE)
+            .into_iter()
+            .chain(anchors_in_pages_source(BROWSER_INTEGRATION_SOURCE))
+            .chain(anchors_in_pages_source(OPERATION_SCRIPT_SOURCE))
+        {
+            if !placed.insert(anchor) {
+                duplicates.push(anchor);
+            }
+        }
+        assert!(
+            duplicates.is_empty(),
+            "環境設定の anchor 呼び出しが重複しています: {duplicates:?}"
+        );
+    }
+
+    #[test]
     fn index_entries_are_unique_valid_and_placed_in_pages() {
         let mut anchors = HashSet::new();
         let placed: HashSet<_> = anchors_in_pages_source(PAGES_SOURCE)
