@@ -7,7 +7,7 @@ fn depth_wait_overlay_repaint_stops_for_ready_failed_hidden_and_minimized() {
     let mut app = crate::app::setup_app_for_test();
     install_depth(&mut app);
     app.window_visible = true;
-    let frame = |app: &App, minimized: bool, draw: bool| {
+    let frame = |app: &mut App, minimized: bool, draw: bool| {
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -35,7 +35,7 @@ fn depth_wait_overlay_repaint_stops_for_ready_failed_hidden_and_minimized() {
         delay
     };
     for _ in 0..8 {
-        frame(&app, false, false);
+        frame(&mut app, false, false);
     }
     app.settings.depth_parallax.panel_hidden = true;
     let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
@@ -43,19 +43,19 @@ fn depth_wait_overlay_repaint_stops_for_ready_failed_hidden_and_minimized() {
     };
     state.wait_started_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
     assert_eq!(
-        frame(&app, false, true),
+        frame(&mut app, false, true),
         std::time::Duration::from_millis(33)
     );
     app.window_visible = false;
-    assert!(frame(&app, false, true) > std::time::Duration::from_secs(1));
+    assert!(frame(&mut app, false, true) > std::time::Duration::from_secs(1));
     app.window_visible = true;
-    assert!(frame(&app, true, true) > std::time::Duration::from_secs(1));
+    assert!(frame(&mut app, true, true) > std::time::Duration::from_secs(1));
     let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
         unreachable!()
     };
     state.wait_started_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
     assert_eq!(
-        frame(&app, false, true),
+        frame(&mut app, false, true),
         std::time::Duration::from_millis(150),
         "only the gate wake before visibility"
     );
@@ -75,12 +75,76 @@ fn depth_wait_overlay_repaint_stops_for_ready_failed_hidden_and_minimized() {
             crate::depth_parallax::DepthSourcePhase::Ready { key }
         };
         assert!(
-            frame(&app, false, true) > std::time::Duration::from_secs(1),
+            frame(&mut app, false, true) > std::time::Duration::from_secs(1),
             "terminal phase cannot animate"
         );
     }
     app.set_fs_exclusive_view(FsExclusiveView::None, "depth_wait_repaint_test_off");
-    assert!(frame(&app, false, true) > std::time::Duration::from_secs(1));
+    assert!(frame(&mut app, false, true) > std::time::Duration::from_secs(1));
+}
+
+#[test]
+fn depth_wait_overlay_avoids_the_resolved_seek_strip_on_short_viewports() {
+    use crate::settings::{BottomBarLock, StillSeekBarWithStrip, StillSeekStripHeight};
+
+    for height in [600.0, 350.0] {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        install_depth(&mut app);
+        app.visible_indices = vec![0];
+        app.details_order = vec![0];
+        app.thumbnails = vec![ThumbnailState::Failed];
+        app.image_metas = vec![Some((600, 900))];
+        app.window_visible = true;
+        app.settings.depth_parallax.panel_hidden = true;
+        app.settings.set_still_seek_strip_visible(true);
+        app.settings
+            .set_still_bottom_lock(BottomBarLock::BarAndStrip);
+        app.settings.still_seek_strip_height = StillSeekStripHeight::Maximum;
+        app.settings.still_seek_bar_with_strip = StillSeekBarWithStrip::Show;
+        let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
+            unreachable!()
+        };
+        state.wait_started_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, height));
+        let geometry = app.still_seek_geometry_for_idx(full, 0, false);
+        assert!(geometry.strip_height > 0.0);
+        let panel = geometry.panel_rect(full);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(full),
+                ..Default::default()
+            },
+            |ui| {
+                app.draw_depth_wait_indicator(ui, full, &ctx, crate::app::ActionSurface::Viewer);
+            },
+        );
+        let indicators = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == egui::Color32::from_rgba_unmultiplied(30, 30, 30, 225) =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if height == 600.0 {
+            assert_eq!(indicators.len(), 1);
+        } else {
+            assert!(
+                indicators.is_empty(),
+                "a wrapped indicator must fit above the strip"
+            );
+        }
+        for indicator in indicators {
+            assert!(indicator.bottom() <= panel.top());
+            assert!(!indicator.intersects(panel));
+        }
+        output.drop_without_applying_deltas();
+    }
 }
 
 #[test]

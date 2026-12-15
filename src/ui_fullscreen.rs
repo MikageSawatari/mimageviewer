@@ -32295,7 +32295,11 @@ impl App {
                         }
 
                         // ── フルスクリーン左下ステータス表示 ──
-                        self.draw_fs_ai_status_if_needed(ui, fs_idx, display_stage);
+                        let visible_seek_overlay = (!state.is_video && self.fs_seek_overlay_visible)
+                            .then_some((full_rect, still_seek_geometry));
+                        self.draw_fs_ai_status_if_needed(
+                            ui, fs_idx, display_stage, visible_seek_overlay,
+                        );
 
                         self.draw_viewer_shared_overlays(ui, full_rect, ctx);
 
@@ -60641,22 +60645,19 @@ fn fullscreen_processing_status_visible(setting_visible: bool, active: bool) -> 
 /// 左下ステータス枠を画面下端からどれだけ上げるか (`Align2::LEFT_BOTTOM` のオフセット)。
 ///
 /// 画像左下の読み込みラベルは同じ条件で出るので、そのままでは後から描くこの枠が覆う。
-/// ラベルの上辺が分かっているときは、その上へ退く。ページシークバーが出ているときの
-/// 退避量とは競合させず、より高く上げるほうを採る。
+/// ラベルの上辺が分かっているときは、その上へ退く。シーク表示は同じフレームの
+/// StillSeekGeometry が決めた panel の上辺を使い、Area の基準と同じ座標空間で計算する。
+/// 両方が出ているときは、より高く上げるほうを採る。
 fn fs_ai_status_bottom_offset(
-    seek_overlay_visible: bool,
+    seek_overlay_top: Option<f32>,
     loading_label_top: Option<f32>,
     screen_bottom: f32,
 ) -> f32 {
-    const SEEK_BAR_AVOID: f32 = -58.0;
+    const SEEK_GAP: f32 = 20.0;
     const SCREEN_MARGIN: f32 = -12.0;
     const LABEL_GAP: f32 = 6.0;
 
-    let seek = if seek_overlay_visible {
-        SEEK_BAR_AVOID
-    } else {
-        SCREEN_MARGIN
-    };
+    let seek = seek_overlay_top.map_or(SCREEN_MARGIN, |top| top - SEEK_GAP - screen_bottom);
     let Some(top) = loading_label_top else {
         return seek;
     };
@@ -61417,13 +61418,20 @@ impl App {
         ui: &mut egui::Ui,
         fs_idx: usize,
         display_stage: FsDisplayStage,
+        visible_seek_overlay: Option<(egui::Rect, StillSeekGeometry)>,
     ) {
         let mut display_pages = self.ai_colorize_display_unit_pages();
         if display_pages.is_empty() {
             display_pages.push(fs_idx);
         }
         if self.fs_ai_status_needed(&display_pages) {
-            self.draw_fs_ai_status(ui, fs_idx, display_stage, &display_pages);
+            self.draw_fs_ai_status(
+                ui,
+                fs_idx,
+                display_stage,
+                &display_pages,
+                visible_seek_overlay,
+            );
         }
     }
 
@@ -61434,6 +61442,7 @@ impl App {
         fs_idx: usize,
         display_stage: FsDisplayStage,
         display_pages: &[usize],
+        visible_seek_overlay: Option<(egui::Rect, StillSeekGeometry)>,
     ) {
         let dimension_ai_enabled = self.ai_upscale_enabled || self.ai_denoise_model.is_some();
         let has_ai_pending = !self.final_ai_pending.is_empty();
@@ -61582,15 +61591,19 @@ impl App {
         const FONT_SIZE: f32 = 13.0;
 
         let ctx = ui.ctx().clone();
-        // `Area::anchor` が基準にするのと同じ矩形から下端を取る。読み込みラベルの位置も
-        // 同じ空間で記録しているので、退避量がずれない。
+        // CentralPanel の full_rect は Area の content_rect と下端が異なることがある。
+        // 描画済みシーク表示と同じ geometry から上辺を取り、同じ座標空間で退避する。
+        // 設定が popup で変わっていても、このフレームの geometry を再計算しない。
         let bottom_offset = fs_ai_status_bottom_offset(
-            self.fs_seek_overlay_visible,
+            visible_seek_overlay.map(|(full_rect, geometry)| geometry.panel_rect(full_rect).top()),
             self.fs_loading_label_top,
             ctx.content_rect().bottom(),
         );
         let status_area = egui::Area::new(egui::Id::unique("fs_ai_status_overlay"))
             .order(egui::Order::Foreground)
+            // Keep the resolved bottom even when the popup is taller than the space
+            // above the seek panel. Area's default clamp would push it back over it.
+            .constrain(false)
             .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, bottom_offset))
             .show(&ctx, |ui| {
                 ui.set_opacity(alpha);
@@ -61964,7 +61977,7 @@ impl App {
 
     /// A visual hint for the existing pending Depth owner, independent of its panel.
     pub(crate) fn draw_depth_wait_indicator(
-        &self,
+        &mut self,
         ui: &egui::Ui,
         full_rect: egui::Rect,
         ctx: &egui::Context,
@@ -62003,7 +62016,16 @@ impl App {
         // Reserve hover chrome as well as locked chrome; page info lives at the
         // bottom and must not compete with the waiting message on small screens.
         available.min.y = available.min.y.max(full_rect.top() + 160.0);
-        available.max.y = available.max.y.min(full_rect.bottom() - 48.0);
+        // This shared toast entry also serves frames outside the ordinary canvas paint.
+        // Resolve through the same owner rather than assuming a bar-only bottom band.
+        let seek_height = self.fullscreen_idx.map_or(0.0, |idx| {
+            self.still_seek_geometry_for_idx(full_rect, idx, false)
+                .total_height
+        });
+        available.max.y = available
+            .max
+            .y
+            .min(full_rect.bottom() - seek_height.max(48.0));
         if let Some(panel) = self.visible_depth_panel_rect(ctx)
             && panel.intersects(available)
         {
@@ -72967,13 +72989,17 @@ mod tests {
     fn ai_status_box_retreats_above_the_loading_label_it_would_cover() {
         // 画像左下のラベルと同じ条件で出るので、退かないと覆ってしまう。
         let screen_bottom = 1000.0;
+        assert_eq!(fs_ai_status_bottom_offset(None, None, screen_bottom), -12.0);
         assert_eq!(
-            fs_ai_status_bottom_offset(false, None, screen_bottom),
-            -12.0
+            fs_ai_status_bottom_offset(
+                Some(screen_bottom - FS_SEEK_BAR_HEIGHT),
+                None,
+                screen_bottom
+            ),
+            -58.0
         );
-        assert_eq!(fs_ai_status_bottom_offset(true, None, screen_bottom), -58.0);
         // ラベルの上辺が 970 なら、6pt 空けて 36pt 上げる。
-        let label_offset = fs_ai_status_bottom_offset(false, Some(970.0), screen_bottom);
+        let label_offset = fs_ai_status_bottom_offset(None, Some(970.0), screen_bottom);
         assert_eq!(label_offset, -36.0);
         let status_bottom = screen_bottom + label_offset;
         assert_eq!(status_bottom, 964.0);
@@ -72985,19 +73011,86 @@ mod tests {
         }
         // シークバー退避のほうが高ければそちらを採る。
         assert_eq!(
-            fs_ai_status_bottom_offset(true, Some(970.0), screen_bottom),
+            fs_ai_status_bottom_offset(
+                Some(screen_bottom - FS_SEEK_BAR_HEIGHT),
+                Some(970.0),
+                screen_bottom
+            ),
             -58.0
         );
         // レターボックスでラベルが上にあるほど、枠も高く退く。
         assert_eq!(
-            fs_ai_status_bottom_offset(false, Some(600.0), screen_bottom),
+            fs_ai_status_bottom_offset(None, Some(600.0), screen_bottom),
             -406.0
         );
         // 画面下端より下に来る位置は、既定の余白より下げない。
         assert_eq!(
-            fs_ai_status_bottom_offset(false, Some(1200.0), screen_bottom),
+            fs_ai_status_bottom_offset(None, Some(1200.0), screen_bottom),
             -12.0
         );
+    }
+
+    #[test]
+    fn ai_status_box_avoids_resolved_seek_geometry_and_loading_label() {
+        use crate::settings::{BottomBarLock, StillSeekBarWithStrip};
+
+        for viewport_height in [800.0, 120.0, 60.0] {
+            let full = egui::Rect::from_min_size(
+                egui::pos2(23.0, 41.0),
+                egui::vec2(640.0, viewport_height),
+            );
+            for strip_height in [None, Some(36.0), Some(104.0), Some(144.0)] {
+                for bar_with_strip in [StillSeekBarWithStrip::Show, StillSeekBarWithStrip::Hide] {
+                    let geometry = StillSeekGeometry::resolve(
+                        full,
+                        true,
+                        strip_height.is_some(),
+                        strip_height.unwrap_or(0.0),
+                        bar_with_strip,
+                        BottomBarLock::BarAndStrip,
+                        0,
+                    );
+                    let requested_bar = if strip_height.is_none()
+                        || bar_with_strip == StillSeekBarWithStrip::Show
+                    {
+                        FS_SEEK_BAR_HEIGHT
+                    } else {
+                        0.0
+                    };
+                    let expected_height = (requested_bar + strip_height.unwrap_or(0.0))
+                        .min(viewport_height - TOP_BAR_HEIGHT - 1.0);
+                    assert_eq!(geometry.total_height, expected_height);
+                    let panel = geometry.panel_rect(full);
+                    // Area and CentralPanel need not have the same bottom, including in a
+                    // decorated viewer. Both positions are still viewport-local points.
+                    for screen_bottom in [full.bottom(), full.bottom() + 24.0] {
+                        for visible in [false, true] {
+                            for label_top in [None, Some(full.bottom() - 30.0), Some(full.top())] {
+                                let seek_top = visible.then_some(panel.top());
+                                let offset =
+                                    fs_ai_status_bottom_offset(seek_top, label_top, screen_bottom);
+                                let expected_seek = if visible {
+                                    full.bottom() - expected_height - 20.0 - screen_bottom
+                                } else {
+                                    -12.0
+                                };
+                                let expected = label_top.map_or(expected_seek, |top| {
+                                    expected_seek.min((top - 6.0 - screen_bottom).min(-12.0))
+                                });
+                                assert_eq!(offset, expected);
+                                let bottom = screen_bottom + offset;
+                                if visible {
+                                    assert!(bottom <= panel.top() - 20.0);
+                                }
+                                if let Some(top) = label_top {
+                                    assert!(bottom <= top - 6.0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -95168,6 +95261,108 @@ mod tests {
         output.drop_without_applying_deltas();
     }
 
+    #[test]
+    fn ai_status_box_rendered_area_stays_above_the_drawn_seek_strip() {
+        use crate::settings::{StillSeekBarWithStrip, StillSeekStripHeight};
+
+        for (height, bar_with_strip, viewport_height) in [
+            (
+                StillSeekStripHeight::Large,
+                StillSeekBarWithStrip::Show,
+                700.0,
+            ),
+            (
+                StillSeekStripHeight::Maximum,
+                StillSeekBarWithStrip::Hide,
+                700.0,
+            ),
+            (
+                StillSeekStripHeight::Maximum,
+                StillSeekBarWithStrip::Show,
+                90.0,
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = still_seek_edge_test_app();
+            app.ai_upscale_enabled = true;
+            app.settings.fullscreen_processing_status_visible = true;
+            app.settings.fullscreen_prefetch_status_visible = false;
+            app.settings.still_seek_strip_height = height;
+            app.settings.still_seek_bar_with_strip = bar_with_strip;
+            // A completed line keeps the actual popup visible without an AI worker.
+            app.erase_base_cache.insert(
+                3,
+                crate::app::EraseBaseSource::raster(Arc::new(egui::ColorImage::filled(
+                    [2, 2],
+                    egui::Color32::WHITE,
+                ))),
+            );
+            app.mask_pages.insert(3);
+            assert!(app.fs_erase_complete(3));
+            let screen = egui::Rect::from_min_size(
+                egui::pos2(13.0, 27.0),
+                egui::vec2(900.0, viewport_height),
+            );
+            // The first passes size the Area. Inspect a completed paint, as in the
+            // existing status-content tests, without launching a native window.
+            for pass in 0..4 {
+                let mut drawn_panel = None;
+                let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ctx.root_ui(|root_ui| {
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::NONE.inner_margin(24.0))
+                                .show(root_ui, |ui| {
+                                    let full = ui.max_rect();
+                                    assert!(full.bottom() < ctx.content_rect().bottom());
+                                    let geometry = app.still_seek_geometry_for_idx(full, 3, false);
+                                    let (front, _) = app.capture_fs_front_pointer_input(ctx, full);
+                                    app.draw_fullscreen_seek_overlay_with_geometry(
+                                        ui, ctx, full, 3, geometry, false, false, front,
+                                    );
+                                    assert!(app.fs_seek_overlay_visible);
+                                    drawn_panel = Some(geometry.panel_rect(full));
+                                    app.draw_fs_ai_status_if_needed(
+                                        ui,
+                                        3,
+                                        FsDisplayStage::Final,
+                                        Some((full, geometry)),
+                                    );
+                                })
+                        });
+                    },
+                ));
+                if pass == 3 {
+                    let panel = drawn_panel.unwrap();
+                    assert!(output.shapes.iter().any(|shape| {
+                        matches!(&shape.shape, egui::Shape::Rect(rect) if rect.rect == panel)
+                    }));
+                    let mut lines = Vec::new();
+                    for shape in &output.shapes {
+                        ai_status_text_lines(&shape.shape, &mut lines);
+                    }
+                    if viewport_height == 700.0 {
+                        assert!(lines.iter().any(|line| line == "消去補完済み"));
+                    }
+                    let status = ctx
+                        .memory(|memory| memory.area_rect(egui::Id::unique("fs_ai_status_overlay")))
+                        .expect("the status Area was drawn");
+                    assert!(status.is_positive());
+                    assert!(
+                        !status.intersects(panel),
+                        "status={status:?}, panel={panel:?}"
+                    );
+                    assert!(status.bottom() <= panel.top() - 19.0);
+                }
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+
     struct StillSeekOverlayTestFrame {
         target: Option<usize>,
         track: Option<egui::Response>,
@@ -103458,12 +103653,12 @@ mod tests {
                     }
                     for _ in 0..3 {
                         ctx.run_ui(egui::RawInput::default(), |ui| {
-                            app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                            app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
                         })
                         .drop_without_applying_deltas();
                     }
                     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                        app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                        app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
                     });
                     let mut lines = Vec::new();
                     for shape in &output.shapes {
@@ -103634,12 +103829,12 @@ mod tests {
         let paint = |app: &mut App| {
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final, None)
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final, None)
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -103704,12 +103899,12 @@ mod tests {
         let paint = |app: &mut App| {
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final, None)
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final, None)
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -103821,7 +104016,7 @@ mod tests {
         assert!(app.fs_erase_complete(0));
         for _ in 0..3 {
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0])
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None)
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -103868,7 +104063,7 @@ mod tests {
             app.settings.fullscreen_prefetch_status_visible = visible;
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 PREFETCH_UNIT_VISITS.set(0);
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
                 assert_eq!(
                     PREFETCH_UNIT_VISITS.get(),
                     if visible { one_plan_visits } else { 0 },
@@ -103980,12 +104175,12 @@ mod tests {
             // Let the anchored Area finish its initial sizing passes before reading paint.
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -104123,12 +104318,12 @@ mod tests {
             app.settings.fullscreen_prefetch_status_visible = false;
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
