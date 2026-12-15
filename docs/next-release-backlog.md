@@ -58,11 +58,24 @@
 
 ### 1.1107 紙めくりの演出中に通常の `→` で移動し、その子の描画の初回の pass が描き直されると、移動が継続に残らない (テストの条件で) — §1.1003 の作業から (2026-12-16)
 
-- 状態: **見出しだけ先に起票** (本文はブランチ `fix/small-bugs-next` で書く)。
+- 状態: **未着手、収録版未定**。実行時の観測は無い (テストの条件での結果だけ)。§1.1106 と同じ形の、スクリプトに限らない問題の候補。
+- テストの結果 (設計担当が共有の実行枠で実行、2026-12-16、ブランチ `fix/small-bugs-next`): §1.1106 と同じ harness (`assert_navigation_after_flat`) で、スクリプトの代わりに通常の `→` (FsPageNext) を紙めくりの演出中に子フォーカスで送り、初回の子 pass を強制で discard / replay する対照テスト `operation_script_media_child_arrow_navigation_survives_initial_pass_replay` が、`navigation must retain its resolved continuation` で失敗した (19 件中、このテストと §1.1106 の 1 本だけが失敗)。
+- **但し書き: 試験道具の強制の描き直し (`discard_first_child_pass`) が、実際の egui の replay (同じ RawInput での 2 回目の pass) と同じかは未確認。** 通常の `→` で実際に移動が消えるという観測は無い。着手時はまず、この harness の replay が実際の egui の discard と同じ入力・消費の状態になるかを確かめる。
+- コードの読み (Codex、2026-12-16): `→` は `consume_fixed_page_turn_chord` → `consume_page_turn_chord_inner` (`src/keymap.rs` 10645 行付近) で消費し `action.page_nav` を作るが、その結果をフレーム単位で保存して replay でも同じ結果を返す処理は見当たらない。native の入力の transaction は最初の pass だけで開始し、消費済みの入力を replay で再発火させない (`src/key_input.rs` 5050 行付近)。見開きずらし等は入力処理中に直接 continuation を登録するので、この形にならない。
+- テストのコードはブランチから外して共有ノートに置いた: `C:\Users\mikag\AppData\Roaming\Claude\side-session-notes\local_4575b201-294a-40ef-8568-4df4550009f4\smallbugs-next-1003-replay-tests-full.patch` (差分) と `C:\Users\mikag\AppData\Roaming\Claude\side-session-notes\local_4575b201-294a-40ef-8568-4df4550009f4\smallbugs-next-1003-replay-tests-operation_script_media_tests.rs.txt` (ファイル全体)。設計案は §1.1106 と共通。
+- 直すと detached の共通の描画経路 (子 viewport の描画 pass と最終 dispatcher の間) に触れる。CLAUDE.md の detached の凍結の決まり (構造的修正への双方の合意、[detached 計画 §11](detached-rework-plan.md) への記録) に従う。
+- 規模 / 優先度: Medium / P3 (未観測)。§1.1106 と一緒に設計する。
 
 ### 1.1106 紙めくりの演出中に操作スクリプトで移動し、その子の描画の初回の pass が描き直されると、移動が消える — §1.1003 の作業から (2026-12-16)
 
-- 状態: **見出しだけ先に起票** (本文はブランチ `fix/small-bugs-next` で書く)。
+- 状態: **未着手、収録版未定**。§1.1003 (案 B、紙めくりの barrier が受理済みの移動を `UnattributedNavigation` で保持する) の作業で見つかった残り。§1.1003 はブランチ `fix/small-bugs-next` にあり、この件は直していない。
+- テストの結果 (設計担当が共有の実行枠で実行、2026-12-16): 子フォーカスで紙めくりの演出中にスクリプトのページ送りを受け、その初回の子 pass を強制で discard / replay する専用テスト `operation_script_media_child_script_navigation_survives_initial_pass_replay` が、`script navigation must retain its resolved continuation` で失敗した。replay の無い場合 (§1.1003 の R2 と 7 件) は成功。
+- **但し書き: 試験道具の強制の描き直し (`discard_first_child_pass`) が、実際の egui の replay と同じかは未確認。** サブ PC の §1.1003 の観測 (2026-12-16、5 回とも移動が消えた) が replay を通っていたかは分からない。案 B の後に同じ手順で確かめれば切り分けられる。
+- 経路 (Codex のコード読み): 初回 pass でスクリプトの slot の押下を消費し (`src/ui_fullscreen.rs` 39024 行付近)、`finish_fs_script_frame` が request を take して評価・副作用を実行する (37164 行付近)。replay の pass では押下も request も残っていないので、空の `FsKeyAction` で外側の `page_nav` が上書きされ (30723 行付近)、最終 dispatcher (33008 行付近) に移動が届かない。
+- 設計案 (Codex、未レビュー): `FsScriptRequestState` を「未実行 → 評価済み」の状態にし、評価・副作用は初回だけ、replay では保存した移動の後処理だけを同じ merge 経路へ返す。次フレームへの pending・queue・retry は作らない。共有ノート `C:\Users\mikag\AppData\Roaming\Claude\side-session-notes\local_4575b201-294a-40ef-8568-4df4550009f4\smallbugs-next-1003-replay-design-proposal.md`。
+- テストのコードはブランチから外して共有ノートに置いた: `C:\Users\mikag\AppData\Roaming\Claude\side-session-notes\local_4575b201-294a-40ef-8568-4df4550009f4\smallbugs-next-1003-replay-tests-full.patch` (差分) と `C:\Users\mikag\AppData\Roaming\Claude\side-session-notes\local_4575b201-294a-40ef-8568-4df4550009f4\smallbugs-next-1003-replay-tests-operation_script_media_tests.rs.txt` (ファイル全体)。
+- 直すと detached の共通の描画経路に触れる (専用の述語・viewport の配送は変えない見込み)。CLAUDE.md の detached の凍結の決まりに従う。
+- 規模 / 優先度: Medium / P3。§1.1107 と一緒に設計する。
 
 ### 1.1105 全画面の 3D 写真の待機表示が、ページのサムネイル列を表示しているとき列に重なり得る (v6.2 より前から、P3) — §1.1086 のレビューから (2026-12-16)
 
