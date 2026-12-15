@@ -60,7 +60,6 @@ impl ReadJob {
         ctx: egui::Context,
         input_seq: u64,
     ) -> Result<Self, String> {
-        writer.set_repaint_context(ctx.clone());
         let response = writer.read(
             source_page_key(&request.source.source),
             request.source.clone(),
@@ -428,6 +427,7 @@ impl App {
                     LoopAnimPhase::Loading(Loading::Failed(String::new())),
                 ) {
                     session.phase = LoopAnimPhase::Editing(edit);
+                    ctx.request_repaint();
                 }
             }
             ModalAction::DiscardDraft => {

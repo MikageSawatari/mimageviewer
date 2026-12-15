@@ -192,6 +192,11 @@ impl Default for LoopAnimIndex {
 
 impl LoopAnimIndex {
     #[cfg(test)]
+    pub(crate) fn generation_for_test(&self) -> u64 {
+        self.generation
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_keys_for_test(&mut self, keys: HashSet<String>) {
         self.generation = self.generation.wrapping_add(1);
         self.keys = keys;

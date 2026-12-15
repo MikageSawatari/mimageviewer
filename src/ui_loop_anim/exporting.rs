@@ -217,17 +217,34 @@ impl App {
             LoopAnimPhase::ExportDialog { dialog, .. } => dialog.draw(ctx, &self.keymap),
             _ => return,
         };
+        if let Some(action) = action {
+            self.apply_loop_anim_export_dialog_action(session, ctx, action, |directory| {
+                rfd::FileDialog::new()
+                    .set_directory(directory)
+                    .pick_folder()
+            });
+        }
+    }
+
+    pub(super) fn apply_loop_anim_export_dialog_action(
+        &mut self,
+        session: &mut Session,
+        ctx: &egui::Context,
+        action: export_dialog::Action,
+        choose_folder: impl FnOnce(PathBuf) -> Option<PathBuf>,
+    ) {
+        if !matches!(session.phase, LoopAnimPhase::ExportDialog { .. }) {
+            return;
+        }
         match action {
-            None => {}
-            Some(export_dialog::Action::ChooseFolder) => {
+            export_dialog::Action::ChooseFolder => {
                 if let LoopAnimPhase::ExportDialog { dialog, .. } = &mut session.phase {
-                    let selected = rfd::FileDialog::new()
-                        .set_directory(dialog.directory())
-                        .pick_folder();
+                    let selected = choose_folder(dialog.directory());
                     dialog.set_folder(selected);
+                    ctx.request_repaint();
                 }
             }
-            Some(export_dialog::Action::Cancel) => {
+            export_dialog::Action::Cancel => {
                 let LoopAnimPhase::ExportDialog { edit, dialog } = std::mem::replace(
                     &mut session.phase,
                     LoopAnimPhase::Loading(Loading::Failed(String::new())),
@@ -238,8 +255,9 @@ impl App {
                 session.ui.aspect = session.export_options.aspect;
                 self.loop_anim_last_export_options = Some(session.export_options.clone());
                 session.phase = LoopAnimPhase::Editing(edit);
+                ctx.request_repaint();
             }
-            Some(export_dialog::Action::Submit(submission)) => {
+            export_dialog::Action::Submit(submission) => {
                 self.start_loop_anim_export(session, ctx, submission)
             }
         }

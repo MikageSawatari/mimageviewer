@@ -208,6 +208,32 @@ pub(crate) enum LoopAnimCloseReason {
 }
 
 impl App {
+    pub(crate) fn install_loop_anim_draft_writer(
+        &mut self,
+        writer: Option<crate::loop_anim::draft_writer::LoopAnimDraftWriter>,
+        ctx: &egui::Context,
+    ) {
+        self.loop_anim_draft_writer = writer.map(|writer| {
+            writer.set_repaint_context(ctx.clone());
+            writer
+        });
+    }
+
+    /// Exporting remains owned until App consumes its terminal and store effects,
+    /// including a terminal already queued by a worker retained in the Remote tail.
+    pub(crate) fn loop_anim_writes_pending(&self) -> bool {
+        self.loop_anim_draft_writer
+            .as_ref()
+            .is_some_and(|writer| writer.is_busy())
+            || self
+                .loop_anim
+                .as_ref()
+                .map(|session| &session.0)
+                .into_iter()
+                .chain(self.loop_anim_tail.as_ref().map(|tail| &tail.0))
+                .any(|session| matches!(session.phase, LoopAnimPhase::Exporting { .. }))
+    }
+
     fn loop_anim_target(
         &self,
         clicked: Option<usize>,
@@ -421,7 +447,6 @@ impl App {
         for message in errors {
             self.show_feedback_error(message);
         }
-        self.poll_loop_anim_index(ctx);
         if let Some(mut tail) = self.loop_anim_tail.take() {
             self.poll_loop_anim_export(&mut tail.0);
             if !tail.0.drain_cancelled_jobs() {
@@ -429,6 +454,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
+        self.poll_loop_anim_index(ctx);
     }
 
     pub(crate) fn loop_anim_vram_bytes(&self) -> u64 {
@@ -518,6 +544,7 @@ impl App {
             self.handle_loop_anim_export_dialog(&mut session.0, ctx);
         }
         self.poll_loop_anim_export(&mut session.0);
+        self.poll_loop_anim_index(ctx);
         self.flush_loop_anim_autosave(&mut session.0, now, false);
         if let Some(due) = session.0.autosave.as_ref().and_then(|save| save.due) {
             if due > now {

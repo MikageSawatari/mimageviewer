@@ -461,3 +461,31 @@ cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(rename_key_mi
 ```
 
 実装担当の確認は変更Rustの直接rustfmt、差分検査、UI glyph検査のみ。cargo・製品起動・コミット・ブランチ切替は実施していない。
+
+### 第3の意見のレビュー：A〜Dへの対応
+
+第3の意見のレビューから統括が事実と判断した追加指摘への修正。前回のP1（改名移行中の入口）・P2（本棚パスの保持）・P3（recipe衝突時の失効）の修正は保持した。前回分の関連テストの実行は統括が担当しており、実装担当は今回もcargo・コミット・ブランチ切替・製品起動を実施していない。
+
+| 指摘 | 原因と対応 |
+| --- | --- |
+| A・recipe保存のbusy | draft writerしか数えておらず、depth-export workerによる保存が抜けていた。`App::loop_anim_writes_pending`が既存draft writerのbusyとsession/tailのExportingを数える。Exportingはキャンセル後も終端回収まで残るため、完了イベントがchannelに届いていてもAppのeffects適用が終わるまではbusyとなる。`admit_rename_migration_source_change`と`rename_migration_writers_busy`が同じhelperを使い、後者を読むpurge retry等にも反映。追加のbusyフラグ/カウンタは作らず、recipe保存はexport workerに残す |
+| B・writerのrepaint | `lib.rs`の起動時の引渡しを`App::install_loop_anim_draft_writer`へ通し、そこでROOTのegui contextを設定してAppへ渡す。新規のReadJob::spawnだけが行っていた設定は削除。process owner/joinと1本のwriter queueは変更しない |
+| C・終端と索引poll | tailの回収を先にし、その後にindexをpollする。通常もlogic serviceでのindex pollが描画中の終端回収より先だったため、`draw_loop_anim`の終端回収直後にもindexをpollする。どちらも同じframeで失効印を消費して世代を進め、workerの再読み込みを開始する |
+| D・描画後の変更 | `draw_loop_anim`/`handle_loop_anim_export_dialog`の呼出し元に、該当Action後の明示的repaint要求は無かった。ChooseFolder（picker取消を含む）の復帰とCancel、CloseExportDoneのphase更新の場所でrequest_repaintを行う。既存のwidget/Window/keyの順序は変更しない。フォルダpickerの呼び出しを結果差込み可能なAction適用関数へ分け、本番は同じrfd、テストはネイティブUIを開かないclosureを渡す |
+
+変更ファイル：
+
+- `src/app.rs`、`src/lib.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/opening.rs`、`src/ui_loop_anim/exporting.rs`。
+- `src/loop_anim/store.rs`（test専用の世代getterのみ）、`src/ui_loop_anim/export_tests.rs`、`src/ui_loop_anim/reopen_tests.rs`。
+- 本記録、`docs/sns-animation-tool-plan.md` §5.3、`docs/architecture-overview.md`、`docs/async-architecture.md`。
+
+追加テストは4件で、すべて既存の`gpu_tests`の下に置く（PNGの追加/更新は無し）：
+
+- `ui_loop_anim::export_tests::gpu_tests::c3_export_session_and_tail_block_source_changes_until_terminal_effects_are_consumed`：session/tailそれぞれで実行中・終端未回収を拒否し、回収後はbusyが外れる。
+- `ui_loop_anim::export_tests::gpu_tests::c3_saved_export_terminal_starts_index_reload_in_same_frame_for_session_and_tail`：本番draw/tail pollを通し、同じpass内の世代更新を検査。workerの読み込み完了後に実際の保存鍵が索引へ載ることも確認。
+- `ui_loop_anim::reopen_tests::gpu_tests::c3_reopen_first_draft_save_repaints_root_after_success_or_failure_without_new_open`：起動時と同じinstallを通して最初にReopenし、paused writerを解放した時のROOT repaintをwriter threadのobserverで検査。保存成功と失敗を通し、失敗通知を1回回収する。
+- `ui_loop_anim::export_tests::gpu_tests::c3_export_dialog_folder_cancel_and_done_close_request_root_repaint_after_mutation`：フォルダ選択/取消・Dialog取消・結果を閉じる変更の直後に、次の入力なしでROOT repaintが要求されることを確認。
+
+既存の`c3_remote_tail_keeps_export_allocation_and_lease_until_saved_outcome_is_applied`は、失効印が残る期待から、同じpollで印を消費して索引の世代が進む期待へ更新した。資源/lease/会計の検査はそのまま。Windowのスナップショット期待値は変更しない。
+
+今回分のcargoテスト/型検査は未実行。統括向けfilterは`test(loop_anim) | test(rename_key_migration) | test(delete) | test(book_structural) | test(depth_export)`。実装担当は変更Rustの直接rustfmt、差分検査、UI glyph検査のみ実施する。

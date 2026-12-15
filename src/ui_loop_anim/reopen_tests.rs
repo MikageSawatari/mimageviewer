@@ -314,6 +314,66 @@ pub(super) mod gpu_tests {
     }
 
     #[test]
+    fn c3_reopen_first_draft_save_repaints_root_after_success_or_failure_without_new_open() {
+        let render = render_state();
+        for fail in [false, true] {
+            let mut app = super::super::tests::app();
+            let doc = prepare_file(&mut app);
+            let data = crate::data_dir::get();
+            let output = app.tmp.path().join("reopen.mp4");
+            let mut recipe = store::test_recipe(doc.clone());
+            recipe.doc.period_s = 4.;
+            store::save_recipe(&data, &output, &recipe).unwrap();
+            let writer_data = if fail {
+                let path = app.tmp.path().join("blocked-writer-data");
+                std::fs::write(&path, b"not a directory").unwrap();
+                path
+            } else {
+                data.clone()
+            };
+            let (mut owner, release) = LoopAnimDraftProcessOwner::paused(writer_data);
+            let writer = owner.client();
+            let ctx = egui::Context::default();
+            // Use exactly the production startup handoff; no New Read is made.
+            app.install_loop_anim_draft_writer(Some(writer.clone()), &ctx);
+            app.wgpu_render_state = Some(render.clone());
+            start(&mut app, &ctx, &output);
+            wait_phase(&mut app, &ctx, |p| matches!(p, LoopAnimPhase::Editing(_)));
+            app.close_loop_anim(LoopAnimCloseReason::User);
+            assert!(writer.is_busy());
+            let (repaint, requests) = std::sync::mpsc::channel();
+            ctx.set_repaint_observer(move |request| {
+                if std::thread::current().name() == Some("loop-anim-drafts") {
+                    let _ = repaint.send((request.viewport_id, request.delay));
+                }
+            });
+            release.send(()).unwrap();
+            assert_eq!(
+                requests
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap(),
+                (egui::ViewportId::ROOT, std::time::Duration::ZERO)
+            );
+            owner.shutdown_and_join();
+            assert!(!writer.is_busy());
+            if fail {
+                app.poll_loop_anim_tail(&ctx);
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().unwrap().0,
+                    crate::loop_anim::draft_writer::SAVE_FAILURE
+                );
+                assert!(writer.errors().is_empty(), "the failure was consumed once");
+            } else {
+                let saved = store::read_draft(&data, &opening::source_key(&doc.source), doc.source)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(saved.period_s, recipe.doc.period_s);
+                assert!(writer.errors().is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn c3_reopen_adoption_restores_recipe_options_and_work_size_then_replaces_source_draft() {
         let render = render_state();
         let mut app = super::super::tests::app();

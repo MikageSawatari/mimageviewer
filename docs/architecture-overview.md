@@ -7,12 +7,14 @@
 専用offscreen描画器が位相の絵を生成し、共通anim_exportへ並行数1で渡す。公開後のrecipe upsertも同じjobが行う。
 GPU描画先・readback・uniform/fallbackは受付から終端まで会計し、Remoteのtailへ移しても会計とleaseを維持する。
 終端はAppのapply_loop_anim_export_outcomeへ集め、tailも公開済みrecipeの索引失効を反映してから資源を手放す。
+session/tailのExportingは未回収の終端も含めて共通loop_anim_writes_pendingで書き手に数え、改名/削除/本の操作と移行開始を止める。recipe保存は引き続きexport workerが所有する。
 
 anim_export_uiは保存先・命名・同名の扱いと警告の純粋な共通部品。flipbook側は従来のUIへ値を投影して戻す。
 loop側の子Windowがpopup/文字入力の次にキーを所有する。縦横比とcamera枠の変更は既存の固定操作行にまとめる。
 本棚のパスは子Windowを開く時だけ解決してDialogが保持し、編集/Windowのフレームでは解決しない。
 書き出し設定はSessionと起動中のAppメモリ、公開時のrecipeに持ち、Settingsへは追加しない。
 LoopAnimIndexは世代付きworker結果で出力鍵だけを読み、C2の失効印を消費する。
+通常/tailとも書き出しの終端回収後に索引をpollし、そのframeで失効の再読み込みを開始する。
 MP4/GIFの1件からのReadingは出力recipeだけを読み、既存ReopenLookupとsnapshot builderを通して固定work_sizeで採用する。
 新規/Reopenの受付は共通helperで先行Shell改名と移行のqueue/in-flight/boot retryを確認し、残っていればReadより前に断る。
 Reopenの素材が採用されるまで元画像のdraftを変えず、採用後は無変更closeでも置き換える。
@@ -22,6 +24,7 @@ Reopenの素材が採用されるまで元画像のdraftを変えず、採用後
 
 `loop_anim::store` が `loop_animation.db` のdraftとrecipeの検査付き読み書きを持つ。
 Appの `LoopAnimDraftWriter` はSave/Delete/Readを1本の列で処理し、同じ鍵の待ち命令は最新にまとめる。
+起動時のAppへの引渡しでROOTのrepaint contextを一度だけ設定し、新規/Reopenのどちらから使っても完了/失敗でUIを起こす。
 読み取りは待ち内容を優先し、JSONの保存形を経由して同じ検査を通す。process ownerはrun_native後にjoinし、
 Appのclose/on_exit/Dropは最終snapshotのenqueueだけを行う。writer自体はUIへDB I/Oやjoinを持ち込まない。
 素材snapshotは画像の結合と同じUI上の既存APIで開くとき1件だけ捕捉する。同期読み込みは§1.177の既知の制限として別件であり、捨て直しでも同じsnapshotを再利用する。

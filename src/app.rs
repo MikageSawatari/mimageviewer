@@ -56397,11 +56397,7 @@ impl App {
 
     /// Called only at mIV-owned filesystem mutation producers, before a worker or viewer release.
     pub(crate) fn admit_rename_migration_source_change(&mut self, ctx: &egui::Context) -> bool {
-        if self
-            .loop_anim_draft_writer
-            .as_ref()
-            .is_some_and(|writer| writer.is_busy())
-        {
+        if self.loop_anim_writes_pending() {
             self.show_feedback_warning(
                 "ループアニメーションの保存が終わるまでお待ちください".into(),
             );
@@ -56598,9 +56594,7 @@ impl App {
         // Previously XMP imports completed synchronously during result adoption.
         // Their new DB worker is a writer too; read-only prewarm and composition
         // editor tickets retain their existing, separate admission contracts.
-        self.loop_anim_draft_writer
-            .as_ref()
-            .is_some_and(|writer| writer.is_busy())
+        self.loop_anim_writes_pending()
             || self.rating_xmp_hydration.is_busy()
             || tag_busy
             || self

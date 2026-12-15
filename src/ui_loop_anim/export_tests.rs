@@ -351,6 +351,8 @@ mod gpu_tests {
         assert!(app.loop_anim.is_none() && app.loop_anim_tail.is_some());
         assert_eq!(app.loop_anim_vram_bytes(), base + reserved);
         app.loop_anim_index_stale = false;
+        app.loop_anim_index.set_keys_for_test(Default::default());
+        let generation = app.loop_anim_index.generation_for_test();
         tx.send(DepthExportEvent::Finished(Ok(
             LoopAnimExportOutcome::Published {
                 path: app.tmp.path().join("out.gif"),
@@ -362,7 +364,8 @@ mod gpu_tests {
         )))
         .unwrap();
         app.poll_loop_anim_tail(&ctx);
-        assert!(app.loop_anim_index_stale);
+        assert!(!app.loop_anim_index_stale);
+        assert_eq!(app.loop_anim_index.generation_for_test(), generation + 1);
         assert!(app.loop_anim_tail.is_none());
         assert_eq!(app.loop_anim_vram_bytes(), 0);
         assert_eq!(
@@ -372,6 +375,186 @@ mod gpu_tests {
         );
         assert!(weak.upgrade().is_none());
         assert!(app.local_ai_remote_barrier_snapshot().is_quiesced());
+    }
+
+    #[test]
+    fn c3_export_session_and_tail_block_source_changes_until_terminal_effects_are_consumed() {
+        let render = render_state();
+        for tail in [false, true] {
+            let mut app = super::super::tests::app();
+            // Retire unrelated startup writers; exercise only the export owner.
+            app.edit_preview_cache = None;
+            app.book_resume_writer = None;
+            app.rename_migration_journal_admission =
+                crate::app::RenameMigrationJournalAdmission::Durable;
+            let ctx = egui::Context::default();
+            let edit = ready(&app, &render, &ctx);
+            assert!(!app.rename_migration_writers_busy());
+            let (s, tx, _) = controlled(&app, edit);
+            app.loop_anim = Some(LoopAnimSession(Box::new(s)));
+            if tail {
+                app.close_loop_anim(LoopAnimCloseReason::RemoteAcquired);
+                assert!(app.loop_anim_tail.is_some());
+            }
+            let refuse = |app: &mut App| {
+                assert!(app.loop_anim_writes_pending());
+                assert!(app.rename_migration_writers_busy());
+                assert!(!app.admit_rename_migration_source_change(&ctx));
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().unwrap().0,
+                    "ループアニメーションの保存が終わるまでお待ちください"
+                );
+            };
+            refuse(&mut app);
+            tx.send(DepthExportEvent::Finished(Ok(
+                LoopAnimExportOutcome::Published {
+                    path: app.tmp.path().join("out.gif"),
+                    bytes: Some(100),
+                    recipe: RecipeSave::Saved {
+                        effects: saved_effects(),
+                    },
+                },
+            )))
+            .unwrap();
+            // A finished worker still owns a write until App harvests its effects.
+            refuse(&mut app);
+            if tail {
+                app.poll_loop_anim_tail(&ctx);
+                assert!(app.loop_anim_tail.is_none());
+            } else {
+                let mut s = app.loop_anim.take().unwrap();
+                app.poll_loop_anim_export(&mut s.0);
+                app.loop_anim = Some(s);
+                assert!(app.loop_anim_index_stale);
+            }
+            assert!(!app.loop_anim_writes_pending());
+            assert!(!app.rename_migration_writers_busy());
+            assert!(app.admit_rename_migration_source_change(&ctx));
+        }
+    }
+
+    #[test]
+    fn c3_saved_export_terminal_starts_index_reload_in_same_frame_for_session_and_tail() {
+        let render = render_state();
+        for tail in [false, true] {
+            let mut app = super::super::tests::app();
+            app.wgpu_render_state = Some(render.clone());
+            let ctx = egui::Context::default();
+            let edit = ready(&app, &render, &ctx);
+            let recipe = crate::loop_anim::store::test_recipe((*edit.doc).clone());
+            let (s, tx, _) = controlled(&app, edit);
+            app.loop_anim = Some(LoopAnimSession(Box::new(s)));
+            if tail {
+                app.close_loop_anim(LoopAnimCloseReason::RemoteAcquired);
+            }
+            app.loop_anim_index.set_keys_for_test(Default::default());
+            app.loop_anim_index_stale = false;
+            let generation = app.loop_anim_index.generation_for_test();
+            let output = app.tmp.path().join("out.gif");
+            let key = crate::adjustment_db::normalize_path(&output);
+            assert!(!app.loop_anim_index.contains_or_unloaded(&key));
+            crate::loop_anim::store::save_recipe(&crate::data_dir::get(), &output, &recipe)
+                .unwrap();
+            tx.send(DepthExportEvent::Finished(Ok(
+                LoopAnimExportOutcome::Published {
+                    path: output,
+                    bytes: Some(100),
+                    recipe: RecipeSave::Saved {
+                        effects: saved_effects(),
+                    },
+                },
+            )))
+            .unwrap();
+            ctx.begin_pass(Default::default());
+            if tail {
+                app.poll_loop_anim_tail(&ctx);
+                assert!(app.loop_anim_tail.is_none());
+            } else {
+                app.draw_loop_anim(&ctx);
+                assert!(matches!(
+                    app.loop_anim.as_ref().unwrap().0.phase,
+                    LoopAnimPhase::ExportDone { .. }
+                ));
+            }
+            // Starting the reload is synchronous UI state; worker timing cannot
+            // make a later-frame reload satisfy this assertion.
+            assert_eq!(app.loop_anim_index.generation_for_test(), generation + 1);
+            assert!(!app.loop_anim_index_stale);
+            ctx.end_pass().drop_without_applying_deltas();
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while !app.loop_anim_index.contains_or_unloaded(&key) {
+                app.poll_loop_anim_index(&ctx);
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    #[test]
+    fn c3_export_dialog_folder_cancel_and_done_close_request_root_repaint_after_mutation() {
+        let mut app = super::super::tests::app();
+        let render = render_state();
+        let ctx = egui::Context::default();
+        let edit = ready(&app, &render, &ctx);
+        let mut s = session(edit);
+        app.open_loop_anim_export_dialog(&mut s, &ctx);
+        let (repaint, requests) = std::sync::mpsc::channel();
+        ctx.set_repaint_observer(move |request| {
+            let _ = repaint.send((request.viewport_id, request.delay));
+        });
+        for chosen in [Some(app.tmp.path().join("chosen")), None] {
+            let expected = match &s.phase {
+                LoopAnimPhase::ExportDialog { dialog, .. } => {
+                    chosen.clone().unwrap_or(dialog.directory())
+                }
+                _ => unreachable!(),
+            };
+            app.apply_loop_anim_export_dialog_action(
+                &mut s,
+                &ctx,
+                export_dialog::Action::ChooseFolder,
+                |_| chosen,
+            );
+            assert_eq!(
+                requests.try_recv().unwrap(),
+                (egui::ViewportId::ROOT, std::time::Duration::ZERO)
+            );
+            let LoopAnimPhase::ExportDialog { dialog, .. } = &s.phase else {
+                unreachable!()
+            };
+            assert_eq!(dialog.directory(), expected);
+        }
+        app.apply_loop_anim_export_dialog_action(
+            &mut s,
+            &ctx,
+            export_dialog::Action::Cancel,
+            |_| panic!("Cancel must not open a picker"),
+        );
+        assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            (egui::ViewportId::ROOT, std::time::Duration::ZERO)
+        );
+        let LoopAnimPhase::Editing(edit) = s.phase else {
+            unreachable!()
+        };
+        s.phase = LoopAnimPhase::ExportDone {
+            edit,
+            summary: exporting::Summary {
+                path: app.tmp.path().join("out.gif"),
+                size: [8, 8],
+                bytes: None,
+                warnings: vec![],
+                notice: String::new(),
+            },
+        };
+        app.apply_loop_anim_modal_action(&mut s, ModalAction::CloseExportDone, &ctx);
+        assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            (egui::ViewportId::ROOT, std::time::Duration::ZERO)
+        );
+        assert!(requests.try_recv().is_err());
     }
     #[test]
     fn c3_actual_child_escape_cancels_export_and_closes_done_before_canvas_binding() {
