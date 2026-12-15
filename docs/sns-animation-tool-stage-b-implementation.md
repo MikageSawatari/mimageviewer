@@ -1,5 +1,8 @@
 # §1.1094 段 B の実装と引継ぎ (2026-12-15)
 
+今回の差分は末尾の「入力判断の共通化・第1段」。着手時HEADは`930b6f90f`、作業ツリーは変更なし。
+補正レイヤー側だけを共通の判断へ接続し、ループアニメ側の第2段には着手していない。
+
 B2 は統括が HEAD `f09e81d6e` としてコミットし、関連435件成功を報告した。
 以下の既存節はB2当時の記録。今回のB3の範囲・変更・未実行の検証は末尾の「B3の実装」に記す。
 B3の着手時は同HEADで変更なし。実装担当はcargo・アプリ起動・コミット・ブランチ切替を行わない。
@@ -381,3 +384,102 @@ IPCの要求・応答・状態メッセージは変更していない。`docs/we
 cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::lifecycle_tests::/)'
 cargo nextest run -p mimageviewer --lib -E '(test(/ui_loop_anim::/) | test(/loop_anim::/) | test(/app::root_lifecycle::/) | test(/tray_integration::/)) & !test(/synchronous_mask_operations_2560x1440_report_comparable_timings/)'
 ```
+
+
+## 入力判断の共通化・第1段
+
+統括から伝えられた独立レビューのP2 3件を受けた、2段階のうちの第1段。
+元の補正レイヤーの分岐を正とし、`930b6f90f`のソースから判断を抽出した。
+ループアニメの3件を個別に先行修正する方法は採らず、まず補正レイヤーだけを共通判断へ接続する。
+`src/ui_loop_anim.rs`と配下は変更していない。第2段の本番canvas経路の回帰も今回は追加しない。
+今回差分のRustテスト・ビルドは未実行で、統括へ引き継ぐ。
+
+### 抽出した関数と元の分岐との対応
+
+関数は`src/mask_edit/input.rs`、表のテストは`src/mask_edit/input_tests.rs`。
+Appを受け取らず、既存のTool/Target列挙値・マスク・当たり判定などの値から判断を返す。
+`MaskPressInput`は1回の押下中だけの問い合わせの回答で、永続するAppの状態ではない。
+
+| 元の補正レイヤーの分岐 | 共通関数 | 保持した条件・順序 |
+| --- | --- | --- |
+| pointerのprimary press | `mask_press_action` | 修復点pick→特定色pick→RGB pick→マスクのgradient handle→効果range作成→tilt handle→効果gradient handle→効果center→対象に応じた分岐 |
+| 対象ありの押下 | 同上 | バケツは図形hit testより前。図形handleはSelect以外でも優先。本体はSelectだけがドラッグ。Selectで空振りなら選択解除。それ以外は道具開始へ |
+| 道具ごとの開始 | `mask_tool_start` | 通常／境界／隙間補完の筆、囲み、多角形、5種類の図形、Select／Bucketの空処理。図形が編集受付後の再取得で消えた場合も、元どおり現在の道具へフォールスルー |
+| 対象なしの押下 | `mask_source_press` | カラーのスポイト、領域の切替、未初期化の線形／円形の作成。道具に依存しない |
+| gradient作成待ちの判定 | `mask_gradient_creation_pending` | 線形／円形の未初期化だけtrue。既存wrapperと全呼出元を保持 |
+| パネルの対象切替 | `mask_target_switch_cleanup` | 変更時に確定→図形選択解除。点列と図形作成端点を消さない |
+| パネル／shortcutの道具切替 | `mask_tool_switch_cleanup` | 変更時に確定→点列・作成端点の破棄。図形選択を外さない。同じ道具では確定しない |
+| Space panを試す前の判定 | `mask_space_pan_allowed` | 筆・図形drag・gradient drag・図形start・点列がどれも無いときだけ。端点endだけではブロックしない |
+| 捕捉済みpointerの配送 | `mask_pointer_capture` | 筆→gradient。downでなくても、捕捉があれば後続の押下へ渡さない |
+| ドラッグ継続 | `mask_continuation` | 図形dragが先。対象あり＋down＋新規pressでないときだけ囲み／図形作成を継続。多角形は押下ごとの頂点追加のまま |
+| 画像外の効果handle | `mask_outside_effect_handle_press` | primary pressかつ特定色／RGB／修復点pick無し。効果handleだけを扱う既存の外側条件はAppに保持 |
+| gesture終了 | `mask_gesture_finish` | 図形drag確定が最優先→対象ありの囲み／図形端点をtake→筆・gradient確定。短い囲みでも点列をtakeし、未成立図形でも両端点をtakeする |
+| 多角形の右押下／塗れる頂点数 | `mask_polygon_secondary_press` / `mask_polygon_can_fill` | Polygonの右押下は対象無しでも後続へ渡さない。対象ありなら3点未満でも点列をtake。塗りは3点以上。左押下の先頭点による閉じ方とrelease時の囲みも同じ頂点数条件 |
+| 多角形の確定shortcut | `mask_polygon_confirm_allowed` | Polygonかつ3点以上のときだけ、既存のowner／対象取得と確定へ進む |
+| 境界筆のCtrl | `mask_brush_tool` | 境界筆＋Ctrlだけ通常筆の描画へ。Ctrlの取得は既存FSのOS直読みのまま |
+| FSの頂点戻し | `mask_polygon_vertex_undo_key` | 道具がPolygonかつ途中の点があるときだけ頂点戻しのキーを返す。FSが文書履歴より先にconsumeする。文書Redo／Undoのキーと順序は扱わない |
+
+押下は`resolve_local_adjust_mask_press`が共通関数から必要なprobeを受け、元と同じ順で
+既存hit testを呼ぶ。最初に当たった時点で後段を調べない。結果を得てから既存の編集処理を実行する。
+図形・gradientの作成／drag、サンプルの取得、取消・保存・Undo・cursor・repaintの処理本体は元のまま。
+元の順序や条件を変える必要がある箇所は見つかっていない。
+
+対象と道具が同じフレームで変わる場合、対象側の確定→選択解除→道具側の確定→点列／端点破棄の
+順（確定は2回呼ぶ）も維持した。新しい対象を代入してから対象切替の確定をし、道具は確定後に代入する。
+アプリ全体の文書履歴は`undo_ops::handle_meta_undo_keys`が所有し、元の直接consume
+（`MetaRedo`→`Action(UndoLastAction)`）を保持する。`mask_edit`は文書Undo／Redoを知らない。
+FSでは頂点戻しが未一致のときだけ既存の文書履歴処理へ進む。
+book append優先・tag worker待ち・Undo/Redoの適用順は変更していない。
+
+### App側に残した箇所・第2段で表に照合する境界
+
+| 箇所 | 残す理由と第2段で確認する内容 |
+| --- | --- |
+| `handle_local_adjust_canvas_input`の入口・blocked時のterminal Cancel、panel遮蔽、画像内外の座標変換、図形／gradient／effect hit testの幾何 | FSの表示transformとAppの現在レイヤーを読む。幾何の実装は移さず、押下ではprobeへの回答だけを渡す。画像外の効果radiusだけunclampedになる経路も保持 |
+| hoverのcursor分岐 | 選択図形と実際のvector shapeを再取得してcursorを決める経路。Select図形→mask gradient→編集可能／pick→効果range作成→効果handleの順をApp側に残した。第2段の分岐対応表で別途照合する |
+| Space pan／scrubの実効キー取得と`handle_overlay_space_pan_drag` | 入力の所有権、panの捕捉と移動はAppに依存する。共通化は既存gestureと競合しない条件まで |
+| OSからのCtrl、キーボードpermit、native/eguiのconsume | FS viewportのstale Ctrlを混ぜない処理とキー所有権の実装を保持。共通判断には取得済みの値を渡す |
+| 修復点／特定色／RGBのpick実行 | 効果固有のtarget・sample radius・設定更新・通知。優先順だけ共通化した |
+| `begin_local_adjust_pointer_edit`前後のowner捕捉と図形の再検証 | 安定したページownerとbefore snapshotを必要とする。選択後の図形が無ければ道具開始へ落ちる順も維持 |
+| `commit_local_adjust_pending_edits` / `fold_local_adjust_edit_state` | 純粋な振り分けではなく、キー→図形→gradient→筆の実保存と孤立beforeの掃除を順に実行する所有者。切替から呼ぶかの判断だけを共通化。関数本体は変更なし |
+| `cancel_local_adjust_canvas_edit_from_shortcut` | ownerごとのbefore復元と遅延render取消。`had_edit`のOR中にtakeがあり、単に全欄を先読み／takeすると短絡評価の副作用が変わるため移さない。関数本体は変更なし |
+| global meta Undoのキー順・book append／tag待ち、レイヤー再取得・保存・texture失効 | Appの共有履歴と非同期所有者に依存する。文書Redo→Undoのキー順も`undo_ops`側に保持し、共通判断へ出さない |
+
+### 追加テスト・検証の引継ぎ
+
+追加は`mask_edit::input::tests`の以下10件。既存テストの期待値・比較内容は変更せず、削除も無し。
+
+- `press_app_picks_precede_all_mask_and_effect_handles_in_released_order`
+- `press_requests_only_the_next_hit_test_and_stops_at_the_first_hit`
+- `hidden_effect_handles_are_not_probed_and_bucket_precedes_vector_hit_testing`
+- `vector_handles_bodies_misses_and_tool_starts_match_released_table`
+- `no_edit_target_uses_color_region_or_gradient_creation_independently_of_tool`
+- `target_and_tool_switch_cleanup_preserves_their_different_released_semantics`
+- `space_pan_capture_and_outside_handle_press_match_released_gates`
+- `continuation_and_release_preserve_vector_lasso_and_shape_priority`
+- `polygon_close_fill_and_ctrl_edge_brush_follow_released_conditions`
+- `polygon_vertex_undo_is_owned_only_with_pending_polygon_points`
+
+全12道具、全対象の切替、pickの重複、handle probeの順、図形のbody／handle／空振り、
+対象なしのカラー／領域／gradient、panを阻む保留、down／pressと点列／端点、Ctrl、
+道具・途中の点の数による頂点Undoの所有を表で検査する。期待値は上記HEADの補正レイヤーの元の分岐から導いた。
+
+静的確認では主要11分岐の編集処理本体の空白除去後のトークン一致と、確定・取消・foldの関数本体の
+一致を変更前HEADと照合した。ループアニメのソースに差分が無いことも確認した。
+直接rustfmtの整形とcheck、git diffの空白検査、UI glyph検査は成功した。cargo・アプリ起動・コミットは実行していない。
+これらはRustのコンパイル／実行結果の代わりにはしない。
+
+統括が流すnextest filter（`shape_undo_investigation_tests`は本番`handle_fs_key_input`も通る）:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/mask_edit::|undo_ops::/) | test(/ui_adjustment_panel::(local_adjust_segmentation_tests|local_adjust_canvas_edit_contract_tests|mask_bucket_1673_tests|click_timing_1679_tests|shape_undo_investigation_tests)::/) | test(/keymap::tests::.*(history|redo)|keyboard_input::tests::.*history/) | test(/overflow_same_pass_local_adjust_entry|edit_preview_hold_rejects_polygon/)'
+```
+
+変更ファイル: `src/mask_edit/{mod,input,input_tests}.rs`、`src/ui_adjustment_panel.rs`、
+`src/ui_fullscreen.rs`、本記録、設計書§23、architecture-overview、
+preset-and-adjustment、keymap-spec、README。`src/undo_ops.rs`は持ち主修正で変更前HEADと同じコードへ戻した。第2段のコード変更・検証・レビューは未実施。
+
+統括の実行で、第1段の関連646件成功が報告された（以下の持ち主修正より前）。
+統括の指示により、文書Undo／Redoのキーを返す`MaskHistoryKeys`と`document`を削除し、
+`mask_polygon_vertex_undo_key`だけを残した。FS呼出しと表テスト・本一覧を合わせ、
+頂点戻し→既存文書履歴の処理順は維持した。この追修正のRustテストは統括へ引き継ぐ。

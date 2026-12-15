@@ -47,6 +47,15 @@ use crate::mask_edit::{
     paint_local_adjust_alpha_line, selected_local_adjust_line_thickness,
     set_selected_local_adjust_line_thickness, vector_shape_to_local_adjust_shape,
 };
+use crate::mask_edit::{
+    MaskContinuation, MaskGestureFinish, MaskPointerCapture, MaskPressAction, MaskPressInput,
+    MaskPressProbe, MaskShapeHit, MaskSourcePress, MaskSwitchCleanup, MaskToolStart,
+    mask_brush_tool, mask_continuation, mask_gesture_finish, mask_gradient_creation_pending,
+    mask_outside_effect_handle_press, mask_pointer_capture, mask_polygon_can_fill,
+    mask_polygon_confirm_allowed, mask_polygon_secondary_press, mask_press_action,
+    mask_source_press, mask_space_pan_allowed, mask_target_switch_cleanup, mask_tool_start,
+    mask_tool_switch_cleanup,
+};
 #[cfg(test)]
 use crate::mask_edit::{
     compact_local_adjust_manual_override, local_adjust_manual_override_is_compactable,
@@ -8006,10 +8015,105 @@ fn local_adjust_gradient_handle_hit(
 }
 
 fn local_adjust_gradient_create_pending(layer: &local_adjust_core::LocalAdjustmentLayer) -> bool {
-    match &layer.mask {
-        local_adjust_core::LocalMask::LinearGradient(mask) => !mask.initialized,
-        local_adjust_core::LocalMask::RadialGradient(mask) => !mask.initialized,
-        _ => false,
+    mask_gradient_creation_pending(&layer.mask)
+}
+
+struct LocalAdjustMaskPress {
+    action: MaskPressAction,
+    gradient_kind: Option<crate::app::LocalAdjustCanvasDragKind>,
+    shape_hit: Option<(usize, crate::vector_edit::HoverTarget)>,
+}
+
+/// Read geometry only when the common policy requests it. No edit admission,
+/// sampling, snapshots or state mutation happen until the winning action runs.
+fn resolve_local_adjust_mask_press(
+    app: &App,
+    fs_idx: usize,
+    layer_idx: usize,
+    target: Option<LocalAdjustMaskEditTarget>,
+    pos: egui::Pos2,
+    norm: [f32; 2],
+    transform: &DisplayedImageTransform,
+    image_dims: (usize, usize),
+) -> LocalAdjustMaskPress {
+    let mut input = MaskPressInput::new(app.local_adjust_mask_tool, target.is_some());
+    input.repair_pick = app.local_adjust_repair_point_pick_active.is_some();
+    input.selective_color_pick = app.local_adjust_selective_color_pick_active;
+    input.rgb_pick = app.local_adjust_rgb_pick_active.is_some();
+    input.effect_handles = app.local_adjust_effect_position_handles_visible;
+    let mut gradient_kind = None;
+    let mut shape_hit = None;
+    loop {
+        let action = mask_press_action(&input);
+        let MaskPressAction::Probe(probe) = action else {
+            return LocalAdjustMaskPress {
+                action,
+                gradient_kind,
+                shape_hit,
+            };
+        };
+        // Each probe corresponds to one branch of the original pointer handler.
+        let layer = app
+            .local_adjust_page_layers
+            .get(&fs_idx)
+            .and_then(|layers| layers.get(layer_idx));
+        match probe {
+            MaskPressProbe::MaskGradient => {
+                gradient_kind =
+                    layer.and_then(|layer| local_adjust_gradient_handle_hit(layer, pos, transform));
+                input.mask_gradient = Some(gradient_kind.is_some());
+            }
+            MaskPressProbe::EffectRangeCreation => {
+                input.effect_range_creation = Some(layer.is_some_and(|layer| {
+                    local_adjust_tilt_shift_range_create_pending(&layer.effect)
+                }));
+            }
+            MaskPressProbe::TiltShiftHandle => {
+                gradient_kind = layer.and_then(|layer| {
+                    local_adjust_tilt_shift_handle_hit_transform(&layer.effect, pos, transform)
+                });
+                input.tilt_shift_handle = Some(gradient_kind.is_some());
+            }
+            MaskPressProbe::EffectGradientHandle => {
+                gradient_kind = layer.and_then(|layer| {
+                    local_adjust_effect_gradient_handle_hit_transform(&layer.effect, pos, transform)
+                });
+                input.effect_gradient_handle = Some(gradient_kind.is_some());
+            }
+            MaskPressProbe::EffectCenter => {
+                input.effect_center = Some(
+                    layer
+                        .and_then(|layer| local_adjust_effect_center(&layer.effect))
+                        .and_then(|(center, _)| local_adjust_norm_to_screen(center, transform))
+                        .is_some_and(|center| center.distance(pos) <= 14.0),
+                );
+            }
+            MaskPressProbe::Shape => {
+                let point = local_adjust_norm_to_pixel(norm, image_dims.0, image_dims.1);
+                shape_hit =
+                    local_adjust_image_layout(transform, image_dims).and_then(|(scale, _)| {
+                        app.hit_test_local_adjust_mask_shapes(
+                            fs_idx,
+                            layer_idx,
+                            target.expect("shape probe requires a target"),
+                            [point.0, point.1],
+                            scale,
+                        )
+                    });
+                input.shape = Some(match shape_hit {
+                    None => MaskShapeHit::Miss,
+                    Some((_, crate::vector_edit::HoverTarget::Body)) => MaskShapeHit::Body,
+                    Some(_) => MaskShapeHit::Handle,
+                });
+            }
+            MaskPressProbe::Source => {
+                input.source = Some(
+                    layer
+                        .map(|layer| mask_source_press(&layer.mask))
+                        .unwrap_or(MaskSourcePress::None),
+                );
+            }
+        }
     }
 }
 
@@ -10815,15 +10919,25 @@ impl App {
         self.local_adjust_show_mask = true;
     }
 
-    pub(crate) fn set_local_adjust_mask_tool_from_shortcut(&mut self, tool: LocalAdjustMaskTool) {
-        if self.local_adjust_mask_tool != tool {
-            // ツールを替える前に、進行中の編集を確定する。捨てると、メモリの文書には
-            // 入っていて正本には書かれていない編集が消える (2026-08-31 Codex P1)。
+    fn apply_local_adjust_mask_switch_cleanup(&mut self, cleanup: MaskSwitchCleanup) {
+        if cleanup.commit {
             self.commit_local_adjust_pending_edits();
+        }
+        if cleanup.clear_selection {
+            self.local_adjust_selected_shape = None;
+        }
+        if cleanup.clear_points_and_shape_endpoints {
             self.local_adjust_mask_lasso_points.clear();
             self.local_adjust_mask_shape_drag_start = None;
             self.local_adjust_mask_shape_drag_end = None;
         }
+    }
+
+    pub(crate) fn set_local_adjust_mask_tool_from_shortcut(&mut self, tool: LocalAdjustMaskTool) {
+        self.apply_local_adjust_mask_switch_cleanup(mask_tool_switch_cleanup(
+            self.local_adjust_mask_tool,
+            tool,
+        ));
         self.local_adjust_mask_tool = tool;
         self.show_feedback_toast(format!("マスクツール: {}", local_mask_tool_label(tool)));
     }
@@ -11460,11 +11574,7 @@ impl App {
         // 境界筆 + Ctrl = 境界を無視して通常筆で塗る (tooltip「Ctrl中は境界を表示しながら
         // 通常筆」/ tools/local_adjust_lab の `modifiers.ctrl` 分岐に対応)。tool 自体は
         // EdgeBrush のままにして境界オーバーレイは出し続け、塗りだけ通常筆へ差し替える。
-        let tool = if tool == LocalAdjustMaskTool::EdgeBrush && ctrl {
-            LocalAdjustMaskTool::Brush
-        } else {
-            tool
-        };
+        let tool = mask_brush_tool(tool, ctrl);
         match tool {
             LocalAdjustMaskTool::Brush => self.paint_local_adjust_mask_brush(
                 fs_idx, layer_idx, target, from_norm, to_norm, paint, persist,
@@ -11531,9 +11641,10 @@ impl App {
     }
 
     pub(crate) fn commit_local_adjust_polygon_from_shortcut(&mut self, fs_idx: usize) -> bool {
-        if self.local_adjust_mask_tool != LocalAdjustMaskTool::Polygon
-            || self.local_adjust_mask_lasso_points.len() < 3
-        {
+        if !mask_polygon_confirm_allowed(
+            self.local_adjust_mask_tool,
+            self.local_adjust_mask_lasso_points.len(),
+        ) {
             return false;
         }
         let Some(layer_idx) = self.selected_local_adjust_layer_idx(fs_idx) else {
@@ -12335,7 +12446,12 @@ impl App {
         layer_idx: usize,
     ) {
         let image_dims = local_adjust_image_dims(self, fs_idx);
-        if self.local_adjust_shape_drag.is_some() {
+        if mask_gesture_finish(
+            self.local_adjust_mask_tool,
+            self.local_adjust_shape_drag.is_some(),
+            false,
+        ) == MaskGestureFinish::ShapeDrag
+        {
             self.persist_local_adjust_shape_drag();
             ctx.request_repaint();
             return;
@@ -12348,20 +12464,16 @@ impl App {
                 effective_local_mask_edit_target(layer, self.local_adjust_mask_edit_target)
             });
         if let Some(target) = active_mask_edit_target {
-            match self.local_adjust_mask_tool {
-                LocalAdjustMaskTool::Lasso => {
+            match mask_gesture_finish(self.local_adjust_mask_tool, false, true) {
+                MaskGestureFinish::TakeLasso => {
                     let points = std::mem::take(&mut self.local_adjust_mask_lasso_points);
-                    if points.len() >= 3 {
+                    if mask_polygon_can_fill(points.len()) {
                         self.fill_local_adjust_mask_polygon(fs_idx, layer_idx, target, points);
                         ctx.request_repaint();
                         return;
                     }
                 }
-                LocalAdjustMaskTool::Line
-                | LocalAdjustMaskTool::VertLine
-                | LocalAdjustMaskTool::HorizLine
-                | LocalAdjustMaskTool::Rect
-                | LocalAdjustMaskTool::Ellipse => {
+                MaskGestureFinish::TakeShapeEndpoints => {
                     if let (Some(start), Some(end)) = (
                         self.local_adjust_mask_shape_drag_start.take(),
                         self.local_adjust_mask_shape_drag_end.take(),
@@ -12404,17 +12516,19 @@ impl App {
             self.local_adjust_panel_rect(full_rect).contains(pos)
                 || self.local_adjust_tool_panel_rect(full_rect).contains(pos)
         });
-        let drawing_in_progress = self.local_adjust_mask_brush_stroke.is_some()
-            || self.local_adjust_shape_drag.is_some()
-            || self.local_adjust_canvas_drag.is_some()
-            || self.local_adjust_mask_shape_drag_start.is_some()
-            || !self.local_adjust_mask_lasso_points.is_empty();
+        let space_pan_allowed = mask_space_pan_allowed(
+            self.local_adjust_mask_brush_stroke.is_some(),
+            self.local_adjust_shape_drag.is_some(),
+            self.local_adjust_canvas_drag.is_some(),
+            self.local_adjust_mask_shape_drag_start.is_some(),
+            !self.local_adjust_mask_lasso_points.is_empty(),
+        );
         let level_permit = crate::keyboard_input::focused_key_state_permit(ctx);
         let space_pan_held = level_permit.is_some_and(|permit| {
             self.keymap
                 .key_held_action(ctx, permit, KeyAction::LaSpacePan)
         });
-        if !drawing_in_progress
+        if space_pan_allowed
             && self.handle_overlay_space_pan_drag(
                 ctx,
                 space_pan_held,
@@ -12440,7 +12554,13 @@ impl App {
         // (ソースプレビューの Ctrl 検出と同じ方式)。
         let ctrl_held = level_permit.is_some_and(crate::ui_fullscreen::ctrl_held_via_os);
 
-        if let Some(mut stroke) = self.local_adjust_mask_brush_stroke.clone() {
+        let capture = mask_pointer_capture(
+            self.local_adjust_mask_brush_stroke.is_some(),
+            self.local_adjust_canvas_drag.is_some(),
+        );
+        if let Some(mut stroke) = self.local_adjust_mask_brush_stroke.clone()
+            && capture == MaskPointerCapture::Brush
+        {
             if primary_down {
                 if let Some(pos) = pointer_pos
                     && let Some(norm) = local_adjust_screen_to_norm(pos, transform, false)
@@ -12467,7 +12587,9 @@ impl App {
             return;
         }
 
-        if let Some(drag) = self.local_adjust_canvas_drag.clone() {
+        if let Some(drag) = self.local_adjust_canvas_drag.clone()
+            && capture == MaskPointerCapture::Gradient
+        {
             if primary_down {
                 if let Some(pos) = pointer_pos
                     && let Some(norm) = if drag.kind
@@ -12523,8 +12645,17 @@ impl App {
                 .and_then(|layer| {
                     effective_local_mask_edit_target(layer, self.local_adjust_mask_edit_target)
                 });
+            let continuation = mask_continuation(
+                self.local_adjust_mask_tool,
+                active_mask_edit_target.is_some(),
+                self.local_adjust_shape_drag.is_some(),
+                primary_down,
+                primary_pressed,
+                !self.local_adjust_mask_lasso_points.is_empty(),
+                self.local_adjust_mask_shape_drag_start.is_some(),
+            );
             if let Some(drag) = self.local_adjust_shape_drag.clone()
-                && primary_down
+                && continuation == MaskContinuation::ShapeDrag
             {
                 let point = local_adjust_norm_to_pixel(norm, image_dims.0, image_dims.1);
                 self.apply_local_adjust_shape_drag_from_canvas(
@@ -12538,27 +12669,15 @@ impl App {
             }
 
             if active_mask_edit_target.is_some() {
-                match self.local_adjust_mask_tool {
-                    LocalAdjustMaskTool::Lasso
-                        if primary_down
-                            && !primary_pressed
-                            && !self.local_adjust_mask_lasso_points.is_empty() =>
-                    {
+                match continuation {
+                    MaskContinuation::Lasso => {
                         let p = local_adjust_norm_to_pixel(norm, image_dims.0, image_dims.1);
                         self.local_adjust_mask_lasso_points.push([p.0, p.1]);
                         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                         ctx.request_repaint();
                         return;
                     }
-                    LocalAdjustMaskTool::Line
-                    | LocalAdjustMaskTool::VertLine
-                    | LocalAdjustMaskTool::HorizLine
-                    | LocalAdjustMaskTool::Rect
-                    | LocalAdjustMaskTool::Ellipse
-                        if primary_down
-                            && !primary_pressed
-                            && self.local_adjust_mask_shape_drag_start.is_some() =>
-                    {
+                    MaskContinuation::ShapeCreation => {
                         self.local_adjust_mask_shape_drag_end = Some(norm);
                         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                         ctx.request_repaint();
@@ -12591,11 +12710,12 @@ impl App {
                         )
                     })
             {
-                if primary_pressed
-                    && !self.local_adjust_selective_color_pick_active
-                    && self.local_adjust_rgb_pick_active.is_none()
-                    && self.local_adjust_repair_point_pick_active.is_none()
-                {
+                if mask_outside_effect_handle_press(
+                    primary_pressed,
+                    self.local_adjust_selective_color_pick_active,
+                    self.local_adjust_rgb_pick_active.is_some(),
+                    self.local_adjust_repair_point_pick_active.is_some(),
+                ) {
                     let drag_norm = if kind
                         == crate::app::LocalAdjustCanvasDragKind::EffectRadialGradientRadius
                     {
@@ -12636,10 +12756,10 @@ impl App {
                 effective_local_mask_edit_target(layer, self.local_adjust_mask_edit_target)
             });
 
-        if secondary_pressed && self.local_adjust_mask_tool == LocalAdjustMaskTool::Polygon {
+        if mask_polygon_secondary_press(self.local_adjust_mask_tool, secondary_pressed) {
             if let Some(target) = active_mask_edit_target {
                 let points = std::mem::take(&mut self.local_adjust_mask_lasso_points);
-                if points.len() >= 3 {
+                if mask_polygon_can_fill(points.len()) {
                     self.fill_local_adjust_mask_polygon(fs_idx, layer_idx, target, points);
                     ctx.request_repaint();
                 }
@@ -12648,7 +12768,20 @@ impl App {
         }
 
         if primary_pressed {
-            if let Some(target) = self.local_adjust_repair_point_pick_active {
+            let press = resolve_local_adjust_mask_press(
+                self,
+                fs_idx,
+                layer_idx,
+                active_mask_edit_target,
+                pos,
+                norm,
+                transform,
+                image_dims,
+            );
+            if press.action == MaskPressAction::RepairPick {
+                let target = self
+                    .local_adjust_repair_point_pick_active
+                    .expect("repair pick action");
                 if self.mutate_local_adjust_layer_from_canvas(fs_idx, layer_idx, true, |layer| {
                     let local_adjust_core::LocalEffect::Repair(params) = &mut layer.effect else {
                         return LocalAdjustCanvasEdit::Untouched;
@@ -12668,7 +12801,7 @@ impl App {
                 self.local_adjust_repair_point_pick_active = None;
                 return;
             }
-            if self.local_adjust_selective_color_pick_active {
+            if press.action == MaskPressAction::SelectiveColorPick {
                 if let Some(rgb) = sample_local_adjust_rgb(self, fs_idx, norm) {
                     let hue = crate::local_adjust_effect_ui::hue_degrees_from_rgb(rgb);
                     if self.mutate_local_adjust_layer_from_canvas(
@@ -12693,7 +12826,8 @@ impl App {
                 return;
             }
 
-            if let Some(target) = self.local_adjust_rgb_pick_active {
+            if press.action == MaskPressAction::RgbPick {
+                let target = self.local_adjust_rgb_pick_active.expect("RGB pick action");
                 let sample_radius =
                     if target == crate::local_adjust_effect_ui::RgbPickTarget::RepairColor {
                         self.local_adjust_page_layers
@@ -12739,12 +12873,8 @@ impl App {
                 return;
             }
 
-            if let Some(kind) = self
-                .local_adjust_page_layers
-                .get(&fs_idx)
-                .and_then(|layers| layers.get(layer_idx))
-                .and_then(|layer| local_adjust_gradient_handle_hit(layer, pos, transform))
-            {
+            if press.action == MaskPressAction::MaskGradient {
+                let kind = press.gradient_kind.expect("mask gradient hit");
                 let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
                     return;
                 };
@@ -12764,14 +12894,7 @@ impl App {
             }
 
             if self.local_adjust_effect_position_handles_visible {
-                let tilt_shift_range_pending = self
-                    .local_adjust_page_layers
-                    .get(&fs_idx)
-                    .and_then(|layers| layers.get(layer_idx))
-                    .is_some_and(|layer| {
-                        local_adjust_tilt_shift_range_create_pending(&layer.effect)
-                    });
-                if tilt_shift_range_pending {
+                if press.action == MaskPressAction::EffectRangeCreation {
                     let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
                         return;
                     };
@@ -12789,14 +12912,8 @@ impl App {
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                     return;
                 }
-                let tilt_shift_handle = self
-                    .local_adjust_page_layers
-                    .get(&fs_idx)
-                    .and_then(|layers| layers.get(layer_idx))
-                    .and_then(|layer| {
-                        local_adjust_tilt_shift_handle_hit_transform(&layer.effect, pos, transform)
-                    });
-                if let Some(kind) = tilt_shift_handle {
+                if press.action == MaskPressAction::TiltShiftHandle {
+                    let kind = press.gradient_kind.expect("effect gradient hit");
                     let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
                         return;
                     };
@@ -12814,18 +12931,8 @@ impl App {
                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     return;
                 }
-                let effect_gradient_handle = self
-                    .local_adjust_page_layers
-                    .get(&fs_idx)
-                    .and_then(|layers| layers.get(layer_idx))
-                    .and_then(|layer| {
-                        local_adjust_effect_gradient_handle_hit_transform(
-                            &layer.effect,
-                            pos,
-                            transform,
-                        )
-                    });
-                if let Some(kind) = effect_gradient_handle {
+                if press.action == MaskPressAction::EffectGradientHandle {
+                    let kind = press.gradient_kind.expect("effect gradient hit");
                     let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
                         return;
                     };
@@ -12843,14 +12950,7 @@ impl App {
                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     return;
                 }
-                let center_hit = self
-                    .local_adjust_page_layers
-                    .get(&fs_idx)
-                    .and_then(|layers| layers.get(layer_idx))
-                    .and_then(|layer| local_adjust_effect_center(&layer.effect))
-                    .and_then(|(center, _)| local_adjust_norm_to_screen(center, transform))
-                    .is_some_and(|center| center.distance(pos) <= 14.0);
-                if center_hit {
+                if press.action == MaskPressAction::EffectCenter {
                     let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
                         return;
                     };
@@ -12871,28 +12971,15 @@ impl App {
             }
 
             if let Some(target) = active_mask_edit_target {
-                if self.local_adjust_mask_tool == LocalAdjustMaskTool::Bucket {
+                if press.action == MaskPressAction::Bucket {
                     self.apply_local_adjust_bucket(ctx, fs_idx, layer_idx, target, norm);
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                     ctx.request_repaint();
                     return;
                 }
                 let point = local_adjust_norm_to_pixel(norm, image_dims.0, image_dims.1);
-                let shape_hit =
-                    local_adjust_image_layout(transform, image_dims).and_then(|(scale, _)| {
-                        self.hit_test_local_adjust_mask_shapes(
-                            fs_idx,
-                            layer_idx,
-                            target,
-                            [point.0, point.1],
-                            scale,
-                        )
-                    });
-                if let Some((shape_idx, handle)) = shape_hit {
-                    let should_begin_shape_drag = self.local_adjust_mask_tool
-                        == LocalAdjustMaskTool::Select
-                        || !matches!(handle, crate::vector_edit::HoverTarget::Body);
-                    if should_begin_shape_drag {
+                if let Some((shape_idx, handle)) = press.shape_hit {
+                    if press.action == MaskPressAction::DragShape {
                         let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
                             return;
                         };
@@ -12929,18 +13016,15 @@ impl App {
                             return;
                         }
                     }
-                } else if self.local_adjust_mask_tool == LocalAdjustMaskTool::Select {
+                } else if press.action == MaskPressAction::DeselectShape {
                     self.local_adjust_selected_shape = None;
                     self.local_adjust_shape_drag = None;
                     ctx.request_repaint();
                     return;
                 }
-                match self.local_adjust_mask_tool {
-                    LocalAdjustMaskTool::Select => {}
-                    LocalAdjustMaskTool::Bucket => {}
-                    LocalAdjustMaskTool::Brush
-                    | LocalAdjustMaskTool::EdgeBrush
-                    | LocalAdjustMaskTool::GapFillBrush => {
+                match mask_tool_start(self.local_adjust_mask_tool) {
+                    MaskToolStart::None => {}
+                    MaskToolStart::Brush => {
                         let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
                             return;
                         };
@@ -12978,12 +13062,12 @@ impl App {
                             stroke.applied |= applied;
                         }
                     }
-                    LocalAdjustMaskTool::Lasso => {
+                    MaskToolStart::Lasso => {
                         self.local_adjust_mask_lasso_points.clear();
                         let p = local_adjust_norm_to_pixel(norm, image_dims.0, image_dims.1);
                         self.local_adjust_mask_lasso_points.push([p.0, p.1]);
                     }
-                    LocalAdjustMaskTool::Polygon => {
+                    MaskToolStart::Polygon => {
                         let scale = local_adjust_image_layout(transform, image_dims)
                             .map(|(scale, _)| scale)
                             .unwrap_or(1.0);
@@ -13004,12 +13088,13 @@ impl App {
                             .iter()
                             .map(|p| (p[0], p[1]))
                             .collect();
-                        let close = self.local_adjust_mask_lasso_points.len() >= 3
-                            && crate::manual_mask_tools::should_close_polygon(
-                                &polygon_points,
-                                (point[0], point[1]),
-                                scale,
-                            );
+                        let close =
+                            mask_polygon_can_fill(self.local_adjust_mask_lasso_points.len())
+                                && crate::manual_mask_tools::should_close_polygon(
+                                    &polygon_points,
+                                    (point[0], point[1]),
+                                    scale,
+                                );
                         if close {
                             let points = std::mem::take(&mut self.local_adjust_mask_lasso_points);
                             self.fill_local_adjust_mask_polygon(fs_idx, layer_idx, target, points);
@@ -13017,11 +13102,7 @@ impl App {
                             self.local_adjust_mask_lasso_points.push(point);
                         }
                     }
-                    LocalAdjustMaskTool::Line
-                    | LocalAdjustMaskTool::VertLine
-                    | LocalAdjustMaskTool::HorizLine
-                    | LocalAdjustMaskTool::Rect
-                    | LocalAdjustMaskTool::Ellipse => {
+                    MaskToolStart::Shape => {
                         self.local_adjust_mask_shape_drag_start = Some(norm);
                         self.local_adjust_mask_shape_drag_end = Some(norm);
                     }
@@ -13031,13 +13112,8 @@ impl App {
                 return;
             }
 
-            let mask_kind = self
-                .local_adjust_page_layers
-                .get(&fs_idx)
-                .and_then(|layers| layers.get(layer_idx))
-                .map(|layer| MaskKind::from_mask(&layer.mask));
-            match mask_kind {
-                Some(MaskKind::ColorRange) => {
+            match press.action {
+                MaskPressAction::Source(MaskSourcePress::ColorPick) => {
                     if let Some(rgb) = sample_local_adjust_rgb(self, fs_idx, norm) {
                         if self.mutate_local_adjust_layer_from_canvas(
                             fs_idx,
@@ -13062,7 +13138,7 @@ impl App {
                         }
                     }
                 }
-                Some(MaskKind::Segmentation) => {
+                MaskPressAction::Source(MaskSourcePress::Region) => {
                     self.toggle_local_adjust_region_at(
                         fs_idx,
                         layer_idx,
@@ -13071,53 +13147,39 @@ impl App {
                     );
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
-                Some(MaskKind::LinearGradient) => {
-                    let create_pending = self
-                        .local_adjust_page_layers
-                        .get(&fs_idx)
-                        .and_then(|layers| layers.get(layer_idx))
-                        .is_some_and(local_adjust_gradient_create_pending);
-                    if create_pending {
-                        let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
-                            return;
-                        };
-                        self.local_adjust_canvas_drag_before_layers =
-                            self.local_adjust_page_layers.get(&fs_idx).cloned();
-                        let drag = crate::app::LocalAdjustCanvasDrag {
-                            owner,
-                            fs_idx,
-                            layer_idx,
-                            kind: crate::app::LocalAdjustCanvasDragKind::LinearGradient,
-                            start: norm,
-                        };
-                        self.local_adjust_canvas_drag = Some(drag.clone());
-                        self.apply_local_adjust_gradient_drag(&drag, norm, false);
-                        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-                    }
+                MaskPressAction::Source(MaskSourcePress::LinearCreation) => {
+                    let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
+                        return;
+                    };
+                    self.local_adjust_canvas_drag_before_layers =
+                        self.local_adjust_page_layers.get(&fs_idx).cloned();
+                    let drag = crate::app::LocalAdjustCanvasDrag {
+                        owner,
+                        fs_idx,
+                        layer_idx,
+                        kind: crate::app::LocalAdjustCanvasDragKind::LinearGradient,
+                        start: norm,
+                    };
+                    self.local_adjust_canvas_drag = Some(drag.clone());
+                    self.apply_local_adjust_gradient_drag(&drag, norm, false);
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
-                Some(MaskKind::RadialGradient) => {
-                    let create_pending = self
-                        .local_adjust_page_layers
-                        .get(&fs_idx)
-                        .and_then(|layers| layers.get(layer_idx))
-                        .is_some_and(local_adjust_gradient_create_pending);
-                    if create_pending {
-                        let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
-                            return;
-                        };
-                        self.local_adjust_canvas_drag_before_layers =
-                            self.local_adjust_page_layers.get(&fs_idx).cloned();
-                        let drag = crate::app::LocalAdjustCanvasDrag {
-                            owner,
-                            fs_idx,
-                            layer_idx,
-                            kind: crate::app::LocalAdjustCanvasDragKind::RadialGradient,
-                            start: norm,
-                        };
-                        self.local_adjust_canvas_drag = Some(drag.clone());
-                        self.apply_local_adjust_gradient_drag(&drag, norm, false);
-                        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-                    }
+                MaskPressAction::Source(MaskSourcePress::RadialCreation) => {
+                    let Some(owner) = self.begin_local_adjust_pointer_edit(fs_idx) else {
+                        return;
+                    };
+                    self.local_adjust_canvas_drag_before_layers =
+                        self.local_adjust_page_layers.get(&fs_idx).cloned();
+                    let drag = crate::app::LocalAdjustCanvasDrag {
+                        owner,
+                        fs_idx,
+                        layer_idx,
+                        kind: crate::app::LocalAdjustCanvasDragKind::RadialGradient,
+                        start: norm,
+                    };
+                    self.local_adjust_canvas_drag = Some(drag.clone());
+                    self.apply_local_adjust_gradient_drag(&drag, norm, false);
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
                 _ => {}
             }
@@ -15335,16 +15397,14 @@ impl App {
         // マスクの編集対象やツールを替える前に、進行中の編集を確定する。捨てると
         // メモリにしか無い編集が消える。キーボード版
         // (`set_local_adjust_mask_tool_from_shortcut`) と同じ扱いにする。
-        if previous_mask_edit_target != mask_edit_target {
-            self.commit_local_adjust_pending_edits();
-            self.local_adjust_selected_shape = None;
-        }
-        if previous_mask_tool != mask_tool {
-            self.commit_local_adjust_pending_edits();
-            self.local_adjust_mask_lasso_points.clear();
-            self.local_adjust_mask_shape_drag_start = None;
-            self.local_adjust_mask_shape_drag_end = None;
-        }
+        self.apply_local_adjust_mask_switch_cleanup(mask_target_switch_cleanup(
+            previous_mask_edit_target,
+            mask_edit_target,
+        ));
+        self.apply_local_adjust_mask_switch_cleanup(mask_tool_switch_cleanup(
+            previous_mask_tool,
+            mask_tool,
+        ));
         self.local_adjust_mask_tool = mask_tool;
         self.local_adjust_mask_line_width = mask_line_width.max(1.0);
         self.local_adjust_mask_gap_fill_distance = mask_gap_fill_distance.clamp(1.0, 64.0);

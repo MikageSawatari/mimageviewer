@@ -971,9 +971,17 @@ CREATE TABLE loop_anim_drafts (
 
 ## 23. 段 B の実装差分 (2026-12-15、B2 続き・実行検証待ち)
 
+段Bの独立レビューから統括が伝えたP2の3件（対象変更時の図形選択、頂点Undo、押下の優先順）に対し、
+共通化を2段に分ける。今回の第1段は補正レイヤー側だけの挙動不変のリファクタ。
+`mask_edit::input`へAppに依存しない判断と元の分岐から導いた表のテストを追加した。
+当たり判定は必要になった順にAppへ要求し、後段の判定を先に評価しない。
+ループアニメ側への接続とP2の修正は第2段であり、今回は変更していない。
+抽出関数・分岐の対応・App側へ残した境界・検証の引継ぎは
+[段B記録の共通化第1段](sns-animation-tool-stage-b-implementation.md#入力判断の共通化第1段)を参照。
+
 B1の共通関数を呼ぶ画面・道具・stroke work・独立R8 preview・履歴・キーの差分を追加した。
 入力対応表、設計からの調整、追加テストと計測方法は[段 B の実装記録](sns-animation-tool-stage-b-implementation.md)。
-補正レイヤーのcanvas handlerとdetachedの述語／viewport経路は変更していない。
+B2当時の差分では補正レイヤーのcanvas handlerとdetachedの述語／viewport経路は変更していない。
 B2のphaseはLoading / Editing。B3以降のダミー型やDB／自動保存は追加していない。
 
 統括から渡された判断を反映した:

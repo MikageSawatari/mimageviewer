@@ -3,7 +3,10 @@
 ## ループアニメーションのマスク編集 (§1.1094 B2、続きの差分・検証待ち)
 
 `ui_loop_anim::mask` がセッション固有の道具・pointer の捕捉・stroke work を持ち、
-`mask_edit` の対象選択・準備・描画関数と `vector_edit` を呼ぶ。補正レイヤーの入力処理は変更しない。
+`mask_edit` の対象選択・準備・描画関数と `vector_edit` を呼ぶ。
+段Bレビュー後の入力判断共通化の第1段では、補正レイヤー側だけを`mask_edit::input`の純関数へ接続した。
+押下は必要な当たり判定を順に要求し、App側が幾何の結果だけを返す。編集・保存・Undoの所有者と挙動は保持する。
+ループアニメ側の入力を同じ判断へ接続する第2段は未着手。関数と残した境界は[段B記録](sns-animation-tool-stage-b-implementation.md#入力判断の共通化第1段)を参照。
 `loop_anim::history` はセッション内の50手／512 MiBのUndo。文書とマスクplaneはArcで共有する。
 ドラッグ中のR8マスクはresident/appliedと別の資源。筆の円／線分の矩形だけをUIで書き、
 確定後の拡張・ぼかし・場は既存の派生workerに任せる。
@@ -1245,7 +1248,7 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 
 | モジュール | 役割 |
 | --- | --- |
-| `mask_edit/` | 補正レイヤーとループアニメーションのマスク道具で共有する、App に依存しない f32 alpha 編集・編集対象選択・図形変換の自由関数 (段 B1 で移設、ループ画面への接続は後続段) |
+| `mask_edit/` | Appに依存しないf32 alpha編集・編集対象選択・図形変換。`input.rs`は押下の優先順・対象／道具の切替・継続／終了・頂点戻しの所有の純粋な判断。文書Redo／Undoのキー順は`undo_ops`が所有。入力判断は共通化の第1段として補正レイヤー側だけを接続 |
 | `ui_adjustment_panel.rs` | 画像フルスクリーン左パネル。`画像補正 / 表示トリム / ブックマーク` の 3 タブを持つ。画像補正はプリセット切替・AI 設定・保存スロットを扱い、ヘッダーの 消しゴム / 補正レイヤー / 隠蔽加工 / 切り取り アイコンからそれぞれ `×` 付き独立左パネルを開く。ブックマークは現在の本のサムネイル一覧、ページ移動、DB 行削除を扱う。エクスポートアイコンは `Ctrl+E` と同じダイアログへ合流する。補正レイヤーは `local_adjust_lab` と同じ左パネル + 右ツールパネル構成で、効果 UI、マスク編集、U²-Netp 被写体生成、クラシック領域分割生成を UI thread 外の worker 経由で扱う |
 | `ui_crop.rs` | 切り取り (crop) モードの独立左パネル。比率選択 / 有効化・解除 / 自動クロップ / X・Y・W・H 数値入力、crop 外暗転 overlay、ハンドルドラッグ、見開きから Single への pivot を扱う。実際の切り出しは capture / export の最終段 (`export_crop.rs`) |
 | `ui_view_trim.rs` / `view_trim.rs` / `view_trim_db.rs` | 表示トリム (読みながら使う表示専用の余白カット)。フルスクリーン左ホバーパネルの `画像補正 / 表示トリム / ブックマーク` タブから、`トリムなし / 自動余白カット（本全体） / 手動設定` をラジオで選ぶ。`手動設定` のときだけスライダーの直上に `適用範囲：[本全体][このページ]` を出し、enabled なページ個別行の有無から選択を導出する。手動設定では単ページ / 見開き連動 / 見開き左右別の 0〜20% トリムを調整する。`draw_fs_image` / `draw_fs_spread` の fit 基準 bbox と描画 UV を変え、bbox 外は背景に落とす。見開き中央側のトリムは左右の見える端を gap に合わせて再配置し、操作判定は見える rect を使う。モード / 本全体設定は本キー、ページ個別設定は `page_path_key` で `view_trim.db` に保存する。表示解決は `idx` ごとにページ個別設定を優先し、無ければ本全体へ戻す。トリムなし / 自動余白カットはページ個別設定を参照しない。mIV Remote の Page worker は DB を read-only で開き、container address・物理表示 slot・見開き相手から同じキーと `None` / `Book` / `Page` / `Auto` の bbox を解決して、端末用 JPEG の resize 前だけ crop する。Remote の変更要求は既存要求ownerがreceiptを待ち、composition serviceのFIFO workerから既存 `ViewTrimDb` へ正規の `ViewTrimBookState` のまま保存し、core の clamp と共通 generation 無効化を通す。Remote からページ個別設定は作らない。Auto の見開き相手は待たず raw decode し、上下を本体と同じ規則で調停する。保存 / エクスポート / crop DB には影響しない |

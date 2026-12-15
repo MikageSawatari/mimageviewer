@@ -172,7 +172,7 @@
 | ドキュメント | 内容 |
 | --- | --- |
 | [spec.md](spec.md) | アプリ全体の仕様書 (設定項目・機能一覧) |
-| [sns-animation-tool-plan.md](sns-animation-tool-plan.md) / [段 A](sns-animation-tool-stage-a-implementation.md) / [段 B](sns-animation-tool-stage-b-implementation.md) | §1.1094 静止画のループアニメーション。構成・派生worker・共通WGSL・確認用画面の実装差分あり。B2の画面・道具・stroke・履歴、面処理の同期化、層ごとの保留previewの差分あり。B2は統括の関連435件成功・f09e81d6eで完了。B3の推論lease・終了／トレイ・Remote tailは実行検証待ち |
+| [sns-animation-tool-plan.md](sns-animation-tool-plan.md) / [段 A](sns-animation-tool-stage-a-implementation.md) / [段 B](sns-animation-tool-stage-b-implementation.md) | §1.1094 静止画のループアニメーション。構成・派生worker・共通WGSL・確認用画面の実装差分あり。B2の画面・道具・stroke・履歴、面処理の同期化、層ごとの保留previewの差分あり。B2は統括の関連435件成功・f09e81d6eで完了。B3の推論lease・終了／トレイ・Remote tailの差分あり。レビュー後の共通化第1段は補正レイヤー側だけを純粋な入力判断へ接続（検証待ち）、ループ側の第2段は未着手 |
 | [music-video-export-plan.md](music-video-export-plan.md) | **実装中**。音楽ビデオの共有シーンモデル、CPU ラスタライザ、MP4 書き出し、共有編集 UI、プロジェクト JSON と音付きプレビューの正本 |
 | [music-video-handoff-20260907.md](music-video-handoff-20260907.md) | **2026-09-07 引き継ぎ監査**。コードと過去報告の照合、保存・Undo の未解決事項、検証範囲、P4 前の設計課題、Astra / Sol への担当移行 |
 | [brief-musicvideo-edit-integrity.md](brief-musicvideo-edit-integrity.md) | **実装・独立レビュー完了、実機未確認**。保存要求・素材と Undo・歌詞の行編集・選択状態の所有境界、受入条件、設計判断と検証記録 |

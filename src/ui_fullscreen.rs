@@ -39043,15 +39043,12 @@ impl App {
             // 多角形の頂点戻しは従来どおり固定 Ctrl+Z（完全一致）。履歴と共通の
             // permit と keymap で native / egui の同一押下を一緒に消費する。
             // Ctrl+Shift+Z は残り、下のメタ Redo へ流れる。
-            if self.local_adjust_mask_tool == crate::app::LocalAdjustMaskTool::Polygon
-                && !self.local_adjust_mask_lasso_points.is_empty()
-                && self.edit_history_key_permit(ctx).is_some_and(|permit| {
-                    self.keymap.consume_edit_history_key(
-                        ctx,
-                        permit,
-                        crate::keymap::EditHistoryKey::PolygonVertexUndo,
-                    )
-                })
+            if let Some(key) = crate::mask_edit::mask_polygon_vertex_undo_key(
+                self.local_adjust_mask_tool,
+                self.local_adjust_mask_lasso_points.len(),
+            ) && self
+                .edit_history_key_permit(ctx)
+                .is_some_and(|permit| self.keymap.consume_edit_history_key(ctx, permit, key))
             {
                 self.local_adjust_mask_lasso_points.pop();
                 self.show_feedback_toast("多角形: 頂点を戻しました".to_string());
