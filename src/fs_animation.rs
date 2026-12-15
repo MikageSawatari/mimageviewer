@@ -640,27 +640,29 @@ where
             let second_frame = frames.next().unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             let source_dims = stats.source_dims.unwrap().map(|dim| dim as usize);
+            // Queue both messages before publishing the receiver: a concurrent UI
+            // pass can adopt the head immediately and must already see Start.
+            if tx.send(AnimationStreamMessage::Start).is_err()
+                || tx
+                    .send(AnimationStreamMessage::Frame(
+                        second_frame.0,
+                        second_frame.1,
+                    ))
+                    .is_err()
+            {
+                return AnimationDecodeResult::Cancelled;
+            }
             if !(callbacks.send_head)(FsLoadResult::AnimatedStream {
                 first_frame,
                 rx,
                 format,
                 source_dims,
                 total_frames,
-            }) || tx.send(AnimationStreamMessage::Start).is_err()
-            {
+            }) {
                 return AnimationDecodeResult::Cancelled;
             }
             if let Some(on_start) = callbacks.on_start {
                 on_start(stats.frames);
-            }
-            if tx
-                .send(AnimationStreamMessage::Frame(
-                    second_frame.0,
-                    second_frame.1,
-                ))
-                .is_err()
-            {
-                return AnimationDecodeResult::Cancelled;
             }
             output = AnimationFrameOutput::Streaming { tx };
         }

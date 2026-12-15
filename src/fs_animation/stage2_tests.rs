@@ -66,6 +66,63 @@ fn anim_stream_1082_head_is_sent_at_second_decode_and_messages_are_ordered() {
 }
 
 #[test]
+fn anim_stream_1082_head_callback_already_contains_start_and_second_frame() {
+    for format in [CanonicalAnimatedFormat::WebP, CanonicalAnimatedFormat::Apng] {
+        let decoded = Cell::new(0);
+        let accepted = Cell::new(false);
+        let head = RefCell::new(None);
+        let on_start_count = Cell::new(0);
+        let send_head = |result| {
+            assert_eq!(decoded.get(), 2);
+            let FsLoadResult::AnimatedStream { rx, .. } = result else {
+                panic!("expected stream head");
+            };
+            assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::Start)));
+            let Ok(AnimationStreamMessage::Frame(second, delay)) = rx.try_recv() else {
+                panic!("the second frame must already follow Start before publishing the head");
+            };
+            assert_eq!(second.pixels[0].r(), 1);
+            assert_eq!(delay, 0.04);
+            assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+            *head.borrow_mut() = Some(rx);
+            accepted.set(true);
+            true
+        };
+        let on_start = |n| {
+            assert!(accepted.get(), "on_start follows successful head delivery");
+            assert_eq!(n, 2);
+            on_start_count.set(on_start_count.get() + 1);
+        };
+        let result = decode_animation_frames(
+            (0..4).map(|idx| {
+                decoded.set(decoded.get() + 1);
+                Ok(frame(idx))
+            }),
+            format,
+            Some(4),
+            None,
+            None,
+            AnimationFrameTarget::Stream(AnimationStreamCallbacks {
+                send_head: &send_head,
+                on_start: Some(&on_start),
+            }),
+        );
+        assert!(matches!(result, AnimationDecodeResult::Streamed { stats } if stats.frames == 4));
+        assert_eq!(on_start_count.get(), 1);
+        let rx = head.into_inner().unwrap();
+        for index in [2, 3] {
+            let Ok(AnimationStreamMessage::Frame(image, delay)) = rx.try_recv() else {
+                panic!("remaining frames must follow the prequeued pair");
+            };
+            assert_eq!(image.pixels[0].r(), index);
+            assert_eq!(delay, 0.04);
+        }
+        assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::End)));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
+    }
+}
+
+#[test]
 fn anim_stream_1082_receiver_drop_stops_without_decoding_remaining_frames() {
     for drop_at in [2, 3] {
         let decoded = Cell::new(0);
@@ -95,7 +152,11 @@ fn anim_stream_1082_receiver_drop_stops_without_decoding_remaining_frames() {
             }),
         );
         assert!(matches!(result, AnimationDecodeResult::Cancelled));
-        assert_eq!(decoded.get(), drop_at);
+        assert_eq!(
+            decoded.get(),
+            3,
+            "the next Frame send detects the dropped receiver, then decoding stops"
+        );
     }
 }
 
@@ -114,7 +175,7 @@ fn anim_stream_1082_rejected_head_stops_at_second_frame() {
         None,
         AnimationFrameTarget::Stream(AnimationStreamCallbacks {
             send_head: &|_| false,
-            on_start: None,
+            on_start: Some(&|_| panic!("a rejected head must not emit on_start")),
         }),
     );
     assert!(matches!(result, AnimationDecodeResult::Cancelled));

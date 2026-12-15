@@ -278,7 +278,8 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
 
 - 今の表示 (`draw_animation_expansion_progress`、`src/ui_fullscreen.rs` 61612) を 3 つで共有する。表示の判定は、今の
   `current_animation_expansion_started_at` (`src/app.rs` 97004) を「待つ間の表示に要るもの」を返す 1 つの helper に広げ、
-  fs_pending → upload backlog → 表示中のエントリのストリームの順に見る。描く側は helper の結果だけを使う。
+  fs_pending・upload backlog・表示中のエントリのストリームの各候補を見る。描く側は helper の結果だけを使う。
+- 候補が複数のときは起点のもっとも古いものを出す。同じ起点なら現在のページを先、次にidxの順とする。
 - 2 の間は進み具合を出す。総コマ数がある (WebP・APNG) ときは「アニメーションを読み込み中… 86 / 120」と、割合の帯
   (取り込んだコマ数 `frames.len()` / `total_frames`)。総コマ数の無い GIF は、今と同じ流れる帯とコマ数だけ。
   WebP・APNG は 2 コマ目で再生が始まり、再生しながら `End` まで出し続ける (案 S)。`End` で stream が消えた時点で表示は消える。
@@ -297,7 +298,7 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
   1 コマまでしか進まない [`advance_animation` は最短 20 ms の delay で 1 コマずつ] ので、再生が取り込みを追い越さない)。
   fs.decode_end は今と同じ時点に出る。
 - **段 2**: 2 コマ目ができた時点で `AnimatedStream` (1 コマ目と受信口) を送り、2 コマ目以降は 1 枚ごとに `Frame` を送る。
-  頭を送った直後、2 コマ目の `Frame` より前に `Start` を 1 回送る (案 S、§8 の S)。受信口の先頭が `Start` なので、背景の service で
+  `Start` を 1 回、次に2 コマ目の `Frame` を受信口に積んでから頭を送る (案 S、§8 の S)。受信口の先頭が既に `Start` なので、背景の service で
   頭を採用した pass の受信 (1 回 1 通、§4.3) で再生できる状態になる (段 1 の送り方の `Start` を先頭に積むのと同じ形)。
   2 コマ目は次の pass で追記され、それまでに 1 コマ目の delay が過ぎれば末尾で待つ (2026-12-15、実装担当の指摘で `Frame` の後から前へ直した)。
   終わりに `End`、途中の失敗で `Failed`。
@@ -449,7 +450,7 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
   - 連結読みの分割表示で同じ元画像の左右 2 段が見えているときも、1 回の service で 1 枚だけ追記されること。
   - エントリの破棄 (先読みの範囲の外・世代の更新) で取消が立つこと。同じ idx の新しい読み込みが来たとき古いストリームが残らないこと。
   - 開始 (案 S): WebP・APNG (通常のファイルと ZIP 内) は、頭の直後に `Start` が来て、頭を採用した時点で再生できること
-    (送る順番は 頭 → `Start` → `Frame`(2 コマ目) → 残りの `Frame` → `End`。TopLevel の service で頭を採用した pass で再生できる状態になる)。デコードが追いつかないときは末尾で待ち、
+    (`Start` と `Frame`(2 コマ目) は頭の送信前に積んでおく。UIの受取順は頭 → `Start` → `Frame`(2 コマ目) → 残りの `Frame` → `End`。TopLevel の service で頭を採用した pass で再生できる状態になる)。デコードが追いつかないときは末尾で待ち、
     次のコマが届いた pass で 1 コマだけ進むこと (コマを飛ばさない)。`End` の後の 2 周目は delay どおりに進むこと。
     N が分からないとき (GIF) は今どおり段 1 の送り方になり、`Start` が先頭に来ること (GIF が今どおりであることを 1 本で固定する)。
     第 6 版の開始の条件の関数とその試験は外す。
@@ -643,3 +644,44 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
   汎用のStart待ち/Paused/Start無しEndのプロトコル試験、texture名/順序/delay/画素の既存試験は維持。
 - 設計との差異はない。cargo・ビルド・試験は実行せず、検証は設計担当のrunner待ち。
   Rustはrustfmtを直接実行して整形する。変更したegui試験は終了時に未適用のtexture deltaを破棄する。
+
+## 実装の記録 (案Sの起点・候補選択・頭の公開)
+
+- 独立実装レビュー (再レビュー) の指摘、第 3 の意見の指摘への対応。
+  `src/app.rs::current_animation_expansion_progress` は既知Nのstreamで `expansion_started_at` が無い場合、
+  `head_created_at` を起点にする。後者はworkerのデコード時刻ではなく、同ファイルの頭採用時の `Instant::now()`。
+  一覧中や表示外の通知を捨てる処理は変更せず、再入場後の頭採用から150msの表示ゲートを適用する。
+- 同helperは全表示ページのpending・backlog・stream・GIFの末尾待ちを比較して、最も古い起点の候補を返す。
+  同時刻の候補は現在ページ→idxの順を保持する。新しい相方のpendingで既に出ている進捗が消えず、
+  その候補のEnd/表示離脱後に次の候補へ移る。描画helperとdetachedの述語・viewport経路は変更しない。
+- `src/fs_animation.rs::decode_animation_frames` はStartと2コマ目のFrameを先積みしてから `send_head` を呼ぶ。
+  `on_start` は頭の送信が成功した後。受信口の公開直後のTopLevel採用でも先頭のStartを受信できる。
+  送信失敗でCancelledを返す規則は維持する。
+- 追加試験:
+  - `src/app/anim_stream_1082_tests.rs`:
+    - `anim_stream_1082_known_total_recovers_origin_after_overview_discards_confirmation`
+      (一覧で確認通知を捨て、本番のCancel処理で閉じ、既知Nの頭を採用。WebP/APNGの採用時刻・150ms・n/N・End)。
+    - `anim_stream_1082_known_total_recovers_origin_after_page_round_trip_discards_confirmation`
+      (本番のopen/prefetch更新で隣へ移動して戻る。離脱前に記録済み/表示外で通知受信の両方。
+      補完起点はテストで設定せず、UIの採用時に生成された時刻を検証)。
+    - `anim_stream_1082_spread_oldest_progress_survives_companion_promotion_until_end`
+      (Aの表示中に本番のB昇格を開始し、Aの起点・コマ数を保持。AのEnd後にBへ切替)。
+    - `anim_stream_1082_oldest_progress_compares_backlog_stream_pending_and_gif_tail`
+      (異なる種類の候補間の最古選択、同時刻の現在ページ優先、backlogからstreamの起点継承、GIF末尾待ち)。
+  - `src/fs_animation/stage2_tests.rs`:
+    - `anim_stream_1082_head_callback_already_contains_start_and_second_frame`
+      (WebP/APNGのcallback内でStart→2コマ目を受信、n=2のon_startは成功したcallback後に1回)。
+- 更新した既存試験:
+  `anim_stream_1082_stage2_live_head_adoption_allows_prefetch_before_decode_ends` は、decoderの `send_head` の中で
+  本番のTopLevel pollを通し、その採用passのplayableと、次passの2コマ目の追記を確認する形へ変更。
+  既存のFullscreenViewportでの採用経路も同じ試験のループで維持し、次のTopLevelがStartだけを受けることを確認する。
+  `anim_stream_1082_stage2_callbacks_keep_decode_permit_through_completion` は公開時に受信口が空という旧前提を外し、
+  既存のpermit・全メッセージ順序・画素/delayの検証を保持する。
+  `anim_stream_1082_rejected_head_stops_at_second_frame` に拒否時のon_start禁止を追加。
+  `anim_stream_1082_receiver_drop_stops_without_decoding_remaining_frames` は、callbackが受信口だけを捨てた場合、
+  次の3コマ目のFrame送信で切断を検出して止まることを正確な枚数で検証する形へ変更。
+  先積み済みのStart/2コマ目は公開前には切断せず、callbackの受理成功後にon_startを呼ぶため、
+  `anim_stream_1082_stage2_dropped_head_receiver_cancels_without_another_result` も開始通知は1回とする。
+  既存の `anim_stream_1082_s_known_total_progress_stays_until_end_while_playing_or_paused` は維持。
+- 設計担当の今回の指示とコードの追加の食い違いはない。cargo・ビルド・試験は未実行でrunnerへ引き継ぐ。
+  rustfmtの直接実行と差分の形式検査だけを行い、変更したegui試験は終了時にtexture deltaを破棄する。

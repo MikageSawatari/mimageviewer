@@ -989,6 +989,307 @@ fn anim_stream_1082_backlog_replacement_and_generation_cancel_obsolete_heads() {
 }
 
 #[test]
+fn anim_stream_1082_known_total_recovers_origin_after_overview_discards_confirmation() {
+    verify_known_total_origin_after_display_return(true, false);
+}
+
+#[test]
+fn anim_stream_1082_known_total_recovers_origin_after_page_round_trip_discards_confirmation() {
+    for notify_before_departure in [false, true] {
+        verify_known_total_origin_after_display_return(false, notify_before_departure);
+    }
+}
+
+fn verify_known_total_origin_after_display_return(overview: bool, notify_before_departure: bool) {
+    use crate::app::page_overview::PageOverviewCommand;
+    use crate::page_overview::PageOverviewDirection;
+    for format in [CanonicalAnimatedFormat::WebP, CanonicalAnimatedFormat::Apng] {
+        let mut env = tests::phase_c_support::setup_app();
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        let _probe = fs_load_test_probe::Probe::start();
+        seed_pages(app, 2);
+        app.settings.prefetch_back = 1;
+        app.settings.prefetch_forward = 1;
+        if let GridItem::Image(path) = &mut app.items[0] {
+            path.set_extension(if format == CanonicalAnimatedFormat::Apng {
+                "png"
+            } else {
+                "webp"
+            });
+        }
+        app.fs_cache.remove(&0);
+        prepare_overview(app);
+        let (tx, rx) = mpsc::channel();
+        let pending_ticket = ticket(0);
+        let cancel = pending_ticket.cancel_token();
+        app.fs_pending.insert(
+            0,
+            FsPendingValue::scheduled(pending_ticket, rx, 1082, FsLoadPurpose::Display),
+        );
+        let notification_origin = Instant::now() - Duration::from_secs(1);
+        if notify_before_departure {
+            tx.send(FsLoadResult::AnimationExpansionStarted {
+                started_at: notification_origin,
+            })
+            .unwrap();
+            app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+            assert_eq!(
+                app.fs_pending
+                    .get(&0)
+                    .unwrap()
+                    .animation_expansion_started_at,
+                Some(notification_origin)
+            );
+        }
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 660.0));
+        let direction = PageOverviewDirection::LeftToRight;
+        if overview {
+            assert!(app.open_page_overview(viewport, direction));
+            assert!(app.animation_display_set().is_empty());
+        } else {
+            app.open_fullscreen(1, HistoryTrigger::UserChosen);
+            assert_eq!(app.fullscreen_idx, Some(1));
+            // The ordinary prefetch-window update discards the previous page's origin.
+            app.update_prefetch_window(1);
+        }
+        if !notify_before_departure {
+            tx.send(FsLoadResult::AnimationExpansionStarted {
+                started_at: notification_origin,
+            })
+            .unwrap();
+        }
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+        assert_eq!(
+            app.fs_pending
+                .get(&0)
+                .unwrap()
+                .animation_expansion_started_at,
+            None
+        );
+        assert!(
+            !cancel.load(Ordering::Relaxed),
+            "Display decoding stays alive outside display"
+        );
+        if overview {
+            let view = app.page_overview_view().unwrap();
+            let command = PageOverviewCommand::Cancel { stamp: view.stamp };
+            let context = app.page_overview_active_context_serial();
+            assert!(app.handle_page_overview_command(&ctx, &command, viewport, direction, context));
+        } else {
+            app.open_fullscreen(0, HistoryTrigger::UserChosen);
+        }
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert!(Arc::ptr_eq(
+            &cancel,
+            &app.fs_pending.get(&0).unwrap().ticket.cancel_token()
+        ));
+        let (mut result, stream_tx) = head();
+        if let FsLoadResult::AnimatedStream { format: found, .. } = &mut result {
+            *found = format;
+        }
+        stream_tx.send(AnimationStreamMessage::Start).unwrap();
+        tx.send(result).unwrap();
+        let before_adoption = Instant::now();
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+        let after_adoption = Instant::now();
+        let origin = match app.fs_cache.get(&0).unwrap() {
+            FsCacheEntry::Animated {
+                stream: Some(stream),
+                ..
+            } => {
+                assert_eq!(
+                    stream.expansion_started_at, None,
+                    "the discarded notification must not be restored"
+                );
+                assert!(stream.playable);
+                assert!(
+                    stream.head_created_at >= before_adoption
+                        && stream.head_created_at <= after_adoption
+                );
+                stream.head_created_at
+            }
+            _ => panic!("returned page must adopt the known-total stream"),
+        };
+        for count in 1..=4 {
+            for elapsed_ms in [149, 150, 500] {
+                let now = origin + Duration::from_millis(elapsed_ms);
+                let progress = app.current_animation_expansion_progress(now, 0.0).unwrap();
+                assert_eq!(progress.started_at, origin);
+                assert_eq!(
+                    (progress.frames, progress.total_frames),
+                    (Some(count), Some(4))
+                );
+                assert_eq!(
+                    animation_expansion_progress_visible(Some(progress.started_at), now),
+                    elapsed_ms >= 150
+                );
+            }
+            if count < 4 {
+                send_frames(&stream_tx, 1);
+                app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+            }
+        }
+        stream_tx.send(AnimationStreamMessage::End).unwrap();
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+        assert!(
+            app.current_animation_expansion_progress(origin + Duration::from_secs(1), 20.0)
+                .is_none()
+        );
+        assert!(!cancel.load(Ordering::Relaxed));
+        drop(env);
+        ctx.tex_manager().write().take_delta().clear();
+    }
+}
+
+#[test]
+fn anim_stream_1082_spread_oldest_progress_survives_companion_promotion_until_end() {
+    let mut env = tests::phase_c_support::setup_app();
+    let app = &mut env.app;
+    let ctx = egui::Context::default();
+    let _probe = fs_load_test_probe::Probe::start();
+    seed_pages(app, 2);
+    app.spread_mode = crate::settings::SpreadMode::Ltr;
+    let resident = resident_stream(app, &ctx, 0);
+    first_frame_only(app, &ctx, 1, FORMAT);
+    assert_eq!(app.animation_display_set(), HashSet::from([0, 1]));
+    let a_origin = Instant::now() - Duration::from_secs(1);
+    if let Some(FsCacheEntry::Animated {
+        stream: Some(stream),
+        ..
+    }) = app.fs_cache.get_mut(&0)
+    {
+        stream.expansion_started_at = Some(a_origin);
+    }
+    resident.tx.send(AnimationStreamMessage::Start).unwrap();
+    send_frames(&resident.tx, 1);
+    for _ in 0..2 {
+        app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+    }
+    let before_b = app
+        .current_animation_expansion_progress(Instant::now(), 0.0)
+        .unwrap();
+    assert_eq!(before_b.started_at, a_origin);
+    assert!(animation_expansion_progress_visible(
+        Some(before_b.started_at),
+        Instant::now()
+    ));
+    assert!(app.start_animation_promotion_if_needed(1));
+    let b_origin = app
+        .fs_pending
+        .get(&1)
+        .unwrap()
+        .purpose
+        .promotion_started_at_for(1)
+        .unwrap();
+    assert!(b_origin > a_origin);
+    // A remains visible even though B's initial 150ms gate has not elapsed.
+    let now = b_origin + Duration::from_millis(149);
+    assert!(!animation_expansion_progress_visible(Some(b_origin), now));
+    let a = app.current_animation_expansion_progress(now, 0.0).unwrap();
+    assert_eq!(
+        (a.started_at, a.frames, a.total_frames),
+        (a_origin, Some(2), Some(4))
+    );
+    assert!(animation_expansion_progress_visible(
+        Some(a.started_at),
+        now
+    ));
+    resident.tx.send(AnimationStreamMessage::End).unwrap();
+    app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+    let b = app
+        .current_animation_expansion_progress(b_origin + Duration::from_millis(150), 0.0)
+        .unwrap();
+    assert_eq!(
+        (b.started_at, b.frames, b.total_frames),
+        (b_origin, None, None)
+    );
+    assert!(animation_expansion_progress_visible(
+        Some(b.started_at),
+        b_origin + Duration::from_millis(150)
+    ));
+    assert!(!resident.cancel.load(Ordering::Relaxed));
+    drop(env);
+    ctx.tex_manager().write().take_delta().clear();
+}
+
+#[test]
+fn anim_stream_1082_oldest_progress_compares_backlog_stream_pending_and_gif_tail() {
+    let mut env = tests::phase_c_support::setup_app();
+    let app = &mut env.app;
+    let ctx = egui::Context::default();
+    seed_pages(app, 2);
+    app.spread_mode = crate::settings::SpreadMode::Ltr;
+    assert_eq!(app.animation_display_set(), HashSet::from([0, 1]));
+    let now = Instant::now();
+    let old = now - Duration::from_secs(1);
+    let new = now - Duration::from_millis(500);
+    let (stream_tx, _) = backlog_head(app, 0, FsLoadPurpose::Display, Some(old));
+    let (_pending_tx, rx) = mpsc::channel();
+    app.fs_pending.insert(
+        1,
+        FsPendingValue::scheduled(
+            ticket(1),
+            rx,
+            1082,
+            FsLoadPurpose::AnimationPromotion {
+                target_idx: 1,
+                started_at: new,
+            },
+        ),
+    );
+    let backlog = app.current_animation_expansion_progress(now, 0.0).unwrap();
+    assert_eq!((backlog.started_at, backlog.frames), (old, None));
+    app.poll_prefetch(&ctx, PollPrefetchOrigin::FullscreenViewport);
+    let stream = app.current_animation_expansion_progress(now, 0.0).unwrap();
+    assert_eq!((stream.started_at, stream.frames), (old, Some(1)));
+    // Equal origins retain current-page precedence even across candidate kinds.
+    app.fs_pending.get_mut(&1).unwrap().purpose = FsLoadPurpose::AnimationPromotion {
+        target_idx: 1,
+        started_at: old,
+    };
+    let tied = app.current_animation_expansion_progress(now, 0.0).unwrap();
+    assert_eq!((tied.started_at, tied.frames), (old, Some(1)));
+    let oldest = old - Duration::from_secs(1);
+    app.fs_pending.get_mut(&1).unwrap().purpose = FsLoadPurpose::AnimationPromotion {
+        target_idx: 1,
+        started_at: oldest,
+    };
+    let pending = app.current_animation_expansion_progress(now, 0.0).unwrap();
+    assert_eq!((pending.started_at, pending.frames), (oldest, None));
+    app.fs_pending.get_mut(&1).unwrap().purpose = FsLoadPurpose::AnimationPromotion {
+        target_idx: 1,
+        started_at: new,
+    };
+    stream_tx.send(AnimationStreamMessage::Start).unwrap();
+    app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+    let deadline = match app.fs_cache.get_mut(&0).unwrap() {
+        FsCacheEntry::Animated {
+            playback: crate::fs_animation::AnimationPlayback::Playing { next_frame_at },
+            stream: Some(stream),
+            ..
+        } => {
+            stream.format = CanonicalAnimatedFormat::Gif;
+            stream.total_frames = None;
+            *next_frame_at
+        }
+        _ => panic!("expected playable stream"),
+    };
+    let animation_now = deadline + 1.0;
+    let gif_origin = now - Duration::from_secs_f64(animation_now - deadline);
+    let gif = app
+        .current_animation_expansion_progress(now, animation_now)
+        .unwrap();
+    assert_eq!(
+        (gif.started_at, gif.frames, gif.total_frames),
+        (gif_origin, None, None)
+    );
+    assert!(gif_origin < new);
+    drop(env);
+    ctx.tex_manager().write().take_delta().clear();
+}
+
+#[test]
 fn anim_stream_1082_s_head_start_is_consumed_only_by_background_service() {
     for origin in [
         PollPrefetchOrigin::TopLevel,

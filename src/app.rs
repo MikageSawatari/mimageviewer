@@ -98031,35 +98031,41 @@ impl App {
         let mut pages = displayed.into_iter().collect::<Vec<_>>();
         pages.retain(|idx| self.item_may_expand_animation(*idx));
         pages.sort_unstable_by_key(|idx| (*idx != current, *idx));
-        for idx in pages.iter().copied() {
+        let mut oldest: Option<AnimationExpansionProgress> = None;
+        let mut consider = |candidate: AnimationExpansionProgress| {
+            // Strict replacement preserves current-page / idx order for equal origins.
+            if oldest
+                .as_ref()
+                .is_none_or(|oldest| candidate.started_at < oldest.started_at)
+            {
+                oldest = Some(candidate);
+            }
+        };
+        for idx in pages {
             if let Some(started_at) = self.fs_pending.get(&idx).and_then(|pending| {
                 pending
                     .purpose
                     .animation_expansion_started_at_for(idx)
                     .or(pending.animation_expansion_started_at)
             }) {
-                return Some(AnimationExpansionProgress {
+                consider(AnimationExpansionProgress {
                     started_at,
                     frames: None,
                     total_frames: None,
                 });
             }
-        }
-        for idx in pages.iter().copied() {
             if let Some(head) = self.fs_upload_backlog.iter().find(|head| head.idx == idx)
                 && let Some(started_at) = head
                     .purpose
                     .animation_expansion_started_at_for(idx)
                     .or(head.animation_expansion_started_at)
             {
-                return Some(AnimationExpansionProgress {
+                consider(AnimationExpansionProgress {
                     started_at,
                     frames: None,
                     total_frames: None,
                 });
             }
-        }
-        for idx in pages {
             if let Some(FsCacheEntry::Animated {
                 frames,
                 current_frame,
@@ -98071,8 +98077,11 @@ impl App {
                 if stream.total_frames.is_some() || !stream.playable {
                     // Known totals report loading until End, including while playing or paused.
                     // Keep the inherited origin so tail waits cannot restart the visibility gate.
-                    if let Some(started_at) = stream.expansion_started_at {
-                        return Some(AnimationExpansionProgress {
+                    let started_at = stream
+                        .expansion_started_at
+                        .or_else(|| stream.total_frames.map(|_| stream.head_created_at));
+                    if let Some(started_at) = started_at {
+                        consider(AnimationExpansionProgress {
                             started_at,
                             frames: Some(frames.len()),
                             total_frames: stream.total_frames,
@@ -98087,7 +98096,7 @@ impl App {
                     let elapsed =
                         std::time::Duration::from_secs_f64(animation_now - *next_frame_at);
                     if let Some(started_at) = now.checked_sub(elapsed) {
-                        return Some(AnimationExpansionProgress {
+                        consider(AnimationExpansionProgress {
                             started_at,
                             frames: None,
                             total_frames: None,
@@ -98096,7 +98105,7 @@ impl App {
                 }
             }
         }
-        None
+        oldest
     }
 
     /// フルスクリーン表示側が参照するページロード状態の正本。

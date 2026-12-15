@@ -82,7 +82,6 @@ fn anim_stream_1082_stage2_callbacks_keep_decode_permit_through_completion() {
         assert_eq!(first_frame.0.size, [2, 3]);
         assert_eq!(first_frame.0.pixels[0], egui::Color32::RED);
         assert_eq!(first_frame.1, 0.04);
-        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
         *head.borrow_mut() = Some(rx);
         true
     };
@@ -176,7 +175,11 @@ fn anim_stream_1082_stage2_dropped_head_receiver_cancels_without_another_result(
         Err(CanonicalDecodeError::Cancelled(_))
     ));
     assert_eq!(head_count.get(), 1);
-    assert_eq!(start_count.get(), 0);
+    assert_eq!(
+        start_count.get(),
+        1,
+        "the head was accepted after Start had been queued"
+    );
     assert!(
         permit.is_some(),
         "cancellation does not release the worker's permit"
@@ -209,6 +212,15 @@ fn frame_count(app: &App) -> usize {
 
 #[test]
 fn anim_stream_1082_stage2_live_head_adoption_allows_prefetch_before_decode_ends() {
+    for adoption_origin in [
+        PollPrefetchOrigin::TopLevel,
+        PollPrefetchOrigin::FullscreenViewport,
+    ] {
+        verify_live_head_adoption_before_decode_ends(adoption_origin);
+    }
+}
+
+fn verify_live_head_adoption_before_decode_ends(adoption_origin: PollPrefetchOrigin) {
     let env = RefCell::new(tests::phase_c_support::setup_app());
     let ctx = egui::Context::default();
     let probe = fs_load_test_probe::Probe::start();
@@ -251,12 +263,16 @@ fn anim_stream_1082_stage2_live_head_adoption_allows_prefetch_before_decode_ends
         tx.send(result).unwrap();
         let mut env = env.borrow_mut();
         let app = &mut env.app;
-        poll(app, &ctx, PollPrefetchOrigin::FullscreenViewport);
+        poll(app, &ctx, adoption_origin);
         assert!(!app.fs_pending.contains_key(&0));
-        assert_eq!(frame_count(app), 1, "later frames have not been sent yet");
+        assert_eq!(
+            frame_count(app),
+            1,
+            "head adoption uploads only the first frame"
+        );
         assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
             stream: Some(stream), source_dims: Some([2, 3]), load_seq: 1082, ..
-        }) if !stream.playable && stream.total_frames == Some(3) && stream.format == FORMAT));
+        }) if stream.playable == (adoption_origin == PollPrefetchOrigin::TopLevel) && stream.total_frames == Some(3) && stream.format == FORMAT));
         assert!(!app.fs_display_page_load_state(0).waiting_for_display());
         assert!(!cancel.load(Ordering::Relaxed));
         // Head adoption calls this existing path too; calling it again must keep
@@ -283,8 +299,12 @@ fn anim_stream_1082_stage2_live_head_adoption_allows_prefetch_before_decode_ends
         assert_eq!(decoded_frames, 2);
         assert_eq!(
             frame_count(app),
-            1,
-            "the first background poll receives Start only"
+            if adoption_origin == PollPrefetchOrigin::TopLevel {
+                2
+            } else {
+                1
+            },
+            "TopLevel adoption consumed Start; viewport adoption left Start for this service"
         );
         assert!(matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Animated {
             stream: Some(stream), ..
