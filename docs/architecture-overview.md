@@ -1,5 +1,17 @@
 # アーキテクチャ概観
 
+## ループアニメーションのマスク編集 (§1.1094 B2、続きの差分・検証待ち)
+
+`ui_loop_anim::mask` がセッション固有の道具・pointer の捕捉・stroke work を持ち、
+`mask_edit` の対象選択・準備・描画関数と `vector_edit` を呼ぶ。補正レイヤーの入力処理は変更しない。
+`loop_anim::history` はセッション内の50手／512 MiBのUndo。文書とマスクplaneはArcで共有する。
+ドラッグ中のR8マスクはresident/appliedと別の資源。筆の円／線分の矩形だけをUIで書き、
+確定後の拡張・ぼかし・場は既存の派生workerに任せる。
+バケツ・囲み／多角形・1px処理は補正レイヤーと同じく同期実行し、perf eventを置く。
+previewは層ごとのmapで保持し、その層の派生データの適用でだけ外す。保留最大9枚＋編集中1枚を会計する。
+[段 B の実装記録](sns-animation-tool-stage-b-implementation.md) に設計からの調整と統括への引継ぎを記載した。
+
+
 ## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
 
 `loop_anim` が検査済みJSONの境界、時間、素材の準備、派生の完全snapshotとGPU描画を持つ。

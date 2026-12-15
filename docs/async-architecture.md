@@ -1,5 +1,16 @@
 # 非同期・並列アーキテクチャ
 
+## ループアニメーションの面処理と筆 (§1.1094 B2、未検証)
+
+B2の筆は一つのworkへ変更矩形だけを書き、派生workerへは確定時だけ要求する。
+ドラッグ中の矩形評価はlocal-adjust-coreの共通関数、R8の矩形uploadは独立textureへ行う。
+バケツ・囲み／多角形のscan conversion・1px処理は補正レイヤーと同じく同期実行する (統括判断)。
+短命CPU worker、受信口、局所モーダルは削除した。囲みもclose前の確定内で同期採用する。
+派生workerは引き続き実行1件＋待ち最新1件。previewは層ごとに保留する。
+各層のtarget / residentが一致したらその層だけを外し、他の層のupload完了は待たない。
+[段 B の記録](sns-animation-tool-stage-b-implementation.md) を正本の設計と併読する。
+
+
 ## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
 
 素材の読み込み・アニメーション判定・縮小・hash・PDFパスワードの復号は `loop-anim-source` workerで行う。

@@ -1,9 +1,23 @@
 # UI スレッドの応答性 (Ctrl+↑↓ 連打が引っかからないために)
 
+## ループアニメーションの筆の予算 (§1.1094 B2、未検証)
+
+通常筆・境界筆・隙間補完は円／線分の矩形だけを書き、previewも同じ矩形だけ評価・uploadする。
+隙間補完は探索haloを含むscratchへ限定し、既存の全plane版は変更しない。
+textureの初期値はGPU copy／clearで作り、定数の画像サイズのupload配列をUIで組まない。
+バケツ・囲み／多角形・1px処理は補正レイヤーと同じくUIで同期実行する (統括判断)。
+確定マスクの拡張／ぼかし・場は派生worker。面処理にはperf eventと2560×1440の比較計測テストを置く。
+ドラッグ中のgradient／vectorはハンドル表示だけを更新する。
+`loop_anim/stroke_rect`に評価矩形の画素数とCPU時間、`mask_edit`に面処理の時間を記録する。
+層ごとの保留最大9枚＋編集中1枚をVRAMへ計上する。各層の実際の適用で保留を外す。
+計測テストの実測値は統括の実行待ちである。
+[段 B の記録](sns-animation-tool-stage-b-implementation.md) に検証の引継ぎを記載する。
+
+
 ## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
 
 入口の選択走査は2件目で打ち切り、スタックを展開しない。素材のI/O・復号・デコード・縮小・hashと
-マスク評価・場の生成をworkerへ置く。UIは非待機poll、操作、GPU uploadとpaint callbackだけを行う。
+マスク評価・場の生成をworkerへ置く。UIは非待機poll、編集操作 (上記B2の同期面処理を含む)、GPU uploadとpaint callbackを行う。
 sourceと派生textureは出力frame番号で一つのupload枠を共有し、再passでも複数枚を載せない。
 viewer indexに依存する既存fs_upload_backlogとは共有しない (2026-12-15統括決定)。描画には画像サイズのCPUループを持ち込まない。
 `loop_anim/open`・`derive`・`upload`・`frame`で所要時間を記録する。Rust/GPU実行・実機計測は未実施。

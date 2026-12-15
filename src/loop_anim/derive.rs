@@ -159,6 +159,37 @@ impl UploadState {
         self.applied
     }
 
+    /// An unrelated slot still uploading must not retain this slot's preview.
+    /// Compare the complete slot against actual resident units, including a
+    /// constant mask (whose only mask data lives in LayerUniforms).
+    pub fn slot_is_current(&self, slot: SlotId, minimum_revision: u64) -> bool {
+        let Some(target) = &self.target else {
+            return false;
+        };
+        target.revision >= minimum_revision
+            && target.units.contains_key(&UploadUnit::LayerUniforms(slot))
+            && target
+                .units
+                .iter()
+                .filter(|(unit, _)| match unit {
+                    UploadUnit::Mask(s)
+                    | UploadUnit::FlowField(s)
+                    | UploadUnit::DistanceField(s)
+                    | UploadUnit::LayerUniforms(s) => *s == slot,
+                })
+                .all(|(unit, data)| {
+                    self.resident
+                        .get(unit)
+                        .is_some_and(|resident| Arc::ptr_eq(resident, data))
+                })
+    }
+
+    pub fn retire_applied_previews<T>(&self, previews: &mut BTreeMap<SlotId, (u64, T)>) -> bool {
+        let before = previews.len();
+        previews.retain(|slot, (revision, _)| !self.slot_is_current(*slot, *revision));
+        previews.len() != before
+    }
+
     pub fn is_current(&self, revision: u64) -> bool {
         self.applied() == Some(revision)
             && self
@@ -907,6 +938,129 @@ mod tests {
             units: entries.iter().cloned().collect(),
             warnings: DeriveWarnings::default(),
         }
+    }
+    #[test]
+    fn stroke_previews_retire_per_layer_at_their_own_applied_revision() {
+        let source = source();
+        let mut doc = document();
+        let document = Arc::make_mut(&mut doc);
+        document.layers[0].mask.source = local_adjust_core::LocalMask::RasterVector(
+            local_adjust_core::RasterVectorMask::empty(16, 12),
+        );
+        let mut second_layer = document.layers[0].clone();
+        second_layer.id = 2;
+        document.layers.push(second_layer);
+        let cancel = AtomicBool::new(false);
+        let initial = derive_snapshot(&source, 0, &doc, None, &cancel).unwrap();
+        let mut state = UploadState::default();
+        state.set_target(initial.clone(), 0);
+        upload_all(&mut state);
+        let mut cache = DeriveCache {
+            doc: doc.clone(),
+            snapshot: initial,
+        };
+        let a = SlotId::Layer(1);
+        let b = SlotId::Layer(2);
+        // Two brush commits on different layers, without waiting for either
+        // mask upload. The worker may skip displaying the first snapshot.
+        let local_adjust_core::LocalMask::RasterVector(mask) =
+            &mut Arc::make_mut(&mut doc).layers[0].mask.source
+        else {
+            unreachable!()
+        };
+        crate::mask_edit::paint_local_adjust_alpha_line(
+            mask.alpha_mut(),
+            16,
+            12,
+            [0.2, 0.3],
+            [0.4, 0.3],
+            2.,
+            true,
+        );
+        let first = derive_snapshot(&source, 1, &doc, Some(&cache), &cancel).unwrap();
+        cache = DeriveCache {
+            doc: doc.clone(),
+            snapshot: first.clone(),
+        };
+        state.set_target(first, 1);
+        let local_adjust_core::LocalMask::RasterVector(mask) =
+            &mut Arc::make_mut(&mut doc).layers[1].mask.source
+        else {
+            unreachable!()
+        };
+        crate::mask_edit::paint_local_adjust_alpha_line(
+            mask.alpha_mut(),
+            16,
+            12,
+            [0.6, 0.7],
+            [0.8, 0.7],
+            2.,
+            true,
+        );
+        let second = derive_snapshot(&source, 2, &doc, Some(&cache), &cancel).unwrap();
+        state.set_target(second.clone(), 2);
+        let mut previews = BTreeMap::from([(a, (1, "first stroke")), (b, (2, "second stroke"))]);
+        assert!(!state.retire_applied_previews(&mut previews));
+        state.upload_uniforms(|_, _| Ok(())).unwrap();
+        assert!(!state.retire_applied_previews(&mut previews));
+        state.mark_uploaded(
+            UploadUnit::Mask(a),
+            second.units[&UploadUnit::Mask(a)].clone(),
+        );
+        assert!(state.retire_applied_previews(&mut previews));
+        assert!(!previews.contains_key(&a));
+        assert!(previews.contains_key(&b));
+        assert!(
+            !state.is_current(2),
+            "unrelated second mask has not been applied"
+        );
+        // An older applied slot cannot retire a newly committed preview.
+        previews.insert(a, (3, "newer first-layer stroke"));
+        state.mark_uploaded(
+            UploadUnit::Mask(b),
+            second.units[&UploadUnit::Mask(b)].clone(),
+        );
+        assert!(state.retire_applied_previews(&mut previews));
+        assert!(previews.contains_key(&a));
+        assert!(!previews.contains_key(&b));
+        assert!(state.is_current(2));
+        let third = DeriveSnapshot {
+            revision: 3,
+            ..second
+        };
+        state.set_target(third, 3);
+        assert!(state.retire_applied_previews(&mut previews));
+        assert!(previews.is_empty());
+    }
+
+    #[test]
+    fn constant_slot_preview_retires_on_uniforms_without_waiting_for_other_masks() {
+        let source = source();
+        let mut doc = document();
+        let document = Arc::make_mut(&mut doc);
+        document.freeze = Some(AnimMask::default());
+        let mut bitmap = local_adjust_core::RasterVectorMask::empty(16, 12);
+        bitmap.alpha_mut()[0] = 1.;
+        document.layers[0].mask.source = local_adjust_core::LocalMask::RasterVector(bitmap);
+        let snapshot = derive_snapshot(&source, 4, &doc, None, &AtomicBool::new(false)).unwrap();
+        assert!(
+            !snapshot
+                .units
+                .contains_key(&UploadUnit::Mask(SlotId::Freeze))
+        );
+        let mut state = UploadState::default();
+        state.set_target(snapshot, 4);
+        let mut previews = BTreeMap::from([
+            (SlotId::Freeze, (4, "freeze")),
+            (SlotId::Layer(1), (4, "layer")),
+        ]);
+        state.upload_uniforms(|_, _| Ok(())).unwrap();
+        assert!(state.retire_applied_previews(&mut previews));
+        assert!(!previews.contains_key(&SlotId::Freeze));
+        assert!(previews.contains_key(&SlotId::Layer(1)));
+        upload_all(&mut state);
+        assert!(state.retire_applied_previews(&mut previews));
+        assert!(previews.is_empty());
     }
     fn data(value: f32) -> Arc<DerivedData> {
         Arc::new(DerivedData::Mask {

@@ -1016,6 +1016,67 @@ pub(crate) fn paint_local_adjust_alpha_gap_fill_line(
     changed
 }
 
+/// Animation's bounded scratch variant. The released canvas keeps its existing
+/// entry point. Include the complete gap-search halo before cropping; stamps
+/// still sample the immutable pre-segment plane, just like the original.
+pub(crate) fn paint_local_adjust_alpha_gap_fill_line_bounded(
+    alpha: &mut [f32],
+    width: usize,
+    height: usize,
+    from_norm: [f32; 2],
+    to_norm: [f32; 2],
+    radius: f32,
+    paint: bool,
+    gap: f32,
+) -> bool {
+    if !paint {
+        return paint_local_adjust_alpha_line(
+            alpha, width, height, from_norm, to_norm, radius, false,
+        );
+    }
+    if width == 0 || height == 0 || alpha.len() < width.saturating_mul(height) {
+        return false;
+    }
+    let from = local_adjust_norm_to_pixel(from_norm, width, height);
+    let to = local_adjust_norm_to_pixel(to_norm, width, height);
+    let radius = radius.max(1.);
+    let gap = gap.round().clamp(1., 64.) as usize;
+    let halo = radius.ceil() + gap as f32 + 2.;
+    let x = (from.0.min(to.0) - halo).floor().max(0.) as usize;
+    let y = (from.1.min(to.1) - halo).floor().max(0.) as usize;
+    let right = (from.0.max(to.0) + halo + 1.).ceil().min(width as f32) as usize;
+    let bottom = (from.1.max(to.1) + halo + 1.).ceil().min(height as f32) as usize;
+    let w = right - x;
+    let h = bottom - y;
+    let src: Vec<f32> = (y..bottom)
+        .flat_map(|yy| alpha[yy * width + x..yy * width + right].iter().copied())
+        .collect();
+    let mut work = src.clone();
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let steps = ((dx * dx + dy * dy).sqrt() / (radius * 0.5)).ceil().max(1.) as usize;
+    let mut changed = false;
+    for step in 0..=steps {
+        let t = step as f32 / steps as f32;
+        changed |= paint_local_adjust_gap_fill_stamp(
+            &mut work,
+            &src,
+            w,
+            h,
+            [from.0 + dx * t - x as f32, from.1 + dy * t - y as f32],
+            radius,
+            gap,
+        );
+    }
+    if changed {
+        for yy in 0..h {
+            alpha[(y + yy) * width + x..(y + yy) * width + right]
+                .copy_from_slice(&work[yy * w..(yy + 1) * w]);
+        }
+    }
+    changed
+}
+
 pub(crate) fn fill_local_adjust_alpha_polygon(
     alpha: &mut [f32],
     width: usize,

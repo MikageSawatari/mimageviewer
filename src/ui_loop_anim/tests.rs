@@ -13,10 +13,12 @@ fn state() -> LoopAnimUiState {
         path: Vec::new(),
         ripple_drag: None,
         short_space: None,
+        mask: MaskUi::default(),
+        view_drag: None,
     }
 }
 
-fn document() -> LoopAnimDoc {
+pub(super) fn document() -> LoopAnimDoc {
     let mut doc = LoopAnimDoc::new(
         LoopAnimSource {
             source: CombineSourceRef::File {
@@ -471,7 +473,7 @@ fn loop_anim_modal_registers_both_admission_gates_and_remote_drops_session() {
     let ctx = egui::Context::default();
     ctx.begin_pass(Default::default());
     app.loop_anim = Some(LoopAnimSession(Box::new(Session {
-        phase: LoopAnimPhase::Failed(String::new()),
+        phase: LoopAnimPhase::Loading(Loading::Failed(String::new())),
         ui: state(),
         underlay: [0; 3],
         uploaded_frame: None,
@@ -532,88 +534,90 @@ fn loop_anim_canvas_points_roundtrip_after_zoom_and_pan() {
 
 #[test]
 fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
-    use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
-    use std::sync::Mutex;
-    let observed = Arc::new(Mutex::new(None));
-    let result = observed.clone();
-    let mut doc = document();
-    let mut state = state();
-    let mut harness = crate::test_ui::builder()
-        .with_context_setup(crate::ui_fonts::configure_fonts)
-        .with_size(egui::vec2(1093.0, 614.0))
-        .build_ui(move |ui| {
-            let screen = ui.ctx().content_rect();
-            let row = ui
-                .spacing()
-                .interact_size
-                .y
-                .max(ui.text_style_height(&egui::TextStyle::Heading));
-            let layout = ModalLayout::new(screen, row, ui.spacing().item_spacing.y);
-            let header = ui
-                .scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.heading("ループアニメーション");
-                        ui.button("×")
+    for scale in [1.0, 2.0] {
+        use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
+        use std::sync::Mutex;
+        let observed = Arc::new(Mutex::new(None));
+        let result = observed.clone();
+        let mut doc = document();
+        let mut state = state();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0 / scale, 614.0 / scale))
+            .build_ui(move |ui| {
+                let screen = ui.ctx().content_rect();
+                let row = ui
+                    .spacing()
+                    .interact_size
+                    .y
+                    .max(ui.text_style_height(&egui::TextStyle::Heading));
+                let layout = ModalLayout::new(screen, row, ui.spacing().item_spacing.y);
+                let header = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.heading("ループアニメーション");
+                            ui.button("×")
+                        })
                     })
-                })
-                .response
-                .rect;
-            let footer = ui
-                .scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
-                    footer(ui, &mut doc, &mut state, Instant::now())
-                })
-                .response
-                .rect;
-            let scroll = ui
-                .scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
-                    ui.allocate_ui_with_layout(
-                        layout.body.size(),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("loop_anim_effects")
-                                .max_height(layout.body.height())
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    panel_body(ui, &mut doc, &mut state, None);
-                                })
-                        },
-                    )
-                    .inner
-                })
-                .inner;
-            *result.lock().unwrap() = Some((
-                header,
-                footer,
-                ScrollLayout::from_output(&scroll),
-                layout.body,
-            ));
+                    .response
+                    .rect;
+                let footer = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
+                        footer(ui, &mut doc, &mut state, Instant::now())
+                    })
+                    .response
+                    .rect;
+                let scroll = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
+                        ui.allocate_ui_with_layout(
+                            layout.body.size(),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("loop_anim_effects")
+                                    .max_height(layout.body.height())
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        panel_body(ui, &mut doc, &mut state, None);
+                                    })
+                            },
+                        )
+                        .inner
+                    })
+                    .inner;
+                *result.lock().unwrap() = Some((
+                    header,
+                    footer,
+                    ScrollLayout::from_output(&scroll),
+                    layout.body,
+                ));
+            });
+        harness.run();
+        let (header, footer, scroll, body) = observed.lock().unwrap().unwrap();
+        let bounds = harness.ctx.content_rect().expand(1.0);
+        assert!(bounds.contains_rect(header), "header clipped: {header:?}");
+        assert!(bounds.contains_rect(footer), "footer clipped: {footer:?}");
+        assert!(header.bottom() <= body.top() + 1.0);
+        assert!(body.bottom() <= footer.top() + 1.0);
+        scroll.assert_height(
+            HeightExpectation::Scrolls,
+            bounds,
+            harness.ctx.pixels_per_point(),
+        );
+        harness.event(egui::Event::PointerMoved(scroll.inner.center()));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -4000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
         });
-    harness.run();
-    let (header, footer, scroll, body) = observed.lock().unwrap().unwrap();
-    let bounds = harness.ctx.content_rect().expand(1.0);
-    assert!(bounds.contains_rect(header), "header clipped: {header:?}");
-    assert!(bounds.contains_rect(footer), "footer clipped: {footer:?}");
-    assert!(header.bottom() <= body.top() + 1.0);
-    assert!(body.bottom() <= footer.top() + 1.0);
-    scroll.assert_height(
-        HeightExpectation::Scrolls,
-        bounds,
-        harness.ctx.pixels_per_point(),
-    );
-    harness.event(egui::Event::PointerMoved(scroll.inner.center()));
-    harness.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -4000.0),
-        modifiers: egui::Modifiers::NONE,
-        phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Unknown,
-    });
-    harness.run_steps(40);
-    let (after_header, after_footer, after, _) = observed.lock().unwrap().unwrap();
-    after.assert_scrolled_to_end(scroll, harness.ctx.pixels_per_point());
-    assert_eq!(header, after_header);
-    assert_eq!(footer, after_footer);
+        harness.run_steps(40);
+        let (after_header, after_footer, after, _) = observed.lock().unwrap().unwrap();
+        after.assert_scrolled_to_end(scroll, harness.ctx.pixels_per_point());
+        assert_eq!(header, after_header);
+        assert_eq!(footer, after_footer);
+    }
 }
 
 #[test]

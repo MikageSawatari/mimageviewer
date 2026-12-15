@@ -1,0 +1,280 @@
+# §1.1094 段 B の実装と引継ぎ (2026-12-15)
+
+対象は B2 指示書と [正本の設計](sns-animation-tool-plan.md) §5・§9・§12・§13・§16。
+専用ツリー `G:\home\mimageviewer-loopanim1094`、`feat/loop-anim-1094`、着手時 HEAD `80ce1cd8f`。
+着手時の作業ツリーに変更は無かった。cargo・アプリ起動・コミット・ブランチ切替は実行していない。
+変更ファイルを直接 `rustfmt --edition 2024` で整形した。今回差分のビルド・Rust テスト・GPU テスト・PNG の生成と目視は統括へ引き継ぐ。
+統括から `Context::style()` の E0599 が報告され、今回 `ui.visuals()` の色を渡す形へ修正した。
+以下はソース上の実装記録であり、実行時の観測ではない。
+
+前回保留した3点は、今回の統括の設計判断に沿って実装を更新した。追加判断待ちは無い。今回差分の実行検証は統括待ち。
+段 B3・C・D・F の実装や、それらのダミー型／空関数は追加していない。
+
+## 変更ファイル
+
+- `src/ui_loop_anim.rs`、`src/ui_loop_anim/mask.rs` (新規)、`src/ui_loop_anim/tests.rs`、`src/ui_loop_anim/mask_tests.rs` (新規)
+- `src/loop_anim/history.rs` (新規)、`src/loop_anim/mod.rs`、`src/loop_anim/derive.rs`、`src/loop_anim/render.rs`、`src/loop_anim/render.wgsl`
+- `src/mask_edit/mod.rs`、`src/app/tests/typing/inventory.rs`
+- `docs/sns-animation-tool-stage-b-implementation.md` (本書・新規)、`docs/sns-animation-tool-plan.md`、`docs/keymap-spec.md`
+- `docs/README.md`、`docs/architecture-overview.md`、`docs/async-architecture.md`、`docs/ui-responsiveness.md`、`docs/preset-and-adjustment.md`
+
+## 今回の継続差分で変更したファイル
+
+- `src/ui_loop_anim.rs`、`src/ui_loop_anim/mask.rs`、`src/ui_loop_anim/mask_tests.rs`
+- `src/loop_anim/derive.rs`、`src/loop_anim/render.rs`、`src/loop_anim/render.wgsl`
+- `docs/sns-animation-tool-stage-b-implementation.md`、`docs/sns-animation-tool-plan.md`、`docs/keymap-spec.md`
+- `docs/README.md`、`docs/architecture-overview.md`、`docs/async-architecture.md`、`docs/ui-responsiveness.md`、`docs/preset-and-adjustment.md`
+
+## 所有と画面
+
+- App の `Option<LoopAnimSession>`、ROOT のモーダル、`close_loop_anim(reason)` は継続。
+  B2 の phase は `Loading` / `Editing`。素材準備・初回 upload・失敗は Loading の内側で区別する。
+- 右の固定ヘッダと下の固定操作行は ScrollArea の外。本文の親領域を明示確保する。
+  操作行は再生・位置・秒数、枠プレビュー・縦横比、寸法／秒数の 3 行。
+- 効果の一覧は表示 ON/OFF・選択・上下移動・削除。名前は `ime_focus::show_singleline`。
+  動かさない範囲とカメラは固定行で、並べ替えに含めない。カメラの数値操作は段 A を継続。
+- 全体・手動・線形・円形・輝度・カラー・被写体・領域を表示する。
+  被写体／領域の処理は B3。手動の追加／削除は B1 の対象選択をそのまま利用する。
+  反転・拡張・ぼかしの順序と既定 12px は変更しない。
+- 作業画像全体と入力は一つの `canvas_from_work` で変換する。現在の位相のカメラ枠を重ねる。
+  枠プレビュー中は道具の入力を止める。マスク表示は既定 ON。再生を続けながら描ける経路を持つ。
+- 「マスクを編集」を OFF にすると、段 A の流れ／揺れの線と波紋中心を操作する。
+  下地・プリセット・書き出し／リセットの入口は増やしていない。
+
+## 道具の振る舞いの表
+
+照合元は `src/ui_adjustment_panel.rs` の `handle_local_adjust_canvas_input`、
+`handle_local_adjust_canvas_pointer`、`finish_local_adjust_canvas_gesture`、
+`paint_local_adjust_mask_tool_segment`、`apply_local_adjust_gradient_drag`。
+このファイルは変更していない。消しゴム／隠蔽の入力も変更していない。
+
+共通の対象選択は `effective_local_mask_edit_target`。
+Raster / RasterVector は本体、Full は削除側を明示した場合だけ、その他は明示した追加／削除側だけ。
+書き込み対象は `local_adjust_prepare_target_raster_vector_mask` で準備する。
+作業文書から adapter へ配列の Arc を移して戻すため、線分ごとに参照を複製して COW を発生させない。
+
+| 道具 | 押す・動かす・離す | 修飾キー・閉じ方・取り消し | 編集するもの |
+| --- | --- | --- | --- |
+| 筆 | 押下で始め、線分を補間、離して確定 | Shift+wheel で半径。途中の Esc は取消。focus 喪失・道具切替・実際の close は確定 | 対象の alpha |
+| 境界筆 | 押下点の RGB を seed として線分を塗る | Ctrl で通常筆へ切替。境界を含める設定、色差・境界・暗い線・隙間の設定を持つ | 対象の alpha |
+| 隙間補完 | 押下から補間し、線分の開始前の alpha を参照する | 消す側は通常筆。確定／取消は筆と同じ | 対象の alpha |
+| バケツ | 押下で 1 回。画像の色 (既定)／描いたマスク、全体／隣接／長方形／楕円／円 | 色差・漏れ止め・はみ出し・穴の比率は B1 関数へ渡す。確定操作内で同期実行する | alpha のみ。既存の図形は変更しない |
+| 囲み | 押下で開始、移動と release の座標を集め、3 点以上で閉じて塗る | 途中の Esc は捨てる。release / focus 喪失 / 道具切替 / close の確定内で同期塗りつぶし | 対象の alpha |
+| 多角形 | 押下で頂点を追加。始点付近・右押下・LaConfirmPolygon で閉じる | Ctrl で線へ吸着。Esc で頂点列を破棄 | 対象の alpha。塗りつぶしは同期 |
+| 直線・縦線・横線・矩形・楕円 | 押下→ドラッグ→release で B1 の `make_local_adjust_shape` を追加 | 退化図形は追加しない。塗る／消すは ShapeOp。作成直後の図形を選択 | 対象の shapes |
+| 選択 | 選択中のハンドルを先に判定し、その後ろの図形から本体を判定。空の所で選択解除 | `vector_edit` で移動・端点・太さ・サイズ・回転。Shift のスナップ／等比、Alt の中心固定。LaDeleteShape で削除 | 対象の shapes |
+| 図形以外の道具で選択済みハンドルを押す | 選択中のハンドルだけは、その道具のまま微調整する | 選択以外へ道具を切り替えると選択解除。選択へ入る場合は自動選択を保持 | 対象の shapes |
+| 1px 拡張／縮小 | ボタン 1 回で同期実行 | 図形はそのまま。結果に差がある場合だけ 1 手 | 対象の alpha |
+| 線形・円形 | 14pt のハンドルを捕捉。線形は終点→始点、円形は外 X→外 Y→内 X→内 Y→中心の順 | 半径間に 0.001 の間隔を保つ。動かしたハンドルは即時表示、評価済みマスクは確定後に worker が更新 | 元の gradient |
+| カラー | 手動の追加／削除を開いていないとき、画像の押下で色を拾う | 補正レイヤーと同じく round した位置の Color32 の RGB を使う | 元の ColorRange |
+
+筆の通常の書き換えとプレビュー評価は変更矩形だけ。隙間補完だけは既存関数が全 plane の scratch を
+作るため、B2 専用の `paint_local_adjust_alpha_gap_fill_line_bounded` を追加した。
+線分の矩形と gap 探索の halo だけを複製し、同じ stamp 関数を呼ぶ。
+補正レイヤーは従来の自由関数を呼び続ける。全 plane 版との同値検査は追加したが未実行。
+
+## stroke・履歴・非同期
+
+- stroke は `before` / `work` / `layer` / `stroke_preview` と、捕捉した対象・道具の入力を持つ。
+  work は開始時の 1 回だけ作り、alpha は最初の書き込みで COW。各線分では同じ work 配列へ書く。
+- `evaluate_mask_before_expand_rect` へ current work を渡し、元のマスク→追加／削除→反転を評価する。
+  拡張・ぼかしは確定後の派生 worker。GPU の resident / applied はドラッグでは書き換えない。
+- 独立 R8 texture は採用済みマスクから GPU copy で初期化し、定数なら GPU clear する。
+  ドラッグ中の CPU からの upload は変更矩形だけ。callback はレイヤーごとの別 texture を同時に読む。編集中の層だけは work の preview を優先する。
+- 確定で変更があれば before を履歴へ積み、doc を採用し revision を増やす。
+  取消は work を捨てる。変わらない筆は履歴にも worker 要求にもならない。
+- 履歴は 50 手と 512 MiB。現 doc と共有する plane を除き、履歴内の共有 plane は pointer で重複を除く。
+  alpha・被写体の元 alpha・領域ラベルを数える。Redo 側も含めて古い手から削る。
+- バケツ・囲み／多角形・1px 処理は統括の判断により、補正レイヤーと同じく UI で同期実行する。
+  `loop_anim/mask_edit` に operation・ms・changed を記録する。短命 CPU worker、channel、待機状態、局所モーダルは削除。
+  囲みも close の入口で同じ `finish` を同期実行してから doc を採用するため、閉じた後に結果が落ちる経路は無い。
+- 保留は `BTreeMap<SlotId, (revision, Arc<StrokePreview>)>`。派生の target が必要な revision 以上であり、
+  その層の mask / field / uniforms がすべて resident と一致したときだけ、その層を外す。
+  他の層の upload や global applied を待たない。定数マスクは uniform の適用で判定する。
+  同じ層で次の筆を始めた場合は、保留から GPU copy して別の work preview を作り、Esc で元の保留へ戻せる。
+- **設計からの調整**: §8 の preview 1枚という予算記述を、保留最大9枚＋編集中1枚に修正し、実会計・作業寸法選択の両方へ反映した (統括判断)。
+- マスク評価・場の計算は引き続き 1 本の派生 worker、実行 1 件＋待ち最新 1 件。
+  gradient／vector のドラッグ中は輪郭だけ更新し、確定で要求を出す (統括が設計どおりと判断)。
+  面処理の同期化で job の寿命・キャンセル・結果の照合自体を無くした。まれな失敗はログ＋通知で、再試行・多段回復は追加しない。
+
+## キー
+
+La* は App の実効 Keymap を参照する。新 KeyAction は無し。
+popup→名前／数値／IME→子画面 (B3以降)→キャンバスの順で守る。
+固定 Space / Esc と La* の重なりは実効 chord で調べ、キャンバスでは La* が勝つ。
+LaSpacePan が Space のときだけは、短い押下の再生とドラッグのパンを両立する。
+パン／スクラブズームは押下時に所有し、動きの途中に修飾を離しても描画へ渡さない。
+マスクの pointer は raw event 順に捕捉し、release の直前の座標・修飾を含めて確定する。
+
+元に戻すは `UndoLastAction` の実効割当、やり直しは既存の `EditHistoryKey::MetaRedo`
+(固定 Ctrl+Y / Ctrl+Shift+Z)。名前や数値の編集中は欄の Undo を優先する。
+段 A の数値欄 wrapper は保持。文字を打つ欄の inventory に効果名の除外理由を登録した。
+
+## 今回の API 照合と設計判断の反映
+
+- `overlay` は呼出し側の `ui.visuals().selection.stroke.color` を受け取る。新しい固定色は追加していない。
+- 新しい画面とマスク入力・テストの Context / Ui / Painter / Response の呼出しを、vendor/egui の
+  `context.rs` / `ui.rs` / `painter.rs` / `response.rs` と照合した。Context の clone は Clone derive。
+  Button の selectable/truncate、TextEdit の char_limit/desired_width、Area・ComboBox・ScrollArea の
+  builder も定義を照合した。同種の `Context::style()` 呼出しは残っていない。
+- 前回の層をまたぐ保持、囲みの close 時確定は今回の差分で対応した。
+  gradient／vector は輪郭だけ追従する方針を継続し、未完了扱いから外した。
+- 被写体／領域と close 理由の表は B3、保存・書き出しは C。今回の追修正の Rust 型検査・実行結果は統括待ち。前の差分の結果は末尾に記録する。
+
+## 検証の引継ぎ
+
+追加／更新した対象:
+
+- `loop_anim::history::tests::` — 50 手、Redo 分岐、現在と履歴の共有、履歴内の重複、byte 制限で古い手を削る。
+  byte 制限は同じ関数の cap を縮小した fixture で検査し、512 MiB 超の実割当は行わない。
+- `ui_loop_anim::mask_tests::` — 反転した手動、削除側を消す筆、派生を待たない 2 本、種類変更直後、
+  無変更と取消、B1 の全 plane / 矩形 scratch の同値、実効割当と none。
+  補正レイヤーの **実際のキャンバス handler** と、B2 の start/drag/finish adapter を、同じ
+  press/move/release/右押下から比較する。対象選択、source、追加／削除、最終評価を比較する。
+  バケツ・境界筆・隙間補完・囲み・多角形・全図形と選択ハンドル (Shift+Alt) を含む。
+- `ui_loop_anim::tests::loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen` —
+  1093×614 と 546.5×307 (200% 相当)、固定部の矩形と実 wheel の末尾到達。
+- `loop_anim::render::gpu_tests::stroke_preview_never_changes_resident_masks_or_export` と
+  `next_stroke_copies_pending_preview_and_cancellation_keeps_previous_texture`。
+  GPU は既存の gpu test group 専用モジュール内。
+
+通常回帰の filter は `(test(/ui_loop_anim::/) | test(/loop_anim::history::/) | test(/loop_anim::derive::/) | test(/loop_anim::render::/)) & !test(/synchronous_mask_operations_2560x1440_report_comparable_timings/)`。
+計測は下の専用 filter で1回だけ、他のテストと分けて `--nocapture` 付きで流す。
+あわせて `ime_focus` の source audit と typing inventory、既存の補正レイヤー／mask_edit の回帰を流す。
+検証バイナリは指示により作っていない。§1.1094 全体の受入・B3・C の検証計画は統括が扱う。
+
+### 同期化・レイヤー別 preview 化で追加したテスト
+
+- `ui_loop_anim::mask_tests::lasso_finish_is_synchronous_for_release_and_close`
+- `ui_loop_anim::mask_tests::synchronous_mask_operations_2560x1440_report_comparable_timings`
+- `loop_anim::derive::tests::stroke_previews_retire_per_layer_at_their_own_applied_revision`
+- `loop_anim::derive::tests::constant_slot_preview_retires_on_uniforms_without_waiting_for_other_masks`
+- `loop_anim::render::gpu_tests::multiple_layer_stroke_previews_are_sampled_together`
+
+既存の `bitmap_tools_choose_the_same_target_and_result_as_released_canvas_input` は、囲みも同期 `finish` の
+経路を通すように更新した。GPU の `stroke_preview_never_changes_resident_masks_or_export` と
+`next_stroke_copies_pending_preview_and_cancellation_keeps_previous_texture` は複数スロットの API に更新した。
+削除したテスト名は無い。worker 待機専用のテストは前回の差分にも無かった。
+
+計測テストは 2560×1440 の bucket / lasso / polygon / expand_1px / shrink_1px をそれぞれ1回ずつ、
+ループアニメの入口と補正レイヤーと同じ `mask_edit` 呼出しで測り、結果のマスクの同値も検査する。
+同じ before plane の COW 条件を揃え、入力の準備は計測外に置いた。
+`eprintln!` の `loop_animation=... ms, adjustment=... ms` を `--nocapture` で読む。時間の閾値では落とさない。
+統括の実行で比較計測は成功し、両入口は同じ桁だった (下表)。実装担当は cargo を実行していない。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::mask_tests::synchronous_mask_operations_2560x1440_report_comparable_timings/)' --nocapture
+```
+
+
+### 統括の実行結果と5件の失敗への追修正 (2026-12-15)
+
+統括から、コンパイル成功、関連433件中428件成功・5件失敗の報告を受けた。
+比較計測は成功。数値は統括が観測した値で、今回の追修正後の結果ではない。
+
+| 操作 | ループアニメ (ms) | 補正レイヤー (ms) |
+| --- | ---: | ---: |
+| bucket | 491 | 499 |
+| lasso | 12.6 | 14.0 |
+| polygon | 12.8 | 14.1 |
+| expand_1px | 317 | 308 |
+| shrink_1px | 298 | 291 |
+
+追修正:
+
+- 図形比較の旧fixtureは、補正レイヤーだけ画面座標を往復し、アニメ側は元のUV値を直接渡していた。
+  f32の往復で `0.4` は `0.39999998` となり、図形の厳密比較に異なる入力を使っていた。
+  両側へ同じraw pointer event列を通し、キャンバスからの座標変換・選択図形も比較する形に修正。
+  source／override／評価結果の完全一致はそのまま。補正レイヤー本体は変更していない。
+- 空文言の固定行チェックボックスに「動かさない範囲を使用」、IME対応の効果名欄に「効果の名前」を
+  既存のaccessibility helperで付けた。アクセシビリティ検査は維持する。
+- GPUの3件はfixtureの文書がID 0から始まるのに、previewのキーを固定のID 1／2にしていた。
+  存在しないIDはuniformの対象にならず、採用済みの定数マスクが残る。
+  そのためゼロで塗ったpreviewでも効果が残り、2枚目のpreviewを足しても結果が変わらなかった。
+  実際の文書のIDからキーを作る形に修正。複数層GPUテストはID 41／7として表示順と束縛順も違わせた。
+  色の期待値、取消時の同値、同時previewとresidentマスクの同値という検査は変えていない。
+- callbackのuniform書換えを同じ関数へ切り出し、CPU回帰
+  `loop_anim::render::tests::preview_uniforms_resolve_layer_ids_in_binding_order_after_reorder` を追加。
+  map順のtexture binding、ID→文書内位置、並べ替え、削除済み層の残存binding、固定層、非表示を検査する。
+  生産コードの束縛方式は同じで、削除済み層のpreviewが適用待ちで残る場合もbinding番号は詰めない。
+- GPUの3件は適用・破棄経路を通らずcallbackを直接描画している。これらの失敗を適用判定の変更で
+  回避しない。readbackはそのcallbackを描いたRGBA targetを読み、residentマスクや以前の出力を読まない。
+  §5.2の独立previewとresident／export分離、層ごとの適用時破棄を維持する。
+
+追加テスト名は上記CPU回帰1件。削除したテストは無し。既存5件を更新した。
+追修正はcargo未実行。直接rustfmtによる整形と静的検査だけを実装担当が行い、型検査と再実行は統括へ渡す。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/bitmap_tools_choose_the_same_target_and_result_as_released_canvas_input|loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen|preview_uniforms_resolve_layer_ids_in_binding_order_after_reorder|multiple_layer_stroke_previews_are_sampled_together|next_stroke_copies_pending_preview_and_cancellation_keeps_previous_texture|stroke_preview_never_changes_resident_masks_or_export/)'
+```
+
+
+### バケツの参照基準と色の点サンプルの一致 (2026-12-15)
+
+次の統括の実行は434件中433件成功。Selectは一致し、残ったBucket/Baseの差を調査した。
+`App`の既定は`ImageColor`だが`MaskUi`の既定だけが`DrawnMask`だった。
+同じ`flood_fill_local_adjust_alpha_mask`へ違う`bucket_source`を渡し、画像の黒い仕切りを
+使う分岐と既存マスクの壁だけを見る分岐に分かれていた。後者では画像の仕切りを越えて塗られる。
+アニメ側の既定を補正レイヤーと同じ`ImageColor`に修正した。
+画像は両側とも補正前の同じColorImage、seedは共通のnorm_to_pixel後にfloor、
+色差はColor32のRGB各差の最大値が許容差以下、隣接は共通の4近傍scanline、
+alphaと図形の壁の合成・塗り込みも同じ関数である。BucketFillのclampも呼出し側をそろえた。
+
+兄弟の道具も照合した。通常筆・隙間補完・囲み・多角形・図形は同じ引数とB1関数を使う
+(隙間補完の矩形scratch版は既存の全plane同値回帰あり)。半径・境界閾値のclampも合わせた。
+境界筆のseedだけはアニメ側がfloor＋非乗算RGB、補正レイヤーがround＋Color32のRGBだった。
+点サンプルを後者にそろえ、同じサンプル関数を使うカラー範囲のスポイトにも反映した。
+補正レイヤーのcanvas入力は変更していない。
+
+既存の`bitmap_tools_choose_the_same_target_and_result_as_released_canvas_input`を拡張:
+通常筆も含め、Base／OverrideAdd／OverrideSubtractそれぞれで、バケツの両参照基準を
+明示的に同じ設定で比較する。既定値の一致も別にassertする。
+境界筆はopaqueと、floorとroundで色が変わる半透明のfixtureを同じhandlerで比較する。
+後者では境界検出を抑え、seedの位置とRGBの違いを最終マスクで検出する。
+全設定を両側に同じ値で渡し、source／override／評価後のalphaの完全一致という期待は維持した。
+新規・削除したテスト名は無し。追修正はcargo未実行で、再実行は統括へ引き継ぐ。
+
+
+### override の作成・無変更・確定と比較結果の集約 (2026-12-15)
+
+統括の次の実行ではBucketは一致し、GapFillBrush／OverrideAddの、画素が変わらない操作で
+アニメ側だけ空のSomeが残った。B1の準備関数が返す`preparation`をアニメのadapterが
+捨てていたことが原因だった。補正レイヤーは`LocalAdjustCanvasEdit::from_edit`から
+`CreatedButUnused`を返し、`mutate_local_adjust_layer_from_canvas_impl`の`resolve`で
+作ったスロットだけNoneに戻す。既存のマスクの正規化は取り消さない。
+
+`with_target`の戻り値を「準備＋実際の編集結果」に合わせ、全呼出しが編集の有無を返す形にした。
+`Created && !edited`だけをその場でNoneへ戻す。画素の全走査や旧画素の複製はこの判定に使わない。
+終端の整理は`finish`で既存の`compact_local_adjust_manual_override`を呼び、
+ドラッグ中の毎segmentや同期操作の後には呼ばない。内容判定はalphaに正の画素があるか、
+図形が1つでもあるか。非加算の図形も意味を持つので保持する。
+
+| 操作 | 新しいスロットを用意する条件 | 無変更時／確定時 |
+| --- | --- | --- |
+| 通常筆・境界筆・隙間補完 | 塗る場合だけ (消す場合は既存のみ) | 新設未使用は直ちにNone。既存の空は無変更なら保持。1画素でも編集した筆は確定時に空の両overrideを整理 |
+| 囲み・多角形 | 塗る場合だけ | 新設未使用はNone。既存の空／編集で空になったスロットは保持 |
+| バケツ (両基準) | 塗る場合だけ。描いたマスクを基準に存在しないoverrideを消す場合は準備なし | 新設未使用はNone。既存の空／消して空になったスロットは保持 |
+| 1px拡張・縮小 | 補正レイヤーと同じく準備ではcreate=true | 新設しても空のままで効かなければNone。既存は空になっても保持 |
+| 図形の作成 | 塗る／消すとも作成 | Subtract図形も内容なのでSomeを保持 |
+| 図形のドラッグ | 既存のみ | 確定時に空の両overrideを整理 |
+| 図形の削除 | 既存のみ | この同期操作では最後の図形を消して空になってもSomeを保持 |
+
+`ui_adjustment_panel.rs`、共通の`mask_edit`と保存／Undo入口まで読んで条件を確認した。
+補正レイヤーのキャンバス・保存・Undoの処理は変更していない。
+追加回帰は`ui_loop_anim::mask_tests::override_slot_lifecycle_matches_released_canvas_seams`。
+両overrideについて新設未使用の即時取消、既存空とNormalizedの保持、空への消し、
+筆の終端整理と同期処理の保持、図形の内容を検査する。実行結果は統括待ち。
+
+既存の`bitmap_tools_choose_the_same_target_and_result_as_released_canvas_input`では、
+座標・選択・対象・source・override・評価後のalpha・操作の成否という比較内容を維持し、
+比較箇所の即時assertを不一致の蓄積に変更した。全組合せを処理して最後に1回だけassertする。
+各行にtool／target／比較名と左右の要約を出し、ラスタはSome／None・非0画素数・最大値・
+寸法と図形を示す。選択や対象はOption等の値を示す。評価失敗も行として回収し、成功扱いにしない。
+画素配列そのものは出さない。新設／削除したテストは上記の追加1件のみ。
+
+今回の変更ファイルは`src/ui_loop_anim/mask.rs`、`src/ui_loop_anim/mask_tests.rs`、
+本記録、設計書§23、README。直接rustfmt／静的検査のみ行い、cargoとコミットは実行していない。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/bitmap_tools_choose_the_same_target_and_result_as_released_canvas_input|override_slot_lifecycle_matches_released_canvas_seams|stroke_work_copies_once_and_preview_rect_matches_adoption|erased_empty_stroke_and_explicit_cancel|lasso_finish_is_synchronous/)'
+```

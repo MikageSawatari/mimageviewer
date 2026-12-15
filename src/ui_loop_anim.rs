@@ -5,8 +5,11 @@ use crate::image_combine::CombineSourceRef;
 use crate::loop_anim::{derive::*, model::*, render::*, source};
 use crate::ui_helpers::PanelSlider;
 use eframe::egui;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
+mod mask;
+use mask::{MaskUi, Stroke};
 
 pub(crate) struct LoopAnimSession(Box<Session>);
 
@@ -18,7 +21,12 @@ struct Session {
 }
 
 enum LoopAnimPhase {
-    Loading {
+    Loading(Loading),
+    Editing(Editing),
+}
+
+enum Loading {
+    Source {
         source: LoopAnimSource,
         job: source::SourceJob,
     },
@@ -26,7 +34,6 @@ enum LoopAnimPhase {
         source: LoopAnimSource,
         prepared: source::PreparedSource,
     },
-    Editing(Editing),
     Failed(String),
 }
 
@@ -37,6 +44,13 @@ struct Editing {
     uploads: UploadState,
     gpu: Arc<LoopAnimGpuSet>,
     preview: Arc<LoopAnimPreview>,
+    source: Arc<egui::ColorImage>,
+    mask_image: Arc<local_adjust_core::RgbaImageBuf>,
+    history: crate::loop_anim::history::History,
+    stroke: Option<Stroke>,
+    pending_previews: BTreeMap<SlotId, (u64, Arc<StrokePreview>)>,
+    parameter_before: Option<Arc<LoopAnimDoc>>,
+    notice: String,
 }
 
 struct LoopAnimUiState {
@@ -49,6 +63,14 @@ struct LoopAnimUiState {
     path: Vec<[f32; 2]>,
     ripple_drag: Option<RippleCenterDrag>,
     short_space: Option<(Instant, Option<egui::Pos2>)>,
+    mask: MaskUi,
+    view_drag: Option<ViewDrag>,
+}
+
+#[derive(Clone, Copy)]
+enum ViewDrag {
+    Pan,
+    Zoom,
 }
 
 struct RippleCenterDrag {
@@ -76,6 +98,8 @@ impl LoopAnimUiState {
         self.selected = id;
         self.path.clear();
         self.ripple_drag = None;
+        self.mask.polygon.clear();
+        self.mask.selected_shape = None;
     }
 }
 
@@ -260,7 +284,7 @@ impl App {
             }
         });
         self.loop_anim = Some(LoopAnimSession(Box::new(Session {
-            phase: LoopAnimPhase::Loading { source, job },
+            phase: LoopAnimPhase::Loading(Loading::Source { source, job }),
             ui: LoopAnimUiState {
                 selected: None,
                 playback: Playback::Paused(0.0),
@@ -271,6 +295,8 @@ impl App {
                 path: Vec::new(),
                 ripple_drag: None,
                 short_space: None,
+                mask: MaskUi::default(),
+                view_drag: None,
             },
             underlay: self.settings.fullscreen_image_margin_color,
             uploaded_frame: None,
@@ -279,6 +305,14 @@ impl App {
     }
 
     pub(crate) fn close_loop_anim(&mut self, reason: LoopAnimCloseReason) {
+        if let Some(session) = &mut self.loop_anim {
+            if let LoopAnimPhase::Editing(edit) = &mut session.0.phase {
+                edit.finish_stroke(&mut session.0.ui.mask);
+                edit.finish_parameters();
+                // Stage C: enqueue the adopted final doc for autosave here,
+                // after stroke commit and before retiring session resources.
+            }
+        }
         if self.loop_anim.take().is_some() && matches!(reason, LoopAnimCloseReason::RemoteAcquired)
         {
             self.show_feedback_warning(
@@ -290,7 +324,18 @@ impl App {
     pub(crate) fn loop_anim_vram_bytes(&self) -> u64 {
         match self.loop_anim.as_ref().map(|s| &s.0.phase) {
             Some(LoopAnimPhase::Editing(edit)) => {
-                edit.gpu.resident_bytes() + edit.preview.uniform_bytes()
+                edit.gpu.resident_bytes()
+                    + edit.preview.draw_bytes()
+                    + edit
+                        .stroke
+                        .as_ref()
+                        .and_then(|s| s.stroke_preview.as_ref())
+                        .map_or(0, |p| p.bytes())
+                    + edit
+                        .pending_previews
+                        .values()
+                        .map(|(_, p)| p.bytes())
+                        .sum::<u64>()
             }
             _ => 0,
         }
@@ -307,10 +352,16 @@ impl App {
         let began = now;
         session.0.poll(ctx, self.wgpu_render_state.as_ref());
         let failed = match &session.0.phase {
-            LoopAnimPhase::Failed(message) => Some(message.clone()),
+            LoopAnimPhase::Loading(Loading::Failed(message)) => Some(message.clone()),
             _ => None,
         };
-        let close = draw_session(ctx, &mut session.0, now);
+        let close = draw_session_with_input(
+            ctx,
+            &mut session.0,
+            now,
+            &self.keymap,
+            self.wgpu_render_state.as_ref(),
+        );
         self.loop_anim = Some(session);
         if let Some(message) = failed {
             crate::logger::log(format!("loop_anim: {message}"));
@@ -336,27 +387,29 @@ impl App {
 
 impl Session {
     fn poll(&mut self, ctx: &egui::Context, render: Option<&egui_wgpu::RenderState>) {
-        if let LoopAnimPhase::Loading { source, job } = &self.phase {
+        if let LoopAnimPhase::Loading(Loading::Source { source, job }) = &self.phase {
             match job.rx.try_recv() {
                 Ok(Ok(prepared)) => {
-                    self.phase = LoopAnimPhase::Upload {
+                    self.phase = LoopAnimPhase::Loading(Loading::Upload {
                         source: source.clone(),
                         prepared,
-                    }
+                    })
                 }
-                Ok(Err(message)) => self.phase = LoopAnimPhase::Failed(message),
+                Ok(Err(message)) => self.phase = LoopAnimPhase::Loading(Loading::Failed(message)),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.phase = LoopAnimPhase::Failed("画像の準備が中断されました".into())
+                    self.phase =
+                        LoopAnimPhase::Loading(Loading::Failed("画像の準備が中断されました".into()))
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => (),
             }
         }
         let frame = ctx.cumulative_frame_nr();
         let Some(render) = render else {
-            self.phase = LoopAnimPhase::Failed("GPU の描画を利用できません".into());
+            self.phase =
+                LoopAnimPhase::Loading(Loading::Failed("GPU の描画を利用できません".into()));
             return;
         };
-        if let LoopAnimPhase::Upload { source, prepared } = &self.phase {
+        if let LoopAnimPhase::Loading(Loading::Upload { source, prepared }) = &self.phase {
             if self.uploaded_frame == Some(frame) {
                 ctx.request_repaint();
                 return;
@@ -389,11 +442,18 @@ impl Session {
                     uploads: UploadState::default(),
                     gpu,
                     preview,
+                    source: Arc::new(prepared.image.clone()),
+                    mask_image: prepared.mask_image.clone(),
+                    history: Default::default(),
+                    stroke: None,
+                    pending_previews: BTreeMap::new(),
+                    parameter_before: None,
+                    notice: String::new(),
                 })
             })();
             self.phase = match result {
                 Ok(edit) => LoopAnimPhase::Editing(edit),
-                Err(message) => LoopAnimPhase::Failed(message),
+                Err(message) => LoopAnimPhase::Loading(Loading::Failed(message)),
             };
             self.uploaded_frame = Some(frame);
             ctx.request_repaint();
@@ -401,13 +461,140 @@ impl Session {
         }
         if let LoopAnimPhase::Editing(edit) = &mut self.phase {
             if let Err(message) = edit.poll(ctx, render, &mut self.uploaded_frame) {
-                self.phase = LoopAnimPhase::Failed(message);
+                self.phase = LoopAnimPhase::Loading(Loading::Failed(message));
             }
         }
     }
 }
 
 impl Editing {
+    fn apply_mask_operation(
+        &mut self,
+        slot: SlotId,
+        settings: &mut MaskUi,
+        operation: mask::Operation,
+    ) -> Result<(), String> {
+        self.finish_parameters();
+        let mut next = (*self.doc).clone();
+        let changed = match operation {
+            mask::Operation::Bucket(uv) => {
+                mask::bucket(&mut next, slot, settings, &self.source, uv)
+            }
+            mask::Operation::Polygon(points) => {
+                settings.polygon = points;
+                mask::polygon_click(
+                    &mut next,
+                    slot,
+                    settings,
+                    &self.source,
+                    [0.; 2],
+                    1.,
+                    false,
+                    true,
+                )
+            }
+        };
+        if changed {
+            self.adopt(next, false)?;
+            self.notice.clear();
+        } else {
+            self.notice = "マスクは変わりませんでした".into();
+        }
+        Ok(())
+    }
+    fn render_previews(&self) -> BTreeMap<SlotId, Arc<StrokePreview>> {
+        let mut previews: BTreeMap<_, _> = self
+            .pending_previews
+            .iter()
+            .map(|(slot, (_, p))| (*slot, p.clone()))
+            .collect();
+        if let Some(stroke) = &self.stroke
+            && let Some(preview) = &stroke.stroke_preview
+        {
+            previews.insert(stroke.layer, preview.clone());
+        }
+        previews
+    }
+    fn finish_parameters(&mut self) {
+        if let Some(before) = self.parameter_before.take() {
+            self.history.record(before, &self.doc);
+        }
+    }
+    fn adopt(&mut self, doc: LoopAnimDoc, grouped: bool) -> Result<(), String> {
+        if grouped {
+            self.parameter_before
+                .get_or_insert_with(|| self.doc.clone());
+        } else {
+            self.finish_parameters();
+            self.history.record(self.doc.clone(), &doc);
+        }
+        self.pending_previews
+            .retain(|slot, _| mask::mask_ref(&doc, *slot).is_some());
+        self.doc = Arc::new(doc);
+        self.changed()
+    }
+    fn finish_stroke(&mut self, ui: &mut MaskUi) {
+        let Some(mut stroke) = self.stroke.take() else {
+            return;
+        };
+        mask::finish(&mut stroke, ui);
+        if !stroke.changed {
+            return;
+        }
+        self.finish_parameters();
+        self.history.record(stroke.before, &stroke.work);
+        self.doc = Arc::new(stroke.work);
+        if let Err(message) = self.changed() {
+            crate::logger::log(format!("loop_anim: {message}"));
+            self.notice = message;
+        }
+        if let Some(preview) = stroke.stroke_preview {
+            self.pending_previews
+                .insert(stroke.layer, (self.revision, preview));
+        }
+    }
+    fn sync_stroke(&mut self, render: &egui_wgpu::RenderState) -> Result<(), String> {
+        let started = Instant::now();
+        let Some(stroke) = &mut self.stroke else {
+            return Ok(());
+        };
+        let Some(rect) = stroke.dirty.take() else {
+            return Ok(());
+        };
+        let preview = stroke.stroke_preview.get_or_insert_with(|| {
+            self.pending_previews
+                .get(&stroke.layer)
+                .map(|(_, p)| StrokePreview::copied(&render.device, &render.queue, p))
+                .unwrap_or_else(|| {
+                    StrokePreview::new(&render.device, &render.queue, &self.gpu, stroke.layer)
+                })
+        });
+        if let Some(mask) = mask::mask_ref(&stroke.work, stroke.layer) {
+            let alpha = local_adjust_core::evaluate_mask_before_expand_rect(
+                self.mask_image.as_ref().as_ref(),
+                &mask.as_spec(),
+                rect,
+            )
+            .map_err(|e| e.to_string())?;
+            preview.update(&render.queue, rect, &alpha);
+            if crate::perf::is_enabled() {
+                crate::perf::event(
+                    "loop_anim",
+                    "stroke_rect",
+                    None,
+                    0,
+                    &[
+                        ("pixels", serde_json::json!(rect.width * rect.height)),
+                        (
+                            "ms",
+                            serde_json::json!(started.elapsed().as_secs_f64() * 1000.),
+                        ),
+                    ],
+                );
+            }
+        }
+        Ok(())
+    }
     fn changed(&mut self) -> Result<(), String> {
         self.revision += 1;
         self.worker.request(self.revision, self.doc.clone())
@@ -457,6 +644,17 @@ impl Editing {
         }
         if gpu_changed {
             self.preview = self.preview.with_gpu(&render.device, self.gpu.clone());
+            ctx.request_repaint();
+        }
+        if self
+            .uploads
+            .retire_applied_previews(&mut self.pending_previews)
+        {
+            self.preview = self.preview.with_editing(
+                &render.device,
+                self.render_previews(),
+                self.preview.overlay_slot(),
+            );
             ctx.request_repaint();
         }
         Ok(())
@@ -541,7 +739,7 @@ fn cycles(ui: &mut egui::Ui, value: &mut u32, period: f32) -> bool {
     )
     .changed();
     ui.label(format!(
-        "1 ループに {} 回 ({:.2} 秒ごと)",
+        "1 ループに {} 回 ({:0.2} 秒ごと)",
         *value,
         period / *value as f32
     ));
@@ -572,7 +770,7 @@ fn effect_controls(
             changed |= knob(ui, "切り替え (枚/秒)", &mut p.rate, BOIL_RATE);
             let switches = crate::loop_anim::timing::line_boil_switches(period, p.rate, p.drawings);
             ui.label(format!(
-                "実際の切り替え {:.2} 枚/秒",
+                "実際の切り替え {:0.2} 枚/秒",
                 switches as f32 / period
             ));
             if ui.button("線だけを動かす").clicked() {
@@ -678,21 +876,33 @@ fn remove_last_ripple_center(params: &mut RippleParams) -> bool {
     true
 }
 
-fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask) -> bool {
+fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool {
     use local_adjust_core::{LinearGradientMask, LocalMask, RadialGradientMask, RangeMask};
     let mut kind = match mask.source {
         LocalMask::Full => 0,
         LocalMask::LinearGradient(_) => 1,
         LocalMask::RadialGradient(_) => 2,
         LocalMask::LumaRange(_) => 3,
-        _ => 0,
+        LocalMask::Raster(_) | LocalMask::RasterVector(_) => 4,
+        LocalMask::ColorRange(_) => 5,
+        LocalMask::Subject(_) => 6,
+        LocalMask::Segmentation(_) => 7,
     };
     let mut changed = false;
     if choice(
         ui,
         "マスクの種類",
         &mut kind,
-        &[(0, "全体"), (1, "線形"), (2, "円形"), (3, "輝度")],
+        &[
+            (0, "全体"),
+            (4, "手動"),
+            (1, "線形"),
+            (2, "円形"),
+            (3, "輝度"),
+            (5, "カラー"),
+            (6, "被写体"),
+            (7, "領域"),
+        ],
     ) {
         mask.source = match kind {
             1 => LocalMask::LinearGradient(LinearGradientMask {
@@ -709,6 +919,22 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask) -> bool {
                 outer_radius_y: 0.4,
             }),
             3 => LocalMask::LumaRange(RangeMask::default()),
+            4 => LocalMask::RasterVector(local_adjust_core::RasterVectorMask::empty(
+                size[0] as usize,
+                size[1] as usize,
+            )),
+            5 => LocalMask::ColorRange(local_adjust_core::ColorRangeMask::default()),
+            6 => LocalMask::Subject(local_adjust_core::SubjectMask {
+                width: size[0] as usize,
+                height: size[1] as usize,
+                alpha: Arc::new(vec![0.; (size[0] * size[1]) as usize]),
+                source_alpha: None,
+                refinement: Default::default(),
+            }),
+            7 => LocalMask::Segmentation(local_adjust_core::RegionMask::empty(
+                size[0] as usize,
+                size[1] as usize,
+            )),
             _ => LocalMask::Full,
         };
         changed = true;
@@ -737,6 +963,17 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask) -> bool {
             changed |= knob(ui, "明るさの上限", &mut p.max, limits::UNIT);
             changed |= knob(ui, "明るさの幅のぼかし", &mut p.feather, limits::UNIT);
             p.max = p.max.max(p.min);
+        }
+        LocalMask::ColorRange(p) => {
+            ui.label("画像をクリックして色を選ぶ");
+            changed |= knob(ui, "色の範囲", &mut p.tolerance, limits::UNIT);
+            changed |= knob(ui, "色の幅のぼかし", &mut p.feather, limits::UNIT);
+        }
+        LocalMask::Subject(_) => {
+            ui.weak("被写体が選ばれていません");
+        }
+        LocalMask::Segmentation(_) => {
+            ui.weak("領域が選ばれていません");
         }
         _ => (),
     }
@@ -835,6 +1072,7 @@ fn panel_body(
     warnings: Option<&DeriveWarnings>,
 ) -> bool {
     let mut changed = false;
+    ui.weak("元の画像を使用しています");
     let menu = ui.menu_button("効果を追加", |ui| {
         for kind in EffectKind::ALL {
             if ui
@@ -866,7 +1104,9 @@ fn panel_body(
     });
     own_popup(ui.ctx(), &menu.response, menu.inner.is_some());
     let mut remove = None;
-    for layer in &mut doc.layers {
+    let mut reorder = None;
+    let layer_count = doc.layers.len();
+    for (index, layer) in doc.layers.iter_mut().enumerate() {
         ui.push_id(layer.id, |ui| {
             ui.horizontal(|ui| {
                 let enabled = ui.checkbox(&mut layer.enabled, "");
@@ -874,8 +1114,16 @@ fn panel_body(
                     format!("{}の効果を表示", layer.name)
                 });
                 changed |= enabled.changed();
+                let name_width = (ui.available_width() - 124.).max(40.);
                 if ui
-                    .selectable_label(state.selected == Some(layer.id), &layer.name)
+                    .add_sized(
+                        [name_width, ui.spacing().interact_size.y],
+                        egui::Button::selectable(
+                            state.selected == Some(layer.id),
+                            egui::RichText::new(&layer.name),
+                        )
+                        .truncate(),
+                    )
                     .clicked()
                 {
                     state.select_layer(Some(layer.id));
@@ -883,8 +1131,24 @@ fn panel_body(
                 if ui.small_button("削除").clicked() {
                     remove = Some(layer.id);
                 }
+                if ui
+                    .add_enabled(index > 0, egui::Button::new("↑").small())
+                    .clicked()
+                {
+                    reorder = Some((index, index - 1));
+                }
+                if ui
+                    .add_enabled(index + 1 < layer_count, egui::Button::new("↓").small())
+                    .clicked()
+                {
+                    reorder = Some((index, index + 1));
+                }
             })
         });
+    }
+    if let Some((a, b)) = reorder {
+        doc.layers.swap(a, b);
+        changed = true;
     }
     if let Some(id) = remove {
         doc.layers.retain(|layer| layer.id != id);
@@ -894,6 +1158,30 @@ fn panel_body(
         changed = true;
     }
     ui.separator();
+    let mut freeze_on = doc.freeze.is_some();
+    ui.horizontal(|ui| {
+        let freeze = ui.checkbox(&mut freeze_on, "");
+        crate::ui_helpers::set_accessibility_label_with(&freeze, || "動かさない範囲を使用");
+        if freeze.changed() {
+            doc.freeze = freeze_on.then(|| AnimMask {
+                source: local_adjust_core::LocalMask::RasterVector(
+                    local_adjust_core::RasterVectorMask::empty(
+                        doc.work_size[0] as usize,
+                        doc.work_size[1] as usize,
+                    ),
+                ),
+                ..Default::default()
+            });
+            changed = true;
+        }
+        if ui
+            .selectable_label(state.selected.is_none(), "動かさない範囲")
+            .clicked()
+        {
+            state.select_layer(None);
+            state.mask.active = true;
+        }
+    });
     let mut camera_on = doc.camera.is_some();
     if ui.checkbox(&mut camera_on, "カメラ").changed() {
         let crop = state.aspect.crop(doc.work_size);
@@ -923,6 +1211,11 @@ fn panel_body(
     {
         ui.push_id(layer.id, |ui| {
             ui.heading(layer.effect.kind().label());
+            let name = crate::ime_focus::show_singleline(ui, &mut layer.name, None, |edit| {
+                edit.char_limit(limits::MAX_NAME_CHARS).desired_width(240.)
+            });
+            crate::ui_helpers::set_accessibility_label_with(&name.response, || "効果の名前");
+            changed |= name.response.changed();
             changed |= effect_controls(ui, &mut layer.effect, &mut layer.mask, doc.period_s);
             if matches!(
                 &layer.effect,
@@ -950,9 +1243,15 @@ fn panel_body(
             }
             ui.separator();
             ui.label("動かす範囲");
-            changed |= mask_controls(ui, &mut layer.mask);
+            changed |= mask_controls(ui, &mut layer.mask, doc.work_size);
         });
     }
+    if state.selected.is_none()
+        && let Some(mask) = &mut doc.freeze
+    {
+        changed |= mask_controls(ui, mask, doc.work_size);
+    }
+    changed |= mask::tool_panel(ui, doc, state);
     if confirm_path {
         changed |= finish_path(state, doc);
     }
@@ -1119,73 +1418,240 @@ fn handle_canvas_input(
 
 fn canvas(
     ui: &mut egui::Ui,
-    doc: &mut LoopAnimDoc,
-    preview: Arc<LoopAnimPreview>,
+    edit: &mut Editing,
     state: &mut LoopAnimUiState,
     phase: f32,
-) -> bool {
+    keymap: &crate::keymap::Keymap,
+    render: &egui_wgpu::RenderState,
+) -> Result<(), String> {
+    use crate::app::LocalAdjustMaskTool as Tool;
     let (rect, response) =
         ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-    let mut changed = false;
-    if !state.export_view {
+    let ctx = ui.ctx();
+    let protected = crate::keyboard_input::popup_owns_keyboard(ctx) || text_input_owns(ctx);
+    let primary = egui::PointerButton::Primary;
+    let (focused, held, released, pressed, pointer, modifiers, delta) = ctx.input(|i| {
+        (
+            i.focused,
+            i.pointer.button_down(primary),
+            i.pointer.button_released(primary),
+            i.pointer.button_pressed(primary),
+            i.pointer.interact_pos(),
+            i.modifiers,
+            i.pointer.delta(),
+        )
+    });
+    let permit = crate::keyboard_input::focused_key_state_permit(ctx);
+    let pan_held = !protected
+        && permit
+            .is_some_and(|p| keymap.key_held_action(ctx, p, crate::keymap::KeyAction::LaSpacePan));
+    let scrub_held = !protected
+        && permit.is_some_and(|p| {
+            keymap.key_held_action(ctx, p, crate::keymap::KeyAction::LaScrubZoomHold)
+        });
+    if pressed
+        && response.is_pointer_button_down_on()
+        && edit.stroke.is_none()
+        && (pan_held || scrub_held)
+    {
+        state.view_drag = Some(if scrub_held {
+            ViewDrag::Zoom
+        } else {
+            ViewDrag::Pan
+        });
+        // A captured pan never becomes a short playback press, even if it
+        // returns to its origin before release.
+        state.short_space = None;
+    }
+    if !state.export_view && !protected {
         if response.dragged_by(egui::PointerButton::Middle) {
-            state.pan += response.drag_delta();
+            state.pan += delta;
+            state.short_space = None;
         }
-        if response.hovered() && !crate::keyboard_input::popup_owns_keyboard(ui.ctx()) {
-            let wheel_options = ui.ctx().options(|o| o.input_options);
-            let wheel = ui
-                .ctx()
-                .input(|input| crate::wheel_input::remaining_wheel_delta(input, wheel_options).y);
-            if wheel != 0.0 {
-                state.zoom = (state.zoom * (wheel * 0.002).exp()).clamp(0.1, 16.0);
-                crate::wheel_input::consume_raw_wheel_input(ui.ctx());
+        if let Some(mode) = state.view_drag
+            && held
+        {
+            if matches!(mode, ViewDrag::Zoom) {
+                state.zoom = (state.zoom * (delta.x * 0.005).exp()).clamp(0.1, 16.);
+            } else {
+                state.pan += delta;
+            }
+        }
+        if response.hovered() {
+            let options = ctx.options(|o| o.input_options);
+            let wheel = ctx.input(|i| crate::wheel_input::remaining_wheel_delta(i, options).y);
+            if wheel != 0. {
+                if modifiers.shift
+                    && state.mask.active
+                    && matches!(
+                        state.mask.tool,
+                        Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush
+                    )
+                {
+                    state.mask.radius = crate::manual_mask_tools::brush_radius_after_wheel(
+                        state.mask.radius,
+                        wheel / 50.,
+                        1.,
+                        512.,
+                    );
+                } else {
+                    state.zoom = (state.zoom * (wheel * 0.002).exp()).clamp(0.1, 16.);
+                }
+                crate::wheel_input::consume_raw_wheel_input(ctx);
             }
         }
     }
-    let transform = CanvasTransform::fit(rect.shrink(8.0), doc.work_size, state.zoom, state.pan);
-    let primary = egui::PointerButton::Primary;
-    let clicked = response.clicked_by(primary);
-    let double_clicked = response.double_clicked_by(primary);
-    let drag_stopped = response.drag_stopped_by(primary);
-    let pointer = response.interact_pointer_pos();
-    let input = ui.ctx().input(|input| CanvasInput {
-        pointer: pointer.or(input.pointer.interact_pos()),
-        pressed_at: (input.pointer.button_pressed(primary)
-            && (response.is_pointer_button_down_on() || clicked || drag_stopped))
-            .then(|| input.pointer.press_origin())
-            .flatten()
-            .filter(|position| rect.contains(*position)),
-        held: input.pointer.button_down(primary),
-        released: input.pointer.button_released(primary),
-        clicked,
-        double_clicked,
-        focused: input.focused,
-    });
-    changed |= handle_canvas_input(doc, state, &transform, input);
-    let crop = rect_array(state.aspect.crop(doc.work_size));
-    let frame = camera_crop(doc, phase, crop);
+    let canvas_from_work =
+        CanvasTransform::fit(rect.shrink(8.), edit.doc.work_size, state.zoom, state.pan);
+    let slot = state.selected.map_or(SlotId::Freeze, SlotId::Layer);
+    if !protected
+        && !state.export_view
+        && state.view_drag.is_none()
+        && !response.dragged_by(egui::PointerButton::Middle)
+    {
+        if state.mask.active {
+            use crate::app::canvas_gesture::CanvasPointerInput as I;
+            let inputs = mask::pointer_inputs(ctx, &mut state.mask, slot, true, |p| {
+                rect.contains(p) && canvas_from_work.inverse(p).is_some()
+            });
+            for input in inputs {
+                if matches!(input, I::Cancel) {
+                    edit.finish_stroke(&mut state.mask);
+                    continue;
+                }
+                let Some(position) = input.position() else {
+                    continue;
+                };
+                let uv = canvas_from_work
+                    .work_point(position)
+                    .map(|v| v.clamp(0., 1.));
+                let modifiers = input.modifiers();
+                if input.secondary() && state.mask.tool == Tool::Polygon {
+                    let points = std::mem::take(&mut state.mask.polygon);
+                    if points.len() >= 3 {
+                        edit.apply_mask_operation(
+                            slot,
+                            &mut state.mask,
+                            mask::Operation::Polygon(points),
+                        )?;
+                    }
+                    continue;
+                }
+                if input.pressed() {
+                    match state.mask.tool {
+                        Tool::Polygon => {
+                            if let Some(operation) = mask::polygon_vertex(
+                                &mut state.mask,
+                                &edit.source,
+                                uv,
+                                canvas_from_work.size.x / edit.doc.work_size[0] as f32,
+                                modifiers.ctrl,
+                            ) {
+                                edit.apply_mask_operation(slot, &mut state.mask, operation)?;
+                            }
+                        }
+                        Tool::Bucket => edit.apply_mask_operation(
+                            slot,
+                            &mut state.mask,
+                            mask::Operation::Bucket(uv),
+                        )?,
+                        _ => {
+                            let pick = mask::mask_ref(&edit.doc, slot).is_some_and(|m| {
+                                matches!(m.source, local_adjust_core::LocalMask::ColorRange(_))
+                                    && mask::effective_target(m, state.mask.target).is_none()
+                            });
+                            if pick {
+                                let mut next = (*edit.doc).clone();
+                                if let Some(AnimMask {
+                                    source: local_adjust_core::LocalMask::ColorRange(m),
+                                    ..
+                                }) = mask::mask_mut(&mut next, slot)
+                                {
+                                    let rgb = mask::sample(&edit.source, uv);
+                                    let changed = !m.initialized || m.target_rgb != rgb;
+                                    m.initialized = true;
+                                    m.target_rgb = rgb;
+                                    if changed {
+                                        edit.adopt(next, false)?;
+                                        state.mask.show = true;
+                                    }
+                                }
+                            } else {
+                                edit.finish_parameters();
+                                edit.stroke = mask::start(
+                                    edit.doc.clone(),
+                                    slot,
+                                    &mut state.mask,
+                                    &edit.source,
+                                    &canvas_from_work,
+                                    uv,
+                                );
+                            }
+                        }
+                    }
+                }
+                if input.down()
+                    && let Some(stroke) = &mut edit.stroke
+                {
+                    mask::drag(stroke, &state.mask, &edit.source, uv, modifiers);
+                }
+                edit.sync_stroke(render)?;
+                if input.released() {
+                    edit.finish_stroke(&mut state.mask);
+                }
+            }
+        } else {
+            let mut next = (*edit.doc).clone();
+            let input = CanvasInput {
+                pointer,
+                pressed_at: (pressed && response.is_pointer_button_down_on())
+                    .then(|| ctx.input(|i| i.pointer.press_origin()))
+                    .flatten(),
+                held,
+                released,
+                clicked: response.clicked_by(primary),
+                double_clicked: response.double_clicked_by(primary),
+                focused,
+            };
+            if handle_canvas_input(&mut next, state, &canvas_from_work, input) {
+                edit.adopt(next, held)?;
+            }
+        }
+    }
+    if released || !held || !focused {
+        // Include the final release position above, then commit exactly once.
+        edit.finish_stroke(&mut state.mask);
+        edit.finish_parameters();
+        state.view_drag = None;
+    }
+    let doc = edit.stroke.as_ref().map_or(edit.doc.as_ref(), |s| &s.work);
+    let frame = camera_crop(doc, phase, rect_array(state.aspect.crop(doc.work_size)));
     let paint = if state.export_view {
-        let source = doc.work_size;
         let size = [
-            ((frame[2] - frame[0]) * source[0] as f32).max(1.0) as u32,
-            ((frame[3] - frame[1]) * source[1] as f32).max(1.0) as u32,
+            ((frame[2] - frame[0]) * doc.work_size[0] as f32).max(1.) as u32,
+            ((frame[3] - frame[1]) * doc.work_size[1] as f32).max(1.) as u32,
         ];
-        CanvasTransform::fit(rect.shrink(8.0), size, 1.0, egui::Vec2::ZERO).rect()
+        CanvasTransform::fit(rect.shrink(8.), size, 1., egui::Vec2::ZERO).rect()
     } else {
-        transform.rect()
+        canvas_from_work.rect()
     };
+    edit.preview = edit.preview.with_editing(
+        &render.device,
+        edit.render_previews(),
+        (!state.export_view && state.mask.show).then_some(slot),
+    );
     let painter = ui.painter().with_clip_rect(rect);
     painter.add(egui_wgpu::Callback::new_paint_callback(
         paint.intersect(rect),
         LoopAnimShaderCallback {
-            preview,
-            doc: Arc::new(doc.clone()),
+            preview: edit.preview.clone(),
+            doc: edit.doc.clone(),
             phase,
             paint,
             crop: if state.export_view {
                 frame
             } else {
-                [0.0, 0.0, 1.0, 1.0]
+                [0., 0., 1., 1.]
             },
         },
     ));
@@ -1193,18 +1659,40 @@ fn canvas(
         let color = ui.visuals().selection.stroke.color;
         painter.rect_stroke(
             egui::Rect::from_min_max(
-                transform.point([frame[0], frame[1]]),
-                transform.point([frame[2], frame[3]]),
+                canvas_from_work.point([frame[0], frame[1]]),
+                canvas_from_work.point([frame[2], frame[3]]),
             ),
-            0.0,
-            (1.0, color),
+            0.,
+            (1., color),
             egui::StrokeKind::Inside,
         );
-        if let Some(layer) = doc
-            .layers
-            .iter_mut()
-            .find(|layer| Some(layer.id) == state.selected)
-        {
+        if state.mask.active {
+            mask::overlay(
+                &painter,
+                color,
+                doc,
+                slot,
+                &state.mask,
+                &canvas_from_work,
+                edit.stroke.as_ref(),
+            );
+            if !protected
+                && state.view_drag.is_none()
+                && matches!(
+                    state.mask.tool,
+                    Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush
+                )
+                && let Some(pointer) = pointer.filter(|p| rect.contains(*p))
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                painter.circle_stroke(
+                    pointer,
+                    state.mask.radius * canvas_from_work.size.x
+                        / doc.work_size[0].saturating_sub(1).max(1) as f32,
+                    (1., color),
+                );
+            }
+        } else if let Some(layer) = doc.layers.iter().find(|l| Some(l.id) == state.selected) {
             let paths = match &layer.effect {
                 LoopAnimEffect::Flow(p) => Some(&p.paths),
                 LoopAnimEffect::Sway(p) => Some(&p.roots),
@@ -1217,26 +1705,29 @@ fn canvas(
             {
                 for pair in path.windows(2) {
                     painter.line_segment(
-                        [transform.point(pair[0]), transform.point(pair[1])],
-                        (2.0, color),
+                        [
+                            canvas_from_work.point(pair[0]),
+                            canvas_from_work.point(pair[1]),
+                        ],
+                        (2., color),
                     );
                 }
                 for point in path {
-                    painter.circle_filled(transform.point(*point), 3.0, color);
+                    painter.circle_filled(canvas_from_work.point(*point), 3., color);
                 }
             }
             if let LoopAnimEffect::Ripple(p) = &layer.effect {
                 for point in &p.centers {
                     painter.circle_stroke(
-                        transform.point(*point),
+                        canvas_from_work.point(*point),
                         RIPPLE_HANDLE_RADIUS,
-                        (2.0, color),
+                        (2., color),
                     );
                 }
             }
         }
     }
-    changed
+    Ok(())
 }
 
 fn footer(
@@ -1246,13 +1737,16 @@ fn footer(
     now: Instant,
 ) -> bool {
     let mut changed = false;
+    ui.spacing_mut().slider_width = ((ui.available_width() - 280.) * 0.5).clamp(40., 120.);
     ui.horizontal(|ui| {
-        let label = if matches!(state.playback, Playback::Playing { .. }) {
-            "停止"
-        } else {
-            "再生"
-        };
-        if ui.button(label).clicked() {
+        if ui
+            .button(if matches!(state.playback, Playback::Playing { .. }) {
+                "停止"
+            } else {
+                "再生"
+            })
+            .clicked()
+        {
             state.playback.toggle(now, doc.period_s);
         }
         let mut phase = state.playback.phase(now, doc.period_s);
@@ -1273,10 +1767,6 @@ fn footer(
                 .step_by(0.1),
         )
         .changed();
-        ui.label(format!(
-            "{}×{}・{:.1} 秒",
-            doc.work_size[0], doc.work_size[1], doc.period_s
-        ));
     });
     ui.horizontal(|ui| {
         ui.checkbox(&mut state.export_view, "書き出しの枠で見る");
@@ -1295,7 +1785,13 @@ fn footer(
                 changed = true;
             }
         }
-        ui.weak("元の画像を使用しています。編集内容の保存はありません");
+    });
+    ui.horizontal(|ui| {
+        ui.label(format!(
+            "{}×{}・{:.1} 秒",
+            doc.work_size[0], doc.work_size[1], doc.period_s
+        ));
+        ui.weak("この画面の編集は保存されません");
     });
     changed
 }
@@ -1310,13 +1806,16 @@ struct ModalLayout {
 impl ModalLayout {
     fn new(screen: egui::Rect, row_height: f32, spacing: f32) -> Self {
         let screen = screen.shrink(8.0);
-        let footer_height = row_height * 2.0 + spacing;
+        let footer_height = row_height * 3.0 + spacing * 2.0;
         let footer = egui::Rect::from_min_max(
             egui::pos2(screen.left(), screen.bottom() - footer_height),
             screen.max,
         );
         let right = egui::Rect::from_min_max(
-            egui::pos2(screen.right() - 326.0, screen.top()),
+            egui::pos2(
+                screen.right() - 326.0_f32.min(screen.width() * 0.62),
+                screen.top(),
+            ),
             egui::pos2(screen.right(), footer.top() - spacing),
         );
         let header = egui::Rect::from_min_size(right.min, egui::vec2(right.width(), row_height));
@@ -1354,16 +1853,149 @@ fn modal_key_input(ctx: &egui::Context) -> ModalKeyInput {
     }
 }
 
-fn draw_session(ctx: &egui::Context, session: &mut Session, now: Instant) -> bool {
+fn canvas_shortcuts(
+    ctx: &egui::Context,
+    session: &mut Session,
+    keymap: &crate::keymap::Keymap,
+) -> Result<(), String> {
+    use crate::keymap::{EditHistoryKey, KeyAction as A};
+    if crate::keyboard_input::popup_owns_keyboard(ctx) || text_input_owns(ctx) {
+        return Ok(());
+    }
+    let LoopAnimPhase::Editing(edit) = &mut session.phase else {
+        return Ok(());
+    };
+    let state = &mut session.ui;
+    let slot = state.selected.map_or(SlotId::Freeze, SlotId::Layer);
+    for (tool, action, _) in mask::TOOLS {
+        if keymap.consume_action_no_repeat(ctx, action) {
+            edit.finish_stroke(&mut state.mask);
+            edit.finish_parameters();
+            state.mask.tool = tool;
+            state.mask.active = true;
+            state.mask.polygon.clear();
+            if tool != crate::app::LocalAdjustMaskTool::Select {
+                state.mask.selected_shape = None;
+            }
+        }
+    }
+    if keymap.consume_action_no_repeat(ctx, A::LaShowMask) {
+        state.mask.show = !state.mask.show;
+    }
+    for (action, paint) in [(A::LaPaintAdd, true), (A::LaPaintErase, false)] {
+        if keymap.consume_action_no_repeat(ctx, action) {
+            edit.finish_stroke(&mut state.mask);
+            state.mask.paint = paint;
+        }
+    }
+    if !state.export_view
+        && edit.stroke.is_none()
+        && state.view_drag.is_none()
+        && !ctx.input(|i| i.pointer.any_down())
+    {
+        if keymap.consume_action_no_repeat(ctx, A::LaConfirmPolygon) {
+            let points = std::mem::take(&mut state.mask.polygon);
+            if points.len() >= 3 {
+                edit.apply_mask_operation(slot, &mut state.mask, mask::Operation::Polygon(points))?;
+            }
+        }
+        if keymap.consume_action_no_repeat(ctx, A::LaDeleteShape) {
+            let mut next = (*edit.doc).clone();
+            if mask::delete_shape(&mut next, slot, &mut state.mask) {
+                edit.adopt(next, false)?;
+            }
+        }
+        let owner = crate::keyboard_input::cached_keyboard_owner(ctx)
+            .unwrap_or(crate::keyboard_input::KeyboardOwner::Modal);
+        if let Some(permit) = owner.edit_history_key_permit(ctx.viewport_id(), false, false) {
+            // Redo first: Ctrl+Shift+Z must not be taken by the Undo chord.
+            if keymap.consume_edit_history_key(ctx, permit, EditHistoryKey::MetaRedo) {
+                edit.finish_parameters();
+                if edit.history.redo(&mut edit.doc) {
+                    edit.pending_previews.clear();
+                    edit.changed()?;
+                }
+            } else if keymap.consume_edit_history_key(
+                ctx,
+                permit,
+                EditHistoryKey::Action(A::UndoLastAction),
+            ) {
+                edit.finish_parameters();
+                if edit.history.undo(&mut edit.doc) {
+                    edit.pending_previews.clear();
+                    edit.changed()?;
+                }
+            }
+        }
+    }
+    if !fixed_key_overridden(keymap, crate::keymap::KeyName::Esc)
+        && local_pressed(ctx, egui::Key::Escape, false)
+        && crate::keyboard_input::app_escape_allowed(ctx)
+    {
+        if edit.stroke.take().is_some() {
+            // Only an explicit mid-stroke Escape discards work. Adopted doc,
+            // revision, history and an older committed preview stay intact.
+            crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
+        } else if !state.mask.polygon.is_empty() {
+            state.mask.polygon.clear();
+            crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
+        }
+    }
+    Ok(())
+}
+
+fn fixed_key_overridden(keymap: &crate::keymap::Keymap, key: crate::keymap::KeyName) -> bool {
+    use crate::keymap::{Chord, KeyAction as A};
+    mask::TOOLS
+        .iter()
+        .map(|(_, a, _)| *a)
+        .chain([
+            A::LaShowMask,
+            A::LaPaintAdd,
+            A::LaPaintErase,
+            A::LaConfirmPolygon,
+            A::LaDeleteShape,
+            A::LaScrubZoomHold,
+        ])
+        .any(|a| keymap.effective_chords(a).contains(&Chord::key(key)))
+        || (key != crate::keymap::KeyName::Space
+            && keymap
+                .effective_chords(A::LaSpacePan)
+                .contains(&Chord::key(key)))
+}
+
+fn draw_session_with_input(
+    ctx: &egui::Context,
+    session: &mut Session,
+    now: Instant,
+    keymap: &crate::keymap::Keymap,
+    render: Option<&egui_wgpu::RenderState>,
+) -> bool {
     if !ctx.input(|input| input.focused) {
         session.ui.short_space = None;
     }
     // Claim before drawing: egui otherwise turns a focused button's Space
     // press (including repeats) into a click before the short-press owner runs.
-    let keys = modal_key_input(ctx);
+    let widget_owned = crate::keyboard_input::popup_owns_keyboard(ctx) || text_input_owns(ctx);
+    let shortcut_failure = canvas_shortcuts(ctx, session, keymap).err();
+    let canvas_owns = matches!(&session.phase, LoopAnimPhase::Editing(_));
+    let keys = if widget_owned {
+        ModalKeyInput::WidgetOwned
+    } else if canvas_owns && fixed_key_overridden(keymap, crate::keymap::KeyName::Space) {
+        space_edges(ctx); // claim any remaining release/repeat, no playback
+        ModalKeyInput::Playback {
+            pressed: false,
+            released: false,
+        }
+    } else {
+        modal_key_input(ctx)
+    };
+    if !widget_owned && canvas_owns && fixed_key_overridden(keymap, crate::keymap::KeyName::Esc) {
+        crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
+    }
     let mut close = false;
     let mut changed = false;
-    let mut failure = None;
+    let mut failure = shortcut_failure;
     egui::Area::new(egui::Id::unique("loop_anim_modal"))
         .order(egui::Order::Foreground)
         .fixed_pos(ctx.content_rect().min)
@@ -1390,6 +2022,12 @@ fn draw_session(ctx: &egui::Context, session: &mut Session, now: Instant) -> boo
             });
             match &mut session.phase {
                 LoopAnimPhase::Editing(edit) => {
+                    if !ctx.input(|i| i.focused) {
+                        edit.finish_stroke(&mut session.ui.mask);
+                        edit.finish_parameters();
+                    }
+                    // Widgets read a cheap copy of the adopted doc; they never
+                    // clone or borrow the live stroke work document.
                     let mut next = (*edit.doc).clone();
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
                         ui.allocate_ui_with_layout(
@@ -1406,12 +2044,19 @@ fn draw_session(ctx: &egui::Context, session: &mut Session, now: Instant) -> boo
                                         {
                                             ui.weak("効果を準備しています...");
                                         }
-                                        changed |= panel_body(
-                                            ui,
-                                            &mut next,
-                                            &mut session.ui,
-                                            edit.uploads.target().map(|s| &s.warnings),
-                                        );
+                                        changed |= ui
+                                            .add_enabled_ui(edit.stroke.is_none(), |ui| {
+                                                panel_body(
+                                                    ui,
+                                                    &mut next,
+                                                    &mut session.ui,
+                                                    edit.uploads.target().map(|s| &s.warnings),
+                                                )
+                                            })
+                                            .inner;
+                                        if !edit.notice.is_empty() {
+                                            ui.label(&edit.notice);
+                                        }
                                     });
                             },
                         );
@@ -1419,22 +2064,28 @@ fn draw_session(ctx: &egui::Context, session: &mut Session, now: Instant) -> boo
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
                         changed |= footer(ui, &mut next, &mut session.ui, now);
                     });
-                    let phase = session.ui.playback.phase(now, next.period_s);
+                    if changed && edit.stroke.is_none() {
+                        let grouped = ctx.input(|i| i.pointer.primary_down());
+                        if let Err(message) = edit.adopt(next, grouped) {
+                            failure = Some(message);
+                        }
+                    }
+                    let phase = session.ui.playback.phase(now, edit.doc.period_s);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
-                        changed |=
-                            canvas(ui, &mut next, edit.preview.clone(), &mut session.ui, phase);
+                        if let Some(render) = render {
+                            if let Err(message) =
+                                canvas(ui, edit, &mut session.ui, phase, keymap, render)
+                            {
+                                failure = Some(message);
+                            }
+                        }
                     });
                     if matches!(session.ui.playback, Playback::Playing { .. }) {
                         ctx.request_repaint();
                     }
-                    if changed {
-                        edit.doc = Arc::new(next);
-                        if let Err(message) = edit.changed() {
-                            failure = Some(message);
-                        }
-                    }
                 }
-                LoopAnimPhase::Loading { .. } | LoopAnimPhase::Upload { .. } => {
+                LoopAnimPhase::Loading(Loading::Source { .. })
+                | LoopAnimPhase::Loading(Loading::Upload { .. }) => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
                         ui.centered_and_justified(|ui| {
                             ui.spinner();
@@ -1442,13 +2093,13 @@ fn draw_session(ctx: &egui::Context, session: &mut Session, now: Instant) -> boo
                         });
                     });
                 }
-                LoopAnimPhase::Failed(message) => {
+                LoopAnimPhase::Loading(Loading::Failed(message)) => {
                     ui.label(message.as_str());
                 }
             }
         });
     if let Some(message) = failure {
-        session.phase = LoopAnimPhase::Failed(message);
+        session.phase = LoopAnimPhase::Loading(Loading::Failed(message));
         ctx.request_repaint();
     }
     let period = match &session.phase {
@@ -1480,14 +2131,14 @@ fn handle_modal_keys(
     let mut close = false;
     if local_pressed(ctx, egui::Key::Escape, true) && crate::keyboard_input::app_escape_allowed(ctx)
     {
-        close = true;
+        close = local_pressed(ctx, egui::Key::Escape, false);
         crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
     }
     let ModalKeyInput::Playback { pressed, released } = keys else {
         unreachable!("widget-owned keys returned above")
     };
     let pointer = ctx.input(|input| input.pointer.interact_pos());
-    if pressed {
+    if pressed && state.view_drag.is_none() {
         state.short_space = Some((now, pointer));
     }
     if released {
@@ -1560,5 +2211,7 @@ fn space_edges(ctx: &egui::Context) -> (bool, bool) {
     (pressed, released)
 }
 
+#[cfg(test)]
+mod mask_tests;
 #[cfg(test)]
 mod tests;

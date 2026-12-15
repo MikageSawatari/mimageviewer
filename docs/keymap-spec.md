@@ -1,17 +1,35 @@
 # キー / マウス操作仕様 (静止画 vs 動画)
 
-## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
+## ループアニメーション (§1.1094 段 B2、実装差分・検証待ち)
 
-入口は一覧の右クリックだけで、ツールメニュー・KeyAction は追加しない。
-アプリ全体のモーダル内だけで意味を持つため、Esc で閉じる、Space の短い押しで再生／停止は固定入力とする。
-Space は押してから0.5秒以内、ポインターを5pt超動かさずに離したときだけ受理する。
-egui と native の press/repeat/release を描画前に消費し、フォーカス中ボタンの疑似クリックを防ぐ。
-popup・数値入力・IME が先に入力を所有する。ホイールで拡大縮小、中ボタンのドラッグで移動する。
-数値の文字編集中は`track_drag_value_focus`でIMEのフォーカス契約へ登録し、Escはその編集だけを取り消す。
-Spaceは入力欄へ残す。数値編集中の所有は描画前に保持し、レールだけのフォーカスでは固定キーを止めない。
-書き出しの枠で見る間はキャンバスの編集を受け付けない。
-`La*` の共有と Space によるパン、筆の取消と Undo は段 B で追加する。
-実装状況と再検査の引継ぎは [段 A の記録](sns-animation-tool-stage-a-implementation.md) を参照。
+入口は一覧の右クリックだけ。新しい KeyAction は追加しない。
+LaShowMask・LaPaintAdd/Erase・LaToolBrush〜Ellipse・LaConfirmPolygon・LaDeleteShape・LaSpacePan・
+LaScrubZoomHold は、App の実効 Keymap をそのまま使う。利用者の変更と `none` に従う。
+元に戻すは `UndoLastAction` の実効割当。やり直しは既存アプリの固定 Ctrl+Y / Ctrl+Shift+Z。
+筆／図形のドラッグ・ビューのドラッグ・ポインター保持中は履歴を操作しない。
+
+固定入力は Space の短い押しと Esc の二つ。アプリ全体のモーダルの中だけの局所操作のため
+KeyAction の対象外とする。popup→文字／数値／IME→子画面 (B3以降)→キャンバスの順に入力を所有する。
+キャンバスでは La* と重なった固定キーを実行しない。たとえば LaToolBrush=Esc なら筆を選び、
+popup の中の Esc は popup が先に使う。Loading の取消は La* の割当で妨げない。
+Space が LaSpacePan のときだけは、短い押下の再生と保持ドラッグのパンを両立する。
+LaSpacePan を解除した場合、Space によるパンは無い。中ボタンは引き続き使える。
+
+Space は押してから0.5秒以内、ポインターを5pt超動かさずに離したときだけ再生／停止する。
+パンを捕捉した押下は、ポインターが原点へ戻っても再生へ渡さない。
+repeat は消費するだけで切り替えを繰り返さない。固定キーは egui / native の両配送から消費する。
+Esc は筆の途中なら取消→多角形の頂点列の取消→閉じる。面処理の専用待機状態は持たない。
+実際の閉じる入口は `close_loop_anim` のままとし、筆はそこで確定する。
+
+ホイールでズーム、中ボタン／LaSpacePan の保持ドラッグでパン、LaScrubZoomHold の保持ドラッグで
+左右ズーム。筆系の Shift+ホイールは既存の半径変更 helper を使う。
+書き出しの枠で見る間は道具を受け付けない。
+名前は IME helper を使い、その編集中は La*・固定キー・画面の Undo を受け付けない。
+数値の文字編集は `track_drag_value_focus` の wrapper へ登録する。描画前の所有を保持して、
+Esc で数値の focus 契約が消えた後もモーダルを閉じず、Space は欄へ残す。
+レールだけのフォーカスは数値の文字編集として扱わない。
+
+実行未検証の範囲と設計からの調整は [段 B の記録](sns-animation-tool-stage-b-implementation.md) を参照。
 
 ## 前の本を末尾から開く (§1.1040)
 

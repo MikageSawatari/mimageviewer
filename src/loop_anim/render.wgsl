@@ -23,7 +23,7 @@ struct Frame {
     // work width,height,short edge, layer count
     work: vec4<f32>, underlay: vec4<f32>,
     // freeze array index, freeze constant, unused, unused
-    freeze: vec4<f32>, layers: array<Layer,8>,
+    freeze: vec4<f32>, layers: array<Layer,8>, editing: vec4<f32>,
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var masks: texture_2d_array<f32>;
@@ -31,6 +31,15 @@ struct Frame {
 @group(0) @binding(3) var distances: texture_2d_array<f32>;
 @group(0) @binding(4) var linear_sampler: sampler;
 @group(0) @binding(5) var<uniform> frame: Frame;
+@group(0) @binding(6) var stroke_preview_0: texture_2d<f32>;
+@group(0) @binding(7) var stroke_preview_1: texture_2d<f32>;
+@group(0) @binding(8) var stroke_preview_2: texture_2d<f32>;
+@group(0) @binding(9) var stroke_preview_3: texture_2d<f32>;
+@group(0) @binding(10) var stroke_preview_4: texture_2d<f32>;
+@group(0) @binding(11) var stroke_preview_5: texture_2d<f32>;
+@group(0) @binding(12) var stroke_preview_6: texture_2d<f32>;
+@group(0) @binding(13) var stroke_preview_7: texture_2d<f32>;
+@group(0) @binding(14) var stroke_preview_8: texture_2d<f32>;
 const TAU: f32 = 6.283185307179586;
 fn hash4(p: vec4<f32>) -> f32 {
     return fract(sin(dot(p,vec4(127.1,311.7,74.7,269.5)))*43758.5453);
@@ -62,6 +71,20 @@ fn fbm(p: vec4<f32>) -> f32 {
     return (noise4(p)+.5*noise4(p*2.+vec4(19.1,7.3,11.7,5.9)))/1.5;
 }
 fn mask_at(index: f32, constant: f32, p: vec2<f32>) -> f32 {
+    if index<=-2. {
+        switch i32(-index-2.) {
+            case 0: {return textureSampleLevel(stroke_preview_0,linear_sampler,p,0.).r;}
+            case 1: {return textureSampleLevel(stroke_preview_1,linear_sampler,p,0.).r;}
+            case 2: {return textureSampleLevel(stroke_preview_2,linear_sampler,p,0.).r;}
+            case 3: {return textureSampleLevel(stroke_preview_3,linear_sampler,p,0.).r;}
+            case 4: {return textureSampleLevel(stroke_preview_4,linear_sampler,p,0.).r;}
+            case 5: {return textureSampleLevel(stroke_preview_5,linear_sampler,p,0.).r;}
+            case 6: {return textureSampleLevel(stroke_preview_6,linear_sampler,p,0.).r;}
+            case 7: {return textureSampleLevel(stroke_preview_7,linear_sampler,p,0.).r;}
+            case 8: {return textureSampleLevel(stroke_preview_8,linear_sampler,p,0.).r;}
+            default: {return constant;}
+        }
+    }
     if index<0. {return constant;}
     return textureSampleLevel(masks,linear_sampler,p,i32(index),0.).r;
 }
@@ -151,6 +174,13 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
     }
     let c=(1.-min(total,1.))*sample_source(p-delta)+flow_color/max(total,1.);
     var opaque=c.rgb+frame.underlay.rgb*(1.-c.a);
+    var overlay=0.;
+    if frame.editing.y == -2. {overlay=mask_at(frame.freeze.x,frame.freeze.y,p);}
+    if frame.editing.y>=0. && frame.editing.y<frame.work.w {
+        let i=u32(frame.editing.y); let l=frame.layers[i];
+        overlay=mask_at(l.header.y,l.header.z,p);
+    }
+    opaque=mix(opaque,vec3(.25,.65,1.),clamp(overlay,0.,1.)*.3);
     // Stage D: apply color/light layers here, then particles, in encoded sRGB.
     return vec4(clamp(opaque,vec3(0.),vec3(1.)),1.);
 }
