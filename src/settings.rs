@@ -12294,8 +12294,10 @@ impl Settings {
         // ── 操作カスタマイズ (設定メニューの専用ダイアログで編集) ──
         // 環境設定を開いたままキー / 右ドラッグ / リング / ジェスチャ設定を変更して OK した場合、
         // 環境設定側の古い snapshot で巻き戻らないよう live 値を引き継ぐ。
-        self.keymap = src.keymap.clone();
-        self.ring_shortcuts = src.ring_shortcuts.clone();
+        // 共通編集の値は prepare_preferences_edited_settings_for_commit で三者解決する。
+        crate::operation_customize_share::OperationCustomizeBundle::from_settings(src)
+            .with_preferences_owned_settings(self)
+            .apply_to(self);
         // SNS 分割パネルでライブ更新する直前値。環境設定側の古い snapshot で
         // 投稿先・枚数・継ぎ目・枠比率を巻き戻さない。
         self.sns_split_target = src.sns_split_target.take();

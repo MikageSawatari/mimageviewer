@@ -177,6 +177,8 @@ pub(crate) fn draw_fullscreen_specified_scale_max_controls(
 
 mod folder_background;
 mod name_colors;
+#[cfg(test)]
+mod operation_customize_commit_tests;
 mod operation_script;
 
 #[cfg(test)]
@@ -1370,6 +1372,8 @@ pub(crate) struct PreferencesState {
     /// 取り込む。同じ項目を両ダイアログで編集できるため、現在のダイアログで実際に
     /// 変更したかを区別し、未変更なら他方の新しい値を保つ編集 session の基準値。
     initial_video_normal_wheel_settings: crate::ring_shortcut::VideoNormalWheelSettings,
+    /// 取り込み・AI の編集と、操作カスタマイズ側の live 更新を区別する基準値。
+    initial_fullscreen_primary_click: crate::settings::FullscreenPrimaryClickMode,
     /// 現在選択中のページ
     pub selected: PreferencesPage,
     /// 拡張子の追加欄。入力途中の値は永続設定へ混ぜない。
@@ -2013,6 +2017,7 @@ impl PreferencesState {
             operation_script_actions: Default::default(),
             video_media_memory_clear_requested: false,
             initial_video_normal_wheel_settings: s.ring_shortcuts.video_normal_wheel_settings(),
+            initial_fullscreen_primary_click: s.fullscreen_primary_click,
             selected: PreferencesPage::General,
             file_type_extension_input: String::new(),
             file_type_extension_error: None,
@@ -2884,12 +2889,18 @@ pub(crate) fn prepare_preferences_settings_for_commit(
 pub(crate) fn prepare_preferences_edited_settings_for_commit(
     edited: &mut crate::settings::Settings,
     initial_video_normal_wheel_settings: crate::ring_shortcut::VideoNormalWheelSettings,
+    initial_fullscreen_primary_click: crate::settings::FullscreenPrimaryClickMode,
     live: &mut crate::settings::Settings,
 ) {
     let resolved_normal_wheel_settings = resolve_dialog_edited_value(
         initial_video_normal_wheel_settings,
         edited.ring_shortcuts.video_normal_wheel_settings(),
         live.ring_shortcuts.video_normal_wheel_settings(),
+    );
+    let resolved_primary_click = resolve_dialog_edited_value(
+        initial_fullscreen_primary_click,
+        edited.fullscreen_primary_click,
+        live.fullscreen_primary_click,
     );
 
     prepare_preferences_settings_for_commit(edited, live);
@@ -2900,6 +2911,9 @@ pub(crate) fn prepare_preferences_edited_settings_for_commit(
     edited
         .ring_shortcuts
         .set_video_normal_wheel_settings(resolved_normal_wheel_settings);
+    // 取り込み・AI で draft を変更した場合はその値を優先する。
+    // 未変更なら、操作カスタマイズで確定した live 値を保つ。
+    edited.fullscreen_primary_click = resolved_primary_click;
 }
 
 fn resolve_dialog_edited_value<T: Copy + Eq>(initial: T, edited: T, live: T) -> T {
@@ -2913,6 +2927,7 @@ fn prepare_preferences_state_settings_for_commit(
     prepare_preferences_edited_settings_for_commit(
         &mut state.settings,
         state.initial_video_normal_wheel_settings,
+        state.initial_fullscreen_primary_click,
         live,
     );
     merge_video_media_memory_for_preferences(
@@ -3120,6 +3135,7 @@ impl App {
         prepare_preferences_edited_settings_for_commit(
             &mut edited,
             state.initial_video_normal_wheel_settings,
+            state.initial_fullscreen_primary_click,
             &mut live,
         );
         merge_video_media_memory_for_preferences(
@@ -3334,6 +3350,7 @@ impl App {
             prepare_preferences_edited_settings_for_commit(
                 &mut edited,
                 state.initial_video_normal_wheel_settings,
+                state.initial_fullscreen_primary_click,
                 &mut live,
             );
             if preferences_change_book_append_write_settings(&self.settings, &edited) {
@@ -4647,10 +4664,8 @@ impl App {
     ) -> crate::operation_customize_share::OperationCustomizeBundle {
         let mut bundle = crate::operation_customize_share::OperationCustomizeBundle::from_settings(
             &state.settings,
-        );
-        // Menu layouts belong to Preferences, not this dialog's draft.
-        bundle.menu_layout = self.settings.menu_layout.clone();
-        bundle.context_menu_layout = self.settings.context_menu_layout.clone();
+        )
+        .with_preferences_owned_settings(&self.settings);
         let wheel_settings = resolve_dialog_edited_value(
             state.initial_video_normal_wheel_settings,
             bundle.ring_shortcuts.video_normal_wheel_settings(),

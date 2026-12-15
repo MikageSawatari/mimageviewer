@@ -103,6 +103,33 @@ impl OperationCustomizeBundle {
         settings.fullscreen_primary_click = self.fullscreen_primary_click;
     }
 
+    /// Classify every bundle field at the boundary between the two dialogs.
+    /// No `..`: adding a field must also decide which dialog owns it.
+    pub(crate) fn with_preferences_owned_settings(mut self, preferences: &Settings) -> Self {
+        let Self {
+            // Export metadata does not participate in dialog commits.
+            format: _,
+            format_version: _,
+            app_version: _,
+            exported_at: _,
+            label: _,
+            // Operation Customize owns these: Preferences inherits live values.
+            // The caller separately resolves ring's shared normal-wheel triple.
+            keymap: _,
+            ring_shortcuts: _,
+            gamepad_enabled: _,
+            // Shared with Preferences imports / AI: the caller resolves
+            // initial/edited/live before applying the final Preferences draft.
+            fullscreen_primary_click: _,
+            // Preferences owns these even when Operation Customize commits.
+            menu_layout,
+            context_menu_layout,
+        } = &mut self;
+        menu_layout.clone_from(&preferences.menu_layout);
+        context_menu_layout.clone_from(&preferences.context_menu_layout);
+        self
+    }
+
     /// Compare all settings, excluding export metadata and normalization-only changes.
     pub(crate) fn settings_eq(&self, other: &Self) -> bool {
         let mut left = self.clone();
