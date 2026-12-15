@@ -5,3 +5,7 @@ pub(crate) mod model;
 pub(crate) mod render;
 pub(crate) mod source;
 pub(crate) mod timing;
+
+pub(crate) mod autosave;
+pub(crate) mod draft_writer;
+pub(crate) mod store;

@@ -1944,6 +1944,8 @@ mod tests {
         );
         drop(crate::comic_db::ComicDb::open_at(&data_dir.join("comic.db")).unwrap());
         crate::image_combine::store::initialize_database_at(&data_dir.join("combine.db")).unwrap();
+        crate::loop_anim::store::initialize_database_at(&data_dir.join("loop_animation.db"))
+            .unwrap();
         drop(crate::export_crop::CropDb::open_at(&data_dir.join("export_crop.db")).unwrap());
         drop(
             crate::edit_preview_cache::EditPreviewCacheDb::open_at(
@@ -2422,8 +2424,8 @@ mod tests {
         let hundred = measure_batch_database_opens(100);
 
         assert_eq!(
-            one, 41,
-            "33 store copy (including combine recipes, automatic tag result rows and automatic tag exclusions) + 1 origin batch + 7 runtime reads (adjustment, mask, conceal, local adjustment, crop, comic and rotation)"
+            one, 43,
+            "35 store copy (including loop animation drafts and recipes, combine recipes, automatic tag result rows and automatic tag exclusions) + 1 origin batch + 7 runtime reads (adjustment, mask, conceal, local adjustment, crop, comic and rotation)"
         );
         assert_eq!(hundred, one, "DB open 回数を候補数に比例させない");
     }

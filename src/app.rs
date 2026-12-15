@@ -18447,6 +18447,8 @@ pub struct App {
     pub(crate) flipbook: Option<crate::ui_flipbook::FlipbookSession>,
     pub(crate) loop_anim: Option<crate::ui_loop_anim::LoopAnimSession>,
     pub(crate) loop_anim_tail: Option<crate::ui_loop_anim::LoopAnimTail>,
+    pub(crate) loop_anim_draft_writer: Option<crate::loop_anim::draft_writer::LoopAnimDraftWriter>,
+    pub(crate) loop_anim_index_stale: bool,
     /// Ctrl+E / 編集済み画像エクスポートの worker 完了待ち。単ページと一括の両方が使う。
     pub(crate) export_pending: Option<crate::export_dialog::ExportPending>,
     /// OS-global clipboard output; intentionally stays outside viewer context bundles.
@@ -21268,6 +21270,8 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
+
         self.ref_board_service.retire();
         // Export workers may retain an Arc; application shutdown still closes admission now.
         if let Some(service) = self.sana_colorize.service() {
@@ -22590,6 +22594,8 @@ impl App {
             flipbook: None,
             loop_anim: None,
             loop_anim_tail: None,
+            loop_anim_draft_writer: None,
+            loop_anim_index_stale: true,
             export_pending: None,
             edited_clipboard_copy: None,
             folder_refresh_pending: None,
@@ -56386,6 +56392,16 @@ impl App {
 
     /// Called only at mIV-owned filesystem mutation producers, before a worker or viewer release.
     pub(crate) fn admit_rename_migration_source_change(&mut self, ctx: &egui::Context) -> bool {
+        if self
+            .loop_anim_draft_writer
+            .as_ref()
+            .is_some_and(|writer| writer.is_busy())
+        {
+            self.show_feedback_warning(
+                "ループアニメーションの保存が終わるまでお待ちください".into(),
+            );
+            return false;
+        }
         if self.rename_pending.is_some() {
             self.show_feedback_warning("名前の変更が完了するまでお待ちください".into());
             return false;
@@ -56577,7 +56593,10 @@ impl App {
         // Previously XMP imports completed synchronously during result adoption.
         // Their new DB worker is a writer too; read-only prewarm and composition
         // editor tickets retain their existing, separate admission contracts.
-        self.rating_xmp_hydration.is_busy()
+        self.loop_anim_draft_writer
+            .as_ref()
+            .is_some_and(|writer| writer.is_busy())
+            || self.rating_xmp_hydration.is_busy()
             || tag_busy
             || self
                 .spread_shift_service

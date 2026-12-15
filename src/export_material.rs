@@ -42,6 +42,21 @@ impl ExportMaterializer {
         item: &BatchExportItem,
         cancel: &Arc<AtomicBool>,
     ) -> Result<PreparedMaterial, String> {
+        self.load_checked(item, cancel, false)
+    }
+    pub(crate) fn load_still(
+        &mut self,
+        item: &BatchExportItem,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<PreparedMaterial, String> {
+        self.load_checked(item, cancel, true)
+    }
+    fn load_checked(
+        &mut self,
+        item: &BatchExportItem,
+        cancel: &Arc<AtomicBool>,
+        still: bool,
+    ) -> Result<PreparedMaterial, String> {
         if self.ai_colorize_lease.is_none() {
             self.ai_colorize_lease = item
                 .edits
@@ -56,13 +71,13 @@ impl ExportMaterializer {
             }
         }
         let start = Instant::now();
-        let pixels = crate::books::decode_composite_source_for_materialization(
-            &item.source,
-            4096,
-            cancel.clone(),
-            self.raw.as_ref(),
-        )
-        .map_err(|message| source_load_error(&item.source, message))?;
+        let decode = if still {
+            crate::books::decode_composite_source_for_materialization_still
+        } else {
+            crate::books::decode_composite_source_for_materialization
+        };
+        let pixels = decode(&item.source, 4096, cancel.clone(), self.raw.as_ref())
+            .map_err(|message| source_load_error(&item.source, message))?;
         let decode_ms = start.elapsed().as_secs_f64() * 1000.0;
         let start = Instant::now();
         let pixels = crate::books::compose_book_page_for_materialization(

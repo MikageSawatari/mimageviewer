@@ -1,13 +1,8 @@
-//! Stage A uses original pixels. Saved-edit materialization belongs to stage C.
+//! Saved-edit materialization on the source worker, shared with image combine.
 use super::model::{LoopAnimSource, SourceBasis};
-use crate::canonical_image_loader::{
-    AnimationPolicy, CanonicalDecodeOptions, CanonicalImageDecode, CanonicalImageSource,
-    CanonicalStaticAnimation, RawDecodeRuntime, RawStage,
-};
-use crate::image_combine::CombineSourceRef;
 use sha2::{Digest, Sha256};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -18,8 +13,26 @@ pub(crate) struct PreparedSource {
     pub basis: SourceBasis,
 }
 
+/// Captured once by the UI. Only source workers lock the item while resolving
+/// PDF annotation coordinates and materializing it; explicit discard/reload reuses it.
+pub(crate) struct MaterialSnapshot {
+    item: Mutex<crate::export_batch::BatchExportItem>,
+    passwords: crate::pdf_passwords::PdfPasswordSnapshot,
+}
+impl MaterialSnapshot {
+    pub(crate) fn new(
+        item: crate::export_batch::BatchExportItem,
+        passwords: crate::pdf_passwords::PdfPasswordSnapshot,
+    ) -> Self {
+        Self {
+            item: Mutex::new(item),
+            passwords,
+        }
+    }
+}
+
 pub(crate) struct SourceJob {
-    pub rx: mpsc::Receiver<Result<PreparedSource, String>>,
+    pub rx: mpsc::Receiver<Result<(PreparedSource, LoopAnimSource), String>>,
     cancel: Arc<AtomicBool>,
     _lease: Arc<crate::app::LocalAiActivityLease>,
 }
@@ -35,7 +48,7 @@ impl SourceJob {
 
     #[cfg(test)]
     pub(crate) fn controlled(
-        rx: mpsc::Receiver<Result<PreparedSource, String>>,
+        rx: mpsc::Receiver<Result<(PreparedSource, LoopAnimSource), String>>,
         cancel: Arc<AtomicBool>,
         lease: Arc<crate::app::LocalAiActivityLease>,
     ) -> Self {
@@ -55,9 +68,10 @@ impl Drop for SourceJob {
 
 pub(crate) fn spawn(
     source: LoopAnimSource,
+    snapshot: Arc<MaterialSnapshot>,
     long_edge: u32,
+    work_size: Option<[u32; 2]>,
     raw: crate::raw::RawDecodeContext,
-    passwords: crate::pdf_passwords::PdfPasswordSnapshot,
     ctx: egui::Context,
     input_seq: u64,
     lease: Arc<crate::app::LocalAiActivityLease>,
@@ -70,7 +84,7 @@ pub(crate) fn spawn(
         .name("loop-anim-source".into())
         .spawn(move || {
             let started = std::time::Instant::now();
-            let result = prepare(&source, long_edge, &raw, passwords, &worker_cancel);
+            let result = prepare(source, &snapshot, long_edge, work_size, raw, &worker_cancel);
             if crate::perf::is_enabled() {
                 crate::perf::event(
                     "loop_anim",
@@ -105,106 +119,83 @@ pub(crate) fn spawn(
 }
 
 fn prepare(
-    source: &LoopAnimSource,
+    mut source: LoopAnimSource,
+    snapshot: &MaterialSnapshot,
     long_edge: u32,
-    raw: &crate::raw::RawDecodeContext,
-    passwords: crate::pdf_passwords::PdfPasswordSnapshot,
+    requested_size: Option<[u32; 2]>,
+    raw: crate::raw::RawDecodeContext,
     cancel: &Arc<AtomicBool>,
-) -> Result<PreparedSource, String> {
-    let check = || {
-        if cancel.load(Ordering::Relaxed) {
-            Err("キャンセルしました".to_owned())
-        } else {
-            Ok(())
-        }
-    };
-    check()?;
-    let canonical_source = match &source.source {
-        CombineSourceRef::File { path } => Some(CanonicalImageSource::File {
-            path,
-            verified_bytes: None,
-        }),
-        CombineSourceRef::ZipEntry {
-            zip_path,
-            entry_name,
-        } => Some(CanonicalImageSource::ArchiveEntry {
-            archive_path: zip_path,
-            entry_name,
-        }),
-        CombineSourceRef::PdfPage { .. } => None,
-    };
-    let (rgba, composed_size) = if let Some(input) = canonical_source {
-        let options = CanonicalDecodeOptions::fullscreen_cancellable(
-            AnimationPolicy::FirstFrameOnly,
-            cancel,
-            RawStage::Full,
-        )
-        .with_avif_workload(crate::avif_decoder::Workload::Background)
-        .with_raw_runtime(RawDecodeRuntime {
-            executor: &raw.executor,
-            brightness: raw.brightness,
-            priority: crate::raw::RawPriority::High,
-            on_submitted: None,
-        });
-        match crate::canonical_image_loader::decode_canonical_image(input, options)
-            .map_err(|e| e.to_string())?
+) -> Result<(PreparedSource, LoopAnimSource), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("キャンセルしました".into());
+    }
+    let mut item = snapshot.item.lock().unwrap();
+    if let crate::books::CompositeSource::PdfPage {
+        pdf_path, password, ..
+    } = &mut item.source
+    {
+        let resolved = snapshot.passwords.clone().resolve();
+        *password = resolved
+            .get(&crate::path_key::normalize(pdf_path))
+            .cloned()
+            .flatten();
+    }
+    let mut materializer = crate::export_material::ExportMaterializer::new(Some(raw));
+    let loaded = crate::export_material::prepare_export_material(
+        &mut item,
+        cancel,
+        &mut crate::export_material::pdf_analyzer(),
+        &mut |item, cancel| materializer.load_still(item, cancel),
+    )
+    .map_err(|message| {
+        if message.to_ascii_lowercase().contains("password") || message.contains("パスワード")
         {
-            CanonicalImageDecode::Static(decoded) => {
-                if decoded.animation != CanonicalStaticAnimation::Still {
-                    return Err("アニメーション画像は素材にできません".into());
-                }
-                let size = [decoded.source_dims[0] as u32, decoded.source_dims[1] as u32];
-                (decoded.image.to_rgba8(), size)
-            }
-            CanonicalImageDecode::Animated { .. } => {
-                return Err("アニメーション画像は素材にできません".into());
-            }
-            CanonicalImageDecode::RawPreview { .. } => {
-                return Err("RAW の元画像を読み込めません".into());
-            }
+            "パスワードが必要です。一度 PDF を開いて入力してください".into()
+        } else {
+            message
         }
-    } else {
-        let CombineSourceRef::PdfPage { pdf_path, page_num } = &source.source else {
-            unreachable!()
-        };
-        let resolved = passwords.resolve();
-        let image = crate::books::decode_composite_source_for_materialization_with_priority(
-            &crate::books::CompositeSource::PdfPage {
-                pdf_path: pdf_path.clone(),
-                page_num: *page_num,
-                password: resolved
-                    .get(&crate::path_key::normalize(pdf_path))
-                    .cloned()
-                    .flatten(),
-            },
-            long_edge,
-            cancel.clone(),
-            Some(raw),
-            crate::pdf_loader::JobPriority::HighNormal,
-        )?;
-        let size = [image.size[0] as u32, image.size[1] as u32];
-        (
-            image::RgbaImage::from_raw(
-                size[0],
-                size[1],
-                crate::save_with_metadata::color_image_to_rgba(&image),
-            )
-            .ok_or("画像の寸法が無効です")?,
-            size,
-        )
-    };
-    check()?;
-    let prepared = prepare_pixels(rgba, composed_size, long_edge)?;
-    check()?;
-    Ok(prepared)
+    })?;
+    source.annotation_space = item
+        .edits
+        .comic_source_dims
+        .map(|dims| dims.map(|v| v as u32));
+    source.composition_identity = item
+        .composition_check
+        .as_ref()
+        .map(|check| check.identity().clone());
+    drop(item);
+    let pixels = loaded.pixels;
+    let size = [pixels.size[0] as u32, pixels.size[1] as u32];
+    let rgba = image::RgbaImage::from_raw(
+        size[0],
+        size[1],
+        crate::save_with_metadata::color_image_to_rgba(&pixels),
+    )
+    .ok_or("画像の寸法が無効です")?;
+    let prepared = prepare_pixels_at(rgba, size, long_edge, requested_size)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("キャンセルしました".into());
+    }
+    Ok((prepared, source))
 }
 
+#[cfg(test)]
 fn prepare_pixels(
     rgba: image::RgbaImage,
     composed_size: [u32; 2],
     long_edge: u32,
 ) -> Result<PreparedSource, String> {
-    let size = work_size([rgba.width(), rgba.height()], long_edge);
+    prepare_pixels_at(rgba, composed_size, long_edge, None)
+}
+
+fn prepare_pixels_at(
+    rgba: image::RgbaImage,
+    composed_size: [u32; 2],
+    long_edge: u32,
+    requested_size: Option<[u32; 2]>,
+) -> Result<PreparedSource, String> {
+    let size =
+        requested_size.unwrap_or_else(|| work_size([rgba.width(), rgba.height()], long_edge));
     let rgba = if size != [rgba.width(), rgba.height()] {
         crate::fast_resize::resize_rgba8_exact(
             &rgba,
@@ -325,5 +316,213 @@ mod tests {
             ))),
         });
         assert!(cancel.load(Ordering::Relaxed));
+    }
+    fn item(
+        app: &mut crate::app::App,
+        path: &std::path::Path,
+    ) -> crate::export_batch::BatchExportItem {
+        app.settings.bake_stage_export_batch = crate::bake_stage::BakeStage::Edits;
+        app.items = vec![crate::grid_item::GridItem::Image(path.to_owned())];
+        let key = crate::adjustment_db::normalize_path(path);
+        app.batch_export_item_for_target(
+            &crate::ui_dialogs::export_batch::ExportBatchTarget::Item {
+                idx: 0,
+                page_key: key,
+            },
+        )
+        .unwrap()
+        .unwrap()
+    }
+    #[test]
+    fn source_worker_materializes_saved_edit_snapshot_and_rejects_file_and_zip_animation() {
+        use std::io::Write;
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("source.png");
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([40, 80, 120, 255]))
+            .save(&path)
+            .unwrap();
+        let key = crate::adjustment_db::normalize_path(&path);
+        let params = crate::adjustment::AdjustParams {
+            brightness: 15.,
+            ..Default::default()
+        };
+        let db = crate::adjustment_db::AdjustmentDb::open_at(
+            &crate::data_dir::get().join("adjustment.db"),
+        )
+        .unwrap();
+        db.set_page_params(&key, &params).unwrap();
+        app.adjustment_db = Some(db);
+        app.adjustment_page_params.insert(0, params);
+        app.rotation_page_keys
+            .insert(key, crate::rotation_db::Rotation::Cw90);
+        app.rotation_cache
+            .insert(0, crate::rotation_db::Rotation::Cw90);
+        let captured = item(&mut app, &path);
+        assert_eq!(captured.edits.params.brightness, 15.);
+        assert_eq!(captured.edits.rotation, crate::rotation_db::Rotation::Cw90);
+        let source = super::super::store::test_doc(&path).source;
+        let job = spawn(
+            source,
+            Arc::new(MaterialSnapshot::new(captured, Default::default())),
+            1280,
+            None,
+            crate::raw::RawDecodeContext::new(
+                app.raw_develop_executor.clone(),
+                app.settings.raw_brightness,
+            ),
+            egui::Context::default(),
+            0,
+            Arc::new(app.local_ai_activity_lease()),
+        )
+        .unwrap();
+        assert!(!app.local_ai_remote_barrier_snapshot().is_quiesced());
+        let (prepared, _) = job
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+        assert_eq!(prepared.basis.composed_size, [4, 8]);
+        assert_eq!(prepared.image.size, [4, 8]);
+        assert_ne!(
+            prepared.mask_image.pixels[0], 40,
+            "saved brightness is part of the material"
+        );
+        drop(job);
+        assert!(app.local_ai_remote_barrier_snapshot().is_quiesced());
+        let gif = app.tmp.path().join("animation.gif");
+        {
+            let mut encoder =
+                image::codecs::gif::GifEncoder::new(std::fs::File::create(&gif).unwrap());
+            for n in 0..2 {
+                encoder
+                    .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                        8,
+                        4,
+                        image::Rgba([n * 80, 0, 0, 255]),
+                    )))
+                    .unwrap();
+            }
+        }
+        let zip_path = app.tmp.path().join("animation.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file("animation.gif", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&std::fs::read(&gif).unwrap()).unwrap();
+        zip.finish().unwrap();
+        for source in [
+            crate::image_combine::CombineSourceRef::File { path: gif.clone() },
+            crate::image_combine::CombineSourceRef::ZipEntry {
+                zip_path: zip_path.clone(),
+                entry_name: "animation.gif".into(),
+            },
+        ] {
+            let mut captured = item(&mut app, &gif);
+            captured.source = match &source {
+                crate::image_combine::CombineSourceRef::File { path } => {
+                    crate::books::CompositeSource::File { path: path.clone() }
+                }
+                crate::image_combine::CombineSourceRef::ZipEntry {
+                    zip_path,
+                    entry_name,
+                } => crate::books::CompositeSource::ZipEntry {
+                    zip_path: zip_path.clone(),
+                    entry_name: entry_name.clone(),
+                },
+                _ => unreachable!(),
+            };
+            let source = LoopAnimSource {
+                source,
+                composition_identity: None,
+                annotation_space: None,
+            };
+            let job = spawn(
+                source,
+                Arc::new(MaterialSnapshot::new(captured, Default::default())),
+                1280,
+                None,
+                crate::raw::RawDecodeContext::new(
+                    app.raw_develop_executor.clone(),
+                    app.settings.raw_brightness,
+                ),
+                egui::Context::default(),
+                0,
+                Arc::new(app.local_ai_activity_lease()),
+            )
+            .unwrap();
+            let error = job
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .err()
+                .unwrap();
+            assert_eq!(error, "アニメーション画像は素材にできません");
+            drop(job);
+        }
+    }
+    #[test]
+    fn pdf_material_preparation_resolves_credentials_on_worker_and_preserves_annotation_space() {
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("annotation.pdf");
+        let placeholder = app.tmp.path().join("placeholder.png");
+        let mut captured = item(&mut app, &placeholder);
+        captured.source = crate::books::CompositeSource::PdfPage {
+            pdf_path: path.clone(),
+            page_num: 0,
+            password: None,
+        };
+        captured.edits.comic = Some(crate::books::BookComicSnapshot {
+            objects: vec![],
+            fonts: Arc::new(comic_core::FontSet::new()),
+            stamp_cache: Default::default(),
+        });
+        captured.edits.comic_source_dims = Some([96, 48]);
+        let observer = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let passwords = app
+            .pdf_passwords
+            .snapshot_for_paths([path.as_path()], Some(&path), Some("session-password"))
+            .observe_resolution_thread(observer.clone());
+        assert!(observer.lock().unwrap().is_empty());
+        let source = LoopAnimSource {
+            source: crate::image_combine::CombineSourceRef::PdfPage {
+                pdf_path: path,
+                page_num: 0,
+            },
+            annotation_space: None,
+            composition_identity: None,
+        };
+        let raw = crate::raw::RawDecodeContext::new(
+            app.raw_develop_executor.clone(),
+            app.settings.raw_brightness,
+        );
+        let ui_thread = std::thread::current().id();
+        let (prepared, source) = std::thread::spawn(move || {
+            crate::books::with_materialization_pdf_renderer_for_test(
+                |priority| {
+                    assert_eq!(priority, crate::pdf_loader::JobPriority::HighNormal);
+                    Ok(egui::ColorImage::new(
+                        [8, 4],
+                        vec![egui::Color32::WHITE; 32],
+                    ))
+                },
+                || {
+                    prepare(
+                        source,
+                        &MaterialSnapshot::new(captured, passwords),
+                        1280,
+                        None,
+                        raw,
+                        &Arc::new(AtomicBool::new(false)),
+                    )
+                },
+            )
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+        assert_eq!(source.annotation_space, Some([96, 48]));
+        assert_eq!(prepared.basis.composed_size, [8, 4]);
+        let observed = observer.lock().unwrap();
+        assert_eq!(observed.len(), 1);
+        assert_ne!(observed[0], ui_thread);
     }
 }

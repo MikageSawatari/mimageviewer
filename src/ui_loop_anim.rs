@@ -11,8 +11,10 @@ use std::time::Instant;
 mod canvas_input;
 mod jobs;
 mod mask;
+mod opening;
 use jobs::{MaskJob, MaskJobKind, MaskLease};
 use mask::{MaskUi, Stroke};
+use opening::{LoadPlan, OpenRequest, ReadJob};
 
 pub(crate) struct LoopAnimSession(Box<Session>);
 /// One cancelled session owns all resources until every worker terminal arrives.
@@ -23,9 +25,19 @@ struct Session {
     ui: LoopAnimUiState,
     underlay: [u8; 3],
     uploaded_frame: Option<u64>,
+    autosave: Option<crate::loop_anim::autosave::LoopAnimAutosave>,
 }
 
 enum LoopAnimPhase {
+    Reading {
+        request: OpenRequest,
+        job: ReadJob,
+    },
+    ChooseDraft {
+        plan: LoadPlan,
+        reason: String,
+    },
+    ConfirmReset(Editing),
     Loading(Loading),
     Editing(Editing),
     MaskJobPending {
@@ -39,11 +51,11 @@ enum LoopAnimPhase {
 
 enum Loading {
     Source {
-        source: LoopAnimSource,
+        plan: LoadPlan,
         job: source::SourceJob,
     },
     Upload {
-        source: LoopAnimSource,
+        plan: LoadPlan,
         prepared: source::PreparedSource,
     },
     Failed(String),
@@ -257,14 +269,6 @@ impl App {
             },
             _ => return,
         };
-        let passwords = self.pdf_passwords.snapshot_for_paths(
-            match &source {
-                CombineSourceRef::PdfPage { pdf_path, .. } => Some(pdf_path.as_path()),
-                _ => None,
-            },
-            self.current_folder.as_deref(),
-            self.pdf_current_password.as_deref(),
-        );
         let source = LoopAnimSource {
             source,
             composition_identity: None,
@@ -287,18 +291,16 @@ impl App {
                 .saturating_sub(rgba8_texels_to_bytes(thumbs)),
         );
         let long_edge = choose_work_long_edge(rgba8_texels_to_bytes(budget));
-        let job = match source::spawn(
-            source.clone(),
+        let Some(writer) = self.loop_anim_draft_writer.clone() else {
+            self.show_feedback_error("作業の保存を準備できませんでした".into());
+            return;
+        };
+        let request = OpenRequest {
+            source,
+            index: Some(index),
             long_edge,
-            crate::raw::RawDecodeContext::new(
-                self.raw_develop_executor.clone(),
-                self.settings.raw_brightness,
-            ),
-            passwords,
-            ctx.clone(),
-            self.input_seq,
-            Arc::new(self.local_ai_activity_lease()),
-        ) {
+        };
+        let job = match ReadJob::spawn(writer, &request, ctx.clone(), self.input_seq) {
             Ok(job) => job,
             Err(message) => {
                 crate::logger::log(format!("loop_anim: {message}"));
@@ -321,7 +323,7 @@ impl App {
             }
         });
         self.loop_anim = Some(LoopAnimSession(Box::new(Session {
-            phase: LoopAnimPhase::Loading(Loading::Source { source, job }),
+            phase: LoopAnimPhase::Reading { request, job },
             ui: LoopAnimUiState {
                 selected_layer: None,
                 playback: Playback::Paused(0.0),
@@ -337,6 +339,7 @@ impl App {
             },
             underlay: self.settings.fullscreen_image_margin_color,
             uploaded_frame: None,
+            autosave: None,
         })));
         ctx.request_repaint();
     }
@@ -361,7 +364,9 @@ impl App {
             return;
         };
         match &mut session.0.phase {
-            LoopAnimPhase::Editing(edit) | LoopAnimPhase::MaskJobPending { edit, .. } => {
+            LoopAnimPhase::Editing(edit)
+            | LoopAnimPhase::MaskJobPending { edit, .. }
+            | LoopAnimPhase::ConfirmReset(edit) => {
                 edit.finish_stroke(&mut session.0.ui.mask);
                 edit.finish_parameters();
                 edit.clear_previews();
@@ -369,8 +374,7 @@ impl App {
             _ => {}
         }
         session.0.cancel_jobs();
-        // Stage C: enqueue the adopted final doc for autosave here, after
-        // committing the stroke and cancelling jobs, before closing the owner.
+        self.flush_loop_anim_autosave(&mut session.0, Instant::now(), true);
         // Remote keeps a UI-side completion owner. Other closes discard their
         // results; workers retain their own lease until the actual end of work.
         if matches!(reason, LoopAnimCloseReason::RemoteAcquired)
@@ -381,12 +385,20 @@ impl App {
         }
         if matches!(reason, LoopAnimCloseReason::RemoteAcquired) {
             self.show_feedback_warning(
-                "リモート接続が始まったため、ループアニメーションを閉じました".into(),
+                "リモート接続が始まったため、ループアニメーションを閉じました。作業は保存されています".into(),
             );
         }
     }
 
     pub(crate) fn poll_loop_anim_tail(&mut self, ctx: &egui::Context) {
+        let errors = self
+            .loop_anim_draft_writer
+            .as_ref()
+            .map(|w| w.errors())
+            .unwrap_or_default();
+        for message in errors {
+            self.show_feedback_error(message);
+        }
         if let Some(tail) = &mut self.loop_anim_tail {
             if tail.0.drain_cancelled_jobs() {
                 self.loop_anim_tail = None;
@@ -410,13 +422,23 @@ impl App {
         };
         let now = Instant::now();
         let began = now;
+        self.poll_loop_anim_open(&mut session.0, ctx);
         session.0.poll(ctx, self.wgpu_render_state.as_ref());
-        let failed = match &session.0.phase {
-            LoopAnimPhase::Loading(Loading::Failed(message)) => Some(message.clone()),
+        let poll_error = match (&mut session.0.phase, self.wgpu_render_state.as_ref()) {
+            (LoopAnimPhase::Editing(edit) | LoopAnimPhase::ConfirmReset(edit), Some(render)) => {
+                edit.poll(ctx, render, &mut session.0.uploaded_frame).err()
+            }
+            (LoopAnimPhase::Editing(_) | LoopAnimPhase::ConfirmReset(_), None) => {
+                Some("GPU の描画を利用できません".into())
+            }
             _ => None,
         };
+        let mut failed = match &session.0.phase {
+            LoopAnimPhase::Loading(Loading::Failed(message)) => Some(message.clone()),
+            _ => poll_error,
+        };
         let mask_pending = matches!(session.0.phase, LoopAnimPhase::MaskJobPending { .. });
-        let (close, mask_request) = draw_session_with_input(
+        let outcome = draw_session_with_input(
             ctx,
             &mut session.0,
             now,
@@ -424,6 +446,13 @@ impl App {
             self.wgpu_render_state.as_ref(),
             self.subject_matte_path.is_some(),
         );
+        let (close, mask_request, action) = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                failed = Some(error);
+                (false, None, ModalAction::None)
+            }
+        };
         // The child that owned this frame handles Cancel/Esc before its
         // terminal is harvested, including completion in the same frame.
         if let Some(message) = session.0.poll_mask_job() {
@@ -432,6 +461,15 @@ impl App {
         }
         if mask_pending && matches!(session.0.phase, LoopAnimPhase::Editing(_)) {
             ctx.request_repaint();
+        }
+        if !close {
+            self.apply_loop_anim_modal_action(&mut session.0, action, ctx);
+        }
+        self.flush_loop_anim_autosave(&mut session.0, now, false);
+        if let Some(due) = session.0.autosave.as_ref().and_then(|save| save.due) {
+            if due > now {
+                ctx.request_repaint_after(due.duration_since(now));
+            }
         }
         self.loop_anim = Some(session);
         if let Some(message) = failed {
@@ -461,8 +499,11 @@ impl App {
 impl Session {
     fn cancel_jobs(&mut self) {
         match &mut self.phase {
+            LoopAnimPhase::Reading { job, .. } => job.cancel(),
             LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.cancel(),
-            LoopAnimPhase::Editing(edit) => edit.worker.cancel(),
+            LoopAnimPhase::Editing(edit) | LoopAnimPhase::ConfirmReset(edit) => {
+                edit.worker.cancel()
+            }
             LoopAnimPhase::MaskJobPending { job, edit, .. } => {
                 job.cancel();
                 edit.worker.cancel();
@@ -473,8 +514,9 @@ impl Session {
 
     fn drain_cancelled_jobs(&mut self) -> bool {
         match &mut self.phase {
+            LoopAnimPhase::Reading { job, .. } => job.drain(),
             LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.discard_if_finished(),
-            LoopAnimPhase::Editing(edit) => {
+            LoopAnimPhase::Editing(edit) | LoopAnimPhase::ConfirmReset(edit) => {
                 let _ = edit.worker.poll(edit.revision);
                 !edit.worker.is_busy()
             }
@@ -493,7 +535,9 @@ impl Session {
 
     fn vram_bytes(&self) -> u64 {
         match &self.phase {
-            LoopAnimPhase::Editing(edit) | LoopAnimPhase::MaskJobPending { edit, .. } => {
+            LoopAnimPhase::Editing(edit)
+            | LoopAnimPhase::MaskJobPending { edit, .. }
+            | LoopAnimPhase::ConfirmReset(edit) => {
                 edit.gpu.resident_bytes() + edit.preview.draw_bytes() + edit.stroke_vram_bytes()
             }
             _ => 0,
@@ -501,16 +545,32 @@ impl Session {
     }
 
     fn poll(&mut self, ctx: &egui::Context, render: Option<&egui_wgpu::RenderState>) {
-        if matches!(self.phase, LoopAnimPhase::MaskJobPending { .. }) {
+        if matches!(
+            self.phase,
+            LoopAnimPhase::MaskJobPending { .. }
+                | LoopAnimPhase::Reading { .. }
+                | LoopAnimPhase::ChooseDraft { .. }
+        ) {
             return;
         }
-        if let LoopAnimPhase::Loading(Loading::Source { source, job }) = &self.phase {
+        if let LoopAnimPhase::Loading(Loading::Source { plan, job }) = &self.phase {
             match job.rx.try_recv() {
-                Ok(Ok(prepared)) => {
-                    self.phase = LoopAnimPhase::Loading(Loading::Upload {
-                        source: source.clone(),
-                        prepared,
-                    })
+                Ok(Ok((prepared, source))) => {
+                    let mut plan = plan.clone();
+                    plan.request.source = source;
+                    if plan.candidate.as_ref().is_some_and(|doc| {
+                        !opening::aspect_matches(prepared.basis.composed_size, doc.work_size)
+                    }) {
+                        self.phase = LoopAnimPhase::ChooseDraft {
+                            plan,
+                            reason:
+                                "元の画像の縦横比が変わったため、マスクの位置を合わせられません"
+                                    .into(),
+                        };
+                        ctx.request_repaint();
+                        return;
+                    }
+                    self.phase = LoopAnimPhase::Loading(Loading::Upload { plan, prepared });
                 }
                 Ok(Err(message)) => self.phase = LoopAnimPhase::Loading(Loading::Failed(message)),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -520,13 +580,19 @@ impl Session {
                 Err(std::sync::mpsc::TryRecvError::Empty) => (),
             }
         }
+        if !matches!(
+            self.phase,
+            LoopAnimPhase::Loading(Loading::Source { .. } | Loading::Upload { .. })
+        ) {
+            return;
+        }
         let frame = ctx.cumulative_frame_nr();
         let Some(render) = render else {
             self.phase =
                 LoopAnimPhase::Loading(Loading::Failed("GPU の描画を利用できません".into()));
             return;
         };
-        if let LoopAnimPhase::Loading(Loading::Upload { source, prepared }) = &self.phase {
+        if let LoopAnimPhase::Loading(Loading::Upload { plan, prepared }) = &self.phase {
             if self.uploaded_frame == Some(frame) {
                 ctx.request_repaint();
                 return;
@@ -537,51 +603,70 @@ impl Session {
                     &render.queue,
                     &prepared.image,
                 )?);
-                let doc = Arc::new(LoopAnimDoc {
-                    source: source.clone(),
-                    basis: prepared.basis,
-                    work_size: [prepared.image.size[0] as u32, prepared.image.size[1] as u32],
-                    period_s: limits::PERIOD.default,
-                    underlay: self.underlay,
-                    layers: Vec::new(),
-                    freeze: None,
-                    camera: None,
-                });
+                let mut doc = plan
+                    .candidate
+                    .as_ref()
+                    .map(|doc| (**doc).clone())
+                    .unwrap_or_else(|| {
+                        LoopAnimDoc::new(
+                            plan.request.source.clone(),
+                            prepared.basis,
+                            [prepared.image.size[0] as u32, prepared.image.size[1] as u32],
+                            self.underlay,
+                        )
+                    });
+                let changed_basis = plan
+                    .candidate
+                    .as_ref()
+                    .is_some_and(|old| old.basis != prepared.basis);
+                doc.source = plan.request.source.clone();
+                doc.basis = prepared.basis;
+                let doc = Arc::new(doc);
+                let revision = u64::from(plan.replace_draft);
+                let autosave = crate::loop_anim::autosave::LoopAnimAutosave::new(
+                    opening::source_key(&doc.source),
+                    0,
+                );
                 let mut worker = DeriveWorker::new(prepared.mask_image.clone(), ctx.clone())
                     .map_err(|e| e.to_string())?;
-                worker.request(0, doc.clone())?;
+                worker.request(revision, doc.clone())?;
                 let preview =
                     LoopAnimPreview::new(&render.device, gpu.clone(), render.target_format);
-                Ok::<_, String>(Editing {
-                    doc,
-                    revision: 0,
-                    worker,
-                    uploads: UploadState::default(),
-                    gpu,
-                    preview,
-                    source: Arc::new(prepared.image.clone()),
-                    mask_image: prepared.mask_image.clone(),
-                    history: Default::default(),
-                    stroke: None,
-                    pending_previews: BTreeMap::new(),
-                    parameter_before: None,
-                    notice: String::new(),
-                    #[cfg(test)]
-                    synced_rects: Vec::new(),
-                })
+                Ok::<_, String>((
+                    autosave,
+                    Editing {
+                        doc,
+                        revision,
+                        worker,
+                        uploads: UploadState::default(),
+                        gpu,
+                        preview,
+                        source: Arc::new(prepared.image.clone()),
+                        mask_image: prepared.mask_image.clone(),
+                        history: Default::default(),
+                        stroke: None,
+                        pending_previews: BTreeMap::new(),
+                        parameter_before: None,
+                        notice: if changed_basis {
+                            "元の画像か、その編集が、前回から変わっています。マスクの位置を確かめてください".into()
+                        } else {
+                            String::new()
+                        },
+                        #[cfg(test)]
+                        synced_rects: Vec::new(),
+                    },
+                ))
             })();
             self.phase = match result {
-                Ok(edit) => LoopAnimPhase::Editing(edit),
+                Ok((autosave, edit)) => {
+                    self.autosave = Some(autosave);
+                    LoopAnimPhase::Editing(edit)
+                }
                 Err(message) => LoopAnimPhase::Loading(Loading::Failed(message)),
             };
             self.uploaded_frame = Some(frame);
             ctx.request_repaint();
             return;
-        }
-        if let LoopAnimPhase::Editing(edit) = &mut self.phase {
-            if let Err(message) = edit.poll(ctx, render, &mut self.uploaded_frame) {
-                self.phase = LoopAnimPhase::Loading(Loading::Failed(message));
-            }
         }
     }
 }
@@ -2156,6 +2241,8 @@ fn footer(
     doc: &mut LoopAnimDoc,
     state: &mut LoopAnimUiState,
     now: Instant,
+    can_reset: bool,
+    reset: &mut bool,
 ) -> bool {
     let mut changed = false;
     ui.spacing_mut().slider_width = ((ui.available_width() - 280.) * 0.5).clamp(40., 120.);
@@ -2212,7 +2299,10 @@ fn footer(
             "{}×{}・{:.1} 秒",
             doc.work_size[0], doc.work_size[1], doc.period_s
         ));
-        ui.weak("この画面の編集は保存されません");
+        *reset = ui
+            .add_enabled(can_reset, egui::Button::new("作業をリセット"))
+            .clicked();
+        ui.weak("自動保存");
     });
     changed
 }
@@ -2422,6 +2512,15 @@ fn fixed_key_overridden(keymap: &crate::keymap::Keymap, key: crate::keymap::KeyN
                 .contains(&Chord::key(key)))
 }
 
+#[derive(Clone, Copy)]
+enum ModalAction {
+    None,
+    DiscardDraft,
+    AskReset,
+    Reset,
+    CancelReset,
+}
+
 fn draw_session_with_input(
     ctx: &egui::Context,
     session: &mut Session,
@@ -2429,7 +2528,7 @@ fn draw_session_with_input(
     keymap: &crate::keymap::Keymap,
     render: Option<&egui_wgpu::RenderState>,
     subject_available: bool,
-) -> (bool, Option<MaskJobKind>) {
+) -> Result<(bool, Option<MaskJobKind>, ModalAction), String> {
     if !ctx.input(|input| input.focused) {
         session.ui.short_space = None;
     }
@@ -2469,6 +2568,7 @@ fn draw_session_with_input(
     let mut close = false;
     let mut mask_request = None;
     let mut changed = false;
+    let mut action = ModalAction::None;
     let mut failure = shortcut_failure;
     egui::Area::new(egui::Id::unique("loop_anim_modal"))
         .order(egui::Order::Foreground)
@@ -2489,8 +2589,9 @@ fn draw_session_with_input(
             ui.scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
                 ui.horizontal(|ui| {
                     ui.heading("ループアニメーション");
-                    if matches!(session.phase, LoopAnimPhase::Editing(_)) && ui.button("×").clicked() {
-                        close = true;
+                    if matches!(session.phase,LoopAnimPhase::Editing(_)|LoopAnimPhase::ChooseDraft {..}|LoopAnimPhase::ConfirmReset(_)) && ui.button("×").clicked() {
+                        if matches!(session.phase,LoopAnimPhase::ConfirmReset(_)) {action=ModalAction::CancelReset;}
+                        else {close=true;}
                     }
                 });
             });
@@ -2568,7 +2669,9 @@ fn draw_session_with_input(
                         );
                     });
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
-                        changed |= footer(ui, &mut next, &mut session.ui, now);
+                        let mut reset=false;
+                        changed |= footer(ui, &mut next, &mut session.ui, now, edit.stroke.is_none(), &mut reset);
+                        if reset {action=ModalAction::AskReset;}
                     });
                     edit.mask_ui_changed(&mut session.ui, &mask_before);
                     if changed && edit.stroke.is_none() {
@@ -2590,6 +2693,17 @@ fn draw_session_with_input(
                     if matches!(session.ui.playback, Playback::Playing { .. }) {
                         ctx.request_repaint();
                     }
+                }
+                LoopAnimPhase::Reading {..}=>{ui.label("構成を読んでいます...");ctx.request_repaint_after(std::time::Duration::from_millis(50));}
+                LoopAnimPhase::ChooseDraft {reason,..}=>{
+                    ui.label(format!("作業中の構成を使えません ({reason})。作業中の構成を捨てて、新しく始めますか"));
+                    if ui.button("捨てて新しく始める").clicked() {action=ModalAction::DiscardDraft;}
+                    if ui.button("やめる").clicked() {close=true;}
+                }
+                LoopAnimPhase::ConfirmReset(_)=>{
+                    ui.label("作業をリセットします。この画面を閉じるまでは、直前のリセットを元に戻せます");
+                    if ui.button("リセット").clicked() {action=ModalAction::Reset;}
+                    if ui.button("キャンセル").clicked() {action=ModalAction::CancelReset;}
                 }
                 LoopAnimPhase::Loading(Loading::Source { .. })
                 | LoopAnimPhase::Loading(Loading::Upload { .. }) => {
@@ -2620,8 +2734,9 @@ fn draw_session_with_input(
             }
         });
     if let Some(message) = failure {
-        session.phase = LoopAnimPhase::Loading(Loading::Failed(message));
+        // Preserve the adopted doc for the single close/autosave owner.
         ctx.request_repaint();
+        return Err(message);
     }
     let period = match &session.phase {
         LoopAnimPhase::Editing(edit) => Some(edit.doc.period_s),
@@ -2633,9 +2748,14 @@ fn draw_session_with_input(
         if escape_close {
             job.cancel();
         }
-        (false, None)
+        Ok((false, None, action))
+    } else if matches!(session.phase, LoopAnimPhase::ConfirmReset(_)) {
+        if escape_close {
+            action = ModalAction::CancelReset;
+        }
+        Ok((close, None, action))
     } else {
-        (close | escape_close, mask_request)
+        Ok((close | escape_close, mask_request, action))
     }
 }
 
@@ -2749,3 +2869,6 @@ mod lifecycle_tests;
 mod mask_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod c2_tests;

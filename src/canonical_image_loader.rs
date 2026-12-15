@@ -741,6 +741,27 @@ fn decode_canonical_resolved_with_fallbacks(
 /// FirstFrameOnly の static fallback が「本当にアニメの第1フレーム」かを、画素展開せず
 /// コンテナ構造だけで判定する。通常の静止 PNG/WebP を現ページ化のたびに再 decode しないため、
 /// 拡張子だけを sentinel にしない。
+/// Worker-side materialization reuses the canonical container probe without
+/// decoding the image twice. ZIP callers supply the bytes already read.
+pub(crate) fn materialization_is_animated(path: &Path, bytes: Option<&[u8]>) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "gif" | "png" | "webp") {
+        return false;
+    }
+    let resolved = CanonicalResolvedSource {
+        path,
+        bytes: bytes.map(Cow::Borrowed),
+        filename_hint: Cow::Borrowed(""),
+        extension,
+        raw_fingerprint: None,
+    };
+    probe_static_animation(&resolved) != CanonicalStaticAnimation::Still
+}
+
 fn probe_static_animation(source: &CanonicalResolvedSource<'_>) -> CanonicalStaticAnimation {
     let probe = |reader: &mut dyn Read| match source.extension.as_str() {
         "gif" => gif_has_multiple_frames(reader).then_some(CanonicalAnimatedFormat::Gif),

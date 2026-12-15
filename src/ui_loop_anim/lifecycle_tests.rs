@@ -11,6 +11,7 @@ fn session(phase: LoopAnimPhase) -> LoopAnimSession {
         ui: super::tests::state(),
         underlay: [0; 3],
         uploaded_frame: None,
+        autosave: None,
     }))
 }
 
@@ -35,7 +36,7 @@ fn loading_close_table_keeps_tray_owner_and_cancels_only_real_closes() {
         let lease = Arc::new(app.local_ai_activity_lease());
         let worker_lease = lease.clone(); // model the worker's independent ownership
         app.loop_anim = Some(session(LoopAnimPhase::Loading(Loading::Source {
-            source: super::tests::document().source,
+            plan: LoadPlan::for_test(super::tests::document().source),
             job: source::SourceJob::controlled(rx, cancel.clone(), lease),
         })));
         assert_eq!(app.root_tray_hide_modal_owner(), Some("loop_anim"));
@@ -71,7 +72,7 @@ fn loading_root_close_uses_the_existing_modal_tray_policy() {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.loop_anim = Some(session(LoopAnimPhase::Loading(Loading::Source {
-            source: super::tests::document().source,
+            plan: LoadPlan::for_test(super::tests::document().source),
             job: source::SourceJob::controlled(
                 rx,
                 cancel.clone(),
@@ -108,7 +109,7 @@ fn loading_escape_closes_without_adoption_and_cancels_source() {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let mut modal = session(LoopAnimPhase::Loading(Loading::Source {
-        source: super::tests::document().source,
+        plan: LoadPlan::for_test(super::tests::document().source),
         job: source::SourceJob::controlled(
             rx,
             cancel.clone(),
@@ -132,14 +133,15 @@ fn loading_escape_closes_without_adoption_and_cancels_source() {
             ..Default::default()
         },
         |ui| {
-            let (requested, mask) = draw_session_with_input(
+            let (requested, mask, _) = draw_session_with_input(
                 ui.ctx(),
                 &mut modal.0,
                 Instant::now(),
                 &crate::keymap::Keymap::default(),
                 None,
                 false,
-            );
+            )
+            .unwrap();
             close = requested;
             assert!(mask.is_none());
         },
@@ -167,7 +169,7 @@ fn loading_cancel_button_is_visible_and_clickable_at_small_screen_and_double_sca
         let cancel = Arc::new(AtomicBool::new(false));
         let cancelled = cancel.clone();
         let mut modal = session(LoopAnimPhase::Loading(Loading::Source {
-            source: super::tests::document().source,
+            plan: LoadPlan::for_test(super::tests::document().source),
             job: source::SourceJob::controlled(rx, cancel, Arc::new(app.local_ai_activity_lease())),
         }));
         let size = egui::vec2(1093. / scale, 614. / scale);
@@ -175,14 +177,15 @@ fn loading_cancel_button_is_visible_and_clickable_at_small_screen_and_double_sca
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(size)
             .build_ui(move |ui| {
-                let (close, request) = draw_session_with_input(
+                let (close, request, _) = draw_session_with_input(
                     ui.ctx(),
                     &mut modal.0,
                     Instant::now(),
                     &crate::keymap::Keymap::default(),
                     None,
                     false,
-                );
+                )
+                .unwrap();
                 assert!(request.is_none());
                 if close {
                     modal.0.cancel_jobs();
@@ -225,7 +228,7 @@ fn page_edit_pending_and_remote_tail_expose_their_own_admission_reasons() {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     app.loop_anim = Some(session(LoopAnimPhase::Loading(Loading::Source {
-        source: super::tests::document().source,
+        plan: LoadPlan::for_test(super::tests::document().source),
         job: source::SourceJob::controlled(
             rx,
             cancel.clone(),
@@ -340,11 +343,11 @@ fn region_selection_changes_only_the_clicked_label_at_the_released_rounded_posit
     ));
 }
 
-mod gpu_tests {
+pub(super) mod gpu_tests {
     use super::*;
     use crate::egui037_stage4_gpu_tests::{FORMAT, OffscreenGpu};
 
-    fn edit(gpu: &OffscreenGpu, ctx: &egui::Context) -> Editing {
+    pub(in crate::ui_loop_anim) fn edit(gpu: &OffscreenGpu, ctx: &egui::Context) -> Editing {
         let source = Arc::new(egui::ColorImage::new(
             [64, 64],
             vec![egui::Color32::WHITE; 64 * 64],
@@ -377,7 +380,7 @@ mod gpu_tests {
         }
     }
 
-    fn begin_stroke(session: &mut Session) {
+    pub(in crate::ui_loop_anim) fn begin_stroke(session: &mut Session) {
         let LoopAnimPhase::Editing(edit) = &mut session.phase else {
             unreachable!()
         };
@@ -759,14 +762,15 @@ mod gpu_tests {
                 ..Default::default()
             },
             |ui| {
-                let (close, request) = draw_session_with_input(
+                let (close, request, _) = draw_session_with_input(
                     ui.ctx(),
                     &mut modal.0,
                     Instant::now(),
                     &keymap,
                     None,
                     true,
-                );
+                )
+                .unwrap();
                 assert!(!close);
                 assert!(request.is_none());
             },

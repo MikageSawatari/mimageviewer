@@ -3491,3 +3491,23 @@ UIでのjoin・sleep・再試行・復帰状態は追加しない。IPCメッセ
 
 通常のcloseでは受信口を捨て、workerが独立に保持しているleaseを処理終了で返す。
 通常の開き直しにはtailの待機制限を足さない。strokeの確定と取消の順はどのcloseでも同じ。
+
+## ループアニメーションのdraft書き手と開く流れ (§1.1094 C2)
+
+`LoopAnimDraftProcessOwner`はrun_nativeの外で1本のthreadを所有する。Appはclientのみ持ち、
+Save/Deleteは鍵ごとに待ち1件へまとめ、Readも同じ列に置く。待ちのSaveは保存形のJSONへ変換して
+検査付き入口から戻し、DeleteはNoneを返す。処理中の命令とqueueの両方をbusyとして、
+共通のファイル変更受付とrename migrationの実行受付へ接続する。metadata cleanup/transferも既存の共通busy判定を使う。
+UIの閉じる要求は最終docをenqueueするだけで、close後・アプリ終了後もprocess ownerが書き切ってjoinする。
+保存失敗はログとセッションにつき1回の通知。workerはROOTへrepaintを要求し、閉じた後もApp-global pollが通知を受ける。
+
+ReadingはAI leaseを持たず、writerのreplyと素材metadata・absent-sourceの補正準備をworkerで読む。
+LoadingをUIで受け付けた時点でleaseを取り、未解決PDF認証と編集snapshotを素材workerへ渡す。
+workerは共有素材準備を使い、PDFのresolve、注釈準備、出力許可、RAW decode、編集の合成、縮小とhashを行う。
+docの採用前はautosaveを持たない。Remoteで閉じたReading/Loadingも既存tailへ移り、終端まで保持する。
+採用後のエラーでは文書を先に捨てず、同じcloseがstroke確定と自動保存を行ってから閉じる。
+書き出しと索引はC3で接続する。
+
+素材snapshotは画像の結合と同じ既存App APIをUIで開くとき1回だけ呼ぶ。
+この同期読み込みは§1.177の既知の制限（利用者決定で別件）で、UI捕捉と既存DB読取を分ける共通化は追加しない。
+縦横比不一致後の明示的な捨て直しも同じsnapshotを使う。新しいloop_animation.dbのI/OとPDF復号はworkerが所有する。

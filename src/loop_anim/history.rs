@@ -9,8 +9,27 @@ use std::{
 
 #[derive(Default)]
 pub(crate) struct History {
-    undo: VecDeque<Arc<LoopAnimDoc>>,
-    redo: Vec<Arc<LoopAnimDoc>>,
+    undo: VecDeque<Entry>,
+    redo: Vec<Entry>,
+}
+
+struct Entry {
+    doc: Arc<LoopAnimDoc>,
+    protected_reset: bool,
+}
+impl From<Arc<LoopAnimDoc>> for Entry {
+    fn from(doc: Arc<LoopAnimDoc>) -> Self {
+        Self {
+            doc,
+            protected_reset: false,
+        }
+    }
+}
+impl std::ops::Deref for Entry {
+    type Target = LoopAnimDoc;
+    fn deref(&self) -> &LoopAnimDoc {
+        &self.doc
+    }
 }
 
 fn planes(doc: &LoopAnimDoc) -> HashMap<usize, usize> {
@@ -51,8 +70,37 @@ fn planes(doc: &LoopAnimDoc) -> HashMap<usize, usize> {
 impl History {
     pub(crate) fn record(&mut self, before: Arc<LoopAnimDoc>, current: &LoopAnimDoc) {
         self.redo.clear();
-        self.undo.push_back(before);
+        self.undo.push_back(before.into());
         self.trim(current);
+    }
+    pub(crate) fn record_reset(&mut self, before: Arc<LoopAnimDoc>, current: &LoopAnimDoc) {
+        for entry in self.undo.iter_mut().chain(&mut self.redo) {
+            entry.protected_reset = false;
+        }
+        self.redo.clear();
+        self.undo.push_back(Entry {
+            doc: before,
+            protected_reset: true,
+        });
+        self.trim(current);
+    }
+    fn bounded_bytes(&self, current: &LoopAnimDoc) -> usize {
+        if !self
+            .undo
+            .iter()
+            .chain(&self.redo)
+            .any(|entry| entry.protected_reset)
+        {
+            return self.bytes(current);
+        }
+        let mut seen: HashSet<_> = planes(current).into_keys().collect();
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .filter(|entry| !entry.protected_reset)
+            .flat_map(|entry| planes(entry))
+            .filter_map(|(p, n)| seen.insert(p).then_some(n))
+            .sum()
     }
     pub(crate) fn bytes(&self, current: &LoopAnimDoc) -> usize {
         let mut seen: HashSet<_> = planes(current).into_keys().collect();
@@ -67,12 +115,21 @@ impl History {
         self.trim_to(current, 50, 512 * 1024 * 1024);
     }
     fn trim_to(&mut self, current: &LoopAnimDoc, steps: usize, bytes: usize) {
-        while self.undo.len() + self.redo.len() > steps || self.bytes(current) > bytes {
-            if self.undo.pop_front().is_none() {
-                if self.redo.is_empty() {
-                    break;
-                }
-                self.redo.remove(0);
+        while self
+            .undo
+            .iter()
+            .chain(&self.redo)
+            .filter(|entry| !entry.protected_reset)
+            .count()
+            > steps
+            || self.bounded_bytes(current) > bytes
+        {
+            if let Some(index) = self.undo.iter().position(|entry| !entry.protected_reset) {
+                self.undo.remove(index);
+            } else if let Some(index) = self.redo.iter().position(|entry| !entry.protected_reset) {
+                self.redo.remove(index);
+            } else {
+                break;
             }
         }
     }
@@ -80,7 +137,10 @@ impl History {
         let Some(before) = self.undo.pop_back() else {
             return false;
         };
-        self.redo.push(std::mem::replace(current, before));
+        self.redo.push(Entry {
+            doc: std::mem::replace(current, before.doc),
+            protected_reset: before.protected_reset,
+        });
         self.trim(current);
         true
     }
@@ -88,7 +148,10 @@ impl History {
         let Some(after) = self.redo.pop() else {
             return false;
         };
-        self.undo.push_back(std::mem::replace(current, after));
+        self.undo.push_back(Entry {
+            doc: std::mem::replace(current, after.doc),
+            protected_reset: after.protected_reset,
+        });
         self.trim(current);
         true
     }
@@ -144,8 +207,8 @@ mod tests {
         });
         let first = Arc::new(current.clone());
         let second = Arc::new(current.clone());
-        history.undo.push_back(first);
-        history.undo.push_back(second);
+        history.undo.push_back(first.into());
+        history.undo.push_back(second.into());
         assert_eq!(
             history.bytes(&current),
             0,
@@ -161,7 +224,7 @@ mod tests {
             "two docs sharing a historic plane count it once"
         );
         let shared = Arc::new(current.clone());
-        history.undo.push_back(shared);
+        history.undo.push_back(shared.into());
         let LocalMask::RasterVector(mask) = &mut current.freeze.as_mut().unwrap().source else {
             unreachable!()
         };
@@ -172,5 +235,42 @@ mod tests {
         history.trim_to(&current, 50, 256);
         assert_eq!(history.undo.len(), 1);
         assert_eq!(history.bytes(&current), 256);
+    }
+    #[test]
+    fn latest_reset_survives_step_and_byte_caps_and_moves_through_undo_redo() {
+        let mut before = doc();
+        before.period_s = 7.;
+        before.freeze = Some(AnimMask {
+            source: LocalMask::RasterVector(local_adjust_core::RasterVectorMask::empty(8, 8)),
+            ..Default::default()
+        });
+        let original = Arc::new(before);
+        let mut current = Arc::new(doc());
+        let mut history = History::default();
+        history.record_reset(original.clone(), &current);
+        for n in 0..60 {
+            let before = current.clone();
+            Arc::make_mut(&mut current).period_s = 1. + (n % 8) as f32;
+            history.record(before, &current);
+        }
+        assert_eq!(history.undo.len(), 51);
+        history.trim_to(&current, 0, 0);
+        assert_eq!(history.undo.len(), 1);
+        assert_eq!(history.bytes(&current), 256);
+        assert!(history.undo(&mut current));
+        assert_eq!(current, original);
+        assert!(history.redo(&mut current));
+        history.record_reset(current.clone(), &doc());
+        history.trim_to(&doc(), 0, 0);
+        assert_eq!(
+            history
+                .undo
+                .iter()
+                .chain(&history.redo)
+                .filter(|entry| entry.protected_reset)
+                .count(),
+            1
+        );
+        assert_eq!(history.undo.len(), 1);
     }
 }

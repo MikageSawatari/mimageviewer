@@ -109,6 +109,7 @@ pub(super) mod gpu_tests {
             ui: state,
             underlay: [0; 3],
             uploaded_frame: None,
+            autosave: None,
         }
     }
     fn edit(session: &Session) -> &Editing {
@@ -1683,7 +1684,8 @@ pub(super) mod gpu_tests {
                     &crate::keymap::Keymap::default(),
                     Some(&render),
                     false,
-                );
+                )
+                .unwrap();
             },
         )
         .drop_without_applying_deltas();
@@ -1732,7 +1734,8 @@ pub(super) mod gpu_tests {
                         &crate::keymap::Keymap::default(),
                         Some(&render),
                         false,
-                    );
+                    )
+                    .unwrap();
                 },
             )
             .drop_without_applying_deltas();

@@ -55,8 +55,8 @@ impl ReopenLookup {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SourcePreparation {
-    page_key: String,
-    page_params: Option<crate::adjustment::AdjustParams>,
+    pub(crate) page_key: String,
+    pub(crate) page_params: Option<crate::adjustment::AdjustParams>,
 }
 
 /// Worker only. Never create or migrate a store while resolving a recipe.
@@ -97,7 +97,7 @@ pub(crate) fn read_source_preparation(
     })
 }
 
-pub(super) fn source_page_key(source: &CombineSourceRef) -> String {
+pub(crate) fn source_page_key(source: &CombineSourceRef) -> String {
     match source {
         CombineSourceRef::File { path } => crate::adjustment_db::normalize_path(path),
         CombineSourceRef::ZipEntry {

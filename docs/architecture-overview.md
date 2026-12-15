@@ -1,5 +1,21 @@
 # アーキテクチャ概観
 
+## ループアニメーションの保存と開く流れ (§1.1094 C2)
+
+`loop_anim::store` が `loop_animation.db` のdraftとrecipeの検査付き読み書きを持つ。
+Appの `LoopAnimDraftWriter` はSave/Delete/Readを1本の列で処理し、同じ鍵の待ち命令は最新にまとめる。
+読み取りは待ち内容を優先し、JSONの保存形を経由して同じ検査を通す。process ownerはrun_native後にjoinし、
+Appのclose/on_exit/Dropは最終snapshotのenqueueだけを行う。writer自体はUIへDB I/Oやjoinを持ち込まない。
+素材snapshotは画像の結合と同じUI上の既存APIで開くとき1件だけ捕捉する。同期読み込みは§1.177の既知の制限として別件であり、捨て直しでも同じsnapshotを再利用する。
+Readingはdraftと素材の有無をworkerで読み、使えないdraftはChooseDraftで選ぶ。Loading受付でAI活動leaseを取り、
+共通 `export_material` で保存済み編集を反映する。PDF認証のresolveはworkerだけで行う。
+採用した時点でだけautosaveを作り、確定した変更から1.5秒、またはcloseで渡す。basisの差だけではdirtyにしない。
+ConfirmResetは編集状態を保持し、キャンセル/×/Escで戻る。リセットは同じsource/work_sizeの空文書に置き換える1手。
+直前1回のリセットの手だけは通常の50手/512MiBから除外し、次のリセットで普通の手へ戻す。
+STORESはsource_keyのdraftとoutput_keyのrecipeを別に宣言し、出力の索引失効はrecipe行の変更で立てる。
+索引の実装、書き出しと出力からの開き直しはC3。変更範囲・出現箇所の対応・テストは
+[段Cの実装記録](sns-animation-tool-stage-c-implementation.md#c2-保存自動保存開く流れリセット鍵の移行)に記録する。
+
 ## ループアニメーションのマスク編集 (§1.1094 B2、続きの差分・検証待ち)
 
 `ui_loop_anim::mask` がセッション固有の道具・pointer の捕捉・stroke work を持ち、
@@ -32,11 +48,11 @@ previewはDeviceハンドルでbind groupを即時更新でき、取消・履歴
 `loop_anim` が検査済みJSONの境界、時間、素材の準備、派生の完全snapshotとGPU描画を持つ。
 `ui_loop_anim` の一つのセッションはROOT上のモーダルで、読み込み・アップロード・編集をphaseで分ける。
 B3では被写体／領域の`MaskJobPending`も同じphaseが所有する。推論のleaseはUI受付時に取り、領域分割はlease無し。
-終了要求は既存root_lifecycleのaccept列とtray modal ownerへ登録する。closeはstroke確定→取消→閉鎖で終了を止めない。
+終了要求は既存root_lifecycleのaccept列とtray modal ownerへ登録する。closeはstroke確定→取消→最終自動保存のenqueue→閉鎖で終了を止めない。
 Remoteで閉じる際の未完了jobはAppの1つの`loop_anim_tail`へ移し、全終端までgpuのArcとLoopAnimationのVRAM会計を保持する。
 後片付けはApp-global logicでRemote barrierの前に回収し、表示や別窓の述語に依存しない。
 補正レイヤーとは `local-adjust-core::MaskSpec` と評価関数だけを共有し、補正文書やDBは変更しない。
-静止画・ZIP内画像はcanonical decoder、PDFは既存の素材デコードで元画像を読む。
+素材はC2から共通export_materialで保存済み編集を合成する。静止画判定にはcanonical decoderのコンテナprobeを再利用する。
 描画用と書き出し用は同じWGSLを使い、GPU資源の会計は `VramSubsystem::LoopAnimation` に置く。
 段Aは保存済み編集の反映・DB・書き出しUIを持たない。実装状況と検証の引継ぎは
 [段 A の記録](sns-animation-tool-stage-a-implementation.md) を参照。

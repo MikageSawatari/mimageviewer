@@ -2313,6 +2313,15 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let diagnostic_checkpoint = session.diagnostics.publisher();
     let mut depth_export_owner = depth_export::DepthExportProcessOwner::default();
     let depth_export_workers = depth_export_owner.client();
+    let mut loop_anim_draft_owner =
+        match loop_anim::draft_writer::LoopAnimDraftProcessOwner::start(data_dir::get()) {
+            Ok(owner) => Some(owner),
+            Err(error) => {
+                logger::log(format!("loop_anim: draft writer unavailable: {error}"));
+                None
+            }
+        };
+    let loop_anim_draft_writer = loop_anim_draft_owner.as_ref().map(|owner| owner.client());
     let mut ref_board_owner = ref_board::service::RefBoardProcessOwner::start(
         saved.ref_board_hotkeys.resolved(),
         ref_board::preferences::RefBoardPreferences::from_settings(&saved).history(),
@@ -2404,6 +2413,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             });
             app.install_hq_startup(&hq_models, hq_startup_notice);
             app.depth_export_workers = Some(depth_export_workers);
+            app.loop_anim_draft_writer = loop_anim_draft_writer;
             ref_board_service.set_repaint_context(cc.egui_ctx.clone());
             app.ref_board_service = ref_board_service;
             #[cfg(windows)]
@@ -2592,6 +2602,9 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             // Reap cancelled exports before any other potentially long shutdown drain.
             // The same outer cleanup covers normal close and run_native errors.
             depth_export_owner.shutdown_and_join();
+            if let Some(owner) = &mut loop_anim_draft_owner {
+                owner.shutdown_and_join();
+            }
             ref_board_owner.shutdown_and_join();
             // Stop public admission before named-pipe workers, then close the only Remote collection
             // producer before joining the actor. The App normally completed its drain in on_exit; this

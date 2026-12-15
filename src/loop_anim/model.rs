@@ -652,6 +652,23 @@ struct RecipeHeader {
     doc: DocHeader,
 }
 
+#[derive(Deserialize)]
+struct DraftHeader {
+    work_size: [u32; 2],
+    #[serde(deserialize_with = "count_layers")]
+    layers: usize,
+    #[serde(default, rename = "source", deserialize_with = "reject_draft_source")]
+    _source: (),
+}
+fn reject_draft_source<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<(), D::Error> {
+    let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
+    Err(serde::de::Error::custom(
+        "作業中の構成には素材の欄を持てません",
+    ))
+}
+
 fn preflight(json: &str, recipe: bool) -> Result<local_adjust_core::mask_codec::DocumentBudget> {
     if json.len() > limits::MAX_JSON_BYTES {
         return Err(ModelError::TooLarge);
@@ -659,7 +676,10 @@ fn preflight(json: &str, recipe: bool) -> Result<local_adjust_core::mask_codec::
     let header = if recipe {
         serde_json::from_str::<RecipeHeader>(json).map(|h| h.doc)
     } else {
-        serde_json::from_str::<DocHeader>(json)
+        serde_json::from_str::<DraftHeader>(json).map(|h| DocHeader {
+            work_size: h.work_size,
+            layers: h.layers,
+        })
     }
     .map_err(|e| ModelError::Json(e.to_string()))?;
     validate_size(header.work_size)?;
@@ -679,7 +699,6 @@ fn validate_size(size: [u32; 2]) -> Result<()> {
     }
 }
 
-#[allow(dead_code)] // The draft JSON entry points are wired to the store in Stage C.
 impl LoopAnimDoc {
     pub fn new(
         source: LoopAnimSource,

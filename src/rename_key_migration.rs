@@ -76,6 +76,8 @@ use serde::{Deserialize, Serialize};
 mod converted_archives;
 #[cfg(test)]
 mod image_combine_tests;
+#[cfg(test)]
+mod loop_anim_tests;
 pub(crate) use converted_archives::{
     collect_converted_archive_rels, converted_archive_cache_pairs,
 };
@@ -268,6 +270,7 @@ pub struct StoreMutationEffects {
     transcript_display_stale: bool,
     auto_tag_display_stale: bool,
     combine_index_stale: bool,
+    loop_anim_index_stale: bool,
     derived_text_changed: bool,
     rotation_keys: BTreeSet<String>,
 }
@@ -291,6 +294,7 @@ impl StoreMutationEffects {
             transcript_display_stale: false,
             auto_tag_display_stale: false,
             combine_index_stale: false,
+            loop_anim_index_stale: false,
             derived_text_changed: false,
             rotation_keys: BTreeSet::new(),
         }
@@ -310,6 +314,9 @@ impl StoreMutationEffects {
         self.book_composition_changed |= descriptor.file == "book_composition.db" && rows > 0;
         self.derived_text_changed |= descriptor.derived_text.is_some() && rows > 0;
         self.combine_index_stale |= descriptor.file == "combine.db" && rows > 0;
+        self.loop_anim_index_stale |= descriptor.file == "loop_animation.db"
+            && descriptor.table == "loop_anim_recipes"
+            && rows > 0;
         if rows > 0 {
             self.record_display_cache_stale(descriptor);
         }
@@ -345,6 +352,10 @@ impl StoreMutationEffects {
         self.derived_text_changed
     }
 
+    pub(crate) fn loop_anim_index_stale(&self) -> bool {
+        self.loop_anim_index_stale
+    }
+
     pub(crate) fn combine_index_stale(&self) -> bool {
         self.combine_index_stale
     }
@@ -365,6 +376,7 @@ impl StoreMutationEffects {
         self.auto_tag_display_stale |= other.auto_tag_display_stale;
         self.derived_text_changed |= other.derived_text_changed;
         self.combine_index_stale |= other.combine_index_stale;
+        self.loop_anim_index_stale |= other.loop_anim_index_stale;
         self.rotation_keys.extend(other.rotation_keys);
     }
 
@@ -1388,6 +1400,24 @@ pub(crate) const STORES: &[StoreDescriptor] = &[
         "comic.db",
         "comic_entries",
         "page_path",
+        true,
+        StoreKeyNormalization::KeepDrive,
+        BookStorePolicy::Follow,
+        true,
+    ),
+    store(
+        "loop_animation.db",
+        "loop_anim_drafts",
+        "source_key",
+        true,
+        StoreKeyNormalization::KeepDrive,
+        BookStorePolicy::Follow,
+        true,
+    ),
+    store(
+        "loop_animation.db",
+        "loop_anim_recipes",
+        "output_key",
         true,
         StoreKeyNormalization::KeepDrive,
         BookStorePolicy::Follow,
@@ -5830,6 +5860,8 @@ mod tests {
                 "local_adjust_pages",
                 "comic_entries",
                 "combine_recipes",
+                "loop_anim_drafts",
+                "loop_anim_recipes",
                 "export_crop_pages",
                 "item_tags",
                 "tag_item_state",
@@ -6831,10 +6863,10 @@ mod tests {
             .count();
         assert_eq!(
             STORES.len(),
-            36,
-            "folder order、watched、endpoint / page-alone preference、logical shift、文字起こしと自動タグ2表を含む現行 descriptor 数"
+            38,
+            "folder order、watched、endpoint / page-alone preference、logical shift、文字起こし・自動タグ2表・ループアニメーション2表を含む現行 descriptor 数"
         );
-        assert_eq!(covered, 33);
+        assert_eq!(covered, 35);
         assert_eq!(report.rows, covered * 2);
         assert_eq!(report.committed_thumbnail_pins, 4);
         let rotation_store = STORES
