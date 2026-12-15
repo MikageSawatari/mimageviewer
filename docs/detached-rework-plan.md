@@ -1472,9 +1472,9 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   ROOT へ転送された Esc は表示先の viewport の popup で判定する。別の viewport の popup は既存の全画面の `ViewportCommandBinding` に持たせた
   閉じる要求 1 つ (登録 `ViewportRegistration` に結び付き、binding の退役・置換で消える) を、表示先のパスの早期 close の前に適用して閉じる。
   同じ登録を再 capture したときは binding を置き換えない (要求を残すため)。
-- 触れないもの: detached の述語・viewport の生成・破棄・mount・registry・placement・F11・キーの配送の経路。時間窓・retry・guard・追加 repaint は足していない。
+- 触れないもの: detached の述語・viewport の生成・破棄・mount・registry・placement・F11・キーの配送の経路。時間窓・retry・guard は足していない。repaint は、閉じる要求を表示先の viewport に届けるため、その viewport へ 1 回要求する (`request_repaint_of(display)`、要求の配送に必要な wake) だけを足した。
 - 判断理由: 回転メニューは §1.999 で R・L・. を通す必要があり、シークバーのメニューのような Terminal の owner にできない。既にある「パス開始時に開いていた popup が Esc を所有する」規則に回転メニューを正しく乗せ、表示先の viewport を所有の単位にした。兄弟の context・viewport には作用しない (要求は表示先の binding の登録に結び付く)。
-- 合意: 「症状パッチではなく構造的修正である」に、独立レビュー (GPT-6.1 Sol / xhigh、read-only、会話 `01a27b0a-652f-7da0-b89f-397c8329541a` の 1 回目) が合意した。レビュー担当の言葉: 「active detached も共通 close 入口を通り、既存のパス開始時 popup 所有へ回転メニューを載せる変更で、専用 guard・delay・状態を追加していません。」 同じ回の P2 (ROOT 転送の経路) は 13ddf76a2 で直した。設計担当 (ClaudeCode Opus 5.5) も合意する。再レビューの結果は下に追記する。
+- 合意: 「症状パッチではなく構造的修正である」に、独立レビュー (GPT-6.1 Sol / xhigh、read-only、会話 `01a27b0a-652f-7da0-b89f-397c8329541a` の 1 回目) が合意した。レビュー担当の言葉: 「active detached も共通 close 入口を通り、既存のパス開始時 popup 所有へ回転メニューを載せる変更で、専用 guard・delay・状態を追加していません。」 同じ回の P2 (ROOT 転送の経路) は 13ddf76a2 で直した。設計担当 (ClaudeCode Opus 5.5) も合意する。再レビュー (同じ会話の 2 回目) は P2 の解消を確かめ、合意を維持した: 「要求を既存登録の寿命に結び付け、表示先の所有境界で処理しています。配送用 wake もこの構造に必要です。」 同じ回の P3 (この記録の repaint の書き方) は直した。
 
 ### 2026-12-15: §1.1082 アニメーションの読み込み中の仕事の置き場所の移動に合わせ、止める境界と処理中の判定を広げる (設計の合意、実装前)
 
