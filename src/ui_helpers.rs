@@ -16,6 +16,28 @@ use crate::grid_item::GridItem;
 pub(crate) mod panel_slider;
 pub(crate) use panel_slider::PanelSlider;
 
+#[cfg(test)]
+pub(crate) mod wrapped_layout_tests;
+
+/// Wrap every row (including a Label's text rows) inside the same left inset.
+/// Unlike an initial `add_space`, the inset belongs to the child's max_rect.
+/// Keep one child scope, as in `horizontal_wrapped`, so widget IDs stay stable.
+pub(crate) fn indented_wrapped<R>(
+    ui: &mut egui::Ui,
+    indent: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let mut rect = ui.available_rect_before_wrap();
+    rect.min.x += indent;
+    rect.max.y = rect.min.y + ui.spacing().interact_size.y;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)),
+        add_contents,
+    )
+}
+
 /// Last press of this button in this pass, even if already released. A
 /// previous pass's origin is valid only while this button remains down.
 pub(crate) fn button_press_origin(

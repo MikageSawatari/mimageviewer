@@ -60971,11 +60971,7 @@ fn fs_fit_popup_axis(
         } else {
             // A genuinely narrow viewport wraps the same controls below the
             // toggle; their actual child height remains in the scroll layout.
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(16.0);
-                controls(ui)
-            })
-            .inner
+            crate::ui_helpers::indented_wrapped(ui, 16.0, controls).inner
         }
     })
     .inner
@@ -61003,10 +60999,7 @@ fn fs_fit_popup_max_scale(ui: &mut egui::Ui, max_tenths: &mut u32) {
             );
             controls(&mut child);
         } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(16.0);
-                controls(ui);
-            });
+            crate::ui_helpers::indented_wrapped(ui, 16.0, controls);
         }
     });
 }
@@ -67980,6 +67973,73 @@ mod music_full_width_hud_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fit_popup_1095_narrow_axis_rows_max_bounds_and_unit_popup() {
+        use egui_kittest::kittest::Queryable;
+
+        for width in [120.0, 220.0] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(width, 400.0))
+                .build_ui_state(
+                    |ui,
+                     state: &mut (
+                        crate::settings::SpecifiedScaleAxisSetting,
+                        u32,
+                        egui::Rect,
+                        Option<egui::Rect>,
+                        egui::Rect,
+                    )| {
+                        state.2 = ui.available_rect_before_wrap();
+                        state.3 = super::fs_fit_popup_axis(ui, "幅", &mut state.0);
+                        super::fs_fit_popup_max_scale(ui, &mut state.1);
+                        state.4 = ui.label("after").rect;
+                    },
+                    (
+                        crate::settings::SpecifiedScaleAxisSetting {
+                            enabled: true,
+                            ..Default::default()
+                        },
+                        crate::settings::FULLSCREEN_SPECIFIED_SCALE_MAX_DEFAULT_TENTHS,
+                        egui::Rect::NOTHING,
+                        None,
+                        egui::Rect::NOTHING,
+                    ),
+                );
+            harness.run();
+            let parent = harness.state().2;
+            let number = harness.get_by_label("幅").rect();
+            let unit = harness.get_by_label("幅 / 単位").rect();
+            let max = harness
+                .get_by_label("自動フィットの最大倍率（共通）")
+                .rect();
+            for rect in [number, unit, max] {
+                assert!(rect.left() >= parent.left() + 16.0 - 0.5, "{rect:?}");
+                assert!(rect.right() <= parent.right() + 0.5, "{rect:?}");
+            }
+            assert!((number.left() - parent.left() - 16.0).abs() <= 0.5);
+            assert!((max.left() - number.left()).abs() <= 0.5);
+            if width == 120.0 {
+                crate::ui_helpers::wrapped_layout_tests::assert_wrapped_rows(
+                    &[number, unit],
+                    parent,
+                    16.0,
+                );
+                assert!(unit.top() > number.bottom());
+            }
+            // The maximum-scale control is a single widget, so it cannot
+            // form multiple rows; check its inset and following allocation.
+            assert!(max.top() > unit.bottom());
+            assert!(harness.state().4.top() > max.bottom());
+            harness.get_by_label("幅 / 単位").click();
+            harness.run();
+            assert!(
+                harness.state().3.is_some(),
+                "axis .inner forwards the open popup rect"
+            );
+        }
+    }
+
     include!("ui_fullscreen/spread_step_tests.rs");
     include!("ui_fullscreen/cvd_indicator_tests.rs");
     include!("ui_fullscreen/compare_original_tests.rs");

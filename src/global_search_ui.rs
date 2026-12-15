@@ -722,6 +722,36 @@ pub struct TagBridgeSuggestion {
     pub count: usize,
 }
 
+/// Shared Ctrl+G / Ctrl+F tag-view bridge; drawing needs no App or database.
+pub(crate) fn draw_tag_bridge_suggestions(
+    ui: &mut egui::Ui,
+    suggestions: &[TagBridgeSuggestion],
+    indent: f32,
+    hover: &str,
+) -> Option<String> {
+    crate::ui_helpers::indented_wrapped(ui, indent, |ui| {
+        ui.label(
+            egui::RichText::new("タグ候補:")
+                .size(11.0)
+                .color(ui.visuals().weak_text_color()),
+        )
+        .on_hover_text(hover);
+        let mut clicked = None;
+        for suggestion in suggestions {
+            let label = format!("#{} ({}件)", suggestion.tag, suggestion.count);
+            if ui
+                .small_button(label)
+                .on_hover_text("タグビューで表示")
+                .clicked()
+            {
+                clicked = Some(suggestion.tag.clone());
+            }
+        }
+        clicked
+    })
+    .inner
+}
+
 /// Ctrl+G 検索の状態 (App が所有する)。
 pub struct GlobalSearchState {
     pub(crate) source: SearchSource,
@@ -5199,28 +5229,13 @@ impl App {
                 }
             });
             if !self.global_search.tag_bridge_suggestions.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_space(72.0);
-                    ui.label(
-                        egui::RichText::new("タグ候補:")
-                            .size(11.0)
-                            .color(ui.visuals().weak_text_color()),
-                    )
-                    .on_hover_text(
-                        "mIV タグは Ctrl+G の全文検索には混ぜません。\n\
-                         ここからタグビューを開いて tags.db のタグ付き項目を表示できます。",
-                    );
-                    for suggestion in self.global_search.tag_bridge_suggestions.clone() {
-                        let label = format!("#{} ({}件)", suggestion.tag, suggestion.count);
-                        if ui
-                            .small_button(label)
-                            .on_hover_text("タグビューで表示")
-                            .clicked()
-                        {
-                            open_tag_bridge = Some(suggestion.tag);
-                        }
-                    }
-                });
+                open_tag_bridge = draw_tag_bridge_suggestions(
+                    ui,
+                    &self.global_search.tag_bridge_suggestions,
+                    72.0,
+                    "mIV タグは Ctrl+G の全文検索には混ぜません。\n\
+                     ここからタグビューを開いて tags.db のタグ付き項目を表示できます。",
+                );
             }
             ui.add_space(2.0);
         });
@@ -5307,6 +5322,53 @@ impl App {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn tag_bridge_1095_wrapped_rows_and_click_for_both_search_bars() {
+        use egui_kittest::kittest::Queryable;
+
+        for indent in [72.0, 44.0] {
+            let suggestions: Vec<_> = (1..=10)
+                .map(|index| TagBridgeSuggestion {
+                    tag: format!("tag{index:02}"),
+                    tag_key: format!("tag{index:02}"),
+                    count: index,
+                })
+                .collect();
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(300.0, 400.0))
+                .build_ui_state(
+                    move |ui, state: &mut (egui::Rect, Option<String>)| {
+                        state.0 = ui.available_rect_before_wrap();
+                        if let Some(tag) = draw_tag_bridge_suggestions(
+                            ui,
+                            &suggestions,
+                            indent,
+                            "tag bridge fixture",
+                        ) {
+                            state.1 = Some(tag);
+                        }
+                    },
+                    (egui::Rect::NOTHING, None),
+                );
+            harness.run();
+            let mut rects = vec![harness.get_by_label("タグ候補:").rect()];
+            rects.extend((1..=10).map(|index| {
+                harness
+                    .get_by_label(&format!("#tag{index:02} ({index}件)"))
+                    .rect()
+            }));
+            crate::ui_helpers::wrapped_layout_tests::assert_wrapped_rows(
+                &rects,
+                harness.state().0,
+                indent,
+            );
+            harness.get_by_label("#tag10 (10件)").click();
+            harness.run();
+            assert_eq!(harness.state().1.as_deref(), Some("tag10"));
+        }
+    }
 
     #[test]
     fn page_edit_920_metadata_stream_saves_before_snapshot_check_and_reprepares_badges() {

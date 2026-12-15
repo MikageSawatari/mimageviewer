@@ -1,3 +1,17 @@
+§1.1095 は lib の `video::native_presenter::overlay_draw::tests::gpu_tests::native_tag_panel_1095_wrapped_snapshot`
+（PNG `native_tag_panel_1095_wrapped.png`、260×160）の1枚を追加する。実際の `draw_native_tag_panel` に
+ON/OFF の混ざった10タグを渡し、PNG 比較とは別に複数行の先頭・右端の rect も検査する。
+App・実データファイル・worker・製品アプリは使わない。既存 `gpu_tests` 規則で GPU group に属する。
+実装担当は cargo・PNG の生成/更新・比較を実行していない。設計担当が共有 runner で生成・目視・通常比較する。
+既存 PNG の画素変更を見込むものはコード読みでは見つからない。重点比較は
+`fullscreen_fit_hud_popup_{standard,favorite}_narrow_{light,dark}.png` の4枚で、280 px の fixture は
+外余白16・枠10・スクロール予約14を引くと controls の境目240 pxとなり、通常幅の分岐に入る見込み（実測待ち）。
+同 HUD の tall/normal1093 と `fullscreen_specified_scale_live_{standard,favorite}_{normal,narrow}_{light,dark}.png`
+は通常幅・1行の controls のため不変の見込み。`native_transcript_panels_{light,dark}.png` はタグなし、
+`command_chords_catalog_dark.png` / `command_filter_assigned_dark.png` は今回の割り当て Label を描かず、
+検索履歴・Everything バー・短語拒否の既存 PNG も Ctrl+G/F のタグ候補を描かないため対象外。
+操作の割り当ては場所「すべて」の純粋 renderer だけを切り出し、長い実際の操作名を使う headless 回帰でも検査する。
+
 §1.1098 は `ui_dialogs::preferences::pages::video_normal_wheel_setting_tests::gpu_tests::video_normal_wheel_seek_settings_snapshot_dark`
 （480×200、PNG 名 `video_normal_wheel_seek_settings_dark`）を追加する。
 環境設定と操作カスタマイズで共有する本体 renderer を使い、シーク選択・通常/Alt の秒数2欄と補足を描く。
