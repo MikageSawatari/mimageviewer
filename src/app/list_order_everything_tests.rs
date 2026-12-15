@@ -1127,6 +1127,9 @@ fn list_order_everything_conversion_confirmation_resumes_original_owner_or_cance
     use crate::ui_dialogs::archive_convert::{ArchiveConvertCompletionPolicy, ArchiveConvertPhase};
     for cancel in [true, false] {
         let mut app = setup_app();
+        // This test exercises the optional confirmation and its cancel/resume routes.
+        app.settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
         let ctx = egui::Context::default();
         // A real 7z with no cache record must scan, ask, and run the converter.
         let fixture = landing_fixture(&mut app, Landing::UncachedArchive);
