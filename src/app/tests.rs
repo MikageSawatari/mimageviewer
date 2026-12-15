@@ -65556,7 +65556,8 @@ ar{n}.png"
         );
     }
 
-    /// `poll_prefetch` の二つのループは、相方を要素ごとに解き直さない。
+    /// `poll_prefetch` はループ前に `animation_display_set` を一度だけ解き、
+    /// pending drain / 完了 / 切断は `animation_displayed.contains` を共有する。
     #[test]
     fn poll_prefetch_resolves_the_displayed_spread_once_before_its_loops() {
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -65570,7 +65571,23 @@ ar{n}.png"
             .expect("function after poll_prefetch")
             .0;
 
-        assert_eq!(body.matches("displayed_spread_partner(").count(), 1);
+        assert_eq!(
+            body.matches("animation_display_set(").count(),
+            1,
+            "animation_display_set はループ前に一度だけ解く"
+        );
+        assert!(
+            body.find("animation_display_set(").unwrap()
+                < body
+                    .find("for (&key, items_generation, pending)")
+                    .expect("pending drain loop"),
+            "animation_display_set の解決は pending drain ループより前に置く"
+        );
+        assert_eq!(
+            body.matches("displayed_spread_partner(").count(),
+            0,
+            "相方を直接解かず animation_display_set を使う"
+        );
         assert_eq!(
             body.matches("page_is_displayed_now(").count(),
             0,
@@ -65578,8 +65595,13 @@ ar{n}.png"
         );
         assert_eq!(
             body.matches("Self::page_is_displayed(").count(),
+            0,
+            "旧述語ではなく animation_displayed.contains を使う"
+        );
+        assert_eq!(
+            body.matches("animation_displayed.contains(").count(),
             3,
-            "pending drain / 完了 / 切断の全経路が唯一の共有述語を使う"
+            "pending drain / 完了 / 切断の全経路が animation_displayed.contains を使う"
         );
     }
 

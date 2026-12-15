@@ -1,6 +1,6 @@
 # アニメーション画像を全コマを読み終える前から再生する (§1.1082) — 計測と設計
 
-- 状態: **設計 (第 4 版、2026-12-14。独立レビュー 1 回目 REVISE [P1 なし・P2 4 件・P3 1 件]、2 回目 REVISE [P1 なし・P2 3 件・P3 1 件]、3 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映し、4 回目 ACCEPT。2026-12-14 朝の利用者の判断 [§8] で B が変わったので、段 2 の開始の時点と待つ間の表示を直した第 5 版、その独立レビュー 5 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映した第 6 版。6 回目 ACCEPT_WITH_CHANGES [P3 1 件: B′ の書き方] を反映。§8 の B′ は 2026-12-14 に利用者が (b) を選んだ)。段1は実装済み・共有runnerでの検証待ち (末尾の実装記録)、段2は未着手、収録版は v6.3 予定**。設計時のagyへの第3の意見は統括の判断で頼まなかった (2026-12-14)。§4.7 の detached の境界は、統括と独立レビュー (Sol xhigh) の双方が 2026-12-15 に合意し、設計担当が [detached-rework-plan.md](detached-rework-plan.md) §11 へ記録した (`965372a7e`)。
+- 状態: **設計 (第 4 版、2026-12-14。独立レビュー 1 回目 REVISE [P1 なし・P2 4 件・P3 1 件]、2 回目 REVISE [P1 なし・P2 3 件・P3 1 件]、3 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映し、4 回目 ACCEPT。2026-12-14 朝の利用者の判断 [§8] で B が変わったので、段 2 の開始の時点と待つ間の表示を直した第 5 版、その独立レビュー 5 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映した第 6 版。6 回目 ACCEPT_WITH_CHANGES [P3 1 件: B′ の書き方] を反映。§8 の B′ は 2026-12-14 に利用者が (b) を選んだ)。段1は設計担当の共有runnerで関連1246件・新規38件成功との報告を受け、a5d21ef3fへコミット済み。段2は実装済み・共有runnerでの検証待ち (末尾の実装記録)、収録版は v6.3 予定**。設計時のagyへの第3の意見は統括の判断で頼まなかった (2026-12-14)。§4.7 の detached の境界は、統括と独立レビュー (Sol xhigh) の双方が 2026-12-15 に合意し、設計担当が [detached-rework-plan.md](detached-rework-plan.md) §11 へ記録した (`965372a7e`)。
 - 担当: 計測・設計 = ClaudeCode Opus 5.5。計測の区間と計測テストの実装 = Codex GPT-6.1 Sol / high。
 - 出どころ: 5ch 新スレ >>150 (>>151 も追認)。バックログ [§1.1082](next-release-backlog.md)。
 - 対象: アニメーション WebP。GIF・APNG も同じ経路を通るので同じ形で扱う (§6)。
@@ -484,3 +484,40 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
   `ensure_fs_display_page_load` → `ensure_fs_page_load_with_priority` を通して昇格pendingを確認する。
   昇格helperの直接呼出による再開確認は使わない。共有runnerで報告されたテストの借用エラー3件は、
   ページめくり先idxを呼出前のローカル変数に取り出す形で修正した。今回のcargo検証はfmtのみ。
+
+## 実装の記録 (段 2)
+
+2026-12-15。段1のa5d21ef3fから実装。今回の実装担当はcargo・ビルド・テスト・agy・独立レビューを実行していない。
+コンパイルと試験の成功証拠は、設計担当の共有runnerへ引き継ぐ。設計の前提とコードの追加の食い違いは見つからなかった。
+
+- `src/fs_animation.rs` の `decode_*_frames_from_reader` はコマの返却先 `AnimationFrameTarget` を受け、
+  3形式が共通の `decode_animation_frames` を使う。従来の公開APIはCollectを選び、追加した6本の
+  `*_cancellable_to` APIは表示workerからStreamを選べる。GIFの2枚目の確認通知、APNG/WebPのヘッダ確認、
+  WebPの背景色、nextの直後と結果確認後の取消チェックは保つ。
+- Buffered/Streamingの単一ownerで、既知N>1のWebP/APNGは2コマ目に頭、その後Frameを順に送る。
+  `animation_stream_can_start` は純粋関数で、Dはdelayを各20ms以上にして合計し、dは2コマ目からの
+  nextと変換の時間合計/(n−1)。固定m=1.25・f=20msで§5の両端条件を評価し、n=Nは計算せず開始する。
+  Startは1回だけ。送信失敗・取消はCancelledで閉じ、途中のdecode失敗はFailedを送り、静止画fallbackへ戻らない。
+  未知NのGIF/APNGは全コマ収集を維持し、1コマのみ・頭より前の失敗は既存の静止画fallbackへ進む。
+- `src/canonical_image_loader.rs::decode_canonical_resolved_streaming` を表示worker用に追加。
+  `CanonicalDecodeCompletion` のImageとAnimationStreamedで、すでに頭を送った終端を型で区別する。
+  既存の `decode_canonical_image` / `decode_canonical_resolved` はCollectのまま。同じsource・fallback・EXIF経路を共有し、
+  Remoteや分析用の読取にstreamの終端を持ち込まない。`CanonicalDecodeOptions` と既存結果型は変更しない。
+- `src/app.rs::decode_fullscreen_resolved_with_permit` は同期decodeの終端までpermitを保持し、頭の通知では返さない。
+  RAW Fullの既存permit移譲は維持する。fullscreen workerは頭の送信用callbackとStartのperf用callbackを渡し、
+  既送信streamに頭を重複送信しない。全コマ収集時の既存fs.decode_endは同じ終端で発行し、stream経路も同じ形式で出す。
+  `fs.anim_start` にn / elapsed_ms (worker開始から)を出す。総数不明の経路でも頭の送信時に開始を記録する。
+  段1のUIにあるfs.ready(frames=1)とEnd受信時のfs.anim_complete(frames / since_head_ms)はそのまま使う。
+- 頭の採用後にcurrent_loadingが解除され隣のFirstFrameOnly先読みが始まる既存経路を維持する。
+  UIの寿命・追記・再生・detached述語・viewport経路・snapshot・§11は変更しない。新しいUIスレッドI/Oも足さない。
+- `docs/display-pipeline.md`・`docs/async-architecture.md`を段2へ更新。
+  `htdocs/mimageviewer/manual/fullscreen.html` のアニメーション説明に、途中からの開始、開始待ちと次コマ待ちの表示を追記。
+  版番号や内部の受渡し用語は使わない。
+- 新規試験は20本。名前は全て `anim_stream_1082_` から始まる。
+  `src/fs_animation/stage2_tests.rs` の15本は開始条件の計測値、両端条件、長い初回delay、n=N、2コマ目の頭、
+  デコード数による送信停止、Startの一度だけの送信、既存位置での取消、未知N、静止fallback、PromotionFailed、
+  各形式の実ファイル/bytesと確認通知を検証する。
+  `src/canonical_image_loader.rs` の2本は通常/ZIPの6経路と検証済みbytesの画素・delay・順序・開始位置、および1コマの静止fallback。
+  `src/app/anim_stream_1082_stage2_tests.rs` の3本は頭/Start/終端までのpermit、受信口の取消、
+  実Appの頭採用→追記→Endと未完中の隣先読みを検証する。既存の全形式archiveテストとtextureの名前/順序/delay/画素検証は維持する。
+  eguiを使う追加試験はrun_pass出力を明示破棄し、末尾でtake_delta().clear()を呼ぶ。

@@ -1666,8 +1666,11 @@ Animated (`FsCacheEntry::Animated`) は playback-only として扱う。表示�
 
 `decode_canonical_image` は fullscreen の現行分類も共有する。通常ファイルと ZIP 内の
 GIF / APNG / WebP は、いずれも全フレームの Animated を返す (§1.90 からの挙動)。
-fullscreen worker はこれを `FsLoadResult::AnimatedStream` の頭 (第1フレーム・受信口・形式・原寸・総コマ数)
-と後続の `Start` / `Frame` / `End` に分けて渡す (§1.1082 段1)。
+fullscreen worker は途中送信を選ぶ `decode_canonical_resolved_streaming` を使い、
+`FsLoadResult::AnimatedStream` の頭 (第1フレーム・受信口・形式・原寸・総コマ数)
+と後続の `Frame` / `Start` / `End` に分けて渡す (§1.1082 段2)。
+通常のcanonical読取は引き続き全コマを収集する。streamを送り終えた結果は
+`CanonicalDecodeCompletion::AnimationStreamed` として返し、頭を再送したり静止画fallbackへ戻したりしない。
 Static は EXIF 適用後・8192 clamp 前の
 native `DynamicImage` と `source_dims` を返す。panorama tee はこの native image を受け取り、
 非 panorama の GPU raster 化だけが `CanonicalStaticImage::into_gpu_raster` で従来と同じ
@@ -4740,7 +4743,11 @@ fullscreen の canonical decode は `AnimationPolicy` を正本にする。現�
 どちらも確認 / 開始から150ms以上続いたときだけ右上3段目へ表示する。この150msは競合を吸収する
 時間窓ではなく、短時間処理を提示するかどうかだけの UI ゲートである。
 
-§1.1082 段1では、全コマのデコードが終わってから頭を送り、UI の取り込みを分割する。
+§1.1082 段2では、総コマ数が分かるWebP/APNGは2コマ目ができた時点で頭を送り、
+残りも1枚ずつ送る。workerは2コマ目からのデコード・変換の平均時間に固定の余裕1.25を掛け、
+既読のdelay合計と未読の最短delay 20msから、普通の速さで最後まで間に合うと見込めた最初のコマでStartを1回送る。
+全コマがそろった場合は条件を使わず開始する。総数不明のGIF/APNGは従来どおり全コマをデコード後、
+Startを先頭に積んで頭を送る。1コマだけの入力は静止画fallbackを保つ。
 ticket は fs_pending → upload backlog の頭 → エントリの `AnimationStream` へ移し、
 `End` で disarm する。置換・破棄・取消では Drop がそのストリームだけを止める。
 背景の `FullscreenDecode.service(Background)` の `TopLevel` poll は、通常 upload → 寿命判定 →
@@ -4759,7 +4766,9 @@ CPU画素の Arc をテクスチャ登録にも共有し、全画素の複製を
 開始待ちは同じ150msの起点を引き継ぎ、総コマ数があれば「n / N」と割合、GIFは流れる帯とコマ数を示す。
 開始後は Playing で末尾の期限を150ms過ぎた場合だけ表示する。未完の表示ページがある間は既存と同じ毎passのpoll/repaintを続ける。
 `fs.ready` は頭の1枚、`fs.anim_complete` は End 受信時のコマ数と頭からの時間を記録する。
-worker が2コマ目で頭を送る段2と開始条件の推定は、段1には含めない。
+workerの `fs.anim_start` はStartを送ったコマ数nとworker開始からのelapsed_msを記録する。
+頭の送信後もdecode permitは終端まで保持する。送信失敗は残りをデコードせず終了し、
+頭の後のデコード失敗はFailedを送り既存のPromotionFailedへ落とす。UIへの起床通知は追加しない。
 
 ### 4.2 サムネイル / フルスクリーンの整合性
 

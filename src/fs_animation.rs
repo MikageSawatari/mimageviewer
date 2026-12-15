@@ -2,8 +2,8 @@
 //! メインスレッドへ送るキャッシュエントリ型の定義。
 //!
 //! 通常の (静止画) フルスクリーン読み込みは `app.rs` の `start_fs_load` が直接行うが、
-//! アニメーション画像については本モジュールの `decode_*_frames` で全フレームを
-//! 一括展開する。
+//! アニメーション画像については本モジュールの `decode_*_frames` で展開し、
+//! 表示用の既知コマ数の入力は途中からストリームで送る。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -93,7 +93,7 @@ pub enum FsLoadResult {
 }
 
 impl FsLoadResult {
-    /// Stage 1 decodes all frames before handing off, but uploads them incrementally.
+    /// Unknown frame counts decode fully before handoff, then upload incrementally.
     pub(crate) fn from_animation_frames(
         frames: Vec<(egui::ColorImage, f64)>,
         format: CanonicalAnimatedFormat,
@@ -449,6 +449,7 @@ fn rgba_frame_to_color_image(buf: image::RgbaImage) -> egui::ColorImage {
 /// §1.1082 の計測用。デコードの区間の時間 (perf の `fs.decode_end` に出す)。
 #[derive(Debug, Default)]
 pub struct AnimationDecodeStats {
+    pub frames: usize,
     pub first_frame_at: Option<Instant>,
     pub second_frame_at: Option<Instant>,
     pub decode_iter: Duration,
@@ -518,6 +519,9 @@ pub(crate) enum AnimationDecodeResult {
         frames: Vec<(egui::ColorImage, f64)>,
         stats: AnimationDecodeStats,
     },
+    Streamed {
+        stats: AnimationDecodeStats,
+    },
     NotAnimatedOrFailed,
     Cancelled,
 }
@@ -526,7 +530,193 @@ impl AnimationDecodeResult {
     fn into_option(self) -> Option<Vec<(egui::ColorImage, f64)>> {
         match self {
             Self::Frames { frames, .. } => Some(frames),
-            Self::NotAnimatedOrFailed | Self::Cancelled => None,
+            Self::Streamed { .. } | Self::NotAnimatedOrFailed | Self::Cancelled => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AnimationFrameTarget<'a> {
+    Collect,
+    Stream(AnimationStreamCallbacks<'a>),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AnimationStreamCallbacks<'a> {
+    pub send_head: &'a dyn Fn(FsLoadResult) -> bool,
+    pub on_start: Option<&'a dyn Fn(usize)>,
+}
+
+/// Test both ends of the unread frame range using only its minimum delay.
+fn animation_stream_can_start(n: usize, total: u32, delay_sum: f64, mean_decode_secs: f64) -> bool {
+    if n >= total as usize {
+        return true;
+    }
+    if n < 2 {
+        return false;
+    }
+    let remaining = total as usize - n;
+    let decode_with_margin = mean_decode_secs * 1.25;
+    decode_with_margin <= delay_sum
+        && remaining as f64 * decode_with_margin <= delay_sum + (remaining - 1) as f64 * 0.02
+}
+
+enum AnimationStreamStart {
+    Waiting,
+    Started,
+}
+
+enum AnimationFrameOutput {
+    Buffered(Vec<(egui::ColorImage, f64)>),
+    Streaming {
+        tx: std::sync::mpsc::Sender<AnimationStreamMessage>,
+        start: AnimationStreamStart,
+    },
+}
+
+fn decode_animation_frames<I>(
+    mut it: I,
+    format: CanonicalAnimatedFormat,
+    total_frames: Option<u32>,
+    cancel: Option<&AtomicBool>,
+    on_second_frame: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
+) -> AnimationDecodeResult
+where
+    I: Iterator<Item = image::ImageResult<image::Frame>>,
+{
+    let format_name = match format {
+        CanonicalAnimatedFormat::Gif => "GIF",
+        CanonicalAnimatedFormat::Apng => "APNG",
+        CanonicalAnimatedFormat::WebP => "WebP",
+    };
+    let mut output = AnimationFrameOutput::Buffered(Vec::new());
+    let mut stats = AnimationDecodeStats {
+        total_frames,
+        ..Default::default()
+    };
+    let mut confirmation = Some(AnimationConfirmedCallback(on_second_frame));
+    let mut delay_sum = 0.0;
+    let mut subsequent_decode = Duration::ZERO;
+    loop {
+        let decode_t0 = Instant::now();
+        let Some(frame) = it.next() else { break };
+        let decode_duration = decode_t0.elapsed();
+        stats.decode_iter += decode_duration;
+        if animation_cancelled(cancel) {
+            return AnimationDecodeResult::Cancelled;
+        }
+        let Ok(frame) = frame else {
+            return match output {
+                AnimationFrameOutput::Buffered(_) => AnimationDecodeResult::NotAnimatedOrFailed,
+                AnimationFrameOutput::Streaming { tx, .. } => {
+                    if tx.send(AnimationStreamMessage::Failed).is_err() {
+                        AnimationDecodeResult::Cancelled
+                    } else {
+                        AnimationDecodeResult::Streamed { stats }
+                    }
+                }
+            };
+        };
+        if animation_cancelled(cancel) {
+            return AnimationDecodeResult::Cancelled;
+        }
+        let delay = frame_delay_secs(format_name, frame.delay());
+        let buf = frame.into_buffer();
+        if stats.frames == 0 {
+            stats.source_dims = Some([buf.width(), buf.height()]);
+        }
+        let convert_t0 = Instant::now();
+        let ci = rgba_frame_to_color_image(buf);
+        let convert_duration = convert_t0.elapsed();
+        stats.convert += convert_duration;
+        if stats.frames == 0 {
+            stats.frame_dims = Some(ci.size);
+        } else {
+            // Exclude first-frame setup, header probes, notifications and channel sends.
+            subsequent_decode += decode_duration + convert_duration;
+        }
+        stats.frames += 1;
+        delay_sum += delay.max(0.02);
+        match stats.frames {
+            1 => stats.first_frame_at = Some(Instant::now()),
+            2 => {
+                stats.second_frame_at = Some(Instant::now());
+                confirmation.take().unwrap().notify();
+            }
+            _ => {}
+        }
+        match &mut output {
+            AnimationFrameOutput::Buffered(frames) => frames.push((ci, delay)),
+            AnimationFrameOutput::Streaming { tx, .. } => {
+                if tx.send(AnimationStreamMessage::Frame(ci, delay)).is_err() {
+                    return AnimationDecodeResult::Cancelled;
+                }
+            }
+        }
+        if stats.frames == 2
+            && total_frames.is_some_and(|total| total > 1)
+            && let AnimationFrameTarget::Stream(callbacks) = target
+        {
+            let AnimationFrameOutput::Buffered(frames) = output else {
+                unreachable!("stream head is sent only at the second frame");
+            };
+            let mut frames = frames.into_iter();
+            let first_frame = frames.next().unwrap();
+            let second_frame = frames.next().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let source_dims = stats.source_dims.unwrap().map(|dim| dim as usize);
+            if !(callbacks.send_head)(FsLoadResult::AnimatedStream {
+                first_frame,
+                rx,
+                format,
+                source_dims,
+                total_frames,
+            }) || tx
+                .send(AnimationStreamMessage::Frame(
+                    second_frame.0,
+                    second_frame.1,
+                ))
+                .is_err()
+            {
+                return AnimationDecodeResult::Cancelled;
+            }
+            output = AnimationFrameOutput::Streaming {
+                tx,
+                start: AnimationStreamStart::Waiting,
+            };
+        }
+        if let AnimationFrameOutput::Streaming { tx, start } = &mut output
+            && matches!(start, AnimationStreamStart::Waiting)
+            && animation_stream_can_start(
+                stats.frames,
+                total_frames.unwrap(),
+                delay_sum,
+                subsequent_decode.as_secs_f64() / (stats.frames - 1) as f64,
+            )
+        {
+            if tx.send(AnimationStreamMessage::Start).is_err() {
+                return AnimationDecodeResult::Cancelled;
+            }
+            *start = AnimationStreamStart::Started;
+            if let AnimationFrameTarget::Stream(callbacks) = target
+                && let Some(on_start) = callbacks.on_start
+            {
+                on_start(stats.frames);
+            }
+        }
+    }
+    match output {
+        AnimationFrameOutput::Buffered(frames) if frames.len() > 1 => {
+            AnimationDecodeResult::Frames { frames, stats }
+        }
+        AnimationFrameOutput::Buffered(_) => AnimationDecodeResult::NotAnimatedOrFailed,
+        AnimationFrameOutput::Streaming { tx, .. } => {
+            if tx.send(AnimationStreamMessage::End).is_err() {
+                AnimationDecodeResult::Cancelled
+            } else {
+                AnimationDecodeResult::Streamed { stats }
+            }
         }
     }
 }
@@ -557,11 +747,25 @@ pub(crate) fn decode_gif_frames_cancellable(
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
 ) -> AnimationDecodeResult {
+    decode_gif_frames_cancellable_to(
+        path,
+        cancel,
+        on_animation_confirmed,
+        AnimationFrameTarget::Collect,
+    )
+}
+
+pub(crate) fn decode_gif_frames_cancellable_to(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    on_animation_confirmed: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
+) -> AnimationDecodeResult {
     let Ok(file) = std::fs::File::open(path) else {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     };
     let reader = std::io::BufReader::new(file);
-    decode_gif_frames_from_reader(reader, cancel, on_animation_confirmed)
+    decode_gif_frames_from_reader(reader, cancel, on_animation_confirmed, target)
 }
 
 pub fn decode_gif_frames_from_bytes(bytes: &[u8]) -> Option<Vec<(egui::ColorImage, f64)>> {
@@ -573,13 +777,33 @@ pub(crate) fn decode_gif_frames_from_bytes_cancellable(
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
 ) -> AnimationDecodeResult {
-    decode_gif_frames_from_reader(std::io::Cursor::new(bytes), cancel, on_animation_confirmed)
+    decode_gif_frames_from_bytes_cancellable_to(
+        bytes,
+        cancel,
+        on_animation_confirmed,
+        AnimationFrameTarget::Collect,
+    )
+}
+
+pub(crate) fn decode_gif_frames_from_bytes_cancellable_to(
+    bytes: &[u8],
+    cancel: Option<&AtomicBool>,
+    on_animation_confirmed: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
+) -> AnimationDecodeResult {
+    decode_gif_frames_from_reader(
+        std::io::Cursor::new(bytes),
+        cancel,
+        on_animation_confirmed,
+        target,
+    )
 }
 
 fn decode_gif_frames_from_reader<R>(
     reader: R,
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
 ) -> AnimationDecodeResult
 where
     R: std::io::BufRead + std::io::Seek,
@@ -590,48 +814,14 @@ where
     let Ok(decoder) = GifDecoder::new(reader) else {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     };
-    let mut frames = Vec::new();
-    let mut confirmation = Some(AnimationConfirmedCallback(on_animation_confirmed));
-    let mut stats = AnimationDecodeStats::default();
-    let mut it = decoder.into_frames();
-    loop {
-        let decode_t0 = Instant::now();
-        let Some(frame) = it.next() else { break };
-        stats.decode_iter += decode_t0.elapsed();
-        if animation_cancelled(cancel) {
-            return AnimationDecodeResult::Cancelled;
-        }
-        let Ok(frame) = frame else {
-            return AnimationDecodeResult::NotAnimatedOrFailed;
-        };
-        if animation_cancelled(cancel) {
-            return AnimationDecodeResult::Cancelled;
-        }
-        let delay = frame_delay_secs("GIF", frame.delay());
-        let buf = frame.into_buffer();
-        if frames.is_empty() {
-            stats.source_dims = Some([buf.width(), buf.height()]);
-        }
-        let convert_t0 = Instant::now();
-        let ci = rgba_frame_to_color_image(buf);
-        stats.convert += convert_t0.elapsed();
-        if frames.is_empty() {
-            stats.frame_dims = Some(ci.size);
-        }
-        frames.push((ci, delay));
-        match frames.len() {
-            1 => stats.first_frame_at = Some(Instant::now()),
-            2 => stats.second_frame_at = Some(Instant::now()),
-            _ => {}
-        }
-        if frames.len() == 2 {
-            confirmation.take().unwrap().notify();
-        }
-    }
-    if frames.len() <= 1 {
-        return AnimationDecodeResult::NotAnimatedOrFailed;
-    }
-    AnimationDecodeResult::Frames { frames, stats }
+    decode_animation_frames(
+        decoder.into_frames(),
+        CanonicalAnimatedFormat::Gif,
+        None,
+        cancel,
+        on_animation_confirmed,
+        target,
+    )
 }
 
 /// APNG をデコードしてアニメーションフレーム列を返す。
@@ -645,11 +835,25 @@ pub(crate) fn decode_apng_frames_cancellable(
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
 ) -> AnimationDecodeResult {
+    decode_apng_frames_cancellable_to(
+        path,
+        cancel,
+        on_animation_confirmed,
+        AnimationFrameTarget::Collect,
+    )
+}
+
+pub(crate) fn decode_apng_frames_cancellable_to(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    on_animation_confirmed: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
+) -> AnimationDecodeResult {
     let Ok(file) = std::fs::File::open(path) else {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     };
     let reader = std::io::BufReader::new(file);
-    decode_apng_frames_from_reader(reader, cancel, on_animation_confirmed)
+    decode_apng_frames_from_reader(reader, cancel, on_animation_confirmed, target)
 }
 
 pub fn decode_apng_frames_from_bytes(bytes: &[u8]) -> Option<Vec<(egui::ColorImage, f64)>> {
@@ -661,13 +865,33 @@ pub(crate) fn decode_apng_frames_from_bytes_cancellable(
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
 ) -> AnimationDecodeResult {
-    decode_apng_frames_from_reader(std::io::Cursor::new(bytes), cancel, on_animation_confirmed)
+    decode_apng_frames_from_bytes_cancellable_to(
+        bytes,
+        cancel,
+        on_animation_confirmed,
+        AnimationFrameTarget::Collect,
+    )
+}
+
+pub(crate) fn decode_apng_frames_from_bytes_cancellable_to(
+    bytes: &[u8],
+    cancel: Option<&AtomicBool>,
+    on_animation_confirmed: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
+) -> AnimationDecodeResult {
+    decode_apng_frames_from_reader(
+        std::io::Cursor::new(bytes),
+        cancel,
+        on_animation_confirmed,
+        target,
+    )
 }
 
 fn decode_apng_frames_from_reader<R>(
     mut reader: R,
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
 ) -> AnimationDecodeResult
 where
     R: std::io::BufRead + std::io::Seek,
@@ -686,47 +910,14 @@ where
     let Ok(decoder) = decoder.apng() else {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     };
-    let mut frames = Vec::new();
-    let mut stats = AnimationDecodeStats {
+    decode_animation_frames(
+        decoder.into_frames(),
+        CanonicalAnimatedFormat::Apng,
         total_frames,
-        ..Default::default()
-    };
-    let mut it = decoder.into_frames();
-    loop {
-        let decode_t0 = Instant::now();
-        let Some(frame) = it.next() else { break };
-        stats.decode_iter += decode_t0.elapsed();
-        if animation_cancelled(cancel) {
-            return AnimationDecodeResult::Cancelled;
-        }
-        let Ok(frame) = frame else {
-            return AnimationDecodeResult::NotAnimatedOrFailed;
-        };
-        if animation_cancelled(cancel) {
-            return AnimationDecodeResult::Cancelled;
-        }
-        let delay = frame_delay_secs("APNG", frame.delay());
-        let buf = frame.into_buffer();
-        if frames.is_empty() {
-            stats.source_dims = Some([buf.width(), buf.height()]);
-        }
-        let convert_t0 = Instant::now();
-        let ci = rgba_frame_to_color_image(buf);
-        stats.convert += convert_t0.elapsed();
-        if frames.is_empty() {
-            stats.frame_dims = Some(ci.size);
-        }
-        frames.push((ci, delay));
-        match frames.len() {
-            1 => stats.first_frame_at = Some(Instant::now()),
-            2 => stats.second_frame_at = Some(Instant::now()),
-            _ => {}
-        }
-    }
-    if frames.len() <= 1 {
-        return AnimationDecodeResult::NotAnimatedOrFailed;
-    }
-    AnimationDecodeResult::Frames { frames, stats }
+        cancel,
+        None,
+        target,
+    )
 }
 
 /// Animated WebP をデコードしてアニメーションフレーム列を返す。
@@ -740,11 +931,25 @@ pub(crate) fn decode_webp_frames_cancellable(
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
 ) -> AnimationDecodeResult {
+    decode_webp_frames_cancellable_to(
+        path,
+        cancel,
+        on_animation_confirmed,
+        AnimationFrameTarget::Collect,
+    )
+}
+
+pub(crate) fn decode_webp_frames_cancellable_to(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    on_animation_confirmed: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
+) -> AnimationDecodeResult {
     let Ok(file) = std::fs::File::open(path) else {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     };
     let reader = std::io::BufReader::new(file);
-    decode_webp_frames_from_reader(reader, cancel, on_animation_confirmed)
+    decode_webp_frames_from_reader(reader, cancel, on_animation_confirmed, target)
 }
 
 /// ZIP 内 WebP など、実ファイルパスを持たない入力用。
@@ -757,13 +962,33 @@ pub(crate) fn decode_webp_frames_from_bytes_cancellable(
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
 ) -> AnimationDecodeResult {
-    decode_webp_frames_from_reader(std::io::Cursor::new(bytes), cancel, on_animation_confirmed)
+    decode_webp_frames_from_bytes_cancellable_to(
+        bytes,
+        cancel,
+        on_animation_confirmed,
+        AnimationFrameTarget::Collect,
+    )
+}
+
+pub(crate) fn decode_webp_frames_from_bytes_cancellable_to(
+    bytes: &[u8],
+    cancel: Option<&AtomicBool>,
+    on_animation_confirmed: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
+) -> AnimationDecodeResult {
+    decode_webp_frames_from_reader(
+        std::io::Cursor::new(bytes),
+        cancel,
+        on_animation_confirmed,
+        target,
+    )
 }
 
 fn decode_webp_frames_from_reader<R>(
     mut reader: R,
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
+    target: AnimationFrameTarget<'_>,
 ) -> AnimationDecodeResult
 where
     R: std::io::BufRead + std::io::Seek,
@@ -786,47 +1011,14 @@ where
     {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     }
-    let mut frames = Vec::new();
-    let mut stats = AnimationDecodeStats {
+    decode_animation_frames(
+        decoder.into_frames(),
+        CanonicalAnimatedFormat::WebP,
         total_frames,
-        ..Default::default()
-    };
-    let mut it = decoder.into_frames();
-    loop {
-        let decode_t0 = Instant::now();
-        let Some(frame) = it.next() else { break };
-        stats.decode_iter += decode_t0.elapsed();
-        if animation_cancelled(cancel) {
-            return AnimationDecodeResult::Cancelled;
-        }
-        let Ok(frame) = frame else {
-            return AnimationDecodeResult::NotAnimatedOrFailed;
-        };
-        if animation_cancelled(cancel) {
-            return AnimationDecodeResult::Cancelled;
-        }
-        let delay = frame_delay_secs("WebP", frame.delay());
-        let buf = frame.into_buffer();
-        if frames.is_empty() {
-            stats.source_dims = Some([buf.width(), buf.height()]);
-        }
-        let convert_t0 = Instant::now();
-        let ci = rgba_frame_to_color_image(buf);
-        stats.convert += convert_t0.elapsed();
-        if frames.is_empty() {
-            stats.frame_dims = Some(ci.size);
-        }
-        frames.push((ci, delay));
-        match frames.len() {
-            1 => stats.first_frame_at = Some(Instant::now()),
-            2 => stats.second_frame_at = Some(Instant::now()),
-            _ => {}
-        }
-    }
-    if frames.len() <= 1 {
-        return AnimationDecodeResult::NotAnimatedOrFailed;
-    }
-    AnimationDecodeResult::Frames { frames, stats }
+        cancel,
+        None,
+        target,
+    )
 }
 
 /// Read metadata from the same input, then return it to the animation decoder.
@@ -1203,7 +1395,7 @@ mod tests {
         assert_eq!(webp_total_frames(&mut reader), Some(2));
         assert_eq!(reader.position(), 0);
         let AnimationDecodeResult::Frames { stats, .. } =
-            decode_webp_frames_from_reader(reader, None, None)
+            decode_webp_frames_from_reader(reader, None, None, AnimationFrameTarget::Collect)
         else {
             panic!("header probe must not consume decode input");
         };
@@ -1557,3 +1749,7 @@ mod tests {
 #[cfg(test)]
 #[path = "fs_animation/gpu_tests.rs"]
 mod gpu_tests;
+
+#[cfg(test)]
+#[path = "fs_animation/stage2_tests.rs"]
+mod stage2_tests;

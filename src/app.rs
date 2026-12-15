@@ -9347,10 +9347,10 @@ pub(crate) use crate::thumb_loader::{
 };
 
 use crate::canonical_image_loader::{
-    AnimationPolicy, CanonicalAnimatedFormat, CanonicalDecodeError, CanonicalDecodeOptions,
-    CanonicalImageDecode, CanonicalImageSource, CanonicalResolvedSource, CanonicalStaticAnimation,
-    CanonicalStaticImage, RawDecodeRuntime, RawStage, decode_canonical_resolved,
-    resolve_canonical_source,
+    AnimationPolicy, CanonicalAnimatedFormat, CanonicalDecodeCompletion, CanonicalDecodeError,
+    CanonicalDecodeOptions, CanonicalImageDecode, CanonicalImageSource, CanonicalResolvedSource,
+    CanonicalStaticAnimation, CanonicalStaticImage, RawDecodeRuntime, RawStage,
+    decode_canonical_resolved_streaming, resolve_canonical_source,
 };
 use crate::fs_animation::{AnimationPlayback, FsCacheEntry, FsLoadResult, StaticAnimationState};
 
@@ -9594,12 +9594,14 @@ fn decode_fullscreen_resolved_with_permit(
     source: CanonicalResolvedSource<'_>,
     options: CanonicalDecodeOptions<'_>,
     permit: &mut Option<FsPageLoadPermit>,
-) -> Result<CanonicalImageDecode, CanonicalDecodeError> {
+    callbacks: crate::fs_animation::AnimationStreamCallbacks<'_>,
+) -> Result<CanonicalDecodeCompletion, CanonicalDecodeError> {
     if source.needs_raw_development(options.raw_stage) {
         // RAW plan §9: archive read is complete; development uses its own budget.
         permit.take();
     }
-    decode_canonical_resolved(source, options)
+    // Sending a head does not end this call or release its decoder permit.
+    decode_canonical_resolved_streaming(source, options, callbacks)
 }
 
 fn finish_out_of_keep_thumbnail_request(
@@ -9863,7 +9865,15 @@ mod raw_fullscreen_permit_tests {
                 on_submitted: None,
             });
             let mut permit = Some(permit);
-            let result = decode_fullscreen_resolved_with_permit(source, options, &mut permit);
+            let result = decode_fullscreen_resolved_with_permit(
+                source,
+                options,
+                &mut permit,
+                crate::fs_animation::AnimationStreamCallbacks {
+                    send_head: &|_| panic!("RAW must not deliver an animation head"),
+                    on_start: None,
+                },
+            );
             result_tx.send(result).unwrap();
         });
         resolved_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -89260,12 +89270,37 @@ impl App {
                 decode_options =
                     decode_options.with_animation_confirmation(&notify_animation_confirmed);
             }
+            let send_animation_head = |head| tx.send(head).is_ok();
+            let record_animation_start = |n: usize| {
+                crate::perf::event(
+                    "fs",
+                    "anim_start",
+                    perf_key_worker.as_deref(),
+                    perf_seq,
+                    &[
+                        ("idx", serde_json::Value::from(idx)),
+                        ("n", serde_json::Value::from(n)),
+                        (
+                            "elapsed_ms",
+                            serde_json::Value::from(t.elapsed().as_secs_f64() * 1000.0),
+                        ),
+                    ],
+                );
+            };
             let canonical_decode = match resolve_canonical_source(canonical_source, Some(&cancel)) {
                 Ok(source) => {
                     if let Some(source_dims) = fullscreen_raw_source_dims(&source) {
                         let _ = tx.send(FsLoadResult::DimsOnly { source_dims });
                     }
-                    decode_fullscreen_resolved_with_permit(source, decode_options, &mut permit)
+                    decode_fullscreen_resolved_with_permit(
+                        source,
+                        decode_options,
+                        &mut permit,
+                        crate::fs_animation::AnimationStreamCallbacks {
+                            send_head: &send_animation_head,
+                            on_start: Some(&record_animation_start),
+                        },
+                    )
                 }
                 Err(error) => Err(error),
             };
@@ -89274,26 +89309,20 @@ impl App {
                 return;
             }
 
-            match canonical_decode {
-                Ok(CanonicalImageDecode::RawPreview { .. }) => {
-                    unreachable!("RAW uses its page owner")
-                }
-                Ok(CanonicalImageDecode::Animated {
-                    format,
-                    frames,
-                    stats,
-                }) => {
+            let report_animation_decode_end =
+                |format: CanonicalAnimatedFormat,
+                 stats: &crate::fs_animation::AnimationDecodeStats| {
                     let elapsed = t.elapsed().as_secs_f64() * 1000.0;
                     crate::logger::log(format!(
                         "  fs load {}: {elapsed:.0}ms  idx={idx}  {name}  {} frames",
                         format.log_label(),
-                        frames.len()
+                        stats.frames
                     ));
                     if crate::perf::is_enabled() {
                         let mut fields = vec![
                             ("ms", serde_json::Value::from(elapsed)),
                             ("format", serde_json::Value::from(format.perf_name())),
-                            ("frames", serde_json::Value::from(frames.len())),
+                            ("frames", serde_json::Value::from(stats.frames)),
                             (
                                 "decode_iter_ms",
                                 serde_json::Value::from(stats.decode_iter.as_secs_f64() * 1000.0),
@@ -89338,16 +89367,41 @@ impl App {
                             &fields,
                         );
                     }
+                };
+            let canonical_decode = match canonical_decode {
+                Ok(CanonicalDecodeCompletion::AnimationStreamed { format, stats }) => {
+                    report_animation_decode_end(format, &stats);
+                    emit_exit(format.exit_reason());
+                    return;
+                }
+                Ok(CanonicalDecodeCompletion::Image(image)) => Ok(image),
+                Err(error) => Err(error),
+            };
+            match canonical_decode {
+                Ok(CanonicalImageDecode::RawPreview { .. }) => {
+                    unreachable!("RAW uses its page owner")
+                }
+                Ok(CanonicalImageDecode::Animated {
+                    format,
+                    frames,
+                    stats,
+                }) => {
+                    report_animation_decode_end(format, &stats);
                     let source_dims = stats
                         .source_dims
                         .map(|[w, h]| [w as usize, h as usize])
                         .expect("animated decoder records source dimensions");
-                    let _ = tx.send(FsLoadResult::from_animation_frames(
-                        frames,
-                        format,
-                        source_dims,
-                        stats.total_frames,
-                    ));
+                    if tx
+                        .send(FsLoadResult::from_animation_frames(
+                            frames,
+                            format,
+                            source_dims,
+                            stats.total_frames,
+                        ))
+                        .is_ok()
+                    {
+                        record_animation_start(stats.frames);
+                    }
                     emit_exit(format.exit_reason());
                     return;
                 }
@@ -115397,6 +115451,8 @@ fn finite_video_target_secs(target_secs: f64, duration_secs: f64) -> f64 {
 
 // テスト専用。`ui_fullscreen` など兄弟モジュールのテストからも
 // `phase_c_support::setup_app` を使う (production 配線を通した回帰は App が要る)。
+#[cfg(test)]
+mod anim_stream_1082_stage2_tests;
 #[cfg(test)]
 mod anim_stream_1082_tests;
 #[cfg(test)]

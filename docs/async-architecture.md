@@ -2355,7 +2355,7 @@ owner へ調停し、完成 backlog 中は採用を待つ。画面外への取�
 の記憶だけで再入場を止めない。新しい retry state / timer / repaint は追加しない。
 
 要求自体は viewer context ごとの `fs_pending` が `FsPageLoadTicket` を所有する。
-アニメーション (§1.1082 段1) は終端の `AnimatedStream` を受けたときだけ ticket を disarm せず、
+アニメーション (§1.1082) はfs_pendingの終端 `AnimatedStream` を受けたときだけ ticket を disarm せず、
 同contextの upload backlog の頭へ、採用後は `FsCacheEntry::Animated.stream` へ移す。
 stream は受信口・開始可否・総コマ数・進行表示の起点を一緒に所有し、End で ticket を disarm して消える。
 背景serviceのTopLevel pollだけが1ストリームにつき1通を受け取り、Frameなら1枚登録する。
@@ -2363,6 +2363,12 @@ stream は受信口・開始可否・総コマ数・進行表示の起点を一�
 退避時はそのcontextの頭とstreamを停止し、FullscreenDecodeのpending判定にも両方を含める。
 ページめくり開始時は移動先の表示unitに属するstreamと頭を保持し、追記には既存backlogと同じadmissionを使う。
 詳細は [アニメーション計画 §4](anim-webp-progressive-plan.md#4-受け渡しの形-段-1段-2-共通)。
+段2のWebP/APNGは総数が分かれば2コマ目で頭を送り、後続コマと一度だけのStartを順に送る。
+開始判定は既読delay合計、2コマ目からの平均デコード・変換時間、固定の余裕1.25と未読delay下限20msだけを使う。
+permitは頭の送信では返さず、同じ同期decode呼出の終端までworkerが保持する。
+受信口の破棄でsendが失敗すればそこで終了する。頭を送った後のdecode失敗はFailedで閉じ、静止画への再decodeはしない。
+総数不明のGIF/APNGは全コマを収集しStart先頭の送り方を維持する。通常canonical読取・Remoteは収集のまま。
+頭の採用でcurrent_loadingが解除され隣の先読みが始まる既存述語は変更しない。
 context の破棄、世代切り替え、書庫移動、close は既存の discard hook を通じて ticket を
 cancel する。待機中なら permit を取らずに消え、実行中なら `Cancelling` のまま実終了まで
 permit を保持する。cancel だけで枠を返さないため、取消済み worker を新規 worker が追い越して
