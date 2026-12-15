@@ -2,7 +2,9 @@
 （PNG `native_tag_panel_1095_wrapped.png`、260×160）の1枚を追加する。実際の `draw_native_tag_panel` に
 ON/OFF の混ざった10タグを渡し、PNG 比較とは別に複数行の先頭・右端の rect も検査する。
 App・実データファイル・worker・製品アプリは使わない。既存 `gpu_tests` 規則で GPU group に属する。
-実装担当は cargo・PNG の生成/更新・比較を実行していない。設計担当が共有 runner で生成・目視・通常比較する。
+実装担当は cargo・PNG の生成/更新・比較を実行していない。2026-12-15 に設計担当が共有 runner で生成し、全10タグが4行に折り返して
+全行が左14 px から始まることを目視、更新指定なしの比較も成功した。`ui_snapshot::` 全件を含む 733 件で既存 PNG の変更はなかった
+（下の「実測待ち」とした fit HUD の狭幅4枚も不変）。
 既存 PNG の画素変更を見込むものはコード読みでは見つからない。重点比較は
 `fullscreen_fit_hud_popup_{standard,favorite}_narrow_{light,dark}.png` の4枚で、280 px の fixture は
 外余白16・枠10・スクロール予約14を引くと controls の境目240 pxとなり、通常幅の分岐に入る見込み（実測待ち）。

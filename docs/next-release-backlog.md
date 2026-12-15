@@ -87,7 +87,8 @@
 - 原因 (コード読み): `src/video/native_presenter/overlay_draw.rs:6149` の `horizontal_wrapped` の中で、左の余白 14 px を 1 行目の先頭にだけ `add_space(14.0)` で入れている。折り返した行はパネルの左端から並ぶ。
 - 修正: 共通 `ui_helpers::indented_wrapped` で子 Ui の左端を縮め、全行の余白と親への全高の確保を揃えた。
   動画のタグ列 (14 px)、Ctrl+G/F のタグ候補 (72/44 px、純粋描画を共有)、操作の割り当ての場所「すべて」の Label (12 px)、fit popup の幅・高さと最大倍率の狭幅 controls (各16 px) の6か所を置き換えた。
-  src・crates の wrapped 配置を調べ、追加の先頭だけの空きは見つからなかった。App なしの headless 回帰と動画タグ列の PNG 定義を追加したが、cargo・PNG 生成は実行せず設計担当の共有 runner へ引き継ぐ。
+  src・crates の wrapped 配置を調べ、追加の先頭だけの空きは見つからなかった。親の幅が余白より狭いときに子の幅が負にならないよう補正した (agy の第 3 の意見の指摘、e8495e8a7)。
+  検証 (2026-12-15、設計担当の共有 runner): 1095 の headless 7 件と PNG 1 枚 (生成・目視・更新指定なしの比較) が成功。`ui_snapshot::` 全件と関連 lib モジュールの 733 件も成功し、既存 PNG の変更なし。独立実装レビュー Sol xhigh は 2 回とも ACCEPT。実機は未確認。
 
 ### 1.1094 線を揺らすエフェクト (手描きアニメ風の線の揺れ) と、パラパラ再生の書き出し (v6.3 以降、設計から) — 2026-12-14
 
