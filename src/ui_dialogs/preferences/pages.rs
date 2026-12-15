@@ -3984,6 +3984,20 @@ fn draw_operation_assignment_editor_body(
     }
 }
 
+fn draw_command_context_assignment(
+    ui: &mut egui::Ui,
+    action: KeyAction,
+) -> egui::InnerResponse<egui::Response> {
+    crate::ui_helpers::indented_wrapped(ui, 12.0, |ui| {
+        ui.label(format!(
+            "{}: {}",
+            key_action_context_label(action),
+            compact_key_action_label(action)
+        ))
+        .on_hover_text(action.description())
+    })
+}
+
 fn command_editor_source_chord_section(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
@@ -4035,15 +4049,7 @@ fn command_editor_source_chord_section(
             // 読みにくい、実機 FB)。各行は「場所: 操作」で、場所名ぶん軽くインデントする。
             ui.label("現在の割り当て:");
             for action in matches {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(format!(
-                        "{}: {}",
-                        key_action_context_label(action),
-                        compact_key_action_label(action)
-                    ))
-                    .on_hover_text(action.description());
-                });
+                draw_command_context_assignment(ui, action);
             }
         } else {
             // 特定の場所では横並び。複数文脈を含む編集モードは候補と同じ場所名を添える。
@@ -14487,6 +14493,42 @@ mod ai_size_limit_preferences_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn command_assignment_1095_all_context_long_label_wraps_inside_inset() {
+        let action = *KeyAction::all()
+            .iter()
+            .filter(|action| action.is_user_facing())
+            .max_by_key(|&&action| compact_key_action_label(action).chars().count())
+            .unwrap();
+        for width in [120.0, 160.0] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(width, 400.0))
+                .build_ui_state(
+                    move |ui, state: &mut (egui::Rect, egui::Rect, egui::Rect)| {
+                        state.0 = ui.available_rect_before_wrap();
+                        // The exact renderer used by place "all"; omit the
+                        // independent key picker and assignment-candidate list.
+                        state.1 = super::draw_command_context_assignment(ui, action)
+                            .inner
+                            .rect;
+                        assert!(state.1.height() > ui.spacing().interact_size.y);
+                        state.2 = ui.label("after").rect;
+                    },
+                    (
+                        egui::Rect::NOTHING,
+                        egui::Rect::NOTHING,
+                        egui::Rect::NOTHING,
+                    ),
+                );
+            harness.run();
+            let (parent, label, after) = *harness.state();
+            assert!((label.left() - parent.left() - 12.0).abs() <= 0.5);
+            assert!(label.right() <= parent.right() + 0.5);
+            assert!(after.top() > label.bottom());
+        }
+    }
+
     use super::{
         AI_SIZE_LIMIT_OPTIONS, KeyboardPickerCell, OperationAssignmentTab,
         OperationAssignmentTarget, PreferencesState, apply_command_editor, bake_stage_rows,
