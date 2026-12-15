@@ -62,17 +62,20 @@ impl Default for MaskUi {
     }
 }
 
+const POINTER_BUTTONS: [egui::PointerButton; 2] =
+    [egui::PointerButton::Primary, egui::PointerButton::Middle];
+
 #[derive(Clone)]
 pub(super) struct PointerOwner {
     frame: Option<u64>,
-    capture: Option<PointerCapture>,
+    captures: [Option<PointerCapture>; 2],
     focused: bool,
 }
 impl Default for PointerOwner {
     fn default() -> Self {
         Self {
             frame: None,
-            capture: None,
+            captures: [None, None],
             focused: true,
         }
     }
@@ -82,6 +85,7 @@ struct PointerCapture {
     slot: SlotId,
     tool: Tool,
     target: Target,
+    mask_active: bool,
     position: egui::Pos2,
     modifiers: egui::Modifiers,
 }
@@ -90,18 +94,39 @@ impl PointerOwner {
         self.frame == Some(frame)
     }
     pub(super) fn cancel(&mut self) {
-        self.capture = None;
+        self.captures = [None, None];
     }
 }
-/// ROOT-session input uses the same ordered samples as the released handler.
-/// A captured press owns all moves and its release, including outside canvas.
+
+pub(super) struct PointerSample {
+    pub button: egui::PointerButton,
+    pub input: crate::app::canvas_gesture::CanvasPointerInput,
+    // The click attached to this exact release, adjudicated by egui.
+    pub click_count: Option<u32>,
+}
+impl PointerSample {
+    fn new(
+        button: egui::PointerButton,
+        input: crate::app::canvas_gesture::CanvasPointerInput,
+    ) -> Self {
+        Self {
+            button,
+            input,
+            click_count: None,
+        }
+    }
+}
+
+/// Ordered canvas transport for drawing, effect handles and view drags. The
+/// transport alone retires captures; consumers finish only the current payload.
+/// In particular, an old Cancel must not clear a later Press already parsed here.
 pub(super) fn pointer_inputs(
     ctx: &egui::Context,
     ui: &mut MaskUi,
     slot: SlotId,
     enabled: bool,
-    can_start: impl Fn(egui::Pos2) -> bool,
-) -> Vec<crate::app::canvas_gesture::CanvasPointerInput> {
+    can_start: impl Fn(egui::PointerButton, egui::Pos2) -> bool,
+) -> Vec<PointerSample> {
     use crate::app::canvas_gesture::CanvasPointerInput as I;
     let owner = &mut ui.pointer;
     let frame = ctx.cumulative_frame_nr();
@@ -110,6 +135,11 @@ pub(super) fn pointer_inputs(
     }
     owner.frame = Some(frame);
     let events = ctx.input(|i| i.events.clone());
+    let mut clicks = ctx.input(|i| {
+        i.pointer
+            .released_buttons_with_click_counts()
+            .collect::<std::collections::VecDeque<_>>()
+    });
     let mut focused = if events
         .iter()
         .any(|e| matches!(e, egui::Event::WindowFocused(_)))
@@ -119,63 +149,85 @@ pub(super) fn pointer_inputs(
         ctx.input(|i| i.focused)
     };
     let mut out = Vec::new();
-    if owner
-        .capture
-        .as_ref()
-        .is_some_and(|c| c.slot != slot || c.tool != ui.tool || c.target != ui.target)
-        || !enabled
-        || !focused
-    {
-        if owner.capture.take().is_some() {
-            out.push(I::Cancel);
+    for (button, capture) in POINTER_BUTTONS.into_iter().zip(&mut owner.captures) {
+        if capture.as_ref().is_some_and(|c| {
+            c.slot != slot
+                || c.tool != ui.tool
+                || c.target != ui.target
+                || c.mask_active != ui.active
+        }) || !enabled
+            || !focused
+        {
+            if capture.take().is_some() {
+                out.push(PointerSample::new(button, I::Cancel));
+            }
         }
     }
     for event in events {
+        let click_count = match &event {
+            egui::Event::PointerButton {
+                button,
+                pressed: false,
+                ..
+            }
+            | egui::Event::PointerButtonReleased { button, .. } => clicks
+                .pop_front()
+                .filter(|(b, _)| b == button)
+                .and_then(|(_, click)| click.map(|(_, count)| count)),
+            _ => None,
+        };
         match event {
             egui::Event::PointerButton {
                 pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
+                button,
+                pressed,
                 modifiers,
-            } if enabled && focused && can_start(pos) => {
-                owner.capture = Some(PointerCapture {
-                    slot,
-                    tool: ui.tool,
-                    target: ui.target,
-                    position: pos,
-                    modifiers,
-                });
-                out.push(I::Press(pos, modifiers));
+            } if POINTER_BUTTONS.contains(&button) => {
+                let index = POINTER_BUTTONS.iter().position(|b| *b == button).unwrap();
+                let capture = &mut owner.captures[index];
+                if pressed {
+                    if enabled && focused && can_start(button, pos) {
+                        *capture = Some(PointerCapture {
+                            slot,
+                            tool: ui.tool,
+                            target: ui.target,
+                            mask_active: ui.active,
+                            position: pos,
+                            modifiers,
+                        });
+                        out.push(PointerSample::new(button, I::Press(pos, modifiers)));
+                    }
+                } else if capture.take().is_some() {
+                    out.push(PointerSample::new(button, I::Move(pos, modifiers)));
+                    out.push(PointerSample {
+                        button,
+                        input: I::Release(pos, modifiers),
+                        click_count,
+                    });
+                }
             }
             egui::Event::PointerMoved(pos) => {
-                if let Some(c) = &mut owner.capture {
-                    c.position = pos;
-                    out.push(I::Move(pos, c.modifiers));
+                for (button, capture) in POINTER_BUTTONS.into_iter().zip(&mut owner.captures) {
+                    if let Some(c) = capture {
+                        c.position = pos;
+                        out.push(PointerSample::new(button, I::Move(pos, c.modifiers)));
+                    }
                 }
             }
             egui::Event::ModifiersChanged(modifiers) => {
-                if let Some(c) = &mut owner.capture {
-                    c.modifiers = modifiers;
-                    out.push(I::Move(c.position, modifiers));
+                for (button, capture) in POINTER_BUTTONS.into_iter().zip(&mut owner.captures) {
+                    if let Some(c) = capture {
+                        c.modifiers = modifiers;
+                        out.push(PointerSample::new(button, I::Move(c.position, modifiers)));
+                    }
                 }
             }
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers,
-            } => {
-                if owner.capture.take().is_some() {
-                    out.push(I::Move(pos, modifiers));
-                    out.push(I::Release(pos, modifiers));
-                }
-            }
-            egui::Event::PointerButtonReleased {
-                button: egui::PointerButton::Primary,
-                ..
-            } => {
-                if owner.capture.take().is_some() {
-                    out.push(I::Cancel);
+            egui::Event::PointerButtonReleased { button, .. }
+                if POINTER_BUTTONS.contains(&button) =>
+            {
+                let index = POINTER_BUTTONS.iter().position(|b| *b == button).unwrap();
+                if owner.captures[index].take().is_some() {
+                    out.push(PointerSample::new(button, I::Cancel));
                 }
             }
             egui::Event::PointerButton {
@@ -183,29 +235,43 @@ pub(super) fn pointer_inputs(
                 button: egui::PointerButton::Secondary,
                 pressed: true,
                 modifiers,
-            } if enabled && focused && can_start(pos) => out.push(I::Secondary(pos, modifiers)),
+            } if enabled && focused && can_start(egui::PointerButton::Primary, pos) => out.push(
+                PointerSample::new(egui::PointerButton::Primary, I::Secondary(pos, modifiers)),
+            ),
             egui::Event::WindowFocused(true) => focused = true,
             egui::Event::WindowFocused(false) | egui::Event::PointerGone => {
                 if matches!(event, egui::Event::WindowFocused(false)) {
                     focused = false;
                 }
-                if owner.capture.take().is_some() {
-                    out.push(I::Cancel);
+                for (button, capture) in POINTER_BUTTONS.into_iter().zip(&mut owner.captures) {
+                    if capture.take().is_some() {
+                        out.push(PointerSample::new(button, I::Cancel));
+                    }
                 }
             }
             _ => {}
         }
     }
-    if ctx.input(|i| !i.pointer.primary_down()) && owner.capture.take().is_some() {
-        out.push(I::Cancel);
+    // Frame-external focus/button loss is a terminal sample after all edges.
+    // Never use "any release this frame" to retire the surviving capture.
+    for (button, capture) in POINTER_BUTTONS.into_iter().zip(&mut owner.captures) {
+        if (!ctx.input(|i| i.pointer.button_down(button)) || !focused) && capture.take().is_some() {
+            out.push(PointerSample::new(button, I::Cancel));
+        }
     }
     if out.is_empty() && enabled && focused {
         let modifiers = ctx.input(|i| i.modifiers);
-        if let Some(c) = &mut owner.capture {
-            c.modifiers = modifiers;
-            out.push(I::Move(c.position, modifiers));
-        } else {
-            out.push(I::Hover(ctx.input(|i| i.pointer.hover_pos()), modifiers));
+        for (button, capture) in POINTER_BUTTONS.into_iter().zip(&mut owner.captures) {
+            if let Some(c) = capture {
+                c.modifiers = modifiers;
+                out.push(PointerSample::new(button, I::Move(c.position, modifiers)));
+            }
+        }
+        if out.is_empty() {
+            out.push(PointerSample::new(
+                egui::PointerButton::Primary,
+                I::Hover(ctx.input(|i| i.pointer.hover_pos()), modifiers),
+            ));
         }
     }
     owner.focused = focused;

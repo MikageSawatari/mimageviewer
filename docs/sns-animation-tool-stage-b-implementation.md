@@ -513,75 +513,76 @@ preset-and-adjustment、keymap-spec、README。`src/undo_ops.rs`は持ち主修�
 
 | 補正レイヤーの分岐 | 補正側 | ループ側 | 判定 | 対応と修正 |
 | --- | --- | --- | --- | --- |
-| Space／scrubの実効割当を読む | `src/ui_adjustment_panel.rs:12527` | `src/ui_loop_anim.rs:1720` | 一致 | LaSpacePan／LaScrubZoomHoldの実効key_held_action。保持・解除に従う。 |
-| 描画中はSpace panを開始しない | `src/ui_adjustment_panel.rs:12531` | `src/ui_loop_anim.rs:1744` | 一致 | 筆・vector・gradient・図形start・点列を共通判断へ渡す。 |
-| panelを押したときはcanvasを開始しない | `src/ui_adjustment_panel.rs:12515` | `src/ui_loop_anim.rs:1860` | 一致 | ROOTの固定canvas矩形と画像内判定で入口を分ける。FSパネルの寸法は使わない。 |
-| 捕捉済みの筆が最優先 | `src/ui_adjustment_panel.rs:12562` | `src/ui_loop_anim/mask.rs:768` | 一致 | 共通mask_pointer_capture。押下時のtool／paint／seedを保持。 |
-| 筆の移動／修飾キーで線分を追加 | `src/ui_adjustment_panel.rs:12580` | `src/ui_loop_anim/mask.rs:463` | 一致 | 半径は現在値。Ctrlだけ共通mask_brush_toolで通常筆へ切替。 |
-| FS stale CtrlをOSから読む | `src/ui_adjustment_panel.rs:12555` | `src/ui_loop_anim.rs:1908` | 対象外（FS固有） | FSのOS直読みは補正側へ保持。ROOTセッションは順序付きイベントのCtrlを判断へ渡す。 |
-| gradient捕捉は後続の道具へ渡さない | `src/ui_adjustment_panel.rs:12591` | `src/ui_loop_anim/mask.rs:748` | 一致 | 捕捉の優先順は共通。gradient／作成の式は補正側と同じ。 |
-| 効果の円形radiusだけunclamped | `src/ui_adjustment_panel.rs:12598` | `src/ui_loop_anim/mask.rs:506` | 対象外 | ループに補正効果のradius handleは無い。 |
-| vectorのdrag継続が先 | `src/ui_adjustment_panel.rs:12658` | `src/ui_loop_anim/mask.rs:755` | 一致 | vector_edit::apply_dragと同じ修飾キー、work-pixel座標。 |
-| 囲み継続はdownかつ新規press以外 | `src/ui_adjustment_panel.rs:12673` | `src/ui_loop_anim/mask.rs:776` | 一致 | 共通判断。最初の頂点をpressで重ねて追加しない。 |
-| 図形作成の端点更新も新規pressを除く | `src/ui_adjustment_panel.rs:12680` | `src/ui_loop_anim/mask.rs:779` | 一致 | 共通判断。正常releaseまで確定しない。 |
-| 位置の無い入力を道具へ配送しない | `src/ui_adjustment_panel.rs:12691` | `src/ui_loop_anim.rs:1871` | 一致 | 位置無しreleaseは先にCancelへ変換する。 |
-| 画像外ではマスクhandleを新規開始しない | `src/ui_adjustment_panel.rs:12699` | `src/ui_loop_anim.rs:1860` | 一致 | 捕捉済みmoveはclampして継続。画像外で新規pressは受けない。 |
-| 画像外の補正効果handle | `src/ui_adjustment_panel.rs:12713` | `src/ui_loop_anim/mask.rs:506` | 対象外 | 該当する効果handleを持たない。 |
-| Polygonのsecondaryは他の道具へ落とさない | `src/ui_adjustment_panel.rs:12759` | `src/ui_loop_anim.rs:1880` | 一致 | 対象ありなら3点未満でもtake、3点以上を同期fill。対象無しならtakeせず終了。 |
-| RepairPick | `src/ui_adjustment_panel.rs:12781` | `src/ui_loop_anim/mask.rs:503` | 対象外 | 修復点のpick無し。 |
-| SelectiveColorPick | `src/ui_adjustment_panel.rs:12804` | `src/ui_loop_anim/mask.rs:504` | 対象外 | 特定色効果のpick無し。 |
-| RgbPick | `src/ui_adjustment_panel.rs:12829` | `src/ui_loop_anim/mask.rs:505` | 対象外 | 補正効果RGBのpick無し。 |
-| mask gradient handleが道具より先 | `src/ui_adjustment_panel.rs:12876` | `src/ui_loop_anim/mask.rs:524` | 一致 | initializedを確認。線形はend→start、円形はouter X/Y→inner X/Y→center。 |
-| EffectRangeCreation | `src/ui_adjustment_panel.rs:12897` | `src/ui_loop_anim/mask.rs:506` | 対象外 | 補正効果固有のhandle／作成はfalse。共通policyはprobeしない。 |
-| TiltShiftHandle | `src/ui_adjustment_panel.rs:12915` | `src/ui_loop_anim/mask.rs:506` | 対象外 | 補正効果固有のhandle／作成はfalse。共通policyはprobeしない。 |
-| EffectGradientHandle | `src/ui_adjustment_panel.rs:12934` | `src/ui_loop_anim/mask.rs:506` | 対象外 | 補正効果固有のhandle／作成はfalse。共通policyはprobeしない。 |
-| EffectCenter | `src/ui_adjustment_panel.rs:12953` | `src/ui_loop_anim/mask.rs:506` | 対象外 | 補正効果固有のhandle／作成はfalse。共通policyはprobeしない。 |
-| 対象ありBucketはvector hitより先 | `src/ui_adjustment_panel.rs:12974` | `src/ui_loop_anim.rs:1897` | 一致 | 共通policyによりmask gradientの後、shape probeの前。 |
-| 選択済み図形のhandle→全図形のbody逆順 | `src/ui_adjustment_panel.rs:12024` | `src/ui_loop_anim/mask.rs:583` | 一致 | vector_editの同じlayout／hit_test／body判定。 |
-| handleは全道具、bodyはSelectだけdrag | `src/ui_adjustment_panel.rs:12982` | `src/ui_loop_anim/mask.rs:686` | 一致 | mask_press_actionの結果だけで開始。Bucketの先行は保持。 |
-| 図形を編集受付後に再取得する | `src/ui_adjustment_panel.rs:12994` | `src/ui_loop_anim/mask.rs:688` | 対象外（所有境界） | 補正側はページownerを取り再検証。ループは同じ不変docのArcから同期取得。間に文書変更は無い。 |
-| Selectで空振りなら選択解除 | `src/ui_adjustment_panel.rs:13019` | `src/ui_loop_anim/mask.rs:701` | 一致 | 共通policy。別の対象の同indexへ持ち越さない。 |
-| 筆の開始時にtool／paint／seedを捕捉 | `src/ui_adjustment_panel.rs:13037` | `src/ui_loop_anim/mask.rs:720` | 一致 | brush／edge／gapの開始分類はmask_tool_start。seedは境界筆だけ。 |
-| 囲みの開始で最初の点を保持 | `src/ui_adjustment_panel.rs:13065` | `src/ui_loop_anim/mask.rs:709` | 一致 | 頂点を持つwork gesture。途中ではfillしない。 |
-| 多角形候補点・Ctrl・先頭点による閉じ方 | `src/ui_adjustment_panel.rs:13075` | `src/ui_loop_anim/mask.rs:1346` | 一致 | 同じsnap／edge／ink／gapを渡し、閉じる最小点数も共通。 |
-| 図形の開始・制約・作成 | `src/ui_adjustment_panel.rs:13105` | `src/ui_loop_anim/mask.rs:712` | 一致 | 正常release時に共通make_local_adjust_shape。previewも同じvector outline。 |
-| 対象なしColorRangeは道具によらずスポイト | `src/ui_adjustment_panel.rs:13116` | `src/ui_loop_anim.rs:1920` | 一致 | round座標、Color32の格納RGB。mask_source_pressの結果で配送。 |
-| 対象なしSegmentationはregionの印を変更 | `src/ui_adjustment_panel.rs:13141` | `src/ui_loop_anim.rs:1913` | 一致 | 同じ正規化座標とround。0ラベル／既存の同値は変更しない。 |
-| 未初期化線形は道具によらず作成 | `src/ui_adjustment_panel.rs:13150` | `src/ui_loop_anim/mask.rs:684` | 一致 | pressをstart、現在値をendにしてinitialized。 |
-| 未初期化円形は道具によらず作成 | `src/ui_adjustment_panel.rs:13167` | `src/ui_loop_anim/mask.rs:801` | 一致 | 中心はpress、半径hypotの下限0.001、内半径0.45と上限処理を一致。 |
-| hover: Selectの図形cursorが先 | `src/ui_adjustment_panel.rs:13186` | `src/ui_loop_anim/mask.rs:642` | 一致 | 実shapeから共通cursor_icon_for。drag継続はGrabbing。 |
-| hover: mask gradientはGrab | `src/ui_adjustment_panel.rs:13216` | `src/ui_loop_anim/mask.rs:647` | 一致 | 選択図形の次。 |
-| hover: 編集対象／Color／Region／作成待ちはCrosshair | `src/ui_adjustment_panel.rs:13230` | `src/ui_loop_anim/mask.rs:651` | 一致 | 対象の有無とsource action。筆の円は筆系だけ。 |
-| hover: 効果range／handle | `src/ui_adjustment_panel.rs:13256` | `src/ui_loop_anim/mask.rs:506` | 対象外 | 該当効果無し。 |
-| release: vectorの確定が先 | `src/ui_adjustment_panel.rs:12453` | `src/ui_loop_anim/mask.rs:865` | 一致 | Releasedなら共通mask_gesture_finish、Interruptedなら構築をfillしない。 |
-| release: 短い囲みでもtake、3点以上だけfill | `src/ui_adjustment_panel.rs:12468` | `src/ui_loop_anim/mask.rs:880` | 一致 | 未成立なら履歴無し。 |
-| release: 両端点をtakeして図形作成 | `src/ui_adjustment_panel.rs:12476` | `src/ui_loop_anim/mask.rs:890` | 一致 | 退化図形はmake_local_adjust_shapeの結果に従う。 |
-| 中断: appliedだけ確定し未完構築を捨てる | `src/ui_adjustment_panel.rs:15512` | `src/ui_loop_anim.rs:1867` | 一致 | PointerGone／focus喪失／座標無しrelease／道具変更／close。Escの取消と区別。 |
-| 明示Esc: key編集は確定、pointer編集はbeforeへ | `src/ui_adjustment_panel.rs:11682` | `src/ui_loop_anim.rs:2367` | 一致 | ループは独立workを捨て、doc／revision／履歴と既存pending previewを保持。 |
-| fold: 点列・端点・選択を外す | `src/ui_adjustment_panel.rs:12175` | `src/ui_loop_anim.rs:633` | 一致 | マスク編集OFFで共通cleanup(true)。Delete／Confirmもactiveで保護。 |
-| 同じフレームの最終move→release | `src/app/canvas_gesture.rs:273` | `src/ui_loop_anim/mask.rs:169` | 一致 | 正常releaseだけ最終位置を加えてから確定する。 |
-| 座標無しreleaseはCancel | `src/app/canvas_gesture.rs:215` | `src/ui_loop_anim/mask.rs:173` | 一致 | 最後の保存位置から架空のreleaseを作らない。 |
-| focusはイベントの途中の変化を順に扱う | `src/app/canvas_gesture.rs:191` | `src/ui_loop_anim/mask.rs:117` | 一致 | 最終raw_focusedだけで先行moveを捨てない。 |
-| 押したownerが移動とreleaseを所有、同frameは1回 | `src/app/canvas_gesture.rs:157` | `src/ui_loop_anim/mask.rs:108` | 一致 | 補正側はcontext/page/tool、ループはsession内slot/tool/target。 |
-| 入力無しheld frameでも修飾キーを反映 | `src/app/canvas_gesture.rs:309` | `src/ui_loop_anim/mask.rs:202` | 一致 | 共通の順序付きサンプルに合わせMove／Hoverを作る。 |
-| 対象切替: 確定→選択解除、点列は保持 | `src/ui_adjustment_panel.rs:15400` | `src/ui_loop_anim.rs:629` | 一致 | 共通判断。図形indexを別planeへ持ち越さない。 |
-| 道具切替: 変更時だけ確定→点列破棄、選択は保持 | `src/ui_adjustment_panel.rs:10937` | `src/ui_loop_anim.rs:2286` | 一致 | panelとLa shortcutを同じcleanupへ。同一toolでは打切らない。 |
-| mask種類変更: source対象へ戻し選択解除 | `src/ui_adjustment_panel.rs:14073` | `src/ui_loop_anim.rs:1516` | 一致 | 共通effective_target(None)から新sourceの編集対象を得る。 |
-| 塗る／消す: 進行中の筆はpress時のpaintを保持 | `src/ui_fullscreen.rs:39079` | `src/ui_loop_anim.rs:2297` | 一致 | ショートカットで筆を打ち切らない。囲み／図形作成はrelease時のpaint。 |
-| region sourceの追加／解除ボタン | `src/ui_adjustment_panel.rs:8499` | `src/ui_loop_anim/mask.rs:1161` | 一致 | 元の範囲でも塗る／消すを表示する。 |
-| 頂点戻しは文書Undoより先 | `src/ui_fullscreen.rs:39046` | `src/ui_loop_anim.rs:2270` | 一致 | toolと点数の判断は共有。未確定点を持つPolygonはpress保持中でも頂点戻しを先に消費。 |
-| 文書Redo→実効割当Undo、permitはAppの所有 | `src/undo_ops.rs:376` | `src/ui_loop_anim.rs:2328` | 一致 | mask_editは文書キーを知らない。ループは設計§5.2に従いdrag中の文書履歴を拒否。 |
-| Undo/Redoの点列・端点を捨て、layer選択を範囲内へ | `src/undo_ops.rs:202` | `src/ui_loop_anim.rs:640` | 一致 | ループはstable IDを検証し、消えたIDは旧indexをclamp。選択図形・path・捕捉も退役。 |
-| ページownerとstable保存先の取得 | `src/ui_adjustment_panel.rs:12243` | `src/ui_loop_anim/mask.rs:717` | 対象外（所有境界） | ループはsessionのArc<Doc>とslotが所有者。ページ切替／DB保存は無い。 |
-| 効果固有pickのsample radius／通知 | `src/ui_adjustment_panel.rs:12847` | `src/ui_loop_anim/mask.rs:505` | 対象外 | ループのカラー範囲スポイトは半径0。補正効果pickの更新と通知は対象外。 |
-| global Undoのbook append／tag待ち | `src/undo_ops.rs:383` | `src/ui_loop_anim.rs:2356` | 対象外（所有境界） | 独立セッション履歴はApp-globalのbook/tagを変更しない。 |
-| 実保存と孤立beforeの掃除 | `src/ui_adjustment_panel.rs:12140` | `src/ui_loop_anim.rs:744` | 対象外（所有境界） | ループのbefore/workは一つのstrokeが所有。孤立before欄とDB保存処理を追加しない。 |
-| 入力blocked／AI・子画面の所有 | `src/ui_adjustment_panel.rs:12255` | `src/ui_loop_anim.rs:2262` | 対象外（状態所有） | ループはLoading／MaskJobPendingを型で分離。Editingのcanvas・キーへ配送しない。 |
-| 現在の素材とmask寸法を揃えてから入力 | `src/ui_adjustment_panel.rs:12313` | `src/ui_loop_anim.rs:553` | 対象外（状態所有） | ループは素材準備後にEditingへ入り、work寸法はセッション中固定。各targetはB1のprepareを使う。 |
-| keyboard所有権／popup／文字・数値・IME | `src/keyboard_input.rs:477` | `src/ui_loop_anim.rs:2259` | 一致 | Appの所有権とpermitを保ち、loopのpopup／文字・数値保護を先に判定。数値wrapperは変更しない。 |
-| Space panの開始座標と絶対delta | `src/ui_fullscreen.rs:16818` | `src/ui_loop_anim.rs:1739` | 一致 | pressの座標とpanを捕捉し、現在位置との差を加える。押下前の移動をdeltaへ混ぜない。 |
-| pan／scrubのchord解除とprimary所有 | `src/ui_fullscreen.rs:16799` | `src/ui_loop_anim.rs:1798` | 一致 | chord解除後は移動を止め、離上まで別の道具へ渡さない。Spaceの短い押下にも戻さない。 |
-| scrubの閾値・倍率・pivot保存 | `src/ui_fullscreen.rs:17013` | `src/ui_loop_anim.rs:1806` | 一致（範囲はcanvas固有） | 4pt・100ptで2倍・押下点の固定を一致。FSのzoom owner／pan制限は対象外、work canvasの0.1〜16倍を保持。 |
+| Space／scrubの実効割当を読む | `src/ui_adjustment_panel.rs:12527` | `src/ui_loop_anim.rs:1726` | 一致 | LaSpacePan／LaScrubZoomHoldの実効key_held_action。保持・解除に従う。 |
+| 描画中はSpace panを開始しない | `src/ui_adjustment_panel.rs:12531` | `src/ui_loop_anim.rs:1733` | 一致 | 筆・vector・gradient・図形start・点列を共通判断へ渡す。 |
+| panelを押したときはcanvasを開始しない | `src/ui_adjustment_panel.rs:12515` | `src/ui_loop_anim.rs:1763` | 一致 | ROOTの固定canvas矩形と画像内判定で入口を分ける。FSパネルの寸法は使わない。 |
+| 捕捉済みの筆が最優先 | `src/ui_adjustment_panel.rs:12562` | `src/ui_loop_anim/mask.rs:834` | 一致 | 共通mask_pointer_capture。押下時のtool／paint／seedを保持。 |
+| 筆の移動／修飾キーで線分を追加 | `src/ui_adjustment_panel.rs:12580` | `src/ui_loop_anim/mask.rs:529` | 一致 | 半径は現在値。Ctrlだけ共通mask_brush_toolで通常筆へ切替。 |
+| FS stale CtrlをOSから読む | `src/ui_adjustment_panel.rs:12555` | `src/ui_loop_anim.rs:1929` | 対象外（FS固有） | FSのOS直読みは補正側へ保持。ROOTセッションは順序付きイベントのCtrlを判断へ渡す。 |
+| gradient捕捉は後続の道具へ渡さない | `src/ui_adjustment_panel.rs:12591` | `src/ui_loop_anim/mask.rs:814` | 一致 | 捕捉の優先順は共通。gradient／作成の式は補正側と同じ。 |
+| 効果の円形radiusだけunclamped | `src/ui_adjustment_panel.rs:12598` | `src/ui_loop_anim/mask.rs:572` | 対象外 | ループに補正効果のradius handleは無い。 |
+| vectorのdrag継続が先 | `src/ui_adjustment_panel.rs:12658` | `src/ui_loop_anim/mask.rs:821` | 一致 | vector_edit::apply_dragと同じ修飾キー、work-pixel座標。 |
+| 囲み継続はdownかつ新規press以外 | `src/ui_adjustment_panel.rs:12673` | `src/ui_loop_anim/mask.rs:842` | 一致 | 共通判断。最初の頂点をpressで重ねて追加しない。 |
+| 図形作成の端点更新も新規pressを除く | `src/ui_adjustment_panel.rs:12680` | `src/ui_loop_anim/mask.rs:845` | 一致 | 共通判断。正常releaseまで確定しない。 |
+| 位置の無い入力を道具へ配送しない | `src/ui_adjustment_panel.rs:12691` | `src/ui_loop_anim.rs:1793` | 一致 | 位置無しreleaseは先にCancelへ変換する。 |
+| 画像外ではマスクhandleを新規開始しない | `src/ui_adjustment_panel.rs:12699` | `src/ui_loop_anim.rs:1763` | 一致 | 捕捉済みmoveはclampして継続。画像外で新規pressは受けない。 |
+| 画像外の補正効果handle | `src/ui_adjustment_panel.rs:12713` | `src/ui_loop_anim/mask.rs:572` | 対象外 | 該当する効果handleを持たない。 |
+| Polygonのsecondaryは他の道具へ落とさない | `src/ui_adjustment_panel.rs:12759` | `src/ui_loop_anim.rs:1793` | 一致 | 対象ありなら3点未満でもtake、3点以上を同期fill。対象無しならtakeせず終了。 |
+| RepairPick | `src/ui_adjustment_panel.rs:12781` | `src/ui_loop_anim/mask.rs:569` | 対象外 | 修復点のpick無し。 |
+| SelectiveColorPick | `src/ui_adjustment_panel.rs:12804` | `src/ui_loop_anim/mask.rs:570` | 対象外 | 特定色効果のpick無し。 |
+| RgbPick | `src/ui_adjustment_panel.rs:12829` | `src/ui_loop_anim/mask.rs:571` | 対象外 | 補正効果RGBのpick無し。 |
+| mask gradient handleが道具より先 | `src/ui_adjustment_panel.rs:12876` | `src/ui_loop_anim/mask.rs:590` | 一致 | initializedを確認。線形はend→start、円形はouter X/Y→inner X/Y→center。 |
+| EffectRangeCreation | `src/ui_adjustment_panel.rs:12897` | `src/ui_loop_anim/mask.rs:572` | 対象外 | 補正効果固有のhandle／作成はfalse。共通policyはprobeしない。 |
+| TiltShiftHandle | `src/ui_adjustment_panel.rs:12915` | `src/ui_loop_anim/mask.rs:572` | 対象外 | 補正効果固有のhandle／作成はfalse。共通policyはprobeしない。 |
+| EffectGradientHandle | `src/ui_adjustment_panel.rs:12934` | `src/ui_loop_anim/mask.rs:572` | 対象外 | 補正効果固有のhandle／作成はfalse。共通policyはprobeしない。 |
+| EffectCenter | `src/ui_adjustment_panel.rs:12953` | `src/ui_loop_anim/mask.rs:572` | 対象外 | 補正効果固有のhandle／作成はfalse。共通policyはprobeしない。 |
+| 対象ありBucketはvector hitより先 | `src/ui_adjustment_panel.rs:12974` | `src/ui_loop_anim.rs:1828` | 一致 | 共通policyによりmask gradientの後、shape probeの前。 |
+| 選択済み図形のhandle→全図形のbody逆順 | `src/ui_adjustment_panel.rs:12024` | `src/ui_loop_anim/mask.rs:649` | 一致 | vector_editの同じlayout／hit_test／body判定。 |
+| handleは全道具、bodyはSelectだけdrag | `src/ui_adjustment_panel.rs:12982` | `src/ui_loop_anim/mask.rs:752` | 一致 | mask_press_actionの結果だけで開始。Bucketの先行は保持。 |
+| 図形を編集受付後に再取得する | `src/ui_adjustment_panel.rs:12994` | `src/ui_loop_anim/mask.rs:754` | 対象外（所有境界） | 補正側はページownerを取り再検証。ループは同じ不変docのArcから同期取得。間に文書変更は無い。 |
+| Selectで空振りなら選択解除 | `src/ui_adjustment_panel.rs:13019` | `src/ui_loop_anim/mask.rs:767` | 一致 | 共通policy。別の対象の同indexへ持ち越さない。 |
+| 筆の開始時にtool／paint／seedを捕捉 | `src/ui_adjustment_panel.rs:13037` | `src/ui_loop_anim/mask.rs:786` | 一致 | brush／edge／gapの開始分類はmask_tool_start。seedは境界筆だけ。 |
+| 囲みの開始で最初の点を保持 | `src/ui_adjustment_panel.rs:13065` | `src/ui_loop_anim/mask.rs:775` | 一致 | 頂点を持つwork gesture。途中ではfillしない。 |
+| 多角形候補点・Ctrl・先頭点による閉じ方 | `src/ui_adjustment_panel.rs:13075` | `src/ui_loop_anim/mask.rs:1412` | 一致 | 同じsnap／edge／ink／gapを渡し、閉じる最小点数も共通。 |
+| 図形の開始・制約・作成 | `src/ui_adjustment_panel.rs:13105` | `src/ui_loop_anim/mask.rs:778` | 一致 | 正常release時に共通make_local_adjust_shape。previewも同じvector outline。 |
+| 対象なしColorRangeは道具によらずスポイト | `src/ui_adjustment_panel.rs:13116` | `src/ui_loop_anim.rs:1975` | 一致 | round座標、Color32の格納RGB。mask_source_pressの結果で配送。 |
+| 対象なしSegmentationはregionの印を変更 | `src/ui_adjustment_panel.rs:13141` | `src/ui_loop_anim.rs:1951` | 一致 | 同じ正規化座標とround。0ラベル／既存の同値は変更しない。 |
+| 未初期化線形は道具によらず作成 | `src/ui_adjustment_panel.rs:13150` | `src/ui_loop_anim/mask.rs:750` | 一致 | pressをstart、現在値をendにしてinitialized。 |
+| 未初期化円形は道具によらず作成 | `src/ui_adjustment_panel.rs:13167` | `src/ui_loop_anim/mask.rs:867` | 一致 | 中心はpress、半径hypotの下限0.001、内半径0.45と上限処理を一致。 |
+| hover: Selectの図形cursorが先 | `src/ui_adjustment_panel.rs:13186` | `src/ui_loop_anim/mask.rs:708` | 一致 | 実shapeから共通cursor_icon_for。drag継続はGrabbing。 |
+| hover: mask gradientはGrab | `src/ui_adjustment_panel.rs:13216` | `src/ui_loop_anim/mask.rs:713` | 一致 | 選択図形の次。 |
+| hover: 編集対象／Color／Region／作成待ちはCrosshair | `src/ui_adjustment_panel.rs:13230` | `src/ui_loop_anim/mask.rs:717` | 一致 | 対象の有無とsource action。筆の円は筆系だけ。 |
+| hover: 効果range／handle | `src/ui_adjustment_panel.rs:13256` | `src/ui_loop_anim/mask.rs:572` | 対象外 | 該当効果無し。 |
+| release: vectorの確定が先 | `src/ui_adjustment_panel.rs:12453` | `src/ui_loop_anim/mask.rs:931` | 一致 | Releasedなら共通mask_gesture_finish、Interruptedなら構築をfillしない。 |
+| release: 短い囲みでもtake、3点以上だけfill | `src/ui_adjustment_panel.rs:12468` | `src/ui_loop_anim/mask.rs:946` | 一致 | 未成立なら履歴無し。 |
+| release: 両端点をtakeして図形作成 | `src/ui_adjustment_panel.rs:12476` | `src/ui_loop_anim/mask.rs:956` | 一致 | 退化図形はmake_local_adjust_shapeの結果に従う。 |
+| 中断: appliedだけ確定し未完構築を捨てる | `src/ui_adjustment_panel.rs:15512` | `src/ui_loop_anim.rs:1789` | 一致 | PointerGone／focus喪失／座標無しrelease／道具変更／close。Escの取消と区別。 |
+| 明示Esc: key編集は確定、pointer編集はbeforeへ | `src/ui_adjustment_panel.rs:11682` | `src/ui_loop_anim.rs:2372` | 一致 | ループは独立workを捨て、doc／revision／履歴と既存pending previewを保持。 |
+| fold: 点列・端点・選択を外す | `src/ui_adjustment_panel.rs:12175` | `src/ui_loop_anim.rs:641` | 一致 | マスク編集OFFで共通cleanup(true)。Delete／Confirmもactiveで保護。 |
+| 同じフレームの最終move→release | `src/app/canvas_gesture.rs:273` | `src/ui_loop_anim/mask.rs:225` | 一致 | 正常releaseだけ最終位置を加えてから確定する。 |
+| 座標無しreleaseはCancel | `src/app/canvas_gesture.rs:215` | `src/ui_loop_anim/mask.rs:225` | 一致 | 最後の保存位置から架空のreleaseを作らない。 |
+| focusはイベントの途中の変化を順に扱う | `src/app/canvas_gesture.rs:191` | `src/ui_loop_anim/mask.rs:147` | 一致 | 最終raw_focusedだけで先行moveを捨てない。 |
+| 押したownerが移動とreleaseを所有、同frameは1回 | `src/app/canvas_gesture.rs:157` | `src/ui_loop_anim/mask.rs:133` | 一致 | 補正側はcontext/page/tool、ループはsession内slot/tool/target。 |
+| 入力無しheld frameでも修飾キーを反映 | `src/app/canvas_gesture.rs:309` | `src/ui_loop_anim/mask.rs:262` | 一致 | 共通の順序付きサンプルに合わせMove／Hoverを作る。 |
+| 対象切替: 確定→選択解除、点列は保持 | `src/ui_adjustment_panel.rs:15400` | `src/ui_loop_anim.rs:637` | 一致 | 共通判断。図形indexを別planeへ持ち越さない。 |
+| 道具切替: 変更時だけ確定→点列破棄、選択は保持 | `src/ui_adjustment_panel.rs:10937` | `src/ui_loop_anim.rs:2291` | 一致 | panelとLa shortcutを同じcleanupへ。同一toolでは打切らない。 |
+| mask種類変更: source対象へ戻し選択解除 | `src/ui_adjustment_panel.rs:14073` | `src/ui_loop_anim.rs:1524` | 一致 | 共通effective_target(None)から新sourceの編集対象を得る。 |
+| 塗る／消す: 進行中の筆はpress時のpaintを保持 | `src/ui_fullscreen.rs:39079` | `src/ui_loop_anim.rs:2302` | 一致 | ショートカットで筆を打ち切らない。囲み／図形作成はrelease時のpaint。 |
+| region sourceの追加／解除ボタン | `src/ui_adjustment_panel.rs:8499` | `src/ui_loop_anim/mask.rs:1227` | 一致 | 元の範囲でも塗る／消すを表示する。 |
+| 頂点戻しは文書Undoより先 | `src/ui_fullscreen.rs:39046` | `src/ui_loop_anim.rs:2275` | 一致 | toolと点数の判断は共有。未確定点を持つPolygonはpress保持中でも頂点戻しを先に消費。 |
+| 文書Redo→実効割当Undo、permitはAppの所有 | `src/undo_ops.rs:376` | `src/ui_loop_anim.rs:2333` | 一致 | mask_editは文書キーを知らない。ループは設計§5.2に従いdrag中の文書履歴を拒否。 |
+| Undo/Redoの点列・端点を捨て、layer選択を範囲内へ | `src/undo_ops.rs:202` | `src/ui_loop_anim.rs:648` | 一致 | ループはstable IDを検証し、消えたIDは旧indexをclamp。選択図形・path・捕捉も退役。 |
+| ページownerとstable保存先の取得 | `src/ui_adjustment_panel.rs:12243` | `src/ui_loop_anim/mask.rs:783` | 対象外（所有境界） | ループはsessionのArc<Doc>とslotが所有者。ページ切替／DB保存は無い。 |
+| 効果固有pickのsample radius／通知 | `src/ui_adjustment_panel.rs:12847` | `src/ui_loop_anim/mask.rs:571` | 対象外 | ループのカラー範囲スポイトは半径0。補正効果pickの更新と通知は対象外。 |
+| global Undoのbook append／tag待ち | `src/undo_ops.rs:383` | `src/ui_loop_anim.rs:2361` | 対象外（所有境界） | 独立セッション履歴はApp-globalのbook/tagを変更しない。 |
+| 実保存と孤立beforeの掃除 | `src/ui_adjustment_panel.rs:12140` | `src/ui_loop_anim.rs:752` | 対象外（所有境界） | ループのbefore/workは一つのstrokeが所有。孤立before欄とDB保存処理を追加しない。 |
+| 入力blocked／AI・子画面の所有 | `src/ui_adjustment_panel.rs:12255` | `src/ui_loop_anim.rs:2267` | 対象外（状態所有） | ループはLoading／MaskJobPendingを型で分離。Editingのcanvas・キーへ配送しない。 |
+| 現在の素材とmask寸法を揃えてから入力 | `src/ui_adjustment_panel.rs:12313` | `src/ui_loop_anim.rs:562` | 対象外（状態所有） | ループは素材準備後にEditingへ入り、work寸法はセッション中固定。各targetはB1のprepareを使う。 |
+| keyboard所有権／popup／文字・数値・IME | `src/keyboard_input.rs:477` | `src/ui_loop_anim.rs:2264` | 一致 | Appの所有権とpermitを保ち、loopのpopup／文字・数値保護を先に判定。数値wrapperは変更しない。 |
+| Space panの開始座標と絶対delta | `src/ui_fullscreen.rs:16818` | `src/ui_loop_anim.rs:1733` | 一致 | pressの座標とpanを捕捉し、現在位置との差を加える。押下前の移動をdeltaへ混ぜない。 |
+| pan／scrubのchord解除とprimary所有 | `src/ui_fullscreen.rs:16799` | `src/ui_loop_anim.rs:1735` | 一致 | chord解除後は移動を止め、離上まで別の道具へ渡さない。Spaceの短い押下にも戻さない。 |
+| scrubの閾値・倍率・pivot保存 | `src/ui_fullscreen.rs:17013` | `src/ui_loop_anim.rs:1735` | 一致（範囲はcanvas固有） | 4pt・100ptで2倍・押下点の固定を一致。FSのzoom owner／pan制限は対象外、work canvasの0.1〜16倍を保持。 |
+| 旧Release／Cancel→新Pressを同一frameで処理 | `src/app/canvas_gesture.rs:327`・`src/ui_adjustment_panel.rs:12353` | `src/ui_loop_anim.rs:1776`・`src/ui_loop_anim/mask.rs:123` | 一致（P2修正） | 終端は入力列の位置で旧payloadだけを確定／破棄。文書cleanupは捕捉を消さず、後続Pressを保持。pan／zoom／rippleにも同じ順を適用。 |
 
 ### preview・履歴・noticeの修正
 
@@ -686,3 +687,44 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::|loop_anim::|mas
   同一frameのpress→move→releaseも`app/canvas_gesture.rs:259`で最終Move→Releaseへ配送するため、
   Spaceを保持したままの60×30ptのpanというテストの前提は一致する。本番のcanvasは変更しなかった。
 - 今回の追修正は`canvas_tests.rs`と本記録だけ。再実行は統括が担当し、成功とはまだ記録しない。
+
+
+### 552d718f3へのP2・終端と次のstrokeの所有 (2026-12-15)
+
+統括がコードで通常利用の不具合と確認した指摘に対応した。今回のコンパイル／テストは統括待ち。
+
+- 原因は、順序付き入力の後にもフレーム全体の`released`でstrokeを終えていたことと、
+  Cancelの文書cleanupが、入力解析済みの新Pressの捕捉まで消していたこと。
+  `apply_mask_cleanup`は文書の確定・点列等の後始末だけを行い、captureの終端はtransportが所有する。
+  明示Escのwork取消は従来の別入口で、その時点のworkと捕捉を外す。
+- 補正側は`canvas_gesture.rs:327`のテストがCancel→Pressと次frameのReleaseを検査し、
+  `ui_adjustment_panel.rs:12353`のループが各sampleの位置でdispatch／finishを呼ぶ。
+  ループ側も同じく列内のRelease／Cancelで旧workを終え、後続のPressから新workを開始する。
+  フレーム全体の離上によるstrokeの確定は撤去した。
+- transportは主／中ボタンをそれぞれ捕捉し、マスクだけでなくviewと効果handleも同じ順で配送する。
+  scopeはslot・tool・target・mask編集ON/OFF。変更した古いscopeは新Pressより前にCancelを返す。
+  明示イベントの無いfocus喪失・ボタン保持消失も、transportの境界／列末のCancelとして扱う。
+  既に適用した筆は確定し、未完の囲み／図形作成は破棄する。
+
+同型のフレーム全体の判定の棚卸し:
+
+| 箇所 | 元の問題 | 修正／判断 |
+| --- | --- | --- |
+| maskのstroke末尾 | any-releaseが新strokeにも作用 | Release／Cancelの位置で処理。末尾の一括finishを撤去 |
+| Space pan・中ボタンpan・scrub zoom | any-releaseで新しいview dragも解除。最初のpress座標とframe末尾座標を混在 | 同じtransportのbutton別Press／Move／Release／Cancelへ接続。viewは自分のbuttonのsampleでだけ更新／終了 |
+| ripple center handle | pressed／releasedの集約から最終位置を渡し、新しいhandleの開始と古い終端を混在 | `CanvasInput`はframe全体でなく1sampleずつ生成し、各離上でparameter履歴を確定 |
+| Flow／Sway／Rippleのクリック | responseのclicked／double_clickedとframe最後のpointerを組み合わせる | vendor eguiの`released_buttons_with_click_counts`から各releaseのclickを取り、当該sampleの座標で処理。独自click timerは置かない |
+| focus／!held | フレーム外の保持喪失も必要 | transportがCancelを返す。残るcanvas末尾の現在level参照はパネルparameter履歴の終了だけで、stroke／viewを終えない |
+| wheel・cursor・frame stamp | wheel量と現在modifier、cursorの押下表示、同一frameの二重処理防止 | stroke終端を決めるものではないため維持。cursorのany-pressは表示だけ |
+
+本番canvas経路の回帰を6件追加した。最初の2件は筆・囲み・矩形それぞれで、
+同じ入力を同一frameに束ねた場合とframeを分けた場合の全文書・評価mask・Undoを比較する。
+
+- `actual_canvas_release_then_press_keeps_each_stroke_and_capture`
+- `actual_canvas_positionless_cancel_then_press_keeps_each_stroke_and_capture`
+- `actual_canvas_old_terminal_keeps_the_next_ripple_handle_drag`
+- `actual_canvas_effect_click_uses_its_release_not_the_next_press`
+- `actual_canvas_old_terminal_keeps_the_next_pan_or_zoom`
+- `actual_canvas_frame_external_focus_or_button_loss_interrupts_current_payload`
+
+補正側のsource・共通判断の関数は変更しない。cargo・コミット・ブランチ切替は行っていない。

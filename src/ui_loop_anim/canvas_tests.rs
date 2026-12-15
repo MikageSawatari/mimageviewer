@@ -162,12 +162,13 @@ pub(super) mod gpu_tests {
     // Mirror the scripted Space edges into the existing fake keyboard only.
     fn space_level(events: &[egui::Event]) {
         #[cfg(windows)]
-        if let Some(pressed) = events.iter().rev().find_map(|event| match event {
+        if let Some((pressed, modifiers)) = events.iter().rev().find_map(|event| match event {
             egui::Event::Key {
                 key: egui::Key::Space,
                 pressed,
+                modifiers,
                 ..
-            } => Some(*pressed),
+            } => Some((*pressed, *modifiers)),
             _ => None,
         }) {
             use crate::key_input::{
@@ -179,7 +180,11 @@ pub(super) mod gpu_tests {
                 crate::key_input::enqueue_test_synthetic_command(SyntheticKeyCommand::down(
                     now,
                     SyntheticNavigationKey::Space,
-                    SyntheticModifiers::default(),
+                    SyntheticModifiers {
+                        ctrl: modifiers.ctrl,
+                        shift: modifiers.shift,
+                        alt: modifiers.alt,
+                    },
                 ));
             }
             crate::key_input::advance_test_synthetic_input(now);
@@ -200,8 +205,10 @@ pub(super) mod gpu_tests {
         session: &mut Session,
         events: Vec<egui::Event>,
     ) {
-        space_level(&events);
-        ctx.run_ui(
+        frame_input(
+            ctx,
+            render,
+            session,
             egui::RawInput {
                 focused: true,
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -211,28 +218,36 @@ pub(super) mod gpu_tests {
                 events,
                 ..Default::default()
             },
-            |ui| {
-                crate::keyboard_input::cache_keyboard_owner(
-                    ui.ctx(),
-                    crate::keyboard_input::KeyboardOwner::Modal,
-                );
-                canvas_shortcuts(ui.ctx(), session, &crate::keymap::Keymap::default()).unwrap();
-                let LoopAnimPhase::Editing(edit) = &mut session.phase else {
-                    panic!("editing")
-                };
-                ui.scope_builder(egui::UiBuilder::new().max_rect(area()), |ui| {
-                    canvas(
-                        ui,
-                        edit,
-                        &mut session.ui,
-                        0.,
-                        &crate::keymap::Keymap::default(),
-                        render,
-                    )
-                    .unwrap();
-                });
-            },
-        )
+        );
+    }
+    fn frame_input(
+        ctx: &egui::Context,
+        render: &egui_wgpu::RenderState,
+        session: &mut Session,
+        input: egui::RawInput,
+    ) {
+        space_level(&input.events);
+        ctx.run_ui(input, |ui| {
+            crate::keyboard_input::cache_keyboard_owner(
+                ui.ctx(),
+                crate::keyboard_input::KeyboardOwner::Modal,
+            );
+            canvas_shortcuts(ui.ctx(), session, &crate::keymap::Keymap::default()).unwrap();
+            let LoopAnimPhase::Editing(edit) = &mut session.phase else {
+                panic!("editing")
+            };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area()), |ui| {
+                canvas(
+                    ui,
+                    edit,
+                    &mut session.ui,
+                    0.,
+                    &crate::keymap::Keymap::default(),
+                    render,
+                )
+                .unwrap();
+            });
+        })
         .drop_without_applying_deltas();
     }
     fn drag(ctx: &egui::Context, render: &egui_wgpu::RenderState, session: &mut Session) {
@@ -767,6 +782,328 @@ pub(super) mod gpu_tests {
                     "{tool:?}"
                 );
                 assert!(e.stroke.is_none());
+            }
+        }
+    }
+
+    fn assert_stroke_after_old_terminal(cancel: bool) {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for tool in [Tool::Brush, Tool::Lasso, Tool::Rect] {
+            let ctx = egui::Context::default();
+            let control_ctx = egui::Context::default();
+            let mut s = fixture(&render, &ctx, manual(), tool);
+            let mut control = fixture(&render, &control_ctx, manual(), tool);
+            let a = [0.1, 0.15];
+            let b = [0.25, 0.15];
+            let c = [0.25, 0.4];
+            let next_start = [0.55, 0.2];
+            let next_middle = [0.8, 0.25];
+            let next_end = [0.7, 0.8];
+            for (ctx, s) in [(&ctx, &mut s), (&control_ctx, &mut control)] {
+                frame(ctx, &render, s, vec![movement(a), press(a)]);
+                frame(ctx, &render, s, vec![movement(b)]);
+            }
+            let terminal = if cancel {
+                egui::Event::PointerButtonReleased {
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                }
+            } else {
+                release(c)
+            };
+            frame(
+                &ctx,
+                &render,
+                &mut s,
+                vec![terminal.clone(), movement(next_start), press(next_start)],
+            );
+            // Reference sequence differs only in frame batching. Both sequences
+            // enter the production canvas; the test never dispatches tools.
+            frame(&control_ctx, &render, &mut control, vec![terminal]);
+            frame(
+                &control_ctx,
+                &render,
+                &mut control,
+                vec![movement(next_start), press(next_start)],
+            );
+            assert!(
+                edit(&s).stroke.is_some(),
+                "{tool:?} cancel={cancel}: fresh press survives old terminal"
+            );
+            assert_eq!(edit(&s).doc, edit(&control).doc, "{tool:?} old payload");
+            let before_next = edit(&s).doc.clone();
+            for (ctx, s) in [(&ctx, &mut s), (&control_ctx, &mut control)] {
+                frame(ctx, &render, s, vec![movement(next_middle)]);
+                assert!(
+                    edit(s).stroke.is_some(),
+                    "{tool:?}: next-frame move keeps the fresh stroke"
+                );
+                frame(ctx, &render, s, vec![movement(next_end), release(next_end)]);
+                assert!(edit(s).stroke.is_none());
+            }
+            assert_ne!(edit(&s).doc, before_next, "{tool:?}: fresh stroke commits");
+            assert_eq!(
+                edit(&s).doc,
+                edit(&control).doc,
+                "{tool:?} cancel={cancel}: full mask matches unbatched input"
+            );
+            assert_eq!(alpha(edit(&s)), alpha(edit(&control)));
+            let e = edit_mut(&mut s);
+            assert!(e.history.undo(&mut e.doc));
+            assert_eq!(
+                e.doc, before_next,
+                "{tool:?}: fresh stroke is one undo step"
+            );
+            if tool == Tool::Brush || !cancel {
+                assert!(e.history.undo(&mut e.doc));
+            }
+            assert!(
+                !e.history.undo(&mut e.doc),
+                "{tool:?}: no phantom terminal history"
+            );
+        }
+    }
+
+    #[test]
+    fn actual_canvas_release_then_press_keeps_each_stroke_and_capture() {
+        assert_stroke_after_old_terminal(false);
+    }
+
+    #[test]
+    fn actual_canvas_positionless_cancel_then_press_keeps_each_stroke_and_capture() {
+        assert_stroke_after_old_terminal(true);
+    }
+
+    #[test]
+    fn actual_canvas_old_terminal_keeps_the_next_ripple_handle_drag() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for cancel in [false, true] {
+            let ctx = egui::Context::default();
+            let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
+            s.ui.mask.active = false;
+            let LoopAnimEffect::Ripple(mut ripple) = EffectKind::Ripple.effect() else {
+                panic!()
+            };
+            ripple.centers = vec![[0.2, 0.3], [0.7, 0.3]];
+            let initial = ripple.clone();
+            Arc::make_mut(&mut edit_mut(&mut s).doc).layers[0].effect =
+                LoopAnimEffect::Ripple(ripple);
+            frame(&ctx, &render, &mut s, vec![]);
+            frame(
+                &ctx,
+                &render,
+                &mut s,
+                vec![movement([0.2, 0.3]), press([0.2, 0.3])],
+            );
+            frame(&ctx, &render, &mut s, vec![movement([0.3, 0.4])]);
+            let terminal = if cancel {
+                egui::Event::PointerButtonReleased {
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                }
+            } else {
+                release([0.3, 0.4])
+            };
+            frame(
+                &ctx,
+                &render,
+                &mut s,
+                vec![terminal, movement([0.7, 0.3]), press([0.7, 0.3])],
+            );
+            assert_eq!(s.ui.ripple_drag.as_ref().unwrap().index, 1);
+            frame(
+                &ctx,
+                &render,
+                &mut s,
+                vec![movement([0.8, 0.6]), release([0.8, 0.6])],
+            );
+            assert!(s.ui.ripple_drag.is_none());
+            let LoopAnimEffect::Ripple(p) = &edit(&s).doc.layers[0].effect else {
+                panic!()
+            };
+            for (actual, expected) in p.centers.iter().zip([[0.3, 0.4], [0.8, 0.6]]) {
+                for axis in 0..2 {
+                    assert!((actual[axis] - expected[axis]).abs() < 1e-5);
+                }
+            }
+            let e = edit_mut(&mut s);
+            assert!(e.history.undo(&mut e.doc));
+            assert!(e.history.undo(&mut e.doc));
+            assert_eq!(e.doc.layers[0].effect, LoopAnimEffect::Ripple(initial));
+            assert!(!e.history.undo(&mut e.doc));
+        }
+    }
+
+    #[test]
+    fn actual_canvas_effect_click_uses_its_release_not_the_next_press() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        let ctx = egui::Context::default();
+        let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
+        s.ui.mask.active = false;
+        Arc::make_mut(&mut edit_mut(&mut s).doc).layers[0].effect = EffectKind::Flow.effect();
+        frame(&ctx, &render, &mut s, vec![]);
+        frame(
+            &ctx,
+            &render,
+            &mut s,
+            vec![
+                movement([0.2, 0.2]),
+                press([0.2, 0.2]),
+                release([0.2, 0.2]),
+                movement([0.7, 0.7]),
+                press([0.7, 0.7]),
+            ],
+        );
+        assert_eq!(s.ui.path.len(), 1);
+        assert!(
+            (egui::vec2(s.ui.path[0][0], s.ui.path[0][1]) - egui::vec2(0.2, 0.2)).length() < 1e-5
+        );
+        frame(&ctx, &render, &mut s, vec![release([0.7, 0.7])]);
+        assert_eq!(s.ui.path.len(), 2);
+        assert!(
+            (egui::vec2(s.ui.path[1][0], s.ui.path[1][1]) - egui::vec2(0.7, 0.7)).length() < 1e-5
+        );
+    }
+
+    #[test]
+    fn actual_canvas_old_terminal_keeps_the_next_pan_or_zoom() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        let modes = [
+            (egui::PointerButton::Primary, false),
+            (egui::PointerButton::Middle, false),
+            #[cfg(windows)]
+            (egui::PointerButton::Primary, true),
+        ];
+        for (button_kind, scrub) in modes {
+            for cancel in [false, true] {
+                #[cfg(windows)]
+                crate::key_input::arm_test_synthetic_input(0xE1094, egui::ViewportId::ROOT);
+                let ctx = egui::Context::default();
+                let control_ctx = egui::Context::default();
+                let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
+                let mut control = fixture(&render, &control_ctx, manual(), Tool::Brush);
+                let edge = |uv, down| button(uv, down, button_kind);
+                for (ctx, s) in [(&ctx, &mut s), (&control_ctx, &mut control)] {
+                    if button_kind == egui::PointerButton::Primary {
+                        let modifiers = if scrub {
+                            egui::Modifiers::CTRL
+                        } else {
+                            egui::Modifiers::NONE
+                        };
+                        frame(
+                            ctx,
+                            &render,
+                            s,
+                            vec![key(egui::Key::Space, modifiers).remove(0)],
+                        );
+                    }
+                    frame(
+                        ctx,
+                        &render,
+                        s,
+                        vec![movement([0.2, 0.3]), edge([0.2, 0.3], true)],
+                    );
+                    frame(ctx, &render, s, vec![movement([0.3, 0.4])]);
+                    assert!(s.ui.view_drag.is_some());
+                }
+                let terminal = if cancel {
+                    egui::Event::PointerButtonReleased {
+                        button: button_kind,
+                        modifiers: egui::Modifiers::NONE,
+                    }
+                } else {
+                    edge([0.3, 0.4], false)
+                };
+                frame(
+                    &ctx,
+                    &render,
+                    &mut s,
+                    vec![
+                        terminal.clone(),
+                        movement([0.5, 0.5]),
+                        edge([0.5, 0.5], true),
+                    ],
+                );
+                frame(&control_ctx, &render, &mut control, vec![terminal]);
+                frame(
+                    &control_ctx,
+                    &render,
+                    &mut control,
+                    vec![movement([0.5, 0.5]), edge([0.5, 0.5], true)],
+                );
+                assert!(
+                    s.ui.view_drag.is_some(),
+                    "{button_kind:?} scrub={scrub} cancel={cancel}"
+                );
+                let before_pan = s.ui.pan;
+                let before_zoom = s.ui.zoom;
+                for (ctx, s) in [(&ctx, &mut s), (&control_ctx, &mut control)] {
+                    frame(ctx, &render, s, vec![movement([0.6, 0.65])]);
+                    assert!(s.ui.view_drag.is_some());
+                    frame(ctx, &render, s, vec![edge([0.6, 0.65], false)]);
+                    assert!(s.ui.view_drag.is_none());
+                    assert!(edit(s).stroke.is_none());
+                    assert!(alpha(edit(s)).iter().all(|&v| v == 0));
+                }
+                assert!((s.ui.pan - control.ui.pan).length() < 1e-4);
+                assert!((s.ui.zoom - control.ui.zoom).abs() < 1e-5);
+                if scrub {
+                    assert!(s.ui.zoom > before_zoom);
+                } else {
+                    assert!((s.ui.pan - before_pan).length() > 1.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn actual_canvas_frame_external_focus_or_button_loss_interrupts_current_payload() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for focus_lost in [false, true] {
+            for tool in [Tool::Brush, Tool::Lasso, Tool::Rect] {
+                let ctx = egui::Context::default();
+                let mut s = fixture(&render, &ctx, manual(), tool);
+                frame(
+                    &ctx,
+                    &render,
+                    &mut s,
+                    vec![movement([0.2, 0.3]), press([0.2, 0.3])],
+                );
+                frame(
+                    &ctx,
+                    &render,
+                    &mut s,
+                    vec![movement([0.7, 0.3]), movement([0.7, 0.7])],
+                );
+                assert!(edit(&s).stroke.is_some());
+                if !focus_lost {
+                    // Model an externally withdrawn physical hold, without a
+                    // release/focus event or a fabricated release coordinate.
+                    ctx.input_mut(|i| i.pointer = Default::default());
+                }
+                frame_input(
+                    &ctx,
+                    &render,
+                    &mut s,
+                    egui::RawInput {
+                        focused: !focus_lost,
+                        ..Default::default()
+                    },
+                );
+                assert!(
+                    edit(&s).stroke.is_none(),
+                    "{tool:?} focus_lost={focus_lost}"
+                );
+                let LocalMask::RasterVector(mask) = &edit(&s).doc.layers[0].mask.source else {
+                    panic!()
+                };
+                assert!(mask.shapes.is_empty());
+                assert_eq!(mask.alpha.iter().any(|&a| a != 0.), tool == Tool::Brush);
             }
         }
     }

@@ -7,6 +7,8 @@
 入力判断共通化の第1段は統括が関連851件成功を報告し、`4d971ec25`でコミットした。
 第2段ではループ側も`mask_edit::input`の押下・切替・捕捉／継続／終端・頂点Undoの判断へ接続した（実行検証待ち）。
 必要なhit testだけを順に問い合わせ、各所有者が幾何と入出力を実行する。文書Redo／Undoのキーはmask_editへ移さない。
+マスク・view drag・効果handleは順序付きpointer sampleを消費する。捕捉の終端はtransportだけが所有し、
+文書cleanupは新しい捕捉を消さない。frame全体の離上flagで後続のstrokeを終えない。
 Appに残す境界とループ側の各file:lineを[段Bの分岐対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)へ記録した。
 `loop_anim::history` はセッション内の50手／512 MiBのUndo。文書とマスクplaneはArcで共有する。
 ドラッグ中のR8マスクはresident/appliedと別の資源。筆の円／線分の矩形だけをUIで書き、
