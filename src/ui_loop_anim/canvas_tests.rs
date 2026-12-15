@@ -986,7 +986,18 @@ pub(super) mod gpu_tests {
                 let control_ctx = egui::Context::default();
                 let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
                 let mut control = fixture(&render, &control_ctx, manual(), Tool::Brush);
-                let edge = |uv, down| button(uv, down, button_kind);
+                let modifiers = if scrub {
+                    egui::Modifiers::CTRL
+                } else {
+                    egui::Modifiers::NONE
+                };
+                let edge = |uv, down| {
+                    let mut event = button(uv, down, button_kind);
+                    if let egui::Event::PointerButton { modifiers: m, .. } = &mut event {
+                        *m = modifiers;
+                    }
+                    event
+                };
                 for (ctx, s) in [(&ctx, &mut s), (&control_ctx, &mut control)] {
                     if button_kind == egui::PointerButton::Primary {
                         let modifiers = if scrub {
@@ -1013,7 +1024,7 @@ pub(super) mod gpu_tests {
                 let terminal = if cancel {
                     egui::Event::PointerButtonReleased {
                         button: button_kind,
-                        modifiers: egui::Modifiers::NONE,
+                        modifiers,
                     }
                 } else {
                     edge([0.3, 0.4], false)
@@ -1057,6 +1068,264 @@ pub(super) mod gpu_tests {
                     assert!((s.ui.pan - before_pan).length() > 1.);
                 }
             }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum ViewBeforeStroke {
+        MiddlePan,
+        SpacePan,
+        WheelZoom,
+        WheelAfterPress,
+    }
+
+    fn screen_button(pos: egui::Pos2, down: bool, button: egui::PointerButton) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed: down,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+    fn wheel_points(delta: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., delta),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        }
+    }
+    fn assert_view_and_press_batches(change: ViewBeforeStroke) {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for tool in [Tool::Brush, Tool::Lasso, Tool::Rect] {
+            #[cfg(windows)]
+            crate::key_input::arm_test_synthetic_input(0xE1094, egui::ViewportId::ROOT);
+            let ctx = egui::Context::default();
+            let control_ctx = egui::Context::default();
+            let mut s = fixture(&render, &ctx, manual(), tool);
+            let mut control = fixture(&render, &control_ctx, manual(), tool);
+            let zoom = if matches!(change, ViewBeforeStroke::WheelAfterPress) {
+                1.
+            } else {
+                0.5
+            };
+            s.ui.zoom = zoom;
+            control.ui.zoom = zoom;
+            let before = CanvasTransform::fit(area().shrink(8.), [64, 48], zoom, egui::Vec2::ZERO);
+            let pan = egui::vec2(120., 0.);
+            let (after_zoom, after_pan) = match change {
+                ViewBeforeStroke::MiddlePan | ViewBeforeStroke::SpacePan => (zoom, pan),
+                ViewBeforeStroke::WheelZoom => (1., egui::Vec2::ZERO),
+                ViewBeforeStroke::WheelAfterPress => (0.5, egui::Vec2::ZERO),
+            };
+            let after = CanvasTransform::fit(area().shrink(8.), [64, 48], after_zoom, after_pan);
+            let start = if matches!(change, ViewBeforeStroke::WheelAfterPress) {
+                let p = before.point([0.85, 0.2]);
+                assert!(
+                    after.inverse(p).is_none(),
+                    "later wheel must not reject an earlier press"
+                );
+                p
+            } else {
+                let p = after.point([0.85, 0.2]);
+                assert!(
+                    before.inverse(p).is_none(),
+                    "fixture must start outside the old image"
+                );
+                assert!(after.inverse(p).is_some());
+                p
+            };
+            assert!(area().contains(start));
+            let center = before.rect().center();
+            let pan_button = if matches!(change, ViewBeforeStroke::MiddlePan) {
+                egui::PointerButton::Middle
+            } else {
+                egui::PointerButton::Primary
+            };
+            for (ctx, s) in [(&ctx, &mut s), (&control_ctx, &mut control)] {
+                frame(ctx, &render, s, vec![egui::Event::PointerMoved(center)]);
+                if matches!(change, ViewBeforeStroke::SpacePan) {
+                    frame(
+                        ctx,
+                        &render,
+                        s,
+                        vec![key(egui::Key::Space, egui::Modifiers::NONE).remove(0)],
+                    );
+                }
+                if matches!(
+                    change,
+                    ViewBeforeStroke::MiddlePan | ViewBeforeStroke::SpacePan
+                ) {
+                    frame(
+                        ctx,
+                        &render,
+                        s,
+                        vec![screen_button(center, true, pan_button)],
+                    );
+                    assert!(s.ui.view_drag.is_some());
+                }
+            }
+            let press_events = vec![
+                egui::Event::PointerMoved(start),
+                screen_button(start, true, egui::PointerButton::Primary),
+            ];
+            let view_events = match change {
+                ViewBeforeStroke::MiddlePan | ViewBeforeStroke::SpacePan => {
+                    let end = center + pan;
+                    let mut events = vec![
+                        egui::Event::PointerMoved(end),
+                        screen_button(end, false, pan_button),
+                    ];
+                    if matches!(change, ViewBeforeStroke::SpacePan) {
+                        events.push(key(egui::Key::Space, egui::Modifiers::NONE).remove(1));
+                    }
+                    events
+                }
+                ViewBeforeStroke::WheelZoom => vec![wheel_points(std::f32::consts::LN_2 / 0.002)],
+                ViewBeforeStroke::WheelAfterPress => {
+                    vec![wheel_points(-std::f32::consts::LN_2 / 0.002)]
+                }
+            };
+            let batches = if matches!(change, ViewBeforeStroke::WheelAfterPress) {
+                [press_events, view_events]
+            } else {
+                [view_events, press_events]
+            };
+            frame(
+                &ctx,
+                &render,
+                &mut s,
+                batches.iter().flatten().cloned().collect(),
+            );
+            for events in batches {
+                frame(&control_ctx, &render, &mut control, events);
+            }
+            assert!(
+                edit(&s).stroke.is_some(),
+                "{change:?} {tool:?}: current transform accepts press and capture"
+            );
+            assert!(s.ui.view_drag.is_none());
+            assert!((s.ui.zoom - control.ui.zoom).abs() < 1e-5);
+            assert!((s.ui.pan - control.ui.pan).length() < 1e-5);
+            for (ctx, s) in [(&ctx, &mut s), (&control_ctx, &mut control)] {
+                let middle = after.point([0.6, 0.5]);
+                frame(ctx, &render, s, vec![egui::Event::PointerMoved(middle)]);
+                assert!(edit(s).stroke.is_some());
+                let end = after.point([0.9, 0.8]);
+                frame(
+                    ctx,
+                    &render,
+                    s,
+                    vec![
+                        egui::Event::PointerMoved(end),
+                        screen_button(end, false, egui::PointerButton::Primary),
+                    ],
+                );
+                assert!(edit(s).stroke.is_none());
+            }
+            assert_eq!(
+                edit(&s).doc,
+                edit(&control).doc,
+                "{change:?} {tool:?}: whole document"
+            );
+            assert_eq!(
+                alpha(edit(&s)),
+                alpha(edit(&control)),
+                "{change:?} {tool:?}: evaluated mask"
+            );
+            assert!(alpha(edit(&s)).iter().any(|&a| a != 0));
+            let mut counts = Vec::new();
+            for s in [&mut s, &mut control] {
+                let e = edit_mut(s);
+                let mut count = 0;
+                while e.history.undo(&mut e.doc) {
+                    count += 1;
+                }
+                counts.push(count);
+                assert!(alpha(e).iter().all(|&a| a == 0));
+            }
+            assert_eq!(
+                counts,
+                [1, 1],
+                "{change:?} {tool:?}: one stroke and no view history"
+            );
+        }
+    }
+
+    #[test]
+    fn actual_canvas_middle_pan_then_press_uses_current_image_and_capture() {
+        assert_view_and_press_batches(ViewBeforeStroke::MiddlePan);
+    }
+    #[test]
+    fn actual_canvas_space_pan_then_press_uses_current_image_and_capture() {
+        assert_view_and_press_batches(ViewBeforeStroke::SpacePan);
+    }
+    #[test]
+    fn actual_canvas_wheel_zoom_then_press_matches_separate_frames() {
+        assert_view_and_press_batches(ViewBeforeStroke::WheelZoom);
+    }
+    #[test]
+    fn actual_canvas_press_before_wheel_zoom_keeps_its_original_admission() {
+        assert_view_and_press_batches(ViewBeforeStroke::WheelAfterPress);
+    }
+
+    #[test]
+    fn actual_canvas_press_outside_moved_image_never_captures_a_later_move() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for batched in [false, true] {
+            let ctx = egui::Context::default();
+            let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
+            s.ui.zoom = 0.5;
+            let before = CanvasTransform::fit(area().shrink(8.), [64, 48], 0.5, egui::Vec2::ZERO);
+            let after =
+                CanvasTransform::fit(area().shrink(8.), [64, 48], 0.5, egui::vec2(120., 0.));
+            let center = before.rect().center();
+            frame(
+                &ctx,
+                &render,
+                &mut s,
+                vec![
+                    egui::Event::PointerMoved(center),
+                    screen_button(center, true, egui::PointerButton::Middle),
+                ],
+            );
+            let start = before.point([0.1, 0.3]);
+            assert!(after.inverse(start).is_none());
+            let change = vec![
+                egui::Event::PointerMoved(center + egui::vec2(120., 0.)),
+                screen_button(
+                    center + egui::vec2(120., 0.),
+                    false,
+                    egui::PointerButton::Middle,
+                ),
+            ];
+            let press = vec![
+                egui::Event::PointerMoved(start),
+                screen_button(start, true, egui::PointerButton::Primary),
+            ];
+            if batched {
+                frame(&ctx, &render, &mut s, [change, press].concat());
+            } else {
+                frame(&ctx, &render, &mut s, change);
+                frame(&ctx, &render, &mut s, press);
+            }
+            assert!(edit(&s).stroke.is_none());
+            let end = after.point([0.6, 0.6]);
+            frame(
+                &ctx,
+                &render,
+                &mut s,
+                vec![
+                    egui::Event::PointerMoved(end),
+                    screen_button(end, false, egui::PointerButton::Primary),
+                ],
+            );
+            assert!(alpha(edit(&s)).iter().all(|&a| a == 0));
+            let e = edit_mut(&mut s);
+            assert!(!e.history.undo(&mut e.doc));
         }
     }
 

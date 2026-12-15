@@ -9,6 +9,8 @@
 必要なhit testだけを順に問い合わせ、各所有者が幾何と入出力を実行する。文書Redo／Undoのキーはmask_editへ移さない。
 マスク・view drag・効果handleは順序付きpointer sampleを消費する。捕捉の終端はtransportだけが所有し、
 文書cleanupは新しい捕捉を消さない。frame全体の離上flagで後続のstrokeを終えない。
+`ui_loop_anim::canvas_input`は1sampleの配送が終わってから次のeventを扱う。Pressの開始可否は
+配送時の最新canvas変換で決め、受理したPressだけを捕捉する。wheel・保持キーもこの順に反映する。
 Appに残す境界とループ側の各file:lineを[段Bの分岐対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)へ記録した。
 `loop_anim::history` はセッション内の50手／512 MiBのUndo。文書とマスクplaneはArcで共有する。
 ドラッグ中のR8マスクはresident/appliedと別の資源。筆の円／線分の矩形だけをUIで書き、

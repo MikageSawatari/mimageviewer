@@ -8,6 +8,7 @@ use eframe::egui;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
+mod canvas_input;
 mod jobs;
 mod mask;
 use jobs::{MaskJob, MaskJobKind, MaskLease};
@@ -1714,295 +1715,308 @@ fn canvas(
     let protected = crate::keyboard_input::popup_owns_keyboard(ctx) || text_input_owns(ctx);
     let primary = egui::PointerButton::Primary;
     let process_input = !state.mask.pointer.processed(ctx.cumulative_frame_nr());
-    let (focused, held, pointer, modifiers) = ctx.input(|i| {
+    let (focused, held, pointer) = ctx.input(|i| {
         (
             i.focused,
             i.pointer.button_down(primary),
             i.pointer.interact_pos(),
-            i.modifiers,
         )
     });
-    let permit = crate::keyboard_input::focused_key_state_permit(ctx);
-    let pan_held = !protected
-        && permit
-            .is_some_and(|p| keymap.key_held_action(ctx, p, crate::keymap::KeyAction::LaSpacePan));
-    let scrub_held = !protected
-        && permit.is_some_and(|p| {
-            keymap.key_held_action(ctx, p, crate::keymap::KeyAction::LaScrubZoomHold)
-        });
     let middle = egui::PointerButton::Middle;
-    if process_input && !state.export_view && !protected {
-        if response.hovered() {
-            let options = ctx.options(|o| o.input_options);
-            let wheel = ctx.input(|i| crate::wheel_input::remaining_wheel_delta(i, options).y);
-            if wheel != 0. {
-                if modifiers.shift
-                    && state.mask.active
-                    && matches!(
-                        state.mask.tool,
-                        Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush
-                    )
-                {
-                    state.mask.radius = crate::manual_mask_tools::brush_radius_after_wheel(
-                        state.mask.radius,
-                        wheel / 50.,
-                        1.,
-                        512.,
-                    );
-                } else {
-                    state.zoom = (state.zoom * (wheel * 0.002).exp()).clamp(0.1, 16.);
-                }
-                crate::wheel_input::consume_raw_wheel_input(ctx);
-            }
-        }
-    }
-    let initial_transform =
-        CanvasTransform::fit(rect.shrink(8.), edit.doc.work_size, state.zoom, state.pan);
-    let slot = state.selected.map_or(SlotId::Freeze, SlotId::Layer);
     use crate::app::canvas_gesture::CanvasPointerInput as I;
-    let inputs = mask::pointer_inputs(
+    let scope = mask::PointerScope {
+        slot: state.selected.map_or(SlotId::Freeze, SlotId::Layer),
+        tool: state.mask.tool,
+        target: state.mask.target,
+        mask_active: state.mask.active,
+    };
+    let slot = scope.slot;
+    // Dispatch borrows the document/UI; the transport owns the physical holds
+    // separately. Restore it even on a reported mutation/GPU error.
+    let mut pointer_owner = std::mem::take(&mut state.mask.pointer);
+    let input_result = mask::pointer_inputs(
         ctx,
-        &mut state.mask,
-        slot,
+        &mut pointer_owner,
+        scope,
         !protected && !state.export_view,
-        |button, p| {
-            rect.contains(p)
-                && (button == middle
-                    || pan_held
-                    || scrub_held
-                    || initial_transform.inverse(p).is_some())
-        },
-    );
-    for sample in inputs {
-        let input = sample.input;
-        if matches!(input, I::Cancel) {
-            if state
-                .view_drag
-                .is_some_and(|mode| mode.button() == sample.button)
-            {
-                state.view_drag = None;
-            }
-            if sample.button == primary {
-                edit.sync_stroke(render)?;
-                edit.apply_mask_cleanup(
-                    &mut state.mask,
-                    crate::mask_edit::mask_interruption_cleanup(false),
-                );
-                state.ripple_drag = None;
-            }
-            continue;
-        }
-        // A view stream owns its samples through its own terminal. An older
-        // release cannot end the next pan/zoom started later in this same list.
-        if let Some(mode) = state.view_drag {
-            if mode.button() == sample.button {
-                if input.down()
-                    && let Some(pos) = input.position()
-                {
-                    match mode {
-                        ViewDrag::Pan { button, start, pan } => {
-                            if button == primary && !pan_held {
-                                state.view_drag = Some(ViewDrag::AwaitRelease(button));
-                            } else {
-                                state.pan = pan + (pos - start);
-                            }
+        keymap,
+        |sample| {
+            let (button, input, click_count, holds) = match sample {
+                mask::Sample::Wheel {
+                    position,
+                    input,
+                    ordinal,
+                } => {
+                    let accepted =
+                        position.is_some_and(|p| rect.contains(p)) && input.delta.y != 0.;
+                    if accepted {
+                        let wheel = input.delta.y;
+                        if input.modifiers.shift
+                            && state.mask.active
+                            && matches!(
+                                state.mask.tool,
+                                Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush
+                            )
+                        {
+                            state.mask.radius = crate::manual_mask_tools::brush_radius_after_wheel(
+                                state.mask.radius,
+                                wheel / 50.,
+                                1.,
+                                512.,
+                            );
+                        } else {
+                            state.zoom = (state.zoom * (wheel * 0.002).exp()).clamp(0.1, 16.);
                         }
-                        ViewDrag::Zoom { start, pan, zoom } => {
-                            if !scrub_held {
-                                state.view_drag = Some(ViewDrag::AwaitRelease(primary));
-                            } else if (pos.x - start.x).abs() >= 4. {
-                                state.zoom =
-                                    (zoom * 2.0_f32.powf((pos.x - start.x) / 100.)).clamp(0.1, 16.);
-                                let center = rect.center() + pan;
-                                let ratio = state.zoom / zoom;
-                                state.pan = pan + (start - center) * (1. - ratio);
-                            }
-                        }
-                        ViewDrag::AwaitRelease(_) => {}
+                        crate::wheel_input::consume_wheel_segment(
+                            ctx,
+                            crate::wheel_input::WheelSegment {
+                                input,
+                                // Consumption uses the raw interval, not this diagnostic value.
+                                vertical_before_axis_mapping: 0.,
+                                first_raw_ordinal: Some(ordinal),
+                                last_raw_ordinal: Some(ordinal),
+                            },
+                        );
                     }
+                    return Ok(accepted);
                 }
-                if input.released() {
+                mask::Sample::Pointer {
+                    button,
+                    input,
+                    click_count,
+                    holds,
+                } => (button, input, click_count, holds),
+            };
+            let pan_held = holds.pan;
+            let scrub_held = holds.scrub;
+            if (input.pressed() || input.secondary())
+                && input.position().is_some_and(|p| !rect.contains(p))
+            {
+                return Ok(false);
+            }
+            if matches!(input, I::Cancel) {
+                if state.view_drag.is_some_and(|mode| mode.button() == button) {
                     state.view_drag = None;
                 }
+                if button == primary {
+                    edit.sync_stroke(render)?;
+                    edit.apply_mask_cleanup(
+                        &mut state.mask,
+                        crate::mask_edit::mask_interruption_cleanup(false),
+                    );
+                    state.ripple_drag = None;
+                }
+                return Ok(false);
             }
-            continue;
-        }
-        let can_pan = mask_space_pan_allowed(
-            edit.stroke
-                .as_ref()
-                .is_some_and(|s| matches!(s.gesture, mask::Gesture::Brush { .. })),
-            edit.stroke
-                .as_ref()
-                .is_some_and(|s| matches!(s.gesture, mask::Gesture::Vector { .. })),
-            edit.stroke.as_ref().is_some_and(|s| {
+            // A view stream owns its samples through its own terminal. An older
+            // release cannot end the next pan/zoom started later in this same list.
+            if let Some(mode) = state.view_drag {
+                if mode.button() == button {
+                    if input.down()
+                        && let Some(pos) = input.position()
+                    {
+                        match mode {
+                            ViewDrag::Pan { button, start, pan } => {
+                                if button == primary && !pan_held {
+                                    state.view_drag = Some(ViewDrag::AwaitRelease(button));
+                                } else {
+                                    state.pan = pan + (pos - start);
+                                }
+                            }
+                            ViewDrag::Zoom { start, pan, zoom } => {
+                                if !scrub_held {
+                                    state.view_drag = Some(ViewDrag::AwaitRelease(primary));
+                                } else if (pos.x - start.x).abs() >= 4. {
+                                    state.zoom = (zoom * 2.0_f32.powf((pos.x - start.x) / 100.))
+                                        .clamp(0.1, 16.);
+                                    let center = rect.center() + pan;
+                                    let ratio = state.zoom / zoom;
+                                    state.pan = pan + (start - center) * (1. - ratio);
+                                }
+                            }
+                            ViewDrag::AwaitRelease(_) => {}
+                        }
+                    }
+                    if input.released() {
+                        state.view_drag = None;
+                    }
+                }
+                return Ok(false);
+            }
+            let gesture = edit.stroke.as_ref().map(|s| &s.gesture);
+            let can_pan = mask_space_pan_allowed(
+                matches!(gesture, Some(mask::Gesture::Brush { .. })),
+                matches!(gesture, Some(mask::Gesture::Vector { .. })),
                 matches!(
-                    s.gesture,
-                    mask::Gesture::Gradient(_) | mask::Gesture::GradientCreation { .. }
-                )
-            }),
-            edit.stroke
-                .as_ref()
-                .is_some_and(|s| matches!(s.gesture, mask::Gesture::Shape { .. })),
-            !state.mask.polygon.is_empty()
-                || edit.stroke.as_ref().is_some_and(
-                    |s| matches!(&s.gesture, mask::Gesture::Lasso(points) if !points.is_empty()),
+                    gesture,
+                    Some(mask::Gesture::Gradient(_) | mask::Gesture::GradientCreation { .. })
                 ),
-        );
-        if input.pressed()
-            && (sample.button == middle || (can_pan && (pan_held || scrub_held)))
-            && let Some(start) = input.position()
-        {
-            if edit.stroke.is_some() {
-                edit.sync_stroke(render)?;
-                edit.apply_mask_cleanup(
-                    &mut state.mask,
-                    crate::mask_edit::mask_interruption_cleanup(false),
-                );
-            }
-            edit.finish_parameters();
-            state.ripple_drag = None;
-            state.view_drag = Some(if sample.button == primary && scrub_held {
-                ViewDrag::Zoom {
-                    start,
-                    pan: state.pan,
-                    zoom: state.zoom,
+                matches!(gesture, Some(mask::Gesture::Shape { .. })),
+                !state.mask.polygon.is_empty()
+                    || matches!(gesture, Some(mask::Gesture::Lasso(points)) if !points.is_empty()),
+            );
+            if input.pressed()
+                && (button == middle || (can_pan && (pan_held || scrub_held)))
+                && let Some(start) = input.position()
+            {
+                if edit.stroke.is_some() {
+                    edit.sync_stroke(render)?;
+                    edit.apply_mask_cleanup(
+                        &mut state.mask,
+                        crate::mask_edit::mask_interruption_cleanup(false),
+                    );
                 }
-            } else {
-                ViewDrag::Pan {
-                    button: sample.button,
-                    start,
-                    pan: state.pan,
-                }
-            });
-            state.short_space = None;
-            continue;
-        }
-        if sample.button != primary {
-            continue;
-        }
-        let canvas_from_work =
-            CanvasTransform::fit(rect.shrink(8.), edit.doc.work_size, state.zoom, state.pan);
-        if (input.pressed() || input.secondary())
-            && input
-                .position()
-                .is_some_and(|p| canvas_from_work.inverse(p).is_none())
-        {
-            // Pan may start in the canvas margin. Editing still starts inside
-            // the work image, after the ordered pan decision has declined it.
-            continue;
-        }
-        if !state.mask.active {
-            let mut next = (*edit.doc).clone();
-            let effect_input = CanvasInput {
-                pointer: input.position(),
-                pressed_at: input.pressed().then(|| input.position()).flatten(),
-                held: input.down(),
-                released: input.released(),
-                clicked: sample.click_count.is_some(),
-                double_clicked: sample.click_count == Some(2),
-                focused: true,
-            };
-            if handle_canvas_input(&mut next, state, &canvas_from_work, effect_input) {
-                edit.adopt(next, input.down())?;
-            }
-            if input.released() {
                 edit.finish_parameters();
+                state.ripple_drag = None;
+                state.view_drag = Some(if button == primary && scrub_held {
+                    ViewDrag::Zoom {
+                        start,
+                        pan: state.pan,
+                        zoom: state.zoom,
+                    }
+                } else {
+                    ViewDrag::Pan {
+                        button,
+                        start,
+                        pan: state.pan,
+                    }
+                });
+                state.short_space = None;
+                return Ok(true);
             }
-            continue;
-        }
-        let Some(position) = input.position() else {
-            continue;
-        };
-        let uv = canvas_from_work
-            .work_point(position)
-            .map(|v| v.clamp(0., 1.));
-        let modifiers = input.modifiers();
-        let target = mask::mask_ref(&edit.doc, slot)
-            .and_then(|m| mask::effective_target(m, state.mask.target));
-        if mask_polygon_secondary_press(state.mask.tool, input.secondary()) {
-            if target.is_some() {
-                let points = std::mem::take(&mut state.mask.polygon);
-                if mask_polygon_can_fill(points.len()) {
-                    edit.apply_mask_operation(
+            if button != primary {
+                return Ok(false);
+            }
+            let canvas_from_work =
+                CanvasTransform::fit(rect.shrink(8.), edit.doc.work_size, state.zoom, state.pan);
+            if (input.pressed() || input.secondary())
+                && input
+                    .position()
+                    .is_some_and(|p| canvas_from_work.inverse(p).is_none())
+            {
+                // Pan may start in the canvas margin. Editing still starts inside
+                // the work image, after the ordered pan decision has declined it.
+                return Ok(false);
+            }
+            if !state.mask.active {
+                let mut next = (*edit.doc).clone();
+                let effect_input = CanvasInput {
+                    pointer: input.position(),
+                    pressed_at: input.pressed().then(|| input.position()).flatten(),
+                    held: input.down(),
+                    released: input.released(),
+                    clicked: click_count.is_some(),
+                    double_clicked: click_count == Some(2),
+                    focused: true,
+                };
+                if handle_canvas_input(&mut next, state, &canvas_from_work, effect_input) {
+                    edit.adopt(next, input.down())?;
+                }
+                if input.released() {
+                    edit.finish_parameters();
+                }
+                return Ok(input.pressed());
+            }
+            let Some(position) = input.position() else {
+                return Ok(false);
+            };
+            let uv = canvas_from_work
+                .work_point(position)
+                .map(|v| v.clamp(0., 1.));
+            let modifiers = input.modifiers();
+            let target = mask::mask_ref(&edit.doc, slot)
+                .and_then(|m| mask::effective_target(m, state.mask.target));
+            if mask_polygon_secondary_press(state.mask.tool, input.secondary()) {
+                if target.is_some() {
+                    let points = std::mem::take(&mut state.mask.polygon);
+                    if mask_polygon_can_fill(points.len()) {
+                        edit.apply_mask_operation(
+                            slot,
+                            &mut state.mask,
+                            mask::Operation::Polygon(points),
+                        )?;
+                    }
+                }
+                return Ok(false);
+            }
+            if input.pressed() {
+                let press =
+                    mask::resolve_press(&edit.doc, slot, &state.mask, &canvas_from_work, uv);
+                match press.action {
+                    Press::Bucket => edit.apply_mask_operation(
                         slot,
                         &mut state.mask,
-                        mask::Operation::Polygon(points),
-                    )?;
-                }
-            }
-            continue;
-        }
-        if input.pressed() {
-            let press = mask::resolve_press(&edit.doc, slot, &state.mask, &canvas_from_work, uv);
-            match press.action {
-                Press::Bucket => {
-                    edit.apply_mask_operation(slot, &mut state.mask, mask::Operation::Bucket(uv))?
-                }
-                Press::Tool(MaskToolStart::Polygon) => {
-                    if let Some(operation) = mask::polygon_vertex(
-                        &mut state.mask,
-                        &edit.source,
-                        uv,
-                        canvas_from_work.size.x / edit.doc.work_size[0] as f32,
-                        modifiers.ctrl,
-                    ) {
-                        edit.apply_mask_operation(slot, &mut state.mask, operation)?;
+                        mask::Operation::Bucket(uv),
+                    )?,
+                    Press::Tool(MaskToolStart::Polygon) => {
+                        if let Some(operation) = mask::polygon_vertex(
+                            &mut state.mask,
+                            &edit.source,
+                            uv,
+                            canvas_from_work.size.x / edit.doc.work_size[0] as f32,
+                            modifiers.ctrl,
+                        ) {
+                            edit.apply_mask_operation(slot, &mut state.mask, operation)?;
+                        }
                     }
-                }
-                Press::Source(Source::Region) => {
-                    let mut next = (*edit.doc).clone();
-                    if mask::select_region(&mut next, slot, uv, state.mask.paint) {
-                        edit.adopt(next, false)?;
-                        state.mask.show = true;
-                    }
-                }
-                Press::Source(Source::ColorPick) => {
-                    let mut next = (*edit.doc).clone();
-                    if let Some(AnimMask {
-                        source: local_adjust_core::LocalMask::ColorRange(m),
-                        ..
-                    }) = mask::mask_mut(&mut next, slot)
-                    {
-                        let rgb = mask::sample(&edit.source, uv);
-                        let changed = !m.initialized || m.target_rgb != rgb;
-                        m.initialized = true;
-                        m.target_rgb = rgb;
-                        if changed {
+                    Press::Source(Source::Region) => {
+                        let mut next = (*edit.doc).clone();
+                        if mask::select_region(&mut next, slot, uv, state.mask.paint) {
                             edit.adopt(next, false)?;
                             state.mask.show = true;
                         }
                     }
-                }
-                _ => {
-                    edit.finish_parameters();
-                    edit.stroke = mask::start_resolved(
-                        edit.doc.clone(),
-                        slot,
-                        &mut state.mask,
-                        &edit.source,
-                        &canvas_from_work,
-                        uv,
-                        press,
-                    );
+                    Press::Source(Source::ColorPick) => {
+                        let mut next = (*edit.doc).clone();
+                        if let Some(AnimMask {
+                            source: local_adjust_core::LocalMask::ColorRange(m),
+                            ..
+                        }) = mask::mask_mut(&mut next, slot)
+                        {
+                            let rgb = mask::sample(&edit.source, uv);
+                            let changed = !m.initialized || m.target_rgb != rgb;
+                            m.initialized = true;
+                            m.target_rgb = rgb;
+                            if changed {
+                                edit.adopt(next, false)?;
+                                state.mask.show = true;
+                            }
+                        }
+                    }
+                    _ => {
+                        edit.finish_parameters();
+                        edit.stroke = mask::start_resolved(
+                            edit.doc.clone(),
+                            slot,
+                            &mut state.mask,
+                            &edit.source,
+                            &canvas_from_work,
+                            uv,
+                            press,
+                        );
+                    }
                 }
             }
-        }
-        if let Some(stroke) = &mut edit.stroke {
-            mask::drag_input(
-                stroke,
-                &state.mask,
-                &edit.source,
-                uv,
-                modifiers,
-                input.down(),
-                input.pressed(),
-            );
-        }
-        if input.released() && edit.stroke.is_some() {
-            edit.sync_stroke(render)?;
-            edit.finish_stroke_at(&mut state.mask, crate::mask_edit::MaskGestureEnd::Released);
-        }
-    }
+            if let Some(stroke) = &mut edit.stroke {
+                mask::drag_input(
+                    stroke,
+                    &state.mask,
+                    &edit.source,
+                    uv,
+                    modifiers,
+                    input.down(),
+                    input.pressed(),
+                );
+            }
+            if input.released() && edit.stroke.is_some() {
+                edit.sync_stroke(render)?;
+                edit.finish_stroke_at(&mut state.mask, crate::mask_edit::MaskGestureEnd::Released);
+            }
+            Ok(input.pressed())
+        },
+    );
+    state.mask.pointer = pointer_owner;
+    input_result?;
     if process_input && edit.stroke.is_some() {
         edit.sync_stroke(render)?;
     }
