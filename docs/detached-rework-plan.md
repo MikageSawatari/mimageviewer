@@ -1464,6 +1464,30 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-16: §1.1003 紙めくり中の操作スクリプトの移動を共通 barrier に保持する (実装・R2と関連7件成功・初回replayの修正は後続の件)
+
+- ブランチ `fix/small-bugs-next`。受理済みの移動が入力の fact の欠落で消える境界を直す。
+- 触れた範囲: `src/ui_fullscreen/page_turn/barrier.rs::page_turn_defer_navigation_intent`。
+  ROOT 埋め込み・専用全画面・active detached が共用する presentation の continuation に、従来の明示 operation / 非キー fact の選択でも
+  fact が無い場合だけ `UnattributedNavigation` の fact を作る。生成した fact は command 内だけに持ち、observer・transaction の facts・演出候補には入れない。
+  `ViewerOperationId` のコメントと、採用前の flat / replay / 子と ROOT / sequence・履歴の一回性を測る cfg(test) の補助・回帰も変更する。
+- 触れないもの: `merge_script_action` の `None`、binding の一致条件、detached 専用の述語・viewport の生成・破棄・入力配送・mount・registry・placement。
+  新しい pending / queue / App のフラグ、guard・delay・retry・追加 repaint は足していない。
+- 判断理由: BA-7 の所有境界に対応する構造的修正。物理入力の attribution と受理済みの移動の所有を分け、入力 fact が無くても
+  解決済み target を既存の1枠へ保持し、所有 context の canonical flat 採用後にだけ一度取り出す。不足した入力の代役を作って演出を起こす変更ではない。
+- 設計レビュー (GPT-6.1 Sol / xhigh、会話 `01a27b72-55df-7f11-ade6-5980819d2032`) REVISE、構造的修正への合意あり。実装レビューは未実施。
+- 残件: 読み方向を変えてから移動するスクリプトは旧 incoming の `reading_rtl` の binding 不一致で継続を失い得る。既存問題として対象外とし、
+  binding を緩めず、不動の結果を回帰期待に固定しない。ON→OFF は既存の `cancel_for_settings` が Completing を保持し、enabled は binding に含まれないため、
+  コード上は同型ではない。ON→OFF→移動の正対照を含む7件は設計担当の共有実行で成功した。実機確認は未実施。
+- 段3のテスト整理: R2 の失敗は、commit 後の barrierなし・ROOT入力なしの frame に handled=true 必須の harness を使った前提違反。
+  通常 idle では handled=false / root_turn=None を明示的に要求するテスト用入口へ分け、製品の入力経路は変えていない。
+  修正後の R2 と関連7件は設計担当の共有実行で成功した。
+- 初回の子 pass の replay: **実在を専用テストで確認 (設計担当が実行、失敗)。修正は後続の件で行い、今回のブランチでは入れない。**
+  9件中8件成功で script の初回子 pass の replay だけが continuation 必須の検査に失敗した。
+  専用の再現・対照テストコードは本ブランチの回帰群に含めず、後続の件の調査ノートで扱う。
+  段5で同じ harness の通常 `→` の対照を採取するが、結果は未確認。製品の入力・描画経路は変更しない。
+  識別の契約・テスト名・実行 filter は [§1.897 設計](page-turn-root-keys-897-plan.md) §10.13 を参照。
+
 ### 2026-12-16: §1.1013 回転メニューを開いたままの Esc を、パス開始時の popup の所有に乗せる (実装・関連テスト成功・実機未確認)
 
 - ブランチ `claude/fix-small-bugs-v63-d26062` の 4877e4f3a と、独立レビュー P2 の修正 13ddf76a2。
