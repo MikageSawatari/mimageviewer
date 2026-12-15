@@ -1,6 +1,6 @@
 # キー / マウス操作仕様 (静止画 vs 動画)
 
-## ループアニメーション (§1.1094 段 B2、実装差分・検証待ち)
+## ループアニメーション (§1.1094 段 B2/B3、B3差分は検証待ち)
 
 入口は一覧の右クリックだけ。新しい KeyAction は追加しない。
 LaShowMask・LaPaintAdd/Erase・LaToolBrush〜Ellipse・LaConfirmPolygon・LaDeleteShape・LaSpacePan・
@@ -9,9 +9,9 @@ LaScrubZoomHold は、App の実効 Keymap をそのまま使う。利用者の�
 筆／図形のドラッグ・ビューのドラッグ・ポインター保持中は履歴を操作しない。
 
 固定入力は Space の短い押しと Esc の二つ。アプリ全体のモーダルの中だけの局所操作のため
-KeyAction の対象外とする。popup→文字／数値／IME→子画面 (B3以降)→キャンバスの順に入力を所有する。
+KeyAction の対象外とする。popup→文字／数値／IME→子画面 (MaskJobPending)→キャンバスの順に入力を所有する。
 キャンバスでは La* と重なった固定キーを実行しない。たとえば LaToolBrush=Esc なら筆を選び、
-popup の中の Esc は popup が先に使う。Loading の取消は La* の割当で妨げない。
+popup の中の Esc は popup が先に使う。Loading／MaskJobPending の取消は La* の割当で妨げない。
 Space が LaSpacePan のときだけは、短い押下の再生と保持ドラッグのパンを両立する。
 LaSpacePan を解除した場合、Space によるパンは無い。中ボタンは引き続き使える。
 
@@ -19,6 +19,8 @@ Space は押してから0.5秒以内、ポインターを5pt超動かさずに�
 パンを捕捉した押下は、ポインターが原点へ戻っても再生へ渡さない。
 repeat は消費するだけで切り替えを繰り返さない。固定キーは egui / native の両配送から消費する。
 Esc は筆の途中なら取消→多角形の頂点列の取消→閉じる。面処理の専用待機状態は持たない。
+MaskJobPendingのEscは取消を立て、終端を待ってEditingへ戻る。同時に届いた結果も捨て、repeatで繰り返さない。
+処理中は×を出さず、キャンセルだけを受け付ける。Space・La*・Undoは編集へ渡さない。
 実際の閉じる入口は `close_loop_anim` のままとし、筆はそこで確定する。
 
 ホイールでズーム、中ボタン／LaSpacePan の保持ドラッグでパン、LaScrubZoomHold の保持ドラッグで

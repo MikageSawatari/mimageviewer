@@ -285,6 +285,7 @@ impl App {
             self.saved_group_open_modal_visible(),
             self.rename_migration_recovery_dialog_visible(),
         )
+        .or_else(|| self.loop_anim.as_ref().map(|_| "loop_anim"))
     }
 
     /// ウィンドウを非表示にしてタスクトレイ状態へ遷移する。

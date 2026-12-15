@@ -5741,7 +5741,7 @@ fn fill_local_adjust_unlabeled_region_pixels(
     }
 }
 
-fn build_local_adjust_region_segmentation(
+pub(crate) fn build_local_adjust_region_segmentation(
     source: &egui::ColorImage,
     subject: Option<&local_adjust_core::RasterMask>,
     scope: LocalAdjustRegionSegmentationScope,

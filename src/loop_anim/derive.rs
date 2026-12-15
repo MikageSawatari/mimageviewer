@@ -225,6 +225,8 @@ pub struct DeriveWorker {
     running: Option<mpsc::Receiver<Finished>>,
     queued: Option<Request>,
     cache: Option<DeriveCache>,
+    #[cfg(test)]
+    cancel_observer: Option<mpsc::Sender<Arc<LoopAnimDoc>>>,
 }
 
 impl DeriveWorker {
@@ -239,6 +241,8 @@ impl DeriveWorker {
             running: None,
             queued: None,
             cache: None,
+            #[cfg(test)]
+            cancel_observer: None,
         })
     }
 
@@ -338,7 +342,32 @@ impl DeriveWorker {
     pub fn is_busy(&self) -> bool {
         self.running.is_some() || self.queued.is_some()
     }
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&mut self) -> (impl FnOnce() + use<>, Arc<AtomicBool>) {
+        let (tx, rx) = mpsc::channel();
+        self.running = Some(rx);
+        let finish = move || {
+            let _ = tx.send(Finished {
+                revision: 0,
+                cache: None,
+                result: Err("controlled derivation terminal".into()),
+            });
+        };
+        (finish, self.cancel.clone())
+    }
+    #[cfg(test)]
+    pub(crate) fn observe_cancelled_request_for_test(
+        &mut self,
+    ) -> mpsc::Receiver<Arc<LoopAnimDoc>> {
+        let (tx, rx) = mpsc::channel();
+        self.cancel_observer = Some(tx);
+        rx
+    }
     pub fn cancel(&mut self) {
+        #[cfg(test)]
+        if let (Some(observer), Some(request)) = (&self.cancel_observer, &self.queued) {
+            let _ = observer.send(request.doc.clone());
+        }
         self.cancel.store(true, Ordering::Relaxed);
         self.queued = None;
     }

@@ -24,6 +24,8 @@ pub(super) struct MaskUi {
     pub leak_stop: f32,
     pub outset: f32,
     pub gap_tolerance: f32,
+    pub region_color_tolerance: f32,
+    pub region_min_area: usize,
     pub selected_shape: Option<usize>,
     pub polygon: Vec<[f32; 2]>,
     pub(super) pointer: PointerOwner,
@@ -50,6 +52,8 @@ impl Default for MaskUi {
             leak_stop: 0.,
             outset: 1.,
             gap_tolerance: 10.,
+            region_color_tolerance: 42.,
+            region_min_area: 64,
             selected_shape: None,
             polygon: Vec::new(),
             pointer: Default::default(),
@@ -181,6 +185,37 @@ pub(super) fn mask_mut(doc: &mut LoopAnimDoc, slot: SlotId) -> Option<&mut AnimM
             .map(|l| &mut l.mask),
         SlotId::Freeze => doc.freeze.as_mut(),
     }
+}
+pub(super) fn select_region(
+    doc: &mut LoopAnimDoc,
+    slot: SlotId,
+    uv: [f32; 2],
+    selected: bool,
+) -> bool {
+    let Some(AnimMask {
+        source: LocalMask::Segmentation(mask),
+        ..
+    }) = mask_mut(doc, slot)
+    else {
+        return false;
+    };
+    let p = local_adjust_norm_to_pixel(uv, mask.width, mask.height);
+    let x = p.0.round() as usize;
+    let y = p.1.round() as usize;
+    let Some(&label) = mask.labels.get(y * mask.width + x) else {
+        return false;
+    };
+    if label == 0 {
+        return false;
+    }
+    let Some(value) = mask.selected.get_mut(label as usize) else {
+        return false;
+    };
+    if *value == selected {
+        return false;
+    }
+    *value = selected;
+    true
 }
 fn as_layer(mask: &AnimMask) -> LocalAdjustmentLayer {
     let mut layer = LocalAdjustmentLayer::new(

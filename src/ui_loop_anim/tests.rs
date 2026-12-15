@@ -2,7 +2,7 @@ use super::*;
 use crate::app::{AppTestEnvForTest, setup_app_for_test};
 use std::path::PathBuf;
 
-fn state() -> LoopAnimUiState {
+pub(super) fn state() -> LoopAnimUiState {
     LoopAnimUiState {
         selected: Some(1),
         playback: Playback::Paused(0.0),
@@ -404,7 +404,7 @@ fn camera_frame_edits_and_aspect_changes_bound_roundoff_before_center_clamp() {
     }
 }
 
-fn app() -> AppTestEnvForTest {
+pub(super) fn app() -> AppTestEnvForTest {
     let mut app = setup_app_for_test();
     app.items = vec![
         GridItem::Image(PathBuf::from("C:/test.png")),

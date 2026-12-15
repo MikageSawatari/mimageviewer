@@ -16,6 +16,10 @@ previewは層ごとのmapで保持し、その層の派生データの適用で�
 
 `loop_anim` が検査済みJSONの境界、時間、素材の準備、派生の完全snapshotとGPU描画を持つ。
 `ui_loop_anim` の一つのセッションはROOT上のモーダルで、読み込み・アップロード・編集をphaseで分ける。
+B3では被写体／領域の`MaskJobPending`も同じphaseが所有する。推論のleaseはUI受付時に取り、領域分割はlease無し。
+終了要求は既存root_lifecycleのaccept列とtray modal ownerへ登録する。closeはstroke確定→取消→閉鎖で終了を止めない。
+Remoteで閉じる際の未完了jobはAppの1つの`loop_anim_tail`へ移し、全終端までgpuのArcとLoopAnimationのVRAM会計を保持する。
+後片付けはApp-global logicでRemote barrierの前に回収し、表示や別窓の述語に依存しない。
 補正レイヤーとは `local-adjust-core::MaskSpec` と評価関数だけを共有し、補正文書やDBは変更しない。
 静止画・ZIP内画像はcanonical decoder、PDFは既存の素材デコードで元画像を読む。
 描画用と書き出し用は同じWGSLを使い、GPU資源の会計は `VramSubsystem::LoopAnimation` に置く。

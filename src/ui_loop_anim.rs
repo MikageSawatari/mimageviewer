@@ -8,10 +8,14 @@ use eframe::egui;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
+mod jobs;
 mod mask;
+use jobs::{MaskJob, MaskJobKind, MaskLease};
 use mask::{MaskUi, Stroke};
 
 pub(crate) struct LoopAnimSession(Box<Session>);
+/// One cancelled session owns all resources until every worker terminal arrives.
+pub(crate) struct LoopAnimTail(Box<Session>);
 
 struct Session {
     phase: LoopAnimPhase,
@@ -23,6 +27,13 @@ struct Session {
 enum LoopAnimPhase {
     Loading(Loading),
     Editing(Editing),
+    MaskJobPending {
+        kind: MaskJobKind,
+        job: MaskJob,
+        lease: MaskLease,
+        edit: Editing,
+        slot: SlotId,
+    },
 }
 
 enum Loading {
@@ -146,6 +157,9 @@ impl App {
         if self.remote_session_blocks_local_control() {
             return Err("リモート接続中は使えません");
         }
+        if self.loop_anim_tail.is_some() {
+            return Err("前の処理を終わらせています");
+        }
         if self.fullscreen_idx.is_some() || !self.grid_item_input_allowed() {
             return Err("一覧の準備中です");
         }
@@ -262,9 +276,11 @@ impl App {
             passwords,
             ctx.clone(),
             self.input_seq,
+            Arc::new(self.local_ai_activity_lease()),
         ) {
             Ok(job) => job,
             Err(message) => {
+                crate::logger::log(format!("loop_anim: {message}"));
                 self.show_feedback_error(message);
                 return;
             }
@@ -304,41 +320,63 @@ impl App {
         ctx.request_repaint();
     }
 
+    pub(crate) fn accept_loop_anim_root_close(
+        &mut self,
+        _ctx: &egui::Context,
+        intent: crate::app::root_lifecycle::RootCloseIntent,
+    ) -> bool {
+        use crate::app::root_lifecycle::RootCloseIntent;
+        let tray = intent != RootCloseIntent::ApplicationQuit
+            && (intent == RootCloseIntent::TrayHide
+                || (self.settings.minimize_to_tray_on_close && self.tray_controller.is_some()));
+        if !tray {
+            self.close_loop_anim(LoopAnimCloseReason::AppExit);
+        }
+        false
+    }
+
     pub(crate) fn close_loop_anim(&mut self, reason: LoopAnimCloseReason) {
-        if let Some(session) = &mut self.loop_anim {
-            if let LoopAnimPhase::Editing(edit) = &mut session.0.phase {
+        let Some(mut session) = self.loop_anim.take() else {
+            return;
+        };
+        match &mut session.0.phase {
+            LoopAnimPhase::Editing(edit) | LoopAnimPhase::MaskJobPending { edit, .. } => {
                 edit.finish_stroke(&mut session.0.ui.mask);
                 edit.finish_parameters();
-                // Stage C: enqueue the adopted final doc for autosave here,
-                // after stroke commit and before retiring session resources.
             }
+            _ => {}
         }
-        if self.loop_anim.take().is_some() && matches!(reason, LoopAnimCloseReason::RemoteAcquired)
+        session.0.cancel_jobs();
+        // Stage C: enqueue the adopted final doc for autosave here, after
+        // committing the stroke and cancelling jobs, before closing the owner.
+        // Remote keeps a UI-side completion owner. Other closes discard their
+        // results; workers retain their own lease until the actual end of work.
+        if matches!(reason, LoopAnimCloseReason::RemoteAcquired)
+            && !session.0.drain_cancelled_jobs()
         {
+            debug_assert!(self.loop_anim_tail.is_none());
+            self.loop_anim_tail = Some(LoopAnimTail(session.0));
+        }
+        if matches!(reason, LoopAnimCloseReason::RemoteAcquired) {
             self.show_feedback_warning(
                 "リモート接続が始まったため、ループアニメーションを閉じました".into(),
             );
         }
     }
 
-    pub(crate) fn loop_anim_vram_bytes(&self) -> u64 {
-        match self.loop_anim.as_ref().map(|s| &s.0.phase) {
-            Some(LoopAnimPhase::Editing(edit)) => {
-                edit.gpu.resident_bytes()
-                    + edit.preview.draw_bytes()
-                    + edit
-                        .stroke
-                        .as_ref()
-                        .and_then(|s| s.stroke_preview.as_ref())
-                        .map_or(0, |p| p.bytes())
-                    + edit
-                        .pending_previews
-                        .values()
-                        .map(|(_, p)| p.bytes())
-                        .sum::<u64>()
+    pub(crate) fn poll_loop_anim_tail(&mut self, ctx: &egui::Context) {
+        if let Some(tail) = &mut self.loop_anim_tail {
+            if tail.0.drain_cancelled_jobs() {
+                self.loop_anim_tail = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
-            _ => 0,
         }
+    }
+
+    pub(crate) fn loop_anim_vram_bytes(&self) -> u64 {
+        self.loop_anim.as_ref().map_or(0, |s| s.0.vram_bytes())
+            + self.loop_anim_tail.as_ref().map_or(0, |s| s.0.vram_bytes())
     }
 
     pub(crate) fn draw_loop_anim(&mut self, ctx: &egui::Context) {
@@ -355,13 +393,24 @@ impl App {
             LoopAnimPhase::Loading(Loading::Failed(message)) => Some(message.clone()),
             _ => None,
         };
-        let close = draw_session_with_input(
+        let mask_pending = matches!(session.0.phase, LoopAnimPhase::MaskJobPending { .. });
+        let (close, mask_request) = draw_session_with_input(
             ctx,
             &mut session.0,
             now,
             &self.keymap,
             self.wgpu_render_state.as_ref(),
+            self.subject_matte_path.is_some(),
         );
+        // The child that owned this frame handles Cancel/Esc before its
+        // terminal is harvested, including completion in the same frame.
+        if let Some(message) = session.0.poll_mask_job() {
+            crate::logger::log(format!("loop_anim: {message}"));
+            self.show_feedback_error(message);
+        }
+        if mask_pending && matches!(session.0.phase, LoopAnimPhase::Editing(_)) {
+            ctx.request_repaint();
+        }
         self.loop_anim = Some(session);
         if let Some(message) = failed {
             crate::logger::log(format!("loop_anim: {message}"));
@@ -369,6 +418,8 @@ impl App {
             self.close_loop_anim(LoopAnimCloseReason::LoadFailed);
         } else if close {
             self.close_loop_anim(LoopAnimCloseReason::User);
+        } else if let Some(kind) = mask_request {
+            self.start_loop_anim_mask_job(ctx, kind);
         }
         if crate::perf::is_enabled() {
             crate::perf::event(
@@ -386,7 +437,62 @@ impl App {
 }
 
 impl Session {
+    fn cancel_jobs(&mut self) {
+        match &mut self.phase {
+            LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.cancel(),
+            LoopAnimPhase::Editing(edit) => edit.worker.cancel(),
+            LoopAnimPhase::MaskJobPending { job, edit, .. } => {
+                job.cancel();
+                edit.worker.cancel();
+            }
+            _ => {}
+        }
+    }
+
+    fn drain_cancelled_jobs(&mut self) -> bool {
+        match &mut self.phase {
+            LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.discard_if_finished(),
+            LoopAnimPhase::Editing(edit) => {
+                let _ = edit.worker.poll(edit.revision);
+                !edit.worker.is_busy()
+            }
+            LoopAnimPhase::MaskJobPending {
+                job, lease, edit, ..
+            } => {
+                if job.poll().is_some() {
+                    drop(lease.take());
+                }
+                let _ = edit.worker.poll(edit.revision);
+                !job.pending() && !edit.worker.is_busy()
+            }
+            _ => true,
+        }
+    }
+
+    fn vram_bytes(&self) -> u64 {
+        match &self.phase {
+            LoopAnimPhase::Editing(edit) | LoopAnimPhase::MaskJobPending { edit, .. } => {
+                edit.gpu.resident_bytes()
+                    + edit.preview.draw_bytes()
+                    + edit
+                        .stroke
+                        .as_ref()
+                        .and_then(|s| s.stroke_preview.as_ref())
+                        .map_or(0, |p| p.bytes())
+                    + edit
+                        .pending_previews
+                        .values()
+                        .map(|(_, p)| p.bytes())
+                        .sum::<u64>()
+            }
+            _ => 0,
+        }
+    }
+
     fn poll(&mut self, ctx: &egui::Context, render: Option<&egui_wgpu::RenderState>) {
+        if matches!(self.phase, LoopAnimPhase::MaskJobPending { .. }) {
+            return;
+        }
         if let LoopAnimPhase::Loading(Loading::Source { source, job }) = &self.phase {
             match job.rx.try_recv() {
                 Ok(Ok(prepared)) => {
@@ -969,11 +1075,18 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool
             changed |= knob(ui, "色の範囲", &mut p.tolerance, limits::UNIT);
             changed |= knob(ui, "色の幅のぼかし", &mut p.feather, limits::UNIT);
         }
-        LocalMask::Subject(_) => {
-            ui.weak("被写体が選ばれていません");
+        LocalMask::Subject(mask) => {
+            ui.weak(if mask.source_alpha.is_some() {
+                "被写体マスク"
+            } else {
+                "被写体が選ばれていません"
+            });
         }
-        LocalMask::Segmentation(_) => {
-            ui.weak("領域が選ばれていません");
+        LocalMask::Segmentation(mask) => {
+            ui.weak(format!(
+                "領域数: {}。画像をクリックして選択してください",
+                mask.label_count()
+            ));
         }
         _ => (),
     }
@@ -1538,6 +1651,18 @@ fn canvas(
                     continue;
                 }
                 if input.pressed() {
+                    let region = mask::mask_ref(&edit.doc, slot).is_some_and(|m| {
+                        matches!(m.source, local_adjust_core::LocalMask::Segmentation(_))
+                            && mask::effective_target(m, state.mask.target).is_none()
+                    });
+                    if region {
+                        let mut next = (*edit.doc).clone();
+                        if mask::select_region(&mut next, slot, uv, state.mask.paint) {
+                            edit.adopt(next, false)?;
+                            state.mask.show = true;
+                        }
+                        continue;
+                    }
                     match state.mask.tool {
                         Tool::Polygon => {
                             if let Some(operation) = mask::polygon_vertex(
@@ -1970,7 +2095,8 @@ fn draw_session_with_input(
     now: Instant,
     keymap: &crate::keymap::Keymap,
     render: Option<&egui_wgpu::RenderState>,
-) -> bool {
+    subject_available: bool,
+) -> (bool, Option<MaskJobKind>) {
     if !ctx.input(|input| input.focused) {
         session.ui.short_space = None;
     }
@@ -1994,6 +2120,7 @@ fn draw_session_with_input(
         crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
     }
     let mut close = false;
+    let mut mask_request = None;
     let mut changed = false;
     let mut failure = shortcut_failure;
     egui::Area::new(egui::Id::unique("loop_anim_modal"))
@@ -2015,7 +2142,7 @@ fn draw_session_with_input(
             ui.scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
                 ui.horizontal(|ui| {
                     ui.heading("ループアニメーション");
-                    if ui.button("×").clicked() {
+                    if matches!(session.phase, LoopAnimPhase::Editing(_)) && ui.button("×").clicked() {
                         close = true;
                     }
                 });
@@ -2054,6 +2181,38 @@ fn draw_session_with_input(
                                                 )
                                             })
                                             .inner;
+                                        let slot = session.ui.selected.map_or(SlotId::Freeze, SlotId::Layer);
+                                        if let Some(mask) = mask::mask_ref(&next, slot) {
+                                            let kind = match mask.source {
+                                                local_adjust_core::LocalMask::Subject(_) => Some(MaskJobKind::Subject),
+                                                local_adjust_core::LocalMask::Segmentation(_) => Some(MaskJobKind::Regions),
+                                                _ => None,
+                                            };
+                                            if let Some(kind) = kind {
+                                                if kind == MaskJobKind::Regions {
+                                                    numeric_slider(ui, PanelSlider::new(
+                                                        &mut session.ui.mask.region_color_tolerance,
+                                                        4.0..=120.0,
+                                                    ).text("領域の色差の許容値"));
+                                                    numeric_slider(ui, PanelSlider::new(
+                                                        &mut session.ui.mask.region_min_area,
+                                                        1..=2048,
+                                                    ).text("領域の最小面積"));
+                                                }
+                                                let available = kind != MaskJobKind::Subject || subject_available;
+                                                let enabled = edit.stroke.is_none() && available;
+                                                let label = match kind {
+                                                    MaskJobKind::Subject => "被写体を選ぶ",
+                                                    MaskJobKind::Regions => "領域を分ける",
+                                                };
+                                                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                                    mask_request = Some(kind);
+                                                }
+                                                if !available {
+                                                    ui.weak("被写体の選択には編集用の追加ファイルが必要です");
+                                                }
+                                            }
+                                        }
                                         if !edit.notice.is_empty() {
                                             ui.label(&edit.notice);
                                         }
@@ -2087,9 +2246,23 @@ fn draw_session_with_input(
                 LoopAnimPhase::Loading(Loading::Source { .. })
                 | LoopAnimPhase::Loading(Loading::Upload { .. }) => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
-                        ui.centered_and_justified(|ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(ui.available_height() * 0.25);
                             ui.spinner();
                             ui.label("画像を準備しています...");
+                            if ui.button("キャンセル").clicked() { close = true; }
+                        });
+                    });
+                }
+                LoopAnimPhase::MaskJobPending { kind, job, .. } => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(ui.available_height() * 0.25);
+                            ui.spinner();
+                            ui.label(if job.cancelled() { "処理が終わるのを待っています…" } else { kind.label() });
+                            if ui.add_enabled(!job.cancelled(), egui::Button::new("キャンセル")).clicked() {
+                                job.cancel();
+                            }
                         });
                     });
                 }
@@ -2106,7 +2279,16 @@ fn draw_session_with_input(
         LoopAnimPhase::Editing(edit) => Some(edit.doc.period_s),
         _ => None,
     };
-    close | handle_modal_keys(ctx, &mut session.ui, period, now, keys)
+    let escape_close = handle_modal_keys(ctx, &mut session.ui, period, now, keys);
+    if let LoopAnimPhase::MaskJobPending { job, .. } = &session.phase {
+        session.ui.short_space = None;
+        if escape_close {
+            job.cancel();
+        }
+        (false, None)
+    } else {
+        (close | escape_close, mask_request)
+    }
 }
 
 fn handle_modal_keys(
@@ -2211,6 +2393,8 @@ fn space_edges(ctx: &egui::Context) -> (bool, bool) {
     (pressed, released)
 }
 
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod mask_tests;
 #[cfg(test)]

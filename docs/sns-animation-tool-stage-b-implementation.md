@@ -1,5 +1,10 @@
 # §1.1094 段 B の実装と引継ぎ (2026-12-15)
 
+B2 は統括が HEAD `f09e81d6e` としてコミットし、関連435件成功を報告した。
+以下の既存節はB2当時の記録。今回のB3の範囲・変更・未実行の検証は末尾の「B3の実装」に記す。
+B3の着手時は同HEADで変更なし。実装担当はcargo・アプリ起動・コミット・ブランチ切替を行わない。
+
+
 対象は B2 指示書と [正本の設計](sns-animation-tool-plan.md) §5・§9・§12・§13・§16。
 専用ツリー `G:\home\mimageviewer-loopanim1094`、`feat/loop-anim-1094`、着手時 HEAD `80ce1cd8f`。
 着手時の作業ツリーに変更は無かった。cargo・アプリ起動・コミット・ブランチ切替は実行していない。
@@ -277,4 +282,102 @@ alphaと図形の壁の合成・塗り込みも同じ関数である。BucketFil
 
 ```powershell
 cargo nextest run -p mimageviewer --lib -E 'test(/bitmap_tools_choose_the_same_target_and_result_as_released_canvas_input|override_slot_lifecycle_matches_released_canvas_seams|stroke_work_copies_once_and_preview_rect_matches_adoption|erased_empty_stroke_and_explicit_cancel|lasso_finish_is_synchronous/)'
+```
+
+
+## B3の実装 (2026-12-15、実行検証待ち)
+
+### 状態とマスクの処理
+
+- phaseはLoading／Editing／MaskJobPendingだけ。Pendingはkind・job・leaseと、編集状態と対象slotを所有する。
+  対象と編集状態を子の画面が所有するため、編集・Undo・道具・カメラ・再生の操作は受け付けない。
+- 被写体は`run_local_adjust_subject_segmentation`、領域は`build_local_adjust_region_segmentation`を直接呼ぶ。
+  後者を`pub(crate)`にした1行以外、補正レイヤーの実装を変更していない。
+  領域は画像全体の分割を行い、作成後の画像クリックでラベルを選ぶ／外す。
+  色差・最小面積・境界条件はセッションのMaskUiから要求時にコピーし、補正側の設定を書き換えない。
+- 被写体のleaseはUIの受付関数で`local_ai_activity_lease()`を取り、workerとPendingが同じArcを持つ。
+  workerは処理を終えてleaseを返してから終端を送る。PendingのArcは終端回収まで残る。
+  領域はAIではなくlease=None。素材準備も受付時にleaseを取り、source jobとworkerが終端まで持つ。
+- 読み込み／処理中の複数のwidgetはvertical_centeredで並べる。vendor/eguiの
+  centered_and_justifiedは「内側は1widgetだけ」という契約なので、キャンセルを足す際に同APIを使わない。
+- Pendingでは処理の文言とキャンセルだけを表示。×は出さない。Escとキャンセルは取消を立て、
+  成功した結果でも捨てて終端後にEditingへ戻す。キャンセルと完了が同じフレームに届く場合も、
+  子画面の入力を先に処理してから終端を回収する。repeatでは繰り返さず、La*のEsc割当より子が先。
+- 成功は選択していた効果 (固定する範囲も同じslot経路) のsourceだけを置き換え、Undo1手。
+  反転・拡張・ぼかし・手動overrideは保持。失敗はログ＋理由の通知、Editingへ戻る。
+  編集用追加ファイルが無い場合はボタンを無効にし、理由を表示する。
+
+### 閉じる要求の経路を選んだ理由
+
+既存の`root_lifecycle.rs`の`accept_*_root_close`の並びと、`root_tray_hide_modal_owner`を調べた。
+後者だけの登録ではトレイ格納を拒否できても、通常終了前にstroke確定・取消を呼べない。
+そのため設計どおり`accept_loop_anim_root_close(ctx, intent)`を同じ並びへ登録した。
+専用のroot driver／viewport分岐や、終了を止めて後で再開する契約は追加していない。
+受け口は常にfalse。トレイ格納は既存のmodal owner登録で窓を出したままにする。
+既存の他モーダルのトレイ動作は変えていない。
+
+| B3の段 | 利用者の×／Esc | WindowClose→トレイ格納／TrayHide | 通常のWindowClose／ApplicationQuit | Remote取得 |
+| --- | --- | --- | --- | --- |
+| Loading | ×なし、キャンセル／Escで採用せず閉じる | 状態を変えず窓を保持 | 取消して閉じ、終了を続ける | 取消してtailへ |
+| Editing | stroke確定して閉じる (筆の途中のEscは従来どおり筆の取消) | strokeもそのまま継続 | stroke確定→取消→閉じ、終了を続ける | stroke確定→取消→tailへ |
+| MaskJobPending | ×なし、キャンセル／Escで取消。終端を待ってEditingへ | 取消を立てず、そのまま継続 | 取消して閉じ、終了を続ける | 取消してtailへ |
+
+WindowCloseが格納になるかは既存と同じ`minimize_to_tray_on_close && tray_controller.is_some()`。
+ApplicationQuitはこの設定を無視し、トレイのquit flag／shutdown_requestedを読む既存入口を通る。
+on_exitのclose呼出しは従来の冪等な最後の片付けとして残したが、終了前の処理は上記入口で済む。
+closeの手順はstrokeとパラメータの確定→job取消→[Cで自動保存を足す位置のコメント]→閉じる。
+自動保存・書き出し・DB・段D/Fの型や空関数は追加していない。
+
+### Remoteと後片付け
+
+`remote_ipc/ui.rs`に段Aで登録済みの`close_loop_anim(RemoteAcquired)`をそのまま使う。
+Appの`loop_anim_tail: Option<LoopAnimTail>`へ閉じたSessionのBoxを移し、素材準備・推論・派生の
+受信口、lease、gpuとpreviewのArcを終端まで所有する。jobをばらばらのpending欄へ分散しない。
+素材準備も取消時に必ず終端を送り、派生は取消で最新待ちを落として、走っている終端だけを回収する。
+UIでjoinしない。領域処理は既存関数の中を変更しないので、取消後も完了まで待って結果を捨てる。
+
+`loop_anim_vram_bytes`は表示中とtailの両方を数え、既存の`VramSubsystem::LoopAnimation`の会計を
+保つ。推論の終端が先ならleaseはその時に返し、派生が残る間はgpuのArcと会計を保持する。
+tailはApp-global logic serviceでRemoteのbarrier判定より先に回収する。最小化・Remote制御中など、
+この画面を描かない間も進む。残っている間は入口に「前の処理を終わらせています」を出す。
+Remote制御中の理由は「リモート接続中は使えません」が先。page editの待ちは既存の
+`has_page_edit_producers`を読むだけで、detachedの述語・viewport経路は変更していない。
+通知は「リモート接続が始まったため、ループアニメーションを閉じました」だけ。保存済みとは言わない。
+
+設計との差異は無し。tailはRemote取得時に使う。通常のcloseでは結果の受信口を捨て、
+worker自身が持つleaseのArcを処理終了まで保持する。通常の閉じ直後の開き直しに待機を足さない。
+素材／マスク／派生workerはWGPUの資源をサンプルせず、画像とdocのimmutableな入力を所有する。
+終了を待たせる機構ではなく、取消後の結果を採用する経路もない。
+
+IPCの要求・応答・状態メッセージは変更していない。`docs/web-remote-plan.md`の型と版の規則に従い、
+`PROTOCOL_VERSION`は変更なし。Remote UIのclose呼出し自体も変更なし。
+
+### B3の変更ファイルと検証の引継ぎ
+
+- `src/ui_loop_anim.rs`、`src/ui_loop_anim/jobs.rs` (新規)、`src/ui_loop_anim/mask.rs`
+- `src/app.rs`、`src/app/logic_service.rs`、`src/app/root_lifecycle.rs`、`src/tray_integration.rs`
+- `src/loop_anim/source.rs`、`src/ui_adjustment_panel.rs` (領域関数の可視性だけ)
+- `src/ui_loop_anim/lifecycle_tests.rs` (新規)、`src/ui_loop_anim/tests.rs` (既存fixtureの共有)
+- `src/loop_anim/derive.rs`、`src/tray.rs` (いずれも追加はcfg(test)の制御可能な終端・取消時のdoc観測／quit fixtureだけ)
+- 本記録、設計書§23、architecture-overview、async-architecture、keymap-spec、README
+
+追加回帰 (未実行):
+
+- CPU: Loadingの閉じる表、通常の×とトレイ／installerの終了flag、LoadingのEsc、
+  1093×614／200%相当でキャンセルが画面内に収まり実クリックできること (kittest)、
+  page editの待ちとRemote取得でのsource job移送、受付時lease・取消後も終端まで保持、領域クリック。
+- `gpu_tests`: EditingとPendingの閉じる表、実際のroot Closeでstrokeが続く／確定する、
+  Remoteの既存取得経路でpendingをtailへ移す、worker終端前後のlease・gpuの弱参照・VRAM subsystem会計、
+  通常closeは取消時の派生要求のdocでstrokeの採用を観測 (受信口を捨ててもworkerのleaseは継続)、
+  取消結果の不採用と正常結果のUndo1手、追加ファイル無し、AI初期化失敗からの復帰、
+  領域workerのlease=NoneとUndo、LaToolBrush=Escでも子が先に取消 (完了が同時到着する場合も)。
+- 実推論モデルやOS窓は起動しない。GPU依存のfixtureはすべて`gpu_tests`配下。
+  実モデルの結果と実機のトレイ表示の確認は未実施。
+
+実装担当はcargoを実行せず、直接rustfmt・diff検査・UIグリフ検査のみ行う。
+型検査・追加テスト・既存の回帰の実行は統括へ渡す。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::lifecycle_tests::/)'
+cargo nextest run -p mimageviewer --lib -E '(test(/ui_loop_anim::/) | test(/loop_anim::/) | test(/app::root_lifecycle::/) | test(/tray_integration::/)) & !test(/synchronous_mask_operations_2560x1440_report_comparable_timings/)'
 ```

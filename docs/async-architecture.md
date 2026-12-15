@@ -3463,3 +3463,21 @@ listener は受信時点で Remote 所有と受信順を `ActivationOpenPath::re
 成功応答の範囲は受け渡しまでで、App の採用完了を待つ channel は作らない。
 ブラウザ拡張側の取得・中断状態は拡張の責務であり、本節の worker で代行しない。
 拡張は別ブランチで実装済み・このブランチには未統合で、ストアは未公開。
+
+
+## ループアニメーションのマスクjobとtail (§1.1094 B3、実行検証待ち)
+
+被写体／領域は1つのMaskJobPendingが編集状態・kind・対象slot・job・leaseを持ち、処理中の編集を禁止する。
+被写体はUI受付時のlocal_ai_activity_leaseをworkerとphaseが共有し、終端まで持つ。領域は非AIなのでlease無し。
+素材準備も同じ受付時leaseと必ず届く取消終端を持つ。共通の補正関数の中身は変更しない。
+キャンセルは取消flagだけを立てて終端を待つ。UI側では子のCancel／Escを処理してから終端を回収し、
+同時到着した成功結果も採用しない。正常結果の採用は1回だけUndoに積む。
+
+Remote取得時のcloseは終了を待たず、未完了の受信口とgpuをSessionのBoxごとAppのloop_anim_tailへ移す。
+1つだけで、後片付け中は新規セッションを開かない。派生の待ちは取消時に落とし、実行中の終端だけを受ける。
+jobのleaseはその終端で返し、他のjobが残る間はgpuのArcとVRAM会計を残す。
+App-global logicがRemoteのbarrier判定の前にpollし、画像・AI・GPUの結果を採用せず資源だけを片付ける。
+UIでのjoin・sleep・再試行・復帰状態は追加しない。IPCメッセージ形式・版は変更しない。
+
+通常のcloseでは受信口を捨て、workerが独立に保持しているleaseを処理終了で返す。
+通常の開き直しにはtailの待機制限を足さない。strokeの確定と取消の順はどのcloseでも同じ。

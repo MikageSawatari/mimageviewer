@@ -21,6 +21,30 @@ pub(crate) struct PreparedSource {
 pub(crate) struct SourceJob {
     pub rx: mpsc::Receiver<Result<PreparedSource, String>>,
     cancel: Arc<AtomicBool>,
+    _lease: Arc<crate::app::LocalAiActivityLease>,
+}
+
+impl SourceJob {
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn discard_if_finished(&self) -> bool {
+        !matches!(self.rx.try_recv(), Err(mpsc::TryRecvError::Empty))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn controlled(
+        rx: mpsc::Receiver<Result<PreparedSource, String>>,
+        cancel: Arc<AtomicBool>,
+        lease: Arc<crate::app::LocalAiActivityLease>,
+    ) -> Self {
+        Self {
+            rx,
+            cancel,
+            _lease: lease,
+        }
+    }
 }
 
 impl Drop for SourceJob {
@@ -36,10 +60,12 @@ pub(crate) fn spawn(
     passwords: crate::pdf_passwords::PdfPasswordSnapshot,
     ctx: egui::Context,
     input_seq: u64,
+    lease: Arc<crate::app::LocalAiActivityLease>,
 ) -> Result<SourceJob, String> {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancel.clone();
+    let worker_lease = lease.clone();
     std::thread::Builder::new()
         .name("loop-anim-source".into())
         .spawn(move || {
@@ -64,13 +90,18 @@ pub(crate) fn spawn(
                     ],
                 );
             }
-            if !worker_cancel.load(Ordering::Relaxed) {
-                let _ = tx.send(result);
-                ctx.request_repaint_of(egui::ViewportId::ROOT);
-            }
+            // Always publish a terminal, including cancellation. The tail must
+            // retain its receiver/lease until preparation has actually stopped.
+            drop(worker_lease);
+            let _ = tx.send(result);
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         })
         .map_err(|e| format!("画像の準備を開始できません: {e}"))?;
-    Ok(SourceJob { rx, cancel })
+    Ok(SourceJob {
+        rx,
+        cancel,
+        _lease: lease,
+    })
 }
 
 fn prepare(
@@ -289,6 +320,9 @@ mod tests {
         drop(SourceJob {
             rx,
             cancel: cancel.clone(),
+            _lease: Arc::new(crate::app::LocalAiActivityLease::new(Arc::new(
+                std::sync::atomic::AtomicUsize::new(0),
+            ))),
         });
         assert!(cancel.load(Ordering::Relaxed));
     }

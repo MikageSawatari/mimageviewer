@@ -1005,3 +1005,22 @@ adapterが捨てていたpreparationを扱い、新設しても編集が効か�
 既存の正規化は保持し、編集済みの筆と図形ドラッグの終端だけ既存の空スロット整理を行う。
 全ツールの作成／保持／整理の条件は段B記録の表へ記録した。比較テストは完全一致の条件を保ち、
 全組合せの不一致を要約して最後にassertする。追加のライフサイクル回帰を含め、再実行は統括待ち。
+
+
+### B3の差分 (2026-12-15、B2 HEAD f09e81d6eの関連435件成功の後)
+
+MaskJobPendingに被写体／領域のworkerとUI受付時のleaseを接続した。領域にはleaseを取らない。
+補正レイヤーの同じ関数を呼び、同ファイルは領域関数の可視性だけを変更。キャンセルと同フレームの
+終端も子の入力後に回収し、取消した結果は捨てる。結果採用はUndo1手、失敗はログ＋通知でEditingへ。
+
+root closeは既存accept_*の並びへの登録を選んだ。modal owner登録だけでは通常終了前のstroke確定と
+job取消が呼ばれないため、accept_loop_anim_root_closeを登録し、常にfalseを返す。
+root_tray_hide_modal_ownerにも登録し、格納要求ではstrokeを含め状態を変えない。
+
+Remoteの段Aのclose入口はそのまま使用。閉じたSessionを1つのloop_anim_tailへ移し、取消後の
+素材準備・推論・派生の終端まで受信口・lease・gpuのArcとVRAM会計を保持する。
+tailを持つのはRemote取得時だけ。通常closeでは受信口を捨て、worker側のleaseが処理終了まで残る。
+Remoteの終端の回収はbarrierより前のApp-global logicで行い、描画の有無に依存させない。
+入口のpage edit待ちは既存Appの述語を読むだけ。detached述語・viewport経路・IPCの型と版は変更なし。
+自動保存はcloseの取消後に足す位置のコメントだけ。書き出しや段C以降のダミーはない。
+変更ファイル・閉じる表・追加回帰・未実行の検証は[段B記録のB3節](sns-animation-tool-stage-b-implementation.md#b3の実装-2026-12-15実行検証待ち)を参照。

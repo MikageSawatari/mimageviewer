@@ -18446,6 +18446,7 @@ pub struct App {
     pub(crate) image_combine: Box<crate::ui_dialogs::image_combine::ImageCombineState>,
     pub(crate) flipbook: Option<crate::ui_flipbook::FlipbookSession>,
     pub(crate) loop_anim: Option<crate::ui_loop_anim::LoopAnimSession>,
+    pub(crate) loop_anim_tail: Option<crate::ui_loop_anim::LoopAnimTail>,
     /// Ctrl+E / 編集済み画像エクスポートの worker 完了待ち。単ページと一括の両方が使う。
     pub(crate) export_pending: Option<crate::export_dialog::ExportPending>,
     /// OS-global clipboard output; intentionally stays outside viewer context bundles.
@@ -22588,6 +22589,7 @@ impl App {
             image_combine: Default::default(),
             flipbook: None,
             loop_anim: None,
+            loop_anim_tail: None,
             export_pending: None,
             edited_clipboard_copy: None,
             folder_refresh_pending: None,
