@@ -1571,6 +1571,87 @@ mod tests {
     }
 
     #[test]
+    fn anim_stream_1082_canonical_metadata_matches_all_six_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("book.zip");
+        let fixtures = [
+            (
+                "animated.gif",
+                animated_gif_bytes(),
+                CanonicalAnimatedFormat::Gif,
+                None,
+            ),
+            (
+                "animated.png",
+                animated_apng_bytes(),
+                CanonicalAnimatedFormat::Apng,
+                Some(2),
+            ),
+            (
+                "animated.webp",
+                animated_webp_bytes(),
+                CanonicalAnimatedFormat::WebP,
+                Some(2),
+            ),
+        ];
+        let entries: Vec<_> = fixtures
+            .iter()
+            .map(|(name, bytes, _, _)| (*name, bytes.as_slice()))
+            .collect();
+        write_zip(&zip_path, &entries);
+        for (name, bytes, expected_format, expected_total) in fixtures {
+            let path = temp.path().join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let sources = [
+                CanonicalImageSource::File {
+                    path: &path,
+                    verified_bytes: None,
+                },
+                CanonicalImageSource::ArchiveEntry {
+                    archive_path: &zip_path,
+                    entry_name: name,
+                },
+                // Verified inputs use the same metadata reader without reopening the file.
+                CanonicalImageSource::File {
+                    path: Path::new(name),
+                    verified_bytes: Some(&bytes),
+                },
+            ];
+            for source in sources {
+                let decoded = decode_canonical_image(
+                    source,
+                    CanonicalDecodeOptions::fullscreen(AnimationPolicy::FullFrames, RawStage::Full),
+                )
+                .unwrap();
+                let CanonicalImageDecode::Animated {
+                    format,
+                    frames,
+                    stats,
+                } = decoded
+                else {
+                    panic!("{name} must keep all animated frames");
+                };
+                assert_eq!(format, expected_format);
+                assert_eq!(frames.len(), 2);
+                assert_eq!(stats.total_frames, expected_total, "{name}");
+                assert_eq!(stats.source_dims, Some([1, 1]));
+                assert_eq!(stats.frame_dims, Some([1, 1]));
+                let result = crate::fs_animation::FsLoadResult::from_animation_frames(
+                    frames,
+                    format,
+                    stats.source_dims.unwrap().map(|value| value as usize),
+                    stats.total_frames,
+                );
+                assert!(
+                    matches!(result, crate::fs_animation::FsLoadResult::AnimatedStream {
+                    format, source_dims: [1, 1], total_frames, ..
+                } if format == expected_format && total_frames == expected_total)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn archive_reader_interrupt_is_a_canonical_cancel() {
         let temp = tempfile::tempdir().unwrap();
         let zip_path = temp.path().join("book.zip");

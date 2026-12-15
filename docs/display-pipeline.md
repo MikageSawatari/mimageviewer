@@ -1644,10 +1644,10 @@ App-global な `FsPageLoadScheduler` の permit を取得してから以下へ�
                                      ※zoom 時は倍率に応じて再レンダリング
 
 アニメーション:
-  ├─ .gif      → fs_animation::decode_gif_frames (通常画像のみ)
-  ├─ .png/APNG → fs_animation::decode_apng_frames (通常画像のみ)
-  └─ .webp    → fs_animation::decode_webp_frames / decode_webp_frames_from_bytes
-                (通常画像 / ZIP 内画像)
+  ├─ .gif      → fs_animation::decode_gif_frames / decode_gif_frames_from_bytes
+  ├─ .png/APNG → fs_animation::decode_apng_frames / decode_apng_frames_from_bytes
+  └─ .webp     → fs_animation::decode_webp_frames / decode_webp_frames_from_bytes
+                 (いずれも通常画像 / ZIP 内画像)
 ```
 
 待機中の要求は cancel されると source を読まずに終了する。実行中の cancel は permit を
@@ -1664,9 +1664,11 @@ Animated (`FsCacheEntry::Animated`) は playback-only として扱う。表示�
 1 フレームを派生キャッシュに入れると以後の `current_frame` 更新が画面へ出ず
 アニメーションが停止して見えるため。
 
-`decode_canonical_image` は fullscreen の現行分類も共有する。通常ファイルの GIF/APNG と、
-通常ファイル・ZIP 内の WebP は Animated を返す。ZIP 内 GIF/APNG は animated 拒否ではなく、
-従来どおり static fallback で先頭フレームを読む。Static は EXIF 適用後・8192 clamp 前の
+`decode_canonical_image` は fullscreen の現行分類も共有する。通常ファイルと ZIP 内の
+GIF / APNG / WebP は、いずれも全フレームの Animated を返す (§1.90 からの挙動)。
+fullscreen worker はこれを `FsLoadResult::AnimatedStream` の頭 (第1フレーム・受信口・形式・原寸・総コマ数)
+と後続の `Start` / `Frame` / `End` に分けて渡す (§1.1082 段1)。
+Static は EXIF 適用後・8192 clamp 前の
 native `DynamicImage` と `source_dims` を返す。panorama tee はこの native image を受け取り、
 非 panorama の GPU raster 化だけが `CanonicalStaticImage::into_gpu_raster` で従来と同じ
 Bilinear 8192 clamp を行う。
@@ -4724,7 +4726,7 @@ fullscreen の canonical decode は `AnimationPolicy` を正本にする。現�
 `FirstFrameOnly` で複数フレーム形式と確認した static entry は、その事実を
 `StaticAnimationState::FirstFrameOnly(format)` として `fs_cache` に保持する。ページが現表示の
 `fullscreen_idx` になったら、第1フレームを描いたまま `AnimationPromotion` として全フレームを
-非同期 decode し、完了時に同じ idx / items generation の `Animated` entry へ原子的に差し替える。
+非同期 decode し、頭の採用時に同じ idx / items generation の `Animated` entry へ原子的に差し替える。
 第1フレームは FullFrames decoder の先頭フレームと同じ向き・画素を保ち、差し替えで描画元を
 サムネイル等へ切り替えない。
 
@@ -4737,6 +4739,27 @@ fullscreen の canonical decode は `AnimationPolicy` を正本にする。現�
 `AnimationPromotion` は既に形式確認済みなので、従来どおり typed purpose の開始時刻を使う。
 どちらも確認 / 開始から150ms以上続いたときだけ右上3段目へ表示する。この150msは競合を吸収する
 時間窓ではなく、短時間処理を提示するかどうかだけの UI ゲートである。
+
+§1.1082 段1では、全コマのデコードが終わってから頭を送り、UI の取り込みを分割する。
+ticket は fs_pending → upload backlog の頭 → エントリの `AnimationStream` へ移し、
+`End` で disarm する。置換・破棄・取消では Drop がそのストリームだけを止める。
+背景の `FullscreenDecode.service(Background)` の `TopLevel` poll は、通常 upload → 寿命判定 →
+ストリームごとに1通の `try_recv` の順。`Frame` のときだけ1枚を `fs_{idx}_f{fi}` として末尾へ足す。
+CPU画素の Arc をテクスチャ登録にも共有し、全画素の複製をしない。viewport の poll は
+頭の採用と寿命判定だけを行い、追記しない。分割表示で同じ元画像を2度描いても予算は増えない。
+
+`Start` までは第1フレームを保ち、Playing の開始期限だけを「今 + 第1フレームの delay」へ置き直す。
+未完の末尾では期限を据え置いて次のコマを待ち、`End` 後は従来どおりループする。一時停止中も取り込みは続ける。
+共有の `animation_display_set` は単ページ・見開きと連結読みの現在unitを解決する。
+一覧中・fullscreen終了時は空集合とし、集合外の未完は既存の第1フレームを使う `FirstFrameOnly` に戻す。
+ページめくり開始時は移動先unitにある頭・ストリームを残し、それ以外を止める。確定前の追記は backlog と同じ admission に従う。
+退避は所有contextの頭を捨て、未完エントリを第1フレームへ戻す。既存snapshotと兄弟contextは変えない。
+
+待つ表示は pending → backlog → 表示中stream の順に1つの helper で求める。
+開始待ちは同じ150msの起点を引き継ぎ、総コマ数があれば「n / N」と割合、GIFは流れる帯とコマ数を示す。
+開始後は Playing で末尾の期限を150ms過ぎた場合だけ表示する。未完の表示ページがある間は既存と同じ毎passのpoll/repaintを続ける。
+`fs.ready` は頭の1枚、`fs.anim_complete` は End 受信時のコマ数と頭からの時間を記録する。
+worker が2コマ目で頭を送る段2と開始条件の推定は、段1には含めない。
 
 ### 4.2 サムネイル / フルスクリーンの整合性
 

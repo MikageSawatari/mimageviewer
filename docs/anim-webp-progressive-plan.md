@@ -1,6 +1,6 @@
 # アニメーション画像を全コマを読み終える前から再生する (§1.1082) — 計測と設計
 
-- 状態: **設計 (第 4 版、2026-12-14。独立レビュー 1 回目 REVISE [P1 なし・P2 4 件・P3 1 件]、2 回目 REVISE [P1 なし・P2 3 件・P3 1 件]、3 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映し、4 回目 ACCEPT。2026-12-14 朝の利用者の判断 [§8] で B が変わったので、段 2 の開始の時点と待つ間の表示を直した第 5 版、その独立レビュー 5 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映した第 6 版。6 回目 ACCEPT_WITH_CHANGES [P3 1 件: B′ の書き方] を反映。§8 の B′ は 2026-12-14 に利用者が (b) を選んだ)。実装は未着手 (v6.2 の公開の後)、収録版は v6.3 予定**。agy への第 3 の意見は統括の判断で頼まない (2026-12-14)。§4.7 の detached の境界の統括側の合意と [detached-rework-plan.md](detached-rework-plan.md) §11 への記録は、段 1 の実装に入る前に統括が行う。
+- 状態: **設計 (第 4 版、2026-12-14。独立レビュー 1 回目 REVISE [P1 なし・P2 4 件・P3 1 件]、2 回目 REVISE [P1 なし・P2 3 件・P3 1 件]、3 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映し、4 回目 ACCEPT。2026-12-14 朝の利用者の判断 [§8] で B が変わったので、段 2 の開始の時点と待つ間の表示を直した第 5 版、その独立レビュー 5 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映した第 6 版。6 回目 ACCEPT_WITH_CHANGES [P3 1 件: B′ の書き方] を反映。§8 の B′ は 2026-12-14 に利用者が (b) を選んだ)。段1は実装済み・共有runnerでの検証待ち (末尾の実装記録)、段2は未着手、収録版は v6.3 予定**。設計時のagyへの第3の意見は統括の判断で頼まなかった (2026-12-14)。§4.7 の detached の境界は、統括と独立レビュー (Sol xhigh) の双方が 2026-12-15 に合意し、設計担当が [detached-rework-plan.md](detached-rework-plan.md) §11 へ記録した (`965372a7e`)。
 - 担当: 計測・設計 = ClaudeCode Opus 5.5。計測の区間と計測テストの実装 = Codex GPT-6.1 Sol / high。
 - 出どころ: 5ch 新スレ >>150 (>>151 も追認)。バックログ [§1.1082](next-release-backlog.md)。
 - 対象: アニメーション WebP。GIF・APNG も同じ経路を通るので同じ形で扱う (§6)。
@@ -432,3 +432,55 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
 - perf: 頭を作った時点の `fs.ready` (今回足した項目、`frames` は 1)、全コマがそろった時点の `fs.anim_complete` (コマ数・頭からの時間)。
   段ごとに、この計測テストと perf ログで開始までの時間と UI の止まり (`analyze_perf.py hitches`) を比べる。
 - 公開文書: 挙動が変わる段で、マニュアルのアニメの説明 (読み込み中の表示) と表示の設計の文書を更新する。
+
+## 実装の記録 (段 1)
+
+2026-12-15。段1のコードと回帰テストを追加。ビルド・check・test・clippy・実機・性能測定は、
+利用者の指示により実装担当では実行せず、設計担当の共有runnerへ引き継ぐ。段2は未実装。
+
+- `src/fs_animation.rs` の `FsLoadResult::from_animation_frames` は、従来どおり全コマを読んだ後で
+  頭と `Start` / 残りの `Frame` / `End` を作る。`AnimationDecodeStats::total_frames` は、同じreaderを
+  一時的に借用し、WebPは `image-webp 0.2.5` の `WebPDecoder::num_frames`、APNGは既存 `png` の
+  `Reader::info().animation_control().num_frames` から得てreaderを元位置へ戻す。GIFはNone。
+  `image` wrapperが内部decoderを公開しないため、利用者が許可した同版の直接依存を1件追加した。
+- ZIP内GIF/APNGを静止画扱いにする前提は、既存コードと
+  `full_frames_returns_animated_for_all_archive_entry_formats` に反していた。設計担当の078dae268と
+  利用者の訂正に従い、通常ファイル・ZIP内の3形式、合計6経路の再生を保持する。
+- `src/app.rs::poll_prefetch` はticketをpendingからbacklog、採用後はstreamへ移し、
+  upload→寿命判定→背景pollだけの1通追記の順にする。`End`でdisarmし、失敗・切断は既存のPromotionFailedへ戻す。
+  `FsCacheEntry::Animated` は、静止画へ戻す際に原寸を保つため `source_dims` も保持する。
+  `load_animation_textures`と追記は画素のArcを共有し、テクスチャの名前・順序・delayを保持する。
+- `src/ui_fullscreen.rs::animation_display_set_at` と `src/app.rs::animation_display_set` は、昇格の
+  受付・取消・採用・stream寿命で共有する。連結読みは従来どおり現在unitの元画像集合であり、
+  viewportの全可視ページへ広げない。分割中は元画像1件、見開きは同じcompositionの両側を使う。
+  全unitを毎poll組み直さず、既存の現在compositionを解決する。新しいファイル・DB読取は追加しない。
+  ページ一覧中の集合は空で、従来の `page_is_displayed_now` に無かった一覧中の昇格抑止が加わる。
+- §4.7の「全部戻す」は、利用者と統括の2026-12-15の合意を優先し、ページめくり開始時に限り
+  **移動先unitに属さない**頭・streamを停止する。`defer_page_turn_full_resolution_work(target_idx)` の
+  呼出元はland-openの既存idxを渡す。保持したstreamの追記も、確定前は通常backlogと同じadmissionで止める。
+  退避では既存 `FullscreenDecode::terminate_on_park` が所有contextの全streamを止める。
+  `is_pending`はMounted/AtRestともstreamとbacklog頭を含む。snapshot・snapshot専用park・viewport lifecycleは変更しない。
+- 進行表示は `current_animation_expansion_progress` に集約し、pending→backlog→表示entryを調べる。
+  既存テスト用の `current_animation_expansion_started_at` は、このhelperへ委譲するcfg(test)の互換入口にした。
+  再生前は実効の起点を保ち、総数があれば「n / N」と割合、GIFはコマ数と流れる帯を使う。
+  再生後の末尾待ちはPlayingかつ期限150ms経過だけ。UI文字列の変更は `scripts/check_ui_glyphs.py` の確認対象。
+- perfは頭の `fs.ready` のframesを1とし、Endで `fs.anim_complete` にframes / since_head_msを記録する。
+- test-scriptの安定判定をソースで確認した。`src/app/test_script_support/stability.rs::test_script_surface_observation`
+  はFullscreenDecodeを除外し、`ContextRef::test_script_stability` 自身はfs_pending/streamを読まない。
+  画面のpage_load判定は既存の `fs_page_load_state` を使い、頭の採用後はDisplayReadyである。
+  is_pending拡張によって新たにblockerとなる既存シナリオは見つからなかった。回帰対象は既存
+  `test_script_stability_reads_root_and_at_rest_pending_without_mount_or_drain` と、新規のstream所有境界テスト。
+- 既存テストは削除しない。完成済みAnimated fixtureへstream=None/source_dims=Noneを補い、
+  旧Animated結果fixtureをticket付き頭へ移す。ページめくりの既存呼出テストにはtarget idxを渡す。
+  `promotion_only_asks_one_predicate_whether_a_page_is_displayed` は、共有helperの結果である
+  `animation_displayed.contains` も認識するよう更新する (単一の表示述語を使う検査の目的は維持)。
+- 新規テストはすべて `anim_stream_1082_` で始まる。fs_animationの7本とcanonicalの1本は
+  メッセージ順序、Arc共有、開始/完了/一時停止、失敗/切断、取消所有、ヘッダreader復元と6経路の総数を検証する。
+  appの24本は頭の移譲、両pollの予算・寿命冪等性、各表示入口、ページめくりadmission、退避・兄弟不変、
+  進行表示とtest-script安定判定を検証する。ui_fullscreenの5本は実advance handlerと、縦/横・見開き・分割・
+  動画混在・末尾表紙での表示集合と実continuous unitとの一致を検証する。未実行のため成功証拠には含めない。
+- 一覧を閉じた後の昇格テストは、元ページへのCancelと別アニメページへのSelectの2ケースを
+  本番の `handle_page_overview_command` で確定し、次の表示フレームが使う
+  `ensure_fs_display_page_load` → `ensure_fs_page_load_with_priority` を通して昇格pendingを確認する。
+  昇格helperの直接呼出による再開確認は使わない。共有runnerで報告されたテストの借用エラー3件は、
+  ページめくり先idxを呼出前のローカル変数に取り出す形で修正した。今回のcargo検証はfmtのみ。

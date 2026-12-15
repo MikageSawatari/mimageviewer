@@ -8,7 +8,10 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
+
+use crate::canonical_image_loader::CanonicalAnimatedFormat;
 
 /// フルスクリーン読み込みスレッドからUIスレッドへ送るメッセージ。
 ///
@@ -18,7 +21,7 @@ use std::time::{Duration, Instant};
 ///    受信しても fs_pending からは抜かない (本デコードが続く)。
 /// 2. `AnimationExpansionStarted` (任意) — worker が複数フレーム形式だと確認した時刻。
 ///    受信しても fs_pending からは抜かない (全フレーム展開が続く)。
-/// 3. 本体 (`Static` / `Animated` / `Failed`) — 終端メッセージ。受信したら
+/// 3. 本体 (`Static` / `AnimatedStream` / `Failed`) — 終端メッセージ。受信したら
 ///    fs_pending から該当エントリを削除する。
 ///
 /// `DimsOnly` が送られずに `Static` がいきなり来るケースもある (PDF や
@@ -76,10 +79,70 @@ pub enum FsLoadResult {
         source_dims: [usize; 2],
         high_res: crate::panorama::HighResSource,
     },
-    /// アニメーション: (フレーム画像, 表示時間[秒]) のベクタ
-    Animated(Vec<(egui::ColorImage, f64)>),
+    /// 第1フレームと、残りのフレームを順に受け取るストリームの頭。
+    AnimatedStream {
+        first_frame: (egui::ColorImage, f64),
+        rx: Receiver<AnimationStreamMessage>,
+        format: CanonicalAnimatedFormat,
+        source_dims: [usize; 2],
+        total_frames: Option<u32>,
+    },
     /// デコードに失敗した (fs_cache に Failed エントリを記録して
     /// 「読込中...」状態のまま固まらないようにする)
+    Failed,
+}
+
+impl FsLoadResult {
+    /// Stage 1 decodes all frames before handing off, but uploads them incrementally.
+    pub(crate) fn from_animation_frames(
+        frames: Vec<(egui::ColorImage, f64)>,
+        format: CanonicalAnimatedFormat,
+        source_dims: [usize; 2],
+        total_frames: Option<u32>,
+    ) -> Self {
+        let mut frames = frames.into_iter();
+        let first_frame = frames.next().expect("animated decoder supplies frames");
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(AnimationStreamMessage::Start).unwrap();
+        for (ci, delay) in frames {
+            tx.send(AnimationStreamMessage::Frame(ci, delay)).unwrap();
+        }
+        tx.send(AnimationStreamMessage::End).unwrap();
+        Self::AnimatedStream {
+            first_frame,
+            rx,
+            format,
+            source_dims,
+            total_frames,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum AnimationStreamMessage {
+    Frame(egui::ColorImage, f64),
+    Start,
+    End,
+    Failed,
+}
+
+/// The cache entry owns every unfinished resource, including cancellation.
+pub(crate) struct AnimationStream {
+    pub rx: Receiver<AnimationStreamMessage>,
+    pub ticket: crate::fs_page_load_scheduler::FsPageLoadTicket,
+    pub format: CanonicalAnimatedFormat,
+    pub playable: bool,
+    pub total_frames: Option<u32>,
+    pub expansion_started_at: Option<Instant>,
+    pub head_created_at: Instant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AnimationStreamPoll {
+    None,
+    Started,
+    Frame,
+    Completed { frames: usize, elapsed: Duration },
     Failed,
 }
 
@@ -126,6 +189,8 @@ pub(crate) enum FsCacheEntry {
         frame_pixels: Vec<std::sync::Arc<egui::ColorImage>>,
         current_frame: usize,
         playback: AnimationPlayback,
+        stream: Option<AnimationStream>,
+        source_dims: Option<[usize; 2]>,
         /// Static と同じく perf 相関用の load_seq。
         load_seq: u64,
     },
@@ -147,6 +212,105 @@ pub struct RawPreviewTexture {
 }
 
 impl FsCacheEntry {
+    /// Cancel unfinished work while retaining exactly the existing first-frame pixels.
+    pub fn demote_animation_stream(&mut self, failed: bool) -> bool {
+        let Self::Animated {
+            frames,
+            frame_pixels,
+            stream: Some(stream),
+            source_dims,
+            load_seq,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let tex = frames
+            .first()
+            .expect("stream has its first texture")
+            .0
+            .clone();
+        let pixels = Arc::clone(frame_pixels.first().expect("stream has first pixels"));
+        let animation = if failed {
+            StaticAnimationState::PromotionFailed(stream.format)
+        } else {
+            StaticAnimationState::FirstFrameOnly(stream.format)
+        };
+        *self = Self::Static {
+            pdf_metadata: None,
+            pdf_rerender_failures: Vec::new(),
+            tex,
+            pixels,
+            source_dims: *source_dims,
+            load_seq: *load_seq,
+            animation,
+        };
+        true
+    }
+
+    /// Consume one message per background service pass, never one per draw call.
+    pub fn poll_animation_stream(
+        &mut self,
+        ctx: &egui::Context,
+        key: usize,
+        now: f64,
+    ) -> AnimationStreamPoll {
+        let Self::Animated {
+            frames,
+            frame_pixels,
+            playback,
+            stream,
+            ..
+        } = self
+        else {
+            return AnimationStreamPoll::None;
+        };
+        let Some(active) = stream.as_mut() else {
+            return AnimationStreamPoll::None;
+        };
+        match active.rx.try_recv() {
+            Ok(AnimationStreamMessage::Frame(ci, delay)) => {
+                let pixels = Arc::new(ci);
+                let tex = ctx.load_texture(
+                    format!("fs_{key}_f{}", frames.len()),
+                    Arc::clone(&pixels),
+                    egui::TextureOptions::LINEAR,
+                );
+                frames.push((tex, delay));
+                frame_pixels.push(pixels);
+                AnimationStreamPoll::Frame
+            }
+            Ok(AnimationStreamMessage::Start) => {
+                if !active.playable {
+                    active.playable = true;
+                    if let AnimationPlayback::Playing { next_frame_at } = playback {
+                        *next_frame_at = now + frames[0].1.max(0.02);
+                    }
+                }
+                AnimationStreamPoll::Started
+            }
+            Ok(AnimationStreamMessage::End) => {
+                if !active.playable
+                    && let AnimationPlayback::Playing { next_frame_at } = playback
+                {
+                    *next_frame_at = now + frames[0].1.max(0.02);
+                }
+                let elapsed = active.head_created_at.elapsed();
+                active.ticket.disarm();
+                *stream = None;
+                AnimationStreamPoll::Completed {
+                    frames: frames.len(),
+                    elapsed,
+                }
+            }
+            Ok(AnimationStreamMessage::Failed) | Err(TryRecvError::Disconnected) => {
+                self.demote_animation_stream(true);
+                AnimationStreamPoll::Failed
+            }
+            Err(TryRecvError::Empty) => AnimationStreamPoll::None,
+        }
+    }
+
     pub fn is_animation_source(&self) -> bool {
         matches!(self, Self::Animated { .. })
             || matches!(
@@ -291,6 +455,7 @@ pub struct AnimationDecodeStats {
     pub convert: Duration,
     pub source_dims: Option<[u32; 2]>,
     pub frame_dims: Option<[usize; 2]>,
+    pub total_frames: Option<u32>,
 }
 
 pub(crate) struct AnimationUploadStats {
@@ -330,13 +495,10 @@ pub(crate) fn load_animation_textures(
         .map(|(fi, (ci, delay))| {
             stats.bytes += (ci.size[0] as u64) * (ci.size[1] as u64) * 4;
             let pixels = Arc::new(ci);
-            let clone_t0 = Instant::now();
-            let upload = pixels.as_ref().clone();
-            stats.clone += clone_t0.elapsed();
             let load_t0 = Instant::now();
             let handle = ctx.load_texture(
                 format!("fs_{key}_f{fi}"),
-                upload,
+                Arc::clone(&pixels),
                 egui::TextureOptions::LINEAR,
             );
             stats.load_texture += load_t0.elapsed();
@@ -503,7 +665,7 @@ pub(crate) fn decode_apng_frames_from_bytes_cancellable(
 }
 
 fn decode_apng_frames_from_reader<R>(
-    reader: R,
+    mut reader: R,
     cancel: Option<&AtomicBool>,
     on_animation_confirmed: Option<&dyn Fn()>,
 ) -> AnimationDecodeResult
@@ -513,6 +675,7 @@ where
     use image::AnimationDecoder;
     use image::codecs::png::PngDecoder;
 
+    let total_frames = apng_total_frames(&mut reader);
     let Ok(decoder) = PngDecoder::new(reader) else {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     };
@@ -524,7 +687,10 @@ where
         return AnimationDecodeResult::NotAnimatedOrFailed;
     };
     let mut frames = Vec::new();
-    let mut stats = AnimationDecodeStats::default();
+    let mut stats = AnimationDecodeStats {
+        total_frames,
+        ..Default::default()
+    };
     let mut it = decoder.into_frames();
     loop {
         let decode_t0 = Instant::now();
@@ -606,6 +772,7 @@ where
     use image::codecs::webp::WebPDecoder;
 
     let background = webp_animation_background_rgba(&mut reader).unwrap_or([0, 0, 0, 0]);
+    let total_frames = webp_total_frames(&mut reader);
     let Ok(mut decoder) = WebPDecoder::new(reader) else {
         return AnimationDecodeResult::NotAnimatedOrFailed;
     };
@@ -620,7 +787,10 @@ where
         return AnimationDecodeResult::NotAnimatedOrFailed;
     }
     let mut frames = Vec::new();
-    let mut stats = AnimationDecodeStats::default();
+    let mut stats = AnimationDecodeStats {
+        total_frames,
+        ..Default::default()
+    };
     let mut it = decoder.into_frames();
     loop {
         let decode_t0 = Instant::now();
@@ -657,6 +827,38 @@ where
         return AnimationDecodeResult::NotAnimatedOrFailed;
     }
     AnimationDecodeResult::Frames { frames, stats }
+}
+
+/// Read metadata from the same input, then return it to the animation decoder.
+fn webp_total_frames<R>(reader: &mut R) -> Option<u32>
+where
+    R: std::io::BufRead + std::io::Seek,
+{
+    let origin = reader.stream_position().ok()?;
+    let count = image_webp::WebPDecoder::new(&mut *reader)
+        .ok()
+        .map(|decoder| decoder.num_frames());
+    reader.seek(std::io::SeekFrom::Start(origin)).ok()?;
+    count.filter(|count| *count > 0)
+}
+
+fn apng_total_frames<R>(reader: &mut R) -> Option<u32>
+where
+    R: std::io::BufRead + std::io::Seek,
+{
+    let origin = reader.stream_position().ok()?;
+    // read_info reads through the first IDAT header, without decoding any pixels.
+    let count = png::Decoder::new(&mut *reader)
+        .read_info()
+        .ok()
+        .and_then(|decoder| {
+            decoder
+                .info()
+                .animation_control()
+                .map(|control| control.num_frames)
+        });
+    reader.seek(std::io::SeekFrom::Start(origin)).ok()?;
+    count.filter(|count| *count > 0)
 }
 
 fn webp_animation_background_rgba<R>(reader: &mut R) -> Option<[u8; 4]>
@@ -704,6 +906,314 @@ where
 mod tests {
     use super::*;
     use std::path::Path;
+
+    fn stream_entry(
+        ctx: &egui::Context,
+        playback: AnimationPlayback,
+    ) -> (
+        FsCacheEntry,
+        std::sync::mpsc::Sender<AnimationStreamMessage>,
+        Arc<AtomicBool>,
+    ) {
+        use crate::fs_page_load_scheduler::{
+            FsPageLoadContract, FsPageLoadPriority, FsPageLoadScheduler,
+        };
+        let ticket = FsPageLoadScheduler::new().request(
+            1,
+            42,
+            FsPageLoadPriority::High,
+            FsPageLoadContract::Sequential,
+            None,
+            0,
+        );
+        let cancel = ticket.cancel_token();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let loaded = load_animation_textures(
+            ctx,
+            42,
+            vec![(egui::ColorImage::filled([1, 1], egui::Color32::RED), 0.04)],
+        );
+        (
+            FsCacheEntry::Animated {
+                frames: loaded.textures,
+                frame_pixels: loaded.frame_pixels,
+                current_frame: 0,
+                playback,
+                stream: Some(AnimationStream {
+                    rx,
+                    ticket,
+                    format: CanonicalAnimatedFormat::WebP,
+                    playable: false,
+                    total_frames: Some(3),
+                    expansion_started_at: Some(Instant::now()),
+                    head_created_at: Instant::now(),
+                }),
+                source_dims: Some([100, 200]),
+                load_seq: 123,
+            },
+            tx,
+            cancel,
+        )
+    }
+
+    #[test]
+    fn anim_stream_1082_stage1_messages_preserve_order_and_metadata() {
+        let frames = vec![
+            (egui::ColorImage::filled([1, 1], egui::Color32::RED), 0.04),
+            (egui::ColorImage::filled([1, 1], egui::Color32::GREEN), 0.08),
+            (egui::ColorImage::filled([1, 1], egui::Color32::BLUE), 0.12),
+        ];
+        let FsLoadResult::AnimatedStream {
+            first_frame,
+            rx,
+            format,
+            source_dims,
+            total_frames,
+        } = FsLoadResult::from_animation_frames(
+            frames.clone(),
+            CanonicalAnimatedFormat::WebP,
+            [10, 20],
+            Some(3),
+        )
+        else {
+            panic!("expected stream head");
+        };
+        assert_eq!(first_frame, frames[0]);
+        assert_eq!(format, CanonicalAnimatedFormat::WebP);
+        assert_eq!(source_dims, [10, 20]);
+        assert_eq!(total_frames, Some(3));
+        assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::Start)));
+        for expected in &frames[1..] {
+            let Ok(AnimationStreamMessage::Frame(ci, delay)) = rx.try_recv() else {
+                panic!("expected ordered frame");
+            };
+            assert_eq!((&ci, delay), (&expected.0, expected.1));
+        }
+        assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::End)));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
+    }
+
+    #[test]
+    fn anim_stream_1082_poll_consumes_one_message_and_shares_texture_pixels() {
+        let ctx = egui::Context::default();
+        let (mut entry, tx, cancel) = stream_entry(
+            &ctx,
+            AnimationPlayback::Playing {
+                next_frame_at: -100.0,
+            },
+        );
+        ctx.tex_manager().write().take_delta().clear();
+        tx.send(AnimationStreamMessage::Start).unwrap();
+        for (color, delay) in [(egui::Color32::GREEN, 0.08), (egui::Color32::BLUE, 0.12)] {
+            tx.send(AnimationStreamMessage::Frame(
+                egui::ColorImage::filled([1, 1], color),
+                delay,
+            ))
+            .unwrap();
+        }
+        tx.send(AnimationStreamMessage::End).unwrap();
+        assert_eq!(
+            entry.poll_animation_stream(&ctx, 42, 10.0),
+            AnimationStreamPoll::Started
+        );
+        let FsCacheEntry::Animated {
+            frames,
+            playback,
+            stream,
+            ..
+        } = &entry
+        else {
+            panic!("expected animation");
+        };
+        assert_eq!(frames.len(), 1);
+        assert!(stream.as_ref().unwrap().playable);
+        assert!(
+            matches!(playback, AnimationPlayback::Playing { next_frame_at } if *next_frame_at == 10.04)
+        );
+
+        for (count, color, delay) in [
+            (2, egui::Color32::GREEN, 0.08),
+            (3, egui::Color32::BLUE, 0.12),
+        ] {
+            assert_eq!(
+                entry.poll_animation_stream(&ctx, 42, 20.0),
+                AnimationStreamPoll::Frame
+            );
+            let FsCacheEntry::Animated {
+                frames,
+                frame_pixels,
+                ..
+            } = &entry
+            else {
+                panic!("expected animation");
+            };
+            assert_eq!(frames.len(), count);
+            assert_eq!(frame_pixels.len(), count);
+            let (texture, actual_delay) = &frames[count - 1];
+            assert_eq!(texture.name(), format!("fs_42_f{}", count - 1));
+            assert_eq!(*actual_delay, delay);
+            assert_eq!(frame_pixels[count - 1].pixels, vec![color]);
+            let mut delta = ctx.tex_manager().write().take_delta();
+            assert_eq!(delta.set.len(), 1);
+            let egui::ImageData::Color(upload) = &delta.set[&texture.id()][0].image;
+            assert!(Arc::ptr_eq(upload, &frame_pixels[count - 1]));
+            delta.clear();
+        }
+        assert!(matches!(
+            entry.poll_animation_stream(&ctx, 42, 30.0),
+            AnimationStreamPoll::Completed { frames: 3, .. }
+        ));
+        assert!(
+            matches!(&entry, FsCacheEntry::Animated { stream: None, playback: AnimationPlayback::Playing {next_frame_at}, .. } if *next_frame_at == 10.04)
+        );
+        drop(entry);
+        assert!(!cancel.load(Ordering::Relaxed), "End disarms cancellation");
+    }
+
+    #[test]
+    fn anim_stream_1082_end_without_start_resets_playing_deadline() {
+        let ctx = egui::Context::default();
+        let (mut entry, tx, cancel) = stream_entry(
+            &ctx,
+            AnimationPlayback::Playing {
+                next_frame_at: -100.0,
+            },
+        );
+        tx.send(AnimationStreamMessage::End).unwrap();
+        assert!(matches!(
+            entry.poll_animation_stream(&ctx, 42, 3.0),
+            AnimationStreamPoll::Completed { frames: 1, .. }
+        ));
+        assert!(
+            matches!(&entry, FsCacheEntry::Animated { stream: None, playback: AnimationPlayback::Playing {next_frame_at}, .. } if *next_frame_at == 3.04)
+        );
+        drop(entry);
+        assert!(!cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn anim_stream_1082_start_and_end_preserve_pause() {
+        let ctx = egui::Context::default();
+        for start in [false, true] {
+            let (mut entry, tx, _) = stream_entry(&ctx, AnimationPlayback::Paused);
+            if start {
+                tx.send(AnimationStreamMessage::Start).unwrap();
+                assert_eq!(
+                    entry.poll_animation_stream(&ctx, 42, 1.0),
+                    AnimationStreamPoll::Started
+                );
+                assert!(matches!(
+                    &entry,
+                    FsCacheEntry::Animated {
+                        playback: AnimationPlayback::Paused,
+                        ..
+                    }
+                ));
+            }
+            tx.send(AnimationStreamMessage::End).unwrap();
+            entry.poll_animation_stream(&ctx, 42, 2.0);
+            assert!(matches!(
+                &entry,
+                FsCacheEntry::Animated {
+                    stream: None,
+                    playback: AnimationPlayback::Paused,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn anim_stream_1082_failed_or_disconnected_retains_first_frame_and_cancels() {
+        let ctx = egui::Context::default();
+        for send_failed in [false, true] {
+            let (mut entry, tx, cancel) = stream_entry(&ctx, AnimationPlayback::Paused);
+            tx.send(AnimationStreamMessage::Frame(
+                egui::ColorImage::filled([1, 1], egui::Color32::GREEN),
+                0.08,
+            ))
+            .unwrap();
+            entry.poll_animation_stream(&ctx, 42, 0.0);
+            let FsCacheEntry::Animated {
+                frames,
+                frame_pixels,
+                ..
+            } = &entry
+            else {
+                panic!("expected animation");
+            };
+            let first_id = frames[0].0.id();
+            let first_pixels = Arc::clone(&frame_pixels[0]);
+            if send_failed {
+                tx.send(AnimationStreamMessage::Failed).unwrap();
+            }
+            drop(tx);
+            assert_eq!(
+                entry.poll_animation_stream(&ctx, 42, 1.0),
+                AnimationStreamPoll::Failed
+            );
+            let FsCacheEntry::Static {
+                tex,
+                pixels,
+                source_dims,
+                load_seq,
+                animation,
+                ..
+            } = &entry
+            else {
+                panic!("failure retains static first frame");
+            };
+            assert_eq!(tex.id(), first_id);
+            assert!(Arc::ptr_eq(pixels, &first_pixels));
+            assert_eq!(*source_dims, Some([100, 200]));
+            assert_eq!(*load_seq, 123);
+            assert_eq!(
+                *animation,
+                StaticAnimationState::PromotionFailed(CanonicalAnimatedFormat::WebP)
+            );
+            assert!(cancel.load(Ordering::Relaxed));
+            assert_eq!(entry.animation_needs_promotion(), None);
+        }
+    }
+
+    #[test]
+    fn anim_stream_1082_demote_or_drop_cancels_only_own_stream() {
+        let ctx = egui::Context::default();
+        let (mut first, _tx, first_cancel) = stream_entry(&ctx, AnimationPlayback::Paused);
+        let (second, _other_tx, second_cancel) = stream_entry(&ctx, AnimationPlayback::Paused);
+        assert!(first.demote_animation_stream(false));
+        assert!(
+            !first.demote_animation_stream(false),
+            "demotion is idempotent"
+        );
+        assert_eq!(
+            first.animation_needs_promotion(),
+            Some(CanonicalAnimatedFormat::WebP)
+        );
+        assert!(first_cancel.load(Ordering::Relaxed));
+        assert!(!second_cancel.load(Ordering::Relaxed));
+        drop(second);
+        assert!(second_cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn anim_stream_1082_header_probe_restores_reader_position() {
+        let bytes = animated_webp_fixture();
+        let mut reader = std::io::Cursor::new(bytes);
+        assert_eq!(webp_total_frames(&mut reader), Some(2));
+        assert_eq!(reader.position(), 0);
+        let AnimationDecodeResult::Frames { stats, .. } =
+            decode_webp_frames_from_reader(reader, None, None)
+        else {
+            panic!("header probe must not consume decode input");
+        };
+        assert_eq!(stats.total_frames, Some(2));
+        let mut invalid = std::io::Cursor::new(b"invalid".as_slice());
+        assert_eq!(webp_total_frames(&mut invalid), None);
+        assert_eq!(invalid.position(), 0);
+        assert_eq!(apng_total_frames(&mut invalid), None);
+        assert_eq!(invalid.position(), 0);
+    }
 
     fn assert_decode_stats(result: AnimationDecodeResult) {
         let AnimationDecodeResult::Frames { frames, stats } = result else {
@@ -760,6 +1270,7 @@ mod tests {
         assert_eq!(loaded.stats.frames, expected.len());
         assert_eq!([loaded.stats.w, loaded.stats.h], expected[0].0.size);
         assert_eq!(loaded.stats.bytes, 16);
+        assert_eq!(loaded.stats.clone, Duration::ZERO);
         let mut delta = ctx.tex_manager().write().take_delta();
         assert_eq!(delta.set.len(), expected.len());
         for (fi, ((texture, delay), (image, expected_delay))) in
@@ -775,6 +1286,7 @@ mod tests {
             assert_eq!(change.options, egui::TextureOptions::LINEAR);
             let egui::ImageData::Color(upload) = &change.image;
             assert_eq!(upload.as_ref(), image);
+            assert!(Arc::ptr_eq(upload, &loaded.frame_pixels[fi]));
         }
         delta.clear();
     }

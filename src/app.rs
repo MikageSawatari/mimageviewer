@@ -10098,6 +10098,13 @@ pub(crate) fn animation_expansion_progress_visible(
     })
 }
 
+/// One projection for the three animation waits (decode, start, next frame).
+pub(crate) struct AnimationExpansionProgress {
+    pub(crate) started_at: std::time::Instant,
+    pub(crate) frames: Option<usize>,
+    pub(crate) total_frames: Option<u32>,
+}
+
 /// Identity belongs to the same owner as cancellation and result reception.
 /// A Critical request covers Normal demand; the reverse requires one replacement.
 #[derive(Debug, PartialEq, Eq)]
@@ -10261,9 +10268,25 @@ pub(crate) struct FsUploadResult {
     pub(crate) load_seq: u64,
     pub(crate) purpose: FsLoadPurpose,
     animation_expansion_started_at: Option<std::time::Instant>,
+    // The stream head owns cancellation while awaiting texture admission.
+    animation_ticket: Option<FsPageLoadTicket>,
 }
 
 impl FsUploadResult {
+    #[cfg(test)]
+    fn with_animation_ticket_for_test(mut self) -> Self {
+        assert!(matches!(self.result, FsLoadResult::AnimatedStream { .. }));
+        self.animation_ticket = Some(FsPageLoadScheduler::new().request(
+            0,
+            self.idx,
+            FsPageLoadPriority::High,
+            FsPageLoadContract::Sequential,
+            None,
+            self.load_seq,
+        ));
+        self
+    }
+
     pub(crate) fn new(
         idx: usize,
         result: FsLoadResult,
@@ -10276,6 +10299,7 @@ impl FsUploadResult {
             load_seq,
             purpose,
             animation_expansion_started_at: None,
+            animation_ticket: None,
         }
     }
 }
@@ -89314,7 +89338,16 @@ impl App {
                             &fields,
                         );
                     }
-                    let _ = tx.send(FsLoadResult::Animated(frames));
+                    let source_dims = stats
+                        .source_dims
+                        .map(|[w, h]| [w as usize, h as usize])
+                        .expect("animated decoder records source dimensions");
+                    let _ = tx.send(FsLoadResult::from_animation_frames(
+                        frames,
+                        format,
+                        source_dims,
+                        stats.total_frames,
+                    ));
                     emit_exit(format.exit_reason());
                     return;
                 }
@@ -90247,11 +90280,12 @@ impl App {
             current_idx,
             displayed_partner,
         );
+        let animation_displayed = self.animation_display_set();
         let stale_promotions: Vec<usize> = self
             .fs_pending
             .iter()
             .filter_map(|(&idx, pending)| {
-                (!Self::page_is_displayed(idx, current_idx, displayed_partner)
+                (!animation_displayed.contains(&idx)
                     && pending.purpose.promotion_started_at_for(idx).is_some())
                 .then_some(idx)
             })
@@ -90262,7 +90296,7 @@ impl App {
         // 昇格の upload も、表示中のページのぶんだけ残す。
         self.fs_upload_backlog.retain(|entry| {
             entry.purpose.promotion_started_at_for(entry.idx).is_none()
-                || Self::page_is_displayed(entry.idx, current_idx, displayed_partner)
+                || animation_displayed.contains(&entry.idx)
         });
 
         self.start_animation_promotion_if_needed(current_idx);
@@ -90295,7 +90329,7 @@ impl App {
                 ((current_loading && !self.raw_pages.demand.contains_key(&k))
                     || !keep_set.contains(&k)
                     || (pending.purpose.promotion_started_at_for(k).is_some()
-                        && !Self::page_is_displayed(k, current_idx, displayed_partner)))
+                        && !animation_displayed.contains(&k)))
                 .then_some(k)
             })
             .collect();
@@ -97710,19 +97744,28 @@ impl App {
         purpose: FsLoadPurpose,
         animation_expansion_started_at: Option<std::time::Instant>,
     ) -> bool {
+        let mut entry = FsUploadResult::new(idx, result, load_seq, purpose);
+        entry.animation_expansion_started_at = animation_expansion_started_at;
+        self.enqueue_fs_upload_for_generation(items_generation, entry)
+    }
+
+    fn enqueue_fs_upload_for_generation(
+        &mut self,
+        items_generation: u64,
+        entry: FsUploadResult,
+    ) -> bool {
+        let idx = entry.idx;
         if !self
             .fs_upload_backlog
             .accepts_generation(idx, items_generation)
         {
             return false;
         }
-        let backlog_pos = self.fs_upload_backlog.iter().position(|entry| {
-            entry.idx == idx
+        let backlog_pos = self.fs_upload_backlog.iter().position(|old| {
+            old.idx == idx
+                && !matches!(old.result, FsLoadResult::Raw { .. })
                 && !matches!(entry.result, FsLoadResult::Raw { .. })
-                && !matches!(result, FsLoadResult::Raw { .. })
         });
-        let mut entry = FsUploadResult::new(idx, result, load_seq, purpose);
-        entry.animation_expansion_started_at = animation_expansion_started_at;
         if let Some(pos) = backlog_pos {
             self.fs_upload_backlog
                 .replace_for_generation(pos, items_generation, entry)
@@ -97826,7 +97869,7 @@ impl App {
     }
 
     fn start_animation_promotion_if_needed(&mut self, idx: usize) -> bool {
-        if !self.page_is_displayed_now(idx)
+        if !self.animation_display_set().contains(&idx)
             || self
                 .fs_cache
                 .get(&idx)
@@ -97869,29 +97912,117 @@ impl App {
         })
     }
 
-    pub(crate) fn current_animation_expansion_started_at(&self) -> Option<std::time::Instant> {
-        let idx = self.fullscreen_idx?;
-        if !self.item_may_expand_animation(idx) {
-            return None;
+    #[cfg(test)]
+    pub(crate) fn current_animation_expansion_started_at(&mut self) -> Option<std::time::Instant> {
+        self.current_animation_expansion_progress(std::time::Instant::now(), f64::NEG_INFINITY)
+            .map(|progress| progress.started_at)
+    }
+
+    pub(crate) fn animation_display_set(&mut self) -> HashSet<usize> {
+        self.fullscreen_idx
+            .map(|idx| self.animation_display_set_at(idx))
+            .unwrap_or_default()
+    }
+
+    /// Idempotent from either poll origin: only the cache's unfinished entries
+    /// participate. A head in the upload backlog is checked after adoption.
+    pub(crate) fn reconcile_animation_stream_lifetimes(&mut self) {
+        let displayed = self.animation_display_set();
+        for (&idx, entry) in self.fs_cache.iter_mut() {
+            if !displayed.contains(&idx) {
+                entry.demote_animation_stream(false);
+            }
         }
-        self.fs_pending
-            .get(&idx)
-            .and_then(|pending| {
+    }
+
+    /// The existing cancellation boundaries must also own already-delivered heads.
+    pub(crate) fn stop_animation_streams_outside(&mut self, retained: &HashSet<usize>) {
+        for (&idx, entry) in self.fs_cache.iter_mut() {
+            if !retained.contains(&idx) {
+                entry.demote_animation_stream(false);
+            }
+        }
+        self.fs_upload_backlog.retain(|head| {
+            !matches!(head.result, FsLoadResult::AnimatedStream { .. })
+                || retained.contains(&head.idx)
+        });
+    }
+
+    pub(crate) fn current_animation_expansion_progress(
+        &mut self,
+        now: std::time::Instant,
+        animation_now: f64,
+    ) -> Option<AnimationExpansionProgress> {
+        let current = self.fullscreen_idx?;
+        let displayed = self.animation_display_set();
+        // Keep the current page first, then its companion, without depending on hash order.
+        let mut pages = displayed.into_iter().collect::<Vec<_>>();
+        pages.retain(|idx| self.item_may_expand_animation(*idx));
+        pages.sort_unstable_by_key(|idx| (*idx != current, *idx));
+        for idx in pages.iter().copied() {
+            if let Some(started_at) = self.fs_pending.get(&idx).and_then(|pending| {
                 pending
                     .purpose
                     .animation_expansion_started_at_for(idx)
                     .or(pending.animation_expansion_started_at)
-            })
-            .or_else(|| {
-                self.fs_upload_backlog.iter().find_map(|entry| {
-                    (entry.idx == idx).then_some(
-                        entry
-                            .purpose
-                            .animation_expansion_started_at_for(idx)
-                            .or(entry.animation_expansion_started_at),
-                    )?
-                })
-            })
+            }) {
+                return Some(AnimationExpansionProgress {
+                    started_at,
+                    frames: None,
+                    total_frames: None,
+                });
+            }
+        }
+        for idx in pages.iter().copied() {
+            if let Some(head) = self.fs_upload_backlog.iter().find(|head| head.idx == idx)
+                && let Some(started_at) = head
+                    .purpose
+                    .animation_expansion_started_at_for(idx)
+                    .or(head.animation_expansion_started_at)
+            {
+                return Some(AnimationExpansionProgress {
+                    started_at,
+                    frames: None,
+                    total_frames: None,
+                });
+            }
+        }
+        for idx in pages {
+            if let Some(FsCacheEntry::Animated {
+                frames,
+                current_frame,
+                playback,
+                stream: Some(stream),
+                ..
+            }) = self.fs_cache.get(&idx)
+            {
+                if !stream.playable {
+                    if let Some(started_at) = stream.expansion_started_at {
+                        return Some(AnimationExpansionProgress {
+                            started_at,
+                            frames: Some(frames.len()),
+                            total_frames: stream.total_frames,
+                        });
+                    }
+                } else if *current_frame + 1 == frames.len()
+                    && let AnimationPlayback::Playing { next_frame_at } = playback
+                    && animation_now - *next_frame_at
+                        >= ANIMATION_EXPANSION_PROGRESS_DELAY.as_secs_f64()
+                {
+                    // Derive the start from the existing deadline; no stall timer is stored.
+                    let elapsed =
+                        std::time::Duration::from_secs_f64(animation_now - *next_frame_at);
+                    if let Some(started_at) = now.checked_sub(elapsed) {
+                        return Some(AnimationExpansionProgress {
+                            started_at,
+                            frames: None,
+                            total_frames: None,
+                        });
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// フルスクリーン表示側が参照するページロード状態の正本。
@@ -98312,7 +98443,9 @@ impl App {
     /// Cancel producers whose outputs cannot be admitted while a physical page-turn
     /// level is held. Resident caches and completed upload backlog entries are kept;
     /// only in-flight full-resolution decode/effect/AI work is stopped.
-    pub(crate) fn defer_page_turn_full_resolution_work(&mut self) {
+    pub(crate) fn defer_page_turn_full_resolution_work(&mut self, target_idx: usize) {
+        let retained = self.animation_display_set_at(target_idx);
+        self.stop_animation_streams_outside(&retained);
         let pending = self.fs_pending.keys().copied().collect::<Vec<_>>();
         for idx in pending {
             self.cancel_fs_page_load(idx);
@@ -106904,10 +107037,7 @@ impl App {
             std::time::Instant::now,
         );
         // 完了 / 切断ループは同じ表示 snapshot と共有述語を使う。相方解決を要素ごとに繰り返さない。
-        let displayed_page = self.fullscreen_idx.map(|current| {
-            let partner = self.displayed_spread_partner(current);
-            (current, partner)
-        });
+        let animation_displayed = self.animation_display_set();
 
         // `DimsOnly` は非終端 (後続メッセージあり) なので fs_pending は維持して
         // drain を続ける。fs_early_dims への書き込みは fs_pending 借用中はできないので
@@ -106919,6 +107049,7 @@ impl App {
             u64,
             FsLoadPurpose,
             Option<std::time::Instant>,
+            Option<FsPageLoadTicket>,
         )> = Vec::new();
         let mut disconnected: Vec<(usize, FsLoadPurpose)> = Vec::new();
         let mut raw_info_updates = Vec::new();
@@ -106944,9 +107075,7 @@ impl App {
                         continue;
                     }
                     Ok(FsLoadResult::AnimationExpansionStarted { started_at }) => {
-                        let still_displayed = displayed_page.is_some_and(|(current, partner)| {
-                            Self::page_is_displayed(key, current, partner)
-                        });
+                        let still_displayed = animation_displayed.contains(&key);
                         if matches!(
                             pending.purpose,
                             FsLoadPurpose::Display
@@ -106970,6 +107099,7 @@ impl App {
                             items_generation,
                             pending.purpose,
                             animation_expansion_started_at,
+                            None,
                         ));
                         break;
                     }
@@ -107037,20 +107167,22 @@ impl App {
                 // しない終端状態なので、画面から外れて cancel した昇格をここへ落とすと、
                 // 戻ってきても二度と動かない (§1.157: 見開きの相方が止まったままになる)。
                 // 表示中のまま送信側が消えたときだけ、本当の失敗として扱う。
-                if displayed_page.is_some_and(|(current, partner)| {
-                    Self::page_is_displayed(key, current, partner)
-                }) {
+                if animation_displayed.contains(&key) {
                     self.mark_animation_promotion_failed(key);
                 }
             }
         }
         // fs_pending からは即座に除去 (「先読み中 / 完了」状態の重複を防ぐ)。
         // backlog に積まれた時点で fs_cache に載る手前の最終中継点として扱う。
-        completed.retain(|(key, result, _, generation, _, _)| {
+        completed.retain_mut(|(key, result, _, generation, _, _, animation_ticket)| {
             self.fs_early_dims.remove(key);
             if let Some(mut pending) = self.fs_pending.remove(key) {
                 let canceled = pending.ticket.cancel_token().load(Ordering::Relaxed);
-                pending.disarm_ticket();
+                if matches!(result, FsLoadResult::AnimatedStream { .. }) {
+                    *animation_ticket = Some(pending.ticket);
+                } else {
+                    pending.disarm_ticket();
+                }
                 if matches!(result, FsLoadResult::Failed)
                     && let Some(identity) = pending.pdf_rerender.take()
                     && (canceled || self.consume_failed_pdf_rerender(*key, *generation, identity))
@@ -107073,6 +107205,7 @@ impl App {
             items_generation,
             purpose,
             animation_expansion_started_at,
+            animation_ticket,
         ) in completed
         {
             if Some(key) != current_fs {
@@ -107090,13 +107223,16 @@ impl App {
                     };
                 }
             }
-            self.enqueue_fs_upload_result_for_generation(
+            self.enqueue_fs_upload_for_generation(
                 items_generation,
-                key,
-                result,
-                load_seq,
-                purpose,
-                animation_expansion_started_at,
+                FsUploadResult {
+                    idx: key,
+                    result,
+                    load_seq,
+                    purpose,
+                    animation_expansion_started_at,
+                    animation_ticket,
+                },
             );
         }
         mark_poll_prefetch_perf(
@@ -107186,6 +107322,7 @@ impl App {
                 load_seq,
                 purpose,
                 animation_expansion_started_at,
+                animation_ticket,
             } = upload;
             if !self.fs_cache.accepts_generation(key, items_generation) {
                 continue;
@@ -107241,12 +107378,10 @@ impl App {
             if purpose.promotion_started_at_for(key).is_some() {
                 // 見開きでは相方も表示中。ここで捨てると、昇格が完了しても
                 // 第 1 フレームのままになる (§1.157)。
-                if !displayed_page.is_some_and(|(current, partner)| {
-                    Self::page_is_displayed(key, current, partner)
-                }) {
+                if !animation_displayed.contains(&key) {
                     continue;
                 }
-                if !matches!(result, FsLoadResult::Animated(_)) {
+                if !matches!(result, FsLoadResult::AnimatedStream { .. }) {
                     self.mark_animation_promotion_failed(key);
                     continue;
                 }
@@ -107353,15 +107488,19 @@ impl App {
                     preserve_completed,
                     StaticAnimationState::Still,
                 ),
-                FsLoadResult::Animated(frames) => {
-                    if !frames.is_empty() {
-                        self.speculative_gpu_frame.note_ordinary_upload();
-                    }
+                FsLoadResult::AnimatedStream {
+                    first_frame,
+                    rx,
+                    format,
+                    source_dims,
+                    total_frames,
+                } => {
+                    self.speculative_gpu_frame.note_ordinary_upload();
                     let crate::fs_animation::LoadedAnimationTextures {
                         textures,
                         frame_pixels,
                         stats,
-                    } = crate::fs_animation::load_animation_textures(ctx, key, frames);
+                    } = crate::fs_animation::load_animation_textures(ctx, key, vec![first_frame]);
                     let upload_ms =
                         upload_t0.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
                     mark_poll_prefetch_perf(
@@ -107426,6 +107565,18 @@ impl App {
                         current_frame: 0,
                         playback,
                         load_seq,
+                        source_dims: Some(source_dims),
+                        stream: Some(crate::fs_animation::AnimationStream {
+                            rx,
+                            ticket: animation_ticket.expect("stream head retains its load ticket"),
+                            playable: false,
+                            total_frames,
+                            expansion_started_at: purpose
+                                .animation_expansion_started_at_for(key)
+                                .or(animation_expansion_started_at),
+                            head_created_at: std::time::Instant::now(),
+                            format,
+                        }),
                     }
                 }
                 FsLoadResult::StaticPanorama {
@@ -107584,8 +107735,58 @@ impl App {
                 self.resume_original_material_entry(ctx, idx, entry);
             }
         }
+        // Both poll origins enforce ownership after adoption. Only the once-per-pass
+        // background service consumes stream messages; draw count cannot multiply uploads.
+        self.reconcile_animation_stream_lifetimes();
+        if origin == PollPrefetchOrigin::TopLevel {
+            let now = ctx.input(|input| input.time);
+            let mut finished = Vec::new();
+            for (&idx, entry) in self.fs_cache.iter_mut() {
+                if !upload_is_admitted(idx) {
+                    continue;
+                }
+                match entry.poll_animation_stream(ctx, idx, now) {
+                    crate::fs_animation::AnimationStreamPoll::Frame => {
+                        self.speculative_gpu_frame.note_ordinary_upload();
+                    }
+                    crate::fs_animation::AnimationStreamPoll::Completed { frames, elapsed } => {
+                        finished.push((idx, entry.load_seq(), frames, elapsed));
+                    }
+                    crate::fs_animation::AnimationStreamPoll::Failed => {
+                        crate::logger::log(format!("[fs] animation stream failed idx={idx}"));
+                    }
+                    _ => {}
+                }
+            }
+            for (idx, load_seq, frames, elapsed) in finished {
+                crate::perf::event(
+                    "fs",
+                    "anim_complete",
+                    self.perf_item_key(idx).as_deref(),
+                    load_seq,
+                    &[
+                        ("idx", serde_json::Value::from(idx)),
+                        ("frames", serde_json::Value::from(frames)),
+                        (
+                            "since_head_ms",
+                            serde_json::Value::from(elapsed.as_secs_f64() * 1000.0),
+                        ),
+                    ],
+                );
+            }
+        }
+        // Retained streams are display-owned after the idempotent lifetime check.
+        let animation_stream_loading = self.fs_cache.values().any(|entry| {
+            matches!(
+                entry,
+                FsCacheEntry::Animated {
+                    stream: Some(_),
+                    ..
+                }
+            )
+        });
         self.start_demanded_raw_development(ctx);
-        if repaint {
+        if repaint || animation_stream_loading {
             ctx.request_repaint();
         }
         if self.reconcile_colorize_mono_summaries() == COLORIZE_MONO_SUMMARY_BUDGET_PER_FRAME {
@@ -115196,6 +115397,8 @@ fn finite_video_target_secs(target_secs: f64, duration_secs: f64) -> f64 {
 
 // テスト専用。`ui_fullscreen` など兄弟モジュールのテストからも
 // `phase_c_support::setup_app` を使う (production 配線を通した回帰は App が要る)。
+#[cfg(test)]
+mod anim_stream_1082_tests;
 #[cfg(test)]
 pub(crate) mod composite_pixels_revision_tests;
 #[cfg(test)]

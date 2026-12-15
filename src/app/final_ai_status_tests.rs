@@ -635,6 +635,8 @@ fn final_ai_status_size_limit_animation_and_source_waiting() {
     app.fs_cache.insert(
         0,
         FsCacheEntry::Animated {
+            stream: None,
+            source_dims: None,
             frames: Vec::new(),
             current_frame: 0,
             frame_pixels: Vec::new(),
