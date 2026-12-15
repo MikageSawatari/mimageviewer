@@ -117426,12 +117426,23 @@ mod background_click_scroll_regression_tests {
         size: egui::Vec2,
         step_dt: f32,
     ) -> Harness<'static, State> {
+        harness_with_size_step_dt_and_native_scale(app, size, step_dt, 1.0)
+    }
+
+    fn harness_with_size_step_dt_and_native_scale(
+        app: AppTestEnvForTest,
+        size: egui::Vec2,
+        step_dt: f32,
+        native_ppp: f32,
+    ) -> Harness<'static, State> {
         let mut fonts_set = false;
         crate::test_ui::builder()
             .with_size(size)
+            .with_pixels_per_point(native_ppp)
             .with_step_dt(step_dt)
             .build_ui_state(
                 move |root_ui, state| {
+                    crate::test_ui::assert_logical_viewport(root_ui.ctx(), size, native_ppp);
                     let ctx = &root_ui.ctx().clone();
                     // kittest's Ui API wraps the callback in its own outer-margin frame.
                     // Grid-local probes must include that observed origin, including at DPI.
@@ -117907,6 +117918,13 @@ mod background_click_scroll_regression_tests {
     }
 
     fn letterbox_harness(size: [usize; 2]) -> Harness<'static, State> {
+        letterbox_harness_at_native_scale(size, 1.0)
+    }
+
+    fn letterbox_harness_at_native_scale(
+        size: [usize; 2],
+        native_ppp: f32,
+    ) -> Harness<'static, State> {
         let mut app = setup_app_for_test();
         let child = app.tmp.path().join("child");
         install_items(&mut app, &child, 1);
@@ -117915,7 +117933,12 @@ mod background_click_scroll_regression_tests {
         app.selected = Some(0);
         // A square four-column row at this width is taller than the old 480pt viewport.
         // Keep the complete painted cell, including its bottom badges/caption, visible.
-        let mut harness = harness_with_size(app, egui::vec2(2000.0, 720.0));
+        let mut harness = harness_with_size_step_dt_and_native_scale(
+            app,
+            egui::vec2(2000.0, 720.0) / native_ppp,
+            0.01,
+            native_ppp,
+        );
         harness.run_steps(6);
         let tex = harness.ctx.load_texture(
             "letterbox-test",
@@ -118212,8 +118235,7 @@ mod background_click_scroll_regression_tests {
     #[test]
     fn letterbox_real_grid_rotation_and_dpi_follow_drawn_image() {
         for ppp in [1.0, 1.25, 2.0] {
-            let mut harness = letterbox_harness([40, 120]);
-            harness.ctx.set_pixels_per_point(ppp);
+            let mut harness = letterbox_harness_at_native_scale([40, 120], ppp);
             let app = &mut harness.state_mut().app;
             let GridItem::ZipFile(path) = &app.items[0] else {
                 panic!("letterbox fixture must be a book tile");
@@ -118232,7 +118254,14 @@ mod background_click_scroll_regression_tests {
                 app.grid_tile_rotation(0),
                 crate::rotation_db::Rotation::Cw90
             );
-            harness.run_steps(6);
+            for _ in 0..6 {
+                harness.run_steps(1);
+                crate::test_ui::assert_logical_viewport(
+                    &harness.ctx,
+                    egui::vec2(2000.0, 720.0) / ppp,
+                    ppp,
+                );
+            }
             let rect = cell_rect(&harness);
             // Rotated landscape texture leaves a top letterbox rather than a side letterbox.
             let background = rect.min + egui::vec2(rect.width() * 0.5, 5.0);
@@ -118300,8 +118329,15 @@ mod background_click_scroll_regression_tests {
     fn audio_art_harness(
         indicator: crate::settings::AudioThumbnailIndicator,
     ) -> Harness<'static, State> {
+        audio_art_harness_at_native_scale(indicator, 1.0)
+    }
+
+    fn audio_art_harness_at_native_scale(
+        indicator: crate::settings::AudioThumbnailIndicator,
+        native_ppp: f32,
+    ) -> Harness<'static, State> {
         // Deliberately narrow: some of the drawn music mark is outside the art.
-        let mut harness = letterbox_harness([4, 120]);
+        let mut harness = letterbox_harness_at_native_scale([4, 120], native_ppp);
         harness.state_mut().app.items[0] = GridItem::Audio("song.mp3".into());
         harness.state_mut().app.settings.audio_thumbnail_indicator = indicator;
         harness.run_steps(4);
@@ -118356,9 +118392,15 @@ mod background_click_scroll_regression_tests {
     fn letterbox_real_grid_audio_art_letterbox_is_background_for_every_indicator_and_dpi() {
         for &indicator in crate::settings::AudioThumbnailIndicator::all() {
             for ppp in [1.0, 1.25, 2.0] {
-                let mut harness = audio_art_harness(indicator);
-                harness.ctx.set_pixels_per_point(ppp);
-                harness.run_steps(4);
+                let mut harness = audio_art_harness_at_native_scale(indicator, ppp);
+                for _ in 0..4 {
+                    harness.run_steps(1);
+                    crate::test_ui::assert_logical_viewport(
+                        &harness.ctx,
+                        egui::vec2(2000.0, 720.0) / ppp,
+                        ppp,
+                    );
+                }
                 let cell = cell_rect(&harness);
                 let pos = cell.min + egui::vec2(5.0, cell.height() * 0.5);
                 click(&mut harness, pos);

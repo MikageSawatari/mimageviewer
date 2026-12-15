@@ -10,6 +10,28 @@
 採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
 それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
 
+## §1.1071: #8925 の再右クリックでの開き直しを戻す（2026-12-15）
+
+0.38.0 判定: **リリース済みの挙動を保つため、#8925 の再右クリックの開き直しを戻す (統括判断 2026-12-15)。** 開いているメニューの持ち主をもう一度右クリックすると、0.37 と同じく閉じる。上流の新しい挙動に合わせるかは、必要になったときに別件として相談する。
+
+pristine 0.37.0 と 0.38.0 の `src/containers/popup.rs` の差分は、`just_opened` の追加、
+Memory の `Bool(true)` での再設定、close 用の押下所有判定の置換の3点だけ。
+この3点だけを戻し、`was_open_last_frame` を押下所有の基準にする。
+開いているメニュー上／同じ owner の別位置への再右クリックは、既存の click close 処理で閉じる。
+初回のクリック／押下で開いたメニューを同じ click／release で閉じない既存処理は残す。
+
+変更は single-line TextEdit に限定されない。`Popup::context_menu`、`Response::context_menu`、
+`Response::container_context_menu` 等が通る `Popup::show` の Memory `Bool(true)` 全体が対象。
+他の上流修正、既存の sizing pass と mIV の retained popup ID getter、menu の項目実行、
+外側クリックと Escape の close、focus／IME policy は変更しない。
+mIV 側に guard・強制 close・遅延を追加しない。
+
+`src/containers/popup_tests.rs` に実 Context／RawInput の headless 回帰8件を追加。
+初回クリック、初回押下→release、同じ位置／同じ owner の別位置／owner 外の再右クリック、
+項目の左クリック実行、外側の左クリック、Escape を検査する。
+既存の本体 singleline context menu 回帰は変更しない。
+本修正では cargo を実行していないため、追加回帰を含むコンパイル・テスト結果は未確認。
+
 ## §1.1021: Opt-in tooltip in a layer with an open popup (2026-12-08)
 
 0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。

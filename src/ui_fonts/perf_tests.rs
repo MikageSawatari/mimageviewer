@@ -50,11 +50,11 @@ fn print_summary(label: &str, mut samples: [Duration; TRIALS]) {
     );
 }
 
-/// Run alone in a nextest process. Resetting the two application caches does
-/// not flush Windows filesystem/standby caches or make disk reads OS-cold.
+/// Run alone in a nextest process. Resetting the definitions cache does not
+/// flush Windows filesystem/standby caches or make disk reads OS-cold.
 #[test]
 #[ignore = "Windows font timing; run explicitly with nextest --run-ignored ignored-only --nocapture"]
-fn measure_font_definitions_and_colr_centers() {
+fn measure_font_definitions_builds() {
     let default_settings = UiFontSettings::default();
     let meiryo_settings = meiryo_settings();
     assert_ne!(
@@ -62,38 +62,20 @@ fn measure_font_definitions_and_colr_centers() {
         font_settings_cache_key(&meiryo_settings),
         "the second definitions build must use a different settings key"
     );
-    let emoji = USER_TEXT_FALLBACKS
-        .iter()
-        .find(|font| font.name == "emoji")
-        .expect("emoji fallback must be configured");
-    let FallbackYOffset::AlignGlyphCenter { samples, .. } = emoji.y_offset else {
-        panic!("emoji timing requires the configured AlignGlyphCenter samples");
-    };
-    assert!(!samples.is_empty(), "emoji measurement samples must exist");
-
     eprintln!(
         "ui_fonts timing: {TRIALS} trials; a=default definitions with cold process \
-         definitions/COLR caches; b=COLR only with already-read bytes and cold \
-         process COLR cache; c=Meiryo definitions with a different settings key \
-         and COLR retained from a. Resets do not flush OS/disk caches; Meiryo \
+         definitions cache; b=Meiryo definitions with a different settings key. \
+         Both builds include font-file reads. Resets do not flush OS/disk caches; Meiryo \
          eligibility is checked before timing."
     );
     let mut initial_samples = [Duration::ZERO; TRIALS];
-    let mut colr_samples = [Duration::ZERO; TRIALS];
     let mut second_samples = [Duration::ZERO; TRIALS];
 
     for trial in 0..TRIALS {
         clear_font_caches_for_measurement();
-        let before = colr_measurement_count();
         let started = Instant::now();
         let initial = base_font_definitions_cached(&default_settings);
         initial_samples[trial] = started.elapsed();
-        assert_eq!(
-            colr_measurement_count() - before,
-            1,
-            "trial {}: default build must perform exactly one COLR measurement",
-            trial + 1,
-        );
         for required in ["japanese", "emoji"] {
             assert!(
                 initial.font_data.contains_key(required),
@@ -101,16 +83,9 @@ fn measure_font_definitions_and_colr_centers() {
             );
         }
 
-        let before = colr_measurement_count();
         let started = Instant::now();
         let second = base_font_definitions_cached(&meiryo_settings);
         second_samples[trial] = started.elapsed();
-        assert_eq!(
-            colr_measurement_count() - before,
-            0,
-            "trial {}: the Meiryo build must reuse the COLR measurement from a",
-            trial + 1,
-        );
         let primary = second
             .font_data
             .get("ui_primary")
@@ -123,43 +98,15 @@ fn measure_font_definitions_and_colr_centers() {
         std::hint::black_box((&initial, &second));
         drop((initial, second));
 
-        clear_font_caches_for_measurement();
-        // Font I/O and shared-byte ownership are deliberately outside b.
-        let emoji_file = FontFile::load(emoji.path, 0).unwrap_or_else(|error| {
-            panic!(
-                "timing requires the Windows emoji font at {}: {error}",
-                emoji.path
-            )
-        });
-        let before = colr_measurement_count();
-        let started = Instant::now();
-        let centers = colr_glyph_centers_cached(&emoji_file, samples);
-        colr_samples[trial] = started.elapsed();
-        assert_eq!(
-            colr_measurement_count() - before,
-            1,
-            "trial {}: isolated COLR timing must perform exactly one measurement",
-            trial + 1,
-        );
-        let centers = centers.expect("Segoe UI Emoji must have measurable COLR glyph centers");
-        for sample in samples {
-            assert!(
-                centers.get(sample).is_some_and(|center| center.is_finite()),
-                "emoji COLR center must be measured for {sample:?}"
-            );
-        }
-        std::hint::black_box(&centers);
         eprintln!(
             "ui_fonts timing trial={}: a_default_cold_process_ms={:.3} \
-             b_colr_preloaded_ms={:.3} c_meiryo_colr_retained_ms={:.3}",
+             b_meiryo_different_settings_ms={:.3}",
             trial + 1,
             initial_samples[trial].as_secs_f64() * 1000.0,
-            colr_samples[trial].as_secs_f64() * 1000.0,
             second_samples[trial].as_secs_f64() * 1000.0,
         );
     }
     clear_font_caches_for_measurement();
     print_summary("a_default_cold_process", initial_samples);
-    print_summary("b_colr_preloaded", colr_samples);
-    print_summary("c_meiryo_colr_retained", second_samples);
+    print_summary("b_meiryo_different_settings", second_samples);
 }

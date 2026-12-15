@@ -74,7 +74,12 @@ fn paint_marker_shapes(
     let source = shapes.iter().fold(egui::Rect::NOTHING, |rect, shape| {
         rect.union(shape.visual_bounding_rect())
     });
-    let target = crate::thumb_overlay_layout::fit_content_marker(source, cell, protected);
+    let target = crate::thumb_overlay_layout::fit_content_marker(
+        source,
+        cell,
+        protected,
+        painter.ctx().pixels_per_point(),
+    );
     if target != source && source.is_positive() && target.is_positive() {
         let scale = target.width() / source.width();
         let transform = egui::emath::TSTransform {

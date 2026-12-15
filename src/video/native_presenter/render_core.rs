@@ -28118,28 +28118,26 @@ let ctx = &root_ui.ctx().clone();
     #[test]
     fn native_overlay_uses_shared_strong_dark_text_style() {
         let ctx = egui::Context::default();
-        configure_overlay_style(&ctx, crate::settings::TextContrast::Strong);
+        for contrast in [
+            crate::settings::TextContrast::Strong,
+            crate::settings::TextContrast::Standard,
+        ] {
+            configure_overlay_style(&ctx, contrast);
 
-        assert!(ctx.global_style().visuals.dark_mode);
-        assert_eq!(
-            crate::os_theme::current_text_contrast(&ctx),
-            crate::settings::TextContrast::Strong
-        );
-        assert_eq!(ctx.global_style().interaction.tooltip_delay, 0.0);
-        assert_eq!(
-            ctx.global_style().visuals.text_color(),
-            crate::os_theme::dark_visuals(crate::settings::TextContrast::Strong).text_color()
-        );
-
-        configure_overlay_style(&ctx, crate::settings::TextContrast::Standard);
-        assert_eq!(
-            crate::os_theme::current_text_contrast(&ctx),
-            crate::settings::TextContrast::Standard
-        );
-        assert_eq!(
-            ctx.global_style().visuals.text_color(),
-            crate::os_theme::dark_visuals(crate::settings::TextContrast::Standard).text_color()
-        );
+            assert!(ctx.global_style().visuals.dark_mode);
+            assert_eq!(crate::os_theme::current_text_contrast(&ctx), contrast);
+            assert_eq!(ctx.global_style().interaction.tooltip_delay, 0.0);
+            assert_eq!(
+                ctx.global_style().visuals.text_color(),
+                crate::os_theme::dark_visuals(contrast).text_color()
+            );
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                assert_eq!(
+                    ctx.style_of(theme).spacing.item_spacing,
+                    crate::os_theme::LEGACY_ITEM_SPACING
+                );
+            }
+        }
     }
 
     #[test]
@@ -28584,9 +28582,11 @@ let ctx = &root_ui.ctx().clone();
         for interrupt in [true, false] {
             let mut logical = target.batch_render_logical_once(false).unwrap();
             let output = context.run_ui(raw(), |ui| {
-                let response = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
                 if interrupt {
-                    response.request_focus();
+                    // Re-requesting the focused field no longer interrupts IME in 0.38.
+                    // Generate one explicit pulse to exercise batch output accumulation.
+                    ui.memory_mut(|memory| memory.interrupt_ime());
                 }
             });
             assert_eq!(
@@ -28978,11 +28978,19 @@ let ctx = &root_ui.ctx().clone();
             command_run.commands[0],
             NativeOverlayCommand::TileColumnsDelta { .. }
         ));
-        assert!(
-            command_run.commands[1..]
-                .iter()
-                .all(|command| matches!(command, NativeOverlayCommand::NavigateItem { .. }))
-        );
+        assert!(matches!(
+            command_run.commands[1],
+            NativeOverlayCommand::NavigateItem { .. }
+        ));
+        // Alt+wheel without Shift is a NormalWheel carrying `alt` since 1.1098;
+        // the app side decides between seek and the plain-wheel action.
+        assert!(matches!(
+            command_run.commands[2],
+            NativeOverlayCommand::NormalWheel {
+                delta: -120,
+                alt: true
+            }
+        ));
         assert!(
             command_run
                 .event_dispositions

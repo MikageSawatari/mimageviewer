@@ -1071,20 +1071,16 @@ struct WindowState {
     cancels: usize,
 }
 fn harness(size: egui::Vec2, scale: f32, band: bool) -> Harness<'static, WindowState> {
-    let mut ready = false;
     crate::test_ui::builder()
-        .with_size(size)
+        .with_size(size / scale)
+        .with_pixels_per_point(scale)
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
             crate::ime_focus::install_ime_input_policy(ctx);
         })
         .build_ui_state(
             move |ui, state: &mut WindowState| {
-                if !ready {
-                    crate::settings::apply_ui_scale_factor(ui.ctx(), scale);
-                    ready = true;
-                    return;
-                }
+                crate::test_ui::assert_logical_viewport(ui.ctx(), size / scale, scale);
                 let dialog = state
                     .dialog
                     .get_or_insert_with(|| fixture_state(ui.ctx(), band));

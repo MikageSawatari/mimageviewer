@@ -543,25 +543,25 @@ TTF/OTF/TTC/OTC の日本語 upright face を選べる。日本語なし / Itali
 `ui_fonts::configure_fonts_with_settings()` を通り、動画メタデータなどユーザー由来テキスト向けに
 `miv-user-text` family を別途登録する。この family は text-presentation 記号、
 数学英字、絵文字の fallback を明示し、代表 glyph の中心から縦位置補正を計算する。
-通常の outline 字形は ttf-parser の outline bbox を使い、bbox が取れない場合は
-raster image bounds を使う。COLR (Segoe UI Emoji) は基の outline や clip box ではなく、
-epaint の vello_cpu 描画後の非透明画素の crop 範囲を使う。見本を同じ epaint の経路で
-128ppem に描き、UV の中心を em に正規化する。中心の結果 (失敗も含む) はフォントの
-path / face index / 見本の並びを鍵にプロセス中 1 回だけ計測して保持する。primary や
-縦位置設定の変更、直近 1 設定の FontDefinitions cache の入れ替えでは再計測しない。
-一時計測用の Fonts と登録用の FontData は読み込み済みのバイト列を Arc で共有し、
-中心の cache にはフォントや atlas の画素を残さない。初回の同期計測費用は残るため、
-`ui_fonts/colr_center_measure` (ms / samples / ok) と `font_definitions_build`
-(ms / cache=hit・miss・bypass / colr_measured / colr_measurements) で分けて観測する。
-計測の有無は当該スレッドで実行した回数から求める。Windows の ignored test
-`ui_fonts::perf_tests::measure_font_definitions_and_colr_centers` はプロセス cache の cold / warm
-を比較するもので、OS のファイル cache の cold や実機 UI の応答性を証明するものではない。
-epaint 0.38 は代替 face も primary の ascent `A_p` を
-基準線に使う。em 単位の字面中心は `A_p - scale*c_f + scale*factor` なので、primary の
-字面中心 `A_p - c_p` に揃える補正は `factor = c_f - c_p/scale` とする。カスタム UI
-フォント選択時の primary はその選択 face であり、代替 face の ascent / row height は
-この式に入れない。text symbols / Historic / Symbol の固定補正は、0.37 の見た目の位置を
-保つため旧基準線と新基準線の差から換算する。0.37 時点の見た目の採択記録は
+0.38への移行では、案A換算でfallbackを0.37に近づけつつ、0.38の丸め順序による
+縦約1pxの差は受け入れる。互換設定は設けず、epaintの配置を変えない
+(2026-12-15夜の利用者決定、[0.38 更新計画 §3.6](egui-0.38-update-plan.md))。
+旧 `278789bcf` と同じサンプル、ttf-parser の outline bbox 優先 (無ければ raster image
+bounds)、中央値で `AlignGlyphCenter` / `AlignRowVisualCenter` の旧補正 `f37` を求め、
+旧式の段で ±0.24 に clamp する。`Fixed` は旧定数を使う。COLR の中心をラスタ計測する
+経路や、そのprocess cacheは使わない。旧補正の後に
+`f38 = f37 + (s*A_f + (H_p-s*H_f)/2-A_p)/s` と案A換算する。
+`s`はfallbackのscale、`A_p` / `A_f`と`H_p` / `H_f`はprimary / fallbackのascentと行高 (em単位)。
+換算後は再clampしない。カスタムprimary下の既定日本語も、旧 `row_alignment_factor` の
+入力・式・clampの後に同じ換算を行う。primary自身のtoolbar補正とHUD登録は維持する。
+この換算は丸め前の位置を近づけるものであり、両版のpixel snapの位相差による約1pxを許容する。
+マーカーの衝突回避は `fit_content_marker` 共通規則で、同scale・近距離なら縦移動を減らす。
+字やセルごとにフォントをずらす補正、互換設定は追加しない。
+既存のフォントファイル I/O と定義 build は残り、直近 1 設定の FontDefinitions cache と
+`ui_fonts/font_definitions_build` (ms / cache=hit・miss・bypass) で観測する。Windows の
+ignored test `ui_fonts::perf_tests::measure_font_definitions_builds` は、定義 cache を空にした
+既定 build と別設定の Meiryo build を各 3 回測り最小値 / 中央値を出す。OS のファイル
+cache の cold や実機 UI の応答性を証明するものではない。0.37 時点の見た目の採択記録は
 [egui 0.37 更新計画 §5](egui-0.37-update-plan.md) を参照。動画・音声 HUD の固定サイズ control label は選択 face ではなく `miv-hud-text`
 (無補正の既定日本語フォント) を使い、VST 等の固定 glyph はベクター描画する。
 複数サンプルは中央値で扱う。ツールバーは既定 Yu Gothic の実測補正値に
@@ -571,7 +571,7 @@ epaint 0.38 は代替 face も primary の ascent `A_p` を
 Cambria Math や Segoe UI Emoji より前の Meiryo fallback で拾わせ、ブラウザに近い
 文字表示へ寄せる。数学英字は Cambria Math、色付き絵文字は Segoe UI Emoji へ回す。
 Cambria Math の数学英字も代表 glyph の中心から `FontTweak` 補正を導出し、`…` など
-主フォント側の句読点と極端に上下ずれしないようにする。
+主フォント側の句読点との位置関係も 0.37 の実位置を保つ。
 Segoe UI Historic / Segoe UI Symbol も
 縦位置補正付きで使う。通常 UI の proportional family では選択 face を先頭、既定日本語
 font を次順位に置き、各 fallback は egui 既定 font の後ろに置く。選択 face が持たない

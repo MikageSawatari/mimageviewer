@@ -1,6 +1,5 @@
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -21,10 +20,6 @@ pub const TOOLBAR_TEXT_FAMILY_NAME: &str = "miv-toolbar-text";
 /// 0.38 でも primary 自身の基準線は変わらないため、この point 単位の校正値は維持する。
 const TOOLBAR_Y_OFFSET: f32 = 3.5;
 const DERIVED_Y_OFFSET_CLAMP: f32 = 0.24;
-// Measure COLR at a fixed, higher ppem, then normalize to em. This keeps the
-// alpha-crop edge quantization below 0.5/128 em while the 3-em canvas stays
-// small (384x384). The same error bound is included in placement_tests.
-const COLOR_CENTER_MEASUREMENT_PPEM: f32 = 128.0;
 const MAX_UI_FONT_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 const JAPANESE_FONT_PATHS: &[&str] = &[
@@ -40,24 +35,17 @@ struct FallbackFont {
     y_offset: FallbackYOffset,
 }
 
-// The file's bytes have one shared owner. FontData::clone only clones its Blob
-// Arc, including when a temporary COLR-measurement Fonts also needs the file.
+// Normal and toolbar variants share the font bytes through FontData::clone.
+// This owner is not a raster-measurement cache; no temporary Fonts are created.
 struct FontFile {
-    path: PathBuf,
     font: egui::FontData,
 }
 
 impl FontFile {
     fn load(path: impl AsRef<Path>, index: u32) -> std::io::Result<Self> {
-        let path = path.as_ref();
-        Ok(Self::from_owned(path, index, std::fs::read(path)?))
-    }
-
-    fn from_owned(path: &Path, index: u32, data: Vec<u8>) -> Self {
-        Self {
-            path: path.to_owned(),
-            font: font_data(data, index, egui::FontTweak::default()),
-        }
+        Ok(Self {
+            font: font_data(std::fs::read(path)?, index, egui::FontTweak::default()),
+        })
     }
 
     fn bytes(&self) -> &[u8] {
@@ -65,78 +53,16 @@ impl FontFile {
     }
 }
 
-type ColrCenters = HashMap<char, f32>;
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct ColrCenterKey {
-    path: PathBuf,
-    face_index: u32,
-    samples: Vec<char>,
-}
-
-impl ColrCenterKey {
-    fn new(font: &FontFile, samples: &[char]) -> Self {
-        Self {
-            path: font.path.clone(),
-            face_index: font.font.index,
-            samples: samples.to_vec(),
-        }
-    }
-}
-
-#[derive(Default)]
-struct ColrCenterCache {
-    entries: Mutex<HashMap<ColrCenterKey, Arc<OnceLock<Option<Arc<ColrCenters>>>>>>,
-}
-
-impl ColrCenterCache {
-    fn get_or_measure(
-        &self,
-        key: ColrCenterKey,
-        measure: impl FnOnce() -> Option<ColrCenters>,
-    ) -> Option<Arc<ColrCenters>> {
-        let entry = {
-            let mut entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            Arc::clone(entries.entry(key).or_default())
-        };
-        // Keep the registry mutex out of rasterization. Concurrent requests for
-        // the same key share one initialization, including its failure result.
-        entry.get_or_init(|| measure().map(Arc::new)).clone()
-    }
-}
-
-fn colr_center_cache() -> &'static ColrCenterCache {
-    // Font files are stable for the process lifetime (replacement takes effect
-    // after restart). Keep only a path/index/sample key and a few center floats,
-    // never FontData, atlas pixels or a setting-specific FontDefinitions here.
-    // Production's fixed emoji samples normally occupy one tiny entry; custom
-    // COLR faces add an entry only for each face/sample set actually measured.
-    // Do not evict on primary/vertical-adjust changes: those cannot change c_f.
-    static CACHE: OnceLock<ColrCenterCache> = OnceLock::new();
-    CACHE.get_or_init(ColrCenterCache::default)
-}
-
-thread_local! {
-    // Diagnostic count is local to the calling thread, so a concurrent worker's
-    // measurement cannot falsely mark this thread's font build as including it.
-    static COLR_MEASUREMENTS: Cell<u64> = const { Cell::new(0) };
-}
-
-fn colr_measurement_count() -> u64 {
-    COLR_MEASUREMENTS.with(Cell::get)
-}
-
 #[derive(Clone, Copy)]
 enum FallbackYOffset {
     /// A visually calibrated 0.37 offset, converted to the 0.38 primary baseline.
     Fixed(f32),
+    /// The released glyph-center calibration, before the baseline conversion.
     AlignGlyphCenter {
         samples: &'static [char],
         fallback: f32,
     },
+    /// The released row-center calibration, before the baseline conversion.
     AlignRowVisualCenter {
         samples: &'static [char],
         fallback: f32,
@@ -184,9 +110,9 @@ const USER_TEXT_FALLBACKS: &[FallbackFont] = &[
         name: "emoji",
         path: r"C:\Windows\Fonts\seguiemj.ttf",
         scale: 0.90,
-        // Target: leading emoji in metadata lines should visually sit on the
-        // same center line as Japanese body text, not below it. Compute the
-        // tweak from real glyph bounds to avoid hand-tuning magic numbers.
+        // Preserve the 0.37 calibration from the representative glyph outlines,
+        // including COLR base outlines. Re-centering on the painted color bounds
+        // would move the released position; only convert its old baseline.
         y_offset: FallbackYOffset::AlignGlyphCenter {
             samples: &['🐾', '🧠', '🍧', '💗'],
             fallback: -0.12,
@@ -212,9 +138,10 @@ const USER_TEXT_FALLBACKS: &[FallbackFont] = &[
     // is unchanged. Han code points shared with Japanese resolve to "japanese"
     // first (kept above), so only Chinese/Korean-only glyphs fall through here.
     //
-    // Keep full-em CJK fallbacks visually centered with the primary (Yu Gothic
-    // by default, or the selected custom face). Fixed
-    // offsets are too brittle here: a Chinese sentence can mix shared Han
+    // Retain the 0.37 row-visual-center calculation against the selected
+    // primary (Yu Gothic by default), then convert its baseline for 0.38.
+    // The legacy derived offsets avoid hand-tuned per-face constants: a Chinese
+    // sentence can mix shared Han
     // glyphs from "japanese" with simplified/traditional-only glyphs from the
     // fallback, making even a 1-2 px mismatch obvious within one word.
     // Simplified Chinese (Microsoft YaHei). Comes before Traditional so that
@@ -303,11 +230,10 @@ fn base_font_definitions_cached(
     settings: &crate::settings::UiFontSettings,
 ) -> egui::FontDefinitions {
     let started = Instant::now();
-    let colr_before = colr_measurement_count();
     let cache = font_definitions_cache();
     let key = font_settings_cache_key(settings);
     if let Some(fonts) = cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
-        emit_font_definitions_build(started, "hit", colr_before);
+        emit_font_definitions_build(started, "hit");
         return fonts;
     }
     let fonts = build_font_definitions(settings, "miss");
@@ -339,16 +265,14 @@ fn build_font_definitions(
     cache: &str,
 ) -> egui::FontDefinitions {
     let started = Instant::now();
-    let colr_before = colr_measurement_count();
     let mut fonts = egui::FontDefinitions::default();
     install_mimageviewer_fonts_with_settings(&mut fonts, settings);
-    emit_font_definitions_build(started, cache, colr_before);
+    emit_font_definitions_build(started, cache);
     fonts
 }
 
-fn emit_font_definitions_build(started: Instant, cache: &str, colr_before: u64) {
+fn emit_font_definitions_build(started: Instant, cache: &str) {
     if crate::perf::is_enabled() {
-        let colr_measurements = colr_measurement_count() - colr_before;
         crate::perf::event(
             "ui_fonts",
             "font_definitions_build",
@@ -357,8 +281,6 @@ fn emit_font_definitions_build(started: Instant, cache: &str, colr_before: u64) 
             &[
                 ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
                 ("cache", cache.into()),
-                ("colr_measured", (colr_measurements != 0).into()),
-                ("colr_measurements", colr_measurements.into()),
             ],
         );
     }
@@ -366,10 +288,9 @@ fn emit_font_definitions_build(started: Instant, cache: &str, colr_before: u64) 
 
 #[cfg(all(test, windows))]
 fn clear_font_caches_for_measurement() {
-    // Explicit ignored timing tests only. Production never invalidates the
-    // process-lifetime COLR results; nextest runs this test in its own process.
+    // Explicit ignored timing tests only; production retains the last settings
+    // entry and never calls this reset. OS filesystem caches are not cleared.
     font_definitions_cache().lock().unwrap().clear();
-    colr_center_cache().entries.lock().unwrap().clear();
 }
 
 pub fn install_mimageviewer_fonts(fonts: &mut egui::FontDefinitions) {
@@ -515,33 +436,38 @@ fn alignment_target(file: &FontFile) -> Option<FontAlignmentTarget> {
 }
 
 fn visual_centering_factor(target: FontAlignmentTarget) -> f32 {
-    // This face is itself primary. Its own row midpoint is the toolbar target,
-    // so H_p / 2 remains relevant; no fallback face's row metrics enter here.
-    visual_alignment_factor(target.ascent, 0.5 * target.row_height, target.center_y, 1.0)
-}
-
-fn visual_alignment_factor(
-    primary_ascent: f32,
-    target_visual_center: f32,
-    fallback_center: f32,
-    scale: f32,
-) -> f32 {
-    // epaint 0.38 puts every fallback on A_p. Positive font-space centers point
-    // up, whereas FontTweak offsets point down:
-    //   C = A_p - scale * c_f + scale * factor
-    // Solving C = target_visual_center uses neither A_f nor H_f.
-    ((target_visual_center - primary_ascent) / scale + fallback_center)
+    // Primary's own baseline did not change. Preserve 278789bcf's operation
+    // order and clamp, including the toolbar difference between selected/default.
+    let visual_center_from_top = target.ascent - target.center_y;
+    (0.5 * target.row_height - visual_center_from_top)
         .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP)
 }
 
-fn row_alignment_factor(file: &FontFile, samples: &[char], target: FontAlignmentTarget) -> f32 {
+fn legacy_037_row_alignment_factor(
+    file: &FontFile,
+    samples: &[char],
+    target: FontAlignmentTarget,
+) -> f32 {
+    let Some(metrics) = font_row_metrics_at(file.bytes(), file.font.index) else {
+        return 0.0;
+    };
     let Some(center) = font_center_y_for_samples(file, samples)
         .or_else(|| font_metric_center_y_at(file.bytes(), file.font.index))
     else {
         return 0.0;
     };
-    // The selected face is primary, even when this fallback is Yu Gothic.
-    visual_alignment_factor(target.ascent, target.ascent - target.center_y, center, 1.0)
+    // 278789bcf: the selected primary is the target even when the fallback
+    // here is Yu Gothic. Clamp this old result before the baseline conversion.
+    let target_visual_center = target.ascent - target.center_y;
+    let fallback_visual_center =
+        0.5 * target.row_height + metrics.ascent - 0.5 * metrics.row_height - center;
+    (target_visual_center - fallback_visual_center)
+        .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP)
+}
+
+fn row_alignment_factor(file: &FontFile, samples: &[char], target: FontAlignmentTarget) -> f32 {
+    let old_factor = legacy_037_row_alignment_factor(file, samples, target);
+    convert_037_offset_factor(file, Some(target), 1.0, old_factor)
 }
 
 fn clone_font_with_toolbar_shift(
@@ -708,15 +634,25 @@ fn fallback_y_offset_factor(
     file: &FontFile,
     alignment_target: Option<FontAlignmentTarget>,
 ) -> f32 {
+    let old_factor = legacy_037_fallback_y_offset_factor(fallback, file, alignment_target);
+    convert_037_offset_factor(file, alignment_target, fallback.scale.max(0.01), old_factor)
+}
+
+fn legacy_037_fallback_y_offset_factor(
+    fallback: &FallbackFont,
+    file: &FontFile,
+    alignment_target: Option<FontAlignmentTarget>,
+) -> f32 {
     let data = file.bytes();
+    // Restore 278789bcf exactly: sample outlines (including COLR base glyphs),
+    // selected-primary target and clamp stage. Conversion is a separate step.
     match fallback.y_offset {
         FallbackYOffset::Fixed(value) => {
-            let converted = legacy_037_offset_factor(fallback, data, alignment_target, value);
             crate::logger::log(format!(
-                "ui_fonts: {} alignment legacy037 scale={:.3} old_factor={:.4} factor={:.4}",
-                fallback.name, fallback.scale, value, converted
+                "ui_fonts: {} legacy037 alignment fixed scale={:.3} factor={:.4}",
+                fallback.name, fallback.scale, value
             ));
-            converted
+            value
         }
         FallbackYOffset::AlignGlyphCenter {
             samples,
@@ -725,17 +661,14 @@ fn fallback_y_offset_factor(
             .and_then(|target| {
                 let fallback_center = font_center_y_for_samples(file, samples)?;
                 let scale = fallback.scale.max(0.01);
-                // In 0.38 the primary face also defines the target's baseline,
-                // so A_p cancels: factor = c_f - c_p / scale. A custom primary
-                // must use its own measured center, not Yu Gothic's ascent.
-                let factor = visual_alignment_factor(
-                    target.ascent,
-                    target.ascent - target.center_y,
-                    fallback_center,
-                    scale,
-                );
+                // The released 0.37 glyph-center calibration used this formula.
+                // Keep it even where it did not exactly align the painted ink:
+                //   factor * size * scale - fallback_center * size * scale
+                //     == -target_center * size
+                let factor = (fallback_center - target.center_y / scale)
+                    .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
                 crate::logger::log(format!(
-                    "ui_fonts: {} alignment derived target_center={:.4} fallback_center={:.4} scale={:.3} factor={:.4} samples={}",
+                    "ui_fonts: {} legacy037 alignment derived target_center={:.4} fallback_center={:.4} scale={:.3} factor={:.4} samples={}",
                     fallback.name,
                     target.center_y,
                     fallback_center,
@@ -745,82 +678,78 @@ fn fallback_y_offset_factor(
                 ));
                 Some(factor)
             })
-            .unwrap_or_else(|| legacy_037_offset_factor(fallback, data, alignment_target, fallback_offset)),
+            .unwrap_or(fallback_offset),
         FallbackYOffset::AlignRowVisualCenter {
             samples,
             fallback: fallback_offset,
         } => alignment_target
             .and_then(|target| {
+                let fallback_metrics = font_row_metrics(data)?;
                 let fallback_center = font_center_y_for_samples(file, samples)?;
                 let scale = fallback.scale.max(0.01);
-                // epaint 0.38 shares A_p across faces; the old fallback-row
-                // centering term is gone. Align against the actual primary's
-                // visual center, including when the user selected another face.
+                // Legacy epaint 0.37 laid out fallback glyphs with the fallback font's
+                // ascent, then centers the fallback row height inside the
+                // primary row height:
+                //   baseline = A_f + 0.5 * (H_primary - H_f)
+                // ttf-parser glyph centers are positive-up from baseline, so
+                // visual center from the row top is `baseline - center`.
+                // Convert the resulting point offset back to FontTweak's
+                // y_offset_factor, which egui multiplies by `size * scale`.
                 let target_visual_center = target.ascent - target.center_y;
-                let factor = visual_alignment_factor(
-                    target.ascent,
-                    target_visual_center,
-                    fallback_center,
-                    scale,
-                );
+                let fallback_visual_center = 0.5 * target.row_height
+                    + scale
+                        * (fallback_metrics.ascent
+                            - 0.5 * fallback_metrics.row_height
+                            - fallback_center);
+                let factor = ((target_visual_center - fallback_visual_center) / scale)
+                    .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
                 crate::logger::log(format!(
-                    "ui_fonts: {} alignment target_center={:.4} fallback_center={:.4} primary_ascent={:.4} scale={:.3} factor={:.4} samples={}",
+                    "ui_fonts: {} legacy037 row alignment target_center={:.4} fallback_center={:.4} target_ascent={:.4} fallback_ascent={:.4} target_row={:.4} fallback_row={:.4} scale={:.3} factor={:.4} samples={}",
                     fallback.name,
                     target.center_y,
                     fallback_center,
                     target.ascent,
+                    fallback_metrics.ascent,
+                    target.row_height,
+                    fallback_metrics.row_height,
                     scale,
                     factor,
                     samples.iter().collect::<String>()
                 ));
                 Some(factor)
             })
-            .unwrap_or_else(|| legacy_037_offset_factor(fallback, data, alignment_target, fallback_offset)),
+            .unwrap_or(fallback_offset),
     }
 }
 
-fn legacy_037_offset_factor(
-    fallback: &FallbackFont,
-    data: &[u8],
+fn convert_037_offset_factor(
+    file: &FontFile,
     primary: Option<FontAlignmentTarget>,
+    scale: f32,
     old_factor: f32,
 ) -> f32 {
-    // Preserve the 0.37 visually calibrated position:
+    // Plan A keeps the released calibration, then moves only its baseline
+    // difference into the fallback UV offset:
     //   B_037 = scale*A_f + (H_p - scale*H_f)/2
     //   factor_038 = factor_037 + (B_037 - A_p)/scale.
-    // Row heights are used only to convert the old position, not as a 0.38 baseline.
-    let Some((primary, face)) = primary.zip(font_row_metrics(data)) else {
-        // With no measurable primary/face, retain the existing estimated offset.
+    // Do not clamp again after conversion: the old clamp belongs to the
+    // calibration. epaint 0.38 still pixel-snaps the baseline before adding
+    // this UV offset, so equivalent raw positions can differ by one pixel.
+    let Some((primary, face)) = primary.zip(font_row_metrics_at(file.bytes(), file.font.index))
+    else {
         return old_factor;
     };
-    let scale = fallback.scale.max(0.01);
     let old_baseline = scale * face.ascent + 0.5 * (primary.row_height - scale * face.row_height);
-    // Fixed calibrations are not derived-center offsets: clamping would change
-    // their preserved visual position, notably for Historic and Symbol.
     old_factor + (old_baseline - primary.ascent) / scale
 }
 
+// 278789bcf used ttf-parser's outline bounding box first, including for COLR.
+// Reproduce that input rather than measuring a new visual center with epaint.
 fn font_center_y_for_samples(file: &FontFile, samples: &[char]) -> Option<f32> {
     let face = ttf_parser::Face::parse(file.bytes(), file.font.index).ok()?;
-    let color_samples = samples
-        .iter()
-        .copied()
-        .filter(|sample| {
-            face.glyph_index(*sample)
-                .is_some_and(|glyph| face.is_color_glyph(glyph))
-        })
-        .collect::<Vec<_>>();
-    let color_centers = if color_samples.is_empty() {
-        None
-    } else {
-        Some(colr_glyph_centers_cached(file, &color_samples)?)
-    };
-    let empty = HashMap::new();
     let mut centers = samples
         .iter()
-        .filter_map(|sample| {
-            glyph_center_y(&face, *sample, color_centers.as_deref().unwrap_or(&empty))
-        })
+        .filter_map(|sample| glyph_center_y(&face, *sample))
         .collect::<Vec<_>>();
     if centers.is_empty() {
         return None;
@@ -832,76 +761,6 @@ fn font_center_y_for_samples(file: &FontFile, samples: &[char]) -> Option<f32> {
     } else {
         Some(centers[mid])
     }
-}
-
-fn colr_glyph_centers_cached(file: &FontFile, samples: &[char]) -> Option<Arc<ColrCenters>> {
-    colr_center_cache().get_or_measure(ColrCenterKey::new(file, samples), || {
-        colr_glyph_centers(file, samples)
-    })
-}
-
-fn colr_glyph_centers(file: &FontFile, samples: &[char]) -> Option<ColrCenters> {
-    let started = Instant::now();
-    COLR_MEASUREMENTS.with(|count| count.set(count.get() + 1));
-    let result = rasterize_colr_glyph_centers(file, samples);
-    if crate::perf::is_enabled() {
-        crate::perf::event(
-            "ui_fonts",
-            "colr_center_measure",
-            None,
-            0,
-            &[
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ("samples", samples.len().into()),
-                ("ok", result.is_some().into()),
-            ],
-        );
-    }
-    result
-}
-
-fn rasterize_colr_glyph_centers(file: &FontFile, samples: &[char]) -> Option<ColrCenters> {
-    use egui::epaint::text::{Fonts, TextOptions};
-
-    // A COLR base glyph's outline is not its painted extent. Nor is a COLRv1
-    // clip box necessarily tight. epaint::FontCell::rasterize_color_glyph draws
-    // the entire paint graph with vello_cpu, then crops to nonzero alpha.
-    // Use that exact renderer/crop through Fonts instead of approximating its
-    // transforms, clips and compositing with a union of layer bounding boxes.
-    // All samples share one temporary face/atlas during cached font setup;
-    // neither rendering nor pixel scanning is added to ordinary UI frames.
-    let mut definitions = egui::FontDefinitions::empty();
-    definitions
-        .font_data
-        .insert("colr-center".into(), Arc::new(file.font.clone()));
-    definitions
-        .families
-        .insert(egui::FontFamily::Proportional, vec!["colr-center".into()]);
-    let mut fonts = Fonts::new(TextOptions::default(), definitions);
-    let mut centers = HashMap::new();
-    for &sample in samples {
-        // Measure separately to keep contextual shaping/ligatures between
-        // adjacent samples out of each representative glyph's definition.
-        let galley = fonts.with_pixels_per_point(1.0).layout_no_wrap(
-            sample.to_string(),
-            egui::FontId::proportional(COLOR_CENTER_MEASUREMENT_PPEM),
-            egui::Color32::WHITE,
-        );
-        for glyph in galley.rows.iter().flat_map(|row| &row.row.glyphs) {
-            if glyph.chr == sample && glyph.is_color && !glyph.uv_rect.is_nothing() {
-                // UV offset is relative to the baseline. Do not include glyph.pos
-                // or the tessellator snap: the alignment formula supplies A_p.
-                let center = -(glyph.uv_rect.offset.y + 0.5 * glyph.uv_rect.size.y)
-                    / COLOR_CENTER_MEASUREMENT_PPEM;
-                centers.insert(sample, center);
-            }
-        }
-    }
-    if samples.iter().any(|sample| !centers.contains_key(sample)) {
-        crate::logger::log("ui_fonts: COLR center measurement did not produce all color glyphs");
-        return None; // Never substitute the misleading base outline for COLR.
-    }
-    Some(centers)
 }
 
 fn font_metric_center_y_at(data: &[u8], index: u32) -> Option<f32> {
@@ -928,15 +787,8 @@ fn font_row_metrics_at(data: &[u8], index: u32) -> Option<FontRowMetrics> {
     })
 }
 
-fn glyph_center_y(
-    face: &ttf_parser::Face<'_>,
-    sample: char,
-    color_centers: &HashMap<char, f32>,
-) -> Option<f32> {
+fn glyph_center_y(face: &ttf_parser::Face<'_>, sample: char) -> Option<f32> {
     let glyph_id = face.glyph_index(sample)?;
-    if face.is_color_glyph(glyph_id) {
-        return color_centers.get(&sample).copied();
-    }
     let units_per_em = f32::from(face.units_per_em());
     if let Some(rect) = face.glyph_bounding_box(glyph_id) {
         return Some((f32::from(rect.y_min) + f32::from(rect.y_max)) * 0.5 / units_per_em);
@@ -962,9 +814,6 @@ mod placement_tests;
 
 #[cfg(all(test, windows))]
 mod perf_tests;
-
-#[cfg(test)]
-mod cache_tests;
 
 #[cfg(all(test, windows))]
 mod tests {
@@ -1041,15 +890,25 @@ mod tests {
         let fallback_center =
             font_center_y_for_samples(&emoji, &samples).expect("emoji center should be measurable");
         let offset = fallback_y_offset_factor(emoji_font, &emoji, Some(body_text));
-        let expected = (fallback_center - body_text.center_y / emoji_font.scale)
+        let old_factor = (fallback_center - body_text.center_y / emoji_font.scale)
             .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
-        assert!(
-            (offset - expected).abs() < f32::EPSILON,
-            "emoji offset should follow egui's scaled y_offset formula: {offset} vs {expected}",
+        let face = font_row_metrics(emoji.bytes()).unwrap();
+        let scale = emoji_font.scale;
+        let old_baseline =
+            scale * face.ascent + 0.5 * (body_text.row_height - scale * face.row_height);
+        let expected = old_factor + (old_baseline - body_text.ascent) / scale;
+        assert_eq!(
+            legacy_037_fallback_y_offset_factor(emoji_font, &emoji, Some(body_text)),
+            old_factor,
+            "the 278789bcf glyph-center input and clamp must be retained"
         );
         assert!(
-            (-0.24..=0.0).contains(&offset),
-            "emoji should be nudged upward from measured glyph centers, got {offset}",
+            (offset - expected).abs() < f32::EPSILON,
+            "emoji offset must convert the released 0.37 glyph-center calibration: {offset} vs {expected}",
+        );
+        assert!(
+            (-0.24..=0.0).contains(&old_factor),
+            "the legacy emoji calibration should remain upward, got {old_factor}",
         );
     }
 
@@ -1068,15 +927,25 @@ mod tests {
         let fallback_center = font_center_y_for_samples(&math, &samples)
             .expect("math script center should be measurable");
         let offset = fallback_y_offset_factor(math_font, &math, Some(body_text));
-        let expected = (fallback_center - body_text.center_y / math_font.scale)
+        let old_factor = (fallback_center - body_text.center_y / math_font.scale)
             .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
-        assert!(
-            (offset - expected).abs() < f32::EPSILON,
-            "math offset should follow egui's scaled y_offset formula: {offset} vs {expected}",
+        let face = font_row_metrics(math.bytes()).unwrap();
+        let scale = math_font.scale;
+        let old_baseline =
+            scale * face.ascent + 0.5 * (body_text.row_height - scale * face.row_height);
+        let expected = old_factor + (old_baseline - body_text.ascent) / scale;
+        assert_eq!(
+            legacy_037_fallback_y_offset_factor(math_font, &math, Some(body_text)),
+            old_factor,
+            "the 278789bcf glyph-center input and clamp must be retained"
         );
         assert!(
-            offset < 0.0,
-            "math script should be nudged upward to sit with Yu Gothic punctuation, got {offset}",
+            (offset - expected).abs() < f32::EPSILON,
+            "math offset must convert the released 0.37 glyph-center calibration: {offset} vs {expected}",
+        );
+        assert!(
+            old_factor < 0.0,
+            "the legacy math calibration should remain upward, got {old_factor}",
         );
     }
 
@@ -1315,8 +1184,8 @@ mod tests {
                 candidate.typographic_points,
             );
 
-            // 記号・絵文字・CJK fallback も既定フォントではなく、選択した face の
-            // 実メトリクスを基準に再計算されていることを確認する。
+            // Preserve 278789bcf calibration and its old clamp, then convert
+            // only the baseline difference into the fallback offset (Plan A).
             for fallback in USER_TEXT_FALLBACKS {
                 let Ok(fallback_data) = FontFile::load(fallback.path, 0) else {
                     continue;
@@ -1336,7 +1205,7 @@ mod tests {
                     .y_offset_factor;
                 assert!(
                     (actual - expected).abs() < f32::EPSILON,
-                    "{} fallback {} should align to the selected face: {actual} vs {expected}",
+                    "{} fallback {} should retain the selected face's 0.37 calibration: {actual} vs {expected}",
                     candidate.label,
                     fallback.name,
                 );
@@ -1406,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn cjk_offsets_follow_the_primary_baseline() {
+    fn cjk_offsets_preserve_the_037_row_alignment() {
         const SC_SAMPLES: &[char] = &['这', '哪', '衣', '约', '轮', '苏', '恶', '觉'];
         const TC_SAMPLES: &[char] = &['這', '哪', '衣', '約', '輪', '蘇', '惡', '覺'];
         const KO_SAMPLES: &[char] = &['한', '글', '가', '나', '다', '라'];
@@ -1430,23 +1299,36 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} center should be measurable"));
             let offset = fallback_y_offset_factor(font, &data, Some(body_text));
             let scale = font.scale.max(0.01);
+            let face = font_row_metrics(data.bytes()).unwrap();
+            let old_baseline =
+                scale * face.ascent + 0.5 * (body_text.row_height - scale * face.row_height);
             let target_visual_center = body_text.ascent - body_text.center_y;
-            let expected = (fallback_center - body_text.center_y / scale)
+            // Preserve 278789bcf's operation order and its old clamp stage.
+            let old_visual_center = 0.5 * body_text.row_height
+                + scale * (face.ascent - 0.5 * face.row_height - fallback_center);
+            let old_factor = ((target_visual_center - old_visual_center) / scale)
                 .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
+            assert_eq!(
+                legacy_037_fallback_y_offset_factor(font, &data, Some(body_text)),
+                old_factor
+            );
+            let expected = old_factor + (old_baseline - body_text.ascent) / scale;
             assert!(
                 (offset - expected).abs() < f32::EPSILON,
-                "{name} offset must use the primary baseline: {offset} vs {expected}",
+                "{name} must convert the 0.37 row calibration: {offset} vs {expected}",
             );
             let actual_visual_center = body_text.ascent - scale * fallback_center + scale * offset;
+            let released_visual_center =
+                old_baseline - scale * fallback_center + scale * old_factor;
             assert!(
-                (actual_visual_center - target_visual_center).abs() < 1e-6,
-                "{name}"
+                (actual_visual_center - released_visual_center).abs() < 1e-6,
+                "{name} must retain the released center, including old clamp effects"
             );
         }
     }
 
     #[test]
-    fn fixed_offsets_preserve_the_037_visual_position_with_each_primary() {
+    fn all_offsets_preserve_the_037_visual_position_with_each_primary() {
         let japanese = load_default_japanese_font().expect("Japanese font should load");
         let mut primaries = vec![alignment_target(&japanese).unwrap()];
         for candidate in RECOMMENDED_WINDOWS_FONTS {
@@ -1456,21 +1338,46 @@ mod tests {
         }
         for primary in primaries {
             for fallback in USER_TEXT_FALLBACKS {
-                let FallbackYOffset::Fixed(old_factor) = fallback.y_offset else {
-                    continue;
-                };
-                let data = FontFile::load(fallback.path, 0).expect("fixed fallback should load");
+                let data = FontFile::load(fallback.path, 0).expect("fallback should load");
                 let metrics = font_row_metrics(data.bytes()).unwrap();
                 let scale = fallback.scale;
+                let old_factor = match fallback.y_offset {
+                    FallbackYOffset::Fixed(value) => value,
+                    FallbackYOffset::AlignGlyphCenter { samples, fallback } => {
+                        font_center_y_for_samples(&data, samples)
+                            .map(|center| {
+                                (center - primary.center_y / scale)
+                                    .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP)
+                            })
+                            .unwrap_or(fallback)
+                    }
+                    FallbackYOffset::AlignRowVisualCenter { samples, fallback } => {
+                        font_center_y_for_samples(&data, samples)
+                            .map(|center| {
+                                let target_center = primary.ascent - primary.center_y;
+                                let face_center = 0.5 * primary.row_height
+                                    + scale * (metrics.ascent - 0.5 * metrics.row_height - center);
+                                ((target_center - face_center) / scale)
+                                    .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP)
+                            })
+                            .unwrap_or(fallback)
+                    }
+                };
                 let old_baseline = scale * metrics.ascent
                     + 0.5 * (primary.row_height - scale * metrics.row_height);
-                let new_factor = fallback_y_offset_factor(fallback, &data, Some(primary));
-                // The glyph's own center term is the same on both sides, so it cancels.
+                let installed_factor = fallback_y_offset_factor(fallback, &data, Some(primary));
+                let expected = old_factor + (old_baseline - primary.ascent) / scale;
+                assert_eq!(
+                    installed_factor, expected,
+                    "{} Plan A factor",
+                    fallback.name
+                );
                 assert!(
-                    (primary.ascent + scale * new_factor - (old_baseline + scale * old_factor))
+                    (primary.ascent + scale * installed_factor
+                        - (old_baseline + scale * old_factor))
                         .abs()
                         < 1e-6,
-                    "{} must preserve its calibrated 0.37 position",
+                    "{} must preserve its released 0.37 position",
                     fallback.name,
                 );
             }
@@ -1478,14 +1385,24 @@ mod tests {
     }
 
     #[test]
-    fn center_alignment_uses_the_actual_primary_when_the_target_face_differs() {
-        let primary_ascent = 1.06;
-        let target_visual_center = 0.50;
-        let center = 0.40;
-        let scale = 0.96;
-        let factor = visual_alignment_factor(primary_ascent, target_visual_center, center, scale);
-        let actual = primary_ascent - scale * center + scale * factor;
-        assert!((actual - target_visual_center).abs() < 1e-6);
+    fn legacy_baseline_conversion_is_not_clamped_after_calibration() {
+        let file = load_default_japanese_font().expect("Japanese font should load");
+        let face = font_row_metrics_at(file.bytes(), file.font.index).unwrap();
+        // A synthetic target isolates conversion from glyph-center calibration.
+        // Its baseline is one em below this face's old equal-height baseline.
+        let primary = FontAlignmentTarget {
+            ascent: face.ascent + 1.0,
+            row_height: face.row_height,
+            center_y: 0.0,
+        };
+        let old_factor = DERIVED_Y_OFFSET_CLAMP;
+        let converted = convert_037_offset_factor(&file, Some(primary), 1.0, old_factor);
+        assert!(converted < -DERIVED_Y_OFFSET_CLAMP);
+        assert!((converted - (old_factor - 1.0)).abs() < 1e-6);
+        assert!(
+            (primary.ascent + converted - (face.ascent + old_factor)).abs() < 1e-6,
+            "clamping after conversion would move the released position"
+        );
     }
 
     #[test]

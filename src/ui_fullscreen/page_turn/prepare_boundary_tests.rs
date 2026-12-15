@@ -1210,6 +1210,9 @@ fn source_absent_changed_view_or_prepare_key_uses_existing_fallback() {
                 }
                 let screen_size = if matches!(change, AbsentChange::Resize) {
                     egui::vec2(800.0, 500.0)
+                } else if matches!(change, AbsentChange::Dpi) {
+                    // The old queued zoom rescaled the preceding 600x400pt pass.
+                    egui::vec2(600.0, 400.0) / 1.25
                 } else {
                     egui::vec2(600.0, 400.0)
                 };
@@ -1218,46 +1221,59 @@ fn source_absent_changed_view_or_prepare_key_uses_existing_fallback() {
                 } else {
                     1.0
                 };
-                ctx.set_pixels_per_point(input_ppp);
-                let output = crate::test_ui::headless_paint_output(ctx.run_pass(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen_size)),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        ctx.root_ui(|root_ui| {
-                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(
-                                root_ui,
-                                |ui| {
-                                    assert_eq!(ctx.pixels_per_point(), input_ppp);
-                                    let sources =
-                                        draw_with_absent_source(&mut app, ui, ctx, &held, false);
-                                    if thumbnails.is_empty() {
-                                        assert!(sources.pages.is_empty());
-                                    } else {
-                                        assert_eq!(sources.pages.len(), held.len());
-                                        assert!(
-                                            sources
-                                                .pages
-                                                .iter()
-                                                .zip(&thumbnails)
-                                                .all(|(page, id)| page.resource.paint_texture_id()
-                                                    == *id),
-                                            "{mode:?} {stage:?} {change:?}"
-                                        );
-                                        paint_fallback_navigator_and_emit_ready(
-                                            &mut app,
-                                            ui,
-                                            ctx,
-                                            &sources,
-                                            &thumbnails,
-                                        );
-                                    }
+                let output = crate::test_ui::headless_paint_output(
+                    ctx.run_pass(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                screen_size,
+                            )),
+                            viewports: [(
+                                egui::ViewportId::ROOT,
+                                egui::ViewportInfo {
+                                    native_pixels_per_point: Some(input_ppp),
+                                    ..Default::default()
                                 },
-                            )
-                        });
-                    },
-                ));
+                            )]
+                            .into_iter()
+                            .collect(),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            crate::test_ui::assert_logical_viewport(ctx, screen_size, input_ppp);
+                            ctx.root_ui(|root_ui| {
+                                egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                                    root_ui,
+                                    |ui| {
+                                        assert_eq!(ctx.pixels_per_point(), input_ppp);
+                                        let sources = draw_with_absent_source(
+                                            &mut app, ui, ctx, &held, false,
+                                        );
+                                        if thumbnails.is_empty() {
+                                            assert!(sources.pages.is_empty());
+                                        } else {
+                                            assert_eq!(sources.pages.len(), held.len());
+                                            assert!(
+                                                sources.pages.iter().zip(&thumbnails).all(
+                                                    |(page, id)| page.resource.paint_texture_id()
+                                                        == *id
+                                                ),
+                                                "{mode:?} {stage:?} {change:?}"
+                                            );
+                                            paint_fallback_navigator_and_emit_ready(
+                                                &mut app,
+                                                ui,
+                                                ctx,
+                                                &sources,
+                                                &thumbnails,
+                                            );
+                                        }
+                                    },
+                                )
+                            });
+                        },
+                    ),
+                );
                 let painted = texture_ids_in_output(&output);
                 assert!(
                     held.iter()

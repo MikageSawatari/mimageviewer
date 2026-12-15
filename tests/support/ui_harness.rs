@@ -56,6 +56,60 @@ pub(crate) fn builder<State>() -> egui_kittest::HarnessBuilder<State> {
         }))
 }
 
+/// The argument is the logical area actually checked by the 0736fb97f fixture,
+/// which need not equal its original kittest::with_size argument. In legacy
+/// callback-zoom fixtures that checked area was original_size / scale; setup-
+/// zoom fixtures and fixtures supplying each RawInput could instead retain it.
+/// Each caller preserves its old checked area and passes that area here and to
+/// with_size. The physical extent is checked_logical_area * effective DPI.
+/// #8892 rescales an initial queued user-zoom input, so static DPI fixtures
+/// supply native DPI from the first input and leave user zoom at 1.
+#[allow(dead_code)]
+pub(crate) fn assert_logical_viewport(
+    ctx: &egui::Context,
+    logical_size: egui::Vec2,
+    native_pixels_per_point: f32,
+) {
+    assert_zoomed_logical_viewport(ctx, logical_size, native_pixels_per_point, 1.0);
+}
+
+/// Call after the backend's canonical logical input has been consumed. A user
+/// zoom transition separately rescales the preceding InputState rect;
+/// zoom tests check that transition before checking the next canonical input.
+#[allow(dead_code)]
+pub(crate) fn assert_zoomed_logical_viewport(
+    ctx: &egui::Context,
+    logical_size: egui::Vec2,
+    native_pixels_per_point: f32,
+    zoom: f32,
+) {
+    assert_eq!(ctx.zoom_factor(), zoom);
+    assert_eq!(ctx.native_pixels_per_point(), Some(native_pixels_per_point));
+    let pixels_per_point = native_pixels_per_point * zoom;
+    assert_eq!(ctx.pixels_per_point(), pixels_per_point);
+    let rect = ctx.content_rect();
+    assert_eq!(rect.min, egui::Pos2::ZERO);
+    let physical_size = logical_size * pixels_per_point;
+    // Pristine egui 0.37 context.rs:3406-3407 and 0.38:3442-3443 both
+    // return InputState::content_rect().round_ui(). emath 0.37/0.38
+    // gui_rounding.rs:18,58-59,158-162 round each endpoint to q=1/32pt.
+    // The zero min is exact, so each size component differs by at most q/2.
+    // Four f32 arithmetic operations add only the numerical bound below.
+    // This is GUI quantization, not physical-pixel snapping. Vec2 Debug prints
+    // one decimal (vec2.rs:497-502); 728.7 in a log is not a 0.1pt quantum.
+    for (actual, requested) in [
+        (rect.width(), logical_size.x),
+        (rect.height(), logical_size.y),
+    ] {
+        let arithmetic = 4.0 * f32::EPSILON * requested.abs().max(1.0);
+        let budget = egui::emath::GUI_ROUNDING * 0.5 + arithmetic;
+        assert!(
+            (actual - requested).abs() <= budget,
+            "logical viewport changed: actual={rect:?}, requested={logical_size:?}, physical={physical_size:?}, point budget={budget}"
+        );
+    }
+}
+
 /// Fixed-size Context-root fixtures own their panel margins. Draw in the full
 /// viewport without allocating into kittest's additional 8pt wrapper: doing so
 /// would also expand its painted background. Not for fit-to-contents fixtures.
@@ -71,6 +125,70 @@ pub(crate) fn full_viewport_ui<R>(
 
 #[cfg(all(test, windows))]
 mod tests {
+    #[test]
+    fn logical_viewport_keeps_native_scale_from_first_pass() {
+        // Include fractional points to exercise content_rect's 1/32pt quantum,
+        // independently of whether a monitor scale is fractional.
+        for logical in [
+            egui::vec2(1093.0, 614.0),
+            egui::vec2(1093.0, 614.0) / 1.4,
+            egui::vec2(1093.0, 614.0) / 1.25,
+        ] {
+            for scale in [1.0_f32, 1.4, 2.0] {
+                let passes = std::cell::Cell::new(0);
+                let mut harness = super::builder()
+                    .with_size(logical)
+                    .with_pixels_per_point(scale)
+                    .build_ui(|ui| {
+                        super::assert_logical_viewport(ui.ctx(), logical, scale);
+                        passes.set(passes.get() + 1);
+                    });
+                harness.run_steps(3);
+                super::assert_logical_viewport(&harness.ctx, logical, scale);
+                assert!(
+                    passes.get() >= 4,
+                    "initial and subsequent inputs must agree"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn user_zoom_updates_the_next_logical_input_at_fixed_physical_size() {
+        use egui::emath::GuiRounding as _;
+        let logical = egui::vec2(1093.0, 614.0);
+        let native = 1.25;
+        let physical = logical * native;
+        let mut harness = super::builder()
+            .with_size(logical)
+            .with_pixels_per_point(native)
+            .build_ui(|ui| {
+                assert_eq!(ui.ctx().native_pixels_per_point(), Some(native));
+                assert_eq!(ui.ctx().pixels_per_point(), native * ui.ctx().zoom_factor());
+            });
+        super::assert_logical_viewport(&harness.ctx, logical, native);
+        for zoom in [1.3, 2.0, 1.0] {
+            let previous = harness.ctx.input(|input| input.content_rect());
+            let ratio = harness.ctx.zoom_factor() / zoom;
+            let next_logical = physical / (native * zoom);
+            harness.ctx.set_zoom_factor(zoom);
+            harness.set_size(next_logical);
+            harness.run_steps(1);
+            // Both versions rescale the preceding InputState rect on a change
+            // after the first pass, then content_rect() GUI-rounds the result.
+            // Check that distinct transition, rather than widening the canonical
+            // input's q/2 budget to absorb a previous-pass rounding residue.
+            let expected_transition = egui::Rect::from_min_max(
+                (previous.min.to_vec2() * ratio).to_pos2(),
+                (previous.max.to_vec2() * ratio).to_pos2(),
+            )
+            .round_ui();
+            assert_eq!(harness.ctx.content_rect(), expected_transition);
+            harness.run_steps(1);
+            super::assert_zoomed_logical_viewport(&harness.ctx, next_logical, native, zoom);
+        }
+    }
+
     #[test]
     fn context_root_fixture_panel_matches_raw_root_without_wrapper_margin() {
         use egui_kittest::TestRenderer as _;

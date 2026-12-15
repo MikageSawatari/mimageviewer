@@ -7,6 +7,14 @@ impl App {
 }
 
 pub(super) fn ready_app(ctx: &egui::Context, mode: SpreadMode) -> crate::app::AppTestEnvForTest {
+    ready_app_with_native_scale(ctx, mode, ctx.native_pixels_per_point().unwrap_or(1.0))
+}
+
+fn ready_app_with_native_scale(
+    ctx: &egui::Context,
+    mode: SpreadMode,
+    native_ppp: f32,
+) -> crate::app::AppTestEnvForTest {
     let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(ctx, mode);
     app.settings.page_turn_animation_enabled = true;
     app.settings.fullscreen_fit_mode = FullscreenFitMode::Page;
@@ -33,9 +41,16 @@ pub(super) fn ready_app(ctx: &egui::Context, mode: SpreadMode) -> crate::app::Ap
     app.spread_display_composition_for_anchor(0);
     app.fullscreen_seek_info_cached(0);
     super::super::page_turn::install(ctx);
-    super::super::page_turn_submission_tests::frame(ctx, |ui, ctx| {
-        super::super::page_turn_submission_tests::draw_current_without_sources(&mut app, ui, ctx);
-    });
+    super::super::page_turn_submission_tests::frame_with_native_scale(
+        ctx,
+        native_ppp,
+        |ui, ctx| {
+            crate::test_ui::assert_logical_viewport(ctx, egui::vec2(600.0, 400.0), native_ppp);
+            super::super::page_turn_submission_tests::draw_current_without_sources(
+                &mut app, ui, ctx,
+            );
+        },
+    );
     assert!(app.page_turn_current_unit_presented());
     app
 }
@@ -344,83 +359,87 @@ fn canonical_native_demand_matches_actual_single_and_pair_draw_geometry() {
         ] {
             for ppp in [1.0, 1.25, 2.0] {
                 let ctx = egui::Context::default();
-                ctx.set_pixels_per_point(ppp);
-                let mut app = ready_app(&ctx, mode);
+                let mut app = ready_app_with_native_scale(&ctx, mode, ppp);
                 app.settings.fullscreen_fit_mode = fit_mode;
-                crate::ui_fullscreen::page_turn_submission_tests::frame(&ctx, |ui, ctx| {
-                    let demand = app.collect_next_canonical_demand(ctx, view(ui)).unwrap();
-                    app.observe_canonical_native_demand(demand.clone());
-                    assert!(app.canonical_unit_demand_is_current(ctx, &demand));
-                    let next = demand.composition.navigation_anchor_idx;
-                    app.fullscreen_idx = Some(next);
-                    let composition = app.spread_display_composition_for_anchor(next);
-                    assert_eq!(composition, demand.composition);
-                    let media = app.fullscreen_media_rect(ui.max_rect(), next, false);
-                    assert_eq!(media, demand.media_rect);
-                    let screen = composition.pages_in_screen_order(mode);
-                    let actual = if let [left, right] = screen.as_slice() {
-                        let seek = app.still_seek_geometry_for_idx(ui.max_rect(), next, false);
-                        app.draw_fs_spread_with_submission(
-                            ui,
-                            ctx,
-                            media,
-                            left.idx,
-                            right.idx,
-                            false,
-                            FsPageTurnDecision::normal(),
-                            None,
-                            seek,
-                            false,
-                            Some(&composition),
-                        );
-                        app.fullscreen_page_layout
-                            .displayed_pages()
-                            .map(|page| page.transform)
-                            .collect::<Vec<_>>()
-                    } else {
-                        let resource = app.resident_canonical_resource(ctx, next).unwrap();
-                        let trim = app.view_trim_single_content_bbox(next);
-                        let source_size = app.fs_page_coordinate_source_size(next);
-                        let limits = app.fullscreen_fit_scale_limits(ctx.pixels_per_point());
-                        let rotation = app.get_rotation(next);
-                        let transform = app
-                            .draw_fs_image(
+                crate::ui_fullscreen::page_turn_submission_tests::frame_with_native_scale(
+                    &ctx,
+                    ppp,
+                    |ui, ctx| {
+                        crate::test_ui::assert_logical_viewport(ctx, egui::vec2(600.0, 400.0), ppp);
+                        let demand = app.collect_next_canonical_demand(ctx, view(ui)).unwrap();
+                        app.observe_canonical_native_demand(demand.clone());
+                        assert!(app.canonical_unit_demand_is_current(ctx, &demand));
+                        let next = demand.composition.navigation_anchor_idx;
+                        app.fullscreen_idx = Some(next);
+                        let composition = app.spread_display_composition_for_anchor(next);
+                        assert_eq!(composition, demand.composition);
+                        let media = app.fullscreen_media_rect(ui.max_rect(), next, false);
+                        assert_eq!(media, demand.media_rect);
+                        let screen = composition.pages_in_screen_order(mode);
+                        let actual = if let [left, right] = screen.as_slice() {
+                            let seek = app.still_seek_geometry_for_idx(ui.max_rect(), next, false);
+                            app.draw_fs_spread_with_submission(
                                 ui,
+                                ctx,
                                 media,
-                                next,
-                                source_size,
-                                FsPageLayoutSource::CurrentItem,
-                                None,
-                                None,
-                                composition.singleton_placement(),
-                                Some(&resource),
-                                None,
+                                left.idx,
+                                right.idx,
                                 false,
-                                false,
-                                false,
-                                rotation,
+                                FsPageTurnDecision::normal(),
                                 None,
-                                0.0,
-                                &FsBgStyle::Solid(egui::Color32::BLACK),
-                                "",
+                                seek,
                                 false,
-                                fit_mode,
-                                limits,
-                                trim,
-                            )
-                            .unwrap();
-                        vec![transform]
-                    };
-                    assert_eq!(
-                        actual,
-                        demand
-                            .pages
-                            .iter()
-                            .map(|page| page.transform)
-                            .collect::<Vec<_>>(),
-                        "{mode:?} {fit_mode:?} ppp={ppp}"
-                    );
-                });
+                                Some(&composition),
+                            );
+                            app.fullscreen_page_layout
+                                .displayed_pages()
+                                .map(|page| page.transform)
+                                .collect::<Vec<_>>()
+                        } else {
+                            let resource = app.resident_canonical_resource(ctx, next).unwrap();
+                            let trim = app.view_trim_single_content_bbox(next);
+                            let source_size = app.fs_page_coordinate_source_size(next);
+                            let limits = app.fullscreen_fit_scale_limits(ctx.pixels_per_point());
+                            let rotation = app.get_rotation(next);
+                            let transform = app
+                                .draw_fs_image(
+                                    ui,
+                                    media,
+                                    next,
+                                    source_size,
+                                    FsPageLayoutSource::CurrentItem,
+                                    None,
+                                    None,
+                                    composition.singleton_placement(),
+                                    Some(&resource),
+                                    None,
+                                    false,
+                                    false,
+                                    false,
+                                    rotation,
+                                    None,
+                                    0.0,
+                                    &FsBgStyle::Solid(egui::Color32::BLACK),
+                                    "",
+                                    false,
+                                    fit_mode,
+                                    limits,
+                                    trim,
+                                )
+                                .unwrap();
+                            vec![transform]
+                        };
+                        assert_eq!(
+                            actual,
+                            demand
+                                .pages
+                                .iter()
+                                .map(|page| page.transform)
+                                .collect::<Vec<_>>(),
+                            "{mode:?} {fit_mode:?} ppp={ppp}"
+                        );
+                    },
+                );
             }
         }
     }

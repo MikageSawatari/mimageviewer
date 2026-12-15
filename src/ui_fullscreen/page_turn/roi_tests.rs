@@ -58,9 +58,19 @@ fn gpu_frame(
                 egui::Pos2::ZERO,
                 egui::vec2(2560.0, 1440.0),
             )),
+            viewports: [(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    native_pixels_per_point: Some(1.5),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
             ..Default::default()
         },
         |ctx| {
+            crate::test_ui::assert_logical_viewport(ctx, egui::vec2(2560.0, 1440.0), 1.5);
             ctx.root_ui(|root_ui| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
@@ -197,7 +207,6 @@ fn page_turn_actual_native_roi_roundoff_starts_and_completes_ltr_rtl_forward_bac
     );
     for mode in [SpreadMode::Ltr, SpreadMode::Rtl] {
         let ctx = egui::Context::default();
-        ctx.set_pixels_per_point(1.5);
         let mut app = measured_book(&ctx, &gpu, mode);
         for (from, to, forward) in [(0, 2, true), (2, 0, false)] {
             warm_unit(&mut app, &ctx, &gpu, to);

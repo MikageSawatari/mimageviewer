@@ -1152,8 +1152,7 @@ fn depth_main_window_export_root_small_geometry_at_100_and_200_percent() {
     let _input = crate::key_input::lock_test_input();
     for scale in [1.0, 2.0] {
         let mut app = setup_app_for_test();
-        let mut viewer = RootDepthViewer::new(&mut app);
-        viewer.ctx.set_zoom_factor(scale);
+        let mut viewer = RootDepthViewer::at_native_scale(&mut app, scale);
         viewer.ready(&mut app);
         viewer.frame(&mut app, vec![]);
         viewer.frame(&mut app, vec![]);

@@ -2163,11 +2163,10 @@ mod tests {
         ] {
             let parts = segments(Path::new(path), folder);
             let current_name = parts.last().unwrap().name.clone();
-            let mut h = wheel_close_fixture("candidate");
-            h.set_size(egui::vec2(1093.0, 614.0));
+            let mut h = wheel_close_fixture_with_scale("candidate", egui::vec2(550.0, 307.0), 2.0);
             h.state_mut().segments = parts;
-            h.ctx.set_zoom_factor(2.0);
             h.run_steps(4);
+            crate::test_ui::assert_logical_viewport(&h.ctx, egui::vec2(550.0, 307.0), 2.0);
             let drives = h.get_by_label("ドライブ").rect();
             assert_eq!(drives.width(), ARROW_CELL_WIDTH);
             for cell in h.get_all_by_role(egui::accesskit::Role::Button) {
@@ -2219,7 +2218,14 @@ mod tests {
                 );
             for zoom in [1.0, 1.25, 1.5, 1.75, 2.0] {
                 h.ctx.set_zoom_factor(zoom);
+                h.set_size(egui::vec2(1093.0, 160.0) / zoom);
                 h.run_steps(4);
+                crate::test_ui::assert_zoomed_logical_viewport(
+                    &h.ctx,
+                    egui::vec2(1093.0, 160.0) / zoom,
+                    1.0,
+                    zoom,
+                );
                 let mut cells: Vec<_> = h
                     .get_all_by_role(egui::accesskit::Role::Button)
                     .map(|node| node.rect())
@@ -2827,6 +2833,15 @@ mod tests {
     }
 
     fn wheel_close_fixture(kind: &str) -> Harness<'static, MenuFixture> {
+        wheel_close_fixture_with_scale(kind, egui::vec2(1100.0, 614.0), 1.0)
+    }
+
+    fn wheel_close_fixture_with_scale(
+        kind: &str,
+        logical_size: egui::Vec2,
+        scale: f32,
+    ) -> Harness<'static, MenuFixture> {
+        let mut first_draw = true;
         let (mut listings, _tx) = menu_listings(300, false);
         if kind == "drives" {
             listings.by_dir.insert(
@@ -2852,9 +2867,17 @@ mod tests {
         let entries: Vec<_> = (0..300).map(|row| format!("history {row:03}")).collect();
         crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
-            .with_size(egui::vec2(1100.0, 614.0))
+            .with_size(logical_size)
+            .with_pixels_per_point(scale)
             .build_ui_state(
                 move |ui, fixture: &mut MenuFixture| {
+                    assert_eq!(ui.ctx().native_pixels_per_point(), Some(scale));
+                    assert_eq!(ui.ctx().pixels_per_point(), scale);
+                    assert_eq!(ui.ctx().zoom_factor(), 1.0);
+                    if first_draw {
+                        crate::test_ui::assert_logical_viewport(ui.ctx(), logical_size, scale);
+                        first_draw = false;
+                    }
                     if ui
                         .ctx()
                         .data(|data| data.get_temp::<bool>(egui::Id::unique("wheel_test_hide_bar")))
@@ -5171,7 +5194,14 @@ mod tests {
                 });
             for zoom in [1.0, 1.25, 1.5, 1.75, 2.0] {
                 h.ctx.set_zoom_factor(zoom);
+                h.set_size(egui::vec2(640.0, 400.0) / zoom);
                 h.run_steps(3);
+                crate::test_ui::assert_zoomed_logical_viewport(
+                    &h.ctx,
+                    egui::vec2(640.0, 400.0) / zoom,
+                    1.0,
+                    zoom,
+                );
             }
         }
     }

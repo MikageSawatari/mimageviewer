@@ -393,8 +393,9 @@ fn label_width(ctx: &egui::Context, label: &str) -> f32 {
 fn check_render_configuration(native_ppp: f32, zoom: f32, meiryo: bool) {
     let mut app = crate::app::setup_app_for_test();
     app.local_adjust_effect_picker_dialog_open = true;
+    let logical_size = egui::vec2(2400.0, 1600.0);
     let mut h = crate::test_ui::builder()
-        .with_size(egui::vec2(2400.0, 1600.0))
+        .with_size(logical_size * zoom)
         .with_pixels_per_point(native_ppp)
         .with_context_setup(move |ctx| {
             crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
@@ -419,15 +420,21 @@ fn check_render_configuration(native_ppp: f32, zoom: f32, meiryo: bool) {
             } else {
                 crate::ui_fonts::configure_fonts(ctx);
             }
-            crate::settings::apply_ui_scale_factor(ctx, zoom);
         })
         .build_ui_state(
             |root, (app, query)| {
+                assert_eq!(root.ctx().native_pixels_per_point(), Some(native_ppp));
                 app.draw_local_adjust_effect_picker_dialog(root.ctx(), 0, query, &mut None);
             },
             (app, String::new()),
         );
+    crate::test_ui::assert_logical_viewport(&h.ctx, logical_size * zoom, native_ppp);
+    // Test an actual user-zoom change after the initial native input. The
+    // backend supplies the original logical fixture size on the next input.
+    crate::settings::apply_ui_scale_factor(&h.ctx, zoom);
+    h.set_size(logical_size);
     h.run_steps(4);
+    crate::test_ui::assert_zoomed_logical_viewport(&h.ctx, logical_size, native_ppp, zoom);
     assert!((h.ctx.zoom_factor() - zoom).abs() < 0.001);
     assert!((h.ctx.pixels_per_point() - native_ppp * zoom).abs() < 0.001);
     assert_eq!(

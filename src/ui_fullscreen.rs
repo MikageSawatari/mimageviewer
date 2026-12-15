@@ -74668,20 +74668,18 @@ mod tests {
             .find(|row| row.item == FullscreenOverflowItemId::PageTurnAnimationToggle)
             .unwrap();
         drop(app);
-        let mut fonts_ready = false;
         let mut harness = crate::test_ui::builder()
-            .with_size(size)
+            .with_size(size / ui_scale)
+            .with_pixels_per_point(ui_scale)
+            .with_theme(egui::Theme::Dark)
+            .with_context_setup(|ctx| {
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
             .build_ui(move |root_ui| {
+                crate::test_ui::assert_logical_viewport(root_ui.ctx(), size / ui_scale, ui_scale);
                 crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
                     let ctx = &root_ui.ctx().clone();
-                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
-                    if !fonts_ready {
-                        crate::settings::apply_ui_scale_factor(ctx, ui_scale);
-                        crate::ui_fonts::configure_fonts(ctx);
-                        fonts_ready = true;
-                        ctx.request_repaint();
-                        return;
-                    }
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
                         .show(root_ui, |ui| {
@@ -95074,32 +95072,43 @@ mod tests {
         full: egui::Rect,
         events: Vec<egui::Event>,
     ) -> StillSeekOverlayTestFrame {
+        still_seek_edge_frame_at_native_scale(app, ctx, full, 1.0, events)
+    }
+
+    fn still_seek_edge_frame_at_native_scale(
+        app: &mut crate::app::App,
+        ctx: &egui::Context,
+        full: egui::Rect,
+        native_pixels_per_point: f32,
+        events: Vec<egui::Event>,
+    ) -> StillSeekOverlayTestFrame {
         let mut frame = StillSeekOverlayTestFrame {
             target: None,
             track: None,
             strip: None,
             shapes: Vec::new(),
         };
-        let output = crate::test_ui::headless_paint_output(ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(full),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                ctx.root_ui(|root_ui| {
-                    egui::CentralPanel::default().show(root_ui, |ui| {
-                        frame.target =
-                            app.draw_fullscreen_seek_overlay(ui, ctx, full, 3, false, false);
-                        frame.track =
-                            ctx.read_response(ui.make_persistent_id("fullscreen_seek_track"));
-                        frame.strip = ctx.read_response(
-                            ui.make_persistent_id("fullscreen_still_seek_strip_row"),
-                        );
-                    })
-                });
-            },
-        ));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(full),
+            events,
+            ..Default::default()
+        };
+        // The rectangle and pointer positions already use logical points at this
+        // monitor scale. A queued user zoom would rescale the first input again.
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(native_pixels_per_point);
+        let output = crate::test_ui::headless_paint_output(ctx.run_pass(raw, |ctx| {
+            ctx.root_ui(|root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    frame.target = app.draw_fullscreen_seek_overlay(ui, ctx, full, 3, false, false);
+                    frame.track = ctx.read_response(ui.make_persistent_id("fullscreen_seek_track"));
+                    frame.strip =
+                        ctx.read_response(ui.make_persistent_id("fullscreen_still_seek_strip_row"));
+                })
+            });
+        }));
         frame.shapes = output.shapes.clone();
         output.drop_without_applying_deltas();
         frame
@@ -95783,7 +95792,6 @@ mod tests {
                             app.settings.set_still_bottom_lock(lock);
                             app.reading_direction = direction;
                             let ctx = egui::Context::default();
-                            ctx.set_pixels_per_point(ppp);
                             let full = egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
                                 egui::vec2(1920.0, 1080.0) / ppp,
@@ -95795,23 +95803,28 @@ mod tests {
                             // Start inside the cell near its top so even Smallest permits
                             // the shared >24pt downward gesture before reaching the last pixel.
                             let origin = egui::pos2(strip.center().x, strip.top() + 6.0);
-                            still_seek_edge_frame(
+                            still_seek_edge_frame_at_native_scale(
                                 &mut app,
                                 &ctx,
                                 full,
+                                ppp,
                                 vec![egui::Event::PointerMoved(origin)],
                             );
-                            still_seek_edge_frame(
+                            assert_eq!(ctx.pixels_per_point(), ppp);
+                            assert_eq!(ctx.content_rect(), full);
+                            still_seek_edge_frame_at_native_scale(
                                 &mut app,
                                 &ctx,
                                 full,
+                                ppp,
                                 vec![still_seek_pointer_button_event(origin, true)],
                             );
                             let last_pixel = egui::pos2(origin.x, full.bottom() - 1.0 / ppp);
-                            let drag = still_seek_edge_frame(
+                            let drag = still_seek_edge_frame_at_native_scale(
                                 &mut app,
                                 &ctx,
                                 full,
+                                ppp,
                                 vec![egui::Event::PointerMoved(last_pixel)],
                             );
                             assert!(drag.strip.unwrap().dragged());
@@ -108491,23 +108504,49 @@ pub(crate) mod page_turn_submission_tests {
         ctx: &egui::Context,
         run: impl FnMut(&mut egui::Ui, &egui::Context),
     ) -> egui::FullOutput {
+        // Existing unscaled fixtures default to native 1; subsequent passes retain
+        // explicitly supplied monitor DPI rather than queuing a user-zoom change.
+        frame_with_native_scale(ctx, ctx.native_pixels_per_point().unwrap_or(1.0), run)
+    }
+
+    pub(crate) fn frame_with_native_scale(
+        ctx: &egui::Context,
+        native_ppp: f32,
+        run: impl FnMut(&mut egui::Ui, &egui::Context),
+    ) -> egui::FullOutput {
         let mut run = run;
-        crate::test_ui::headless_paint_output(ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600.0, 400.0),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                ctx.root_ui(|root_ui| {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show(root_ui, |ui| run(ui, ctx))
-                });
-            },
-        ))
+        crate::test_ui::headless_paint_output(
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    viewports: [(
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(native_ppp),
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                },
+                |ctx| {
+                    crate::test_ui::assert_logical_viewport(
+                        ctx,
+                        egui::vec2(600.0, 400.0),
+                        native_ppp,
+                    );
+                    ctx.root_ui(|root_ui| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(root_ui, |ui| run(ui, ctx))
+                    });
+                },
+            ),
+        )
     }
 
     pub(crate) fn seed_leaf(ctx: &egui::Context, app: &mut App) {

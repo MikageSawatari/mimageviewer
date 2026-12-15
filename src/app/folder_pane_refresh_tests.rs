@@ -317,6 +317,8 @@ fn navigation_tree_fixture() -> (AppTestEnvForTest, egui::Context, u64, PathBuf,
     let mut app = setup_app_for_test();
     prepare_headless_folder_pane_fixture(&mut app);
     let ctx = egui::Context::default();
+    // Adjacent-row click geometry must use the same spacing as application startup.
+    crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Light);
     crate::egui_focus_policy::install_tab_shortcut_focus_policy(&ctx);
     crate::ui_fonts::configure_fonts(&ctx);
     let root = app.tmp.path().join("nav-tree");

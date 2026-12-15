@@ -84,3 +84,5 @@ cargo test --manifest-path vendor/epaint/Cargo.toml --lib --features default_fon
 画素は空、source_size は寸法と同じ。最大8000×8192等の寸法 fixture に実画素を確保せず、
 寸法を小さくして検査を弱めない。本体は dev-dependencies からだけ有効にし、通常の製品 build
 では有効にしない。この値は metadata 検査専用で renderer / GPU upload へ渡してはならない。
+
+利用者の決定 (2026-12-15): 0.38の丸めの順序を受け入れ、補助フォントの縦1px程度のずれを許容する。vendorのepaintは変えない。

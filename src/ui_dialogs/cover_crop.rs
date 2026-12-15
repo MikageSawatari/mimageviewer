@@ -1298,14 +1298,35 @@ mod tests {
     pub(super) fn app_harness(
         app: crate::app::AppTestEnvForTest,
     ) -> Harness<'static, crate::app::AppTestEnvForTest> {
+        app_harness_with_viewport(app, egui::vec2(1093.0, 614.0), 1.0)
+    }
+
+    fn app_harness_with_viewport(
+        app: crate::app::AppTestEnvForTest,
+        logical_size: egui::Vec2,
+        scale: f32,
+    ) -> Harness<'static, crate::app::AppTestEnvForTest> {
+        // Preserve the caller's logical viewport; native DPI does not divide it.
+        let mut first_draw = true;
         crate::test_ui::builder()
-            .with_size(egui::vec2(1093., 614.))
+            .with_size(logical_size)
+            .with_pixels_per_point(scale)
             .with_context_setup(|ctx| {
                 crate::ui_fonts::configure_fonts(ctx);
                 crate::ime_focus::install_ime_input_policy(ctx);
             })
             .build_ui_state(
-                |ui, app: &mut crate::app::AppTestEnvForTest| app.show_cover_crop_dialog(ui.ctx()),
+                move |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    let ctx = ui.ctx();
+                    assert_eq!(ctx.native_pixels_per_point(), Some(scale));
+                    assert!((ctx.pixels_per_point() - scale).abs() < 0.01);
+                    assert_eq!(ctx.zoom_factor(), 1.0);
+                    if first_draw {
+                        crate::test_ui::assert_logical_viewport(ctx, logical_size, scale);
+                        first_draw = false;
+                    }
+                    app.show_cover_crop_dialog(ctx);
+                },
                 app,
             )
     }
@@ -1621,9 +1642,14 @@ mod tests {
                 };
                 let message = prepared.auto_detection.message(Rotation::None);
                 tx.send((7, Ok(prepared))).ok().unwrap();
-                let mut h = app_harness(app);
-                crate::settings::apply_ui_scale_factor(&h.ctx, scale);
+                let mut h =
+                    app_harness_with_viewport(app, egui::vec2(1093.0, 614.0) / scale, scale);
                 h.run_steps(4);
+                crate::test_ui::assert_logical_viewport(
+                    &h.ctx,
+                    egui::vec2(1093.0, 614.0) / scale,
+                    scale,
+                );
                 h.get_by_label(&message);
                 for label in [
                     OK_LABEL,
@@ -1684,9 +1710,14 @@ mod tests {
                     );
                     app.update_rotation_page_owner([("reset-page".into(), rotation)]);
                     tx.send((7, Ok(prepared))).ok().unwrap();
-                    let mut h = app_harness(app);
-                    crate::settings::apply_ui_scale_factor(&h.ctx, scale);
+                    let mut h =
+                        app_harness_with_viewport(app, egui::vec2(1093.0, 614.0) / scale, scale);
                     h.run_steps(4);
+                    crate::test_ui::assert_logical_viewport(
+                        &h.ctx,
+                        egui::vec2(1093.0, 614.0) / scale,
+                        scale,
+                    );
                     let Phase::Ready(draft) =
                         &mut h.state_mut().cover_crop_dialog.as_mut().unwrap().phase
                     else {
@@ -1695,6 +1726,11 @@ mod tests {
                     draft.crop = crop_rect(CoverCrop::new([0, 0, 250_000, 500_000]).unwrap());
                     draft.error = Some("範囲を確認してください".into());
                     h.run_steps(2);
+                    crate::test_ui::assert_logical_viewport(
+                        &h.ctx,
+                        egui::vec2(1093.0, 614.0) / scale,
+                        scale,
+                    );
                     let viewport = h.ctx.content_rect();
                     let rects: Vec<_> = [
                         OK_LABEL,
@@ -2050,8 +2086,7 @@ mod tests {
         for scale in [1.0, 2.0] {
             let (app, tx, root, crop) = fake_loading_app();
             let before = app.folder_thumb_pin_db.as_ref().unwrap().lookup(&root);
-            let mut h = app_harness(app);
-            crate::settings::apply_ui_scale_factor(&h.ctx, scale);
+            let mut h = app_harness_with_viewport(app, egui::vec2(1093.0, 614.0) / scale, scale);
             h.set_size(egui::vec2(1093.0, 614.0) / scale);
             let mut prepared = fake_prepared(Some(crop));
             prepared.image = egui::ColorImage::new(
@@ -2075,6 +2110,11 @@ mod tests {
             assert!(h.state().cover_crop_dialog_open());
             let error = "幅・高さが画像の 1% 以上になるよう指定してください";
             let node = h.get_by_label(error);
+            crate::test_ui::assert_logical_viewport(
+                &h.ctx,
+                egui::vec2(1093.0, 614.0) / scale,
+                scale,
+            );
             let viewport = h.ctx.content_rect();
             assert!((viewport.size() * scale - egui::vec2(1093.0, 614.0)).length() < 1.0);
             assert!(
@@ -2295,16 +2335,9 @@ mod tests {
                     &["キャンセル", "Close window"]
                 };
                 for label in labels {
-                    let mut fonts_ready = false;
-                    let mut h=crate::test_ui::builder().with_size(egui::vec2(1093.,614.)).build_ui_state(move |ui,state:&mut PureWindowState| {
+                    let mut h=crate::test_ui::builder().with_size(egui::vec2(1093.,614.) / scale).with_pixels_per_point(scale).with_context_setup(crate::ui_fonts::configure_fonts).build_ui_state(move |ui,state:&mut PureWindowState| {
                         let ctx=ui.ctx();
-                        if !fonts_ready {
-                            crate::ui_fonts::configure_fonts(ctx);
-                            crate::settings::apply_ui_scale_factor(ctx,scale);
-                            fonts_ready=true;
-                            ctx.request_repaint();
-                            return;
-                        }
+                        crate::test_ui::assert_logical_viewport(ui.ctx(), egui::vec2(1093.0, 614.0) / scale, scale);
                         let phase=state.phase.get_or_insert_with(||match state.kind {
                             0=>Phase::Loading(mpsc::channel().1),
                             1=>{
@@ -2407,19 +2440,18 @@ mod tests {
         for scale in [1.0, 2.0] {
             for auto_enabled in [false, true] {
                 for label in [OK_LABEL, "キャンセル", "手動の範囲を解除"] {
-                    let mut fonts_ready = false;
                     let mut h = crate::test_ui::builder()
-                        .with_size(egui::vec2(1093.0, 614.0))
+                        .with_size(egui::vec2(1093.0, 614.0) / scale)
+                        .with_pixels_per_point(scale)
+                        .with_context_setup(crate::ui_fonts::configure_fonts)
                         .build_ui_state(
                             move |ui, state: &mut PureWindowState| {
                                 let ctx = ui.ctx();
-                                if !fonts_ready {
-                                    crate::ui_fonts::configure_fonts(ctx);
-                                    crate::settings::apply_ui_scale_factor(ctx, scale);
-                                    fonts_ready = true;
-                                    ctx.request_repaint();
-                                    return;
-                                }
+                                crate::test_ui::assert_logical_viewport(
+                                    ui.ctx(),
+                                    egui::vec2(1093.0, 614.0) / scale,
+                                    scale,
+                                );
                                 let phase = state.phase.get_or_insert_with(|| {
                                     let prepared = fake_prepared(Some(
                                         CoverCrop::new([0, 0, 500_000, 1_000_000])
@@ -2560,11 +2592,15 @@ mod tests {
         for scale in [1.0, 2.0] {
             let (mut app, tx, _root, crop) = fake_loading_app();
             let dialog = app.cover_crop_dialog.take();
-            let mut h = app_harness(app);
-            crate::settings::apply_ui_scale_factor(&h.ctx, scale);
+            let mut h = app_harness_with_viewport(app, egui::vec2(1093.0, 614.0) / scale, scale);
             h.run_steps(2);
             h.set_size(egui::vec2(1920.0, 1080.0) / scale);
             h.run_steps(2);
+            crate::test_ui::assert_logical_viewport(
+                &h.ctx,
+                egui::vec2(1920.0, 1080.0) / scale,
+                scale,
+            );
             h.state_mut().cover_crop_dialog = dialog;
             tx.send((7, Ok(fake_prepared(Some(crop))))).unwrap();
             h.run_steps(8);
@@ -2652,11 +2688,15 @@ mod tests {
         for scale in [1.0, 2.0] {
             let (mut app, tx, _root, crop) = fake_loading_app();
             let dialog = app.cover_crop_dialog.take();
-            let mut h = app_harness(app);
-            crate::settings::apply_ui_scale_factor(&h.ctx, scale);
+            let mut h = app_harness_with_viewport(app, egui::vec2(1093.0, 614.0) / scale, scale);
             h.run_steps(2);
             h.set_size(egui::vec2(1920.0, 1080.0) / scale);
             h.run_steps(2);
+            crate::test_ui::assert_logical_viewport(
+                &h.ctx,
+                egui::vec2(1920.0, 1080.0) / scale,
+                scale,
+            );
             h.state_mut().cover_crop_dialog = dialog;
             h.run_steps(8);
             let initial = h.ctx.memory(|m| m.area_rect(id)).unwrap();
@@ -2675,6 +2715,11 @@ mod tests {
             assert!((moved.min - resized.min - egui::vec2(30.0, 20.0)).length() <= 1.0);
             h.set_size(egui::vec2(2200.0, 1400.0) / scale);
             h.run_steps(3);
+            crate::test_ui::assert_logical_viewport(
+                &h.ctx,
+                egui::vec2(2200.0, 1400.0) / scale,
+                scale,
+            );
             assert_eq!(h.ctx.memory(|m| m.area_rect(id)).unwrap(), moved);
             tx.send((7, Ok(fake_prepared(Some(crop))))).unwrap();
             h.run_steps(10);
@@ -2701,14 +2746,12 @@ mod tests {
         ) -> Harness<'static, crate::app::AppTestEnvForTest> {
             let (mut app, tx, _root, crop) = fake_loading_app();
             let dialog = app.cover_crop_dialog.take();
-            let mut h = app_harness(app);
-            crate::settings::apply_ui_scale_factor(&h.ctx, scale);
+            let mut h = app_harness_with_viewport(app, egui::vec2(1093.0, 614.0) / scale, scale);
             h.run_steps(2);
             h.set_size(physical / scale);
-            // Harness builds an initial frame; do not open the dialog until
-            // the requested viewport/zoom has been applied to that context.
+            // Open after the requested native-scale viewport is established.
             h.run_steps(2);
-            assert!((h.ctx.content_rect().size() * scale - physical).length() <= 1.0);
+            crate::test_ui::assert_logical_viewport(&h.ctx, physical / scale, scale);
             h.state_mut().cover_crop_dialog = dialog;
             tx.send((7, Ok(fake_prepared(Some(crop))))).unwrap();
             h.run_steps(8);
@@ -2732,6 +2775,7 @@ mod tests {
             assert!(h.state().cover_crop_dialog.is_none());
             h.set_size(large_size / scale);
             h.run_steps(2);
+            crate::test_ui::assert_logical_viewport(&h.ctx, large_size / scale, scale);
             let (tx, rx) = mpsc::channel();
             let app = h.state_mut();
             app.cover_crop_generation = 8;
@@ -2765,7 +2809,8 @@ mod tests {
     fn cover_crop_image_height_preserves_1822cd0ef_at_100_and_200_percent() {
         // Measured 1822cd0ef's draw_window/draw_canvas and 720x280 snapshot
         // fixture in an isolated test module, using the same app fonts, themes,
-        // 1093x614 viewport, zoom and eight frames as tests/ui_snapshot.rs.
+        // Requested 1093x614 viewport with the old settled logical size divided
+        // by scale. Supply that effective size with native DPI from frame one.
         // Read cover-crop-canvas-geometry; image = canvas.shrink(4.0), the
         // padding at that commit. Values are logical pt, including auto's note.
         let baselines = [
@@ -2775,25 +2820,26 @@ mod tests {
             (2.0, true, 83.5, 75.5),
         ];
         for (scale, auto, old_canvas_height, old_image_height) in baselines {
-            let mut fonts_ready = false;
             let mut h = crate::test_ui::builder()
-                .with_size(egui::vec2(1093.0, 614.0))
-                .build_ui(move |ui| {
+                .with_size(egui::vec2(1093.0, 614.0) / scale)
+                .with_pixels_per_point(scale)
+                .with_context_setup(move |ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
                     crate::os_theme::apply_resolved(
-                        ui.ctx(),
+                        ctx,
                         if scale == 1.0 {
                             crate::os_theme::ResolvedTheme::Light
                         } else {
                             crate::os_theme::ResolvedTheme::Dark
                         },
                     );
-                    if !fonts_ready {
-                        crate::ui_fonts::configure_fonts(ui.ctx());
-                        crate::settings::apply_ui_scale_factor(ui.ctx(), scale);
-                        fonts_ready = true;
-                        ui.ctx().request_repaint();
-                        return;
-                    }
+                })
+                .build_ui(move |ui| {
+                    crate::test_ui::assert_logical_viewport(
+                        ui.ctx(),
+                        egui::vec2(1093.0, 614.0) / scale,
+                        scale,
+                    );
                     draw_cover_crop_snapshot(ui, auto);
                 });
             h.run_steps(8);
@@ -2853,8 +2899,8 @@ mod tests {
         for scale in [1.0, 2.0] {
             for corner in [false, true] {
                 let (app, tx, _root, crop) = fake_loading_app();
-                let mut h = app_harness(app);
-                crate::settings::apply_ui_scale_factor(&h.ctx, scale);
+                let mut h =
+                    app_harness_with_viewport(app, egui::vec2(1093.0, 614.0) / scale, scale);
                 h.set_size(egui::vec2(1093.0, 614.0) / scale);
                 tx.send((7, Ok(fake_prepared(Some(crop))))).unwrap();
                 h.run_steps(6);
@@ -2877,6 +2923,11 @@ mod tests {
                     .ctx
                     .memory(|memory| memory.area_rect(egui::Id::unique("cover-crop-window")))
                     .unwrap();
+                crate::test_ui::assert_logical_viewport(
+                    &h.ctx,
+                    egui::vec2(1093.0, 614.0) / scale,
+                    scale,
+                );
                 let viewport = h.ctx.content_rect();
                 let margin = window_margin(viewport);
                 assert!(viewport.shrink2(margin).expand(1.0).contains_rect(window));

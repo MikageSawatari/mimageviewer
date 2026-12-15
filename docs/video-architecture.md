@@ -2331,21 +2331,22 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
   `ui_fonts::configure_fonts()` で登録する `miv-user-text` family を使う。通常 UI の
   proportional family は既存幅を保つため Windows fallback を egui 既定 font の後ろに置き、
   ユーザー由来の長文だけ Meiryo text symbols / Cambria Math / Segoe UI Emoji /
-  Segoe UI Historic / Segoe UI Symbol を優先する。絵文字の縦位置は ttf-parser で Yu Gothic の日本語 glyph と
-  Segoe UI Emoji の代表 glyph の中心を読み、egui の `FontTweak` に入れる補正量を
-  起動時に計算して字面の縦位置を揃える。epaint 0.38 では代替 glyph も primary の
-  基準線に載るため、字面中心 `A_p - scale*c_f + scale*factor` を primary の字面中心に
-  揃える。カスタム UI フォント時も選択 face の中心を目標にし、代替 face の ascent /
-  row height による中央寄せは使わない。通常の字形は outline bbox を優先し、raster image
-  bounds は bbox が取れない場合の fallback にする。COLR 絵文字は基の outline を使わず、
-  epaint の vello_cpu 描画・非透明画素 crop の範囲を 128ppem で計測する。中心は
-  path / face index / 見本の並びごとに失敗を含めプロセス中保持し、選択 primary や
-  微調整の変更では再計測しない。読み込み済みのフォント bytes は計測と登録で Arc 共有する。
+  Segoe UI Historic / Segoe UI Symbol を優先する。すべての fallback は 0.37 の補正後の
+  実位置を保つ (2026-12-15 統括判断、[0.38 更新計画 §3.6](egui-0.38-update-plan.md))。
+  絵文字・数学文字・CJK は旧サンプルと ttf-parser の outline bbox 優先 (無ければ
+  raster image bounds) で旧補正 `f37` を求め、旧式の段で ±0.24 に clamp する。
+  固定補正も含め `f38 = f37 + (s*A_f + (H_p - s*H_f)/2 - A_p)/s` へ換算し、
+  0.38 の primary 共通基準線への変更を打ち消す。`s` は fallback の scale、
+  `A_p` / `A_f` と `H_p` / `H_f` は primary / fallback の ascent と行高 (em 単位)。
+  換算後の clamp は行わない。カスタム primary 時の次順位の既定日本語も旧
+  `row_alignment_factor` の入力・式・clamp の後に換算する。COLR の 128 ppem
+  ラスタ計測、中心の process cache、`colr_center_measure` は撤去し、既存の
+  フォントファイル I/O と定義 build は `ui_fonts/font_definitions_build` で観測する。
   サンプルの外れ値は中央値で抑える。`✉` / `⋈`
   のような text-presentation 記号は Cambria Math や Segoe UI Emoji より前の
   Meiryo fallback で拾わせ、数学英字は Cambria Math、色付き絵文字は
   Segoe UI Emoji へ回す。Cambria Math の数学英字も代表 glyph の中心から
-  `FontTweak` 補正を導出し、`…` など主フォント側の句読点と極端に上下ずれしないようにする。
+  `FontTweak` 補正を導出し、`…` など主フォント側の句読点との位置関係も 0.37 から保つ。
 - `fill_output` の bookkeeping (Phase 9 後の cleanup refactor):
   - **実消費サンプル数ベース**: `pop_front` で取り出した分 (= `real_consumed`) のみ
     `next_pts_secs` を進める。silence 出力中は pts 進行 0 (= 旧版の「常に full want

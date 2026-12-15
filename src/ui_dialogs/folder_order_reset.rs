@@ -116,8 +116,14 @@ mod tests {
                         crate::ui_fonts::configure_fonts(ctx);
                     })
                     .with_size(egui::vec2(1093.0, 614.0) / scale)
+                    .with_pixels_per_point(scale)
                     .build_ui(move |ui| {
                         let ctx = ui.ctx().clone();
+                        crate::test_ui::assert_logical_viewport(
+                            &ctx,
+                            egui::vec2(1093.0, 614.0) / scale,
+                            scale,
+                        );
                         let output = draw_reset_confirmation(&ctx, false, false);
                         if output.geometry.is_some() {
                             observed_geometry.set(output.geometry);

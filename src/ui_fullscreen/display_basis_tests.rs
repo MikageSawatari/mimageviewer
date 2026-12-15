@@ -241,6 +241,7 @@ fn draw_single(
     app: &mut App,
     ctx: &egui::Context,
     viewport: egui::Vec2,
+    native_ppp: f32,
 ) -> DisplayedImageTransform {
     app.spread_mode = SpreadMode::Single;
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport);
@@ -249,9 +250,19 @@ fn draw_single(
         .run_pass(
             egui::RawInput {
                 screen_rect: Some(rect),
+                viewports: [(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        native_pixels_per_point: Some(native_ppp),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
                 ..Default::default()
             },
             |ctx| {
+                crate::test_ui::assert_logical_viewport(ctx, rect.size(), native_ppp);
                 ctx.root_ui(|root| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
@@ -294,8 +305,9 @@ fn draw_spread(
     app: &mut App,
     ctx: &egui::Context,
     viewport: egui::Vec2,
+    native_ppp: f32,
 ) -> [DisplayedImageTransform; 2] {
-    draw_spread_with_decision(app, ctx, viewport, FsPageTurnDecision::normal())
+    draw_spread_with_decision(app, ctx, viewport, FsPageTurnDecision::normal(), native_ppp)
 }
 
 fn draw_spread_with_decision(
@@ -303,6 +315,7 @@ fn draw_spread_with_decision(
     ctx: &egui::Context,
     viewport: egui::Vec2,
     decision: FsPageTurnDecision,
+    native_ppp: f32,
 ) -> [DisplayedImageTransform; 2] {
     app.spread_mode = SpreadMode::Ltr;
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport);
@@ -310,9 +323,19 @@ fn draw_spread_with_decision(
         .run_pass(
             egui::RawInput {
                 screen_rect: Some(rect),
+                viewports: [(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        native_pixels_per_point: Some(native_ppp),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
                 ..Default::default()
             },
             |ctx| {
+                crate::test_ui::assert_logical_viewport(ctx, rect.size(), native_ppp);
                 ctx.root_ui(|root| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
@@ -365,7 +388,7 @@ fn display_basis_gpu_clamped_crop_arrival_preserves_single_and_spread_frames_and
         for mode in [FullscreenFitMode::Original, FullscreenFitMode::Page] {
             for order in [[0, 1], [1, 0]] {
                 let ctx = egui::Context::default();
-                ctx.set_pixels_per_point(ppp);
+
                 let mut app = fixture();
                 app.settings.fullscreen_fit_mode = mode;
                 let coverage = SourceCoverage::Known(
@@ -378,8 +401,8 @@ fn display_basis_gpu_clamped_crop_arrival_preserves_single_and_spread_frames_and
                 );
                 accept_thumbnails(&mut app, &ctx, coverage, (4096, 3072), [512, 384]);
                 let viewport = egui::vec2(20000.0, 15000.0) / ppp;
-                let before_single = draw_single(&mut app, &ctx, viewport);
-                let before_spread = draw_spread(&mut app, &ctx, viewport);
+                let before_single = draw_single(&mut app, &ctx, viewport, ppp);
+                let before_spread = draw_spread(&mut app, &ctx, viewport, ppp);
                 let pass_through = draw_spread_with_decision(
                     &mut app,
                     &ctx,
@@ -389,6 +412,7 @@ fn display_basis_gpu_clamped_crop_arrival_preserves_single_and_spread_frames_and
                         work_admission: FsPageTurnWorkAdmission::Deferred,
                         passthrough_rendition_ready: true,
                     },
+                    ppp,
                 );
                 for side in 0..2 {
                     same_frame_and_common_pixel(before_spread[side], pass_through[side], ppp);
@@ -415,8 +439,8 @@ fn display_basis_gpu_clamped_crop_arrival_preserves_single_and_spread_frames_and
                         [8192, 6144],
                         false,
                     );
-                    let after_single = draw_single(&mut app, &ctx, viewport);
-                    let after_spread = draw_spread(&mut app, &ctx, viewport);
+                    let after_single = draw_single(&mut app, &ctx, viewport, ppp);
+                    let after_spread = draw_spread(&mut app, &ctx, viewport, ppp);
                     same_frame_and_common_pixel(before_single, after_single, ppp);
                     for side in 0..2 {
                         same_frame_and_common_pixel(before_spread[side], after_spread[side], ppp);
@@ -446,7 +470,7 @@ fn released_completed_material_basis(ai: bool) {
             (FullscreenFitMode::Page, false, true),
         ] {
             let ctx = egui::Context::default();
-            ctx.set_pixels_per_point(ppp);
+
             let mut app = fixture();
             app.settings.fullscreen_fit_mode = mode;
             app.settings.fullscreen_fit_no_upscale = no_upscale;
@@ -461,8 +485,8 @@ fn released_completed_material_basis(ai: bool) {
             for idx in 0..2 {
                 let _ = install_complete(&mut app, &ctx, idx, canonical, source, source, false);
             }
-            close_physical_size(draw_single(&mut app, &ctx, viewport), source, ppp);
-            for page in draw_spread(&mut app, &ctx, viewport) {
+            close_physical_size(draw_single(&mut app, &ctx, viewport, ppp), source, ppp);
+            for page in draw_spread(&mut app, &ctx, viewport, ppp) {
                 close_physical_size(page, source, ppp);
             }
             if ai {
@@ -479,8 +503,8 @@ fn released_completed_material_basis(ai: bool) {
                         install_complete(&mut app, &ctx, idx, canonical, source, final_size, true);
                 }
             }
-            close_physical_size(draw_single(&mut app, &ctx, viewport), final_size, ppp);
-            for page in draw_spread(&mut app, &ctx, viewport) {
+            close_physical_size(draw_single(&mut app, &ctx, viewport, ppp), final_size, ppp);
+            for page in draw_spread(&mut app, &ctx, viewport, ppp) {
                 close_physical_size(page, final_size, ppp);
             }
         }
@@ -503,20 +527,33 @@ fn specified_frame(
     ctx: &egui::Context,
     viewport: egui::Vec2,
     mut run: impl FnMut(&mut egui::Ui, &egui::Context),
+    native_ppp: f32,
 ) {
-    crate::test_ui::headless_paint_output(ctx.run_pass(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
-            ..Default::default()
-        },
-        |ctx| {
-            ctx.root_ui(|root| {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(root, |ui| run(ui, ctx));
-            });
-        },
-    ));
+    crate::test_ui::headless_paint_output(
+        ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                viewports: [(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        native_pixels_per_point: Some(native_ppp),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+            |ctx| {
+                crate::test_ui::assert_logical_viewport(ctx, viewport, native_ppp);
+                ctx.root_ui(|root| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(root, |ui| run(ui, ctx));
+                });
+            },
+        ),
+    );
 }
 
 fn draw_specified_current(
@@ -612,7 +649,7 @@ fn specified_partial_survives_thumbnail_eviction(evict_before_prepare: bool) {
         };
         for mode in modes {
             let ctx = egui::Context::default();
-            ctx.set_pixels_per_point(ppp);
+
             page_turn::install(&ctx);
             let mut app = fixture();
             for idx in 2..4 {
@@ -657,16 +694,21 @@ fn specified_partial_survives_thumbnail_eviction(evict_before_prepare: bool) {
             let viewport = egui::vec2(20000.0, 10000.0) / ppp;
             // Apply the requested pixels-per-point and viewport before measuring.
             // egui otherwise uses its default first-pass viewport at fractional DPI.
-            specified_frame(&ctx, viewport, |_, _| {});
+            specified_frame(&ctx, viewport, |_, _| {}, ppp);
             let physical_size = if mode.is_spread() {
                 [6144, 8192]
             } else {
                 [8192, 6144]
             };
             let mut baseline = Vec::new();
-            specified_frame(&ctx, viewport, |ui, ctx| {
-                baseline = draw_specified_current(&mut app, ui, ctx, None);
-            });
+            specified_frame(
+                &ctx,
+                viewport,
+                |ui, ctx| {
+                    baseline = draw_specified_current(&mut app, ui, ctx, None);
+                },
+                ppp,
+            );
             assert_eq!(baseline.len(), if mode.is_spread() { 2 } else { 1 });
             for transform in &baseline {
                 close_physical_size(*transform, physical_size, ppp);
@@ -681,18 +723,23 @@ fn specified_partial_survives_thumbnail_eviction(evict_before_prepare: bool) {
                     resource.capture_presentation(&ctx),
                 );
                 app.thumbnails[..2].fill(ThumbnailState::Evicted);
-                specified_frame(&ctx, viewport, |ui, ctx| {
-                    let actual = draw_specified_current(&mut app, ui, ctx, Some(&retained));
-                    for (before, after) in baseline.iter().zip(actual) {
-                        same_frame_and_common_pixel(*before, after, ppp);
-                        close_physical_size(after, physical_size, ppp);
-                        let FullscreenFitInput::SpecifiedScale { basis, .. } = after.fit_input
-                        else {
-                            panic!("specified presentation descriptor")
-                        };
-                        assert_eq!(basis.original_size, egui::vec2(8192.0, 6144.0));
-                    }
-                });
+                specified_frame(
+                    &ctx,
+                    viewport,
+                    |ui, ctx| {
+                        let actual = draw_specified_current(&mut app, ui, ctx, Some(&retained));
+                        for (before, after) in baseline.iter().zip(actual) {
+                            same_frame_and_common_pixel(*before, after, ppp);
+                            close_physical_size(after, physical_size, ppp);
+                            let FullscreenFitInput::SpecifiedScale { basis, .. } = after.fit_input
+                            else {
+                                panic!("specified presentation descriptor")
+                            };
+                            assert_eq!(basis.original_size, egui::vec2(8192.0, 6144.0));
+                        }
+                    },
+                    ppp,
+                );
                 continue;
             }
             let captured_pair = mode.is_spread().then(|| {
@@ -704,62 +751,84 @@ fn specified_partial_survives_thumbnail_eviction(evict_before_prepare: bool) {
                 .expect("capture the actual selected pair before thumbnail eviction")
             });
             app.fullscreen_idx = Some(2);
-            specified_frame(&ctx, viewport, |ui, ctx| {
-                draw_specified_current(&mut app, ui, ctx, None);
-            });
-            specified_frame(&ctx, viewport, |ui, ctx| {
-                let operation = page_turn::ViewerOperationId::Pad {
-                    batch: page_turn::next_operation_batch(),
-                    ordinal: 0,
-                };
-                app.page_turn_external_operation(
-                    ctx,
-                    operation,
-                    page_turn::OperationPhase::Press,
-                    "specified-basis-eviction",
-                );
-                app.offer_page_turn_with_operation(ctx, 0, false, Some(operation));
-                for idx in 0..baseline.len() {
-                    assert!(matches!(
-                        app.page_turn_held_resource(idx),
-                        Some(FullscreenPaintPayload::NormalResource(_))
-                    ));
-                }
-                if evict_before_prepare {
-                    app.thumbnails[..2].fill(ThumbnailState::Evicted);
-                }
-                app.fullscreen_idx = Some(0);
-                let actual = draw_specified_current(&mut app, ui, ctx, None);
-                for (before, after) in baseline.iter().zip(actual) {
-                    same_frame_and_common_pixel(*before, after, ppp);
-                    let FullscreenFitInput::SpecifiedScale { basis, .. } = after.fit_input else {
-                        panic!("specified fit descriptor")
+            specified_frame(
+                &ctx,
+                viewport,
+                |ui, ctx| {
+                    draw_specified_current(&mut app, ui, ctx, None);
+                },
+                ppp,
+            );
+            specified_frame(
+                &ctx,
+                viewport,
+                |ui, ctx| {
+                    let operation = page_turn::ViewerOperationId::Pad {
+                        batch: page_turn::next_operation_batch(),
+                        ordinal: 0,
                     };
-                    assert_eq!(basis.original_size, egui::vec2(8192.0, 6144.0));
-                }
-            });
+                    app.page_turn_external_operation(
+                        ctx,
+                        operation,
+                        page_turn::OperationPhase::Press,
+                        "specified-basis-eviction",
+                    );
+                    app.offer_page_turn_with_operation(ctx, 0, false, Some(operation));
+                    for idx in 0..baseline.len() {
+                        assert!(matches!(
+                            app.page_turn_held_resource(idx),
+                            Some(FullscreenPaintPayload::NormalResource(_))
+                        ));
+                    }
+                    if evict_before_prepare {
+                        app.thumbnails[..2].fill(ThumbnailState::Evicted);
+                    }
+                    app.fullscreen_idx = Some(0);
+                    let actual = draw_specified_current(&mut app, ui, ctx, None);
+                    for (before, after) in baseline.iter().zip(actual) {
+                        same_frame_and_common_pixel(*before, after, ppp);
+                        let FullscreenFitInput::SpecifiedScale { basis, .. } = after.fit_input
+                        else {
+                            panic!("specified fit descriptor")
+                        };
+                        assert_eq!(basis.original_size, egui::vec2(8192.0, 6144.0));
+                    }
+                },
+                ppp,
+            );
             if evict_before_prepare {
                 // Offered NormalResource is sufficient to reproduce the live bug.
                 // A large untrimmed unit may correctly fall back to a canonical flat
                 // instead of starting a curl. Its captured pair must still replay.
                 if let Some(captured_pair) = &captured_pair {
-                    specified_frame(&ctx, viewport, |ui, ctx| {
-                        app.draw_fs_display_unit_holdover(ui, ctx, ui.max_rect(), captured_pair);
-                        for (idx, before) in baseline.iter().enumerate() {
-                            let after = app
-                                .fullscreen_page_layout
-                                .page_by_idx(idx)
-                                .expect("captured pair replay submits both pages")
-                                .transform;
-                            same_frame_and_common_pixel(*before, after, ppp);
-                            close_physical_size(after, physical_size, ppp);
-                            let FullscreenFitInput::SpecifiedScale { basis, .. } = after.fit_input
-                            else {
-                                panic!("captured specified descriptor")
-                            };
-                            assert_eq!(basis.original_size, egui::vec2(8192.0, 6144.0));
-                        }
-                    });
+                    specified_frame(
+                        &ctx,
+                        viewport,
+                        |ui, ctx| {
+                            app.draw_fs_display_unit_holdover(
+                                ui,
+                                ctx,
+                                ui.max_rect(),
+                                captured_pair,
+                            );
+                            for (idx, before) in baseline.iter().enumerate() {
+                                let after = app
+                                    .fullscreen_page_layout
+                                    .page_by_idx(idx)
+                                    .expect("captured pair replay submits both pages")
+                                    .transform;
+                                same_frame_and_common_pixel(*before, after, ppp);
+                                close_physical_size(after, physical_size, ppp);
+                                let FullscreenFitInput::SpecifiedScale { basis, .. } =
+                                    after.fit_input
+                                else {
+                                    panic!("captured specified descriptor")
+                                };
+                                assert_eq!(basis.original_size, egui::vec2(8192.0, 6144.0));
+                            }
+                        },
+                        ppp,
+                    );
                 }
                 continue;
             }
@@ -839,51 +908,71 @@ fn display_basis_worker_accepted_normal_material_keeps_fit_after_thumbnail_evict
                     [60, 80],
                 );
                 let viewport = egui::vec2(1200.0, 900.0);
-                specified_frame(&ctx, viewport, |_, _| {});
+                specified_frame(
+                    &ctx,
+                    viewport,
+                    |_, _| {},
+                    ctx.native_pixels_per_point().unwrap_or(1.0),
+                );
                 let mut baseline = Vec::new();
-                specified_frame(&ctx, viewport, |ui, ctx| {
-                    baseline = draw_specified_current(&mut app, ui, ctx, None);
-                });
+                specified_frame(
+                    &ctx,
+                    viewport,
+                    |ui, ctx| {
+                        baseline = draw_specified_current(&mut app, ui, ctx, None);
+                    },
+                    ctx.native_pixels_per_point().unwrap_or(1.0),
+                );
                 assert_eq!(baseline.len(), if spread.is_spread() { 2 } else { 1 });
                 app.fullscreen_idx = Some(2);
-                specified_frame(&ctx, viewport, |ui, ctx| {
-                    draw_specified_current(&mut app, ui, ctx, None);
-                });
-                specified_frame(&ctx, viewport, |ui, ctx| {
-                    let operation = page_turn::ViewerOperationId::Pad {
-                        batch: page_turn::next_operation_batch(),
-                        ordinal: 0,
-                    };
-                    app.page_turn_external_operation(
-                        ctx,
-                        operation,
-                        page_turn::OperationPhase::Press,
-                        "worker-accepted-material-basis-eviction",
-                    );
-                    app.offer_page_turn_with_operation(ctx, 0, false, Some(operation));
-                    for idx in 0..baseline.len() {
-                        assert!(matches!(
-                            app.page_turn_held_resource(idx),
-                            Some(FullscreenPaintPayload::NormalResource(_))
-                        ));
-                    }
-                    app.thumbnails[..2].fill(ThumbnailState::Evicted);
-                    app.thumb_pixels.retain(|idx, _| *idx >= 2);
-                    app.fullscreen_idx = Some(0);
-                    let actual = draw_specified_current(&mut app, ui, ctx, None);
-                    assert_eq!(actual.len(), baseline.len());
-                    for (before, after) in baseline.iter().zip(actual) {
-                        assert_eq!(
-                            before.fit_input, after.fit_input,
-                            "accepted material owns fit basis"
+                specified_frame(
+                    &ctx,
+                    viewport,
+                    |ui, ctx| {
+                        draw_specified_current(&mut app, ui, ctx, None);
+                    },
+                    ctx.native_pixels_per_point().unwrap_or(1.0),
+                );
+                specified_frame(
+                    &ctx,
+                    viewport,
+                    |ui, ctx| {
+                        let operation = page_turn::ViewerOperationId::Pad {
+                            batch: page_turn::next_operation_batch(),
+                            ordinal: 0,
+                        };
+                        app.page_turn_external_operation(
+                            ctx,
+                            operation,
+                            page_turn::OperationPhase::Press,
+                            "worker-accepted-material-basis-eviction",
                         );
-                        same_frame_and_common_pixel(*before, after, 1.0);
-                        if mode == FullscreenFitMode::SpecifiedScale {
-                            assert_specified_raster_basis(after.fit_input, [6144, 8192]);
-                            close_physical_size(after, [6144, 8192], 1.0);
+                        app.offer_page_turn_with_operation(ctx, 0, false, Some(operation));
+                        for idx in 0..baseline.len() {
+                            assert!(matches!(
+                                app.page_turn_held_resource(idx),
+                                Some(FullscreenPaintPayload::NormalResource(_))
+                            ));
                         }
-                    }
-                });
+                        app.thumbnails[..2].fill(ThumbnailState::Evicted);
+                        app.thumb_pixels.retain(|idx, _| *idx >= 2);
+                        app.fullscreen_idx = Some(0);
+                        let actual = draw_specified_current(&mut app, ui, ctx, None);
+                        assert_eq!(actual.len(), baseline.len());
+                        for (before, after) in baseline.iter().zip(actual) {
+                            assert_eq!(
+                                before.fit_input, after.fit_input,
+                                "accepted material owns fit basis"
+                            );
+                            same_frame_and_common_pixel(*before, after, 1.0);
+                            if mode == FullscreenFitMode::SpecifiedScale {
+                                assert_specified_raster_basis(after.fit_input, [6144, 8192]);
+                                close_physical_size(after, [6144, 8192], 1.0);
+                            }
+                        }
+                    },
+                    ctx.native_pixels_per_point().unwrap_or(1.0),
+                );
             }
         }
     }
@@ -952,7 +1041,7 @@ fn display_basis_specified_uncropped_thumbnail_arrival_keeps_single_and_actual_p
                 for order in [[0, 1], [1, 0]] {
                     for known_coverage in [false, true] {
                         let ctx = egui::Context::default();
-                        ctx.set_pixels_per_point(ppp);
+
                         page_turn::install(&ctx);
                         let mut app = fixture();
                         app.spread_mode = mode;
@@ -965,11 +1054,16 @@ fn display_basis_specified_uncropped_thumbnail_arrival_keeps_single_and_actual_p
                             known_coverage,
                         );
                         let viewport = egui::vec2(1200.0, 900.0) / ppp;
-                        specified_frame(&ctx, viewport, |_, _| {});
+                        specified_frame(&ctx, viewport, |_, _| {}, ppp);
                         let mut baseline = Vec::new();
-                        specified_frame(&ctx, viewport, |ui, ctx| {
-                            baseline = draw_specified_current(&mut app, ui, ctx, None);
-                        });
+                        specified_frame(
+                            &ctx,
+                            viewport,
+                            |ui, ctx| {
+                                baseline = draw_specified_current(&mut app, ui, ctx, None);
+                            },
+                            ppp,
+                        );
                         assert_eq!(baseline.len(), if mode.is_spread() { 2 } else { 1 });
                         for transform in &baseline {
                             assert_specified_raster_basis(transform.fit_input, raster);
@@ -979,15 +1073,20 @@ fn display_basis_specified_uncropped_thumbnail_arrival_keeps_single_and_actual_p
                             let _ = install_complete(
                                 &mut app, &ctx, idx, canonical, raster, raster, false,
                             );
-                            specified_frame(&ctx, viewport, |ui, ctx| {
-                                let actual = draw_specified_current(&mut app, ui, ctx, None);
-                                assert_eq!(actual.len(), baseline.len());
-                                for (before, after) in baseline.iter().zip(actual) {
-                                    assert_specified_raster_basis(after.fit_input, raster);
-                                    close_physical_size(after, raster, ppp);
-                                    same_frame_and_common_pixel(*before, after, ppp);
-                                }
-                            });
+                            specified_frame(
+                                &ctx,
+                                viewport,
+                                |ui, ctx| {
+                                    let actual = draw_specified_current(&mut app, ui, ctx, None);
+                                    assert_eq!(actual.len(), baseline.len());
+                                    for (before, after) in baseline.iter().zip(actual) {
+                                        assert_specified_raster_basis(after.fit_input, raster);
+                                        close_physical_size(after, raster, ppp);
+                                        same_frame_and_common_pixel(*before, after, ppp);
+                                    }
+                                },
+                                ppp,
+                            );
                         }
                         // The no-material fallback must agree with actual Single/Pair
                         // painting; rediscovering canonical source pixels is not 100%.
@@ -1116,58 +1215,73 @@ fn display_basis_worker_accepted_continuous_transition_keeps_material_after_thum
                     );
                 }
                 let viewport = egui::vec2(1200.0, 900.0);
-                specified_frame(&ctx, viewport, |_, _| {});
+                specified_frame(
+                    &ctx,
+                    viewport,
+                    |_, _| {},
+                    ctx.native_pixels_per_point().unwrap_or(1.0),
+                );
                 let mut baseline = Vec::new();
-                specified_frame(&ctx, viewport, |ui, ctx| {
-                    let sources = app.draw_fs_continuous_reading(
-                        ui,
-                        ctx,
-                        ui.max_rect(),
-                        0,
-                        false,
-                        FsPageTurnDecision::normal(),
-                    );
-                    baseline = sources
-                        .pages
-                        .iter()
-                        .map(|page| {
-                            app.fullscreen_page_layout
-                                .page_by_idx(page.idx())
-                                .unwrap()
-                                .transform
-                        })
-                        .collect::<Vec<_>>();
-                });
+                specified_frame(
+                    &ctx,
+                    viewport,
+                    |ui, ctx| {
+                        let sources = app.draw_fs_continuous_reading(
+                            ui,
+                            ctx,
+                            ui.max_rect(),
+                            0,
+                            false,
+                            FsPageTurnDecision::normal(),
+                        );
+                        baseline = sources
+                            .pages
+                            .iter()
+                            .map(|page| {
+                                app.fullscreen_page_layout
+                                    .page_by_idx(page.idx())
+                                    .unwrap()
+                                    .transform
+                            })
+                            .collect::<Vec<_>>();
+                    },
+                    ctx.native_pixels_per_point().unwrap_or(1.0),
+                );
                 assert!(
                     !baseline.is_empty(),
                     "retained continuous materials are painted"
                 );
                 app.thumbnails[..2].fill(ThumbnailState::Evicted);
                 app.thumb_pixels.clear();
-                specified_frame(&ctx, viewport, |ui, ctx| {
-                    let sources = app.draw_fs_continuous_reading(
-                        ui,
-                        ctx,
-                        ui.max_rect(),
-                        0,
-                        false,
-                        FsPageTurnDecision::normal(),
-                    );
-                    assert_eq!(sources.pages.len(), baseline.len());
-                    for (before, source) in baseline.iter().zip(&sources.pages) {
-                        assert!(
-                            app.continuous_page_transition_texture(source.idx())
-                                .is_some()
+                specified_frame(
+                    &ctx,
+                    viewport,
+                    |ui, ctx| {
+                        let sources = app.draw_fs_continuous_reading(
+                            ui,
+                            ctx,
+                            ui.max_rect(),
+                            0,
+                            false,
+                            FsPageTurnDecision::normal(),
                         );
-                        let after = app
-                            .fullscreen_page_layout
-                            .page_by_idx(source.idx())
-                            .unwrap()
-                            .transform;
-                        assert_eq!(before.fit_input, after.fit_input);
-                        same_frame_and_common_pixel(*before, after, 1.0);
-                    }
-                });
+                        assert_eq!(sources.pages.len(), baseline.len());
+                        for (before, source) in baseline.iter().zip(&sources.pages) {
+                            assert!(
+                                app.continuous_page_transition_texture(source.idx())
+                                    .is_some()
+                            );
+                            let after = app
+                                .fullscreen_page_layout
+                                .page_by_idx(source.idx())
+                                .unwrap()
+                                .transform;
+                            assert_eq!(before.fit_input, after.fit_input);
+                            same_frame_and_common_pixel(*before, after, 1.0);
+                        }
+                    },
+                    ctx.native_pixels_per_point().unwrap_or(1.0),
+                );
             }
         }
     }
@@ -1182,7 +1296,7 @@ fn display_basis_specified_uncropped_thumbnail_arrival_keeps_continuous_base_and
                 for order in [[0, 1], [1, 0]] {
                     for known_coverage in [false, true] {
                         let ctx = egui::Context::default();
-                        ctx.set_pixels_per_point(ppp);
+
                         let mut app = fixture();
                         app.spread_mode = mode;
                         app.reading_flow = ReadingFlow::Vertical;
@@ -1195,7 +1309,7 @@ fn display_basis_specified_uncropped_thumbnail_arrival_keeps_continuous_base_and
                             known_coverage,
                         );
                         let viewport = egui::vec2(1200.0, 900.0) / ppp;
-                        specified_frame(&ctx, viewport, |_, _| {});
+                        specified_frame(&ctx, viewport, |_, _| {}, ppp);
                         let baseline = continuous_specified_rects(&mut app, &ctx, viewport, raster);
                         for idx in order {
                             let _ = install_complete(
@@ -1344,7 +1458,12 @@ fn display_basis_unknown_accepted_with_crop_becomes_drawable_when_crop_is_remove
         );
     }
     let viewport = egui::vec2(1200.0, 900.0);
-    specified_frame(&ctx, viewport, |_, _| {});
+    specified_frame(
+        &ctx,
+        viewport,
+        |_, _| {},
+        ctx.native_pixels_per_point().unwrap_or(1.0),
+    );
     for spread in [SpreadMode::Single, SpreadMode::Ltr] {
         app.spread_mode = spread;
         for mode in [
@@ -1353,10 +1472,15 @@ fn display_basis_unknown_accepted_with_crop_becomes_drawable_when_crop_is_remove
             FullscreenFitMode::Page,
         ] {
             app.settings.fullscreen_fit_mode = mode;
-            specified_frame(&ctx, viewport, |ui, ctx| {
-                let actual = draw_specified_current(&mut app, ui, ctx, None);
-                assert_eq!(actual.len(), if spread.is_spread() { 2 } else { 1 });
-            });
+            specified_frame(
+                &ctx,
+                viewport,
+                |ui, ctx| {
+                    let actual = draw_specified_current(&mut app, ui, ctx, None);
+                    assert_eq!(actual.len(), if spread.is_spread() { 2 } else { 1 });
+                },
+                ctx.native_pixels_per_point().unwrap_or(1.0),
+            );
         }
     }
 }
@@ -1541,15 +1665,25 @@ fn display_basis_pdf_thumbnail_without_content_type_keeps_legacy_page_then_adopt
         );
     }
     let viewport = egui::vec2(1200.0, 900.0);
-    specified_frame(&ctx, viewport, |_, _| {});
+    specified_frame(
+        &ctx,
+        viewport,
+        |_, _| {},
+        ctx.native_pixels_per_point().unwrap_or(1.0),
+    );
     app.settings.fullscreen_fit_mode = FullscreenFitMode::Page;
     for spread in [SpreadMode::Single, SpreadMode::Ltr] {
         app.spread_mode = spread;
-        specified_frame(&ctx, viewport, |ui, ctx| {
-            let actual = draw_specified_current(&mut app, ui, ctx, None);
-            assert_eq!(actual.len(), if spread.is_spread() { 2 } else { 1 });
-            assert!(actual.iter().all(|page| page.paint_rect.is_positive()));
-        });
+        specified_frame(
+            &ctx,
+            viewport,
+            |ui, ctx| {
+                let actual = draw_specified_current(&mut app, ui, ctx, None);
+                assert_eq!(actual.len(), if spread.is_spread() { 2 } else { 1 });
+                assert!(actual.iter().all(|page| page.paint_rect.is_positive()));
+            },
+            ctx.native_pixels_per_point().unwrap_or(1.0),
+        );
     }
 
     // Adopt a real fullscreen PDF worker result, including content type and
@@ -1593,9 +1727,14 @@ fn display_basis_pdf_thumbnail_without_content_type_keeps_legacy_page_then_adopt
     app.spread_mode = SpreadMode::Single;
     let accepted_payload = FullscreenPaintPayload::NormalResource(accepted.clone());
     let mut baseline = Vec::new();
-    specified_frame(&ctx, viewport, |ui, ctx| {
-        baseline = draw_specified_current(&mut app, ui, ctx, Some(&accepted_payload));
-    });
+    specified_frame(
+        &ctx,
+        viewport,
+        |ui, ctx| {
+            baseline = draw_specified_current(&mut app, ui, ctx, Some(&accepted_payload));
+        },
+        ctx.native_pixels_per_point().unwrap_or(1.0),
+    );
     let captured =
         FullscreenPaintPayload::PresentationMaterial(accepted.capture_presentation(&ctx));
     app.fs_cache.clear();
@@ -1608,12 +1747,17 @@ fn display_basis_pdf_thumbnail_without_content_type_keeps_legacy_page_then_adopt
         }
     }
     assert_eq!(captured.display_basis(), accepted_basis);
-    specified_frame(&ctx, viewport, |ui, ctx| {
-        let actual = draw_specified_current(&mut app, ui, ctx, Some(&captured));
-        assert_eq!(actual.len(), 1);
-        assert_eq!(actual[0].fit_input, baseline[0].fit_input);
-        same_frame_and_common_pixel(baseline[0], actual[0], 1.0);
-    });
+    specified_frame(
+        &ctx,
+        viewport,
+        |ui, ctx| {
+            let actual = draw_specified_current(&mut app, ui, ctx, Some(&captured));
+            assert_eq!(actual.len(), 1);
+            assert_eq!(actual[0].fit_input, baseline[0].fit_input);
+            same_frame_and_common_pixel(baseline[0], actual[0], 1.0);
+        },
+        ctx.native_pixels_per_point().unwrap_or(1.0),
+    );
 }
 
 #[test]
@@ -1680,26 +1824,41 @@ fn display_basis_direct_held_sampler_does_not_hide_readopted_material_basis() {
     app.settings.page_turn_animation_enabled = true;
     app.settings.page_turn_animation_duration_ms = 600;
     let viewport = egui::vec2(1200.0, 900.0);
-    specified_frame(&ctx, viewport, |_, _| {});
+    specified_frame(
+        &ctx,
+        viewport,
+        |_, _| {},
+        ctx.native_pixels_per_point().unwrap_or(1.0),
+    );
     app.fullscreen_idx = Some(2);
-    specified_frame(&ctx, viewport, |ui, ctx| {
-        draw_specified_current(&mut app, ui, ctx, None);
-    });
-    specified_frame(&ctx, viewport, |ui, ctx| {
-        let operation = page_turn::ViewerOperationId::Pad {
-            batch: page_turn::next_operation_batch(),
-            ordinal: 0,
-        };
-        app.page_turn_external_operation(
-            ctx,
-            operation,
-            page_turn::OperationPhase::Press,
-            "direct-held-metadata-readoption",
-        );
-        app.offer_page_turn_with_operation(ctx, 0, false, Some(operation));
-        app.fullscreen_idx = Some(0);
-        draw_specified_current(&mut app, ui, ctx, None);
-    });
+    specified_frame(
+        &ctx,
+        viewport,
+        |ui, ctx| {
+            draw_specified_current(&mut app, ui, ctx, None);
+        },
+        ctx.native_pixels_per_point().unwrap_or(1.0),
+    );
+    specified_frame(
+        &ctx,
+        viewport,
+        |ui, ctx| {
+            let operation = page_turn::ViewerOperationId::Pad {
+                batch: page_turn::next_operation_batch(),
+                ordinal: 0,
+            };
+            app.page_turn_external_operation(
+                ctx,
+                operation,
+                page_turn::OperationPhase::Press,
+                "direct-held-metadata-readoption",
+            );
+            app.offer_page_turn_with_operation(ctx, 0, false, Some(operation));
+            app.fullscreen_idx = Some(0);
+            draw_specified_current(&mut app, ui, ctx, None);
+        },
+        ctx.native_pixels_per_point().unwrap_or(1.0),
+    );
     let held = app
         .page_turn_held_resource(0)
         .expect("incoming presentation is held");
@@ -1742,32 +1901,37 @@ fn draw_prepared_single_frame(
     state: &FsFrameState,
 ) -> DisplayedImageTransform {
     let mut transform = None;
-    specified_frame(ctx, viewport, |ui, ctx| {
-        transform = app.draw_fs_image(
-            ui,
-            ui.max_rect(),
-            0,
-            app.fs_page_coordinate_source_size(0),
-            FsPageLayoutSource::CurrentItem,
-            None,
-            None,
-            SingletonSpreadPlacement::Center,
-            state.tex.as_ref(),
-            state.thumb_tex.as_ref(),
-            state.is_video,
-            state.vst3_waiting_for_video,
-            state.fs_load_failed,
-            crate::rotation_db::Rotation::None,
-            None,
-            0.0,
-            &FsBgStyle::Solid(egui::Color32::WHITE),
-            "",
-            false,
-            app.effective_fullscreen_fit_mode(),
-            app.fullscreen_fit_scale_limits(ctx.pixels_per_point()),
-            None,
-        );
-    });
+    specified_frame(
+        ctx,
+        viewport,
+        |ui, ctx| {
+            transform = app.draw_fs_image(
+                ui,
+                ui.max_rect(),
+                0,
+                app.fs_page_coordinate_source_size(0),
+                FsPageLayoutSource::CurrentItem,
+                None,
+                None,
+                SingletonSpreadPlacement::Center,
+                state.tex.as_ref(),
+                state.thumb_tex.as_ref(),
+                state.is_video,
+                state.vst3_waiting_for_video,
+                state.fs_load_failed,
+                crate::rotation_db::Rotation::None,
+                None,
+                0.0,
+                &FsBgStyle::Solid(egui::Color32::WHITE),
+                "",
+                false,
+                app.effective_fullscreen_fit_mode(),
+                app.fullscreen_fit_scale_limits(ctx.pixels_per_point()),
+                None,
+            );
+        },
+        ctx.native_pixels_per_point().unwrap_or(1.0),
+    );
     transform.expect("the frame's accepted stand-in survives producer-cache eviction")
 }
 
@@ -1810,7 +1974,12 @@ fn display_basis_prepared_frame_keeps_selected_thumbnail_or_passthrough_after_al
                 rendition.display_basis().specified(),
             );
             let viewport = egui::vec2(1200.0, 900.0);
-            specified_frame(&ctx, viewport, |_, _| {});
+            specified_frame(
+                &ctx,
+                viewport,
+                |_, _| {},
+                ctx.native_pixels_per_point().unwrap_or(1.0),
+            );
             let ordinary_before = draw_prepared_single_frame(&mut app, &ctx, viewport, &ordinary);
             let throughput_before =
                 draw_prepared_single_frame(&mut app, &ctx, viewport, &throughput);
@@ -1849,7 +2018,7 @@ fn display_basis_pdf_noninteger_page_box_keeps_accepted_sampler_reference_after_
         for mode in [FullscreenFitMode::Original, FullscreenFitMode::Page] {
             for no_downscale in [false, true] {
                 let ctx = egui::Context::default();
-                ctx.set_pixels_per_point(ppp);
+
                 let mut app = fixture();
                 let pdf_path = app.tmp.path().join("fractional-page-box.pdf");
                 app.items = (0..2)
@@ -1888,7 +2057,7 @@ fn display_basis_pdf_noninteger_page_box_keeps_accepted_sampler_reference_after_
                     resource.capture_presentation(&ctx),
                 );
                 let viewport = egui::vec2(240.0, 180.0) / ppp;
-                specified_frame(&ctx, viewport, |_, _| {});
+                specified_frame(&ctx, viewport, |_, _| {}, ppp);
                 let before = draw_prepared_single_frame(&mut app, &ctx, viewport, &state);
                 assert_eq!(
                     before.fit_input,
@@ -1908,12 +2077,17 @@ fn display_basis_pdf_noninteger_page_box_keeps_accepted_sampler_reference_after_
                 let after = draw_prepared_single_frame(&mut app, &ctx, viewport, &state);
                 assert_eq!(after.fit_input, before.fit_input);
                 same_frame_and_common_pixel(before, after, ppp);
-                specified_frame(&ctx, viewport, |ui, ctx| {
-                    let replay = draw_specified_current(&mut app, ui, ctx, Some(&captured));
-                    assert_eq!(replay.len(), 1);
-                    assert_eq!(replay[0].fit_input, before.fit_input);
-                    same_frame_and_common_pixel(before, replay[0], ppp);
-                });
+                specified_frame(
+                    &ctx,
+                    viewport,
+                    |ui, ctx| {
+                        let replay = draw_specified_current(&mut app, ui, ctx, Some(&captured));
+                        assert_eq!(replay.len(), 1);
+                        assert_eq!(replay[0].fit_input, before.fit_input);
+                        same_frame_and_common_pixel(before, replay[0], ppp);
+                    },
+                    ppp,
+                );
                 assert_eq!(
                     captured.display_basis().legacy(V::Single),
                     L::SourceLayout { basis: accepted },
@@ -1956,7 +2130,7 @@ fn display_basis_pdf_known_worker_thumbnail_and_real_raster_arrival_keep_single_
             ] {
                 for no_downscale in [false, true] {
                     let ctx = egui::Context::default();
-                    ctx.set_pixels_per_point(ppp);
+
                     let mut app = fixture();
                     // Keep all real PDF demand and adoption logic, but intercept
                     // dispatch so this synthetic path cannot race a missing-file
@@ -2014,7 +2188,7 @@ fn display_basis_pdf_known_worker_thumbnail_and_real_raster_arrival_keep_single_
                         assert!(!app.export_crop_pages.contains(&0));
                     }
                     let viewport = egui::vec2(1200.0, 900.0) / ppp;
-                    specified_frame(&ctx, viewport, |_, _| {});
+                    specified_frame(&ctx, viewport, |_, _| {}, ppp);
                     // The normal source worker is already in flight while its
                     // thumbnail is displayed. Let the actual edit/final selector
                     // join this pending owner instead of dispatching the fake PDF
@@ -2029,7 +2203,7 @@ fn display_basis_pdf_known_worker_thumbnail_and_real_raster_arrival_keep_single_
                             FsLoadPurpose::Display,
                         ),
                     );
-                    let before = draw_single(&mut app, &ctx, viewport);
+                    let before = draw_single(&mut app, &ctx, viewport, ppp);
                     let generation = app.items_generation;
                     assert_eq!(
                         app.fs_pending.get(&0).unwrap().purpose,
@@ -2067,7 +2241,7 @@ fn display_basis_pdf_known_worker_thumbnail_and_real_raster_arrival_keep_single_
                         app.fs_pending.get(&0).map(|pending| pending.purpose),
                         app.fs_upload_backlog.len(),
                     );
-                    let after = draw_single(&mut app, &ctx, viewport);
+                    let after = draw_single(&mut app, &ctx, viewport, ppp);
                     for (_, target) in pdf_rerender.take_requests() {
                         assert!(
                             target <= source[0].max(source[1]),
@@ -2109,33 +2283,43 @@ fn display_basis_worker_thumbnail_without_source_dimensions_retains_specified_sa
         let captured =
             FullscreenPaintPayload::PresentationMaterial(accepted.capture_presentation(&ctx));
         let viewport = egui::vec2(1200.0, 900.0);
-        specified_frame(&ctx, viewport, |_, _| {});
+        specified_frame(
+            &ctx,
+            viewport,
+            |_, _| {},
+            ctx.native_pixels_per_point().unwrap_or(1.0),
+        );
         let mut baseline = Vec::new();
-        specified_frame(&ctx, viewport, |ui, ctx| {
-            baseline = if flow == 2 {
-                let sources = app.draw_fs_continuous_reading(
-                    ui,
-                    ctx,
-                    ui.max_rect(),
-                    0,
-                    false,
-                    FsPageTurnDecision::normal(),
-                );
-                assert!(!sources.pages.is_empty());
-                sources
-                    .pages
-                    .iter()
-                    .map(|page| {
-                        app.fullscreen_page_layout
-                            .page_by_idx(page.idx())
-                            .unwrap()
-                            .transform
-                    })
-                    .collect()
-            } else {
-                draw_specified_current(&mut app, ui, ctx, None)
-            };
-        });
+        specified_frame(
+            &ctx,
+            viewport,
+            |ui, ctx| {
+                baseline = if flow == 2 {
+                    let sources = app.draw_fs_continuous_reading(
+                        ui,
+                        ctx,
+                        ui.max_rect(),
+                        0,
+                        false,
+                        FsPageTurnDecision::normal(),
+                    );
+                    assert!(!sources.pages.is_empty());
+                    sources
+                        .pages
+                        .iter()
+                        .map(|page| {
+                            app.fullscreen_page_layout
+                                .page_by_idx(page.idx())
+                                .unwrap()
+                                .transform
+                        })
+                        .collect()
+                } else {
+                    draw_specified_current(&mut app, ui, ctx, None)
+                };
+            },
+            ctx.native_pixels_per_point().unwrap_or(1.0),
+        );
         assert!(!baseline.is_empty());
         for transform in &baseline {
             assert_specified_raster_basis(transform.fit_input, [60, 80]);
@@ -2151,14 +2335,19 @@ fn display_basis_worker_thumbnail_without_source_dimensions_retains_specified_sa
         assert_eq!(captured.display_basis(), accepted.display_basis());
         app.spread_mode = SpreadMode::Single;
         app.reading_flow = ReadingFlow::Paged;
-        specified_frame(&ctx, viewport, |ui, ctx| {
-            let replay = draw_specified_current(&mut app, ui, ctx, Some(&captured));
-            assert_eq!(replay.len(), 1);
-            assert_specified_raster_basis(replay[0].fit_input, [60, 80]);
-            close_physical_size(replay[0], [60, 80], 1.0);
-            if flow == 0 {
-                same_frame_and_common_pixel(baseline[0], replay[0], 1.0);
-            }
-        });
+        specified_frame(
+            &ctx,
+            viewport,
+            |ui, ctx| {
+                let replay = draw_specified_current(&mut app, ui, ctx, Some(&captured));
+                assert_eq!(replay.len(), 1);
+                assert_specified_raster_basis(replay[0].fit_input, [60, 80]);
+                close_physical_size(replay[0], [60, 80], 1.0);
+                if flow == 0 {
+                    same_frame_and_common_pixel(baseline[0], replay[0], 1.0);
+                }
+            },
+            ctx.native_pixels_per_point().unwrap_or(1.0),
+        );
     }
 }
