@@ -408,3 +408,56 @@ C3の型検査、cargoテスト、確認用ビルド、製品起動、PNG生成�
 
 関連GPU/非GPUテストの元パスと呼び出しを確認した。他の実workerの書き出しテストは既に実PNGを作り、元ファイル保護のテストも実ファイルを作る。非GPUのencoder/計画/Windowのみのfixtureは素材を開かないため、パスだけのままとする。作業ディレクトリの`source.png`に依存するfixtureは削除した。
 変更ファイルは`src/context_menu_model.rs`、`src/loop_anim/export/tests.rs`、本記録。テストの追加・削除や既存の画素/エンコード結果の期待値の変更は無い。
+
+### C3の統括による検証と独立レビュー指摘への修正
+
+統括が関連1823件を実行し1822件成功。残りの`image_combine_uses_canonical_organize_slot_for_saved_and_custom_layouts`は、統括が`caption_offset`へ`loop_anim_reopen_visible`を足す1行を修正した。その後、統括がcontext_menuの307件を実行して成功し、スナップショット6件を作成・更新、`792810937`へコミットした。これらは統括の実行結果であり、実装担当はcargo・製品起動・PNG生成・コミットを実行していない。
+
+今回の独立レビュー指摘3件に対する変更は次のとおり（修正後のcargoテストは未実行）。
+
+| 指摘 | 原因と修正 |
+| --- | --- |
+| P1・移行とReadの順序 | `opening::App::loop_anim_open_migration_reason`が先行Shell改名のrename_pendingとqueue/in-flight/boot retryのApp既存状態だけを読む。新規のtarget判定とReopenのdisabled reasonが同じhelperを呼び、入口が既存文言「名前の変更が完了するまでお待ちください」/「名前変更後の情報を移行しています」で断る。Read/素材snapshot/leaseの受付より前で止め、移行待ちのphaseは追加しない |
+| P2・毎フレームの本棚解決 | `open_loop_anim_export_dialog`の受付成功時だけ`book_root_path`を呼び、その値を`Dialog::new`へ渡す。Dialogが保持して検証に使い、描画APIからパス引数を除く。編集中の非該当phaseも本棚を解決しない。Windowの見た目・ID・既存snapshot期待値は変えない |
+| P3・recipe衝突の失効 | `move_exact_with_collision`の宛先優先で捨てる旧`loop_anim_recipes`のDELETEも変更件数に加える。旧行だけが消えた場合も既存`record_rows_changed`で索引を失効する。draftは出力索引と無関係なので集計対象へ足さない |
+
+#### P1の既存入口と移行/復元経路の照合
+
+| 経路・所有箇所 | 確認と判断 |
+| --- | --- |
+| `app/agent_metadata_write.rs::agent_metadata_precheck`、`app/book_append_undo.rs::book_append_undo_writers_busy` | queue/in-flight/boot retryを既存App状態から読んで受付を断る。今回もこの形にそろえ、独立した待機や再開機構は作らない |
+| `ui_dialogs/metadata_transfer.rs::metadata_transfer_writers_busy_for_sidecar_restore` | queue/in-flightとwriterを既存の開始前drainで確認する。ループはモーダルを開く前の受付で拒否するため、このdrain ownerには接続しない |
+| `ui_dialogs/image_combine/reopen.rs::image_combine_reopen_disabled_reason` / `open_image_combine_reopen_context_dialog`、`ui_flipbook.rs::open_flipbook` | 一覧/選択/既存モーダルの受付はあるが、改名queue/in-flight専用の受付型は無い。これらの道具には元画像のdraftを自動保存する今回の逆向きのwriterが無い。既存の挙動は変更せず、ループの新規/Reopenだけ共通helperへ接続 |
+| UIの改名・削除・移動 | ループの既存common modalが背面の入力を止める。改名は`rename_item::start_rename_item_after_confirmation`→`admit_rename_migration_source_change`、削除/本の変更もC2でたどった同じ受付を通る（このadmitのviewer_mutation_modal_active自体はループの判定ではない）。改名成功の`poll_rename_pending`→`spawn_rename_key_migration_with_converted_archives`がgeneric移行のproducer。先行Shell workerの完了がループを開いた後に移行を積まないよう、移行のqueue/in-flightだけでなくrename_pendingも今回の共通helperでReadより前に拒否する。閉じた直後は既存draft writer busyが逆向きの移行開始を止める |
+| Remoteの操作/取得 | C2で確認したとおりRemoteWriteRequestに実ファイルの改名・削除入口は無い。取得時は既存`close_loop_anim(RemoteAcquired)`が取消・最後のdraft enqueueを行う。閉じた後の移行はwriter busyを待つ。IPCの入口や版は変更しない |
+| 本のページ操作→`books` worker / `apply_book_page_edit_moves_with_journal` | 構造操作は既存モーダル/入力受付でループと同時に開始しない。STORESの鍵移行は`books.rs`→`rename_key_migration::migrate_book_paths_at`が構造操作の所有期間内で処理する。completionはspread_shift serviceへ固有のキー更新を送り、`enqueue_collection_source_migration_batch`はcollection参照だけを運ぶ（generic_pending=falseでdraft/recipeを変更しない） |
+| 起動時journalの再開・失敗jobのboot retry | `app/update_phases.rs`の既存poll→`poll_rename_migration_pending`が回収/再開する。未完了集合はqueue/in-flight/boot retryのどれかに残り、今回のhelperが新規/Reopenとも拒否する。未読journalの同期ロードをループのUI入口へ追加しない |
+| 内容同一性の検出・backfill（`app/content_identity_detection.rs`） | hash台帳/候補を更新するだけでrename migrationをenqueueしない。検出結果がループ中に届いてもdraftの鍵を動かさない |
+| 内容同一性からの復元（`app/content_identity_restore.rs`→`content_identity::restore`→共通STORES copy） | source→destinationの複製であり、renameの旧行DELETEではない。宛先はINSERT OR IGNOREで温存し、source draftは消さない。既に走っていた復元や検出後の復元との重なりでも、今回の「宛先への新規保存で旧draftを消す」経路にはならない。実行中のセッションのsourceを書き換える機構は追加しない |
+| sidecar復元・metadata transfer/cleanup | 既存のmodal/drainが新しい重複操作を止める。sidecar復元自体はloop_animation.dbの鍵を改名するproducerではない。shared STORESを使う整理/転送の可否はC2の表のまま |
+| mIV外からの改名・削除 | Shell等による外部FS変更はAppのrename移行を生成しない。素材の欠落は既存のworker失敗/開き直し不能として扱い、保存済み行を消さない。外部変更と読み込みが重なるまれな失敗への再試行・保留状態は作らない |
+
+通常の新規/Reopenと未完了の鍵移行は今回の受付で同居させない。それ以外の上記producerに、ループが開いた後でsource draftの旧行を移行DELETEする新しい通常経路は無かった。
+
+#### 変更ファイルと追加テスト
+
+- 製品：`src/ui_loop_anim.rs`、`src/ui_loop_anim/opening.rs`、`src/ui_loop_anim/exporting.rs`、`src/ui_loop_anim/export_dialog.rs`、`src/rename_key_migration.rs`。
+- テスト：`src/ui_loop_anim/reopen_tests.rs`、`src/ui_loop_anim/export_tests.rs`、`src/ui_loop_anim/export_dialog/tests.rs`（保持パスをconstructorへ渡す追従のみ）、`src/rename_key_migration/loop_anim_tests.rs`。
+- 文書：本記録、`docs/sns-animation-tool-plan.md` §5.3/§10.1、`docs/architecture-overview.md`。
+
+追加テスト（既存テストの期待値・PNGは変更しない）：
+
+- `ui_loop_anim::reopen_tests::c3_new_open_refuses_pending_key_migration_and_reads_migrated_draft_after_completion`
+- `ui_loop_anim::reopen_tests::c3_reopen_refuses_pending_key_migration_and_opens_after_completion`
+- `ui_loop_anim::export_tests::gpu_tests::c3_export_dialog_resolves_books_root_once_on_open_and_never_per_frame` **GPU**
+- `rename_key_migration::loop_anim_tests::loop_anim_recipe_rename_collision_removes_old_row_and_invalidates_output_index`
+
+前2件はrename_pending/queue/in-flight/boot retryをそれぞれ通し、拒否中にReadを受け付けず、実際の鍵移行が終わってから保存済み候補を読めることと、採用前closeで移行済みdraftが残ることを確認する。GPUの1件は既存main_dropの本棚解決カウンタを使い、編集中3frameで0回、Windowを開くとき1回、Windowの3frameで0回を検査する。
+
+統括向けの関連filter：
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(rename_key_migration) | test(context_menu) | test(image_combine_reopen) | test(flipbook_export)'
+```
+
+実装担当の確認は変更Rustの直接rustfmt、差分検査、UI glyph検査のみ。cargo・製品起動・コミット・ブランチ切替は実施していない。

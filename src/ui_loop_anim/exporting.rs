@@ -187,6 +187,7 @@ impl App {
             options,
             source.visible_source_path.clone(),
             reopened,
+            self.book_root_path(),
         );
         dialog.set_source_naming(source);
         if let Some(render) = &self.wgpu_render_state {
@@ -212,9 +213,8 @@ impl App {
         session: &mut Session,
         ctx: &egui::Context,
     ) {
-        let books = self.book_root_path();
         let action = match &mut session.phase {
-            LoopAnimPhase::ExportDialog { dialog, .. } => dialog.draw(ctx, &self.keymap, &books),
+            LoopAnimPhase::ExportDialog { dialog, .. } => dialog.draw(ctx, &self.keymap),
             _ => return,
         };
         match action {

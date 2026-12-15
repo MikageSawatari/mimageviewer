@@ -3730,9 +3730,13 @@ fn move_exact_with_collision(
             rusqlite::params![new_key, old_key],
         )?;
         let deleted = tx.execute(&format!("DELETE FROM {table} WHERE {col} = ?1"), [old_key])?;
-        // A composition or combine recipe discarded in favor of an existing
+        // A composition or output recipe discarded in favor of an existing
         // destination still mutates its scope/index. Keep other stores' historical counts.
-        n + if matches!(table, "book_compositions" | "combine_recipes") {
+        // loop_anim_drafts has no output index; its historical row count is unchanged.
+        n + if matches!(
+            table,
+            "book_compositions" | "combine_recipes" | "loop_anim_recipes"
+        ) {
             deleted
         } else {
             0

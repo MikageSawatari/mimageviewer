@@ -185,6 +185,38 @@ mod gpu_tests {
         }
         edit
     }
+
+    #[test]
+    fn c3_export_dialog_resolves_books_root_once_on_open_and_never_per_frame() {
+        use crate::app::main_drop::take_books_root_resolutions_for_test;
+        let mut app = super::super::tests::app();
+        app.settings.book_root = None;
+        let render = render_state();
+        let ctx = egui::Context::default();
+        let edit = ready(&app, &render, &ctx);
+        let mut s = session(edit);
+        take_books_root_resolutions_for_test();
+        for _ in 0..3 {
+            ctx.begin_pass(Default::default());
+            app.handle_loop_anim_export_dialog(&mut s, &ctx);
+            ctx.end_pass().drop_without_applying_deltas();
+            assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+            assert_eq!(take_books_root_resolutions_for_test(), 0);
+        }
+        ctx.begin_pass(Default::default());
+        app.open_loop_anim_export_dialog(&mut s, &ctx);
+        ctx.end_pass().drop_without_applying_deltas();
+        assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
+        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        for _ in 0..3 {
+            ctx.begin_pass(Default::default());
+            app.handle_loop_anim_export_dialog(&mut s, &ctx);
+            ctx.end_pass().drop_without_applying_deltas();
+            assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
+            assert_eq!(take_books_root_resolutions_for_test(), 0);
+        }
+    }
+
     fn controlled(
         app: &App,
         edit: Editing,

@@ -10,9 +10,11 @@ GPU描画先・readback・uniform/fallbackは受付から終端まで会計し�
 
 anim_export_uiは保存先・命名・同名の扱いと警告の純粋な共通部品。flipbook側は従来のUIへ値を投影して戻す。
 loop側の子Windowがpopup/文字入力の次にキーを所有する。縦横比とcamera枠の変更は既存の固定操作行にまとめる。
+本棚のパスは子Windowを開く時だけ解決してDialogが保持し、編集/Windowのフレームでは解決しない。
 書き出し設定はSessionと起動中のAppメモリ、公開時のrecipeに持ち、Settingsへは追加しない。
 LoopAnimIndexは世代付きworker結果で出力鍵だけを読み、C2の失効印を消費する。
 MP4/GIFの1件からのReadingは出力recipeだけを読み、既存ReopenLookupとsnapshot builderを通して固定work_sizeで採用する。
+新規/Reopenの受付は共通helperで先行Shell改名と移行のqueue/in-flight/boot retryを確認し、残っていればReadより前に断る。
 Reopenの素材が採用されるまで元画像のdraftを変えず、採用後は無変更closeでも置き換える。
 変更ファイル・テスト・Windowの切り出し理由は[段C実装記録](sns-animation-tool-stage-c-implementation.md)を参照。
 

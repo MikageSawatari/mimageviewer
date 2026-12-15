@@ -13,6 +13,133 @@ fn fixture(app: &mut crate::app::AppTestEnvForTest) -> (std::path::PathBuf, Loop
     (output, recipe)
 }
 
+fn assert_migration_admission(reopen: bool) {
+    use crate::loop_anim::draft_writer::LoopAnimDraftProcessOwner;
+    use crate::rename_key_migration::PathMigrationJob;
+    for stage in ["renaming", "queued", "running", "boot_retry"] {
+        let mut app = super::tests::app();
+        let doc = super::c2_tests::prepare_file(&mut app);
+        let data = crate::data_dir::get();
+        let source = crate::image_combine::store::source_path(&doc.source.source).to_owned();
+        let old = app.tmp.path().join("before-rename.png");
+        let mut draft = store::test_doc(&old);
+        draft.period_s = 4.;
+        let old_key = opening::source_key(&draft.source);
+        store::save_draft(&data, &old_key, &draft).unwrap();
+        let output = app.tmp.path().join("output.mp4");
+        let recipe = store::test_recipe(doc.clone());
+        store::save_recipe(&data, &output, &recipe).unwrap();
+        if reopen {
+            app.items = vec![GridItem::Video(output)];
+        }
+        let mut owner = LoopAnimDraftProcessOwner::start(data.clone()).unwrap();
+        app.loop_anim_draft_writer = Some(owner.client());
+        let job = PathMigrationJob::shell_rename(old.clone(), source.clone(), false);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let (_rename_tx, rename_rx) = std::sync::mpsc::channel();
+        match stage {
+            "renaming" => {
+                app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                    rx: rename_rx,
+                    collection_scope:
+                        crate::collection_store::CollectionSourceMigrationScope::Exact,
+                });
+            }
+            "queued" => app.rename_migration_queue.push_back(job),
+            "running" => {
+                app.rename_migration_in_flight =
+                    Some(crate::app::RenameMigrationInFlight::Generic { job, rx });
+            }
+            "boot_retry" => app.rename_migration_boot_retry.push(job),
+            _ => unreachable!(),
+        }
+        let ctx = egui::Context::default();
+        ctx.begin_pass(Default::default());
+        let reason = if reopen {
+            app.loop_anim_reopen_disabled_reason(Some(0), false)
+        } else {
+            app.loop_anim_disabled_reason(Some(0), false)
+        };
+        let expected = if stage == "renaming" {
+            "名前の変更が完了するまでお待ちください"
+        } else {
+            "名前変更後の情報を移行しています"
+        };
+        assert_eq!(reason.as_deref(), Some(expected), "{stage}");
+        let open = |app: &mut App| {
+            if reopen {
+                app.open_loop_anim_reopen(&ctx, Some(0), false);
+            } else {
+                app.open_loop_anim(&ctx, Some(0), false);
+            }
+        };
+        open(&mut app);
+        assert!(app.loop_anim.is_none(), "{stage}");
+        assert!(!app.loop_anim_draft_writer.as_ref().unwrap().is_busy());
+        assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, expected);
+        assert!(
+            store::read_draft(&data, &opening::source_key(&doc.source), doc.source.clone())
+                .unwrap()
+                .is_none()
+        );
+
+        // Complete the actual key rewrite before allowing a new Read.
+        let report = crate::rename_key_migration::run_at(&data, &old, &source);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        app.rename_pending = None;
+        app.rename_migration_queue.clear();
+        app.rename_migration_in_flight = None;
+        app.rename_migration_boot_retry.clear();
+        open(&mut app);
+        let mut session = app
+            .loop_anim
+            .take()
+            .expect("opens after migration completes");
+        let LoopAnimPhase::Reading { job, .. } = &mut session.0.phase else {
+            panic!("expected Reading");
+        };
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let read = loop {
+            if let Some(result) = job.poll(&app).unwrap() {
+                break result;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        let candidate = read.candidate.unwrap().expect("saved composition survives");
+        assert_eq!(
+            candidate.period_s,
+            if reopen {
+                recipe.doc.period_s
+            } else {
+                draft.period_s
+            }
+        );
+        assert_eq!(candidate.source, doc.source);
+        app.loop_anim = Some(session);
+        app.close_loop_anim(LoopAnimCloseReason::User);
+        ctx.end_pass().drop_without_applying_deltas();
+        owner.shutdown_and_join();
+        assert_eq!(
+            store::read_draft(&data, &opening::source_key(&doc.source), doc.source.clone())
+                .unwrap()
+                .unwrap()
+                .period_s,
+            draft.period_s
+        );
+    }
+}
+
+#[test]
+fn c3_new_open_refuses_pending_key_migration_and_reads_migrated_draft_after_completion() {
+    assert_migration_admission(false);
+}
+
+#[test]
+fn c3_reopen_refuses_pending_key_migration_and_opens_after_completion() {
+    assert_migration_admission(true);
+}
+
 #[test]
 fn c3_reopen_reads_only_checked_recipe_and_preserves_existing_draft() {
     let mut app = super::tests::app();

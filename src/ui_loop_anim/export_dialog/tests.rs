@@ -38,6 +38,7 @@ fn dialog(format: ExportFormat, reopened: bool) -> Dialog {
                 ExportFormat::Gif,
             )
         }),
+        PathBuf::from("books"),
     )
 }
 
@@ -57,10 +58,7 @@ fn harness(size: egui::Vec2, format: ExportFormat, reopened: bool) -> Harness<'s
         })
         .build_ui_state(
             |ui, state: &mut Fixture| {
-                if let Some(action) = state
-                    .dialog
-                    .draw(ui.ctx(), &state.keymap, Path::new("books"))
-                {
+                if let Some(action) = state.dialog.draw(ui.ctx(), &state.keymap) {
                     state.actions.push(action);
                 }
                 state.escape_left = super::super::local_pressed(ui.ctx(), egui::Key::Escape, true);
@@ -127,6 +125,7 @@ fn loop_anim_export_small_and_camera_cropped_candidates_use_model_and_actual_siz
             defaults,
             std::env::temp_dir().join("source.png"),
             None,
+            PathBuf::from("books"),
         );
         assert_eq!(state.options.long_edge_candidates(&doc), [31]);
         assert_eq!(state.options.long_edge, 31);
@@ -143,7 +142,13 @@ fn loop_anim_export_small_and_camera_cropped_candidates_use_model_and_actual_siz
 
         doc = document([1280, 720]);
         let options = LoopAnimExportOptions::for_document(&doc, format, AspectRatio::Square);
-        let state = Dialog::new(&doc, options, std::env::temp_dir().join("source.png"), None);
+        let state = Dialog::new(
+            &doc,
+            options,
+            std::env::temp_dir().join("source.png"),
+            None,
+            PathBuf::from("books"),
+        );
         assert!(
             state
                 .options
@@ -164,7 +169,13 @@ fn loop_anim_export_small_and_camera_cropped_candidates_use_model_and_actual_siz
             },
         });
         let options = LoopAnimExportOptions::for_document(&doc, format, AspectRatio::Source);
-        let state = Dialog::new(&doc, options, std::env::temp_dir().join("source.png"), None);
+        let state = Dialog::new(
+            &doc,
+            options,
+            std::env::temp_dir().join("source.png"),
+            None,
+            PathBuf::from("books"),
+        );
         assert!(
             state
                 .options

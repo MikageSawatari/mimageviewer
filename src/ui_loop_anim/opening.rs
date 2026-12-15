@@ -251,6 +251,19 @@ pub(super) fn read_reopen(
 }
 
 impl App {
+    /// Reject before either Read starts: a destination draft must not be created
+    /// while a queued source-key migration still owns the old draft.
+    pub(super) fn loop_anim_open_migration_reason(&self) -> Option<&'static str> {
+        // A Shell completion can enqueue the migration in a later frame.
+        if self.rename_pending.is_some() {
+            return Some("名前の変更が完了するまでお待ちください");
+        }
+        (self.rename_migration_in_flight.is_some()
+            || !self.rename_migration_queue.is_empty()
+            || !self.rename_migration_boot_retry.is_empty())
+        .then_some("名前変更後の情報を移行しています")
+    }
+
     pub(super) fn poll_loop_anim_open(&mut self, session: &mut Session, ctx: &egui::Context) {
         if let LoopAnimPhase::Reading { request, job } = &mut session.phase {
             match job.poll(self) {
@@ -596,6 +609,8 @@ impl App {
             Some("前の処理を終わらせています")
         } else if self.loop_anim.is_some() {
             Some("ループアニメーションの操作中です")
+        } else if let Some(reason) = self.loop_anim_open_migration_reason() {
+            Some(reason)
         } else if self.fullscreen_idx.is_some() || !self.grid_item_input_allowed() {
             Some("一覧の準備中です")
         } else if self.has_page_edit_producers() {

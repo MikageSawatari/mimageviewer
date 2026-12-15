@@ -38,6 +38,7 @@ pub(super) struct Dialog {
     options: LoopAnimExportOptions,
     naming: Naming,
     source: SourceNaming,
+    books_root: PathBuf,
     origin: Origin,
     error: Option<String>,
     template_open: crate::ime_focus::TextInputDialogState,
@@ -75,6 +76,7 @@ impl Dialog {
         options: LoopAnimExportOptions,
         source_path: PathBuf,
         reopened: Option<(PathBuf, ExportFormat)>,
+        books_root: PathBuf,
     ) -> Self {
         let mut dialog = Self {
             doc: doc.clone(),
@@ -85,6 +87,7 @@ impl Dialog {
                 overwrite: OverwritePolicy::Rename,
             },
             source: SourceNaming::from_path(source_path),
+            books_root,
             origin: reopened.map_or(Origin::New, |(path, format)| Origin::Reopened {
                 path,
                 format,
@@ -172,19 +175,19 @@ impl Dialog {
         (limits::MAX_MP4_SECONDS / period).floor().max(1.0) as u32
     }
 
-    fn validation_error(&self, books_root: &Path) -> Option<String> {
+    fn validation_error(&self) -> Option<String> {
         if let Err(error) = self.options.validate(&self.doc) {
             return Some(error.to_string());
         }
         if let Some(path) = self.replacement_path() {
             let parent = path.parent().unwrap_or(Path::new(""));
-            if crate::books::is_bookshelf_destination(parent, books_root) {
+            if crate::books::is_bookshelf_destination(parent, &self.books_root) {
                 return Some("本棚の中には書き出せません".into());
             }
             None
         } else {
             self.naming
-                .validation_error(&self.source, books_root)
+                .validation_error(&self.source, &self.books_root)
                 .map(str::to_owned)
         }
     }
@@ -202,7 +205,6 @@ impl Dialog {
         &mut self,
         ctx: &egui::Context,
         _keymap: &crate::keymap::Keymap,
-        books_root: &Path,
     ) -> Option<Action> {
         // Freeze editor/popup ownership before drawing. Escape can clear a
         // widget's focus during this pass; that must not cancel its parent.
@@ -238,7 +240,7 @@ impl Dialog {
                 .fade_in(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    let footer_height = self.measure_footer(ui, "before", books_root, enter);
+                    let footer_height = self.measure_footer(ui, "before", enter);
                     let frame_bottom = egui::Frame::window(ui.style()).total_margin().bottom;
                     let body_height = (ui.available_height() - footer_height)
                         .min(bounds.bottom() - frame_bottom - ui.cursor().top() - footer_height)
@@ -264,11 +266,11 @@ impl Dialog {
                     });
                     #[cfg(not(test))]
                     let _ = body;
-                    let updated_footer = self.measure_footer(ui, "after", books_root, enter);
+                    let updated_footer = self.measure_footer(ui, "after", enter);
                     if (updated_footer - footer_height).abs() > 0.5 / ctx.pixels_per_point() {
                         ctx.request_discard("loop animation export footer changed");
                     }
-                    if let Some(chosen) = self.draw_footer(ui, books_root, enter) {
+                    if let Some(chosen) = self.draw_footer(ui, enter) {
                         action = Some(chosen);
                     }
                 });
@@ -402,13 +404,7 @@ impl Dialog {
         choose_folder
     }
 
-    fn measure_footer(
-        &self,
-        ui: &mut egui::Ui,
-        phase: &str,
-        books_root: &Path,
-        enter: bool,
-    ) -> f32 {
+    fn measure_footer(&self, ui: &mut egui::Ui, phase: &str, enter: bool) -> f32 {
         let mut measure = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("loop_anim_export_footer_measure", phase))
@@ -419,12 +415,12 @@ impl Dialog {
                 .layout(egui::Layout::top_down(egui::Align::Min))
                 .invisible(),
         );
-        let _ = self.draw_footer(&mut measure, books_root, enter);
+        let _ = self.draw_footer(&mut measure, enter);
         measure.min_size().y + ui.spacing().item_spacing.y
     }
 
-    fn draw_footer(&self, ui: &mut egui::Ui, books_root: &Path, enter: bool) -> Option<Action> {
-        let error = self.validation_error(books_root);
+    fn draw_footer(&self, ui: &mut egui::Ui, enter: bool) -> Option<Action> {
+        let error = self.validation_error();
         if let Some(message) = error.as_deref().or(self.error.as_deref()) {
             ui.colored_label(ui.visuals().error_fg_color, message);
         }

@@ -1,6 +1,26 @@
 use super::*;
 use crate::image_combine::CombineSourceRef;
 use crate::loop_anim::store;
+
+#[test]
+fn loop_anim_recipe_rename_collision_removes_old_row_and_invalidates_output_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let old = tmp.path().join("old.gif");
+    let new = tmp.path().join("new.gif");
+    let old_recipe = store::test_recipe(store::test_doc(&old));
+    let mut destination = old_recipe.clone();
+    destination.doc.period_s = 4.;
+    store::save_recipe(&data, &old, &old_recipe).unwrap();
+    store::save_recipe(&data, &new, &destination).unwrap();
+
+    let report = run_at(&data, &old, &new);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(report.store_mutations.loop_anim_index_stale());
+    assert!(store::read_recipe(&data, &old).unwrap().is_none());
+    assert_eq!(store::read_recipe(&data, &new).unwrap(), Some(destination));
+}
+
 #[test]
 fn loop_anim_stores_follow_file_archive_page_rename_purge_copy_and_effects() {
     let tmp = tempfile::tempdir().unwrap();

@@ -219,6 +219,9 @@ impl App {
         if self.loop_anim_tail.is_some() {
             return Err("前の処理を終わらせています");
         }
+        if let Some(reason) = self.loop_anim_open_migration_reason() {
+            return Err(reason);
+        }
         if self.fullscreen_idx.is_some() || !self.grid_item_input_allowed() {
             return Err("一覧の準備中です");
         }
