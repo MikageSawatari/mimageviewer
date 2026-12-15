@@ -58,11 +58,26 @@
 
 ### 1.1109 egui 0.38 の `dispatch_timers_before_paint` を、touchpad の慣性スクロールのために上流の既定へ揃えるか評価する — §1.1071 の作業から (2026-12-16)
 
-- 状態: **未着手・起票 (見出しのみ)**。番号は統括の依頼で取った。
+- 状態: **未着手、収録版未定**。番号は統括の依頼で取った。実行時の観測は無い (上流の変更内容とコードの読みだけ)。
+- 背景: egui 0.38 の eframe に `NativeOptions::dispatch_timers_before_paint` が加わった (上流 #8938、既定 true)。`RedrawRequested` を処理する前に、スレッドの全窓の `WM_TIMER` を最大 16 件配る。Windows の touchpad の慣性スクロールは `WM_TIMER` で作られるので、連続して描画している間に止まりがちになる。上流はこれを直すために入れた。
+- mIV の現状: §1.1071 では `false` にした (`src/lib.rs` の `NativeOptions` の構築で明示。0.37 と同じ挙動)。理由は [egui 0.38 更新計画](egui-0.38-update-plan.md) §3.1。再入が起きる場所の増える変更を、版の更新と同じ差分に混ぜないため。
+- 評価で確かめること:
+  - 同じ UI スレッドで `SetTimer` を使う独自の窓の wndproc が、`window_event` の中 (winit の再入の中) で走るようになる。対象は `src/clipboard_capture/popup.rs`・`src/ref_board/board_native.rs`・`src/auto_tag_upgrade_window.rs`。
+  - §1.919 の入力時刻の所有 (`vendor/egui-winit/src/input_clock.rs`・`native_pointer_time.rs`) と、native の入力の登録 (`vendor/eframe/src/native_window_input.rs`) は、wndproc の時点を前提にしている。
+  - touchpad の慣性スクロールが、mIV の一覧と全画面で実際に止まりがちかどうか。実機での観測は無い。着手時はまず、サブ PC などの touchpad で今の挙動を見てもらう。
+- 「上流の既定のまま入れて、問題が出たら切る」は採らない。touchpad のスクロール中にクリップボードの popup のタイマーが動く、というまれでない通常の操作で、再入の順序が変わるため (計画 §3.1)。
+- 規模 / 優先度: Medium / P3 (未観測)。
 
 ### 1.1108 窓が focus を失ったとき、押下先の証跡と集約 (interact) の判定が食い違う (変更前から) — §1.1071 の作業から (2026-12-16)
 
-- 状態: **未着手・起票 (見出しのみ)**。番号は統括の依頼で取った。
+- 状態: **未着手、収録版未定**。番号は統括の依頼で取った。実行時の観測は無い (コードの反例だけ)。egui 0.37 からある不整合で、§1.1071 の段 2 が悪化させたものではない。
+- 出どころ: §1.1071 段 2 の設計の独立レビュー (GPT-6.1 Sol / xhigh) の第 1 版での指摘と、そのコードの反例。
+- 内容: 読み取り専用の押下先の証跡 `pointer_button_targets` は、`Event::WindowFocused(false)` で押下先の capture を外す (`vendor/egui/src/context.rs` の `ContextImpl::begin_pass`、591 行付近)。集約の `interaction::interact` (`vendor/egui/src/interaction.rs` 114 行付近) は外さない。そのため「A を押したまま focus を失う → B を押す」で、証跡と集約が別の widget を押下先とし得る。
+- 段 2 では、証跡と集約が同じ押下位置のヒットテストの列を読むようにした ([egui 0.38 更新計画](egui-0.38-update-plan.md) §5)。focus を失ったときの扱いの違いは、そのまま残している。段 2 には `focus_loss_retains_the_existing_witness_and_aggregate_capture_difference` (`vendor/egui/src/context/press_position_tests.rs`) があり、この違いが今の挙動として残っていることを固定している。直すときは、このテストを新しい規則に合わせて書き換える。
+- 直すときの設計: 集約側を直すには、進行中の drag の継続・取消、終端の位置の資格、Escape・long touch との順序まで含めて、所有を 1 つに集める必要がある (段 2 の設計レビュー第 2 版の指摘)。段 2 に入れる案は、扱う組み合わせ (focus の喪失 × 進行中の drag × Escape × long touch × 新しい押下) が増えるので採らなかった (計画 §5.5、CLAUDE.md「状態の組み合わせを減らす」)。
+- 着手時は、まず次を調べる: 実際の操作 (Alt+Tab やほかの窓へのクリックで focus を失う間にボタンを押したまま) で mIV の widget の挙動に差が出るか。mIV の証跡を使う側 (pointer の所有の診断・依頼55・§1.767) がこの食い違いで誤った判定をするか。
+- 直すと vendor の egui の押下の所有に触れる。detached の述語と viewport の経路には触れない見込みだが、複数の viewport の入力の所有にかかわるので、CLAUDE.md の detached の凍結の決まり (構造的修正への双方の合意、[detached 計画 §11](detached-rework-plan.md) への記録) に従う。
+- 規模 / 優先度: Medium / P3 (未観測)。
 
 ### 1.1107 紙めくりの演出中に通常の `→` で移動し、その子の描画の初回の pass が描き直されると、移動が継続に残らない (テストの条件で) — §1.1003 の作業から (2026-12-16)
 
