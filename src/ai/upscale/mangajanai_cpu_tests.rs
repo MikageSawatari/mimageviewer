@@ -370,7 +370,7 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
             monitor_starts, 0,
             "T51 CPU fallback must not start DXGI monitoring"
         );
-        assert_eq!(output.image.size, [36, 28]);
+        assert_eq!(output.image.resolution(), [36, 28]);
         assert_eq!(loads.load(Ordering::Acquire), 1);
         assert_eq!(infer_calls.load(Ordering::Acquire), 1);
         assert!(runtime.is_loaded(kind));

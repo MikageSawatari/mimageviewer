@@ -1431,10 +1431,10 @@ fn output_rgba_frame(
     image: egui::ColorImage,
     scale: VideoUpscaleScale,
 ) -> Result<ffmpeg::util::frame::video::Video, String> {
-    let width = image.size[0] as u32;
-    let height = image.size[1] as u32;
-    let mut rgba = Vec::with_capacity(image.pixels.len() * 4);
-    for c in &image.pixels {
+    let width = image.resolution()[0] as u32;
+    let height = image.resolution()[1] as u32;
+    let mut rgba = Vec::with_capacity(image.pixels().len() * 4);
+    for c in image.pixels() {
         rgba.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]);
     }
     let img = RgbaImage::from_raw(width, height, rgba)

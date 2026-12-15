@@ -296,7 +296,7 @@ fn upscale_slot_preparing_composite_stays_provisional_then_rebuilds_from_noop() 
             info: models.info,
             diagnostic_metadata: None,
             canonical_dims: None,
-            source_size: pixels.size,
+            source_size: pixels.resolution(),
             pixels,
             used_upscale: false,
         },

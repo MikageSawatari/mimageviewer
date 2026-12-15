@@ -151,8 +151,8 @@ fn draw_thumb_quality_panel(
         ui.label(format!(
             "{}  ({}x{})",
             format_bytes_small(bytes as u64),
-            texture.as_ref().map(|t| t.size()[0]).unwrap_or(0),
-            texture.as_ref().map(|t| t.size()[1]).unwrap_or(0),
+            texture.as_ref().map(|t| t.resolution()[0]).unwrap_or(0),
+            texture.as_ref().map(|t| t.resolution()[1]).unwrap_or(0),
         ));
         ui.add_space(4.0);
         let response = ui.button(format!("  {heading} を適用  "));

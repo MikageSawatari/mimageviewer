@@ -150,7 +150,7 @@ fn resident_lower_stages_remain_provisional_until_final_is_available() {
         crate::app::EraseResultCacheEntry {
             texture_options: egui::TextureOptions::LINEAR,
             display_basis: crate::material_display_basis::MaterialDisplayBasis::from_sampler(
-                pixels.size,
+                pixels.resolution(),
                 crate::source_coverage::SourceCoverage::FullSource,
             ),
             pixels,

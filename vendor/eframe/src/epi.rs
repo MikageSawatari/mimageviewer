@@ -160,8 +160,41 @@ impl CreationContext<'_> {
 
 // ----------------------------------------------------------------------------
 
+/// The application's decision for one child viewport close request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewportCloseResponse {
+    /// Preserve the existing close event for the viewport's UI callback.
+    DelegateToUi,
+    /// Consume this request; a later, newly received request may be handled again.
+    Cancel,
+    /// The application owner has ended this child; retire its native and egui registrations.
+    Close,
+    /// Consume the request; the App already transferred exact retirement authority
+    /// into Context's root command output before removing its binding.
+    RetirementTransferred,
+}
+
 /// Implement this trait to write apps that can be compiled for both web/wasm and desktop/native using [`eframe`](https://github.com/emilk/egui/tree/main/crates/eframe).
 pub trait App {
+    /// Handle one native child-viewport close request without running UI.
+    ///
+    /// Called outside UI passes and backend locks, for both OS and programmatic
+    /// close requests. `Close`, `Cancel` and `RetirementTransferred` consume this
+    /// request, including its pending input snapshots. `Close` is normalized to
+    /// approval of the registration captured before the hook. Prefer transferring
+    /// approval with `Context::approve_viewport_retirement` before ending an App
+    /// binding and returning `RetirementTransferred`. Native/Context cleanup then
+    /// completes at this same pass-outside boundary, without calling UI.
+    /// Root close handling remains with `logic`/`ui` and `CancelClose`.
+    /// The default preserves the existing UI callback contract.
+    fn on_viewport_close_requested(
+        &mut self,
+        _ctx: &egui::Context,
+        _viewport_id: egui::ViewportId,
+    ) -> ViewportCloseResponse {
+        ViewportCloseResponse::DelegateToUi
+    }
+
     /// Called once before each call to [`Self::ui`],
     /// and additionally also called when the UI is hidden, but [`egui::Context::request_repaint`] was called.
     ///
@@ -195,6 +228,22 @@ pub trait App {
     /// Use [`egui::Context::show_viewport_deferred`] to spawn additional viewports (windows).
     /// (A "viewport" in egui means an native OS window).
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame);
+
+    /// Called once after native wgpu ROOT Full output (including all retries) is final,
+    /// before its texture delta is handed to the renderer. Not called for children,
+    /// LogicOnly, Glow or Web. The frame number is captured before the ROOT run;
+    /// the Context's ROOT counter has already advanced when this hook runs.
+    ///
+    /// May reconcile existing resources, register textures, and request a future repaint.
+    /// Must not run UI, input delivery, viewport creation, passes, or request discard.
+    /// All TextureManager changes, including frees, join this same output's delivery.
+    fn on_native_wgpu_root_output_finalized(
+        &mut self,
+        _ctx: &egui::Context,
+        _producing_root_frame: u64,
+        _num_completed_passes: usize,
+    ) {
+    }
 
     /// Get a handle to the app.
     ///
@@ -231,15 +280,8 @@ pub trait App {
     /// If you need to abort an exit check `ctx.input(|i| i.viewport().close_requested())`
     /// and respond with [`egui::ViewportCommand::CancelClose`].
     ///
-    /// To get a [`glow`] context you need to compile with the `glow` feature flag,
-    /// and run eframe with the glow backend.
-    #[cfg(feature = "glow")]
-    fn on_exit(&mut self, _gl: Option<&glow::Context>) {}
-
-    /// Called once on shutdown, after [`Self::save`].
-    ///
-    /// If you need to abort an exit use [`Self::on_close_event`].
-    #[cfg(not(feature = "glow"))]
+    /// This hook has the same signature for all renderer features and does not
+    /// receive a graphics context.
     fn on_exit(&mut self) {}
 
     // ---------
@@ -779,6 +821,10 @@ pub struct Frame {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) raw_display_handle: Result<RawDisplayHandle, HandleError>,
 
+    /// Historical receipt replacing the native integration's `is_first_frame` flag.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) native_window_visible_commit_completed: bool,
+
     /// The activation token the windowing system last handed us, waiting to be
     /// taken by the app. See [`Frame::request_activation_token`].
     #[cfg(not(target_arch = "wasm32"))]
@@ -825,6 +871,8 @@ impl Frame {
             #[cfg(not(target_arch = "wasm32"))]
             raw_window_handle: Err(HandleError::NotSupported),
             #[cfg(not(target_arch = "wasm32"))]
+            native_window_visible_commit_completed: false,
+            #[cfg(not(target_arch = "wasm32"))]
             window: None,
             #[cfg(not(target_arch = "wasm32"))]
             activation_token: None,
@@ -854,6 +902,23 @@ impl Frame {
     /// Information about the integration.
     pub fn info(&self) -> &IntegrationInfo {
         &self.info
+    }
+
+    /// Whether the root's initial post-paint `set_visible(true)` call has returned.
+    ///
+    /// This historical receipt is not the current visibility (e.g. after tray hide),
+    /// nor proof of a successful GPU present. It is false during the initial update.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn native_window_visible_commit_completed(&self) -> bool {
+        self.native_window_visible_commit_completed
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn commit_initial_native_visibility(&mut self, show: impl FnOnce()) {
+        if !self.native_window_visible_commit_completed {
+            show();
+            self.native_window_visible_commit_completed = true;
+        }
     }
 
     /// A place where you can store custom data in a way that persists when you restart the app.
@@ -1207,6 +1272,32 @@ pub fn set_value<T: serde::Serialize>(storage: &mut dyn Storage, key: &str, valu
 
 /// [`Storage`] key used for app
 pub const APP_KEY: &str = "app";
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod native_initial_visibility_tests {
+    use super::Frame;
+
+    #[test]
+    fn visible_commit_receipt_is_set_only_after_show_returns_and_show_runs_once() {
+        let mut frame = Frame::_new_kittest();
+        assert!(!frame.native_window_visible_commit_completed());
+        let mut shows = 0;
+        frame.commit_initial_native_visibility(|| shows += 1);
+        assert!(frame.native_window_visible_commit_completed());
+        frame.commit_initial_native_visibility(|| shows += 1);
+        assert_eq!(shows, 1);
+    }
+
+    #[test]
+    fn interrupted_show_does_not_publish_a_visible_commit_receipt() {
+        let mut frame = Frame::_new_kittest();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            frame.commit_initial_native_visibility(|| panic!("show did not return"));
+        }));
+        assert!(result.is_err());
+        assert!(!frame.native_window_visible_commit_completed());
+    }
+}
 
 #[cfg(all(test, feature = "ron"))]
 mod tests {

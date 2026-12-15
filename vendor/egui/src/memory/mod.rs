@@ -117,11 +117,6 @@ pub struct Memory {
     /// (e.g. relative to some other widget).
     #[cfg_attr(feature = "persistence", serde(skip))]
     popups: ViewportIdMap<OpenPopup>,
-
-    /// Whether to inform the backend to interrupt any ongoing IME composition
-    /// this pass.
-    #[cfg_attr(feature = "persistence", serde(skip))]
-    requested_interrupt_ime: bool,
 }
 
 impl Default for Memory {
@@ -139,7 +134,6 @@ impl Default for Memory {
             popups: Default::default(),
             everything_is_visible: Default::default(),
             add_fonts: Default::default(),
-            requested_interrupt_ime: Default::default(),
         };
         slf.interactions.entry(slf.viewport_id).or_default();
         slf.areas.entry(slf.viewport_id).or_default();
@@ -501,6 +495,11 @@ pub(crate) struct InteractionState {
 /// Keeps tracks of what widget has keyboard focus
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Focus {
+    /// Whether this viewport requested interruption of IME composition in the
+    /// current pass. Kept with focus so nested viewport passes cannot reset or
+    /// inherit another viewport's request. The entire Focus map is transient.
+    requested_interrupt_ime: bool,
+
     /// The widget with keyboard focus (i.e. a text input field).
     focused_widget: Option<FocusWidget>,
 
@@ -583,6 +582,7 @@ impl Focus {
     }
 
     fn begin_pass(&mut self, new_input: &crate::data::input::RawInput) {
+        self.requested_interrupt_ime = false;
         self.id_two_frames_ago = self.id_previous_frame;
         self.id_previous_frame = self.focused();
         if let Some(widget) = self.widget_next_frame.take() {
@@ -817,8 +817,6 @@ impl Memory {
 
         self.areas.entry(self.viewport_id).or_default();
 
-        self.requested_interrupt_ime = false;
-
         // self.interactions  is handled elsewhere
 
         self.options.begin_pass(new_raw_input);
@@ -846,6 +844,20 @@ impl Memory {
 
     pub(crate) fn set_viewport_id(&mut self, viewport_id: ViewportId) {
         self.viewport_id = viewport_id;
+    }
+
+    pub(crate) fn remove_viewports(&mut self, retired: &ViewportIdSet) {
+        for id in retired {
+            self.areas.remove(id);
+            self.interactions.remove(id);
+            self.focus.remove(id);
+            self.popups.remove(id);
+        }
+        if retired.contains(&self.viewport_id) {
+            self.viewport_id = ViewportId::ROOT;
+        }
+        // Widget data and caches do not carry viewport ownership. Preserve
+        // their existing lifetime rather than resetting shared application data.
     }
 
     /// Access memory of the [`Area`](crate::containers::area::Area)s, such as `Window`s.
@@ -947,6 +959,24 @@ impl Memory {
         // interrupt means hiding and re-showing the soft keyboard.
         let focus_changed = !self.has_focus(id);
         self.focus_mut().focused_widget = Some(FocusWidget::new(id));
+        if focus_changed {
+            self.interrupt_ime();
+        }
+    }
+
+    /// Give keyboard focus with an initial event filter in the same pass.
+    ///
+    /// Unlike [`Self::set_focus_lock_filter`], this does not require focus in the
+    /// previous pass. Use it when acquiring focus after a widget has been drawn,
+    /// so the next pass's navigation keys are filtered from the start.
+    /// Like [`Self::request_focus`], this interrupts IME composition only if focus changes.
+    #[inline(always)]
+    pub fn request_focus_with_filter(&mut self, id: Id, filter: EventFilter) {
+        let focus_changed = !self.has_focus(id);
+        self.focus_mut().focused_widget = Some(FocusWidget {
+            filter,
+            ..FocusWidget::new(id)
+        });
         if focus_changed {
             self.interrupt_ime();
         }
@@ -1123,13 +1153,14 @@ impl Memory {
         self.has_focus(id)
     }
 
-    /// Interrupt the current IME composition, if any.
+    /// Interrupt the current viewport's IME composition, if any.
     pub fn interrupt_ime(&mut self) {
-        self.requested_interrupt_ime = true;
+        self.focus_mut().requested_interrupt_ime = true;
     }
 
     pub(crate) fn should_interrupt_ime(&self) -> bool {
-        self.requested_interrupt_ime
+        self.focus()
+            .is_some_and(|focus| focus.requested_interrupt_ime)
     }
 }
 
@@ -1161,6 +1192,10 @@ impl OpenPopup {
 ///
 /// Used by [`crate::Popup`].
 impl Memory {
+    pub(crate) fn retained_popup_id_for(&self, viewport_id: ViewportId) -> Option<Id> {
+        self.popups.get(&viewport_id).map(|state| state.id)
+    }
+
     pub(crate) fn is_popup_open(&self, popup_id: Id) -> bool {
         self.popups
             .get(&self.viewport_id)
@@ -1502,6 +1537,44 @@ const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Memory>();
 };
+
+#[test]
+fn section1748_focus_request_with_filter_locks_the_next_input_pass() {
+    let mut memory = Memory::default();
+    let id = Id::unique("section1748_address");
+    let filter = EventFilter {
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        ..Default::default()
+    };
+    memory.focus_mut().begin_pass(&RawInput::default());
+    memory.request_focus(id);
+    memory.set_focus_lock_filter(id, filter);
+    let focused = memory.focus().unwrap().focused_widget.unwrap();
+    assert!(!focused.filter.horizontal_arrows);
+    memory.request_focus_with_filter(id, filter);
+    assert!(!memory.had_focus_last_frame(id));
+    let focused = memory.focus().unwrap().focused_widget.unwrap();
+    assert!(focused.filter.horizontal_arrows);
+    let used = IdMap::from_iter([(id, Rect::from_min_size(Pos2::ZERO, vec2(80.0, 24.0)))]);
+    memory.focus_mut().end_pass(&used);
+    memory.focus_mut().begin_pass(&RawInput {
+        events: vec![crate::Event::Key {
+            key: crate::Key::ArrowLeft,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: crate::Modifiers::NONE,
+        }],
+        ..Default::default()
+    });
+    assert_eq!(memory.focus_direction(), FocusDirection::None);
+    memory.focus_mut().end_pass(&used);
+    assert!(memory.has_focus(id));
+    memory.request_focus(id);
+    let focused = memory.focus().unwrap().focused_widget.unwrap();
+    assert!(!focused.filter.horizontal_arrows);
+}
 
 // Regression test for https://github.com/emilk/egui/issues/2142.
 #[test]

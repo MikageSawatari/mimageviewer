@@ -315,7 +315,7 @@ impl App {
         }
         let resource = self.resident_canonical_resource(ctx, page.occurrence.idx)?;
         (resource.source_texture_id() == page.source_id
-            && resource.source_texture().size() == page.source_size
+            && resource.source_texture().resolution() == page.source_size
             && resource.source_generation() == Some(page.source_generation)
             && self.current_edit_result_key(page.occurrence.idx) == page.edit_key
             && *self.effective_params(page.occurrence.idx) == page.params)
@@ -696,7 +696,7 @@ impl App {
                 Ok(CanonicalPageDemand {
                     occurrence: *occurrence,
                     source_id: resource.source_texture_id(),
-                    source_size: resource.source_texture().size(),
+                    source_size: resource.source_texture().resolution(),
                     source_generation: resource.source_generation().ok_or(Missing::Material)?,
                     transform,
                     clip_rect: clip,

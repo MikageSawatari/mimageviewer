@@ -8,11 +8,7 @@ use crate::page_dims::CanonicalPageDimensions;
 use crate::source_coverage::{EditPreviewGeometry, SourceCoverage};
 
 fn image_metadata(size: [usize; 2]) -> Arc<egui::ColorImage> {
-    Arc::new(egui::ColorImage {
-        size,
-        source_size: egui::vec2(size[0] as f32, size[1] as f32),
-        pixels: Vec::new(),
-    })
+    Arc::new(egui::ColorImage::metadata_only(size))
 }
 
 fn metadata_texture(
@@ -1452,7 +1448,7 @@ fn display_basis_live_comic_preview_keeps_base_specified_and_continuous_basis() 
     app.text_mode = true;
     app.settings.text_preview_scale = 2;
     let preview = app.resolve_fs_processed_material(&ctx, 0, false).unwrap();
-    assert_eq!(preview.source_texture().size(), [2, 3]);
+    assert_eq!(preview.source_texture().resolution(), [2, 3]);
     assert_ne!(preview.source_texture_id(), base.source_texture_id());
     assert_eq!(
         preview.display_basis().legacy(V::Single),

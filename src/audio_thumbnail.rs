@@ -203,9 +203,10 @@ pub(crate) fn generate_with_options(
                         ));
                     }
                     return Ok(Some(AudioThumbnailPixels {
-                        source_dims: entry
-                            .source_dims
-                            .unwrap_or((image.size[0] as u32, image.size[1] as u32)),
+                        source_dims: entry.source_dims.unwrap_or((
+                            image.resolution()[0] as u32,
+                            image.resolution()[1] as u32,
+                        )),
                         image,
                         origin: ThumbLoadOrigin::UpgradeableCache,
                     }));

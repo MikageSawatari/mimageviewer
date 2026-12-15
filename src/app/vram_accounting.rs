@@ -633,7 +633,7 @@ mod tests {
     }
 
     fn static_entry(texture: egui::TextureHandle) -> FsCacheEntry {
-        let size = texture.size();
+        let size = texture.resolution();
         FsCacheEntry::Static {
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
@@ -699,7 +699,7 @@ mod tests {
             .unwrap();
         app.with_viewer_context(b, |owner| {
             owner.pause_mounted_background_work_keep_current_frame();
-            assert!(matches!(owner.fs_cache.get(&0), Some(FsCacheEntry::Static { tex, .. }) if tex.size() == [4, 4]));
+            assert!(matches!(owner.fs_cache.get(&0), Some(FsCacheEntry::Static { tex, .. }) if tex.resolution() == [4, 4]));
             assert_eq!(owner.conceal_cache[&0].generation, 7);
             assert_eq!(owner.vram_accounting_snapshot().total_texels, 106);
         }).unwrap();

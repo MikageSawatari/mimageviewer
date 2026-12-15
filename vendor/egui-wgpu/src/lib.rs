@@ -18,16 +18,45 @@
 
 pub use wgpu;
 
+#[cfg(test)]
+#[path = "../../../tests/support/gpu_test_group.rs"]
+mod test_gpu_group;
+
+mod adapter_candidates;
+mod display_color;
+#[cfg(feature = "capture")]
+pub use display_color::{
+    DisplayColorEvent, DisplayColorEventKind, display_color_transform,
+    install_display_color_observer, mark_display_color_failure, set_display_color_transform,
+    take_display_color_failure,
+};
+pub use display_color::{DisplayColorPass, DisplayColorTransform};
 /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
+pub mod atlas_diag;
+pub mod frame_diag;
+mod mipmap;
+#[cfg(feature = "winit")]
+mod presented_pass;
 mod renderer;
+mod startup_diagnostics;
+mod texture_delivery;
 
 mod setup;
 
+pub use mipmap::{MipmapGenerator, mip_chain_texel_count, mip_level_count};
+#[cfg(feature = "winit")]
+pub use presented_pass::last_presented_pass;
 pub use renderer::*;
 pub use setup::{
-    EguiDisplayHandle, NativeAdapterSelectorMethod, WgpuSetup, WgpuSetupCreateNew,
-    WgpuSetupExisting,
+    EguiDisplayHandle, NativeAdapterCandidatesMethod, NativeAdapterSelectorMethod, WgpuSetup,
+    WgpuSetupCreateNew, WgpuSetupExisting,
 };
+pub use startup_diagnostics::{
+    RootStartupFrameTag, StartupDiagnosticEvent, StartupDiagnosticsCallback, StartupGpuStage,
+};
+#[cfg(feature = "capture")]
+pub use startup_diagnostics::{set_root_startup_frame_tag, take_root_startup_frame_tag};
+pub use texture_delivery::{TextureDeliverySubmitted, install_texture_delivery_observer};
 
 /// Helpers for capturing screenshots of the UI.
 #[cfg(feature = "capture")]
@@ -37,6 +66,9 @@ pub mod capture;
 #[cfg(feature = "winit")]
 pub mod winit;
 
+#[cfg(all(windows, feature = "winit"))]
+mod window_size_limit;
+
 use std::sync::Arc;
 
 use epaint::mutex::RwLock;
@@ -44,11 +76,21 @@ use epaint::mutex::RwLock;
 /// An error produced by egui-wgpu.
 #[derive(thiserror::Error, Debug)]
 pub enum WgpuError {
+    #[cfg(all(windows, feature = "winit"))]
+    #[error("Failed to constrain the surface window: {0}")]
+    WindowSizeLimit(#[from] std::io::Error),
+
     #[error(transparent)]
     RequestAdapterError(#[from] wgpu::RequestAdapterError),
 
     #[error("Adapter selection failed: {0}")]
     CustomNativeAdapterSelectionError(String),
+
+    #[error("SurfaceCapabilities: the surface is not supported by GPU {adapter} ({backend:?})")]
+    UnsupportedSurface {
+        adapter: String,
+        backend: wgpu::Backend,
+    },
 
     #[error("There was no valid format for the surface at all.")]
     NoSurfaceFormatsAvailable,
@@ -205,13 +247,16 @@ impl RenderState {
         // This is always an empty list on web.
         #[cfg(not(target_arch = "wasm32"))]
         let available_adapters = {
+            config.startup_begin(StartupGpuStage::AdapterEnumeration);
             let backends = if let WgpuSetup::CreateNew(create_new) = &config.wgpu_setup {
                 create_new.instance_descriptor.backends
             } else {
                 wgpu::Backends::all()
             };
 
-            instance.enumerate_adapters(backends).await
+            let adapters = instance.enumerate_adapters(backends).await;
+            config.startup_end(StartupGpuStage::AdapterEnumeration, true);
+            adapters
         };
 
         let (instance, adapter, device, queue) = match config.wgpu_setup.clone() {
@@ -220,34 +265,72 @@ impl RenderState {
                 display_handle: _,
                 power_preference,
                 native_adapter_selector: _native_adapter_selector,
+                native_adapter_candidates: _native_adapter_candidates,
                 device_descriptor,
             }) => {
-                let adapter = {
+                config.startup_begin(StartupGpuStage::AdapterSelection);
+                let adapter_result = {
                     #[cfg(target_arch = "wasm32")]
                     {
-                        request_adapter(instance, power_preference, compatible_surface, &[]).await
+                        request_adapter(instance, power_preference, compatible_surface, &[])
+                            .await
+                            .map(|adapter| vec![adapter])
                     }
                     #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(native_adapter_selector) = _native_adapter_selector {
-                        native_adapter_selector(&available_adapters, compatible_surface)
-                            .map_err(WgpuError::CustomNativeAdapterSelectionError)
-                    } else {
-                        request_adapter(
-                            instance,
-                            power_preference,
-                            compatible_surface,
-                            &available_adapters,
-                        )
-                        .await
+                    {
+                        let available_adapters = &available_adapters;
+                        let custom = adapter_candidates::select_candidates(
+                            _native_adapter_candidates.map(|candidates| {
+                                move || candidates(available_adapters, compatible_surface)
+                            }),
+                            _native_adapter_selector.map(|selector| {
+                                move || selector(available_adapters, compatible_surface)
+                            }),
+                        );
+                        if let Some(result) = custom {
+                            result.map_err(WgpuError::CustomNativeAdapterSelectionError)
+                        } else {
+                            request_adapter(
+                                instance,
+                                power_preference,
+                                compatible_surface,
+                                available_adapters,
+                            )
+                            .await
+                            .map(|adapter| vec![adapter])
+                        }
                     }
-                }?;
-
-                let (device, queue) = {
-                    profiling::scope!("request_device");
-                    adapter
-                        .request_device(&(*device_descriptor)(&adapter))
-                        .await?
-                };
+                }
+                .and_then(|adapters| {
+                    if adapters.is_empty() {
+                        Err(WgpuError::CustomNativeAdapterSelectionError(
+                            "No native adapter candidates were selected".to_owned(),
+                        ))
+                    } else {
+                        Ok(adapters)
+                    }
+                });
+                config.startup_end(StartupGpuStage::AdapterSelection, adapter_result.is_ok());
+                let (adapter, (device, queue)) = adapter_candidates::request_device_candidates(
+                    adapter_result?,
+                    config,
+                    wgpu::Adapter::get_info,
+                    |adapter: wgpu::Adapter| {
+                        let descriptor = (*device_descriptor)(&adapter);
+                        async move {
+                            #[cfg(test)]
+                            crate::test_gpu_group::assert_gpu_test_group();
+                            profiling::scope!("request_device");
+                            adapter.request_device(&descriptor).await
+                        }
+                    },
+                )
+                .await?
+                .ok_or_else(|| {
+                    WgpuError::CustomNativeAdapterSelectionError(
+                        "No native adapter candidates were selected".to_owned(),
+                    )
+                })?;
 
                 (instance.clone(), adapter, device, queue)
             }
@@ -259,18 +342,36 @@ impl RenderState {
             }) => (instance, adapter, device, queue),
         };
 
+        // Observe successful creation before surface inspection or renderer resources.
+        // This also covers an externally supplied device, once per create call.
+        if let Some(callback) = &config.on_device_created {
+            callback(&device);
+        }
+
         log_adapter_info(&adapter.get_info());
 
         let surface_formats = {
             profiling::scope!("get_capabilities");
             compatible_surface.map_or_else(
                 || vec![wgpu::TextureFormat::Rgba8Unorm],
-                |s| s.get_capabilities(&adapter).formats,
+                |s| {
+                    config.startup_begin(StartupGpuStage::SurfaceCapabilities);
+                    let formats = s.get_capabilities(&adapter).formats;
+                    config.startup_end(StartupGpuStage::SurfaceCapabilities, true);
+                    formats
+                },
             )
         };
-        let target_format = crate::preferred_framebuffer_format(&surface_formats)?;
-
+        config.startup_begin(StartupGpuStage::PipelineCreate);
+        let target_format = match crate::preferred_framebuffer_format(&surface_formats) {
+            Ok(format) => format,
+            Err(error) => {
+                config.startup_end(StartupGpuStage::PipelineCreate, false);
+                return Err(error);
+            }
+        };
         let renderer = Renderer::new(&device, target_format, options);
+        config.startup_end(StartupGpuStage::PipelineCreate, true);
 
         // On wasm, depending on feature flags, wgpu objects may or may not implement sync.
         // It doesn't make sense to switch to Rc for that special usecase, so simply disable the lint.
@@ -325,6 +426,11 @@ pub enum SurfaceErrorAction {
 /// Configuration for using wgpu with eframe or the egui-wgpu winit feature.
 #[derive(Clone)]
 pub struct WgpuConfiguration {
+    /// Optional nonblocking startup observation. It must not do I/O or render.
+    pub startup_diagnostics: Option<StartupDiagnosticsCallback>,
+    /// Called after obtaining a device, before inspecting surfaces or creating renderer resources.
+    /// The callback must not block, perform I/O, or create GPU resources.
+    pub on_device_created: Option<Arc<dyn Fn(&wgpu::Device) + Send + Sync>>,
     /// Runtime-mutable configuration for the surface (present mode, frame latency).
     pub surface: SurfaceConfig,
 
@@ -364,6 +470,8 @@ impl core::fmt::Debug for WgpuConfiguration {
             surface,
             wgpu_setup,
             on_surface_status: _,
+            startup_diagnostics: _,
+            on_device_created: _,
         } = self;
         f.debug_struct("WgpuConfiguration")
             .field("surface", &surface)
@@ -373,6 +481,20 @@ impl core::fmt::Debug for WgpuConfiguration {
 }
 
 impl WgpuConfiguration {
+    pub(crate) fn startup_event(&self, event: StartupDiagnosticEvent) {
+        if let Some(callback) = &self.startup_diagnostics {
+            callback(event);
+        }
+    }
+
+    pub(crate) fn startup_begin(&self, stage: StartupGpuStage) {
+        self.startup_event(StartupDiagnosticEvent::Begin(stage));
+    }
+
+    pub(crate) fn startup_end(&self, stage: StartupGpuStage, success: bool) {
+        self.startup_event(StartupDiagnosticEvent::End { stage, success });
+    }
+
     #[inline]
     pub fn with_surface_config(mut self, surface_config: SurfaceConfig) -> Self {
         self.surface = surface_config;
@@ -383,6 +505,8 @@ impl WgpuConfiguration {
 impl Default for WgpuConfiguration {
     fn default() -> Self {
         Self {
+            startup_diagnostics: None,
+            on_device_created: None,
             surface: SurfaceConfig::HIGH_THROUGHPUT,
 
             // No display handle available at this point — callers should replace this with
@@ -551,5 +675,60 @@ pub fn parse_vendor_id(vendor_id: u32) -> &'static str {
         wgpu::hal::auxil::db::nvidia::VENDOR => "NVIDIA",
         wgpu::hal::auxil::db::qualcomm::VENDOR => "Qualcomm",
         _ => "Unknown",
+    }
+}
+
+#[cfg(test)]
+mod device_creation_observer_tests {
+    use super::*;
+
+    #[test]
+    fn device_creation_observer_is_optional_and_shared_by_config_clones() {
+        let mut config = WgpuConfiguration::default();
+        assert!(config.on_device_created.is_none());
+        config.on_device_created = Some(Arc::new(|_| {}));
+        let cloned = config.clone();
+        assert!(Arc::ptr_eq(
+            config.on_device_created.as_ref().unwrap(),
+            cloned.on_device_created.as_ref().unwrap()
+        ));
+        // Debug must never invoke an application-supplied callback.
+        assert!(!format!("{config:?}").contains("on_device_created"));
+    }
+
+    #[test]
+    fn device_creation_observer_precedes_surface_and_renderer_work_for_both_setup_modes() {
+        // Headless source contract: creating a real GPU merely to test hook order
+        // would make this safety regression depend on the local driver.
+        let source = include_str!("lib.rs");
+        let create = source
+            .split_once("pub async fn create(")
+            .unwrap()
+            .1
+            .split_once("// On wasm, depending on feature flags")
+            .unwrap()
+            .0;
+        let existing = create
+            .find("WgpuSetup::Existing(WgpuSetupExisting {")
+            .unwrap();
+        let call = create.find("callback(&device);").unwrap();
+        assert_eq!(create.matches("callback(&device);").count(), 1);
+        assert!(
+            create
+                .find("adapter.request_device(&descriptor).await")
+                .unwrap()
+                < call
+        );
+        assert!(existing < call);
+        for later in [
+            "log_adapter_info(",
+            "s.get_capabilities(&adapter)",
+            "Renderer::new(&device,",
+        ] {
+            assert!(
+                call < create.find(later).unwrap(),
+                "must observe before {later}"
+            );
+        }
     }
 }

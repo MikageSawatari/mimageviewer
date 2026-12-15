@@ -320,7 +320,7 @@ impl FullscreenPaintResource {
 
     pub(crate) fn direct(source: egui::TextureHandle) -> Self {
         let display_basis =
-            MaterialDisplayBasis::from_sampler(source.size(), SourceCoverage::FullSource);
+            MaterialDisplayBasis::from_sampler(source.resolution(), SourceCoverage::FullSource);
         Self::Direct {
             source,
             coverage: SourceCoverage::FullSource,
@@ -359,7 +359,7 @@ impl FullscreenPaintResource {
         generation: FullscreenPaintSourceGeneration,
     ) -> Self {
         let display_basis =
-            MaterialDisplayBasis::from_sampler(source.size(), SourceCoverage::FullSource);
+            MaterialDisplayBasis::from_sampler(source.resolution(), SourceCoverage::FullSource);
         Self::Resampleable {
             source_id,
             source,
@@ -545,11 +545,11 @@ impl FullscreenPaintResource {
     }
 
     pub(crate) fn size_vec2(&self) -> egui::Vec2 {
-        self.source_texture().size_vec2()
+        self.source_texture().resolution_vec2()
     }
 
     pub(crate) fn size(&self) -> [usize; 2] {
-        self.source_texture().size()
+        self.source_texture().resolution()
     }
 
     pub(crate) fn source_texture_id(&self) -> egui::TextureId {
@@ -1470,7 +1470,7 @@ fn resource_lanczos_key(
         source_id,
         source.id(),
         generation,
-        [source.size()[0] as u32, source.size()[1] as u32],
+        [source.resolution()[0] as u32, source.resolution()[1] as u32],
         logical_scale,
         pixels_per_point,
         visible_region,
@@ -2303,7 +2303,7 @@ impl GpuLanczosCache {
             return (resource.original_resampleable(), None);
         }
         let (source_id, source, generation) = resource.resampleable_parts().unwrap();
-        let source_size = [source.size()[0] as u32, source.size()[1] as u32];
+        let source_size = [source.resolution()[0] as u32, source.resolution()[1] as u32];
         let Some(key) = resource_lanczos_key(
             resource,
             logical_scale,
@@ -4353,7 +4353,7 @@ mod tests {
             (SourceCoverage::FullSource, whole_basis),
             (
                 partial,
-                MaterialDisplayBasis::from_sampler(texture.size(), partial),
+                MaterialDisplayBasis::from_sampler(texture.resolution(), partial),
             ),
         ] {
             let direct = FullscreenPaintResource::direct(texture.clone())
@@ -6064,11 +6064,7 @@ mod tests {
         let manager = ctx.tex_manager();
         let id = manager.write().alloc(
             "managed-prepare-metadata".to_owned(),
-            egui::ImageData::Color(Arc::new(egui::ColorImage {
-                size,
-                source_size: egui::vec2(size[0] as f32, size[1] as f32),
-                pixels: Vec::new(),
-            })),
+            egui::ImageData::Color(Arc::new(egui::ColorImage::metadata_only(size))),
             options,
         );
         egui::TextureHandle::new(manager, id)
@@ -6358,11 +6354,20 @@ mod tests {
                 egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == texture_id
             )
         }));
+        // A transparent clear would change the fixture's painted batch, independently
+        // of whether it contains the expected resource-lifetime callback.
+        assert!(
+            primitives
+                .iter()
+                .all(|primitive| !matches!(primitive.primitive, egui::epaint::Primitive::Clear(_)))
+        );
         let callback = primitives
             .iter()
             .find_map(|primitive| match &primitive.primitive {
                 egui::epaint::Primitive::Callback(callback) => Some((primitive, callback)),
                 egui::epaint::Primitive::Mesh(_) => None,
+                // A transparent clear has no callback to retain or inspect.
+                egui::epaint::Primitive::Clear(_) => None,
             })
             .expect("paint-batch lifetime callback");
         assert_eq!(callback.1.rect, egui::Rect::ZERO);

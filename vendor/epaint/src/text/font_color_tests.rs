@@ -53,13 +53,13 @@ fn check_font(filename: &str, index: u32, name: &str, emoji: bool) {
                     .rasterize_glyph(&metrics, id, SubpixelBin::Zero)
                     .unwrap();
                 assert_eq!(bitmap.is_color, emoji, "{name}: {chr}");
-                assert!(bitmap.image.pixels.iter().any(|p| p.a() != 0));
+                assert!(bitmap.image.pixels().iter().any(|p| p.a() != 0));
                 if emoji {
                     // Real color survives; a white/gray coverage image cannot satisfy this.
                     assert!(
                         bitmap
                             .image
-                            .pixels
+                            .pixels()
                             .iter()
                             .any(|p| { p.a() != 0 && (p.r() != p.g() || p.g() != p.b()) })
                     );

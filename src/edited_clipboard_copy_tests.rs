@@ -364,7 +364,7 @@ fn edited_clipboard_legacy_crop_without_canonical_size_never_writes_back_or_roll
     let pages = app.prepare_edited_clipboard_pages(0, false).unwrap();
     assert_eq!(single(&pages).edits.export_crop, Some(legacy));
     assert!(single(&pages).edits.crop_legacy_writeback.is_none());
-    assert_eq!(render(&pages).size, [6, 4]);
+    assert_eq!(render(&pages).resolution(), [6, 4]);
     assert_eq!(app.export_crop_db.as_ref().unwrap().get(&key), Some(legacy));
     assert_eq!(std::fs::read(&db_path).unwrap(), db_before);
     assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -372,7 +372,7 @@ fn edited_clipboard_legacy_crop_without_canonical_size_never_writes_back_or_roll
     let updated = crop(Some([8, 6]), 4.0);
     app.set_export_crop_for_idx(0, Some(updated), [8, 6]);
     let after_edit = std::fs::read(&db_path).unwrap();
-    assert_eq!(render(&pages).size, [6, 4]);
+    assert_eq!(render(&pages).resolution(), [6, 4]);
     assert_eq!(
         app.export_crop_db.as_ref().unwrap().get(&key),
         Some(updated)
@@ -418,7 +418,7 @@ fn edited_clipboard_legacy_crop_adopts_loaded_canonical_size_only_on_the_ui_side
     );
     let db_path = app.tmp.path().join("export_crop.db");
     let before_worker = std::fs::read(&db_path).unwrap();
-    assert_eq!(render(&pages).size, [6, 4]);
+    assert_eq!(render(&pages).resolution(), [6, 4]);
     assert_eq!(std::fs::read(&db_path).unwrap(), before_worker);
 }
 
@@ -460,7 +460,7 @@ fn edited_clipboard_animation_is_accepted_and_renders_the_first_frame() {
     );
     for fullscreen in [false, true] {
         let pages = app.prepare_edited_clipboard_pages(0, fullscreen).unwrap();
-        assert_eq!(render(&pages).pixels, vec![egui::Color32::RED; 4]);
+        assert_eq!(render(&pages).pixels(), vec![egui::Color32::RED; 4]);
     }
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }

@@ -325,14 +325,14 @@ fn image_file(
     Ok(art)
 }
 fn color_image(image: egui::ColorImage) -> Result<DynamicImage, String> {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     if w.checked_mul(h)
         .and_then(|n| n.checked_mul(4))
         .is_none_or(|n| n as u64 > metadata::DECODE_BUDGET)
     {
         return Err("raster exceeds decode budget".into());
     }
-    let bytes = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+    let bytes = image.pixels().iter().flat_map(|p| p.to_array()).collect();
     image::RgbaImage::from_raw(w as u32, h as u32, bytes)
         .map(DynamicImage::ImageRgba8)
         .ok_or("invalid raster".into())

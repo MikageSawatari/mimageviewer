@@ -262,7 +262,7 @@ fn first_request_950_admitted_manga_runs_cold_worker_without_parent_session() {
         )
         .unwrap_or_else(|_| panic!("admitted MangaJaNai must complete through cold fake worker"));
         let scale = kind.pipeline_scale().unwrap() as usize;
-        assert_eq!(output.image.size, [2 * scale, 6 * scale]);
+        assert_eq!(output.image.resolution(), [2 * scale, 6 * scale]);
         assert!(output.used_upscale);
         assert_eq!(
             output.routes.upscale,

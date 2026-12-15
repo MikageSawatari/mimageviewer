@@ -5174,7 +5174,7 @@ mod details_thumbnail_preview_tests {
                     egui::vec2(128.0, 64.0)
                 };
                 assert_eq!(
-                    details_thumbnail_preview_size(view, texture.size(), rotation),
+                    details_thumbnail_preview_size(view, texture.resolution(), rotation),
                     expected
                 );
             }
@@ -13276,7 +13276,7 @@ impl App {
                                                 let image_rect =
                                                     rect.shrink2(egui::vec2(6.0, 18.0));
                                                 if let Some(tex) = texture {
-                                                    let tex_size = tex.size_vec2();
+                                                    let tex_size = tex.resolution_vec2();
                                                     let scale = (image_rect.width() / tex_size.x)
                                                         .min(image_rect.height() / tex_size.y)
                                                         .min(1.0);
@@ -13321,7 +13321,7 @@ impl App {
                                                 );
                                                 let response = response.on_hover_ui(|ui| {
                                                     if let Some(tex) = texture {
-                                                        let tex_size = tex.size_vec2();
+                                                        let tex_size = tex.resolution_vec2();
                                                         let max_side = 360.0;
                                                         let scale = (max_side / tex_size.x)
                                                             .min(max_side / tex_size.y)
@@ -22695,7 +22695,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let image_size = view
             .as_ref()
             .zip(texture.as_ref())
-            .map(|(view, texture)| details_thumbnail_preview_size(*view, texture.size(), rotation))
+            .map(|(view, texture)| {
+                details_thumbnail_preview_size(*view, texture.resolution(), rotation)
+            })
             .unwrap_or_else(|| egui::vec2(180.0, 120.0));
         let padding = 8.0;
         let viewport_size = image_size + egui::vec2(padding * 2.0, padding * 2.0);
@@ -38671,7 +38673,11 @@ mod decide_drag_payload_tests {
             "this test must not queue an OS drag"
         );
         assert_eq!(
-            app.final_composite_cache.get(&keys[1]).unwrap().pixels.size,
+            app.final_composite_cache
+                .get(&keys[1])
+                .unwrap()
+                .pixels
+                .resolution(),
             [8, 12]
         );
     }

@@ -83,7 +83,8 @@ fn comic_font_prefetch_plan_adoption_annotation_only_and_page_turn_material() {
     let comic = &app.comic_cache[&1];
     assert!(Arc::ptr_eq(&base, &comic.base));
     assert_ne!(
-        comic.pixels.pixels, base.pixels,
+        comic.pixels.pixels(),
+        base.pixels(),
         "real annotation pixels are baked"
     );
     let texture = comic.texture.id();

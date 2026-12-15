@@ -794,7 +794,7 @@ impl App {
                     self.local_adjust_mask_edit_target,
                 )?;
                 let size = crate::ui_adjustment_panel::mask_detect_local_target_size(layer, target)
-                    .unwrap_or(source.size);
+                    .unwrap_or(source.resolution());
                 (source, size, "local_adjust_source")
             }
             _ => return None,
@@ -832,7 +832,7 @@ impl App {
             return None;
         }
         let (idx, source, mask_size, source_kind) = self.mask_detect_source(tool)?;
-        if source.size != mask_size || mask_size.contains(&0) {
+        if source.resolution() != mask_size || mask_size.contains(&0) {
             self.show_mask_detect_error("画像とマスクの大きさが一致しません".to_string());
             return None;
         }
@@ -1007,7 +1007,7 @@ impl App {
         };
         if self.page_path_key(idx).as_deref() != Some(request.page_key.as_str())
             || size != request.mask_size
-            || source.size != size
+            || source.resolution() != size
             || !Arc::ptr_eq(&source, &request.source)
         {
             return false;

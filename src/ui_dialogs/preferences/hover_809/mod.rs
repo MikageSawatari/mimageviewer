@@ -381,6 +381,8 @@ pub(super) fn geometry_counts(jobs: &[ClippedPrimitive]) -> (usize, usize, usize
         .fold((0, 0, 0), |(v, i, c), job| match &job.primitive {
             Primitive::Mesh(mesh) => (v + mesh.vertices.len(), i + mesh.indices.len(), c),
             Primitive::Callback(_) => (v, i, c + 1),
+            // Clear has neither mesh geometry nor a paint callback; jobs retain the command.
+            Primitive::Clear(_) => (v, i, c),
         })
 }
 
@@ -402,9 +404,32 @@ fn identical(a: &[ClippedPrimitive], b: &[ClippedPrimitive]) -> bool {
                                 pos(a.pos, b.pos) && pos(a.uv, b.uv) && a.color == b.color
                             })
                     }
+                    (Primitive::Clear(a), Primitive::Clear(b)) => {
+                        pos(a.min, b.min) && pos(a.max, b.max)
+                    }
                     _ => false, // Callback identity is never proof of equal rendered content.
                 }
         })
+}
+
+#[test]
+fn clear_commands_have_no_mesh_geometry_but_affect_rendered_identity() {
+    let rect = egui::Rect::from_min_size(egui::pos2(2.0, 3.0), egui::vec2(5.0, 7.0));
+    let clear = |rect| ClippedPrimitive {
+        clip_rect: egui::Rect::EVERYTHING,
+        primitive: Primitive::Clear(rect),
+    };
+    let original = [clear(rect)];
+    assert_eq!(geometry_counts(&original), (0, 0, 0));
+    assert!(identical(&original, &[clear(rect)]));
+    assert!(!identical(
+        &original,
+        &[clear(rect.translate(egui::vec2(1.0, 0.0)))]
+    ));
+    let mut clipped = clear(rect);
+    clipped.clip_rect = rect;
+    assert!(!identical(&original, &[clipped]));
+    assert!(!identical(&original, &[]));
 }
 
 pub(super) fn distribution(mut values: Vec<f64>) -> Value {

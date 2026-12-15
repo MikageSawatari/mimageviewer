@@ -106,8 +106,8 @@ fn render_edited_copy_pages(pages: EditedClipboardPages) -> image::RgbaImage {
     let expected =
         crate::export_dialog::render_export_composite_owned(decoded, None, None, &cancel).unwrap();
     image::RgbaImage::from_raw(
-        expected.image.size[0] as u32,
-        expected.image.size[1] as u32,
+        expected.image.resolution()[0] as u32,
+        expected.image.resolution()[1] as u32,
         crate::capture::color_image_to_rgba(&expected.image),
     )
     .unwrap()

@@ -48,6 +48,8 @@ all-features = true
 rustdoc-args = ["--generate-link-to-definition"]
 
 [features]
+# Test fixtures only: dimension metadata without allocating pixel storage.
+miv-test-metadata-image = []
 _override_unity = []
 bytemuck = [
     "dep:bytemuck",
@@ -353,3 +355,5 @@ check-cfg = ["cfg(web_sys_unstable_apis)"]
 
 [lints.rustdoc]
 all = "warn"
+
+[workspace]

@@ -2151,6 +2151,8 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     }
 
     let options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         system_font_fallback: false,
         viewport,
         wgpu_options,

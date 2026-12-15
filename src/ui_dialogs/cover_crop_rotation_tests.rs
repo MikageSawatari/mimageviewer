@@ -221,7 +221,7 @@ fn check_screen_crop(rotation: Rotation, displayed: [u32; 4], pdf: bool, jpeg: b
     drop(env);
     assert_eq!(prepared.rotation_key.as_deref(), Some(page_key.as_str()));
     assert_eq!(
-        prepared.image.size,
+        prepared.image.resolution(),
         [upright.width() as usize, upright.height() as usize]
     );
     let catalog = Arc::new(
@@ -345,7 +345,10 @@ fn check_screen_crop(rotation: Rotation, displayed: [u32; 4], pdf: bool, jpeg: b
     assert_eq!(pixels.cover, CoverIdentity::Page(page_key.clone()));
     assert_eq!(
         pixels.source_dims,
-        Some((expected.size[0] as u32, expected.size[1] as u32))
+        Some((
+            expected.resolution()[0] as u32,
+            expected.resolution()[1] as u32
+        ))
     );
     let row = catalog.load_one(&key).unwrap().unwrap();
     assert_eq!(row.cover, pixels.cover);

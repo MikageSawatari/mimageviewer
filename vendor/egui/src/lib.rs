@@ -392,6 +392,8 @@
 extern crate alloc;
 
 pub mod accessibility;
+#[cfg(test)]
+mod accesskit_modal_tests;
 mod animation_manager;
 mod atomics;
 pub mod cache;
@@ -512,7 +514,10 @@ pub use self::{
     hit_test::WidgetHits,
     id::{Id, IdMap, IdSet},
     id_salt::{AsIdSalt, IdSalt, IdSaltMap, IdSaltSet},
-    input_state::{InputOptions, InputState, MultiTouchInfo, PointerState, SurrenderFocusOn},
+    input_state::{
+        EdgeTime, InputOptions, InputState, MultiTouchInfo, PointerButtonEdge, PointerButtonEvent,
+        PointerState, SurrenderFocusOn,
+    },
     interaction::InteractionSnapshot,
     layers::{LayerId, Order},
     layout::Layout,
@@ -531,10 +536,11 @@ pub use self::{
     ui_builder::{IdSource, UiBuilder},
     ui_stack::{UiKind, UiStack, UiStackInfo, UiStackIterator, UiTags},
     viewport::{
-        CursorGrab, DeferredViewportUiCallback, IMEPurpose, IconData, ImmediateViewport,
-        ImmediateViewportRendererCallback, OrderedViewportIdMap, ResizeDirection, SystemTheme,
-        ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, ViewportIdMap, ViewportIdPair,
-        ViewportIdSet, ViewportOutput, WindowLevel, X11WindowType,
+        ApprovedViewportRetirement, CursorGrab, DeferredViewportUiCallback, IMEPurpose, IconData,
+        ImmediateViewport, ImmediateViewportRendererCallback, OrderedViewportIdMap,
+        ResizeDirection, SystemTheme, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId,
+        ViewportIdMap, ViewportIdPair, ViewportIdSet, ViewportOutput, ViewportRegistration,
+        WindowLevel, X11WindowType,
     },
     widget_rect::{InteractOptions, WidgetRect, WidgetRects},
     widget_text::{RichText, WidgetText},

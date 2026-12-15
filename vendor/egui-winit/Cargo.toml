@@ -107,6 +107,14 @@ optional = true
 version = "0.38.0"
 default-features = false
 
+[dependencies.egui-ime]
+path = "../../crates/egui-ime"
+
+[dev-dependencies.egui]
+version = "0.38.0"
+default-features = false
+features = ["default_fonts"]
+
 [dependencies.log]
 version = "0.4.35"
 features = ["std"]
@@ -197,6 +205,8 @@ version = "0.61.2"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
 
@@ -358,3 +368,12 @@ check-cfg = ["cfg(web_sys_unstable_apis)"]
 
 [lints.rustdoc]
 all = "warn"
+
+[workspace]
+
+[patch.crates-io]
+egui = { path = "../egui" }
+egui-winit = { path = "." }
+egui-wgpu = { path = "../egui-wgpu" }
+eframe = { path = "../eframe" }
+epaint = { path = "../epaint" }

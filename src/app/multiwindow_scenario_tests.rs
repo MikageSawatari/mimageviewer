@@ -1084,9 +1084,9 @@ fn realmachine50_parked_click_case_with_touch_policy(
                 // Only native control metadata is delivered here; activation
                 // must still come from the actual deferred callback below.
                 shared.feed_native_activation_boundary(origin.clone(), crate::key_input::NativeClientInputBoundary {
-                    operation: egui::Id::new("uncaptured-modal"), boundary: crate::key_input::NativeClientBoundary::Pressed,
+                    operation: egui::Id::unique("uncaptured-modal"), boundary: crate::key_input::NativeClientBoundary::Pressed,
                 });
-                events.insert(1, egui::Event::PointerInputProvenance(egui::Id::new("uncaptured-modal")));
+                events.insert(1, egui::Event::PointerInputProvenance(egui::Id::unique("uncaptured-modal")));
             }
             app.show_settings_restore = true;
             assert!(app.common_modal_dialog_open());
@@ -1097,7 +1097,7 @@ fn realmachine50_parked_click_case_with_touch_policy(
                 events = Vec::new();
             } else {
                 shared.feed_native_activation_boundary(origin, crate::key_input::NativeClientInputBoundary {
-                    operation: egui::Id::new("uncaptured-modal"), boundary: crate::key_input::NativeClientBoundary::Released,
+                    operation: egui::Id::unique("uncaptured-modal"), boundary: crate::key_input::NativeClientBoundary::Released,
                 });
             }
         }

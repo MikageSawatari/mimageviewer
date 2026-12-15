@@ -299,8 +299,8 @@ mod crt {
     }
 
     fn crt_common(src: &ColorImage, params: CrtParams) -> ColorImage {
-        let [src_w, src_h] = src.size;
-        let (factor, [out_w, out_h]) = crt_output_geometry(src.size);
+        let [src_w, src_h] = src.resolution();
+        let (factor, [out_w, out_h]) = crt_output_geometry(src.resolution());
 
         // ソースから明度マップを作って bloom 用 (bloom > 0 の場合のみ)
         let bloom_map = if params.bloom > 0.0 {
@@ -310,7 +310,7 @@ mod crt {
         };
 
         let mut out = vec![Color32::BLACK; out_w * out_h];
-        let src_pixels = &src.pixels;
+        let src_pixels = src.pixels();
         let factor_f = factor as f32;
 
         out.par_chunks_mut(out_w).enumerate().for_each(|(oy, row)| {
@@ -406,7 +406,7 @@ mod crt {
 
     /// 明度 > 閾値のピクセルを 0..1 でマップ化 (bloom 用)。
     fn build_bloom_map(src: &ColorImage) -> Vec<f32> {
-        src.pixels
+        src.pixels()
             .par_iter()
             .map(|c| {
                 let lum = crate::adjustment::pixel_lum_f32(*c);
@@ -660,7 +660,7 @@ mod palette {
     pub fn apply_pc98(src: &ColorImage) -> ColorImage {
         // 実機の PC-98 アナログモードと同じく、画像から最適 16 色を選んで減色する。
         // 強めのディザでグラデーション階調を稼ぐ。
-        let pal = palette_gen::generate(&src.pixels, 16, None);
+        let pal = palette_gen::generate(src.pixels(), 16, None);
         quantize_with_dither(src, &pal, 0.18)
     }
 
@@ -679,28 +679,28 @@ mod palette {
     /// メガドライブ (Genesis) 相当。各チャンネル 3bit (8 階調) から 61 色を適応選択。
     /// 8 段階階調のはっきりしたバンディングが特徴。
     pub fn apply_mega_drive(src: &ColorImage) -> ColorImage {
-        let pal = palette_gen::generate(&src.pixels, 61, Some(3));
+        let pal = palette_gen::generate(src.pixels(), 61, Some(3));
         quantize_with_dither(src, &pal, 0.14)
     }
 
     /// ゲームギア相当。各チャンネル 4bit (16 階調) から 32 色を適応選択。
     /// MD より色深度あり、PC-98 より色数多いリッチな携帯機の雰囲気。
     pub fn apply_game_gear(src: &ColorImage) -> ColorImage {
-        let pal = palette_gen::generate(&src.pixels, 32, Some(4));
+        let pal = palette_gen::generate(src.pixels(), 32, Some(4));
         quantize_with_dither(src, &pal, 0.14)
     }
 
     /// スーパーファミコン相当。各チャンネル 5bit (32 階調) から 256 色を適応選択。
     /// 高精細、ほぼ現代的だが微かな階段状バンディングが見える。
     pub fn apply_sfc(src: &ColorImage) -> ColorImage {
-        let pal = palette_gen::generate(&src.pixels, 256, Some(5));
+        let pal = palette_gen::generate(src.pixels(), 256, Some(5));
         quantize_with_dither(src, &pal, 0.06)
     }
 
     pub fn apply_1bit(src: &ColorImage) -> ColorImage {
-        let [w, h] = src.size;
+        let [w, h] = src.resolution();
         let mut out = vec![Color32::BLACK; w * h];
-        let src_pixels = &src.pixels;
+        let src_pixels = src.pixels();
         out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             for x in 0..w {
                 let c = src_pixels[y * w + x];
@@ -723,9 +723,9 @@ mod palette {
         palette: &[[u8; 3]],
         dither_strength: f32,
     ) -> ColorImage {
-        let [w, h] = src.size;
+        let [w, h] = src.resolution();
         let mut out = vec![Color32::BLACK; w * h];
-        let src_pixels = &src.pixels;
+        let src_pixels = src.pixels();
         let noise_scale = 255.0 * dither_strength;
         let lut = build_palette_lut(palette);
 
@@ -947,9 +947,9 @@ mod pseudocolor {
     /// 輝度を index に LUT を引いて着色する (alpha 保持)。
     #[inline]
     fn colorize(src: &ColorImage, r: &[u8; 256], g: &[u8; 256], b: &[u8; 256]) -> ColorImage {
-        let [w, h] = src.size;
+        let [w, h] = src.resolution();
         let pixels: Vec<Color32> = src
-            .pixels
+            .pixels()
             .par_iter()
             .map(|c| {
                 let idx = (crate::adjustment::pixel_lum_f32(*c) * 255.0)
@@ -1042,8 +1042,8 @@ mod photo {
     where
         F: Fn(Color32) -> Color32 + Sync,
     {
-        let [w, h] = src.size;
-        let pixels: Vec<Color32> = src.pixels.par_iter().map(|c| f(*c)).collect();
+        let [w, h] = src.resolution();
+        let pixels: Vec<Color32> = src.pixels().par_iter().map(|c| f(*c)).collect();
         ColorImage::new([w, h], pixels)
     }
 
@@ -1052,8 +1052,8 @@ mod photo {
     where
         F: Fn(usize, usize, Color32) -> Color32 + Sync,
     {
-        let [w, h] = src.size;
-        let src_pixels = &src.pixels;
+        let [w, h] = src.resolution();
+        let src_pixels = src.pixels();
         let mut out = vec![Color32::BLACK; w * h];
         out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             for x in 0..w {
@@ -1273,7 +1273,7 @@ mod photo {
     /// ビネット (周辺減光)。中心からの距離^2 で周辺を暗くする。
     /// 中心 1.0 → 対角端 0.30 (−70%) のはっきりした落ち込み。
     pub fn apply_vignette(src: &ColorImage) -> ColorImage {
-        let [w, h] = src.size;
+        let [w, h] = src.resolution();
         let cx = (w as f32) * 0.5;
         let cy = (h as f32) * 0.5;
         let max_d2 = cx * cx + cy * cy;
@@ -1295,7 +1295,7 @@ mod photo {
     /// ライトリーク (左上角から暖色の光漏れ)。Screen ブレンドで明るく加算。
     /// ピーク 0.70 でしっかり「漏れてる」感を出す。
     pub fn apply_light_leak(src: &ColorImage) -> ColorImage {
-        let [w, h] = src.size;
+        let [w, h] = src.resolution();
         let inv_diag = 1.0 / ((w as f32).hypot(h as f32));
         map_parallel_xy(src, move |x, y, c| {
             // 左上から対角で減衰 (0..1)
@@ -1322,8 +1322,8 @@ mod photo {
 
     /// ソフトフォーカス (明部にじみ)。広めのブラーと強めの glow でしっかり夢見心地に。
     pub fn apply_soft_focus(src: &ColorImage) -> ColorImage {
-        let [w, h] = src.size;
-        let src_pixels = &src.pixels;
+        let [w, h] = src.resolution();
+        let src_pixels = src.pixels();
         // 明部 (luminance > 0.45) を広めに拾って glow 源に。alpha で pre-multiply し、
         // 透明ピクセルの hidden RGB がブラーに漏れ出さないようにする。
         let glow_src: Vec<[f32; 3]> = src_pixels
@@ -1429,8 +1429,8 @@ mod photo {
     /// ハーフトーン (漫画風)。輝度をグレー化し、6×6 セルごとのドットで濃淡表現。
     pub fn apply_halftone(src: &ColorImage) -> ColorImage {
         const CELL: usize = 6;
-        let [w, h] = src.size;
-        let src_pixels = &src.pixels;
+        let [w, h] = src.resolution();
+        let src_pixels = src.pixels();
         // セル平均輝度を前計算。透明ピクセル (hidden RGB 持ち得る) は除外して、
         // 透明領域境界で誤った濃度にならないようにする。
         let cells_w = w.div_ceil(CELL);
@@ -1479,8 +1479,8 @@ mod photo {
     /// 半径 5 (11×11) にして塗り重ね感を強める。処理コストはピクセル毎 ~120 ops だが rayon で吸収。
     pub fn apply_oil_paint(src: &ColorImage) -> ColorImage {
         const R: isize = 5;
-        let [w, h] = src.size;
-        let src_pixels = &src.pixels;
+        let [w, h] = src.resolution();
+        let src_pixels = src.pixels();
         let iw = w as isize;
         let ih = h as isize;
         map_parallel_xy(src, move |x, y, c| {
@@ -1549,8 +1549,8 @@ mod photo {
 
     /// スケッチ風 (Sobel エッジ検出 → 反転グレー)。
     pub fn apply_sketch(src: &ColorImage) -> ColorImage {
-        let [w, h] = src.size;
-        let src_pixels = &src.pixels;
+        let [w, h] = src.resolution();
+        let src_pixels = src.pixels();
         // 輝度マップ前計算。透明ピクセルは hidden RGB を持ち得るため alpha で pre-multiply し、
         // Sobel の差分計算に漏れ込むのを防ぐ。alpha=0 の点は luminance=0 となり、
         // 透明境界には alpha 差分由来のエッジが出る (これは意図通りの輪郭線)。
@@ -1597,8 +1597,8 @@ mod photo {
     /// 透明ピクセルの hidden RGB が近傍ブラーに漏れないよう、RGB を alpha で pre-multiply
     /// してブラーし、alpha ブラーで un-normalize する (alpha-weighted blur)。
     pub fn apply_sharpen(src: &ColorImage) -> ColorImage {
-        let [w, h] = src.size;
-        let src_pixels = &src.pixels;
+        let [w, h] = src.resolution();
+        let src_pixels = src.pixels();
         // f32 RGB (pre-multiplied) と alpha マップ (3 chan にパック) を並行作成
         let rgb_premul: Vec<[f32; 3]> = src_pixels
             .par_iter()
@@ -1690,7 +1690,8 @@ mod tests {
         for group in crate::adjustment::POST_FILTER_GROUPS {
             for &filter in group.filters {
                 let output = apply(&src, filter);
-                let changed = output.size != src.size || output.pixels != src.pixels;
+                let changed =
+                    output.resolution() != src.resolution() || output.pixels() != src.pixels();
                 assert_eq!(changed, filter.rewrites_pixels(), "{filter:?}");
             }
         }
@@ -1700,40 +1701,40 @@ mod tests {
     fn none_is_identity_clone() {
         let src = make_test_image(16, 16);
         let out = apply(&src, PostFilter::None);
-        assert_eq!(out.size, src.size);
-        assert_eq!(out.pixels, src.pixels);
+        assert_eq!(out.resolution(), src.resolution());
+        assert_eq!(out.pixels(), src.pixels());
     }
 
     #[test]
     fn nearest_is_identity_clone() {
         let src = make_test_image(16, 16);
         let out = apply(&src, PostFilter::Nearest);
-        assert_eq!(out.size, src.size);
-        assert_eq!(out.pixels, src.pixels);
+        assert_eq!(out.resolution(), src.resolution());
+        assert_eq!(out.pixels(), src.pixels());
     }
 
     #[test]
     fn upscale_sharp_is_identity_clone_on_the_cpu_stage() {
         let src = make_test_image(16, 16);
         let out = apply(&src, PostFilter::UpscaleSharp);
-        assert_eq!(out.size, src.size);
-        assert_eq!(out.pixels, src.pixels);
+        assert_eq!(out.resolution(), src.resolution());
+        assert_eq!(out.pixels(), src.pixels());
     }
 
     #[test]
     fn upscale_anime_is_identity_clone_on_the_cpu_stage() {
         let src = make_test_image(16, 16);
         let out = apply(&src, PostFilter::UpscaleAnime);
-        assert_eq!(out.size, src.size);
-        assert_eq!(out.pixels, src.pixels);
+        assert_eq!(out.resolution(), src.resolution());
+        assert_eq!(out.pixels(), src.pixels());
     }
 
     #[test]
     fn upscale_pixel_art_is_identity_clone_on_the_cpu_stage() {
         let src = make_test_image(16, 16);
         let out = apply(&src, PostFilter::UpscalePixelArt);
-        assert_eq!(out.size, src.size);
-        assert_eq!(out.pixels, src.pixels);
+        assert_eq!(out.resolution(), src.resolution());
+        assert_eq!(out.pixels(), src.pixels());
     }
 
     #[test]
@@ -1745,8 +1746,8 @@ mod tests {
                 vec![Color32::from_rgb(0, 0, 0), Color32::from_rgb(255, 255, 255)],
             );
             let out = apply(&src, pf);
-            let lo = out.pixels[0];
-            let hi = out.pixels[1];
+            let lo = out.pixels()[0];
+            let hi = out.pixels()[1];
             assert_eq!((lo.r(), lo.g(), lo.b()), (0, 0, 0), "{pf:?} の黒端点");
             assert_eq!((hi.r(), hi.g(), hi.b()), (255, 255, 255), "{pf:?} の白端点");
         }
@@ -1758,9 +1759,9 @@ mod tests {
         // であり、GiCoCu 厳密出力との一致 (= 再現の忠実度) を主張するものではない
         // (LUT は制御点の Catmull-Rom 補間による近似。docs/preset-and-adjustment.md 参照)。
         let gray = |v: u8| ColorImage::new([1, 1], vec![Color32::from_rgb(v, v, v)]);
-        let a = apply(&gray(159), PostFilter::PseudoColor4).pixels[0];
+        let a = apply(&gray(159), PostFilter::PseudoColor4).pixels()[0];
         assert_eq!((a.r(), a.g(), a.b()), (183, 103, 39), "4色刷り gray159");
-        let s = apply(&gray(159), PostFilter::PseudoColorSkin).pixels[0];
+        let s = apply(&gray(159), PostFilter::PseudoColorSkin).pixels()[0];
         assert_eq!((s.r(), s.g(), s.b()), (240, 146, 129), "肌色 gray159");
     }
 
@@ -1771,8 +1772,8 @@ mod tests {
             vec![Color32::from_rgba_unmultiplied(80, 80, 80, 123); 6],
         );
         let out = apply(&src, PostFilter::PseudoColorSkin);
-        assert_eq!(out.size, [3, 2]);
-        for p in &out.pixels {
+        assert_eq!(out.resolution(), [3, 2]);
+        for p in out.pixels() {
             assert_eq!(p.a(), 123, "alpha は保持される");
         }
     }
@@ -1782,7 +1783,7 @@ mod tests {
         let src = make_test_image(64, 64);
         let out = apply(&src, PostFilter::CrtSimple);
         // 64 → factor=4 → 256×256
-        assert_eq!(out.size, [256, 256]);
+        assert_eq!(out.resolution(), [256, 256]);
     }
 
     #[test]
@@ -1790,7 +1791,7 @@ mod tests {
         let src = make_test_image(3000, 3000);
         let out = apply(&src, PostFilter::CrtSimple);
         // 3000 > 2048 なので factor=1、CRT_OUTPUT_MAX=4096 に収まる
-        assert_eq!(out.size, [3000, 3000]);
+        assert_eq!(out.resolution(), [3000, 3000]);
     }
 
     #[test]
@@ -1826,8 +1827,8 @@ mod tests {
                     let predicted = output_dimensions(size, filter);
                     assert_eq!(predicted, expected, "{filter:?}, source={size:?}");
                     let out = apply(&src, filter);
-                    assert_eq!(out.size, predicted, "{filter:?}, source={size:?}");
-                    assert_eq!(out.pixels.len(), predicted[0] * predicted[1]);
+                    assert_eq!(out.resolution(), predicted, "{filter:?}, source={size:?}");
+                    assert_eq!(out.pixels().len(), predicted[0] * predicted[1]);
                 }
             }
         }
@@ -1841,7 +1842,7 @@ mod tests {
             .iter()
             .map(|c| (c[0], c[1], c[2]))
             .collect();
-        for p in &out.pixels {
+        for p in out.pixels() {
             assert!(
                 allowed.contains(&(p.r(), p.g(), p.b())),
                 "pixel ({},{},{}) not in GameBoy palette",
@@ -1856,7 +1857,7 @@ mod tests {
     fn dither1bit_produces_only_black_or_white() {
         let src = make_test_image(64, 64);
         let out = apply(&src, PostFilter::Dither1bit);
-        for p in &out.pixels {
+        for p in out.pixels() {
             let v = p.r();
             assert!(v == 0 || v == 255);
             assert_eq!(p.r(), p.g());
@@ -1869,7 +1870,7 @@ mod tests {
         let src = make_test_image(64, 64);
         let out = apply(&src, PostFilter::Pc98);
         let unique: std::collections::HashSet<(u8, u8, u8)> =
-            out.pixels.iter().map(|p| (p.r(), p.g(), p.b())).collect();
+            out.pixels().iter().map(|p| (p.r(), p.g(), p.b())).collect();
         assert!(
             unique.len() <= 16,
             "PC-98 adaptive used {} unique colors, expected ≤16",
@@ -1889,7 +1890,7 @@ mod tests {
         // 3bit per channel → 8 可能な値: 0, 36, 73, 109, 146, 182, 219, 255
         let valid_levels: std::collections::HashSet<u8> =
             (0..8u32).map(|i| ((i * 255 + 3) / 7) as u8).collect();
-        for p in &out.pixels {
+        for p in out.pixels() {
             assert!(
                 valid_levels.contains(&p.r()),
                 "R={} not on 3-bit grid",
@@ -1914,7 +1915,7 @@ mod tests {
         let src = make_test_image(256, 256);
         let out = apply(&src, PostFilter::Msx2Plus);
         let unique: std::collections::HashSet<(u8, u8, u8)> =
-            out.pixels.iter().map(|p| (p.r(), p.g(), p.b())).collect();
+            out.pixels().iter().map(|p| (p.r(), p.g(), p.b())).collect();
         assert!(
             unique.len() <= 256,
             "MSX2+ used {} colors, expected ≤256",
@@ -1960,8 +1961,8 @@ mod tests {
             PostFilter::Sharpen,
         ] {
             let out = apply(&src, f);
-            assert_eq!(out.size, [32, 32], "{:?} changed size", f);
-            assert_eq!(out.pixels.len(), 32 * 32);
+            assert_eq!(out.resolution(), [32, 32], "{:?} changed size", f);
+            assert_eq!(out.pixels().len(), 32 * 32);
         }
     }
 
@@ -1969,7 +1970,7 @@ mod tests {
     fn mono_neutral_is_grayscale() {
         let src = make_test_image(16, 16);
         let out = apply(&src, PostFilter::MonoNeutral);
-        for p in &out.pixels {
+        for p in out.pixels() {
             assert_eq!(p.r(), p.g(), "R != G in MonoNeutral");
             assert_eq!(p.g(), p.b(), "G != B in MonoNeutral");
         }
@@ -1979,7 +1980,7 @@ mod tests {
     fn sketch_is_grayscale() {
         let src = make_test_image(16, 16);
         let out = apply(&src, PostFilter::Sketch);
-        for p in &out.pixels {
+        for p in out.pixels() {
             assert_eq!(p.r(), p.g());
             assert_eq!(p.g(), p.b());
         }
@@ -1990,7 +1991,7 @@ mod tests {
         let src = make_test_image(16, 16);
         let out = apply(&src, PostFilter::Halftone);
         // ハーフトーンは 0 / 255 の 2 階調グレー
-        for p in &out.pixels {
+        for p in out.pixels() {
             assert_eq!(p.r(), p.g());
             assert_eq!(p.g(), p.b());
             assert!(
@@ -2028,8 +2029,8 @@ mod tests {
                 continue; // これらは clone なので自明
             }
             let out = apply(&src, f);
-            let has_transparent = out.pixels.iter().any(|p| p.a() < 10);
-            let has_opaque = out.pixels.iter().any(|p| p.a() > 245);
+            let has_transparent = out.pixels().iter().any(|p| p.a() < 10);
+            let has_opaque = out.pixels().iter().any(|p| p.a() > 245);
             assert!(
                 has_transparent && has_opaque,
                 "{:?} failed alpha preservation (has_transparent={}, has_opaque={})",
@@ -2079,8 +2080,8 @@ mod tests {
         ] {
             let mixed_out = apply(&mixed_src, f);
             let pure_out = apply(&pure_src, f);
-            let m = mixed_out.pixels[sample_idx];
-            let p = pure_out.pixels[sample_idx];
+            let m = mixed_out.pixels()[sample_idx];
+            let p = pure_out.pixels()[sample_idx];
             // 差分が小さければ hidden RGB が漏れていない
             let dr = (m.r() as i32 - p.r() as i32).abs();
             let dg = (m.g() as i32 - p.g() as i32).abs();
@@ -2107,8 +2108,8 @@ mod tests {
         // 中央は暗化が最小、対角端は最大暗化
         let src = ColorImage::new([100, 100], vec![Color32::WHITE; 100 * 100]);
         let out = apply(&src, PostFilter::Vignette);
-        let center = out.pixels[50 * 100 + 50];
-        let corner = out.pixels[0];
+        let center = out.pixels()[50 * 100 + 50];
+        let corner = out.pixels()[0];
         assert!(
             center.r() > corner.r(),
             "vignette should darken corners more than center"

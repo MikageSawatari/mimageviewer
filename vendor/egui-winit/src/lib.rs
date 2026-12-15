@@ -10,7 +10,7 @@
 #![expect(clippy::manual_range_contains)]
 
 #[cfg(target_os = "windows")]
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 #[cfg(feature = "accesskit")]
 pub use accesskit_winit;
@@ -27,8 +27,20 @@ mod macos_scroll_momentum;
 pub mod clipboard;
 #[cfg(not(target_arch = "wasm32"))]
 mod dropped_file;
+pub mod input_clock;
+#[cfg(target_os = "windows")]
+pub mod native_pointer_time;
+pub mod pointer_input_observer;
 mod safe_area;
 mod window_settings;
+
+#[cfg(test)]
+mod disabled_ime_tests;
+mod ime_key_trace;
+#[cfg(test)]
+mod keyboard_input_tests;
+#[cfg(all(test, target_os = "windows"))]
+mod undecorated_window_tests;
 
 pub use window_settings::{WindowGeometry, WindowSettings};
 
@@ -83,6 +95,15 @@ pub struct EventResponse {
 
 // ----------------------------------------------------------------------------
 
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyHold {
+    /// No press in this physical hold has reached egui.
+    Hidden,
+    /// At least one press reached egui; its release must also reach egui.
+    Forwarded,
+}
+
 /// Handles the integration between egui and a winit Window.
 ///
 /// Instantiate one of these per viewport/window.
@@ -101,6 +122,18 @@ pub struct State {
     modifiers: egui::Modifiers,
 
     pointer_pos_in_points: Option<egui::Pos2>,
+    // winit 0.30.13 keeps Windows MouseState::last_position across CursorLeft
+    // and touch cleanup. On reentry it omits CursorMoved when this same physical
+    // position is unchanged. CursorMoved keeps these caches equal; CursorEntered
+    // restores only that observed position, using the current effective scale.
+    // A new State belongs to a new native allocation and starts without history.
+    #[cfg(target_os = "windows")]
+    last_cursor_position_in_pixels: Option<winit::dpi::PhysicalPosition<f64>>,
+    // Only real MouseInput owns these forwarded holds. Touch promotion uses
+    // on_mouse_button_input too, but cannot create a physical mouse tail.
+    // The position is only the last detected point for simulated raw Touch;
+    // it must never stand in for an unknown mouse release coordinate.
+    forwarded_mouse_buttons: [Option<egui::Pos2>; egui::NUM_POINTER_BUTTONS],
     any_pointer_button_down: bool,
     current_cursor_icon: Option<egui::CursorIcon>,
 
@@ -143,11 +176,11 @@ pub struct State {
     #[cfg(target_os = "macos")]
     scroll_momentum_monitor: Option<macos_scroll_momentum::ScrollMomentumMonitor>,
 
-    /// Used by [`State::try_on_ime_processed_keyboard_input`] to track key
-    /// release events that should be filtered out. See comments in that method
-    /// for details.
+    /// Whether egui has seen a press during each current physical hold.
+    /// Forwarded survives later Process repeats until release or focus loss.
     #[cfg(target_os = "windows")]
-    pressed_processed_physical_keys: HashSet<winit::keyboard::PhysicalKey>,
+    key_holds: HashMap<winit::keyboard::PhysicalKey, KeyHold>,
+    ime_key_trace: Option<&'static ime_key_trace::Trace>,
 }
 
 impl State {
@@ -184,6 +217,9 @@ impl State {
             egui_input,
             modifiers: egui::Modifiers::default(),
             pointer_pos_in_points: None,
+            #[cfg(target_os = "windows")]
+            last_cursor_position_in_pixels: None,
+            forwarded_mouse_buttons: [None; egui::NUM_POINTER_BUTTONS],
             any_pointer_button_down: false,
             current_cursor_icon: None,
             current_custom_cursor: None,
@@ -203,7 +239,8 @@ impl State {
             #[cfg(target_os = "macos")]
             scroll_momentum_monitor: macos_scroll_momentum::ScrollMomentumMonitor::install(),
             #[cfg(target_os = "windows")]
-            pressed_processed_physical_keys: HashSet::new(),
+            key_holds: HashMap::new(),
+            ime_key_trace: ime_key_trace::init(),
         };
 
         slf.egui_input
@@ -323,7 +360,9 @@ impl State {
     pub fn take_egui_input(&mut self, window: &Window) -> egui::RawInput {
         profiling::function_scope!();
 
-        self.egui_input.time = Some(self.start_time.elapsed().as_secs_f64());
+        let now = web_time::Instant::now();
+        self.egui_input.time = Some(now.duration_since(self.start_time).as_secs_f64());
+        self.egui_input.input_clock = Some(input_clock::at(now));
 
         // On Windows, a minimized window will have 0 width and height.
         // See: https://github.com/rust-windowing/winit/issues/208
@@ -348,10 +387,161 @@ impl State {
         self.egui_input.take()
     }
 
+    /// Convert one native pointer event without requiring a `Window`.
+    ///
+    /// `pixels_per_point` is the current effective native scale multiplied by
+    /// egui zoom, just as [`pixels_per_point`] supplies for `on_window_event`.
+    /// This owns conversion and the normalized observer exactly once. Other
+    /// event kinds return `None` without modifying input. Window integrations
+    /// should use `on_window_event`, which also handles AccessKit and tracing.
+    pub fn on_pointer_event(
+        &mut self,
+        event: &winit::event::WindowEvent,
+        pixels_per_point: f32,
+    ) -> Option<EventResponse> {
+        let before = self.egui_input.events.len();
+        let response = self.on_pointer_event_inner(event, pixels_per_point)?;
+        pointer_input_observer::observe(
+            &self.egui_ctx,
+            self.viewport_id,
+            event,
+            &mut self.egui_input.events,
+            before,
+        );
+        Some(response)
+    }
+
+    fn on_pointer_event_inner(
+        &mut self,
+        event: &winit::event::WindowEvent,
+        pixels_per_point: f32,
+    ) -> Option<EventResponse> {
+        use winit::event::WindowEvent;
+        Some(match event {
+            WindowEvent::MouseInput { state, button, .. } => {
+                let translated = translate_mouse_button(*button);
+                let hold = if *state == winit::event::ElementState::Released {
+                    translated
+                        .and_then(|button| self.forwarded_mouse_buttons[button as usize].take())
+                } else {
+                    None
+                };
+                if *state == winit::event::ElementState::Released
+                    && self.pointer_pos_in_points.is_none()
+                    && let (Some(button), Some(last_detected_pos)) = (translated, hold)
+                {
+                    self.egui_input
+                        .events
+                        .push(egui::Event::PointerButtonReleased {
+                            button,
+                            modifiers: self.modifiers,
+                        });
+                    if self.simulate_touch_screen {
+                        self.any_pointer_button_down = false;
+                        // End the simulated contact without tap/drop authority.
+                        // Touch Cancel permits its last detected point, unlike
+                        // an unknown release promoted into a positioned End.
+                        self.egui_input.events.push(egui::Event::Touch {
+                            device_id: egui::TouchDeviceId(0),
+                            id: egui::TouchId(0),
+                            phase: egui::TouchPhase::Cancel,
+                            pos: last_detected_pos,
+                            force: None,
+                        });
+                    }
+                } else {
+                    self.on_mouse_button_input(*state, *button);
+                    if *state == winit::event::ElementState::Pressed
+                        && let Some(button) = translated
+                    {
+                        if let Some(pos) = self.pointer_pos_in_points {
+                            self.forwarded_mouse_buttons[button as usize] = Some(pos);
+                        }
+                    }
+                }
+                EventResponse {
+                    repaint: true,
+                    consumed: self.egui_ctx.egui_wants_pointer_input(),
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.on_cursor_moved(*position, pixels_per_point);
+                EventResponse {
+                    repaint: true,
+                    consumed: self.egui_ctx.egui_is_using_pointer(),
+                }
+            }
+            WindowEvent::CursorEntered { .. } => {
+                #[cfg(target_os = "windows")]
+                if let Some(position) = self.last_cursor_position_in_pixels {
+                    self.on_cursor_moved(position, pixels_per_point);
+                }
+                EventResponse {
+                    repaint: true,
+                    consumed: false,
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer_pos_in_points = None;
+                self.egui_input.events.push(egui::Event::PointerGone);
+                EventResponse {
+                    repaint: true,
+                    consumed: false,
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                self.on_touch(touch, pixels_per_point);
+                let consumed = match touch.phase {
+                    winit::event::TouchPhase::Started
+                    | winit::event::TouchPhase::Ended
+                    | winit::event::TouchPhase::Cancelled => {
+                        self.egui_ctx.egui_wants_pointer_input()
+                    }
+                    winit::event::TouchPhase::Moved => self.egui_ctx.egui_is_using_pointer(),
+                };
+                EventResponse {
+                    repaint: true,
+                    consumed,
+                }
+            }
+            _ => return None,
+        })
+    }
+
     /// Call this when there is a new event.
     ///
     /// The result can be found in [`Self::egui_input`] and be extracted with [`Self::take_egui_input`].
     pub fn on_window_event(
+        &mut self,
+        window: &Window,
+        event: &winit::event::WindowEvent,
+    ) -> EventResponse {
+        let events_before = self.egui_input.events.len();
+        #[cfg(target_os = "windows")]
+        if self.pointer_pos_in_points.is_some()
+            && let winit::event::WindowEvent::MouseInput { button, state, .. } = event
+            && let Some(button) = translate_mouse_button(*button)
+            && let Some(time) =
+                native_pointer_time::take(window, button, *state == ElementState::Pressed)
+        {
+            self.egui_input.events.push(egui::Event::PointerButtonTime {
+                button,
+                pressed: *state == ElementState::Pressed,
+                time,
+            });
+        }
+        let response = self.on_window_event_inner(window, event);
+        pointer_input_observer::observe(
+            &self.egui_ctx,
+            self.viewport_id,
+            event,
+            &mut self.egui_input.events,
+            events_before,
+        );
+        response
+    }
+
+    fn on_window_event_inner(
         &mut self,
         window: &Window,
         event: &winit::event::WindowEvent,
@@ -379,7 +569,11 @@ impl State {
             _ => {}
         }
 
-        match event {
+        let trace = self
+            .ime_key_trace
+            .and_then(|trace| trace.begin(event, self.egui_input.events.len()));
+
+        let response = match event {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let native_pixels_per_point = *scale_factor as f32;
 
@@ -394,13 +588,13 @@ impl State {
                     consumed: false,
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => {
-                self.on_mouse_button_input(*state, *button);
-                EventResponse {
-                    repaint: true,
-                    consumed: self.egui_ctx.egui_wants_pointer_input(),
-                }
-            }
+            WindowEvent::MouseInput { .. }
+            | WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorEntered { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::Touch(_) => self
+                .on_pointer_event_inner(event, pixels_per_point(&self.egui_ctx, window))
+                .expect("matched pointer event"),
             WindowEvent::MouseWheel { delta, phase, .. } => {
                 self.on_mouse_wheel(window, *delta, *phase);
                 EventResponse {
@@ -408,38 +602,6 @@ impl State {
                     consumed: self.egui_ctx.egui_wants_pointer_input(),
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.on_cursor_moved(window, *position);
-                EventResponse {
-                    repaint: true,
-                    consumed: self.egui_ctx.egui_is_using_pointer(),
-                }
-            }
-            WindowEvent::CursorLeft { .. } => {
-                self.pointer_pos_in_points = None;
-                self.egui_input.events.push(egui::Event::PointerGone);
-                EventResponse {
-                    repaint: true,
-                    consumed: false,
-                }
-            }
-            // WindowEvent::TouchpadPressure {device_id, pressure, stage, ..  } => {} // TODO(emilk)
-            WindowEvent::Touch(touch) => {
-                self.on_touch(window, touch);
-                let consumed = match touch.phase {
-                    winit::event::TouchPhase::Started
-                    | winit::event::TouchPhase::Ended
-                    | winit::event::TouchPhase::Cancelled => {
-                        self.egui_ctx.egui_wants_pointer_input()
-                    }
-                    winit::event::TouchPhase::Moved => self.egui_ctx.egui_is_using_pointer(),
-                };
-                EventResponse {
-                    repaint: true,
-                    consumed,
-                }
-            }
-
             WindowEvent::Ime(ime) => {
                 self.on_ime(ime);
 
@@ -463,22 +625,18 @@ impl State {
                         consumed: false,
                     }
                 } else {
-                    let egui_wants_keyboard_input = self.egui_ctx.egui_wants_keyboard_input();
-
-                    if let Some(response) =
-                        self.try_on_ime_processed_keyboard_input(event, egui_wants_keyboard_input)
-                    {
-                        response
-                    } else {
-                        self.on_keyboard_input(event);
-
-                        // When pressing the Tab key, egui focuses the first focusable element, hence Tab always consumes.
-                        let consumed = egui_wants_keyboard_input
+                    if self.on_keyboard_input(event) {
+                        let consumed = self.egui_ctx.egui_wants_keyboard_input()
                             || event.logical_key
                                 == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Tab);
                         EventResponse {
                             repaint: true,
                             consumed,
+                        }
+                    } else {
+                        EventResponse {
+                            repaint: false,
+                            consumed: self.egui_ctx.egui_wants_keyboard_input(),
                         }
                     }
                 }
@@ -493,17 +651,7 @@ impl State {
                     *focused
                 };
 
-                self.egui_input.focused = focused;
-                if focused {
-                    // The IME may have forgotten the cursor area while the window was unfocused.
-                    self.ime_cursor_rect_px = None;
-                } else {
-                    // Avoid sticky modifiers when focus is lost (egui clears its own copy too).
-                    self.modifiers = egui::Modifiers::default();
-                }
-                self.egui_input
-                    .events
-                    .push(egui::Event::WindowFocused(focused));
+                self.on_focused(focused);
                 EventResponse {
                     repaint: true,
                     consumed: false,
@@ -552,27 +700,7 @@ impl State {
                 consumed: false,
             },
             WindowEvent::ModifiersChanged(state) => {
-                let state = state.state();
-
-                let alt = state.alt_key();
-                let ctrl = state.control_key();
-                let shift = state.shift_key();
-                let super_ = state.super_key();
-
-                self.modifiers.alt = alt;
-                self.modifiers.ctrl = ctrl;
-                self.modifiers.shift = shift;
-                // Use `Context::os()` rather than `target_os`, so that this also works on the web,
-                // where the OS is only known at runtime (web integrations should set it using
-                // `Context::set_os()` and `egui::os::OperatingSystem::from_user_agent()`).
-                let is_mac = self.egui_ctx.os().is_mac();
-                self.modifiers.mac_cmd = is_mac && super_;
-                self.modifiers.command = if is_mac { super_ } else { ctrl };
-
-                self.egui_input
-                    .events
-                    .push(egui::Event::ModifiersChanged(self.modifiers));
-
+                self.on_modifiers_changed(state.state());
                 EventResponse {
                     repaint: true,
                     consumed: false,
@@ -581,9 +709,9 @@ impl State {
 
             // Things that may require repaint:
             WindowEvent::RedrawRequested
-            | WindowEvent::CursorEntered { .. }
             | WindowEvent::Destroyed
             | WindowEvent::Occluded(_)
+            | WindowEvent::Moved(_)
             | WindowEvent::Resized(_)
             | WindowEvent::TouchpadPressure { .. }
             | WindowEvent::CloseRequested => EventResponse {
@@ -593,8 +721,6 @@ impl State {
 
             // Things we completely ignore:
             WindowEvent::ActivationTokenDone { .. }
-            // No new frame needed: the compositor shows the last frame at the new position.
-            | WindowEvent::Moved(_)
             | WindowEvent::AxisMotion { .. }
             | WindowEvent::DoubleTapGesture { .. } => EventResponse {
                 repaint: false,
@@ -640,92 +766,11 @@ impl State {
                     consumed: self.egui_ctx.egui_wants_pointer_input(),
                 }
             }
+        };
+        if let Some(trace) = trace {
+            trace.finish(self.viewport_id, event, &self.egui_input.events);
         }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[expect(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
-    #[inline(always)]
-    fn try_on_ime_processed_keyboard_input(
-        &mut self,
-        _event: &winit::event::KeyEvent,
-        _egui_wants_keyboard_input: bool,
-    ) -> Option<EventResponse> {
-        // `KeyboardInput` events processed by the IME are not emitted by
-        // `winit` on non-Windows platforms, so we don't need to do anything
-        // here.
-
-        None
-    }
-
-    #[cfg(target_os = "windows")]
-    #[inline(always)]
-    fn try_on_ime_processed_keyboard_input(
-        &mut self,
-        event: &winit::event::KeyEvent,
-        egui_wants_keyboard_input: bool,
-    ) -> Option<EventResponse> {
-        if !self.allow_ime {
-            None
-        } else if event.logical_key == winit::keyboard::NamedKey::Process {
-            // On Windows, the current version of `winit` (0.30.12) has a bug
-            // where `KeyboardInput` events processed by the IME are still
-            // emitted. [^1]
-            //
-            // As a workaround, we detect these events by checking whether their
-            // `logical_key` is `winit::keyboard::NamedKey::Process`, and filter
-            // them out to keep behavior consistent with other platforms.
-            //
-            // `winit::keyboard::NamedKey::Process` is not documented in
-            // `winit`. Reading through its source code, we find that it is
-            // mapped from `VK_PROCESSKEY` on Windows [^2]. (On an unrelated
-            // note, Web is the only other platform that also uses it [^3].)
-            // According to Microsoft, “the IME sets the virtual key value
-            // to `VK_PROCESSKEY` after processing a key input message” [^4].
-            // See also [^5].
-            // (I can't find a documentation page dedicated to this value.)
-            //
-            // TODO(umajho): Remove this workaround once the `winit` bug is fixed
-            // and we've updated to a version that includes the fix. NOTE: Don't
-            // forget to also remove the `pressed_processed_physical_keys` field
-            // and its related code.
-            //
-            // [^1]: https://github.com/rust-windowing/winit/issues/4508
-            // [^2]: https://github.com/rust-windowing/winit/blob/e9809ef54b18499bb4f2cac945719ecc2a61061b/src/platform_impl/windows/keyboard_layout.rs#L946
-            // [^3]: https://developer.mozilla.org/en-US/docs/Web/API/UI_Events/Keyboard_event_key_values
-            // [^4]: https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetvirtualkey#remarks
-            // [^5]: https://learn.microsoft.com/en-us/windows/win32/learnwin32/keyboard-input#character-messages
-
-            self.pressed_processed_physical_keys
-                .insert(event.physical_key);
-
-            Some(EventResponse {
-                repaint: false,
-                consumed: egui_wants_keyboard_input,
-            })
-        } else if event.state == ElementState::Released
-            && self
-                .pressed_processed_physical_keys
-                .remove(&event.physical_key)
-        {
-            // Unlike key-presses, we can not tell whether a key-release event
-            // is processed by the IME or not by looking at its `logical_key`,
-            // because their `logical_key` is the original value (e.g.
-            // `winit::keyboard::Key::Character(…)`) rather than
-            // `winit::keyboard::Key::Named(winit::keyboard::NamedKey::Process)`.
-            // (See the screencast for Windows in [^1].)
-            // So we track the physical keys of processed key-presses and
-            // filter out the corresponding key-releases.
-            //
-            // [^1]: https://github.com/rust-windowing/winit/issues/4508
-
-            Some(EventResponse {
-                repaint: false,
-                consumed: egui_wants_keyboard_input,
-            })
-        } else {
-            None
-        }
+        response
     }
 
     /// ## NOTE
@@ -790,12 +835,29 @@ impl State {
             // [`winit::event::Ime::Enabled`] means different things in X11 and
             // Wayland, but it doesn't matter to us.
             // See <https://github.com/rust-windowing/winit/issues/2498>
+            // mIV's shared normalizer still needs terminal notifications when
+            // Windows emits Disabled without an empty Preedit/Commit. Keep the
+            // legacy Enabled notification too; TextEdit itself ignores both.
+            #[expect(deprecated, reason = "mIV IME normalization compatibility boundary")]
             winit::event::Ime::Enabled => {
-                // A newly enabled IME doesn't know the cursor area yet. On Wayland, for example,
-                // enabling the text input resets its state.
+                // Enabling text input can reset the native IME cursor area.
                 self.ime_cursor_rect_px = None;
+                // Preserve the old X11/Wayland exception; non-empty Preedit
+                // itself starts composition in the shared policy.
+                if !cfg!(target_os = "linux") {
+                    self.egui_input
+                        .events
+                        .push(egui::Event::Ime(egui::ImeEvent::Enabled));
+                }
             }
-            winit::event::Ime::Disabled => {}
+            #[expect(
+                deprecated,
+                reason = "mIV Disabled-only cancellation must reach normalization"
+            )]
+            winit::event::Ime::Disabled => self
+                .egui_input
+                .events
+                .push(egui::Event::Ime(egui::ImeEvent::Disabled)),
             winit::event::Ime::Preedit(text, active_range_bytes) => {
                 let active_range_chars = match *active_range_bytes {
                     Some((start_bytes, end_bytes)) => {
@@ -818,7 +880,8 @@ impl State {
                                 Some(start_chars..start_chars + middle_chars)
                             }
                         } else {
-                            log::warn!("ignoring {ime:?}'s range because it is invalid");
+                            // Do not expose the preedit text through ordinary logs.
+                            log::warn!("ignoring invalid IME preedit byte range");
                             None
                         }
                     }
@@ -884,6 +947,17 @@ impl State {
         state: winit::event::ElementState,
         button: winit::event::MouseButton,
     ) {
+        if self.pointer_pos_in_points.is_none()
+            && state == winit::event::ElementState::Pressed
+            && button == winit::event::MouseButton::Left
+        {
+            pointer_input_observer::log_pressed_discard(
+                &self.egui_ctx,
+                self.viewport_id,
+                pointer_input_observer::PointerInputDiscardReason::PointerPositionUnavailable,
+                pointer_input_observer::PointerInputSource::Mouse,
+            );
+        }
         if let Some(pos) = self.pointer_pos_in_points
             && let Some(button) = translate_mouse_button(button)
         {
@@ -937,15 +1011,24 @@ impl State {
 
     fn on_cursor_moved(
         &mut self,
-        window: &Window,
         pos_in_pixels: winit::dpi::PhysicalPosition<f64>,
+        pixels_per_point: f32,
     ) {
-        let pixels_per_point = pixels_per_point(&self.egui_ctx, window);
-
+        #[cfg(target_os = "windows")]
+        {
+            self.last_cursor_position_in_pixels = Some(pos_in_pixels);
+        }
         let pos_in_points = egui::pos2(
             pos_in_pixels.x as f32 / pixels_per_point,
             pos_in_pixels.y as f32 / pixels_per_point,
         );
+        for last_detected in self.forwarded_mouse_buttons.iter_mut().flatten() {
+            *last_detected = pos_in_points;
+        }
+        self.on_cursor_moved_in_points(pos_in_points);
+    }
+
+    fn on_cursor_moved_in_points(&mut self, pos_in_points: egui::Pos2) {
         self.pointer_pos_in_points = Some(pos_in_points);
 
         if self.simulate_touch_screen {
@@ -969,18 +1052,18 @@ impl State {
         }
     }
 
-    fn on_touch(&mut self, window: &Window, touch: &winit::event::Touch) {
-        let pixels_per_point = pixels_per_point(&self.egui_ctx, window);
+    fn on_touch(&mut self, touch: &winit::event::Touch, pixels_per_point: f32) {
+        let pos_in_points = egui::pos2(
+            touch.location.x as f32 / pixels_per_point,
+            touch.location.y as f32 / pixels_per_point,
+        );
 
         // Emit touch event
         self.egui_input.events.push(egui::Event::Touch {
             device_id: egui::TouchDeviceId(egui::epaint::util::hash(touch.device_id)),
             id: egui::TouchId::from(touch.id),
             phase: to_egui_touch_phase(touch.phase),
-            pos: egui::pos2(
-                touch.location.x as f32 / pixels_per_point,
-                touch.location.y as f32 / pixels_per_point,
-            ),
+            pos: pos_in_points,
             force: match touch.force {
                 Some(winit::event::Force::Normalized(force)) => Some(force as f32),
                 Some(winit::event::Force::Calibrated {
@@ -1000,14 +1083,14 @@ impl State {
                 winit::event::TouchPhase::Started => {
                     self.pointer_touch_id = Some(touch.id);
                     // First move the pointer to the right location
-                    self.on_cursor_moved(window, touch.location);
+                    self.on_cursor_moved_in_points(pos_in_points);
                     self.on_mouse_button_input(
                         winit::event::ElementState::Pressed,
                         winit::event::MouseButton::Left,
                     );
                 }
                 winit::event::TouchPhase::Moved => {
-                    self.on_cursor_moved(window, touch.location);
+                    self.on_cursor_moved_in_points(pos_in_points);
                 }
                 winit::event::TouchPhase::Ended => {
                     self.pointer_touch_id = None;
@@ -1088,112 +1171,82 @@ impl State {
         }
     }
 
-    fn on_keyboard_input(&mut self, event: &winit::event::KeyEvent) {
-        let winit::event::KeyEvent {
-            // Represents the position of a key independent of the currently active layout.
-            //
-            // It also uniquely identifies the physical key (i.e. it's mostly synonymous with a scancode).
-            // The most prevalent use case for this is games. For example the default keys for the player
-            // to move around might be the W, A, S, and D keys on a US layout. The position of these keys
-            // is more important than their label, so they should map to Z, Q, S, and D on an "AZERTY"
-            // layout. (This value is `KeyCode::KeyW` for the Z key on an AZERTY layout.)
-            physical_key,
-
-            // Represents the results of a keymap, i.e. what character a certain key press represents.
-            // When telling users "Press Ctrl-F to find", this is where we should
-            // look for the "F" key, because they may have a dvorak layout on
-            // a qwerty keyboard, and so the logical "F" character may not be located on the physical `KeyCode::KeyF` position.
-            logical_key: winit_logical_key,
-
-            text,
-
-            state,
-
-            location: _, // e.g. is it on the numpad?
-            repeat: _,   // egui will figure this out for us
-            ..
-        } = event;
-
-        let pressed = *state == winit::event::ElementState::Pressed;
-
-        let physical_key = if let winit::keyboard::PhysicalKey::Code(keycode) = *physical_key {
-            key_from_key_code(keycode)
+    fn on_modifiers_changed(&mut self, state: winit::keyboard::ModifiersState) {
+        self.modifiers.alt = state.alt_key();
+        self.modifiers.ctrl = state.control_key();
+        self.modifiers.shift = state.shift_key();
+        // Preserve upstream's runtime OS selection, including web integrations.
+        let is_mac = self.egui_ctx.os().is_mac();
+        self.modifiers.mac_cmd = is_mac && state.super_key();
+        self.modifiers.command = if is_mac {
+            state.super_key()
         } else {
-            None
+            state.control_key()
         };
+        self.egui_input
+            .events
+            .push(egui::Event::ModifiersChanged(self.modifiers));
+    }
 
-        let logical_key = key_from_winit_key(winit_logical_key);
-
-        // Helpful logging to enable when adding new key support
-        log::trace!(
-            "logical {:?} -> {:?},  physical {:?} -> {:?}",
-            event.logical_key,
-            logical_key,
+    fn on_keyboard_input(&mut self, event: &winit::event::KeyEvent) -> bool {
+        self.on_keyboard_input_parts(
+            &event.logical_key,
             event.physical_key,
-            physical_key
-        );
+            event.text.as_ref().map(|text| text.as_str()),
+            event.state,
+            event.repeat,
+        )
+    }
 
-        // "Logical OR physical key" is a fallback mechanism for keyboard layouts without Latin characters: it lets them
-        // emit events as if the corresponding keys from the Latin layout were pressed. In this case, clipboard shortcuts
-        // are mapped to the physical keys that normally contain C, X, V, etc.
-        // See also: https://github.com/emilk/egui/issues/3653
-        if let Some(active_key) = logical_key.or(physical_key) {
-            if pressed && self.clipboard_shortcuts {
-                if is_cut_command(self.modifiers, active_key) {
-                    self.egui_input.events.push(egui::Event::Cut);
-                    return;
-                } else if is_copy_command(self.modifiers, active_key) {
-                    self.egui_input.events.push(egui::Event::Copy);
-                    return;
-                } else if is_paste_command(self.modifiers, active_key) {
-                    if let Some(contents) = self.clipboard.get() {
-                        let contents = contents.replace("\r\n", "\n");
-                        if !contents.is_empty() {
-                            self.egui_input.events.push(egui::Event::Paste(contents));
-                        }
-                    } else if let Some(image) = self.clipboard.get_image() {
-                        // No usable text on the clipboard (e.g. an image was copied with
-                        // mspaint/Snipping Tool, which never puts a text representation
-                        // alongside it) — fall back to an image paste rather than doing
-                        // nothing, mirroring `Event::Copy`/`OutputCommand::CopyImage`.
-                        self.egui_input
-                            .events
-                            .push(egui::Event::PasteImage(std::sync::Arc::new(image)));
-                    }
-                    return;
+    // KeyEvent has private platform fields; keep State's delivery path testable without a window.
+    fn on_keyboard_input_parts(
+        &mut self,
+        logical_key: &winit::keyboard::Key,
+        physical_key: winit::keyboard::PhysicalKey,
+        text: Option<&str>,
+        state: ElementState,
+        repeat: bool,
+    ) -> bool {
+        append_keyboard_input(
+            &mut self.egui_input,
+            self.modifiers,
+            logical_key,
+            physical_key,
+            text,
+            state,
+            repeat,
+            #[cfg(target_os = "windows")]
+            self.allow_ime,
+            #[cfg(target_os = "windows")]
+            &mut self.key_holds,
+            self.clipboard_shortcuts,
+            || {
+                if let Some(text) = self.clipboard.get() {
+                    Some(PasteContent::Text(text))
+                } else {
+                    self.clipboard.get_image().map(PasteContent::Image)
                 }
-            }
+            },
+        )
+    }
 
-            self.egui_input.events.push(egui::Event::Key {
-                key: active_key,
-                physical_key,
-                pressed,
-                repeat: false, // egui will fill this in for us!
-                modifiers: self.modifiers,
-            });
+    fn on_focused(&mut self, focused: bool) {
+        #[cfg(target_os = "windows")]
+        if !focused {
+            // Releases may go to another window while unfocused.
+            self.key_holds.clear();
         }
-
-        if let Some(text) = text
-            .as_ref()
-            .map(|t| t.as_str())
-            .or_else(|| winit_logical_key.to_text())
-        {
-            // Make sure there is text, and that it is not control characters
-            // (e.g. delete is sent as "\u{f728}" on macOS).
-            if !text.is_empty() && text.chars().all(is_printable_char) {
-                // On some platforms we get here when the user presses Cmd-C (copy), ctrl-W, etc.
-                // We need to ignore these characters that are side-effects of commands.
-                // Also make sure the key is pressed (not released). On Linux, text might
-                // contain some data even when the key is released.
-                let is_cmd =
-                    self.modifiers.ctrl || self.modifiers.command || self.modifiers.mac_cmd;
-                if pressed && !is_cmd {
-                    self.egui_input
-                        .events
-                        .push(egui::Event::Text(text.to_owned()));
-                }
-            }
+        if focused {
+            // The IME may have forgotten the cursor area while the window was unfocused.
+            self.ime_cursor_rect_px = None;
+        } else {
+            // As upstream 0.38: avoid sticky modifiers (InputState clears too).
+            self.modifiers = egui::Modifiers::default();
         }
+        self.egui_input.focused = focused;
+        self.egui_input
+            .events
+            .push(egui::Event::WindowFocused(focused));
     }
 
     /// Call with the output given by `egui`.
@@ -1272,16 +1325,6 @@ impl State {
         let is_toggling_ime = self.allow_ime != allow_ime;
         if is_toggling_ime {
             self.allow_ime = allow_ime;
-            #[cfg(target_os = "windows")]
-            if !self.allow_ime {
-                // Defensively clear the set to avoid unexpected behavior.
-                //
-                // We don't do the same in `ime_event_disable` because the key
-                // release events for IME confirmation keys arrive after
-                // `winit::event::Ime::Disabled`.
-                self.pressed_processed_physical_keys.clear();
-            }
-
             profiling::scope!("set_ime_allowed");
             window.set_ime_allowed(allow_ime);
             self.ime_cursor_rect_px = None;
@@ -1555,22 +1598,127 @@ fn is_printable_char(chr: char) -> bool {
     !is_in_private_use_area && !chr.is_ascii_control()
 }
 
-fn is_cut_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
-    keycode == egui::Key::Cut
-        || (modifiers.command_only() && keycode == egui::Key::X)
-        || (cfg!(target_os = "windows") && modifiers.shift && keycode == egui::Key::Delete)
+enum PasteContent {
+    Text(String),
+    Image(egui::ColorImage),
 }
 
-fn is_copy_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
-    keycode == egui::Key::Copy
-        || (modifiers.command_only() && keycode == egui::Key::C)
-        || (cfg!(target_os = "windows") && modifiers.ctrl && keycode == egui::Key::Insert)
+// The complete keyboard delivery path, separated from KeyEvent's private
+// platform fields so tests exercise the same gate and event producers as State.
+// Clipboard access stays lazy: only an ordinary paste press reads it.
+fn append_keyboard_input(
+    input: &mut egui::RawInput,
+    modifiers: egui::Modifiers,
+    winit_logical_key: &winit::keyboard::Key,
+    winit_physical_key: winit::keyboard::PhysicalKey,
+    text: Option<&str>,
+    state: winit::event::ElementState,
+    _repeat: bool, // egui derives repeat itself, as before
+    #[cfg(target_os = "windows")] allow_ime: bool,
+    #[cfg(target_os = "windows")] key_holds: &mut HashMap<winit::keyboard::PhysicalKey, KeyHold>,
+    clipboard_shortcuts: bool,
+    clipboard_content: impl FnOnce() -> Option<PasteContent>,
+) -> bool {
+    #[cfg(target_os = "windows")]
+    if try_on_ime_processed_keyboard_input(
+        allow_ime,
+        key_holds,
+        winit_logical_key,
+        winit_physical_key,
+        state,
+    ) {
+        return false;
+    }
+
+    let pressed = state == winit::event::ElementState::Pressed;
+
+    let physical_key = if let winit::keyboard::PhysicalKey::Code(keycode) = winit_physical_key {
+        key_from_key_code(keycode)
+    } else {
+        None
+    };
+
+    let logical_key = key_from_winit_key(winit_logical_key);
+
+    // Keyboard diagnostics use the opt-in, redacted ime_key_trace path.
+
+    // "Logical OR physical key" is a fallback mechanism for keyboard layouts without Latin characters: it lets them
+    // emit events as if the corresponding keys from the Latin layout were pressed. In this case, clipboard shortcuts
+    // are mapped to the physical keys that normally contain C, X, V, etc.
+    // See also: https://github.com/emilk/egui/issues/3653
+    if let Some(active_key) = logical_key.or(physical_key) {
+        if pressed && clipboard_shortcuts {
+            if let Some(command) = egui_ime::winit_clipboard_command(modifiers, active_key) {
+                match command {
+                    egui_ime::ClipboardCommand::Cut => input.events.push(egui::Event::Cut),
+                    egui_ime::ClipboardCommand::Copy => input.events.push(egui::Event::Copy),
+                    egui_ime::ClipboardCommand::Paste => match clipboard_content() {
+                        Some(PasteContent::Text(contents)) => {
+                            let contents = contents.replace("\r\n", "\n");
+                            if !contents.is_empty() {
+                                input.events.push(egui::Event::Paste(contents));
+                            }
+                        }
+                        Some(PasteContent::Image(image)) => input
+                            .events
+                            .push(egui::Event::PasteImage(std::sync::Arc::new(image))),
+                        None => {}
+                    },
+                }
+                return true;
+            }
+        }
+
+        input.events.push(egui::Event::Key {
+            key: active_key,
+            physical_key,
+            pressed,
+            repeat: false, // egui will fill this in for us!
+            modifiers: modifiers,
+        });
+    }
+
+    if let Some(text) = text.or_else(|| winit_logical_key.to_text()) {
+        // Make sure there is text, and that it is not control characters
+        // (e.g. delete is sent as "\u{f728}" on macOS).
+        if !text.is_empty() && text.chars().all(is_printable_char) {
+            // On some platforms we get here when the user presses Cmd-C (copy), ctrl-W, etc.
+            // We need to ignore these characters that are side-effects of commands.
+            // Also make sure the key is pressed (not released). On Linux, text might
+            // contain some data even when the key is released.
+            let is_cmd = modifiers.ctrl || modifiers.command || modifiers.mac_cmd;
+            if pressed && !is_cmd {
+                input.events.push(egui::Event::Text(text.to_owned()));
+            }
+        }
+    }
+    true
 }
 
-fn is_paste_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
-    keycode == egui::Key::Paste
-        || (modifiers.command_only() && keycode == egui::Key::V)
-        || (cfg!(target_os = "windows") && modifiers.shift && keycode == egui::Key::Insert)
+/// Based on upstream 0.34.0, with typed ownership for the entire physical hold.
+/// KeyEvent's public parts let delivery tests use the production path.
+/// https://github.com/emilk/egui/pull/7967
+#[cfg(target_os = "windows")]
+fn try_on_ime_processed_keyboard_input(
+    allow_ime: bool,
+    key_holds: &mut HashMap<winit::keyboard::PhysicalKey, KeyHold>,
+    logical_key: &winit::keyboard::Key,
+    physical_key: winit::keyboard::PhysicalKey,
+    state: winit::event::ElementState,
+) -> bool {
+    match state {
+        ElementState::Released => key_holds.remove(&physical_key) == Some(KeyHold::Hidden),
+        ElementState::Pressed => {
+            if allow_ime && *logical_key == winit::keyboard::NamedKey::Process {
+                // Never demote a hold whose earlier press already reached egui.
+                key_holds.entry(physical_key).or_insert(KeyHold::Hidden);
+                true
+            } else {
+                key_holds.insert(physical_key, KeyHold::Forwarded);
+                false
+            }
+        }
+    }
 }
 
 fn translate_mouse_button(button: winit::event::MouseButton) -> Option<egui::PointerButton> {
@@ -1972,6 +2120,9 @@ fn process_viewport_command(
     let pixels_per_point = pixels_per_point(egui_ctx, window);
 
     match command {
+        ViewportCommand::RetireApproved(_) => {
+            panic!("approved retirement must be consumed by the integration outside UI passes");
+        }
         ViewportCommand::Close => {
             info.events.push(egui::ViewportEvent::Close);
         }
@@ -2099,8 +2250,9 @@ fn process_viewport_command(
             {
                 use winit::platform::windows::WindowExtWindows as _;
 
-                // don't request the undecorated-window drop shadow in fullscreen (#8399)
-                window.set_undecorated_shadow(!v && window.fullscreen().is_none());
+                // mIV uses monitor-sized undecorated windows without winit fullscreen.
+                // Keep their client origin unchanged, as before egui 0.37 (§1.426).
+                window.set_undecorated_shadow(false);
             }
         }
         ViewportCommand::WindowLevel(l) => window.set_window_level(match l {
@@ -2468,9 +2620,9 @@ pub fn create_winit_window_attributes(
             window_attributes = window_attributes.with_skip_taskbar(!show);
         }
 
-        // don't request the undecorated-window drop shadow in fullscreen (#8399)
-        let want_undecorated_shadow = !decorations.unwrap_or(true) && !fullscreen.unwrap_or(false);
-        window_attributes = window_attributes.with_undecorated_shadow(want_undecorated_shadow);
+        // mIV needs no undecorated shadows, including its tooltip viewport.
+        // Unlike upstream #8169/#8449, preserve the pre-0.37 client geometry.
+        window_attributes = window_attributes.with_undecorated_shadow(false);
     }
 
     #[cfg(target_os = "macos")]

@@ -82,6 +82,20 @@ impl ColorImage {
         }
     }
 
+    /// Dimension-only fixture without pixel storage, for mIV geometry tests.
+    ///
+    /// This deliberately does not satisfy the usual pixel-count invariant.
+    /// Never upload it or pass it to a renderer. Enable this feature only in
+    /// dev-dependencies; normal builds must use [`Self::new`] or [`Self::filled`].
+    #[cfg(feature = "miv-test-metadata-image")]
+    pub fn metadata_only(resolution: [usize; 2]) -> Self {
+        Self {
+            resolution,
+            source_size: Vec2::new(resolution[0] as f32, resolution[1] as f32),
+            pixels: Vec::new(),
+        }
+    }
+
     /// Create an image filled with the given color.
     pub fn filled(resolution: [usize; 2], color: Color32) -> Self {
         Self::new(resolution, vec![color; resolution[0] * resolution[1]])
@@ -548,5 +562,18 @@ impl ImageDelta {
     /// If `false`, this is a partial (sub-region) update.
     pub fn is_whole(&self) -> bool {
         self.pos.is_none()
+    }
+}
+
+#[cfg(all(test, feature = "miv-test-metadata-image"))]
+mod metadata_image_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_only_retains_large_geometry_without_pixel_storage() {
+        let image = ColorImage::metadata_only([8000, 8192]);
+        assert_eq!(image.resolution(), [8000, 8192]);
+        assert_eq!(image.source_size(), Vec2::new(8000.0, 8192.0));
+        assert!(image.pixels().is_empty());
     }
 }

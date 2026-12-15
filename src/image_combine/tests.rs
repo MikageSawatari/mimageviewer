@@ -1323,7 +1323,11 @@ fn text_raster_keeps_outline_negative_bearings_and_descenders() {
             &fonts,
         );
         let tight_alpha: u64 = tight.pixels().map(|p| p[3] as u64).sum();
-        let reference_alpha: u64 = reference.pixels.chunks_exact(4).map(|p| p[3] as u64).sum();
+        let reference_alpha: u64 = reference
+            .pixels()
+            .chunks_exact(4)
+            .map(|p| p[3] as u64)
+            .sum();
         assert_eq!(
             tight_alpha, reference_alpha,
             "{style:?}: the tight raster must not clip ink"

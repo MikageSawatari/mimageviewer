@@ -562,6 +562,7 @@ impl<'a> SubMenuButton<'a> {
 #[derive(Clone, Debug, Default)]
 pub struct SubMenu {
     config: Option<MenuConfig>,
+    side_popup: Option<(Rect, f32)>,
 }
 
 impl SubMenu {
@@ -575,6 +576,22 @@ impl SubMenu {
     #[inline]
     pub fn config(mut self, config: MenuConfig) -> Self {
         self.config = Some(config);
+        self
+    }
+
+    /// Opt into side-only popup placement at a caller-computed anchor.
+    ///
+    /// `width` is the outer popup width, including its frame. The popup tries
+    /// RIGHT_START and LEFT_START only. The caller must shift the anchor's top
+    /// beforehand if needed to fit the contents vertically in the viewport.
+    /// For native row alignment, expand the row anchor vertically by half
+    /// the menu frame's total vertical margin before applying that shift.
+    /// Keep its horizontal edges at the row edges; the native gap is added here.
+    /// Hover, focus and keyboard handling keep using `button_response`.
+    /// Without this option, placement is unchanged.
+    #[inline]
+    pub fn side_popup(mut self, anchor: Rect, width: f32) -> Self {
+        self.side_popup = Some((anchor, width));
         self
     }
 
@@ -704,7 +721,7 @@ impl SubMenu {
         let expand = Vec2::new(0.0, measurement_frame.total_margin().sum().y * 0.5);
         response.interact_rect = response.interact_rect.expand2(expand);
 
-        let popup_response = Popup::from_response(&response)
+        let mut popup = Popup::from_response(&response)
             .id(id)
             .kind(PopupKind::Menu)
             .open(is_open)
@@ -717,14 +734,37 @@ impl SubMenu {
             .info(
                 UiStackInfo::new(UiKind::Menu)
                     .with_tag_value(MenuConfig::MENU_CONFIG_TAG, menu_config.clone()),
+            );
+        if let Some((anchor, width)) = self.side_popup {
+            // Vertical fit was resolved by the caller. Only horizontal room
+            // decides the side, even if a resize left a taller cached Area.
+            let align = RectAlign::find_best_align(
+                [RectAlign::RIGHT_START, RectAlign::LEFT_START].into_iter(),
+                ui.ctx().content_rect(),
+                anchor,
+                gap,
+                vec2(width, 0.0),
             )
-            .show(|ui| {
-                // Ensure our layer stays on top when the button is clicked
-                if button_response.clicked() || button_response.is_pointer_button_down_on() {
-                    ui.ctx().move_to_top(ui.layer_id());
-                }
-                content(ui)
-            });
+            .unwrap_or(RectAlign::RIGHT_START);
+            popup = popup
+                .anchor(anchor)
+                .width(width)
+                .align(align)
+                .align_alternatives(&[]);
+            // Hide the re-layout when a resized caller changes the explicit
+            // width; a stale Area width could otherwise obscure its button.
+            let resize = popup
+                .get_expected_size()
+                .is_some_and(|size| (size.x - width).abs() > 1.0 / ui.pixels_per_point());
+            popup = popup.sizing_pass(resize);
+        }
+        let popup_response = popup.show(|ui| {
+            // Ensure our layer stays on top when the button is clicked
+            if button_response.clicked() || button_response.is_pointer_button_down_on() {
+                ui.ctx().move_to_top(ui.layer_id());
+            }
+            content(ui)
+        });
 
         if let Some(popup_response) = &popup_response {
             // If no child sub menu is open means we must be the deepest child sub menu.
@@ -800,5 +840,115 @@ impl SubMenu {
         }
 
         popup_response
+    }
+}
+
+#[cfg(test)]
+mod side_popup_tests {
+    use super::*;
+    use crate::{Event, LayerId, Pos2, RawInput};
+
+    fn opened_submenu(side: bool, native_anchor: bool) -> (Rect, Rect, Rect, bool) {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let mut button_rect: Option<Rect> = None;
+        let mut child_rect = None;
+        let mut child_row = None;
+        for pass in 0..12 {
+            let events = match pass {
+                3 => vec![Event::PointerMoved(button_rect.unwrap().center())],
+                4 => vec![Event::PointerGone],
+                _ => vec![],
+            };
+            ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0))),
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    let _ = Popup::new(
+                        Id::unique("side_popup_test_parent"),
+                        ctx.clone(),
+                        Rect::from_min_size(crate::pos2(30.0, 60.0), vec2(10.0, 10.0)),
+                        LayerId::background(),
+                    )
+                    .kind(PopupKind::Menu)
+                    .width(114.0)
+                    .layout(Layout::top_down_justified(Align::Min))
+                    .show(|ui| {
+                        let response = ui.button("open");
+                        button_rect = Some(response.rect);
+                        let submenu = if side {
+                            let anchor = if native_anchor {
+                                response.interact_rect.expand2(vec2(
+                                    0.0,
+                                    Frame::menu(ui.style()).total_margin().sum().y * 0.5,
+                                ))
+                            } else {
+                                Rect::from_min_max(
+                                    crate::pos2(160.0, 20.0),
+                                    crate::pos2(180.0, 20.0),
+                                )
+                            };
+                            SubMenu::new().side_popup(anchor, 114.0)
+                        } else {
+                            SubMenu::new()
+                        };
+                        if let Some(output) = submenu.show(ui, &response, |ui| {
+                            ui.set_width(100.0);
+                            child_row = Some(ui.allocate_space(vec2(100.0, 40.0)).1);
+                        }) {
+                            child_rect = Some(output.response.rect);
+                        }
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        (
+            button_rect.unwrap(),
+            child_rect.expect("hover on the real button must open the submenu"),
+            child_row.unwrap(),
+            ctx.has_requested_repaint(),
+        )
+    }
+
+    #[test]
+    fn section1999_side_popup_keeps_hover_at_button() {
+        let (button, child, _, repaint) = opened_submenu(true, false);
+        assert!(button.top() > 20.0);
+        assert_eq!(child.top(), 20.0);
+        assert!(child.left() >= 180.0);
+        assert_eq!(child.width(), 114.0);
+        assert!(
+            !repaint,
+            "explicit width must stop requesting sizing passes"
+        );
+    }
+
+    #[test]
+    fn section1999_default_submenu_keeps_native_anchor() {
+        let (button, child, _, repaint) = opened_submenu(false, false);
+        let frame = Frame::menu(&Style::default());
+        assert_eq!(
+            child.top(),
+            button.top() - frame.total_margin().sum().y * 0.5
+        );
+        assert!(child.left() > button.right());
+        assert!(!repaint);
+    }
+
+    #[test]
+    fn section1999_side_popup_matches_native_row_alignment_and_gap() {
+        let (button, native, native_row, _) = opened_submenu(false, false);
+        let (side_button, side, side_row, repaint) = opened_submenu(true, true);
+        let tolerance = 1.0; // One physical pixel at this fixture's scale.
+        assert!((side_row.top() - side_button.top()).abs() <= tolerance);
+        assert!((native_row.top() - button.top()).abs() <= tolerance);
+        let native_gap = native.left() - button.right();
+        let side_gap = side.left() - side_button.right();
+        assert!((side_gap - native_gap).abs() <= tolerance);
+        assert!(!repaint);
     }
 }

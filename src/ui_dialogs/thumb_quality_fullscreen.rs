@@ -41,8 +41,8 @@ impl App {
                 .tq
                 .a_texture
                 .as_ref()
-                .map(|t| t.size_vec2())
-                .or_else(|| self.tq.b_texture.as_ref().map(|t| t.size_vec2()));
+                .map(|t| t.resolution_vec2())
+                .or_else(|| self.tq.b_texture.as_ref().map(|t| t.resolution_vec2()));
 
             // 画像表示領域を画面中央に計算（下部に情報バー分のスペースを確保）
             let img_rect_opt: Option<egui::Rect> = ref_size.map(|rs| {

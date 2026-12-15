@@ -1119,7 +1119,7 @@ fn mangajanai_948_actual_display_and_prefetch_enqueue_freeze_sources_through_exe
         let params = app.effective_params(0).clone();
         let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
         let key = app
-            .final_ai_key_for_pixels(app.current_edit_result_key(0), pixels.size, &params)
+            .final_ai_key_for_pixels(app.current_edit_result_key(0), pixels.resolution(), &params)
             .unwrap();
         assert!(app.maybe_start_final_ai(
             0,
@@ -1159,7 +1159,7 @@ fn mangajanai_948_actual_display_and_prefetch_enqueue_freeze_sources_through_exe
                 ..
             } => {
                 assert!(used_upscale);
-                assert_eq!(image.size, [8, 12]);
+                assert_eq!(image.resolution(), [8, 12]);
             }
             _ => panic!("queued admitted MangaJaNai must execute on its original worker source"),
         }
@@ -1226,7 +1226,7 @@ fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
     let raw = Arc::new(egui::ColorImage::filled([2, 1761], egui::Color32::RED));
     let adjusted = Arc::new(crate::adjustment::apply_adjustments_fast(&raw, &params));
     let key = app
-        .final_ai_key_for_pixels(app.current_edit_result_key(0), raw.size, &params)
+        .final_ai_key_for_pixels(app.current_edit_result_key(0), raw.resolution(), &params)
         .unwrap();
     let mut outputs = Vec::new();
     for (priority, source, adjust_before_ai) in [
@@ -1509,7 +1509,7 @@ fn manga_size_limit_checking_precedes_out_of_range_terminal() {
     let params = app.effective_params(0).clone();
     let source = app.current_raw_source_pixels(0).unwrap();
     let key = app
-        .final_ai_key_for_pixels(app.current_edit_result_key(0), source.size, &params)
+        .final_ai_key_for_pixels(app.current_edit_result_key(0), source.resolution(), &params)
         .unwrap();
     assert_job(&app, FinalAiJobState::Waiting, false);
     assert!(app.maybe_start_final_ai(0, key, source, params, true));
@@ -1563,9 +1563,9 @@ fn manga_size_limit_worker_rejection_is_ready_live_retained_and_stops_prefetch()
         }
         let params = app.effective_params(0).clone();
         let key = app
-            .final_ai_key_for_pixels(app.current_edit_result_key(0), source.size, &params)
+            .final_ai_key_for_pixels(app.current_edit_result_key(0), source.resolution(), &params)
             .unwrap();
-        let retained_key = app.retained_final_ai_key_for(0, key, source.size);
+        let retained_key = app.retained_final_ai_key_for(0, key, source.resolution());
         let job = AiJob {
             sana_source: None,
             diagnostic: None,
@@ -1619,7 +1619,9 @@ fn manga_size_limit_worker_rejection_is_ready_live_retained_and_stops_prefetch()
             assert!(app.ai_job_queue.is_none());
         }
         app.final_ai_cache.clear();
-        let restored = app.lookup_retained_final_ai(0, key, source.size).unwrap();
+        let restored = app
+            .lookup_retained_final_ai(0, key, source.resolution())
+            .unwrap();
         assert!(restored.info.upscale_size_limited);
         assert!(!restored.used_upscale);
         assert!(!app.ai_will_apply_to(0));

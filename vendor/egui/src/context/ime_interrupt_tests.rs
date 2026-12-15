@@ -59,16 +59,44 @@ enum Request {
     None,
     Interrupt,
     Focus,
+    FocusWithFilter,
     NextFrameFocus,
 }
 
 impl Request {
-    fn apply(self, ctx: &Context, id: Id) {
-        ctx.memory_mut(|memory| match self {
-            Self::None => {}
-            Self::Interrupt => memory.interrupt_ime(),
-            Self::Focus => memory.request_focus(id),
-            Self::NextFrameFocus => memory.request_focus_next_frame(id),
+    fn apply(self, ctx: &Context, id: Id, unfocused_request: bool) {
+        ctx.memory_mut(|memory| {
+            if unfocused_request
+                && matches!(
+                    self,
+                    Self::Focus | Self::FocusWithFilter | Self::NextFrameFocus
+                )
+            {
+                memory.surrender_focus(id);
+                assert!(!memory.has_focus(id));
+            } else if matches!(
+                self,
+                Self::Focus | Self::FocusWithFilter | Self::NextFrameFocus
+            ) {
+                assert!(
+                    memory.has_focus(id),
+                    "same-focus requests must start focused"
+                );
+            }
+            match self {
+                Self::None => {}
+                Self::Interrupt => memory.interrupt_ime(),
+                Self::Focus => memory.request_focus(id),
+                Self::FocusWithFilter => memory.request_focus_with_filter(
+                    id,
+                    crate::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                ),
+                Self::NextFrameFocus => memory.request_focus_next_frame(id),
+            }
         });
     }
 }
@@ -126,12 +154,22 @@ impl NestedViewports {
         child_request: Request,
         prime: bool,
     ) -> (OutputSnapshot, OutputSnapshot) {
+        self.run_with_focus_state(parent_request, child_request, prime, false)
+    }
+
+    fn run_with_focus_state(
+        &self,
+        parent_request: Request,
+        child_request: Request,
+        prime: bool,
+        unfocused_request: bool,
+    ) -> (OutputSnapshot, OutputSnapshot) {
         let parent_id = Id::unique("ime-interrupt-parent-field");
         let child_id = Id::unique("ime-interrupt-child-field");
         let output = self.ctx.run_ui(input(ViewportId::ROOT, self.child), |ui| {
             field(ui, parent_id, pos2(10.0, 10.0), false, prime);
             // The parent's request must survive the child's begin_pass.
-            parent_request.apply(ui.ctx(), parent_id);
+            parent_request.apply(ui.ctx(), parent_id, unfocused_request);
             self.ctx.show_viewport_immediate(
                 self.child,
                 ViewportBuilder::default(),
@@ -139,7 +177,7 @@ impl NestedViewports {
                     assert!(class == ViewportClass::Immediate);
                     assert_eq!(ui.ctx().viewport_id(), self.child);
                     field(ui, child_id, pos2(25.0, 35.0), true, prime);
-                    child_request.apply(ui.ctx(), child_id);
+                    child_request.apply(ui.ctx(), child_id, unfocused_request);
                 },
             );
             assert_eq!(self.ctx.viewport_id(), ViewportId::ROOT);
@@ -167,9 +205,14 @@ fn ime_outputs((parent, child): (OutputSnapshot, OutputSnapshot)) -> (IMEOutput,
 }
 
 fn assert_nested_requests(parent_requests: bool, child_requests: bool) {
-    for request in [Request::Interrupt, Request::Focus, Request::NextFrameFocus] {
+    for request in [
+        Request::Interrupt,
+        Request::Focus,
+        Request::FocusWithFilter,
+        Request::NextFrameFocus,
+    ] {
         let harness = NestedViewports::new();
-        let (parent, child) = ime_outputs(harness.run(
+        let (parent, child) = ime_outputs(harness.run_with_focus_state(
             if parent_requests {
                 request
             } else {
@@ -181,6 +224,7 @@ fn assert_nested_requests(parent_requests: bool, child_requests: bool) {
                 Request::None
             },
             false,
+            true,
         ));
         assert_eq!(
             parent.should_interrupt_composition, parent_requests,
@@ -220,6 +264,43 @@ fn ime_interrupt_nested_both() {
 #[test]
 fn ime_interrupt_nested_neither() {
     assert_nested_requests(false, false);
+}
+
+#[test]
+fn ime_interrupt_same_focus_rerequests_do_not_interrupt_either_viewport() {
+    for request in [
+        Request::Focus,
+        Request::FocusWithFilter,
+        Request::NextFrameFocus,
+    ] {
+        for (parent_requests, child_requests) in [(true, false), (false, true), (true, true)] {
+            let harness = NestedViewports::new();
+            let (parent, child) = ime_outputs(harness.run(
+                if parent_requests {
+                    request
+                } else {
+                    Request::None
+                },
+                if child_requests {
+                    request
+                } else {
+                    Request::None
+                },
+                false,
+            ));
+            assert!(!parent.should_interrupt_composition, "parent: {request:?}");
+            assert!(!child.should_interrupt_composition, "child: {request:?}");
+            let (parent, child) = ime_outputs(harness.run(Request::None, Request::None, false));
+            assert!(
+                !parent.should_interrupt_composition,
+                "parent next run: {request:?}"
+            );
+            assert!(
+                !child.should_interrupt_composition,
+                "child next run: {request:?}"
+            );
+        }
+    }
 }
 
 #[test]

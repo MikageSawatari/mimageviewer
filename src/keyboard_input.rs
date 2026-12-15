@@ -882,9 +882,9 @@ mod tests {
     )]
     fn migrated_id_keys_preserve_root_child_and_session_memory_identity() {
         let legacy = [
-            egui::Id::new("content_restore_modal"),
-            egui::Id::new(("keyboard_owner_for_pass", egui::ViewportId::ROOT)),
-            egui::Id::new(42_u64),
+            egui::Id::unique("content_restore_modal"),
+            egui::Id::unique(("keyboard_owner_for_pass", egui::ViewportId::ROOT)),
+            egui::Id::unique(42_u64),
         ];
         let migrated = [
             egui::Id::unique("content_restore_modal"),

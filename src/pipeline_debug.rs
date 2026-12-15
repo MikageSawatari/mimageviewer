@@ -644,9 +644,12 @@ impl App {
             );
         }
 
-        if let Some(mask) = self
-            .debug_conceal_mask_for_idx(idx, conceal_source.as_ref().map(|(pixels, _)| pixels.size))
-        {
+        if let Some(mask) = self.debug_conceal_mask_for_idx(
+            idx,
+            conceal_source
+                .as_ref()
+                .map(|(pixels, _)| pixels.resolution()),
+        ) {
             page.push_image(
                 "61_conceal_mask_current",
                 "conceal composite mask as black/white debug image",
@@ -766,7 +769,7 @@ impl App {
                 mask,
             });
         }
-        let size = self.best_pre_adjustment_source(idx)?.size;
+        let size = self.best_pre_adjustment_source(idx)?.resolution();
         let key = self.page_path_key(idx)?;
         let db = self.mask_db.as_ref()?;
         let (mut mask, shapes) = db.get_full(&key, size[0], size[1])?;
@@ -790,7 +793,8 @@ impl App {
             }
             return Some(DebugMask { size, mask });
         }
-        let size = source_size.or_else(|| self.best_pre_adjustment_source(idx).map(|p| p.size))?;
+        let size =
+            source_size.or_else(|| self.best_pre_adjustment_source(idx).map(|p| p.resolution()))?;
         let key = self.page_path_key(idx)?;
         let db = self.conceal_db.as_ref()?;
         let (mut mask, shapes) = db.get_full(&key, size[0], size[1])?;
@@ -845,7 +849,7 @@ fn run_pipeline_debug_export(
                     SavedStage {
                         name,
                         file: Some(format!("{}/{}", page.dir_name, file)),
-                        size: Some(pixels.size),
+                        size: Some(pixels.resolution()),
                         note,
                         missing: false,
                     }
@@ -858,7 +862,7 @@ fn run_pipeline_debug_export(
                     SavedStage {
                         name,
                         file: Some(format!("{}/{}", page.dir_name, file)),
-                        size: Some(output.size),
+                        size: Some(output.resolution()),
                         note,
                         missing: false,
                     }
@@ -890,7 +894,7 @@ fn run_pipeline_debug_export(
                     SavedStage {
                         name,
                         file: Some(format!("{}/{}", page.dir_name, file)),
-                        size: Some(output.size),
+                        size: Some(output.resolution()),
                         note,
                         missing: false,
                     }
@@ -902,14 +906,14 @@ fn run_pipeline_debug_export(
                     params,
                     force_black_flatten,
                 } => {
-                    let source = if force_black_flatten || source.pixels.iter().any(|p| p.a() < 255)
-                    {
-                        App::black_flatten_if_transparent(&source)
-                            .map(Arc::new)
-                            .unwrap_or(source)
-                    } else {
-                        source
-                    };
+                    let source =
+                        if force_black_flatten || source.pixels().iter().any(|p| p.a() < 255) {
+                            App::black_flatten_if_transparent(&source)
+                                .map(Arc::new)
+                                .unwrap_or(source)
+                        } else {
+                            source
+                        };
                     let adjusted = crate::adjustment::apply_adjustments_fast(&source, &params);
                     let colorized = if debug_uses_lut_colorize(&params.colorize) {
                         crate::colorize::apply(&adjusted, &params.colorize)
@@ -927,7 +931,7 @@ fn run_pipeline_debug_export(
                     SavedStage {
                         name,
                         file: Some(format!("{}/{}", page.dir_name, file)),
-                        size: Some(output.size),
+                        size: Some(output.resolution()),
                         note,
                         missing: false,
                     }
@@ -940,8 +944,8 @@ fn run_pipeline_debug_export(
                 } => {
                     let rgba = crate::capture::color_image_to_rgba(&source);
                     let src = local_adjust_core::RgbaImageRef {
-                        width: source.size[0],
-                        height: source.size[1],
+                        width: source.resolution()[0],
+                        height: source.resolution()[1],
                         pixels: &rgba,
                     };
                     match local_adjust_core::apply_layers(src, &layers) {
@@ -956,7 +960,7 @@ fn run_pipeline_debug_export(
                             SavedStage {
                                 name,
                                 file: Some(format!("{}/{}", page.dir_name, file)),
-                                size: Some(image.size),
+                                size: Some(image.resolution()),
                                 note,
                                 missing: false,
                             }
@@ -964,7 +968,7 @@ fn run_pipeline_debug_export(
                         Err(err) => SavedStage {
                             name,
                             file: None,
-                            size: Some(source.size),
+                            size: Some(source.resolution()),
                             note: format!("{note}; local adjustment recompute failed: {err}"),
                             missing: true,
                         },
@@ -977,15 +981,15 @@ fn run_pipeline_debug_export(
                     mask,
                     preset,
                 } => {
-                    if mask.len() != base.size[0] * base.size[1] {
+                    if mask.len() != base.resolution()[0] * base.resolution()[1] {
                         SavedStage {
                             name,
                             file: None,
-                            size: Some(base.size),
+                            size: Some(base.resolution()),
                             note: format!(
                                 "{note}; skipped because mask len {} != {}",
                                 mask.len(),
-                                base.size[0] * base.size[1]
+                                base.resolution()[0] * base.resolution()[1]
                             ),
                             missing: true,
                         }
@@ -993,7 +997,7 @@ fn run_pipeline_debug_export(
                         SavedStage {
                             name,
                             file: None,
-                            size: Some(base.size),
+                            size: Some(base.resolution()),
                             note: format!("{note}; skipped because mask is empty"),
                             missing: true,
                         }
@@ -1006,7 +1010,7 @@ fn run_pipeline_debug_export(
                         SavedStage {
                             name,
                             file: Some(format!("{}/{}", page.dir_name, file)),
-                            size: Some(composed.size),
+                            size: Some(composed.resolution()),
                             note,
                             missing: false,
                         }
@@ -1084,7 +1088,7 @@ fn debug_uses_lut_colorize(params: &crate::colorize::ColorizeParams) -> bool {
 }
 
 fn save_color_image_png(img: &egui::ColorImage, path: &Path) -> Result<(), String> {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     if w == 0 || h == 0 {
         return Err(format!("画像サイズが 0 です: {}", path.display()));
     }
@@ -1139,8 +1143,8 @@ mod tests {
     #[test]
     fn mask_to_color_image_uses_black_and_white() {
         let img = mask_to_color_image([2, 1], &[false, true]);
-        assert_eq!(img.pixels[0], egui::Color32::BLACK);
-        assert_eq!(img.pixels[1], egui::Color32::WHITE);
+        assert_eq!(img.pixels()[0], egui::Color32::BLACK);
+        assert_eq!(img.pixels()[1], egui::Color32::WHITE);
     }
 
     #[test]

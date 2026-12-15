@@ -168,7 +168,8 @@ impl App {
             && self
                 .exact_complete_final_composite_pixels_entry(idx)
                 .is_some_and(|(_, entry)| {
-                    Arc::ptr_eq(&pending.base, &entry.pixels) && pending.dims == entry.pixels.size
+                    Arc::ptr_eq(&pending.base, &entry.pixels)
+                        && pending.dims == entry.pixels.resolution()
                 })
     }
 
@@ -201,7 +202,7 @@ impl App {
                 {
                     return true;
                 }
-                vec![(ready.upload.size, options)]
+                vec![(ready.upload.resolution(), options)]
             }
             FinalEffectState::CpuReady(FinalEffectReady::Legacy(FinalCompositeResult::Ready {
                 pixels,
@@ -210,7 +211,7 @@ impl App {
                 if !self.final_prepare_is_speculative_allocation(pending) {
                     return true;
                 }
-                vec![(gpu_clamped_dimensions(pixels.size), options)]
+                vec![(gpu_clamped_dimensions(pixels.resolution()), options)]
             }
             _ => return false,
         };
@@ -296,12 +297,12 @@ mod tests {
             .clone();
         let key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(idx),
-            pixels.size,
+            pixels.resolution(),
             app.effective_params(idx),
         );
         let mut entry = FinalCompositeEntry::raster(
             None,
-            pixels.size,
+            pixels.resolution(),
             pixels,
             texture,
             DISPLAY_IMAGE_TEXTURE_OPTIONS,
@@ -459,7 +460,7 @@ mod tests {
                 comic_gen,
                 items_gen,
                 base: pixels.clone(),
-                dims: pixels.size,
+                dims: pixels.resolution(),
                 preview_scale: 1,
                 started: std::time::Instant::now(),
                 cancel: Arc::new(AtomicBool::new(false)),

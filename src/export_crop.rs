@@ -695,15 +695,15 @@ pub fn crop_color_image(
     src: &egui::ColorImage,
     rect: CropRect,
 ) -> Result<egui::ColorImage, String> {
-    let [width, height] = src.size;
-    if width == 0 || height == 0 || src.pixels.len() != width * height {
+    let [width, height] = src.resolution();
+    if width == 0 || height == 0 || src.pixels().len() != width * height {
         return Err("crop source image size is invalid".to_string());
     }
     let (x0, y0, crop_w, crop_h) = rect.pixel_bounds(width, height);
     let mut out = Vec::with_capacity(crop_w * crop_h);
     for y in y0..y0 + crop_h {
         let start = y * width + x0;
-        out.extend_from_slice(&src.pixels[start..start + crop_w]);
+        out.extend_from_slice(&src.pixels()[start..start + crop_w]);
     }
     Ok(egui::ColorImage::new([crop_w, crop_h], out))
 }
@@ -1575,8 +1575,8 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(out.size, [3, 2]);
-        let values: Vec<u8> = out.pixels.iter().map(|p| p.r()).collect();
+        assert_eq!(out.resolution(), [3, 2]);
+        let values: Vec<u8> = out.pixels().iter().map(|p| p.r()).collect();
         assert_eq!(values, vec![5, 6, 7, 9, 10, 11]);
     }
 

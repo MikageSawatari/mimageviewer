@@ -1007,21 +1007,21 @@ pub fn flood_fill_bitmap_mask(
     seed_y: usize,
     fill: BucketFill,
 ) -> BucketFillOutcome {
-    let [width, height] = image.size;
+    let [width, height] = image.resolution();
     let expected_len = width.saturating_mul(height);
     if width == 0
         || height == 0
         || seed_x >= width
         || seed_y >= height
         || mask.len() < expected_len
-        || image.pixels.len() < expected_len
+        || image.pixels().len() < expected_len
     {
         return BucketFillOutcome::Invalid;
     }
 
-    let seed_color = image.pixels[seed_y * width + seed_x];
+    let seed_color = image.pixels()[seed_y * width + seed_x];
     let seed = [seed_color.r(), seed_color.g(), seed_color.b()];
-    let fillable = bucket_fillable_map(&image.pixels, expected_len, seed, fill.tolerance);
+    let fillable = bucket_fillable_map(image.pixels(), expected_len, seed, fill.tolerance);
 
     fill_bucket_region(mask, [width, height], seed_x, seed_y, fill, fillable)
 }

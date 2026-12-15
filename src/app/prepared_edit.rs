@@ -213,7 +213,7 @@ fn image_bytes([w, h]: [usize; 2]) -> Option<u64> {
 /// shares edit, and unclamped uploads share their canonical result.
 fn output_bytes(input: &PreparedEditInput) -> Option<u64> {
     let mut bytes = 0u64;
-    let size = input.source.size;
+    let size = input.source.resolution();
     if input.local.is_some() {
         bytes = bytes.checked_add(image_bytes(size)?)?;
     }
@@ -221,9 +221,9 @@ fn output_bytes(input: &PreparedEditInput) -> Option<u64> {
         bytes = bytes.checked_add(image_bytes(size)?)?;
     }
     let final_size = match &input.final_input {
-        PreparedFinalInput::Completed { pixels, .. } => pixels.size,
+        PreparedFinalInput::Completed { pixels, .. } => pixels.resolution(),
         PreparedFinalInput::AfterAi(pixels, _) => {
-            crate::post_filter::output_dimensions(pixels.size, input.plan.post_filter)
+            crate::post_filter::output_dimensions(pixels.resolution(), input.plan.post_filter)
         }
         PreparedFinalInput::Edit => {
             crate::post_filter::output_dimensions(size, input.plan.post_filter)
@@ -297,7 +297,7 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
     }
     if let Some((path, preset)) = &input.conceal {
         let db = crate::conceal_db::ConcealDb::open_readonly(path).map_err(|e| e.to_string())?;
-        let [w, h] = pixels.size;
+        let [w, h] = pixels.resolution();
         let mask = db
             .get_raw(&input.page_key)
             .and_then(|raw| crate::conceal_db::ConcealDb::materialize_raw(raw, w, h, Some(cancel)));
@@ -373,7 +373,7 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
                 .unwrap_or_default(),
         };
         if !doc.is_empty() && fonts_satisfy(&doc, &comic.fonts, &comic.loaded_keys) {
-            let scale = pixels.size[0].max(pixels.size[1]) as f32
+            let scale = pixels.resolution()[0].max(pixels.resolution()[1]) as f32
                 / comic.canonical_size[0].max(comic.canonical_size[1]).max(1) as f32;
             let scaled = if (scale - 1.0).abs() > 1e-4 {
                 comic_core::scale_scene(&doc, scale)
@@ -391,8 +391,8 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
             }
             let layers = comic_core::bake_annotation_layers(
                 &scaled,
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 comic.fonts.as_ref().unwrap(),
                 &images,
             );
@@ -445,7 +445,7 @@ impl App {
         };
         let bytes = texture.map_or(0, |texture| {
             crate::vram_budget::rgba8_texels_to_bytes(crate::vram_budget::texture_size_texels(
-                texture.size(),
+                texture.resolution(),
                 options.mipmap_mode.is_some(),
             ))
         });
@@ -833,7 +833,7 @@ impl App {
                     }
                     return true;
                 }
-                match self.admit_final_prepare_registration(upload.size, options) {
+                match self.admit_final_prepare_registration(upload.resolution(), options) {
                     FinalPrepareGpuAdmission::Admitted => {}
                     FinalPrepareGpuAdmission::FrameBusy => {
                         self.record_final_prepare_gpu_deferred(
@@ -965,7 +965,7 @@ impl App {
         } else {
             self.accept_raster_display_basis(
                 idx,
-                texture.size(),
+                texture.resolution(),
                 input.canonical,
                 input.source_size,
                 input.pdf,
@@ -1026,14 +1026,14 @@ impl App {
                     ComicCacheEntry {
                         display_basis: Self::accept_comic_material_display_basis(
                             basis,
-                            texture.size(),
+                            texture.resolution(),
                         ),
                         pixels: comic.pixels,
                         texture,
                         texture_options: options,
                         base: base.clone(),
                         comic_gen: self.comic_generation,
-                        dims: base.size,
+                        dims: base.resolution(),
                         preview_scale: 1,
                     },
                 );
@@ -1058,8 +1058,8 @@ impl App {
                 ("clamp_ms", out.clamp_ms.into()),
                 ("load_texture_ms", load_texture_ms.into()),
                 ("upload_ms", load_texture_ms.into()),
-                ("w", base.size[0].into()),
-                ("h", base.size[1].into()),
+                ("w", base.resolution()[0].into()),
+                ("h", base.resolution()[1].into()),
             ];
             fields.extend([
                 (
@@ -1117,14 +1117,14 @@ impl App {
         };
         let mut allocations = Vec::with_capacity(2);
         if !shared && let Some(upload) = &out.final_upload {
-            allocations.push((upload.size, options));
+            allocations.push((upload.resolution(), options));
         }
         if !comic_registered
             && input.comic.is_some()
             && self.validate_prepared_comic(input, out).is_ok()
             && let Some(comic) = &out.comic
         {
-            allocations.push((comic.upload.size, options));
+            allocations.push((comic.upload.resolution(), options));
         }
         Some(allocations)
     }
@@ -1152,7 +1152,7 @@ impl App {
             .tex_manager()
             .read()
             .meta(texture.id())
-            .is_some_and(|meta| meta.options == options && meta.size == pixels.size);
+            .is_some_and(|meta| meta.options == options && meta.resolution == pixels.resolution());
         (matches && self.display_texture_matches_page(&texture, key.edit_key.idx))
             .then_some(texture)
     }
@@ -1218,7 +1218,7 @@ impl App {
                 !build_stages
                     || lower
                         .as_ref()
-                        .is_some_and(|source| source.size == entry.source_size)
+                        .is_some_and(|source| source.resolution() == entry.source_size)
             });
         let ai = self.final_ai_cache.iter().find(|(key, entry)| {
             key.edit_key == edit_key
@@ -1226,7 +1226,7 @@ impl App {
                 && (!build_stages
                     || lower
                         .as_ref()
-                        .is_some_and(|source| source.size == entry.source_size))
+                        .is_some_and(|source| source.resolution() == entry.source_size))
         });
         let final_input = if let Some((_, entry)) = complete {
             PreparedFinalInput::Completed {
@@ -1294,7 +1294,7 @@ impl App {
         let source_size = complete
             .map(|(_, entry)| entry.source_size)
             .or_else(|| ai.map(|(_, entry)| entry.source_size))
-            .unwrap_or(source.size);
+            .unwrap_or(source.resolution());
         if matches!(final_input, PreparedFinalInput::Edit)
             && (self.upscale_selection_pending(idx, params)
                 || self
@@ -1405,7 +1405,7 @@ impl App {
             InputStage::AfterAi => ai.map(|(_, entry)| {
                 self.accept_raster_display_basis(
                     idx,
-                    material_sampler_size(entry.pixels.size),
+                    material_sampler_size(entry.pixels.resolution()),
                     entry.canonical_dims,
                     entry.source_size,
                     pdf,
@@ -1416,9 +1416,9 @@ impl App {
         let basis = accepted_basis.unwrap_or_else(|| {
             self.accept_raster_display_basis(
                 idx,
-                material_sampler_size(source.size),
+                material_sampler_size(source.resolution()),
                 canonical,
-                source.size,
+                source.resolution(),
                 pdf,
                 false,
             )
@@ -1632,7 +1632,7 @@ impl App {
                         .as_ref()
                         .ok()
                         .and_then(|out| out.final_pixels.as_ref())
-                        .map_or([0, 0], |pixels| pixels.size);
+                        .map_or([0, 0], |pixels| pixels.resolution());
                     let key = worker_input.key;
                     diagnostic_stage(&_diagnostic.0, JobStage::FinalEffectPending);
                     let sent = tx.send(PreparedEditPixels {

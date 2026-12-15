@@ -1003,8 +1003,8 @@ mod tests {
         let mut current = old.clone();
         current.context_id = Some(ViewerContextId::for_test(2));
         capture.set_scope(current.clone());
-        let old_id = egui::Id::new("old-native-press");
-        let fresh_id = egui::Id::new("new-native-press");
+        let old_id = egui::Id::unique("old-native-press");
+        let fresh_id = egui::Id::unique("new-native-press");
         for (origin, operation, boundary) in [
             (old.clone(), old_id, Pressed),
             (old, old_id, Released),

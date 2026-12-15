@@ -619,7 +619,10 @@ fn image_combine_preview_generation_discards_stale_results_and_reorder_keeps_lab
     }
     state.poll(&ctx);
     assert_eq!(state.preview.as_ref().unwrap().generation, 8);
-    assert_eq!(state.preview.as_ref().unwrap().texture.size(), [10, 12]);
+    assert_eq!(
+        state.preview.as_ref().unwrap().texture.resolution(),
+        [10, 12]
+    );
     state.move_item(2, Some(0));
     assert_eq!(state.items[0].id, 2);
     assert_eq!(state.items[0].spec.label_override.as_deref(), Some("商品3"));

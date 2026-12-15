@@ -1022,7 +1022,7 @@ fn draw_auto_reset_button(ui: &mut egui::Ui, phase: &mut Phase) -> bool {
 }
 
 fn draw_canvas(ui: &mut egui::Ui, draft: &mut CropDraft, height: f32) -> egui::Rect {
-    let mut size = draft.texture.size_vec2();
+    let mut size = draft.texture.resolution_vec2();
     if matches!(draft.rotation, Rotation::Cw90 | Rotation::Cw270) {
         size = egui::vec2(size.y, size.x);
     }

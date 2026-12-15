@@ -54,6 +54,7 @@ targets = [
 ]
 
 [features]
+miv-repaint-witness = []
 _override_unity = ["epaint/_override_unity"]
 bytemuck = ["epaint/bytemuck"]
 callstack = ["dep:backtrace"]
@@ -323,3 +324,12 @@ check-cfg = ["cfg(web_sys_unstable_apis)"]
 
 [lints.rustdoc]
 all = "warn"
+
+[workspace]
+
+[patch.crates-io]
+epaint = { path = "../epaint" }
+egui = { path = "." }
+egui-winit = { path = "../egui-winit" }
+egui-wgpu = { path = "../egui-wgpu" }
+eframe = { path = "../eframe" }

@@ -204,9 +204,12 @@ impl MusicVideoLabApp {
     ) {
         if !self.intent_pending() {
             if self.choosing_project_save() {
-                egui::Modal::new(egui::Id::new("musicvideo-project-save-choice")).show(ctx, |ui| {
-                    ui.label("プロジェクトの保存先を選んでください");
-                });
+                egui::Modal::new(egui::Id::unique("musicvideo-project-save-choice")).show(
+                    ctx,
+                    |ui| {
+                        ui.label("プロジェクトの保存先を選んでください");
+                    },
+                );
             }
             return;
         }
@@ -217,7 +220,7 @@ impl MusicVideoLabApp {
                 ..
             }
         ) {
-            egui::Modal::new(egui::Id::new("musicvideo-close-export")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("musicvideo-close-export")).show(ctx, |ui| {
                 if matches!(
                     self.document_intent,
                     DocumentIntentState::Pending {
@@ -244,7 +247,7 @@ impl MusicVideoLabApp {
                 .pending_lyrics_confirmation(ctx, &mut self.project);
             self.handle_editor_response(response);
         } else {
-            egui::Modal::new(egui::Id::new("musicvideo-document-intent")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("musicvideo-document-intent")).show(ctx, |ui| {
                 ui.heading("未保存の編集の確認");
                 if self.project_save_pending.is_some() {
                     ui.label("プロジェクトの保存を待っています");

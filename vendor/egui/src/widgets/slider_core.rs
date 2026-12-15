@@ -364,8 +364,29 @@ impl SliderCore<'_> {
         bounds: RangeInclusive<f64>,
         speed: f64,
     ) -> Response {
+        self.drag_value_from_get_set_ui(
+            ui,
+            |new_value| {
+                if let Some(new_value) = new_value {
+                    *value = new_value;
+                }
+                *value
+            },
+            bounds,
+            speed,
+        )
+    }
+
+    /// Configure a number whose storage may normalize values on write.
+    pub fn drag_value_from_get_set_ui(
+        &self,
+        ui: &mut Ui,
+        get_set_value: impl FnMut(Option<f64>) -> f64,
+        bounds: RangeInclusive<f64>,
+        speed: f64,
+    ) -> Response {
         ui.add(
-            DragValue::new(value)
+            DragValue::from_get_set(get_set_value)
                 .speed(speed)
                 .format(self.drag_value.format.clone())
                 .range(bounds)
@@ -475,6 +496,7 @@ pub fn value_at_pointer(
 ///
 /// Also locks the arrow keys along the slider's axis, so stepping does not move focus.
 pub fn keyboard_steps(ui: &Ui, response: &Response, geom: &SliderGeometry) -> f32 {
+    ui.discard_blocked_accesskit_actions(response.id);
     let orientation = geom.orientation;
     let mut decrement = 0usize;
     let mut increment = 0usize;
@@ -530,6 +552,7 @@ fn value_direction(geom: &SliderGeometry) -> f32 {
 ///
 /// The last request of the frame wins, as it did when this was a loop of `set_value` calls.
 pub fn accesskit_set_value_request(ui: &Ui, id: Id) -> Option<f64> {
+    ui.discard_blocked_accesskit_actions(id);
     ui.input(|input| {
         use accesskit::{Action, ActionData};
         input

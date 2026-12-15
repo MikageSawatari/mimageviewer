@@ -28,7 +28,7 @@ fn completed_neighbor(ctx: &egui::Context) -> (AppTestEnvForTest, FinalComposite
         .unwrap()
         .canonical_dims = Some(CanonicalPageDimensions::new(1200, 1800));
     assert_eq!(app.final_composite_cache[&key].source_size, [4, 6]);
-    assert_eq!(app.final_composite_cache[&key].pixels.size, [8, 12]);
+    assert_eq!(app.final_composite_cache[&key].pixels.resolution(), [8, 12]);
     assert!(app.current_raw_source_pixels(0).is_none());
     (app, key)
 }
@@ -531,7 +531,7 @@ fn material_demand_revision_matching_retained_pdf_restores_ai_without_original()
     app.prefetch_final_ai(&ctx, 1);
     assert_no_source_demand(&app);
     assert_eq!(app.final_ai_cache[&ai_key].source_size, [4, 6]);
-    assert_eq!(app.final_ai_cache[&ai_key].pixels.size, [8, 12]);
+    assert_eq!(app.final_ai_cache[&ai_key].pixels.resolution(), [8, 12]);
     assert!(app.final_ai_pending.is_empty());
     let pixels = Arc::clone(&app.final_ai_cache[&ai_key].pixels);
     let after_hydration = app.retained_final_ai_clock;
@@ -926,7 +926,7 @@ fn material_demand_revision_cached_ai_supplies_effect_without_edit_hydration() {
         let completed = &app.final_composite_cache[&final_key];
         assert!(completed.complete);
         assert_eq!(completed.source_size, [4, 6]);
-        assert_eq!(completed.pixels.size, [8, 12]);
+        assert_eq!(completed.pixels.resolution(), [8, 12]);
         assert_no_source_demand(&app);
         assert!(app.final_ai_pending.is_empty());
     }

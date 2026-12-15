@@ -865,7 +865,10 @@ fn flipbook_frame_ready_keeps_original_dimensions_and_pdf_identity_for_export() 
         session.frames[0].as_ref().unwrap().source_size,
         [3000, 2000]
     );
-    assert_eq!(session.frames[0].as_ref().unwrap().texture.size(), [1, 1]);
+    assert_eq!(
+        session.frames[0].as_ref().unwrap().texture.resolution(),
+        [1, 1]
+    );
     assert!(session.frames[0].as_ref().unwrap().is_pdf);
     assert!(!session.frames[1].as_ref().unwrap().is_pdf);
 }

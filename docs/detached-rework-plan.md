@@ -1464,6 +1464,24 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-15: §1.1071 egui 0.38 移植の viewport 境界（実装記録・未検証）
+
+- 正本は [egui 0.38 更新計画](egui-0.38-update-plan.md) §3・§4・§6。
+  vendor の eframe / egui-winit の viewport lifecycle・入力・出力経路へ上流追加を合わせる。
+  既存 mIV の登録・生成・退役・非描画・texture 配送の所有境界を維持する移植で、detached の述語は変えない。
+- 上流 #8947 の Moved 分類だけは0.37と同じ再描画へ戻す。frame の outer_rect を読む
+  placement 保存・monitor 判定・popup へ最新位置を渡す既存契約を保つため（BA-6）。
+  placement の新しい保存先・同期経路、geometry 由来の再生成、guard・時間窓・retry は加えない。
+- dispatch_timers_before_paint は本体の NativeOptions で false を明示し、独自窓の timer と
+  native 入力所有へ新しい再入を混ぜない。上流既定の採用と問題後の切替は通常操作の順序を変えるため採らない。
+  about_to_wait 全体の event loop context は上流 #8832 と同等でも mIV 側を残す。
+- IME の同じ widget への focus 再要求は3入口とも中断なしに統一し、別 widget / 明示中断の
+  viewport 隔離、Enabled / Disabled 配送を維持する。候補位置の失効は各 State が所有する。
+- 症状パッチを加えず既存挙動と所有を保つ移植、というのが更新計画の判断根拠。
+  この記録はレビュー合意・受入れを示さない。cargo・製品起動・実機確認は未実施で、
+  構造判断のレビューと複数 viewport / IME / placement の検証は未確認。
+
+
 ### 2026-12-15: §1.1078 段1 修正8・backend close の lifetime 分類（テスト・文書、未実行）
 
 - 統括判断 12-15 の案1で、§1.1078 §4.4 の取消を `backend_detached` と `scale_detached` に適用する。

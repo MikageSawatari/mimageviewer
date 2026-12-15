@@ -38,13 +38,13 @@ fn fixture(
     app.bind_display_texture_identity(&texture, app.item_id(0));
     let key = app.final_composite_key_for_pixels(
         app.current_edit_result_key(0),
-        pixels.size,
+        pixels.resolution(),
         app.effective_params(0),
     );
     assert_eq!(key.bg, bg);
     let mut entry = FinalCompositeEntry::raster(
         None,
-        pixels.size,
+        pixels.resolution(),
         pixels.clone(),
         texture,
         DISPLAY_IMAGE_TEXTURE_OPTIONS,
@@ -114,7 +114,7 @@ fn ai_colorize_status_candidate_lookup_matches_exact_entry_with_one_hash() {
                     stale.edit_key.source_gen = stale.edit_key.source_gen.wrapping_add(generation);
                     let mut entry = FinalCompositeEntry::raster(
                         None,
-                        pixels.size,
+                        pixels.resolution(),
                         pixels.clone(),
                         texture.clone(),
                         DISPLAY_IMAGE_TEXTURE_OPTIONS,

@@ -163,6 +163,10 @@ pub use {egui_wgpu, egui_wgpu::SurfaceConfig, egui_wgpu::WgpuConfiguration, egui
 
 mod epi;
 
+#[cfg(test)]
+#[path = "../../../tests/support/gpu_test_group.rs"]
+mod test_gpu_group;
+
 // Re-export everything in `epi` so `eframe` users don't have to care about what `epi` is:
 pub use epi::*;
 
@@ -171,6 +175,9 @@ mod embedded_view;
 pub use embedded_view::EmbeddedViews;
 
 pub(crate) mod stopwatch;
+
+#[doc(hidden)]
+pub mod startup_window_observer;
 
 // ----------------------------------------------------------------------------
 // When compiling for web
@@ -213,6 +220,25 @@ pub use native::file_storage::storage_dir;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod icon_data;
+
+/// Native allocation ownership and input registration shared by all viewports.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
+pub mod native_window_input;
+
+/// Opt-in event-loop wait diagnostics for mImageViewer test-script builds.
+#[cfg(all(not(target_arch = "wasm32"), feature = "miv-test-script-wait-witness"))]
+#[doc(hidden)]
+pub mod miv_test_script_wait_witness;
+
+/// mImageViewer diagnostics for the actual native window owning a viewport callback.
+#[cfg(all(
+    target_os = "windows",
+    feature = "wgpu_no_default_features",
+    feature = "miv-test-script-window-witness"
+))]
+#[doc(hidden)]
+pub mod miv_test_script_window_witness;
 
 // ----------------------------------------------------------------------------
 
@@ -506,6 +532,7 @@ pub fn run_ui_native(
 
 /// The different problems that can occur when trying to run `eframe`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Something went wrong in user code when creating the app.
     AppCreation(Box<dyn core::error::Error + Send + Sync>),
@@ -620,3 +647,11 @@ impl core::fmt::Display for Error {
 
 /// Short for `Result<T, eframe::Error>`.
 pub type Result<T = (), E = Error> = core::result::Result<T, E>;
+
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    feature = "miv-test-script-window-witness",
+    any(feature = "glow", feature = "wgpu_no_default_features")
+))]
+#[doc(hidden)]
+pub use native::HeadlessEpiIntegration;

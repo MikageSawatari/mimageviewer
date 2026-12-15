@@ -1121,7 +1121,7 @@ mod local_adjust_segmentation_tests {
             target,
         );
 
-        assert_eq!(image.size, [tex_w, tex_h]);
+        assert_eq!(image.resolution(), [tex_w, tex_h]);
         for gy in 0..tex_h {
             for gx in 0..tex_w {
                 let x = (((gx as f32 + 0.5) * width as f32 / tex_w as f32) as usize).min(width - 1);
@@ -1131,7 +1131,7 @@ mod local_adjust_segmentation_tests {
                     &layer, None, width, height, x, y, 0.0, colors, target,
                 );
                 assert_eq!(
-                    image.pixels[gy * tex_w + gx],
+                    image.pixels()[gy * tex_w + gx],
                     expected,
                     "texel ({gx}, {gy}) が直列の結果と違う"
                 );
@@ -1164,7 +1164,7 @@ mod local_adjust_segmentation_tests {
         );
         let elapsed = started.elapsed();
 
-        assert_eq!(image.size, [64, 64]);
+        assert_eq!(image.resolution(), [64, 64]);
         assert!(
             elapsed < std::time::Duration::from_millis(100),
             "Full + large subtract preview should be O(preview pixels + mask pixels), elapsed={elapsed:?}"
@@ -1204,7 +1204,7 @@ mod local_adjust_segmentation_tests {
         );
         let elapsed = started.elapsed();
 
-        assert_eq!(image.size, [2048, 1152]);
+        assert_eq!(image.resolution(), [2048, 1152]);
         if cfg!(debug_assertions) {
             assert!(
                 elapsed < std::time::Duration::from_millis(750),
@@ -2452,7 +2452,7 @@ fn flood_fill_local_adjust_alpha_mask(
     bucket_source: crate::mask_db::BucketSource,
     shapes: &[local_adjust_core::MaskShape],
 ) -> crate::mask_db::BucketFillOutcome {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let expected_len = width.saturating_mul(height);
     if width == 0
         || height == 0
@@ -2488,14 +2488,14 @@ fn flood_fill_local_adjust_alpha_mask(
             let mut composite = bitmap.clone();
             local_adjust_core::rasterize_shapes_into_bitmap(
                 &mut composite,
-                source.size[0],
-                source.size[1],
+                source.resolution()[0],
+                source.resolution()[1],
                 shapes,
             );
             crate::mask_db::flood_fill_composite_mask(
                 &mut bitmap,
                 composite,
-                source.size,
+                source.resolution(),
                 seed_x,
                 seed_y,
                 fill,
@@ -5410,11 +5410,11 @@ fn draw_selected_local_adjust_layer_editor(
 
 fn local_adjust_image_dims(app: &App, fs_idx: usize) -> (usize, usize) {
     if let Some(pixels) = app.current_local_adjust_source_pixels(fs_idx) {
-        return (pixels.size[0].max(1), pixels.size[1].max(1));
+        return (pixels.resolution()[0].max(1), pixels.resolution()[1].max(1));
     }
     match app.fs_cache.get(&fs_idx) {
         Some(crate::fs_animation::FsCacheEntry::Static { pixels, .. }) => {
-            (pixels.size[0].max(1), pixels.size[1].max(1))
+            (pixels.resolution()[0].max(1), pixels.resolution()[1].max(1))
         }
         _ => (1, 1),
     }
@@ -5531,7 +5531,7 @@ fn sample_local_adjust_rgb_with_radius(
     radius_px: f32,
 ) -> Option<[u8; 3]> {
     let pixels = app.current_local_adjust_source_pixels(fs_idx)?;
-    let [w, h] = pixels.size;
+    let [w, h] = pixels.resolution();
     if w == 0 || h == 0 {
         return None;
     }
@@ -5539,7 +5539,7 @@ fn sample_local_adjust_rgb_with_radius(
     let y = (norm[1].clamp(0.0, 1.0) * (h.saturating_sub(1)) as f32).round() as usize;
     let radius = radius_px.round().clamp(0.0, 64.0) as isize;
     if radius == 0 {
-        let color = pixels.pixels[y.min(h - 1) * w + x.min(w - 1)];
+        let color = pixels.pixels()[y.min(h - 1) * w + x.min(w - 1)];
         return Some([color.r(), color.g(), color.b()]);
     }
     let mut sum = [0.0_f64; 3];
@@ -5551,7 +5551,7 @@ fn sample_local_adjust_rgb_with_radius(
             }
             let sx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
             let sy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
-            let color = pixels.pixels[sy * w + sx];
+            let color = pixels.pixels()[sy * w + sx];
             let weight = color.a() as f64 / 255.0;
             if weight <= f64::EPSILON {
                 continue;
@@ -5764,12 +5764,12 @@ fn local_adjust_subject_mask_candidate_from_layers(
 fn build_local_adjust_subject_input(
     source: &egui::ColorImage,
 ) -> Result<ndarray::Array4<f32>, String> {
-    let [width, height] = source.size;
-    if width == 0 || height == 0 || source.pixels.len() != width.saturating_mul(height) {
+    let [width, height] = source.resolution();
+    if width == 0 || height == 0 || source.pixels().len() != width.saturating_mul(height) {
         return Err("invalid source image".to_string());
     }
     let mut rgb = Vec::with_capacity(width.saturating_mul(height).saturating_mul(3));
-    for color in &source.pixels {
+    for color in source.pixels() {
         rgb.extend_from_slice(&[color.r(), color.g(), color.b()]);
     }
     let Some(rgb_image) = image::RgbImage::from_raw(width as u32, height as u32, rgb) else {
@@ -5884,12 +5884,12 @@ pub(crate) fn run_local_adjust_subject_segmentation(
         &small_mask,
         small_w,
         small_h,
-        source.size[0],
-        source.size[1],
+        source.resolution()[0],
+        source.resolution()[1],
     );
     Ok(local_adjust_core::RasterMask {
-        width: source.size[0],
-        height: source.size[1],
+        width: source.resolution()[0],
+        height: source.resolution()[1],
         alpha: local_adjust_core::MaskAlpha::new(alpha),
     })
 }
@@ -5900,7 +5900,7 @@ fn local_adjust_region_boundary_mask(
     ink_threshold: f32,
     gap_px: usize,
 ) -> Vec<u8> {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let mut out = vec![0_u8; width.saturating_mul(height)];
     for y in 0..height {
         for x in 0..width {
@@ -5914,7 +5914,7 @@ fn local_adjust_region_boundary_mask(
 
 fn local_adjust_region_source_rgb_at_index(source: &egui::ColorImage, idx: usize) -> [u8; 3] {
     let color = source
-        .pixels
+        .pixels()
         .get(idx)
         .copied()
         .unwrap_or(egui::Color32::BLACK);
@@ -5963,7 +5963,7 @@ fn local_adjust_region_membership_allowed(
     idx: usize,
 ) -> bool {
     if source
-        .pixels
+        .pixels()
         .get(idx)
         .map(|color| color.a() < 8)
         .unwrap_or(true)
@@ -6036,9 +6036,9 @@ fn build_local_adjust_region_segmentation(
     ink_threshold: f32,
     gap_px: usize,
 ) -> Result<local_adjust_core::RegionMask, String> {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let len = width.saturating_mul(height);
-    if len == 0 || source.pixels.len() != len {
+    if len == 0 || source.pixels().len() != len {
         return Err("invalid source image".to_string());
     }
     if let Some(mask) = subject
@@ -6173,9 +6173,9 @@ fn paint_local_adjust_alpha_line(
 }
 
 fn local_adjust_luma_at(image: &egui::ColorImage, x: usize, y: usize) -> f32 {
-    let idx = y.saturating_mul(image.size[0]).saturating_add(x);
+    let idx = y.saturating_mul(image.resolution()[0]).saturating_add(x);
     let color = image
-        .pixels
+        .pixels()
         .get(idx)
         .copied()
         .unwrap_or(egui::Color32::BLACK);
@@ -6191,15 +6191,19 @@ fn local_adjust_luma_offset(
 ) -> Option<f32> {
     let nx = x as isize + dx;
     let ny = y as isize + dy;
-    if nx < 0 || ny < 0 || nx >= image.size[0] as isize || ny >= image.size[1] as isize {
+    if nx < 0
+        || ny < 0
+        || nx >= image.resolution()[0] as isize
+        || ny >= image.resolution()[1] as isize
+    {
         return None;
     }
     Some(local_adjust_luma_at(image, nx as usize, ny as usize))
 }
 
 fn local_adjust_edge_strength_at(image: &egui::ColorImage, x: usize, y: usize) -> f32 {
-    let width = image.size[0];
-    let height = image.size[1];
+    let width = image.resolution()[0];
+    let height = image.resolution()[1];
     let xm = x.saturating_sub(1);
     let xp = (x + 1).min(width.saturating_sub(1));
     let ym = y.saturating_sub(1);
@@ -6212,7 +6216,7 @@ fn local_adjust_edge_strength_at(image: &egui::ColorImage, x: usize, y: usize) -
 }
 
 fn local_adjust_line_interior_strength_at(image: &egui::ColorImage, x: usize, y: usize) -> f32 {
-    if image.size[0] == 0 || image.size[1] == 0 {
+    if image.resolution()[0] == 0 || image.resolution()[1] == 0 {
         return 0.0;
     }
     let center = local_adjust_luma_at(image, x, y);
@@ -6256,7 +6260,11 @@ fn local_adjust_nearest_boundary_distance(
     for step in 1..=max_distance {
         let nx = x as isize + dx * step as isize;
         let ny = y as isize + dy * step as isize;
-        if nx < 0 || ny < 0 || nx >= image.size[0] as isize || ny >= image.size[1] as isize {
+        if nx < 0
+            || ny < 0
+            || nx >= image.resolution()[0] as isize
+            || ny >= image.resolution()[1] as isize
+        {
             return None;
         }
         if local_adjust_raw_boundary_pixel_at(
@@ -6360,7 +6368,7 @@ fn build_local_adjust_edge_preview_image(
     ink_threshold: u8,
     gap_px: u8,
 ) -> egui::ColorImage {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let [preview_w, preview_h] = preview_size;
     if width == 0 || height == 0 || preview_w == 0 || preview_h == 0 {
         return egui::ColorImage::new([1, 1], vec![egui::Color32::TRANSPARENT]);
@@ -6416,7 +6424,7 @@ fn local_adjust_snap_point_to_edge(
     ink_threshold: f32,
     gap_px: usize,
 ) -> [f32; 2] {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     if width == 0 || height == 0 {
         return point;
     }
@@ -6474,7 +6482,7 @@ fn local_adjust_polygon_candidate_point(
     let Some(source) = source else {
         return (raw_point, raw_point, false);
     };
-    if !ctrl_held || source.size != [image_dims.0, image_dims.1] {
+    if !ctrl_held || source.resolution() != [image_dims.0, image_dims.1] {
         return (raw_point, raw_point, false);
     }
     let snap_radius_image = snap_radius.max(2.0) / scale.max(0.001);
@@ -6499,9 +6507,9 @@ fn local_adjust_edge_brush_pixel_allowed(
     ink_threshold: f32,
     gap_px: usize,
 ) -> bool {
-    let idx = y.saturating_mul(image.size[0]).saturating_add(x);
+    let idx = y.saturating_mul(image.resolution()[0]).saturating_add(x);
     let color = image
-        .pixels
+        .pixels()
         .get(idx)
         .copied()
         .unwrap_or(egui::Color32::BLACK);
@@ -6536,8 +6544,8 @@ fn include_local_adjust_adjacent_boundary_pixels(
     let include_radius_sq = include_radius * include_radius;
     for i in 0..initial_len {
         let src_idx = targets[i];
-        let x = src_idx % image.size[0];
-        let y = src_idx / image.size[0];
+        let x = src_idx % image.resolution()[0];
+        let y = src_idx / image.resolution()[0];
         for dy in -include_radius..=include_radius {
             for dx in -include_radius..=include_radius {
                 if dx == 0 && dy == 0 {
@@ -6575,7 +6583,7 @@ fn include_local_adjust_adjacent_boundary_pixels(
                     gap_px,
                 ) {
                     target_map[local_idx] = true;
-                    targets.push(ny * image.size[0] + nx);
+                    targets.push(ny * image.resolution()[0] + nx);
                 }
             }
         }
@@ -6593,7 +6601,7 @@ fn paint_local_adjust_edge_brush_stamp(
     thresholds: (f32, f32, usize),
     include_boundary: bool,
 ) -> bool {
-    let (width, height) = (image.size[0], image.size[1]);
+    let (width, height) = (image.resolution()[0], image.resolution()[1]);
     if width == 0 || height == 0 || alpha.len() < width.saturating_mul(height) {
         return false;
     }
@@ -6709,7 +6717,7 @@ fn paint_local_adjust_alpha_edge_brush_line(
     let Some(seed) = seed else {
         return false;
     };
-    let (width, height) = (image.size[0], image.size[1]);
+    let (width, height) = (image.resolution()[0], image.resolution()[1]);
     if width == 0 || height == 0 || alpha.len() < width.saturating_mul(height) {
         return false;
     }
@@ -8869,7 +8877,7 @@ fn draw_local_layer_mask_thumbnail(
 
     let width = image_dims.0.max(1);
     let height = image_dims.1.max(1);
-    let source = source.filter(|source| source.size == [width, height]);
+    let source = source.filter(|source| source.resolution() == [width, height]);
     let full_subtract_has_content = local_adjust_full_subtract_mask_has_content(layer);
     let mut alphas = [0.0_f32; GRID * GRID];
     let mut min_x = GRID;
@@ -9070,7 +9078,7 @@ fn draw_local_adjust_mask_preview_overlay(
     );
     if texture_slot
         .as_ref()
-        .is_some_and(|texture| texture.size() != [tex_w, tex_h])
+        .is_some_and(|texture| texture.resolution() != [tex_w, tex_h])
     {
         *texture_slot = None;
     }
@@ -9101,7 +9109,7 @@ fn build_local_adjust_mask_preview_image(
     let width = image_dims.0.max(1);
     let height = image_dims.1.max(1);
     let [tex_w, tex_h] = [preview_size[0].max(1), preview_size[1].max(1)];
-    let source = source.filter(|source| source.size == [width, height]);
+    let source = source.filter(|source| source.resolution() == [width, height]);
     let full_subtract_has_content = local_adjust_full_subtract_mask_has_content(layer);
 
     // 塗っている間はマスクが実際に変わるので、この作り直しはキャッシュでは減らせない。
@@ -9517,7 +9525,7 @@ fn local_adjust_luma_range_preview_alpha(
     mask: local_adjust_core::RangeMask,
     idx: usize,
 ) -> f32 {
-    let Some(pixel) = source.and_then(|source| source.pixels.get(idx)) else {
+    let Some(pixel) = source.and_then(|source| source.pixels().get(idx)) else {
         return 0.0;
     };
     let [r, g, b, _] = pixel.to_srgba_unmultiplied();
@@ -9534,7 +9542,7 @@ fn local_adjust_color_range_preview_alpha(
     if !mask.initialized {
         return 0.0;
     }
-    let Some(pixel) = source.and_then(|source| source.pixels.get(idx)) else {
+    let Some(pixel) = source.and_then(|source| source.pixels().get(idx)) else {
         return 0.0;
     };
     let [r, g, b, _] = pixel.to_srgba_unmultiplied();
@@ -12542,7 +12550,7 @@ impl App {
             return;
         };
         let image_dims = local_adjust_image_dims(self, fs_idx);
-        if source.size != [image_dims.0, image_dims.1] {
+        if source.resolution() != [image_dims.0, image_dims.1] {
             self.show_feedback_warning(
                 "バケツに使う画像の準備が完了していません。もう一度クリックしてください。"
                     .to_string(),
@@ -12592,7 +12600,7 @@ impl App {
                     return LocalAdjustCanvasEdit::Untouched;
                 };
                 let LocalAdjustPreparedMask { mask, preparation } = handle;
-                if source.size != [mask.width, mask.height] {
+                if source.resolution() != [mask.width, mask.height] {
                     return LocalAdjustCanvasEdit::prepared_only(preparation, target);
                 }
                 outcome = flood_fill_local_adjust_alpha_mask(
@@ -12884,7 +12892,7 @@ impl App {
                     return LocalAdjustCanvasEdit::Untouched;
                 };
                 let LocalAdjustPreparedMask { mask, preparation } = handle;
-                if source.size != [mask.width, mask.height] {
+                if source.resolution() != [mask.width, mask.height] {
                     return LocalAdjustCanvasEdit::prepared_only(preparation, target);
                 }
                 LocalAdjustCanvasEdit::from_edit(
@@ -15852,7 +15860,8 @@ impl App {
         fs_idx: usize,
     ) -> Option<egui::TextureHandle> {
         let source = self.current_local_adjust_source_pixels(fs_idx)?;
-        let preview_size = local_adjust_edge_preview_size(source.size[0], source.size[1]);
+        let preview_size =
+            local_adjust_edge_preview_size(source.resolution()[0], source.resolution()[1]);
         let edge_threshold = self
             .local_adjust_boundary_edge_threshold
             .clamp(0.0, 255.0)
@@ -15870,7 +15879,7 @@ impl App {
                 .get(&fs_idx)
                 .copied()
                 .unwrap_or(0),
-            source_size: source.size,
+            source_size: source.resolution(),
             preview_size,
             edge_threshold,
             ink_threshold,
@@ -17085,7 +17094,7 @@ impl App {
                                     tex, ..
                                 }) = self.thumbnails.get(idx)
                             {
-                                let [tw, th] = tex.size();
+                                let [tw, th] = tex.resolution();
                                 let scale = (thumb_rect.width() / tw.max(1) as f32)
                                     .min(thumb_rect.height() / th.max(1) as f32);
                                 let paint_size = egui::vec2(tw as f32 * scale, th as f32 * scale);

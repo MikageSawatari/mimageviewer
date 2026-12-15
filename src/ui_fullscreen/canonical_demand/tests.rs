@@ -174,14 +174,17 @@ fn composed_app(
                 pdf_metadata: None,
                 tex,
                 pixels: pixels.clone(),
-                source_dims: Some(pixels.size),
+                source_dims: Some(pixels.resolution()),
                 load_seq: 1,
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
         );
         app.rotation_cache
             .insert(idx, crate::rotation_db::Rotation::None);
-        app.record_page_dims_for_spread(idx, (pixels.size[0] as u32, pixels.size[1] as u32));
+        app.record_page_dims_for_spread(
+            idx,
+            (pixels.resolution()[0] as u32, pixels.resolution()[1] as u32),
+        );
     }
     let composition = app.spread_display_composition_for_anchor(anchor);
     let permission =

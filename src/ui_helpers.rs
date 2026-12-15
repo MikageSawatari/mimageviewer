@@ -116,8 +116,8 @@ pub(crate) fn load_snapshot_texture(
     let key = egui::Id::unique((
         "snapshot-texture-asset",
         &name,
-        image.size,
-        &image.pixels,
+        image.resolution(),
+        image.pixels(),
         options,
     ));
     if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(key)) {

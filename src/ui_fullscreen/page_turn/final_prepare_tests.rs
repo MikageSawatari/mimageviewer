@@ -443,7 +443,7 @@ fn back_root_native_reaches_real_backward_single_pair_offer_and_d2_handoff() {
                 &state.queue,
                 texture.id(),
                 &egui::epaint::ImageDelta::full(
-                    egui::ColorImage::filled(texture.size(), egui::Color32::WHITE),
+                    egui::ColorImage::filled(texture.resolution(), egui::Color32::WHITE),
                     crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
                 ),
             );

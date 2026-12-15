@@ -59,6 +59,19 @@ impl Tooltip<'_> {
         tooltip
     }
 
+    /// Show a tooltip when hovering an enabled widget, even if its layer has an open popup.
+    ///
+    /// Use this for e.g. a menu row that opens a submenu on hover. Only the suppression
+    /// caused by an open popup in the same layer is bypassed; delay, hover, interaction,
+    /// and all other tooltip rules are shared with [`Self::for_enabled`].
+    pub fn for_enabled_in_popup(response: &Response) -> Self {
+        let mut tooltip = Self::for_widget(response);
+        tooltip.popup = tooltip
+            .popup
+            .open(response.enabled() && Self::should_show_tooltip_impl(response, true, true));
+        tooltip
+    }
+
     /// Show a tooltip when hovering a disabled widget.
     pub fn for_disabled(response: &Response) -> Self {
         let mut tooltip = Self::for_widget(response);
@@ -257,6 +270,14 @@ impl Tooltip<'_> {
     /// Argument `allow_interactive_tooltip` controls whether mouse can interact with tooltip that
     /// contains interactive widgets
     pub fn should_show_tooltip(response: &Response, allow_interactive_tooltip: bool) -> bool {
+        Self::should_show_tooltip_impl(response, allow_interactive_tooltip, false)
+    }
+
+    fn should_show_tooltip_impl(
+        response: &Response,
+        allow_interactive_tooltip: bool,
+        allow_in_popup: bool,
+    ) -> bool {
         if response.ctx.memory(|mem| mem.everything_is_visible()) {
             return true;
         }
@@ -283,7 +304,7 @@ impl Tooltip<'_> {
                 .get(&response.layer_id)
                 .is_some_and(|layer| !layer.open_popups.is_empty())
         });
-        if any_open_popups {
+        if any_open_popups && !allow_in_popup {
             // Hide tooltips if the user opens a popup (menu, combo-box, etc.) in the same layer.
             return false;
         }
@@ -479,4 +500,116 @@ fn is_descendant_of(widgets: &WidgetRects, widget: Id, ancestor: Id) -> bool {
         id = w.parent_id;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Event, Pos2, RawInput, vec2};
+
+    fn tooltip_with_open_popup(wait: f64, via_response: bool) -> (bool, bool, bool) {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|style| {
+            style.animation_time = 0.0;
+            style.interaction.tooltip_delay = 1.0;
+            style.interaction.tooltip_grace_time = 0.0;
+        });
+        let mut row_rect = Rect::NOTHING;
+        let mut result = (false, false, false);
+        // Warm up the row and its real popup before moving the pointer. Time
+        // is explicit so the early assertion cannot cross the tooltip delay.
+        let hovered_at = 0.1;
+        for (pass, time) in [
+            0.0,
+            0.01,
+            0.02,
+            hovered_at,
+            hovered_at + wait,
+            hovered_at + wait + 0.01,
+            hovered_at + wait + 0.02,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let events = if pass == 3 {
+                vec![Event::PointerMoved(row_rect.center())]
+            } else {
+                vec![]
+            };
+            let mut default_open = false;
+            let mut opted_in_open = false;
+            let output = ctx.run_ui(
+                RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let row = ui.button("menu row");
+                    row_rect = row.rect;
+                    Popup::from_response(&row)
+                        .kind(PopupKind::Menu)
+                        .show(|ui| ui.label("open popup"));
+                    if pass >= 4 {
+                        assert!(row.hovered());
+                        assert!(ctx.prev_pass_state(|fs| {
+                            !fs.layers[&row.layer_id].open_popups.is_empty()
+                        }));
+                        assert!(!Tooltip::should_show_tooltip(&row, true));
+                    }
+                    default_open = Tooltip::for_enabled(&row)
+                        .show(|ui| ui.label("default"))
+                        .is_some();
+                    let row_id = row.id;
+                    if via_response {
+                        row.on_hover_text_in_popup("full path");
+                    } else {
+                        Tooltip::for_enabled_in_popup(&row).show(|ui| {
+                            ui.label("full path");
+                        });
+                    }
+                    opted_in_open =
+                        ctx.pass_state(|fs| fs.tooltips.widget_tooltips.contains_key(&row_id));
+                },
+            );
+            let visible = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .is_some_and(|update| {
+                    update.nodes.iter().any(|(_, node)| {
+                        node.role() == crate::accesskit::Role::Label
+                            && node.value() == Some("full path")
+                    })
+                });
+            result = (default_open, opted_in_open, visible);
+            output.drop_without_applying_deltas();
+        }
+        // Popup::show forces the first open pass to be an invisible Area sizing
+        // pass. Two subsequent passes allow its measured width to settle and
+        // check visible content, rather than merely an allocated tooltip Area.
+        result
+    }
+
+    #[test]
+    fn section1021_default_tooltip_stays_suppressed_with_open_popup() {
+        for via_response in [false, true] {
+            assert_eq!(
+                tooltip_with_open_popup(1.1, via_response),
+                (false, true, true)
+            );
+        }
+    }
+
+    #[test]
+    fn section1021_popup_tooltip_waits_for_delay() {
+        for via_response in [false, true] {
+            assert_eq!(
+                tooltip_with_open_popup(0.5, via_response),
+                (false, false, false)
+            );
+        }
+    }
 }

@@ -439,8 +439,8 @@ fn ai_colorize_executor_memory_hit_and_immediate_failed_submit_are_terminal() {
     };
     assert!(Arc::ptr_eq(&actual, &result));
     assert_eq!(
-        pixels.pixels,
-        super::super::compose::compose(&base, &result, 100).pixels
+        pixels.pixels(),
+        super::super::compose::compose(&base, &result, 100).pixels()
     );
     {
         let mut state = service.shared.state.lock().unwrap();
@@ -566,8 +566,8 @@ fn ai_colorize_executor_disk_hit_applies_without_starting_inference() {
     };
     assert_eq!(*actual, result);
     assert_eq!(
-        pixels.pixels,
-        super::super::compose::compose(&base, &result, 100).pixels
+        pixels.pixels(),
+        super::super::compose::compose(&base, &result, 100).pixels()
     );
     assert!(service.lookup_memory(key).is_some());
     assert!(events.try_recv().is_err());

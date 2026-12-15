@@ -76,7 +76,7 @@ fn deliver(app: &App, ctx: &egui::Context) {
     for idx in 0..4 {
         let texture = app.resident_final_prepare_texture(ctx, idx).unwrap();
         let delta = egui::epaint::ImageDelta::full(
-            egui::ColorImage::filled(texture.size(), egui::Color32::WHITE),
+            egui::ColorImage::filled(texture.resolution(), egui::Color32::WHITE),
             DISPLAY_IMAGE_TEXTURE_OPTIONS,
         );
         rs.renderer

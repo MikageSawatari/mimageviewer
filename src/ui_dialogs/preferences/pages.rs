@@ -186,7 +186,7 @@ mod app_icon_color_tests {
     fn app_icon_color_samples_keep_one_small_texture_per_context() {
         let ctx = egui::Context::default();
         let first = app_icon_sample_texture(&ctx);
-        assert_eq!(first.size(), [32 * AppIconColor::ALL.len(), 32]);
+        assert_eq!(first.resolution(), [32 * AppIconColor::ALL.len(), 32]);
         for _ in 0..3 {
             assert_eq!(app_icon_sample_texture(&ctx).id(), first.id());
         }
@@ -583,10 +583,10 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
             // width must still fit the page when the preferences window is narrow.
             ui.set_min_width(420.0_f32.min(ui.available_width()));
             if let Some(texture) = &state.ui_font_preview_texture {
-                let available = ui.available_width().min(texture.size_vec2().x);
+                let available = ui.available_width().min(texture.resolution_vec2().x);
                 let size = egui::vec2(
                     available,
-                    texture.size_vec2().y * available / texture.size_vec2().x,
+                    texture.resolution_vec2().y * available / texture.resolution_vec2().x,
                 );
                 ui.image((texture.id(), size));
             } else if state.ui_font_preview_error.is_none() {

@@ -21,8 +21,8 @@ authors = [
 ]
 build = false
 include = [
-    "../../LICENSE-APACHE",
-    "../../LICENSE-MIT",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
     "**/*.rs",
     "**/*.wgsl",
     "Cargo.toml",
@@ -75,6 +75,13 @@ x11 = ["winit?/x11"]
 [lib]
 name = "egui_wgpu"
 path = "src/lib.rs"
+
+[dev-dependencies.pollster]
+version = "0.4"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61.2"
+features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"]
 
 [dependencies.ahash]
 version = "0.8.12"
@@ -289,3 +296,12 @@ check-cfg = ["cfg(web_sys_unstable_apis)"]
 
 [lints.rustdoc]
 all = "warn"
+
+[workspace]
+
+[patch.crates-io]
+egui = { path = "../egui" }
+egui-winit = { path = "../egui-winit" }
+egui-wgpu = { path = "." }
+eframe = { path = "../eframe" }
+epaint = { path = "../epaint" }

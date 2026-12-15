@@ -43,7 +43,7 @@ pub enum FsLoadResult {
     /// 静止画（GIF・APNG・WebP の1フレーム目のみを含む）。
     /// `source_dims` はワーカーがデコードした直後・GPU 上限 clamp 前の寸法で、
     /// ホバーバーに原寸を表示したり「ダウンスケール表示中」警告を出すために使う。
-    /// `ci.size` は clamp 後なので両者が一致しないとき = clamp が発動したケース。
+    /// `ci.resolution()` は clamp 後なので両者が一致しないとき = clamp が発動したケース。
     Static {
         ci: egui::ColorImage,
         source_dims: [usize; 2],
@@ -111,7 +111,7 @@ pub(crate) enum FsCacheEntry {
         pdf_rerender_failures: Vec<crate::app::PdfRerenderIdentity>,
         tex: egui::TextureHandle,
         pixels: std::sync::Arc<egui::ColorImage>,
-        /// GPU 上限 clamp 前の原寸 (幅, 高さ)。`pixels.size` と一致しないとき
+        /// GPU 上限 clamp 前の原寸 (幅, 高さ)。`pixels.resolution()` と一致しないとき
         /// ダウンスケール表示中を意味する。派生キャッシュ (AI 結果・補正結果・
         /// 消しゴム結果) では `None` でよい。
         source_dims: Option<[usize; 2]>,
@@ -314,7 +314,10 @@ pub(crate) fn load_animation_textures(
     key: usize,
     frames: Vec<(egui::ColorImage, f64)>,
 ) -> LoadedAnimationTextures {
-    let [w, h] = frames.first().map(|(ci, _)| ci.size).unwrap_or([0, 0]);
+    let [w, h] = frames
+        .first()
+        .map(|(ci, _)| ci.resolution())
+        .unwrap_or([0, 0]);
     let mut stats = AnimationUploadStats {
         clone: Duration::ZERO,
         load_texture: Duration::ZERO,
@@ -328,7 +331,7 @@ pub(crate) fn load_animation_textures(
         .into_iter()
         .enumerate()
         .map(|(fi, (ci, delay))| {
-            stats.bytes += (ci.size[0] as u64) * (ci.size[1] as u64) * 4;
+            stats.bytes += (ci.resolution()[0] as u64) * (ci.resolution()[1] as u64) * 4;
             let pixels = Arc::new(ci);
             let clone_t0 = Instant::now();
             let upload = pixels.as_ref().clone();
@@ -454,7 +457,7 @@ where
         let ci = rgba_frame_to_color_image(buf);
         stats.convert += convert_t0.elapsed();
         if frames.is_empty() {
-            stats.frame_dims = Some(ci.size);
+            stats.frame_dims = Some(ci.resolution());
         }
         frames.push((ci, delay));
         match frames.len() {
@@ -548,7 +551,7 @@ where
         let ci = rgba_frame_to_color_image(buf);
         stats.convert += convert_t0.elapsed();
         if frames.is_empty() {
-            stats.frame_dims = Some(ci.size);
+            stats.frame_dims = Some(ci.resolution());
         }
         frames.push((ci, delay));
         match frames.len() {
@@ -644,7 +647,7 @@ where
         let ci = rgba_frame_to_color_image(buf);
         stats.convert += convert_t0.elapsed();
         if frames.is_empty() {
-            stats.frame_dims = Some(ci.size);
+            stats.frame_dims = Some(ci.resolution());
         }
         frames.push((ci, delay));
         match frames.len() {
@@ -713,7 +716,7 @@ mod tests {
         let first = stats.first_frame_at.expect("first frame timestamp");
         let second = stats.second_frame_at.expect("second frame timestamp");
         assert!(first <= second);
-        assert_eq!(stats.frame_dims, Some(frames[0].0.size));
+        assert_eq!(stats.frame_dims, Some(frames[0].0.resolution()));
         assert!(stats.source_dims.is_some());
     }
 
@@ -758,7 +761,7 @@ mod tests {
         assert_eq!(loaded.textures.len(), expected.len());
         assert_eq!(loaded.frame_pixels.len(), expected.len());
         assert_eq!(loaded.stats.frames, expected.len());
-        assert_eq!([loaded.stats.w, loaded.stats.h], expected[0].0.size);
+        assert_eq!([loaded.stats.w, loaded.stats.h], expected[0].0.resolution());
         assert_eq!(loaded.stats.bytes, 16);
         let mut delta = ctx.tex_manager().write().take_delta();
         assert_eq!(delta.set.len(), expected.len());
@@ -766,7 +769,7 @@ mod tests {
             loaded.textures.iter().zip(&expected).enumerate()
         {
             assert_eq!(texture.name(), format!("fs_42_f{fi}"));
-            assert_eq!(texture.size(), image.size);
+            assert_eq!(texture.resolution(), image.resolution());
             assert_eq!(delay, expected_delay);
             assert_eq!(loaded.frame_pixels[fi].as_ref(), image);
             let changes = &delta.set[&texture.id()];
@@ -1001,8 +1004,8 @@ mod tests {
         assert_eq!(frames.len(), 2);
         assert!((frames[0].1 - 0.04).abs() < 0.001);
         assert!((frames[1].1 - 0.08).abs() < 0.001);
-        assert_eq!(frames[0].0.size, [1, 1]);
-        assert_eq!(frames[1].0.size, [1, 1]);
+        assert_eq!(frames[0].0.resolution(), [1, 1]);
+        assert_eq!(frames[1].0.resolution(), [1, 1]);
     }
 
     #[test]
@@ -1020,10 +1023,10 @@ mod tests {
         let bytes = animated_webp_dispose_background_fixture();
         let frames = decode_webp_frames_from_bytes(&bytes).expect("animated WebP should decode");
         assert_eq!(frames.len(), 2);
-        assert_eq!(frames[1].0.size, [4, 2]);
+        assert_eq!(frames[1].0.resolution(), [4, 2]);
 
-        let left = frames[1].0.pixels[0];
-        let right = frames[1].0.pixels[2];
+        let left = frames[1].0.pixels()[0];
+        let right = frames[1].0.pixels()[2];
         assert_eq!(
             left.a(),
             0,

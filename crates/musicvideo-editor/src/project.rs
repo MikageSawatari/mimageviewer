@@ -87,8 +87,8 @@ mod input_policy_tests {
     fn setup_registers_tab_and_ime_before_first_pass_and_preserves_composition_on_reregistration() {
         let context = egui::Context::default();
         setup_egui(&context, None);
-        let first_id = egui::Id::new("host-input-first");
-        let second_id = egui::Id::new("host-input-second");
+        let first_id = egui::Id::unique("host-input-first");
+        let second_id = egui::Id::unique("host-input-second");
         let mut first = "original".to_owned();
         let mut second = String::new();
         let mut frame = |events: Vec<egui::Event>, request_focus: bool| {

@@ -1025,8 +1025,8 @@ mod tests {
         for ((left_pixels, left_delay), (right_pixels, right_delay)) in
             left.iter().zip(right.iter())
         {
-            assert_eq!(left_pixels.size, right_pixels.size);
-            assert_eq!(left_pixels.pixels, right_pixels.pixels);
+            assert_eq!(left_pixels.resolution(), right_pixels.resolution());
+            assert_eq!(left_pixels.pixels(), right_pixels.pixels());
             assert_eq!(left_delay.to_bits(), right_delay.to_bits());
         }
     }
@@ -1413,8 +1413,8 @@ mod tests {
             CanonicalStaticAnimation::FirstFrameOnly(format)
         );
         let actual = dynamic_image_to_color_image(&image.image);
-        assert_eq!(actual.size, expected.size);
-        assert_eq!(actual.pixels, expected.pixels);
+        assert_eq!(actual.resolution(), expected.resolution());
+        assert_eq!(actual.pixels(), expected.pixels());
     }
 
     fn assert_full_frames(
@@ -1661,8 +1661,8 @@ mod tests {
         let raster = decoded.into_gpu_raster();
 
         assert_eq!(raster.source_dims, [source_width as usize, 2]);
-        assert_eq!(raster.pixels.size, expected_pixels.size);
-        assert_eq!(raster.pixels.pixels, expected_pixels.pixels);
+        assert_eq!(raster.pixels.resolution(), expected_pixels.resolution());
+        assert_eq!(raster.pixels.pixels(), expected_pixels.pixels());
     }
 
     #[test]

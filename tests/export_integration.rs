@@ -229,7 +229,7 @@ fn staged_edits(stage: BakeStage) -> BakedEditSnapshot {
             Ok(BookAiResult {
                 info: Default::default(),
                 image: egui::ColorImage::filled(
-                    [image.size[0] * 2, image.size[1] * 2],
+                    [image.resolution()[0] * 2, image.resolution()[1] * 2],
                     egui::Color32::from_rgb(20, 180, 70),
                 ),
                 used_upscale: true,

@@ -17230,7 +17230,9 @@ impl NativeEguiOverlayState {
             {
                 let tex_manager = self.egui_ctx.tex_manager();
                 let guard = tex_manager.read();
-                guard.meta(egui::TextureId::default()).map(|meta| meta.size)
+                guard
+                    .meta(egui::TextureId::default())
+                    .map(|meta| meta.resolution)
             },
         );
         let repaint_delay = full_output
@@ -25000,7 +25002,7 @@ mod tests {
                                 &preview_painter,
                                 layout,
                                 NativeSeekPreviewVisualState {
-                                    thumbnail: Some((thumbnail.id(), thumbnail.size_vec2())),
+                                    thumbnail: Some((thumbnail.id(), thumbnail.resolution_vec2())),
                                     thumbnail_matches: false,
                                     pin_hovered: true,
                                     pin_active: false,
@@ -25128,7 +25130,7 @@ mod tests {
                                 &legacy_painter,
                                 layout,
                                 NativeSeekPreviewVisualState {
-                                    thumbnail: Some((thumbnail.id(), thumbnail.size_vec2())),
+                                    thumbnail: Some((thumbnail.id(), thumbnail.resolution_vec2())),
                                     thumbnail_matches: false,
                                     pin_hovered: true,
                                     pin_active: false,

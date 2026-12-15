@@ -220,7 +220,7 @@ impl MusicVideoLabApp {
         if let ExportState::Settings(settings) = &mut self.export_state {
             let mut accept = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("musicvideo-mp4-settings")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("musicvideo-mp4-settings")).show(ctx, |ui| {
                 ui.heading("MP4 を書き出す");
                 ui.label(format!(
                     "{} × {} / {} fps",
@@ -265,14 +265,14 @@ impl MusicVideoLabApp {
             }
         }
         if matches!(self.export_state, ExportState::Choosing { .. }) {
-            egui::Modal::new(egui::Id::new("musicvideo-mp4-choosing")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("musicvideo-mp4-choosing")).show(ctx, |ui| {
                 ui.label("MP4 の保存先を選んでください");
             });
         }
         if let Some(pending) = self.export_state.pending()
             && let ExportKind::Mp4 { stage, .. } = &pending.kind
         {
-            egui::Modal::new(egui::Id::new("musicvideo-mp4-progress")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("musicvideo-mp4-progress")).show(ctx, |ui| {
                 ui.heading("MP4 を書き出しています");
                 ui.label(stage_label(stage.load(Ordering::Relaxed)));
                 let completed = pending.progress.load(Ordering::Relaxed);

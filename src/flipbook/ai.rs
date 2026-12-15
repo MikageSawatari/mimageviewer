@@ -150,7 +150,7 @@ pub(crate) fn load_rotated_frame(
     let mut image =
         decode_frame_image(spec, passwords, hint, raw, cancel).map_err(AiFrameError::Decode)?;
     if pdf {
-        let size = [image.size[0] as u32, image.size[1] as u32];
+        let size = [image.resolution()[0] as u32, image.resolution()[1] as u32];
         let dims = pdf_ai_input_dims(size, ai.limit);
         if size != dims {
             let rgba = image::RgbaImage::from_raw(
@@ -314,10 +314,10 @@ mod tests {
             BookAiSnapshot {
                 run: Box::new(move |image, _| {
                     observed.fetch_add(1, Ordering::Relaxed);
-                    assert_eq!(image.size, [8, 4]);
+                    assert_eq!(image.resolution(), [8, 4]);
                     assert!(should_process_rect(
-                        image.size[0] as u32,
-                        image.size[1] as u32,
+                        image.resolution()[0] as u32,
+                        image.resolution()[1] as u32,
                         limit
                     ));
                     Ok(crate::books::BookAiResult {
@@ -393,7 +393,7 @@ mod tests {
             AiProcessSizeLimit::square(3),
             BookAiSnapshot {
                 run: Box::new(|image, _| {
-                    assert_eq!(image.size, [6, 4]);
+                    assert_eq!(image.resolution(), [6, 4]);
                     Ok(crate::books::BookAiResult {
                         image: image.clone(),
                         used_upscale: false,

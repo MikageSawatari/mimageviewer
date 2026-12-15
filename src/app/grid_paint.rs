@@ -4043,7 +4043,7 @@ pub(crate) fn tq_draw_preview(
 
     match tex {
         Some(t) => {
-            let tex_size = t.size_vec2();
+            let tex_size = t.resolution_vec2();
             let scale = (inner.width() / tex_size.x).min(inner.height() / tex_size.y);
             let img_size = tex_size * scale;
             let img_rect = egui::Rect::from_center_size(inner.center(), img_size);

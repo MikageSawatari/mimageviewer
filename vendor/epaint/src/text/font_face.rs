@@ -184,7 +184,13 @@ impl FontCell {
                     .skrifa
                     .bitmap_strikes()
                     .glyph_for_size(size, glyph_id)
-                    .is_some())
+                    .is_some_and(|bitmap| {
+                        // EBDT strikes can be single-channel coverage masks, not color.
+                        // Let those use the normal hinted/subpixel outline path, just as
+                        // vello's glyph renderer does for BitmapData::Mask. Marking them
+                        // as color would leave the white coverage untinted by text color.
+                        !matches!(bitmap.data, skrifa::bitmap::BitmapData::Mask(_))
+                    }))
     }
 
     /// Rasterize a bitmap (`sbix`, `CBDT`) or `COLR` glyph, e.g. a color emoji.
@@ -697,6 +703,10 @@ pub(crate) struct ShapedGlyph {
     /// CJK glyphs skip subpixel positioning to save atlas space.
     pub is_cjk: bool,
 }
+
+#[cfg(all(test, windows, feature = "color_fonts"))]
+#[path = "font_color_tests.rs"]
+mod font_color_tests;
 
 /// Rasterize glyphs on the calling thread.
 ///

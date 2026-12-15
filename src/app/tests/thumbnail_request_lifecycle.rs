@@ -598,7 +598,7 @@ fn crop_coverage_save_snapshot_keeps_pdf_page_box_separate_from_clamped_raster()
     };
     assert_eq!(coordinate_dims.as_tuple(), (1600, 800));
     assert_eq!(layout_dims, Some((468_600, 234_360)));
-    assert_eq!(pixels.size, [80, 40]);
+    assert_eq!(pixels.resolution(), [80, 40]);
 }
 
 #[test]
@@ -819,7 +819,7 @@ fn crop_coverage_passthrough_inherits_base_mapping_and_omits_annotations() {
         .unwrap();
     assert!(
         pixels
-            .pixels
+            .pixels()
             .iter()
             .all(|pixel| *pixel == egui::Color32::BLUE)
     );

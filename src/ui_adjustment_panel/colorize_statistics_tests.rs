@@ -38,12 +38,12 @@ fn install(
     );
     let key = app.final_composite_key_for_pixels(
         app.current_edit_result_key(idx),
-        pixels.size,
+        pixels.resolution(),
         app.effective_params(idx),
     );
     let mut entry = FinalCompositeEntry::raster(
         None,
-        pixels.size,
+        pixels.resolution(),
         pixels,
         texture,
         egui::TextureOptions::LINEAR,
