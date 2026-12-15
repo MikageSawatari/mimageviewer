@@ -453,6 +453,17 @@ fit単体には距離が同じ・1物理px差・明確差の3件を追加し、P
 
 ## 8. 検証
 
+- 段 1 の検証記録 (統括の実行結果、2026-12-15〜16):
+  - 独立レビューは Sol xhigh で受けた。
+    - レビュー 3 (a5218a9cc..a5218d9ed): ACCEPT。
+    - レビュー 4 (a5218d9ed..4f78c7d45): ACCEPT。
+    - どちらも P1〜P3 の指摘はない。
+  - 4f78c7d45 の lib 全件:
+    - 通常版: 26,161 件すべて成功。
+    - test-script 版: 26,345 件のうち 26,344 件が成功。`app::collection_navigation::tests::audit_collection_navigation_readers_with_foreign_writers` の 1 件が 0xc0000409 で強制終了した。全件の負荷の中で、7.4 秒かかって終了している。
+    - この 1 件は、test-script 版の単独実行では 5 回とも成功した (1.3〜2.1 秒)。前回 a5218d9ed の test-script 版の全件でも成功している。
+    - このブランチはこのファイルを変えていない。本ブランチの変更とは関係のない、負荷による不安定さと扱う。
+  - eframe の実 Window witness: 69 件すべて成功。
 - 修正15 (lib全件の通常 / test-scriptで同じ5件失敗、統括観測): 修正12の領域検査には、作成時サイズを後続resizeにも固定していた箇所と、zoomに消費される入力をcanonical再入力と誤認した箇所があった。`background_click_scroll_regression_tests` の共通builderは最初のcallbackとconstructor返却直後に初期native DPI / 論理領域を検査し、意図した640×480へのresize後はその呼出し側で検査する。元の描画・入力・許容幅は変更しない。
 - 修正15のzoom段階: pristine kittest 0.37 `lib.rs:354-355` / 0.38 `:372-373` の `set_size` は、そのままpointsの `input.screen_rect` に保存する。0.37 `:386` / 0.38 `:404` の `input.take()` とRawInputの `screen_rect.take()` により一度で消費される。warm後のqueued zoomでは、両版Contextが前InputStateの矩形×倍率比でその入力を上書きするため、同pass直前のset_sizeは後に残らない。これはset_sizeが常に倍率で割るAPIという意味ではない。canonical resizeはzoom遷移を消費した次の入力として渡す。
 - `tall_screen_shows_the_full_menu_without_scrolling` の旧0736fb97fは `options_mut(|options| options.zoom_factor=1.3)` で予約無しに変更しており、検査領域900×900が正しい。修正12監査表139行目の旧数値は変更せず、移行後にqueued `set_zoom_factor` と同passのset_sizeを使って692.3×692.3にしていた誤りを注記する。既存3stepsを「zoom消費1step→set_size900→残り2steps」に分割し、最終900×900 / native1.25 / zoom1.3を保つ。ほかの後置set_sizeも監査し、前矩形からのzoom遷移だけで旧検査領域になる箇所の不要なset_sizeは撤去する。共通helperのzoom単体もcanonical set_sizeを遷移後へ移し、900→900/1.3→明示900の回帰を追加する。
