@@ -1464,6 +1464,18 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-16: §1.1013 回転メニューを開いたままの Esc を、パス開始時の popup の所有に乗せる (実装・関連テスト成功・実機未確認)
+
+- ブランチ `claude/fix-small-bugs-v63-d26062` の 4877e4f3a と、独立レビュー P2 の修正 13ddf76a2。
+- 触れた範囲: 静止画の全画面の共通の閉じるキー処理 `consume_still_reader_close_key_selected` (`src/ui_fullscreen.rs`)。ROOT 埋め込み・専用全画面・active の detached viewer がここを通る。
+  `keyboard_input` のパス開始時の popup の snapshot を viewport ごとに持つ形へ広げ (`popup_owned_escape_at_pass_start_for`)、
+  ROOT へ転送された Esc は表示先の viewport の popup で判定する。別の viewport の popup は既存の全画面の `ViewportCommandBinding` に持たせた
+  閉じる要求 1 つ (登録 `ViewportRegistration` に結び付き、binding の退役・置換で消える) を、表示先のパスの早期 close の前に適用して閉じる。
+  同じ登録を再 capture したときは binding を置き換えない (要求を残すため)。
+- 触れないもの: detached の述語・viewport の生成・破棄・mount・registry・placement・F11・キーの配送の経路。時間窓・retry・guard・追加 repaint は足していない。
+- 判断理由: 回転メニューは §1.999 で R・L・. を通す必要があり、シークバーのメニューのような Terminal の owner にできない。既にある「パス開始時に開いていた popup が Esc を所有する」規則に回転メニューを正しく乗せ、表示先の viewport を所有の単位にした。兄弟の context・viewport には作用しない (要求は表示先の binding の登録に結び付く)。
+- 合意: 「症状パッチではなく構造的修正である」に、独立レビュー (GPT-6.1 Sol / xhigh、read-only、会話 `01a27b0a-652f-7da0-b89f-397c8329541a` の 1 回目) が合意した。レビュー担当の言葉: 「active detached も共通 close 入口を通り、既存のパス開始時 popup 所有へ回転メニューを載せる変更で、専用 guard・delay・状態を追加していません。」 同じ回の P2 (ROOT 転送の経路) は 13ddf76a2 で直した。設計担当 (ClaudeCode Opus 5.5) も合意する。再レビューの結果は下に追記する。
+
 ### 2026-12-15: §1.1082 アニメーションの読み込み中の仕事の置き場所の移動に合わせ、止める境界と処理中の判定を広げる (設計の合意、実装前)
 
 - 設計: [anim-webp-progressive-plan.md](anim-webp-progressive-plan.md) 第 6 版 + B′ の利用者の判断 (§4.7)。実装前の記録 (コードは未変更、ブランチ `feat/anim-webp-1082`)。
