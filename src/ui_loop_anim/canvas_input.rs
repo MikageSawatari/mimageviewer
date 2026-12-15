@@ -2,7 +2,7 @@
 //! only the dispatcher can accept a press against its current canvas transform.
 use super::*;
 use crate::app::canvas_gesture::CanvasPointerInput as I;
-use crate::keymap::{Chord, KeyAction, KeyName};
+use crate::keymap::KeyAction;
 
 const BUTTONS: [egui::PointerButton; 2] =
     [egui::PointerButton::Primary, egui::PointerButton::Middle];
@@ -21,7 +21,6 @@ pub(super) struct PointerOwner {
     captures: [Option<Capture>; 2],
     focused: bool,
     position: Option<egui::Pos2>,
-    modifiers: egui::Modifiers,
 }
 impl Default for PointerOwner {
     fn default() -> Self {
@@ -30,7 +29,6 @@ impl Default for PointerOwner {
             captures: [None, None],
             focused: true,
             position: None,
-            modifiers: egui::Modifiers::NONE,
         }
     }
 }
@@ -68,137 +66,21 @@ pub(super) enum Sample {
     },
 }
 
-// Observe the existing effective bindings and native key levels. Rewind only
-// the unambiguous egui edges, then replay them in input order. Native-only keys
-// (including distinct keypad bindings) retain their existing native observation.
-struct ViewKeys {
-    bindings: [Vec<Chord>; 2],
-    down: Vec<(KeyName, bool)>,
-    modifiers: egui::Modifiers,
-    allowed: bool,
-}
-impl ViewKeys {
-    fn new(ctx: &egui::Context, keymap: &crate::keymap::Keymap, previous: egui::Modifiers) -> Self {
+impl ViewHolds {
+    fn read(ctx: &egui::Context, keymap: &crate::keymap::Keymap) -> Self {
+        // Match the released adjustment canvas: one effective KeyHold level
+        // per frame, with the keymap's physical slot and modifier semantics.
         let permit = crate::keyboard_input::focused_key_state_permit(ctx);
-        let allowed =
-            permit.is_some() && !crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx);
-        #[cfg(windows)]
-        let final_modifiers = permit.map_or(egui::Modifiers::NONE, |p| {
-            use crate::keymap::{ModKind, modifier_held_via_os};
-            egui::Modifiers {
-                ctrl: modifier_held_via_os(p, ModKind::Ctrl),
-                shift: modifier_held_via_os(p, ModKind::Shift),
-                alt: modifier_held_via_os(p, ModKind::Alt),
-                ..egui::Modifiers::NONE
-            }
-        });
-        #[cfg(not(windows))]
-        let final_modifiers = ctx.input(|i| i.modifiers);
-        let bindings = [
-            keymap.effective_chords(KeyAction::LaSpacePan),
-            keymap.effective_chords(KeyAction::LaScrubZoomHold),
-        ];
-        let mut down = Vec::new();
-        for chord in bindings.iter().flatten() {
-            if let Chord::Key { key, .. } = *chord
-                && !down.iter().any(|(k, _)| *k == key)
-            {
-                #[cfg(windows)]
-                let held = permit.is_some_and(|p| {
-                    keymap.key_held_chord_via_os(
-                        p,
-                        Chord::new(
-                            final_modifiers.ctrl,
-                            final_modifiers.shift,
-                            final_modifiers.alt,
-                            key,
-                        ),
-                    )
-                });
-                #[cfg(not(windows))]
-                let held = key.to_egui().is_some_and(|k| ctx.input(|i| i.key_down(k)));
-                down.push((key, held));
-            }
-        }
-        let events = ctx.input(|i| i.raw.events.clone());
-        for event in events.iter().rev() {
-            if let egui::Event::Key {
-                key,
-                pressed,
-                repeat: false,
-                ..
-            } = event
-                && let Some(name) = KeyName::from_egui(*key)
-                && let Some((_, held)) = down.iter_mut().find(|(k, _)| *k == name)
-            {
-                *held = !*pressed;
-            }
-        }
-        let modifiers = if events
-            .iter()
-            .any(|e| matches!(e, egui::Event::ModifiersChanged(_)))
-        {
-            previous
-        } else {
-            final_modifiers
-        };
         Self {
-            bindings,
-            down,
-            modifiers,
-            allowed,
-        }
-    }
-    fn observe(&mut self, event: &egui::Event) {
-        match event {
-            egui::Event::Key {
-                key,
-                pressed,
-                modifiers,
-                ..
-            } => {
-                self.modifiers = *modifiers;
-                if let Some(name) = KeyName::from_egui(*key)
-                    && let Some((_, held)) = self.down.iter_mut().find(|(k, _)| *k == name)
-                {
-                    *held = *pressed;
-                }
-            }
-            egui::Event::ModifiersChanged(m)
-            | egui::Event::PointerButton { modifiers: m, .. }
-            | egui::Event::PointerButtonReleased { modifiers: m, .. }
-            | egui::Event::MouseWheel { modifiers: m, .. } => self.modifiers = *m,
-            _ => {}
-        }
-    }
-    fn holds(&self) -> ViewHolds {
-        let held = |bindings: &[Chord]| {
-            self.allowed
-                && bindings.iter().any(|chord| {
-                    let Chord::Key {
-                        ctrl,
-                        shift,
-                        alt,
-                        key,
-                    } = *chord
-                    else {
-                        return false;
-                    };
-                    self.modifiers.ctrl == ctrl
-                        && self.modifiers.shift == shift
-                        && self.modifiers.alt == alt
-                        && self.down.iter().any(|(k, down)| *k == key && *down)
-                })
-        };
-        ViewHolds {
-            pan: held(&self.bindings[0]),
-            scrub: held(&self.bindings[1]),
+            pan: permit.is_some_and(|p| keymap.key_held_action(ctx, p, KeyAction::LaSpacePan)),
+            scrub: permit
+                .is_some_and(|p| keymap.key_held_action(ctx, p, KeyAction::LaScrubZoomHold)),
         }
     }
 }
 
-// Restore claimed key observations (e.g. fixed short Space) only for KeyHold
-// levels. Mouse/wheel input must still be present in the unconsumed projection.
+// Retain each remaining pointer/wheel event's raw ordinal for wheel consumption.
+// Claimed keys are not restored: KeyHold is a frame-level keymap observation.
 fn remaining_events(ctx: &egui::Context) -> Vec<(u32, egui::Event)> {
     ctx.input(|i| {
         let mut delivered = vec![false; i.raw.events.len()];
@@ -214,12 +96,7 @@ fn remaining_events(ctx: &egui::Context) -> Vec<(u32, egui::Event)> {
             .iter()
             .enumerate()
             .filter_map(|(ordinal, event)| {
-                (delivered[ordinal]
-                    || matches!(
-                        event,
-                        egui::Event::Key { .. } | egui::Event::ModifiersChanged(_)
-                    ))
-                .then(|| (ordinal as u32, event.clone()))
+                delivered[ordinal].then(|| (ordinal as u32, event.clone()))
             })
             .collect()
     })
@@ -275,7 +152,8 @@ pub(super) fn pointer_inputs(
             .released_buttons_with_click_counts()
             .collect::<std::collections::VecDeque<_>>()
     });
-    let mut keys = ViewKeys::new(ctx, keymap, owner.modifiers);
+    let holds = ViewHolds::read(ctx, keymap);
+    let mut modifiers = ctx.input(|i| i.modifiers);
     let mut focused = if events
         .iter()
         .any(|(_, e)| matches!(e, egui::Event::WindowFocused(_)))
@@ -288,22 +166,13 @@ pub(super) fn pointer_inputs(
     for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
         if capture.as_ref().is_some_and(|c| c.scope != scope) || !enabled || !focused {
             if capture.take().is_some() {
-                emit(
-                    &mut dispatch,
-                    &mut emitted,
-                    button,
-                    I::Cancel,
-                    None,
-                    keys.holds(),
-                )?;
+                emit(&mut dispatch, &mut emitted, button, I::Cancel, None, holds)?;
             }
         }
     }
     // A release belongs to the current capture only. The next press is not
     // inspected until dispatch has applied this sample's document/view changes.
     for (ordinal, event) in events {
-        keys.observe(&event);
-        let holds = keys.holds();
         let click_count = match &event {
             egui::Event::PointerButton {
                 button,
@@ -378,10 +247,11 @@ pub(super) fn pointer_inputs(
                     }
                 }
             }
-            egui::Event::Key { .. } | egui::Event::ModifiersChanged(_) => {
+            egui::Event::ModifiersChanged(changed) => {
+                modifiers = changed;
                 for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
                     if let Some(c) = capture {
-                        c.modifiers = keys.modifiers;
+                        c.modifiers = modifiers;
                         emit(
                             &mut dispatch,
                             &mut emitted,
@@ -462,27 +332,20 @@ pub(super) fn pointer_inputs(
     }
     for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
         if (!ctx.input(|i| i.pointer.button_down(button)) || !focused) && capture.take().is_some() {
-            emit(
-                &mut dispatch,
-                &mut emitted,
-                button,
-                I::Cancel,
-                None,
-                keys.holds(),
-            )?;
+            emit(&mut dispatch, &mut emitted, button, I::Cancel, None, holds)?;
         }
     }
     if !emitted && enabled && focused {
         for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
             if let Some(c) = capture {
-                c.modifiers = keys.modifiers;
+                c.modifiers = modifiers;
                 emit(
                     &mut dispatch,
                     &mut emitted,
                     button,
                     I::Move(c.position, c.modifiers),
                     None,
-                    keys.holds(),
+                    holds,
                 )?;
             }
         }
@@ -491,13 +354,12 @@ pub(super) fn pointer_inputs(
                 &mut dispatch,
                 &mut emitted,
                 egui::PointerButton::Primary,
-                I::Hover(owner.position, keys.modifiers),
+                I::Hover(owner.position, modifiers),
                 None,
-                keys.holds(),
+                holds,
             )?;
         }
     }
     owner.focused = focused;
-    owner.modifiers = keys.modifiers;
     Ok(())
 }

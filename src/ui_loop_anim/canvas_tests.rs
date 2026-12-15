@@ -226,26 +226,33 @@ pub(super) mod gpu_tests {
         session: &mut Session,
         input: egui::RawInput,
     ) {
+        frame_input_with_keymap(
+            ctx,
+            render,
+            session,
+            input,
+            &crate::keymap::Keymap::default(),
+        );
+    }
+    fn frame_input_with_keymap(
+        ctx: &egui::Context,
+        render: &egui_wgpu::RenderState,
+        session: &mut Session,
+        input: egui::RawInput,
+        keymap: &crate::keymap::Keymap,
+    ) {
         space_level(&input.events);
         ctx.run_ui(input, |ui| {
             crate::keyboard_input::cache_keyboard_owner(
                 ui.ctx(),
                 crate::keyboard_input::KeyboardOwner::Modal,
             );
-            canvas_shortcuts(ui.ctx(), session, &crate::keymap::Keymap::default()).unwrap();
+            canvas_shortcuts(ui.ctx(), session, keymap).unwrap();
             let LoopAnimPhase::Editing(edit) = &mut session.phase else {
                 panic!("editing")
             };
             ui.scope_builder(egui::UiBuilder::new().max_rect(area()), |ui| {
-                canvas(
-                    ui,
-                    edit,
-                    &mut session.ui,
-                    0.,
-                    &crate::keymap::Keymap::default(),
-                    render,
-                )
-                .unwrap();
+                canvas(ui, edit, &mut session.ui, 0., keymap, render).unwrap();
             });
         })
         .drop_without_applying_deltas();
@@ -1071,6 +1078,192 @@ pub(super) mod gpu_tests {
         }
     }
 
+    #[cfg(windows)]
+    fn assert_rebound_view_hold_physical_twins(scrub: bool, enter: bool) {
+        use crate::key_input::{
+            PhysicalKeySlot, SyntheticKeyCommand, SyntheticModifiers,
+            SyntheticNavigationKey as Native,
+        };
+        use crate::keymap::{Chord, KeyAction, KeyName, Keymap};
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        let twins = if enter {
+            [
+                (
+                    "Enter",
+                    KeyName::Enter,
+                    Native::Enter,
+                    PhysicalKeySlot::new(0x0D, false),
+                ),
+                (
+                    "NumpadEnter",
+                    KeyName::NumpadEnter,
+                    Native::NumpadEnter,
+                    PhysicalKeySlot::new(0x0D, true),
+                ),
+            ]
+        } else {
+            [
+                (
+                    "2",
+                    KeyName::Num2,
+                    Native::Num2,
+                    PhysicalKeySlot::new(0x32, false),
+                ),
+                (
+                    "Numpad2",
+                    KeyName::Numpad2,
+                    Native::Numpad2,
+                    PhysicalKeySlot::new(0x62, false),
+                ),
+            ]
+        };
+        let logical = if enter {
+            egui::Key::Enter
+        } else {
+            egui::Key::Num2
+        };
+        let modifiers = if scrub {
+            egui::Modifiers::CTRL
+        } else {
+            egui::Modifiers::NONE
+        };
+        for &(binding, name, _, _) in &twins {
+            let binding = if scrub {
+                format!("Ctrl+{binding}")
+            } else {
+                binding.into()
+            };
+            let (pan_binding, scrub_binding) = if scrub {
+                ("none", binding.as_str())
+            } else {
+                (binding.as_str(), "none")
+            };
+            let keymap = Keymap::from_ini_str(&format!(
+                "[LocalAdjust]\nLaSpacePan = {pan_binding}\nLaScrubZoomHold = {scrub_binding}\n"
+            ));
+            let action = if scrub {
+                KeyAction::LaScrubZoomHold
+            } else {
+                KeyAction::LaSpacePan
+            };
+            assert_eq!(
+                keymap.effective_chords(action),
+                [Chord::new(scrub, false, false, name)]
+            );
+            for &(_, physical_name, physical, slot) in &twins {
+                // Both edge positions have the same frame-level native hold.
+                // The folded egui Key must neither create nor overwrite it.
+                for logical_first in [false, true] {
+                    crate::key_input::arm_test_synthetic_input(0xE1094, egui::ViewportId::ROOT);
+                    let now = Instant::now();
+                    crate::key_input::enqueue_test_synthetic_command(SyntheticKeyCommand::down(
+                        now,
+                        physical,
+                        SyntheticModifiers {
+                            ctrl: scrub,
+                            ..Default::default()
+                        },
+                    ));
+                    crate::key_input::advance_test_synthetic_input(now);
+                    crate::key_input::set_test_frame_for_viewport(
+                        egui::ViewportId::ROOT,
+                        Vec::new(),
+                    );
+                    if enter {
+                        crate::key_input::set_test_return_key_state(
+                            egui::ViewportId::ROOT,
+                            physical_name == KeyName::Enter,
+                            physical_name == KeyName::NumpadEnter,
+                        );
+                    }
+                    assert!(crate::key_input::physical_key_down(slot));
+                    for &(_, _, _, other) in &twins {
+                        assert_eq!(crate::key_input::physical_key_down(other), other == slot);
+                    }
+                    let ctx = egui::Context::default();
+                    let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
+                    let mut down = press([0.3, 0.3]);
+                    let mut up = release([0.7, 0.6]);
+                    for event in [&mut down, &mut up] {
+                        if let egui::Event::PointerButton { modifiers: m, .. } = event {
+                            *m = modifiers;
+                        }
+                    }
+                    let folded = key(logical, modifiers).remove(0);
+                    let mut events = vec![movement([0.3, 0.3])];
+                    events.extend(if logical_first {
+                        [folded, down]
+                    } else {
+                        [down, folded]
+                    });
+                    let run = |s: &mut Session, mut events: Vec<egui::Event>| {
+                        events.insert(0, egui::Event::ModifiersChanged(modifiers));
+                        frame_input_with_keymap(
+                            &ctx,
+                            &render,
+                            s,
+                            egui::RawInput {
+                                focused: true,
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(1280., 800.),
+                                )),
+                                events,
+                                ..Default::default()
+                            },
+                            &keymap,
+                        );
+                    };
+                    run(&mut s, events);
+                    let expected = name == physical_name;
+                    assert_eq!(
+                        s.ui.view_drag.is_some(),
+                        expected,
+                        "binding={binding} physical={physical_name:?} logical_first={logical_first}"
+                    );
+                    assert_eq!(edit(&s).stroke.is_some(), !expected);
+                    if expected {
+                        assert_eq!(matches!(s.ui.view_drag, Some(ViewDrag::Zoom { .. })), scrub);
+                    }
+                    run(&mut s, vec![movement([0.7, 0.6]), up]);
+                    assert!(s.ui.view_drag.is_none());
+                    assert!(edit(&s).stroke.is_none());
+                    assert_eq!(alpha(edit(&s)).iter().any(|&a| a != 0), !expected);
+                    if expected {
+                        if scrub {
+                            assert!(s.ui.zoom > 1.);
+                        } else {
+                            assert!(s.ui.pan.length() > 1.);
+                        }
+                    } else {
+                        assert_eq!(s.ui.pan, egui::Vec2::ZERO);
+                        assert_eq!(s.ui.zoom, 1.);
+                    }
+                    let e = edit_mut(&mut s);
+                    assert_eq!(e.history.undo(&mut e.doc), !expected);
+                    assert!(!e.history.undo(&mut e.doc));
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn actual_canvas_rebound_pan_distinguishes_top_row_and_keypad_digits() {
+        assert_rebound_view_hold_physical_twins(false, false);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn actual_canvas_rebound_scrub_distinguishes_top_row_and_keypad_digits() {
+        assert_rebound_view_hold_physical_twins(true, false);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn actual_canvas_rebound_pan_distinguishes_main_and_keypad_enter() {
+        assert_rebound_view_hold_physical_twins(false, true);
+    }
+
     #[derive(Clone, Copy, Debug)]
     enum ViewBeforeStroke {
         MiddlePan,
@@ -1167,6 +1360,26 @@ pub(super) mod gpu_tests {
                     assert!(s.ui.view_drag.is_some());
                 }
             }
+            if matches!(change, ViewBeforeStroke::SpacePan) {
+                // The fake physical keyboard is process-global: finish both
+                // moves while held, then release the hold in its own frame.
+                for (ctx, s) in [(&ctx, &mut s), (&control_ctx, &mut control)] {
+                    frame(
+                        ctx,
+                        &render,
+                        s,
+                        vec![egui::Event::PointerMoved(center + pan)],
+                    );
+                }
+                for (ctx, s) in [(&ctx, &mut s), (&control_ctx, &mut control)] {
+                    frame(
+                        ctx,
+                        &render,
+                        s,
+                        vec![key(egui::Key::Space, egui::Modifiers::NONE).remove(1)],
+                    );
+                }
+            }
             let press_events = vec![
                 egui::Event::PointerMoved(start),
                 screen_button(start, true, egui::PointerButton::Primary),
@@ -1174,14 +1387,10 @@ pub(super) mod gpu_tests {
             let view_events = match change {
                 ViewBeforeStroke::MiddlePan | ViewBeforeStroke::SpacePan => {
                     let end = center + pan;
-                    let mut events = vec![
+                    vec![
                         egui::Event::PointerMoved(end),
                         screen_button(end, false, pan_button),
-                    ];
-                    if matches!(change, ViewBeforeStroke::SpacePan) {
-                        events.push(key(egui::Key::Space, egui::Modifiers::NONE).remove(1));
-                    }
-                    events
+                    ]
                 }
                 ViewBeforeStroke::WheelZoom => vec![wheel_points(std::f32::consts::LN_2 / 0.002)],
                 ViewBeforeStroke::WheelAfterPress => {
@@ -1433,19 +1642,11 @@ pub(super) mod gpu_tests {
         assert!(s.ui.view_drag.is_none());
         frame(&ctx, &render, &mut s, vec![space.remove(0)]);
         let mut space = key(egui::Key::Space, egui::Modifiers::NONE);
-        frame(
-            &ctx,
-            &render,
-            &mut s,
-            vec![space.remove(0), press([0.4, 0.4])],
-        );
+        frame(&ctx, &render, &mut s, vec![space.remove(0)]);
+        frame(&ctx, &render, &mut s, vec![press([0.4, 0.4])]);
         let before = s.ui.pan;
-        frame(
-            &ctx,
-            &render,
-            &mut s,
-            vec![space.remove(0), movement([0.8, 0.8])],
-        );
+        frame(&ctx, &render, &mut s, vec![space.remove(0)]);
+        frame(&ctx, &render, &mut s, vec![movement([0.8, 0.8])]);
         assert_eq!(s.ui.pan, before);
         assert!(edit(&s).stroke.is_none());
         frame(&ctx, &render, &mut s, vec![release([0.8, 0.8])]);
@@ -1488,9 +1689,7 @@ pub(super) mod gpu_tests {
         .drop_without_applying_deltas();
         let start = canvas_rect.center();
         let end = start + egui::vec2(60., 30.);
-        let mut events = key(egui::Key::Space, egui::Modifiers::NONE);
-        events.pop();
-        events.extend([
+        let events = vec![
             egui::Event::PointerMoved(start),
             egui::Event::PointerButton {
                 pos: start,
@@ -1505,11 +1704,12 @@ pub(super) mod gpu_tests {
                 pressed: false,
                 modifiers: egui::Modifiers::NONE,
             },
-        ]);
+        ];
         // The released transport dispatches Press -> Move -> final Move ->
         // Release even in one frame (app/canvas_gesture.rs). Held Space owns
         // every sample; this is a real pan, not a short playback press.
         for events in [
+            vec![key(egui::Key::Space, egui::Modifiers::NONE).remove(0)],
             events,
             vec![key(egui::Key::Space, egui::Modifiers::NONE).remove(1)],
         ] {

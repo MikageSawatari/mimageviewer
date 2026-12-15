@@ -1709,8 +1709,9 @@ fn canvas(
         MaskPressAction as Press, MaskSourcePress as Source, MaskToolStart, mask_polygon_can_fill,
         mask_polygon_secondary_press, mask_space_pan_allowed,
     };
-    let (rect, response) =
-        ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+    let rect = ui
+        .allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag())
+        .0;
     let ctx = ui.ctx();
     let protected = crate::keyboard_input::popup_owns_keyboard(ctx) || text_input_owns(ctx);
     let primary = egui::PointerButton::Primary;

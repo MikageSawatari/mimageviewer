@@ -559,11 +559,11 @@ preset-and-adjustment、keymap-spec、README。`src/undo_ops.rs`は持ち主修�
 | 中断: appliedだけ確定し未完構築を捨てる | `src/ui_adjustment_panel.rs:15512` | `src/ui_loop_anim.rs:1811` | 一致 | PointerGone／focus喪失／座標無しrelease／道具変更／close。Escの取消と区別。 |
 | 明示Esc: key編集は確定、pointer編集はbeforeへ | `src/ui_adjustment_panel.rs:11682` | `src/ui_loop_anim.rs:2386` | 一致 | ループは独立workを捨て、doc／revision／履歴と既存pending previewを保持。 |
 | fold: 点列・端点・選択を外す | `src/ui_adjustment_panel.rs:12175` | `src/ui_loop_anim.rs:642` | 一致 | マスク編集OFFで共通cleanup(true)。Delete／Confirmもactiveで保護。 |
-| 同じフレームの最終move→release | `src/app/canvas_gesture.rs:273` | `src/ui_loop_anim/canvas_input.rs:247` | 一致 | 正常releaseだけ最終位置を加えてから確定する。 |
-| 座標無しreleaseはCancel | `src/app/canvas_gesture.rs:215` | `src/ui_loop_anim/canvas_input.rs:247` | 一致 | 最後の保存位置から架空のreleaseを作らない。 |
-| focusはイベントの途中の変化を順に扱う | `src/app/canvas_gesture.rs:191` | `src/ui_loop_anim/canvas_input.rs:247` | 一致 | 最終raw_focusedだけで先行moveを捨てない。 |
-| 押したownerが移動とreleaseを所有、同frameは1回 | `src/app/canvas_gesture.rs:157` | `src/ui_loop_anim/canvas_input.rs:247` | 一致 | 補正側はcontext/page/tool、ループはsession内slot/tool/target。 |
-| 入力無しheld frameでも修飾キーを反映 | `src/app/canvas_gesture.rs:309` | `src/ui_loop_anim/canvas_input.rs:247` | 一致 | 共通の順序付きサンプルに合わせMove／Hoverを作る。 |
+| 同じフレームの最終move→release | `src/app/canvas_gesture.rs:273` | `src/ui_loop_anim/canvas_input.rs:124` | 一致 | 正常releaseだけ最終位置を加えてから確定する。 |
+| 座標無しreleaseはCancel | `src/app/canvas_gesture.rs:215` | `src/ui_loop_anim/canvas_input.rs:124` | 一致 | 最後の保存位置から架空のreleaseを作らない。 |
+| focusはイベントの途中の変化を順に扱う | `src/app/canvas_gesture.rs:191` | `src/ui_loop_anim/canvas_input.rs:124` | 一致 | 最終raw_focusedだけで先行moveを捨てない。 |
+| 押したownerが移動とreleaseを所有、同frameは1回 | `src/app/canvas_gesture.rs:157` | `src/ui_loop_anim/canvas_input.rs:124` | 一致 | 補正側はcontext/page/tool、ループはsession内slot/tool/target。 |
+| 入力無しheld frameでも修飾キーを反映 | `src/app/canvas_gesture.rs:309` | `src/ui_loop_anim/canvas_input.rs:124` | 一致 | 共通の順序付きサンプルに合わせMove／Hoverを作る。 |
 | 対象切替: 確定→選択解除、点列は保持 | `src/ui_adjustment_panel.rs:15400` | `src/ui_loop_anim.rs:638` | 一致 | 共通判断。図形indexを別planeへ持ち越さない。 |
 | 道具切替: 変更時だけ確定→点列破棄、選択は保持 | `src/ui_adjustment_panel.rs:10937` | `src/ui_loop_anim.rs:2305` | 一致 | panelとLa shortcutを同じcleanupへ。同一toolでは打切らない。 |
 | mask種類変更: source対象へ戻し選択解除 | `src/ui_adjustment_panel.rs:14073` | `src/ui_loop_anim.rs:1525` | 一致 | 共通effective_target(None)から新sourceの編集対象を得る。 |
@@ -582,8 +582,9 @@ preset-and-adjustment、keymap-spec、README。`src/undo_ops.rs`は持ち主修�
 | Space panの開始座標と絶対delta | `src/ui_fullscreen.rs:16818` | `src/ui_loop_anim.rs:1725` | 一致 | pressの座標とpanを捕捉し、現在位置との差を加える。押下前の移動をdeltaへ混ぜない。 |
 | pan／scrubのchord解除とprimary所有 | `src/ui_fullscreen.rs:16799` | `src/ui_loop_anim.rs:1726` | 一致 | chord解除後は移動を止め、離上まで別の道具へ渡さない。Spaceの短い押下にも戻さない。 |
 | scrubの閾値・倍率・pivot保存 | `src/ui_fullscreen.rs:17013` | `src/ui_loop_anim.rs:1726` | 一致（範囲はcanvas固有） | 4pt・100ptで2倍・押下点の固定を一致。FSのzoom owner／pan制限は対象外、work canvasの0.1〜16倍を保持。 |
-| 旧Release／Cancel→新Pressを同一frameで処理 | `src/app/canvas_gesture.rs:327`・`src/ui_adjustment_panel.rs:12353` | `src/ui_loop_anim.rs:1811`・`src/ui_loop_anim/canvas_input.rs:247` | 一致（P2修正） | 終端は入力列の位置で旧payloadだけを確定／破棄。文書cleanupは捕捉を消さず、後続Pressを保持。pan／zoom／rippleにも同じ順を適用。 |
-| view変更後のPressの画像内判定と捕捉 | `src/ui_adjustment_panel.rs:12346`・`src/ui_adjustment_panel.rs:12699` | `src/ui_loop_anim.rs:1737`・`src/ui_loop_anim/canvas_input.rs:247` | 差（ループ修正、補正側は後続課題） | collectで画像矩形を先取りせず、先行sample配送後の変換でPressを受理して捕捉。補正側のcollectはpanel除外だけだが、配送へ渡すtransformは固定。 |
+| 旧Release／Cancel→新Pressを同一frameで処理 | `src/app/canvas_gesture.rs:327`・`src/ui_adjustment_panel.rs:12353` | `src/ui_loop_anim.rs:1811`・`src/ui_loop_anim/canvas_input.rs:124` | 一致（P2修正） | 終端は入力列の位置で旧payloadだけを確定／破棄。文書cleanupは捕捉を消さず、後続Pressを保持。pan／zoom／rippleにも同じ順を適用。 |
+| view変更後のPressの画像内判定と捕捉 | `src/ui_adjustment_panel.rs:12346`・`src/ui_adjustment_panel.rs:12699` | `src/ui_loop_anim.rs:1737`・`src/ui_loop_anim/canvas_input.rs:124` | 差（ループ修正、補正側は後続課題） | collectで画像矩形を先取りせず、先行sample配送後の変換でPressを受理して捕捉。補正側のcollectはpanel除外だけだが、配送へ渡すtransformは固定。 |
+| パン／ズームの保持キー | `src/ui_adjustment_panel.rs:12527` | `src/ui_loop_anim/canvas_input.rs:70` | 一致（設計担当の決定） | 補正側と同じフレーム単位の実効KeyHold。同一frameのキーedgeとpointerの前後は扱わない。まれな同居の順序を追うため物理slotの区別を再実装せず、状態の組合せを増やさない。 |
 
 ### preview・履歴・noticeの修正
 
@@ -733,6 +734,8 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::|loop_anim::|mas
 
 ### 626bd051fへのP2・Press受理時の座標系 (2026-12-15)
 
+この節の保持キーedge追跡は当時の実装記録。現行では下の1107935c3への設計判断により撤去した。
+
 統括が通常利用の不具合と確認した指摘に対応した。今回のcargo／コミット／ブランチ切替は行わず、
 追加テストのコンパイルと実行は統括待ち。過去の検証成功の範囲を今回の差分へ拡張しない。
 
@@ -762,7 +765,7 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::|loop_anim::|mas
 | --- | --- |
 | Press／secondaryの画像内判定とcapture | 当該sampleまでのpan／zoomを使う配送側へ一本化 |
 | 図形・gradientのhit、色・region・bucketの座標 | 配送時の変換と最新docから判定。collect側の画像判定を通さない |
-| pan／scrubの開始・継続・終了 | 前のsampleを適用したstateから判定。保持キーもeventの順を反映 |
+| pan／scrubの開始・継続・終了 | 前のsampleを適用したstateから判定。保持キーは補正側と同じframe単位の実効KeyHold（下の設計判断で変更） |
 | wheelのhover所有・倍率・Shift筆径 | frame末尾のhover／modifiers／合計deltaの先取りを廃止し、各event位置で適用 |
 | wheel変更中の筆・囲み・handleの継続 | wheel適用直後の同じ保持位置を再投影。batchの分け方で余分なMoveが入る差を無くした |
 | slot／tool／target／編集ON・export・popup・文字入力のowner | UI／shortcut側の受付境界で決まり、このcanvas配送中には切り替わらない。画像幾何の先取りとは別で維持 |
@@ -778,7 +781,8 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::|loop_anim::|mas
   `:12532`のSpace panはAppのpanを変更するが、そのtransformは作り直さない。
   `:12699`の画像内判定・正規化は渡されたtransformを使うため、配送中のview変更を
   次の座標変換へ反映できない同型の制約がある。Space保持も各sampleで現在のnative levelを読む。
-  補正側は今回変更せず、配送中のview／保持キーの順序をそろえる後続課題として報告する。
+  補正側は今回変更せず、配送中のview変換を更新する後続課題として報告する。
+  保持キーは補正側と同じ意味論にそろえる設計決定となり、edge順序を追う後続課題にはしない。
   この記録はsource照合の結果で、補正側の実行による再現を主張しない。
 
 本番canvasの回帰を5件追加した。最初の4件は筆・囲み・矩形でframeをまとめた場合と分けた場合の
@@ -799,3 +803,61 @@ cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::|loop_anim::|mas
 
 静的確認: 変更Rustのstandalone rustfmt check・git diff check・UI glyph検査が成功した。
 今回のRustコンパイル／回帰テストは未実行で、成功とは記録しない。
+
+
+### 1107935c3へのP2-1／P2-2・保持キーの意味論を補正側へ統一 (2026-12-15)
+
+設計担当からの明示決定に従い、保持チョードの独自なedge追跡を撤去した。
+キーedgeとpointer押下が同じ約16msのframeに同居する順序は扱わない。
+補正レイヤーと同じ判断にそろえ、物理slotの区別を再実装したり状態の組合せを増やしたりしないため。
+これはテストを通すための期待値の緩和ではなく、設計担当が採択した入力の意味論である。
+
+- `ViewKeys`・`KeyName::from_egui`による上書き／巻き戻し・chordの独自照合・保持キーのためのraw Key復元を削除。
+  `PointerOwner`に保持キーのためだけに残していたmodifiersも削除した。
+- `ViewHolds::read`は`focused_key_state_permit`と`Keymap::key_held_action`を使い、
+  `LaSpacePan`／`LaScrubZoomHold`の実効値を1frameに1回読む。
+  `ui_adjustment_panel.rs:12527`／`:12535`と同じhelperなので、再割当・解除・修飾・物理slotの区別はkeymapが所有する。
+  Num2／Numpad2、Enter／NumpadEnterをeguiの論理Keyで同一視しない。
+- pointerのPress／Move／Release／Cancel、wheelの順序配送と、最新transformで受理してからcaptureを作る部分は維持。
+  `ModifiersChanged`による筆／vectorの入力修飾も維持する。保持チョードの追跡とは別の既存の描画入力である。
+
+回帰（すべて本番canvas／canvas_shortcuts経路）:
+
+- `actual_canvas_rebound_pan_distinguishes_top_row_and_keypad_digits`
+- `actual_canvas_rebound_scrub_distinguishes_top_row_and_keypad_digits`
+- `actual_canvas_rebound_pan_distinguishes_main_and_keypad_enter`
+
+実効keymapを2／Numpad2（scrubはCtrl付き）へ変更し、各bindingについて一致する物理slotと
+一致しない双子のslotを両方向で保持する。egui側には同じNum2／Enterの論理Keyを渡す。
+論理edgeをPressの前後どちらに置いても、frameの物理KeyHoldに従ってpan／zoomまたは描画になることを検査する。
+その後のMove／Release、maskの有無、文書Undoの手数まで確認する。Enter系も既存のviewport別Returnラッチを設定する。
+
+疑似入力は補正側のテストと同じ`lock_test_input`→`arm_test_synthetic_input`→synthetic down／advanceで準備する。
+既存の疑似navigation enumに数字の双子を表す項目が無かったため、`Num2`／`Numpad2`／`NumpadEnter`を
+`#[cfg(test)]`限定で加え、VK／scan code／extendedから既存の物理slotを作る。製品のsynthetic入力APIは拡張しない。
+Returnラッチは既存の`set_test_frame_for_viewport`／`set_test_return_key_state`を使う。実キーボードは読まない。
+
+既存の同一／別frame比較の前提変更:
+
+| テスト | 変更した入力の準備 | 保持する検査 |
+| --- | --- | --- |
+| `actual_canvas_space_pan_then_press_uses_current_image_and_capture` | Space保持中の最終Moveを先のframeで反映し、Space解除も専用frameへ分離。その後のMouse Release→新Pressを同一／別frameで比較。疑似keyboardはglobalなので両比較側の移動完了後に解除する | 最新画像内のPressの捕捉、次frameのMove／Release、全文書・mask一致、Undo各1手 |
+| `actual_canvas_space_pan_uses_press_origin_and_stops_when_chord_is_released` | 2回目のSpace押下／解除もpointerとは別frameへ分離 | 原点からのpan量、解除後に移動しないこと、描画しないこと |
+| `actual_modal_same_frame_space_pan_and_release_never_arms_playback` | Space保持を前のframeで確立し、pointerのPress→Move→Releaseを同一frameへまとめる | pan量60×30pt、短いSpace再生へ渡さないこと、mask不変 |
+
+中ボタン・wheelの比較と、前回までの旧終端→新strokeの比較は変更しない。
+補正レイヤー・keymapの本番実装は未変更。今回のcargo／コミット／ブランチ切替は行わず、Rustテスト実行は統括待ち。
+
+統括が流すfilter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/ui_loop_anim::|keymap::|key_input::|app::canvas_gesture::/)'
+```
+
+静的確認: standalone rustfmt check・git diff check・UI glyph検査が成功。保持キーの再構成コードが無く、
+補正レイヤー本体・keymap本体が未変更であることを確認した。cargoは実行していない。
+
+コンパイル指摘への追補: vendor egui 0.37に無いRawInput.modifiersを外し、各runの先頭へ
+ModifiersChangedを渡した。Key／PointerButtonのmodifiersと疑似物理Ctrlも保持し、期待値は未変更。
+canvasの未使用response束縛はallocate_exact_sizeのRectだけを受け取る形へ整理した。
+変更したcanvasテストのRawInput／Key／PointerButton／離上／wheelのfieldと、Context／Uiの利用APIをvendor定義と照合した。
