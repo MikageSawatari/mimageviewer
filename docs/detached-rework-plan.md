@@ -1479,6 +1479,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   - (2) is_pending を広げたことによる test-script の安定判定への影響を確かめる (独立レビューで、安定判定は FullscreenDecode を除外していると確認済み。該当するシナリオがあれば流す)。
   - (3) 寿命の判定が、fullscreen viewport の poll と背景の service のどちらから呼ばれても、同じフレームで 2 回呼ばれても結果が同じ (冪等) ことをテストで固定する。
 - 合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode (§1.1082 の担当と統括 Opus 5.5) と独立レビュー (GPT-6.1 Sol / xhigh、read-only、設計レビューの会話 `01a27057-e865-7340-98ae-4bf651f5f233` の 7 回目、master 7095681ae の作業ツリーで照合) の双方が合意した。レビュー担当の言葉: 「§4.7は、進行中の仕事の所有先が変わることに伴う取消・処理中判定の拡張であり、症状パッチではありません。」 P1・P2 は無く、P3 の 2 点 (退避の窓の表示は既存の snapshot が持つこと、安定判定は FullscreenDecode を除外していること) は上の記録に入れた。統括の言葉: 「「これは症状パッチではなく構造的修正である」に AGREE します。」 (条件は上の 3 つ)。実装のレビューで、触れた範囲がこの記録と一致するかを確かめ、結果を追記する。
+- 実装後の確認 (2026-12-15): 段 1 (`a5d21ef3f`)・段 2 (`980f6c041`)・レビュー対応 (`5070f5406`) で、触れた範囲は上の記録と一致した (停止の境界 3 か所・処理中の判定・追記の場所。detached の述語と viewport の経路は足していない)。独立実装レビュー (GPT-6.1 Sol / xhigh、実装とは別の会話 `01a2789d-6137-7343-95d6-2a04abeefc45`) の 1 回目 (`980f6c041`) は ACCEPT_WITH_CHANGES (P3 1 件、試験の不足) で `§4.7: AGREE`、2 回目 (`5070f5406`) は ACCEPT で `§4.7: AGREE`。2 回目の言葉: 「追加された取消によって移動先・見開きの相方・連結読みの現在unitの昇格を誤取消する経路は見つかりませんでした。」統括の条件 (1)〜(3) は試験で固定した (`anim_stream_1082_page_turn_preserves_*`・`anim_stream_1082_stability_observation_excludes_stream_and_head_async_owners`・両 poll からの冪等の試験)。レビュー対応で、表示から外れた昇格の取消を両 poll の寿命の判定 (`reconcile_animation_stream_lifetimes`) へ移した (ページ一覧を開いた間に昇格が止まらなかったため。detached 固有の経路ではない)。
 
 ### 2026-12-15: §1.1078 段1 修正8・backend close の lifetime 分類（テスト・文書、未実行）
 
