@@ -90,6 +90,7 @@ mod composite_tests {
             source: crate::books::CompositeSource::File { path },
             edits: perf_identity_edits(),
             pdf_render_long_edge: 4096,
+            source_size_before_ai: [dims[0] as usize, dims[1] as usize],
             predicted_size: [dims[0] as usize, dims[1] as usize],
             has_conceal_mask: false,
         });
@@ -123,6 +124,33 @@ mod composite_tests {
     }
 
     #[test]
+    fn legacy_crop_prediction_uses_the_pre_ai_page_dimensions() {
+        let mut edits = perf_identity_edits();
+        edits.export_crop = Some(crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 2.0,
+                min_y: 1.0,
+                max_x: 6.0,
+                max_y: 3.0,
+            },
+            aspect_mode: crate::export_crop::CropAspectMode::Free,
+            source_size: None,
+        });
+        let page = ExportPageComposite {
+            source: crate::books::CompositeSource::File {
+                path: PathBuf::from("unused.png"),
+            },
+            edits,
+            pdf_render_long_edge: 4096,
+            source_size_before_ai: [8, 4],
+            predicted_size: [16, 8],
+            has_conceal_mask: false,
+        };
+        assert_eq!(page.render_size().unwrap(), [8, 4]);
+        assert_eq!(page.edits.export_crop.unwrap().source_size, None);
+    }
+
+    #[test]
     fn owned_identity_export_preserves_the_decoded_pixel_buffer() {
         let page = ExportPageComposite {
             source: crate::books::CompositeSource::File {
@@ -130,6 +158,7 @@ mod composite_tests {
             },
             edits: perf_identity_edits(),
             pdf_render_long_edge: 4096,
+            source_size_before_ai: [2, 1],
             predicted_size: [2, 1],
             has_conceal_mask: false,
         };
@@ -191,6 +220,7 @@ mod composite_tests {
             source: crate::books::CompositeSource::File { path: source_path },
             edits: perf_identity_edits(),
             pdf_render_long_edge: 4096,
+            source_size_before_ai: [WIDTH, HEIGHT],
             predicted_size: [WIDTH, HEIGHT],
             has_conceal_mask: false,
         });
@@ -498,6 +528,8 @@ pub struct ExportPageComposite {
     /// 選択された焼き込み段までを再構成する編集スナップショット。
     pub edits: crate::books::BakedEditSnapshot,
     pub pdf_render_long_edge: u32,
+    /// worker のデコード後・AI 前の予測寸法。旧形式 crop の基準補完に使う。
+    pub source_size_before_ai: [usize; 2],
     /// 回転・切り取りを適用する前の合成予測寸法。
     pub predicted_size: [usize; 2],
     pub has_conceal_mask: bool,
@@ -512,7 +544,12 @@ impl ExportPageComposite {
         &self,
         crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
     ) -> Result<[usize; 2], String> {
-        crate::books::predicted_export_entry_size(self.predicted_size, &self.edits, crop_override)
+        crate::books::predicted_export_entry_size(
+            self.predicted_size,
+            self.source_size_before_ai,
+            &self.edits,
+            crop_override,
+        )
     }
 }
 

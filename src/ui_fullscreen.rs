@@ -64802,6 +64802,7 @@ impl App {
             source,
             edits,
             pdf_render_long_edge: PDF_RENDER_LONG_EDGE,
+            source_size_before_ai: source_dims,
             predicted_size,
             has_conceal_mask,
         })

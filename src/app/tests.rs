@@ -53015,6 +53015,7 @@ mod favorite_adjustment_defaults_tests {
                         edits,
                         pdf_render_long_edge: 4096,
                         predicted_size: [2, 1],
+                        source_size_before_ai: [2, 1],
                         has_conceal_mask: false,
                     },
                 ),

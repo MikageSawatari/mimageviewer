@@ -2511,6 +2511,7 @@ fn compose_book_page_with_cancel(
     // 入る前の寸法を覚えておき、注釈の座標をそこから拡縮する。一覧 index を持たない
     // スタック内ページは `comic_source_dims` を持てず、AI を通しても注釈だけ元の位置と
     // 大きさに残っていた (v3.5.0 レビュー R06)。**index の有無で注釈座標の意味を変えない。**
+    // 旧形式 crop の基準寸法も AI 前で補完し、切り出し時だけ出力寸法へ拡縮する。
     let source_dims_before_ai = image.size;
     let mut used_ai_upscale = false;
     let mut info = crate::ai::upscale_selection::AiResultInfo::default();
@@ -2560,7 +2561,7 @@ fn compose_book_page_with_cancel(
     } else {
         edits.export_crop.map(|crop| {
         let was_legacy = crop.valid_source_size().is_none();
-        let resolved = crop.with_legacy_source_size(image.size);
+        let resolved = crop.with_legacy_source_size(source_dims_before_ai);
         if was_legacy
             && let Some((db_path, page_key)) = &edits.crop_legacy_writeback
         {
@@ -2771,8 +2772,10 @@ pub fn scale_export_crop_overrides(
 }
 
 /// 合成予測寸法へ、実処理と同じ回転・切り取り規則を適用する。
+/// 旧形式 crop は `source_size_before_ai` で補完してから出力寸法へ拡縮する。
 pub fn predicted_export_entry_size(
     composed_size: [usize; 2],
+    source_size_before_ai: [usize; 2],
     edits: &BakedEditSnapshot,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
 ) -> Result<[usize; 2], String> {
@@ -2785,7 +2788,7 @@ pub fn predicted_export_entry_size(
         )?)
     } else {
         edits.export_crop.map(|crop| {
-            crop.with_legacy_source_size(composed_size)
+            crop.with_legacy_source_size(source_size_before_ai)
                 .scaled_to(composed_size)
                 .rect
         })
@@ -4561,7 +4564,7 @@ mod tests {
             .unwrap()
             .image;
         assert_eq!(
-            predicted_export_entry_size([6, 4], &plain, None).unwrap(),
+            predicted_export_entry_size([6, 4], [6, 4], &plain, None).unwrap(),
             actual.size
         );
 
@@ -4572,7 +4575,7 @@ mod tests {
                 .unwrap()
                 .image;
         assert_eq!(
-            predicted_export_entry_size([6, 4], &rotated, None).unwrap(),
+            predicted_export_entry_size([6, 4], [6, 4], &rotated, None).unwrap(),
             actual.size
         );
 
@@ -4592,7 +4595,7 @@ mod tests {
                 .unwrap()
                 .image;
         assert_eq!(
-            predicted_export_entry_size([6, 4], &cropped, None).unwrap(),
+            predicted_export_entry_size([6, 4], [6, 4], &cropped, None).unwrap(),
             actual.size
         );
 
@@ -4606,7 +4609,7 @@ mod tests {
             .unwrap()
             .image;
         assert_eq!(
-            predicted_export_entry_size([6, 4], &plain, Some((sns_crop, [3, 2]))).unwrap(),
+            predicted_export_entry_size([6, 4], [6, 4], &plain, Some((sns_crop, [3, 2]))).unwrap(),
             actual.size
         );
         assert_eq!(actual.size, [4, 4]);
@@ -4714,7 +4717,8 @@ mod tests {
         assert_eq!(actual.size, [1, 1]);
         assert_eq!(actual.pixels, vec![egui::Color32::RED]);
         assert_eq!(
-            predicted_export_entry_size([4, 1], &edits, Some((entry_crop, [4, 1]))).unwrap(),
+            predicted_export_entry_size([4, 1], [4, 1], &edits, Some((entry_crop, [4, 1])))
+                .unwrap(),
             [1, 1]
         );
     }
@@ -5797,6 +5801,85 @@ mod tests {
                 .source_size,
             Some([8, 4])
         );
+    }
+
+    #[test]
+    fn legacy_crop_uses_pre_ai_basis_for_pixels_writeback_and_prediction() {
+        fn double_pixels(image: &egui::ColorImage) -> egui::ColorImage {
+            let [width, height] = image.size;
+            let pixels = (0..height * 2)
+                .flat_map(|y| (0..width * 2).map(move |x| image.pixels[(y / 2) * width + x / 2]))
+                .collect();
+            egui::ColorImage::new([width * 2, height * 2], pixels)
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("export_crop.db");
+        let key = "c:/legacy-ai.png";
+        let db = crate::export_crop::CropDb::open_at(&db_path).unwrap();
+        let legacy = crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 2.0,
+                min_y: 1.0,
+                max_x: 6.0,
+                max_y: 3.0,
+            },
+            aspect_mode: crate::export_crop::CropAspectMode::Free,
+            source_size: None,
+        };
+        let base = egui::ColorImage::new(
+            [8, 4],
+            (0..32)
+                .map(|index| egui::Color32::from_rgb(index * 7, index * 3, index))
+                .collect(),
+        );
+        let plain_expected = egui::ColorImage::new(
+            [4, 2],
+            base.pixels[10..14]
+                .iter()
+                .chain(&base.pixels[18..22])
+                .copied()
+                .collect(),
+        );
+        for factor in [1, 2] {
+            db.set(key, legacy).unwrap();
+            let mut edits = empty_baked_edits();
+            edits.stage = crate::bake_stage::BakeStage::Ai;
+            edits.export_crop = Some(legacy);
+            edits.crop_legacy_writeback = Some((db_path.clone(), key.into()));
+            if factor == 2 {
+                edits.ai = Some(BookAiSnapshot {
+                    run: Box::new(|image, _cancel| {
+                        Ok(BookAiResult {
+                            info: Default::default(),
+                            image: double_pixels(image),
+                            used_upscale: true,
+                        })
+                    }),
+                });
+            }
+            let predicted =
+                predicted_export_entry_size([8 * factor, 4 * factor], base.size, &edits, None)
+                    .unwrap();
+            assert_eq!(
+                db.get(key).unwrap(),
+                legacy,
+                "prediction must not adopt the crop"
+            );
+            let actual = compose_book_page(base.clone(), &edits).unwrap().image;
+            let expected = if factor == 2 {
+                double_pixels(&plain_expected)
+            } else {
+                plain_expected.clone()
+            };
+            assert_eq!(actual.size, expected.size);
+            assert_eq!(actual.pixels, expected.pixels);
+            assert_eq!(predicted, actual.size);
+            let saved = db.get(key).unwrap();
+            assert_eq!(saved.source_size, Some(base.size));
+            assert_eq!(saved.rect, legacy.rect);
+            assert_eq!(saved.aspect_mode, legacy.aspect_mode);
+        }
     }
 
     #[test]

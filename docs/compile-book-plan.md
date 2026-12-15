@@ -1,5 +1,7 @@
 # 製本機能 (ページ収集 → 順序つき複製) 実装計画
 
+§1.640（2026-12-16、実装済み・関連テスト成功・実機未確認）: 焼き込みの旧形式 crop は AI 前の寸法で補完・書き戻し、切り出し時だけ出力寸法へ拡縮する。共通 compositor の修正・既存行の移行を行わない理由・PDF 注釈の残件は [補正設計](preset-and-adjustment.md) の §1.640 記録を参照。
+
 ステータス: **v1.7.0 初期実装済み / 操作感調整前** — 起案 2026-06-15、実装 2026-06-15
 (`src/books.rs`、`src/ui_main.rs`、`src/ui_fullscreen.rs`、`src/app.rs`、索引 walker/supervisor、
 `docs/keymap.ini.default`)
