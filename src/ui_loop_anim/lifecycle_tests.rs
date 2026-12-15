@@ -373,6 +373,7 @@ mod gpu_tests {
             pending_previews: BTreeMap::new(),
             parameter_before: None,
             notice: String::new(),
+            synced_rects: Vec::new(),
         }
     }
 

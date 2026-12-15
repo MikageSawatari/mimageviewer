@@ -463,440 +463,434 @@ fn collect_parity_mismatch<T: PartialEq>(
     }
 }
 
-#[test]
-fn bitmap_tools_choose_the_same_target_and_result_as_released_canvas_input() {
-    use crate::app::{canvas_gesture::CanvasTool, setup_app_for_test};
-    use crate::displayed_image_transform::*;
-    let mut failures = Vec::new();
-    // Exercise the released handler itself, including owner admission, target
-    // selection, press/move/release, source sampling, and shape creation.
-    for tool in [
-        Tool::Select,
-        Tool::Brush,
-        Tool::Bucket,
-        Tool::EdgeBrush,
-        Tool::GapFillBrush,
-        Tool::Lasso,
-        Tool::Polygon,
-        Tool::Rect,
-        Tool::Ellipse,
-        Tool::Line,
-        Tool::VertLine,
-        Tool::HorizLine,
-    ] {
-        use crate::mask_db::BucketSource::{DrawnMask, ImageColor};
-        let cases: &[_] = match tool {
-            Tool::Bucket => &[(ImageColor, false), (DrawnMask, false)],
-            Tool::EdgeBrush => &[(ImageColor, false), (ImageColor, true)],
-            _ => &[(ImageColor, false)],
-        };
-        for &(bucket_source, translucent) in cases {
-            for selected in [Target::Base, Target::OverrideAdd, Target::OverrideSubtract] {
-                #[cfg(windows)]
-                let _guard = crate::key_input::lock_test_input();
-                let case = format!(
-                    "tool={tool:?} target={selected:?} bucket={bucket_source:?} translucent={translucent}"
-                );
-                let mut app = setup_app_for_test();
-                let ctx = egui::Context::default();
-                let source = Arc::new(if translucent {
-                    egui::ColorImage::new(
-                        [64, 48],
-                        (0..64 * 48)
-                            .map(|i| {
-                                if i % 64 < 14 {
-                                    egui::Color32::from_rgb(80, 100, 120)
-                                } else {
-                                    egui::Color32::from_rgba_unmultiplied(200, 100, 50, 128)
-                                }
-                            })
-                            .collect(),
-                    )
-                } else {
-                    source()
-                });
-                let mut ui = MaskUi {
-                    active: true,
-                    tool,
-                    target: selected,
-                    radius: 4.,
-                    line_width: 3.,
-                    bucket_source,
-                    ..Default::default()
-                };
-                if translucent {
-                    // The press is at x=13.86: rounding selects the translucent
-                    // right side, flooring selects the opaque left side. Disable
-                    // boundary detection here to isolate seed position/RGB parity.
-                    ui.edge = 255.;
-                    ui.ink = 255.;
-                    ui.boundary_gap = 0.;
-                }
-                let mut input_mask = manual();
-                if selected != Target::Base {
-                    input_mask.source =
-                        LocalMask::LumaRange(local_adjust_core::RangeMask::default());
-                }
-                // A narrow pre-existing band makes gap fill and bucket boundary
-                // selection observable, even when the selected plane is an override.
-                if selected == Target::Base
-                    && let LocalMask::RasterVector(m) = &mut input_mask.source
-                {
-                    for y in 10..35 {
-                        m.alpha_mut()[y * 64 + 12] = 1.;
-                        m.alpha_mut()[y * 64 + 16] = 1.;
-                    }
-                }
-                if tool == Tool::Select {
-                    let mut object = RasterVectorMask::empty(64, 48);
-                    object.shapes.push(local_adjust_core::MaskShape::Rect {
-                        op: local_adjust_core::ShapeOp::Add,
-                        center: [20., 20.],
-                        half_w: 10.,
-                        half_h: 8.,
-                        rotation_rad: 0.,
-                    });
-                    match selected {
-                        Target::Base => input_mask.source = LocalMask::RasterVector(object),
-                        Target::OverrideAdd => input_mask.manual_override.add = Some(object),
-                        Target::OverrideSubtract => {
-                            input_mask.manual_override.subtract = Some(object)
-                        }
-                        Target::None => unreachable!(),
-                    }
-                    ui.selected_shape = Some(0);
-                }
-                let initial = document(input_mask.clone());
-                app.items = vec![GridItem::Image("C:/canvas-parity.png".into())];
-                app.fullscreen_idx = Some(0);
-                app.local_adjust_mode = true;
-                app.local_adjust_page_layers.insert(
-                    0,
-                    Arc::new(vec![local_adjust_core::LocalAdjustmentLayer::new(
-                        "test",
-                        input_mask.source.clone(),
-                        local_adjust_core::LocalEffect::None,
-                    )]),
-                );
-                Arc::make_mut(app.local_adjust_page_layers.get_mut(&0).unwrap())[0]
-                    .manual_override = input_mask.manual_override.clone();
-                app.local_adjust_selected_layers.insert(0, 0);
-                if tool == Tool::Select {
-                    app.local_adjust_selected_shape = Some(0);
-                }
-                collect_parity_mismatch(
-                    &mut failures,
-                    &case,
-                    "default_bucket_source",
-                    &MaskUi::default().bucket_source,
-                    &app.local_adjust_bucket_source,
-                    |value| format!("{value:?}"),
-                );
-                app.local_adjust_bucket_source = ui.bucket_source;
-                app.local_adjust_bucket_region = ui.bucket_region;
-                app.local_adjust_bucket_leak_stop = ui.leak_stop;
-                app.local_adjust_bucket_outset = ui.outset;
-                app.local_adjust_bucket_gap_tolerance = ui.gap_tolerance;
-                app.local_adjust_edge_brush_tolerance = ui.tolerance;
-                app.local_adjust_edge_brush_include_boundary = ui.include_boundary;
-                app.local_adjust_boundary_edge_threshold = ui.edge;
-                app.local_adjust_boundary_ink_threshold = ui.ink;
-                app.local_adjust_boundary_gap_px = ui.boundary_gap;
-                app.local_adjust_edge_snap_radius = ui.snap;
-                app.local_adjust_mask_gap_fill_distance = ui.gap;
-                app.local_adjust_mask_paint_add = ui.paint;
-                app.local_adjust_mask_edit_target = selected;
-                app.local_adjust_mask_tool = tool;
-                app.local_adjust_mask_brush_radius = ui.radius;
-                app.local_adjust_mask_line_width = ui.line_width;
-                let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
-                let canvas = transform();
-                let display = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
-                    mirror_x: false,
-                    pixel_fit: RectPixelFit::Texels,
-                    page_idx: 0,
-                    viewport_rect: canvas.rect(),
-                    source_size: egui::vec2(64., 48.),
-                    texture_size: egui::vec2(64., 48.),
-                    rotation: crate::rotation_db::Rotation::None,
-                    free_rotation_rad: 0.,
-                    content_bbox: None,
-                    fit_mode: crate::fullscreen_specified_scale::FullscreenFitInput::legacy(
-                        crate::settings::FullscreenFitMode::Page,
-                    ),
-                    fit_scale_limits: FullscreenFitScaleLimits::default(),
-                    pixels_per_point: 1.,
-                    placement: ResolvedDisplayPlacement::Normal { zoom_pan: None },
-                })
-                .unwrap();
-                let points = [
-                    if tool == Tool::Select {
-                        [10. / 63., 12. / 47.]
-                    } else {
-                        [0.22, 0.3]
-                    },
-                    [0.4, 0.3],
-                    [0.4, 0.65],
-                    [0.22, 0.3],
-                ];
-                let mut frames = Vec::new();
-                let button = |uv: [f32; 2], pressed, button| egui::Event::PointerButton {
-                    pos: canvas.point(uv),
-                    button,
-                    pressed,
-                    modifiers: if tool == Tool::Select && !pressed {
-                        egui::Modifiers {
-                            shift: true,
-                            alt: true,
-                            ..egui::Modifiers::NONE
-                        }
-                    } else {
-                        egui::Modifiers::NONE
-                    },
-                };
-                if tool == Tool::Polygon {
-                    for uv in &points[..3] {
-                        frames.push(vec![
-                            egui::Event::PointerMoved(canvas.point(*uv)),
-                            button(*uv, true, egui::PointerButton::Primary),
-                        ]);
-                        frames.push(vec![button(*uv, false, egui::PointerButton::Primary)]);
-                    }
-                    frames.push(vec![button(
-                        points[2],
-                        true,
-                        egui::PointerButton::Secondary,
-                    )]);
-                } else {
-                    frames.push(vec![
-                        egui::Event::PointerMoved(canvas.point(points[0])),
-                        button(points[0], true, egui::PointerButton::Primary),
-                    ]);
-                    frames.push(if tool == Tool::Select {
-                        vec![
-                            egui::Event::ModifiersChanged(egui::Modifiers {
-                                shift: true,
-                                alt: true,
-                                ..egui::Modifiers::NONE
-                            }),
-                            egui::Event::PointerMoved(canvas.point(points[1])),
-                        ]
-                    } else {
-                        vec![egui::Event::PointerMoved(canvas.point(points[1]))]
-                    });
-                    frames.push(vec![button(points[2], false, egui::PointerButton::Primary)]);
-                }
-                let mut actual = initial.clone();
-                let slot = SlotId::Layer(initial.layers[0].id);
-                let mut stroke = None;
-                for (frame, events) in frames.into_iter().enumerate() {
-                    ctx.run_ui(
-                        egui::RawInput {
-                            screen_rect: Some(full),
-                            events,
-                            ..Default::default()
-                        },
-                        |view| {
-                            crate::keyboard_input::cache_keyboard_owner(
-                                view.ctx(),
-                                crate::keyboard_input::KeyboardOwner::Modal,
-                            );
-                            if !app.fs_cache.contains_key(&0) {
-                                app.fs_cache.insert(
-                                    0,
-                                    crate::fs_animation::FsCacheEntry::Static {
-                                        tex: view.ctx().load_texture(
-                                            "mask-parity",
-                                            (*source).clone(),
-                                            Default::default(),
-                                        ),
-                                        pixels: source.clone(),
-                                        source_dims: Some([64, 48]),
-                                        load_seq: 0,
-                                        pdf_metadata: None,
-                                        pdf_rerender_failures: Vec::new(),
-                                        animation: crate::fs_animation::StaticAnimationState::Still,
-                                    },
-                                );
-                            }
-                            // Ensure the canvas transport sees one stable scope, just as
-                            // the real local-adjustment handler does on subsequent frames.
-                            let _scope =
-                                app.canvas_gesture_scope(0, CanvasTool::Local(0, selected, tool));
-                            app.handle_local_adjust_canvas_input(
-                                view.ctx(),
-                                full,
-                                &display,
-                                Default::default(),
-                            );
-                            // Feed the animation transport the very same raw events,
-                            // including modifier changes and the release coordinate.
-                            for input in
-                                mask::pointer_inputs(view.ctx(), &mut ui, slot, true, |pos| {
-                                    canvas.inverse(pos).is_some()
-                                })
-                            {
-                                let Some(pos) = input.position() else {
-                                    continue;
-                                };
-                                let uv = canvas.work_point(pos).map(|v| v.clamp(0., 1.));
-                                let released_uv = display.screen_to_source_normalized(pos);
-                                collect_parity_mismatch(
-                                    &mut failures,
-                                    &format!("{case} frame={frame}"),
-                                    "coordinates",
-                                    &uv,
-                                    &[released_uv.x, released_uv.y],
-                                    |value| format!("{value:?}"),
-                                );
-                                if input.secondary() {
-                                    let confirmed = mask::polygon_click(
-                                        &mut actual,
-                                        slot,
-                                        &mut ui,
-                                        &source,
-                                        uv,
-                                        8.,
-                                        false,
-                                        true,
-                                    );
-                                    collect_parity_mismatch(
-                                        &mut failures,
-                                        &case,
-                                        "polygon_confirm",
-                                        &confirmed,
-                                        &true,
-                                        |value| format!("{value:?}"),
-                                    );
-                                } else if input.pressed() {
-                                    match tool {
-                                        Tool::Bucket => {
-                                            mask::bucket(&mut actual, slot, &ui, &source, uv);
-                                        }
-                                        Tool::Polygon => {
-                                            let vertex_only = mask::polygon_vertex(
-                                                &mut ui, &source, uv, 8., false,
-                                            )
-                                            .is_none();
-                                            collect_parity_mismatch(
-                                                &mut failures,
-                                                &case,
-                                                "polygon_vertex",
-                                                &vertex_only,
-                                                &true,
-                                                |value| format!("{value:?}"),
-                                            );
-                                        }
-                                        _ => {
-                                            stroke = mask::start(
-                                                Arc::new(actual.clone()),
-                                                slot,
-                                                &mut ui,
-                                                &source,
-                                                &canvas,
-                                                uv,
-                                            );
-                                            collect_parity_mismatch(
-                                                &mut failures,
-                                                &case,
-                                                "stroke_start",
-                                                &stroke.is_some(),
-                                                &true,
-                                                |value| format!("{value:?}"),
-                                            );
-                                        }
+mod gpu_tests {
+    use super::*;
+    #[test]
+    fn bitmap_tools_choose_the_same_target_and_result_as_released_canvas_input() {
+        use crate::app::{canvas_gesture::CanvasTool, setup_app_for_test};
+        use crate::displayed_image_transform::*;
+        let mut failures = Vec::new();
+        use crate::ui_loop_anim::canvas_tests::gpu_tests as canvas_test;
+        let render = canvas_test::render_state();
+        // Exercise the released handler itself, including owner admission, target
+        // selection, press/move/release, source sampling, and shape creation.
+        for tool in [
+            Tool::Select,
+            Tool::Brush,
+            Tool::Bucket,
+            Tool::EdgeBrush,
+            Tool::GapFillBrush,
+            Tool::Lasso,
+            Tool::Polygon,
+            Tool::Rect,
+            Tool::Ellipse,
+            Tool::Line,
+            Tool::VertLine,
+            Tool::HorizLine,
+        ] {
+            use crate::mask_db::BucketSource::{DrawnMask, ImageColor};
+            let cases: &[_] = match tool {
+                Tool::Bucket => &[(ImageColor, false), (DrawnMask, false)],
+                Tool::EdgeBrush => &[(ImageColor, false), (ImageColor, true)],
+                _ => &[(ImageColor, false)],
+            };
+            for &(bucket_source, translucent) in cases {
+                for selected in [Target::Base, Target::OverrideAdd, Target::OverrideSubtract] {
+                    #[cfg(windows)]
+                    let _guard = crate::key_input::lock_test_input();
+                    let case = format!(
+                        "tool={tool:?} target={selected:?} bucket={bucket_source:?} translucent={translucent}"
+                    );
+                    let mut app = setup_app_for_test();
+                    let ctx = egui::Context::default();
+                    let source = Arc::new(if translucent {
+                        egui::ColorImage::new(
+                            [64, 48],
+                            (0..64 * 48)
+                                .map(|i| {
+                                    if i % 64 < 14 {
+                                        egui::Color32::from_rgb(80, 100, 120)
+                                    } else {
+                                        egui::Color32::from_rgba_unmultiplied(200, 100, 50, 128)
                                     }
-                                }
-                                if input.down()
-                                    && let Some(stroke) = &mut stroke
-                                {
-                                    mask::drag(stroke, &ui, &source, uv, input.modifiers());
-                                }
-                                if input.released()
-                                    && let Some(mut finished) = stroke.take()
-                                {
-                                    mask::finish(&mut finished, &mut ui);
-                                    actual = finished.work;
-                                }
+                                })
+                                .collect(),
+                        )
+                    } else {
+                        source()
+                    });
+                    let mut ui = MaskUi {
+                        active: true,
+                        tool,
+                        target: selected,
+                        radius: 4.,
+                        line_width: 3.,
+                        bucket_source,
+                        ..Default::default()
+                    };
+                    if translucent {
+                        // The press is at x=13.86: rounding selects the translucent
+                        // right side, flooring selects the opaque left side. Disable
+                        // boundary detection here to isolate seed position/RGB parity.
+                        ui.edge = 255.;
+                        ui.ink = 255.;
+                        ui.boundary_gap = 0.;
+                    }
+                    let mut input_mask = manual();
+                    if selected != Target::Base {
+                        input_mask.source =
+                            LocalMask::LumaRange(local_adjust_core::RangeMask::default());
+                    }
+                    // A narrow pre-existing band makes gap fill and bucket boundary
+                    // selection observable, even when the selected plane is an override.
+                    if selected == Target::Base
+                        && let LocalMask::RasterVector(m) = &mut input_mask.source
+                    {
+                        for y in 10..35 {
+                            m.alpha_mut()[y * 64 + 12] = 1.;
+                            m.alpha_mut()[y * 64 + 16] = 1.;
+                        }
+                    }
+                    if tool == Tool::Select {
+                        let mut object = RasterVectorMask::empty(64, 48);
+                        object.shapes.push(local_adjust_core::MaskShape::Rect {
+                            op: local_adjust_core::ShapeOp::Add,
+                            center: [20., 20.],
+                            half_w: 10.,
+                            half_h: 8.,
+                            rotation_rad: 0.,
+                        });
+                        match selected {
+                            Target::Base => input_mask.source = LocalMask::RasterVector(object),
+                            Target::OverrideAdd => input_mask.manual_override.add = Some(object),
+                            Target::OverrideSubtract => {
+                                input_mask.manual_override.subtract = Some(object)
                             }
-                            collect_parity_mismatch(
-                                &mut failures,
-                                &format!("{case} frame={frame}"),
-                                "selection",
-                                &ui.selected_shape,
-                                &app.local_adjust_selected_shape,
-                                |value| format!("{value:?}"),
-                            );
-                        },
-                    )
-                    .drop_without_applying_deltas();
-                }
-                let released = &app.local_adjust_page_layers[&0][0];
-                collect_parity_mismatch(
-                    &mut failures,
-                    &case,
-                    "effective_target",
-                    &mask::effective_target(&input_mask, selected),
-                    &crate::mask_edit::effective_local_mask_edit_target(released, selected),
-                    |value| format!("{value:?}"),
-                );
-                collect_parity_mismatch(
-                    &mut failures,
-                    &case,
-                    "source",
-                    &actual.layers[0].mask.source,
-                    &released.mask,
-                    parity_source_summary,
-                );
-                collect_parity_mismatch(
-                    &mut failures,
-                    &case,
-                    "overrides",
-                    &actual.layers[0].mask.manual_override,
-                    &released.manual_override,
-                    parity_overrides_summary,
-                );
-                let expected = local_adjust_core::evaluate_mask_before_expand_rect(
-                    raw_source(&source).as_ref(),
-                    &local_adjust_core::MaskSpec::from(released),
-                    MaskRect::full(64, 48),
-                )
-                .map_err(|e| e.to_string());
-                let actual_alpha = local_adjust_core::evaluate_mask_before_expand_rect(
-                    raw_source(&source).as_ref(),
-                    &actual.layers[0].mask.as_spec(),
-                    MaskRect::full(64, 48),
-                )
-                .map_err(|e| e.to_string());
-                let summarize = |result: &Result<Vec<f32>, String>| match result {
-                    Ok(alpha) => parity_alpha_summary(alpha),
-                    Err(error) => format!("Err({error})").replace(['\n', '\r'], " "),
-                };
-                if actual_alpha.is_err() || expected.is_err() {
-                    failures.push(format!(
-                        "{case} comparison=評価結果 left={} right={}",
-                        summarize(&actual_alpha),
-                        summarize(&expected)
-                    ));
-                } else {
+                            Target::None => unreachable!(),
+                        }
+                        ui.selected_shape = Some(0);
+                    }
+                    let initial = document(input_mask.clone());
+                    app.items = vec![GridItem::Image("C:/canvas-parity.png".into())];
+                    app.fullscreen_idx = Some(0);
+                    app.local_adjust_mode = true;
+                    app.local_adjust_page_layers.insert(
+                        0,
+                        Arc::new(vec![local_adjust_core::LocalAdjustmentLayer::new(
+                            "test",
+                            input_mask.source.clone(),
+                            local_adjust_core::LocalEffect::None,
+                        )]),
+                    );
+                    Arc::make_mut(app.local_adjust_page_layers.get_mut(&0).unwrap())[0]
+                        .manual_override = input_mask.manual_override.clone();
+                    app.local_adjust_selected_layers.insert(0, 0);
+                    if tool == Tool::Select {
+                        app.local_adjust_selected_shape = Some(0);
+                    }
                     collect_parity_mismatch(
                         &mut failures,
                         &case,
-                        "評価結果",
-                        &actual_alpha,
-                        &expected,
-                        summarize,
+                        "default_bucket_source",
+                        &MaskUi::default().bucket_source,
+                        &app.local_adjust_bucket_source,
+                        |value| format!("{value:?}"),
                     );
+                    app.local_adjust_bucket_source = ui.bucket_source;
+                    app.local_adjust_bucket_region = ui.bucket_region;
+                    app.local_adjust_bucket_leak_stop = ui.leak_stop;
+                    app.local_adjust_bucket_outset = ui.outset;
+                    app.local_adjust_bucket_gap_tolerance = ui.gap_tolerance;
+                    app.local_adjust_edge_brush_tolerance = ui.tolerance;
+                    app.local_adjust_edge_brush_include_boundary = ui.include_boundary;
+                    app.local_adjust_boundary_edge_threshold = ui.edge;
+                    app.local_adjust_boundary_ink_threshold = ui.ink;
+                    app.local_adjust_boundary_gap_px = ui.boundary_gap;
+                    app.local_adjust_edge_snap_radius = ui.snap;
+                    app.local_adjust_mask_gap_fill_distance = ui.gap;
+                    app.local_adjust_mask_paint_add = ui.paint;
+                    app.local_adjust_mask_edit_target = selected;
+                    app.local_adjust_mask_tool = tool;
+                    app.local_adjust_mask_brush_radius = ui.radius;
+                    app.local_adjust_mask_line_width = ui.line_width;
+                    let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
+                    let canvas = transform();
+                    let display = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                        mirror_x: false,
+                        pixel_fit: RectPixelFit::Texels,
+                        page_idx: 0,
+                        viewport_rect: canvas.rect(),
+                        source_size: egui::vec2(64., 48.),
+                        texture_size: egui::vec2(64., 48.),
+                        rotation: crate::rotation_db::Rotation::None,
+                        free_rotation_rad: 0.,
+                        content_bbox: None,
+                        fit_mode: crate::fullscreen_specified_scale::FullscreenFitInput::legacy(
+                            crate::settings::FullscreenFitMode::Page,
+                        ),
+                        fit_scale_limits: FullscreenFitScaleLimits::default(),
+                        pixels_per_point: 1.,
+                        placement: ResolvedDisplayPlacement::Normal { zoom_pan: None },
+                    })
+                    .unwrap();
+                    let points = [
+                        if tool == Tool::Select {
+                            [10. / 63., 12. / 47.]
+                        } else {
+                            [0.22, 0.3]
+                        },
+                        [0.4, 0.3],
+                        [0.4, 0.65],
+                        [0.22, 0.3],
+                    ];
+                    let mut frames = Vec::new();
+                    let button = |uv: [f32; 2], pressed, button| egui::Event::PointerButton {
+                        pos: canvas.point(uv),
+                        button,
+                        pressed,
+                        modifiers: if tool == Tool::Select && !pressed {
+                            egui::Modifiers {
+                                shift: true,
+                                alt: true,
+                                ..egui::Modifiers::NONE
+                            }
+                        } else {
+                            egui::Modifiers::NONE
+                        },
+                    };
+                    if tool == Tool::Polygon {
+                        for uv in &points[..3] {
+                            frames.push(vec![
+                                egui::Event::PointerMoved(canvas.point(*uv)),
+                                button(*uv, true, egui::PointerButton::Primary),
+                            ]);
+                            frames.push(vec![button(*uv, false, egui::PointerButton::Primary)]);
+                        }
+                        frames.push(vec![button(
+                            points[2],
+                            true,
+                            egui::PointerButton::Secondary,
+                        )]);
+                    } else {
+                        frames.push(vec![
+                            egui::Event::PointerMoved(canvas.point(points[0])),
+                            button(points[0], true, egui::PointerButton::Primary),
+                        ]);
+                        frames.push(if tool == Tool::Select {
+                            vec![
+                                egui::Event::ModifiersChanged(egui::Modifiers {
+                                    shift: true,
+                                    alt: true,
+                                    ..egui::Modifiers::NONE
+                                }),
+                                egui::Event::PointerMoved(canvas.point(points[1])),
+                            ]
+                        } else {
+                            vec![egui::Event::PointerMoved(canvas.point(points[1]))]
+                        });
+                        frames.push(vec![button(points[2], false, egui::PointerButton::Primary)]);
+                    }
+                    let mut edit = canvas_test::editing(
+                        &render,
+                        &ctx,
+                        initial.clone(),
+                        source.as_ref().clone(),
+                    );
+                    let slot = SlotId::Layer(initial.layers[0].id);
+                    let mut state = crate::ui_loop_anim::tests::state();
+                    state.mask = ui;
+                    for (frame, events) in frames.into_iter().enumerate() {
+                        ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(full),
+                                events,
+                                ..Default::default()
+                            },
+                            |view| {
+                                crate::keyboard_input::cache_keyboard_owner(
+                                    view.ctx(),
+                                    crate::keyboard_input::KeyboardOwner::Modal,
+                                );
+                                if !app.fs_cache.contains_key(&0) {
+                                    app.fs_cache.insert(
+                                        0,
+                                        crate::fs_animation::FsCacheEntry::Static {
+                                            tex: view.ctx().load_texture(
+                                                "mask-parity",
+                                                (*source).clone(),
+                                                Default::default(),
+                                            ),
+                                            pixels: source.clone(),
+                                            source_dims: Some([64, 48]),
+                                            load_seq: 0,
+                                            pdf_metadata: None,
+                                            pdf_rerender_failures: Vec::new(),
+                                            animation:
+                                                crate::fs_animation::StaticAnimationState::Still,
+                                        },
+                                    );
+                                }
+                                // Ensure the canvas transport sees one stable scope, just as
+                                // the real local-adjustment handler does on subsequent frames.
+                                let _scope = app
+                                    .canvas_gesture_scope(0, CanvasTool::Local(0, selected, tool));
+                                app.handle_local_adjust_canvas_input(
+                                    view.ctx(),
+                                    full,
+                                    &display,
+                                    Default::default(),
+                                );
+                                // Feed the animation transport the very same raw events,
+                                // including modifier changes and the release coordinate.
+                                // Compare coordinates from the same raw samples, then let the
+                                // product canvas own all tool routing and terminal decisions.
+                                for event in view.ctx().input(|i| i.events.clone()) {
+                                    let pos = match event {
+                                        egui::Event::PointerMoved(pos)
+                                        | egui::Event::PointerButton { pos, .. } => pos,
+                                        _ => continue,
+                                    };
+                                    let uv = canvas.work_point(pos).map(|v| v.clamp(0., 1.));
+                                    let released_uv = display.screen_to_source_normalized(pos);
+                                    collect_parity_mismatch(
+                                        &mut failures,
+                                        &format!("{case} frame={frame}"),
+                                        "coordinates",
+                                        &uv,
+                                        &[released_uv.x, released_uv.y],
+                                        |v| format!("{v:?}"),
+                                    );
+                                }
+                                view.scope_builder(
+                                    egui::UiBuilder::new().max_rect(canvas_test::area()),
+                                    |view| {
+                                        super::super::canvas(
+                                            view,
+                                            &mut edit,
+                                            &mut state,
+                                            0.,
+                                            &crate::keymap::Keymap::default(),
+                                            &render,
+                                        )
+                                        .unwrap();
+                                    },
+                                );
+                                // These are observations, never test-side tool dispatch.
+                                if frame == 0 && !matches!(tool, Tool::Bucket | Tool::Polygon) {
+                                    collect_parity_mismatch(
+                                        &mut failures,
+                                        &case,
+                                        "stroke_start",
+                                        &edit.stroke.is_some(),
+                                        &true,
+                                        |v| format!("{v:?}"),
+                                    );
+                                }
+                                if tool == Tool::Polygon {
+                                    if frame < 6 && frame % 2 == 0 {
+                                        let vertex_only = state.mask.polygon.len() == frame / 2 + 1;
+                                        collect_parity_mismatch(
+                                            &mut failures,
+                                            &case,
+                                            "polygon_vertex",
+                                            &vertex_only,
+                                            &true,
+                                            |v| format!("{v:?}"),
+                                        );
+                                    } else if frame == 6 {
+                                        let confirmed = state.mask.polygon.is_empty()
+                                            && mask::mask_ref(&edit.doc, slot)
+                                                != mask::mask_ref(&initial, slot);
+                                        collect_parity_mismatch(
+                                            &mut failures,
+                                            &case,
+                                            "polygon_confirm",
+                                            &confirmed,
+                                            &true,
+                                            |v| format!("{v:?}"),
+                                        );
+                                    }
+                                }
+                                collect_parity_mismatch(
+                                    &mut failures,
+                                    &format!("{case} frame={frame}"),
+                                    "selection",
+                                    &state.mask.selected_shape,
+                                    &app.local_adjust_selected_shape,
+                                    |value| format!("{value:?}"),
+                                );
+                            },
+                        )
+                        .drop_without_applying_deltas();
+                    }
+                    let actual = &edit.doc;
+                    let released = &app.local_adjust_page_layers[&0][0];
+                    collect_parity_mismatch(
+                        &mut failures,
+                        &case,
+                        "effective_target",
+                        &mask::effective_target(&input_mask, selected),
+                        &crate::mask_edit::effective_local_mask_edit_target(released, selected),
+                        |value| format!("{value:?}"),
+                    );
+                    collect_parity_mismatch(
+                        &mut failures,
+                        &case,
+                        "source",
+                        &actual.layers[0].mask.source,
+                        &released.mask,
+                        parity_source_summary,
+                    );
+                    collect_parity_mismatch(
+                        &mut failures,
+                        &case,
+                        "overrides",
+                        &actual.layers[0].mask.manual_override,
+                        &released.manual_override,
+                        parity_overrides_summary,
+                    );
+                    let expected = local_adjust_core::evaluate_mask_before_expand_rect(
+                        raw_source(&source).as_ref(),
+                        &local_adjust_core::MaskSpec::from(released),
+                        MaskRect::full(64, 48),
+                    )
+                    .map_err(|e| e.to_string());
+                    let actual_alpha = local_adjust_core::evaluate_mask_before_expand_rect(
+                        raw_source(&source).as_ref(),
+                        &actual.layers[0].mask.as_spec(),
+                        MaskRect::full(64, 48),
+                    )
+                    .map_err(|e| e.to_string());
+                    let summarize = |result: &Result<Vec<f32>, String>| match result {
+                        Ok(alpha) => parity_alpha_summary(alpha),
+                        Err(error) => format!("Err({error})").replace(['\n', '\r'], " "),
+                    };
+                    if actual_alpha.is_err() || expected.is_err() {
+                        failures.push(format!(
+                            "{case} comparison=評価結果 left={} right={}",
+                            summarize(&actual_alpha),
+                            summarize(&expected)
+                        ));
+                    } else {
+                        collect_parity_mismatch(
+                            &mut failures,
+                            &case,
+                            "評価結果",
+                            &actual_alpha,
+                            &expected,
+                            summarize,
+                        );
+                    }
                 }
             }
         }
+        assert!(
+            failures.is_empty(),
+            "{} mismatches:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
-    assert!(
-        failures.is_empty(),
-        "{} mismatches:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
 }
 
 #[test]
@@ -1031,6 +1025,8 @@ fn synchronous_mask_operations_2560x1440_report_comparable_timings() {
                 work: doc.clone(),
                 layer: SlotId::Layer(1),
                 target: Some(Target::Base),
+                tool: Tool::Lasso,
+                paint: settings.paint,
                 gesture: mask::Gesture::Lasso(points.clone()),
                 changed: false,
                 dirty: None,

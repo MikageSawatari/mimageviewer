@@ -1,9 +1,10 @@
-//! Animation canvas adapter. Released adjustment canvas input remains untouched.
+//! Animation canvas adapter using the released editor's shared input decisions.
 use super::*;
 use crate::app::{LocalAdjustMaskEditTarget as Target, LocalAdjustMaskTool as Tool};
 use crate::mask_edit::*;
 use local_adjust_core::{LocalAdjustmentLayer, LocalMask, MaskRect};
 
+#[derive(Clone)]
 pub(super) struct MaskUi {
     pub active: bool,
     pub show: bool,
@@ -61,17 +62,36 @@ impl Default for MaskUi {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone)]
 pub(super) struct PointerOwner {
     frame: Option<u64>,
     capture: Option<PointerCapture>,
+    focused: bool,
 }
+impl Default for PointerOwner {
+    fn default() -> Self {
+        Self {
+            frame: None,
+            capture: None,
+            focused: true,
+        }
+    }
+}
+#[derive(Clone)]
 struct PointerCapture {
     slot: SlotId,
     tool: Tool,
     target: Target,
     position: egui::Pos2,
     modifiers: egui::Modifiers,
+}
+impl PointerOwner {
+    pub(super) fn processed(&self, frame: u64) -> bool {
+        self.frame == Some(frame)
+    }
+    pub(super) fn cancel(&mut self) {
+        self.capture = None;
+    }
 }
 /// ROOT-session input uses the same ordered samples as the released handler.
 /// A captured press owns all moves and its release, including outside canvas.
@@ -83,25 +103,33 @@ pub(super) fn pointer_inputs(
     can_start: impl Fn(egui::Pos2) -> bool,
 ) -> Vec<crate::app::canvas_gesture::CanvasPointerInput> {
     use crate::app::canvas_gesture::CanvasPointerInput as I;
-    let enabled = enabled && ctx.input(|i| i.focused);
     let owner = &mut ui.pointer;
     let frame = ctx.cumulative_frame_nr();
     if owner.frame == Some(frame) {
         return Vec::new();
     }
     owner.frame = Some(frame);
+    let events = ctx.input(|i| i.events.clone());
+    let mut focused = if events
+        .iter()
+        .any(|e| matches!(e, egui::Event::WindowFocused(_)))
+    {
+        owner.focused
+    } else {
+        ctx.input(|i| i.focused)
+    };
     let mut out = Vec::new();
     if owner
         .capture
         .as_ref()
         .is_some_and(|c| c.slot != slot || c.tool != ui.tool || c.target != ui.target)
         || !enabled
+        || !focused
     {
         if owner.capture.take().is_some() {
             out.push(I::Cancel);
         }
     }
-    let events = ctx.input(|i| i.events.clone());
     for event in events {
         match event {
             egui::Event::PointerButton {
@@ -109,7 +137,7 @@ pub(super) fn pointer_inputs(
                 button: egui::PointerButton::Primary,
                 pressed: true,
                 modifiers,
-            } if enabled && can_start(pos) => {
+            } if enabled && focused && can_start(pos) => {
                 owner.capture = Some(PointerCapture {
                     slot,
                     tool: ui.tool,
@@ -146,8 +174,8 @@ pub(super) fn pointer_inputs(
                 button: egui::PointerButton::Primary,
                 ..
             } => {
-                if let Some(c) = owner.capture.take() {
-                    out.push(I::Release(c.position, c.modifiers));
+                if owner.capture.take().is_some() {
+                    out.push(I::Cancel);
                 }
             }
             egui::Event::PointerButton {
@@ -155,8 +183,12 @@ pub(super) fn pointer_inputs(
                 button: egui::PointerButton::Secondary,
                 pressed: true,
                 modifiers,
-            } if enabled && can_start(pos) => out.push(I::Secondary(pos, modifiers)),
+            } if enabled && focused && can_start(pos) => out.push(I::Secondary(pos, modifiers)),
+            egui::Event::WindowFocused(true) => focused = true,
             egui::Event::WindowFocused(false) | egui::Event::PointerGone => {
+                if matches!(event, egui::Event::WindowFocused(false)) {
+                    focused = false;
+                }
                 if owner.capture.take().is_some() {
                     out.push(I::Cancel);
                 }
@@ -164,9 +196,19 @@ pub(super) fn pointer_inputs(
             _ => {}
         }
     }
-    if ctx.input(|i| !i.focused || !i.pointer.primary_down()) && owner.capture.take().is_some() {
+    if ctx.input(|i| !i.pointer.primary_down()) && owner.capture.take().is_some() {
         out.push(I::Cancel);
     }
+    if out.is_empty() && enabled && focused {
+        let modifiers = ctx.input(|i| i.modifiers);
+        if let Some(c) = &mut owner.capture {
+            c.modifiers = modifiers;
+            out.push(I::Move(c.position, modifiers));
+        } else {
+            out.push(I::Hover(ctx.input(|i| i.pointer.hover_pos()), modifiers));
+        }
+    }
+    owner.focused = focused;
     out
 }
 
@@ -298,12 +340,17 @@ pub(super) enum Gesture {
         drag: crate::vector_edit::DragState,
     },
     Gradient(usize),
+    GradientCreation {
+        start: [f32; 2],
+    },
 }
 pub(super) struct Stroke {
     pub before: Arc<LoopAnimDoc>,
     pub work: LoopAnimDoc,
     pub layer: SlotId,
     pub target: Option<Target>,
+    pub(super) tool: Tool,
+    pub(super) paint: bool,
     pub gesture: Gesture,
     pub changed: bool,
     pub dirty: Option<MaskRect>,
@@ -366,18 +413,18 @@ pub(super) fn brush_segment(
     let Some(target) = stroke.target else {
         return;
     };
-    let changed = with_target(mask, target, size, ui.paint, |m| {
+    let changed = with_target(mask, target, size, stroke.paint, |m| {
         let w = m.width;
         let h = m.height;
         let alpha = m.alpha_mut();
-        match ui.tool {
-            Tool::EdgeBrush if !ctrl => paint_local_adjust_alpha_edge_brush_line(
+        match mask_brush_tool(stroke.tool, ctrl) {
+            Tool::EdgeBrush => paint_local_adjust_alpha_edge_brush_line(
                 alpha,
                 source,
                 from,
                 to,
                 ui.radius.max(1.),
-                ui.paint,
+                stroke.paint,
                 *seed,
                 ui.tolerance,
                 (
@@ -394,10 +441,18 @@ pub(super) fn brush_segment(
                 from,
                 to,
                 ui.radius.max(1.),
-                ui.paint,
+                stroke.paint,
                 ui.gap,
             ),
-            _ => paint_local_adjust_alpha_line(alpha, w, h, from, to, ui.radius.max(1.), ui.paint),
+            _ => paint_local_adjust_alpha_line(
+                alpha,
+                w,
+                h,
+                from,
+                to,
+                ui.radius.max(1.),
+                stroke.paint,
+            ),
         }
     })
     .unwrap_or(false);
@@ -410,17 +465,197 @@ pub(super) fn brush_segment(
 
 fn gradient_points(mask: &AnimMask) -> Vec<[f32; 2]> {
     match &mask.source {
-        LocalMask::LinearGradient(m) => vec![m.start, m.end],
-        LocalMask::RadialGradient(m) => vec![
+        LocalMask::LinearGradient(m) if m.initialized => vec![m.start, m.end],
+        LocalMask::RadialGradient(m) if m.initialized => vec![
             m.center,
-            [m.center[0] + m.inner_radius, m.center[1]],
-            [m.center[0], m.center[1] + m.inner_radius_y],
-            [m.center[0] + m.outer_radius, m.center[1]],
-            [m.center[0], m.center[1] + m.outer_radius_y],
+            [m.center[0] + m.inner_radius.max(0.), m.center[1]],
+            [m.center[0], m.center[1] + m.inner_radius_y.max(0.)],
+            [
+                m.center[0] + m.outer_radius.max(m.inner_radius),
+                m.center[1],
+            ],
+            [
+                m.center[0],
+                m.center[1] + m.outer_radius_y.max(m.inner_radius_y),
+            ],
         ],
         _ => Vec::new(),
     }
 }
+pub(super) struct Press {
+    pub action: MaskPressAction,
+    target: Option<Target>,
+    gradient: Option<usize>,
+    shape: Option<(usize, crate::vector_edit::HoverTarget)>,
+}
+
+pub(super) fn resolve_press(
+    doc: &LoopAnimDoc,
+    slot: SlotId,
+    ui: &MaskUi,
+    transform: &CanvasTransform,
+    uv: [f32; 2],
+) -> Press {
+    let mask = mask_ref(doc, slot);
+    let target = mask.and_then(|mask| effective_target(mask, ui.target));
+    let mut input = MaskPressInput::new(ui.tool, target.is_some());
+    // Animation has no adjustment-effect picks/handles.
+    input.repair_pick = false;
+    input.selective_color_pick = false;
+    input.rgb_pick = false;
+    input.effect_handles = false;
+    input.effect_range_creation = Some(false);
+    input.tilt_shift_handle = Some(false);
+    input.effect_gradient_handle = Some(false);
+    input.effect_center = Some(false);
+    let mut gradient = None;
+    let mut shape = None;
+    loop {
+        let action = mask_press_action(&input);
+        let MaskPressAction::Probe(probe) = action else {
+            return Press {
+                action,
+                target,
+                gradient,
+                shape,
+            };
+        };
+        match probe {
+            MaskPressProbe::MaskGradient => {
+                gradient = mask.and_then(|mask| gradient_hit(mask, transform, uv));
+                input.mask_gradient = Some(gradient.is_some());
+            }
+            MaskPressProbe::Shape => {
+                shape = mask.zip(target).and_then(|(mask, target)| {
+                    shape_hit(
+                        mask,
+                        target,
+                        ui.selected_shape,
+                        transform,
+                        uv,
+                        doc.work_size,
+                    )
+                });
+                input.shape = Some(match shape {
+                    None => MaskShapeHit::Miss,
+                    Some((_, crate::vector_edit::HoverTarget::Body)) => MaskShapeHit::Body,
+                    Some(_) => MaskShapeHit::Handle,
+                });
+            }
+            MaskPressProbe::Source => {
+                input.source =
+                    Some(mask.map_or(MaskSourcePress::None, |m| mask_source_press(&m.source)));
+            }
+            MaskPressProbe::EffectRangeCreation
+            | MaskPressProbe::TiltShiftHandle
+            | MaskPressProbe::EffectGradientHandle
+            | MaskPressProbe::EffectCenter => unreachable!("no effect handles"),
+        }
+    }
+}
+
+fn gradient_hit(mask: &AnimMask, transform: &CanvasTransform, uv: [f32; 2]) -> Option<usize> {
+    let handles = gradient_points(mask);
+    let order: &[usize] = match &mask.source {
+        LocalMask::LinearGradient(m) if m.initialized => &[1, 0],
+        LocalMask::RadialGradient(m) if m.initialized => &[3, 4, 1, 2, 0],
+        _ => &[],
+    };
+    let pos = transform.point(uv);
+    order.iter().copied().find(|&i| {
+        handles
+            .get(i)
+            .is_some_and(|p| transform.point(*p).distance(pos) <= 14.)
+    })
+}
+
+fn shape_hit(
+    mask: &AnimMask,
+    target: Target,
+    selected: Option<usize>,
+    transform: &CanvasTransform,
+    uv: [f32; 2],
+    size: [u32; 2],
+) -> Option<(usize, crate::vector_edit::HoverTarget)> {
+    let mask = raster(mask, target)?;
+    let p = pixel(uv, size);
+    let scale = transform.size.x / size[0] as f32;
+    if let Some(i) = selected
+        && let Some(s) = mask.shapes.get(i)
+    {
+        let layout = crate::vector_edit::compute_handle_layout(
+            &local_adjust_shape_to_vector_shape(*s),
+            scale,
+        );
+        if let Some(h) = crate::vector_edit::hit_test(&layout, (p[0], p[1]), scale)
+            && !matches!(h, crate::vector_edit::HoverTarget::Body)
+        {
+            return Some((i, h));
+        }
+    }
+    mask.shapes.iter().enumerate().rev().find_map(|(i, s)| {
+        let layout = crate::vector_edit::compute_handle_layout(
+            &local_adjust_shape_to_vector_shape(*s),
+            scale,
+        );
+        local_adjust_point_in_vector_body((p[0], p[1]), &layout.body_corners)
+            .then_some((i, crate::vector_edit::HoverTarget::Body))
+    })
+}
+
+pub(super) fn cursor(
+    doc: &LoopAnimDoc,
+    slot: SlotId,
+    ui: &MaskUi,
+    transform: &CanvasTransform,
+    uv: [f32; 2],
+    stroke: Option<&Stroke>,
+    pressed: bool,
+) -> egui::CursorIcon {
+    if let Some(stroke) = stroke {
+        match &stroke.gesture {
+            Gesture::Vector { .. } if !pressed => return egui::CursorIcon::Grabbing,
+            Gesture::Gradient(_) => return egui::CursorIcon::Grabbing,
+            Gesture::GradientCreation { .. }
+            | Gesture::Brush { .. }
+            | Gesture::Lasso(_)
+            | Gesture::Shape { .. } => return egui::CursorIcon::Crosshair,
+            _ => {}
+        }
+    }
+    let Some(mask) = mask_ref(doc, slot) else {
+        return egui::CursorIcon::Default;
+    };
+    if let Some(target) = effective_target(mask, ui.target)
+        && (ui.tool == Tool::Select
+            || (pressed && stroke.is_some_and(|s| matches!(s.gesture, Gesture::Vector { .. }))))
+        && let Some((i, handle)) = shape_hit(
+            mask,
+            target,
+            ui.selected_shape,
+            transform,
+            uv,
+            doc.work_size,
+        )
+        && let Some(shape) = raster(mask, target).and_then(|m| m.shapes.get(i))
+    {
+        return crate::vector_edit::cursor_icon_for(
+            handle,
+            &local_adjust_shape_to_vector_shape(*shape),
+        );
+    }
+    if gradient_hit(mask, transform, uv).is_some() {
+        return egui::CursorIcon::Grab;
+    }
+    if effective_target(mask, ui.target).is_some()
+        || mask_source_press(&mask.source) != MaskSourcePress::None
+    {
+        return egui::CursorIcon::Crosshair;
+    }
+    egui::CursorIcon::Default
+}
+
+#[cfg(test)]
 pub(super) fn start(
     doc: Arc<LoopAnimDoc>,
     slot: SlotId,
@@ -429,57 +664,30 @@ pub(super) fn start(
     transform: &CanvasTransform,
     uv: [f32; 2],
 ) -> Option<Stroke> {
+    let press = resolve_press(&doc, slot, ui, transform, uv);
+    start_resolved(doc, slot, ui, source, transform, uv, press)
+}
+
+pub(super) fn start_resolved(
+    doc: Arc<LoopAnimDoc>,
+    slot: SlotId,
+    ui: &mut MaskUi,
+    source: &egui::ColorImage,
+    _transform: &CanvasTransform,
+    uv: [f32; 2],
+    press: Press,
+) -> Option<Stroke> {
     let mask = mask_ref(&doc, slot)?;
-    let target = effective_target(mask, ui.target);
-    let size = doc.work_size;
-    let pos = transform.point(uv);
-    let handles = gradient_points(mask);
-    let order: &[usize] = match &mask.source {
-        LocalMask::LinearGradient(_) => &[1, 0],
-        LocalMask::RadialGradient(_) => &[3, 4, 1, 2, 0],
-        _ => &[],
-    };
-    let gradient = order.iter().copied().find(|&i| {
-        handles
-            .get(i)
-            .is_some_and(|p| transform.point(*p).distance(pos) <= 14.)
-    });
-    let gesture = if let Some(handle) = gradient {
-        Gesture::Gradient(handle)
-    } else {
-        let target = target?;
-        let p = pixel(uv, size);
-        let scale = transform.size.x / size[0] as f32;
-        let hit = raster(mask, target).and_then(|m| {
-            if let Some(i) = ui.selected_shape
-                && let Some(s) = m.shapes.get(i)
-            {
-                let layout = crate::vector_edit::compute_handle_layout(
-                    &local_adjust_shape_to_vector_shape(*s),
-                    scale,
-                );
-                if let Some(h) = crate::vector_edit::hit_test(&layout, (p[0], p[1]), scale)
-                    && !matches!(h, crate::vector_edit::HoverTarget::Body)
-                {
-                    return Some((i, h));
-                }
-            }
-            if ui.tool == Tool::Select {
-                m.shapes.iter().enumerate().rev().find_map(|(i, s)| {
-                    let layout = crate::vector_edit::compute_handle_layout(
-                        &local_adjust_shape_to_vector_shape(*s),
-                        scale,
-                    );
-                    local_adjust_point_in_vector_body((p[0], p[1]), &layout.body_corners)
-                        .then_some((i, crate::vector_edit::HoverTarget::Body))
-                })
-            } else {
-                None
-            }
-        });
-        if let Some((index, handle)) = hit {
-            let shape = raster(mask, target)?.shapes[index];
+    let gesture = match press.action {
+        MaskPressAction::MaskGradient => Gesture::Gradient(press.gradient?),
+        MaskPressAction::Source(
+            MaskSourcePress::LinearCreation | MaskSourcePress::RadialCreation,
+        ) => Gesture::GradientCreation { start: uv },
+        MaskPressAction::DragShape => {
+            let (index, handle) = press.shape?;
+            let shape = raster(mask, press.target?)?.shapes[index];
             ui.selected_shape = Some(index);
+            let p = pixel(uv, doc.work_size);
             Gesture::Vector {
                 index,
                 drag: crate::vector_edit::begin_drag(
@@ -489,29 +697,28 @@ pub(super) fn start(
                     (p[0], p[1]),
                 ),
             }
-        } else {
-            match ui.tool {
-                Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush => Gesture::Brush {
-                    previous: uv,
-                    seed: Some(sample(source, uv)),
-                },
-                Tool::Lasso => Gesture::Lasso(vec![p]),
-                Tool::Line | Tool::VertLine | Tool::HorizLine | Tool::Rect | Tool::Ellipse => {
-                    Gesture::Shape { start: uv, end: uv }
-                }
-                Tool::Select => {
-                    ui.selected_shape = None;
-                    return None;
-                }
-                _ => return None,
-            }
         }
+        MaskPressAction::DeselectShape => {
+            ui.selected_shape = None;
+            return None;
+        }
+        MaskPressAction::Tool(MaskToolStart::Brush) => Gesture::Brush {
+            previous: uv,
+            seed: (ui.tool == Tool::EdgeBrush).then(|| sample(source, uv)),
+        },
+        MaskPressAction::Tool(MaskToolStart::Lasso) => {
+            Gesture::Lasso(vec![pixel(uv, doc.work_size)])
+        }
+        MaskPressAction::Tool(MaskToolStart::Shape) => Gesture::Shape { start: uv, end: uv },
+        _ => return None,
     };
     Some(Stroke {
         work: (*doc).clone(),
         before: doc,
         layer: slot,
-        target,
+        target: press.target,
+        tool: ui.tool,
+        paint: ui.paint,
         gesture,
         changed: false,
         dirty: None,
@@ -519,6 +726,7 @@ pub(super) fn start(
     })
 }
 
+#[cfg(test)]
 pub(super) fn drag(
     stroke: &mut Stroke,
     ui: &MaskUi,
@@ -526,8 +734,38 @@ pub(super) fn drag(
     uv: [f32; 2],
     modifiers: egui::Modifiers,
 ) {
+    drag_input(stroke, ui, source, uv, modifiers, true, false);
+}
+pub(super) fn drag_input(
+    stroke: &mut Stroke,
+    ui: &MaskUi,
+    source: &egui::ColorImage,
+    uv: [f32; 2],
+    modifiers: egui::Modifiers,
+    down: bool,
+    pressed: bool,
+) {
+    let capture = mask_pointer_capture(
+        matches!(stroke.gesture, Gesture::Brush { .. }),
+        matches!(
+            stroke.gesture,
+            Gesture::Gradient(_) | Gesture::GradientCreation { .. }
+        ),
+    );
+    let continuation = mask_continuation(
+        stroke.tool,
+        stroke.target.is_some(),
+        matches!(stroke.gesture, Gesture::Vector { .. }),
+        down,
+        pressed,
+        matches!(&stroke.gesture, Gesture::Lasso(points) if !points.is_empty()),
+        matches!(stroke.gesture, Gesture::Shape { .. }),
+    );
+    if !down {
+        return;
+    }
     let size = stroke.work.work_size;
-    if matches!(stroke.gesture, Gesture::Brush { .. }) {
+    if capture == MaskPointerCapture::Brush {
         brush_segment(stroke, ui, source, uv, modifiers.ctrl);
         return;
     }
@@ -535,8 +773,10 @@ pub(super) fn drag(
         return;
     };
     match &mut stroke.gesture {
-        Gesture::Lasso(points) => points.push(pixel(uv, size)),
-        Gesture::Shape { end, .. } => *end = uv,
+        Gesture::Lasso(points) if continuation == MaskContinuation::Lasso => {
+            points.push(pixel(uv, size))
+        }
+        Gesture::Shape { end, .. } if continuation == MaskContinuation::ShapeCreation => *end = uv,
         Gesture::Vector { index, drag } => {
             let p = pixel(uv, size);
             let shape = vector_shape_to_local_adjust_shape(crate::vector_edit::apply_drag(
@@ -557,6 +797,28 @@ pub(super) fn drag(
                 })
                 .unwrap_or(false);
             }
+        }
+        Gesture::GradientCreation { start } => {
+            let before = mask.source.clone();
+            match &mut mask.source {
+                LocalMask::LinearGradient(m) => {
+                    m.initialized = true;
+                    m.start = *start;
+                    m.end = uv;
+                }
+                LocalMask::RadialGradient(m) => {
+                    m.initialized = true;
+                    m.center = *start;
+                    let radius = (uv[0] - start[0]).hypot(uv[1] - start[1]).max(0.001);
+                    let inner = (radius * 0.45).min(radius - 0.001).max(0.);
+                    m.inner_radius = inner;
+                    m.inner_radius_y = inner;
+                    m.outer_radius = radius;
+                    m.outer_radius_y = radius;
+                }
+                _ => {}
+            }
+            stroke.changed |= before != mask.source;
         }
         Gesture::Gradient(handle) => {
             let before = gradient_points(mask);
@@ -590,11 +852,22 @@ pub(super) fn drag(
             stroke.changed |= before != gradient_points(mask);
         }
         Gesture::Brush { .. } => unreachable!(),
+        Gesture::Lasso(_) | Gesture::Shape { .. } => {}
     }
     // Gradient/vector drags draw their handles immediately. Their full mask
     // evaluation belongs to the derivation worker after adoption.
 }
+#[cfg(test)]
 pub(super) fn finish(stroke: &mut Stroke, ui: &mut MaskUi) {
+    finish_at(stroke, ui, MaskGestureEnd::Released);
+}
+pub(super) fn finish_at(stroke: &mut Stroke, ui: &mut MaskUi, end: MaskGestureEnd) {
+    let action = mask_gesture_end(
+        stroke.tool,
+        matches!(stroke.gesture, Gesture::Vector { .. }),
+        stroke.target.is_some(),
+        end,
+    );
     let size = stroke.work.work_size;
     let Some(mask) = mask_mut(&mut stroke.work, stroke.layer) else {
         return;
@@ -603,7 +876,9 @@ pub(super) fn finish(stroke: &mut Stroke, ui: &mut MaskUi) {
         return;
     };
     match &stroke.gesture {
-        Gesture::Lasso(points) => {
+        Gesture::Lasso(points)
+            if action == MaskGestureFinish::TakeLasso && mask_polygon_can_fill(points.len()) =>
+        {
             stroke.changed |= measure_edit("lasso", || {
                 with_target(mask, target, size, ui.paint, |m| {
                     let (w, h) = (m.width, m.height);
@@ -612,9 +887,9 @@ pub(super) fn finish(stroke: &mut Stroke, ui: &mut MaskUi) {
                 .unwrap_or(false)
             });
         }
-        Gesture::Shape { start, end } => {
+        Gesture::Shape { start, end } if action == MaskGestureFinish::TakeShapeEndpoints => {
             if let Some(shape) = make_local_adjust_shape(
-                ui.tool,
+                stroke.tool,
                 *start,
                 *end,
                 ui.line_width,
@@ -816,17 +1091,20 @@ pub(super) fn overlay(
             (1.5, color),
         );
     }
-    if let Some(Stroke {
-        gesture: Gesture::Shape { start, end },
-        ..
-    }) = stroke
+    if let Some(stroke) = stroke
+        && let Gesture::Shape { start, end } = stroke.gesture
+        && let Some(shape) = make_local_adjust_shape(
+            stroke.tool,
+            start,
+            end,
+            ui.line_width,
+            (size[0] as usize, size[1] as usize),
+            ui.paint,
+        )
     {
-        painter.rect_stroke(
-            egui::Rect::from_two_pos(transform.point(*start), transform.point(*end)),
-            0.,
-            (1.5, color),
-            egui::StrokeKind::Inside,
-        );
+        let shape = local_adjust_shape_to_vector_shape(shape);
+        let layout = crate::vector_edit::compute_handle_layout(&shape, scale);
+        crate::vector_edit::draw_shape_outline(painter, &layout, shape.op(), &to_screen);
     }
 }
 
@@ -880,6 +1158,12 @@ pub(super) fn tool_panel(
         });
     }
     if effective_target(mask, state.mask.target).is_none() {
+        if matches!(mask.source, LocalMask::Segmentation(_)) {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut state.mask.paint, true, "塗る");
+                ui.selectable_value(&mut state.mask.paint, false, "消す");
+            });
+        }
         return false;
     }
     ui.horizontal_wrapped(|ui| {
@@ -889,10 +1173,6 @@ pub(super) fn tool_panel(
                 .changed()
             {
                 state.mask.active = true;
-                state.mask.polygon.clear();
-                if tool != Tool::Select {
-                    state.mask.selected_shape = None;
-                }
             }
         }
     });
@@ -1075,7 +1355,7 @@ pub(super) fn polygon_vertex(
         ui.boundary_gap.round() as usize,
     );
     let points: Vec<_> = ui.polygon.iter().map(|p| (p[0], p[1])).collect();
-    if ui.polygon.len() >= 3
+    if mask_polygon_can_fill(ui.polygon.len())
         && crate::manual_mask_tools::should_close_polygon(&points, (p[0], p[1]), scale)
     {
         Some(Operation::Polygon(std::mem::take(&mut ui.polygon)))

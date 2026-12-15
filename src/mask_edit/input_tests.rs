@@ -388,3 +388,39 @@ fn polygon_vertex_undo_is_owned_only_with_pending_polygon_points() {
         }
     }
 }
+
+#[test]
+fn interrupted_gestures_keep_applied_edits_without_filling_outlines() {
+    for tool in TOOLS {
+        for vector in [false, true] {
+            for target in [false, true] {
+                assert_eq!(
+                    mask_gesture_end(tool, vector, target, MaskGestureEnd::Released),
+                    mask_gesture_finish(tool, vector, target)
+                );
+                assert_eq!(
+                    mask_gesture_end(tool, vector, target, MaskGestureEnd::Interrupted),
+                    if vector {
+                        MaskGestureFinish::ShapeDrag
+                    } else {
+                        MaskGestureFinish::PersistBrushAndGradient
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn interruption_and_fold_clear_unfinished_geometry_after_committing() {
+    for clear_selection in [false, true] {
+        assert_eq!(
+            mask_interruption_cleanup(clear_selection),
+            MaskSwitchCleanup {
+                commit: true,
+                clear_selection,
+                clear_points_and_shape_endpoints: true,
+            }
+        );
+    }
+}

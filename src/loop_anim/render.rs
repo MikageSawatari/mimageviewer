@@ -423,17 +423,24 @@ fn frame_bytes(
         .get(&SlotId::Freeze)
         .and_then(|u| u.mask_constant)
         .unwrap_or(0.);
-    values[16..20].copy_from_slice(&[gpu.masks.index(SlotId::Freeze), freeze, 0., 0.]);
+    let freeze_index = if gpu.uniforms.contains_key(&SlotId::Freeze) {
+        gpu.masks.index(SlotId::Freeze)
+    } else {
+        -1.
+    };
+    values[16..20].copy_from_slice(&[freeze_index, freeze, 0., 0.]);
     values[340..344].copy_from_slice(&[-3., -3., 0., 0.]);
     for (i, layer) in doc.layers.iter().take(8).enumerate() {
         let slot = SlotId::Layer(layer.id);
+        let out = &mut values[20 + i * 40..20 + (i + 1) * 40];
+        // An absent/unfinished layer must never alias array slice zero.
+        out[1] = -1.;
         let Some(u) = gpu.uniforms.get(&slot) else {
             continue;
         };
         let Some(effect) = &u.effect else {
             continue;
         };
-        let out = &mut values[20 + i * 40..20 + (i + 1) * 40];
         out[1] = gpu.masks.index(slot);
         out[2] = u.mask_constant.unwrap_or(0.);
         out[3] = if u.enabled && u.bounds_px.is_some() {
@@ -712,6 +719,7 @@ impl DrawResources {
 /// Created once per set/layout/format, retained by the session and paint callback.
 /// Never stored in callback_resources: closing cannot leave a hidden GPU owner.
 pub(crate) struct LoopAnimPreview {
+    device: wgpu::Device,
     gpu: Arc<LoopAnimGpuSet>,
     draw: DrawResources,
     strokes: BTreeMap<SlotId, Arc<StrokePreview>>,
@@ -725,6 +733,7 @@ impl LoopAnimPreview {
     ) -> Arc<Self> {
         Arc::new(Self {
             draw: DrawResources::new(device, &gpu, target_format),
+            device: device.clone(),
             gpu,
             strokes: BTreeMap::new(),
             overlay: None,
@@ -733,8 +742,19 @@ impl LoopAnimPreview {
     pub(crate) fn draw_bytes(&self) -> u64 {
         DRAW_BYTES
     }
+    pub(crate) fn stroke_previews(&self) -> impl Iterator<Item = &Arc<StrokePreview>> {
+        self.strokes.values()
+    }
+    /// Retire both the map and its bind group outside the paint path as well.
+    pub(crate) fn refresh_strokes(
+        self: &Arc<Self>,
+        strokes: BTreeMap<SlotId, Arc<StrokePreview>>,
+    ) -> Arc<Self> {
+        self.with_editing(&self.device, strokes, self.overlay)
+    }
     pub(crate) fn with_gpu(&self, device: &wgpu::Device, gpu: Arc<LoopAnimGpuSet>) -> Arc<Self> {
         Arc::new(Self {
+            device: device.clone(),
             draw: DrawResources::with_strokes(
                 device,
                 &gpu,
@@ -772,6 +792,7 @@ impl LoopAnimPreview {
                 self.draw.pipeline.clone(),
                 &strokes,
             ),
+            device: device.clone(),
             gpu: self.gpu.clone(),
             strokes,
             overlay,
@@ -786,6 +807,39 @@ pub(crate) struct StrokePreview {
     size: [u32; 2],
 }
 impl StrokePreview {
+    #[cfg(test)]
+    pub(crate) fn texture_for_test(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+    /// Used when resident data cannot represent the document captured at press.
+    pub(crate) fn from_alpha(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+        alpha: &[f32],
+    ) -> Arc<Self> {
+        let texture = texture(
+            device,
+            size,
+            1,
+            wgpu::TextureFormat::R8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let view = texture.create_view(&Default::default());
+        let preview = Arc::new(Self {
+            texture,
+            view,
+            size,
+        });
+        preview.update(
+            queue,
+            local_adjust_core::MaskRect::full(size[0] as usize, size[1] as usize),
+            alpha,
+        );
+        preview
+    }
     pub(crate) fn copied(device: &wgpu::Device, queue: &wgpu::Queue, previous: &Self) -> Arc<Self> {
         let texture = texture(
             device,
@@ -1284,6 +1338,76 @@ mod gpu_tests {
     use crate::egui037_stage4_gpu_tests::{FORMAT, OffscreenGpu, assert_rgba, callback};
     const SIZE: [u32; 2] = [64, 64];
     const FULL: [f32; 4] = [0., 0., 1., 1.];
+
+    #[test]
+    fn missing_uniform_or_effect_overlay_never_samples_slice_zero() {
+        let mut gpu = OffscreenGpu::new();
+        let source = image(false);
+        let doc = make_doc(vec![
+            EffectKind::Turbulence.effect(),
+            EffectKind::Turbulence.effect(),
+        ]);
+        for missing_effect in [false, true] {
+            let mut snapshot = snapshot(&doc, 1.);
+            snapshot.units.insert(
+                UploadUnit::Mask(SlotId::Layer(doc.layers[0].id)),
+                Arc::new(DerivedData::Mask {
+                    size: SIZE,
+                    alpha: vec![1.; 4096],
+                    upload: vec![255; 4096],
+                }),
+            );
+            let mut set = LoopAnimGpuSet::new(&gpu.device, &gpu.queue, &source).unwrap();
+            set.ensure_layout(&gpu.device, &gpu.queue, &snapshot);
+            for (unit, data) in snapshot.units {
+                set.upload_unit(&gpu.device, &gpu.queue, unit, &data)
+                    .unwrap();
+            }
+            let mut resources = Arc::new(set);
+            let slot = SlotId::Layer(doc.layers[1].id);
+            if missing_effect {
+                Arc::make_mut(&mut resources)
+                    .uniforms
+                    .get_mut(&slot)
+                    .unwrap()
+                    .effect = None;
+            } else {
+                Arc::make_mut(&mut resources).uniforms.remove(&slot);
+            }
+            let bytes = frame_bytes(
+                &resources,
+                &doc,
+                0.,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.)),
+                FULL,
+            );
+            assert_eq!(
+                f32::from_le_bytes(
+                    bytes[(20 + 40 + 1) * 4..(20 + 40 + 2) * 4]
+                        .try_into()
+                        .unwrap()
+                ),
+                -1.
+            );
+            let plain = LoopAnimPreview::new(&gpu.device, resources, FORMAT);
+            let marked = plain.with_editing(&gpu.device, BTreeMap::new(), Some(slot));
+            let draw = |gpu: &mut OffscreenGpu, preview: Arc<LoopAnimPreview>| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.));
+                let jobs = [callback(
+                    rect,
+                    LoopAnimShaderCallback {
+                        preview,
+                        doc: Arc::new(doc.clone()),
+                        phase: 0.,
+                        paint: rect,
+                        crop: FULL,
+                    },
+                )];
+                gpu.render(&jobs, [64, 64], [0, 0, 0, 255])
+            };
+            assert_eq!(draw(&mut gpu, marked), draw(&mut gpu, plain));
+        }
+    }
 
     fn make_doc(effects: Vec<LoopAnimEffect>) -> LoopAnimDoc {
         let source = LoopAnimSource {

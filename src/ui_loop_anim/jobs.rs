@@ -223,7 +223,13 @@ impl Session {
                     self.ui.mask.active = true;
                     self.ui.mask.show = true;
                     self.ui.mask.selected_shape = None;
-                    edit.adopt(next, false).err()
+                    match edit.adopt(next, false) {
+                        Ok(()) => {
+                            edit.notice.clear();
+                            None
+                        }
+                        Err(message) => Some(message),
+                    }
                 }
                 Err(message) => Some(message),
             }

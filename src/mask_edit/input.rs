@@ -319,6 +319,35 @@ pub(crate) fn mask_gesture_finish(
     MaskGestureFinish::PersistBrushAndGradient
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MaskGestureEnd {
+    Released,
+    Interrupted,
+}
+
+/// Interruption commits applied edits, but never fills an unfinished outline.
+pub(crate) fn mask_gesture_end(
+    tool: LocalAdjustMaskTool,
+    vector_drag: bool,
+    has_target: bool,
+    end: MaskGestureEnd,
+) -> MaskGestureFinish {
+    mask_gesture_finish(
+        tool,
+        vector_drag,
+        has_target && end == MaskGestureEnd::Released,
+    )
+}
+
+/// Folding an editor/history boundary additionally retires its selection.
+pub(crate) fn mask_interruption_cleanup(clear_selection: bool) -> MaskSwitchCleanup {
+    MaskSwitchCleanup {
+        commit: true,
+        clear_selection,
+        clear_points_and_shape_endpoints: true,
+    }
+}
+
 pub(crate) fn mask_polygon_secondary_press(tool: LocalAdjustMaskTool, secondary: bool) -> bool {
     secondary && tool == LocalAdjustMaskTool::Polygon
 }
