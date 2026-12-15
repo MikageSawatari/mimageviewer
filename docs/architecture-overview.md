@@ -1,5 +1,21 @@
 # アーキテクチャ概観
 
+## ループアニメーションの書き出し・出力構成・開き直し (§1.1094 C3)
+
+採用済みEditingはExportDialog/Exporting/ExportDoneでも同じphase内に残り、doc/revision/Undoと自動保存を共有する。
+書き出しworkerはDepthExportProcessOwnerの登録を共有し、型付き1channelで進捗とLoopAnimExportOutcomeを返す。
+専用offscreen描画器が位相の絵を生成し、共通anim_exportへ並行数1で渡す。公開後のrecipe upsertも同じjobが行う。
+GPU描画先・readback・uniform/fallbackは受付から終端まで会計し、Remoteのtailへ移しても会計とleaseを維持する。
+終端はAppのapply_loop_anim_export_outcomeへ集め、tailも公開済みrecipeの索引失効を反映してから資源を手放す。
+
+anim_export_uiは保存先・命名・同名の扱いと警告の純粋な共通部品。flipbook側は従来のUIへ値を投影して戻す。
+loop側の子Windowがpopup/文字入力の次にキーを所有する。縦横比とcamera枠の変更は既存の固定操作行にまとめる。
+書き出し設定はSessionと起動中のAppメモリ、公開時のrecipeに持ち、Settingsへは追加しない。
+LoopAnimIndexは世代付きworker結果で出力鍵だけを読み、C2の失効印を消費する。
+MP4/GIFの1件からのReadingは出力recipeだけを読み、既存ReopenLookupとsnapshot builderを通して固定work_sizeで採用する。
+Reopenの素材が採用されるまで元画像のdraftを変えず、採用後は無変更closeでも置き換える。
+変更ファイル・テスト・Windowの切り出し理由は[段C実装記録](sns-animation-tool-stage-c-implementation.md)を参照。
+
 ## ループアニメーションの保存と開く流れ (§1.1094 C2)
 
 `loop_anim::store` が `loop_animation.db` のdraftとrecipeの検査付き読み書きを持つ。
@@ -13,7 +29,7 @@ Readingはdraftと素材の有無をworkerで読み、使えないdraftはChoose
 ConfirmResetは編集状態を保持し、キャンセル/×/Escで戻る。リセットは同じsource/work_sizeの空文書に置き換える1手。
 直前1回のリセットの手だけは通常の50手/512MiBから除外し、次のリセットで普通の手へ戻す。
 STORESはsource_keyのdraftとoutput_keyのrecipeを別に宣言し、出力の索引失効はrecipe行の変更で立てる。
-索引の実装、書き出しと出力からの開き直しはC3。変更範囲・出現箇所の対応・テストは
+C3はこの上の節で書き出し・索引・出力からの開き直しを接続する。C2の変更範囲・出現箇所の対応・テストは
 [段Cの実装記録](sns-animation-tool-stage-c-implementation.md#c2-保存自動保存開く流れリセット鍵の移行)に記録する。
 
 ## ループアニメーションのマスク編集 (§1.1094 B2、続きの差分・検証待ち)

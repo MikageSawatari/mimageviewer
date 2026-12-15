@@ -214,6 +214,20 @@ impl DepthExportJob {
 }
 
 impl<T> DepthExportJob<T> {
+    #[cfg(test)]
+    pub(crate) fn controlled_typed_for_test()
+    -> (Self, mpsc::Sender<DepthExportEvent<T>>, Arc<AtomicBool>) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        (
+            Self {
+                cancel: cancel.clone(),
+                rx,
+            },
+            tx,
+            cancel,
+        )
+    }
     pub(crate) fn try_recv(&self) -> Result<DepthExportEvent<T>, mpsc::TryRecvError> {
         self.rx.try_recv()
     }

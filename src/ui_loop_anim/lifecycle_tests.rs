@@ -12,6 +12,8 @@ fn session(phase: LoopAnimPhase) -> LoopAnimSession {
         underlay: [0; 3],
         uploaded_frame: None,
         autosave: None,
+        origin: LoopAnimOrigin::New,
+        export_options: Default::default(),
     }))
 }
 

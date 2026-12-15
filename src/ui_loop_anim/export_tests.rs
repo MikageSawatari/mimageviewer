@@ -1,0 +1,518 @@
+use super::*;
+use crate::depth_export::{DepthExportEvent, DepthExportJob, ExportFailure};
+use crate::loop_anim::export::{LoopAnimExportOutcome, RecipeSave};
+use crate::rename_key_migration::{STORES, StoreMutationEffects};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+fn saved_effects() -> StoreMutationEffects {
+    let mut effects = StoreMutationEffects::default();
+    effects.record_rows_changed(
+        STORES
+            .iter()
+            .find(|s| s.table == "loop_anim_recipes")
+            .unwrap(),
+        1,
+    );
+    effects
+}
+#[test]
+fn c3_export_outcomes_share_exact_notices_and_only_saved_recipe_invalidates_index() {
+    let mut app = super::tests::app();
+    let path = app.tmp.path().join("out.gif");
+    app.loop_anim_index_stale = false;
+    let applied = app.apply_loop_anim_export_outcome(LoopAnimExportOutcome::Published {
+        path: path.clone(),
+        bytes: Some(17),
+        recipe: RecipeSave::Saved {
+            effects: saved_effects(),
+        },
+    });
+    assert_eq!(applied.published, Some((path.clone(), Some(17))));
+    assert!(applied.notice.is_empty());
+    assert!(app.loop_anim_index_stale);
+    app.loop_anim_index_stale = false;
+    let applied = app.apply_loop_anim_export_outcome(LoopAnimExportOutcome::Published {
+        path: path.clone(),
+        bytes: Some(17),
+        recipe: RecipeSave::Failed {
+            reason: "disk full".into(),
+        },
+    });
+    assert_eq!(
+        applied.notice,
+        "書き出しました。構成を保存できなかったため、このファイルからは開き直せません"
+    );
+    assert!(applied.published.is_some());
+    assert!(!app.loop_anim_index_stale);
+    let applied = app.apply_loop_anim_export_outcome(LoopAnimExportOutcome::Skipped { path });
+    assert_eq!(
+        applied.notice,
+        "同じ名前のファイルがあるため、書き出しませんでした"
+    );
+    assert!(applied.published.is_none());
+    assert!(!app.loop_anim_index_stale);
+    let applied = app.apply_loop_anim_export_outcome(LoopAnimExportOutcome::Cancelled);
+    assert!(applied.notice.is_empty() && applied.published.is_none());
+    let applied = app.apply_loop_anim_export_outcome(LoopAnimExportOutcome::Failed(
+        ExportFailure::Failed("encoder failed".into()),
+    ));
+    assert_eq!(applied.notice, "encoder failed");
+    assert!(!app.loop_anim_index_stale);
+}
+#[test]
+fn c3_runtime_export_defaults_fit_each_new_document_without_persisting_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let doc = crate::loop_anim::store::test_doc(&tmp.path().join("source.png"));
+    let options = exporting::fit_options(&doc, LoopAnimExportOptions::default());
+    assert_eq!(options.long_edge, 8);
+    options.validate(&doc).unwrap();
+    let gif = exporting::fit_options(
+        &doc,
+        LoopAnimExportOptions {
+            format: ExportFormat::Gif,
+            repeats: 9,
+            ..options
+        },
+    );
+    assert_eq!(gif.repeats, 1);
+    assert_eq!(gif.canvas_size(&doc), [8, 8]);
+    gif.validate(&doc).unwrap();
+}
+
+#[test]
+fn c3_draft_camera_restores_its_authoring_aspect_before_runtime_export_defaults() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut doc = crate::loop_anim::store::test_doc(&tmp.path().join("source.png"));
+    doc.work_size = [640, 480];
+    doc.basis.composed_size = doc.work_size;
+    let crop = AspectRatio::Square.crop(doc.work_size);
+    doc.camera = Some(CameraMotion {
+        start: crop,
+        middle: crop,
+    });
+    doc.validate().unwrap();
+    let options = exporting::fit_options(&doc, LoopAnimExportOptions::default());
+    assert_eq!(options.aspect, AspectRatio::Square);
+    options.validate(&doc).unwrap();
+}
+
+#[test]
+fn c3_first_export_defaults_repeat_current_period_while_recipe_and_runtime_choices_remain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut doc = crate::loop_anim::store::test_doc(&tmp.path().join("source.png"));
+    doc.period_s = 1.;
+    let defaults = LoopAnimExportOptions::default();
+    let first = exporting::dialog_options(
+        &doc,
+        AspectRatio::Source,
+        &defaults,
+        &LoopAnimOrigin::New,
+        None,
+    );
+    assert_eq!(first.repeats, 3);
+    assert_eq!(first.long_edge, 8);
+    assert_eq!(first.fps, 30);
+    let remembered = LoopAnimExportOptions {
+        fps: 24,
+        repeats: 2,
+        ..first.clone()
+    };
+    let next = exporting::dialog_options(
+        &doc,
+        AspectRatio::Source,
+        &remembered,
+        &LoopAnimOrigin::New,
+        Some(&remembered),
+    );
+    assert_eq!(next, remembered);
+    let exported = LoopAnimExportOptions {
+        repeats: 1,
+        ..remembered
+    };
+    let path = tmp.path().join("out.mp4");
+    let origin = LoopAnimOrigin::Reopen {
+        output_key: crate::adjustment_db::normalize_path(&path),
+        output_path: path,
+        format: ExportFormat::Mp4,
+    };
+    assert_eq!(
+        exporting::dialog_options(&doc, AspectRatio::Source, &exported, &origin, None),
+        exported
+    );
+}
+
+mod gpu_tests {
+    use super::super::canvas_tests::gpu_tests::{editing, render_state};
+    use super::*;
+    fn session(edit: Editing) -> Session {
+        Session {
+            phase: LoopAnimPhase::Editing(edit),
+            ui: super::super::tests::state(),
+            underlay: [0; 3],
+            uploaded_frame: None,
+            autosave: None,
+            origin: LoopAnimOrigin::New,
+            export_options: Default::default(),
+        }
+    }
+    fn ready(
+        app: &crate::app::AppTestEnvForTest,
+        render: &egui_wgpu::RenderState,
+        ctx: &egui::Context,
+    ) -> Editing {
+        let mut doc = crate::loop_anim::store::test_doc(&app.tmp.path().join("source.png"));
+        let mut mask = local_adjust_core::RasterVectorMask::empty(8, 8);
+        mask.alpha_mut().fill(0.1234);
+        doc.freeze = Some(AnimMask {
+            source: local_adjust_core::LocalMask::RasterVector(mask),
+            feather_px: 0.,
+            ..Default::default()
+        });
+        let mut edit = editing(
+            render,
+            ctx,
+            doc,
+            egui::ColorImage::new([8, 8], vec![egui::Color32::WHITE; 64]),
+        );
+        edit.worker.request(0, edit.doc.clone()).unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while !edit.can_export() {
+            ctx.begin_pass(Default::default());
+            edit.poll(ctx, render, &mut None).unwrap();
+            ctx.end_pass().drop_without_applying_deltas();
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        edit
+    }
+    fn controlled(
+        app: &App,
+        edit: Editing,
+    ) -> (
+        Session,
+        std::sync::mpsc::Sender<DepthExportEvent<LoopAnimExportOutcome>>,
+        Arc<AtomicBool>,
+    ) {
+        let (job, tx, cancel) = DepthExportJob::controlled_typed_for_test();
+        let options =
+            LoopAnimExportOptions::for_document(&edit.doc, ExportFormat::Gif, AspectRatio::Source);
+        let allocation_bytes =
+            crate::loop_anim::export::allocation_bytes(options.canvas_size(&edit.doc));
+        let mut s = session(edit);
+        let LoopAnimPhase::Editing(edit) = std::mem::replace(
+            &mut s.phase,
+            LoopAnimPhase::Loading(Loading::Failed(String::new())),
+        ) else {
+            unreachable!()
+        };
+        s.phase = LoopAnimPhase::Exporting {
+            edit,
+            operation: exporting::Operation {
+                job,
+                allocation_bytes,
+                options,
+                completed: 0,
+                total: 60,
+                stopping: false,
+                started: Instant::now(),
+                _lease: Arc::new(app.local_ai_activity_lease()),
+            },
+        };
+        (s, tx, cancel)
+    }
+    #[test]
+    fn c3_export_gate_requires_current_upload_idle_worker_and_no_pending_edit() {
+        let app = super::super::tests::app();
+        let render = render_state();
+        let ctx = egui::Context::default();
+        let mut edit = ready(&app, &render, &ctx);
+        assert!(edit.can_export());
+        edit.parameter_before = Some(edit.doc.clone());
+        assert!(!edit.can_export());
+        edit.parameter_before = None;
+        let mut ui = super::super::tests::state();
+        ui.selected_layer = None;
+        ui.mask.active = true;
+        let transform = CanvasTransform::fit(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80., 80.)),
+            [8, 8],
+            1.,
+            egui::Vec2::ZERO,
+        );
+        edit.stroke = mask::start(
+            edit.doc.clone(),
+            SlotId::Freeze,
+            &mut ui.mask,
+            &edit.source,
+            &transform,
+            [0.5, 0.5],
+        );
+        assert!(edit.stroke.is_some());
+        assert!(!edit.can_export());
+        edit.stroke = None;
+        let (done, _cancel) = edit.worker.hold_for_test();
+        assert!(!edit.can_export());
+        done();
+        edit.revision += 1;
+        assert!(!edit.can_export(), "applied old revision is not exportable");
+    }
+    #[test]
+    fn c3_exporting_root_close_table_keeps_tray_and_cancels_real_exits() {
+        use crate::app::root_lifecycle::RootCloseIntent as I;
+        let render = render_state();
+        let ctx = egui::Context::default();
+        for (intent, tray, retained) in [
+            (I::WindowClose, true, true),
+            (I::TrayHide, false, true),
+            (I::WindowClose, false, false),
+            (I::ApplicationQuit, true, false),
+        ] {
+            let mut app = super::super::tests::app();
+            app.settings.minimize_to_tray_on_close = tray;
+            app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+            let edit = ready(&app, &render, &ctx);
+            let (s, tx, cancel) = controlled(&app, edit);
+            app.loop_anim = Some(LoopAnimSession(Box::new(s)));
+            let before = app.loop_anim_vram_bytes();
+            assert!(before > 0);
+            assert!(!app.accept_loop_anim_root_close(&ctx, intent));
+            assert_eq!(app.loop_anim.is_some(), retained);
+            assert_eq!(cancel.load(Ordering::Relaxed), !retained);
+            if retained {
+                assert_eq!(app.loop_anim_vram_bytes(), before);
+                let LoopAnimPhase::Exporting { operation, .. } =
+                    &app.loop_anim.as_ref().unwrap().0.phase
+                else {
+                    unreachable!()
+                };
+                assert!(!operation.stopping);
+                app.close_loop_anim(LoopAnimCloseReason::User);
+            }
+            assert!(cancel.load(Ordering::Relaxed));
+            let _ = tx.send(DepthExportEvent::Cancelled);
+        }
+    }
+    #[test]
+    fn c3_remote_tail_keeps_export_allocation_and_lease_until_saved_outcome_is_applied() {
+        let mut app = super::super::tests::app();
+        let render = render_state();
+        let ctx = egui::Context::default();
+        let edit = ready(&app, &render, &ctx);
+        let weak = Arc::downgrade(&edit.gpu);
+        let base = edit.gpu.resident_bytes() + edit.preview.draw_bytes() + edit.stroke_vram_bytes();
+        let (s, tx, cancel) = controlled(&app, edit);
+        let LoopAnimPhase::Exporting { operation, .. } = &s.phase else {
+            unreachable!()
+        };
+        let reserved = operation.allocation_bytes;
+        app.loop_anim = Some(LoopAnimSession(Box::new(s)));
+        assert_eq!(app.loop_anim_vram_bytes(), base + reserved);
+        assert_eq!(
+            app.vram_accounting_snapshot()
+                .subsystem_texels(crate::vram_budget::VramSubsystem::LoopAnimation)
+                as u64,
+            (base + reserved).div_ceil(4)
+        );
+        assert!(!app.local_ai_remote_barrier_snapshot().is_quiesced());
+        app.close_loop_anim(LoopAnimCloseReason::RemoteAcquired);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(app.loop_anim.is_none() && app.loop_anim_tail.is_some());
+        assert_eq!(app.loop_anim_vram_bytes(), base + reserved);
+        app.loop_anim_index_stale = false;
+        tx.send(DepthExportEvent::Finished(Ok(
+            LoopAnimExportOutcome::Published {
+                path: app.tmp.path().join("out.gif"),
+                bytes: Some(100),
+                recipe: RecipeSave::Saved {
+                    effects: saved_effects(),
+                },
+            },
+        )))
+        .unwrap();
+        app.poll_loop_anim_tail(&ctx);
+        assert!(app.loop_anim_index_stale);
+        assert!(app.loop_anim_tail.is_none());
+        assert_eq!(app.loop_anim_vram_bytes(), 0);
+        assert_eq!(
+            app.vram_accounting_snapshot()
+                .subsystem_texels(crate::vram_budget::VramSubsystem::LoopAnimation),
+            0
+        );
+        assert!(weak.upgrade().is_none());
+        assert!(app.local_ai_remote_barrier_snapshot().is_quiesced());
+    }
+    #[test]
+    fn c3_actual_child_escape_cancels_export_and_closes_done_before_canvas_binding() {
+        let mut app = super::super::tests::app();
+        let render = render_state();
+        let ctx = egui::Context::default();
+        let edit = ready(&app, &render, &ctx);
+        let (mut s, _tx, cancel) = controlled(&app, edit);
+        let keymap = crate::keymap::Keymap::from_ini_str("[LocalAdjust]\nLaToolBrush = Esc\n");
+        assert!(fixed_key_overridden(&keymap, crate::keymap::KeyName::Esc));
+        let input = || egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        #[cfg(windows)]
+        crate::key_input::arm_test_synthetic_input(0xE1094, egui::ViewportId::ROOT);
+        ctx.run_ui(input(), |ui| {
+            let (close, request, _) = draw_session_with_input(
+                ui.ctx(),
+                &mut s,
+                Instant::now(),
+                &keymap,
+                Some(&render),
+                false,
+            )
+            .unwrap();
+            assert!(!close && request.is_none());
+        })
+        .drop_without_applying_deltas();
+        assert!(cancel.load(Ordering::Relaxed));
+        let LoopAnimPhase::Exporting { edit, .. } = std::mem::replace(
+            &mut s.phase,
+            LoopAnimPhase::Loading(Loading::Failed(String::new())),
+        ) else {
+            unreachable!()
+        };
+        s.phase = LoopAnimPhase::ExportDone {
+            edit,
+            summary: exporting::Summary {
+                path: app.tmp.path().join("out.gif"),
+                size: [8, 8],
+                bytes: None,
+                warnings: vec![],
+                notice: String::new(),
+            },
+        };
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .drop_without_applying_deltas();
+        #[cfg(windows)]
+        crate::key_input::arm_test_synthetic_input(0xE1094, egui::ViewportId::ROOT);
+        let mut action = ModalAction::None;
+        ctx.run_ui(input(), |ui| {
+            let (close, request, result) = draw_session_with_input(
+                ui.ctx(),
+                &mut s,
+                Instant::now(),
+                &keymap,
+                Some(&render),
+                false,
+            )
+            .unwrap();
+            assert!(!close && request.is_none());
+            action = result;
+        })
+        .drop_without_applying_deltas();
+        assert!(matches!(action, ModalAction::CloseExportDone));
+        app.apply_loop_anim_modal_action(&mut s, action, &ctx);
+        assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+    }
+    #[test]
+    fn c3_actual_app_export_uses_frozen_resources_and_returns_to_editing_after_done() {
+        let mut app = super::super::tests::app();
+        let render = render_state();
+        let ctx = egui::Context::default();
+        let mut owner = crate::depth_export::DepthExportProcessOwner::default();
+        app.depth_export_workers = Some(owner.client());
+        app.wgpu_render_state = Some(render.clone());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255]))
+            .save(app.tmp.path().join("source.png"))
+            .unwrap();
+        let edit = ready(&app, &render, &ctx);
+        let options =
+            LoopAnimExportOptions::for_document(&edit.doc, ExportFormat::Gif, AspectRatio::Source);
+        let expected = edit.doc.clone();
+        let mut s = session(edit);
+        s.export_options = options.clone();
+        app.open_loop_anim_export_dialog(&mut s, &ctx);
+        assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
+        let folder = app.tmp.path().join("exports");
+        let submission = export_dialog::Submission {
+            options: options.clone(),
+            naming: crate::anim_export_ui::Naming {
+                destination: crate::anim_export_ui::Destination::Folder {
+                    path: folder.clone(),
+                },
+                template: "out".into(),
+                overwrite: crate::export_batch::OverwritePolicy::Rename,
+            },
+            source: crate::anim_export_ui::SourceNaming::from_path(
+                app.tmp.path().join("source.png"),
+            ),
+            replace_origin: None,
+        };
+        app.start_loop_anim_export(&mut s, &ctx, submission);
+        assert!(matches!(s.phase, LoopAnimPhase::Exporting { .. }));
+        assert!(app.loop_anim_last_export_options.is_some());
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        while matches!(s.phase, LoopAnimPhase::Exporting { .. }) {
+            app.poll_loop_anim_export(&mut s);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let LoopAnimPhase::ExportDone { summary, .. } = &s.phase else {
+            panic!("expected published completion")
+        };
+        assert_eq!(summary.path, folder.join("out.gif"));
+        assert_eq!(summary.size, [8, 8]);
+        let recipe = crate::loop_anim::store::read_recipe(&crate::data_dir::get(), &summary.path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recipe.export, options);
+        assert_eq!(
+            recipe.doc.to_draft_json().unwrap(),
+            expected.to_draft_json().unwrap()
+        );
+        let reopened = opening::read_reopen(
+            &crate::data_dir::get(),
+            summary.path.clone(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let reopened = reopened.candidate.unwrap().unwrap();
+        assert_eq!(
+            reopened.to_draft_json().unwrap(),
+            expected.to_draft_json().unwrap()
+        );
+        let local_adjust_core::LocalMask::RasterVector(original) =
+            &expected.freeze.as_ref().unwrap().source
+        else {
+            unreachable!()
+        };
+        let local_adjust_core::LocalMask::RasterVector(restored) =
+            &reopened.freeze.as_ref().unwrap().source
+        else {
+            unreachable!()
+        };
+        assert!(
+            original
+                .alpha
+                .iter()
+                .zip(restored.alpha.iter())
+                .all(|(a, b)| (a - b).abs() <= 1. / 255.)
+        );
+        app.apply_loop_anim_modal_action(&mut s, ModalAction::CloseExportDone, &ctx);
+        assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+        owner.shutdown_and_join();
+    }
+}

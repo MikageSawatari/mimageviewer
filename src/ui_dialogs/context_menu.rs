@@ -1671,6 +1671,7 @@ impl crate::app::App {
         target: &NativeGridContextMenuTarget,
         in_search: bool,
     ) -> Vec<MenuNode> {
+        self.ensure_loop_anim_index(ctx);
         let external_items = crate::external_tool::external_tool_menu_items(
             &self.settings.external_tools,
             target.external_tool_descriptor.capability,
@@ -1782,6 +1783,9 @@ impl crate::app::App {
             combine_disabled_reason: if target.surface == ContextMenuSurface::Grid {
                 self.combine_disabled_reason_for_count(combine_target_count)
             } else {None},
+            loop_anim_reopen_visible: target.surface == ContextMenuSurface::Grid
+                && self.loop_anim_reopen_visible(target.item_index, target.is_folder_context),
+            loop_anim_reopen_disabled_reason: self.loop_anim_reopen_disabled_reason(target.item_index, target.is_folder_context),
             combine_reopen_visible: target.surface == ContextMenuSurface::Grid
                 && self.image_combine_reopen_visible(target.item_index, target.is_folder_context),
             combine_reopen_disabled_reason: self.image_combine_reopen_disabled_reason(
@@ -2250,6 +2254,13 @@ impl crate::app::App {
                     // End this menu's modal owner before admitting the session.
                     self.context_menu_idx = None;
                     self.open_flipbook(ctx, target.item_index, target.is_folder_context);
+                }
+                None
+            }
+            MenuCommand::LoopAnimationReopen => {
+                if target.surface == ContextMenuSurface::Grid {
+                    self.context_menu_idx = None;
+                    self.open_loop_anim_reopen(ctx, target.item_index, target.is_folder_context);
                 }
                 None
             }

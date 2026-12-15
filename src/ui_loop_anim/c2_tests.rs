@@ -7,9 +7,13 @@ fn session(phase: LoopAnimPhase) -> Session {
         underlay: [0; 3],
         uploaded_frame: None,
         autosave: None,
+        origin: LoopAnimOrigin::New,
+        export_options: Default::default(),
     }
 }
-fn prepare_file(app: &mut crate::app::AppTestEnvForTest) -> LoopAnimDoc {
+pub(in crate::ui_loop_anim) fn prepare_file(
+    app: &mut crate::app::AppTestEnvForTest,
+) -> LoopAnimDoc {
     app.settings.bake_stage_export_batch = crate::bake_stage::BakeStage::Edits;
     let path = app.tmp.path().join("material.png");
     image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 80, 120, 255]))
@@ -309,7 +313,10 @@ fn c2_absent_source_uses_the_shared_resolver_then_materializes_on_worker() {
     };
     let ctx = egui::Context::default();
     let job = ReadJob::spawn(writer, &request, ctx.clone(), 0).unwrap();
-    let mut modal = session(LoopAnimPhase::Reading { request, job });
+    let mut modal = session(LoopAnimPhase::Reading {
+        request: ReadRequest::New(request),
+        job,
+    });
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     while matches!(modal.phase, LoopAnimPhase::Reading { .. }) {
         app.poll_loop_anim_open(&mut modal, &ctx);
@@ -340,7 +347,11 @@ pub(super) mod gpu_tests {
         ctx.run_ui(Default::default(), |ui| app.draw_loop_anim(ui.ctx()))
             .drop_without_applying_deltas();
     }
-    fn wait_phase(app: &mut App, ctx: &egui::Context, ready: impl Fn(&LoopAnimPhase) -> bool) {
+    pub(in crate::ui_loop_anim) fn wait_phase(
+        app: &mut App,
+        ctx: &egui::Context,
+        ready: impl Fn(&LoopAnimPhase) -> bool,
+    ) {
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
         loop {
             tick(app, ctx);

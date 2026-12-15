@@ -3486,7 +3486,8 @@ listener は受信時点で Remote 所有と受信順を `ActivationOpenPath::re
 Remote取得時のcloseは終了を待たず、未完了の受信口とgpuをSessionのBoxごとAppのloop_anim_tailへ移す。
 1つだけで、後片付け中は新規セッションを開かない。派生の待ちは取消時に落とし、実行中の終端だけを受ける。
 jobのleaseはその終端で返し、他のjobが残る間はgpuのArcとVRAM会計を残す。
-App-global logicがRemoteのbarrier判定の前にpollし、画像・AI・GPUの結果を採用せず資源だけを片付ける。
+App-global logicがRemoteのbarrier判定の前にpollし、画像・AI・派生の結果を採用せず資源を片付ける。
+C3の書き出しは例外として、公開済み構成の失効を共通の結果適用で受け取ってから資源を手放す。
 UIでのjoin・sleep・再試行・復帰状態は追加しない。IPCメッセージ形式・版は変更しない。
 
 通常のcloseでは受信口を捨て、workerが独立に保持しているleaseを処理終了で返す。
@@ -3506,8 +3507,25 @@ LoadingをUIで受け付けた時点でleaseを取り、未解決PDF認証と編
 workerは共有素材準備を使い、PDFのresolve、注釈準備、出力許可、RAW decode、編集の合成、縮小とhashを行う。
 docの採用前はautosaveを持たない。Remoteで閉じたReading/Loadingも既存tailへ移り、終端まで保持する。
 採用後のエラーでは文書を先に捨てず、同じcloseがstroke確定と自動保存を行ってから閉じる。
-書き出しと索引はC3で接続する。
+書き出しと索引のC3の接続は次節を参照。
 
 素材snapshotは画像の結合と同じ既存App APIをUIで開くとき1回だけ呼ぶ。
 この同期読み込みは§1.177の既知の制限（利用者決定で別件）で、UI捕捉と既存DB読取を分ける共通化は追加しない。
 縦横比不一致後の明示的な捨て直しも同じsnapshotを使う。新しいloop_animation.dbのI/OとPDF復号はworkerが所有する。
+
+
+## ループアニメーションの書き出しと索引 (§1.1094 C3)
+
+ExportingはEditingとOperationを所有する。Operationは型付きDepthExportJob、受付時のAI活動lease、寸法からのGPU予約量を保持する。
+workerにもlease・frozen doc/gpuを渡し、offscreen描画→並行数1の共通エンコード→公開→recipe保存までを1jobにする。
+結果はDepthExportEvent<LoopAnimExportOutcome>の1channel。公開後の取消でPublishedをCancelledへ差し替えない。
+通常の描画とclose/tailの回収は同じpoll_loop_anim_export→apply_loop_anim_export_outcomeを呼ぶ。
+Remoteは未完OperationとEditingを従来のtailへ移し、終端までgpu/予約/leaseを保持する。
+通常終了は取消して受信口を手放し、run_native外のDepthExportProcessOwnerがjoinする。一時ファイルは共通encoderが回収する。
+
+LoopAnimIndexはCombineIndexと同じStale/Loading/Completeと世代でworker結果を採用する。
+読み込み失敗は以前の鍵集合を保持して1回通知し、明示の次の失効まで再試行しない。
+ReadingのNewは従来のdraft writerを通り、Reopenはworkerでrecipe/素材metadataを読む。どちらも採用前の保存は無い。
+ReopenLookupはUIの6ms枠で一覧内の素材を特定し、mountedの編集をabsentの設定へ置き換えない。
+C2同様、snapshotはUIで1件だけ（§1.177の既知の制限）、PDF復号と素材準備はLoading workerで行う。
+子Windowはパス文字列と設定を扱うだけで、更新日時・ファイル生成・サイズ取得・DBの操作をworkerへ残す。

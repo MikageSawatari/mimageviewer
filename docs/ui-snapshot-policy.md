@@ -1,3 +1,12 @@
+§1.1094 C3は `ui_loop_anim::export_dialog::tests::gpu_tests::` の
+`loop_anim_export_snapshot_mp4_settings_small_screen` / `loop_anim_export_snapshot_gif_settings_small_screen` /
+`loop_anim_export_snapshot_replace_small_screen_200_percent` を追加する。
+新しいPNG名は `loop_anim_export_mp4_settings_small_screen` / `loop_anim_export_gif_settings_small_screen` /
+`loop_anim_export_replace_small_screen_200_percent`。1093×614と200%相当で、本番のWindow rendererと固定操作行を使う。
+実装担当は生成していない。統括が新しいPNGを生成・目視し、更新指定なしで比較する。
+共通化したパラパラ再生の `ui_snapshot::flipbook_export_settings_small_screen` / `flipbook_export_progress_small_screen` と
+既存の3D写真の書き出しPNGは変更せずに比較する。差が出た場合は更新せず報告する。
+
 §1.1073 段3は `ui_dialogs::user_upscale_models::tests::gpu_tests::user_upscale_list_light` /
 `user_upscale_list_dark` / `user_upscale_register_light` / `user_upscale_register_dark` の4枚を追加する。
 製品と同じ一覧・登録画面を使い、1093×614 の200%相当で描く。App・実ファイル・通信・モデル推論は起動しない。

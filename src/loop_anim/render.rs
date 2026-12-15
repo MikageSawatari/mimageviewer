@@ -17,6 +17,10 @@ pub(crate) fn export_allocation_bytes(size: [u32; 2]) -> u64 {
         + u64::from((size[0] * 4).div_ceil(256) * 256) * u64::from(size[1])
 }
 
+pub(crate) fn export_renderer_allocation_bytes(size: [u32; 2]) -> u64 {
+    export_allocation_bytes(size) + DRAW_BYTES
+}
+
 pub(crate) fn maximum_allocation_bytes(long_edge: u32) -> u64 {
     let pixels = u64::from(long_edge).pow(2);
     // Source + nine masks + optional depth + up to nine pending previews,
@@ -1065,7 +1069,6 @@ impl egui_wgpu::CallbackTrait for LoopAnimShaderCallback {
 }
 
 /// Worker-only blocking readback; never call render from the UI thread.
-#[allow(dead_code)] // Stage C consumes this worker renderer; Stage A tests both pipelines.
 pub(crate) struct LoopAnimFrameRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -1076,7 +1079,6 @@ pub(crate) struct LoopAnimFrameRenderer {
     size: [u32; 2],
     stride: u32,
 }
-#[allow(dead_code)] // Stage C export API is intentionally available with the shared shader.
 impl LoopAnimFrameRenderer {
     pub(crate) fn new(
         device: wgpu::Device,
@@ -1118,7 +1120,7 @@ impl LoopAnimFrameRenderer {
         })
     }
     pub(crate) fn allocation_bytes(&self) -> u64 {
-        export_allocation_bytes(self.size) + DRAW_BYTES
+        export_renderer_allocation_bytes(self.size)
     }
     pub(crate) fn render(
         &self,

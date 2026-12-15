@@ -478,6 +478,7 @@ CPUの履歴は通常の50手・512MiBに加え、直前のリセット1手の�
 - **開き直しでは、保存した `work_size` をそのまま使う** (予算で変えない。第 1 回レビュー #8)。予算を超えても開く (会計の上限を超え得る。パラパラ再生 §6.1 の下限と同じ割り切り)。
 - 被写体マスクの推論は、約 10 GB の GPU 専用メモリを使う ([ai-session-limit-952-plan.md](ai-session-limit-952-plan.md) 87 行の計測)。推論は本体の AI の実行枠を通し、終わったらセッションを破棄する (補正レイヤーの被写体マスクと同じ `run_transient_session`、`src/ui_adjustment_panel.rs:5715`)。
 - 派生の結果の載せ替えは、変わった texture だけ、1 フレームに 1 枚 (§5.5)。
+- 書き出しは受付時に描画先・256byte行に揃えたreadback buffer・描画用uniform/1px fallbackを予約して会計へ入れ、終端の採用で外す。Remoteのtailも同じ予約とgpuのArcを保持する。
 
 ## 9. マスクの編集 (Q8: 本体の道具にそろえる)
 
@@ -549,12 +550,13 @@ CPUの履歴は通常の50手・512MiBに加え、直前のリセット1手の�
 
 - 警告 (止めない): パラパラ再生 §22.5 と同じ文言・閾値 (長さ・コマ数・大きさ)。
 - 書き出しの設定 (形式・長辺・fps・繰り返し・縦横比) は構成に入れて保存する (開き直したときの既定になる)。
+- 縦横比はキャンバス下の操作行で選び、カメラ枠もそこで同時に合わせる。書き出しのWindowは選択済みの比を表示する。別の画面でカメラ枠と比を別々に変更する経路は持たない。
 
 ### 10.3 流れと結果 (第 1 回レビュー #2)
 
 ```rust
 enum LoopAnimExportOutcome {
-    Published { path: PathBuf, recipe: RecipeSave },  // 書き出した
+    Published { path: PathBuf, recipe: RecipeSave, bytes: Option<u64> }, // 書き出した。workerが取得した大きさは警告/完了表示用
     Skipped { path: PathBuf },                        // 同じ名前があり「スキップ」で書かなかった
     Cancelled,
     Failed(ExportFailure),
@@ -1071,3 +1073,24 @@ Remoteには現時点で実ファイルの改名/削除IPCがなく、その入�
 同期読み込みは利用者決定で別件とし、UIの捕捉と既存DB読取を分ける共通化は加えない。
 縦横比の不一致から捨て直す場合も最初のsnapshotを再利用する。PDFの復号とloop_animation.dbのI/Oはworkerが行う。
 この点を設計の食い違いとした前回の報告を訂正する。実装差分の型検査・自動テスト・確認用ビルドは未実行。
+
+
+## 26. 段 C3 の実装差分 (2026-12-16、検証は統括が担当)
+
+C2の `b77d1b272` を基点に、書き出し・出力構成・索引・開き直し・置き換えを接続する。
+`ExportDialog` / `Exporting` / `ExportDone` は採用済みEditingをphase内で所有し、自動保存と唯一のcloseを共有する。
+書き出しは `DepthExportWorkers::spawn_typed<LoopAnimExportOutcome>` に登録し、進捗と終端は1本のchannel。
+`anim_export` の並行数1で位相ごとのGPU絵をエンコードし、公開後は同じjobで構成を保存する。
+公開の後に取消が届いても、その結果と構成保存の失効は捨てない。通常とRemoteのtailは同じAppの結果適用を通る。
+
+共有するUIは `anim_export_ui` の保存先・名前・同名の扱いと、長さ・コマ数・大きさの警告。
+パラパラ再生の専用frame/playback/進捗Windowは移さず、既存のwidget順序・ID・文字列・警告の順を維持する。
+完了表示と実ファイル量の警告のため、Publishedにworkerで取得した `bytes` を足す。結果の4種類と保存の分岐は変更しない。
+縦横比の変更は既存の操作行を唯一の持ち主にし、Windowは現在の比を示す。
+draftのcameraがある場合は、保存した枠から既存の候補の比を復元し、起動中だけの前回設定をその文書へ合わせる。
+
+索引はCombineIndexと同じ世代・読み込み時機・失敗時の既存snapshot保持を使い、DBはworkerだけが読む。
+ReopenのReadingはrecipeだけを読み、既存ReopenLookupで一覧内の素材を時間枠付きで探して同じsnapshot入口へつなぐ。
+素材とGPUの採用が成功したときだけ元画像のdraftを置き換えるrevisionへ進め、失敗・取消・縦横比不一致では既存行を保つ。
+Settings・新しいKeyAction・IPCの版・detachedの述語/viewport経路は変更しない。
+テスト、Windowの切り出し範囲、静的照合と未実行項目は[段Cの実装記録](sns-animation-tool-stage-c-implementation.md)を参照。

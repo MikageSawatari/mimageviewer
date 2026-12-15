@@ -478,6 +478,8 @@ fn loop_anim_modal_registers_both_admission_gates_and_remote_drops_session() {
         underlay: [0; 3],
         uploaded_frame: None,
         autosave: None,
+        origin: LoopAnimOrigin::New,
+        export_options: Default::default(),
     })));
     assert!(app.common_modal_dialog_open());
     assert_eq!(app.modal_dialog_block_reason(), Some("loop_anim"));
@@ -564,7 +566,16 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
                     .rect;
                 let footer = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
-                        footer(ui, &mut doc, &mut state, Instant::now(), true, &mut false)
+                        footer(
+                            ui,
+                            &mut doc,
+                            &mut state,
+                            Instant::now(),
+                            true,
+                            &mut false,
+                            true,
+                            &mut false,
+                        )
                     })
                     .response
                     .rect;
@@ -753,7 +764,16 @@ fn loop_anim_numeric_editing_owns_escape_and_space_until_editing_ends() {
                     begin_panel_slider_recording();
                     let layer = &mut data.doc.layers[0];
                     effect_controls(ui, &mut layer.effect, &mut layer.mask, data.doc.period_s);
-                    footer(ui, &mut data.doc, &mut data.ui, now, true, &mut false);
+                    footer(
+                        ui,
+                        &mut data.doc,
+                        &mut data.ui,
+                        now,
+                        true,
+                        &mut false,
+                        true,
+                        &mut false,
+                    );
                     data.records = take_panel_slider_records();
                     data.closed |= handle_modal_keys(
                         ui.ctx(),

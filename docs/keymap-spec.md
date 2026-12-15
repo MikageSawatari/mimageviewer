@@ -11,16 +11,21 @@ Redoへ進む。対象変更は保留の確定後に図形選択を外し、道�
 道具変更やfocus喪失は適用済みを確定し、未完の囲み／図形作成を捨てる。Escはworkの取消。
 詳しくは[段Bの対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)を参照。
 
-## ループアニメーション (§1.1094 段 B2/B3、B3差分は検証待ち)
+## ループアニメーション (§1.1094 段 B/C3、C3差分は検証待ち)
 
 入口は一覧の右クリックだけ。新しい KeyAction は追加しない。
+C3は出力MP4/GIFの右クリックから構成を開く入口を追加するが、キー操作は追加しない。
+書き出しWindowはpopupと文字/数値/IMEを先に扱い、Esc/タイトル×/キャンセルでEditingへ戻る。
+書き出し中のEscは取消要求だけで、終端まで画面を保持する。ExportDoneのEsc/×/閉じるはEditingへ戻る。
+これらの子画面ではLa*へ配送しない。Space/Enter/Escのeguiとnativeの配送を子が消費し、背面の再生・道具へ渡さない。
+
 LaShowMask・LaPaintAdd/Erase・LaToolBrush〜Ellipse・LaConfirmPolygon・LaDeleteShape・LaSpacePan・
 LaScrubZoomHold は、App の実効 Keymap をそのまま使う。利用者の変更と `none` に従う。
 元に戻すは `UndoLastAction` の実効割当。やり直しは既存アプリの固定 Ctrl+Y / Ctrl+Shift+Z。
 筆／図形のドラッグ・ビューのドラッグ・ポインター保持中は履歴を操作しない。
 
 固定入力は Space の短い押しと Esc の二つ。アプリ全体のモーダルの中だけの局所操作のため
-KeyAction の対象外とする。popup→文字／数値／IME→子画面 (MaskJobPending)→キャンバスの順に入力を所有する。
+KeyAction の対象外とする。popup→文字／数値／IME→子画面 (MaskJobPending・書き出しWindow・Exporting・ExportDone)→キャンバスの順に入力を所有する。
 キャンバスでは La* と重なった固定キーを実行しない。たとえば LaToolBrush=Esc なら筆を選び、
 popup の中の Esc は popup が先に使う。Loading／MaskJobPending の取消は La* の割当で妨げない。
 Space が LaSpacePan のときだけは、短い押下の再生と保持ドラッグのパンを両立する。

@@ -9,12 +9,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 mod canvas_input;
+mod export_dialog;
+mod exporting;
 mod jobs;
 mod mask;
 mod opening;
 use jobs::{MaskJob, MaskJobKind, MaskLease};
 use mask::{MaskUi, Stroke};
-use opening::{LoadPlan, OpenRequest, ReadJob};
+use opening::{LoadPlan, OpenRequest, ReadJob, ReadRequest};
 
 pub(crate) struct LoopAnimSession(Box<Session>);
 /// One cancelled session owns all resources until every worker terminal arrives.
@@ -26,11 +28,23 @@ struct Session {
     underlay: [u8; 3],
     uploaded_frame: Option<u64>,
     autosave: Option<crate::loop_anim::autosave::LoopAnimAutosave>,
+    origin: LoopAnimOrigin,
+    export_options: LoopAnimExportOptions,
+}
+
+#[derive(Clone)]
+enum LoopAnimOrigin {
+    New,
+    Reopen {
+        output_key: String,
+        output_path: std::path::PathBuf,
+        format: ExportFormat,
+    },
 }
 
 enum LoopAnimPhase {
     Reading {
-        request: OpenRequest,
+        request: ReadRequest,
         job: ReadJob,
     },
     ChooseDraft {
@@ -38,6 +52,18 @@ enum LoopAnimPhase {
         reason: String,
     },
     ConfirmReset(Editing),
+    ExportDialog {
+        edit: Editing,
+        dialog: export_dialog::Dialog,
+    },
+    Exporting {
+        edit: Editing,
+        operation: exporting::Operation,
+    },
+    ExportDone {
+        edit: Editing,
+        summary: exporting::Summary,
+    },
     Loading(Loading),
     Editing(Editing),
     MaskJobPending {
@@ -322,25 +348,14 @@ impl App {
                 memory.surrender_focus(id);
             }
         });
-        self.loop_anim = Some(LoopAnimSession(Box::new(Session {
-            phase: LoopAnimPhase::Reading { request, job },
-            ui: LoopAnimUiState {
-                selected_layer: None,
-                playback: Playback::Paused(0.0),
-                aspect: AspectRatio::Source,
-                export_view: false,
-                zoom: 1.0,
-                pan: egui::Vec2::ZERO,
-                path: Vec::new(),
-                ripple_drag: None,
-                short_space: None,
-                mask: MaskUi::default(),
-                view_drag: None,
-            },
-            underlay: self.settings.fullscreen_image_margin_color,
-            uploaded_frame: None,
-            autosave: None,
-        })));
+        self.loop_anim = Some(LoopAnimSession(Box::new(Session::reading(
+            ReadRequest::New(request),
+            job,
+            self.settings.fullscreen_image_margin_color,
+            self.loop_anim_last_export_options
+                .clone()
+                .unwrap_or_default(),
+        ))));
         ctx.request_repaint();
     }
 
@@ -366,7 +381,10 @@ impl App {
         match &mut session.0.phase {
             LoopAnimPhase::Editing(edit)
             | LoopAnimPhase::MaskJobPending { edit, .. }
-            | LoopAnimPhase::ConfirmReset(edit) => {
+            | LoopAnimPhase::ConfirmReset(edit)
+            | LoopAnimPhase::ExportDialog { edit, .. }
+            | LoopAnimPhase::Exporting { edit, .. }
+            | LoopAnimPhase::ExportDone { edit, .. } => {
                 edit.finish_stroke(&mut session.0.ui.mask);
                 edit.finish_parameters();
                 edit.clear_previews();
@@ -374,6 +392,7 @@ impl App {
             _ => {}
         }
         session.0.cancel_jobs();
+        self.poll_loop_anim_export(&mut session.0);
         self.flush_loop_anim_autosave(&mut session.0, Instant::now(), true);
         // Remote keeps a UI-side completion owner. Other closes discard their
         // results; workers retain their own lease until the actual end of work.
@@ -399,10 +418,11 @@ impl App {
         for message in errors {
             self.show_feedback_error(message);
         }
-        if let Some(tail) = &mut self.loop_anim_tail {
-            if tail.0.drain_cancelled_jobs() {
-                self.loop_anim_tail = None;
-            } else {
+        self.poll_loop_anim_index(ctx);
+        if let Some(mut tail) = self.loop_anim_tail.take() {
+            self.poll_loop_anim_export(&mut tail.0);
+            if !tail.0.drain_cancelled_jobs() {
+                self.loop_anim_tail = Some(tail);
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
@@ -422,12 +442,38 @@ impl App {
         };
         let now = Instant::now();
         let began = now;
-        self.poll_loop_anim_open(&mut session.0, ctx);
-        session.0.poll(ctx, self.wgpu_render_state.as_ref());
+        // A pre-adoption child owns this delivery before a ready worker can
+        // replace it. In particular, Escape cannot adopt a recipe and then save
+        // it while trying to cancel its Loading screen in the same frame.
+        let before_adoption = matches!(
+            session.0.phase,
+            LoopAnimPhase::Reading { .. } | LoopAnimPhase::Loading(_)
+        );
+        let initial_outcome = before_adoption.then(|| {
+            draw_session_with_input(
+                ctx,
+                &mut session.0,
+                now,
+                &self.keymap,
+                self.wgpu_render_state.as_ref(),
+                self.subject_matte_path.is_some(),
+            )
+        });
+        if !matches!(
+            initial_outcome.as_ref(),
+            Some(Ok((true, _, _))) | Some(Err(_))
+        ) {
+            self.poll_loop_anim_open(&mut session.0, ctx);
+            session.0.poll(ctx, self.wgpu_render_state.as_ref());
+        }
         let poll_error = match (&mut session.0.phase, self.wgpu_render_state.as_ref()) {
-            (LoopAnimPhase::Editing(edit) | LoopAnimPhase::ConfirmReset(edit), Some(render)) => {
-                edit.poll(ctx, render, &mut session.0.uploaded_frame).err()
-            }
+            (
+                LoopAnimPhase::Editing(edit)
+                | LoopAnimPhase::ConfirmReset(edit)
+                | LoopAnimPhase::ExportDialog { edit, .. }
+                | LoopAnimPhase::ExportDone { edit, .. },
+                Some(render),
+            ) => edit.poll(ctx, render, &mut session.0.uploaded_frame).err(),
             (LoopAnimPhase::Editing(_) | LoopAnimPhase::ConfirmReset(_), None) => {
                 Some("GPU の描画を利用できません".into())
             }
@@ -438,14 +484,16 @@ impl App {
             _ => poll_error,
         };
         let mask_pending = matches!(session.0.phase, LoopAnimPhase::MaskJobPending { .. });
-        let outcome = draw_session_with_input(
-            ctx,
-            &mut session.0,
-            now,
-            &self.keymap,
-            self.wgpu_render_state.as_ref(),
-            self.subject_matte_path.is_some(),
-        );
+        let outcome = initial_outcome.unwrap_or_else(|| {
+            draw_session_with_input(
+                ctx,
+                &mut session.0,
+                now,
+                &self.keymap,
+                self.wgpu_render_state.as_ref(),
+                self.subject_matte_path.is_some(),
+            )
+        });
         let (close, mask_request, action) = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -464,7 +512,9 @@ impl App {
         }
         if !close {
             self.apply_loop_anim_modal_action(&mut session.0, action, ctx);
+            self.handle_loop_anim_export_dialog(&mut session.0, ctx);
         }
+        self.poll_loop_anim_export(&mut session.0);
         self.flush_loop_anim_autosave(&mut session.0, now, false);
         if let Some(due) = session.0.autosave.as_ref().and_then(|save| save.due) {
             if due > now {
@@ -497,12 +547,45 @@ impl App {
 }
 
 impl Session {
+    fn reading(
+        request: ReadRequest,
+        job: ReadJob,
+        underlay: [u8; 3],
+        export_options: LoopAnimExportOptions,
+    ) -> Self {
+        Self {
+            phase: LoopAnimPhase::Reading { request, job },
+            ui: LoopAnimUiState {
+                selected_layer: None,
+                playback: Playback::Paused(0.),
+                aspect: export_options.aspect,
+                export_view: false,
+                zoom: 1.,
+                pan: egui::Vec2::ZERO,
+                path: Vec::new(),
+                ripple_drag: None,
+                short_space: None,
+                mask: MaskUi::default(),
+                view_drag: None,
+            },
+            underlay,
+            uploaded_frame: None,
+            autosave: None,
+            origin: LoopAnimOrigin::New,
+            export_options,
+        }
+    }
     fn cancel_jobs(&mut self) {
         match &mut self.phase {
             LoopAnimPhase::Reading { job, .. } => job.cancel(),
             LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.cancel(),
-            LoopAnimPhase::Editing(edit) | LoopAnimPhase::ConfirmReset(edit) => {
-                edit.worker.cancel()
+            LoopAnimPhase::Editing(edit)
+            | LoopAnimPhase::ConfirmReset(edit)
+            | LoopAnimPhase::ExportDialog { edit, .. }
+            | LoopAnimPhase::ExportDone { edit, .. } => edit.worker.cancel(),
+            LoopAnimPhase::Exporting { operation, edit } => {
+                operation.cancel();
+                edit.worker.cancel();
             }
             LoopAnimPhase::MaskJobPending { job, edit, .. } => {
                 job.cancel();
@@ -514,9 +597,13 @@ impl Session {
 
     fn drain_cancelled_jobs(&mut self) -> bool {
         match &mut self.phase {
+            LoopAnimPhase::Exporting { .. } => false,
             LoopAnimPhase::Reading { job, .. } => job.drain(),
             LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.discard_if_finished(),
-            LoopAnimPhase::Editing(edit) | LoopAnimPhase::ConfirmReset(edit) => {
+            LoopAnimPhase::Editing(edit)
+            | LoopAnimPhase::ConfirmReset(edit)
+            | LoopAnimPhase::ExportDialog { edit, .. }
+            | LoopAnimPhase::ExportDone { edit, .. } => {
                 let _ = edit.worker.poll(edit.revision);
                 !edit.worker.is_busy()
             }
@@ -534,14 +621,22 @@ impl Session {
     }
 
     fn vram_bytes(&self) -> u64 {
-        match &self.phase {
-            LoopAnimPhase::Editing(edit)
-            | LoopAnimPhase::MaskJobPending { edit, .. }
-            | LoopAnimPhase::ConfirmReset(edit) => {
-                edit.gpu.resident_bytes() + edit.preview.draw_bytes() + edit.stroke_vram_bytes()
-            }
+        let export = match &self.phase {
+            LoopAnimPhase::Exporting { operation, .. } => operation.allocation_bytes,
             _ => 0,
-        }
+        };
+        export
+            + match &self.phase {
+                LoopAnimPhase::Editing(edit)
+                | LoopAnimPhase::MaskJobPending { edit, .. }
+                | LoopAnimPhase::ConfirmReset(edit)
+                | LoopAnimPhase::ExportDialog { edit, .. }
+                | LoopAnimPhase::Exporting { edit, .. }
+                | LoopAnimPhase::ExportDone { edit, .. } => {
+                    edit.gpu.resident_bytes() + edit.preview.draw_bytes() + edit.stroke_vram_bytes()
+                }
+                _ => 0,
+            }
     }
 
     fn poll(&mut self, ctx: &egui::Context, render: Option<&egui_wgpu::RenderState>) {
@@ -561,11 +656,12 @@ impl Session {
                     if plan.candidate.as_ref().is_some_and(|doc| {
                         !opening::aspect_matches(prepared.basis.composed_size, doc.work_size)
                     }) {
-                        self.phase = LoopAnimPhase::ChooseDraft {
-                            plan,
-                            reason:
-                                "元の画像の縦横比が変わったため、マスクの位置を合わせられません"
-                                    .into(),
+                        let reason =
+                            "元の画像の縦横比が変わったため、マスクの位置を合わせられません".into();
+                        self.phase = if matches!(plan.origin, LoopAnimOrigin::Reopen { .. }) {
+                            LoopAnimPhase::Loading(Loading::Failed(reason))
+                        } else {
+                            LoopAnimPhase::ChooseDraft { plan, reason }
                         };
                         ctx.request_repaint();
                         return;
@@ -622,7 +718,9 @@ impl Session {
                 doc.source = plan.request.source.clone();
                 doc.basis = prepared.basis;
                 let doc = Arc::new(doc);
-                let revision = u64::from(plan.replace_draft);
+                let revision = u64::from(
+                    plan.replace_draft || matches!(plan.origin, LoopAnimOrigin::Reopen { .. }),
+                );
                 let autosave = crate::loop_anim::autosave::LoopAnimAutosave::new(
                     opening::source_key(&doc.source),
                     0,
@@ -648,7 +746,11 @@ impl Session {
                         pending_previews: BTreeMap::new(),
                         parameter_before: None,
                         notice: if changed_basis {
-                            "元の画像か、その編集が、前回から変わっています。マスクの位置を確かめてください".into()
+                            if matches!(plan.origin, LoopAnimOrigin::Reopen { .. }) {
+                                "元の画像か、その編集が、書き出したときから変わっています。マスクの位置を確かめてください".into()
+                            } else {
+                                "元の画像か、その編集が、前回から変わっています。マスクの位置を確かめてください".into()
+                            }
                         } else {
                             String::new()
                         },
@@ -660,6 +762,11 @@ impl Session {
             self.phase = match result {
                 Ok((autosave, edit)) => {
                     self.autosave = Some(autosave);
+                    self.origin = plan.origin.clone();
+                    self.export_options = plan.export_options.clone().unwrap_or_else(|| {
+                        exporting::fit_options(&edit.doc, self.export_options.clone())
+                    });
+                    self.ui.aspect = self.export_options.aspect;
                     LoopAnimPhase::Editing(edit)
                 }
                 Err(message) => LoopAnimPhase::Loading(Loading::Failed(message)),
@@ -2243,6 +2350,8 @@ fn footer(
     now: Instant,
     can_reset: bool,
     reset: &mut bool,
+    can_export: bool,
+    export: &mut bool,
 ) -> bool {
     let mut changed = false;
     ui.spacing_mut().slider_width = ((ui.available_width() - 280.) * 0.5).clamp(40., 120.);
@@ -2299,6 +2408,9 @@ fn footer(
             "{}×{}・{:.1} 秒",
             doc.work_size[0], doc.work_size[1], doc.period_s
         ));
+        *export = ui
+            .add_enabled(can_export, egui::Button::new("書き出し..."))
+            .clicked();
         *reset = ui
             .add_enabled(can_reset, egui::Button::new("作業をリセット"))
             .clicked();
@@ -2517,6 +2629,8 @@ enum ModalAction {
     None,
     DiscardDraft,
     AskReset,
+    AskExport,
+    CloseExportDone,
     Reset,
     CancelReset,
 }
@@ -2537,7 +2651,8 @@ fn draw_session_with_input(
     let widget_owned = crate::keyboard_input::popup_owns_keyboard(ctx) || text_input_owns(ctx);
     let shortcut_failure = canvas_shortcuts(ctx, session, keymap).err();
     let canvas_owns = matches!(&session.phase, LoopAnimPhase::Editing(_));
-    let mut keys = if widget_owned {
+    let export_dialog = matches!(session.phase, LoopAnimPhase::ExportDialog { .. });
+    let mut keys = if widget_owned || export_dialog {
         ModalKeyInput::WidgetOwned
     } else if canvas_owns && fixed_key_overridden(keymap, crate::keymap::KeyName::Space) {
         space_edges(ctx); // claim any remaining release/repeat, no playback
@@ -2589,8 +2704,9 @@ fn draw_session_with_input(
             ui.scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
                 ui.horizontal(|ui| {
                     ui.heading("ループアニメーション");
-                    if matches!(session.phase,LoopAnimPhase::Editing(_)|LoopAnimPhase::ChooseDraft {..}|LoopAnimPhase::ConfirmReset(_)) && ui.button("×").clicked() {
+                    if matches!(session.phase,LoopAnimPhase::Editing(_)|LoopAnimPhase::ChooseDraft {..}|LoopAnimPhase::ConfirmReset(_)|LoopAnimPhase::ExportDone {..}) && ui.button("×").clicked() {
                         if matches!(session.phase,LoopAnimPhase::ConfirmReset(_)) {action=ModalAction::CancelReset;}
+                        else if matches!(session.phase,LoopAnimPhase::ExportDone {..}) {action=ModalAction::CloseExportDone;}
                         else {close=true;}
                     }
                 });
@@ -2670,8 +2786,10 @@ fn draw_session_with_input(
                     });
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
                         let mut reset=false;
-                        changed |= footer(ui, &mut next, &mut session.ui, now, edit.stroke.is_none(), &mut reset);
+                        let mut export=false;
+                        changed |= footer(ui, &mut next, &mut session.ui, now, edit.stroke.is_none(), &mut reset,edit.can_export(),&mut export);
                         if reset {action=ModalAction::AskReset;}
+                        if export {action=ModalAction::AskExport;}
                     });
                     edit.mask_ui_changed(&mut session.ui, &mask_before);
                     if changed && edit.stroke.is_none() {
@@ -2693,6 +2811,35 @@ fn draw_session_with_input(
                     if matches!(session.ui.playback, Playback::Playing { .. }) {
                         ctx.request_repaint();
                     }
+                }
+                LoopAnimPhase::ExportDialog {edit,..} => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now));
+                }
+                LoopAnimPhase::Exporting {edit,operation} => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui| {
+                        exporting::paint_frozen_canvas(ui,edit,&session.ui,now);
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
+                        let label=ui.label(if operation.stopping {"処理が終わるのを待っています..."} else {"書き出しています..."});
+                        ui.add(egui::ProgressBar::new(operation.completed as f32/operation.total.max(1) as f32).show_percentage()).labelled_by(label.id);
+                        ui.label(format!("{} / {}・{:.0} 秒",operation.completed,operation.total,now.saturating_duration_since(operation.started).as_secs_f64()));
+                        if ui.add_enabled(!operation.stopping,egui::Button::new("キャンセル")).clicked() {operation.cancel();}
+                    });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                LoopAnimPhase::ExportDone {edit,summary} => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
+                        egui::ScrollArea::vertical().max_height(layout.body.height()).auto_shrink([false,true]).show(ui,|ui| {
+                            ui.label("書き出しました");
+                            ui.label(summary.path.to_string_lossy());
+                            ui.label(format!("{}×{}",summary.size[0],summary.size[1]));
+                            if let Some(bytes)=summary.bytes {ui.label(format!("{:.1} MB",bytes as f64/1_000_000.));}
+                            if !summary.notice.is_empty() {ui.label(&summary.notice);}
+                            for warning in &summary.warnings {ui.label(warning);}
+                        });
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer),|ui| {if ui.button("閉じる").clicked() {action=ModalAction::CloseExportDone;}});
                 }
                 LoopAnimPhase::Reading {..}=>{ui.label("構成を読んでいます...");ctx.request_repaint_after(std::time::Duration::from_millis(50));}
                 LoopAnimPhase::ChooseDraft {reason,..}=>{
@@ -2738,6 +2885,10 @@ fn draw_session_with_input(
         ctx.request_repaint();
         return Err(message);
     }
+    if export_dialog {
+        session.ui.short_space = None;
+        return Ok((false, None, action));
+    }
     let period = match &session.phase {
         LoopAnimPhase::Editing(edit) => Some(edit.doc.period_s),
         _ => None,
@@ -2747,6 +2898,17 @@ fn draw_session_with_input(
         session.ui.short_space = None;
         if escape_close {
             job.cancel();
+        }
+        Ok((false, None, action))
+    } else if let LoopAnimPhase::Exporting { operation, .. } = &mut session.phase {
+        session.ui.short_space = None;
+        if escape_close {
+            operation.cancel();
+        }
+        Ok((false, None, action))
+    } else if matches!(session.phase, LoopAnimPhase::ExportDone { .. }) {
+        if escape_close {
+            action = ModalAction::CloseExportDone;
         }
         Ok((false, None, action))
     } else if matches!(session.phase, LoopAnimPhase::ConfirmReset(_)) {
@@ -2872,3 +3034,8 @@ mod tests;
 
 #[cfg(test)]
 mod c2_tests;
+
+#[cfg(test)]
+mod export_tests;
+#[cfg(test)]
+mod reopen_tests;

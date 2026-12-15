@@ -1,0 +1,362 @@
+//! Renderer/state regressions; no App, worker, filesystem, or live desktop.
+use super::*;
+use crate::image_combine::CombineSourceRef;
+use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+
+fn document(size: [u32; 2]) -> LoopAnimDoc {
+    LoopAnimDoc::new(
+        LoopAnimSource {
+            source: CombineSourceRef::File {
+                path: std::env::temp_dir().join("loop-dialog-source.png"),
+            },
+            composition_identity: None,
+            annotation_space: None,
+        },
+        SourceBasis {
+            composed_size: size,
+            composed_hash: 7,
+        },
+        size,
+        [20, 30, 40],
+    )
+}
+
+fn dialog(format: ExportFormat, reopened: bool) -> Dialog {
+    let doc = document([1280, 720]);
+    let options = LoopAnimExportOptions::for_document(&doc, format, AspectRatio::Source);
+    Dialog::new(
+        &doc,
+        options,
+        PathBuf::from("C:/loop-animation-fixture/images/source.png"),
+        reopened.then(|| {
+            (
+                PathBuf::from("C:/loop-animation-fixture/result.gif"),
+                ExportFormat::Gif,
+            )
+        }),
+    )
+}
+
+struct Fixture {
+    dialog: Dialog,
+    actions: Vec<Action>,
+    keymap: crate::keymap::Keymap,
+    escape_left: bool,
+}
+
+fn harness(size: egui::Vec2, format: ExportFormat, reopened: bool) -> Harness<'static, Fixture> {
+    let mut harness = crate::test_ui::builder()
+        .with_size(size)
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::ime_focus::install_ime_input_policy(ctx);
+        })
+        .build_ui_state(
+            |ui, state: &mut Fixture| {
+                if let Some(action) = state
+                    .dialog
+                    .draw(ui.ctx(), &state.keymap, Path::new("books"))
+                {
+                    state.actions.push(action);
+                }
+                state.escape_left = super::super::local_pressed(ui.ctx(), egui::Key::Escape, true);
+            },
+            Fixture {
+                dialog: dialog(format, reopened),
+                actions: Vec::new(),
+                // A canvas tool's reassignment cannot take the child dialog's Escape.
+                keymap: crate::keymap::Keymap::from_ini_str("[LocalAdjust]\nLaToolBrush = Esc\n"),
+                escape_left: false,
+            },
+        );
+    harness.run_steps(8);
+    assert!(super::super::fixed_key_overridden(
+        &harness.state().keymap,
+        crate::keymap::KeyName::Esc
+    ));
+    harness
+}
+
+fn widget_id(node_id: impl Into<u128>) -> egui::Id {
+    let local_id = (node_id.into() >> 64) as u64;
+    unsafe { egui::Id::from_high_entropy_bits(local_id) }
+}
+
+fn assert_control(harness: &Harness<'_, Fixture>, label: &str) -> egui::Pos2 {
+    let node = harness.get_by_role_and_label(egui::accesskit::Role::Button, label);
+    let id = widget_id(node.accesskit_node().id());
+    let response = harness.ctx.read_response(id).expect("rendered control");
+    assert!(response.enabled(), "{label}");
+    assert!(
+        harness.ctx.content_rect().contains_rect(node.rect()),
+        "{label} outside viewport"
+    );
+    assert!(
+        response.interact_rect.contains_rect(response.rect),
+        "{label} clipped"
+    );
+    node.rect().center()
+}
+
+fn click(harness: &mut Harness<'_, Fixture>, pos: egui::Pos2) {
+    harness.hover_at(pos);
+    harness.run_steps(2);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+}
+
+#[test]
+fn loop_anim_export_small_and_camera_cropped_candidates_use_model_and_actual_size() {
+    for format in [ExportFormat::Mp4, ExportFormat::Gif] {
+        let mut doc = document([31, 11]);
+        let defaults = LoopAnimExportOptions::for_document(&doc, format, AspectRatio::Source);
+        let state = Dialog::new(
+            &doc,
+            defaults,
+            std::env::temp_dir().join("source.png"),
+            None,
+        );
+        assert_eq!(state.options.long_edge_candidates(&doc), [31]);
+        assert_eq!(state.options.long_edge, 31);
+        assert!(state.options.validate(&doc).is_ok());
+        let size = state.options.canvas_size(&doc);
+        assert_eq!(
+            size,
+            if format == ExportFormat::Mp4 {
+                [30, 10]
+            } else {
+                [31, 11]
+            }
+        );
+
+        doc = document([1280, 720]);
+        let options = LoopAnimExportOptions::for_document(&doc, format, AspectRatio::Square);
+        let state = Dialog::new(&doc, options, std::env::temp_dir().join("source.png"), None);
+        assert!(
+            state
+                .options
+                .long_edge_candidates(&doc)
+                .into_iter()
+                .all(|edge| edge <= 720)
+        );
+        assert!(state.options.validate(&doc).is_ok());
+
+        doc.camera = Some(CameraMotion {
+            start: NormalizedRect {
+                min: [0.0, 0.0],
+                max: [1.0, 1.0],
+            },
+            middle: NormalizedRect {
+                min: [0.1, 0.1],
+                max: [0.9, 0.9],
+            },
+        });
+        let options = LoopAnimExportOptions::for_document(&doc, format, AspectRatio::Source);
+        let state = Dialog::new(&doc, options, std::env::temp_dir().join("source.png"), None);
+        assert!(
+            state
+                .options
+                .long_edge_candidates(&doc)
+                .into_iter()
+                .all(|edge| edge <= 1024)
+        );
+        assert!(state.options.validate(&doc).is_ok());
+    }
+}
+
+#[test]
+fn loop_anim_export_replacement_owns_original_format_path_and_off_uses_rename() {
+    let mut state = dialog(ExportFormat::Mp4, true);
+    assert_eq!(state.options.format, ExportFormat::Gif);
+    let submission = state.submission();
+    assert_eq!(
+        submission.replace_origin,
+        Some(PathBuf::from("C:/loop-animation-fixture/result.gif"))
+    );
+    assert_eq!(submission.options.repeats, 1);
+    state.set_folder(Some(PathBuf::from("elsewhere")));
+    assert_eq!(
+        state.directory(),
+        PathBuf::from("C:/loop-animation-fixture")
+    );
+
+    if let Origin::Reopened { replace, .. } = &mut state.origin {
+        *replace = false;
+    }
+    let submission = state.submission();
+    assert_eq!(submission.replace_origin, None);
+    assert_eq!(submission.naming.overwrite, OverwritePolicy::Rename);
+    assert_eq!(
+        state.directory(),
+        PathBuf::from("C:/loop-animation-fixture/images")
+    );
+}
+
+#[test]
+fn loop_anim_export_footer_and_close_reachable_small_viewport_and_200_percent() {
+    for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
+        for (format, reopened) in [
+            (ExportFormat::Mp4, false),
+            (ExportFormat::Gif, false),
+            (ExportFormat::Gif, true),
+        ] {
+            let mut harness = harness(size, format, reopened);
+            for label in ["書き出す", "キャンセル", "Close window"] {
+                assert_control(&harness, label);
+            }
+            let before = harness
+                .ctx
+                .data(|data| {
+                    data.get_temp::<ScrollLayout>(egui::Id::unique(
+                        "loop_anim_export_scroll_layout",
+                    ))
+                })
+                .unwrap();
+            if reopened && size.y > 307.0 {
+                // Fixed output removes the directory/name editor and fits naturally.
+                before.assert_height(
+                    HeightExpectation::Fits,
+                    harness.ctx.content_rect(),
+                    harness.ctx.pixels_per_point(),
+                );
+            } else {
+                before.assert_height(
+                    HeightExpectation::Scrolls,
+                    harness.ctx.content_rect(),
+                    harness.ctx.pixels_per_point(),
+                );
+                harness.hover_at(before.inner.center());
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -5000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                harness.run_steps(60);
+                let after = harness
+                    .ctx
+                    .data(|data| {
+                        data.get_temp::<ScrollLayout>(egui::Id::unique(
+                            "loop_anim_export_scroll_layout",
+                        ))
+                    })
+                    .unwrap();
+                after.assert_scrolled_to_end(before, harness.ctx.pixels_per_point());
+            }
+            let pos = assert_control(&harness, "書き出す");
+            click(&mut harness, pos);
+            assert!(
+                harness
+                    .state()
+                    .actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Submit(_)))
+            );
+        }
+    }
+}
+
+#[test]
+fn loop_anim_export_escape_closes_only_child_and_claims_delivery_despite_canvas_binding() {
+    let _input = crate::key_input::lock_test_input();
+    let mut harness = harness(egui::vec2(1093.0, 614.0), ExportFormat::Mp4, false);
+    harness.ctx.memory_mut(|memory| {
+        memory.surrender_focus(egui::Id::unique("loop_anim_export_template").with("mp4"))
+    });
+    harness.run_steps(2);
+    harness.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: Some(egui::Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    assert!(
+        harness
+            .state()
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::Cancel))
+    );
+    assert!(!harness.state().escape_left);
+}
+
+#[test]
+fn loop_anim_export_template_focus_keeps_first_escape_inside_editor() {
+    let _input = crate::key_input::lock_test_input();
+    let mut harness = harness(egui::vec2(1093.0, 614.0), ExportFormat::Mp4, false);
+    harness.ctx.memory_mut(|memory| {
+        memory.request_focus(egui::Id::unique("loop_anim_export_template").with("mp4"))
+    });
+    harness.run_steps(2);
+    harness.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: Some(egui::Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    assert!(
+        harness.state().actions.is_empty(),
+        "editor Escape must not close the child"
+    );
+    assert!(!harness.state().escape_left);
+}
+
+#[test]
+fn loop_anim_export_popup_escape_keeps_child_open() {
+    let _input = crate::key_input::lock_test_input();
+    let mut harness = harness(egui::vec2(1093.0, 614.0), ExportFormat::Mp4, false);
+    let popup = egui::Id::unique("loop_anim_export_popup_test");
+    egui::Popup::open_id(&harness.ctx, popup);
+    harness.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: Some(egui::Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    assert!(
+        harness.state().actions.is_empty(),
+        "popup Escape must not close child"
+    );
+    assert!(!harness.state().escape_left);
+}
+
+pub(super) mod gpu_tests {
+    use super::*;
+
+    #[test]
+    fn loop_anim_export_snapshot_mp4_settings_small_screen() {
+        let mut harness = harness(egui::vec2(1093.0, 614.0), ExportFormat::Mp4, false);
+        harness.snapshot("loop_anim_export_mp4_settings_small_screen");
+    }
+
+    #[test]
+    fn loop_anim_export_snapshot_gif_settings_small_screen() {
+        let mut harness = harness(egui::vec2(1093.0, 614.0), ExportFormat::Gif, false);
+        harness.snapshot("loop_anim_export_gif_settings_small_screen");
+    }
+
+    #[test]
+    fn loop_anim_export_snapshot_replace_small_screen_200_percent() {
+        let mut harness = harness(egui::vec2(546.5, 307.0), ExportFormat::Gif, true);
+        harness.snapshot("loop_anim_export_replace_small_screen_200_percent");
+    }
+}

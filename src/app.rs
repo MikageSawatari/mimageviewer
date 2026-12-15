@@ -18449,6 +18449,9 @@ pub struct App {
     pub(crate) loop_anim_tail: Option<crate::ui_loop_anim::LoopAnimTail>,
     pub(crate) loop_anim_draft_writer: Option<crate::loop_anim::draft_writer::LoopAnimDraftWriter>,
     pub(crate) loop_anim_index_stale: bool,
+    pub(crate) loop_anim_index: crate::loop_anim::store::LoopAnimIndex,
+    pub(crate) loop_anim_last_export_options:
+        Option<crate::loop_anim::model::LoopAnimExportOptions>,
     /// Ctrl+E / 編集済み画像エクスポートの worker 完了待ち。単ページと一括の両方が使う。
     pub(crate) export_pending: Option<crate::export_dialog::ExportPending>,
     /// OS-global clipboard output; intentionally stays outside viewer context bundles.
@@ -22596,6 +22599,8 @@ impl App {
             loop_anim_tail: None,
             loop_anim_draft_writer: None,
             loop_anim_index_stale: true,
+            loop_anim_index: Default::default(),
+            loop_anim_last_export_options: None,
             export_pending: None,
             edited_clipboard_copy: None,
             folder_refresh_pending: None,

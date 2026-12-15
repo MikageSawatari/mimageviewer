@@ -2,7 +2,9 @@
 use super::model::{LoopAnimDoc, LoopAnimRecipe, LoopAnimSource};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::{
-    path::Path,
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::mpsc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -108,11 +110,6 @@ pub(crate) fn delete_draft(data: &Path, key: &str) -> Result<(), String> {
     }
     Ok(())
 }
-// C3 connects these worker APIs to successful publication; no export UI here.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "C2 provides the checked recipe store for C3")
-)]
 pub(crate) fn save_recipe(
     data: &Path,
     output: &Path,
@@ -130,10 +127,6 @@ pub(crate) fn save_recipe(
         .map_err(|e| e.to_string())?;
     Ok(())
 }
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "C2 provides the checked recipe store for C3")
-)]
 pub(crate) fn read_recipe(data: &Path, output: &Path) -> Result<Option<LoopAnimRecipe>, String> {
     let Some(conn) = connection(data, false)? else {
         return Ok(None);
@@ -148,6 +141,158 @@ pub(crate) fn read_recipe(data: &Path, output: &Path) -> Result<Option<LoopAnimR
         .map_err(|e| e.to_string())?;
     json.map(|json| LoopAnimRecipe::from_json(&json).map_err(|e| e.to_string()))
         .transpose()
+}
+
+fn load_keys(data_dir: &Path) -> Result<HashSet<String>, String> {
+    let Some(connection) = connection(data_dir, false)? else {
+        return Ok(HashSet::new());
+    };
+    let mut statement = connection
+        .prepare("SELECT output_key FROM loop_anim_recipes")
+        .map_err(|e| e.to_string())?;
+    let keys = statement
+        .query_map([], |row| row.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|e| e.to_string());
+    keys
+}
+
+type IndexResult = (u64, Result<HashSet<String>, String>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexReloadState {
+    Stale,
+    Loading,
+    Complete,
+}
+
+pub(crate) struct LoopAnimIndex {
+    keys: HashSet<String>,
+    loaded: bool,
+    generation: u64,
+    reload: IndexReloadState,
+    tx: mpsc::Sender<IndexResult>,
+    rx: mpsc::Receiver<IndexResult>,
+}
+
+impl Default for LoopAnimIndex {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            keys: HashSet::new(),
+            loaded: false,
+            generation: 0,
+            reload: IndexReloadState::Stale,
+            tx,
+            rx,
+        }
+    }
+}
+
+impl LoopAnimIndex {
+    #[cfg(test)]
+    pub(crate) fn set_keys_for_test(&mut self, keys: HashSet<String>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.keys = keys;
+        self.loaded = true;
+        self.reload = IndexReloadState::Complete;
+    }
+
+    pub(crate) fn contains_or_unloaded(&self, normalized_key: &str) -> bool {
+        !self.loaded || self.keys.contains(normalized_key)
+    }
+
+    pub(crate) fn request_reload(&mut self, data_dir: PathBuf, ctx: egui::Context) {
+        self.request_reload_with(data_dir, ctx, |job| {
+            std::thread::Builder::new()
+                .name("loop-anim-index".into())
+                .spawn(job)
+                .map(|_| ())
+        });
+    }
+
+    fn request_reload_with(
+        &mut self,
+        data_dir: PathBuf,
+        ctx: egui::Context,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) {
+        self.reload = IndexReloadState::Loading;
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let tx = self.tx.clone();
+        let worker_ctx = ctx.clone();
+        if let Err(error) = spawn(Box::new(move || {
+            let started = std::time::Instant::now();
+            let result = load_keys(&data_dir);
+            if crate::perf::is_enabled() {
+                crate::perf::event(
+                    "loop_anim",
+                    "index",
+                    None,
+                    0,
+                    &[("ms", (started.elapsed().as_secs_f64() * 1000.).into())],
+                );
+            }
+            let _ = tx.send((generation, result));
+            worker_ctx.request_repaint();
+        })) {
+            // Share adoption and notification with read failures, including generation checks.
+            let _ = self
+                .tx
+                .send((generation, Err(format!("worker could not start: {error}"))));
+            ctx.request_repaint();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_worker_start_for_test(&mut self, error: &str) {
+        self.request_reload_with(PathBuf::new(), egui::Context::default(), |_| {
+            Err(std::io::Error::other(error.to_owned()))
+        });
+    }
+
+    /// UI-only: adoption performs no SQLite or filesystem calls. Errors preserve the last index.
+    pub(crate) fn mark_stale(&mut self) {
+        self.reload = IndexReloadState::Stale;
+    }
+
+    /// Returns a latest-generation failure once, for the App's feedback notification.
+    pub(crate) fn poll(&mut self, data_dir: &Path, ctx: &egui::Context) -> Option<String> {
+        if self.reload == IndexReloadState::Stale {
+            self.request_reload(data_dir.to_owned(), ctx.clone());
+        }
+        let mut failure = None;
+        while let Ok((generation, result)) = self.rx.try_recv() {
+            if let Some(error) = self.apply(generation, result) {
+                failure = Some(error);
+            }
+        }
+        failure
+    }
+
+    fn apply(
+        &mut self,
+        generation: u64,
+        result: Result<HashSet<String>, String>,
+    ) -> Option<String> {
+        if generation != self.generation || self.reload != IndexReloadState::Loading {
+            return None;
+        }
+        self.reload = IndexReloadState::Complete;
+        match result {
+            Ok(keys) => {
+                self.keys = keys;
+                self.loaded = true;
+                None
+            }
+            Err(error) => {
+                crate::logger::log(format!("loop animation index load failed: {error}"));
+                Some(error)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -245,3 +390,6 @@ mod tests {
         assert!(read_draft(tmp.path(), &key, doc.source).unwrap().is_none());
     }
 }
+
+#[cfg(test)]
+mod index_tests;

@@ -110,6 +110,8 @@ pub(super) mod gpu_tests {
             underlay: [0; 3],
             uploaded_frame: None,
             autosave: None,
+            origin: LoopAnimOrigin::New,
+            export_options: Default::default(),
         }
     }
     fn edit(session: &Session) -> &Editing {

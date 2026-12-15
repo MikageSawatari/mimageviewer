@@ -55,6 +55,7 @@ pub enum ContextMenuItemId {
     Flipbook,
     LoopAnimation,
     CombineReopen,
+    LoopAnimationReopen,
     CreateAiCaptions,
     DeleteAiCaptions,
     CreateAutoTags,
@@ -109,6 +110,7 @@ impl ContextMenuItemId {
         Self::Flipbook,
         Self::LoopAnimation,
         Self::CombineReopen,
+        Self::LoopAnimationReopen,
         Self::CreateAiCaptions,
         Self::DeleteAiCaptions,
         Self::CreateAutoTags,
@@ -163,6 +165,7 @@ impl ContextMenuItemId {
             Self::Flipbook => "Flipbook",
             Self::LoopAnimation => "LoopAnimation",
             Self::CombineReopen => "CombineReopen",
+            Self::LoopAnimationReopen => "LoopAnimationReopen",
             Self::CreateAiCaptions => "CreateAiCaptions",
             Self::DeleteAiCaptions => "DeleteAiCaptions",
             Self::CreateAutoTags => "CreateAutoTags",
@@ -235,6 +238,7 @@ impl ContextMenuItemId {
             Self::Flipbook => "パラパラ再生...",
             Self::LoopAnimation => "ループアニメーションを作る...",
             Self::CombineReopen => "結合をやり直す...",
+            Self::LoopAnimationReopen => "この構成で元の画像を開く...",
             Self::CreateAiCaptions => "AI 説明文を作る",
             Self::DeleteAiCaptions => "AI 説明文を削除",
             Self::CreateAutoTags => "AI でタグを付ける",
@@ -293,6 +297,7 @@ impl ContextMenuItemId {
             MenuCommand::Flipbook => Self::Flipbook,
             MenuCommand::LoopAnimation => Self::LoopAnimation,
             MenuCommand::CombineReopen => Self::CombineReopen,
+            MenuCommand::LoopAnimationReopen => Self::LoopAnimationReopen,
             MenuCommand::CreateAiCaptions => Self::CreateAiCaptions,
             MenuCommand::DeleteAiCaptions => Self::DeleteAiCaptions,
             MenuCommand::CreateAutoTags => Self::CreateAutoTags,
@@ -662,8 +667,12 @@ impl ContextMenuPreviewScenario {
                     | ContextMenuItemKind::Stack
             ))
             .then(|| "選択の中に結合できる画像・ページがありません".into()),
-            // Preview a recipe-bearing output image so this configurable entry
-            // has an available scenario without reading the real combine index.
+            // Preview recipe-bearing output images (including a loop-animation GIF)
+            // without reading either real recipe index.
+            loop_anim_reopen_visible: surface == ContextMenuSurface::Grid
+                && kind == ContextMenuItemKind::Image
+                && !has_checked,
+            loop_anim_reopen_disabled_reason: None,
             combine_reopen_visible: surface == ContextMenuSurface::Grid
                 && kind == ContextMenuItemKind::Image
                 && !has_checked,
@@ -1008,6 +1017,7 @@ pub enum MenuCommand {
     Flipbook,
     LoopAnimation,
     CombineReopen,
+    LoopAnimationReopen,
     CreateAiCaptions,
     DeleteAiCaptions,
     CreateAutoTags,
@@ -1208,6 +1218,9 @@ pub struct ContextMenuInput {
     pub flipbook_target_count: usize,
     pub flipbook_disabled_reason: Option<String>,
     pub loop_anim_disabled_reason: Option<String>,
+    /// Single MP4/GIF output with a recipe (or index not loaded yet).
+    pub loop_anim_reopen_visible: bool,
+    pub loop_anim_reopen_disabled_reason: Option<String>,
     /// Single output image with a recipe in the index (or index not loaded yet).
     pub combine_reopen_visible: bool,
     pub combine_reopen_disabled_reason: Option<String>,
@@ -1820,6 +1833,15 @@ fn flipbook_node(input: &ContextMenuInput) -> MenuNode {
     }
 }
 
+fn loop_anim_reopen_node(input: &ContextMenuInput) -> MenuNode {
+    MenuNode::Item {
+        command: MenuCommand::LoopAnimationReopen,
+        label: ContextMenuItemId::LoopAnimationReopen.label().into(),
+        enabled: input.loop_anim_reopen_disabled_reason.is_none(),
+        disabled_reason: input.loop_anim_reopen_disabled_reason.clone(),
+    }
+}
+
 fn combine_reopen_node(input: &ContextMenuInput) -> MenuNode {
     MenuNode::Item {
         command: MenuCommand::CombineReopen,
@@ -1873,6 +1895,9 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
             organize_group.push(loop_anim_node(input));
             if input.combine_reopen_visible {
                 organize_group.push(combine_reopen_node(input));
+            }
+            if input.loop_anim_reopen_visible {
+                organize_group.push(loop_anim_reopen_node(input));
             }
             push_group(&mut nodes, organize_group);
         }
@@ -2017,6 +2042,9 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
         organize_group.push(loop_anim_node(input));
         if input.combine_reopen_visible {
             organize_group.push(combine_reopen_node(input));
+        }
+        if input.loop_anim_reopen_visible {
+            organize_group.push(loop_anim_reopen_node(input));
         }
         push_group(&mut nodes, organize_group);
     }
@@ -2721,7 +2749,7 @@ mod tests {
         let canonical = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root);
         let slot = canonical.iter().position(|item| *item == id).unwrap();
         assert_eq!(canonical[slot - 1], ContextMenuItemId::LoopAnimation);
-        assert_eq!(canonical[slot + 1], ContextMenuItemId::CreateAiCaptions);
+        assert_eq!(canonical[slot + 1], ContextMenuItemId::LoopAnimationReopen);
         let mut old = canonical
             .iter()
             .copied()
@@ -2768,7 +2796,7 @@ mod tests {
                 ContextMenuItemId::Flipbook,
                 id,
                 ContextMenuItemId::CombineReopen,
-                ContextMenuItemId::CreateAiCaptions,
+                ContextMenuItemId::LoopAnimationReopen,
             ]
         );
         let old: Vec<_> = canonical
@@ -2857,6 +2885,58 @@ mod tests {
                 "hiding the new slot preserves existing sections and dynamic groups"
             );
         }
+    }
+
+    #[test]
+    fn loop_anim_reopen_menu_uses_index_snapshot_and_preserves_saved_custom_layouts() {
+        let id = ContextMenuItemId::LoopAnimationReopen;
+        let parent = ContextMenuParentId::Root;
+        let canonical = ContextMenuLayoutSettings::canonical_order(parent);
+        let slot = canonical.iter().position(|item| *item == id).unwrap();
+        assert_eq!(canonical[slot - 1], ContextMenuItemId::CombineReopen);
+        assert_eq!(canonical[slot + 1], ContextMenuItemId::CreateAiCaptions);
+        let mut old: Vec<_> = canonical
+            .iter()
+            .copied()
+            .filter(|item| *item != id)
+            .collect();
+        old.reverse();
+        let mut case = input(ContextMenuItemKind::Video, ContextMenuSurface::Grid);
+        case.layout.set_order(parent, &old);
+        let resolved = case.layout.resolved_order(parent);
+        assert_eq!(resolved[slot], id);
+        assert_eq!(
+            resolved
+                .into_iter()
+                .filter(|item| *item != id)
+                .collect::<Vec<_>>(),
+            old
+        );
+        let mut custom = canonical;
+        custom.remove(slot);
+        custom.insert(0, id);
+        case.layout.set_order(parent, &custom);
+        case.loop_anim_reopen_visible = true;
+        assert_eq!(root_layout_ids(&build_context_menu(&case))[0], id);
+        for visible in [false, true] {
+            for reason in [None, Some("前の処理を終わらせています")] {
+                case.loop_anim_reopen_visible = visible;
+                case.loop_anim_reopen_disabled_reason = reason.map(str::to_owned);
+                let nodes = build_context_menu(&case);
+                let command = command_state(&nodes, MenuCommand::LoopAnimationReopen);
+                assert_eq!(command.is_some(), visible);
+                if let Some((label, enabled, disabled)) = command {
+                    assert_eq!(label, "この構成で元の画像を開く...");
+                    assert_eq!(enabled, reason.is_none());
+                    assert_eq!(disabled, reason.map(str::to_owned));
+                }
+            }
+        }
+        case.loop_anim_reopen_visible = true;
+        case.layout.set_visible(id, false);
+        assert!(
+            command_state(&build_context_menu(&case), MenuCommand::LoopAnimationReopen).is_none()
+        );
     }
 
     #[test]
@@ -3183,7 +3263,9 @@ mod tests {
                 .position(|item| *item == ContextMenuItemId::OrganizeFiles)
                 .unwrap();
             assert_eq!(ids[organize + 1], id);
-            let caption_offset = if case.combine_reopen_visible { 5 } else { 4 };
+            let caption_offset = 4
+                + usize::from(case.combine_reopen_visible)
+                + usize::from(case.loop_anim_reopen_visible);
             assert_eq!(
                 ids[organize + caption_offset],
                 ContextMenuItemId::CreateAiCaptions
@@ -3438,6 +3520,8 @@ mod tests {
                     | ContextMenuItemKind::Stack
             ))
             .then(|| "選択の中に結合できる画像・ページがありません".into()),
+            loop_anim_reopen_visible: false,
+            loop_anim_reopen_disabled_reason: None,
             combine_reopen_visible: false,
             combine_reopen_disabled_reason: None,
             caption_creation_disabled_reason: (!matches!(
@@ -5884,7 +5968,7 @@ mod tests {
             .iter()
             .position(|candidate| *candidate == id)
             .unwrap();
-        assert_eq!(canonical[slot - 1], ContextMenuItemId::CombineReopen);
+        assert_eq!(canonical[slot - 1], ContextMenuItemId::LoopAnimationReopen);
         let old_order: Vec<_> = canonical
             .iter()
             .copied()

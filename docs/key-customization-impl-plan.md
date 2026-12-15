@@ -1,5 +1,10 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.1094 C3: 書き出しWindow・Exporting・ExportDoneは既存の局所固定入力の子の持ち主として追加する。
+新しいKeyAction/ini割当は追加しない。popup→文字/数値/IME→子→キャンバスの順で、子のEscはLa*の変更で奪わない。
+WindowのEsc/×は編集へ、ExportingのEscは取消、ExportDoneのEsc/×は編集へ戻る。詳細はkeymap-specと段C実装記録を参照。
+
+
 §1.938: 既存の `GridOpenSelectedAsList` は複数ウィンドウでも main の一覧移動に使う。
 ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複数ウィンドウで無効にし、
 ショートカット一覧の絞り込みも開き方ごとの共通判定を使う。新しい Action・既定キー・ini 名は追加しない。

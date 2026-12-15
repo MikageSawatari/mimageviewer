@@ -2,9 +2,10 @@
 
 正本は [ループアニメーション設計](sns-animation-tool-plan.md) §6.1・§10.1・§13・§14・§17。
 C1は段Bのコミット `315ea0757` を基点とした共通化。統括が `6f89d3222` としてコミットし、関連637件成功を報告した。
-以下のC2はその後の未コミット差分。C3（書き出し・出力構成の索引と開き直しUI）は未着手。
+C2は統括が `b77d1b272` としてコミットし、関連1580件の成功を報告した。最後のfixtureのreadonly接続をwriteへ直したのは統括で、製品コードの変更ではない。
+以下のC3はその後の未コミット差分で、型検査・テスト・確認用ビルドは統括の実行待ち。
 実装担当はcargo・製品起動・コミット・ブランチ切替を実行していない。
-C2の統括側の初回テスト結果と、その後の修正は下のテスト節に記録する。実装担当によるテスト実行や実機確認の記録ではない。
+C2の統括側のテスト結果と、その後の修正は下のテスト節に記録する。C3の追加テストは未実行。実装担当によるテスト実行や実機確認の記録ではない。
 
 ## C1 変更ファイル
 
@@ -71,7 +72,7 @@ cargo nextest run -p mimageviewer --lib -E 'test(image_combine) | test(flipbook)
 
 ## C2: 保存・自動保存・開く流れ・リセット・鍵の移行
 
-C2の実装差分。自動テスト・型検査・確認用ビルドは統括の実行待ち。
+C2の実装差分。統括が関連1580件成功とコミット `b77d1b272` を報告した。実装担当は実行していない。
 C3の書き出し・出力から開く入口・索引は今回の範囲に含めない。
 
 ### snapshotの同期読み込みについての確認
@@ -174,7 +175,7 @@ STORES由来のコピーは宛先優先を維持する。draftのJSONには旧so
 
 ### C2追加テストと検証状況
 
-28件、うちGPUを使うもの5件。統括の初回関連テストは1580件中1573件成功・7件失敗（報告値）。以下の修正後の再実行は統括待ち。
+28件、うちGPUを使うもの5件。統括の初回関連テストは1580件中1573件成功・7件失敗（報告値）。以下の修正と最後のreadonly fixture修正後、統括が1580件すべて成功を報告した。
 
 - `src/loop_anim/autosave.rs::loop_anim_autosave_deadline_extends_and_unchanged_close_never_writes`
 - `src/loop_anim/draft_writer/tests.rs::loop_anim_draft_writer_coalesces_mutations_and_read_sees_pending_before_disk`
@@ -241,3 +242,169 @@ cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(image_combine
 共有AppとSTORESを変更したため、関連通過後のlib全件ゲートは統括側で実行する。
 変更Rust 29ファイルの直接 `rustfmt --check`、`git diff --check`、`python scripts/check_ui_glyphs.py` は通過した。
 実装担当はcargoによる型検査・テスト・確認用ビルドを実行していない。製品の起動・コミット・ブランチ切替も実行していない。
+
+
+## C3: 書き出し・出力構成・索引・開き直し・置き換え
+
+基点はC2の `b77d1b272`。製品の実行、cargo、コミット、ブランチ切替、PNGの生成は実施していない。
+C3のテストはすべて統括の実行待ち。書き出しと索引を接続し、C1/C2の保留を今回で解消する。
+
+### C3の変更ファイル
+
+33ファイル（Rust 26、文書7）。
+
+- `docs/architecture-overview.md`
+- `docs/async-architecture.md`
+- `docs/key-customization-impl-plan.md`
+- `docs/keymap-spec.md`
+- `docs/sns-animation-tool-plan.md`
+- `docs/sns-animation-tool-stage-c-implementation.md`
+- `docs/ui-snapshot-policy.md`
+- `src/anim_export_ui.rs`
+- `src/app.rs`
+- `src/context_menu_model.rs`
+- `src/depth_export.rs`
+- `src/flipbook/export_model.rs`
+- `src/lib.rs`
+- `src/loop_anim/export.rs`
+- `src/loop_anim/export/tests.rs`
+- `src/loop_anim/mod.rs`
+- `src/loop_anim/render.rs`
+- `src/loop_anim/store.rs`
+- `src/loop_anim/store/index_tests.rs`
+- `src/ui_dialogs/context_menu.rs`
+- `src/ui_dialogs/image_combine/resolver.rs`
+- `src/ui_flipbook/export/destination_ui.rs`
+- `src/ui_loop_anim.rs`
+- `src/ui_loop_anim/c2_tests.rs`
+- `src/ui_loop_anim/canvas_tests.rs`
+- `src/ui_loop_anim/export_dialog.rs`
+- `src/ui_loop_anim/export_dialog/tests.rs`
+- `src/ui_loop_anim/export_tests.rs`
+- `src/ui_loop_anim/exporting.rs`
+- `src/ui_loop_anim/lifecycle_tests.rs`
+- `src/ui_loop_anim/opening.rs`
+- `src/ui_loop_anim/reopen_tests.rs`
+- `src/ui_loop_anim/tests.rs`
+
+### 書き出しWindowの切り出し範囲と理由
+
+| 部分 | 実装と理由 |
+| --- | --- |
+| 保存先・サブフォルダ・ファイル名・同名の扱い | `anim_export_ui::{Destination,Naming,SourceNaming,FieldIds,draw_naming}`。純粋なパス/文字列操作とwidgetだけを移す。flipbookは既存options/metadataを投影して書き戻し、scopeやwidgetを増やさない |
+| 文字欄のIDと初期選択 | IDは呼び出し元が渡す。flipbookのID/描画順序は同じで、初期選択の引数はNone。loopの新Windowだけ既定名をIME helperで一度全選択する |
+| 警告 | `anim_export_ui::warnings`へ既存の長さ/コマ数/寸法/bytesの閾値・文言・順序を移し、flipbook固有のshuffle警告は末尾に残す。浮動小数の引数を変換せず、従来の値を渡す |
+| Window全体・進捗・完了 | 既存flipbookは専用session/plan/playbackに依存するため移さない。loopは新しい `export_dialog::Dialog` とExporting/ExportDoneを持つ。固定操作行と本文ScrollAreaを分離し、default_posとviewportの制約を使う |
+| 更新日時とフォルダ選択 | date/timeのmetadataは既存命名関数を使うworkerだけが読む。OSのフォルダ選択は既存flipbookと同様にApp側へ戻す。新ストア・metadata・PDF復号をWindowへ持ち込まない |
+| 縦横比とカメラ | 既存操作行だけで比とcamera枠を合わせ、Windowは現在の比を表示する。別の編集コピーで比だけ変えてcameraを無効にする組み合わせを作らない |
+
+共有前のdestination UIのbodyを型/引数/IDの置換を正規化して照合し、widgetの順序と既存のIDを維持した。
+警告の条件式・閾値・文言の照合も行った。これは実行による画像比較ではない。
+既存flipbook/3D写真のテスト期待値とPNGは変更していない。実際のPNGに差が出れば更新せず統括へ報告する。
+
+### C3の持ち主と設計の照合
+
+| 正本・範囲 | 接続と判断 |
+| --- | --- |
+| §5.5・§10.3の受付 | `Editing::can_export`はstroke/保留パラメータ無し、worker idle、applied revision一致、target未載せ無しを確認。Windowへ入ると再生を止め、編集の入力を渡さない |
+| workerと時間 | `loop_anim::export::start`は既存DepthExportWorkersの型付き入口を使う。frozen doc/gpuとUI受付のleaseを渡す。MP4はN×repeatsステップをindex%Nで描き、copies=1。GIFは1ループと固定delay。共通encoderの並行数は1、flipbookの4は変更しない |
+| 公開と構成 | encoderのbefore_publishの後に公開した実際のpathでrecipe upsert。SkipはGPU/保存を行わず既存行を保つ。公開後の取消でSaved/Failedの結果を捨てない。失敗で既存行を削除しない |
+| 結果と通知 | `App::apply_loop_anim_export_outcome`を通常/close/tailから共有。Savedのeffectsだけを既存失効受取へ渡す。recipe失敗とSkipは正本の文言。取消/失敗はEditing、公開はファイル名/寸法/bytes/警告を持つExportDoneへ。自動保存は全採用済みphaseで続く |
+| §8・VRAM | 受付時にtexture+256byte行のreadback+draw uniform/fallbackを予約し、Operationの終端まで計上。RemoteではEditing/Operation/leaseごと既存tailへ移す。予約の式はrendererの実allocation helperと同じ |
+| §5.4の表 | ExportDialogの子×/EscとExportDoneの×/EscはEditingへ戻る。Exportingに×は無くEscは取消要求。トレイへ格納になる要求は全phaseを保持。通常/避けられない終了は共通closeで取消・自動保存後に閉じ、process ownerがrun_native後にjoinする |
+| 採用の前の入力 | Reading/Loadingはその画面の入力を先に処理してから終端を採用する。準備済みUploadとEscが同じframeでも、取り消すためにrecipeを採用・自動保存してしまわない。MaskJobPending/Exportingも子の取消を先に扱う |
+| §11の索引 | CombineIndexと同じStale/Loading/Complete・世代・worker読み込みを使う。C2の失効印をApp-global pollとメニューの既存snapshot取得時に消費。失敗は既存集合保持と1回通知、明示失効まで再試行しない |
+| §11.3/11.6のReopen | Readingの要求はNew/OpenRequestとReopen/outputを型で区別。出力のrecipeだけをworkerで検査して読み、draft readerへ命令を送らない。既存ReopenLookupの6ms枠でmounted素材を探す。source snapshotは既存入口1件、PDFは未解決を渡してLoading workerで復号 |
+| Reopen採用/失敗 | 保存work_sizeを使い、1%を超えればChooseDraftではなくLoadFailed。採用成功時だけorigin/optionsを採用しrevision=1、written=0とする。無変更closeでもsource draftへ置換。取消・欠落・検査外れ・decode失敗は既存draft/recipeを維持。basisを現在値へ更新して出力時との変化を知らせる |
+| §10.4の置き換え | ReopenのWindowだけdefault ONのpath/formatの組を持ち、名前/場所/形式を固定する。OFFは通常NamingとRename。workerは物理素材と表示上の元ファイルの上書きを共通helperで拒否する |
+| §12.3・§15 | popup→文字/数値/IME→子→canvas。子のEscをLa*が横取りしない。Settings/KeyActionは増やさず、書き出しoptionsだけをSessionとAppの起動中メモリで覚え、recipeにも保存する。初回の繰り返しはWindowを開く時点のperiodで3秒以上の最小回数にし、recipe/記憶済みの選択は保つ |
+
+設計の補足は正本§10.2/10.3/8と§26へ同時に記録した。Publishedに表示/警告用のworker取得bytesを足したが、
+結果4種類・1channel・公開後の保存という契約は変えない。縦横比の変更は操作行を唯一の持ち主とする。
+draftにoptionsが無い場合、camera枠から既存の候補の比を復元して、起動中の前回設定をその文書に合わせる。
+新しいSettings、IPCの変更、detachedの述語/viewport経路の変更は無い。
+context menuには新しい設定可能なitemを登録したため、既存の登録一覧・隣接順の検査だけを追加itemへ追従した。
+C2/BのfixtureはSession/Reading/操作行の引数に追従し、既存の検査内容を緩めていない。
+
+### C3の追加テスト（すべて未実行）
+
+46件、うちGPU groupに属するもの15件（その中の新規snapshot 3件）。
+
+- `context_menu_model::tests::loop_anim_reopen_menu_uses_index_snapshot_and_preserves_saved_custom_layouts`
+- `loop_anim::export::tests::loop_anim_export_published_rename_records_recipe_under_actual_path_and_bytes`
+- `loop_anim::export::tests::loop_anim_export_skip_preserves_existing_file_and_recipe_without_rendering`
+- `loop_anim::export::tests::loop_anim_export_recipe_failure_keeps_published_file`
+- `loop_anim::export::tests::loop_anim_export_cancel_before_publication_preserves_existing_output_and_recipe`
+- `loop_anim::export::tests::loop_anim_export_already_published_result_survives_later_cancellation`
+- `loop_anim::export::tests::loop_anim_export_single_channel_carries_progress_then_saved_recipe_effects`
+- `loop_anim::export::tests::loop_anim_export_plan_repeats_whole_cycles_without_duplicate_frame_copies`
+- `loop_anim::export::tests::loop_anim_export_plan_preserves_all_advertised_fps_and_gif_delays`
+- `loop_anim::export::tests::loop_anim_export_replace_atomically_overwrites_file_and_upserts_only_its_recipe`
+- `loop_anim::export::tests::loop_anim_export_render_failure_does_not_publish_or_save_recipe`
+- `loop_anim::export::tests::loop_anim_export_replace_rejects_source_alias_and_accepts_uppercase_output_extension`
+- `loop_anim::export::tests::gpu_tests::loop_anim_export_gpu_renderer_repeats_frozen_cycle_and_camera_crop` **GPU**
+- `loop_anim::export::tests::gpu_tests::loop_anim_export_gpu_gif_worker_roundtrip_saves_recipe_and_releases_lease` **GPU**
+- `loop_anim::export::tests::gpu_tests::loop_anim_export_gpu_mp4_worker_roundtrip_saves_recipe_and_releases_lease` **GPU**
+- `loop_anim::store::index_tests::loop_anim_index_worker_reloads_recipe_keys_after_publication_and_invalidation`
+- `loop_anim::store::index_tests::loop_anim_index_delayed_old_results_never_replace_latest_or_failed_snapshot`
+- `loop_anim::store::index_tests::loop_anim_index_read_failure_preserves_keys_notifies_once_and_does_not_retry`
+- `loop_anim::store::index_tests::loop_anim_index_stale_generation_failure_is_suppressed_before_and_after_latest`
+- `loop_anim::store::index_tests::loop_anim_index_injected_worker_start_failure_notifies_latest_only_once`
+- `ui_loop_anim::export_dialog::tests::loop_anim_export_small_and_camera_cropped_candidates_use_model_and_actual_size`
+- `ui_loop_anim::export_dialog::tests::loop_anim_export_replacement_owns_original_format_path_and_off_uses_rename`
+- `ui_loop_anim::export_dialog::tests::loop_anim_export_footer_and_close_reachable_small_viewport_and_200_percent`
+- `ui_loop_anim::export_dialog::tests::loop_anim_export_escape_closes_only_child_and_claims_delivery_despite_canvas_binding`
+- `ui_loop_anim::export_dialog::tests::loop_anim_export_template_focus_keeps_first_escape_inside_editor`
+- `ui_loop_anim::export_dialog::tests::loop_anim_export_popup_escape_keeps_child_open`
+- `ui_loop_anim::export_dialog::tests::gpu_tests::loop_anim_export_snapshot_mp4_settings_small_screen` **GPU・snapshot**
+- `ui_loop_anim::export_dialog::tests::gpu_tests::loop_anim_export_snapshot_gif_settings_small_screen` **GPU・snapshot**
+- `ui_loop_anim::export_dialog::tests::gpu_tests::loop_anim_export_snapshot_replace_small_screen_200_percent` **GPU・snapshot**
+- `ui_loop_anim::export_tests::c3_export_outcomes_share_exact_notices_and_only_saved_recipe_invalidates_index`
+- `ui_loop_anim::export_tests::c3_runtime_export_defaults_fit_each_new_document_without_persisting_settings`
+- `ui_loop_anim::export_tests::c3_draft_camera_restores_its_authoring_aspect_before_runtime_export_defaults`
+- `ui_loop_anim::export_tests::c3_first_export_defaults_repeat_current_period_while_recipe_and_runtime_choices_remain`
+- `ui_loop_anim::export_tests::gpu_tests::c3_export_gate_requires_current_upload_idle_worker_and_no_pending_edit` **GPU**
+- `ui_loop_anim::export_tests::gpu_tests::c3_exporting_root_close_table_keeps_tray_and_cancels_real_exits` **GPU**
+- `ui_loop_anim::export_tests::gpu_tests::c3_remote_tail_keeps_export_allocation_and_lease_until_saved_outcome_is_applied` **GPU**
+- `ui_loop_anim::export_tests::gpu_tests::c3_actual_child_escape_cancels_export_and_closes_done_before_canvas_binding` **GPU**
+- `ui_loop_anim::export_tests::gpu_tests::c3_actual_app_export_uses_frozen_resources_and_returns_to_editing_after_done` **GPU**
+- `ui_loop_anim::reopen_tests::c3_reopen_reads_only_checked_recipe_and_preserves_existing_draft`
+- `ui_loop_anim::reopen_tests::c3_reopen_missing_invalid_and_missing_source_never_replace_draft`
+- `ui_loop_anim::reopen_tests::c3_reopen_reading_never_queues_a_draft_read_and_resolves_mounted_source`
+- `ui_loop_anim::reopen_tests::c3_reopen_menu_requires_single_effective_mp4_or_gif_and_loaded_index_membership`
+- `ui_loop_anim::reopen_tests::gpu_tests::c3_reopen_adoption_restores_recipe_options_and_work_size_then_replaces_source_draft` **GPU**
+- `ui_loop_anim::reopen_tests::gpu_tests::c3_reopen_size_only_source_change_preserves_work_hash_and_updates_basis_after_adoption` **GPU**
+- `ui_loop_anim::reopen_tests::gpu_tests::c3_reopen_cancel_decode_failure_and_aspect_mismatch_preserve_previous_source_draft` **GPU**
+- `ui_loop_anim::reopen_tests::gpu_tests::c3_reopen_escape_before_ready_upload_never_adopts_or_replaces_source_draft` **GPU**
+
+GPUの全件は `gpu_tests` モジュール配下で、現行nextestのgpu group filterに一致する。
+新しいPNGは次の3枚で、統括が生成・目視する。既存のflipbook/3D写真のPNGは変更しない。
+
+- `loop_anim_export_mp4_settings_small_screen`
+- `loop_anim_export_gif_settings_small_screen`
+- `loop_anim_export_replace_small_screen_200_percent`
+
+### C3の検証の引継ぎ
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(flipbook) | test(anim_export) | test(depth_export) | test(image_combine) | test(export_material) | test(context_menu) | test(rename) | test(delete) | test(content_identity) | test(metadata_cleanup) | test(metadata_transfer)'
+cargo nextest run -p mimageviewer --test integration -E 'test(ui_snapshot::flipbook_export_) | test(ui_snapshot::depth_export_)'
+```
+
+新しいsnapshot 3件だけは初回baselineを統括が生成し、その後は更新指定なしで比較する。
+共有App/型/Window部品を変更したため、関連通過後のlib全件ゲートは統括の判断で行う。
+変更Rust 26ファイルの直接 `rustfmt --check`、`git diff --check`、`python scripts/check_ui_glyphs.py` は通過した。
+ファイル/テストの一覧を基点との差分に照合し、保護対象のworker/viewport/IPC/設定と既存PNGに意図しない差分が無いことを確認した。
+C3の型検査、cargoテスト、確認用ビルド、製品起動、PNG生成、コミット、ブランチ切替は実施していない。
+
+### C3の関連テスト結果への対応
+
+統括の実行結果は1823件中9件失敗。次を修正した（修正後のcargoテストは未実行）。
+
+- `image_combine_reopen_canonical_slot_custom_order_and_visibility`：CombineReopen直後の期待を、新しいcanonical順のLoopAnimationReopenへ追従。
+- `loop_anim_reopen_menu_uses_index_snapshot_and_preserves_saved_custom_layouts`：既存のcanonical/custom order/visibility検査へ、後続がCreateAiCaptionsであることと明示的な先頭移動の検査を追加。
+- `preview_scenarios_cover_every_configurable_item_through_the_production_builder`：一覧動画のプレビュー場面は無いため、LoopAnimationReopenの固定条件をCombineReopenと同じ一覧画像（構成を持つGIFを想定）へ変更。実索引は読まない。右クリック設定のプレビューに行が増えるため、`preferences_context_menu_layout` / `_open_with` / `_narrow_pdf_page`のPNGは統括が更新する。
+- `loop_anim_export_gpu_{gif,mp4}_worker_roundtrip_saves_recipe_and_releases_lease`：共通GPU fixtureが一時ディレクトリに実在するPNGを作り、その同じ画素をGPUへ渡す。recipeとSourceNamingは同じ元パスを使い、元ファイル確認を維持。`loop_anim_export_gpu_renderer_repeats_frozen_cycle_and_camera_crop`も同じfixtureを使用。
+
+関連GPU/非GPUテストの元パスと呼び出しを確認した。他の実workerの書き出しテストは既に実PNGを作り、元ファイル保護のテストも実ファイルを作る。非GPUのencoder/計画/Windowのみのfixtureは素材を開かないため、パスだけのままとする。作業ディレクトリの`source.png`に依存するfixtureは削除した。
+変更ファイルは`src/context_menu_model.rs`、`src/loop_anim/export/tests.rs`、本記録。テストの追加・削除や既存の画素/エンコード結果の期待値の変更は無い。

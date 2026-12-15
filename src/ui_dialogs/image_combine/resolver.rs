@@ -9,14 +9,14 @@ use crate::image_combine::CombineSourceRef;
 use std::path::Path;
 
 /// Built once per reopen, yielding between rows rather than scanning per source.
-pub(super) struct ReopenLookup {
+pub(crate) struct ReopenLookup {
     cursor: usize,
     generation: u64,
     keys: std::collections::HashMap<String, Option<usize>>,
 }
 
 impl ReopenLookup {
-    pub(super) fn new(app: &App, sources: impl Iterator<Item = String>) -> Self {
+    pub(crate) fn new(app: &App, sources: impl Iterator<Item = String>) -> Self {
         Self {
             cursor: 0,
             generation: app.items_generation,
@@ -24,7 +24,7 @@ impl ReopenLookup {
         }
     }
 
-    pub(super) fn advance(
+    pub(crate) fn advance(
         &mut self,
         app: &App,
         mut remaining: impl FnMut() -> bool,
@@ -48,7 +48,7 @@ impl ReopenLookup {
         Ok(true)
     }
 
-    pub(super) fn get(&self, source: &CombineSourceRef) -> Option<usize> {
+    pub(crate) fn get(&self, source: &CombineSourceRef) -> Option<usize> {
         self.keys.get(&source_page_key(source)).copied().flatten()
     }
 }
