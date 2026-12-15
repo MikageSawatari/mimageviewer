@@ -433,7 +433,19 @@ fit単体には距離が同じ・1物理px差・明確差の3件を追加し、P
 - 証跡 (`pointer_button_targets`) は `WindowFocused(false)` で押下先を外すが、集約 (`interact`) は外さない。「A を押したまま focus を失う → B を押す」で両者が食い違い得る (第1版レビューの指摘、コード上の反例、実行は未確認)。集約側を直すには、進行中の drag の継続・取消と終端の位置の資格、Escape・long touch との順序まで含めて所有を 1 つに集める設計が要る (第2版レビューの指摘)。今からある不整合で段 2 が悪化させるものではないので、本ブランチでは直さず、別項目として統括へ起票を提案する。
 - 第2版でこの集約を段 2 に入れる案を検討したが、扱う組み合わせ (focus の喪失 × 進行中の drag × Escape × long touch × 新しい押下) が増えて v6.3 までに独立レビューを閉じられる見込みが低く、§1.1074 の P2 の原因 (ヒットテストの位置) を直すのに必要でもないため採らなかった (CLAUDE.md「状態の組み合わせを減らす」)。
 
-### 5.6 段2の実装記録 (2026-12-16、コンパイル・実行未確認)
+### 5.6 段2の実装記録 (2026-12-16、統括が実行して確かめた)
+
+- 検証 (統括の実行結果):
+  - 23b04a382 (段 2 と、修正 1 回目 = 親子 viewport のテストの観測を pass の中で値に固定):
+    - 本体 lib 全件: 通常版 26,250 件、test-script 版 26,435 件すべて成功。
+    - eframe の実 Window witness 69 件、ui_snapshot 317 件も成功。
+  - ea4164d4c (修正 2 回目 = テストの補強だけ):
+    - vendor/egui: debug で lib 282 件・tests 289 件、release で段 2 の filter 13 件・13 件、すべて成功。
+- 独立実装レビュー (GPT-6.1 Sol / xhigh、23b04a382): ACCEPT、P1〜P3 なし。
+  - 「症状パッチではなく構造的修正である」に AGREE。レビュー担当の言葉: 「押下候補を誤った時点の位置から作っていた原因を、候補の生成箇所で直しています。」
+- 第 3 の意見 (agy gemini-4-neon-high、読み取り専用、23b04a382): ACCEPT。
+  - 製品のコードへの指摘はない。
+  - テストの検査の弱さの指摘が P3 で 3 件あった。統括がコードで照合し、3 件とも事実と確かめた (今回の差分が入れたもの。通常の操作では起きない)。修正 2 回目で直した。
 
 - `vendor/egui/src/context.rs::ContextImpl::begin_pass`: `viewport.hits` の計算後、raw Event の各押下に対して `Vec<WidgetHits>` を作る。押下位置の hit-test の書き手はここだけで、証跡の event loop は同じ列の iterator を進め、集約には同じ slice を渡す。列は pass-local であり、discard の次 pass や他 viewport に保持しない。
 - `vendor/egui/src/interaction.rs::interact`: 各 `PointerEvent::Pressed` の通し番号で slice を読む。既存の候補が空のときだけ置く条件、Escape → long touch → pointer events → drag開始判定・終端という順序はそのまま。`InteractionState` は変更しない。押下数と列長の不一致は debug assertion、release では新しい候補を置かず、最後の位置へ頼らない。§5.2 からの設計逸脱はない。

@@ -1464,7 +1464,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
-### 2026-12-15: §1.1071 egui 0.38 移植の viewport 境界（段 1 は実装・検証済み、段 2 は未着手）
+### 2026-12-15: §1.1071 egui 0.38 移植の viewport 境界（段 1・段 2 とも実装・検証済み）
 
 - 正本は [egui 0.38 更新計画](egui-0.38-update-plan.md) §3・§4・§6。
   vendor の eframe / egui-winit の viewport lifecycle・入力・出力経路へ上流追加を合わせる。
@@ -1490,6 +1490,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   - 本体 lib 全件: 通常版はすべて成功。test-script 版は、このブランチと関係のない負荷由来の 1 件を除いて成功 (詳細は更新計画 §8)。
   - eframe の実 Window witness: 69 件成功。
 - 製品の起動と、複数 viewport / IME / placement の実機確認は、まだ行っていない (利用者に依頼する予定)。
+- 段 2 (§1.1074 P2、2026-12-16): 押下ごとに、押した位置でヒットテストを 1 回だけ行い、押下の順に並べる。読み取り専用の証跡と interact は同じ列を読む。
+  - 変えた場所は、vendor/egui の `ContextImpl::begin_pass` と `interaction::interact`。
+  - 押下先の所有の規則・InteractionState・capture・離し・drag の終端は変えていない。detached の述語と viewport の経路にも触れていない。列は pass の中だけで使い、他の viewport には持ち越さない。
+  - 合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と独立実装レビュー (GPT-6.1 Sol / xhigh、23b04a382) の双方が合意した。レビュー担当の言葉: 「押下候補を誤った時点の位置から作っていた原因を、候補の生成箇所で直しています。」
+  - 判定: 独立実装レビューは ACCEPT。第 3 の意見 (agy) も ACCEPT で、テストの補強 3 件は修正 2 回目 (ea4164d4c) で直した。
+  - 検証: 親子 viewport の分離はテスト (`press_position_tests`) で固定した。本体 lib 全件は、通常版・test-script 版ともすべて成功。
 
 ### 2026-12-15: §1.1082 アニメーションの読み込み中の仕事の置き場所の移動に合わせ、止める境界と処理中の判定を広げる (設計の合意、実装前)
 
