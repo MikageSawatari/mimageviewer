@@ -876,8 +876,8 @@ cargo nextest run --locked -p mimageviewer --lib --features test-script -E 'test
 | 変更前に追加した非表示走査の characterization | `section1078_hidden_rar_scan_keeps_the_open_admission_gate_open` / `section1078_hidden_scan_same_folder_refresh_keeps_owner_but_navigation_replaces_it` / `section1078_hidden_scan_repeated_dfs_input_accumulates_without_replacing_archive` |
 | 全可視相・F12・DFS / history・8入口の handler | `section1078_all_visible_archive_phases_block_new_open_and_f12` / `section1078_input_handlers_preserve_visible_archive_and_current_display` |
 | MCP の拒否応答・activation 最後1件 | `section1078_archive_modal_refuses_mcp_open_without_deferring` / `section1078_archive_modal_preserves_only_latest_activation_after_terminal` |
-| 候補待ちと昇格・Ask の7z / LZH・拒否後 C | `section1078_modal_waits_for_a_prior_candidate_then_promotes_without_a_timer` / `section1078_ask_scanning_waits_for_candidate_and_later_C_retires_it` |
-| 既存 modal・同 context DFS・Smart / Subfolder の先行 modal | `section1078_convert_waits_for_existing_password_modal_then_starts_conversion` / `section1078_hidden_scan_new_DFS_candidate_finishes_before_promotion` / `section1078_smart_and_subfolder_open_modals_hold_detached_archive_promotion` |
+| 候補待ちと昇格・Ask の7z / LZH・拒否後 C | `section1078_modal_waits_for_a_prior_candidate_then_promotes_without_a_timer` / `section1078_ask_scanning_waits_for_candidate_and_later_c_retires_it` |
+| 既存 modal・同 context DFS・Smart / Subfolder の先行 modal | `section1078_convert_waits_for_existing_password_modal_then_starts_conversion` / `section1078_hidden_scan_new_dfs_candidate_finishes_before_promotion` / `section1078_smart_and_subfolder_open_modals_hold_detached_archive_promotion` |
 | 先に受理した別 context B の拒否・採用・A先終端後の枠取得 | `section1078_accepted_sibling_modal_refusal_keeps_both_displays_and_archive_owner` / `section1078_ready_rechecks_freed_modal_slot_and_reuses_readable_payload` / `section1078_new_open_retires_only_the_owned_preflighting_dfs` |
 | Collection B・既存 scan の transport と取消 owner | `section1078_accepted_collection_child_protects_modal_owner_and_adopts_readable_backing` / `section1078_shared_scan_outcomes_keep_inspection_and_enumeration_cancel_owners` |
 | native Convert | `section1078_native_convert_progress_retires_only_its_own_presentation` |
@@ -1583,6 +1583,39 @@ cargo nextest run --locked -p mimageviewer --lib --features test-script --no-fai
 修正8は Rust 2ファイルの単独 `rustfmt --edition 2024 --config skip_children=true --check` と `git diff --check` が exit 0。
 HEAD `47589daef`・ブランチ `feat/archive-auto-1078` は開始時のまま。cargo・コンパイル・テスト・製品起動は未実施。
 
+
+### 9.12 段1の警告の消し残り（2026-12-15、共有 runner 検証待ち）
+
+旧 `collection_navigation_source_open_owner` と `collection_archive_open_owner` の外に、
+navigation を持つ `CollectionGridSourceOpenOwner` / MainGridArchive continuation の製品側生成元が
+残っていないことを照合し、旧2関数・4フィールド・continuation欄と専用の受け手を削除した。
+通常の source open の処理は保持し、ナビゲーションの完了は既存の
+`ArchiveConvertCompletionPolicy::CollectionNavigation` に任せる。
+編集epoch・保持サムネイル資産・取消・revision追従の回帰は新しい prepared owner へ移した。
+park時の `AwaitingOuterContinuation` の終端テストは、今も新経路の継続を守るため保持した。
+summaryの不要なexpect、FolderNavWorkの未使用test receiverを削除し、modalテスト11呼出しに
+実際の拒否結果のassertを追加した。上表のテスト名2件もsnake_caseへ統一した。
+初回実装後、設計担当が `cargo fmt` と `check_rust_warnings.py` を実行し、警告の増分0を確認した。
+Sol xhighの独立レビューとagyの第3の意見はいずれもACCEPT_WITH_CHANGESで、修正1を次の通り反映した。
+
+- 編集epochの回帰は、実在する変換後ZIPに有効なPNGページを入れ、実際の列挙から
+  `PhysicalHistoryPreflightPayload::Zip` を作る形に修正した。同じ準備手順を別Appで2回行い、
+  編集なしではページ一覧・世代が変わる採用を先に検査し、編集後は行・世代・presentationの不変を検査する。
+  常に一覧準備を拒む `RarOpen` を使って拒否検査が空振りする問題を除いた。
+- 全srcでsource ownerの生成・変更箇所を再確認し、唯一の生成元のphysical intentはRoot・PhysicalSourceとも
+  `Explicit` で、Playback用helperはphysical load ownerだけを返すことを確認した。
+  source owner用のcurrent・commit・install・landedの4関数からPlayback分岐を除去し、通常のphysical処理へ委譲した。
+  `commit_collection_grid_source_open` は新prepared ownerのinstall等でも使われるため保持した。
+
+凍結中のdetached製品コードは変更していない。warning baselineの1行は、統括判断（2026-12-15）により
+設計担当が次の通り付け替えた。
+
+- 旧キー: ``methods `execute_detached_grid_item_open_plan` and `active_detached_placement_observation_authority` are never used``（count 2）
+- 新キー: ``method `active_detached_placement_observation_authority` is never used``（count 1）
+
+後者の関数は§1.384（`80354c278`）から未使用で、detached-rework-planの凍結一覧に載っている。
+`47589daef`のテストが前者を使うようになって警告文が変わったための基準更新であり、修正1では基準を変更していない。
+修正1のcargo・整形・コンパイル・テスト・製品起動・コミットは実装担当では行っておらず、共有runnerへ引き継ぐ。
 
 ## 10. 段2の実装記録（2026-12-15）
 

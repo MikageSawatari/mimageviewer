@@ -7,9 +7,9 @@
 {"file": "src/app.rs", "lint": "dead_code", "message": "associated items `from_host_visibility` and `label` are never used", "count": 2}
 {"file": "src/app.rs", "lint": "dead_code", "message": "enum `DetachedPlacementObservationAuthority` is never used", "count": 1}
 {"file": "src/app.rs", "lint": "dead_code", "message": "field `pixels_per_point` is never read", "count": 1}
+{"file": "src/app.rs", "lint": "dead_code", "message": "method `active_detached_placement_observation_authority` is never used", "count": 1}
 {"file": "src/app.rs", "lint": "dead_code", "message": "method `label` is never used", "count": 1}
 {"file": "src/app.rs", "lint": "dead_code", "message": "method `origin_grid_mut` is never used", "count": 1}
-{"file": "src/app.rs", "lint": "dead_code", "message": "methods `execute_detached_grid_item_open_plan` and `active_detached_placement_observation_authority` are never used", "count": 2}
 {"file": "src/app.rs", "lint": "dead_code", "message": "multiple methods are never used", "count": 11}
 {"file": "src/app.rs", "lint": "dead_code", "message": "variant `PrimaryButtonPressed` is never constructed", "count": 1}
 {"file": "src/app.rs", "lint": "dead_code", "message": "variant `ScannedFolder` is never constructed", "count": 1}

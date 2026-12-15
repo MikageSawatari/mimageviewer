@@ -594,21 +594,10 @@ pub(crate) struct CollectionGridRequestStamp {
 /// The surface stamp prevents a completion from crossing viewer contexts or collection
 /// replacements. Both revisions are kept because a notice may advance `wanted_revision` while
 /// the currently installed immutable binding still has `accepted_revision`.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CollectionGridSourceOpenOwner {
     /// The same root/descendant load owner used by ordinary ZIP/PDF/folder opens.
     pub(crate) physical: CollectionGridPhysicalLoadOwner,
-    /// Exact immutable root selected by collection playback navigation. Ordinary grid opens leave
-    /// this empty; delayed archive conversion carries it until the physical-source commit.
-    pub(crate) navigation_prepared:
-        Option<std::sync::Arc<crate::collection_store::CollectionPreparedSnapshot>>,
-    pub(crate) navigation_origin: Option<CollectionGridViewportAnchor>,
-    /// Full intent and revision watch transferred from collection navigation into a delayed
-    /// archive conversion. They keep close/replacement/revision races observable after the
-    /// preflight request itself has left `collection_navigation_pending`.
-    pub(in crate::app) navigation_request:
-        Option<super::collection_navigation::CollectionNavigationRequest>,
-    pub(in crate::app) navigation_watch: Option<crate::collection_store::CollectionRevisionWatch>,
 }
 
 /// Exact authorization for one physical load that remains owned by a mounted collection.
@@ -654,44 +643,6 @@ impl CollectionGridPhysicalLoadOwner {
         }
     }
 }
-
-impl std::fmt::Debug for CollectionGridSourceOpenOwner {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("CollectionGridSourceOpenOwner")
-            .field("physical", &self.physical)
-            .field(
-                "navigation_revision",
-                &self
-                    .navigation_prepared
-                    .as_ref()
-                    .map(|prepared| prepared.collection_revision),
-            )
-            .field("navigation_origin", &self.navigation_origin)
-            .field("navigation_request", &self.navigation_request)
-            .field("navigation_watch", &self.navigation_watch.is_some())
-            .finish()
-    }
-}
-
-impl PartialEq for CollectionGridSourceOpenOwner {
-    fn eq(&self, other: &Self) -> bool {
-        self.physical == other.physical
-            && self.navigation_origin == other.navigation_origin
-            && self.navigation_request == other.navigation_request
-            && self.navigation_watch.is_some() == other.navigation_watch.is_some()
-            && self
-                .navigation_prepared
-                .as_ref()
-                .map(|prepared| (prepared.collection_id, prepared.collection_revision))
-                == other
-                    .navigation_prepared
-                    .as_ref()
-                    .map(|prepared| (prepared.collection_id, prepared.collection_revision))
-    }
-}
-
-impl Eq for CollectionGridSourceOpenOwner {}
 
 pub(crate) enum CollectionGridLoadState {
     RequestNeeded {
