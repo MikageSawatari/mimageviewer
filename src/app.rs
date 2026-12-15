@@ -2330,7 +2330,6 @@ pub(crate) struct MainGridArchiveTransitionIntent {
     pub(crate) smart_folder_owner: SmartGridArchiveOwner,
     rating_grid_owner: Option<RatingPhysicalLoadOwner>,
     collection_grid_owner: Option<top_level_grid_view::CollectionGridSourceOpenOwner>,
-    collection_navigation_continuation: Option<CollectionArchiveNavigationContinuation>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7364,13 +7363,6 @@ impl FolderNavWork {
     ) -> Result<FolderNavThreadResult, mpsc::RecvTimeoutError> {
         match self {
             Self::Searching(rx) => rx.recv_timeout(timeout),
-            _ => panic!("test receiver is preparing a target"),
-        }
-    }
-    #[cfg(test)]
-    fn try_recv(&self) -> Result<FolderNavThreadResult, mpsc::TryRecvError> {
-        match self {
-            Self::Searching(rx) => rx.try_recv(),
             _ => panic!("test receiver is preparing a target"),
         }
     }
@@ -26503,25 +26495,6 @@ impl App {
             smart_folder_owner: self.smart_grid_archive_owner_for_source(source_path),
             rating_grid_owner: self.rating_view_physical_load_owner(source_path),
             collection_grid_owner: self.collection_grid_source_open_owner(idx, source_path),
-            collection_navigation_continuation: None,
-        })
-    }
-
-    pub(in crate::app) fn collection_archive_open_owner(
-        &self,
-        source_path: &Path,
-        collection_grid_owner: top_level_grid_view::CollectionGridSourceOpenOwner,
-        continuation: Option<CollectionArchiveNavigationContinuation>,
-    ) -> OpenRequestOwner {
-        OpenRequestOwner::MainGridArchive(MainGridArchiveTransitionIntent {
-            source_path: source_path.to_path_buf(),
-            reading_history_return_from: None,
-            suppress_rating_filter: false,
-            suppress_facet_filter: false,
-            smart_folder_owner: SmartGridArchiveOwner::None,
-            rating_grid_owner: None,
-            collection_grid_owner: Some(collection_grid_owner),
-            collection_navigation_continuation: continuation,
         })
     }
 
@@ -26591,19 +26564,8 @@ impl App {
         if intent.suppress_rating_filter {
             self.maybe_suppress_rating_filter_for_opened_container_path(&intent.source_path);
         }
-        let collection_committed = intent
-            .collection_grid_owner
-            .as_ref()
-            .is_none_or(|collection| {
-                self.commit_collection_grid_source_open_owned(
-                    collection,
-                    intent.source_path.clone(),
-                )
-            });
-        if collection_committed
-            && let Some(continuation) = intent.collection_navigation_continuation.clone()
-        {
-            self.resume_collection_archive_navigation(continuation);
+        if let Some(collection) = intent.collection_grid_owner.as_ref() {
+            self.commit_collection_grid_source_open_owned(collection, intent.source_path.clone());
         }
     }
 
@@ -40723,7 +40685,6 @@ impl App {
             smart_folder_owner: SmartGridArchiveOwner::None,
             rating_grid_owner: None,
             collection_grid_owner: None,
-            collection_navigation_continuation: None,
         };
         let restore_intent = if dfs_continuation.is_some() {
             StartupListIntent::PageContinuation
