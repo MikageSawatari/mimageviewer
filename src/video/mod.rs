@@ -20424,10 +20424,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn hud_raise_command_records_issued_replaced_and_exact_epoch_before_coalesce() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
+        use std::sync::{Arc, atomic::Ordering};
 
         let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (tx, rx) = super::native_command_bus_with_diagnostics(4, Arc::clone(&fault), true);

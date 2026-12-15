@@ -21552,7 +21552,7 @@ pub(super) mod tests {
     fn remote_zip_placement_preserves_identity_and_local_legacy_composed_resume() {
         use crate::book_composition::*;
         use crate::book_resume_db::{PageIdentity, ReadingPosition};
-        use crate::settings::{GridDisplayOrder, GridItemDisplayKind, ReadingDirection};
+        use crate::settings::{GridDisplayOrder, GridItemDisplayKind};
         let temp = tempfile::tempdir().unwrap();
         let archive = temp.path().join("composed-placement.zip");
         write_remote_ai_test_zip(
