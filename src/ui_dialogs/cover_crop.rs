@@ -1308,7 +1308,7 @@ mod tests {
     ) -> Harness<'static, crate::app::AppTestEnvForTest> {
         // Preserve the caller's logical viewport; native DPI does not divide it.
         let mut first_draw = true;
-        crate::test_ui::builder()
+        let harness = crate::test_ui::builder()
             .with_size(logical_size)
             .with_pixels_per_point(scale)
             .with_context_setup(|ctx| {
@@ -1328,7 +1328,9 @@ mod tests {
                     app.show_cover_crop_dialog(ctx);
                 },
                 app,
-            )
+            );
+        crate::test_ui::assert_logical_viewport(&harness.ctx, logical_size, scale);
+        harness
     }
 
     fn child_pin(app: &App, root: &Path) -> FolderPin {
@@ -1839,6 +1841,7 @@ mod tests {
         let mut h = app_harness(app);
         h.set_size(egui::vec2(380.0, 614.0));
         h.run_steps(4);
+        crate::test_ui::assert_logical_viewport(&h.ctx, egui::vec2(380.0, 614.0), 1.0);
         assert!(
             h.get_by_label("手動の範囲を解除").rect().top()
                 > h.get_by_label(OK_LABEL).rect().bottom()

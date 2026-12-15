@@ -2218,7 +2218,6 @@ mod tests {
                 );
             for zoom in [1.0, 1.25, 1.5, 1.75, 2.0] {
                 h.ctx.set_zoom_factor(zoom);
-                h.set_size(egui::vec2(1093.0, 160.0) / zoom);
                 h.run_steps(4);
                 crate::test_ui::assert_zoomed_logical_viewport(
                     &h.ctx,
@@ -5194,7 +5193,6 @@ mod tests {
                 });
             for zoom in [1.0, 1.25, 1.5, 1.75, 2.0] {
                 h.ctx.set_zoom_factor(zoom);
-                h.set_size(egui::vec2(640.0, 400.0) / zoom);
                 h.run_steps(3);
                 crate::test_ui::assert_zoomed_logical_viewport(
                     &h.ctx,

@@ -117436,19 +117436,21 @@ mod background_click_scroll_regression_tests {
         native_ppp: f32,
     ) -> Harness<'static, State> {
         let mut fonts_set = false;
-        crate::test_ui::builder()
+        let harness = crate::test_ui::builder()
             .with_size(size)
             .with_pixels_per_point(native_ppp)
             .with_step_dt(step_dt)
             .build_ui_state(
                 move |root_ui, state| {
-                    crate::test_ui::assert_logical_viewport(root_ui.ctx(), size, native_ppp);
                     let ctx = &root_ui.ctx().clone();
                     // kittest's Ui API wraps the callback in its own outer-margin frame.
                     // Grid-local probes must include that observed origin, including at DPI.
                     state.root_ui_origin = root_ui.available_rect_before_wrap().min;
 
                     if !fonts_set {
+                        // Construction owns this fixed geometry. Later callers
+                        // may resize; they check their new input at that stage.
+                        crate::test_ui::assert_logical_viewport(ctx, size, native_ppp);
                         crate::ui_fonts::configure_fonts(ctx);
                         fonts_set = true;
                         ctx.request_repaint();
@@ -117499,7 +117501,11 @@ mod background_click_scroll_regression_tests {
                     parent_return_scroll: Vec::new(),
                     root_ui_origin: egui::Pos2::ZERO,
                 },
-            )
+            );
+        // build_ui_state consumes the first RawInput synchronously. Check its
+        // resulting geometry too, before the caller can issue a later resize.
+        crate::test_ui::assert_logical_viewport(&harness.ctx, size, native_ppp);
+        harness
     }
 
     fn click(harness: &mut Harness<'_, State>, pos: egui::Pos2) {
@@ -118946,13 +118952,15 @@ mod background_click_scroll_regression_tests {
 
     fn small_cell_harness(item: GridItem, thumb: ThumbnailState) -> Harness<'static, State> {
         let mut harness = letterbox_harness([40, 120]);
-        harness.set_size(egui::vec2(640.0, 480.0));
+        let logical_size = egui::vec2(640.0, 480.0);
+        harness.set_size(logical_size);
         let app = &mut harness.state_mut().app;
         app.settings.grid_cols = crate::settings::MAX_GRID_COLS;
         app.settings.thumb_show_resume_meter = false;
         app.items[0] = item;
         app.thumbnails[0] = thumb;
         harness.run_steps(4);
+        crate::test_ui::assert_logical_viewport(&harness.ctx, logical_size, 1.0);
         assert!(cell_rect(&harness).width() < 40.0);
         harness
     }

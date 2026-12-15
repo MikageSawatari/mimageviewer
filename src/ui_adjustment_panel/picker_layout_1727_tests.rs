@@ -430,9 +430,9 @@ fn check_render_configuration(native_ppp: f32, zoom: f32, meiryo: bool) {
         );
     crate::test_ui::assert_logical_viewport(&h.ctx, logical_size * zoom, native_ppp);
     // Test an actual user-zoom change after the initial native input. The
-    // backend supplies the original logical fixture size on the next input.
+    // transition rescales the preceding S * zoom viewport to the old checked S.
+    // A set_size queued before that transition would be overwritten by egui.
     crate::settings::apply_ui_scale_factor(&h.ctx, zoom);
-    h.set_size(logical_size);
     h.run_steps(4);
     crate::test_ui::assert_zoomed_logical_viewport(&h.ctx, logical_size, native_ppp, zoom);
     assert!((h.ctx.zoom_factor() - zoom).abs() < 0.001);

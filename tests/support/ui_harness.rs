@@ -64,6 +64,9 @@ pub(crate) fn builder<State>() -> egui_kittest::HarnessBuilder<State> {
 /// with_size. The physical extent is checked_logical_area * effective DPI.
 /// #8892 rescales an initial queued user-zoom input, so static DPI fixtures
 /// supply native DPI from the first input and leave user zoom at 1.
+/// This checks the current pass, not an immutable lifetime size. Shared
+/// builders check their initial callback and return value; callers that later
+/// resize or zoom check the newly requested geometry at that input stage.
 #[allow(dead_code)]
 pub(crate) fn assert_logical_viewport(
     ctx: &egui::Context,
@@ -172,7 +175,6 @@ mod tests {
             let ratio = harness.ctx.zoom_factor() / zoom;
             let next_logical = physical / (native * zoom);
             harness.ctx.set_zoom_factor(zoom);
-            harness.set_size(next_logical);
             harness.run_steps(1);
             // Both versions rescale the preceding InputState rect on a change
             // after the first pass, then content_rect() GUI-rounds the result.
@@ -184,9 +186,35 @@ mod tests {
             )
             .round_ui();
             assert_eq!(harness.ctx.content_rect(), expected_transition);
+            // The transition overrides its incoming screen_rect. Supply the
+            // backend's canonical rectangle only after that one-shot change.
+            harness.set_size(next_logical);
             harness.run_steps(1);
             super::assert_zoomed_logical_viewport(&harness.ctx, next_logical, native, zoom);
         }
+    }
+
+    #[test]
+    fn user_zoom_transition_does_not_consume_the_later_explicit_resize() {
+        let size = egui::vec2(900.0, 900.0);
+        let native = 1.25;
+        let zoom = 1.3;
+        let mut harness = super::builder()
+            .with_size(size)
+            .with_pixels_per_point(native)
+            .build_ui(|_| {});
+        super::assert_logical_viewport(&harness.ctx, size, native);
+
+        harness.ctx.set_zoom_factor(zoom);
+        harness.run_steps(1);
+        super::assert_zoomed_logical_viewport(&harness.ctx, size / zoom, native, zoom);
+        // This is a separate backend input, not a size queued into the zoom
+        // pass that egui replaces with the scaled preceding InputState rect.
+        harness.set_size(size);
+        harness.run_steps(1);
+        super::assert_zoomed_logical_viewport(&harness.ctx, size, native, zoom);
+        harness.run_steps(1);
+        super::assert_zoomed_logical_viewport(&harness.ctx, size, native, zoom);
     }
 
     #[test]

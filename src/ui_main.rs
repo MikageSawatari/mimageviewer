@@ -9251,8 +9251,12 @@ mod details_column_context_menu_layout_tests {
                     Some((area.inner, area.response.rect, ctx.content_rect()));
             });
         harness.ctx.set_zoom_factor(1.3);
+        // 0736fb97f changed options directly, keeping the checked area at 900pt.
+        // The public zoom API first rescales the preceding input; a size submitted
+        // in that pass would be overwritten and consumed. Keep the original three steps.
+        harness.run_steps(1);
         harness.set_size(egui::vec2(900.0, 900.0));
-        harness.run_steps(3);
+        harness.run_steps(2);
         crate::test_ui::assert_zoomed_logical_viewport(
             &harness.ctx,
             egui::vec2(900.0, 900.0),
@@ -10212,9 +10216,9 @@ mod fixed_sort_control_tests {
                             app.draw_grid_sort_dropdown(ui, placement);
                         });
                     });
-                // Preserve this fixture's logical screen and explicit user-zoom contract.
+                // The zoom-change pass maps the preceding size * zoom back to the old checked area.
+                // set_size here would be overwritten and consumed by that same pass.
                 crate::settings::apply_ui_scale_factor(&harness.ctx, 1.5);
-                harness.set_size(egui::vec2(1093.0, 614.0));
                 // Acquire the zoomed layout before generating a pointer click,
                 // as a user does after the changed screen has been presented.
                 harness.step();
@@ -10335,9 +10339,9 @@ mod fixed_sort_control_tests {
                                     .draw_grid_sort_dropdown(ui, placement);
                             });
                         });
-                    // Preserve this fixture's logical screen and explicit user-zoom contract.
+                    // The zoom-change pass maps size * zoom back to the old checked area.
+                    // No backend resize is needed; set_size in that pass would be consumed.
                     crate::settings::apply_ui_scale_factor(&harness.ctx, 1.5);
-                    harness.set_size(egui::vec2(1093.0, 614.0));
                     // Acquire the zoomed layout before generating a pointer click,
                     // as a user does after the changed screen has been presented.
                     harness.step();
@@ -10736,9 +10740,9 @@ mod fixed_sort_control_tests {
                 render_app.borrow_mut().render_menubar(root_ui);
                 render_app.borrow_mut().render_toolbar(root_ui);
             });
-        // Preserve this fixture's logical screen and explicit user-zoom contract.
+        // The zoom-change pass maps size * zoom back to the old checked area.
+        // No backend resize is needed; set_size in that pass would be consumed.
         crate::settings::apply_ui_scale_factor(&harness.ctx, 1.5);
-        harness.set_size(egui::vec2(1093.0, 614.0));
         harness.run();
         harness.run();
         assert_eq!(harness.ctx.content_rect().size(), egui::vec2(1093.0, 614.0));
@@ -39060,9 +39064,9 @@ mod toolbar_wrap_tests {
                         *observed_id.lock().unwrap() = Some(combo.response.id);
                     });
                 });
-            // Preserve this fixture's logical screen and explicit user-zoom contract.
+            // The zoom-change pass maps size * zoom back to the old checked area.
+            // No resize is needed; during a pending zoom it would be overwritten and consumed.
             crate::settings::apply_ui_scale_factor(&harness.ctx, ui_scale);
-            harness.set_size(screen_size);
             harness.run();
             let popup_id = combo_id.lock().unwrap().expect("sort combo").with("popup");
             egui::Popup::open_id(&harness.ctx, popup_id);
@@ -39220,9 +39224,9 @@ mod toolbar_wrap_tests {
                     });
                 });
             });
-        // Preserve this fixture's logical screen and explicit user-zoom contract.
+        // The zoom-change pass maps size * zoom back to the old checked area.
+        // No backend resize is needed; set_size in that pass would be consumed.
         crate::settings::apply_ui_scale_factor(&harness.ctx, 1.5);
-        harness.set_size(screen_size);
         harness.run();
         harness.run();
         assert_eq!(harness.ctx.content_rect().size(), screen_size);
@@ -41928,7 +41932,6 @@ mod section207_tests {
             harness.ctx.set_visuals(visuals);
             for zoom in [1.0, 1.5] {
                 harness.ctx.set_zoom_factor(zoom);
-                harness.set_size(egui::vec2(1200.0, 280.0) / zoom);
                 for tree_visible in [true, false] {
                     app.borrow_mut().settings.show_toolbar_folder_tree_button = tree_visible;
                     legacy.set(true);
