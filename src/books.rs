@@ -2563,6 +2563,7 @@ fn compose_book_page_with_cancel(
         let was_legacy = crop.valid_source_size().is_none();
         let resolved = crop.with_legacy_source_size(source_dims_before_ai);
         if was_legacy
+            && resolved.valid_source_size().is_some()
             && let Some((db_path, page_key)) = &edits.crop_legacy_writeback
         {
             match crate::export_crop::CropDb::open_at(db_path) {
@@ -5801,6 +5802,53 @@ mod tests {
                 .source_size,
             Some([8, 4])
         );
+    }
+
+    #[test]
+    fn refused_legacy_crop_basis_preserves_existing_db_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("export_crop.db");
+        let key = "c:/legacy-crop-refused.png";
+        let legacy = crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 2.0,
+                min_y: 1.0,
+                max_x: 12.0,
+                max_y: 3.0,
+            },
+            aspect_mode: crate::export_crop::CropAspectMode::Free,
+            source_size: None,
+        };
+        let saved = crate::export_crop::CropSettings {
+            source_size: Some([16, 8]),
+            ..legacy
+        };
+        let db = crate::export_crop::CropDb::open_at(&db_path).unwrap();
+        db.set(key, saved).unwrap();
+        let mut edits = empty_baked_edits();
+        edits.stage = crate::bake_stage::BakeStage::Ai;
+        edits.export_crop = Some(legacy);
+        edits.crop_legacy_writeback = Some((db_path, key.into()));
+        edits.ai = Some(BookAiSnapshot {
+            run: Box::new(|_image, _cancel| {
+                Ok(BookAiResult {
+                    info: Default::default(),
+                    image: egui::ColorImage::filled([16, 8], egui::Color32::WHITE),
+                    used_upscale: true,
+                })
+            }),
+        });
+        let base = egui::ColorImage::filled([8, 4], egui::Color32::WHITE);
+        assert!(
+            legacy
+                .with_legacy_source_size(base.size)
+                .valid_source_size()
+                .is_none()
+        );
+
+        compose_book_page(base, &edits).unwrap();
+
+        assert_eq!(db.get(key).unwrap(), saved);
     }
 
     #[test]
