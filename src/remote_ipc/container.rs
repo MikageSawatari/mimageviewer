@@ -6886,8 +6886,12 @@ impl ContainerEngine {
         )
         .map_err(|error| media_error(MediaErrorCode::BadRequest, error))?;
         let effective_prefix = zip_prefix(&effective_segments);
-        let (items, _) =
-            tree.materialize_level(&effective_segments, crate::app::BOOK_READING_PAGE_ORDER);
+        let (items, _) = crate::app::book_materialization::materialize_archive_level(
+            &tree,
+            &effective_segments,
+            crate::app::BOOK_READING_PAGE_ORDER,
+            Some(&self.settings.grid_display_order),
+        );
         let scope =
             crate::book_scope::BookScopeKey::archive(&resolved.logical, resume_nav.current_raw())
                 .map_err(|_| media_error(MediaErrorCode::BadRequest, "本の場所が不正です"))?;
@@ -21426,6 +21430,210 @@ pub(super) mod tests {
                 owner.shutdown_and_join();
             }
         }
+    }
+
+    #[test]
+    fn remote_zip_listing_matches_local_placement_and_progress_raw_indices() {
+        use crate::settings::{GridDisplayOrder, GridItemDisplayKind};
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("placement.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("10.jpg", b"ten"),
+                ("2.jpg", b"two"),
+                ("child/01.jpg", b"child"),
+                ("Level/10.jpg", b"inner ten"),
+                ("Level/2.jpg", b"inner two"),
+                ("Level/child/01.jpg", b"inner child"),
+            ],
+        );
+        let tree = crate::zip_tree::ZipTree::build(
+            archive.clone(),
+            crate::zip_loader::enumerate_image_entries_detailed(&archive)
+                .unwrap()
+                .entries,
+        );
+        let mut children_last = GridDisplayOrder::default();
+        children_last.assign(GridItemDisplayKind::Archive, 2);
+        for placement in [GridDisplayOrder::default(), children_last] {
+            let settings = crate::settings::Settings {
+                grid_display_order: placement.clone(),
+                ..Default::default()
+            };
+            let engine = ContainerEngine::new(settings);
+            for prefix in ["", "Level/"] {
+                let context = RemoteAddress {
+                    path: archive.to_string_lossy().into_owned(),
+                    subresource: if prefix.is_empty() {
+                        RemoteSubresource::File
+                    } else {
+                        RemoteSubresource::ZipDirectory {
+                            prefix: prefix.into(),
+                        }
+                    },
+                };
+                let (local, _) = crate::app::book_materialization::materialize_archive_level(
+                    &tree,
+                    &zip_prefix_segments(prefix),
+                    crate::app::BOOK_READING_PAGE_ORDER,
+                    Some(&placement),
+                );
+                let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                    address: context.clone(),
+                    spread_mode: None,
+                    reading_direction: None,
+                    force_single_page: true,
+                }) else {
+                    panic!("ZIP placement enumeration failed: {prefix}");
+                };
+                assert_eq!(
+                    payload
+                        .entries
+                        .iter()
+                        .map(|entry| entry.name.as_str())
+                        .collect::<Vec<_>>(),
+                    local
+                        .iter()
+                        .map(|item| item.name().into_owned())
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    matches!(local[0], crate::grid_item::GridItem::ZipDir { .. }),
+                    placement.row_for(GridItemDisplayKind::Archive)
+                        < placement.row_for(GridItemDisplayKind::Image)
+                );
+                for (raw_index, item) in local.iter().enumerate() {
+                    let crate::grid_item::GridItem::ZipImage { entry_name, .. } = item else {
+                        continue;
+                    };
+                    let progress = engine
+                        .qualified_write_payload(RemoteWriteRequest::RecordReadingProgress {
+                            address: zip_entry_address(&context, entry_name),
+                            context_address: context.clone(),
+                            page_index: 999,
+                            page_number: 999,
+                            page_count: 999,
+                            record_resume: false,
+                            record_history: false,
+                        })
+                        .unwrap();
+                    let resume = progress
+                        .reading_progress()
+                        .unwrap()
+                        .resume
+                        .as_ref()
+                        .unwrap();
+                    assert_eq!(resume.raw_index, raw_index);
+                    assert_eq!(
+                        Some(&resume.identity),
+                        crate::book_resume_db::PageIdentity::for_item(item, Some(&archive))
+                            .as_ref()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn remote_zip_placement_preserves_identity_and_local_legacy_composed_resume() {
+        use crate::book_composition::*;
+        use crate::book_resume_db::{PageIdentity, ReadingPosition};
+        use crate::settings::{GridDisplayOrder, GridItemDisplayKind, ReadingDirection};
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("composed-placement.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("10.jpg", b"ten"),
+                ("2.jpg", b"two"),
+                ("20.jpg", b"twenty"),
+                ("child/01.jpg", b"child"),
+            ],
+        );
+        let tree = crate::zip_tree::ZipTree::build(
+            archive.clone(),
+            crate::zip_loader::enumerate_image_entries_detailed(&archive)
+                .unwrap()
+                .entries,
+        );
+        let page = |name: &str| CompositionPageRef::ArchiveEntry {
+            entry_name: name.into(),
+        };
+        let mut record = BookComposition::new(
+            crate::book_composition::ReadingDirection::Ltr,
+            ["10.jpg", "2.jpg", "20.jpg"].map(page).to_vec(),
+        );
+        record.hidden_pages.push(page("20.jpg"));
+        let scope = crate::book_scope::BookScopeKey::archive(&archive, &[]).unwrap();
+        let domain = PageDomain::ArchiveLevel {
+            prefix: String::new(),
+        };
+        let (service, owner) =
+            BookCompositionService::spawn_at(temp.path().join("data"), None).unwrap();
+        service
+            .save(scope.clone(), domain, record.clone())
+            .recv()
+            .unwrap()
+            .status
+            .unwrap();
+        let session = super::super::session::SessionHandle::new();
+        session.install_book_composition_service(Some(service));
+        let context = RemoteAddress::file(archive.to_string_lossy().into_owned());
+        let identity = PageIdentity::Archive {
+            container: crate::path_key::normalize_keep_drive(&archive),
+            entry_name: "10.jpg".into(),
+        };
+        let mut children_last = GridDisplayOrder::default();
+        children_last.assign(GridItemDisplayKind::Archive, 2);
+        for placement in [GridDisplayOrder::default(), children_last] {
+            let (local, _) = crate::app::book_materialization::materialize_archive_level(
+                &tree,
+                &[],
+                crate::app::BOOK_READING_PAGE_ORDER,
+                Some(&placement),
+            );
+            let raw_index = local.iter().position(|item| {
+                matches!(item, crate::grid_item::GridItem::ZipImage { entry_name, .. } if entry_name == "10.jpg")
+            }).unwrap();
+            let settings = crate::settings::Settings {
+                grid_display_order: placement,
+                auto_fullscreen_zip_pdf: true,
+                book_open_resume: crate::settings::ResumeMode::Resume,
+                ..Default::default()
+            };
+            let mut engine = ContainerEngine::new(settings);
+            engine.session = Some(session.clone());
+            for saved in [
+                // Identity still wins when its old index no longer matches the placement.
+                ReadingPosition {
+                    page: 999,
+                    identity: Some(identity.clone()),
+                },
+                ReadingPosition {
+                    page: raw_index,
+                    identity: None,
+                },
+            ] {
+                engine.resume_reader = Some(ResumeReader::Saved(saved));
+                let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                    address: context.clone(),
+                    spread_mode: None,
+                    reading_direction: None,
+                    force_single_page: true,
+                }) else {
+                    panic!("composed ZIP placement enumeration failed");
+                };
+                assert!(payload.composition_managed);
+                assert_eq!(payload.open_mode, ContainerOpenMode::ResumePage);
+                assert_eq!(
+                    payload.resume_page,
+                    Some(zip_entry_address(&context, "10.jpg"))
+                );
+                assert_eq!(payload.resume_refusal, None);
+            }
+        }
+        owner.shutdown_and_join();
     }
 
     #[test]
