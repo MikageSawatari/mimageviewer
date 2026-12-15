@@ -85,6 +85,62 @@ fn indented_wrapped_1095_rows_bounds_height_return_and_ids() {
 }
 
 #[test]
+fn indented_wrapped_1095_tiny_parent_and_negative_indent_keep_nonnegative_width() {
+    for indent in [72.0, -12.0] {
+        let ctx = egui::Context::default();
+        let mut parent = egui::Rect::NOTHING;
+        let mut child = egui::Rect::NOTHING;
+        let mut response = egui::Rect::NOTHING;
+        let mut rects = Vec::new();
+        let mut after = egui::Rect::NOTHING;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(40.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                parent = ui.available_rect_before_wrap();
+                rects.clear();
+                response = indented_wrapped(ui, indent, |ui| {
+                    child = ui.max_rect();
+                    assert!(child.width() >= 0.0, "{child:?}");
+                    rects.push(
+                        ui.add(egui::Label::new("Long wrapped label at a tiny width").wrap())
+                            .rect,
+                    );
+                    for label in ["one", "two", "three"] {
+                        rects.push(ui.button(label).rect);
+                    }
+                })
+                .response
+                .rect;
+                after = ui.label("after").rect;
+            },
+        );
+        crate::egui_output::discard_headless_output(output);
+        assert!((parent.width() - 40.0).abs() <= 0.5, "{parent:?}");
+        let expected_left = parent.left() + indent.max(0.0);
+        assert!((child.left() - expected_left).abs() <= 0.5);
+        assert!((response.left() - expected_left).abs() <= 0.5);
+        if indent > parent.width() {
+            assert_eq!(child.width(), 0.0);
+        }
+        assert_eq!(rects.len(), 4);
+        for rect in &rects {
+            assert!(rect.left() >= parent.left() - 0.5, "{rect:?}, {parent:?}");
+        }
+        let last_bottom = rects.iter().map(|rect| rect.bottom()).fold(0.0, f32::max);
+        assert!(
+            after.top() > last_bottom,
+            "after={after:?}, last={last_bottom}"
+        );
+    }
+}
+
+#[test]
 fn indented_wrapped_1095_long_label_uses_inset_for_text_wrap() {
     for old in [true, false] {
         let ctx = egui::Context::default();
