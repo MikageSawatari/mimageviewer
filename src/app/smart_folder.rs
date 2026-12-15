@@ -3051,7 +3051,6 @@ impl App {
                     smart_folder_owner: super::SmartGridArchiveOwner::Transition(request_id),
                     rating_grid_owner: None,
                     collection_grid_owner: None,
-                    collection_navigation_continuation: None,
                 });
             if self.route_pdf_open_failure(owner, &path, failure, restore_intent)
                 != super::PdfOpenFailureRoute::ConversionDialogOpened
@@ -3300,7 +3299,6 @@ impl App {
                 smart_folder_owner: super::SmartGridArchiveOwner::Transition(transition.request_id),
                 rating_grid_owner: None,
                 collection_grid_owner: None,
-                collection_navigation_continuation: None,
             });
         let format = path
             .extension()
@@ -4506,7 +4504,6 @@ impl App {
                         smart_folder_owner: super::SmartGridArchiveOwner::Transition(request_id),
                         collection_grid_owner: None,
                         rating_grid_owner: None,
-                        collection_navigation_continuation: None,
                     },
                 );
                 self.pdf_enumerate_pending = Some(Box::new((
@@ -4562,7 +4559,6 @@ impl App {
                         smart_folder_owner: super::SmartGridArchiveOwner::Transition(request_id),
                         collection_grid_owner: None,
                         rating_grid_owner: None,
-                        collection_navigation_continuation: None,
                     },
                 );
                 self.pdf_enumerate_pending = Some(Box::new((
@@ -5504,7 +5500,6 @@ impl App {
                             ),
                             collection_grid_owner: None,
                             rating_grid_owner: None,
-                            collection_navigation_continuation: None,
                         },
                     );
                     if self.route_pdf_open_failure(
@@ -12016,7 +12011,6 @@ mod tests {
             smart_folder_owner: SmartGridArchiveOwner::Transition(request_id),
             collection_grid_owner: None,
             rating_grid_owner: None,
-            collection_navigation_continuation: None,
         });
         app.settings
             .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
@@ -12192,7 +12186,6 @@ mod tests {
                 smart_folder_owner: super::SmartGridArchiveOwner::Transition(request_id),
                 collection_grid_owner: None,
                 rating_grid_owner: None,
-                collection_navigation_continuation: None,
             });
         assert!(app.supply_smart_saved_epub_pdf(&epub, &pdf, &owner));
         let transition = app.smart_folder_transition.as_mut().unwrap();

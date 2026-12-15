@@ -4942,7 +4942,6 @@ fn epub_published_stale_smart_owner_does_not_reopen_current_view() {
         smart_folder_owner: SmartGridArchiveOwner::UnclaimedSmart,
         collection_grid_owner: None,
         rating_grid_owner: None,
-        collection_navigation_continuation: None,
     });
     app.epub_convert = Some(
         crate::ui_dialogs::epub_convert::EpubConvertState::completed_for_test(
@@ -103480,7 +103479,6 @@ mod smart_folder_transition_tests {
                     smart_folder_owner: SmartGridArchiveOwner::None,
                     rating_grid_owner: None,
                     collection_grid_owner: None,
-                    collection_navigation_continuation: None,
                 },
             ),
         )
