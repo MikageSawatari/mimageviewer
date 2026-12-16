@@ -2393,6 +2393,11 @@ pub(crate) fn spawn_with_initial_audio_track(
                     initial_audio_track,
                 );
             }));
+            // Early input errors and panic can return before begin(). Do not leave
+            // the pump waiting for a request that this demux will never start.
+            if let Some(request) = clock_for_panic.audio_output_request.get() {
+                request.fail_initial(super::audio_device::OutputFailure::DecodeEnded);
+            }
             if outcome.is_err() {
                 // info 未送信 (= 再生開始前の panic) なら Err を流して open path を
                 // エラー表示に倒す (info_rx の Err 経路 = VideoPlayer.error)。
@@ -10344,6 +10349,70 @@ pub(in crate::video) mod audio_track_fixture_tests {
             "removed".into(),
         ));
         assert!(worker.join().unwrap());
+        output.close();
+    }
+
+    #[test]
+    fn input_error_before_begin_releases_output_waiter_without_ui_tick() {
+        use crate::video::audio_device::*;
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (events, _received) = bounded(64);
+        let output = AudioOutputRequest::new(
+            EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+            false,
+        );
+        output.arm(
+            Box::new(SharedCpal(
+                || -> Result<(PhysicalStream, OpenedFormat), String> {
+                    panic!("input probing failed before requesting a device")
+                },
+            )),
+            Box::new(|| {}),
+        );
+        assert!(clock.audio_output_request.set(Arc::clone(&output)).is_ok());
+        let (entered, started) = bounded(0);
+        let (finished, result) = bounded(1);
+        let waiter = {
+            let output = Arc::clone(&output);
+            std::thread::spawn(move || {
+                entered.send(()).unwrap();
+                finished.send(output.wait_for_begin()).unwrap();
+            })
+        };
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        // A fresh directory guarantees a missing input without using fixture media.
+        let directory = tempfile::tempdir().unwrap();
+        let handles = spawn(
+            directory.path().join("missing.mkv"),
+            clock,
+            cancel,
+            48_000,
+            false,
+            crate::settings::VideoDeinterlaceMode::Off,
+            #[cfg(windows)]
+            None,
+            Arc::new(AtomicU8::new(state_code::LOADING)),
+            EngineEventSender::new(events, Arc::new(VideoUiWake::default())),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(super::VideoDynamicState::default()),
+        );
+        assert!(
+            handles
+                .info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(3)).unwrap(),
+            OutputState::NoAudio(OutputFailure::DecodeEnded)
+        );
+        assert_eq!(
+            output.lane_end().recv_timeout(Duration::from_secs(3)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        );
+        waiter.join().unwrap();
         output.close();
     }
 

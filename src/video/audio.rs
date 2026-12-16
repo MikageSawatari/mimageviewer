@@ -1570,7 +1570,7 @@ pub(crate) fn start(
         .name("audio-pump".into())
         .spawn(move || {
             if !matches!(
-                pump_request.wait(),
+                pump_request.wait_for_begin(),
                 super::audio_device::OutputState::Ready { .. }
             ) {
                 return;
@@ -4710,13 +4710,15 @@ mod tests {
                 }
                 assert!(clock.audio_tail_complete());
                 clock.note_audio_decoded_eos(0);
+                assert!(clock.audio_tail_complete());
+                assert!(
+                    !clock.begin_audio_tail(0),
+                    "duplicate EOS must not restart the tail"
+                );
             }
-            cancel.store(true, Ordering::Release);
-            let _ = shutdown_tx.send(());
-            worker.join().unwrap();
-            let samples: Vec<_> = buffer
-                .lock()
-                .unwrap()
+            // Inspect committed audio while the source is live; shutdown retires its queue.
+            let buf = buffer.lock().unwrap();
+            let samples: Vec<_> = buf
                 .processed
                 .iter()
                 .flat_map(|chunk| chunk.samples.clone())
@@ -4730,13 +4732,18 @@ mod tests {
                 }
             );
             assert_eq!(samples, vec![expected; samples.len()]);
-            let buf = buffer.lock().unwrap();
             assert!(
                 buf.processed
                     .iter()
                     .all(|chunk| chunk.pdc_latency_secs_at_process == 0.005)
             );
             assert_eq!(clock.limiter_ceiling_hit_seq() > 0, input > 1.0);
+            // Freeze publication before letting the pump clear its queues.
+            cancel.store(true, Ordering::Release);
+            let _ = shutdown_tx.try_send(());
+            drop(buf);
+            worker.join().unwrap();
+            assert!(buffer.lock().unwrap().processed.is_empty());
         }
     }
 
@@ -4955,9 +4962,7 @@ mod tests {
         while buffer.lock().unwrap().processed.len() < 2 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        cancel.store(true, Ordering::Release);
-        let _ = shutdown_tx.send(());
-        worker.join().unwrap();
+        // The live queue contains the limiter delay; shutdown deliberately discards it.
         let buf = buffer.lock().unwrap();
         assert_eq!(buf.processed.len(), 2);
         let first = &buf.processed[0];
@@ -4979,6 +4984,11 @@ mod tests {
             (ramp.audible_pts_secs - first.audible_pts_secs - first.duration_secs).abs() < 1e-9
         );
         assert_eq!(clock.limiter_ceiling_hit_seq(), 0);
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown_tx.try_send(());
+        drop(buf);
+        worker.join().unwrap();
+        assert!(buffer.lock().unwrap().processed.is_empty());
     }
 
     #[test]

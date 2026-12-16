@@ -2232,6 +2232,9 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
 §1.1114 の共有出力は、プロセス共通の `audio_device::AudioDeviceService` が持つ
 `audio-device` スレッドの FIFO で開閉する。UI は要求と source を作り、demux が音声トラックを
 見つけたところで `AudioOutputRequest` を開始し、初回結果を最大5秒待つ。音声なしでは機器を開かない。
+要求前の input 調査を待つ pump の `wait_for_begin()` と、期限付きの結果待ちを分ける。
+demux は `begin()` 前の入力エラー・panic を含む終了時に未確定の要求を NoAudio にするため、
+pump の要求前待機は UI の tick を必要とせず終了する。player の終了も Closed で同じ待機を起こす。
 共有の既定 endpoint は開く時点に ID へ解決する。Ready が運ぶ形式のレートで decoder と pump を初期化する。
 この段階では方式・機器の設定はまだ読まず、共有・Windows の既定だけを使う。動作レート R は後続の塊 B。
 

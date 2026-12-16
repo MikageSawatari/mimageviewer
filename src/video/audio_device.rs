@@ -233,6 +233,7 @@ impl AudioOutputRequest {
             }
             inner.state = OutputState::Pending;
             let job = inner.job.take();
+            self.changed.notify_all();
             drop(inner);
             if let Some(job) = job {
                 self.enqueue(job);
@@ -243,15 +244,23 @@ impl AudioOutputRequest {
         self.wait()
     }
 
-    pub(super) fn wait(&self) -> OutputState {
+    fn wait(&self) -> OutputState {
         self.wait_for(Duration::from_secs(5))
     }
 
-    fn wait_for(&self, timeout: Duration) -> OutputState {
+    // Input probing has no device deadline. The demux completion path must end an
+    // unrequested source too; player close also wakes this lifecycle wait.
+    pub(super) fn wait_for_begin(&self) -> OutputState {
         let mut inner = self.inner.lock().unwrap();
         while matches!(inner.state, OutputState::NotRequested) {
             inner = self.changed.wait(inner).unwrap();
         }
+        drop(inner);
+        self.wait()
+    }
+
+    fn wait_for(&self, timeout: Duration) -> OutputState {
+        let mut inner = self.inner.lock().unwrap();
         let deadline = Instant::now() + timeout;
         while matches!(
             inner.state,
@@ -591,6 +600,79 @@ mod tests {
         assert!(revoked.load(Ordering::Acquire));
         assert!(first.recv().is_err());
         assert!(second.recv().is_err());
+    }
+
+    #[test]
+    fn unrequested_result_wait_times_out_without_begin() {
+        let request = request();
+        assert_eq!(
+            request.wait_for(Duration::ZERO),
+            OutputState::NoAudio(OutputFailure::Timeout)
+        );
+        assert!(request.lane_end().recv().is_err());
+        assert_eq!(
+            request.begin(true),
+            OutputState::NoAudio(OutputFailure::Timeout)
+        );
+    }
+
+    #[test]
+    fn pump_wait_before_begin_observes_initial_failure_and_close() {
+        for close in [false, true] {
+            let request = request();
+            let (entered, started) = crossbeam_channel::bounded(0);
+            let (finished, result) = crossbeam_channel::bounded(1);
+            let waiter = {
+                let request = Arc::clone(&request);
+                std::thread::spawn(move || {
+                    entered.send(()).unwrap();
+                    finished.send(request.wait_for_begin()).unwrap();
+                })
+            };
+            started.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(request.state(), OutputState::NotRequested);
+            if close {
+                request.close();
+            } else {
+                request.fail_initial(OutputFailure::DecodeEnded);
+            }
+            assert_eq!(
+                result.recv_timeout(Duration::from_secs(3)).unwrap(),
+                if close {
+                    OutputState::Closed
+                } else {
+                    OutputState::NoAudio(OutputFailure::DecodeEnded)
+                }
+            );
+            waiter.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn pump_wait_before_begin_observes_ready() {
+        let request = request();
+        let (events, _) = unbounded();
+        request.arm(
+            Box::new(SharedCpal(move || {
+                Ok((Box::new(FakeStream(events)) as PhysicalStream, format()))
+            })),
+            Box::new(|| {}),
+        );
+        let (entered, started) = crossbeam_channel::bounded(0);
+        let (finished, result) = crossbeam_channel::bounded(1);
+        let waiter = {
+            let request = Arc::clone(&request);
+            std::thread::spawn(move || {
+                entered.send(()).unwrap();
+                finished.send(request.wait_for_begin()).unwrap();
+            })
+        };
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        let ready = request.begin(true);
+        assert!(matches!(ready, OutputState::Ready { .. }));
+        assert_eq!(result.recv_timeout(Duration::from_secs(3)).unwrap(), ready);
+        waiter.join().unwrap();
+        request.close();
     }
 
     #[test]
