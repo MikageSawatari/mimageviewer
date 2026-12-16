@@ -554,6 +554,7 @@ pub(super) mod gpu_tests {
             let cancel = Arc::new(AtomicBool::new(false));
             app.loop_anim = Some(session(LoopAnimPhase::MaskJobPending {
                 kind: MaskJobKind::Subject,
+                history: jobs::MaskJobHistory::Record,
                 job: MaskJob::controlled(rx, cancel.clone()),
                 lease: Some(Arc::new(app.local_ai_activity_lease())),
                 edit: editing,
@@ -609,6 +610,7 @@ pub(super) mod gpu_tests {
             let worker_lease = lease.clone();
             app.loop_anim = Some(session(LoopAnimPhase::MaskJobPending {
                 kind: MaskJobKind::Subject,
+                history: jobs::MaskJobHistory::Record,
                 job: MaskJob::controlled(rx, cancel.clone()),
                 lease: Some(lease),
                 edit: editing,
@@ -743,6 +745,7 @@ pub(super) mod gpu_tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut modal = session(LoopAnimPhase::MaskJobPending {
             kind: MaskJobKind::Regions,
+            history: jobs::MaskJobHistory::Record,
             job: MaskJob::controlled(rx, cancel.clone()),
             lease: None,
             edit: edit(&gpu, &ctx),

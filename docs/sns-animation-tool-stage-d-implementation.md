@@ -1,0 +1,194 @@
+# §1.1094 段 D 実装記録
+
+対象はHEAD `5cc3fdccf`からの色と光・粒子・組み込みプリセット。正本は[sns-animation-tool-plan.md](sns-animation-tool-plan.md) §2.1・§4.2・§7・§8・§12.2・§16・§17・§19・§27。
+
+実装担当はcargo・ビルド・テスト・製品起動・コミット・ブランチ切替・PNG生成を行っていない。以下の「検査する」は追加テストの内容であり、実行結果ではない。独立レビューも未実施。
+
+## 変更ファイル
+
+| ファイル | 変更 |
+| --- | --- |
+| `src/loop_anim/model.rs` | 明滅・きらめき・光の走り・色の循環・粒子、enum/limits/既定値、EffectKind全11種、JSONの検査 |
+| `src/loop_anim/derive.rs` | 新効果のuniform snapshot、変位の警告から除外、不要になった場を外す回帰 |
+| `src/loop_anim/presets.rs`（新規）/ `mod.rs` | 8プリセットの純粋な文書生成、層上限/ID/カメラと後続操作 |
+| `src/loop_anim/render.rs` / `render.wgsl` | 既存uniformへのpacking、色と光→粒子→編集mask overlay |
+| `src/loop_anim/render/gpu_tests/stage_d.rs`（新規） | GPU式・継ぎ目・マスク・支持範囲・合成・preview/exportの回帰 |
+| `src/ui_loop_anim.rs` | 効果の追加とつまみ、プリセットメニュー、popup所有、型付きマスク要求の接続 |
+| `src/ui_loop_anim/stage_d.rs`（新規） | 新効果のつまみ、色picker、プリセットの採用と選択/筆/subjectの後続要求 |
+| `src/ui_loop_anim/jobs.rs` | 通常のマスク操作とプリセットの完了を分ける型付き履歴方針 |
+| `src/ui_loop_anim/stage_d_tests.rs`（新規） | UI/数値入力/小画面/プリセットとsnapshot定義 |
+| `src/ui_loop_anim/stage_d_mask_tests.rs`（新規） | subject完了/取消/失敗とプリセットの1 Undo |
+| `src/ui_loop_anim/export_tests.rs` | 既存C3の実worker往復を共有し、新5効果のGIF/recipe/Reopen往復を追加 |
+| `src/ui_loop_anim/canvas_tests.rs` / `lifecycle_tests.rs` | 既存MaskJobPending fixtureに通常の履歴方針を明示。既存の期待は変更しない |
+| 文書 | 正本§7.3/§7.6/§27、本記録、architecture-overview、async-architecture、preset-and-adjustment、ui-snapshot-policy、docs/README |
+
+## 前提のコード照合
+
+1. **uniform**：既存Layerはvec4を10個分（160 bytes）、Frameはヘッダ/編集6個＋8層で`(6 + 8*10)*16 = 1376 bytes`。既存のparams/field/aux/centersを効果ごとに使い分け、サイズ・binding・配列数を増やしていない。vec4の16-byte alignmentを保ち、最低16 KiBのuniform上限を下回る。GPUテストにも1376/160と実deviceの上限のassertを置く。実GPUでは未実行。
+2. **描画順**：既存fs_mainは変位/流れ→下地合成の後に不透明RGBを持つ。そこへ色と光を一覧の逆順（一覧の上が後）、次に粒子を逆順、最後に編集中mask overlayを接続した。freezeは変位/流れだけに掛かり、新効果には渡さない。
+3. **派生/会計**：きらめき・粒子はWGSLで点を決める。場・texture・binding・中間passを増やさず、既存のマスクとuniformだけを派生/アップロードする。LoopAnimationのVRAM式も変更不要。
+4. **保存/書き出し**：新enumとlimitsを既存の検査済みrecipe/draft入口へ追加。C3の同じfrozen doc/gpu・offscreen WGSL・encoder・recipe保存・Reopenを通す。DB schema/IPC/Settings/KeyActionは変更しない。
+
+主要な前提に停止を要する矛盾は見つからなかった。以下は未指定だった細部の具体化で、見た目の決定は§19の確認用ビルド2で利用者が行う。
+
+## 設計との照合と仮の細部
+
+| 正本 | 実装と判断 |
+| --- | --- |
+| §7.3 明滅 | 強さ0〜0.5、既定0.15。正弦はsin θ、脈打ちはmax(0,sin θ)^8。不透明encoded-sRGB RGBへ掛け、その層ごとに0〜1へ止める |
+| §7.3 きらめき | 格子2〜12%（既定6%）、閾値60〜100%（85%）、強さ0〜2（0.65）、長さ0〜格子（既定格子の0.6倍）。GPUで点の素材を読み、PM.rgb+underlay*(1-a)を閾値/素材色に使う。3×3、有限の十字/斜め光、最後に画素pのMを掛ける。CPUの点/閾値場は作らない |
+| §7.3 光の走り | 幅2〜40%（12%）、柔らかさ0〜20%（6%）、強さ0〜2（0.35）、向き/色/cycles。射影のmin/maxと有限帯、φ=0/1で画像外。「合成」は加算/スクリーン、既定スクリーン。比較後に片方へ絞る可能性を正本にも記載 |
+| §7.3 色の循環 | 往復/一周、往復の量0〜π（π/3）、彩度保持既定ON。0.2126/0.7152/0.0722の等輝度平面で回転し、灰色からのRGB距離を彩度として扱う。色域外はchroma全体を同倍率で縮める（輝度を壊すチャンネル別clipを避ける） |
+| §4.2/§7.3 粒子 | 4粒/タイル固定、T=max(short*sqrt(4/density), distance+sway+radius)。密度1〜256（64）は短辺平方あたりの希望数。Tが支持範囲で広がると実密度が下がることをtooltipへ表示。9×4の固定36候補で、粒数のための可変長ループを足さない。世代はfloor(cycles*φ+ψ) mod cycles。雪は横揺れ、雨は有限の線、光/雪は有限の柔らかい円。PM over |
+| 粒子の暫定範囲 | 大きさ0.1〜5%（0.6%）：雨では全長、雪/光では半径。寿命距離0〜100%（25%）、雪の揺れ0〜25%（3%）、不透明度0〜1（0.7）。env=sin(πa)^2、光はさらに0.5+0.5sin(2πa)。全効果cycles=1〜16 |
+| 数値/色/seed | 段Dの向きは0〜360度、色の循環の量は0〜180度で表示・入力し、構成/uniformはラジアンを維持。変換は共通のangle_knobへ集約し、未変更の表示/確定では保存値を丸めない。seedは通常追加/プリセットともstable ID由来で、uniformはbitcastで32bitを保つ。色pickerはvendorのpopup IDを使い、Foreground sublayer・native Esc・wheelの既存所有へ接続 |
+| §7.6 プリセット | 上へprepend、既存層保持、空きstable ID、8層を超える組全体を拒否して通知。カメラは層数を増やさず既存を置換。各選択を1 Undoとして記録。名前/値は仮 |
+| 呼吸のsubject | アドオンがあれば受付で既存lease/jobへ渡す。MaskJobHistory::ExtendPresetで完了だけを追加時の履歴に含め、別のUndoを作らない。要求を受け付けたframeの残りも既存の入力無しcanvas描画にし、Appがpending phaseを設置する前の後続Pressを配送しない。モーダルの間は別編集が入らない。取消/失敗はFullの追加層を残し、元のBの通常マスク操作はRecordのまま |
+| 水面の手動mask | 揺らぎと光の走りは独立した空マスク。追加直後は揺らぎを選択してBrush/塗る/Baseにし、「動かす所を塗ってください」。光の走りも層を選んで塗る。2層を自動連動する状態は追加しない |
+| §12.2 UI | 固定見出し/閉じる・固定footerを保ち、本文だけscroll。5効果×1093×614と200%相当を検査する。日本語名入力のIME helperと数値のfocus wrapperを維持。新しい固定キー無し |
+
+## 追加テスト定義（実装担当は未実行）
+
+追加は37件。うちGPU groupが25件（snapshot 11件を含む）、非GPUが12件。次の名前はテスト定義の一覧で、通過の証拠ではない。
+
+### モデル/派生/プリセット（非GPU：8件）
+
+- `loop_anim::model::tests::every_effect_default_and_stage_d_choices_roundtrip_through_checked_readers`
+- `loop_anim::model::tests::stage_d_ranges_cycles_and_sparkle_support_are_checked`
+- `loop_anim::derive::tests::color_and_particles_need_only_uniforms_and_do_not_warn_about_displacement`
+- `loop_anim::derive::tests::replacing_flow_with_light_removes_its_field_and_preserves_unchanged_mask`
+- `loop_anim::presets::tests::all_presets_create_valid_documents_and_expected_followups`
+- `loop_anim::presets::tests::preset_prepends_preserves_document_and_allocates_existing_id_gaps`
+- `loop_anim::presets::tests::preset_capacity_rejects_whole_composition_and_camera_still_replaces`
+- `loop_anim::presets::tests::preset_masks_and_breath_are_the_specified_sources`
+
+### 描画（GPU：8件）
+
+接頭辞は`loop_anim::render::gpu_tests::stage_d::`。
+
+- `flicker_sine_pulse_and_underlay_are_encoded_srgb`
+- `sweep_screen_add_formula_and_diagonal_endpoints`
+- `hue_preserves_luminance_neutrals_and_optional_chroma_norm`
+- `stage_d_masks_freeze_loops_and_preview_export_bytes`
+- `sparkle_threshold_color_pulse_and_finite_length_are_gpu_sampled`
+- `sparkle_and_particle_three_by_three_cover_tile_borders`
+- `particles_are_premultiplied_over_and_color_layers_follow_ui_order`
+- `editing_mask_overlay_is_above_color_and_particles`
+
+3×3の支持範囲は、同じWGSLの近傍だけ5×5へ広げたGPU pipelineとの全byte比較で検査する。雨/雪/光、斜め移動、最大サイズ/雪揺れ、u32::MAXのseedを含む。式の期待は小さな画像の数点だけ計算し、CPU描画の参照実装は作らない。
+
+### UI（非GPU：4件）
+
+接頭辞は`ui_loop_anim::stage_d_tests::`。
+
+- `stage_d_numeric_controls_accept_each_character_and_keep_focus`
+- `stage_d_preset_menu_dispatches_all_eight_entries`
+- `stage_d_numeric_editors_own_space_and_escape_for_every_effect`
+- `stage_d_all_effect_panels_keep_fixed_controls_and_scroll_to_end_at_200_percent`
+
+scroll到達の回帰は8層の最大容量の一覧を使い、短い明滅のつまみでも明確にoverflowする条件で検査する。新snapshotは1層の通常のつまみ表示とする。
+
+### 編集/書き出し（GPU：6件）
+
+接頭辞`ui_loop_anim::stage_d_tests::gpu_tests::`の4件：
+
+- `stage_d_all_presets_adopt_once_preserve_existing_layers_and_undo_once`
+- `stage_d_preset_rejection_preserves_document_selection_and_history`
+- `stage_d_camera_preset_replaces_camera_at_layer_limit_as_one_separate_undo`
+- `stage_d_breath_and_water_presets_route_follow_up_without_extra_undo`
+
+別の2件：
+
+- `ui_loop_anim::stage_d_mask_tests::gpu_tests::stage_d_breath_subject_completion_is_part_of_the_single_preset_undo`
+- `ui_loop_anim::export_tests::gpu_tests::stage_d_actual_app_export_and_recipe_reopen_preserve_all_color_light_and_particle_layers`
+
+### 新しいsnapshot（GPU：11件）
+
+接頭辞は`ui_loop_anim::stage_d_tests::gpu_tests::`。PNGは統括が生成して目視する。200%相当は既存と同じ論理画面半分のfixtureを使う。
+
+| テスト名 | baseline名 |
+| --- | --- |
+| `stage_d_snapshot_flicker_dark` | `loop_anim_stage_d_flicker_dark` |
+| `stage_d_snapshot_flicker_light_200_percent` | `loop_anim_stage_d_flicker_light_200_percent` |
+| `stage_d_snapshot_sparkle_dark` | `loop_anim_stage_d_sparkle_dark` |
+| `stage_d_snapshot_sparkle_light_200_percent` | `loop_anim_stage_d_sparkle_light_200_percent` |
+| `stage_d_snapshot_light_sweep_dark` | `loop_anim_stage_d_light_sweep_dark` |
+| `stage_d_snapshot_light_sweep_light_200_percent` | `loop_anim_stage_d_light_sweep_light_200_percent` |
+| `stage_d_snapshot_hue_cycle_dark` | `loop_anim_stage_d_hue_cycle_dark` |
+| `stage_d_snapshot_hue_cycle_light_200_percent` | `loop_anim_stage_d_hue_cycle_light_200_percent` |
+| `stage_d_snapshot_particles_dark` | `loop_anim_stage_d_particles_dark` |
+| `stage_d_snapshot_particles_light_200_percent` | `loop_anim_stage_d_particles_light_200_percent` |
+| `stage_d_snapshot_preset_menu_dark` | `loop_anim_stage_d_preset_menu_dark` |
+
+既存のPNG/スナップショット期待は変更していない。既存パラパラ/画像の結合/3D写真/補正レイヤーの製品コードも変更しない。新プリセットメニューと11種の追加一覧はUI差分になるため、統括の既存snapshot比較で差が見つかれば、更新せず差の範囲を判断する。
+
+## 既存テストへの追従
+
+- ALLが11種になるため、1文書へ全部入れていたモデルの量子化回帰は8層以内へ絞る。全11種と新enumの往復は追加したchecked-reader回帰で検査する。
+- 描画のALL依存2件は元の目的の変位/flow6種、連続5種を明示する。既存の期待画素と許容幅は変更しない。
+- MaskJobPendingの既存fixtureへRecordを明示。Bのキャンセル/lease/stroke/履歴の期待は維持する。
+- C3の実App書き出し回帰は従来のケースと新5層のケースで同じ関数を使う。保存/開き直しの比較・量子化幅の期待を維持する。
+
+## 統括へ渡すfilterと未実施
+
+```powershell
+# 新規だけ（snapshotは初回PNG生成が必要）
+cargo nextest run -p mimageviewer --lib -E 'test(stage_d) | test(loop_anim::presets) | test(color_and_particles_need_only_uniforms) | test(replacing_flow_with_light)'
+# 既存のマスク/書き出し/保存経路を含む関連範囲
+cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)'
+```
+
+GPUの追加25件はすべて`gpu_tests`配下にあるため既存nextest groupの名前規則に入る。新snapshot 11件のbaseline生成・目視と、更新指定なしの再比較を統括が行う。
+
+実装担当の検証は直接rustfmtによる整形/静的構文確認、`git diff --check`、`python scripts/check_ui_glyphs.py`の静的lintだけ。Rustの型検査・WGSLのコンパイル・テストの実行結果、画素・性能・実画面の見た目の確認は無い。§19の確認用ビルド2による式/合成/プリセットの見た目の選択も未実施。
+
+## 統括の関連テスト結果と3件の修正
+
+統括が`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`を実行。型検査とWGSLは通過し、357件中354件成功・3件失敗と報告した。新snapshotのうち効果パネル10件のPNGは統括が作成済みで、プリセットメニュー1件は未作成。実装担当はこれらを実行/生成していない。今回の修正後のcargoテストと未作成PNGの生成も統括が担当する。
+
+| 失敗テスト | 原因と対応 |
+| --- | --- |
+| `ui_loop_anim::stage_d_tests::stage_d_preset_menu_dispatches_all_eight_entries` / `ui_loop_anim::stage_d_tests::gpu_tests::stage_d_snapshot_preset_menu_dark` | 製品の`draw_session_with_input`は既にForegroundのArea。段Bの効果追加/ComboBoxと同じown_popupが、同じForegroundのpopupをその子へ登録する。一方、この2つの単体fixtureだけがbuild_uiのBackgroundへ直接menuを描き、異なるorder間のset_sublayerを呼んでいた。製品のレイヤーID/orderを`modal_layer`へ共通化し、fixtureもそれでForegroundのAreaを作る。実際のlayer ID/orderのassertを追加し、popupの検査を無効化したり、例外guardを足したりしない。製品のID/order/位置/移動可否は同じ。既に作成された10件のsnapshot fixtureは変更しない |
+| `loop_anim::render::gpu_tests::stage_d::hue_preserves_luminance_neutrals_and_optional_chroma_norm` | 製品の彩度補正はpackingからWGSLまで接続されていた。旧入力[150,120,110]、φ=.25（一周の90°回転）の等輝度chroma補正倍率は約.989485。OFFのRGBは[141.312,118.544559,150]、ONは[141.147384,118.619333,149.744033]で、両方[141,119,150]へ丸められる。入力を[220,60,200]へ変更。倍率は約1.035705、OFFは[8.248,120.926280,220]、ONは[4.824749,121.526205,224.137350]で、色域内のまま[8,121,220]と[5,122,224]に分かれる。luma/灰色/chromaの許容幅とassert_neは維持し、製品の式は変更しない |
+
+配色は通常のROOT画面の既存`os_theme::apply_resolved_with_contrast`と`ui.visuals()`を継承するmenu_buttonのまま。暗色固定のfullscreen用`dark_menu_popup`へ置き換えず、通常テーマを強制的に暗色化しない。プリセットのdark snapshotも既存のos_theme::apply_resolvedを使う。文字色の固定値は追加しない。
+
+今回の変更は`src/ui_loop_anim.rs`、`src/ui_loop_anim/stage_d_tests.rs`、`src/loop_anim/render/gpu_tests/stage_d.rs`、本記録の4ファイル。変更したテスト名は上の3件で、追加/削除は無し。実装担当はスカラーの式の計算とソース照合、直接rustfmt、差分検査のみで、cargo・ビルド・テスト・製品起動・コミット・ブランチ切替・PNGの作成/更新は行っていない。
+
+## 統括のsnapshot確認からの追加: 角度を度で表示・入力
+
+統括が作成した光の走り/粒子のPNGでラジアンの表示が分かりにくいとの指示を受け、段Dの角度を度へ統一した。段Bの揺れはコード上「角度 (ラジアン)」であり、流用できる度のUIではなかったため、今回は変更しない。
+
+変更ファイルは`src/ui_loop_anim/stage_d.rs`、`src/ui_loop_anim/stage_d_tests.rs`、正本§7.3/§27、本記録。
+
+- 光の走り/粒子は「向き (度)」0〜360（既定45/90）、色の循環の往復は「量 (度)」0〜180（既定60）。
+- 度とラジアンの境界を`AngleControl`と`angle_knob`へ集約。構成JSON/limits/uniform/WGSLは変更しない。向きが180より大きい入力は360を引いて既存の−π〜πへ収め、360は0と同じ向きになる。既存の負の値は正の度で表示する。
+- 表示は小数1桁に整えるが、`fixed_decimals`による保存値の丸めは使わない。`SliderClamping::Edits`で描画時の書込みを止め、get/setは実際のf32保存値を返す。vendorのDragValueがフォーカス喪失時に元の表示文字列を再解析しても、未変更なら元の精度の値を返し、保存値を変更しない。同じ度の読み戻しもラジアンを再計算しない。既存の`numeric_slider`を通してIME/数値欄の保護を維持する。
+
+追加テストは非GPUの3件。初回37件と合わせ新規40件（GPU25件、非GPU15件）となる。
+
+| テスト名 | 検査内容 |
+| --- | --- |
+| `ui_loop_anim::stage_d::tests::stage_d_angle_degree_input_preserves_checked_radian_ranges` | 0/45/90/180/225/270/360度から保存ラジアンへの変換、向き/量の既存範囲 |
+| `ui_loop_anim::stage_d::tests::stage_d_angle_degree_roundtrip_preserves_original_radian_bits` | 負値・ゼロ・±π・任意の小数を含む度への変換/読み戻し1000回でビット値が同じ |
+| `ui_loop_anim::stage_d_tests::stage_d_angle_display_focus_and_blur_preserve_radian_bits` | 本番の効果つまみを描画し、3つの角度欄へ繰り返しフォーカス/未編集のEnter・フォーカス喪失を送って、角度のビット値と変更なしを検査 |
+
+既存`stage_d_numeric_controls_accept_each_character_and_keep_focus`は度の小数入力（270.5/225.5/90.5）へ追従し、フォーカス維持/条件行の出入り/即時入力の比較に加えて、効果の実フィールドが期待するラジアンへ変わることを検査する。
+
+統括が再生成するPNGは次の6件。実装担当はPNGを変更しない。
+
+- `loop_anim_stage_d_light_sweep_dark.png`
+- `loop_anim_stage_d_light_sweep_light_200_percent.png`
+- `loop_anim_stage_d_particles_dark.png`
+- `loop_anim_stage_d_particles_light_200_percent.png`
+- `loop_anim_stage_d_hue_cycle_dark.png`
+- `loop_anim_stage_d_hue_cycle_light_200_percent.png`
+
+```powershell
+# 今回の数値入力と保存値保持（非GPU）
+cargo nextest run -p mimageviewer --lib -E 'test(stage_d_angle) | test(stage_d_numeric_controls_accept_each_character_and_keep_focus)'
+# PNG再生成後のレイアウト/キー/描画を含む段D
+cargo nextest run -p mimageviewer --lib -E 'test(stage_d)'
+```
+
+今回の型検査・テスト・PNG再生成は未実施で統括が担当する。実装担当はソースの照合、直接rustfmt、差分検査とUIグリフの静的lintのみ行い、cargo・ビルド・テスト・製品起動・コミット・ブランチ切替を行っていない。

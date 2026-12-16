@@ -1,6 +1,9 @@
 //! Shared preview/export shader. Export owns its uniform, bindings and pipeline.
 use super::derive::{DeriveSnapshot, DerivedData, LayerDerivedUniforms, SlotId, UploadUnit};
-use super::model::{AnchorSide, FlowBlend, LoopAnimDoc, LoopAnimEffect, SwayDirection};
+use super::model::{
+    AnchorSide, FlickerWaveform, FlowBlend, HueCycleMode, LightSweepBlend, LoopAnimDoc,
+    LoopAnimEffect, ParticleKind, SparkleColor, SwayDirection,
+};
 use super::timing;
 use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
@@ -466,6 +469,11 @@ fn frame_bytes(
             LoopAnimEffect::Turbulence(p) => p.cycles,
             LoopAnimEffect::Ripple(p) => p.cycles,
             LoopAnimEffect::Flow(p) => p.cycles,
+            LoopAnimEffect::Flicker(p) => p.cycles,
+            LoopAnimEffect::Sparkle(p) => p.cycles,
+            LoopAnimEffect::LightSweep(p) => p.cycles,
+            LoopAnimEffect::HueCycle(p) => p.cycles,
+            LoopAnimEffect::Particles(p) => p.cycles,
         };
         let [sin, cos] = timing::cycle_sin_cos(phase, cycles);
         out[8..11].copy_from_slice(&[sin, cos, timing::cycle_phase(phase, cycles)]);
@@ -530,6 +538,78 @@ fn frame_bytes(
                 out[4] = p.distance * short;
                 out[5] = if p.blend == FlowBlend::Patchy { 1. } else { 0. };
                 out[6] = flow_noise_seed(p.seed);
+            }
+            LoopAnimEffect::Flicker(p) => {
+                out[0] = 7.;
+                out[4] = p.strength;
+                out[5] = u8::from(p.waveform == FlickerWaveform::Pulse) as f32;
+            }
+            LoopAnimEffect::Sparkle(p) => {
+                out[0] = 8.;
+                out[4..8].copy_from_slice(&[
+                    p.strength,
+                    p.grain * short,
+                    p.threshold,
+                    p.length * short,
+                ]);
+                out[16] = u8::from(p.color == SparkleColor::Source) as f32;
+                // Preserve the integer seed exactly; WGSL bitcasts it back.
+                out[17] = f32::from_bits(p.seed);
+            }
+            LoopAnimEffect::LightSweep(p) => {
+                out[0] = 9.;
+                out[4..8].copy_from_slice(&[
+                    p.strength,
+                    p.width * short,
+                    p.softness * short,
+                    u8::from(p.blend == LightSweepBlend::Screen) as f32,
+                ]);
+                out[16..18].copy_from_slice(&[p.angle.cos(), p.angle.sin()]);
+                out[20..23].copy_from_slice(&p.color.map(|v| f32::from(v) / 255.));
+            }
+            LoopAnimEffect::HueCycle(p) => {
+                out[0] = 10.;
+                out[4..7].copy_from_slice(&[
+                    p.amount,
+                    u8::from(p.mode == HueCycleMode::Full) as f32,
+                    u8::from(p.preserve_saturation) as f32,
+                ]);
+            }
+            LoopAnimEffect::Particles(p) => {
+                out[0] = 11.;
+                let size = p.size * short;
+                let distance = p.distance * short;
+                let sway = if p.kind == ParticleKind::Snow {
+                    p.sway * short
+                } else {
+                    0.
+                };
+                let radius = if p.kind == ParticleKind::Rain {
+                    size * 0.5
+                } else {
+                    size
+                };
+                // Four particles per tile: movement/size may lower the requested
+                // density, while every pixel always examines just 9 * 4 particles.
+                let tile = (short * (4. / p.density).sqrt()).max(distance + sway + radius);
+                out[4..8].copy_from_slice(&[size, distance, sway, tile]);
+                out[16..20].copy_from_slice(&[
+                    p.angle.cos(),
+                    p.angle.sin(),
+                    4.,
+                    match p.kind {
+                        ParticleKind::Rain => 0.,
+                        ParticleKind::Snow => 1.,
+                        ParticleKind::Light => 2.,
+                    },
+                ]);
+                out[20..23].copy_from_slice(&p.color.map(|v| f32::from(v) / 255.));
+                out[23] = p.opacity;
+                out[24..27].copy_from_slice(&[
+                    f32::from_bits(p.seed),
+                    p.cycles as f32,
+                    timing::phase(f64::from(phase)) * p.cycles as f32,
+                ]);
             }
         }
     }
@@ -1334,6 +1414,7 @@ mod tests {
 
 #[cfg(test)]
 mod gpu_tests {
+    mod stage_d;
     use super::super::derive::DeriveWarnings;
     use super::super::model::*;
     use super::*;
@@ -1604,6 +1685,19 @@ mod gpu_tests {
         let doc = make_doc(
             EffectKind::ALL
                 .into_iter()
+                // This fixture exercises the six displacement/flow effects;
+                // freeze intentionally does not suppress Stage D overlays.
+                .filter(|kind| {
+                    matches!(
+                        kind,
+                        EffectKind::LineBoil
+                            | EffectKind::Jiggle
+                            | EffectKind::Sway
+                            | EffectKind::Turbulence
+                            | EffectKind::Ripple
+                            | EffectKind::Flow
+                    )
+                })
                 .map(EffectKind::effect)
                 .collect(),
         );
@@ -1873,7 +1967,16 @@ mod gpu_tests {
         let source = image(false);
         let mut effects: Vec<_> = EffectKind::ALL
             .into_iter()
-            .filter(|kind| *kind != EffectKind::LineBoil)
+            .filter(|kind| {
+                matches!(
+                    kind,
+                    EffectKind::Jiggle
+                        | EffectKind::Sway
+                        | EffectKind::Turbulence
+                        | EffectKind::Ripple
+                        | EffectKind::Flow
+                )
+            })
             .map(EffectKind::effect)
             .collect();
         // Derive fields are supplied by the fixture, so even empty path vectors render.

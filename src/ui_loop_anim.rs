@@ -14,7 +14,8 @@ mod exporting;
 mod jobs;
 mod mask;
 mod opening;
-use jobs::{MaskJob, MaskJobKind, MaskLease};
+mod stage_d;
+use jobs::{MaskJob, MaskJobHistory, MaskJobKind, MaskJobRequest, MaskLease};
 use mask::{MaskUi, Stroke};
 use opening::{LoadPlan, OpenRequest, ReadJob, ReadRequest};
 
@@ -68,6 +69,7 @@ enum LoopAnimPhase {
     Editing(Editing),
     MaskJobPending {
         kind: MaskJobKind,
+        history: MaskJobHistory,
         job: MaskJob,
         lease: MaskLease,
         edit: Editing,
@@ -558,8 +560,8 @@ impl App {
             self.close_loop_anim(LoopAnimCloseReason::LoadFailed);
         } else if close {
             self.close_loop_anim(LoopAnimCloseReason::User);
-        } else if let Some(kind) = mask_request {
-            self.start_loop_anim_mask_job(ctx, kind);
+        } else if let Some(request) = mask_request {
+            self.start_loop_anim_mask_job(ctx, request);
         }
         if crate::perf::is_enabled() {
             crate::perf::event(
@@ -1146,8 +1148,11 @@ fn rect_array(rect: NormalizedRect) -> [f32; 4] {
 }
 
 fn own_popup(ctx: &egui::Context, response: &egui::Response, open: bool) {
+    own_popup_id(ctx, response, response.id.with("popup"), open);
+}
+
+fn own_popup_id(ctx: &egui::Context, response: &egui::Response, id: egui::Id, open: bool) {
     if open {
-        let id = response.id.with("popup");
         if crate::keyboard_input::popup_owned_escape_at_pass_start(ctx, id)
             && crate::keyboard_input::popup_escape_pressed(ctx)
         {
@@ -1343,6 +1348,13 @@ fn effect_controls(
                     (FlowBlend::Patchy, "まだら"),
                 ],
             );
+        }
+        LoopAnimEffect::Flicker(_)
+        | LoopAnimEffect::Sparkle(_)
+        | LoopAnimEffect::LightSweep(_)
+        | LoopAnimEffect::HueCycle(_)
+        | LoopAnimEffect::Particles(_) => {
+            changed |= stage_d::effect_controls(ui, effect, period);
         }
     }
     changed
@@ -1576,8 +1588,11 @@ fn panel_body(
                     .find(|id| doc.layers.iter().all(|layer| layer.id != *id))
                     .unwrap();
                 let mut effect = kind.effect();
-                if let LoopAnimEffect::Flow(p) = &mut effect {
-                    p.seed = id;
+                match &mut effect {
+                    LoopAnimEffect::Flow(p) => p.seed = id,
+                    LoopAnimEffect::Sparkle(p) => p.seed = id,
+                    LoopAnimEffect::Particles(p) => p.seed = id,
+                    _ => {}
                 }
                 doc.layers.push(LoopAnimLayer {
                     id,
@@ -2665,6 +2680,12 @@ enum ModalAction {
     CancelReset,
 }
 
+/// Popups registered by own_popup are same-order children of this modal layer.
+/// Standalone control fixtures use the production layer instead of Background.
+fn modal_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("loop_anim_modal"))
+}
+
 fn draw_session_with_input(
     ctx: &egui::Context,
     session: &mut Session,
@@ -2672,7 +2693,7 @@ fn draw_session_with_input(
     keymap: &crate::keymap::Keymap,
     render: Option<&egui_wgpu::RenderState>,
     subject_available: bool,
-) -> Result<(bool, Option<MaskJobKind>, ModalAction), String> {
+) -> Result<(bool, Option<MaskJobRequest>, ModalAction), String> {
     if !ctx.input(|input| input.focused) {
         session.ui.short_space = None;
     }
@@ -2712,11 +2733,13 @@ fn draw_session_with_input(
     }
     let mut close = false;
     let mut mask_request = None;
+    let mut preset_request = None;
     let mut changed = false;
     let mut action = ModalAction::None;
     let mut failure = shortcut_failure;
-    egui::Area::new(egui::Id::unique("loop_anim_modal"))
-        .order(egui::Order::Foreground)
+    let layer = modal_layer();
+    egui::Area::new(layer.id)
+        .order(layer.order)
         .fixed_pos(ctx.content_rect().min)
         .movable(false)
         .show(ctx, |ui| {
@@ -2767,6 +2790,7 @@ fn draw_session_with_input(
                                         }
                                         changed |= ui
                                             .add_enabled_ui(edit.stroke.is_none(), |ui| {
+                                                preset_request = stage_d::preset_menu(ui);
                                                 panel_body(
                                                     ui,
                                                     &mut next,
@@ -2800,7 +2824,7 @@ fn draw_session_with_input(
                                                     MaskJobKind::Regions => "領域を分ける",
                                                 };
                                                 if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                                                    mask_request = Some(kind);
+                                                    mask_request = Some(MaskJobRequest::new(kind));
                                                 }
                                                 if !available {
                                                     ui.weak("被写体の選択には編集用の追加ファイルが必要です");
@@ -2828,9 +2852,21 @@ fn draw_session_with_input(
                             failure = Some(message);
                         }
                     }
+                    if let Some(preset) = preset_request.take() {
+                        match edit.apply_builtin_preset(&mut session.ui, preset, subject_available) {
+                            Ok(request) => mask_request = request,
+                            Err(message) => failure = Some(message),
+                        }
+                        ctx.request_repaint();
+                    }
                     let phase = session.ui.playback.phase(now, edit.doc.period_s);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
-                        if let Some(render) = render {
+                        if mask_request.is_some() {
+                            // This frame accepted a modal job. Do not deliver a
+                            // later canvas press before App installs its phase;
+                            // a preset's result must extend that one edit only.
+                            exporting::paint_frozen_canvas(ui, edit, &session.ui, now);
+                        } else if let Some(render) = render {
                             if let Err(message) =
                                 canvas(ui, edit, &mut session.ui, phase, keymap, render)
                             {
@@ -3069,3 +3105,9 @@ mod c2_tests;
 mod export_tests;
 #[cfg(test)]
 mod reopen_tests;
+
+#[cfg(test)]
+mod stage_d_tests;
+
+#[cfg(test)]
+mod stage_d_mask_tests;

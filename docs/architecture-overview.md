@@ -1,5 +1,12 @@
 # アーキテクチャ概観
 
+## ループアニメーションの色・光・粒子とプリセット (§1.1094 D)
+
+`loop_anim::model`の11効果は同じchecked JSON境界を通る。色と光4種は変位/流れと下地合成の後、粒子はその上に重ねる。いずれも作業座標pのマスクを使い、freezeを掛けない。編集mask overlayは最後。
+`render`のLayer160 bytes/Frame1376 bytesとbindingを維持し、点/粒の評価は同じWGSL内で行う。追加の場・texture・中間passは無く、C3の書き出しも同じ結果を使う。
+`loop_anim::presets`は8プリセットの純粋な文書生成を持ち、`ui_loop_anim::stage_d`が既存のUndo/選択/筆/subject jobへ接続する。呼吸のsubject完了は型付き履歴方針でプリセットの1手に含める。ユーザープリセット保存/Settings/新KeyActionは追加しない。
+実装差分、仮の細部、未実行テストとPNGの引継ぎは[段Dの記録](sns-animation-tool-stage-d-implementation.md)を参照。
+
 ## ループアニメーションの書き出し・出力構成・開き直し (§1.1094 C3)
 
 採用済みEditingはExportDialog/Exporting/ExportDoneでも同じphase内に残り、doc/revision/Undoと自動保存を共有する。

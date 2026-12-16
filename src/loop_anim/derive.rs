@@ -706,6 +706,12 @@ fn folding_estimate(
                 0.0
             },
         ),
+        // Light/color and overlays do not displace the sampled source.
+        LoopAnimEffect::Flicker(_)
+        | LoopAnimEffect::Sparkle(_)
+        | LoopAnimEffect::LightSweep(_)
+        | LoopAnimEffect::HueCycle(_)
+        | LoopAnimEffect::Particles(_) => (0.0, 0.0),
     }
 }
 
@@ -1608,6 +1614,84 @@ mod tests {
         assert!((ratio - std::f32::consts::FRAC_PI_2).abs() < 1.0e-5);
         assert!((amplitude - 23.04).abs() < 1.0e-4);
         assert!(amplitude > 12.0);
+    }
+
+    #[test]
+    fn color_and_particles_need_only_uniforms_and_do_not_warn_about_displacement() {
+        let source = source();
+        let mut doc = document();
+        let document = Arc::make_mut(&mut doc);
+        let template = document.layers[0].clone();
+        document.layers.clear();
+        for (index, kind) in [
+            EffectKind::Flicker,
+            EffectKind::Sparkle,
+            EffectKind::LightSweep,
+            EffectKind::HueCycle,
+            EffectKind::Particles,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            document.layers.push(LoopAnimLayer {
+                id: index as u32 + 1,
+                effect: kind.effect(),
+                mask: AnimMask {
+                    feather_px: 0.0,
+                    ..AnimMask::default()
+                },
+                ..template.clone()
+            });
+        }
+        let snapshot = derive_snapshot(&source, 0, &doc, None, &AtomicBool::new(false)).unwrap();
+        assert!(!snapshot.warnings.overlap);
+        assert!(snapshot.warnings.boundary_layers.is_empty());
+        assert!(
+            snapshot
+                .units
+                .keys()
+                .all(|unit| matches!(unit, UploadUnit::LayerUniforms(_)))
+        );
+        for layer in &doc.layers {
+            let DerivedData::LayerUniforms(uniforms) =
+                snapshot.units[&UploadUnit::LayerUniforms(SlotId::Layer(layer.id))].as_ref()
+            else {
+                panic!()
+            };
+            assert_eq!(uniforms.effect.as_ref(), Some(&layer.effect));
+            assert_eq!(
+                folding_estimate(&layer.effect, doc.work_size, uniforms.bounds_px, 0.0),
+                (0.0, 0.0)
+            );
+        }
+    }
+
+    #[test]
+    fn replacing_flow_with_light_removes_its_field_and_preserves_unchanged_mask() {
+        let source = source();
+        let mut doc = document();
+        let layer = &mut Arc::make_mut(&mut doc).layers[0];
+        layer.effect = EffectKind::Flow.effect();
+        layer.mask.source = LocalMask::Raster(RasterMask {
+            width: 16,
+            height: 12,
+            alpha: MaskAlpha::new((0..192).map(|i| (i % 3) as f32 * 0.5).collect()),
+        });
+        let cancel = AtomicBool::new(false);
+        let first = derive_snapshot(&source, 0, &doc, None, &cancel).unwrap();
+        let cache = DeriveCache {
+            doc: Arc::clone(&doc),
+            snapshot: first.clone(),
+        };
+        Arc::make_mut(&mut doc).layers[0].effect = EffectKind::LightSweep.effect();
+        let next = derive_snapshot(&source, 1, &doc, Some(&cache), &cancel).unwrap();
+        assert!(
+            !next
+                .units
+                .contains_key(&UploadUnit::FlowField(SlotId::Layer(1)))
+        );
+        let mask = UploadUnit::Mask(SlotId::Layer(1));
+        assert!(Arc::ptr_eq(&first.units[&mask], &next.units[&mask]));
     }
 
     #[test]

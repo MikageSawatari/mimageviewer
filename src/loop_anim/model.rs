@@ -127,6 +127,78 @@ pub mod limits {
         default: 0.08,
     };
     pub const FLOW_FIELD_WIDTH: f32 = 0.06;
+    // Stage D ranges are provisional, pending the visual verification build (§19).
+    pub const FLICKER_STRENGTH: ParamRange = ParamRange {
+        min: 0.0,
+        max: 0.5,
+        default: 0.15,
+    };
+    pub const SPARKLE_GRAIN: ParamRange = ParamRange {
+        min: 0.02,
+        max: 0.12,
+        default: 0.06,
+    };
+    pub const SPARKLE_THRESHOLD: ParamRange = ParamRange {
+        min: 0.6,
+        max: 1.0,
+        default: 0.85,
+    };
+    pub const SPARKLE_STRENGTH: ParamRange = ParamRange {
+        min: 0.0,
+        max: 2.0,
+        default: 0.65,
+    };
+    pub const SPARKLE_LENGTH: ParamRange = ParamRange {
+        min: 0.0,
+        max: 0.12,
+        default: 0.036,
+    };
+    pub const SWEEP_WIDTH: ParamRange = ParamRange {
+        min: 0.02,
+        max: 0.4,
+        default: 0.12,
+    };
+    pub const SWEEP_SOFTNESS: ParamRange = ParamRange {
+        min: 0.0,
+        max: 0.2,
+        default: 0.06,
+    };
+    pub const SWEEP_STRENGTH: ParamRange = ParamRange {
+        min: 0.0,
+        max: 2.0,
+        default: 0.35,
+    };
+    pub const HUE_AMOUNT: ParamRange = ParamRange {
+        min: 0.0,
+        max: std::f32::consts::PI,
+        default: std::f32::consts::FRAC_PI_3,
+    };
+    /// Desired particles per short-side square; the renderer's tile support may lower this.
+    pub const PARTICLE_DENSITY: ParamRange = ParamRange {
+        min: 1.0,
+        max: 256.0,
+        default: 64.0,
+    };
+    pub const PARTICLE_SIZE: ParamRange = ParamRange {
+        min: 0.001,
+        max: 0.05,
+        default: 0.006,
+    };
+    pub const PARTICLE_DISTANCE: ParamRange = ParamRange {
+        min: 0.0,
+        max: 1.0,
+        default: 0.25,
+    };
+    pub const PARTICLE_SWAY: ParamRange = ParamRange {
+        min: 0.0,
+        max: 0.25,
+        default: 0.03,
+    };
+    pub const PARTICLE_OPACITY: ParamRange = ParamRange {
+        min: 0.0,
+        max: 1.0,
+        default: 0.7,
+    };
     pub const CAMERA_ZOOM: ParamRange = ParamRange {
         min: 1.0,
         max: 1.3,
@@ -358,6 +430,87 @@ pub struct FlowParams {
     pub seed: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlickerWaveform {
+    Sine,
+    Pulse,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SparkleColor {
+    White,
+    Source,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LightSweepBlend {
+    Add,
+    Screen,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HueCycleMode {
+    Oscillate,
+    Full,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParticleKind {
+    Rain,
+    Snow,
+    Light,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlickerParams {
+    pub strength: f32,
+    pub waveform: FlickerWaveform,
+    pub cycles: u32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SparkleParams {
+    pub grain: f32,
+    pub threshold: f32,
+    pub strength: f32,
+    pub length: f32,
+    pub color: SparkleColor,
+    pub cycles: u32,
+    pub seed: u32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightSweepParams {
+    pub angle: f32,
+    pub width: f32,
+    pub softness: f32,
+    pub strength: f32,
+    pub color: [u8; 3],
+    pub blend: LightSweepBlend,
+    pub cycles: u32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HueCycleParams {
+    pub mode: HueCycleMode,
+    /// Hue rotation in radians (oscillation mode).
+    pub amount: f32,
+    pub preserve_saturation: bool,
+    pub cycles: u32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParticlesParams {
+    pub kind: ParticleKind,
+    pub density: f32,
+    /// Snow/light radius; rain's entire line length, in short-side units.
+    pub size: f32,
+    pub distance: f32,
+    pub angle: f32,
+    pub sway: f32,
+    pub color: [u8; 3],
+    pub opacity: f32,
+    pub cycles: u32,
+    pub seed: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LoopAnimEffect {
     LineBoil(LineBoilParams),
@@ -366,6 +519,11 @@ pub enum LoopAnimEffect {
     Turbulence(TurbulenceParams),
     Ripple(RippleParams),
     Flow(FlowParams),
+    Flicker(FlickerParams),
+    Sparkle(SparkleParams),
+    LightSweep(LightSweepParams),
+    HueCycle(HueCycleParams),
+    Particles(ParticlesParams),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,16 +534,26 @@ pub enum EffectKind {
     Turbulence,
     Ripple,
     Flow,
+    Flicker,
+    Sparkle,
+    LightSweep,
+    HueCycle,
+    Particles,
 }
 
 impl EffectKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 11] = [
         Self::LineBoil,
         Self::Jiggle,
         Self::Sway,
         Self::Turbulence,
         Self::Ripple,
         Self::Flow,
+        Self::Flicker,
+        Self::Sparkle,
+        Self::LightSweep,
+        Self::HueCycle,
+        Self::Particles,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -395,6 +563,11 @@ impl EffectKind {
             Self::Turbulence => "揺らぎ",
             Self::Ripple => "波紋",
             Self::Flow => "流れ",
+            Self::Flicker => "明滅",
+            Self::Sparkle => "きらめき",
+            Self::LightSweep => "光の走り",
+            Self::HueCycle => "色の循環",
+            Self::Particles => "粒子",
         }
     }
     pub fn effect(self) -> LoopAnimEffect {
@@ -436,6 +609,47 @@ impl EffectKind {
                 cycles,
                 seed: 0,
             }),
+            Self::Flicker => LoopAnimEffect::Flicker(FlickerParams {
+                strength: FLICKER_STRENGTH.default,
+                waveform: FlickerWaveform::Sine,
+                cycles,
+            }),
+            Self::Sparkle => LoopAnimEffect::Sparkle(SparkleParams {
+                grain: SPARKLE_GRAIN.default,
+                threshold: SPARKLE_THRESHOLD.default,
+                strength: SPARKLE_STRENGTH.default,
+                length: SPARKLE_LENGTH.default,
+                color: SparkleColor::White,
+                cycles,
+                seed: 0,
+            }),
+            Self::LightSweep => LoopAnimEffect::LightSweep(LightSweepParams {
+                angle: std::f32::consts::FRAC_PI_4,
+                width: SWEEP_WIDTH.default,
+                softness: SWEEP_SOFTNESS.default,
+                strength: SWEEP_STRENGTH.default,
+                color: [255; 3],
+                blend: LightSweepBlend::Screen,
+                cycles,
+            }),
+            Self::HueCycle => LoopAnimEffect::HueCycle(HueCycleParams {
+                mode: HueCycleMode::Oscillate,
+                amount: HUE_AMOUNT.default,
+                preserve_saturation: true,
+                cycles,
+            }),
+            Self::Particles => LoopAnimEffect::Particles(ParticlesParams {
+                kind: ParticleKind::Snow,
+                density: PARTICLE_DENSITY.default,
+                size: PARTICLE_SIZE.default,
+                distance: PARTICLE_DISTANCE.default,
+                angle: std::f32::consts::FRAC_PI_2,
+                sway: PARTICLE_SWAY.default,
+                color: [255; 3],
+                opacity: PARTICLE_OPACITY.default,
+                cycles,
+                seed: 0,
+            }),
         }
     }
 }
@@ -449,6 +663,11 @@ impl LoopAnimEffect {
             Self::Turbulence(_) => EffectKind::Turbulence,
             Self::Ripple(_) => EffectKind::Ripple,
             Self::Flow(_) => EffectKind::Flow,
+            Self::Flicker(_) => EffectKind::Flicker,
+            Self::Sparkle(_) => EffectKind::Sparkle,
+            Self::LightSweep(_) => EffectKind::LightSweep,
+            Self::HueCycle(_) => EffectKind::HueCycle,
+            Self::Particles(_) => EffectKind::Particles,
         }
     }
     pub fn cycles(&self) -> u32 {
@@ -459,6 +678,11 @@ impl LoopAnimEffect {
             Self::Turbulence(p) => p.cycles,
             Self::Ripple(p) => p.cycles,
             Self::Flow(p) => p.cycles,
+            Self::Flicker(p) => p.cycles,
+            Self::Sparkle(p) => p.cycles,
+            Self::LightSweep(p) => p.cycles,
+            Self::HueCycle(p) => p.cycles,
+            Self::Particles(p) => p.cycles,
         }
     }
 }
@@ -951,6 +1175,31 @@ fn validate_effect(effect: &LoopAnimEffect) -> Result<()> {
             validate_paths(&p.paths, MAX_FLOW_PATHS)?;
             range(p.distance, FLOW_DISTANCE, "流れる距離")?;
         }
+        LoopAnimEffect::Flicker(p) => range(p.strength, FLICKER_STRENGTH, "強さ")?,
+        LoopAnimEffect::Sparkle(p) => {
+            range(p.grain, SPARKLE_GRAIN, "格子の大きさ")?;
+            range(p.threshold, SPARKLE_THRESHOLD, "明るさの閾値")?;
+            range(p.strength, SPARKLE_STRENGTH, "強さ")?;
+            range(p.length, SPARKLE_LENGTH, "光の長さ")?;
+            if p.length > p.grain {
+                return Err(invalid("光の長さが格子の大きさを超えています"));
+            }
+        }
+        LoopAnimEffect::LightSweep(p) => {
+            range(p.angle, ANGLE, "向き")?;
+            range(p.width, SWEEP_WIDTH, "帯の幅")?;
+            range(p.softness, SWEEP_SOFTNESS, "柔らかさ")?;
+            range(p.strength, SWEEP_STRENGTH, "強さ")?;
+        }
+        LoopAnimEffect::HueCycle(p) => range(p.amount, HUE_AMOUNT, "回す量")?,
+        LoopAnimEffect::Particles(p) => {
+            range(p.density, PARTICLE_DENSITY, "密度")?;
+            range(p.size, PARTICLE_SIZE, "大きさ")?;
+            range(p.distance, PARTICLE_DISTANCE, "進む距離")?;
+            range(p.angle, ANGLE, "向き")?;
+            range(p.sway, PARTICLE_SWAY, "揺れ")?;
+            range(p.opacity, PARTICLE_OPACITY, "不透明度")?;
+        }
     }
     Ok(())
 }
@@ -1230,7 +1479,11 @@ mod tests {
     #[test]
     fn quantized_recipe_and_source_free_draft_are_stable() {
         let mut doc = doc();
-        for (id, kind) in EffectKind::ALL.into_iter().enumerate() {
+        for (id, kind) in EffectKind::ALL
+            .into_iter()
+            .take(limits::MAX_LAYERS)
+            .enumerate()
+        {
             doc.layers.push(layer(id as u32, kind.effect()));
         }
         let values: Vec<f32> = (0..64).map(|i| i as f32 / 63.0).collect();
@@ -1257,6 +1510,160 @@ mod tests {
             LoopAnimDoc::from_draft_json(&serde_json::to_string(&restored.doc).unwrap(), source())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn every_effect_default_and_stage_d_choices_roundtrip_through_checked_readers() {
+        for kind in EffectKind::ALL {
+            let effect = kind.effect();
+            assert_eq!(effect.kind(), kind);
+            validate_effect(&effect).unwrap();
+            let mut doc = doc();
+            doc.layers.push(layer(1, effect));
+            let recipe = recipe(doc);
+            let json = recipe.to_json().unwrap();
+            let restored = LoopAnimRecipe::from_json(&json).unwrap();
+            assert_eq!(restored.doc, recipe.doc);
+            assert_eq!(restored.to_json().unwrap(), json);
+            let draft = restored.doc.to_draft_json().unwrap();
+            assert_eq!(
+                LoopAnimDoc::from_draft_json(&draft, source())
+                    .unwrap()
+                    .to_draft_json()
+                    .unwrap(),
+                draft
+            );
+        }
+        let mut variants = Vec::new();
+        for waveform in [FlickerWaveform::Sine, FlickerWaveform::Pulse] {
+            let LoopAnimEffect::Flicker(mut p) = EffectKind::Flicker.effect() else {
+                unreachable!()
+            };
+            p.waveform = waveform;
+            variants.push(LoopAnimEffect::Flicker(p));
+        }
+        for color in [SparkleColor::White, SparkleColor::Source] {
+            let LoopAnimEffect::Sparkle(mut p) = EffectKind::Sparkle.effect() else {
+                unreachable!()
+            };
+            p.color = color;
+            p.seed = u32::MAX;
+            variants.push(LoopAnimEffect::Sparkle(p));
+        }
+        for blend in [LightSweepBlend::Add, LightSweepBlend::Screen] {
+            let LoopAnimEffect::LightSweep(mut p) = EffectKind::LightSweep.effect() else {
+                unreachable!()
+            };
+            p.blend = blend;
+            p.color = [0, 128, 255];
+            variants.push(LoopAnimEffect::LightSweep(p));
+        }
+        for mode in [HueCycleMode::Oscillate, HueCycleMode::Full] {
+            for preserve_saturation in [false, true] {
+                let LoopAnimEffect::HueCycle(mut p) = EffectKind::HueCycle.effect() else {
+                    unreachable!()
+                };
+                p.mode = mode;
+                p.preserve_saturation = preserve_saturation;
+                variants.push(LoopAnimEffect::HueCycle(p));
+            }
+        }
+        for kind in [ParticleKind::Rain, ParticleKind::Snow, ParticleKind::Light] {
+            let LoopAnimEffect::Particles(mut p) = EffectKind::Particles.effect() else {
+                unreachable!()
+            };
+            p.kind = kind;
+            p.seed = u32::MAX;
+            variants.push(LoopAnimEffect::Particles(p));
+        }
+        for effect in variants {
+            let mut document = doc();
+            document.layers.push(layer(1, effect));
+            let json = document.to_draft_json().unwrap();
+            assert_eq!(
+                LoopAnimDoc::from_draft_json(&json, source()).unwrap(),
+                document
+            );
+        }
+    }
+
+    #[test]
+    fn stage_d_ranges_cycles_and_sparkle_support_are_checked() {
+        // Check every new floating-point field through the actual JSON boundary,
+        // both inclusive ends and invalid/out-of-range/nonfinite inputs.
+        let fields: &[(EffectKind, &str, ParamRange)] = &[
+            (EffectKind::Flicker, "strength", limits::FLICKER_STRENGTH),
+            (EffectKind::Sparkle, "grain", limits::SPARKLE_GRAIN),
+            (EffectKind::Sparkle, "threshold", limits::SPARKLE_THRESHOLD),
+            (EffectKind::Sparkle, "strength", limits::SPARKLE_STRENGTH),
+            (EffectKind::Sparkle, "length", limits::SPARKLE_LENGTH),
+            (EffectKind::LightSweep, "angle", limits::ANGLE),
+            (EffectKind::LightSweep, "width", limits::SWEEP_WIDTH),
+            (EffectKind::LightSweep, "softness", limits::SWEEP_SOFTNESS),
+            (EffectKind::LightSweep, "strength", limits::SWEEP_STRENGTH),
+            (EffectKind::HueCycle, "amount", limits::HUE_AMOUNT),
+            (EffectKind::Particles, "density", limits::PARTICLE_DENSITY),
+            (EffectKind::Particles, "size", limits::PARTICLE_SIZE),
+            (EffectKind::Particles, "distance", limits::PARTICLE_DISTANCE),
+            (EffectKind::Particles, "angle", limits::ANGLE),
+            (EffectKind::Particles, "sway", limits::PARTICLE_SWAY),
+            (EffectKind::Particles, "opacity", limits::PARTICLE_OPACITY),
+        ];
+        for &(kind, field, bounds) in fields {
+            let mut document = doc();
+            document.layers.push(layer(1, kind.effect()));
+            // Isolate each endpoint from sparkle's relational length <= grain.
+            if let LoopAnimEffect::Sparkle(p) = &mut document.layers[0].effect {
+                p.grain = limits::SPARKLE_GRAIN.max;
+                p.length = 0.0;
+            }
+            let baseline: serde_json::Value =
+                serde_json::from_str(&document.to_draft_json().unwrap()).unwrap();
+            let tag = format!("{kind:?}");
+            for (value, valid) in [
+                (bounds.min, true),
+                (bounds.max, true),
+                (bounds.min - 0.01, false),
+                (bounds.max + 0.01, false),
+                (f32::NAN, false),
+                (f32::INFINITY, false),
+            ] {
+                let mut json = baseline.clone();
+                json["layers"][0]["effect"][&tag][field] = serde_json::json!(value);
+                assert_eq!(
+                    LoopAnimDoc::from_draft_json(&json.to_string(), source()).is_ok(),
+                    valid,
+                    "{kind:?}.{field}={value}"
+                );
+            }
+        }
+        for kind in [
+            EffectKind::Flicker,
+            EffectKind::Sparkle,
+            EffectKind::LightSweep,
+            EffectKind::HueCycle,
+            EffectKind::Particles,
+        ] {
+            let mut document = doc();
+            document.layers.push(layer(1, kind.effect()));
+            let json = document.to_draft_json().unwrap();
+            let baseline: serde_json::Value = serde_json::from_str(&json).unwrap();
+            for cycles in [0, 1, 16, 17] {
+                let mut json = baseline.clone();
+                json["layers"][0]["effect"][format!("{kind:?}")]["cycles"] = cycles.into();
+                assert_eq!(
+                    LoopAnimDoc::from_draft_json(&json.to_string(), source()).is_ok(),
+                    (1..=16).contains(&cycles)
+                );
+            }
+        }
+        let LoopAnimEffect::Sparkle(mut p) = EffectKind::Sparkle.effect() else {
+            unreachable!()
+        };
+        p.length = p.grain;
+        validate_effect(&LoopAnimEffect::Sparkle(p.clone())).unwrap();
+        p.length += 0.001;
+        assert!(validate_effect(&LoopAnimEffect::Sparkle(p)).is_err());
     }
 
     #[test]

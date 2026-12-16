@@ -11,6 +11,42 @@ pub(super) enum MaskJobKind {
     Regions,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MaskJobHistory {
+    Record,
+    /// The preset already recorded its before-document; the modal job cannot
+    /// interleave another edit before completing that same user operation.
+    ExtendPreset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MaskJobRequest {
+    pub kind: MaskJobKind,
+    pub history: MaskJobHistory,
+}
+
+impl MaskJobRequest {
+    pub fn new(kind: MaskJobKind) -> Self {
+        Self {
+            kind,
+            history: MaskJobHistory::Record,
+        }
+    }
+
+    pub fn preset_subject() -> Self {
+        Self {
+            kind: MaskJobKind::Subject,
+            history: MaskJobHistory::ExtendPreset,
+        }
+    }
+}
+
+impl From<MaskJobKind> for MaskJobRequest {
+    fn from(kind: MaskJobKind) -> Self {
+        Self::new(kind)
+    }
+}
+
 impl MaskJobKind {
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -99,7 +135,12 @@ impl Drop for MaskJob {
 }
 
 impl App {
-    pub(super) fn start_loop_anim_mask_job(&mut self, ctx: &egui::Context, kind: MaskJobKind) {
+    pub(super) fn start_loop_anim_mask_job(
+        &mut self,
+        ctx: &egui::Context,
+        request: impl Into<MaskJobRequest>,
+    ) {
+        let MaskJobRequest { kind, history } = request.into();
         let Some(session) = self.loop_anim.as_mut() else {
             return;
         };
@@ -185,6 +226,7 @@ impl App {
                 };
                 session.0.phase = LoopAnimPhase::MaskJobPending {
                     kind,
+                    history,
                     job,
                     lease,
                     edit,
@@ -208,10 +250,16 @@ impl Session {
         };
         let result = job.poll()?;
         let cancelled = job.cancelled();
-        let LoopAnimPhase::MaskJobPending { mut edit, slot, .. } = std::mem::replace(
+        let LoopAnimPhase::MaskJobPending {
+            mut edit,
+            slot,
+            history,
+            ..
+        } = std::mem::replace(
             &mut self.phase,
             LoopAnimPhase::Loading(Loading::Failed(String::new())),
-        ) else {
+        )
+        else {
             unreachable!()
         };
         let failure = if cancelled {
@@ -227,7 +275,16 @@ impl Session {
                     self.ui.mask.active = true;
                     self.ui.mask.show = true;
                     self.ui.mask.selected_shape = None;
-                    match edit.adopt(next, false) {
+                    let adopted = match history {
+                        MaskJobHistory::Record => edit.adopt(next, false),
+                        MaskJobHistory::ExtendPreset => {
+                            edit.pending_previews.remove(&slot);
+                            edit.doc = Arc::new(next);
+                            edit.refresh_previews();
+                            edit.changed()
+                        }
+                    };
+                    match adopted {
                         Ok(()) => {
                             edit.notice.clear();
                             None

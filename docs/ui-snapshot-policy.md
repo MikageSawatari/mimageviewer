@@ -1,3 +1,5 @@
+§1.1094 段Dは`ui_loop_anim::stage_d_tests::gpu_tests`へ新snapshot 11件を定義する。5効果（明滅/きらめき/光の走り/色の循環/粒子）のdark 1093×614とlight 200%相当、プリセットメニューdark。baseline名の全一覧は[段D実装記録](sns-animation-tool-stage-d-implementation.md)を参照。実装担当はPNGを生成/更新していない。統括が初回baseline生成・目視と更新指定なしの比較を行う。既存PNGの期待値は変更しない。
+
 §1.1094 C3は `ui_loop_anim::export_dialog::tests::gpu_tests::` の
 `loop_anim_export_snapshot_mp4_settings_small_screen` / `loop_anim_export_snapshot_gif_settings_small_screen` /
 `loop_anim_export_snapshot_replace_small_screen_200_percent` を追加する。

@@ -644,6 +644,15 @@ mod gpu_tests {
     }
     #[test]
     fn c3_actual_app_export_uses_frozen_resources_and_returns_to_editing_after_done() {
+        actual_app_export_roundtrip(false);
+    }
+
+    #[test]
+    fn stage_d_actual_app_export_and_recipe_reopen_preserve_all_color_light_and_particle_layers() {
+        actual_app_export_roundtrip(true);
+    }
+
+    fn actual_app_export_roundtrip(stage_d: bool) {
         let mut app = super::super::tests::app();
         let render = render_state();
         let ctx = egui::Context::default();
@@ -653,7 +662,36 @@ mod gpu_tests {
         image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255]))
             .save(app.tmp.path().join("source.png"))
             .unwrap();
-        let edit = ready(&app, &render, &ctx);
+        let mut edit = ready(&app, &render, &ctx);
+        if stage_d {
+            let mut next = (*edit.doc).clone();
+            next.layers = [
+                EffectKind::Flicker,
+                EffectKind::Sparkle,
+                EffectKind::LightSweep,
+                EffectKind::HueCycle,
+                EffectKind::Particles,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| LoopAnimLayer {
+                id: index as u32 + 1,
+                name: kind.label().into(),
+                enabled: true,
+                mask: AnimMask::default(),
+                effect: kind.effect(),
+            })
+            .collect();
+            edit.adopt(next, false).unwrap();
+            let deadline = Instant::now() + std::time::Duration::from_secs(10);
+            while !edit.can_export() {
+                ctx.begin_pass(Default::default());
+                edit.poll(&ctx, &render, &mut None).unwrap();
+                ctx.end_pass().drop_without_applying_deltas();
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        }
         let options =
             LoopAnimExportOptions::for_document(&edit.doc, ExportFormat::Gif, AspectRatio::Source);
         let expected = edit.doc.clone();

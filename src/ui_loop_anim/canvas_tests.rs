@@ -1949,6 +1949,7 @@ pub(super) mod gpu_tests {
         tx.send(Ok(LocalMask::Full)).unwrap();
         s.phase = LoopAnimPhase::MaskJobPending {
             kind: MaskJobKind::Regions,
+            history: jobs::MaskJobHistory::Record,
             job: jobs::MaskJob::controlled(rx, Arc::new(std::sync::atomic::AtomicBool::new(false))),
             lease: None,
             edit,

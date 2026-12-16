@@ -3,6 +3,7 @@ pub(crate) mod derive;
 pub(crate) mod export;
 pub(crate) mod history;
 pub(crate) mod model;
+pub(crate) mod presets;
 pub(crate) mod render;
 pub(crate) mod source;
 pub(crate) mod timing;
