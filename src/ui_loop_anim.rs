@@ -1669,6 +1669,50 @@ fn finish_path(ui_state: &mut LoopAnimUiState, doc: &mut LoopAnimDoc) -> bool {
     true
 }
 
+fn set_freeze_enabled(doc: &mut LoopAnimDoc, enabled: bool) -> bool {
+    if let Some(setting) = &mut doc.freeze {
+        let changed = setting.enabled != enabled;
+        setting.enabled = enabled;
+        changed
+    } else if enabled {
+        doc.freeze = Some(
+            AnimMask {
+                source: local_adjust_core::LocalMask::RasterVector(
+                    local_adjust_core::RasterVectorMask::empty(
+                        doc.work_size[0] as usize,
+                        doc.work_size[1] as usize,
+                    ),
+                ),
+                ..Default::default()
+            }
+            .into(),
+        );
+        true
+    } else {
+        false
+    }
+}
+
+fn set_camera_enabled(doc: &mut LoopAnimDoc, enabled: bool, aspect: AspectRatio) -> bool {
+    if let Some(setting) = &mut doc.camera {
+        let changed = setting.enabled != enabled;
+        setting.enabled = enabled;
+        changed
+    } else if enabled {
+        let crop = aspect.crop(doc.work_size);
+        doc.camera = Some(
+            CameraMotion {
+                start: crop,
+                middle: crop,
+            }
+            .into(),
+        );
+        true
+    } else {
+        false
+    }
+}
+
 fn panel_body(
     ui: &mut egui::Ui,
     doc: &mut LoopAnimDoc,
@@ -1768,21 +1812,12 @@ fn panel_body(
         changed = true;
     }
     ui.separator();
-    let mut freeze_on = doc.freeze.is_some();
+    let mut freeze_on = doc.freeze.as_ref().is_some_and(|setting| setting.enabled);
     ui.horizontal(|ui| {
         let freeze = ui.checkbox(&mut freeze_on, "");
         crate::ui_helpers::set_accessibility_label_with(&freeze, || "動かさない範囲を使用");
         if freeze.changed() {
-            doc.freeze = freeze_on.then(|| AnimMask {
-                source: local_adjust_core::LocalMask::RasterVector(
-                    local_adjust_core::RasterVectorMask::empty(
-                        doc.work_size[0] as usize,
-                        doc.work_size[1] as usize,
-                    ),
-                ),
-                ..Default::default()
-            });
-            changed = true;
+            changed |= set_freeze_enabled(doc, freeze_on);
         }
         if ui
             .selectable_label(state.selected_layer.is_none(), "動かさない範囲")
@@ -1792,16 +1827,11 @@ fn panel_body(
             state.mask.active = true;
         }
     });
-    let mut camera_on = doc.camera.is_some();
+    let mut camera_on = doc.camera.as_ref().is_some_and(|setting| setting.enabled);
     if ui.checkbox(&mut camera_on, "カメラ").changed() {
-        let crop = state.aspect.crop(doc.work_size);
-        doc.camera = camera_on.then_some(CameraMotion {
-            start: crop,
-            middle: crop,
-        });
-        changed = true;
+        changed |= set_camera_enabled(doc, camera_on, state.aspect);
     }
-    if let Some(camera) = &mut doc.camera {
+    if let Some(camera) = doc.camera.as_mut().map(|setting| setting.kept_mut()) {
         let crop = state.aspect.crop(doc.work_size);
         ui.push_id("camera_start", |ui| {
             ui.label("始まりの枠");
@@ -1857,7 +1887,7 @@ fn panel_body(
         });
     }
     if state.selected_layer.is_none()
-        && let Some(mask) = &mut doc.freeze
+        && let Some(mask) = doc.freeze.as_mut().map(|setting| setting.kept_mut())
     {
         changed |= mask_controls(ui, mask, doc.work_size);
     }
@@ -2544,7 +2574,7 @@ fn footer(
             &mut state.aspect,
             &AspectRatio::ALL.map(|a| (a, a.label())),
         ) {
-            if let Some(camera) = &mut doc.camera {
+            if let Some(camera) = doc.camera.as_mut().map(|setting| setting.kept_mut()) {
                 let crop = state.aspect.crop(doc.work_size);
                 for frame in [&mut camera.start, &mut camera.middle] {
                     recrop_camera_frame(frame, old_crop, crop);
@@ -3214,6 +3244,9 @@ mod tests;
 
 #[cfg(test)]
 mod c2_tests;
+
+#[cfg(test)]
+mod retained_tests;
 
 #[cfg(test)]
 mod export_tests;

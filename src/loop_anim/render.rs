@@ -43,7 +43,7 @@ pub(crate) fn choose_work_long_edge(budget: u64) -> u32 {
 }
 
 pub(crate) fn camera_crop(doc: &LoopAnimDoc, phase: f32, fixed: [f32; 4]) -> [f32; 4] {
-    let Some(camera) = &doc.camera else {
+    let Some(camera) = doc.active_camera() else {
         return fixed;
     };
     let weight = timing::camera_weight(phase);
@@ -413,6 +413,21 @@ fn seed_halves(seed: u32) -> [f32; 2] {
     [(seed & 0xffff) as f32, (seed >> 16) as f32]
 }
 
+// The applied set may still belong to the preceding revision while a toggle is
+// being derived. The current document owns whether retained settings take part.
+fn freeze_frame_uniform(
+    doc: &LoopAnimDoc,
+    mask_index: f32,
+    uniform: Option<&LayerDerivedUniforms>,
+) -> [f32; 4] {
+    if doc.active_freeze().is_some() {
+        if let Some(uniform) = uniform {
+            return [mask_index, uniform.mask_constant.unwrap_or(0.), 0., 0.];
+        }
+    }
+    [-1., 0., 0., 0.]
+}
+
 fn frame_bytes(
     gpu: &LoopAnimGpuSet,
     doc: &LoopAnimDoc,
@@ -431,17 +446,11 @@ fn frame_bytes(
         doc.layers.len().min(8) as f32,
     ]);
     values[12..15].copy_from_slice(&doc.underlay.map(|v| f32::from(v) / 255.));
-    let freeze = gpu
-        .uniforms
-        .get(&SlotId::Freeze)
-        .and_then(|u| u.mask_constant)
-        .unwrap_or(0.);
-    let freeze_index = if gpu.uniforms.contains_key(&SlotId::Freeze) {
-        gpu.masks.index(SlotId::Freeze)
-    } else {
-        -1.
-    };
-    values[16..20].copy_from_slice(&[freeze_index, freeze, 0., 0.]);
+    values[16..20].copy_from_slice(&freeze_frame_uniform(
+        doc,
+        gpu.masks.index(SlotId::Freeze),
+        gpu.uniforms.get(&SlotId::Freeze),
+    ));
     values[340..344].copy_from_slice(&[-3., -3., 0., 0.]);
     for (i, layer) in doc.layers.iter().take(8).enumerate() {
         let slot = SlotId::Layer(layer.id);
@@ -1096,7 +1105,16 @@ fn apply_editing_uniforms(
             .position(|l| l.id == id)
             .map_or(-3., |i| i as f32),
     };
-    let editing = [0., overlay.map_or(-3., slot_index), 0., 0.];
+    // Editing coverage is independent of freeze's contribution to motion. A
+    // disabled retained freeze can still show the active brush preview.
+    let freeze_selector = f32::from_le_bytes(bytes[64..68].try_into().unwrap());
+    let freeze_constant = f32::from_le_bytes(bytes[68..72].try_into().unwrap());
+    let editing = [
+        0.,
+        overlay.map_or(-3., slot_index),
+        freeze_selector,
+        freeze_constant,
+    ];
     for (i, v) in editing.into_iter().enumerate() {
         bytes[(340 + i) * 4..(341 + i) * 4].copy_from_slice(&v.to_le_bytes());
     }
@@ -1105,7 +1123,12 @@ fn apply_editing_uniforms(
     for (index, slot) in slots.enumerate() {
         let selector = -2. - index as f32;
         match slot {
-            SlotId::Freeze => bytes[16 * 4..17 * 4].copy_from_slice(&selector.to_le_bytes()),
+            SlotId::Freeze => {
+                bytes[342 * 4..343 * 4].copy_from_slice(&selector.to_le_bytes());
+                if doc.active_freeze().is_some() {
+                    bytes[16 * 4..17 * 4].copy_from_slice(&selector.to_le_bytes());
+                }
+            }
             SlotId::Layer(id) => {
                 if let Some(i) = doc.layers.iter().position(|l| l.id == id) {
                     bytes[(20 + i * 40 + 1) * 4..(20 + i * 40 + 2) * 4]
@@ -1296,6 +1319,106 @@ impl LoopAnimFrameRenderer {
 mod tests {
     use super::*;
 
+    fn retained_document() -> LoopAnimDoc {
+        use super::super::model::*;
+        LoopAnimDoc::new(
+            LoopAnimSource {
+                source: crate::image_combine::CombineSourceRef::File {
+                    path: "C:/retained-settings.png".into(),
+                },
+                composition_identity: None,
+                annotation_space: None,
+            },
+            SourceBasis {
+                composed_size: [64, 64],
+                composed_hash: 0,
+            },
+            [64, 64],
+            [0; 3],
+        )
+    }
+
+    #[test]
+    fn disabled_retained_camera_uses_fixed_crop_and_restores_motion() {
+        use super::super::model::{CameraMotion, NormalizedRect};
+        let mut doc = retained_document();
+        let camera = CameraMotion {
+            start: NormalizedRect::FULL,
+            middle: NormalizedRect {
+                min: [0.1, 0.2],
+                max: [0.8, 0.9],
+            },
+        };
+        doc.camera = Some(camera.into());
+        let fixed = [0.1, 0., 0.9, 1.];
+        let phases = [0., 0.25, 0.5, 0.75, 1.];
+        let enabled = phases.map(|phase| camera_crop(&doc, phase, fixed));
+        doc.camera.as_mut().unwrap().enabled = false;
+        let disabled = phases.map(|phase| camera_crop(&doc, phase, fixed));
+        assert_eq!(disabled, [fixed; 5]);
+        doc.camera = None;
+        assert_eq!(
+            disabled,
+            phases.map(|phase| camera_crop(&doc, phase, fixed))
+        );
+        doc.camera = Some(camera.into());
+        assert_eq!(enabled, phases.map(|phase| camera_crop(&doc, phase, fixed)));
+        assert_ne!(enabled[2], fixed);
+    }
+
+    #[test]
+    fn disabled_retained_freeze_uniform_ignores_stale_applied_mask_and_preview() {
+        use super::super::model::AnimMask;
+        let mut doc = retained_document();
+        doc.freeze = Some(AnimMask::default().into());
+        let uniform = LayerDerivedUniforms {
+            bounds_px: Some([0., 0., 64., 64.]),
+            mask_constant: Some(1.),
+            root_direction: [0.; 2],
+            max_distance_px: 0.,
+            boundary_warning: false,
+            overlap_ratio: 0.,
+            effect: None,
+            enabled: true,
+            feather_px: 0.,
+        };
+        assert_eq!(
+            freeze_frame_uniform(&doc, 3., Some(&uniform)),
+            [3., 1., 0., 0.]
+        );
+        doc.freeze.as_mut().unwrap().enabled = false;
+        let disabled = freeze_frame_uniform(&doc, 3., Some(&uniform));
+        assert_eq!(disabled, [-1., 0., 0., 0.]);
+        let mut bytes = vec![0; FRAME_BYTES as usize];
+        for (i, value) in disabled.into_iter().enumerate() {
+            bytes[(16 + i) * 4..(17 + i) * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        apply_editing_uniforms(
+            &mut bytes,
+            &doc,
+            [SlotId::Freeze].into_iter(),
+            Some(SlotId::Freeze),
+        );
+        let float = |index: usize| {
+            f32::from_le_bytes(bytes[index * 4..(index + 1) * 4].try_into().unwrap())
+        };
+        assert_eq!(
+            float(16),
+            -1.,
+            "a stroke cannot reactivate disabled freeze motion"
+        );
+        assert_eq!(float(17), 0.);
+        assert_eq!(float(341), -2., "the selected freeze remains editable");
+        assert_eq!(float(342), -2., "only editing samples the brush preview");
+        doc.freeze = None;
+        assert_eq!(freeze_frame_uniform(&doc, 3., Some(&uniform)), disabled);
+        doc.freeze = Some(AnimMask::default().into());
+        assert_eq!(
+            freeze_frame_uniform(&doc, 3., Some(&uniform)),
+            [3., 1., 0., 0.]
+        );
+    }
+
     #[test]
     fn preview_uniforms_resolve_layer_ids_in_binding_order_after_reorder() {
         use super::super::model::*;
@@ -1323,6 +1446,7 @@ mod tests {
                 mask: AnimMask::default(),
             });
         }
+        doc.freeze = Some(AnimMask::default().into());
         // An older, deleted layer still occupies binding 0 until retirement.
         let slots = BTreeMap::from([
             (SlotId::Layer(0), ()),
@@ -1689,7 +1813,7 @@ mod gpu_tests {
         crate::test_gpu_group::assert_gpu_test_group();
         let gpu = OffscreenGpu::new();
         let source = image(false);
-        let doc = make_doc(
+        let mut doc = make_doc(
             EffectKind::ALL
                 .into_iter()
                 // This fixture exercises the six displacement/flow effects;
@@ -1727,6 +1851,7 @@ mod gpu_tests {
             };
         freeze.effect = None;
         freeze.mask_constant = Some(1.);
+        doc.freeze = Some(AnimMask::default().into());
         resources
             .upload_unit(
                 &gpu.device,
@@ -1991,13 +2116,16 @@ mod gpu_tests {
             p.seed = 17;
         }
         let mut doc = make_doc(effects);
-        doc.camera = Some(CameraMotion {
-            start: NormalizedRect::FULL,
-            middle: NormalizedRect {
-                min: [0.1, 0.1],
-                max: [0.9, 0.9],
-            },
-        });
+        doc.camera = Some(
+            CameraMotion {
+                start: NormalizedRect::FULL,
+                middle: NormalizedRect {
+                    min: [0.1, 0.1],
+                    max: [0.9, 0.9],
+                },
+            }
+            .into(),
+        );
         let renderer = export(&gpu, install(&gpu, &source, &doc, 1.));
         let first = renderer
             .render(&doc, 0., camera_crop(&doc, 0., FULL))

@@ -86,10 +86,13 @@ fn c3_draft_camera_restores_its_authoring_aspect_before_runtime_export_defaults(
     doc.work_size = [640, 480];
     doc.basis.composed_size = doc.work_size;
     let crop = AspectRatio::Square.crop(doc.work_size);
-    doc.camera = Some(CameraMotion {
-        start: crop,
-        middle: crop,
-    });
+    doc.camera = Some(
+        CameraMotion {
+            start: crop,
+            middle: crop,
+        }
+        .into(),
+    );
     doc.validate().unwrap();
     let options = exporting::fit_options(&doc, LoopAnimExportOptions::default());
     assert_eq!(options.aspect, AspectRatio::Square);
@@ -163,11 +166,14 @@ mod gpu_tests {
         let mut doc = crate::loop_anim::store::test_doc(&app.tmp.path().join("source.png"));
         let mut mask = local_adjust_core::RasterVectorMask::empty(8, 8);
         mask.alpha_mut().fill(0.1234);
-        doc.freeze = Some(AnimMask {
-            source: local_adjust_core::LocalMask::RasterVector(mask),
-            feather_px: 0.,
-            ..Default::default()
-        });
+        doc.freeze = Some(
+            AnimMask {
+                source: local_adjust_core::LocalMask::RasterVector(mask),
+                feather_px: 0.,
+                ..Default::default()
+            }
+            .into(),
+        );
         let mut edit = editing(
             render,
             ctx,
@@ -748,12 +754,12 @@ mod gpu_tests {
             expected.to_draft_json().unwrap()
         );
         let local_adjust_core::LocalMask::RasterVector(original) =
-            &expected.freeze.as_ref().unwrap().source
+            &expected.freeze.as_ref().unwrap().kept().source
         else {
             unreachable!()
         };
         let local_adjust_core::LocalMask::RasterVector(restored) =
-            &reopened.freeze.as_ref().unwrap().source
+            &reopened.freeze.as_ref().unwrap().kept().source
         else {
             unreachable!()
         };

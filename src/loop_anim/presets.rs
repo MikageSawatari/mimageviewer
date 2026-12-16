@@ -111,13 +111,16 @@ pub fn apply_preset(
             (start.min[1] + start.max[1]) * 0.5,
         ];
         let half = start.size().map(|v| v * 0.5 / 1.15);
-        result.doc.camera = Some(CameraMotion {
-            start,
-            middle: NormalizedRect {
-                min: [center[0] - half[0], center[1] - half[1]],
-                max: [center[0] + half[0], center[1] + half[1]],
-            },
-        });
+        result.doc.camera = Some(
+            CameraMotion {
+                start,
+                middle: NormalizedRect {
+                    min: [center[0] - half[0], center[1] - half[1]],
+                    max: [center[0] + half[0], center[1] + half[1]],
+                },
+            }
+            .into(),
+        );
         return Ok(result);
     }
 
@@ -289,7 +292,7 @@ mod tests {
     fn preset_prepends_preserves_document_and_allocates_existing_id_gaps() {
         let mut doc = document();
         doc.period_s = 5.0;
-        doc.freeze = Some(AnimMask::default());
+        doc.freeze = Some(AnimMask::default().into());
         for id in [1, 3, u32::MAX] {
             doc.layers.push(LoopAnimLayer {
                 id,
@@ -341,7 +344,7 @@ mod tests {
             export.aspect = aspect;
             export.long_edge = export.long_edge_candidates(&second.doc)[0];
             export.validate(&second.doc).unwrap();
-            let camera = second.doc.camera.unwrap();
+            let camera = second.doc.camera.as_ref().unwrap().kept();
             assert_eq!(camera.start, aspect.crop(doc.work_size));
             for axis in 0..2 {
                 assert!(

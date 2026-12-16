@@ -67,7 +67,7 @@ pub(super) use super::canvas_input::{PointerOwner, PointerScope, Sample, pointer
 pub(super) fn mask_ref(doc: &LoopAnimDoc, slot: SlotId) -> Option<&AnimMask> {
     match slot {
         SlotId::Layer(id) => doc.layers.iter().find(|l| l.id == id).map(|l| &l.mask),
-        SlotId::Freeze => doc.freeze.as_ref(),
+        SlotId::Freeze => doc.freeze.as_ref().map(|setting| setting.kept()),
     }
 }
 pub(super) fn mask_mut(doc: &mut LoopAnimDoc, slot: SlotId) -> Option<&mut AnimMask> {
@@ -77,7 +77,7 @@ pub(super) fn mask_mut(doc: &mut LoopAnimDoc, slot: SlotId) -> Option<&mut AnimM
             .iter_mut()
             .find(|l| l.id == id)
             .map(|l| &mut l.mask),
-        SlotId::Freeze => doc.freeze.as_mut(),
+        SlotId::Freeze => doc.freeze.as_mut().map(|setting| setting.kept_mut()),
     }
 }
 pub(super) fn select_region(

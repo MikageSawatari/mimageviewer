@@ -158,16 +158,19 @@ fn loop_anim_export_small_and_camera_cropped_candidates_use_model_and_actual_siz
         );
         assert!(state.options.validate(&doc).is_ok());
 
-        doc.camera = Some(CameraMotion {
-            start: NormalizedRect {
-                min: [0.0, 0.0],
-                max: [1.0, 1.0],
-            },
-            middle: NormalizedRect {
-                min: [0.1, 0.1],
-                max: [0.9, 0.9],
-            },
-        });
+        doc.camera = Some(
+            CameraMotion {
+                start: NormalizedRect {
+                    min: [0.0, 0.0],
+                    max: [1.0, 1.0],
+                },
+                middle: NormalizedRect {
+                    min: [0.1, 0.1],
+                    max: [0.9, 0.9],
+                },
+            }
+            .into(),
+        );
         let options = LoopAnimExportOptions::for_document(&doc, format, AspectRatio::Source);
         let state = Dialog::new(
             &doc,

@@ -580,10 +580,10 @@ fn derive_snapshot(
         let key = UploadUnit::LayerUniforms(slot);
         units.insert(key, reuse_uniform(previous, key, uniform));
     }
-    if let Some(freeze) = &doc.freeze {
+    if let Some(freeze) = doc.active_freeze() {
         cancelled(cancel)?;
         let slot = SlotId::Freeze;
-        let same = same_size && previous.is_some_and(|old| old.doc.freeze.as_ref() == Some(freeze));
+        let same = same_size && previous.is_some_and(|old| old.doc.active_freeze() == Some(freeze));
         let mask = evaluate_anim_mask(source, freeze, slot, same, previous, cancel)?;
         if let Some(data) = mask.data {
             units.insert(UploadUnit::Mask(slot), data);
@@ -974,6 +974,56 @@ mod tests {
             warnings: DeriveWarnings::default(),
         }
     }
+
+    #[test]
+    fn disabled_retained_freeze_derivation_matches_absence_and_rebuilds_on_enable() {
+        let source = source();
+        let mut doc = document();
+        Arc::make_mut(&mut doc).freeze = Some(
+            AnimMask {
+                source: LocalMask::Raster(RasterMask {
+                    width: 16,
+                    height: 12,
+                    alpha: MaskAlpha::new((0..192).map(|i| (i % 2) as f32).collect()),
+                }),
+                feather_px: 0.,
+                ..Default::default()
+            }
+            .into(),
+        );
+        let cancel = AtomicBool::new(false);
+        let enabled = derive_snapshot(&source, 1, &doc, None, &cancel).unwrap();
+        assert!(
+            enabled
+                .units
+                .contains_key(&UploadUnit::Mask(SlotId::Freeze))
+        );
+        let cache = DeriveCache {
+            doc: Arc::clone(&doc),
+            snapshot: enabled.clone(),
+        };
+
+        Arc::make_mut(&mut doc).freeze.as_mut().unwrap().enabled = false;
+        let disabled = derive_snapshot(&source, 2, &doc, Some(&cache), &cancel).unwrap();
+        assert!(!disabled.units.keys().any(|unit| matches!(
+            unit,
+            UploadUnit::Mask(SlotId::Freeze) | UploadUnit::LayerUniforms(SlotId::Freeze)
+        )));
+        let mut absent = doc.clone();
+        Arc::make_mut(&mut absent).freeze = None;
+        let absent = derive_snapshot(&source, 2, &absent, Some(&cache), &cancel).unwrap();
+        assert_eq!(disabled.units, absent.units);
+        assert_eq!(disabled.warnings, absent.warnings);
+
+        let cache = DeriveCache {
+            doc: Arc::clone(&doc),
+            snapshot: disabled,
+        };
+        Arc::make_mut(&mut doc).freeze.as_mut().unwrap().enabled = true;
+        let restored = derive_snapshot(&source, 3, &doc, Some(&cache), &cancel).unwrap();
+        assert_eq!(restored.units, enabled.units);
+    }
+
     #[test]
     fn stroke_previews_retire_per_layer_at_their_own_applied_revision() {
         let source = source();
@@ -1073,7 +1123,7 @@ mod tests {
         let source = source();
         let mut doc = document();
         let document = Arc::make_mut(&mut doc);
-        document.freeze = Some(AnimMask::default());
+        document.freeze = Some(AnimMask::default().into());
         let mut bitmap = local_adjust_core::RasterVectorMask::empty(16, 12);
         bitmap.alpha_mut()[0] = 1.;
         document.layers[0].mask.source = local_adjust_core::LocalMask::RasterVector(bitmap);
@@ -1125,7 +1175,7 @@ mod tests {
         };
         let document = Arc::make_mut(&mut doc);
         document.layers[0].mask = spatial.clone();
-        document.freeze = Some(spatial);
+        document.freeze = Some(spatial.into());
         document.layers.push(LoopAnimLayer {
             id: 2,
             name: "pending flow".into(),
@@ -1155,7 +1205,7 @@ mod tests {
             feather_px: 0.0,
             ..Default::default()
         };
-        document.freeze = Some(document.layers[0].mask.clone());
+        document.freeze = Some(document.layers[0].mask.clone().into());
         if let LoopAnimEffect::Flow(params) = &mut document.layers[1].effect {
             params.paths = vec![vec![[0.5, 0.0], [0.5, 1.0]]];
         }
@@ -1535,10 +1585,13 @@ mod tests {
         if let LoopAnimEffect::Sway(p) = &mut layer.effect {
             p.roots = vec![vec![[0.0, 0.0], [1.0, 0.0]]];
         }
-        Arc::make_mut(&mut doc).freeze = Some(AnimMask {
-            feather_px: 0.0,
-            ..Default::default()
-        });
+        Arc::make_mut(&mut doc).freeze = Some(
+            AnimMask {
+                feather_px: 0.0,
+                ..Default::default()
+            }
+            .into(),
+        );
         let cancel = AtomicBool::new(false);
         let first = derive_snapshot(&source, 0, &doc, None, &cancel).unwrap();
         let cache = DeriveCache {

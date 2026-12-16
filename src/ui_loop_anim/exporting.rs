@@ -346,7 +346,7 @@ pub(super) fn fit_options(
 ) -> LoopAnimExportOptions {
     // A draft stores the camera frames but not export options. Recover their
     // aspect before fitting the process-local defaults to this document.
-    if doc.camera.is_some() {
+    if doc.active_camera().is_some() {
         let probe = LoopAnimExportOptions::for_document(doc, options.format, options.aspect);
         if probe.validate(doc).is_err() {
             if let Some(aspect) = AspectRatio::ALL.into_iter().find(|&aspect| {
