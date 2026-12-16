@@ -232,7 +232,7 @@ fn click_then_type_double_click_on_empty_hint_field_is_unchanged() {
 }
 
 #[test]
-#[ignore = "§1.1115 design §4.3/§4.4: focus moving to the field in the pass of the press is out of scope; separate backlog item"]
+#[ignore = "§1.1116: the press that focuses the field drops the same pass's characters (out of §1.1115 scope)"]
 fn click_then_type_same_pass_unfocused_field_keeps_first_char() {
     // When the click is what focuses the field, the characters of the same
     // pass are processed before the press grants focus and are dropped.

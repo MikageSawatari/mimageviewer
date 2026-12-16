@@ -73,7 +73,7 @@ A に当たる欄 (空で hint text 付き、表示中に自動で focus を取�
 | `click_then_type_shift_after_press_keeps_existing_text` | 押下 → 離し → Shift → `X` が同じ pass (条件 6 の固定) | 成功 | 成功 (並べ直さない) |
 | `click_then_type_enter_before_press_keeps_committed_text` | Enter → 押下 → `x` が同じ pass (条件 7 の固定) | 成功 `abc` | 成功 (並べ直さない) |
 | `click_then_type_double_click_on_empty_hint_field_is_unchanged` | 空欄 + hint text で 1 回目のクリックの後、二重クリックの押下 → 離し → `t` が同じ pass、続けて `ag` (共通条件 5 の固定。今の結果 `agt` を変えない) | 成功 `agt` | 成功 (部分 1・2 とも効かない) |
-| `click_then_type_same_pass_unfocused_field_keeps_first_char` | D。押下で focus を得る pass の文字 | 失敗 `ag` | `#[ignore]` (§4.4 の対象外。別項目) |
+| `click_then_type_same_pass_unfocused_field_keeps_first_char` | D。押下で focus を得る pass の文字 | 失敗 `ag` | `#[ignore]` (§1.1116) |
 | `typing_tag_apply_click_then_type_same_pass` | 報告の経路。focus 済みの空欄を押下 → `t` が同じ pass、続けて `ag`。各フレームで下書きと入力位置を確かめる | 失敗 (入力位置 0) | 成功 |
 
 App のテストは、準備で欄の中央を押しているので、二重クリックにならないよう欄の右寄り (中央から 6 px より遠い)
@@ -186,20 +186,23 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
 
 | 形 | 理由 |
 | --- | --- |
-| 押下で focus が別の欄・別の widget へ移る pass (D を含む) | 押下の後の入力の持ち主を決めるには、TextEdit ごとの `has_focus()` ではなく、pass の中の入力の持ち主を 1 か所で決める仕組みが要る (r1 P1-1)。本件の範囲を超えるので、症状のパッチは入れず別項目にする (§4.4) |
+| 押下で focus が別の欄・別の widget へ移る pass (D を含む) | 押下の後の入力の持ち主を決めるには、TextEdit ごとの `has_focus()` ではなく、pass の中の入力の持ち主を 1 か所で決める仕組みが要る (r1 P1-1)。本件の範囲を超えるので、症状のパッチは入れず §1.1116 にする (§4.4) |
 | IME の変換中・`Ime` を含む pass | 未確定文字はバッファの中の選択範囲で表され、押下で範囲が移ると確定・取消の位置が食い違う (r1 P1-2)。今の「新しい押下で中断」の規則のまま |
 | 1 pass に押下が 2 回以上、二重・三重クリック、Shift クリック、右クリック | 集約された `Response` と押下の対応、単語・行の選択の単位、§1.691 の選択の保持 (r1 P2-1・P3-1) |
 | 複数行の欄 | 配置の確保の後の挿入でスクロールの追従が崩れ得る (r1 P2-4)。複数行の自動 focus の欄は動画のしおりの一括貼り付けだけ |
 | 押下の後に Shift を押す、押下より前に Enter、pass の中で得た focus、前の pass からのボタンの capture、drag | 条件 2・4〜7 (r2 P1-1・P1-2・P2-2・P2-3)。並べ直すと、選択の置換・確定する文字列・持ち主が変わり得る |
 | 押下の無い pass (drag の継続中の入力など) | 境目が無い。今と同じ |
 
-### 4.4 別項目にするもの
+### 4.4 別項目にするもの (§1.1116)
 
-D (クリックで focus を得る pass の文字が捨てられる) と、押下で欄を移る pass の文字の持ち主。
-mIV は描画の前にキー操作の持ち主を決めていて (`src/app/update_phases.rs` の `keyboard_owner_for_pass`)、
-Win32 のキー列と egui の入力は同じ配送フレームに属する前提がある (`input_begin_key_frame` の注記)。
-pass を押下で分ける案はこの前提を崩すので採らない。持ち主を決める仕組みの設計が要るので、新しい backlog 番号を
-統括に頼む。
+統括が §1.1116 を取った (master 902a7549e)。master の backlog の本文は取り込みのときに統括が入れる。本文の案:
+
+> ### 1.1116 クリックで focus を得る pass の文字が捨てられる / 押下で欄を移る pass の文字の持ち主 — §1.1115 の調査から (2026-12-16)
+>
+> - 状態: 起票。§1.1115 の設計 (`docs/text-edit-press-order-1115-plan.md` §4.3) で範囲外にした残り。実行時の観測は無い (headless のテストとコードの読み)。
+> - 1: focus の無い 1 行の欄をクリックし、同じ pass に文字が届くと、その文字が捨てられる。egui の TextEdit の `events()` は focus のある欄だけ処理し、押下の focus の要求はその後に来る。テスト `click_then_type_same_pass_unfocused_field_keeps_first_char` (`#[ignore]`)。
+> - 2: focus のある欄 A から欄 B を押し、同じ pass に文字が届くと、A・B のどちらが文字を受け取るかが、`SurrenderFocusOn` の設定・離しの pass・描画の順で変わる。TextEdit ごとの `has_focus()` では一意に決まらない (Astra r1 P1-1)。
+> - 直すには、pass の中で入力の持ち主を 1 か所で決める仕組みが要る。egui の pass を押下で分ける案は、mIV の Win32 キー列 (`src/key_input.rs`) が egui の入力と同じ配送フレームに属する前提 (`src/app/update_phases.rs` の `input_begin_key_frame`) を崩すので採らない。mIV は描画の前にキー操作の持ち主を決めている (`keyboard_owner_for_pass`)。D の改善では、その文字がショートカットへ流れないことも確かめる。
 
 ### 4.5 採らない案と理由
 
@@ -257,7 +260,8 @@ pass を押下で分ける案はこの前提を崩すので採らない。持ち
 
 - 直す場所は vendor の egui なので、`vendor/egui/PATCHES.md` に節を足す (ファイル / hunk と保持する規則)。
 - ブランチで本体 lib 全件 (`.\scripts\test-lib-full.ps1` を run-heavy の `-FullTest`) が要る (vendor の egui は共有の土台)。
-- 上流 egui にも同じ順序の問題がある (0.38.0 の `builder.rs` は mIV の差分の外の箇所)。上流へ出すかは統括の判断。
+- 上流 egui にも同じ順序の問題がある (0.38.0 の `builder.rs` は mIV の差分の外の箇所)。外へ出すのは利用者の判断が要るので、
+  今は出さない (統括、2026-12-16)。出せる形の要約は §8。
 
 ## 6. 同じ形の欄 (A: 空・hint text・表示中に自動 focus)
 
@@ -280,8 +284,8 @@ pass を押下で分ける案はこの前提を崩すので採らない。持ち
 環境設定の検索、文字の注釈のフォント検索など) は D の形に当たる。アドレス欄・コレクション名・本の名前・
 スマートフォルダの条件は hint text が無いので A には当たらず、C・D の形だけ当たる。名前の変更は Win32 の
 ダイアログで egui ではない。今回の修正 (§4) で直るのは、1 行の欄で前の pass から focus を持つ欄を押した場合
-(A・C) と、空欄 + hint text で押下の前に文字が入った場合 (部分 1)。D・複数行の欄・§4.3 の範囲外の形は残り、
-§4.4 の別項目で扱う。欄ごとの対処はしない。
+(A・C) と、空欄 + hint text で押下の前に文字が入った場合 (部分 1)。D・複数行の欄・§4.3 の範囲外の形は残る。D と欄の切り替えは
+§1.1116 で扱う。欄ごとの対処はしない。
 
 ## 7. 記録
 
@@ -315,3 +319,29 @@ pass を押下で分ける案はこの前提を崩すので採らない。持ち
 - 設計 r4 の独立レビュー (同じ会話の続き、対象 8b603a3c2): **ACCEPT**。P1・P2 なし。P3 3 件 (前半・後半の両方に文字が
   ある pass のテスト、部分 1 だけの pass の出力の整合、保持中のクリックの説明) は実装で扱える補足で、§4.2 の 4 と §4.7 に入れた。
 - 実行時の挙動は未確認 (開発側は製品を起動していない)。直した後の確認は、サブ PC で同じ「クリックしてすぐ入力」を頼む。
+
+## 8. 上流 egui へ出せる形の要約 (未提出、英語)
+
+Not submitted. Outside contribution needs the user's decision (統括, 2026-12-16).
+
+**Title:** TextEdit applies a pass's keyboard input before its pointer press (caret jumps / first keystroke moves to the end)
+
+**Repro (egui 0.38.0, also 0.37):** a focused, empty single-line `TextEdit` with `hint_text`. Deliver one `RawInput` with
+`PointerButton { pressed: true }`, `PointerButton { pressed: false }` and `Text("t")` (press inside the field), then a second
+`RawInput` with `Text("ag")`. Result: `"agt"` instead of `"tag"`. Happens in practice when a click and the first keystroke land
+in the same frame (UI automation, fast typing on a busy frame). Without hint text the visible result is correct only because the
+press maps to the end of the new text; with existing text `"abc"`, pressing in front of it and typing `x`, `y` this way gives
+`"yabcx"` instead of `"xyabc"`.
+
+**Cause:** in `TextEdit::show_returning_text`, `events()` applies all of the pass's Text/Key events and stores the caret, and only
+afterwards `TextCursorState::pointer_interaction` places the caret at the press. In the hint-text path the press is also
+hit-tested against the stale empty galley (the one kept for painting), which always maps to index 0.
+
+**Fix (as implemented in mIV, scoped):** for a single-line field that already had focus in the previous pass, when the pass has
+exactly one plain primary press on that field (single click by both press- and release-side click counts, not dragged, no
+Shift, no IME / middle-click paste, no return key before the press): apply the events before the press, then the press
+(hit-tested at the press position against the galley with those events applied), then the events after the press. In the
+same scope, the hint-text path hit-tests against the galley with this pass's applied input. Everything else keeps the
+current single-pass order. Not covered: a press that moves focus to another widget in the same pass (keyboard ownership
+within a pass would need a central owner).
+
