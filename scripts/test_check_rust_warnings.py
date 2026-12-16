@@ -138,7 +138,10 @@ class WarningGateTests(unittest.TestCase):
                     self.assertEqual(gate.main(["--update"]), 1)
                     write.assert_not_called()
                 self.assertIn("Unsupported Cargo package ID", output.getvalue())
-                self.assertIn("Push stopped", output.getvalue())
+                self.assertIn("Warning gate stopped", output.getvalue())
+                self.assertNotIn("Push stopped", output.getvalue())
+                self.assertNotIn("PUSH_SKIP_CHECKS", output.getvalue())
+                self.assertNotIn("Emergency bypass", output.getvalue())
 
     def test_path_boundaries(self):
         self.assertIsNone(gate.relative_path("G:/repo with spaces-other/src/lib.rs", ROOT))
@@ -195,7 +198,7 @@ class WarningGateTests(unittest.TestCase):
                 write.assert_not_called()
             self.assertIn("baseline v2", output.getvalue())
             self.assertIn("regenerate", output.getvalue())
-            self.assertIn("Push stopped", output.getvalue())
+            self.assertIn("Warning gate stopped", output.getvalue())
             self.assertEqual(path.read_text(encoding="utf-8"), old)
 
     def test_explicit_update_regenerates_old_baseline_as_v2(self):
@@ -229,6 +232,9 @@ class WarningGateTests(unittest.TestCase):
                 patch.object(gate, "run_check", return_value=current), \
                 patch.object(gate, "write_baseline") as write, contextlib.redirect_stderr(output):
             code = gate.main(["--update"] if update else [])
+        self.assertNotIn("Push stopped", output.getvalue())
+        self.assertNotIn("PUSH_SKIP_CHECKS", output.getvalue())
+        self.assertNotIn("Emergency bypass", output.getvalue())
         return code, output.getvalue(), write
 
     def test_growth_new_keys_decrease_and_update(self):
@@ -236,7 +242,7 @@ class WarningGateTests(unittest.TestCase):
         key = next(iter(counts))
         code, output, _ = self.run_main(counts, Counter({key: 2}))
         self.assertEqual(code, 1)
-        for expected in ("+1 src/lib.rs", "#[cfg(test)]", "#[expect", "--update", "commit message", "PUSH_SKIP_CHECKS=1"):
+        for expected in ("+1 src/lib.rs", "#[cfg(test)]", "#[expect", "--update", "commit message", "Warning gate stopped."):
             self.assertIn(expected, output)
         self.assertEqual(self.run_main(Counter(), counts)[0], 1)
         code, output, _ = self.run_main(counts, Counter())
@@ -253,12 +259,23 @@ class WarningGateTests(unittest.TestCase):
             self.assertEqual(gate.main(["--update"]), 1)
             write.assert_not_called()
 
+    def test_failure_reports_warning_gate_without_push_bypass(self):
+        for failure in (OSError("missing tool"), ValueError("failed check")):
+            with self.subTest(failure=failure), \
+                    patch.object(gate, "load_baseline", return_value=Counter()), \
+                    patch.object(gate, "run_check", side_effect=failure), \
+                    contextlib.redirect_stderr(io.StringIO()) as output:
+                self.assertEqual(gate.main([]), 1)
+            self.assertIn("Warning gate stopped.", output.getvalue())
+            for obsolete in ("Push stopped", "PUSH_SKIP_CHECKS", "Emergency bypass"):
+                self.assertNotIn(obsolete, output.getvalue())
+
     def test_cargo_command_pins_package_feature_and_null_stdin(self):
         result = type("Result", (), {"returncode": 0, "stdout": '{"reason":"build-finished","success":true}\n'})()
         with patch.object(gate.subprocess, "run", return_value=result) as run, \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(gate.run_check(Path(ROOT)), Counter())
-        self.assertEqual(run.call_args.args[0], ["cargo", "check", "-p", "mimageviewer", "--all-targets", "--features", "test-script", "--message-format=json"])
+        self.assertEqual(run.call_args.args[0], ["cargo", "check", "--locked", "-p", "mimageviewer", "--all-targets", "--features", "test-script", "--message-format=json"])
         self.assertEqual(run.call_args.kwargs["stdin"], gate.subprocess.DEVNULL)
 
 

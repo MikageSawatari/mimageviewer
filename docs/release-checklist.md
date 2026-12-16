@@ -60,11 +60,11 @@ F3・F4 統合後のポータブル文言・Counter・説明書の照合記録�
   mIV Sound の保存先は `data/effetune`、旧 APPDATA の共有データは移行しない。
   任意のユーザー VST が独自に APPDATA 等を使うことはある。
   設計・保守方針 (CI guard 等) は [docs/portable-build-plan.md](portable-build-plan.md)。
-  `portable` feature の cfg 分岐は `.git/hooks/pre-push` の `cargo check --features portable` が番人。
-  pre-push は fmt → clippy → rustc warning の増加検査 (`test-script` 付きの本体とリポジトリ内 path 依存) → portable check の順。
+  `portable` feature の cfg 分岐は `scripts/test-full.ps1` の `cargo check --locked --bin mimageviewer-core --features portable` が番人。
+  test-full は既存テストの前に clippy → rustc warning の増加検査 (`test-script` 付きの本体とリポジトリ内 path 依存) → portable check の順で確認する。
   warning 検査には Python 3.10 以降が必要。`scripts/warning-baseline.txt` の初期生成・明示的に受け入れた警告の更新は
   `python scripts/check_rust_warnings.py --update` で行い、差分を確認して保持理由をコミットに残す
-  ([git-workflow.md](git-workflow.md#formatting))。警告を減らしただけなら push は止めない。
+  ([git-workflow.md](git-workflow.md#formatting))。警告を減らしただけなら全体テストは止めない。
 - **mIV Sound 配布境界**: 単体exe版／インストーラ版／ポータブル版は承認済み VERSION とbundle全体を
   `third_party/miv-sound/<ver>/manifest.sha256` に固定し、署名前とlauncher build時に欠落・追加・
   改変を拒否する。署名stageは固定target配下だけ許可し、PEのchecksum／証明書以外は原本と同一、
@@ -370,7 +370,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    - `cargo fmt --all --check` を、**配布ビルドの入力の作業場所で**流す (`.claude\worktrees\` の中でも通る。v5.10.1 は通らなかったため
      整形の崩れがビルドの後に見つかり、タグとビルドの入力が 1 ファイルずれた。§1.961)。
    - viewer context 監査 (`cargo test --locked -p viewer_context_audit` + `cargo run --locked -p viewer_context_audit`) は、
-     9.8 の `test-lib-full.ps1` と `test-full.ps1` が最初に同じ 2 つを同じ引数で流し、失敗ならテストへ進まずに止まる
+     9.8 の `test-lib-full.ps1` は最初に、`test-full.ps1` は nextest の事前確認と clippy・警告の増加・portable check の後に、同じ 2 つを同じ引数で流す。失敗なら後続のテストへ進まずに止まる
      (`scripts/test-tools-common.ps1` の `Invoke-MivViewerContextAudit`)。9.8 は毎リリース必須なので、ここで別に流さなくてよい。
      9.8 より前に確かめたいときだけ手で流す。
    v5.6.0 は公開後の CI で、v5.9.0 は公開前の手元の実行で、監査の許可リストに未登録の API が見つかった。
@@ -619,7 +619,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    .\scripts\test-full.ps1
    ```
    - `cargo nextest run --workspace --features pack-build-tools` で、workspace全体のlib・bin・integrationと
-     単体テストを持つ補助bin 2本を同じlib buildとして実行する。workspace外のvendor 4 crateも
+     単体テストを持つ補助bin 2本を同じlib buildとして実行する。workspace外のvendor 5 crateも
      従来と同じgraph・featureで無filterのlib testを実行する。
    - nextest対象外のdoctestは `cargo test --workspace --features pack-build-tools --doc --no-fail-fast`
      を別段で必ず実行する。各段失敗で後段を止め、retryは0、既存ignored以外の全件を実行する。
@@ -757,9 +757,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
       push の前の検査 (`.git/hooks/pre-push`) は push 1 回につき 1 回走るので、分けると同じ中身を 2 回検査する。
     - push は、**push する commit を checkout した作業場所から**流す (配布ビルドの入力の作業場所など)。今の hook は `git push` を
       実行した作業場所を検査する。導入済みの hook ([git-workflow.md](git-workflow.md#formatting)) は、push する commit の木が作業場所の HEAD と
-      違えば検査せずに止める (別の作業場所を検査していた v5.10.1 の経路を防ぐ)。warning 増加で止まったら
-      警告を直すか、設計担当が受け入れた項目だけ基準を更新して理由をコミットする。Python 不在も停止する。
-      緊急時の検査回避は `PUSH_SKIP_CHECKS=1 git push` (git-lfs は省かない)。
+      違えば検査せずに止める (別の作業場所を検査していた v5.10.1 の経路を防ぐ)。
+      push 前の検査は fmt と git-lfs だけなので、配布ビルド後に検査を省略する必要はない。
+      clippy・警告の増加・portable の確認は、配布ビルドが先に呼ぶ `test-full.ps1` で行う。
 14. GitHub Releases UI で新リリースを作成。**body の出所は Phase 0 で確定した版に従う**:
     - **通常 (CHANGELOG.md のセクションが 8KB 以内)**: CHANGELOG.md の該当 `### vX.Y.Z` セクション
       本文をそのままコピペ。
