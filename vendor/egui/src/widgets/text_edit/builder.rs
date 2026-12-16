@@ -6,7 +6,7 @@ use epaint::text::{Galley, LayoutJob, TextWrapMode, cursor::CCursor};
 use crate::{
     Align, Align2, AsIdSalt, AtomExt as _, AtomKind, Atoms, Color32, Context, CursorIcon, Event,
     EventFilter, FontSelection, Frame, IMEPurpose, Id, IdSalt, ImeEvent, IntoAtoms,
-    IntoSizedResult, Key, KeyboardShortcut, Margin, Modifiers, NumExt as _, Response, Sense,
+    IntoSizedResult, Key, KeyboardShortcut, Margin, Modifiers, NumExt as _, Pos2, Response, Sense,
     SizedAtomKind, TextBuffer, TextStyle, Ui, Vec2, Widget, WidgetAtom, WidgetInfo,
     WidgetWithState,
     class::{ClassName, Classes, HasClasses},
@@ -642,12 +642,24 @@ impl<'t> TextEdit<'t> {
         }
 
         let mut text_changed = false;
+        let mut press_order = None;
+        let mut hint_edit_galley = None;
+        let mut editing_width = 0.0;
+        let hint_path = text.as_str().is_empty() && !hint_text.is_empty();
 
         let mut handle_events = |ui: &Ui,
                                  galley: &mut Arc<Galley>,
                                  layouter: LayouterFn<'_>,
                                  wrap_width,
                                  text: &mut dyn TextBuffer| {
+            // §1.1115 plan §4.1: decide once, after widget_style has read the response.
+            // Context reads stay outside input's lock (no Context re-entry).
+            press_order = if interactive {
+                press_order_plan(ui, id, multiline, &state, event_filter, return_key)
+            } else {
+                None
+            };
+            editing_width = wrap_width;
             // Assistive technologies set the whole value without focusing the field first
             // (e.g. UI Automation's `ValuePattern.SetValue`), so this can't wait for focus
             // like the keyboard events below.
@@ -689,8 +701,23 @@ impl<'t> TextEdit<'t> {
                         default_cursor_range,
                         owns_ime_events,
                         char_limit,
-                        event_filter,
                         return_key,
+                    },
+                    &ui.input(|i| {
+                        let end = press_order
+                            .as_ref()
+                            .and_then(|p| p.split)
+                            .unwrap_or(i.events.len());
+                        i.events[..end]
+                            .iter()
+                            .filter(|e| event_filter.matches(e))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    }),
+                    if press_order.as_ref().is_some_and(|p| p.split.is_some()) {
+                        EventsPhase::BeforePress
+                    } else {
+                        EventsPhase::Whole
                     },
                 );
 
@@ -778,6 +805,7 @@ impl<'t> TextEdit<'t> {
                 let mut galley_clone = Arc::clone(&galley);
                 handle_events(ui, &mut galley_clone, layouter, available_width, &mut *text);
 
+                hint_edit_galley = Some(galley_clone);
                 get_galley = Some(galley);
             } else {
                 // We need a closure here, so we can calculate the galley based on the available
@@ -849,6 +877,9 @@ impl<'t> TextEdit<'t> {
             allocated.paint(ui)
         };
 
+        // §1.1115 §4.2: keep the applied hint galley only in scope, after handle_events' borrow ends.
+        let mut editing_galley = hint_edit_galley.filter(|_| press_order.is_some());
+
         let inner_rect = response.rect(inner_rect_id).unwrap_or(Rect::ZERO);
 
         // Our atom closure was now called, so the galley should always be available here
@@ -859,15 +890,27 @@ impl<'t> TextEdit<'t> {
         let text_clip_rect = inner_rect;
         let painter = ui.painter_at(text_clip_rect.expand(1.0)); // expand to avoid clipping cursor
 
-        if interactive && let Some(pointer_pos) = response.interact_pointer_pos() {
+        let pointer_pos = press_order
+            .as_ref()
+            .filter(|p| p.split.is_some())
+            .map(|p| {
+                ui.ctx()
+                    .layer_transform_from_global(ui.layer_id())
+                    .map_or(p.pos, |t| t * p.pos)
+            })
+            .or_else(|| response.interact_pointer_pos());
+        if interactive && let Some(pointer_pos) = pointer_pos {
             if response.hovered() && text.is_mutable() {
                 ui.output_mut(|o| o.mutable_text_under_cursor = true);
             }
 
             // TODO(emilk): drag selected text to either move or clone (ctrl on windows, alt on mac)
 
-            let cursor_at_pointer = galley.cursor_from_pos(
-                pointer_pos - inner_rect.min + state.text_offset + vec2(galley.rect.left(), 0.0),
+            let pointer_galley = editing_galley.as_ref().unwrap_or(&galley);
+            let cursor_at_pointer = pointer_galley.cursor_from_pos(
+                pointer_pos - inner_rect.min
+                    + state.text_offset
+                    + vec2(pointer_galley.rect.left(), 0.0),
             );
 
             if ui.visuals().text_cursor.preview
@@ -886,7 +929,7 @@ impl<'t> TextEdit<'t> {
                 ui,
                 &response,
                 cursor_at_pointer,
-                &galley,
+                pointer_galley,
                 is_being_dragged,
             );
 
@@ -904,6 +947,51 @@ impl<'t> TextEdit<'t> {
                 state.cursor_purpose = TextEditCursorPurpose::Selection;
 
                 state.last_interaction_time = ui.input(|i| i.time);
+            }
+        }
+
+        if let Some(plan) = &press_order {
+            if let Some(split) = plan.split {
+                // §1.1115 §4.2: request_focus can reset the filter; restore it before the suffix.
+                ui.memory_mut(|mem| mem.set_focus_lock_filter(id, event_filter));
+                // r4: range() must read the applied prefix, never the empty paint galley.
+                let applied = editing_galley.as_mut().unwrap_or(&mut galley);
+                let (changed, range) = events(
+                    ui,
+                    &mut state,
+                    text,
+                    applied,
+                    layouter,
+                    &EventsOptions {
+                        id,
+                        wrap_width: editing_width,
+                        multiline,
+                        password,
+                        default_cursor_range: CCursorRange::default(),
+                        owns_ime_events,
+                        char_limit,
+                        return_key,
+                    },
+                    &ui.input(|i| {
+                        i.events[split..]
+                            .iter()
+                            .filter(|e| event_filter.matches(e))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    }),
+                    EventsPhase::AfterPress,
+                );
+                text_changed |= changed;
+                cursor_range = Some(range);
+                if changed {
+                    if !hint_path {
+                        galley = layouter(ui, text, editing_width);
+                    }
+                    ui.ctx().request_repaint();
+                }
+            } else {
+                // Part 1 alone still publishes the post-press selection (§4.2.7).
+                cursor_range = state.cursor.char_range();
             }
         }
 
@@ -1199,6 +1287,93 @@ fn mask_if_password(is_password: bool, text: &str) -> String {
 
 // ----------------------------------------------------------------------------
 
+// §1.1115 plan §4.1: one pass-local decision owns both parts of the fix.
+struct PressOrderPlan {
+    pos: Pos2,
+    split: Option<usize>,
+}
+
+fn press_order_plan(
+    ui: &Ui,
+    id: Id,
+    multiline: bool,
+    state: &TextEditState,
+    filter: EventFilter,
+    return_key: Option<KeyboardShortcut>,
+) -> Option<PressOrderPlan> {
+    // Conditions 1, 2, 8: preserve multiline, focus acquisition and IME ordering.
+    if multiline
+        || !ui.memory(|m| m.had_focus_last_frame(id) && m.has_focus(id))
+        || matches!(
+            state.cursor_purpose,
+            TextEditCursorPurpose::ImeComposition { .. }
+        )
+    {
+        return None;
+    }
+    let targets = ui.ctx().pointer_button_targets();
+    let dragging = ui
+        .ctx()
+        .interaction_snapshot(|s| s.drag_started == Some(id) || s.dragged == Some(id));
+    let presses: Vec<_> = targets.iter().filter(|t| t.2).collect();
+    let [press] = presses.as_slice() else {
+        return None;
+    };
+    let (pos, button, _, target, eligible) = **press;
+    if button != crate::PointerButton::Primary || target != Some(id) || !eligible || dragging {
+        return None;
+    }
+    ui.input(|i| {
+        let raw_presses: Vec<_> = i.events.iter().enumerate().filter_map(|(n, e)| {
+            if let Event::PointerButton { pos, button, pressed: true, modifiers } = e {
+                Some((n, *pos, *button, *modifiers))
+            } else { None }
+        }).collect();
+        let [(split, raw_pos, raw_button, modifiers)] = raw_presses.as_slice() else { return None; };
+        // Condition 3: raw boundary and egui's ownership witness must describe the same press.
+        if *raw_pos != pos || *raw_button != button { return None; }
+        let edges: Vec<_> = i.pointer.button_edges().collect();
+        let release = match edges.as_slice() {
+            [p] if p.pressed && p.button == button && p.pos == Some(pos) => false,
+            [p, r] if p.pressed && p.button == button && p.pos == Some(pos)
+                && !r.pressed && r.button == button && matches!(r.click, Some((_, 1))) => true,
+            _ => return None,
+        };
+        // Conditions 4-6: no old capture, non-click release, drag, or Shift selection.
+        if [crate::PointerButton::Primary, crate::PointerButton::Secondary, crate::PointerButton::Middle,
+            crate::PointerButton::Extra1, crate::PointerButton::Extra2].iter().any(|b| i.pointer.button_down(*b) && (release || *b != button))
+            || (!release && !i.pointer.could_any_button_be_click())
+            || i.pointer.press_click_count() > 1 || modifiers.shift || i.modifiers.shift {
+            return None;
+        }
+        // Conditions 7-8: do not cross a terminating key or another insertion protocol.
+        if i.events.iter().any(|e| matches!(e, Event::Ime(_) | Event::MiddleClickPaste { .. }))
+            || i.events[..*split].iter().filter(|e| filter.matches(e)).any(|e| {
+                matches!(e, Event::Key { key, pressed: true, modifiers, .. }
+                    if return_key.is_some_and(|r| *key == r.logical_key && modifiers.matches_logically(r.modifiers)))
+            }) { return None; }
+        // Condition 9 only splits passes with edit input after the raw press boundary.
+        let suffix = i.events[*split..].iter().filter(|e| filter.matches(e)).any(|e| {
+            matches!(e, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy | Event::Key { pressed: true, .. })
+        });
+        Some(PressOrderPlan { pos, split: suffix.then_some(*split) })
+    })
+}
+
+#[derive(Clone, Copy)]
+enum EventsPhase {
+    Whole,
+    BeforePress,
+    AfterPress,
+}
+
+fn feed_event_state(ui: &Ui, state: &TextEditState, text: &dyn TextBuffer, range: CCursorRange) {
+    state
+        .undoer
+        .lock()
+        .feed_state(ui.input(|i| i.time), &(range, text.as_str().to_owned()));
+}
+
 /// Bundles parameters for [`events`] to avoid `clippy::too_many_arguments` and
 /// `clippy::fn_params_excessive_bools`.
 struct EventsOptions {
@@ -1209,7 +1384,6 @@ struct EventsOptions {
     default_cursor_range: CCursorRange,
     owns_ime_events: bool,
     char_limit: usize,
-    event_filter: EventFilter,
     return_key: Option<KeyboardShortcut>,
 }
 
@@ -1221,6 +1395,8 @@ fn events(
     galley: &mut Arc<Galley>,
     layouter: &mut dyn FnMut(&Ui, &dyn TextBuffer, f32) -> Arc<Galley>,
     opts: &EventsOptions,
+    input_events: &[Event],
+    phase: EventsPhase,
 ) -> (bool, CCursorRange) {
     let EventsOptions {
         id,
@@ -1230,7 +1406,6 @@ fn events(
         default_cursor_range,
         owns_ime_events,
         char_limit,
-        event_filter,
         return_key,
     } = *opts;
 
@@ -1240,10 +1415,9 @@ fn events(
 
     // We feed state to the undoer both before and after handling input
     // so that the undoer creates automatic saves even when there are no events for a while.
-    state.undoer.lock().feed_state(
-        ui.input(|i| i.time),
-        &(cursor_range, text.as_str().to_owned()),
-    );
+    if !matches!(phase, EventsPhase::AfterPress) {
+        feed_event_state(ui, state, text, cursor_range);
+    }
 
     let copy_if_not_password = |ui: &Ui, text: String| {
         if !password {
@@ -1252,8 +1426,6 @@ fn events(
     };
 
     let mut any_change = false;
-
-    let events = ui.input(|i| i.filtered_events(&event_filter));
 
     enum CursorMutation {
         Selection(CCursorRange),
@@ -1264,7 +1436,7 @@ fn events(
         ImeCompositionCursorRange(CCursorRange),
     }
 
-    for event in &events {
+    for event in input_events {
         let did_mutate_text = match event {
             // First handle events that only changes the selection cursor, not the text:
             event if cursor_range.on_event(os, event, galley, id) => None,
@@ -1544,10 +1716,9 @@ fn events(
 
     state.cursor.set_char_range(Some(cursor_range));
 
-    state.undoer.lock().feed_state(
-        ui.input(|i| i.time),
-        &(cursor_range, text.as_str().to_owned()),
-    );
+    if !matches!(phase, EventsPhase::BeforePress) {
+        feed_event_state(ui, state, text, cursor_range);
+    }
 
     (any_change, cursor_range)
 }

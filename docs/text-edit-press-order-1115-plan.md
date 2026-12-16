@@ -1,6 +1,6 @@
 # §1.1115 クリック直後の入力の順序 (TextEdit の押下と文字の処理順) — 設計
 
-状態: 設計 r4、独立レビューで ACCEPT (GPT-6.3 Astra / high、2026-12-16)。r1〜r3 の REVISE を受けて範囲を絞り、境界の条件を足した。実装は統括の指示待ち。v6.3 には入れない (v6.4 以降)。
+状態: 設計 r4、独立レビューで ACCEPT (GPT-6.3 Astra / high、2026-12-16)。r1〜r3 の REVISE を受けて範囲を絞り、境界の条件を足した。実装は統括の指示 (2026-12-16) で Codex が担当。v6.3 には入れない (v6.4 以降)。
 backlog: [next-release-backlog.md の §1.1115](next-release-backlog.md)。
 
 ## 1. 観測と出どころ
@@ -318,11 +318,14 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
   失敗: A、A の逆順 2 本、C、D (`#[ignore]`)、App。成功: B、C の逆順、Shift の固定 (`abcX`)、Enter の固定、二重クリックの固定 (`agt`)。
 - 設計 r4 の独立レビュー (同じ会話の続き、対象 8b603a3c2): **ACCEPT**。P1・P2 なし。P3 3 件 (前半・後半の両方に文字が
   ある pass のテスト、部分 1 だけの pass の出力の整合、保持中のクリックの説明) は実装で扱える補足で、§4.2 の 4 と §4.7 に入れた。
+- 2026-12-16、実装 (GPT-6.1 Sol / high、builder.rs の `press_order_plan` と前半・押下・後半の順、テスト 27 本追加)。run-heavy 経由の `click_then_type` 38 件 (`--run-ignored all`): 37 件成功。失敗は D (`#[ignore]`、§1.1116) の 1 件だけで予想どおり。途中で直したのはコンパイルエラー 3 件と、テスト側の期待値の誤り 4 件 (選択の primary/secondary の取り違え、hint の経路で文字が入った pass の描画用の配置から位置を取った、範囲外の長押しの次の pass の drag の値、App のテストの候補件数の前提)。実装の誤りは無かった。
 - 実行時の挙動は未確認 (開発側は製品を起動していない)。直した後の確認は、サブ PC で同じ「クリックしてすぐ入力」を頼む。
 
-## 8. 上流 egui へ出せる形の要約 (未提出、英語)
+## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
 
-Not submitted. Outside contribution needs the user's decision (統括, 2026-12-16).
+上流の egui へは報告しない (利用者の判断、2026-12-16)。要約は記録として残す。
+
+Not submitted: the user decided not to report this upstream (2026-12-16). Kept as a record only.
 
 **Title:** TextEdit applies a pass's keyboard input before its pointer press (caret jumps / first keystroke moves to the end)
 

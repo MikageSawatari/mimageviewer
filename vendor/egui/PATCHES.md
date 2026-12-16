@@ -10,6 +10,24 @@
 採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
 それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
 
+## §1.1115: focus が続く1行欄の押下と入力を届いた順に処理する (2026-12-16)
+
+0.38.0 判定: 実装。上流の TextEdit は pass 全体の入力を押下より先に処理するため、
+クリック直後の文字が古い入力位置へ入り、hint の空の配置が入力位置を先頭へ戻していた。
+正本は [設計 r4 §4](../../docs/text-edit-press-order-1115-plan.md#4-直し方)。
+
+| ファイル / hunk | 変更と保持する規則 |
+| --- | --- |
+| `src/widgets/text_edit/builder.rs` / `press_order_plan` | handle_events 入口で共通条件1〜8を1回判定。押下先証跡、raw events、button_edges、drag snapshot と focus を使う。範囲外では部分1・2とも効かせない |
+| 同ファイル / `show_returning_text` | hint 描画用の空の配置を維持し、位置決めと後半の cursor 読み取りに適用済みの編集用配置を使う。条件9では raw 押下を境に個別にフィルタし、前半・押下・後半の順にする。後半前に focus filter を再設定。押下座標は layer 座標へ変換 |
+| 同ファイル / `events`・`EventsPhase`・`feed_event_state` | undo の feed は前後の2回だけ。prev_cursor_range は前半前、最終 cursor は押下・後半後、changed は OR、mark_changed は1か所。AccessKit の値設定は前半だけ。password の秘匿・pointer_interaction・IME 中断規則は維持 |
+
+回帰は `src/app/tests/typing/click_then_type.rs`。既存11件 (ignore 1件と App のテストを含む) は保持。
+前後の文字と cursor、部分1の出力、範囲外のクリック・IME・欄切替・drag・capture、
+Undo/Redo・矢印・Tab/Enter・password・AccessKit と次 pass の自動幅を検査する。
+2026-12-16、run-heavy 経由の `click_then_type` 38 件 (`--run-ignored all`) で 37 件成功。失敗は §1.1116 へ回した
+`#[ignore]` の 1 件 (押下で focus を得る pass の文字、範囲外) だけ。上流の egui へは報告しない (利用者の判断)。実機確認は未実施。
+
 ## §1.1031: live の数値入力を focus 喪失後に再解析して書かない (2026-12-16)
 
 `src/widgets/drag_value.rs` の focus 喪失後の再解析による書き込みを
