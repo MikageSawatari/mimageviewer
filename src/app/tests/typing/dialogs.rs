@@ -1,6 +1,6 @@
 use super::*;
 
-enum Field {
+pub(super) enum Field {
     Address,
     TagApply { absent: bool },
     CollectionName,
@@ -125,6 +125,11 @@ impl Adapter for Field {
             );
         }
     }
+}
+
+/// §1.1115: the tag apply dialog, opened and its empty field clicked and focused.
+pub(super) fn tag_apply_harness() -> Harness<Field> {
+    harness(Field::TagApply { absent: false })
 }
 
 fn harness(field: Field) -> Harness<Field> {
