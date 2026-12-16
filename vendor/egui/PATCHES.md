@@ -22,11 +22,19 @@
 | 同ファイル / `show_returning_text` | hint 描画用の空の配置を維持し、位置決めと後半の cursor 読み取りに適用済みの編集用配置を使う。条件9では raw 押下を境に個別にフィルタし、前半・押下・後半の順にする。後半前に focus filter を再設定。押下座標は layer 座標へ変換 |
 | 同ファイル / `events`・`EventsPhase`・`feed_event_state` | undo の feed は前後の2回だけ。prev_cursor_range は前半前、最終 cursor は押下・後半後、changed は OR、mark_changed は1か所。AccessKit の値設定は前半だけ。password の秘匿・pointer_interaction・IME 中断規則は維持 |
 
-回帰は `src/app/tests/typing/click_then_type.rs`。既存11件 (ignore 1件と App のテストを含む) は保持。
+回帰は `src/app/tests/typing/click_then_type.rs` と `src/ui_history_field.rs` の予約 focus テスト。
+既存11件 (ignore 1件と App のテストを含む) は保持。
 前後の文字と cursor、部分1の出力、範囲外のクリック・IME・欄切替・drag・capture、
 Undo/Redo・矢印・Tab/Enter・password・AccessKit と次 pass の自動幅を検査する。
-2026-12-16、run-heavy 経由の `click_then_type` 38 件 (`--run-ignored all`) で 37 件成功。失敗は §1.1116 へ回した
+2026-12-16、レビュー修正前の run-heavy 経由の `click_then_type` 38 件 (`--run-ignored all`) で 37 件成功。失敗は §1.1116 へ回した
 `#[ignore]` の 1 件 (押下で focus を得る pass の文字、範囲外) だけ。上流の egui へは報告しない (利用者の判断)。実機確認は未実施。
+
+レビュー修正1: 分割する入力列は判定時の同じ `ui.input` 内で前後をフィルタして保存し、
+途中の layouter / atom が live events を消費しても境目がずれないようにした。
+後半の配置は `events` が更新したものをそのまま使い、重複配置を撤去。
+drag snapshot の取得は押下先証跡の適格性を確認した後だけにした。
+focus filter の次 pass、範囲外の旧結果、押下座標・フィルタ前の境目・入力列消費、
+タグ確定と予約 focus の回帰を追加・強化。2026-12-16、`click_then_type` 46 件で 45 件成功 (失敗は §1.1116 の ignore 1 件)。同じ 46 件を変更前の builder.rs (4e9771586) でも流し、範囲外の固定値 26 件がすべて変更前と一致することを確かめた。
 
 ## §1.1031: live の数値入力を focus 喪失後に再解析して書かない (2026-12-16)
 

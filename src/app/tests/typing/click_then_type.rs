@@ -40,6 +40,8 @@ struct Field {
     time: Option<f64>,
     auto_width: bool,
     neighbor: bool,
+    neighbor_id: egui::Id,
+    consume_during_layout: bool,
     focus_during_pass: bool,
     accesskit_selection: Option<(usize, usize)>,
 }
@@ -58,6 +60,8 @@ impl Field {
             time: None,
             auto_width: false,
             neighbor: false,
+            neighbor_id: egui::Id::NULL,
+            consume_during_layout: false,
             focus_during_pass: false,
             accesskit_selection: None,
         };
@@ -81,6 +85,8 @@ impl Field {
         let password = self.password;
         let auto_width = self.auto_width;
         let neighbor = self.neighbor;
+        let consume_during_layout = self.consume_during_layout;
+        let mut neighbor_id = egui::Id::NULL;
         let requested_id = self.id;
         let focus_during_pass = std::mem::take(&mut self.focus_during_pass);
         let mut id = egui::Id::NULL;
@@ -93,6 +99,22 @@ impl Field {
             if focus_during_pass {
                 ui.memory_mut(|m| m.request_focus(requested_id));
             }
+            let mut layouts = 0;
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
+                layouts += 1;
+                if layouts == 2 {
+                    ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::F1);
+                    });
+                }
+                ui.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        text.as_str().into(),
+                        egui::FontId::default(),
+                        egui::Color32::WHITE,
+                    )
+                })
+            };
             let mut edit = if multiline {
                 egui::TextEdit::multiline(&mut *text)
             } else {
@@ -106,17 +128,22 @@ impl Field {
             if hint {
                 edit = edit.hint_text(HINT);
             }
+            if consume_during_layout {
+                edit = edit.layouter(&mut layouter);
+            }
             let result = edit.show(ui);
             id = result.response.id;
             rect = result.response.rect;
             if neighbor {
-                ui.put(
-                    egui::Rect::from_min_size(
-                        egui::pos2(rect.right(), rect.top()),
-                        egui::vec2(30.0, rect.height()),
-                    ),
-                    egui::Button::new("neighbor"),
-                );
+                neighbor_id = ui
+                    .put(
+                        egui::Rect::from_min_size(
+                            egui::pos2(rect.right(), rect.top()),
+                            egui::vec2(30.0, rect.height()),
+                        ),
+                        egui::Button::new("neighbor"),
+                    )
+                    .id;
             }
             output = Some(result);
         });
@@ -132,6 +159,7 @@ impl Field {
                     .map(|s| (s.focus.character_index, s.anchor.character_index))
             });
         frame.drop_without_applying_deltas();
+        self.neighbor_id = neighbor_id;
         self.id = id;
         self.rect = rect;
         self.output = output;
@@ -281,6 +309,7 @@ fn click_then_type_text_before_press_release_next_pass_on_empty_hint_field() {
 
 #[test]
 fn click_then_type_shift_after_press_keeps_existing_text() {
+    // out of scope: pinned to the pre-change result
     // Pin (design §4.1 condition 6, review r2 P1-1): Shift pressed after a plain
     // click and before an upper-case letter, all in one pass. The press is then
     // handled as a Shift-click by pointer_interaction (it reads the pass's final
@@ -300,6 +329,7 @@ fn click_then_type_shift_after_press_keeps_existing_text() {
 
 #[test]
 fn click_then_type_enter_before_press_keeps_committed_text() {
+    // out of scope: pinned to the pre-change result
     // Pin (design §4.1 condition 7, review r2 P1-2): Enter ends the input of a
     // single-line field before the press, so the text a caller commits on Enter
     // (e.g. the tag apply dialog) must not gain the characters typed after the
@@ -318,6 +348,7 @@ fn click_then_type_enter_before_press_keeps_committed_text() {
 
 #[test]
 fn click_then_type_double_click_on_empty_hint_field_is_unchanged() {
+    // out of scope: pinned to the pre-change result
     // Pin (design §4.1 common condition 5, review r3 P1-1): a double click is
     // out of scope for both parts of the fix. Hit-testing the word selection
     // against the galley that already contains `t` would select `t` and let
@@ -327,6 +358,7 @@ fn click_then_type_double_click_on_empty_hint_field_is_unchanged() {
     field.hover(center);
     field.pass(vec![pointer(center, true), pointer(center, false)]);
     field.click_and_type_in_one_pass(center, "t");
+    field.assert_cursor(0, 0);
     field.type_text("ag");
     assert_eq!(field.text, "agt");
 }
@@ -347,7 +379,7 @@ fn click_then_type_same_pass_unfocused_field_keeps_first_char() {
 /// The product path of the report: the real tag apply dialog in App frames.
 #[test]
 fn typing_tag_apply_click_then_type_same_pass() {
-    let mut h = dialogs::tag_apply_harness();
+    let mut h = dialogs::tag_apply_absent_harness();
     h.stage = "click the focused empty tag field and type in the same pass".into();
     let target = probe::fields()
         .iter()
@@ -361,15 +393,15 @@ fn typing_tag_apply_click_then_type_same_pass() {
         })
         .expect("tag field drawn");
     h.tick(vec![egui::Event::PointerMoved(target)]);
-    h.expected.push('a');
+    h.expected.push('t');
     h.tick(vec![
         pointer(target, true),
         pointer(target, false),
-        key(egui::Key::A, true, egui::Modifiers::NONE),
-        egui::Event::Text("a".into()),
+        key(egui::Key::T, true, egui::Modifiers::NONE),
+        egui::Event::Text("t".into()),
     ]);
-    h.tick(vec![key(egui::Key::A, false, egui::Modifiers::NONE)]);
-    h.type_text("lp");
+    h.tick(vec![key(egui::Key::T, false, egui::Modifiers::NONE)]);
+    h.type_text("ag");
 }
 
 #[test]
@@ -424,6 +456,7 @@ fn click_then_type_part_one_output_matches_stored_selection() {
 
 #[test]
 fn click_then_type_triple_click_hint_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, true);
     let p = f.rect.center();
     f.hover(p);
@@ -449,6 +482,7 @@ fn other_button(p: egui::Pos2, button: egui::PointerButton, pressed: bool) -> eg
 
 #[test]
 fn click_then_type_right_click_preserves_selection() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("abc", false, true);
     let p = f.position(1);
     f.select(0, 2);
@@ -460,10 +494,21 @@ fn click_then_type_right_click_preserves_selection() {
     f.type_text("x");
     assert_eq!(f.text, "xc");
     f.assert_cursor(1, 1);
+    let mut f = Field::new("abc", false, true);
+    let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
+    f.hover(p);
+    f.pass(vec![
+        other_button(p, egui::PointerButton::Secondary, true),
+        egui::Event::Text("x".into()),
+    ]);
+    // Old events appends x before the secondary press moves the caret to zero.
+    assert_eq!(f.text, "abcx");
+    f.assert_cursor(0, 0);
 }
 
 #[test]
 fn click_then_type_two_presses_hint_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, true);
     let p = f.rect.center();
     let q = p + egui::vec2(20.0, 0.0);
@@ -485,6 +530,7 @@ fn click_then_type_two_presses_hint_unchanged() {
 
 #[test]
 fn click_then_type_multiline_hint_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, true);
     f.multiline = true;
     f.pass(vec![]);
@@ -499,6 +545,7 @@ fn click_then_type_multiline_hint_unchanged() {
 
 #[test]
 fn click_then_type_ime_press_commit_disabled_empty_preedit_unchanged() {
+    // out of scope: pinned to the pre-change result
     #[allow(deprecated)]
     let endings = [
         egui::ImeEvent::Commit("z".into()),
@@ -536,6 +583,7 @@ fn click_then_type_ime_press_commit_disabled_empty_preedit_unchanged() {
 
 #[test]
 fn click_then_type_drag_across_boundary_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, true);
     f.neighbor = true;
     f.pass(vec![]);
@@ -558,6 +606,7 @@ fn click_then_type_drag_across_boundary_unchanged() {
 
 #[test]
 fn click_then_type_secondary_held_before_primary_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, true);
     let p = f.rect.center();
     f.hover(p);
@@ -588,14 +637,19 @@ fn click_then_type_password_hint_keeps_order() {
 #[test]
 fn click_then_type_arrow_after_press_retains_focus() {
     let mut f = Field::new("abc", false, true);
+    f.neighbor = true;
+    f.pass(vec![]);
     let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
     f.hover(p);
-    f.pass(vec![
-        pointer(p, true),
-        pointer(p, false),
-        key(egui::Key::ArrowRight, true, egui::Modifiers::NONE),
-    ]);
+    f.click_and_type_in_one_pass(p, "x");
     f.assert_cursor(1, 1);
+    f.pass(vec![key(
+        egui::Key::ArrowRight,
+        true,
+        egui::Modifiers::NONE,
+    )]);
+    assert_eq!(f.text, "xabc");
+    f.assert_cursor(2, 2);
     assert!(f.ctx.memory(|m| m.has_focus(f.id)));
     assert_eq!(f.output.as_ref().unwrap().cursor_range, Some(f.range()));
 }
@@ -618,6 +672,7 @@ fn click_then_type_undo_redo_after_reordered_edit() {
 
 #[test]
 fn click_then_type_other_field_both_draw_orders_and_release_passes() {
+    // out of scope: pinned to the pre-change result
     for source_first in [true, false] {
         for release_now in [true, false] {
             for surrender in [
@@ -694,6 +749,7 @@ fn click_then_type_other_field_both_draw_orders_and_release_passes() {
 
 #[test]
 fn click_then_type_middle_click_paste_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("abc", false, true);
     let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
     f.hover(p);
@@ -715,6 +771,7 @@ fn click_then_type_middle_click_paste_unchanged() {
 
 #[test]
 fn click_then_type_shift_click_hint_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, true);
     let p = f.rect.center();
     f.hover(p);
@@ -741,8 +798,9 @@ fn click_then_type_shift_click_hint_unchanged() {
 
 #[test]
 fn click_then_type_positionless_release_unchanged() {
-    let mut f = Field::new("", true, true);
-    let p = f.rect.center();
+    // out of scope: pinned to the pre-change result
+    let mut f = Field::new("abc", false, true);
+    let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
     f.hover(p);
     f.pass(vec![
         pointer(p, true),
@@ -751,19 +809,20 @@ fn click_then_type_positionless_release_unchanged() {
             button: egui::PointerButton::Primary,
             modifiers: egui::Modifiers::NONE,
         },
-        egui::Event::Text("t".into()),
+        egui::Event::Text("x".into()),
     ]);
-    // No interact position -> old pointer handling is skipped, events retains caret 1.
-    assert_eq!(f.text, "t");
-    f.assert_cursor(1, 1);
+    // No interact position -> old pointer handling is skipped, events retains caret 4.
+    assert_eq!(f.text, "abcx");
+    f.assert_cursor(4, 4);
     f.type_text("ag");
-    assert_eq!(f.text, "tag");
+    assert_eq!(f.text, "abcxag");
 }
 
 #[test]
 fn click_then_type_long_hold_release_unchanged() {
-    let mut f = Field::new("", true, true);
-    let p = f.rect.center();
+    // out of scope: pinned to the pre-change result
+    let mut f = Field::new("abc", false, true);
+    let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
     f.time = Some(10.0);
     f.hover(p);
     // Native edge timestamps make a non-click release inside a single pass.
@@ -780,18 +839,20 @@ fn click_then_type_long_hold_release_unchanged() {
             time: 5.0,
         },
         pointer(p, false),
-        egui::Event::Text("t".into()),
+        egui::Event::Text("x".into()),
     ]);
     assert!(!f.ctx.input(|i| i.pointer.any_click()));
     // Old non-click release has neither clicked, held nor drag-stopped Response:
-    // interact_pointer_pos is absent, so the events-first caret remains at 1.
-    f.assert_cursor(1, 1);
+    // interact_pointer_pos is absent, so the events-first caret remains at 4.
+    assert_eq!(f.text, "abcx");
+    f.assert_cursor(4, 4);
     f.type_text("ag");
-    assert_eq!(f.text, "tag");
+    assert_eq!(f.text, "abcxag");
 }
 
 #[test]
 fn click_then_type_release_side_double_click_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, true);
     let p = f.rect.center();
     let q = p + egui::vec2(7.0, 0.0);
@@ -813,6 +874,7 @@ fn click_then_type_release_side_double_click_unchanged() {
 
 #[test]
 fn click_then_type_focus_acquired_during_pass_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, false);
     let p = f.rect.center();
     f.hover(p);
@@ -844,6 +906,8 @@ fn click_then_type_enter_after_press_finishes_suffix() {
 #[test]
 fn click_then_type_tab_after_press_moves_focus() {
     let mut f = Field::new("abc", false, true);
+    f.neighbor = true;
+    f.pass(vec![]);
     let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
     f.hover(p);
     f.pass(vec![
@@ -852,10 +916,25 @@ fn click_then_type_tab_after_press_moves_focus() {
         egui::Event::Text("x".into()),
         key(egui::Key::Tab, true, egui::Modifiers::NONE),
     ]);
+    // Memory applies Tab movement regardless of TextEdit event order; old and new focus results agree.
+    assert!(!f.ctx.memory(|m| m.has_focus(f.id)));
+    assert!(!f.ctx.memory(|m| m.has_focus(f.neighbor_id)));
+    let text_after_press = f.text.clone();
+    let range_after_press = f.range();
+    let output_range_after_press = f.output.as_ref().unwrap().cursor_range;
+    f.pass(vec![]);
+    assert!(!f.ctx.memory(|m| m.has_focus(f.id)));
+    assert_eq!(text_after_press, "xabc");
+    assert_eq!(
+        (
+            range_after_press.primary.index.0,
+            range_after_press.secondary.index.0
+        ),
+        (1, 1)
+    );
+    assert_eq!(output_range_after_press, Some(range_after_press));
     assert_eq!(f.text, "xabc");
     f.assert_cursor(1, 1);
-    // TextEdit filters Tab out; Memory handles traversal. With only one field focus may wrap.
-    assert_eq!(f.output.as_ref().unwrap().cursor_range, Some(f.range()));
 }
 
 #[test]
@@ -905,6 +984,7 @@ fn click_then_type_auto_width_paste_next_pass_geometry() {
 
 #[test]
 fn click_then_type_shift_after_left_press_empty_hint_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, true);
     let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
     f.hover(p);
@@ -942,6 +1022,7 @@ fn click_then_type_undo_in_suffix_uses_single_feed_pair() {
 
 #[test]
 fn click_then_type_long_hold_without_release_unchanged() {
+    // out of scope: pinned to the pre-change result
     let mut f = Field::new("", true, true);
     let p = f.rect.center();
     f.time = Some(10.0);
@@ -963,4 +1044,157 @@ fn click_then_type_long_hold_without_release_unchanged() {
     assert_eq!(f.text, "agt");
     // Still held, so the drag extends the selection to the pointer, as in the old code.
     f.assert_cursor(3, 2);
+}
+
+#[test]
+fn click_then_type_carried_ime_composition_press_unchanged() {
+    // out of scope: pinned to the pre-change result
+    let mut f = Field::new("", true, true);
+    #[allow(deprecated)]
+    f.pass(vec![
+        egui::Event::Ime(egui::ImeEvent::Enabled),
+        egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "t".into(),
+            active_range_chars: None,
+        }),
+    ]);
+    f.pass(vec![]); // Paint the composition before pressing at its end.
+    let p = f.position(1);
+    f.hover(p);
+    f.pass(vec![
+        pointer(p, true),
+        pointer(p, false),
+        egui::Event::Text("x".into()),
+    ]);
+    // Old Text replaces the selected preedit t, then the press maps to the end of x.
+    assert_eq!(f.text, "x");
+    f.assert_cursor(1, 1);
+}
+
+#[test]
+fn click_then_type_press_shift_released_before_text_unchanged() {
+    // out of scope: pinned to the pre-change result
+    let mut f = Field::new("abc", false, true);
+    let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
+    f.hover(p);
+    f.pass(vec![
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::SHIFT,
+        },
+        pointer(p, false),
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        egui::Event::Text("x".into()),
+    ]);
+    // Old events appends x; pointer_interaction reads final Shift=false and collapses at zero.
+    assert_eq!(f.text, "abcx");
+    f.assert_cursor(0, 0);
+}
+
+#[test]
+fn click_then_type_press_side_double_click_unchanged() {
+    // out of scope: pinned to the pre-change result
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(vec![pointer(p, true), pointer(p, false)]);
+    let q = p + egui::vec2(2.0, 0.0);
+    let r = p + egui::vec2(7.0, 0.0);
+    f.hover(q);
+    f.pass(vec![
+        pointer(q, true),
+        egui::Event::PointerMoved(r),
+        pointer(r, false),
+        egui::Event::Text("t".into()),
+    ]);
+    assert!(!f.output.as_ref().unwrap().response.double_clicked());
+    // Release is single, but SelectGranularity::of_press uses the double-counted press.
+    f.assert_cursor(0, 0);
+    f.type_text("ag");
+    assert_eq!(f.text, "agt");
+}
+
+#[test]
+fn click_then_type_uses_press_position_not_release_position() {
+    let mut f = Field::new("abc", false, true);
+    let p = f.position(1);
+    let q = p + egui::vec2(5.0, 0.0);
+    f.hover(p);
+    f.pass(vec![
+        pointer(p, true),
+        egui::Event::PointerMoved(q),
+        pointer(q, false),
+        egui::Event::Text("x".into()),
+    ]);
+    assert_eq!(f.text, "axbc");
+    f.assert_cursor(2, 2);
+}
+
+#[test]
+fn click_then_type_filtered_key_before_raw_press_boundary() {
+    let mut f = Field::new("abc", false, true);
+    let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
+    f.hover(p);
+    f.pass(vec![
+        key(egui::Key::Tab, true, egui::Modifiers::NONE),
+        pointer(p, true),
+        pointer(p, false),
+        egui::Event::Text("x".into()),
+    ]);
+    assert_eq!(f.text, "xabc");
+    f.assert_cursor(1, 1);
+}
+
+#[test]
+fn click_then_type_snapshot_survives_layouter_consuming_key() {
+    let mut f = Field::new("", true, true);
+    f.consume_during_layout = true;
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(vec![
+        egui::Event::Text("t".into()),
+        key(egui::Key::F1, true, egui::Modifiers::NONE),
+        key(egui::Key::F1, true, egui::Modifiers::NONE),
+        key(egui::Key::F1, true, egui::Modifiers::NONE),
+        pointer(p, true),
+        pointer(p, false),
+        egui::Event::Text("ag".into()),
+    ]);
+    assert!(!f.ctx.input(|i| i.key_pressed(egui::Key::F1)));
+    assert_eq!(f.text, "tag");
+    f.assert_cursor(3, 3);
+}
+
+#[test]
+fn click_then_type_tag_enter_before_press_commits_old_draft() {
+    // out of scope: pinned to the pre-change result
+    let mut h = dialogs::tag_apply_absent_harness();
+    h.type_text("rzz");
+    let p = probe::fields()
+        .into_iter()
+        .rev()
+        .find(|f| f.id == h.id)
+        .unwrap()
+        .rect
+        .center();
+    h.tick(vec![egui::Event::PointerMoved(p)]);
+    // This pass commits and clears the draft; the typing harness's end-caret contract is inapplicable.
+    h.checks = FieldChecks::Opening;
+    h.tick(vec![
+        key(egui::Key::Enter, true, egui::Modifiers::NONE),
+        pointer(p, true),
+        pointer(p, false),
+        egui::Event::Text("x".into()),
+    ]);
+    // Old events stops at Enter, so tag_apply normalizes rzz and then clears the field.
+    assert_eq!(h.env.tag_apply_input, "");
+    let labels: Vec<_> = h
+        .env
+        .pending_tag_undos
+        .values()
+        .map(|pending| pending.summary.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(labels, ["#rzz"]);
 }

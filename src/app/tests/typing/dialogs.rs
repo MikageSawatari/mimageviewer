@@ -132,6 +132,10 @@ pub(super) fn tag_apply_harness() -> Harness<Field> {
     harness(Field::TagApply { absent: false })
 }
 
+pub(super) fn tag_apply_absent_harness() -> Harness<Field> {
+    harness(Field::TagApply { absent: true })
+}
+
 fn harness(field: Field) -> Harness<Field> {
     harness_with_measurement(field, false)
 }
@@ -242,7 +246,7 @@ fn typing_history_popup_edit_keeps_field() {
 
 #[test]
 fn typing_tag_apply_suggestions_ascii() {
-    harness(Field::TagApply { absent: false }).type_text("alp");
+    tag_apply_harness().type_text("alp");
 }
 #[test]
 fn typing_tag_apply_suggestions_zero() {

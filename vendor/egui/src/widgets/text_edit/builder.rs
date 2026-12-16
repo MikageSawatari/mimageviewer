@@ -645,7 +645,6 @@ impl<'t> TextEdit<'t> {
         let mut press_order = None;
         let mut hint_edit_galley = None;
         let mut editing_width = 0.0;
-        let hint_path = text.as_str().is_empty() && !hint_text.is_empty();
 
         let mut handle_events = |ui: &Ui,
                                  galley: &mut Arc<Galley>,
@@ -703,18 +702,11 @@ impl<'t> TextEdit<'t> {
                         char_limit,
                         return_key,
                     },
-                    &ui.input(|i| {
-                        let end = press_order
-                            .as_ref()
-                            .and_then(|p| p.split)
-                            .unwrap_or(i.events.len());
-                        i.events[..end]
-                            .iter()
-                            .filter(|e| event_filter.matches(e))
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    }),
-                    if press_order.as_ref().is_some_and(|p| p.split.is_some()) {
+                    &match &press_order {
+                        Some(plan) if plan.suffix.is_some() => plan.prefix.clone(),
+                        _ => ui.input(|i| i.filtered_events(&event_filter)),
+                    },
+                    if press_order.as_ref().is_some_and(|p| p.suffix.is_some()) {
                         EventsPhase::BeforePress
                     } else {
                         EventsPhase::Whole
@@ -892,7 +884,7 @@ impl<'t> TextEdit<'t> {
 
         let pointer_pos = press_order
             .as_ref()
-            .filter(|p| p.split.is_some())
+            .filter(|p| p.suffix.is_some())
             .map(|p| {
                 ui.ctx()
                     .layer_transform_from_global(ui.layer_id())
@@ -951,7 +943,7 @@ impl<'t> TextEdit<'t> {
         }
 
         if let Some(plan) = &press_order {
-            if let Some(split) = plan.split {
+            if let Some(suffix) = &plan.suffix {
                 // §1.1115 §4.2: request_focus can reset the filter; restore it before the suffix.
                 ui.memory_mut(|mem| mem.set_focus_lock_filter(id, event_filter));
                 // r4: range() must read the applied prefix, never the empty paint galley.
@@ -972,21 +964,12 @@ impl<'t> TextEdit<'t> {
                         char_limit,
                         return_key,
                     },
-                    &ui.input(|i| {
-                        i.events[split..]
-                            .iter()
-                            .filter(|e| event_filter.matches(e))
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    }),
+                    suffix,
                     EventsPhase::AfterPress,
                 );
                 text_changed |= changed;
                 cursor_range = Some(range);
                 if changed {
-                    if !hint_path {
-                        galley = layouter(ui, text, editing_width);
-                    }
                     ui.ctx().request_repaint();
                 }
             } else {
@@ -1290,7 +1273,8 @@ fn mask_if_password(is_password: bool, text: &str) -> String {
 // §1.1115 plan §4.1: one pass-local decision owns both parts of the fix.
 struct PressOrderPlan {
     pos: Pos2,
-    split: Option<usize>,
+    prefix: Vec<Event>,
+    suffix: Option<Vec<Event>>,
 }
 
 fn press_order_plan(
@@ -1312,51 +1296,136 @@ fn press_order_plan(
         return None;
     }
     let targets = ui.ctx().pointer_button_targets();
-    let dragging = ui
-        .ctx()
-        .interaction_snapshot(|s| s.drag_started == Some(id) || s.dragged == Some(id));
     let presses: Vec<_> = targets.iter().filter(|t| t.2).collect();
     let [press] = presses.as_slice() else {
         return None;
     };
     let (pos, button, _, target, eligible) = **press;
-    if button != crate::PointerButton::Primary || target != Some(id) || !eligible || dragging {
+    if button != crate::PointerButton::Primary || target != Some(id) || !eligible {
+        return None;
+    }
+    if ui
+        .ctx()
+        .interaction_snapshot(|s| s.drag_started == Some(id) || s.dragged == Some(id))
+    {
         return None;
     }
     ui.input(|i| {
-        let raw_presses: Vec<_> = i.events.iter().enumerate().filter_map(|(n, e)| {
-            if let Event::PointerButton { pos, button, pressed: true, modifiers } = e {
-                Some((n, *pos, *button, *modifiers))
-            } else { None }
-        }).collect();
-        let [(split, raw_pos, raw_button, modifiers)] = raw_presses.as_slice() else { return None; };
+        let raw_presses: Vec<_> = i
+            .events
+            .iter()
+            .enumerate()
+            .filter_map(|(n, e)| {
+                if let Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers,
+                } = e
+                {
+                    Some((n, *pos, *button, *modifiers))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let [(split, raw_pos, raw_button, modifiers)] = raw_presses.as_slice() else {
+            return None;
+        };
         // Condition 3: raw boundary and egui's ownership witness must describe the same press.
-        if *raw_pos != pos || *raw_button != button { return None; }
+        if *raw_pos != pos || *raw_button != button {
+            return None;
+        }
         let edges: Vec<_> = i.pointer.button_edges().collect();
         let release = match edges.as_slice() {
             [p] if p.pressed && p.button == button && p.pos == Some(pos) => false,
-            [p, r] if p.pressed && p.button == button && p.pos == Some(pos)
-                && !r.pressed && r.button == button && matches!(r.click, Some((_, 1))) => true,
+            [p, r]
+                if p.pressed
+                    && p.button == button
+                    && p.pos == Some(pos)
+                    && !r.pressed
+                    && r.button == button
+                    && matches!(r.click, Some((_, 1))) =>
+            {
+                true
+            }
             _ => return None,
         };
         // Conditions 4-6: no old capture, non-click release, drag, or Shift selection.
-        if [crate::PointerButton::Primary, crate::PointerButton::Secondary, crate::PointerButton::Middle,
-            crate::PointerButton::Extra1, crate::PointerButton::Extra2].iter().any(|b| i.pointer.button_down(*b) && (release || *b != button))
+        let buttons = [
+            crate::PointerButton::Primary,
+            crate::PointerButton::Secondary,
+            crate::PointerButton::Middle,
+            crate::PointerButton::Extra1,
+            crate::PointerButton::Extra2,
+        ];
+        let other_hold = buttons
+            .iter()
+            .any(|b| i.pointer.button_down(*b) && (release || *b != button));
+        if other_hold
             || (!release && !i.pointer.could_any_button_be_click())
-            || i.pointer.press_click_count() > 1 || modifiers.shift || i.modifiers.shift {
+            || i.pointer.press_click_count() > 1
+            || modifiers.shift
+            || i.modifiers.shift
+        {
             return None;
         }
         // Conditions 7-8: do not cross a terminating key or another insertion protocol.
-        if i.events.iter().any(|e| matches!(e, Event::Ime(_) | Event::MiddleClickPaste { .. }))
-            || i.events[..*split].iter().filter(|e| filter.matches(e)).any(|e| {
-                matches!(e, Event::Key { key, pressed: true, modifiers, .. }
-                    if return_key.is_some_and(|r| *key == r.logical_key && modifiers.matches_logically(r.modifiers)))
-            }) { return None; }
+        let other_insertion = i
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Ime(_) | Event::MiddleClickPaste { .. }));
+        let terminating_key = i.events[..*split]
+            .iter()
+            .filter(|e| filter.matches(e))
+            .any(|e| {
+                let Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = e
+                else {
+                    return false;
+                };
+                return_key.is_some_and(|r| {
+                    *key == r.logical_key && modifiers.matches_logically(r.modifiers)
+                })
+            });
+        if other_insertion || terminating_key {
+            return None;
+        }
         // Condition 9 only splits passes with edit input after the raw press boundary.
-        let suffix = i.events[*split..].iter().filter(|e| filter.matches(e)).any(|e| {
-            matches!(e, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy | Event::Key { pressed: true, .. })
-        });
-        Some(PressOrderPlan { pos, split: suffix.then_some(*split) })
+        let suffix = i.events[*split..]
+            .iter()
+            .filter(|e| filter.matches(e))
+            .any(|e| {
+                matches!(
+                    e,
+                    Event::Text(_)
+                        | Event::Paste(_)
+                        | Event::Cut
+                        | Event::Copy
+                        | Event::Key { pressed: true, .. }
+                )
+            });
+        // Preserve list identity across user layouters/atoms consuming live input (plan section 4.2).
+        let filtered = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| filter.matches(e))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        Some(PressOrderPlan {
+            pos,
+            prefix: if suffix {
+                filtered(&i.events[..*split])
+            } else {
+                Vec::new()
+            },
+            suffix: suffix.then(|| filtered(&i.events[*split..])),
+        })
     })
 }
 
