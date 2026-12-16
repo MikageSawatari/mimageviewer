@@ -308,9 +308,13 @@ Closed               : player が閉じた
 ### 6.2 機器の ID と `cpal` の版
 
 - 共有・排他の機器は WASAPI の endpoint ID で覚える (名前は重複し得る)。ASIO はドライバ名。
-- **段 1 の最初に、本体 crate の `cpal` を 0.18 系 (2026-12-16 時点の最新 0.18.2) へ上げる**。共有の自動変換の修正 (§8.4) が入った
-  0.18.2 以上を `Cargo.toml` で明示する (r5 の 4.1) (MV エディタ・tester・
-  music_lab は 0.16 のまま)。0.17 で `DeviceTrait::id` / `HostTrait::device_by_id` が入り、ASIO の
+- **段 1 の最初に、`cpal` を 0.18 系 (2026-12-16 時点の最新 0.18.2) へ上げる**。共有の自動変換の修正 (§8.4) が入った
+  0.18.2 以上を `Cargo.toml` で明示する (r5 の 4.1)。**ワークスペースの 4 つの crate (本体・MV エディタ `crates/musicvideo-editor`・
+  VST3 host tester `crates/vst3-host-tester`・`tools/music_lab`) を全部同じ版にする** (2026-12-16、統括の了承。0.16 と 0.18.2 は
+  `alsa`・`alsa-sys` の版が違い、`alsa-sys` の `links = "alsa"` がぶつかるので、1 つのワークスペースに並べられない。§18)。
+  3 つの変更は API を合わせるだけにとどめる。MV エディタは今の挙動 (Windows の既定の機器を変えても前の機器で鳴り続ける) を保つため、
+  開く時点の既定の機器を ID で開く (本体の D4 と同じ。音の経路は共有・既定のまま)。API を合わせる以上の変更が要ると分かったら
+  止めて統括へ知らせる。0.17 で `DeviceTrait::id` / `HostTrait::device_by_id` が入り、ASIO の
   `kAsioResetRequest` の処理、`kAsioBufferSizeChange` への追従、レート変更時の `StreamInvalidated` が入っている
   (cpal の CHANGELOG と r1 のソース確認)。
 - 上げるときの移行 (r1 P2-1。実装担当がコードで確かめる): `build_*_stream` は自動で始まらない (`play()` を明示)、
@@ -968,6 +972,10 @@ SDK の写しの文書を主に使った。
   区別) と P3 6 件 (§5.6 の範囲、warm-up の機器とレート、Remote の 48 kHz の経路、ASIO の `SampleRateChanged` と reset の区別、
   トレイ常駐と次の起動の表示、ASIO の拒否の試験の期待値) を r5.1 で反映 (設計担当。再レビューは受けず、実装の 1 回目の独立レビューで
   確かめる)。
+- 2026-12-16: 実装の準備で、本体だけを `cpal` 0.18.2 に上げると `cargo fetch` が失敗した (exit 101)。0.16 の依存の `alsa-sys` と
+  0.18.2 の依存の `alsa-sys` 0.4.0 がどちらも `links = "alsa"` を持ち、同じワークスペースに 2 つ置けない (Windows でも依存の解決は
+  対象を問わず行われる)。MV エディタ・VST3 host tester・music_lab はどれもワークスペースの member なので、統括の了承で 4 つとも
+  0.18.2 に上げることにした (§6.2)。
 
 ## 19. r1 のレビューで確かめた、同じ viewer context の経路 (記録)
 

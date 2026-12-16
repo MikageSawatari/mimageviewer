@@ -530,7 +530,7 @@ fs4 = "0.13"
 # 「FFmpeg LGPL DLL 管理」節を参照。
 ffmpeg-the-third = { version = "3", default-features = false, features = ["codec", "filter", "format", "software-resampling", "software-scaling"] }
 # 動画の音声出力 (Windows では WASAPI Shared モード)。
-cpal = "0.16"
+cpal = "0.18.2"
 # 動画倍速再生用のピッチ維持タイムストレッチ。MIT ライセンス。
 signalsmith-stretch = "0.1.3"
 # ファイル名スタックのユーザー定義分割ルール (docs/filename-stack-scripting-plan.md)。
