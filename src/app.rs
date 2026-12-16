@@ -115207,7 +115207,7 @@ fn save_video_resume_position(
 /// Keep the original failure in the legacy worker's log before ending its channel.
 fn abort_after_denoise_failure(idx: usize, error: &crate::ai::AiError, has_upscale: bool) -> bool {
     crate::logger::log(format!("[AI] Denoise failed for idx={idx}: {error}"));
-    !has_upscale || crate::ai::inference_lost_device(error)
+    !has_upscale || crate::ai::failed_due_to_device_loss(error)
 }
 
 #[cfg(all(test, windows))]
@@ -115232,6 +115232,7 @@ mod ai_1126_denoise_tests {
                 true,
             ),
             (AiError::Ort("ordinary denoise failure".into()), true, false),
+            (AiError::SessionDiscardedAfterDeviceLoss, true, true),
             (AiError::Ort("ordinary denoise failure".into()), false, true),
         ] {
             let detail = error.to_string();

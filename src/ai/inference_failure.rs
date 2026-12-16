@@ -1,6 +1,11 @@
 //! Narrow inference-time classification, shared by session owners.
 use super::AiError;
 
+/// Stop this request for both an observed failure and a rejected stale session.
+pub(crate) fn failed_due_to_device_loss(error: &AiError) -> bool {
+    inference_lost_device(error) || matches!(error, AiError::SessionDiscardedAfterDeviceLoss)
+}
+
 pub(crate) fn inference_lost_device(error: &AiError) -> bool {
     let detail = match error {
         AiError::OrtStatus { code, .. }
@@ -29,6 +34,18 @@ pub(crate) fn inference_lost_device(error: &AiError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_1126_discarded_session_is_device_loss_without_an_ort_observation() {
+        let error = AiError::SessionDiscardedAfterDeviceLoss;
+        assert!(!inference_lost_device(&error));
+        assert!(failed_due_to_device_loss(&error));
+        assert!(!error.to_string().contains("ONNX Runtime error"));
+        assert!(failed_due_to_device_loss(&AiError::Ort("887A0005".into())));
+        assert!(!failed_due_to_device_loss(&AiError::Ort(
+            "invalid shape".into()
+        )));
+    }
 
     #[test]
     fn ai_1126_device_loss_classification_is_narrow() {

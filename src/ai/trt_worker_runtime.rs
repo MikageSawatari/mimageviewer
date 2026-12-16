@@ -585,7 +585,7 @@ fn write_response(
 }
 
 fn worker_lost_device(error: &super::AiError) -> bool {
-    if super::inference_lost_device(error) {
+    if super::failed_due_to_device_loss(error) {
         return true;
     }
     let detail = match error {
@@ -825,6 +825,15 @@ mod mangajanai_tests {
 #[cfg(test)]
 mod ai_1125_tests {
     use super::super::AiError;
+    #[test]
+    fn ai_1125_discarded_session_reports_device_lost_without_synthetic_ort_status() {
+        let error = AiError::SessionDiscardedAfterDeviceLoss;
+        let response = worker_failure(&error);
+        let detail = error.to_string();
+        assert_eq!(response.failure_kind, Some(WorkerFailureKind::DeviceLost));
+        assert_eq!(response.error.as_deref(), Some(detail.as_str()));
+        assert!(!super::super::inference_lost_device(&error));
+    }
     use super::*;
     fn decode(seq: Option<u64>, response: WorkerResp) -> WorkerResp {
         let mut bytes = Vec::new();

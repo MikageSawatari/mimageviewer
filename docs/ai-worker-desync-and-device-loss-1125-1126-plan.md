@@ -168,8 +168,16 @@
   `contains_key` / `is_loaded`・unload・外部モデルの明示解放) は、ロックを取る共通の関数を通し、その中で最初に
   `sync(current)` を呼ぶ。`seen_epoch != current` なら中身を全部 drop し (グループの LRU と pin の記録も空にする)、
   `seen_epoch = current` にする。世代はロックを持ったまま進めるので、次にロックを取った要求は必ず古い中身を捨ててから使う。
+- **貸し出し直前にも照合する**: もう一方の置き場で作成中に世代が進む場合があるため、入口の同期だけでは足りない。
+  共有・外部セッションは貸し出し直前に `seen_epoch` と現在の世代を比較し、違えば自分のロック内で同期して貸さない。
+  共有モデルの作成も lease を返す前に照合する。一時セッションは作成**前**の世代を保存し、作成後の貸し出し直前に
+  比較して違えば専用ロック内で drop する。失敗は専用の `AiError::SessionDiscardedAfterDeviceLoss`。
+  これは ORT から device の喪失を観測したエラーではなく、`inference_lost_device` は偽、世代と観測ログを増やさない。
+  要求の続行を止める `failed_due_to_device_loss` は、この失敗と実際の device 喪失の両方を真にする。
+  通常の共有・外部キャッシュのロックは poison で panic する既存の規則を保ち、poison を回復する対象を増やさない
+  (lease の Drop と既存のテスト用 inspection、以前から回復する一時セッションの専用ロックはそのまま)。
 - **古いセッションを実際に解放する**: device を失った device を参照するセッションが 1 つでも残ると、D3D12 は同じアダプターの
-  device を作り直せない (Microsoft の `D3D12CreateDevice` の仕様。実機では未確認)。そこで世代を進めたラッパーは、
+  device を作り直せない (Microsoft の `D3D12CreateDevice` の仕様。実機では未確認)。そこで世代の変化を検出したラッパーは、
   自分のロックを離した**後**に、`AiRuntime` の 2 つの置き場を順に同期する (`sync_all_stores()`、ロックは 1 つずつ)。
   この同期は世代を確かめて古い中身だけを捨て、新しい世代の中身は消さない。待ち・再試行は足さない。
 - **lease の使用時の照合**: `ModelLease` は取得時の `seen_epoch` を持つ (置き場への Weak と kind に加えて)。
@@ -177,7 +185,7 @@
   (Weak から AiRuntime の世代には届かず、比較だけで新しい pin を守れる)。
   - lease を持つ推論 (アップスケール・MangaJaNai のタイル推論 = `upscale.rs`、worker の Infer = `trt_worker_runtime.rs`、
     デノイズ = `denoise.rs`) は lease を渡して行う (`with_leased_session(&lease, f)`)。ロックの中で同期の後に
-    `lease.epoch != seen_epoch` なら、セッションを貸さずに失敗を返す (「device を失ったため作り直しが必要」の `AiError`)。
+    `lease.epoch != seen_epoch` なら、セッションを貸さずに `AiError::SessionDiscardedAfterDeviceLoss` を返す。
     途中で作り直された新しいセッションを pin なしで使わず、lease が持つモデルの出どころ (MangaJaNai の source) と pin の数を守る。
   - lease の解放 (`Drop`) は、保存した `seen_epoch` と置き場の `seen_epoch` が違えば何もしない (古い lease が新しい pin を減らさない)。
   - lease を持たない複数回の推論 (MI-GAN の複数パス・複数タイル = `ui_erase.rs`、顔検出の解像度ごとの段 = `detect.rs`、
@@ -191,7 +199,7 @@
   を外側の closure の中で `runtime.note_inference_failure(&error)` に渡す (ロックを持ったまま。`LoadFailed` との区別は今のまま)。
   ロックを離した後の `sync_all_stores()` は、ラッパーが「closure の中で世代が進んだか」を前後の世代の比較で知って行う。
 - **デノイズ + アップスケール**: `final_pipeline.rs` はデノイズが失敗しても拡大モデルがあれば続行する。デノイズの失敗が
-  device の喪失 (`inference_lost_device`) なら続行せず、その失敗を要求の失敗として返す (準備済みの拡大の lease は世代が違うので
+  device の喪失または古い世代の拒否 (`failed_due_to_device_loss`) なら続行せず、その失敗を要求の失敗として返す (準備済みの拡大の lease は世代が違うので
   どのみち拒否され、後段の失敗で元の失敗が上書きされるため)。通常のデノイズの失敗の後の続行は今のまま。
   `app.rs` の同型の経路 (デノイズ → 拡大) も同じ規則にする。
 - 要求の失敗の報告: タイル推論は直列で、失敗は `?` で要求を終えるので、後続のタイルの失敗で上書きされない。
@@ -202,7 +210,8 @@
 ### 3.4 AI 着色 (Sana)
 
 - `SanaRunner::infer` の失敗を文字列ではなく `SanaInferError { reason: String, device_lost: bool }` で返す
-  (`device_lost` は `SanaSessions::infer` の `AiError` に §3.2 の述語を当てた結果)。
+  (`device_lost` は `SanaSessions::infer` の `AiError` に `failed_due_to_device_loss` を当てた結果。
+  ORT の device 喪失と、古い世代のセッションを貸さなかった失敗の両方を含む)。
 - worker の処理で、`runner.infer` から戻った**直後** (要求の停止の理由 `RunStop` を見る前) に `device_lost` なら、
   通常の `idle_since` の更新の代わりに、状態のロックの中で `loaded_sessions = None`、ロックの外で `runner.release_sessions()`
   (アイドル時の解放と同じ手順)、ログ 1 行。perf の `step_counts()` は解放の前に取る (失敗までに進んだステップ数を残す)。推論中に受付の変更・購読者の消失があっても解放する。

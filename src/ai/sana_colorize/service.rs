@@ -589,7 +589,7 @@ pub(super) struct SanaInferError {
 impl From<crate::ai::AiError> for SanaInferError {
     fn from(error: crate::ai::AiError) -> Self {
         Self {
-            device_lost: crate::ai::inference_lost_device(&error),
+            device_lost: crate::ai::failed_due_to_device_loss(&error),
             reason: error.to_string(),
         }
     }

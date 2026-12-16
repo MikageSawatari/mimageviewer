@@ -11,6 +11,15 @@ fn lost() -> AiError {
     }
 }
 
+fn assert_stores_cleaned(runtime: &AiRuntime) {
+    let epoch = runtime.device_epoch.load(Ordering::Acquire);
+    assert_eq!(
+        runtime.store_epochs_and_counts_for_test(),
+        ((epoch, 0), (epoch, 0)),
+        "cleanup must finish before returning, without another syncing entry"
+    );
+}
+
 struct Probe(Arc<AtomicUsize>);
 impl Probe {
     fn new(live: &Arc<AtomicUsize>) -> Self {
@@ -59,9 +68,64 @@ fn ai_1126_transient_observation_advances_only_its_runtime_epoch() {
     );
     assert!(matches!(result, Err(AiError::OrtStatus { .. })));
     assert_eq!(runtime.device_epoch.load(Ordering::Acquire), 1);
-    assert_eq!(runtime.lock_sessions().seen_epoch, 1);
-    assert_eq!(runtime.lock_external_sessions().seen_epoch, 1);
+    assert_stores_cleaned(&runtime);
     assert_eq!(other.device_epoch.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn ai_1126_transient_creation_race_discards_before_inference_without_rebumping_epoch() {
+    let runtime = AiRuntime::empty_for_test();
+    let live = Arc::new(AtomicUsize::new(0));
+    let called = AtomicBool::new(false);
+    let result = runtime.run_transient_session_with(
+        ModelKind::SubjectMatte,
+        &AtomicBool::new(false),
+        || {
+            let session = Probe::new(&live);
+            let _other_store = runtime.lock_external_sessions();
+            assert!(runtime.note_inference_failure(&lost()));
+            Ok(session)
+        },
+        |_| {
+            called.store(true, Ordering::Release);
+            Ok(())
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(AiError::SessionDiscardedAfterDeviceLoss)
+    ));
+    assert!(!called.load(Ordering::Acquire));
+    assert_eq!(live.load(Ordering::Acquire), 0);
+    assert_stores_cleaned(&runtime);
+    let _store = runtime.lock_sessions();
+    assert!(!runtime.note_inference_failure(&AiError::SessionDiscardedAfterDeviceLoss));
+    assert_eq!(runtime.device_epoch.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn ai_1126_normal_store_entries_do_not_recover_poisoned_state() {
+    for external in [false, true] {
+        let runtime = AiRuntime::empty_for_test();
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if external {
+                let _guard = runtime.lock_external_sessions();
+                panic!("injected external-store panic");
+            } else {
+                let _guard = runtime.lock_sessions();
+                panic!("injected shared-store panic");
+            }
+        }));
+        assert!(poisoned.is_err());
+        let entered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if external {
+                drop(runtime.lock_external_sessions());
+            } else {
+                drop(runtime.lock_sessions());
+            }
+        }));
+        assert!(entered.is_err(), "normal entries must preserve poison");
+    }
 }
 
 #[cfg(windows)]
@@ -157,17 +221,19 @@ fn ai_1126_cpu_wrappers_invalidate_both_stores_reject_old_leases_and_keep_errors
     assert!(
         matches!(result, Err(AiError::OrtStatus { code, .. }) if code == ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32)
     );
+    assert_stores_cleaned(&runtime);
     assert!(waiter.unwrap().join().unwrap().is_err());
     assert!(!runtime.is_loaded(kind));
     assert!(runtime.lock_external_sessions().entries.is_empty());
     let replacement = acquire();
-    assert!(
-        runtime
-            .with_leased_session(&lease, |_, _, _| -> Result<(), AiError> {
-                panic!("stale lease used replacement")
-            })
-            .is_err()
-    );
+    let epoch = runtime.device_epoch.load(Ordering::Acquire);
+    assert!(matches!(
+        runtime.with_leased_session(&lease, |_, _, _| -> Result<(), AiError> {
+            panic!("stale lease used replacement")
+        }),
+        Err(AiError::SessionDiscardedAfterDeviceLoss)
+    ));
+    assert_eq!(runtime.device_epoch.load(Ordering::Acquire), epoch);
     drop(lease);
     assert_eq!(runtime.model_lease_count_for_test(kind), 1);
     runtime.sync_all_stores();
@@ -190,6 +256,7 @@ fn ai_1126_cpu_wrappers_invalidate_both_stores_reject_old_leases_and_keep_errors
             AiError::OrtStatus { .. }
         )))
     ));
+    assert_stores_cleaned(&runtime);
     assert!(runtime.lock_external_sessions().entries.is_empty());
     assert!(!runtime.is_loaded(kind));
 
@@ -198,6 +265,7 @@ fn ai_1126_cpu_wrappers_invalidate_both_stores_reject_old_leases_and_keep_errors
     seed_external();
     let result = runtime.with_external_session(&path, |_| Err::<(), _>(lost()));
     assert!(matches!(result, Err(AiError::OrtStatus { .. })));
+    assert_stores_cleaned(&runtime);
     assert!(!runtime.is_loaded(kind));
     assert!(runtime.lock_external_sessions().entries.is_empty());
 
@@ -223,4 +291,66 @@ fn ai_1126_cpu_wrappers_invalidate_both_stores_reject_old_leases_and_keep_errors
         Err(crate::ai::detect::DetectError::LoadFailed(_))
     ));
     assert_eq!(runtime.device_epoch.load(Ordering::Acquire), epoch);
+
+    // A transient inference failure must also release both populated caches
+    // before it returns, rather than relying on the next cache entry.
+    let _new_lease = acquire();
+    seed_external();
+    let live = Arc::new(AtomicUsize::new(0));
+    let result = runtime.run_transient_session_with(
+        ModelKind::SubjectMatte,
+        &AtomicBool::new(false),
+        || Ok(Probe::new(&live)),
+        |_| Err::<(), _>(lost()),
+    );
+    assert!(matches!(result, Err(AiError::OrtStatus { .. })));
+    assert_stores_cleaned(&runtime);
+    assert_eq!(live.load(Ordering::Acquire), 0);
+
+    // Creating under one store's lock can overlap device loss in the other.
+    // The final admission check must discard the just-created external session.
+    let called = AtomicBool::new(false);
+    let result = runtime.with_external_session_prepared(
+        key.clone(),
+        ExternalSessionPreparePerf::new("ai_1126_create_race"),
+        |_| {
+            let session = make_session();
+            let _other_store = runtime.lock_sessions();
+            assert!(runtime.note_inference_failure(&lost()));
+            Ok(session)
+        },
+        |_| {
+            called.store(true, Ordering::Release);
+            Ok(())
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(AiError::SessionDiscardedAfterDeviceLoss)
+    ));
+    assert!(!called.load(Ordering::Acquire));
+    assert_stores_cleaned(&runtime);
+
+    // The shared creation route must not publish a lease for the old epoch.
+    let result = runtime.acquire_model_with_for_test(
+        kind,
+        SessionExecutionProviders::WithoutDirectMl,
+        || {
+            let session = make_session();
+            let _other_store = runtime.lock_external_sessions();
+            assert!(runtime.note_inference_failure(&lost()));
+            Ok(session)
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(AiError::SessionDiscardedAfterDeviceLoss)
+    ));
+    let epoch = runtime.device_epoch.load(Ordering::Acquire);
+    assert_eq!(runtime.store_epochs_and_counts_for_test().0, (epoch, 0));
+    assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+    let result = runtime.with_session(kind, |_| -> Result<(), AiError> {
+        panic!("session created in the old epoch was borrowed")
+    });
+    assert!(matches!(result, Err(AiError::ModelNotFound(_))));
 }

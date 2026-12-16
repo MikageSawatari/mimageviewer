@@ -349,7 +349,7 @@ pub(crate) fn execute_selected_final_ai(
             Err(_error) if cancel.load(Ordering::Relaxed) => {
                 return Err(FinalAiExecutionError::Cancelled);
             }
-            Err(error) if upscale_model.is_none() || super::inference_lost_device(&error) => {
+            Err(error) if upscale_model.is_none() || super::failed_due_to_device_loss(&error) => {
                 return Err(FinalAiExecutionError::Failed(error.into()));
             }
             Err(error) => {

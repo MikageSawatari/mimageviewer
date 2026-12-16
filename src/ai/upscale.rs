@@ -1663,6 +1663,8 @@ fn run_tile_inference(
             let t_run = std::time::Instant::now();
             let outputs = {
                 let _gpu_inference = super::gpu_pressure::GpuInferenceGuard::for_session(providers);
+                #[cfg(all(test, windows))]
+                model_lease_tests::injected_tile_failure(runtime, model_kind)?;
                 session.run(ort::inputs![input_tensor])
             }
             .map_err(|e| AiError::ort_status(&e, format!("run ({model_kind:?}): {e}")))?;

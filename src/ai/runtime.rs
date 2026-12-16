@@ -857,19 +857,13 @@ pub struct AiRuntime {
 
 impl AiRuntime {
     fn lock_sessions(&self) -> MutexGuard<'_, ModelSessions<ModelSession>> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut sessions = self.sessions.lock().unwrap();
         sessions.sync(self.device_epoch.load(Ordering::Acquire));
         sessions
     }
 
     fn lock_external_sessions(&self) -> MutexGuard<'_, ExternalModelCache<Session>> {
-        let mut sessions = self
-            .external_sessions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut sessions = self.external_sessions.lock().unwrap();
         sessions.sync(self.device_epoch.load(Ordering::Acquire));
         sessions
     }
@@ -936,8 +930,14 @@ impl AiRuntime {
         if cancel.load(Ordering::Acquire) {
             return Err(AiError::Cancelled);
         }
-        let mut session = create()?;
         let epoch = self.device_epoch.load(Ordering::Acquire);
+        let mut session = create()?;
+        if self.device_epoch.load(Ordering::Acquire) != epoch {
+            drop(session);
+            drop(_guard);
+            self.sync_all_stores();
+            return Err(AiError::SessionDiscardedAfterDeviceLoss);
+        }
         let result = infer(&mut session);
         self.finish_inference(&result);
         drop(session); // Must finish destruction before releasing the matte lock.
@@ -1262,6 +1262,11 @@ impl AiRuntime {
         let kind: UpscaleModelRef = kind.into();
         Self::require_shared_model(kind)?;
         sessions.acquire_with(kind, create)?;
+        let current = self.device_epoch.load(Ordering::Acquire);
+        if sessions.seen_epoch != current {
+            sessions.sync(current);
+            return Err(AiError::SessionDiscardedAfterDeviceLoss);
+        }
         Ok(ModelLease {
             epoch: sessions.seen_epoch,
             sessions: if model_requires_lease(kind) {
@@ -1301,7 +1306,28 @@ impl AiRuntime {
     #[cfg(test)]
     pub(crate) fn model_lease_count_for_test(&self, kind: impl Into<UpscaleModelRef>) -> usize {
         let kind: UpscaleModelRef = kind.into();
-        self.lock_sessions().lease_count(kind)
+        // Panic-unwind tests inspect the released pin after lease Drop recovers
+        // the poisoned mutex. Production entries still fail on poison.
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions.sync(self.device_epoch.load(Ordering::Acquire));
+        sessions.lease_count(kind)
+    }
+
+    /// Observe cleanup itself; taking this snapshot must never synchronize stores.
+    #[cfg(test)]
+    pub(crate) fn store_epochs_and_counts_for_test(&self) -> ((u64, usize), (u64, usize)) {
+        let shared = {
+            let sessions = self.sessions.lock().unwrap();
+            (sessions.seen_epoch, sessions.len_for_test())
+        };
+        let external = {
+            let sessions = self.external_sessions.lock().unwrap();
+            (sessions.seen_epoch, sessions.entries.len())
+        };
+        (shared, external)
     }
 
     fn create_model_session(
@@ -1408,29 +1434,54 @@ impl AiRuntime {
     where
         F: FnOnce(&mut Session) -> Result<R, AiError>,
     {
-        let mut prepare = ExternalSessionPreparePerf::new(trace_label);
+        let prepare = ExternalSessionPreparePerf::new(trace_label);
         let key = ExternalModelKey::read(path)?;
+        let model_path = key.path.clone();
+        self.with_external_session_prepared(
+            key,
+            prepare,
+            |prepare| {
+                prepare.cache = "load_failed";
+                let backend = match self.backend.effective {
+                    AiBackend::DirectMl | AiBackend::TensorRt => "DirectML",
+                    AiBackend::Cpu => "CPU",
+                };
+                crate::logger::log(format!(
+                    "[AI] Loading external model from {} ({})",
+                    model_path.display(),
+                    backend
+                ));
+                let (session, _) = self.create_session(&model_path, false, None)?;
+                prepare.cache = "loaded";
+                Ok::<_, AiError>(session)
+            },
+            f,
+        )
+    }
+
+    fn with_external_session_prepared<F, R>(
+        &self,
+        key: ExternalModelKey,
+        mut prepare: ExternalSessionPreparePerf,
+        create: impl FnOnce(&mut ExternalSessionPreparePerf) -> Result<Session, AiError>,
+        f: F,
+    ) -> Result<R, AiError>
+    where
+        F: FnOnce(&mut Session) -> Result<R, AiError>,
+    {
         prepare.cache = "lock_failed";
         let mut sessions = self.lock_external_sessions();
-        let model_path = key.path.clone();
         prepare.cache = "hit";
-        let session = sessions.get_or_load(key, || {
-            prepare.cache = "load_failed";
-            let backend = match self.backend.effective {
-                AiBackend::DirectMl | AiBackend::TensorRt => "DirectML",
-                AiBackend::Cpu => "CPU",
-            };
-            crate::logger::log(format!(
-                "[AI] Loading external model from {} ({})",
-                model_path.display(),
-                backend
-            ));
-            let (session, _) = self.create_session(&model_path, false, None)?;
-            prepare.cache = "loaded";
-            Ok::<_, AiError>(session)
-        })?;
+        let session_epoch = sessions.seen_epoch;
+        let session = sessions.get_or_load(key, || create(&mut prepare))?;
         drop(prepare);
         let epoch = self.device_epoch.load(Ordering::Acquire);
+        if session_epoch != epoch {
+            sessions.sync(epoch);
+            drop(sessions);
+            self.sync_all_stores();
+            return Err(AiError::SessionDiscardedAfterDeviceLoss);
+        }
         let result = f(session);
         self.finish_inference(&result);
         drop(sessions);
@@ -1612,15 +1663,18 @@ impl AiRuntime {
         );
         let mut sessions = self.lock_sessions();
         wait.acquired();
+        let epoch = self.device_epoch.load(Ordering::Acquire);
+        if sessions.seen_epoch != epoch {
+            sessions.sync(epoch);
+            drop(sessions);
+            self.sync_all_stores();
+            return Err(AiError::SessionDiscardedAfterDeviceLoss);
+        }
         if let Some(lease) = lease {
             if lease.epoch != sessions.seen_epoch {
-                return Err(AiError::OrtStatus {
-                    code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
-                    detail: "Device was lost; acquire a new model lease".into(),
-                });
+                return Err(AiError::SessionDiscardedAfterDeviceLoss);
             }
         }
-        let epoch = self.device_epoch.load(Ordering::Acquire);
         let session = sessions.get_mut(&kind).ok_or_else(|| match kind {
             UpscaleModelRef::Builtin(kind) => AiError::ModelNotFound(kind),
             UpscaleModelRef::User(_) => {

@@ -2,6 +2,16 @@
 use super::*;
 
 #[test]
+fn ai_1126_sana_discarded_session_stops_without_synthetic_ort_status() {
+    let error = crate::ai::AiError::SessionDiscardedAfterDeviceLoss;
+    let reason = error.to_string();
+    let error = SanaInferError::from(error);
+    assert!(error.device_lost);
+    assert_eq!(error.reason, reason);
+    assert!(!error.reason.contains("ONNX Runtime error"));
+}
+
+#[test]
 fn ai_1126_sana_infer_error_preserves_reason_and_classifies_device_loss() {
     for (reason, expected) in [
         ("Sana encode: 887A0005 device removed", true),

@@ -85,6 +85,11 @@ impl<S> ModelSessions<S> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn len_for_test(&self) -> usize {
+        self.sessions.len()
+    }
+
     pub(super) fn contains_key(&self, kind: &(impl Copy + Into<UpscaleModelRef>)) -> bool {
         let kind: UpscaleModelRef = (*kind).into();
         self.sessions.contains_key(&kind)
