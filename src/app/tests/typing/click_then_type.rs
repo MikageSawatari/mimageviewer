@@ -6,9 +6,11 @@
 //! For an empty field with hint text the press is hit-tested against the stale
 //! empty galley, which puts the caret at 0: typed `tag` becomes `agt`.
 //!
-//! These tests describe the chronological contract (characters typed after a
-//! click are inserted at the clicked position, and are not lost when the click
-//! is what focuses the field). They fail on the code of 2026-12-16.
+//! These tests describe the chronological contract for a press on a field that
+//! already has focus: input typed before the press goes to the old caret, input
+//! typed after it goes to the pressed position. The design is
+//! docs/text-edit-press-order-1115-plan.md (§3 lists which tests fail on the
+//! code of 2026-12-16 and which only pin the current order).
 use super::*;
 
 const HINT: &str = "作品名・作者名など";
@@ -130,7 +132,42 @@ fn click_then_type_same_pass_nonempty_field_inserts_at_clicked_position() {
     assert_eq!(field.text, "xyabc");
 }
 
+/// Text typed before the press in the same pass: one Text event, then the press.
+fn type_then_click_in_one_pass(field: &mut Field, typed: &str, pos: egui::Pos2) {
+    field.pass(vec![
+        egui::Event::Text(typed.into()),
+        pointer(pos, true),
+        pointer(pos, false),
+    ]);
+}
+
 #[test]
+fn click_then_type_text_before_press_on_empty_hint_field() {
+    // Reverse order of the observed case: `t` is typed first, then the field is
+    // clicked right of `t`. The press must be hit-tested against the galley that
+    // already contains `t`, not the stale empty hint-text galley.
+    let mut field = Field::new("", true, true);
+    let center = field.rect.center();
+    field.hover(center);
+    type_then_click_in_one_pass(&mut field, "t", center);
+    field.type_text("ag");
+    assert_eq!(field.text, "tag");
+}
+
+#[test]
+fn click_then_type_text_before_press_keeps_old_caret() {
+    // Pair of the non-empty case: `x` was typed at the old caret (end) before
+    // clicking in front of `abc`, so only the later `y` goes to the front.
+    let mut field = Field::new("abc", false, true);
+    let before_text = egui::pos2(field.rect.left() + 1.0, field.rect.center().y);
+    field.hover(before_text);
+    type_then_click_in_one_pass(&mut field, "x", before_text);
+    field.type_text("y");
+    assert_eq!(field.text, "yabcx");
+}
+
+#[test]
+#[ignore = "§1.1115 design §4.3/§4.4: focus moving to the field in the pass of the press is out of scope; separate backlog item"]
 fn click_then_type_same_pass_unfocused_field_keeps_first_char() {
     // When the click is what focuses the field, the characters of the same
     // pass are processed before the press grants focus and are dropped.
@@ -147,17 +184,22 @@ fn click_then_type_same_pass_unfocused_field_keeps_first_char() {
 fn typing_tag_apply_click_then_type_same_pass() {
     let mut h = dialogs::tag_apply_harness();
     h.stage = "click the focused empty tag field and type in the same pass".into();
-    let center = probe::fields()
+    let target = probe::fields()
         .iter()
         .rev()
         .find(|field| field.id == h.id)
-        .map(|field| field.rect.center())
+        .map(|field| {
+            // The harness setup already clicked the center. Click well right of
+            // it (beyond max_click_dist) so this is a single click, not the
+            // second click of a double click (design §3, review r1 P3-2).
+            egui::pos2(field.rect.right() - 20.0, field.rect.center().y)
+        })
         .expect("tag field drawn");
-    h.tick(vec![egui::Event::PointerMoved(center)]);
+    h.tick(vec![egui::Event::PointerMoved(target)]);
     h.expected.push('t');
     h.tick(vec![
-        pointer(center, true),
-        pointer(center, false),
+        pointer(target, true),
+        pointer(target, false),
         key(egui::Key::T, true, egui::Modifiers::NONE),
         egui::Event::Text("t".into()),
     ]);
