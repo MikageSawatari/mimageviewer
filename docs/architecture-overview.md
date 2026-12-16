@@ -1076,6 +1076,7 @@ synthetic keyもlogical registration／key単位で終端権限を持ち、physi
 | `ai/` | ONNX Runtime (DirectML or TensorRT) によるアップスケール / デノイズ / Inpainting / 補正レイヤー被写体選択と、ヒューリスティックによる画像種別分類。`AiBackend` で multi-EP 対応、TRT 用に `tensorrt_pack` (DLL pack 検出) と `tensorrt_builder` (子プロセスエンジンビルダー) を持つ。TRT 推論はメインから別プロセスへ shm + JSON IPC でルーティング (`trt_worker_pool` / `trt_worker_proto` / `trt_worker_runtime` / `trt_worker_shm`)。`trt_worker_lifecycle` が process 共通の typed state、revision、retry budget、pool identity、request route、background reaper を所有し、通常表示 / prefetch / book / materializer / video / Remote を一つの demand gate へ合流させる。TensorRT 設定でも起動時には worker を自動起動せず、対象 AI 処理が必要になった最初のタイミングで遅延起動する。worker 起動失敗は protocol から owner と UI notice まで `ProcessSpawn / Transport / Timeout / Protocol / ParentSetup / RuntimeInit / CommandRejected` の型を保ち、最初の3種だけ exact episode で1回再試行する。決定的失敗は manual / backend / pack rearm まで terminal、推論中 death は最大3回だけ自動回復し、全要求は同じ pool identity の route lease を使う。runtime init rejection は元の DirectML fallback reason を保持して即時表示する。backend off / uninstall / exit は先に route を失効し、最後の lease 後の子 shutdown / wait を background reaper が行う。U²-Netp 被写体選択は小型モデルとして in-process CPU 強制ロードで使う |
 | `png_metadata.rs` | PNG の tEXt/iTXt/zTXt に埋め込まれた AI メタデータ読み取り |
 | `exif_reader.rs` | EXIF 読み取り (rexif)。構造タグの抑止と Exif 2.3x 拡張タグの日本語名マップを持つ |
+| `exif_orientation.rs` | Orientation専用の有界なTIFF/JPEG読取と音声のIFD0 inline SHORT読取。全項目EXIF表示とは分離し、直接IFDの重複・重なりを展開しない（§1.354） |
 | `xmp_reader.rs` | XMP 読み取り (quick-xml)。`xtw:*` 名前空間のツイート情報を抽出し「XMP ツイート情報」パネルに表示 |
 
 アップスケールの CPU 側は、request ごとの blender が TRT 出力の変換とタイル合成を順に行う。
@@ -1235,6 +1236,9 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | `ui_susie_diagnostic.rs` | Susie プラグイン診断パネルの描画。環境設定の「ファイル処理 → Susie プラグイン」ページから切り出し、`PoolStatus` 各バリアントごとにメッセージ・配色を出し分け。`egui_kittest` のスナップショットテスト対象 |
 | `changelog_markdown.rs` | 更新履歴 (GitHub release body) の Markdown サブセット描画。バージョン更新ダイアログ (`ui_dialogs/update_notice.rs`) から呼ばれ、見出し / 箇条書き / `**強調**` / `` `コード` `` / `<kbd>キー</kbd>` を整形。`egui_kittest` のスナップショットテスト対象 |
 | `version_highlights.rs` (v2.0.0) | 更新後の「重要な変更点」(④)。exe 埋め込みテーブル + 純関数 `highlights_to_show` (またぎ累積、unit test) + 描画 `render`。ダイアログは `ui_dialogs/whats_new.rs`。`update_check` (更新前・ネット・全文) と別物で、更新後・オフライン・操作/既定変更の主要部分のみ。`whats_new_acknowledged_version` から未読を選び、利用者が閉じたときだけ保存。main の起動通知は `startup_notice_viewer_open` で3モードの閲覧中を保留し、描画とモーダル判定を同じ visible helper へ揃える。詳細は [変更点表示計画 §2](version-highlights-plan.md#2-トリガと既読記録-12322026-10-19) |
+
+本のしおり DB の読み取り専用入口は、DB 未作成と `sqlite_master` に `book_bookmarks` 表がない状態を、どちらもしおり 0 件として扱う（書き手は表を作成してから保存する）。
+表の確認は `book_bookmarks::open_readonly_at` に集約し、メタ情報転送・Remote・集約ビューで共有する。破損・ロックなど、ほかの SQL エラーはそのまま返す。
 
 ### 検索 / インデクサ / タグ
 

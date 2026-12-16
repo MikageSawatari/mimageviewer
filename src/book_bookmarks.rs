@@ -590,14 +590,12 @@ impl BookBookmarkDb {
         Ok(Self { conn })
     }
 
-    fn open_readonly(path: &Path) -> Result<Self, rusqlite::Error> {
-        let conn = rusqlite::Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-        )?;
-        conn.busy_timeout(std::time::Duration::from_secs(3))?;
+    fn open_readonly(path: &Path) -> Result<Option<Self>, rusqlite::Error> {
+        let Some(conn) = open_readonly_at(path)? else {
+            return Ok(None);
+        };
         conn.pragma_update(None, "query_only", true)?;
-        Ok(Self { conn })
+        Ok(Some(Self { conn }))
     }
 
     fn init_schema(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
@@ -1620,14 +1618,43 @@ pub fn load_all_from_disk() -> Result<Vec<BookBookmark>, rusqlite::Error> {
 
 /// リモート集約ビューなどの読み出し専用 worker 用。DB を作成・更新しない。
 pub fn load_all_from_disk_readonly() -> Result<Vec<BookBookmark>, rusqlite::Error> {
-    BookBookmarkDb::open_readonly(&db_path())?.list_all()
+    BookBookmarkDb::open_readonly(&db_path())?
+        .map(|db| db.list_all())
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 /// Remote write worker 用のコンテナ単位読み出し。DB を作成・更新しない。
 pub fn load_for_container_from_disk_readonly(
     path: &Path,
 ) -> Result<Vec<BookBookmark>, rusqlite::Error> {
-    BookBookmarkDb::open_readonly(&db_path())?.list_for_container(path)
+    BookBookmarkDb::open_readonly(&db_path())?
+        .map(|db| db.list_for_container(path))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+/// 読み取り専用 worker 共通の入口。DB 未作成・表作成前はしおり 0 件を表す。
+/// main DB は更新不可だが、メタ情報転送の対象を絞る TEMP 表は作成できる。
+pub(crate) fn open_readonly_at(
+    path: &Path,
+) -> Result<Option<rusqlite::Connection>, rusqlite::Error> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(None);
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(3))?;
+    // The writer creates this table before writing any bookmarks. Checking the
+    // schema here also validates the DB; corruption and lock errors propagate.
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'book_bookmarks')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(has_table.then_some(conn))
 }
 
 /// 横断一覧の削除 worker 用。元コンテナやページは一切操作しない。
@@ -1949,6 +1976,47 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readonly_missing_database_returns_no_bookmarks_without_creating_file() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        assert!(open_readonly_at(&db_path()).unwrap().is_none());
+        assert!(load_all_from_disk_readonly().unwrap().is_empty());
+        assert!(
+            load_for_container_from_disk_readonly(&data.path().join("book.pdf"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!db_path().exists());
+    }
+
+    #[test]
+    fn readonly_database_without_table_returns_no_bookmarks_without_creating_schema() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let writer = rusqlite::Connection::open(db_path()).unwrap();
+        assert!(open_readonly_at(&db_path()).unwrap().is_none());
+        assert!(load_all_from_disk_readonly().unwrap().is_empty());
+        assert!(
+            load_for_container_from_disk_readonly(&data.path().join("book.pdf"))
+                .unwrap()
+                .is_empty()
+        );
+        let tables: i64 = writer
+            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    #[test]
+    fn readonly_corrupt_database_returns_error() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let bytes = b"not a SQLite database";
+        std::fs::write(db_path(), bytes).unwrap();
+        assert!(open_readonly_at(&db_path()).is_err());
+        assert!(load_all_from_disk_readonly().is_err());
+        assert!(load_for_container_from_disk_readonly(&data.path().join("book.pdf")).is_err());
+        assert_eq!(std::fs::read(db_path()).unwrap(), bytes);
+    }
 
     #[test]
     fn folder_zip_bookmark_fifo_copies_fresh_ids_and_resolves_actual_zip_entries() {

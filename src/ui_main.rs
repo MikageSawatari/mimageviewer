@@ -31,6 +31,9 @@ use crate::tag_view::{TagViewMenuChoice, tag_view_menu_sections};
 pub(crate) mod address_breadcrumb;
 
 #[cfg(test)]
+#[path = "ui_main_context_dialog_tests.rs"]
+mod context_dialog_tests;
+#[cfg(test)]
 #[path = "ui_main_folder_order_drag_tests.rs"]
 mod folder_order_drag_tests;
 
@@ -15674,7 +15677,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     &mut changed,
                 );
                 ui.separator();
-                if ui.button("本の管理…").clicked() {
+                if ui.button("本の管理…").clicked() && self.dialog_entry_allowed() {
                     self.open_book_manager_from_action();
                     ui.close();
                 }
@@ -15688,7 +15691,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     &mut changed,
                 );
                 ui.separator();
-                if ui.button("コレクションを管理…").clicked() {
+                if ui.button("コレクションを管理…").clicked() && self.dialog_entry_allowed()
+                {
                     self.open_collection_manager(None);
                     ui.close();
                 }
@@ -15799,7 +15803,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     &mut changed,
                 );
                 ui.separator();
-                if ui.button("お気に入りを編集…").clicked() {
+                if ui.button("お気に入りを編集…").clicked() && self.dialog_entry_allowed()
+                {
                     self.show_favorites_editor = true;
                     ui.close();
                 }
@@ -15812,7 +15817,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     &mut changed,
                 );
                 ui.separator();
-                if ui.button("スマートフォルダを管理…").clicked() {
+                if ui.button("スマートフォルダを管理…").clicked() && self.dialog_entry_allowed()
+                {
                     self.open_smart_folder_manager(None);
                     ui.close();
                 }
@@ -15825,7 +15831,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     &mut changed,
                 );
                 ui.separator();
-                if ui.button("タグを管理…").clicked() {
+                if ui.button("タグを管理…").clicked() && self.dialog_entry_allowed() {
                     self.show_tag_editor = true;
                     ui.close();
                 }

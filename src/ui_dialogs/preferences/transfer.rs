@@ -383,6 +383,132 @@ mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
 
+    fn assert_primary_click_import_survives_ok(change_operations: bool) {
+        use crate::settings::FullscreenPrimaryClickMode;
+
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.fullscreen_primary_click = FullscreenPrimaryClickMode::PageTurn;
+        let mut source = app.settings.preferences_snapshot();
+        source.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
+        let export = crate::settings_transfer::export_preferences(&source).unwrap();
+        let parsed = crate::settings_transfer::parse_preferences(&export.json).unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(parsed)).unwrap();
+        app.show_settings_restore = true;
+        app.settings_restore_state.preferences_transfer =
+            Some(Box::new(PreferencesTransferState::Importing(rx)));
+        app.poll_preferences_transfer();
+        let draft = app.pref_state.as_ref().unwrap();
+        assert_eq!(
+            draft.initial_fullscreen_primary_click,
+            FullscreenPrimaryClickMode::PageTurn
+        );
+        assert_eq!(
+            draft.settings.fullscreen_primary_click,
+            FullscreenPrimaryClickMode::DoubleClickClose
+        );
+        assert_eq!(
+            app.settings.fullscreen_primary_click,
+            FullscreenPrimaryClickMode::PageTurn,
+            "取り込みだけでは live に反映しない"
+        );
+
+        if change_operations {
+            // There are only two modes. Change live and then change it back,
+            // making it disagree with the imported draft at Preferences OK.
+            for mode in [
+                FullscreenPrimaryClickMode::DoubleClickClose,
+                FullscreenPrimaryClickMode::PageTurn,
+            ] {
+                let mut operation = super::super::tests::preferences_state_for_test(&app.settings);
+                operation.settings.fullscreen_primary_click = mode;
+                app.apply_operation_customize_state(Box::new(operation));
+            }
+        }
+        assert!(app.preferences_dialog_has_unsaved_changes());
+        app.commit_preferences_dialog(&egui::Context::default());
+        assert_eq!(
+            app.settings.fullscreen_primary_click,
+            FullscreenPrimaryClickMode::DoubleClickClose
+        );
+        assert_eq!(
+            Settings::load().fullscreen_primary_click,
+            FullscreenPrimaryClickMode::DoubleClickClose
+        );
+    }
+
+    #[test]
+    fn preferences_operation_customize_primary_click_import_survives_ok() {
+        assert_primary_click_import_survives_ok(false);
+    }
+
+    #[test]
+    fn preferences_operation_customize_primary_click_import_wins_after_live_changes() {
+        assert_primary_click_import_survives_ok(true);
+    }
+
+    fn with_operation_open_after_primary_click_import(check: impl FnOnce(&mut App)) {
+        // Synthetic coexistence for the retained merge unit tests. The product
+        // cannot open Settings Restore / Preferences beside Operation Customize
+        // after the shared context-menu dialog admission in §1.1018 stage 4.
+        use crate::settings::FullscreenPrimaryClickMode;
+
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.fullscreen_primary_click = FullscreenPrimaryClickMode::PageTurn;
+        app.operation_customize_state = Some(Box::new(
+            super::super::tests::preferences_state_for_test(&app.settings),
+        ));
+        app.show_operation_customize = true;
+        let mut source = app.settings.preferences_snapshot();
+        source.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
+        let export = crate::settings_transfer::export_preferences(&source).unwrap();
+        let parsed = crate::settings_transfer::parse_preferences(&export.json).unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(parsed)).unwrap();
+        app.show_settings_restore = true;
+        app.settings_restore_state.preferences_transfer =
+            Some(Box::new(PreferencesTransferState::Importing(rx)));
+        app.poll_preferences_transfer();
+        assert!(app.show_preferences);
+        app.commit_preferences_dialog(&egui::Context::default());
+        assert_eq!(
+            app.settings.fullscreen_primary_click,
+            FullscreenPrimaryClickMode::DoubleClickClose
+        );
+        assert!(app.operation_customize_state.is_some());
+        check(&mut app);
+    }
+
+    #[test]
+    fn preferences_operation_customize_primary_click_import_survives_untouched_operation_ok() {
+        with_operation_open_after_primary_click_import(|app| {
+            let state = app.operation_customize_state.take().unwrap();
+            app.apply_operation_customize_state(state);
+            assert_eq!(
+                app.settings.fullscreen_primary_click,
+                crate::settings::FullscreenPrimaryClickMode::DoubleClickClose
+            );
+            assert_eq!(
+                Settings::load().fullscreen_primary_click,
+                crate::settings::FullscreenPrimaryClickMode::DoubleClickClose
+            );
+        });
+    }
+
+    #[test]
+    fn preferences_operation_customize_primary_click_import_closes_without_discard_prompt() {
+        with_operation_open_after_primary_click_import(|app| {
+            app.request_close_operation_customize_dialog();
+            assert!(!app.show_operation_customize_discard_confirm);
+            assert!(!app.show_operation_customize);
+            assert!(app.operation_customize_state.is_none());
+            assert_eq!(
+                app.settings.fullscreen_primary_click,
+                crate::settings::FullscreenPrimaryClickMode::DoubleClickClose
+            );
+        });
+    }
+
     #[test]
     fn nomosuni_import_keeps_unavailable_slot_in_draft_and_ok_opens_download() {
         use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};

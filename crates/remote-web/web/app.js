@@ -146,10 +146,6 @@ import { ViewerPositionOwner } from "./viewer-position.mjs";
 
 export { ADJUSTMENT_PANEL_TABS };
 
-// index.html の受け皿への合図。ここまで来たということは、必要なファイルが全部読めて
-// このモジュールが実行され始めたということ。この後の遅さはアプリ自身が画面で伝える。
-if (typeof window !== "undefined") window.__mivRemoteAppStarted = true;
-
 // Keep this in sync with remote-ipc. A progress POST must attest that its
 // context_address is the requested raw book scope, even from an already-open tab.
 const REMOTE_PROTOCOL_VERSION = 76;
@@ -1730,9 +1726,13 @@ function safeMatches(element, selector) {
   }
 }
 
-async function boot() {
-  renderLoading("接続を確認しています");
+export async function boot() {
+  let stage = "initial_render";
   try {
+    renderLoading("接続を確認しています");
+    // index.html の受け皿は、最初の画面を実際に描けた後にだけ抑止する。
+    window.__mivRemoteAppStarted = true;
+    stage = "auth_status";
     const response = await fetch("/api/auth/status", {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
@@ -1740,13 +1740,38 @@ async function boot() {
     if (!response.ok) throw new Error(`認証状態を確認できません (HTTP ${response.status})。`);
     const status = await response.json();
     if (!status.authenticated) {
+      stage = "pin_login";
       renderPinLogin(status.lockout_remaining_seconds ?? 0);
       return;
     }
+    stage = "authenticated_startup";
     await enterAuthenticatedApp();
   } catch (error) {
-    renderError(error);
+    handleBootFailure(stage, error);
   }
+}
+
+function handleBootFailure(stage, error) {
+  sendBootFailureTelemetry(stage, error);
+  renderError(error);
+}
+
+function sendBootFailureTelemetry(stage, error) {
+  // PIN cookie が有効なら認証確認前でも届く。詳細記録の設定に関わらず固定分類だけを送り、
+  // 送信失敗・401 は捨てる。通常の telemetry queue や再送には載せない。
+  try {
+    // index.html の受け皿と同じ許可リストを維持する。
+    const name = error?.name;
+    const errorName = [
+      "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError",
+      "TypeError", "URIError", "AggregateError",
+    ].includes(name) ? name : "other";
+    const body = JSON.stringify({
+      client_timestamp_ms: Date.now(),
+      events: [{ type: "error", category: "boot_error", stage, error_name: errorName }],
+    });
+    navigator.sendBeacon("/api/telemetry", new Blob([body], { type: "application/json" }));
+  } catch {}
 }
 
 async function enterAuthenticatedApp() {
@@ -2630,6 +2655,7 @@ function renderPinLogin(initialRemainingSeconds = 0) {
     message.classList.remove("error");
     const candidate = pin.value;
     pin.value = "";
+    let stage = "pin_auth";
     try {
       const response = await fetch("/api/auth/pin", {
         method: "POST",
@@ -2639,6 +2665,8 @@ function renderPinLogin(initialRemainingSeconds = 0) {
       });
       const result = await response.json().catch(() => ({}));
       if (response.ok && result.authenticated) {
+        // ここから先は PIN フォームが外れるため、起動失敗の表示・記録を boot と共有する。
+        stage = "authenticated_startup";
         clearInterval(state.authCountdownTimer);
         state.authCountdownTimer = 0;
         updateHud();
@@ -2656,7 +2684,11 @@ function renderPinLogin(initialRemainingSeconds = 0) {
         submit.disabled = false;
         pin.focus();
       }
-    } catch {
+    } catch (error) {
+      if (stage === "authenticated_startup") {
+        handleBootFailure(stage, error);
+        return;
+      }
       message.textContent = "サーバーに接続できませんでした。";
       message.classList.add("error");
       submit.disabled = false;

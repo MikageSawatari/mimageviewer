@@ -284,6 +284,9 @@ pub mod effetune;
 pub mod egui_focus_policy;
 pub mod epub_cache;
 pub mod epub_convert;
+mod exif_orientation;
+#[cfg(test)]
+mod exif_orientation_tests;
 pub mod exif_reader;
 pub mod explorer_integration;
 pub mod export_batch;
