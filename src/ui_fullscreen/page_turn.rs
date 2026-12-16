@@ -90,6 +90,8 @@ pub(crate) enum ViewerOperationId {
     },
     Slideshow(u64),
     /// Diagnostic identity at an accepted handler boundary with missing ingress.
+    /// Also owns an already-resolved barrier continuation when no input fact exists;
+    /// that command-local fact is never added to the input observation transaction.
     /// Never eligible to start an effect or invent a physical input edge.
     UnattributedNavigation(u64),
 }
@@ -623,6 +625,22 @@ struct SubmissionPlugin {
     canonical: std::collections::HashMap<egui::ViewportId, PendingSubmission>,
 }
 
+/// Withhold only output adoption, leaving real input, drawing and replay intact.
+/// A later real output must earn its own receipt; no old output is adopted later.
+#[cfg(test)]
+pub(super) fn hold_submission_acceptance_for_test(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    hold: bool,
+) {
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique(("page_turn_hold_acceptance", viewport)),
+            hold,
+        );
+    });
+}
+
 impl egui::Plugin for SubmissionPlugin {
     fn debug_name(&self) -> &'static str {
         "page_turn_submitted_output"
@@ -671,6 +689,13 @@ impl egui::Plugin for SubmissionPlugin {
             } else if !same_submitted_pages(&completion.receipt, &pending.receipt) {
                 cancel_pending_submission(completion, "canonical_source_changed");
             }
+        }
+        #[cfg(test)]
+        if _ctx.data(|data| {
+            data.get_temp::<bool>(egui::Id::unique(("page_turn_hold_acceptance", viewport)))
+        }) == Some(true)
+        {
+            return;
         }
         pending.receipt.accepted.accept();
         let Some(event) = pending.event else {
@@ -1522,6 +1547,17 @@ impl PageTurnPresentation {
             .filter(|f| f.phase == OperationPhase::Press)?;
         self.transaction.disposition = OperationDisposition::Claimed;
         Some(fact)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn continuation_flat_accepted_for_test(&self) -> Option<bool> {
+        match &self.state {
+            PresentationState::Completing { completion, .. } => Some(match completion {
+                FlatCompletion::NeedFlat => false,
+                FlatCompletion::Submitted(receipt) => receipt.was_accepted(),
+            }),
+            _ => None,
+        }
     }
 
     #[cfg(test)]

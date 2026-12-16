@@ -1,6 +1,8 @@
 //! Dependency-only gate using the exact product reader. Never launches mIV.
 #[path = "../../../src/audio_album_art.rs"]
 mod audio_album_art;
+#[path = "../../../src/exif_orientation.rs"]
+mod exif_orientation;
 #[path = "../../../src/audio_thumbnail/metadata.rs"]
 mod metadata;
 fn main() {
@@ -310,6 +312,34 @@ mod extended_gate {
         let (result, max, peak, calls) = measured(|| metadata::orientation(&bytes, &mut || Ok(())));
         assert_eq!(result.unwrap(), 6);
         assert_eq!((max, peak, calls), (0, 0, 0));
+    }
+    #[test]
+    fn general_exif_repeated_offsets_have_input_proportional_allocations() {
+        let jpeg = metadata::tests::offset_bomb(6, true);
+        let mut bytes = jpeg[12..jpeg.len() - 2].to_vec();
+        let last = 10 + 5000 * 12;
+        let orientation: [u8; 12] = bytes[last..last + 12].try_into().unwrap();
+        let target = bytes.len() as u32;
+        bytes[last..last + 2].fill(0); // No Orientation in IFD0.
+        for i in 0..5000 {
+            bytes[10 + i * 12 + 8..10 + i * 12 + 12].copy_from_slice(&target.to_le_bytes());
+        }
+        bytes.extend(5000_u16.to_le_bytes());
+        for _ in 0..5000 {
+            bytes.extend(orientation);
+        }
+        // A small TIFF that rexif would expand to 25 million entries. Only
+        // the bounded reader runs here; fixture creation is outside tracking.
+        let start = std::time::Instant::now();
+        let (result, max, peak, _) = measured(|| super::exif_orientation::from_bytes(&bytes));
+        println!(
+            "GATE general_orientation bytes={} elapsed={:?}",
+            bytes.len(),
+            start.elapsed()
+        );
+        assert_eq!(result, Some(6));
+        assert!(max <= bytes.len() * 16);
+        assert!(peak <= bytes.len() * 16);
     }
     #[test]
     fn forty_mp_progressive_jpeg_rejected_without_decoder_allocations() {

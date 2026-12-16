@@ -76,6 +76,35 @@ fn changes(value: Value) -> Map<String, Value> {
 }
 
 #[test]
+fn preferences_operation_customize_primary_click_agent_set_settings_survives_ok() {
+    use crate::settings::FullscreenPrimaryClickMode;
+
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.fullscreen_primary_click = FullscreenPrimaryClickMode::PageTurn;
+    assert!(app.settings.save_checked());
+    let result = app
+        .agent_set_settings(
+            &changes(json!({"fullscreen_primary_click": "double_click_close"})),
+            "click-client",
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(
+        app.settings.fullscreen_primary_click,
+        FullscreenPrimaryClickMode::DoubleClickClose
+    );
+    assert_eq!(
+        Settings::load().fullscreen_primary_click,
+        FullscreenPrimaryClickMode::DoubleClickClose
+    );
+    assert!(app.pref_state.is_none());
+    assert_eq!(result.changed.len(), 1);
+    assert_eq!(result.changed[0].key, "fullscreen_primary_click");
+    assert_eq!(result.changed[0].after, json!("double_click_close"));
+}
+
+#[test]
 fn nomosuni_mcp_uses_existing_non_settings_model_and_readonly_slot_rules() {
     let ctx = egui::Context::default();
     let mut app = fixture(&ctx);

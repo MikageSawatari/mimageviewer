@@ -3,49 +3,92 @@ use super::*;
 use crate::operation_script::{CompiledOperationScript, OperationScriptState};
 
 // R2 compares ROOT's D with the focused child's ordinary drawing-owner tail.
-// Script navigation with no operation identity has a pre-existing barrier issue
-// on master too; this regression guarantees identical results, not its repair.
+// Initial-pass replay (script and arrow) is tracked separately in backlog 1.1106 / 1.1107.
 #[test]
 fn operation_script_media_same_context_root_keys_run_script_after_viewer_pass() {
     let _serial = crate::key_input::lock_test_input();
-    let mut child_result = None;
     for root_keys in [false, true] {
-        let (mut app, shared) = super::page_turn::SharedImmediateFrame::turning();
-        shared.focus_script_input_on_root(root_keys);
-        app.settings.operation_script_enabled = true;
+        assert_navigation_after_flat(root_keys, false, NavigationInput::Script);
+    }
+}
+
+enum NavigationInput {
+    Script,
+}
+
+fn assert_navigation_after_flat(root_keys: bool, replay: bool, input: NavigationInput) {
+    let script = matches!(input, NavigationInput::Script);
+    let (input_key, virtual_key, scan_code, extended) = match input {
+        NavigationInput::Script => (egui::Key::F17, 0x80, 0, false),
+    };
+    let _clock = super::page_turn::SharedImmediateFrame::freeze_presentation_clock();
+    let (mut app, shared) = super::page_turn::SharedImmediateFrame::physical_listing();
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    for idx in 0..4 {
+        app.cancel_fs_page_load(idx);
+        crate::app::source_texture_test_support::seed(&mut app, &shared.ctx, idx);
+        app.record_page_dims_for_spread(idx, (400, 600));
+    }
+    shared.seed_turn(&mut app);
+    shared.focus_script_input_on_root(root_keys);
+    app.settings.reading_history_enabled = true;
+    app.reading_history_writer = Some(
+        crate::reading_history_db::ReadingHistoryWriter::spawn_at_for_test(
+            app.tmp.path().join("r2-reading-history.db"),
+        )
+        .expect("disposable R2 history writer"),
+    );
+    app.fullscreen_open_events_for_test.clear();
+    super::page_turn::take_test_events();
+    app.settings.operation_script_enabled = script;
+    if script {
         app.keymap = crate::keymap::Keymap::from_ini_str("[Global]\nScriptSlot1 = F17\n");
         let source = r#"fn slots() { [#{slot:1,label:"R2",run:"entry"}] }
-            fn entry(s) { #{run:["FsNavigatorToggle","FsPageNext"],notice:"R2 once"} }"#;
+    fn entry(s) { #{run:["FsNavigatorToggle","FsPageNext"],notice:"R2 once"} }"#;
         app.operation_script.state = OperationScriptState::Ready(Box::new(
             CompiledOperationScript::compile(source).unwrap(),
         ));
-        let before = app.settings.fullscreen_navigator_visible;
-        let viewport = if root_keys {
-            egui::ViewportId::ROOT
-        } else {
-            app.fullscreen_viewport_id()
-        };
-        let edge = |repeat| crate::key_input::KeyEdge {
-            operation_id: crate::key_input::KeyOperationId::unassigned(),
-            source_hwnd: 1,
-            source_viewport: viewport,
-            virtual_key: 0x80,
-            scan_code: 0,
-            extended: false,
-            pressed: true,
-            repeat,
-            ctrl: false,
-            shift: false,
-            alt: false,
-        };
-        let mut movement = Vec::new();
+    }
+    let before = app.settings.fullscreen_navigator_visible;
+    let viewport = if root_keys {
+        egui::ViewportId::ROOT
+    } else {
+        app.fullscreen_viewport_id()
+    };
+    let edge = |repeat| crate::key_input::KeyEdge {
+        operation_id: crate::key_input::KeyOperationId::unassigned(),
+        source_hwnd: 1,
+        source_viewport: viewport,
+        virtual_key,
+        scan_code,
+        extended,
+        pressed: true,
+        repeat,
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
+    let child = app.fullscreen_viewport_id();
+    super::page_turn::hold_submission_acceptance_for_test(&shared.ctx, child, true);
+    shared.discard_first_child_pass.set(replay);
+    let passes_before = shared.child_passes.borrow().len();
+    let (_, effects) = super::root_key_effect_probe::capture_with_page_sequences(|| {
+        let mut command = None;
         for repeat in [false, true] {
             assert!(
                 app.page_turn_barrier_active(),
                 "the delivery starts during the turn"
             );
             let mut event = key(true);
-            if let egui::Event::Key { repeat: value, .. } = &mut event {
+            if let egui::Event::Key {
+                key,
+                physical_key,
+                repeat: value,
+                ..
+            } = &mut event
+            {
+                *key = input_key;
+                *physical_key = Some(input_key);
                 *value = repeat;
             }
             let root_events = if root_keys {
@@ -57,46 +100,156 @@ fn operation_script_media_same_context_root_keys_run_script_after_viewer_pass() 
                     .insert(viewport, vec![event]);
                 vec![]
             };
-            let (outcome, evaluations) = super::root_key_effect_probe::capture(|| {
-                shared.root(&mut app, root_events, vec![edge(repeat)])
-            });
+            // Both deliveries describe one physical press, including its repeat.
+            let outcome = shared.root(&mut app, root_events, vec![edge(repeat)]);
             assert!(outcome.ran);
             if !repeat {
                 // Only the child route is part of the returned drawing budget.
                 assert_eq!(outcome.navigation_accepted, !root_keys);
-                assert_eq!(evaluations, vec!["script_slot:1"], "exactly one evaluation");
-            } else {
-                assert!(
-                    evaluations.is_empty(),
-                    "repeat must not evaluate the script again"
+                assert_eq!(
+                    shared.child_passes.borrow().len() - passes_before,
+                    if replay { 2 } else { 1 },
+                    "the fixture must actually execute the requested child replay"
                 );
             }
             assert_eq!(shared.ctx.input(|i| i.viewport().focused), Some(root_keys));
-            assert_eq!(app.settings.fullscreen_navigator_visible, !before);
-            assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "R2 once");
-            assert!(
-                app.fullscreen_idx.is_some(),
-                "FsPageNext must not close the reader"
-            );
-            movement.push((
-                app.fullscreen_idx,
-                app.page_turn_presentation
-                    .continuation_operation_for_test()
-                    .map(|(_, target)| target),
-                app.page_turn_barrier_active(),
-            ));
-        }
-        if root_keys {
             assert_eq!(
-                Some(movement),
-                child_result,
-                "ROOT and the focused child must have the same movement/continuation results"
+                app.settings.fullscreen_navigator_visible,
+                if script { !before } else { before }
             );
-        } else {
-            child_result = Some(movement);
+            if script {
+                assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "R2 once");
+            }
+            assert_eq!(
+                app.fullscreen_idx,
+                Some(1),
+                "no landing before flat adoption"
+            );
+            let retained = app
+                .page_turn_presentation
+                .continuation_operation_for_test()
+                .expect("navigation must retain its resolved continuation");
+            if script {
+                assert!(matches!(
+                    retained.0,
+                    ViewerOperationId::UnattributedNavigation(_)
+                ));
+            } else {
+                assert!(matches!(retained.0, ViewerOperationId::Key(_)));
+            }
+            assert_eq!(retained.1, 2);
+            if let Some(first) = command {
+                assert_eq!(
+                    retained, first,
+                    "repeat/replay must preserve the first command"
+                );
+            } else {
+                command = Some(retained);
+            }
+            assert_eq!(
+                app.page_turn_presentation
+                    .continuation_flat_accepted_for_test(),
+                Some(false),
+                "discarded and deliberately unadopted outputs cannot release navigation"
+            );
+            assert!(app.fullscreen_open_events_for_test.is_empty());
         }
-        crate::key_input::clear_test_frame();
-    }
+        // An additional owning frame still cannot commit an unadopted flat.
+        shared.root(&mut app, vec![], vec![]);
+        assert_eq!(app.fullscreen_idx, Some(1));
+        assert_eq!(
+            app.page_turn_presentation.continuation_operation_for_test(),
+            command
+        );
+        assert_eq!(
+            app.page_turn_presentation
+                .continuation_flat_accepted_for_test(),
+            Some(false)
+        );
+        assert!(app.fullscreen_open_events_for_test.is_empty());
+
+        super::page_turn::hold_submission_acceptance_for_test(&shared.ctx, child, false);
+        shared.root(&mut app, vec![], vec![]);
+        assert_eq!(
+            app.fullscreen_idx,
+            Some(1),
+            "adoption itself does not land the command"
+        );
+        assert_eq!(
+            app.page_turn_presentation.continuation_operation_for_test(),
+            command
+        );
+        assert_eq!(
+            app.page_turn_presentation
+                .continuation_flat_accepted_for_test(),
+            Some(true)
+        );
+        assert!(app.fullscreen_open_events_for_test.is_empty());
+
+        shared.root(&mut app, vec![], vec![]);
+        assert_eq!(
+            app.fullscreen_idx,
+            Some(2),
+            "the next owning frame lands the resolved target"
+        );
+        assert!(!app.page_turn_has_continuation());
+        assert!(!app.page_turn_barrier_active());
+        // The barrier has retired and ROOT has no keys. This is ordinary idle,
+        // whose input probe must return false rather than satisfy root()'s contract.
+        assert!(shared.idle_root(&mut app).ran);
+        assert_eq!(
+            app.fullscreen_idx,
+            Some(2),
+            "later frames must not navigate again"
+        );
+
+        let events = super::page_turn::take_test_events();
+        for (kind, reason) in [
+            ("flat_barrier", "navigation_deferred_until_canonical_flat"),
+            ("skip", "stage1_continuation_instant"),
+        ] {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|(fact, actual_kind, actual_reason)| {
+                        Some(fact.operation_id) == command.map(|(operation, _)| operation)
+                            && *actual_kind == kind
+                            && *actual_reason == reason
+                    })
+                    .count(),
+                1,
+                "one retained command and one commit: {events:?}"
+            );
+        }
+        use crate::app::{FullscreenOpenTestEvent, HistoryTrigger};
+        let source = app.effective_folder();
+        assert_eq!(
+            app.fullscreen_open_events_for_test,
+            vec![
+                FullscreenOpenTestEvent::Accepted {
+                    source: source.clone(),
+                    index: 2,
+                    history_trigger: HistoryTrigger::UserChosen,
+                },
+                FullscreenOpenTestEvent::ReadingHistory {
+                    source,
+                    index: 2,
+                    history_trigger: HistoryTrigger::UserChosen,
+                },
+            ],
+            "one open commit and one eligible history submission at their actual owners"
+        );
+    });
+    assert_eq!(
+        effects,
+        if script {
+            vec!["script_slot:1", "page_sequence:2"]
+        } else {
+            vec!["page_sequence:2"]
+        },
+        "one actual navigation sequence for script={script}, root={root_keys}, replay={replay}"
+    );
+    crate::key_input::clear_test_frame();
 }
 
 fn raw(events: Vec<egui::Event>) -> egui::RawInput {

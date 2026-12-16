@@ -6,6 +6,7 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -123,9 +124,12 @@ pub fn reflow_print_copy(root: &Path, item: &SpineItem, index: usize) -> Result<
     };
     let path = Path::new(&item.path);
     let parent = path.parent().unwrap_or(Path::new(""));
-    let name = format!("_miv_reflow_{index}.xhtml");
-    let out = root.join(parent).join(&name);
-    fs::write(&out, content).map_err(|e| e.to_string())?;
+    let name = write_generated_html(
+        &root.join(parent),
+        &format!("_miv_reflow_{index}"),
+        "xhtml",
+        &content,
+    )?;
     Ok(parent.join(name).to_string_lossy().replace('\\', "/"))
 }
 pub fn write_fixed_html(
@@ -134,9 +138,45 @@ pub fn write_fixed_html(
     force_iframe: bool,
     index: usize,
 ) -> Result<String, String> {
-    let name = format!("_miv_print_{index}.html");
-    fs::write(root.join(&name), print_html(items, force_iframe)).map_err(|e| e.to_string())?;
-    Ok(name)
+    write_generated_html(
+        root,
+        &format!("_miv_print_{index}"),
+        "html",
+        &print_html(items, force_iframe),
+    )
+}
+fn write_generated_html(
+    dir: &Path,
+    stem: &str,
+    extension: &str,
+    content: &str,
+) -> Result<String, String> {
+    for suffix in 0usize.. {
+        let name = if suffix == 0 {
+            format!("{stem}.{extension}")
+        } else {
+            format!("{stem}_{suffix}.{extension}")
+        };
+        let out = dir.join(&name);
+        // Check directories too; Windows lookup also catches case-only aliases.
+        if out.try_exists().map_err(|e| e.to_string())? {
+            continue;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(out)
+        {
+            Ok(mut file) => {
+                file.write_all(content.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                return Ok(name);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    unreachable!()
 }
 pub fn virtual_url(path: &str) -> String {
     crate::package::member_url(path).to_string()
@@ -641,6 +681,9 @@ mod tests {
         assert!(report.get("url").is_none());
     }
     fn package_with_metadata(metadata: &str) -> Package {
+        crate::package::inspect_bytes(&book_with_metadata(metadata, &[])).unwrap()
+    }
+    fn book_with_metadata(metadata: &str, extras: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::{Cursor, Write};
         use zip::{ZipWriter, write::SimpleFileOptions};
         let opf = format!(
@@ -653,13 +696,122 @@ mod tests {
                 ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>"#.as_slice()),
                 ("OPS/content.opf", opf.as_bytes()),
                 ("OPS/p.xhtml", br#"<html><body>page</body></html>"#.as_slice()),
-            ] {
+            ].into_iter().chain(extras.iter().copied()) {
                 zip.start_file(name, SimpleFileOptions::default()).unwrap();
                 zip.write_all(bytes).unwrap();
             }
             zip.finish().unwrap();
         }
-        crate::package::inspect_bytes(&epub.into_inner()).unwrap()
+        epub.into_inner()
+    }
+    fn extracted_package(root: &Path, extras: &[(&str, &[u8])]) -> Package {
+        let bytes = book_with_metadata("", extras);
+        let package = crate::package::inspect_bytes(&bytes).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("book.epub");
+        fs::write(&input, bytes).unwrap();
+        crate::package::extract_file(&input, root).unwrap();
+        package
+    }
+    #[test]
+    fn generated_html_keeps_available_names_and_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let package = extracted_package(root, &[]);
+        let item = &package.spine[0];
+        let reflow = reflow_print_copy(root, item, 1).unwrap();
+        assert_eq!(reflow, "OPS/_miv_reflow_1.xhtml");
+        assert_eq!(
+            fs::read_to_string(root.join(&reflow)).unwrap(),
+            format!(
+                "<html><head><style>@page{{size:{REFLOW_WIDTH}px {REFLOW_HEIGHT}px;margin:{REFLOW_MARGIN}px}}</style></head><body>page</body></html>"
+            )
+        );
+        let fixed = write_fixed_html(root, &[item], false, 1).unwrap();
+        assert_eq!(fixed, "_miv_print_1.html");
+        assert_eq!(
+            fs::read_to_string(root.join(fixed)).unwrap(),
+            print_html(&[item], false)
+        );
+        assert_eq!(
+            fs::read(root.join(&item.path)).unwrap(),
+            b"<html><body>page</body></html>"
+        );
+    }
+    #[test]
+    fn generated_html_avoids_archive_members_and_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let originals: &[(&str, &[u8])] = &[
+            ("OPS/_miv_reflow_1.xhtml", b"original reflow member"),
+            ("OPS/_miv_reflow_1_1.xhtml", b"original reflow suffix"),
+            (
+                "OPS/_miv_reflow_1_2.xhtml/member",
+                b"reflow directory member",
+            ),
+            ("_miv_print_1.html", b"original print member"),
+            ("_miv_print_1_1.html", b"original print suffix"),
+            ("_miv_print_1_2.html/member", b"print directory member"),
+        ];
+        let package = extracted_package(root, originals);
+        let item = &package.spine[0];
+        let reflow = reflow_print_copy(root, item, 1).unwrap();
+        let fixed = write_fixed_html(root, &[item], false, 1).unwrap();
+        assert_eq!(reflow, "OPS/_miv_reflow_1_3.xhtml");
+        assert_eq!(fixed, "_miv_print_1_3.html");
+
+        // Only the URL changes; the generated documents have the same contents.
+        let clean = tempfile::tempdir().unwrap();
+        extracted_package(clean.path(), &[]);
+        let clean_reflow = reflow_print_copy(clean.path(), item, 1).unwrap();
+        let clean_fixed = write_fixed_html(clean.path(), &[item], false, 1).unwrap();
+        assert_eq!(
+            fs::read(root.join(&reflow)).unwrap(),
+            fs::read(clean.path().join(clean_reflow)).unwrap()
+        );
+        assert_eq!(
+            fs::read(root.join(&fixed)).unwrap(),
+            fs::read(clean.path().join(clean_fixed)).unwrap()
+        );
+        // Reusing an index also preserves earlier generated files.
+        assert_eq!(
+            reflow_print_copy(root, item, 1).unwrap(),
+            "OPS/_miv_reflow_1_4.xhtml"
+        );
+        assert_eq!(
+            write_fixed_html(root, &[item], true, 1).unwrap(),
+            "_miv_print_1_4.html"
+        );
+        for (name, bytes) in originals {
+            assert_eq!(fs::read(root.join(name)).unwrap(), *bytes, "{name}");
+        }
+        assert_eq!(
+            fs::read(root.join(&item.path)).unwrap(),
+            b"<html><body>page</body></html>"
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn generated_html_avoids_case_only_archive_members() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let originals: &[(&str, &[u8])] = &[
+            ("OPS/_MIV_REFLOW_1.XHTML", b"original reflow member"),
+            ("_MIV_PRINT_1.HTML", b"original print member"),
+        ];
+        let package = extracted_package(root, originals);
+        let item = &package.spine[0];
+        assert_eq!(
+            reflow_print_copy(root, item, 1).unwrap(),
+            "OPS/_miv_reflow_1_1.xhtml"
+        );
+        assert_eq!(
+            write_fixed_html(root, &[item], false, 1).unwrap(),
+            "_miv_print_1_1.html"
+        );
+        for (name, bytes) in originals {
+            assert_eq!(fs::read(root.join(name)).unwrap(), *bytes, "{name}");
+        }
     }
     fn one_page(path: &Path, width: i64, height: i64) {
         let mut d = Document::with_version("1.7");

@@ -14901,6 +14901,8 @@ impl App {
                 }),
             },
         )));
+        #[cfg(test)]
+        root_key_effect_probe::record_page_sequence(target_idx);
         if let Some(trace) = self
             .fs_holdover_tex
             .as_deref()

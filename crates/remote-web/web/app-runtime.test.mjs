@@ -160,6 +160,7 @@ const {
   applyContainerData,
   applyCollectionData,
   applyRemoteSessionId,
+  boot,
   browserDoubleTapTelemetryEvent,
   commandTelemetryEvent,
   collectionImageHash,
@@ -267,6 +268,196 @@ const {
   viewerMenuDefinitions,
   viewerImageUpdateContextExitReason,
 } = await import("./app.js");
+
+function captureBootBeacons(t, sendResult = true) {
+  const calls = [];
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+  Object.defineProperty(navigator, "sendBeacon", {
+    configurable: true,
+    value(url, body) {
+      calls.push({ url, body });
+      if (sendResult instanceof Error) throw sendResult;
+      return sendResult;
+    },
+  });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(navigator, "sendBeacon", descriptor);
+    else delete navigator.sendBeacon;
+    delete window.__mivRemoteAppStarted;
+  });
+  return calls;
+}
+
+function installPinBootDom(t) {
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  const previousFetch = globalThis.fetch;
+  const sessionStatus = new FakeElement();
+  const sessionCard = new FakeElement();
+  sessionCard.className = "remote-session-status-card";
+  sessionStatus.append(sessionCard);
+  globalThis.document = {
+    ...previousDocument,
+    querySelector(selector) {
+      return selector === "#remote-session-status" ? sessionStatus : previousDocument.querySelector(selector);
+    },
+    createTextNode(text) {
+      const node = new FakeElement("#text");
+      node.textContent = text;
+      return node;
+    },
+    addEventListener() {},
+  };
+  globalThis.window = {
+    ...previousWindow,
+    setInterval() { return 0; },
+    setTimeout() { return 0; },
+  };
+  t.after(async () => {
+    try {
+      // Reset authentication/session ownership through the normal PIN-screen path.
+      globalThis.fetch = async () => Response.json({ authenticated: false });
+      await boot();
+    } finally {
+      globalThis.document = previousDocument;
+      globalThis.window = previousWindow;
+      globalThis.fetch = previousFetch;
+    }
+  });
+}
+
+test("boot catches the first render before authentication and sends only fixed error facts", async (t) => {
+  const calls = captureBootBeacons(t);
+  const originalAppend = app.append;
+  const privateMessage = "private https://example.test/book?pin=123456 C:/private/book.pdf";
+  t.mock.method(globalThis, "fetch", () => assert.fail("first render must precede authentication"));
+  for (const name of [
+    "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError",
+    "TypeError", "URIError", "AggregateError", "private-custom-error", undefined,
+  ]) {
+    delete window.__mivRemoteAppStarted;
+    const error = new TypeError(privateMessage);
+    error.name = name;
+    t.mock.method(app, "append", function (...nodes) {
+      assert.equal(window.__mivRemoteAppStarted, undefined);
+      app.append = originalAppend;
+      throw error;
+    });
+    await boot();
+    assert.equal(window.__mivRemoteAppStarted, undefined);
+    assert.equal(app.children[0].children[0].textContent, "表示できません");
+    assert.equal(calls.length, 1, "one immediate event without an authenticated telemetry queue");
+    const { url, body } = calls.pop();
+    assert.equal(url, "/api/telemetry");
+    assert.equal(body.type, "application/json");
+    const raw = await body.text();
+    const payload = JSON.parse(raw);
+    assert.deepEqual(Object.keys(payload).sort(), ["client_timestamp_ms", "events"]);
+    assert.equal(typeof payload.client_timestamp_ms, "number");
+    assert.deepEqual(payload.events, [{
+      type: "error", category: "boot_error", stage: "initial_render",
+      error_name: name === "private-custom-error" || name === undefined ? "other" : name,
+    }]);
+    assert.equal(raw.includes(privateMessage), false);
+  }
+});
+
+test("boot marks the rendered screen before checking authentication and records a failed check", async (t) => {
+  const calls = captureBootBeacons(t);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "/api/auth/status");
+    assert.equal(window.__mivRemoteAppStarted, true);
+    assert.equal(app.children[0].children[1].textContent, "接続を確認しています");
+    throw new SyntaxError("private response body");
+  });
+  await boot();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(await calls[0].body.text()).events, [{
+    type: "error", category: "boot_error", stage: "auth_status", error_name: "SyntaxError",
+  }]);
+  assert.equal(app.children[0].children[0].textContent, "表示できません");
+});
+
+test("boot still displays its error when the single beacon is refused or throws", async (t) => {
+  for (const result of [false, new Error("beacon unavailable")]) {
+    await t.test(String(result), async (t) => {
+      const calls = captureBootBeacons(t, result);
+      t.mock.method(globalThis, "fetch", async () => { throw new TypeError("private network error"); });
+      await boot();
+      assert.equal(calls.length, 1);
+      assert.equal(app.children[0].children[0].textContent, "表示できません");
+    });
+  }
+});
+
+test("authenticated startup reports favorites failures from cookie and PIN entry points", async (t) => {
+  for (const entry of ["cookie", "PIN"]) {
+    for (const failure of ["HTTP", "JSON"]) {
+      await t.test(`${entry} success then favorites ${failure} failure`, async (t) => {
+        installPinBootDom(t);
+        const calls = captureBootBeacons(t);
+        const requests = [];
+        t.mock.method(globalThis, "fetch", async (url) => {
+          requests.push(url);
+          if (url === "/api/auth/status") return Response.json({ authenticated: entry === "cookie" });
+          if (url === "/api/auth/pin") return Response.json({ authenticated: true });
+          if (url === "/api/session/acquire") return Response.json({ status: "active", session_id: TEST_SESSION_ID });
+          if (url === "/api/favorites") {
+            return failure === "HTTP"
+              ? Response.json({ message: "private favorites failure" }, { status: 500 })
+              : new Response("private invalid JSON");
+          }
+          if (url === "/api/home") return Response.json({ places: [], smart_folders: [] });
+          if (url === "/api/saved-collections") return Response.json({ entries: [] });
+          throw new Error(`unexpected request: ${url}`);
+        });
+        await boot();
+        if (entry === "PIN") {
+          const form = app.children[0].children[0].children[2];
+          assert.equal(form.tagName, "FORM");
+          form.children[0].value = "123456";
+          await form.listeners.get("submit")[0]({ preventDefault() {} });
+        }
+        assert.ok(requests.includes("/api/favorites"), "must reach the reported failing request");
+        assert.equal(app.children[0].children[0].textContent, "表示できません");
+        const events = (await Promise.all(calls.map(async ({ body }) => JSON.parse(await body.text()))))
+          .flatMap((payload) => payload.events).filter((event) => event.category === "boot_error");
+        assert.deepEqual(events, [{
+          type: "error", category: "boot_error", stage: "authenticated_startup",
+          error_name: failure === "HTTP" ? "Error" : "SyntaxError",
+        }]);
+        assert.doesNotMatch(JSON.stringify(events), /private|123456|message|stack|url/i);
+      });
+    }
+  }
+});
+
+test("PIN rejection and PIN network failure keep their form message without boot telemetry", async (t) => {
+  for (const failure of ["rejection", "network"]) {
+    await t.test(failure, async (t) => {
+      installPinBootDom(t);
+      const calls = captureBootBeacons(t);
+      t.mock.method(globalThis, "fetch", async (url) => {
+        if (url === "/api/auth/status") return Response.json({ authenticated: false });
+        assert.equal(url, "/api/auth/pin");
+        if (failure === "network") throw new TypeError("private PIN connection failure");
+        return Response.json({ authenticated: false }, { status: 401 });
+      });
+      await boot();
+      const screen = app.children[0];
+      const form = screen.children[0].children[2];
+      form.children[0].focus = () => {};
+      form.children[0].value = "123456";
+      await form.listeners.get("submit")[0]({ preventDefault() {} });
+      assert.equal(app.children[0], screen);
+      assert.equal(form.children[3].textContent, failure === "network"
+        ? "サーバーに接続できませんでした。"
+        : "PIN が違います。確認してもう一度お試しください。");
+      assert.equal(form.children[2].disabled, false);
+      assert.equal(calls.length, 0);
+    });
+  }
+});
 
 test("organize destinations render in server order and use the usual folder route", () => {
   const content = new FakeElement();

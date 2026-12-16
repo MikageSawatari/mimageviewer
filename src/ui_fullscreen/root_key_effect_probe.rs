@@ -1,9 +1,29 @@
 //! Scoped handler tests observe external submissions without doing OS clipboard
 //! I/O or writing pipeline-debug/capture files. Inactive outside an explicit capture.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     static EFFECTS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    static PAGE_SEQUENCES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Opt in at the actual sequence owner without changing existing effect captures.
+pub(crate) fn record_page_sequence(target: usize) {
+    if PAGE_SEQUENCES.get() {
+        let _ = record(format!("page_sequence:{target}"));
+    }
+}
+
+pub(crate) fn capture_with_page_sequences<R>(run: impl FnOnce() -> R) -> (R, Vec<String>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PAGE_SEQUENCES.set(false);
+        }
+    }
+    assert!(!PAGE_SEQUENCES.replace(true));
+    let _reset = Reset;
+    capture(run)
 }
 
 pub(crate) fn record(effect: String) -> bool {
