@@ -1,6 +1,6 @@
 # §1.1115 クリック直後の入力の順序 (TextEdit の押下と文字の処理順) — 設計
 
-状態: 設計 r4 (2026-12-16、Astra r1〜r3 の REVISE を受けて範囲を絞り、境界の条件を足した)。実装は統括の指示待ち。v6.3 には入れない (v6.4 以降)。
+状態: 設計 r4、独立レビューで ACCEPT (GPT-6.3 Astra / high、2026-12-16)。r1〜r3 の REVISE を受けて範囲を絞り、境界の条件を足した。実装は統括の指示待ち。v6.3 には入れない (v6.4 以降)。
 backlog: [next-release-backlog.md の §1.1115](next-release-backlog.md)。
 
 ## 1. 観測と出どころ
@@ -165,7 +165,7 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
 4. 押下の処理 (`pointer_interaction`、focus の再要求、新しい押下での `interrupt_ime`) は今の場所のまま。
    位置決めには**前半を反映した配置**を使う (hint の経路では部分 1 の `galley_clone`)。並べ直す pass では、
    位置決めの座標に `interact_pointer_pos()` (離しの位置、または保持中の最後の位置) ではなく条件 3 の押下の位置を
-   使う (layer の変換は `MiddleClickPaste` の経路と同じく `layer_transform_from_global`)。条件 5 で click として成立しているので
+   使う (layer の変換は `MiddleClickPaste` の経路と同じく `layer_transform_from_global`)。条件 5 で単独のクリックが成立しているか、まだその候補として保持中なので (先の離しを待つ処理は足さない)、
    操作の種類は変わらず、文字の位置だけが押した場所に合う。1 行の欄なので `available_width` の前提
    (r1 P2-4 の後半) は崩れない。
 5. 押下の処理の直後、`text_changed` の `response.mark_changed()` より前に、後半を適用する。入る前に
@@ -226,6 +226,12 @@ pass を押下で分ける案はこの前提を崩すので採らない。持ち
 - 範囲外の固定: 二重・三重クリックの押下と文字が同じ pass、Shift クリック、右クリック (§1.691 の選択の保持)、
   1 pass に押下 2 回、IME の変換中の押下 (Preedit → 押下 → Commit / Disabled / 空 Preedit)、押下先が別の欄
   (2 つの欄、描画順の両方向、離しが同じ pass・次の pass)、複数行の欄、`MiddleClickPaste`。
+- r4 の補足 (Astra r4 P3、設計は変えない):
+  - 前半・後半の両方に文字がある pass: 空欄 + hint text で `Text("t")` → 中央を押下 → 離し → `Text("ag")` が `tag`、
+    `abc` の末尾で `Text("x")` → 先頭を押下 → 離し → `Text("y")` が `yabcx`。文字列に加えて入力位置も確かめる。後半の始めに
+    描画用の空の配置で `state.cursor.range()` を取ると入力位置が 0 に戻るので、後半も前半を反映した編集用の配置を使う。
+  - 部分 1 だけが効く pass の出力の整合: 空欄 + hint text に `abc` を入れてから同じ pass で文字の途中を押す。押下の後の
+    保存状態と `output.cursor_range` が一致すること。
 - r3 で足した境界: 空欄 + hint text で二重・三重クリックの押下と `t` が同じ pass、続けて `ag` (部分 1 も効かず今と同じ
   `agt`。選択の範囲も今と同じ)、空欄 + hint text の左端を押して Shift → 大文字、widget の境界を越える 4 pt の移動を
   伴う押下 (drag) と文字、長押し・位置の無い離し (click にならない) と文字。どれも操作の直後の選択の範囲と次の文字まで
@@ -306,4 +312,6 @@ pass を押下で分ける案はこの前提を崩すので採らない。持ち
   r4 で両部分を共通条件 1〜8 の下に置き、条件 4・5 を `button_edges()` と `interaction_snapshot()` に合わせ、テストを直した。
 - 2026-12-16、r4 のテスト (run-heavy 経由、`--run-ignored all`): 11 件中 5 件成功・6 件失敗。予想どおり。
   失敗: A、A の逆順 2 本、C、D (`#[ignore]`)、App。成功: B、C の逆順、Shift の固定 (`abcX`)、Enter の固定、二重クリックの固定 (`agt`)。
+- 設計 r4 の独立レビュー (同じ会話の続き、対象 8b603a3c2): **ACCEPT**。P1・P2 なし。P3 3 件 (前半・後半の両方に文字が
+  ある pass のテスト、部分 1 だけの pass の出力の整合、保持中のクリックの説明) は実装で扱える補足で、§4.2 の 4 と §4.7 に入れた。
 - 実行時の挙動は未確認 (開発側は製品を起動していない)。直した後の確認は、サブ PC で同じ「クリックしてすぐ入力」を頼む。
