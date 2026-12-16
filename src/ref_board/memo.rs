@@ -14,6 +14,12 @@ pub(crate) enum Target {
     },
 }
 impl Target {
+    pub fn editor_dpi(self, image_dpi: u32, monitor_dpi: u32) -> u32 {
+        match self {
+            Self::Memo => image_dpi,
+            Self::TextMark { .. } => monitor_dpi,
+        }
+    }
     pub fn text_limit(self) -> usize {
         match self {
             Self::Memo => TEXT_LIMIT,
@@ -56,6 +62,9 @@ pub(crate) fn valid_text(text: &str) -> bool {
 }
 /// The EDIT default procedure owns IME. Only committed EDIT text is read;
 /// no preedit retrieval, forced commit or synthetic key is used.
+pub(crate) fn consume_char(target: Target, character: u32, composing: bool) -> bool {
+    matches!(target, Target::TextMark { .. }) && !composing && matches!(character, 13 | 27)
+}
 pub(crate) fn edit_key(key: u32, ctrl: bool, composing: bool) -> Option<bool> {
     edit_key_for(Target::Memo, key, ctrl, composing)
 }
@@ -224,6 +233,21 @@ pub(crate) fn lines(text: &str, width: i32, mut measure: impl FnMut(&str) -> i32
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_mark_char_suppression_and_editor_dpi_leave_memo_and_ime_unchanged() {
+        let target = Target::TextMark {
+            at: super::super::geometry::Point { x: 0.5, y: 0.5 },
+            size: 16.0,
+        };
+        for c in [13, 27] {
+            assert!(consume_char(target, c, false));
+            assert!(!consume_char(target, c, true));
+            assert!(!consume_char(Target::Memo, c, false));
+        }
+        assert!(!consume_char(target, 65, false));
+        assert_eq!(target.editor_dpi(96, 144), 144);
+        assert_eq!(Target::Memo.editor_dpi(96, 144), 96);
+    }
     #[test]
     fn text_mark_target_uses_single_line_limit_enter_and_transformed_anchor() {
         let target = Target::TextMark {

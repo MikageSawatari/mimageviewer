@@ -84,12 +84,23 @@ impl BoardState {
         ))
     }
     pub(super) fn select_mark_tool(&mut self, item: ItemId, tool: Tool, effects: &mut Vec<Effect>) {
+        self.select_mark_tool_pressed(item, tool, effects, false);
+    }
+    pub(super) fn select_mark_tool_pressed(
+        &mut self,
+        item: ItemId,
+        tool: Tool,
+        effects: &mut Vec<Effect>,
+        pressed: bool,
+    ) {
         if !self.edits_available() || self.modal != ModalState::None {
             return;
         }
         match self.gesture {
             Gesture::Idle if self.item(item).is_some() => {
-                self.command(Command::Raise(item), effects);
+                if !pressed {
+                    self.command(Command::Raise(item), effects);
+                }
                 self.gesture = Gesture::Marking {
                     item,
                     tool,
@@ -142,7 +153,10 @@ impl BoardState {
         else {
             return;
         };
-        if owner != item || button != PointerButton::Left || double {
+        if owner != item
+            || button != PointerButton::Left
+            || (double && matches!(tool, Tool::Ellipse | Tool::Box))
+        {
             return;
         }
         let Some((plan, rect)) = self.mark_plan(item) else {
@@ -178,11 +192,12 @@ impl BoardState {
                     / marks::image_scale(&plan, shown.image_size))
                     as f32;
                 self.gesture = Gesture::Idle;
-                self.begin_memo_target(
+                self.begin_memo_target_pressed(
                     item,
                     memo::Target::TextMark { at, size },
                     String::new(),
                     effects,
+                    true,
                 );
             }
             Tool::Ellipse | Tool::Box => {
@@ -197,6 +212,8 @@ impl BoardState {
                         token,
                         anchor: at,
                         current: at,
+                        physical_anchor: point,
+                        physical_current: point,
                     }),
                 };
                 effects.push(Effect::AcquireCapture { item, token });
@@ -235,9 +252,10 @@ impl BoardState {
             ..
         } = &mut self.gesture
             && *owner == item
-            && drag.current != current
+            && drag.physical_current != point
         {
             drag.current = current;
+            drag.physical_current = point;
             self.preview_mark(effects);
         }
     }
@@ -266,6 +284,7 @@ impl BoardState {
             && let Some((plan, _)) = self.mark_plan(item)
         {
             drag.current = current;
+            drag.physical_current = point;
             let mark = marks::shape(tool, drag, &plan, shown.image_size, shown.monitor.dpi);
             self.append_mark(item, mark, effects);
         }
@@ -332,11 +351,23 @@ impl BoardState {
         text: String,
         effects: &mut Vec<Effect>,
     ) {
+        self.begin_memo_target_pressed(item, target, text, effects, false);
+    }
+    fn begin_memo_target_pressed(
+        &mut self,
+        item: ItemId,
+        target: memo::Target,
+        text: String,
+        effects: &mut Vec<Effect>,
+        pressed: bool,
+    ) {
         if self.modal != ModalState::None || !self.can_edit() || self.item(item).is_none() {
             return;
         }
         self.right_menu_press = RightMenuPress::Idle;
-        self.command(Command::Raise(item), effects);
+        if !pressed {
+            self.command(Command::Raise(item), effects);
+        }
         self.memo_serial = self
             .memo_serial
             .checked_add(1)

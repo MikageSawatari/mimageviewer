@@ -112,7 +112,7 @@ Mark = Ellipse { rect: NormRect }        // 丸。rect に内接する楕円
 ```text
 Gesture::Marking { item, tool: Tool, drag: Option<MarkDrag> }
 Tool = Ellipse | Box | Text | Eraser
-MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
+MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint, physical_anchor: Point, physical_current: Point }
 ```
 
 - **切り抜きの編集 (`Cropping`) と同じ「編集の区間」として扱う**。今のコードが `Gesture::Cropping` で分けている受付
@@ -144,12 +144,12 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 - 画像の上 (帯の外) で左を押すと capture を取り、ドラッグで箱を作る (途中は `PreviewMark` で描くだけ、保存しない)。
 - 離したとき: **離した位置の画面座標 (`PointerReleased` の point) から終点を求める**。今の左 UP の経路は位置を捨てて `PointerUp` にするので、
   書き込み中の左 UP だけは位置を持ったまま確定へ進める (途中の Move が無く、押した所と違う所で離す場合も同じ)。移動・拡大縮小の確定経路は変えない。
-- 動きが縦横とも 4 論理 px 未満なら**クリック**とみなし、押した点を中心に画面で 28 論理 px の丸 / 四角を置く (地図に印を付けるのは主にクリック)。
-  それ以外はドラッグの箱を使い、**各軸が 4 論理 px (かつ元画像 1 px) に満たなければ、その軸だけ中心を保って広げる** (横だけ・縦だけのドラッグで高さ / 幅 0 にしない)。
+- 押した点と現在の点の物理座標の差が縦横とも 4 論理 px 未満なら**クリック**とみなし、押した点を中心に画面で 28 論理 px の丸 / 四角を置く (地図に印を付けるのは主にクリック)。
+  それ以外は終点を今の切り抜きの範囲へ収めてからドラッグの箱を使い、**各軸が 4 論理 px (かつ元画像 1 px) に満たなければ、その軸だけ中心を保って広げる** (横だけ・縦だけのドラッグで高さ / 幅 0 にしない)。
   各軸の大きさの上限は今の切り抜きの幅・高さ。最後に箱を今の切り抜きの範囲 (元画像の `[0,1]` の内側) へ平行移動で収める (見えない場所に新しく書き込まない)。
-  プレビューにも同じ規則を使う。
+  プレビューにも同じ規則を使う。要求した軸の長さが切り抜きの長さ以上ならその軸は切り抜きの両端をそのまま使い、浮動小数の減算で clamp の上下限を逆転させない。
 - 確定ごとに `ApplyMarks` (描画) と `SaveMarks` (保存) を出す。書き込み中のまま、続けて次の印を付けられる。
-- capture を予期せず失ったら、描いていた 1 つを捨てる (書き込み中のまま)。左のダブルクリックは無視する (2 つ目を作らない)。
+- capture を予期せず失ったら、描いていた 1 つを捨てる (書き込み中のまま)。左のダブルクリックの 2 回目を無視するのは丸・四角だけとする (2 つ目を作らない)。帯・文字・消しゴムは通常の押下として扱う。
 - 正円・正方形にそろえる Shift などの修飾キーは付けない (後回し)。
 
 ### 5.4 文字
@@ -159,12 +159,14 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
   書き込み中と入力中を重ねる組み合わせを作らないため。
 - 入力は**メモの編集の経路をそのまま使う** (`memo::Edit` に「何を編集するか」の `target: Memo | TextMark { at, size }` を足す)。
   IME は EDIT の既定の処理に任せ、変換中の Enter / Esc は EDIT に渡す (メモと同じ)。
-  違いは 3 つだけ: 1 行の EDIT (改行なし)、**Enter 単独で確定** (メモは Ctrl+Enter)、入力欄の位置と幅 (押した点の右下、幅は画面で 200 論理 px を作業領域に収める)。
+  TextMark の 1 行 EDIT では、変換中でない Enter / Esc の `WM_CHAR` (`\r` / 0x1B) も消費する。メモの複数行 EDIT は従来のままとする。
+  違いは 3 つだけ: 1 行の EDIT (改行なし)、**Enter 単独で確定** (メモは Ctrl+Enter)、入力欄の位置と幅 (押した点の右下、幅は画面で 200 論理 px を作業領域に収める。TextMark の入力欄の寸法とフォントは作成時・再同期時とも押した点の画面の monitor.dpi で求める。メモの入力欄は従来の画像の DPI のまま)。
   `target` で分ける場所 (第 1 回レビューの照合): 確定の処理 (`finish_memo`: 文字は空なら何も足さない・メモは空なら消す、上限と保存先)、
   EDIT の作成 (`memo_native` の高さ・style・上限・Enter の判定)、`item_host` の作成時と再同期の両方の位置 (今は `frame.memo` と画像の rect を渡している)、
   `board_driver` の作業領域 (画像が複数の画面にまたがるときは、押した点のある画面の作業領域に収める)。
   focus の喪失・欄外の押下で確定、Esc で取消、空なら何も作らない (メモと同じ)。上限 100 UTF-16 単位は `EM_SETLIMITTEXT`。
 - 確定すると `Mark::Text` を足して `ApplyMarks` と `SaveMarks`。既存の文字の書き直しはしない (消しゴムで消して書き直す)。
+  帯の選択と文字を置く押下では、共通の pointer_down が出した Raise を使い、開始処理で重ねない。メニューからの開始は開始処理で 1 回 Raise する。
 
 ### 5.5 消す
 
@@ -179,7 +181,7 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
     `HitMark` の `revision` と `drawn_revision` が違えば当たりを探さず `index: None` を返す (古い形の番号を今の一覧に当てない)。
   - reducer は、書き込み中で同じ付箋、応答の `revision` が今の版と同じときだけ、その 1 つを消して `ApplyMarks` / `SaveMarks` を出す。
     違えば何もしない。描かれていない (読み込み中等) なら `index: None`。素早い 2 回目のクリックが無視されることがあるが、もう一度押せばよい (割り切り)。
-  - 判定の規則 (純粋関数、テストでは形を注入する): 丸・四角は線の周り ±6 論理 px、小さい (画面で 40 論理 px 未満の) ものは中まで。文字は箱。
+  - 判定の規則 (純粋関数、テストでは形を注入する): 白い縁を含む描画範囲が client clip と交わらない形は除く。丸・四角は線の周り ±6 論理 px (楕円は輪郭までのユークリッド距離)、小さい (画面で 40 論理 px 未満の) ものは中まで。文字は箱。
     重なりは新しいものが先。切り抜きの端を新しい輪郭として判定しない (形は切り抜かずにそのまま、clip の外は当たらない)。何にも当たらなければ何もしない。
 - 項目メニューに「書き込み」の子メニューを置く: 丸で印を付ける / 四角で印を付ける / 文字を書く / 消しゴム / (区切り) / 最後の書き込みを消す / 書き込みをすべて消す。
   後ろの 2 つは書き込みが 1 つ以上のときだけ有効。すべて消すは確認なし (メモを消すと同じ)。メニューは帯を出せない小さな付箋の入口も兼ねる。
@@ -295,7 +297,7 @@ cargo (build / check / test / fmt / clippy)・rustfmt・製品バイナリの起
 
 - marks.rs は JSON の読み書き・検査、往復の写像、図形の箱、帯の位置、描いた形の当たり判定を持つ。NormPoint は既存の Point の別名。
   永続値の点・矩形は元画像の [0,1]、文字の size は正の有限な f32 (元画像 px)。矩形は幅・高さが正でなければ受け付けない。
-  ドラッグの途中と UP の逆写像は窓外の変位を保ち、完成する箱を最後に crop へ収める。クリックの判定を crop の端で短縮しない。
+  クリック判定には押した点と現在の点の物理座標を使う。ドラッグの箱は current を crop 内へ収めてから計算し、最小寸法の調整後に crop へ収める。
 - board_marks.rs に Marking 専用の操作を分けた。edit_session_item は切り抜きと書き込みの編集対象だけを返す。
   共通の受付・ポインタの再照合にはこの helper、図形の入力・capture・Esc には専用分岐、切り抜き命令と切り抜きの DPI 復元には従来の分岐を使う。
   can_edit は Idle 限定のまま。コピーは従来の画像だけを渡し、Marking 中も許す。
@@ -367,3 +369,40 @@ ref_board::board_state::tests::hover_observation_owns_border_hint_and_ignores_la
 
 実機での帯の見た目、ホバーの出し消し、混在 DPI、IME、文字の読める大きさ、300 個の描画時間、旧版で schema 3 を開いたときの通知は §13 とともに未確認。
 検証用バイナリは作っていない。設計担当のビルドと自動検証の後に扱う。
+
+
+### 15.5 独立実装レビュー 1 回目の指摘への対応 (2026-12-16)
+
+設計担当が独立実装レビュー 1 回目の指摘をコードで照合した旨を受領し、以下を修正した。判定は記載しない。
+設計担当からの証跡: 修正前 f1ff97e35 は ref_board:: の 544 件成功、src/ref_board に新しい警告なし。
+今回の修正のビルド・テスト・独立レビューは未実施 (設計担当が行う)。rustfmt も未実施。実機の挙動は未確認。
+
+1. marks::shape は要求長が軸全体以上なら (low, high) を返し、残る clamp の上限にも max(low) を適用する。0.1..1.0 / 0.1..0.7 をテストに追加。
+2. current を crop へ収めてから箱を作り、窓外のドラッグで anchor 側の辺を移さない。左右上下と回転・反転の組をテストに追加。
+3. 消しゴムは白い縁を含む描画範囲と clip の交差を先に検査し、完全に隠れた新しい形が古い可視の形を遮らないようにした。
+4. MarkDrag に physical_anchor / physical_current を追加し、4 論理 px の境界を物理座標の差で判定する。3 / 4 / 5 px と開始位置を変えるテストを追加。
+5. ダブルクリックの 2 回目の拒否は丸・四角だけに限定した。帯の切り替え・終了と消しゴムの削除のテストを追加・修正。
+6. memo::Target::editor_dpi を native と recording host で共用し、TextMark は作成時・再同期時とも monitor.dpi を使う。メモは画像の DPI を使う。混在 DPI のテストは両時点の幅を検査する。
+7. 楕円は輪郭への距離を単調な方程式の二分法で求める (軸上は別式)。膨張した楕円での代用をやめ、横長・縦長の両端近くの距離をテストに追加。
+8. 押下で Raise 済みの入口を明示し、帯の選択と文字編集の開始で Raise を重ねない。メニューの入口は Raise する。Driver の worker 要求数で各 1 回を検査するテストを追加。
+9. TextMark の非変換中の Enter / Esc の WM_CHAR を消費する。変換中とメモの EDIT は既定処理へ渡す。純粋な判定のテストを追加。
+10. recording host は mark_preview も描画命令に渡して記録する。本番 Driver の Down → Move → Move → UP / capture 喪失で、Frame と描画命令の座標の変化、未確定時の DB の不変、終了時のプレビュー消去を検査するテストを追加。
+
+変更: marks.rs、board_marks.rs、board_input.rs、memo.rs、memo_native.rs、item_host.rs、board_contract_tests.rs、board_marks_contract_tests.rs、本書。
+今回の追加・修正テストの完全名 (未実行):
+
+```text
+ref_board::marks::review_tests::fractional_crop_full_and_outside_drags_and_oversized_click_never_invert_clamp
+ref_board::marks::review_tests::outside_endpoints_preserve_anchor_edges_for_rotations_and_flips
+ref_board::marks::review_tests::click_boundary_uses_physical_deltas_at_different_origins
+ref_board::marks::review_tests::hidden_new_outline_does_not_mask_visible_old_outline
+ref_board::marks::review_tests::thin_ellipse_distance_accepts_six_pixels_near_both_tips
+ref_board::marks::tests::click_axis_minimum_reverse_and_outside_drags_fit_crop
+ref_board::memo::tests::text_mark_char_suppression_and_editor_dpi_leave_memo_and_ime_unchanged
+ref_board::board_thread::driver::contracts::marks::text_editor_creation_and_resync_use_clicked_monitor_work_area
+ref_board::board_thread::driver::contracts::marks::eraser_second_queued_click_cannot_use_shapes_from_before_the_first_deletion
+ref_board::board_thread::driver::contracts::marks::driver_moves_preview_without_saving_then_release_or_capture_loss_clears_it
+ref_board::board_thread::driver::contracts::marks::pointer_toolbar_double_clicks_and_text_and_menu_entry_raise_once
+```
+
+ビルド時の重点: MarkDrag の追加フィールドの初期化、EDITOR の作成時と再同期時の DPI の可視範囲、Windows の WM_CHAR 分岐。実機の警告音・IME と混在 DPI の見た目は未確認。

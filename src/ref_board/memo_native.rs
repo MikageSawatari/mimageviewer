@@ -378,6 +378,18 @@ unsafe extern "system" fn edit_proc(
         match message {
             WM_IME_STARTCOMPOSITION => state.composing.set(true),
             WM_IME_ENDCOMPOSITION => state.composing.set(false),
+            WM_CHAR
+                if memo::consume_char(
+                    state
+                        .edit
+                        .map(|edit| edit.target)
+                        .unwrap_or(memo::Target::Memo),
+                    wparam.0 as u32,
+                    state.composing.get(),
+                ) =>
+            {
+                return LRESULT(0);
+            }
             WM_KEYDOWN => {
                 if let Some(commit) = memo::edit_key_for(
                     state

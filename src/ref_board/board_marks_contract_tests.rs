@@ -121,6 +121,7 @@ fn text_editor_creation_and_resync_use_clicked_monitor_work_area() {
     );
     for (_, rect, monitor) in matching {
         assert_eq!(monitor.device, secondary().device);
+        assert_eq!(rect.width, 200.0 * f64::from(secondary().dpi) / 96.0);
         assert!(
             rect.x >= monitor.work_area().x
                 && rect.x + rect.width <= monitor.work_area().x + monitor.work_area().width
@@ -161,9 +162,159 @@ fn eraser_second_queued_click_cannot_use_shapes_from_before_the_first_deletion()
     );
     f.settle();
     assert_eq!(f.saved().marks.len(), 1);
-    click(&f, point);
+    f.command(Command::PointerDown {
+        item: f.item,
+        point,
+        button: PointerButton::Left,
+        modifiers: Modifiers::default(),
+        double_click: true,
+    });
+    release(&f, point);
     f.settle();
     assert!(f.saved().marks.is_empty());
+}
+
+#[test]
+fn driver_moves_preview_without_saving_then_release_or_capture_loss_clears_it() {
+    for lost in [false, true] {
+        let f = Fixture::new();
+        select(&f, Tool::Ellipse);
+        f.down(Point { x: 140.0, y: 120.0 });
+        let mut previews = Vec::new();
+        let mut commands = Vec::new();
+        for point in [Point { x: 145.0, y: 122.0 }, Point { x: 150.0, y: 125.0 }] {
+            f.command(Command::PointerMove {
+                item: f.item,
+                point,
+            });
+            let frame = f
+                .trace
+                .draw_events
+                .borrow()
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    DrawEvent::Draw(frame) => Some(frame.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            previews.push(frame.mark_preview.unwrap());
+            commands.push(f.trace.mark_commands.borrow().last().unwrap().1.clone());
+            assert!(f.saved().marks.is_empty());
+            assert!(
+                f.trace
+                    .mark_commands
+                    .borrow()
+                    .last()
+                    .unwrap()
+                    .1
+                    .iter()
+                    .any(|op| matches!(
+                        op,
+                        crate::ref_board::render_plan::MarkOp::Ellipse { index: None, .. }
+                    ))
+            );
+        }
+        assert_ne!(previews[0], previews[1]);
+        assert_ne!(commands[0], commands[1]);
+        if lost {
+            f.driver
+                .dispatch_event(Event::CaptureLost { token: f.token() });
+        } else {
+            release(&f, Point { x: 150.0, y: 125.0 });
+        }
+        let frame = f
+            .trace
+            .draw_events
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                DrawEvent::Draw(frame) => Some(frame.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(frame.mark_preview, None);
+        assert_eq!(f.saved().marks.len(), usize::from(!lost));
+        assert_eq!(frame.marks.len(), usize::from(!lost));
+    }
+}
+
+#[test]
+fn pointer_toolbar_double_clicks_and_text_and_menu_entry_raise_once() {
+    let f = Fixture::with_placement_and_screens(
+        Placement {
+            x: 100,
+            y: 100,
+            scale: 5.0,
+            monitor_device: primary().device,
+            monitor_work_rect: primary().work_rect,
+            dpi: 96,
+        },
+        Box::new(Screens),
+    );
+    let band = crate::ref_board::marks::toolbar_layout(
+        f.shown().window.rect,
+        96,
+        geometry::GripMetrics::assumed(96),
+    )
+    .unwrap();
+    let p = |i: usize| Point {
+        x: band.buttons[i].x + 10.0,
+        y: band.buttons[i].y + 10.0,
+    };
+    f.driver
+        .dispatch_event(Event::PointerObserved(PointerObservation {
+            item: Some(f.item),
+            point: p(0),
+        }));
+    for (i, double) in [(0, false), (1, true), (1, true)] {
+        f.settle();
+        let before = f.trace.store_raise_requests.load(AtomicOrdering::SeqCst);
+        f.command(Command::PointerDown {
+            item: f.item,
+            point: p(i),
+            button: PointerButton::Left,
+            modifiers: Modifiers::default(),
+            double_click: double,
+        });
+        f.settle();
+        assert_eq!(
+            f.trace.store_raise_requests.load(AtomicOrdering::SeqCst),
+            before + 1
+        );
+    }
+    assert_eq!(f.gesture(), Gesture::Idle);
+    for tool in [Tool::Text, Tool::Eraser] {
+        let before = f.trace.store_raise_requests.load(AtomicOrdering::SeqCst);
+        *f.trace.menu.borrow_mut() = Some(Box::new(
+            move |_, _| if tool == Tool::Text { 203 } else { 204 },
+        ));
+        f.command(Command::ItemMenu {
+            item: f.item,
+            point: Point { x: 300.0, y: 220.0 },
+        });
+        f.settle();
+        assert_eq!(
+            f.trace.store_raise_requests.load(AtomicOrdering::SeqCst),
+            before + 1
+        );
+        if tool == Tool::Text {
+            let before = f.trace.store_raise_requests.load(AtomicOrdering::SeqCst);
+            f.down(Point { x: 300.0, y: 220.0 });
+            f.settle();
+            assert_eq!(
+                f.trace.store_raise_requests.load(AtomicOrdering::SeqCst),
+                before + 1
+            );
+            let edit = f.trace.memo_edit.get().unwrap();
+            f.driver.post_memo_finished(edit, None);
+            f.driver.drive();
+            f.settle();
+        } else {
+            f.command(Command::CancelGesture);
+        }
+    }
 }
 
 #[test]

@@ -202,6 +202,7 @@ impl NativeItemHost {
                         0 => 96,
                         dpi => dpi,
                     };
+                    let dpi = edit.target.editor_dpi(dpi, monitor.dpi);
                     editor.sync(
                         &text,
                         crate::ref_board::memo::editor_image(
@@ -305,18 +306,21 @@ impl NativeItemHost {
             let driver = unsafe { (*native.window.data.0).driver.upgrade() }.ok_or(E_UNEXPECTED)?;
             let edit = editor.session().ok_or(E_UNEXPECTED)?;
             match driver.monitor_for_editor(edit, frame.window) {
-                Ok(monitor) => editor.sync(
-                    &frame.memo,
-                    crate::ref_board::memo::editor_image(
-                        edit.target,
-                        frame.window.rect,
-                        &frame.view,
-                        frame.dpi,
-                    ),
-                    frame.dpi,
-                    frame.view.opacity,
-                    Some(monitor.work_area()),
-                )?,
+                Ok(monitor) => {
+                    let dpi = edit.target.editor_dpi(frame.dpi, monitor.dpi);
+                    editor.sync(
+                        &frame.memo,
+                        crate::ref_board::memo::editor_image(
+                            edit.target,
+                            frame.window.rect,
+                            &frame.view,
+                            dpi,
+                        ),
+                        dpi,
+                        frame.view.opacity,
+                        Some(monitor.work_area()),
+                    )?;
+                }
                 Err(error) => {
                     crate::logger::log(format!("[RefBoard] memo monitor: {error}"));
                     driver.memo_failed(editor.session().unwrap(), &error);

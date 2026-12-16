@@ -37,6 +37,8 @@ pub(crate) struct MarkDrag {
     pub token: CaptureToken,
     pub anchor: NormPoint,
     pub current: NormPoint,
+    pub physical_anchor: Point,
+    pub physical_current: Point,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ToolbarView {
@@ -184,6 +186,276 @@ pub(crate) fn axis_lengths(plan: &RenderPlan) -> Point {
 pub(crate) fn image_scale(plan: &RenderPlan, size: ImageSize) -> f64 {
     axis_lengths(plan).y / f64::from(size.height)
 }
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::ref_board::{
+        model::{ItemView, Rotation90},
+        render_plan::render_plan,
+    };
+    fn make(plan: &RenderPlan, a: Point, b: Point, physical: Option<(Point, Point)>) -> Mark {
+        let (physical_anchor, physical_current) =
+            physical.unwrap_or((to_client(plan, a), to_client(plan, b)));
+        shape(
+            Tool::Box,
+            MarkDrag {
+                token: CaptureToken(1),
+                anchor: a,
+                current: b,
+                physical_anchor,
+                physical_current,
+            },
+            plan,
+            ImageSize {
+                width: 800,
+                height: 600,
+            },
+            96,
+        )
+    }
+    #[test]
+    fn fractional_crop_full_and_outside_drags_and_oversized_click_never_invert_clamp() {
+        for high in [1.0, 0.7] {
+            let crop = NormRect {
+                left: 0.1,
+                top: 0.1,
+                right: high,
+                bottom: high,
+            };
+            for extent in [1, 100] {
+                let plan = render_plan(
+                    &ItemView {
+                        crop,
+                        ..ItemView::default()
+                    },
+                    None,
+                    extent,
+                    extent,
+                )
+                .unwrap();
+                for (a, b) in [
+                    (Point { x: 0.1, y: 0.1 }, Point { x: high, y: high }),
+                    (Point { x: 0.1, y: 0.1 }, Point { x: 2.0, y: 2.0 }),
+                    (Point { x: 0.3, y: 0.3 }, Point { x: 0.3, y: 0.3 }),
+                ] {
+                    let mark = make(&plan, a, b, None);
+                    assert!(valid(&mark));
+                    if extent == 1 {
+                        assert_eq!(mark, Mark::Box { rect: crop });
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn outside_endpoints_preserve_anchor_edges_for_rotations_and_flips() {
+        for rotation in [
+            Rotation90::Deg0,
+            Rotation90::Deg90,
+            Rotation90::Deg180,
+            Rotation90::Deg270,
+        ] {
+            for flip_h in [false, true] {
+                for flip_v in [false, true] {
+                    let plan = render_plan(
+                        &ItemView {
+                            rotation,
+                            flip_h,
+                            flip_v,
+                            ..ItemView::default()
+                        },
+                        None,
+                        400,
+                        300,
+                    )
+                    .unwrap();
+                    for (a, b, expected) in [
+                        (
+                            Point { x: 0.7, y: 0.3 },
+                            Point { x: 1.3, y: 0.8 },
+                            NormRect {
+                                left: 0.7,
+                                top: 0.3,
+                                right: 1.0,
+                                bottom: 0.8,
+                            },
+                        ),
+                        (
+                            Point { x: 0.3, y: 0.8 },
+                            Point { x: -0.3, y: 0.2 },
+                            NormRect {
+                                left: 0.0,
+                                top: 0.2,
+                                right: 0.3,
+                                bottom: 0.8,
+                            },
+                        ),
+                        (
+                            Point { x: 0.3, y: 0.7 },
+                            Point { x: 0.8, y: 1.3 },
+                            NormRect {
+                                left: 0.3,
+                                top: 0.7,
+                                right: 0.8,
+                                bottom: 1.0,
+                            },
+                        ),
+                        (
+                            Point { x: 0.8, y: 0.3 },
+                            Point { x: 0.2, y: -0.3 },
+                            NormRect {
+                                left: 0.2,
+                                top: 0.0,
+                                right: 0.8,
+                                bottom: 0.3,
+                            },
+                        ),
+                    ] {
+                        let Mark::Box { rect } = make(&plan, a, b, None) else {
+                            unreachable!()
+                        };
+                        for (x, y) in [
+                            (rect.left, expected.left),
+                            (rect.top, expected.top),
+                            (rect.right, expected.right),
+                            (rect.bottom, expected.bottom),
+                        ] {
+                            assert!((x - y).abs() < 1e-12);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn click_boundary_uses_physical_deltas_at_different_origins() {
+        let plan = render_plan(&ItemView::default(), None, 713, 997).unwrap();
+        for origin in [13.0, 317.0] {
+            for delta in [3.0, 4.0, 5.0] {
+                let a = Point {
+                    x: origin,
+                    y: 100.0,
+                };
+                let b = Point {
+                    x: origin + delta,
+                    y: 100.0,
+                };
+                let Mark::Box { rect } = make(
+                    &plan,
+                    from_client(&plan, a),
+                    from_client(&plan, b),
+                    Some((a, b)),
+                ) else {
+                    unreachable!()
+                };
+                assert!(
+                    (client_rect(&plan, rect).width - if delta < 4.0 { 28.0 } else { delta }).abs()
+                        < 1e-9
+                );
+            }
+        }
+    }
+    #[test]
+    fn hidden_new_outline_does_not_mask_visible_old_outline() {
+        for ellipse in [false, true] {
+            let shape = |rect| {
+                if ellipse {
+                    DrawnShape::Ellipse(rect)
+                } else {
+                    DrawnShape::Box(rect)
+                }
+            };
+            let drawn = DrawnMarks {
+                revision: 0,
+                dpi: 96,
+                clip: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 100.0,
+                    height: 100.0,
+                },
+                shapes: vec![
+                    DrawnMark {
+                        index: 0,
+                        shape: shape(Rect {
+                            x: -20.0,
+                            y: 20.0,
+                            width: 24.0,
+                            height: 24.0,
+                        }),
+                    },
+                    DrawnMark {
+                        index: 1,
+                        shape: shape(Rect {
+                            x: -28.0,
+                            y: 20.0,
+                            width: 24.0,
+                            height: 24.0,
+                        }),
+                    },
+                ],
+            };
+            assert_eq!(drawn.hit_revision(0, Point { x: 1.0, y: 32.0 }), Some(0));
+        }
+    }
+    #[test]
+    fn thin_ellipse_distance_accepts_six_pixels_near_both_tips() {
+        for vertical in [false, true] {
+            for end in [false, true] {
+                let mut r = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 200.0,
+                    height: 12.0,
+                };
+                let theta: f64 = if end { 0.2 } else { std::f64::consts::PI - 0.2 };
+                let boundary = Point {
+                    x: 100.0 + 100.0 * theta.cos(),
+                    y: 6.0 + 6.0 * theta.sin(),
+                };
+                let nx = theta.cos() / 100.0;
+                let ny = theta.sin() / 6.0;
+                let n = nx.hypot(ny);
+                for distance in [5.9, 6.1] {
+                    let mut p = Point {
+                        x: boundary.x + distance * nx / n,
+                        y: boundary.y + distance * ny / n,
+                    };
+                    if vertical {
+                        std::mem::swap(&mut p.x, &mut p.y);
+                    }
+                    if vertical {
+                        r = Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            width: 12.0,
+                            height: 200.0,
+                        };
+                    }
+                    let drawn = DrawnMarks {
+                        revision: 0,
+                        dpi: 96,
+                        clip: Rect {
+                            x: -20.0,
+                            y: -20.0,
+                            width: 250.0,
+                            height: 250.0,
+                        },
+                        shapes: vec![DrawnMark {
+                            index: 0,
+                            shape: DrawnShape::Ellipse(r),
+                        }],
+                    };
+                    assert_eq!(
+                        drawn.hit_revision(0, p),
+                        if distance < 6.0 { Some(0) } else { None }
+                    );
+                }
+            }
+        }
+    }
+}
 pub(crate) fn shape(
     tool: Tool,
     drag: MarkDrag,
@@ -193,9 +465,10 @@ pub(crate) fn shape(
 ) -> Mark {
     let unit = f64::from(dpi.max(1)) / 96.0;
     let lengths = axis_lengths(plan);
-    let click = (drag.anchor.x - drag.current.x).abs() * lengths.x < 4.0 * unit
-        && (drag.anchor.y - drag.current.y).abs() * lengths.y < 4.0 * unit;
+    let click = (drag.physical_anchor.x - drag.physical_current.x).abs() < 4.0 * unit
+        && (drag.physical_anchor.y - drag.physical_current.y).abs() < 4.0 * unit;
     let axis = |a: f64, b: f64, pixels: f64, source: u32, low: f64, high: f64| {
+        let b = b.clamp(low, high);
         let center = if click { a } else { (a + b) / 2.0 };
         let length = if click {
             28.0 * unit / pixels
@@ -205,8 +478,10 @@ pub(crate) fn shape(
                 .max(4.0 * unit / pixels)
                 .max(1.0 / f64::from(source))
         };
-        let length = length.min(high - low);
-        let start = (center - length / 2.0).clamp(low, high - length);
+        if length >= high - low {
+            return (low, high);
+        }
+        let start = (center - length / 2.0).clamp(low, (high - length).max(low));
         (start, (start + length).min(high))
     };
     let crop = plan.source;
@@ -313,6 +588,94 @@ impl DrawnMarks {
         hit(self, point, 6.0 * f64::from(self.dpi.max(1)) / 96.0)
     }
 }
+/// Euclidean distance to the ellipse, using the monotone Lagrange multiplier
+/// equation in the first quadrant (major axis first). Axis points are explicit.
+fn ellipse_distance(rect: Rect, point: Point) -> f64 {
+    let (mut a, mut b) = (rect.width / 2.0, rect.height / 2.0);
+    let (mut x, mut y) = ((point.x - rect.x - a).abs(), (point.y - rect.y - b).abs());
+    if a < b {
+        std::mem::swap(&mut a, &mut b);
+        std::mem::swap(&mut x, &mut y);
+    }
+    if y == 0.0 {
+        let d = a * a - b * b;
+        if d > 0.0 && a * x < d {
+            let qx = a * a * x / d;
+            return (qx - x).hypot(b * (1.0 - (qx / a).powi(2)).max(0.0).sqrt());
+        }
+        return (x - a).abs();
+    }
+    let mut low = -b * b;
+    let mut high = (a * x).hypot(b * y);
+    for _ in 0..80 {
+        let t = (low + high) / 2.0;
+        if (a * x / (t + a * a)).powi(2) + (b * y / (t + b * b)).powi(2) > 1.0 {
+            low = t;
+        } else {
+            high = t;
+        }
+    }
+    let t = high;
+    (a * a * x / (t + a * a) - x).hypot(b * b * y / (t + b * b) - y)
+}
+fn corners(r: Rect) -> [Point; 4] {
+    [
+        Point { x: r.x, y: r.y },
+        Point {
+            x: r.x + r.width,
+            y: r.y,
+        },
+        Point {
+            x: r.x,
+            y: r.y + r.height,
+        },
+        Point {
+            x: r.x + r.width,
+            y: r.y + r.height,
+        },
+    ]
+}
+fn ellipse_inside(r: Rect, p: Point) -> bool {
+    ((p.x - r.x - r.width / 2.0) / (r.width / 2.0)).powi(2)
+        + ((p.y - r.y - r.height / 2.0) / (r.height / 2.0)).powi(2)
+        <= 1.0
+}
+fn painted_visible(rect: Rect, ellipse: bool, clip: Rect, half: f64) -> bool {
+    let outer = Rect {
+        x: rect.x - half,
+        y: rect.y - half,
+        width: rect.width + 2.0 * half,
+        height: rect.height + 2.0 * half,
+    };
+    if !outer.overlaps(clip) {
+        return false;
+    }
+    if !ellipse {
+        let inner = Rect {
+            x: rect.x + half,
+            y: rect.y + half,
+            width: rect.width - 2.0 * half,
+            height: rect.height - 2.0 * half,
+        };
+        return !inner.is_valid() || corners(clip).iter().any(|p| !contains(inner, *p));
+    }
+    let center = Point {
+        x: rect.x + rect.width / 2.0,
+        y: rect.y + rect.height / 2.0,
+    };
+    let nearest = Point {
+        x: center.x.clamp(clip.x, clip.x + clip.width),
+        y: center.y.clamp(clip.y, clip.y + clip.height),
+    };
+    let points = corners(clip);
+    if ellipse_inside(rect, nearest) && points.iter().any(|p| !ellipse_inside(rect, *p)) {
+        return true;
+    }
+    points
+        .into_iter()
+        .chain([nearest])
+        .any(|p| ellipse_distance(rect, p) <= half)
+}
 pub(crate) fn hit(drawn: &DrawnMarks, point: Point, tolerance: f64) -> Option<usize> {
     if !contains(drawn.clip, point) {
         return None;
@@ -323,20 +686,19 @@ pub(crate) fn hit(drawn: &DrawnMarks, point: Point, tolerance: f64) -> Option<us
         .rev()
         .find(|entry| {
             let (rect, ellipse) = match entry.shape {
-                DrawnShape::Text(rect) => return contains(rect, point),
+                DrawnShape::Text(rect) => {
+                    return rect.overlaps(drawn.clip) && contains(rect, point);
+                }
                 DrawnShape::Box(rect) => (rect, false),
                 DrawnShape::Ellipse(rect) => (rect, true),
             };
-            let small = rect.width.max(rect.height) < 40.0 * f64::from(drawn.dpi.max(1)) / 96.0;
+            let unit = f64::from(drawn.dpi.max(1)) / 96.0;
+            if !painted_visible(rect, ellipse, drawn.clip, 2.25 * unit) {
+                return false;
+            }
+            let small = rect.width.max(rect.height) < 40.0 * unit;
             if ellipse {
-                let x = (point.x - rect.x - rect.width / 2.0).abs();
-                let y = (point.y - rect.y - rect.height / 2.0).abs();
-                let inside = |rx: f64, ry: f64| {
-                    rx > 0.0 && ry > 0.0 && (x / rx).powi(2) + (y / ry).powi(2) <= 1.0
-                };
-                inside(rect.width / 2.0 + tolerance, rect.height / 2.0 + tolerance)
-                    && (small
-                        || !inside(rect.width / 2.0 - tolerance, rect.height / 2.0 - tolerance))
+                ellipse_distance(rect, point) <= tolerance || (small && ellipse_inside(rect, point))
             } else {
                 let outer = Rect {
                     x: rect.x - tolerance,
@@ -522,6 +884,8 @@ mod tests {
                     token: CaptureToken(1),
                     anchor,
                     current,
+                    physical_anchor: to_client(&plan, anchor),
+                    physical_current: to_client(&plan, current),
                 },
                 &plan,
                 size,
@@ -559,6 +923,8 @@ mod tests {
                 token: CaptureToken(2),
                 anchor,
                 current: Point { x: 0.8, y: 0.5 },
+                physical_anchor: to_client(&tiny_plan, anchor),
+                physical_current: to_client(&tiny_plan, Point { x: 0.8, y: 0.5 }),
             },
             &tiny_plan,
             ImageSize {

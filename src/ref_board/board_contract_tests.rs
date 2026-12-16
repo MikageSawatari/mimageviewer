@@ -634,6 +634,7 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    mark_commands: RefCell<Vec<(ItemId, Vec<crate::ref_board::render_plan::MarkOp>)>>,
     drawn_marks: RefCell<std::collections::HashMap<ItemId, crate::ref_board::marks::DrawnMarks>>,
     mark_queries: RefCell<Vec<(ItemId, u64, u64, Option<usize>)>>,
     toolbars: RefCell<Vec<(ItemId, Option<crate::ref_board::marks::ToolbarView>)>>,
@@ -876,17 +877,29 @@ impl Target for RecordingPresentation<'_> {
                     .push(self.host.0.menu_finish.borrow().clone());
                 self.host.0.memo_edit.set(Some(*edit));
                 *self.host.0.memo_draft.borrow_mut() = text.clone();
+                let image_dpi = self
+                    .driver
+                    .and_then(|d| {
+                        d.engine.borrow().state.as_ref().and_then(|s| {
+                            s.shown_items()
+                                .iter()
+                                .find(|i| i.id == edit.item)
+                                .map(|i| i.monitor.dpi)
+                        })
+                    })
+                    .unwrap_or(monitor.dpi);
+                let dpi = edit.target.editor_dpi(image_dpi, monitor.dpi);
                 let image = crate::ref_board::memo::editor_image(
                     edit.target,
                     self.host.3[&edit.item].rect,
                     &self.host.1.item(edit.item).unwrap().shown.view,
-                    monitor.dpi,
+                    dpi,
                 );
                 let height = (if matches!(edit.target, crate::ref_board::memo::Target::Memo) {
                     80.0
                 } else {
                     20.0
-                } * f64::from(monitor.dpi)
+                } * f64::from(dpi)
                     / 96.0)
                     .round() as i32;
                 let rect = crate::ref_board::memo::editor_rect(image, height, monitor.work_area());
@@ -991,8 +1004,12 @@ impl Target for RecordingPresentation<'_> {
                 frame.window.rect.height as u32,
             )
             .unwrap();
+            self.host.0.mark_commands.borrow_mut().push((
+                frame.item,
+                plan.mark_ops(&frame.marks, frame.mark_preview.as_ref(), frame.image_size),
+            ));
             drawn.shapes = plan
-                .mark_ops(&frame.marks, None, frame.image_size)
+                .mark_ops(&frame.marks, frame.mark_preview.as_ref(), frame.image_size)
                 .into_iter()
                 .filter_map(|op| match op {
                     MarkOp::Ellipse {
@@ -1026,17 +1043,18 @@ impl Target for RecordingPresentation<'_> {
                 Some(driver) => driver.monitor_for_editor(edit, frame.window).unwrap(),
                 None => Screens.monitor_for(frame.window).unwrap(),
             };
+            let dpi = edit.target.editor_dpi(frame.dpi, monitor.dpi);
             let image = crate::ref_board::memo::editor_image(
                 edit.target,
                 frame.window.rect,
                 &frame.view,
-                frame.dpi,
+                dpi,
             );
             let height = (if matches!(edit.target, crate::ref_board::memo::Target::Memo) {
                 80.0
             } else {
                 20.0
-            } * f64::from(frame.dpi)
+            } * f64::from(dpi)
                 / 96.0)
                 .round() as i32;
             self.host.0.memo_editor_rects.borrow_mut().push((
