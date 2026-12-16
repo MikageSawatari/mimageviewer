@@ -3885,6 +3885,7 @@ impl App {
 
         let registration_dialog_open = self.agent_registration_dialog_open();
         let user_models_dialog_open = self.user_upscale_modal_open();
+        let user_models_block_keys = self.user_upscale_blocks_preferences_keys(ctx);
         let vlm_dialog_open = self.vlm_setup.modal_open();
         let tagger_dialog_open = self.tagger_setup.modal_open();
         let mut open = true;
@@ -3919,7 +3920,7 @@ impl App {
         let safe_rect = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::Vec2::ZERO);
         let enter_pressed = !transfer_dialog_open
-            && !user_models_dialog_open
+            && !user_models_block_keys
             && !operation_script_confirm_open
             && !folder_background_confirm_open
             && !registration_dialog_open
@@ -3927,7 +3928,7 @@ impl App {
             && !tagger_dialog_open
             && self.dialog_enter_pressed(ctx);
         let escape_pressed = !transfer_dialog_open
-            && !user_models_dialog_open
+            && !user_models_block_keys
             && !operation_script_confirm_open
             && !folder_background_confirm_open
             && !registration_dialog_open
@@ -3941,7 +3942,6 @@ impl App {
             .drag_area(egui::WindowDrag::Anywhere)
             .enabled(
                 !transfer_dialog_open
-                    && !user_models_dialog_open
                     && !operation_script_confirm_open
                     && !registration_dialog_open
                     && !vlm_dialog_open
