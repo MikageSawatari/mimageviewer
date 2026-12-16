@@ -228,8 +228,23 @@ pub(crate) fn execute_selected_final_ai(
         progress,
         None,
     );
+    let denoise_load = preparation_result(denoise_load)?;
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
+    }
+    if let Some(UpscaleModelRef::User(id)) = request.upscale_kind {
+        if request
+            .upscale_snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.user_model(id))
+            .is_none()
+        {
+            return Err(FinalAiExecutionError::Failed(
+                super::failure::FinalAiFailure::model_unavailable(
+                    "Registered upscale model is missing from the admitted snapshot",
+                ),
+            ));
+        }
     }
     let upscale_load = load_requested_model(
         runtime,
@@ -241,6 +256,7 @@ pub(crate) fn execute_selected_final_ai(
         progress,
         trt_source.as_ref(),
     );
+    let upscale_load = preparation_result(upscale_load)?;
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
     }
@@ -519,14 +535,14 @@ fn load_requested_model(
     cancel: &AtomicBool,
     progress: &dyn FinalAiProgressSink,
     trt_source: Option<&super::trt_model_source::TrtModelSource>,
-) -> Result<Option<PreparedModel>, super::failure::FinalAiFailure> {
+) -> Result<Option<PreparedModel>, super::AiError> {
     let user_model = match kind {
         Some(UpscaleModelRef::User(id)) => Some(
             upscale_snapshot
                 .and_then(|snapshot| snapshot.user_model(id))
                 .ok_or_else(|| {
-                    super::failure::FinalAiFailure::model_unavailable(
-                        "Registered upscale model is missing from the admitted snapshot",
+                    super::AiError::ImageProcessing(
+                        "Registered upscale model is missing from the admitted snapshot".into(),
                     )
                 })?,
         ),
@@ -554,7 +570,7 @@ fn load_requested_model_with<K: Copy + Into<UpscaleModelRef> + std::fmt::Debug>(
     progress: &dyn FinalAiProgressSink,
     resolve: impl FnOnce(K) -> Option<std::path::PathBuf>,
     prepare: impl FnOnce(K, std::path::PathBuf) -> Result<PreparedModel, super::AiError>,
-) -> Result<Option<PreparedModel>, super::failure::FinalAiFailure> {
+) -> Result<Option<PreparedModel>, super::AiError> {
     let Some(kind) = kind else {
         return Ok(None);
     };
@@ -562,13 +578,34 @@ fn load_requested_model_with<K: Copy + Into<UpscaleModelRef> + std::fmt::Debug>(
     let Some(path) = resolve(kind) else {
         return Ok(None);
     };
-    prepare(kind, path).map(Some).map_err(|error| {
+    let result = (|| {
+        #[cfg(test)]
+        preparation_failure_tests::inject_preparation_error(kind.into())?;
+        prepare(kind, path)
+    })();
+    result.map(Some).map_err(|error| {
         crate::logger::log(format!(
             "[AI] Final model load failed kind={kind:?}: {error}"
         ));
-        super::failure::FinalAiFailure::model_load(error)
+        error
     })
 }
+
+/// Device-loss preparation failures end the request before optional-stage fallback.
+fn preparation_result<T>(
+    result: Result<T, super::AiError>,
+) -> Result<Result<T, super::failure::FinalAiFailure>, FinalAiExecutionError> {
+    match result {
+        Err(error) if super::failed_due_to_device_loss(&error) => {
+            Err(FinalAiExecutionError::Failed(error.into()))
+        }
+        result => Ok(result.map_err(super::failure::FinalAiFailure::model_load)),
+    }
+}
+
+#[cfg(test)]
+#[path = "preparation_failure_tests.rs"]
+mod preparation_failure_tests;
 
 #[cfg(test)]
 #[path = "first_request_950_tests.rs"]

@@ -198,6 +198,7 @@
 - **検出の二重の Result**: `detect.rs`・`detect/ultralytics.rs` は、推論の失敗 (`DetectError::InferenceFailed(AiError)`)
   を外側の closure の中で `runtime.note_inference_failure(&error)` に渡す (ロックを持ったまま。`LoadFailed` との区別は今のまま)。
   ロックを離した後の `sync_all_stores()` は、ラッパーが「closure の中で世代が進んだか」を前後の世代の比較で知って行う。
+- **モデル準備**: `failed_due_to_device_loss` が真なら、通常の読込失敗へ変換する前に要求全体を中止する (旧 `app.rs` 経路も同じ)。通常の読込失敗で片方だけ続行する既存の規則は変更しない。
 - **デノイズ + アップスケール**: `final_pipeline.rs` はデノイズが失敗しても拡大モデルがあれば続行する。デノイズの失敗が
   device の喪失または古い世代の拒否 (`failed_due_to_device_loss`) なら続行せず、その失敗を要求の失敗として返す (準備済みの拡大の lease は世代が違うので
   どのみち拒否され、後段の失敗で元の失敗が上書きされるため)。通常のデノイズの失敗の後の続行は今のまま。
@@ -344,6 +345,8 @@ TensorRT (偽の worker、GPU を使わない):
   同期、I2 の境界を「世代を進めた後に新たに貸さない」と明記 → 反映。
 
 ## 9. v3 からの変更 (Astra の設計レビュー 3 回目、REVISE)
+
+- fix-2: デノイズ・拡大のモデル準備時も、device 喪失由来の失敗では片方だけの成功へ切り替えず要求を中止する (§3.3)。
 
 - MI-GAN・顔検出の世代を固定しない判断と §3.5 の限界の判断は、Astra が同意 (v2 の要求を撤回)。
 - 残りの指摘 (Sana → AiRuntime の解放の通り道が無い、Sana の要求の取り出しと貸し出しの間の世代の隙間、warmup の失敗が

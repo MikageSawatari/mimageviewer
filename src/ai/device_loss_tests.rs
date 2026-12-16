@@ -272,12 +272,28 @@ fn ai_1126_cpu_wrappers_invalidate_both_stores_reject_old_leases_and_keep_errors
     // Explicit release and read-only queries also synchronize before accessing a store.
     let _new_lease = acquire();
     seed_external();
+    let second_path = directory.path().join("second-detector.onnx");
+    std::fs::write(
+        &second_path,
+        include_bytes!("upscale/fixtures/resize_f32_2x.onnx"),
+    )
+    .unwrap();
+    runtime
+        .lock_external_sessions()
+        .get_or_load(ExternalModelKey::read(&second_path).unwrap(), || {
+            Ok::<_, AiError>(make_session())
+        })
+        .unwrap();
+    assert_eq!(runtime.store_epochs_and_counts_for_test().1.1, 2);
     {
         let _store = runtime.lock_sessions();
         assert!(runtime.note_inference_failure(&lost()));
     }
     runtime.release_external_session(&path).unwrap();
-    assert!(runtime.lock_external_sessions().entries.is_empty());
+    assert_eq!(
+        runtime.store_epochs_and_counts_for_test().1,
+        (runtime.device_epoch.load(Ordering::Acquire), 0),
+    );
     assert!(!runtime.is_loaded(kind));
 
     // A model-loading error stays a loading error, not an inference observation.

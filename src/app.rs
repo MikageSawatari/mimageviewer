@@ -92195,33 +92195,32 @@ impl App {
         std::thread::spawn(move || {
             let _local_ai_activity = local_ai_activity;
             let prepare = |kind: Option<crate::ai::ModelKind>| {
-                kind.and_then(|kind| {
-                    let path = manager.model_path(kind)?;
-                    match crate::ai::upscale::PreparedModel::prepare(
-                        &runtime,
-                        kind,
-                        path,
-                        &cancel_clone,
-                    ) {
-                        Ok(model) => Some(model),
-                        Err(error) => {
-                            crate::logger::log(format!(
-                                "[AI] Model preparation failed {kind:?}: {error}"
-                            ));
-                            None
-                        }
-                    }
+                prepare_legacy_ai_model(kind, |kind| {
+                    manager.model_path(kind).map(|path| {
+                        crate::ai::upscale::PreparedModel::prepare(
+                            &runtime,
+                            kind,
+                            path,
+                            &cancel_clone,
+                        )
+                    })
                 })
             };
             let denoise_requested = denoise_model.is_some();
-            let denoise_model = prepare(denoise_model);
+            let denoise_model = match prepare(denoise_model) {
+                Ok(model) => model,
+                Err(_) => return,
+            };
             if denoise_requested && denoise_model.is_none() {
                 return;
             }
             if cancel_clone.load(Ordering::Acquire) {
                 return;
             }
-            let upscale_model = prepare(upscale_model);
+            let upscale_model = match prepare(upscale_model) {
+                Ok(model) => model,
+                Err(_) => return,
+            };
             if cancel_clone.load(Ordering::Acquire) {
                 return;
             }
@@ -115204,6 +115203,28 @@ fn save_video_resume_position(
     true
 }
 
+/// Preserve device loss before the legacy worker's ordinary unavailable-model fallback.
+fn prepare_legacy_ai_model<T>(
+    kind: Option<crate::ai::ModelKind>,
+    prepare: impl FnOnce(crate::ai::ModelKind) -> Option<Result<T, crate::ai::AiError>>,
+) -> Result<Option<T>, crate::ai::AiError> {
+    let Some(kind) = kind else {
+        return Ok(None);
+    };
+    match prepare(kind) {
+        Some(Ok(model)) => Ok(Some(model)),
+        Some(Err(error)) => {
+            crate::logger::log(format!("[AI] Model preparation failed {kind:?}: {error}"));
+            if crate::ai::failed_due_to_device_loss(&error) {
+                Err(error)
+            } else {
+                Ok(None)
+            }
+        }
+        None => Ok(None),
+    }
+}
+
 /// Keep the original failure in the legacy worker's log before ending its channel.
 fn abort_after_denoise_failure(idx: usize, error: &crate::ai::AiError, has_upscale: bool) -> bool {
     crate::logger::log(format!("[AI] Denoise failed for idx={idx}: {error}"));
@@ -115212,8 +115233,127 @@ fn abort_after_denoise_failure(idx: usize, error: &crate::ai::AiError, has_upsca
 
 #[cfg(all(test, windows))]
 mod ai_1126_denoise_tests {
-    use super::abort_after_denoise_failure;
-    use crate::ai::AiError;
+    use super::{abort_after_denoise_failure, prepare_legacy_ai_model};
+    use crate::ai::{AiError, ModelKind};
+
+    #[test]
+    fn ai_1126_legacy_preparation_preserves_device_loss_at_either_stage() {
+        for kind in [
+            ModelKind::DenoiseRealplksr,
+            ModelKind::UpscaleRealEsrganX4Plus,
+        ] {
+            for error in [
+                AiError::SessionDiscardedAfterDeviceLoss,
+                AiError::OrtStatus {
+                    code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+                    detail: "original preparation device loss".into(),
+                },
+                AiError::Ort("DXGI_ERROR_DEVICE_REMOVED in preparation".into()),
+            ] {
+                let detail = error.to_string();
+                let (result, logs) = crate::logger::capture_for_test(|| {
+                    prepare_legacy_ai_model::<()>(Some(kind), |_| Some(Err(error)))
+                });
+                let returned =
+                    result.expect_err("device loss must abort, not select a partial result");
+                assert!(crate::ai::failed_due_to_device_loss(&returned));
+                assert_eq!(returned.to_string(), detail);
+                assert_eq!(
+                    logs,
+                    vec![format!("[AI] Model preparation failed {kind:?}: {detail}")]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ai_1126_legacy_preparation_keeps_ordinary_and_missing_model_policy() {
+        for kind in [
+            ModelKind::DenoiseRealplksr,
+            ModelKind::UpscaleRealEsrganX4Plus,
+        ] {
+            let (result, logs) = crate::logger::capture_for_test(|| {
+                prepare_legacy_ai_model::<()>(Some(kind), |_| {
+                    Some(Err(AiError::Ort("ordinary preparation failure".into())))
+                })
+            });
+            assert!(result.unwrap().is_none());
+            assert_eq!(logs.len(), 1);
+            assert!(
+                prepare_legacy_ai_model::<()>(Some(kind), |_| None)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            prepare_legacy_ai_model::<()>(None, |_| panic!("unselected model"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ai_1126_legacy_preparation_does_not_publish_half_success_after_device_loss() {
+        fn prepare_request(
+            failed_kind: ModelKind,
+            failure: AiError,
+        ) -> Result<Option<(bool, bool)>, AiError> {
+            let mut failure = Some(failure);
+            let mut prepare = |kind| {
+                prepare_legacy_ai_model(Some(kind), |kind| {
+                    Some(if kind == failed_kind {
+                        Err(failure.take().unwrap())
+                    } else {
+                        Ok(())
+                    })
+                })
+            };
+            let denoise = prepare(ModelKind::DenoiseRealplksr)?;
+            // A requested denoise that cannot load already aborts the legacy request.
+            if denoise.is_none() {
+                return Ok(None);
+            }
+            let upscale = prepare(ModelKind::UpscaleRealEsrganX4Plus)?;
+            Ok(Some((denoise.is_some(), upscale.is_some())))
+        }
+
+        for failed_kind in [
+            ModelKind::DenoiseRealplksr,
+            ModelKind::UpscaleRealEsrganX4Plus,
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let result = prepare_request(failed_kind, AiError::SessionDiscardedAfterDeviceLoss);
+            if let Ok(Some(output)) = &result {
+                tx.send(*output).unwrap();
+            }
+            drop(tx);
+            assert!(matches!(
+                result,
+                Err(AiError::SessionDiscardedAfterDeviceLoss)
+            ));
+            assert_eq!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            );
+        }
+        assert_eq!(
+            prepare_request(
+                ModelKind::DenoiseRealplksr,
+                AiError::Ort("ordinary preparation failure".into()),
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            prepare_request(
+                ModelKind::UpscaleRealEsrganX4Plus,
+                AiError::Ort("ordinary preparation failure".into()),
+            )
+            .unwrap(),
+            Some((true, false)),
+            "ordinary upscale preparation failure still permits denoise-only output"
+        );
+    }
 
     #[test]
     fn ai_1126_app_denoise_failure_logs_original_and_stops_only_when_required() {
