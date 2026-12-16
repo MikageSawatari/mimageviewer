@@ -6,6 +6,8 @@ Remote の ZIP 一覧は、ページ文脈の検証・移動先 index の解決�
 `app::book_materialization::materialize_archive_level` を使い、`BOOK_READING_PAGE_ORDER` と
 `settings.grid_display_order` を適用する。構成の `raw_index` と番号だけの旧読書位置は、
 本体と同じ行配置後・構成投影前の番号で解く。識別子付きの位置は引き続き識別子で解く。
+ZIP の並びは生きている listing settings の `grid_display_order` を使う。
+同一要求の一覧・ページ検証・ブックマーク移動先は、読み取った listing settings を共有する。
 Remote の読書位置書込は従来から行配置後の番号を再検証し、識別子とともに本体 writer へ渡すため、
 保存形式・保存値の意味・IPC は変えず、移行は加えない。混在階層の既定／子階層を後ろに置く配置、
 書込番号、構成投影後の識別子／旧番号の再開に回帰テストを追加した。実機での確認は未実施。
