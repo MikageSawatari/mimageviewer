@@ -12,6 +12,13 @@ const TRUST: &str = "配布元を信頼できるモデルだけを追加して�
 const FORMAT: &str = "RGB・0〜1 の形式、入力と出力が各 1 つの ONNX に対応します。外部データを使わず、倍率は 2〜8 倍、入力は fp32 / fp16、可変寸法または正方形の固定寸法 (64〜1024) に限ります。";
 pub(crate) const UPSCALE_MODELS_HEADING: &str = "アップスケールのモデル";
 
+fn user_upscale_backdrop_layer() -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("user-upscale-backdrop"),
+    )
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum ManagementAction {
     Add,
@@ -114,6 +121,13 @@ impl App {
 
     pub(crate) fn user_upscale_modal_open(&self) -> bool {
         self.user_upscale.dialog.is_some()
+    }
+
+    pub(crate) fn user_upscale_blocks_preferences_keys(&self, ctx: &egui::Context) -> bool {
+        // Completion is drained before UI drawing and may have retired the dialog.
+        // Raw Enter/Escape must still respect egui's previous-pass input owner.
+        self.user_upscale_modal_open()
+            || ctx.memory(|memory| memory.top_modal_layer() == Some(user_upscale_backdrop_layer()))
     }
 
     pub(crate) fn upscale_user_options(&self) -> Vec<(String, String, bool)> {
@@ -499,9 +513,8 @@ fn draw_dialog(
     memo: &mut String,
     error: Option<&str>,
 ) -> DialogAction {
-    let backdrop =
-        egui::Modal::new(egui::Id::unique("user-upscale-backdrop")).frame(egui::Frame::NONE);
-    let backdrop_layer = backdrop.area.layer();
+    let backdrop_layer = user_upscale_backdrop_layer();
+    let backdrop = egui::Modal::new(backdrop_layer.id).frame(egui::Frame::NONE);
     let dialog_id = egui::Id::unique("user-upscale-dialog");
     let dialog_layer = egui::LayerId::new(egui::Order::Foreground, dialog_id);
     // Keep the resizable Window directly above the native modal input boundary,
@@ -707,6 +720,161 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn assert_completion_keeps_preferences_key_ownership(event: RegistryEvent) {
+        use super::super::preferences::PreferencesPage;
+
+        for (key, dirty, searching) in [
+            (egui::Key::Escape, false, false),
+            (egui::Key::Escape, true, false),
+            (egui::Key::Escape, true, true),
+            (egui::Key::Enter, false, true),
+            (egui::Key::Enter, true, true),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let idle = Arc::new(crate::ai::user_upscale_registry::snapshot_for_test(
+                "写真用モデル",
+            ));
+            let mut busy = (*idle).clone();
+            busy.operation = match &event {
+                RegistryEvent::Published { .. } => RegistryOperation::Saving,
+                RegistryEvent::Cancelled => RegistryOperation::Cancelling,
+                _ => unreachable!(),
+            };
+            app.user_upscale.registry = Some(UserUpscaleRegistry::for_typing_test(busy));
+            app.user_upscale.dialog = Some(Dialog::Delete(idle.items[0].id));
+            app.open_preferences_page(PreferencesPage::AiBackend);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::ime_focus::install_ime_input_policy(ctx);
+                })
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui_state(
+                    move |root,
+                          (app, completion): &mut (
+                        crate::app::AppTestEnvForTest,
+                        Option<RegistryEvent>,
+                    )| {
+                        let ctx = root.ctx();
+                        app.update_ime_state(ctx);
+                        if let Some(event) = completion.take() {
+                            // Use the production completion consumer before drawing, as logic_service does.
+                            assert_eq!(
+                                ctx.memory(|memory| memory.top_modal_layer()),
+                                Some(user_upscale_backdrop_layer())
+                            );
+                            app.accept_user_registry_update(idle.clone(), vec![event]);
+                            assert!(!app.user_upscale_modal_open());
+                            assert!(ctx.input(|input| input.key_pressed(key)));
+                            assert!(app.user_upscale_blocks_preferences_keys(ctx));
+                        }
+                        app.show_preferences_dialog(ctx);
+                    },
+                    (app, None),
+                );
+            harness.run_steps(12);
+            let initial_restore = harness.state().0.settings.preferences_restore_position;
+            {
+                let draft = harness.state_mut().0.pref_state.as_mut().unwrap();
+                if dirty {
+                    draft.settings.preferences_restore_position = !initial_restore;
+                }
+                if searching {
+                    draft.search_query = "アップスケール".into();
+                    draft.showing_results = true;
+                }
+            }
+            harness.ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
+            harness.state_mut().1 = Some(event.clone());
+            harness.key_press(key);
+            harness.run_steps(1);
+            let app = &harness.state().0;
+            assert!(!app.user_upscale_modal_open());
+            assert!(
+                app.show_preferences,
+                "completion must not close preferences: {event:?}, {key:?}"
+            );
+            assert!(
+                !app.show_preferences_discard_confirm,
+                "completion must not ask to discard the draft"
+            );
+            let draft = app.pref_state.as_ref().unwrap();
+            assert_eq!(
+                draft.settings.preferences_restore_position,
+                initial_restore ^ dirty
+            );
+            assert_eq!(
+                draft.search_query,
+                if searching {
+                    "アップスケール"
+                } else {
+                    ""
+                }
+            );
+            assert_eq!(draft.showing_results, searching);
+
+            // The boundary expires naturally; no sticky state may swallow a later key.
+            harness.run_steps(12);
+            assert!(
+                !harness
+                    .state()
+                    .0
+                    .user_upscale_blocks_preferences_keys(&harness.ctx)
+            );
+            if key == egui::Key::Enter {
+                harness.ctx.memory_mut(|memory| {
+                    if let Some(id) = memory.focused() {
+                        memory.surrender_focus(id);
+                    }
+                });
+                harness.key_press(egui::Key::Enter);
+                harness.run_steps(1);
+                assert!(
+                    !harness
+                        .state()
+                        .0
+                        .pref_state
+                        .as_ref()
+                        .unwrap()
+                        .showing_results,
+                    "Enter must select a search result once the modal boundary is gone"
+                );
+            }
+            {
+                let draft = harness.state_mut().0.pref_state.as_mut().unwrap();
+                draft.settings.preferences_restore_position = initial_restore;
+                draft.search_query.clear();
+                draft.showing_results = false;
+            }
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(1);
+            assert!(
+                !harness.state().0.show_preferences,
+                "Escape without a child modal must still close clean preferences"
+            );
+            assert!(!harness.state().0.show_preferences_discard_confirm);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_published_completion_keeps_preferences_enter_escape_owned_by_modal() {
+        assert_completion_keeps_preferences_key_ownership(RegistryEvent::Published {
+            deleted: None,
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_cancelled_completion_keeps_preferences_enter_escape_owned_by_modal() {
+        assert_completion_keeps_preferences_key_ownership(RegistryEvent::Cancelled);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn user_upscale_modal_keeps_preferences_opaque_and_blocks_background_until_cancel() {
         use super::super::preferences::{PreferencesOpenRequest, PreferencesPage};
@@ -776,10 +944,7 @@ mod tests {
                 );
             harness.run_steps(20);
             let background = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("環境設定"));
-            let backdrop = egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::unique("user-upscale-backdrop"),
-            );
+            let backdrop = user_upscale_backdrop_layer();
             let dialog = egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::unique("user-upscale-dialog"),

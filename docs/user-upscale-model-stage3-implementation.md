@@ -52,7 +52,7 @@ cargo、commit、branch切替、stash、reset、外部取得、製品起動、�
 | `src/ui_adjustment_panel.rs:10866` | 持込一覧と結果名、管理ボタンから環境設定へ |
 | `src/ui_mangajanai.rs:41` | 共通の選択表と結果名、未計測tooltip |
 | `src/ui_fullscreen.rs:60907` | 既存巡回に持込を追加、処理中/完了HUDの名前。描画分岐追加なし |
-| `src/ui_dialogs/user_upscale_models.rs:36` | 管理一覧、登録/改名/削除は `egui::Modal` の backdrop 直上へ `set_sublayer` で Window を置き、環境設定を fade させず背面入力を停止。即確定、信頼条件、失効順序 |
+| `src/ui_dialogs/user_upscale_models.rs:36` | 管理一覧、登録/改名/削除は `egui::Modal` の backdrop 直上へ `set_sublayer` で Window を置き、環境設定を fade させず背面入力を停止。完了通知で閉じる pass も egui の前回 modal 層に従い親の Enter/Escape を抑止。即確定、信頼条件、失効順序 |
 | `src/ui_dialogs/preferences.rs:1355` | 管理の投影/操作受付、子モーダル中の親OK/Cancel/入力停止 |
 | `src/ui_dialogs/preferences/pages.rs:8235` | AIのページの一覧、条件枠に持込を表示 |
 | `src/ui_dialogs/preferences/upscale_select.rs:40` | 下書きの条件枠のモデルに持込を追加 |
