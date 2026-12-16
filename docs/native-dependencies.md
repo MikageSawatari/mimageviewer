@@ -801,3 +801,7 @@ about の全文表示と同梱版、installer / portable の配布リストも�
 自動ダウンロードを削除した `crates/asio-sys-patched` を本体から optional な path 依存で使う予定。
 SDK が無い場合は通信も一時ディレクトリの探索もせずにビルドを止める。SDK はリポジトリに含めない。
 詳細と未実装の範囲は `audio-output-1114-plan.md` §15 を参照。
+
+**fork してビルドする人へ**: ASIO を有効にしてビルドするには、各自が Steinberg から ASIO SDK を入手し、Steinberg との契約
+(ASIO SDK Licensing Agreement) を各自で結ぶ必要がある。このリポジトリには SDK も SDK から作ったもの (binding など) も含まれず、
+SDK のパスを指定しないと ASIO 抜きでビルドされる。
