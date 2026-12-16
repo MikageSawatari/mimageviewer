@@ -1343,13 +1343,7 @@ fn write_worker_loop(
                         let response = container_engine.book_bookmarks(&mut request);
                         finish_direct_write_request(id, session_operation, response)
                     } else {
-                        match container_engine.qualified_write_payload(request).and_then(
-                            |payload| {
-                                container_engine
-                                    .composition_write_admission(payload.request())
-                                    .map(|admission| (payload, admission))
-                            },
-                        ) {
+                        match container_engine.qualified_write_with_admission(request) {
                             Err(error) => {
                                 session_operation.finish(false);
                                 ServerMessage::Write {

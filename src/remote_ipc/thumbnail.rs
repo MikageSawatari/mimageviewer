@@ -356,11 +356,12 @@ impl ThumbnailEngine {
         if !matches!(request.address.subresource, RemoteSubresource::File)
             || is_container_path(Path::new(&request.address.path))
         {
-            return container_engine.thumbnail_admitted(
+            return container_engine.thumbnail_admitted_with_listing(
                 request,
                 context,
                 admission,
                 &cancellation.flag(),
+                settings,
             );
         }
         let resolved = match resolve_existing(&request.address.path) {

@@ -59,7 +59,7 @@ const REMOTE_LISTING_SETTINGS_SQL: &str = r#"SELECT key, value FROM settings_kv 
     'skip_image_if_video_exists', 'video_thumb_use_sidecar_image', 'audio_thumbnail_indicator',
     'skip_duplicate_images', 'image_ext_priority', 'book_root',
     'folder_thumb_sort', 'folder_thumb_depth', 'folder_thumb_layout',
-    'auto_fullscreen_zip_pdf', 'auto_fullscreen_image_folders',
+    'auto_fullscreen_zip_pdf', 'auto_fullscreen_image_folders', 'book_open_resume',
     'detached_viewer_open_images_in_window', 'thumb_aspect', 'thumb_aspect_auto'
 )"#;
 
@@ -340,6 +340,7 @@ pub(crate) struct RemoteListingSettings {
     folder_thumb_sort: crate::settings::SortOrder,
     folder_thumb_depth: u32,
     folder_thumb_layout: crate::settings::FolderThumbLayout,
+    book_open_resume: crate::settings::ResumeMode,
     auto_fullscreen_zip_pdf: bool,
     auto_fullscreen_image_folders: bool,
     detached_viewer_open_images_in_window: bool,
@@ -432,6 +433,7 @@ impl RemoteListingSettings {
             folder_thumb_sort: settings.folder_thumb_sort,
             folder_thumb_depth: settings.folder_thumb_depth,
             folder_thumb_layout: settings.folder_thumb_layout,
+            book_open_resume: settings.book_open_resume,
             auto_fullscreen_zip_pdf: settings.auto_fullscreen_zip_pdf,
             auto_fullscreen_image_folders: settings.auto_fullscreen_image_folders,
             detached_viewer_open_images_in_window: settings.detached_viewer_open_images_in_window,
@@ -461,6 +463,7 @@ impl RemoteListingSettings {
         settings.folder_thumb_sort = self.folder_thumb_sort;
         settings.folder_thumb_depth = self.folder_thumb_depth;
         settings.folder_thumb_layout = self.folder_thumb_layout;
+        settings.book_open_resume = self.book_open_resume;
         settings.auto_fullscreen_zip_pdf = self.auto_fullscreen_zip_pdf;
         settings.auto_fullscreen_image_folders = self.auto_fullscreen_image_folders;
         settings.detached_viewer_open_images_in_window = self.detached_viewer_open_images_in_window;
@@ -3543,6 +3546,7 @@ fn apply_remote_listing_setting(
         "folder_thumb_sort" => assign!(folder_thumb_sort),
         "folder_thumb_depth" => assign!(folder_thumb_depth),
         "folder_thumb_layout" => assign!(folder_thumb_layout),
+        "book_open_resume" => assign!(book_open_resume),
         "auto_fullscreen_zip_pdf" => assign!(auto_fullscreen_zip_pdf),
         "auto_fullscreen_image_folders" => assign!(auto_fullscreen_image_folders),
         "detached_viewer_open_images_in_window" => {
@@ -7663,6 +7667,7 @@ mod tests {
         live.folder_thumb_sort = SortOrder::DateDesc;
         live.folder_thumb_depth = 5;
         live.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
+        live.book_open_resume = crate::settings::ResumeMode::FromStart;
         live.auto_fullscreen_zip_pdf = true;
         live.auto_fullscreen_image_folders = true;
         live.detached_viewer_open_images_in_window = true;
@@ -7689,6 +7694,7 @@ mod tests {
         let db = SettingsDb::open_in_memory_for_test().unwrap();
         let startup = Settings::default();
         let mut live = startup.clone();
+        live.book_open_resume = crate::settings::ResumeMode::FromStart;
         live.folder_thumb_layout = crate::settings::FolderThumbLayout::Grid4;
         live.folder_thumb_sort = crate::settings::SortOrder::NumericDesc;
         live.folder_thumb_depth = 5;
@@ -7706,6 +7712,7 @@ mod tests {
             RemoteListingSettings::from_settings(&live)
         );
 
+        live.book_open_resume = crate::settings::ResumeMode::Resume;
         live.folder_thumb_layout = crate::settings::FolderThumbLayout::Single;
         live.folder_thumb_sort = crate::settings::SortOrder::DateDesc;
         live.folder_thumb_depth = 1;
@@ -7725,6 +7732,7 @@ mod tests {
             crate::settings::FolderThumbLayout::Grid4
         );
         assert_eq!(first.folder_thumb_depth, 5);
+        assert_ne!(first.book_open_resume, next.book_open_resume);
         assert_ne!(first.book_root, next.book_root);
         assert_ne!(first.file_type_visibility, next.file_type_visibility);
     }
