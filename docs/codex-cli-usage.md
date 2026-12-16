@@ -7,7 +7,7 @@
 担当・実施粒度は [AGENTS.md](../AGENTS.md#model-roles-and-coordination) に従う。
 独立レビュー担当を使える場合はその担当を再利用し、同じ差分のCLIレビューを重ねない。
 ClaudeCode主導の開発またはCLIレビューが必要な場合は以下を使い、新規reviewは「モデル指定について」の
-GPT-6.1 Sol / xhighを明示する。重要指摘の修正・再確認は維持し、小さな中間変更ごとの承認は求めない。
+GPT-6.3 Astra / highを明示する (2026-12-16 から。それまではGPT-6.1 Sol / xhigh)。重要指摘の修正・再確認は維持し、小さな中間変更ごとの承認は求めない。
 以下の自発的レビュー規則は開発変更が対象。ClaudeCode Opusによる定型の公開準備・公開作業
 (版番号・更新履歴・公開メタデータの更新を含む) には適用しない。
 利用者が明示的にレビューを依頼した場合、または製品コード等の開発変更が生じた場合は実施する。
@@ -22,9 +22,9 @@ GPT-6.1 Sol / xhighを明示する。重要指摘の修正・再確認は維持�
 辿り着くため。
 
 重要な所有境界・非同期・複数ウィンドウの設計は、以下の完成時レビューに加えて
-**実装前に**独立したGPT-6.1 Sol / xhighへ確認を依頼する。前提のコード上の根拠、不変条件、
+**実装前に**独立したGPT-6.3 Astra / highへ確認を依頼する。前提のコード上の根拠、不変条件、
 影響する同型経路、受入条件を渡し、設計の誤り・見落としも指摘対象にする。
-以下の第二意見はまずSolへ依頼し、それでも解けない論点や難しい構造設計は
+以下の第二意見はまずレビュー担当 (GPT-6.3 Astra / high) へ依頼し、それでも解けない論点や難しい構造設計は
 AGENTS.mdの条件に従いAstra / mediumへ絞って依頼する。
 
 1. **作業の一塊が終わった時点でレビューを取る**
@@ -259,12 +259,14 @@ awk '/^codex$/{found=1; next} found' /tmp/codex-out.txt
 この節の簡略化したCLI例にも、実行時には同じmodel/effortを付ける。
 
 ```bash
-codex exec --model gpt-6.1-sol -c 'model_reasoning_effort="xhigh"' --sandbox read-only -o <FILE> "<review prompt>"
+codex exec --model gpt-6.3-astra -c 'model_reasoning_effort="high"' --sandbox read-only -c 'mcp_servers.mimageviewer.enabled=false' -o <FILE> "<review prompt>"
 ```
 
 実装・テスト担当は `gpt-6.1-sol` / `high` を明示し、上のread-onlyレビューとは別の担当・会話にする
 (`codex exec --model gpt-6.1-sol -c 'model_reasoning_effort="high"' --sandbox workspace-write ...`)。
-`gpt-6.1-sol` には Codex CLI 0.159.0 以上が要る。
+`gpt-6.1-sol` には Codex CLI 0.159.0 以上、`gpt-6.3-astra` には 0.178.0 で動作を確かめた (2026-12-16)。
+`--json` の出力には model の行が出ないので、使われた model は `~/.codex/sessions/<日付>/rollout-*.jsonl` の
+`"model"` と `"effort"` で確かめる。resume は model と effort を引き継がないので毎回付け直す。
 Astraの追加確認が必要な場合だけ、上のmodelを `gpt-6-astra`、effortを `medium` に変え、
 read-onlyのまま未解決の論点を渡す。個人configの既定値には依存させない。
 

@@ -18,11 +18,14 @@
 新規の開発タスク、途中の担当変更、独立レビューではこの節を読む。
 旧ClaudeCode/Codex担当名は同節の役割へ読み替え、過去の合意・検証記録は保持する。
 **2026-09-23決定 (Codex のモデルは 2026-09-30 更新): 管理・設計・作業指示・検収は ClaudeCode Opus 5.5 / high、
-実装・テストは Codex GPT-6.1 Sol / high、独立レビューは実装者とは別の GPT-6.1 Sol / xhigh。**
+実装・テストは Codex GPT-6.1 Sol / high、独立レビューは実装者とは別の GPT-6.3 Astra / high (2026-12-16 から)。**
 (2026-09-30 より前は実装・レビューとも GPT-6 Sol / xhigh。GPT-6.1 Sol は high で GPT-6 Sol の最高設定を上回るため実装は high、
-レビューは見落としの手戻りが高くつくので 1 段上の xhigh。利用者決定。)
+レビューは見落としの手戻りが高くつくので 1 段上の xhigh。利用者決定。
+2026-12-16、§1.1094・§1.1031・§1.1113 の 1 回目のレビューで Sol / xhigh と GPT-6.3 Astra / high を同じ依頼文で比べ、
+Sol だけの指摘が 0 件・Astra は Sol の指摘を全部含めてさらに多く (§1.1113 では Sol が見落とした P1 も) 見つけたため、
+利用者の了承「はい。頼んでOKです」で独立レビューを Astra / high に替えた。時間とトークンはほぼ同じ。)
 Opusは指摘と検証結果を確認して検収する。Opus自身の確認だけで独立レビューを代替しない。
-重要な所有境界・非同期・複数ウィンドウの設計は、実装前にもSolの独立レビューを受ける。
+重要な所有境界・非同期・複数ウィンドウの設計は、実装前にもAstraの独立レビューを受ける。
 実装者は指示の主要な前提をコードで確認し、矛盾があれば設計担当へ返す。
 難しい構造設計、原因未解明の不具合、設計担当とレビュー担当の重要な見解相違に限り、
 GPT-6 Astra / mediumへ論点を絞った追加確認を依頼する。常設の親役や毎回の追加レビューにはしない。
@@ -503,8 +506,8 @@ VST3 bridge、署名、packagingなどrelease構成そのものを確認する�
 - **自分から呼ぶとき**: 一塊の作業が動いた時点 (完了報告の前) のレビュー、デバッグで仮説と検証を 2〜3 周しても
   詰まっているとき (3 周目の前に必ず)、設計の選択肢で迷うとき。重要な所有境界・非同期・複数ウィンドウの設計は
   実装前にも確認を取る。定型の公開作業には自発レビューは不要。
-- **モデル**: レビューは `--model gpt-6.1-sol -c 'model_reasoning_effort="xhigh"' --sandbox read-only`、
-  実装は同 model の `high` + `--sandbox workspace-write`。個人 config に依存しない。
+- **モデル**: レビューは `--model gpt-6.3-astra -c 'model_reasoning_effort="high"' --sandbox read-only` (2026-12-16 から)、
+  実装は `--model gpt-6.1-sol -c 'model_reasoning_effort="high"' --sandbox workspace-write`。個人 config に依存しない。
   v5 系では `exec` / `resume` とも `-c 'mcp_servers.mimageviewer.enabled=false'` を付け、利用者の普段のライブラリへつながない (詳細は codex-cli-usage)。
 - **同じタスク・同じ段階は `codex exec resume` で続ける** (resume には `--sandbox` が無い)。長さを理由に
   新しいセッションへ切り替えない。brief に「区切りで止めて報告してよい」と書かない。

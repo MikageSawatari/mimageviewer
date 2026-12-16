@@ -33,12 +33,14 @@ detail into linked documents instead of growing it.
 - Default development roles (2026-09-23 decision, Codex models updated 2026-09-30):
   ClaudeCode Opus 5.5 / `high` leads overall management, design, task assignment,
   and acceptance; Codex `gpt-6.1-sol` / `high` implements and tests; a separate
-  `gpt-6.1-sol` / `xhigh` reviewer independently checks design and implementation.
+  `gpt-6.3-astra` / `high` reviewer independently checks design and implementation
+  (user decision 2026-12-16 after a 3-case Sol/Astra comparison; before that the
+  reviewer was `gpt-6.1-sol` / `xhigh`).
   (Before 2026-09-30 both used `gpt-6-sol` / `xhigh`; rationale in CLAUDE.md
   "開発・公開担当とレビューの既定".) Opus verifies findings and acceptance
   evidence; its own review does not replace the independent reviewer. Later
   explicit user instructions override these defaults.
-- Every first independent implementation review of Codex work also gets a read-only agy third opinion run in parallel by the implementation owner (user decision 2026-12-15); it never replaces the Sol review. See `docs/agy-cli-usage.md` (実装レビューに毎回付ける第 3 の意見).
+- Every first independent implementation review of Codex work also gets a read-only agy third opinion run in parallel by the implementation owner (user decision 2026-12-15); it never replaces the Astra review. See `docs/agy-cli-usage.md` (実装レビューに毎回付ける第 3 の意見).
 - Use `gpt-6-astra` / `medium` only for bounded second opinions on difficult
   structural designs, unresolved root causes, or material disagreements between
   the design lead and reviewer. State the unresolved question and provide the
@@ -60,7 +62,7 @@ detail into linked documents instead of growing it.
   locally; do not create a team solely to satisfy the role table.
 - Codex implementation/review tasks execute bounded handoffs from the design
   lead; do not create an additional Astra parent solely to coordinate them.
-  When substantial work is delegated inside Codex, use the Sol settings above
+  When substantial work is delegated inside Codex, use the implementer/reviewer settings above
   and keep implementation and independent review in separate contexts.
 - Instructions do not change the running model; the user selects the parent in
   the GUI. Use explicit model/effort overrides where supported, with a bounded

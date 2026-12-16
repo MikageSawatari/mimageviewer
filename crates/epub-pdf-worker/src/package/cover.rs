@@ -254,7 +254,7 @@ fn select_from_archive_with_entry_limit<R: Read + Seek>(
                 None
             } else {
                 member(zip, &first.path, DOCUMENT_LIMIT)?
-                    .map(|bytes| xhtml_info(&bytes, &first.path))
+                    .map(|bytes| xhtml_info(&bytes, &first.path, &first.media_type))
                     .transpose()?
                     .and_then(|(_, direct)| direct.map(|r| r.path))
             }
@@ -586,6 +586,57 @@ mod tests {
             "OPS/first.png",
             &image,
         );
+    }
+    #[test]
+    fn first_page_base_v2_selects_certain_base_image() {
+        let old_image = png(200, 300);
+        let base_image = png(300, 400);
+        let opf = opf("", FIRST_MANIFEST, FIRST_SPINE);
+        let page = br#"<html><head><base href="images/"/></head><body><img src="first.png"/></body></html>"#;
+        let result = select(&book(
+            &opf,
+            &[
+                ("OPS/p.xhtml", page),
+                ("OPS/first.png", &old_image),
+                ("OPS/images/first.png", &base_image),
+            ],
+        ));
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["width"], 300);
+        assert_eq!(json["height"], 400);
+        assert_found(
+            result,
+            CoverRule::FirstPage,
+            "OPS/images/first.png",
+            &base_image,
+        );
+    }
+    #[test]
+    fn first_page_base_v2_text_html_keeps_document_base() {
+        let old_image = png(200, 300);
+        let base_image = png(300, 400);
+        let opf = opf("", FIRST_MANIFEST, FIRST_SPINE)
+            .replace("application/xhtml+xml", "text/html")
+            .replace("p.xhtml", "p.html");
+        for head in [
+            r#"<base href="images/"/>"#,
+            r#"<title/><base href="images/"/>"#,
+        ] {
+            let page =
+                format!(r#"<html><head>{head}</head><body><img src="first.png"/></body></html>"#);
+            let result = select(&book(
+                &opf,
+                &[
+                    ("OPS/p.html", page.as_bytes()),
+                    ("OPS/first.png", &old_image),
+                    ("OPS/images/first.png", &base_image),
+                ],
+            ));
+            let json = serde_json::to_value(&result).unwrap();
+            assert_eq!(json["width"], 200);
+            assert_eq!(json["height"], 300);
+            assert_found(result, CoverRule::FirstPage, "OPS/first.png", &old_image);
+        }
     }
     #[test]
     fn first_page_accepts_svg_image_wrapper_but_not_svg_spine_document() {
