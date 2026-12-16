@@ -80,7 +80,7 @@ Grid / Fullscreen の出し分け、編集・変換・AI の利用条件は既�
 
 | 入口と参照 | 開くもの・現在の受付 | 扱い |
 | --- | --- | --- |
-| `ui_adjustment_panel.rs` の `manga_engine_preferences_requested` / `model_management_requested` | 環境設定へ移動。描画 owner / 編集パネルの可否に依存し、`open_preferences_page` 自体は汎用 modal 受付を持たない | パネル経路の候補として残す。到達性の実機確認は未実施 |
+| `ui_adjustment_panel.rs` の `manga_engine_preferences_requested` / `model_management_requested` | 環境設定へ移動。描画 owner / 編集パネルの可否に依存し、`open_preferences_page` 自体は汎用 modal 受付を持たない | パネル経路の候補として残す。独立レビュー (再レビュー 2 回目) の P3: 操作カスタマイズを開いたまま、active detached の補正パネルから環境設定を開ける (コード読み、実機未確認)。§1.1111 で扱う |
 | `ui_metadata_panel.rs` の `similar_actions.open_favorites` | お気に入り編集。パネル側の入力 owner に依存、実行点は表示フラグのみ | 同上 |
 | `ui_main.rs` のファイル種類ボタン・省略件数チップ | 環境設定の指定ページ / 省略一覧。親 main chrome による受付 | 現在の親 UI の制限を維持。実行点への統一は別件 |
 | `ui_dialogs/file_organize.rs::FileOrganizeUiAction::Preferences` | 整理画面を Hidden にして環境設定へ | 意図的な親画面からの移譲。変更なし |
