@@ -223,7 +223,7 @@ pub(crate) fn execute_selected_final_ai(
         manager,
         request.denoise_kind.map(Into::into),
         &request.snapshot.models,
-        request.upscale_snapshot.as_deref(),
+        None,
         cancel,
         progress,
         None,
@@ -232,26 +232,28 @@ pub(crate) fn execute_selected_final_ai(
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
     }
-    if let Some(UpscaleModelRef::User(id)) = request.upscale_kind {
-        if request
-            .upscale_snapshot
-            .as_deref()
-            .and_then(|snapshot| snapshot.user_model(id))
-            .is_none()
-        {
-            return Err(FinalAiExecutionError::Failed(
-                super::failure::FinalAiFailure::model_unavailable(
-                    "Registered upscale model is missing from the admitted snapshot",
-                ),
-            ));
-        }
-    }
+    let user_model = match request.upscale_kind {
+        Some(UpscaleModelRef::User(id)) => Some(
+            request
+                .upscale_snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.user_model(id))
+                .ok_or_else(|| {
+                    FinalAiExecutionError::Failed(
+                        super::failure::FinalAiFailure::model_unavailable(
+                            "Registered upscale model is missing from the admitted snapshot",
+                        ),
+                    )
+                })?,
+        ),
+        _ => None,
+    };
     let upscale_load = load_requested_model(
         runtime,
         manager,
         request.upscale_kind,
         &request.snapshot.models,
-        request.upscale_snapshot.as_deref(),
+        user_model,
         cancel,
         progress,
         trt_source.as_ref(),
@@ -531,27 +533,20 @@ fn load_requested_model(
     manager: &ModelManager,
     kind: Option<UpscaleModelRef>,
     snapshot: &crate::mangajanai_addon::Snapshot,
-    upscale_snapshot: Option<&super::upscale_slots::UpscaleSelectionSnapshot>,
+    user_model: Option<&super::user_upscale_registry::UserUpscaleModel>,
     cancel: &AtomicBool,
     progress: &dyn FinalAiProgressSink,
     trt_source: Option<&super::trt_model_source::TrtModelSource>,
 ) -> Result<Option<PreparedModel>, super::AiError> {
-    let user_model = match kind {
-        Some(UpscaleModelRef::User(id)) => Some(
-            upscale_snapshot
-                .and_then(|snapshot| snapshot.user_model(id))
-                .ok_or_else(|| {
-                    super::AiError::ImageProcessing(
-                        "Registered upscale model is missing from the admitted snapshot".into(),
-                    )
-                })?,
-        ),
-        _ => None,
-    };
     load_requested_model_with(
         kind,
         progress,
-        |kind| upscale_model_path_for_request(manager, kind, snapshot, upscale_snapshot),
+        |kind| match kind {
+            UpscaleModelRef::Builtin(kind) => model_path_for_request(manager, kind, snapshot),
+            UpscaleModelRef::User(_) => {
+                Some(user_model.expect("validated user request").path.clone())
+            }
+        },
         |kind, path| match kind {
             UpscaleModelRef::Builtin(kind) => {
                 PreparedModel::prepare_with_source(runtime, kind, path, trt_source, cancel)

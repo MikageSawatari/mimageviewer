@@ -8,6 +8,46 @@ use crate::mangajanai_trt_addon::TrtEngineSnapshot;
 const DENOISE: ModelKind = ModelKind::DenoiseRealplksr;
 const UPSCALE: ModelKind = ModelKind::UpscaleRealEsrganAnime6B;
 
+#[test]
+fn ai_1126_missing_user_snapshot_keeps_model_unavailable_diagnostic() {
+    let directory = tempfile::tempdir().unwrap();
+    let manager = ModelManager::at_for_test(directory.path().to_owned());
+    let runtime = AiRuntime::empty_for_test();
+    let result = execute_selected_final_ai(
+        &runtime,
+        &manager,
+        FinalAiExecutionRequest {
+            source: Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::WHITE)),
+            denoise_kind: None,
+            upscale_kind: Some(UpscaleModelRef::User(
+                crate::ai::model_catalog::UserModelId([19; 16]),
+            )),
+            background_mode: 0,
+            manga_levels_strength: 0,
+            snapshot: MangaAdmitted {
+                models: Arc::new(Snapshot::installed_at_for_test(3, directory.path())),
+                engines: Arc::new(TrtEngineSnapshot::usable_for_test(4)),
+            },
+            info: Default::default(),
+            upscale_snapshot: None,
+        },
+        &Arc::new(AtomicBool::new(false)),
+        &NoFinalAiProgress,
+    );
+    let Err(FinalAiExecutionError::Failed(failure)) = result else {
+        panic!("missing user snapshot must fail before preparation");
+    };
+    assert_eq!(
+        failure.to_string(),
+        "Registered upscale model is missing from the admitted snapshot"
+    );
+    assert_eq!(
+        failure.diagnostic().kind,
+        crate::ai::failure::FailureKind::ModelLoad
+    );
+    assert_eq!(failure.diagnostic().ort_code, None);
+}
+
 thread_local! {
     static FAILURE: std::cell::RefCell<Option<(UpscaleModelRef, AiError)>> = const {
         std::cell::RefCell::new(None)

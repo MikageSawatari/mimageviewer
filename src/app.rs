@@ -92206,24 +92206,15 @@ impl App {
                     })
                 })
             };
-            let denoise_requested = denoise_model.is_some();
-            let denoise_model = match prepare(denoise_model) {
-                Ok(model) => model,
-                Err(_) => return,
+            let (denoise_model, upscale_model) = match prepare_legacy_ai_models(
+                denoise_model,
+                upscale_model,
+                &cancel_clone,
+                prepare,
+            ) {
+                Ok(Some(models)) => models,
+                Ok(None) | Err(_) => return,
             };
-            if denoise_requested && denoise_model.is_none() {
-                return;
-            }
-            if cancel_clone.load(Ordering::Acquire) {
-                return;
-            }
-            let upscale_model = match prepare(upscale_model) {
-                Ok(model) => model,
-                Err(_) => return,
-            };
-            if cancel_clone.load(Ordering::Acquire) {
-                return;
-            }
             let composite_first = upscale_model.is_some();
             // composite-first: アップスケールあり時のみ bg 単色に合成してから AI に渡す。
             // これにより AI モデルがアルファ境界の RGB ガベージに引きずられず、
@@ -115203,6 +115194,27 @@ fn save_video_resume_position(
     true
 }
 
+/// Keep preparation order, cancellation and optional-stage policy in one place.
+fn prepare_legacy_ai_models<T>(
+    denoise: Option<crate::ai::ModelKind>,
+    upscale: Option<crate::ai::ModelKind>,
+    cancel: &AtomicBool,
+    mut prepare: impl FnMut(Option<crate::ai::ModelKind>) -> Result<Option<T>, crate::ai::AiError>,
+) -> Result<Option<(Option<T>, Option<T>)>, crate::ai::AiError> {
+    let denoise_model = prepare(denoise)?;
+    if denoise.is_some() && denoise_model.is_none() {
+        return Ok(None);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let upscale_model = prepare(upscale)?;
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    Ok(Some((denoise_model, upscale_model)))
+}
+
 /// Preserve device loss before the legacy worker's ordinary unavailable-model fallback.
 fn prepare_legacy_ai_model<T>(
     kind: Option<crate::ai::ModelKind>,
@@ -115233,8 +115245,9 @@ fn abort_after_denoise_failure(idx: usize, error: &crate::ai::AiError, has_upsca
 
 #[cfg(all(test, windows))]
 mod ai_1126_denoise_tests {
-    use super::{abort_after_denoise_failure, prepare_legacy_ai_model};
+    use super::{abort_after_denoise_failure, prepare_legacy_ai_model, prepare_legacy_ai_models};
     use crate::ai::{AiError, ModelKind};
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn ai_1126_legacy_preparation_preserves_device_loss_at_either_stage() {
@@ -115299,22 +115312,21 @@ mod ai_1126_denoise_tests {
             failure: AiError,
         ) -> Result<Option<(bool, bool)>, AiError> {
             let mut failure = Some(failure);
-            let mut prepare = |kind| {
-                prepare_legacy_ai_model(Some(kind), |kind| {
-                    Some(if kind == failed_kind {
-                        Err(failure.take().unwrap())
-                    } else {
-                        Ok(())
+            prepare_legacy_ai_models(
+                Some(ModelKind::DenoiseRealplksr),
+                Some(ModelKind::UpscaleRealEsrganX4Plus),
+                &AtomicBool::new(false),
+                |kind| {
+                    prepare_legacy_ai_model(kind, |kind| {
+                        Some(if kind == failed_kind {
+                            Err(failure.take().unwrap())
+                        } else {
+                            Ok(())
+                        })
                     })
-                })
-            };
-            let denoise = prepare(ModelKind::DenoiseRealplksr)?;
-            // A requested denoise that cannot load already aborts the legacy request.
-            if denoise.is_none() {
-                return Ok(None);
-            }
-            let upscale = prepare(ModelKind::UpscaleRealEsrganX4Plus)?;
-            Ok(Some((denoise.is_some(), upscale.is_some())))
+                },
+            )
+            .map(|models| models.map(|(denoise, upscale)| (denoise.is_some(), upscale.is_some())))
         }
 
         for failed_kind in [
@@ -115353,6 +115365,35 @@ mod ai_1126_denoise_tests {
             Some((true, false)),
             "ordinary upscale preparation failure still permits denoise-only output"
         );
+    }
+
+    #[test]
+    fn ai_1126_legacy_preparation_order_and_cancellation_use_product_flow() {
+        use std::sync::atomic::Ordering;
+        let denoise = ModelKind::DenoiseRealplksr;
+        let upscale = ModelKind::UpscaleRealEsrganX4Plus;
+        for stop_after in [None, Some(denoise), Some(upscale)] {
+            let cancel = AtomicBool::new(false);
+            let mut visited = Vec::new();
+            let models = prepare_legacy_ai_models(Some(denoise), Some(upscale), &cancel, |kind| {
+                let kind = kind.unwrap();
+                visited.push(kind);
+                if stop_after == Some(kind) {
+                    cancel.store(true, Ordering::Release);
+                }
+                Ok(Some(()))
+            })
+            .unwrap();
+            assert_eq!(models.is_none(), stop_after.is_some());
+            assert_eq!(
+                visited,
+                if stop_after == Some(denoise) {
+                    vec![denoise]
+                } else {
+                    vec![denoise, upscale]
+                }
+            );
+        }
     }
 
     #[test]
