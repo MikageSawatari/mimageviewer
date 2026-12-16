@@ -371,7 +371,8 @@ Closed               : player が閉じた
 - **描画スレッド**: stream ごとに 1 本。service が作り、stream の寿命と同じ。COM の初期化、`IMMDevice` からの
   `IAudioClient` の取得・`Initialize`・`GetService(IAudioRenderClient)`・使用・解放を **すべてこのスレッドで** 行う
   (r1 P2-2)。service はスレッドの開始・停止・join を管理する (join は service スレッド上。UI は待たない)。
-- MMCSS は "Pro Audio" (`AvSetMmThreadCharacteristicsW`)、終了時に解除。
+- MMCSS は "Pro Audio" (`AvSetMmThreadCharacteristicsW`)、終了時に解除。登録に失敗しても排他は失敗にしない (優先度の補助のため)。
+  ログに 1 行書き、`stream_open` の perf event に `mmcss: false` を添えて、登録なしで続ける (2026-12-17、塊 D の確認で設計担当が決定)。
 - event 駆動: `AUDCLNT_STREAMFLAGS_EVENTCALLBACK`、**周期とバッファ時間を同じ非ゼロ値** (機器の既定周期) で初期化。
   `AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED` は Microsoft の文書の手順 (`GetBufferSize` → 旧 client 解放 → 時間へ換算 →
   新 client 取得 → 再初期化) で扱う (API の決まった手順で、症状の再試行ではない)。
@@ -951,6 +952,12 @@ Steinberg との契約 (ASIO SDK Licensing Agreement) を各自で結ぶ必要�
 区切りごとにコミットし、1 の後と 2〜4 の後で独立実装レビューを受ける (区切り方は統括と相談)。段 1 の土台はテストの段階分けの
 「共有の土台 (非同期・複数ウィンドウ) を変えるブランチ」に当たるので、lib 全件を流す。
 
+**v6.4 の範囲 (2026-12-17)**: 1・2・3・5 だけ。4 (段 3、ASIO) は §1 の決定どおり ASIO の版でまとめて作る。SDK の無い環境で
+`crates/asio-sys-patched` や `AsioDirect` を先に作っても、コンパイルも試験もできず、v6.4 の取り込みに試せないコードが入るため。
+塊 C で足した中身の無い `asio-output` feature は、`--all-features` で動かない「ASIO」の選択肢を出すので v6.4 では外す。
+設定の `AudioOutputMode::Asio` の値と、それを保存したまま隠す扱いは残す (ASIO の版で同じ値を使う)。ASIO の版では、§7.4・§15 の
+とおり feature・patch 版の crate・依存グラフの検査を足す。
+
 ## 18. 経緯
 
 - 2026-12-16: 利用者に届いた要望から起票 (§1.1114)。同日、mIV の処理は通す・2 ch 専用・段 1〜3 を v6.4 でそろえる、を利用者が決定。
@@ -1012,6 +1019,11 @@ Steinberg との契約 (ASIO SDK Licensing Agreement) を各自で結ぶ必要�
 - 2026-12-17: 実装レビュー r2 (Astra) は REVISE (P2 4 件・P3 1 件。r1 の直し方が `SeekCompleted` で latch を丸ごと戻す・R を待つ間に古い VST3 の世代が
   プラグインを足せる、など)。r3 (df7905b79) で ACCEPT (塊 A〜C = §17 の 1 と 2)。残りの P3 1 件 (失効して読み込みを見送ったプラグインを startup が
   成功とログに書く) は塊 D で直す。関連テスト 7,316 件が成功、本体 lib の全件は 8fd186280 で 26,394 件が成功。
+  df7905b79 でも本体 lib の全件 26,401 件が成功。
+
+- 2026-12-17: 塊 D (§17 の 3、WASAPI 排他) を実装 (7e69f53d6・8fe89ab29)。関連テストは、見込んでいたスナップショット 4 件の更新を除いて
+  7,365 件が成功。確認の途中で、MMCSS の登録の失敗を排他の失敗にしない (§7.2) と、v6.4 では段 3 を作らず中身の無い `asio-output`
+  feature を外す (§17) と決めた。
 
 ## 19. r1 のレビューで確かめた、同じ viewer context の経路 (記録)
 
