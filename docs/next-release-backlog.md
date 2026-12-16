@@ -58,11 +58,22 @@
 
 ### 1.1112 TensorRT の取得の完了が、取得中に開き直した環境設定の OK で古い `ai_backend` に戻る候補 (未確認) — §1.1018 の調査から (2026-12-16)
 
-- 状態: **未着手・起票 (見出しのみ)**。番号は統括の依頼で取った。
+- 状態: **未着手、収録版未定、候補 (未確認)**。実行時の観測は無い。コード読みだけ (Codex read-only の調査を、§1.1018 の担当が抜き取りで確かめた)。
+- 筋道 (コード読み): 環境設定から TensorRT の取得を始めると、環境設定は閉じる (`src/ui_dialogs/preferences.rs` の `start_trt_install_requested` の処理、`self.pref_state = None`)。取得の画面はモデルレスなので、取得中に環境設定を開き直せる。取得の完了の `activate_tensorrt_after_install` (`src/ui_dialogs/trt_install.rs`) は live の `ai_backend` だけを `tensorrt` にして保存し、開いている環境設定の draft は変えない。その後に環境設定を OK すると、draft の古い `ai_backend` で live を戻し得る。
+- 確かめていないこと: 環境設定の確定 (`prepare_preferences_settings_for_commit` / `overwrite_non_preferences_from`) が `ai_backend` を draft の値で書くか、live を引き継ぐか。取得中に環境設定を開けるか (実機)。
+- 直し方の候補: §1.1018 と同じく、開いた時点・draft・live の三者で解決する。または §1.1111 の排他に乗せ、取得中は環境設定を開かない。どちらにするかは §1.1111 と合わせて決める。
 
 ### 1.1111 メニューから開くダイアログの排他を、グレーアウトとホバーの案内でそろえる (v6.4 以降) — §1.1018 の調査から (2026-12-16)
 
-- 状態: **未着手・起票 (見出しのみ)**。番号は統括の依頼で取った。
+- 状態: **未着手、v6.4 以降**。利用者の決定 (2026-12-16、統括経由): 「利用者が明示的に競合しそうな操作をした場合まで、厳密に制御しなくてよい。仕様を複雑にしたくない」。ほかのダイアログが開いている間は、メニューの項目をグレーアウトし、ホバーで「ほかのダイアログを閉じてください」と案内する形 (調査の案 2) で、ダイアログの同時表示をそろえる。前のダイアログを確認なしで閉じる形 (案 1) は採らない (打ちかけの入力が消える、本・コレクションの並べ替えの×での自動保存が変わる、設定の復元の実行中は閉じられない、取得・変換のキャンセルの経路が閉じ方ごとに違う)。
+- 調査 (コード読み、Codex read-only、2026-12-16、実機での到達は未確認): 全文は共有ノート `C:\Users\mikag\AppData\Roaming\Claude\side-session-notes\local_4575b201-294a-40ef-8568-4df4550009f4\dialog-exclusive-survey-report.md`。
+  - メニューバー・ツールバー・キーは、`common_modal_dialog_open` / `modal_dialog_block_reason*` (src/app.rs) と `any_dialog_open` → `KeyboardOwner::Modal` で、ダイアログが開いている間すでに止まる。ただし親のメニュー自体が開かない形で、グレー表示・案内は無い。
+  - 共通の判定を通らない入口: セルの右クリックのメニュー (§1.1018 で、ダイアログを開く項目だけ止めた)、ダイアログの中から別のダイアログを開く入口、直接の open 関数。
+  - 食い違いが見つかった組: 操作カスタマイズ × 環境設定 (§1.1018、右クリックの「外部ツールの設定」が唯一の道筋)、TensorRT の取得 × 開き直した環境設定 (§1.1112、未確認)。お気に入り・タグ・補正のプリセット・Remote / AI 連携の設定・コレクションの並べ替え・AI / MCP からの設定変更は、すでに守られていた。
+- やること: メニューの見出しと項目の止め方を分け、項目を見せてグレーアウトする (既存の `on_disabled_hover_text` が使える)。§1.1018 で右クリックに入れた受け付けの helper を、メニュー・ツールバー・キー・右クリック・ダイアログの中の入口・AI / MCP / Remote の要求で共有する。親を閉じて子を開くか親を残すかの決まりを作る。モデルの取得や AI の進捗など、モデルレスで併存を許すものは対象から外す (全部を `common_modal_dialog_open` に足すと閲覧まで止まる)。
+- 入れた後に外せるもの: 環境設定と操作カスタマイズの併存を前提にした三者解決 (`resolve_dialog_edited_value`・`PreferencesState` の `initial_*`・`prepare_preferences_edited_settings_for_commit` と `operation_customize_edited_bundle` の三者比較) と、併存を前提にしたテスト (`src/ui_dialogs/preferences/operation_customize_commit_tests.rs`、`src/ui_dialogs/preferences.rs` と `src/ui_dialogs/preferences/transfer.rs` の外部更新のテスト)。AI の設定変更と設定の転送の検証も同じ helper を呼ぶので、呼び出し側も整理する。`Settings::overwrite_non_preferences_from` は窓の位置・履歴なども扱うので残る。
+- 同時に開けると便利な組 (案 2 で失う動き): 操作カスタマイズと環境設定を並べて見比べる、環境設定を開いたまま Remote / AI 連携の設定を開く。案 2 の設計で、残すか止めるかを決める。
+- 規模の見込み (推測): 8〜15 ファイルと文書、入口ごとの受け付けとホバーのテスト。
 
 ### 1.1110 選んだ範囲をドラッグしたまま日本語を入力すると、選択の外の文字が消える (egui 0.37 から) — §1.1071 のサブ PC2 の確認から (2026-12-16)
 
