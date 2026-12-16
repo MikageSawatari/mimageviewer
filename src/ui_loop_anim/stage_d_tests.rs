@@ -388,7 +388,7 @@ fn paint_panel(
     ui: &mut egui::Ui,
     doc: &mut LoopAnimDoc,
     state: &mut LoopAnimUiState,
-) -> (egui::Rect, egui::Rect, ScrollLayout, egui::Rect) {
+) -> (egui::Rect, egui::Rect, egui::Rect, ScrollLayout, egui::Rect) {
     let screen = ui.ctx().content_rect();
     let row = ui
         .spacing()
@@ -405,6 +405,13 @@ fn paint_panel(
         })
         .response
         .rect;
+    let status = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
+            editing_status(ui, false, "");
+        })
+        .response
+        .rect;
+    assert!(layout.status.expand(1.0).contains_rect(status));
     let footer = ui
         .scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
             footer(
@@ -441,6 +448,7 @@ fn paint_panel(
         .inner;
     (
         header,
+        layout.status,
         footer,
         ScrollLayout::from_output(&scroll),
         layout.body,
@@ -471,11 +479,13 @@ fn stage_d_all_effect_panels_keep_fixed_controls_and_scroll_to_end_at_200_percen
                     *result.lock().unwrap() = Some(paint_panel(ui, &mut doc, &mut state));
                 });
             harness.run();
-            let (header, footer, scroll, body) = observed.lock().unwrap().unwrap();
+            let (header, status, footer, scroll, body) = observed.lock().unwrap().unwrap();
             let bounds = harness.ctx.content_rect().expand(1.0);
             assert!(bounds.contains_rect(header));
             assert!(bounds.contains_rect(footer));
-            assert!(header.bottom() <= body.top() + 1.0);
+            assert!(bounds.contains_rect(status));
+            assert!(header.bottom() <= status.top());
+            assert!(status.bottom() <= body.top());
             assert!(body.bottom() <= footer.top() + 1.0);
             scroll.assert_height(
                 HeightExpectation::Scrolls,
@@ -491,9 +501,11 @@ fn stage_d_all_effect_panels_keep_fixed_controls_and_scroll_to_end_at_200_percen
                 source: egui::MouseWheelSource::Unknown,
             });
             harness.run_steps(40);
-            let (after_header, after_footer, after, _) = observed.lock().unwrap().unwrap();
+            let (after_header, after_status, after_footer, after, _) =
+                observed.lock().unwrap().unwrap();
             after.assert_scrolled_to_end(scroll, harness.ctx.pixels_per_point());
             assert_eq!(header, after_header);
+            assert_eq!(status, after_status);
             assert_eq!(footer, after_footer);
         }
     }

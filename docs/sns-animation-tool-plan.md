@@ -700,7 +700,7 @@ CREATE TABLE loop_anim_drafts (
 
 - メインの窓の中いっぱいに重ねる (flipbook §8.1 と同じ。ROOT viewport の `egui::Area`、`Order::Foreground`)。
 - 左: キャンバス (§9.3)。
-- 右: 固定パネル (coding-conventions の「固定パネル」と `tests/support/scroll_layout.rs` の検査に従う)。見出しの行 (「ループアニメーション」・閉じる ×) は ScrollArea の外。中身:
+- 右: 固定パネル (coding-conventions の「固定パネル」と `tests/support/scroll_layout.rs` の検査に従う)。見出しの行 (「ループアニメーション」・閉じる ×) と、その下の1行の状態/通知帯は ScrollArea の外。帯は状態の有無によらず同じ高さとし、noticeを優先して表示する。長い通知は折り返さず省略し、全文はホバーで表示する。見出し・帯・本文・操作行の高さには行間と外側8ptを含める。中身:
   1. 「プリセット」のメニュー (§7.6) と「効果を追加」のメニュー (§2.1 の効果)。
   2. 効果の一覧 (名前・表示の ON/OFF・並べ替え・削除)。「動かさない範囲」と「カメラ」は一覧の固定の行。
   3. 選択中の効果のつまみ (§7.3)。折り返しの注意の文 (§7.2)。
@@ -1122,3 +1122,10 @@ Settings・新しいKeyAction・IPCの版・detachedの述語/viewport経路は�
 本文の派生状態/noticeは先頭で表示し、その後の操作全体を固定scope IDに置く。色pickerは通常ROOTのテーマを継承する自前Popup内のScrollAreaで全操作へ到達させ、表示されたフレームは閉じるフレームもown_popup_idで所有する。変更はRGB前後の値だけで判断する。水面プリセットは編集表示へ戻し、新規層を選ぶプリセットはmanualならBase、それ以外は元の範囲（target=None）へそろえる。呼吸のSubject成功時もNoneへそろえる。
 
 きらめきの長さは独立した要求値とし、有限支持範囲だけmin(length,grain)とする。JSONは個々のlimitsを検査する。seedは下位/上位16bitを通常の有限f32（ゼロを含む）の未使用uniform成分へ詰めてWGSLで復元し、Layer/Frameのサイズは変えない。粒子のenvelopeはsinの二乗を乗算で求める。揺れの角度は段Dと同じ度のつまみを使う。原因・全テスト名・PNG更新範囲は段D実装記録を参照。
+
+
+### 27.2 再レビューへの対応（fix4）
+
+fix3は91f1b5750でコミット済み。統括の関連テスト374件成功を受領。再レビューの新規3指摘に対し、popupの共通所有は開いている間consume_popup_wheel_inputで平滑化残量を保ち、閉じる境界だけdiscard_pending_scrollで残量を終える（wheel-smoothing-tail-plan §2.1、全画面HUDの既存経路と同じ）。色pickerだけの特例にはしない。
+
+状態/noticeはスクロール本文の外の固定1行帯へ移す。ModalLayoutが常にその行と前後spacingを確保し、通知がないときも操作部分の座標を保つ。通知優先・省略+hover全文とし、長さで高さを変えない。固定scope IDも維持する。本文が末尾までスクロールされていても通知が見える。全テスト名、PNG更新対象と未実施の検証は段D実装記録を参照。

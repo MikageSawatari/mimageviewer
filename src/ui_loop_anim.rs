@@ -1147,20 +1147,24 @@ fn rect_array(rect: NormalizedRect) -> [f32; 4] {
     [rect.min[0], rect.min[1], rect.max[0], rect.max[1]]
 }
 
-// Status rows are outside the stable controls scope: asynchronous completion
-// may change their count without changing any descendant widget/popup identity.
-fn editing_controls<R>(
-    ui: &mut egui::Ui,
-    preparing: bool,
-    notice: &str,
-    draw: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    if preparing {
-        ui.weak("効果を準備しています...");
+// The fixed status band is outside the scrolling controls. A notice takes
+// precedence over progress; truncation never changes the reserved band height.
+fn editing_status(ui: &mut egui::Ui, preparing: bool, notice: &str) {
+    let text = if !notice.is_empty() {
+        notice
+    } else if preparing {
+        "効果を準備しています..."
+    } else {
+        ""
+    };
+    if !text.is_empty() {
+        ui.add(egui::Label::new(text).truncate())
+            .on_hover_text(text);
     }
-    if !notice.is_empty() {
-        ui.label(notice);
-    }
+}
+
+// Keep this identity independent of status content and its async transitions.
+fn editing_controls<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let id = ui.make_persistent_id("loop_anim_editing_controls");
     ui.scope_builder(egui::UiBuilder::new().scope_id(id), draw)
         .inner
@@ -1182,7 +1186,12 @@ fn own_popup_id(ctx: &egui::Context, response: &egui::Response, id: egui::Id, op
             response.layer_id,
             egui::LayerId::new(egui::Order::Foreground, id),
         );
-        crate::wheel_input::consume_raw_wheel_input(ctx);
+        crate::wheel_input::consume_popup_wheel_input(ctx);
+        if !egui::Popup::is_id_open(ctx, id) {
+            // The closing popup owns the remainder as well as this pass's
+            // delta. It must not be delivered to a backing ScrollArea.
+            ctx.input_mut(|input| input.discard_pending_scroll());
+        }
     }
 }
 
@@ -2488,6 +2497,7 @@ fn footer(
 struct ModalLayout {
     canvas: egui::Rect,
     header: egui::Rect,
+    status: egui::Rect,
     body: egui::Rect,
     footer: egui::Rect,
 }
@@ -2507,8 +2517,12 @@ impl ModalLayout {
             egui::pos2(screen.right(), footer.top() - spacing),
         );
         let header = egui::Rect::from_min_size(right.min, egui::vec2(right.width(), row_height));
-        let body = egui::Rect::from_min_max(
+        let status = egui::Rect::from_min_size(
             egui::pos2(right.left(), header.bottom() + spacing),
+            egui::vec2(right.width(), row_height),
+        );
+        let body = egui::Rect::from_min_max(
+            egui::pos2(right.left(), status.bottom() + spacing),
             right.max,
         );
         let canvas = egui::Rect::from_min_max(
@@ -2518,6 +2532,7 @@ impl ModalLayout {
         Self {
             canvas,
             header,
+            status,
             body,
             footer,
         }
@@ -2793,6 +2808,9 @@ fn draw_session_with_input(
                     // Widgets read a cheap copy of the adopted doc; they never
                     // clone or borrow the live stroke work document.
                     let mut next = (*edit.doc).clone();
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
+                        editing_status(ui, edit.worker.is_busy() || !edit.uploads.is_current(edit.revision), &edit.notice);
+                    });
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
                         ui.allocate_ui_with_layout(
                             layout.body.size(),
@@ -2803,9 +2821,7 @@ fn draw_session_with_input(
                                     .max_height(layout.body.height())
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        editing_controls(ui,
-                                            edit.worker.is_busy() || !edit.uploads.is_current(edit.revision),
-                                            &edit.notice, |ui| {
+                                        editing_controls(ui, |ui| {
                                         changed |= ui
                                             .add_enabled_ui(edit.stroke.is_none(), |ui| {
                                                 preset_request = stage_d::preset_menu(ui);

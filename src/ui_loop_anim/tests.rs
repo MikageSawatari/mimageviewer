@@ -564,6 +564,17 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
                     })
                     .response
                     .rect;
+                let status = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
+                        editing_status(
+                            ui,
+                            true,
+                            "マスクは変わりませんでした。長い通知の全文はホバーで表示します",
+                        );
+                    })
+                    .response
+                    .rect;
+                assert!(layout.status.expand(1.0).contains_rect(status));
                 let footer = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
                         footer(
@@ -599,17 +610,20 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
                     .inner;
                 *result.lock().unwrap() = Some((
                     header,
+                    layout.status,
                     footer,
                     ScrollLayout::from_output(&scroll),
                     layout.body,
                 ));
             });
         harness.run();
-        let (header, footer, scroll, body) = observed.lock().unwrap().unwrap();
+        let (header, status, footer, scroll, body) = observed.lock().unwrap().unwrap();
         let bounds = harness.ctx.content_rect().expand(1.0);
         assert!(bounds.contains_rect(header), "header clipped: {header:?}");
         assert!(bounds.contains_rect(footer), "footer clipped: {footer:?}");
-        assert!(header.bottom() <= body.top() + 1.0);
+        assert!(bounds.contains_rect(status));
+        assert!(header.bottom() <= status.top());
+        assert!(status.bottom() <= body.top());
         assert!(body.bottom() <= footer.top() + 1.0);
         scroll.assert_height(
             HeightExpectation::Scrolls,
@@ -625,9 +639,11 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
             source: egui::MouseWheelSource::Unknown,
         });
         harness.run_steps(40);
-        let (after_header, after_footer, after, _) = observed.lock().unwrap().unwrap();
+        let (after_header, after_status, after_footer, after, _) =
+            observed.lock().unwrap().unwrap();
         after.assert_scrolled_to_end(scroll, harness.ctx.pixels_per_point());
         assert_eq!(header, after_header);
+        assert_eq!(status, after_status);
         assert_eq!(footer, after_footer);
     }
 }

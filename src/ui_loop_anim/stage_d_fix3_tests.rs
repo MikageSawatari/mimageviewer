@@ -11,6 +11,8 @@ struct PickerState {
     closed: bool,
     ui: LoopAnimUiState,
     hue: Option<(egui::Rect, egui::Rect, egui::Color32)>,
+    selection: Option<(egui::Rect, egui::Rect)>,
+    background_scroll: egui::Vec2,
 }
 
 // The opaque vendor picker ends with one hue slider. Each color_slider_1d
@@ -90,12 +92,31 @@ fn picker_harness(size: egui::Vec2) -> egui_kittest::Harness<'static, PickerStat
                         ui.set_max_size(screen.size());
                         ui.painter()
                             .rect_filled(screen, 0.0, ui.visuals().window_fill());
-                        editing_controls(ui, state.preparing, &state.notice, |ui| {
-                            state.changed |= stage_d::color(ui, &mut state.rgb);
+                        let row = ui
+                            .spacing()
+                            .interact_size
+                            .y
+                            .max(ui.text_style_height(&egui::TextStyle::Heading));
+                        let layout = ModalLayout::new(screen, row, ui.spacing().item_spacing.y);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
+                            editing_status(ui, state.preparing, &state.notice);
+                        });
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
+                            editing_controls(ui, |ui| {
+                                state.changed |= stage_d::color(ui, &mut state.rgb);
+                            });
                         });
                     });
                 state.popup = egui::Popup::current_open_id_for(ui.ctx(), egui::ViewportId::ROOT);
                 state.hue = state.popup.and_then(|id| hue_bar(ui.ctx(), id));
+                // end_pass drains Graphics into FullOutput. Capture geometry
+                // here, just like the hue bar, while the paint list is live.
+                state.selection = state.popup.and_then(|id| picker_surface(ui.ctx(), id));
+                // This is exactly the smooth delta a later, underlying owner
+                // would receive. Accumulate all idle passes, not just the last.
+                if state.popup.is_none() {
+                    state.background_scroll += ui.ctx().input(|i| i.smooth_scroll_delta);
+                }
                 state.closed |=
                     handle_modal_keys(ui.ctx(), &mut state.ui, Some(3.0), Instant::now(), keys);
             },
@@ -109,6 +130,8 @@ fn picker_harness(size: egui::Vec2) -> egui_kittest::Harness<'static, PickerStat
                 closed: false,
                 ui: super::tests::state(),
                 hue: None,
+                selection: None,
+                background_scroll: egui::Vec2::ZERO,
             },
         )
 }
@@ -139,6 +162,156 @@ fn stage_d_color_popup_survives_derive_status_and_notice_changes() {
             "conditional rows must not change the popup identity"
         );
     }
+}
+
+fn wheel(unit: egui::MouseWheelUnit, y: f32) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit,
+        delta: egui::vec2(0.0, y),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    }
+}
+
+#[test]
+fn stage_d_popup_line_notch_keeps_smoothing_tail_until_close() {
+    use crate::test_ui::scroll_layout::ScrollLayout;
+    let mut harness = picker_harness(egui::vec2(546.5, 307.0));
+    harness.run_steps(3);
+    harness.get_by_label("色を選ぶ").click();
+    harness.run_steps(3);
+    let id = harness.state().popup.unwrap();
+    let viewport = harness
+        .ctx
+        .data(|d| d.get_temp::<ScrollLayout>(id.with("layout")))
+        .unwrap()
+        .inner;
+    harness.event(egui::Event::PointerMoved(viewport.center()));
+    harness.run_steps(1);
+    harness.event(wheel(egui::MouseWheelUnit::Line, -1.0));
+    harness.run_steps(1);
+    let first = harness
+        .ctx
+        .data(|d| d.get_temp::<ScrollLayout>(id.with("layout")))
+        .unwrap();
+    assert!(first.offset.y > 0.0);
+    // No more wheel or pointer events: egui must deliver the queued remainder.
+    harness.run_steps(20);
+    let later = harness
+        .ctx
+        .data(|d| d.get_temp::<ScrollLayout>(id.with("layout")))
+        .unwrap();
+    assert!(
+        later.offset.y > first.offset.y + 1.0,
+        "one notch must move more than its first frame: {first:?} -> {later:?}"
+    );
+    // Queue a fresh reverse notch, then close before its tail has drained.
+    harness.event(wheel(egui::MouseWheelUnit::Line, 1.0));
+    harness.run_steps(1);
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(1);
+    assert!(harness.state().popup.is_none());
+    harness.run_steps(20);
+    assert_eq!(
+        harness.state().background_scroll,
+        egui::Vec2::ZERO,
+        "the dismissed popup's remaining delta must never reach a later owner"
+    );
+}
+
+fn picker_surface(ctx: &egui::Context, id: egui::Id) -> Option<(egui::Rect, egui::Rect)> {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, found: &mut Vec<(egui::Rect, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, clip, found);
+                }
+            }
+            egui::Shape::Rect(shape) => {
+                // paint_gradient emits a textured Rect with half-texel UV
+                // insets. The 2D surface has positive UV extent on both axes;
+                // the hue bar has zero UV height, and checkers start at UV 0.
+                if let Some(brush) = &shape.brush
+                    && brush.uv.width() > 0.0
+                    && brush.uv.height() > 0.0
+                    && brush.uv.min.x > 0.0
+                    && brush.uv.min.y > 0.0
+                    && brush.uv.max.x < 1.0
+                    && brush.uv.max.y < 1.0
+                {
+                    found.push((shape.rect, clip));
+                }
+            }
+            _ => {}
+        }
+    }
+    ctx.graphics(|graphics| {
+        // Popup::show creates Area::new(id).order(PopupKind::Menu.order()).
+        // ScrollArea changes the clip rect, not this Foreground paint layer.
+        let list = graphics.get(egui::LayerId::new(egui::Order::Foreground, id))?;
+        let mut found = Vec::new();
+        for shape in list.all_entries() {
+            collect(&shape.shape, shape.clip_rect, &mut found);
+        }
+        assert!(
+            found.len() <= 1,
+            "ambiguous vendor selection surfaces: {found:?}"
+        );
+        found.pop()
+    })
+}
+
+#[test]
+fn stage_d_status_changes_do_not_move_color_picker_or_held_color() {
+    let mut harness = picker_harness(egui::vec2(1093.0, 614.0));
+    harness.run_steps(3);
+    harness.get_by_label("色を選ぶ").click();
+    harness.run_steps(3);
+    let id = harness.state().popup.unwrap();
+    let button = harness.get_by_label("色を選ぶ").rect();
+    let popup = harness.ctx.memory(|m| m.area_rect(id)).unwrap();
+    let (square, clip) = harness
+        .state()
+        .selection
+        .expect("vendor color selection surface");
+    assert!(clip.expand(1.0).contains_rect(square));
+    let pos = square.center();
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(2);
+    let held = harness.state().rgb;
+    assert_ne!(
+        held, [255; 3],
+        "the press must actually edit the selection surface"
+    );
+    for (preparing, notice) in [
+        (true, ""),
+        (true, "マスクを更新しました"),
+        (false, ""),
+        (false, "マスクは変わりませんでした"),
+    ] {
+        harness.state_mut().preparing = preparing;
+        harness.state_mut().notice = notice.into();
+        // Keep the press held, with no PointerMoved event.
+        harness.run_steps(3);
+        assert_eq!(harness.get_by_label("色を選ぶ").rect(), button);
+        assert_eq!(harness.ctx.memory(|m| m.area_rect(id)).unwrap(), popup);
+        assert_eq!(harness.state().selection, Some((square, clip)));
+        assert_eq!(harness.state().rgb, held);
+    }
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(1);
 }
 
 #[test]
@@ -337,7 +510,10 @@ fn stage_d_rejected_preset_notice_is_visible_before_eight_layer_panel() {
                 .y
                 .max(ui.text_style_height(&egui::TextStyle::Heading));
             let layout = ModalLayout::new(screen, row, ui.spacing().item_spacing.y);
-            *observed.lock().unwrap() = layout.body;
+            *observed.lock().unwrap() = layout.status;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
+                editing_status(ui, false, &notice);
+            });
             ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
                 ui.allocate_ui_with_layout(
                     layout.body.size(),
@@ -347,7 +523,7 @@ fn stage_d_rejected_preset_notice_is_visible_before_eight_layer_panel() {
                             .max_height(layout.body.height())
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                editing_controls(ui, false, &notice, |ui| {
+                                editing_controls(ui, |ui| {
                                     stage_d::preset_menu(ui);
                                     panel_body(ui, &mut doc, &mut state, None);
                                 });
@@ -362,6 +538,93 @@ fn stage_d_rejected_preset_notice_is_visible_before_eight_layer_panel() {
     assert!(body.expand(1.0).contains_rect(label.rect()));
     assert!(
         label.rect().top() < body.top() + 30.0,
-        "rejection must precede the long layer list"
+        "rejection must remain in the fixed status band"
     );
+}
+
+#[test]
+fn stage_d_mask_notice_stays_visible_at_both_scroll_ends_and_ui_scales() {
+    use crate::test_ui::scroll_layout::ScrollLayout;
+    struct NoticeState {
+        doc: LoopAnimDoc,
+        ui: LoopAnimUiState,
+        notice: String,
+        status: egui::Rect,
+        scroll: Option<ScrollLayout>,
+    }
+    for scale in [1.0, 2.0] {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0) / scale)
+            .build_ui_state(
+                |ui, state: &mut NoticeState| {
+                    let screen = ui.ctx().content_rect();
+                    let row = ui
+                        .spacing()
+                        .interact_size
+                        .y
+                        .max(ui.text_style_height(&egui::TextStyle::Heading));
+                    let layout = ModalLayout::new(screen, row, ui.spacing().item_spacing.y);
+                    state.status = layout.status;
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
+                        editing_status(ui, false, &state.notice)
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
+                        let output = egui::ScrollArea::vertical()
+                            .id_salt("notice_panel_scroll")
+                            .max_height(layout.body.height())
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                editing_controls(ui, |ui| {
+                                    stage_d::preset_menu(ui);
+                                    panel_body(ui, &mut state.doc, &mut state.ui, None);
+                                    ui.label("操作の末尾");
+                                });
+                            });
+                        state.scroll = Some(ScrollLayout::from_output(&output));
+                    });
+                },
+                NoticeState {
+                    doc: super::tests::document(),
+                    ui: super::tests::state(),
+                    notice: "マスクは変わりませんでした".into(),
+                    status: egui::Rect::NOTHING,
+                    scroll: None,
+                },
+            );
+        harness.run_steps(3);
+        let before = harness.state().scroll.unwrap();
+        let fixed = harness.state().status;
+        assert_eq!(before.offset.y, 0.0);
+        assert!(
+            fixed
+                .expand(1.0)
+                .contains_rect(harness.get_by_label("マスクは変わりませんでした").rect())
+        );
+        harness.event(egui::Event::PointerMoved(before.inner.center()));
+        harness.event(wheel(egui::MouseWheelUnit::Point, -2000.0));
+        harness.run_steps(30);
+        harness
+            .state()
+            .scroll
+            .unwrap()
+            .assert_scrolled_to_end(before, harness.ctx.pixels_per_point());
+        harness.state_mut().notice = "マスクの作成をキャンセルしました".into();
+        harness.run_steps(3);
+        assert_eq!(harness.state().status, fixed);
+        assert!(
+            fixed.expand(1.0).contains_rect(
+                harness
+                    .get_by_label("マスクの作成をキャンセルしました")
+                    .rect()
+            )
+        );
+        let current = harness.state().scroll.unwrap();
+        assert!(
+            current
+                .inner
+                .expand(1.0)
+                .contains_rect(harness.get_by_label("操作の末尾").rect())
+        );
+    }
 }

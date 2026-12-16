@@ -248,3 +248,57 @@ cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(anim_export) 
 ```
 
 実装担当の検証は直接rustfmt、git diff --check、UI文言のグリフlintのみ。cargo・ビルド・テスト・製品起動・コミット・ブランチ切替・PNG生成/更新を行っていない。
+
+
+## 再レビューへの対応（fix4）
+
+fix3は91f1b5750でコミット済み。統括から関連374件成功と、MouseWheelのphase/sourceを既存の形へ統括が補った旨の報告を受領した。再レビューでは前回11件が修正されたと判定され、新たな3件を統括がコード照合して採用した。以下はその修正であり、実装担当はレビューとテストを実行していない。
+
+| 項目 | 原因と直し方 | 新規回帰（すべて非GPU） |
+| --- | --- | --- |
+| 1 popupのホイール残量 | own_popup_idがraw消費を毎pass呼び、ScrollAreaが使う平滑化残量まで終えていた。共通所有でconsume_popup_wheel_inputを使い、Memory上で閉じた境界だけdiscard_pending_scrollを呼ぶ。色picker/ComboBox/効果追加/プリセットが同じ規則。wheel-smoothing-tail-plan §2.1とui_fullscreen.rsのHUD既存経路に合わせる | `stage_d_popup_line_notch_keeps_smoothing_tail_until_close`。Line1ノッチ後の1passと20idlepassのoffsetを比較。閉じる直前に新しいノッチを積み、閉じた後20passの背景向けsmooth deltaがゼロ |
+| 2 状態行でpickerが移動 | 固定IDだけでは状態行の高さ分ボタンとmenu anchorが動いた。ModalLayoutに常に1行のstatus帯を確保し、editing_statusをスクロールの外へ分離。editing_controlsから未使用になった状態引数を削除して固定IDだけの責務にする | `stage_d_status_changes_do_not_move_color_picker_or_held_color`。実際の色選択面を押してRGBが変わったことを確かめた後、押下位置を動かさず状態/noticeの出入りを送り、ボタン/popup/色面の位置とRGBが同じ |
+| 3 スクロール後に通知が見えない | 通知を本文先頭に置いたため、下部の操作から見えなかった。全edit.noticeは同じ固定status帯へ表示。帯は通知の有無にかかわらず1行、通知優先、長い内容はtruncateしhoverで全文。折り返しと可変高さを持たない | `stage_d_mask_notice_stays_visible_at_both_scroll_ends_and_ui_scales`。1093×614/546.5×307で先頭の無変更通知、実wheelで末尾へ移動後の取消通知が固定帯内に見え、操作末尾も到達できる |
+
+固定帯はrow_height（interact_sizeと見出し文字高の最大）で予約する。外側8pt、header/status/body間のitem_spacing、body/footer間のitem_spacing、footerの3行と2間隔をModalLayoutの計算へ含め、Frameのpaddingは追加しない。通知がないときもbodyの開始位置は変わらない。状態と通知が同時なら通知を優先する。
+
+変更ファイル:
+
+- `src/ui_loop_anim.rs`: popupの残量所有、固定status帯と高さ、本文の状態引数の除去
+- `src/ui_loop_anim/stage_d_fix3_tests.rs`: 上記3回帰、pickerの本番レイアウトfixture追従、既存拒否notice検査の固定帯化
+- `src/ui_loop_anim/tests.rs`: 既存`loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen`に固定帯/長文通知/spacing/スクロール後の帯の不動を追加
+- `src/ui_loop_anim/stage_d_tests.rs`: 既存`stage_d_all_effect_panels_keep_fixed_controls_and_scroll_to_end_at_200_percent`とsnapshot fixtureへ空の固定帯を反映し、header/status/body/footerの範囲と順序を検査
+- 正本§12.2/§27.2、本記録
+
+既存pickerテストの`stage_d_color_popup_survives_derive_status_and_notice_changes`、`stage_d_color_popup_fits_small_screen_and_200_percent_and_scrolls`、`stage_d_color_popup_modified_escape_claims_both_deliveries_on_close_frame`、`stage_d_white_hue_edits_do_not_report_a_document_change`（とそのGPU履歴テスト）は、同じ固定帯付きfixtureを通る。`stage_d_rejected_preset_notice_is_visible_before_eight_layer_panel`は本文先頭ではなく固定帯内を検査する。MouseWheelを生成する箇所はunit/delta/modifiers/phase/sourceをすべて指定する。
+
+PNGの新規追加はない。空の固定帯の予約で本文の開始位置/表示高が変わるため、統括の更新対象は段Dの既存11件:
+
+- `loop_anim_stage_d_flicker_dark.png`
+- `loop_anim_stage_d_flicker_light_200_percent.png`
+- `loop_anim_stage_d_sparkle_dark.png`
+- `loop_anim_stage_d_sparkle_light_200_percent.png`
+- `loop_anim_stage_d_light_sweep_dark.png`
+- `loop_anim_stage_d_light_sweep_light_200_percent.png`
+- `loop_anim_stage_d_hue_cycle_dark.png`
+- `loop_anim_stage_d_hue_cycle_light_200_percent.png`
+- `loop_anim_stage_d_particles_dark.png`
+- `loop_anim_stage_d_particles_light_200_percent.png`
+- `loop_anim_stage_d_preset_menu_dark.png`
+
+```powershell
+# 新規3回帰、既存picker/段D、Bの固定パネルとwheelの契約
+cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(wheel_input)'
+```
+
+実装担当の検査は直接rustfmt、git diff --check、python scripts/check_ui_glyphs.pyのみ。修正後のcargo・ビルド・テスト・製品起動・コミット・ブランチ切替・PNG生成/更新は行っていない。検証とPNGの生成/目視は統括が担当する。
+
+### fix4の統括テスト結果と選択面の記録時点の修正
+
+統括が関連390件を実行し389件成功、`stage_d_status_changes_do_not_move_color_picker_or_held_color`だけが選択面探索で失敗した。snapshot11件は統括が再生成し成功。実装担当はテストとPNG操作を行っていない。
+
+原因は形の種類やlayerの不一致ではなく、探索がフレーム終了後だったこと。vendorの`color_slider_2d`→`paint_gradient`はテクスチャ付きRectShapeを同じForeground popup層へ描き、ScrollAreaはそのclipを変える。`Context::end_pass`は`graphics.drain`で全shapeをFullOutputへ移すため、Harness実行後にctx.graphicsを走査しても選択面は残っていなかった。
+
+既存Hueバーの検査と同じく、fixtureの描画中に選択面とclipを記録する。`picker_surface`はShape::Vecを再帰走査し、テクスチャのUVが両軸とも正の長さで半texel内側にあるRectを一意に探す。UVの高さが0のHueバー、UVが0から始まる市松模様とは区別し、サイズの正方形判定には依存しない。検査時には記録済みの矩形を使い、clip内に面が収まることも検査する。実押下でRGBが変わること、状態切替後のボタン/popup/選択面/clip/RGBが同じであることは維持する。製品コードの変更は不要。
+
+今回の変更は`src/ui_loop_anim/stage_d_fix3_tests.rs`と本記録のみ。修正後のテストは未実行。統括の再実行filterは`test(stage_d_status_changes_do_not_move_color_picker_or_held_color)`。
