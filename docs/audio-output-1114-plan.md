@@ -900,6 +900,14 @@ SDK の写しの文書を主に使った。
 10. **SDK の扱い**: SDK を単体で再配布しない (FAQ)。リポジトリに入れない (§15)。ビルド機での置き場所・バックアップの扱いは、
     契約書を読んでから決める (未確認)。
 
+**提出の記録** (2026-12-16): 利用者が SDK 2.3.5 の zip を取得し (同意の画面は無かった)、`C:\home\ASIOSDK` に展開した。zip の中の名前は
+`Steinberg ASIO Licensing Agreement.pdf`・`Steinberg ASIO Usage Guidelines.pdf`・`Steinberg ASIO Logo Artwork/` (確認済み)。
+利用者が個人 (Title `Individual Developer`) として記入・署名し、**2026-12-16 に `sdklicenseagreements@steinberg.de` へ送った**。
+2027-01-15 までは問い合わせも送り直しもしない。Steinberg の署名入りの契約書が返るまで、ASIO 対応版を外へ配布しない。
+Usage Guidelines を読んで、Q5 (ロゴを使わない) は成り立たないと分かった: ASIO を手動で有効にする製品は、ASIO を有効にする・設定する
+ダイアログの全部に ASIO Compatible Logo を出す (1-f)。ASIO に触れる Web ページはページごとにロゴ (1-b・4)、文書・マニュアルにもロゴか
+表示文 (1-c)、製品関連の資料で最初の「ASIO」に ® (15)。Q5 の見直しは統括経由で利用者に確認中。
+
 **fork してビルドする人へ** (2026-12-16、統括経由で利用者と確認): ASIO を有効にしてビルドするには、各自が Steinberg から ASIO SDK を入手し、
 Steinberg との契約 (ASIO SDK Licensing Agreement) を各自で結ぶ必要がある。このリポジトリには SDK も SDK から作ったもの (binding など) も
 含まれず、SDK のパスを指定しないと ASIO 抜きでビルドされる。上流への配慮として確認した方針: SDK と SDK 由来の binding をリポジトリに
