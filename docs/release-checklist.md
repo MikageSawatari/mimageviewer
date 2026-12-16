@@ -619,7 +619,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    .\scripts\test-full.ps1
    ```
    - `cargo nextest run --workspace --features pack-build-tools` で、workspace全体のlib・bin・integrationと
-     単体テストを持つ補助bin 2本を同じlib buildとして実行する。workspace外のvendor 4 crateも
+     単体テストを持つ補助bin 2本を同じlib buildとして実行する。workspace外のvendor 5 crateも
      従来と同じgraph・featureで無filterのlib testを実行する。
    - nextest対象外のdoctestは `cargo test --workspace --features pack-build-tools --doc --no-fail-fast`
      を別段で必ず実行する。各段失敗で後段を止め、retryは0、既存ignored以外の全件を実行する。

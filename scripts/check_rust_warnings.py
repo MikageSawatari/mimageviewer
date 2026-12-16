@@ -20,6 +20,14 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
+# Invoke-MivTool reads both streams as UTF-8, including on CP932 Windows.
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
+
 COMMAND = ["cargo", "check", "--locked", "-p", "mimageviewer", "--all-targets",
            "--features", "test-script", "--message-format=json"]
 HEADER = """# rustc warning baseline v2: JSON object per line; positions are not keys.

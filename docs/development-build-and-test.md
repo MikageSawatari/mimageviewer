@@ -17,7 +17,7 @@
 | 了承済みのリリース前実アプリ検証 | `.\scripts\ui-smoke.ps1 -Scenario <対象> -InteractiveApproved` | [実行確認](interactive-release-verification.md)後だけ。通常の開発反復・test-fullへ自動連結しない |
 | 毎リリースのidle／perf正規確認 | `.\scripts\ui-smoke.ps1 -Scenario ReleaseChecks -InteractiveApproved` | 2026-10-11採用。利用者がPowerShellで実行。隔離seed＋5 idle＋cached／uncached perf、全結果は `target/ui-smoke/runs/<run-id>/` |
 | サブPCでbuildせずidle／perf確認 | `.\scripts\ui-smoke.ps1 -Scenario ReleaseChecks -FromKit -InteractiveApproved` | 2026-11-21決定。メインPCで検証済みキットを作成してローカルへコピー。Python 3.10以上、git／cargo不要。[作成・環境確認・結果受け取り](release-check-automation-plan.md#relcheck-subpc-kit) |
-| リリース前の自動テスト一式 | `.\scripts\test-full.ps1` | clippy・警告の増加・portable check、nextestでworkspace 全体 + テストを持つ補助 bin + 除外された vendor 4 crate の lib test、cargo testでworkspace doctest |
+| リリース前の自動テスト一式 | `.\scripts\test-full.ps1` | clippy・警告の増加・portable check、nextestでworkspace 全体 + テストを持つ補助 bin + 除外された vendor 5 crate の lib test、cargo testでworkspace doctest |
 | 承認済みの standalone eframe窓試験 | `.\scripts\test-live-windows.ps1 -InteractiveApproved` | 利用者が隔離 desktop/session で実行する ignored live 試験1件。自動 gate には接続しない |
 | 配布成果物を生成 | `.\scripts\build-dist.ps1` | 全体テスト、clean、release、installer、portable |
 
@@ -814,13 +814,14 @@ Python は 3.10 以降を `python3`・`python`・`py -3` の順で探し、な�
 cargo nextest run --workspace --features pack-build-tools # + common nextest arguments above
 cargo test --workspace --features pack-build-tools --doc --no-fail-fast
 cargo nextest run --manifest-path vendor/egui/Cargo.toml --lib # + common arguments
+cargo nextest run --manifest-path vendor/epaint/Cargo.toml --features default_fonts,color_fonts --lib # + common arguments
 cargo nextest run --manifest-path vendor/egui-winit/Cargo.toml --lib # + common arguments
 cargo nextest run --manifest-path vendor/egui-wgpu/Cargo.toml --features winit --lib # + common arguments
 cargo nextest run --manifest-path vendor/eframe/Cargo.toml --no-default-features --features default_fonts,wgpu --lib # + common arguments
 cargo nextest run --manifest-path vendor/eframe/Cargo.toml --no-default-features --features default_fonts,glow --lib # + common arguments
 ```
 
-vendor 4 crate は workspace から除外されているため、追加コマンドで無 filter の lib test を実行する。
+vendor 5 crate (egui・epaint・egui-winit・egui-wgpu・eframe) は workspace から除外されているため、追加コマンドで無 filter の lib test を実行する。
 egui-winitも現在はstandalone graphを使い、同graphのpatchから正式vendor crateを参照する。
 standalone vendor graphもルートのnextest設定を明示して使う。
 egui の判定済み release 列 API、IME 処理済み Process press の遮断と診断、GPU mipmap、
