@@ -10341,6 +10341,13 @@ mod tests {
 
     #[test]
     fn audio_device_selection_ok_save_reload_reaches_next_open() {
+        audio_output_selection_ok_save_reload(false);
+    }
+    #[test]
+    fn exclusive_selection_ok_save_reload_keeps_running_rate_for_next_open() {
+        audio_output_selection_ok_save_reload(true);
+    }
+    fn audio_output_selection_ok_save_reload(exclusive: bool) {
         use crate::video::audio_device::*;
         use egui_kittest::kittest::Queryable;
         let mut app = crate::app::setup_app_for_test();
@@ -10348,6 +10355,8 @@ mod tests {
         let mut state = preferences_state_for_test(&app.settings);
         state.settings.audio_output_sample_rate = Some(192_000);
         state.audio_output_devices = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+            exclusive_rates: vec![44_100, 48_000, 96_000],
+            exclusive_default_rate: Some(44_100),
             id: "fake-device".into(),
             label: "Fake output".into(),
             mix_rate: Some(44_100),
@@ -10374,6 +10383,18 @@ mod tests {
         harness.run();
         harness.get_by_label("Fake output").click();
         harness.run();
+        if exclusive {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::RadioButton, "WASAPI 排他")
+                .click();
+            harness.run();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "サンプルレート:")
+                .click();
+            harness.run();
+            harness.get_by_label("44.1 kHz").click();
+            harness.run();
+        }
         drop(harness);
         app.pref_state = Some(Box::new(state));
         app.commit_preferences_dialog(&egui::Context::default());
@@ -10383,9 +10404,22 @@ mod tests {
             Some("fake-device")
         );
         assert_eq!(restored.audio_output_device_label, "Fake output");
-        assert_eq!(restored.audio_output_sample_rate, Some(192_000));
+        assert_eq!(
+            restored.audio_output_sample_rate,
+            Some(if exclusive { 44_100 } else { 192_000 })
+        );
+        assert_eq!(
+            restored.audio_output_mode,
+            if exclusive {
+                crate::settings::AudioOutputMode::WasapiExclusive
+            } else {
+                crate::settings::AudioOutputMode::Shared
+            }
+        );
         let mut reopened = preferences_state_for_test(&restored);
         reopened.audio_output_devices = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+            exclusive_rates: vec![44_100, 48_000, 96_000],
+            exclusive_default_rate: Some(44_100),
             id: "fake-device".into(),
             label: "Fake output".into(),
             mix_rate: Some(44_100),
@@ -10425,7 +10459,11 @@ mod tests {
         );
         assert!(
             display
-                .query_by_label("次の起動時の機器の既定 (今は 44.1 kHz)")
+                .query_by_label(if exclusive {
+                    "次のレート: 44.1 kHz"
+                } else {
+                    "次の起動時の機器の既定 (今は 44.1 kHz)"
+                })
                 .is_some()
         );
         drop(display);
@@ -10437,6 +10475,14 @@ mod tests {
         assert_eq!(format.sample_rate, 96_000);
         assert_eq!(format.endpoint_id, "fake-device");
         assert_eq!(format.label, "Fake output");
+        assert_eq!(
+            format.backend,
+            if exclusive {
+                BackendKind::WasapiExclusive
+            } else {
+                BackendKind::SharedCpal
+            }
+        );
     }
 
     #[test]

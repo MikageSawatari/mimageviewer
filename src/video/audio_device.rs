@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+pub(crate) mod exclusive;
+pub(crate) mod ledger;
 mod plugin_loading;
 mod running_rate;
 mod selection;
@@ -568,6 +570,30 @@ impl AudioDeviceService {
                                     };
                                     match opened {
                                         Ok((stream, format)) => {
+                                            event(
+                                                "device_format",
+                                                request.id,
+                                                &[
+                                                    (
+                                                        "backend",
+                                                        format!("{:?}", format.backend).into(),
+                                                    ),
+                                                    ("sample_rate", format.sample_rate.into()),
+                                                    (
+                                                        "encoding",
+                                                        format!("{:?}", format.encoding).into(),
+                                                    ),
+                                                    ("endpoint", format.endpoint_id.clone().into()),
+                                                    (
+                                                        "fallback",
+                                                        format
+                                                            .fallback_notice
+                                                            .clone()
+                                                            .unwrap_or_default()
+                                                            .into(),
+                                                    ),
+                                                ],
+                                            );
                                             if request.finish(OutputState::Ready {
                                                 sample_rate: format.sample_rate,
                                                 format,

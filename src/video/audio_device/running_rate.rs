@@ -118,7 +118,19 @@ pub(crate) fn resolve_with(
 }
 
 pub(super) fn resolve(settings: &RunningRateSettings) -> RunningOutput {
-    let output = resolve_with(settings, probe_endpoint);
+    let output = resolve_with(settings, |endpoint| {
+        #[cfg(all(windows, not(test)))]
+        if settings.mode == AudioOutputMode::WasapiExclusive {
+            use cpal::traits::{DeviceTrait, HostTrait};
+            let host = cpal::default_host();
+            let id = match endpoint {
+                Some(id) => id.to_owned(),
+                None => host.default_output_device()?.id().ok()?.to_string(),
+            };
+            return super::exclusive::default_device_rate(&id).map(|rate| (id, rate));
+        }
+        probe_endpoint(endpoint)
+    });
     if (settings.mode == AudioOutputMode::Shared
         || (settings.mode == AudioOutputMode::WasapiExclusive
             && settings.sample_rate.filter(|r| *r > 0).is_none()))

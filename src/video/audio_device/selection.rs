@@ -60,12 +60,9 @@ impl OutputSelection {
             }
         })
     }
-    pub fn fallback_notice(&self, label: &str) -> Option<String> {
-        (self.mode == AudioOutputMode::WasapiExclusive).then(|| {
-            format!(
-                "{label} を排他で使えないため、共有で再生します (このビルドでは排他の出力は未実装)"
-            )
-        })
+    pub fn fallback_notice(&self, label: &str, reason: &str) -> Option<String> {
+        (self.mode == AudioOutputMode::WasapiExclusive)
+            .then(|| format!("{label} を排他で使えないため、共有で再生します ({reason})"))
     }
     pub fn missing_notice(&self) -> String {
         format!("選んだ出力機器 {} が見つかりません", self.label)
@@ -77,6 +74,8 @@ pub struct OutputDeviceInfo {
     pub id: String,
     pub label: String,
     pub mix_rate: Option<u32>,
+    pub exclusive_rates: Vec<u32>,
+    pub exclusive_default_rate: Option<u32>,
     pub is_default: bool,
 }
 pub fn enumerate_outputs() -> Receiver<Result<Vec<OutputDeviceInfo>, String>> {
@@ -92,7 +91,20 @@ pub(super) fn enumerate() -> Result<Vec<OutputDeviceInfo>, String> {
     let mut result = Vec::new();
     for device in devices {
         let id = device.id().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let (exclusive_default_rate, exclusive_rates) =
+            match super::exclusive::device_info(&id.to_string()) {
+                Ok(info) => info,
+                Err(error) => {
+                    crate::logger::log(format!("audio exclusive capabilities {id}: {error}"));
+                    (None, Vec::new())
+                }
+            };
+        #[cfg(not(windows))]
+        let (exclusive_default_rate, exclusive_rates) = (None, Vec::new());
         result.push(OutputDeviceInfo {
+            exclusive_rates,
+            exclusive_default_rate,
             is_default: default.as_ref() == Some(&id),
             id: id.to_string(),
             label: device
@@ -112,18 +124,35 @@ pub(super) fn enumerate() -> Result<Vec<OutputDeviceInfo>, String> {
 pub fn output_status(state: &OutputState) -> String {
     match state {
         OutputState::Ready { format, .. } => {
+            let mode = if format.backend == BackendKind::WasapiExclusive {
+                "WASAPI 排他"
+            } else {
+                "共有"
+            };
+            let encoding = match format.encoding {
+                SampleEncoding::Float32 => "32 bit float".to_owned(),
+                SampleEncoding::Pcm {
+                    container_bits,
+                    valid_bits,
+                } => {
+                    if container_bits == valid_bits {
+                        format!("{valid_bits} bit PCM")
+                    } else {
+                        format!("{valid_bits} bit PCM ({container_bits} bit)")
+                    }
+                }
+            };
             let mut text = format!(
-                "出力: 共有 / {} / {} kHz 32 bit float",
+                "出力: {mode} / {} / {} kHz {encoding}",
                 format.label,
                 format.sample_rate as f64 / 1000.0
             );
             if format.fallback_notice.is_some() {
                 text.push_str(" (排他を使えなかったため)");
             }
-            if let Some(rate) = format
-                .mix_sample_rate
-                .filter(|rate| *rate != format.sample_rate)
-            {
+            if let Some(rate) = format.mix_sample_rate.filter(|rate| {
+                format.backend == BackendKind::SharedCpal && *rate != format.sample_rate
+            }) {
                 text.push_str(&format!(
                     " (Windows が {} kHz へ変換)",
                     rate as f64 / 1000.0
@@ -177,10 +206,17 @@ pub(crate) fn open_selected_fake_for_test(
     request.arm(
         Box::new(SharedCpal(move || {
             let (id, ()) = selection.resolve_device(|| None, |_| Some(()))?;
-            Ok((
-                Box::new(Stream) as PhysicalStream,
-                OpenedFormat::shared(super::running_sample_rate(), id, selection.label),
-            ))
+            let decision = ledger::plan(&id, selection.mode == AudioOutputMode::WasapiExclusive)
+                .map_err(|_| "fake endpoint held exclusively".to_owned())?;
+            let kind = if decision == ledger::Plan::Exclusive {
+                BackendKind::WasapiExclusive
+            } else {
+                BackendKind::SharedCpal
+            };
+            let mut format =
+                OpenedFormat::shared(super::running_sample_rate(), id.clone(), selection.label);
+            format.backend = kind;
+            Ok((ledger::lease(Box::new(Stream), id, kind), format))
         })),
         Box::new(|| {}),
     );
@@ -192,6 +228,30 @@ pub(crate) fn open_selected_fake_for_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exclusive_status_uses_negotiated_encoding_without_windows_conversion() {
+        let mut format = OpenedFormat::shared(44_100, "endpoint".into(), "Fake output".into());
+        format.backend = BackendKind::WasapiExclusive;
+        format.mix_sample_rate = Some(48_000);
+        assert_eq!(
+            output_status(&OutputState::Ready {
+                sample_rate: 44_100,
+                format: format.clone()
+            }),
+            "出力: WASAPI 排他 / Fake output / 44.1 kHz 32 bit float"
+        );
+        format.encoding = SampleEncoding::Pcm {
+            container_bits: 32,
+            valid_bits: 24,
+        };
+        assert_eq!(
+            output_status(&OutputState::Ready {
+                sample_rate: 44_100,
+                format
+            }),
+            "出力: WASAPI 排他 / Fake output / 44.1 kHz 24 bit PCM (32 bit)"
+        );
+    }
     #[test]
     fn missing_saved_device_never_resolves_windows_default() {
         let selected = OutputSelection {
@@ -237,6 +297,8 @@ mod tests {
             assert_ne!(std::thread::current().id(), caller);
             assert!(running_rate::on_device_thread());
             Ok(vec![OutputDeviceInfo {
+                exclusive_rates: vec![44_100, 48_000, 96_000],
+                exclusive_default_rate: Some(44_100),
                 id: "fake".into(),
                 label: "fake".into(),
                 mix_rate: Some(44_100),
@@ -275,8 +337,8 @@ mod tests {
         assert_eq!(old.device_id.as_deref(), Some("old"));
         assert_eq!(new.device_id.as_deref(), Some("new"));
         assert_eq!(old.mode, AudioOutputMode::WasapiExclusive);
-        assert!(old.fallback_notice("label").is_some());
-        assert!(new.fallback_notice("label").is_none());
+        assert!(old.fallback_notice("label", "unsupported").is_some());
+        assert!(new.fallback_notice("label", "unsupported").is_none());
         assert_eq!(new.for_consumer(true), OutputSelection::default());
     }
     #[test]

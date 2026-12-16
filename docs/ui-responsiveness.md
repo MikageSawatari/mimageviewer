@@ -874,13 +874,17 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 現在の R の表示は公開済みの値だけを読み、UI で確定待ちをしない。service 内からの R 参照も待機しない。
 
 動作レート R の解決は設定確定後に FIFO へ送るだけとし、UI は待たない。
-R の公開を待つのは bridge の読み込み worker と demux。機器への問い合わせは `audio-device` に閉じ込める。
+R の公開を待つのは bridge の読み込み worker。demux は出力の初回結果だけを期限付きで待つ。機器への問い合わせは `audio-device` に閉じ込める。
 
-§1.1114 の共有音声出力は `audio-device` の FIFO で機器の解決・形式取得・開閉を行う。
+§1.1114 の共有・排他音声出力は `audio-device` の FIFO で機器の解決・形式取得・開閉を行う。
 UI は要求を作って送るだけで待たず、demux が初回の確定を待つ。終了は source の短い buffer lock で即時失効し、
 物理 stream の drop / join は service に任せる。warm-up の150msは受信期限として扱い、後続要求を止めない。
 `audio_out` の device_request / device_open / output_ready / output_revoke と、要求 ID に結び付けた
 実サンプル消費の最初・最後の時刻で、待ち行列・open・解放と曲間を区別する。
+排他は service が `audio-exclusive` を起動し、COM/client の取得から解放までその描画スレッドで行う。
+音声 event と停止 event の有界待ちを使い、UI は停止・join を行わない。形式・レートの問い合わせは Enumerate 内で行い、
+環境設定は受信済みの候補だけを表示する。`device_format` に backend・R・形式・endpoint・fallback の理由を残し、
+排他の `stream_open` / `stream_end` も要求 ID と結び付ける。機器操作中は AudioBuffer の lock を持たない。
 
 §1.1051 の HQ モデルの判定・旧原本の必要な hash は UI 前の起動段に置く。
 検証未完了は保存値を変えず、起動後1回の通知にする。独立した開発 CLI (bench/compare/TRT smoke) は明示 data_dir で開始時1回だけ同じ段を通す。

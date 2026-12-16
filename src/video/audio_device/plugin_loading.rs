@@ -4,6 +4,20 @@ pub enum PluginLoadEntry {
     Rebuild,
     Effetune,
 }
+pub fn finish_startup_load(
+    result: Result<Option<usize>, String>,
+    loaded: impl FnOnce(),
+    failed: impl FnOnce(String) -> bool,
+) -> bool {
+    match result {
+        Ok(Some(_)) => {
+            loaded();
+            true
+        }
+        Ok(None) => false,
+        Err(error) => failed(error),
+    }
+}
 pub struct PluginLoad<'a> {
     pub path: &'a str,
     pub block_size: u32,
@@ -66,6 +80,29 @@ pub(crate) fn intercept_plugin_addition_for_test(rate: u32) -> Option<Result<usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn superseded_startup_never_logs_loaded_or_failure() {
+        assert!(!finish_startup_load(
+            Ok(None),
+            || panic!("not loaded"),
+            |_| panic!("not failure")
+        ));
+        let messages = std::cell::RefCell::new(Vec::new());
+        assert!(finish_startup_load(
+            Ok(Some(0)),
+            || messages.borrow_mut().push("loaded"),
+            |_| panic!("not failure")
+        ));
+        assert!(!finish_startup_load(
+            Err("failure".into()),
+            || panic!("not loaded"),
+            |_| {
+                messages.borrow_mut().push("failed");
+                false
+            }
+        ));
+        assert_eq!(*messages.borrow(), vec!["loaded", "failed"]);
+    }
     fn plugin() -> PluginLoad<'static> {
         PluginLoad {
             path: "fake",

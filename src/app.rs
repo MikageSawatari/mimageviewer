@@ -7272,7 +7272,7 @@ fn run_vst3_startup_load(
             total,
             entry.path
         ));
-        if let Err(e) = crate::video::audio_device::load_running_plugin_if_current(
+        let result = crate::video::audio_device::load_running_plugin_if_current(
             crate::video::audio_device::PluginLoadEntry::Startup,
             &*bridge,
             crate::video::audio_device::PluginLoad {
@@ -7285,25 +7285,34 @@ fn run_vst3_startup_load(
                 size: entry.gui_size,
             },
             || !bridge.is_chain_rebuild_stale(my_gen),
-        ) {
-            crate::logger::log(format!(
-                "vst3 startup add_plugin {} failed: {e} (このプラグインのみスキップ)",
-                entry.path
-            ));
-            if !bridge.is_enabled() {
-                crate::logger::log(
+        );
+        if !crate::video::audio_device::finish_startup_load(
+            result,
+            || {
+                crate::logger::log(format!(
+                    "[VST3 startup] loaded {}/{}: {}",
+                    idx + 1,
+                    total,
+                    entry.path
+                ));
+            },
+            |e| {
+                crate::logger::log(format!(
+                    "vst3 startup add_plugin {} failed: {e} (このプラグインのみスキップ)",
+                    entry.path
+                ));
+                if !bridge.is_enabled() {
+                    crate::logger::log(
                     "[VST3 startup] stopped because the bridge was disabled after a plugin timeout"
                         .to_string(),
                 );
-                break;
-            }
-        } else {
-            crate::logger::log(format!(
-                "[VST3 startup] loaded {}/{}: {}",
-                idx + 1,
-                total,
-                entry.path
-            ));
+                    return false;
+                }
+
+                true
+            },
+        ) {
+            return;
         }
     }
 }

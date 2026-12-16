@@ -1,4 +1,4 @@
-//! 動画再生用の音声出力 (cpal / WASAPI Shared)。
+//! 動画再生用の音声出力 (cpal 共有 / WASAPI 排他)。
 //!
 //! [`super::decoder`] が送ってくる [`super::decoder::AudioFrame`] (interleaved stereo f32)
 //! を受け、`cpal` の出力ストリームに流す。AV 同期のため、コールバックで「直近に
@@ -641,6 +641,8 @@ pub fn warm_up_default_output_device() {
         let device = host
             .device_by_id(&id)
             .ok_or("warm-up endpoint disappeared")?;
+        super::audio_device::ledger::plan(&id.to_string(), false)
+            .map_err(|_| "warm-up endpoint is held exclusively")?;
         let rate = output.sample_rate;
         let stream = device
             .build_output_stream(
@@ -652,7 +654,11 @@ pub fn warm_up_default_output_device() {
             .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
         Ok((
-            Box::new(stream) as super::audio_device::PhysicalStream,
+            super::audio_device::ledger::lease(
+                Box::new(stream),
+                id.to_string(),
+                super::audio_device::BackendKind::SharedCpal,
+            ),
             super::audio_device::OpenedFormat::shared(rate, id.to_string(), String::new()),
         ))
     })));
@@ -891,6 +897,40 @@ struct AudioBuffer {
     /// 動画凍結 / 長時間の wall-rate キャッチアップ無しで瞬時に映像位置が補正される
     /// (= ユーザー要望: 「映像ジャンプの方が好ましい」)。
     pdc_latency_secs_applied: f64,
+}
+
+impl AudioBuffer {
+    fn empty(sample_rate: u32) -> Self {
+        Self {
+            revoked: false,
+            #[cfg(test)]
+            before_clock_write: None,
+            first_consumed_ns: None,
+            last_consumed_ns: None,
+            processed: std::collections::VecDeque::with_capacity(32),
+            #[cfg(feature = "test-script")]
+            last_processed_frequency_hz: None,
+            drain_offset_in_first: 0,
+            raw_pending: std::collections::VecDeque::with_capacity(64),
+            next_pts_secs: 0.0,
+            sample_rate,
+            samples_per_sec: sample_rate as f64 * 2.0,
+            pump_seek_serial: 0,
+            last_fill_stale_clear_logged_serial: 0,
+            pdc_latency_secs: 0.0,
+            pdc_latency_secs_applied: 0.0,
+        }
+    }
+}
+
+// Candidates never overlap: the failed renderer is joined before replacing its source.
+// Keep the stable owner lock so a concurrent close still revokes the replacement.
+fn fresh_candidate_buffer(buffer: &Mutex<AudioBuffer>, rate: u32) {
+    let mut buffer = buffer.lock().unwrap();
+    *buffer = AudioBuffer {
+        revoked: buffer.revoked,
+        ..AudioBuffer::empty(rate)
+    };
 }
 
 #[derive(Debug, Default)]
@@ -1491,7 +1531,7 @@ impl AudioDspChain {
     }
 }
 
-/// Player の source と pump を準備し、service で開く共有出力の factory を要求へ登録する。
+/// Player の source と pump を準備し、service で開く出力の factory を要求へ登録する。
 ///
 /// 物理 stream は demux が要求を開始した後で service が開く。pump の DSP 初期化は Ready を待つ。
 /// AudioOutput の終了は source を失効させ、service へ物理解放を送る。
@@ -1515,25 +1555,7 @@ pub(crate) fn start(
     // Queue resolution before Open; the FIFO owner must never wait on its own queue.
     super::audio_device::initialize_running_rate(Default::default());
     let sample_rate = 48_000;
-    let buffer = Arc::new(Mutex::new(AudioBuffer {
-        revoked: false,
-        #[cfg(test)]
-        before_clock_write: None,
-        first_consumed_ns: None,
-        last_consumed_ns: None,
-        processed: std::collections::VecDeque::with_capacity(32),
-        #[cfg(feature = "test-script")]
-        last_processed_frequency_hz: None,
-        drain_offset_in_first: 0,
-        raw_pending: std::collections::VecDeque::with_capacity(64),
-        next_pts_secs: 0.0,
-        sample_rate,
-        samples_per_sec: sample_rate as f64 * 2.0,
-        pump_seek_serial: 0,
-        last_fill_stale_clear_logged_serial: 0,
-        pdc_latency_secs: 0.0,
-        pdc_latency_secs_applied: 0.0,
-    }));
+    let buffer = Arc::new(Mutex::new(AudioBuffer::empty(sample_rate)));
 
     let cancel = Arc::new(AtomicBool::new(false));
     let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
@@ -1660,10 +1682,98 @@ pub(crate) fn start(
         let channels: u16 = 2;
         let config = shared_stream_config(sample_rate);
 
-        {
-            let mut buffer = buffer.lock().unwrap();
-            buffer.sample_rate = sample_rate;
-            buffer.samples_per_sec = sample_rate as f64 * 2.0;
+        fresh_candidate_buffer(&buffer, sample_rate);
+        use super::audio_device::{BackendKind, ledger};
+        let plan = ledger::plan(
+            &endpoint,
+            selection.mode == crate::settings::AudioOutputMode::WasapiExclusive,
+        )
+        .map_err(|_| {
+            let reason = format!(
+                "ほかの画面で {} を排他で再生中のため、音声を出せません",
+                device_name
+            );
+            if let Some(request) = weak_request.upgrade() {
+                request.fail_initial(super::audio_device::OutputFailure::Unavailable(
+                    reason.clone(),
+                ));
+            }
+            reason
+        })?;
+        let mut fallback_reason = if plan == ledger::Plan::SharedFallback {
+            Some("mIV のほかの画面が共有で使用中".to_owned())
+        } else {
+            None
+        };
+        if plan == ledger::Plan::Exclusive {
+            #[cfg(windows)]
+            {
+                let render_buffer = buffer.clone();
+                let render_clock = clock.clone();
+                let render_state = engine_state.clone();
+                let render_diag = diagnostics.clone();
+                let error_request = weak_request.clone();
+                let mut previous: Option<std::time::Instant> = None;
+                if let Some((stream, format)) =
+                    super::audio_device::exclusive::attempt(&mut fallback_reason, || {
+                        super::audio_device::exclusive::open(
+                            stream_id,
+                            endpoint.clone(),
+                            device_name.clone(),
+                            sample_rate,
+                            move |out| {
+                                let entry = std::time::Instant::now();
+                                let guard = render_buffer.lock().unwrap();
+                                if guard.revoked {
+                                    out.fill(0.0);
+                                    return;
+                                }
+                                if diagnostics_enabled {
+                                    render_diag.record_callback_entry(
+                                        render_diag.wall_ns_now(),
+                                        previous.map(|last| {
+                                            duration_ns_u64(entry.saturating_duration_since(last))
+                                        }),
+                                        (out.len() as u64 / 2) * 1_000_000_000 / sample_rate as u64,
+                                        render_clock.current_seek_serial(),
+                                        render_state.load(Ordering::Relaxed),
+                                    );
+                                    previous = Some(entry);
+                                }
+                                drop(guard);
+                                fill_output(
+                                    out,
+                                    &render_buffer,
+                                    &render_clock,
+                                    &render_state,
+                                    &render_diag,
+                                    diagnostics_enabled.then_some(entry),
+                                );
+                            },
+                            move |error| {
+                                if let Some(request) = error_request.upgrade() {
+                                    request.lost(super::audio_device::OutputFailure::DeviceLost(
+                                        error,
+                                    ));
+                                }
+                            },
+                        )
+                    })
+                {
+                    return Ok((
+                        ledger::lease(stream, endpoint.clone(), BackendKind::WasapiExclusive),
+                        format,
+                    ));
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                fallback_reason = Some("WASAPI is unavailable on this platform".into());
+            }
+        }
+        // A failed exclusive candidate has stopped and joined; shared gets a fresh source.
+        if plan == ledger::Plan::Exclusive {
+            fresh_candidate_buffer(&buffer, sample_rate);
         }
         let cb_buffer = buffer.clone();
         let cb_clock = clock.clone();
@@ -1754,11 +1864,15 @@ pub(crate) fn start(
         }
 
         Ok((
-            Box::new(SharedStream {
-                stream: Some(stream),
-                diagnostics: Arc::clone(&diagnostics),
-                stream_id,
-            }) as super::audio_device::PhysicalStream,
+            ledger::lease(
+                Box::new(SharedStream {
+                    stream: Some(stream),
+                    diagnostics: Arc::clone(&diagnostics),
+                    stream_id,
+                }),
+                endpoint.clone(),
+                BackendKind::SharedCpal,
+            ),
             {
                 let mut format = super::audio_device::OpenedFormat::shared(
                     sample_rate,
@@ -1766,7 +1880,8 @@ pub(crate) fn start(
                     device_name,
                 );
                 format.mix_sample_rate = supported.as_ref().map(|config| config.sample_rate());
-                format.fallback_notice = selection.fallback_notice(&format.label);
+                format.fallback_notice = fallback_reason
+                    .and_then(|reason| selection.fallback_notice(&format.label, &reason));
                 format
             },
         ))
@@ -4054,6 +4169,35 @@ mod tests {
     //! 各シナリオで意図通り動くことを構造的に保証する。
 
     use super::*;
+
+    #[test]
+    fn fallback_candidate_has_fresh_source_without_reviving_closed_output() {
+        for revoked in [false, true] {
+            let buffer = Mutex::new(AudioBuffer::empty(96_000));
+            {
+                let mut source = buffer.lock().unwrap();
+                source.revoked = revoked;
+                source
+                    .processed
+                    .push_back(make_chunk(vec![0.5; 12], 5.0, 192_000.0));
+                source.first_consumed_ns = Some(10);
+                source.last_consumed_ns = Some(20);
+                source.next_pts_secs = 5.0;
+                source.pdc_latency_secs = 0.5;
+                source.drain_offset_in_first = 12;
+            }
+            fresh_candidate_buffer(&buffer, 96_000);
+            let source = buffer.lock().unwrap();
+            assert_eq!(source.revoked, revoked);
+            assert_eq!(source.sample_rate, 96_000);
+            assert!(source.processed.is_empty() && source.raw_pending.is_empty());
+            assert_eq!(source.first_consumed_ns, None);
+            assert_eq!(source.last_consumed_ns, None);
+            assert_eq!(source.next_pts_secs, 0.0);
+            assert_eq!(source.pdc_latency_secs, 0.0);
+            assert_eq!(source.drain_offset_in_first, 0);
+        }
+    }
 
     #[cfg(windows)]
     #[test]

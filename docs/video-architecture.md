@@ -2229,7 +2229,7 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
 
 #### `audio.rs`
 
-§1.1114 の共有出力は、プロセス共通の `audio_device::AudioDeviceService` が持つ
+§1.1114 の共有・排他出力は、プロセス共通の `audio_device::AudioDeviceService` が持つ
 `audio-device` スレッドの FIFO で開閉する。UI は要求と source を作り、demux が音声トラックを
 見つけたところで `AudioOutputRequest` を開始し、初回結果を最大5秒待つ。音声なしでは機器を開かない。
 要求前の input 調査を待つ pump の `wait_for_begin()` と、期限付きの結果待ちを分ける。
@@ -2245,10 +2245,23 @@ BufferReady の channel 送信は buffer lock 内、UI の起床は unlock 後�
 共有の既定 endpoint は開く時点に ID へ解決する。Ready が運ぶ形式のレートで decoder と pump を初期化する。
 起動時の方式・機器・レートを R の解決へ渡し、Open には方式・機器・表示名の snapshot だけを渡す。
 Remote headless の Open は共有・Windows の既定を使う。保存機器が無ければ音なしにし、別 endpoint へ移さない。
-排他 backend の追加前は同じ endpoint の共有で開き、理由を通知する。ASIO は対応しないビルドでは音なしと通知。
+排他は `audio_device/exclusive/native.rs` の stream ごとの `audio-exclusive` スレッドで開く。
+COM の初期化から endpoint/client の解放までをそのスレッドに閉じ込め、MMCSS Pro Audio と
+音声・停止の二つの event で動かす。最初の書き込みは Start 前、以後は周期ごとに全バッファへ書く。
+音声 event の途絶は有界の待ちで喪失へ合流し、停止 event で解放できる。停止・join は service が行う。
+R の 2 ch で float32 / int32 / 24-in-32 / packed24 / int16 を順に問い合わせ、PCM は通常の WAVEFORMATEX も試す。
+変換と int16 の種固定 TPDF ディザ、alignment の client 再取得手順は `exclusive.rs` で fake と共有する。
+排他を開けなければ、最初に解決した同じ endpoint の共有へ R で戻り、理由を通知する。
+失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
+service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
+共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。
+warm-up の共有も台帳に数える。ASIO は対応しないビルドでは音なしと通知。
 通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
 (未解決なら保存機器 ID) と通知理由。テストは service ごとに履歴を分離する。
 環境設定の一覧は service の Enumerate で取り、UI は受信結果と公開済み R だけを読む。
+排他の受けるレートは 44.1/48/88.2/96/176.4/192 kHz を IsFormatSupported だけで問い合わせ、Initialize は呼ばない。
+排他の機器の既定レートは PKEY_AudioEngine_DeviceFormat、取得できなければ GetMixFormat を使う。
+共有の mix rate とは分けて保持し、再起動時のレート表示と R の解決を同じ規則にする。
 機器の既定レートは列挙で取得できたときだけ表示し、取得中・失敗・機器不存在を内部の 48 kHz として表示しない。
 ASIO 無効ビルドでは選択肢を隠し、未操作の保存値を維持する。機器と方式は次の Open、レートは再起動で反映する。
 動作レート R は、設定と起動時 override の確定後に service の `ResolveRunningRate` で一度だけ解決し、

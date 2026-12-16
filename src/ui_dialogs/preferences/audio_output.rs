@@ -27,7 +27,12 @@ fn next_rate(settings: &Settings, devices: &[OutputDeviceInfo]) -> Option<u32> {
                 .audio_output_device_id
                 .as_ref()
                 .map_or(d.is_default, |id| id == &d.id)
-                && d.mix_rate.is_some_and(|r| r > 0)
+                && (if settings.audio_output_mode == AudioOutputMode::WasapiExclusive {
+                    d.exclusive_default_rate
+                } else {
+                    d.mix_rate
+                })
+                .is_some_and(|r| r > 0)
         })
     {
         return None;
@@ -37,7 +42,14 @@ fn next_rate(settings: &Settings, devices: &[OutputDeviceInfo]) -> Option<u32> {
             devices
                 .iter()
                 .find(|d| id.map_or(d.is_default, |id| id == d.id))
-                .and_then(|d| d.mix_rate.map(|rate| (d.id.clone(), rate)))
+                .and_then(|d| {
+                    (if settings.audio_output_mode == AudioOutputMode::WasapiExclusive {
+                        d.exclusive_default_rate
+                    } else {
+                        d.mix_rate
+                    })
+                    .map(|rate| (d.id.clone(), rate))
+                })
         })
         .sample_rate,
     )
@@ -93,8 +105,22 @@ pub(super) fn draw_with_rate(
             *list = DeviceList::Loading(audio_device::enumerate_outputs());
         }
     });
+    if ui
+        .radio(
+            settings.audio_output_mode == AudioOutputMode::WasapiExclusive,
+            "WASAPI 排他",
+        )
+        .clicked()
+    {
+        if settings.audio_output_mode == AudioOutputMode::Asio {
+            settings.audio_output_device_id = None;
+            settings.audio_output_device_label.clear();
+        }
+        settings.audio_output_mode = AudioOutputMode::WasapiExclusive;
+    }
     if settings.audio_output_mode == AudioOutputMode::WasapiExclusive {
-        ui.label("保存済みの方式は WASAPI 排他です。このビルドでは同じ機器の共有で再生してお知らせします。");
+        ui.label("再生中は、ほかのアプリの音が出ません。音量は mIV の音量で調整します (Windows の音量は、機器によっては効きません)。");
+        ui.label("排他で使えないときは、同じ機器を共有 (Windows のミキサーを通る) で鳴らしてお知らせします。");
     }
     let listing_ready = matches!(list, DeviceList::Ready(_));
     let devices = match list {
@@ -160,6 +186,40 @@ pub(super) fn draw_with_rate(
         settings.audio_output_device_id = id;
         settings.audio_output_device_label = label;
     }
+    if settings.audio_output_mode == AudioOutputMode::WasapiExclusive {
+        let available = devices.iter().find(|d| {
+            settings
+                .audio_output_device_id
+                .as_ref()
+                .map_or(d.is_default, |id| id == &d.id)
+        });
+        let label = ui.label("サンプルレート:");
+        if available.is_some_and(|d| d.exclusive_rates.is_empty()) {
+            ui.label("この機器で排他で使えるレートは確認できませんでした。");
+        }
+        egui::ComboBox::from_id_salt("audio_exclusive_rate")
+            .selected_text(
+                settings
+                    .audio_output_sample_rate
+                    .filter(|r| *r > 0)
+                    .map(|r| format!("{} kHz", r as f64 / 1000.0))
+                    .unwrap_or_else(|| "機器の既定".into()),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut settings.audio_output_sample_rate, None, "機器の既定");
+                if let Some(device) = available {
+                    for rate in &device.exclusive_rates {
+                        ui.selectable_value(
+                            &mut settings.audio_output_sample_rate,
+                            Some(*rate),
+                            format!("{} kHz", *rate as f64 / 1000.0),
+                        );
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    }
     if let Some(running) = running {
         ui.label(format!(
             "いま動いているレート: {} kHz (mIV の起動のときに決まります)",
@@ -193,6 +253,54 @@ pub(super) fn draw_with_rate(
 mod tests {
     use super::*;
     #[test]
+    fn exclusive_controls_select_only_advertised_rates_and_keep_endpoint() {
+        use egui_kittest::kittest::Queryable;
+        let mut settings = Settings {
+            audio_output_device_id: Some("selected".into()),
+            ..Default::default()
+        };
+        let mut list = DeviceList::Ready(vec![OutputDeviceInfo {
+            id: "selected".into(),
+            label: "Fake output".into(),
+            mix_rate: Some(48_000),
+            exclusive_default_rate: Some(44_100),
+            exclusive_rates: vec![44_100, 96_000],
+            is_default: false,
+        }]);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(700.0, 700.0))
+            .build_ui(|ui| {
+                draw_with_rate(
+                    ui,
+                    &mut settings,
+                    &mut list,
+                    Some(audio_device::RunningOutput::default()),
+                );
+            });
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::RadioButton, "WASAPI 排他")
+            .click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "サンプルレート:")
+            .click();
+        harness.run();
+        assert!(harness.query_by_label("192 kHz").is_none());
+        harness.get_by_label("96 kHz").click();
+        harness.run();
+        assert!(
+            harness
+                .query_by_label("サンプルレートは、mIV を再起動すると反映されます")
+                .is_some()
+        );
+        drop(harness);
+        assert_eq!(settings.audio_output_mode, AudioOutputMode::WasapiExclusive);
+        assert_eq!(settings.audio_output_sample_rate, Some(96_000));
+        assert_eq!(settings.audio_output_device_id.as_deref(), Some("selected"));
+    }
+    #[test]
     fn unsupported_asio_is_displayed_as_shared_without_rewriting_saved_settings() {
         let settings = Settings {
             audio_output_mode: AudioOutputMode::Asio,
@@ -209,6 +317,8 @@ mod tests {
     #[test]
     fn next_start_rate_uses_device_mix_for_shared_and_setting_for_exclusive() {
         let devices = vec![OutputDeviceInfo {
+            exclusive_rates: vec![44_100, 48_000, 96_000],
+            exclusive_default_rate: Some(44_100),
             id: "device".into(),
             label: "device".into(),
             mix_rate: Some(44_100),
@@ -231,6 +341,25 @@ mod tests {
             settings.audio_output_sample_rate = rate;
             assert_eq!(next_rate(&settings, &devices), Some(expected));
         }
+    }
+    #[test]
+    fn exclusive_default_rate_is_independent_of_shared_mix_rate() {
+        let mut devices = vec![OutputDeviceInfo {
+            id: "endpoint".into(),
+            label: "fake".into(),
+            mix_rate: Some(48_000),
+            exclusive_default_rate: Some(44_100),
+            exclusive_rates: vec![44_100],
+            is_default: true,
+        }];
+        let mut settings = Settings::default();
+        assert_eq!(next_rate(&settings, &devices), Some(48_000));
+        settings.audio_output_mode = AudioOutputMode::WasapiExclusive;
+        assert_eq!(next_rate(&settings, &devices), Some(44_100));
+        devices[0].exclusive_default_rate = None;
+        assert_eq!(next_rate(&settings, &devices), None);
+        settings.audio_output_sample_rate = Some(96_000);
+        assert_eq!(next_rate(&settings, &devices), Some(96_000));
     }
     #[test]
     fn unknown_device_rates_never_display_the_internal_48000_fallback() {
@@ -317,13 +446,21 @@ mod tests {
         );
     }
 
-    fn snapshot(size: egui::Vec2, name: &str) {
+    fn snapshot(size: egui::Vec2, name: &str, mode: AudioOutputMode) {
         let mut settings = Settings {
+            audio_output_mode: mode,
+            audio_output_sample_rate: if mode == AudioOutputMode::WasapiExclusive {
+                Some(96_000)
+            } else {
+                None
+            },
             audio_output_device_id: Some("selected".into()),
             audio_output_device_label: "テスト機器".into(),
             ..Default::default()
         };
         let mut list = DeviceList::Ready(vec![OutputDeviceInfo {
+            exclusive_rates: vec![44_100, 48_000, 96_000],
+            exclusive_default_rate: Some(44_100),
             id: "selected".into(),
             label: "テスト機器".into(),
             mix_rate: Some(44_100),
@@ -348,10 +485,34 @@ mod tests {
     }
     #[test]
     fn preferences_audio_output_regular_snapshot() {
-        snapshot(egui::vec2(520.0, 360.0), "preferences_audio_output_regular");
+        snapshot(
+            egui::vec2(520.0, 360.0),
+            "preferences_audio_output_regular",
+            AudioOutputMode::Shared,
+        );
     }
     #[test]
     fn preferences_audio_output_narrow_snapshot() {
-        snapshot(egui::vec2(280.0, 480.0), "preferences_audio_output_narrow");
+        snapshot(
+            egui::vec2(280.0, 480.0),
+            "preferences_audio_output_narrow",
+            AudioOutputMode::Shared,
+        );
+    }
+    #[test]
+    fn preferences_audio_output_exclusive_regular_snapshot() {
+        snapshot(
+            egui::vec2(620.0, 620.0),
+            "preferences_audio_output_exclusive_regular",
+            AudioOutputMode::WasapiExclusive,
+        );
+    }
+    #[test]
+    fn preferences_audio_output_exclusive_narrow_snapshot() {
+        snapshot(
+            egui::vec2(360.0, 760.0),
+            "preferences_audio_output_exclusive_narrow",
+            AudioOutputMode::WasapiExclusive,
+        );
     }
 }
