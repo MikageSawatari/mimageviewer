@@ -8,6 +8,35 @@ use super::{
 
 pub(crate) const LIMIT: usize = 300;
 pub(crate) const TEXT_LIMIT: usize = 100;
+// Eraser boundaries in physical client pixels, independent of DPI. Distances
+// within this allowance belong to an inclusive hit boundary; ink must cross its
+// boundary by more than this allowance. Do not apply to normalized source data.
+const BOUNDARY_EPS: f64 = 1e-6;
+
+fn boundary_includes(value: f64, limit: f64) -> bool {
+    value <= limit + BOUNDARY_EPS
+}
+fn boundary_crossed(value: f64, limit: f64) -> bool {
+    value < limit - BOUNDARY_EPS
+}
+fn contains_hit(rect: Rect, point: Point) -> bool {
+    boundary_includes(rect.x, point.x)
+        && boundary_includes(rect.y, point.y)
+        && boundary_includes(point.x, rect.x + rect.width)
+        && boundary_includes(point.y, rect.y + rect.height)
+}
+fn strictly_contains_hit(rect: Rect, point: Point) -> bool {
+    boundary_crossed(rect.x, point.x)
+        && boundary_crossed(rect.y, point.y)
+        && boundary_crossed(point.x, rect.x + rect.width)
+        && boundary_crossed(point.y, rect.y + rect.height)
+}
+fn ink_overlaps(a: Rect, b: Rect) -> bool {
+    boundary_crossed(a.x, b.x + b.width)
+        && boundary_crossed(b.x, a.x + a.width)
+        && boundary_crossed(a.y, b.y + b.height)
+        && boundary_crossed(b.y, a.y + a.height)
+}
 pub(crate) type NormPoint = Point;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -658,6 +687,248 @@ mod review_tests {
             }
         }
     }
+
+    #[test]
+    fn noncircular_ellipse_clip_contact_uses_shared_physical_boundary_allowance() {
+        let clip = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 304.0,
+            height: 126.0,
+        };
+        let corner = Point { x: 304.0, y: 126.0 };
+        let original = Rect {
+            x: -40.25,
+            y: -45.0,
+            width: 384.0,
+            height: 216.0,
+        };
+        assert!((ellipse_distance(original, corner) - 2.25).abs() < BOUNDARY_EPS);
+        for offset in [0.0, -0.01, 0.01] {
+            // Scaling around the contact corner scales its distance to the
+            // ellipse too, without changing the 96-DPI white stroke half-width.
+            let scale = (2.25 + offset) / 2.25;
+            let rect = Rect {
+                x: corner.x + (original.x - corner.x) * scale,
+                y: corner.y + (original.y - corner.y) * scale,
+                width: original.width * scale,
+                height: original.height * scale,
+            };
+            let drawn = DrawnMarks {
+                revision: 3,
+                dpi: 96,
+                clip,
+                shapes: vec![DrawnMark {
+                    index: 0,
+                    shape: DrawnShape::Ellipse(rect),
+                }],
+            };
+            assert_eq!(
+                drawn.hit_revision(3, Point { x: 303.0, y: 125.0 }),
+                if offset < 0.0 { Some(0) } else { None }
+            );
+        }
+    }
+
+    #[test]
+    fn minor_axis_six_pixel_boundary_hits_in_both_orientations() {
+        for vertical in [false, true] {
+            let rect = if vertical {
+                Rect {
+                    x: 118.0,
+                    y: 96.0,
+                    width: 20.0,
+                    height: 64.0,
+                }
+            } else {
+                Rect {
+                    x: 96.0,
+                    y: 118.0,
+                    width: 64.0,
+                    height: 20.0,
+                }
+            };
+            let drawn = DrawnMarks {
+                revision: 0,
+                dpi: 96,
+                clip: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 300.0,
+                    height: 300.0,
+                },
+                shapes: vec![DrawnMark {
+                    index: 0,
+                    shape: DrawnShape::Ellipse(rect),
+                }],
+            };
+            for sign in [-1.0, 1.0] {
+                for excess in [0.0, 0.25 * BOUNDARY_EPS, 0.01] {
+                    let coordinate = 128.0 + sign * (10.0 + 6.0 + excess);
+                    let point = if vertical {
+                        Point {
+                            x: coordinate,
+                            y: 128.0,
+                        }
+                    } else {
+                        Point {
+                            x: 128.0,
+                            y: coordinate,
+                        }
+                    };
+                    assert_eq!(
+                        drawn.hit_revision(0, point),
+                        if excess <= BOUNDARY_EPS {
+                            Some(0)
+                        } else {
+                            None
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eraser_box_inner_outer_and_small_boundaries_share_the_allowance() {
+        let clip = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 300.0,
+        };
+        let drawn = DrawnMarks {
+            revision: 0,
+            dpi: 96,
+            clip,
+            shapes: vec![DrawnMark {
+                index: 0,
+                shape: DrawnShape::Box(Rect {
+                    x: 20.0,
+                    y: 20.0,
+                    width: 100.0,
+                    height: 100.0,
+                }),
+            }],
+        };
+        for edge in [20.0, 120.0] {
+            for direction in [-1.0, 1.0] {
+                for excess in [0.0, 0.25 * BOUNDARY_EPS, 0.01] {
+                    let coordinate = edge + direction * (6.0 + excess);
+                    for point in [
+                        Point {
+                            x: coordinate,
+                            y: 70.0,
+                        },
+                        Point {
+                            x: 70.0,
+                            y: coordinate,
+                        },
+                    ] {
+                        assert_eq!(
+                            drawn.hit_revision(0, point),
+                            if excess <= BOUNDARY_EPS {
+                                Some(0)
+                            } else {
+                                None
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        for ellipse in [false, true] {
+            for offset in [0.0, -0.25 * BOUNDARY_EPS, -0.01] {
+                let rect = Rect {
+                    x: 20.0,
+                    y: 20.0,
+                    width: 40.0 + offset,
+                    height: 40.0 + offset,
+                };
+                let drawn = DrawnMarks {
+                    revision: 0,
+                    dpi: 96,
+                    clip,
+                    shapes: vec![DrawnMark {
+                        index: 0,
+                        shape: if ellipse {
+                            DrawnShape::Ellipse(rect)
+                        } else {
+                            DrawnShape::Box(rect)
+                        },
+                    }],
+                };
+                assert_eq!(
+                    drawn.hit_revision(0, Point { x: 40.0, y: 40.0 }),
+                    if offset < -BOUNDARY_EPS {
+                        Some(0)
+                    } else {
+                        None
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ink_clip_overlap_requires_more_than_the_allowance_for_box_and_circle() {
+        for offset in [0.0, -0.25 * BOUNDARY_EPS, -0.01, 0.01] {
+            let clip = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 128.0,
+                height: 128.0,
+            };
+            let rect = Rect {
+                x: -10.0,
+                y: -10.0,
+                width: 140.25 + offset,
+                height: 148.0,
+            };
+            assert_eq!(
+                painted_visible(rect, false, clip, 2.25),
+                offset < -BOUNDARY_EPS
+            );
+            let radius = 22.25 + offset;
+            let rect = Rect {
+                x: -radius,
+                y: -radius,
+                width: radius * 2.0,
+                height: radius * 2.0,
+            };
+            let clip = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 12.0,
+                height: 16.0,
+            };
+            assert_eq!(
+                painted_visible(rect, true, clip, 2.25),
+                offset < -BOUNDARY_EPS
+            );
+            // Also exercise contact with the outside of the stroke bounds.
+            let outside = Rect {
+                x: -20.0,
+                y: 20.0,
+                width: 17.75 - offset,
+                height: 20.0,
+            };
+            assert_eq!(
+                painted_visible(
+                    outside,
+                    false,
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 100.0,
+                        height: 100.0
+                    },
+                    2.25
+                ),
+                offset < -BOUNDARY_EPS
+            );
+        }
+    }
 }
 pub(crate) fn shape(
     tool: Tool,
@@ -807,6 +1078,9 @@ fn ellipse_distance(rect: Rect, point: Point) -> f64 {
     if a == b {
         return (x.hypot(y) - a).abs();
     }
+    if x == 0.0 {
+        return (y - b).abs();
+    }
     let d = (a - b) * (a + b);
     if y == 0.0 {
         if d > 0.0 && a * x < d {
@@ -850,9 +1124,12 @@ fn corners(r: Rect) -> [Point; 4] {
     ]
 }
 fn ellipse_inside(r: Rect, p: Point) -> bool {
-    ((p.x - r.x - r.width / 2.0) / (r.width / 2.0)).powi(2)
+    let inside = ((p.x - r.x - r.width / 2.0) / (r.width / 2.0)).powi(2)
         + ((p.y - r.y - r.height / 2.0) / (r.height / 2.0)).powi(2)
-        <= 1.0
+        <= 1.0;
+    // Keep the orientation test dimensionless, but its boundary allowance in
+    // physical pixels, shared with the outline and filled-small-shape hit.
+    inside || boundary_includes(ellipse_distance(r, p), 0.0)
 }
 fn painted_visible(rect: Rect, ellipse: bool, clip: Rect, half: f64) -> bool {
     let outer = Rect {
@@ -861,7 +1138,7 @@ fn painted_visible(rect: Rect, ellipse: bool, clip: Rect, half: f64) -> bool {
         width: rect.width + 2.0 * half,
         height: rect.height + 2.0 * half,
     };
-    if !outer.overlaps(clip) {
+    if !ink_overlaps(outer, clip) {
         return false;
     }
     if !ellipse {
@@ -872,10 +1149,10 @@ fn painted_visible(rect: Rect, ellipse: bool, clip: Rect, half: f64) -> bool {
             height: rect.height - 2.0 * half,
         };
         return !inner.is_valid()
-            || !(inner.x <= clip.x
-                && inner.y <= clip.y
-                && inner.x + inner.width >= clip.x + clip.width
-                && inner.y + inner.height >= clip.y + clip.height);
+            || !(boundary_includes(inner.x, clip.x)
+                && boundary_includes(inner.y, clip.y)
+                && boundary_includes(clip.x + clip.width, inner.x + inner.width)
+                && boundary_includes(clip.y + clip.height, inner.y + inner.height));
     }
     let center = Point {
         x: rect.x + rect.width / 2.0,
@@ -893,9 +1170,11 @@ fn painted_visible(rect: Rect, ellipse: bool, clip: Rect, half: f64) -> bool {
         .into_iter()
         .chain([nearest])
         // Touching the client boundary alone paints no area inside the clip.
-        .any(|p| ellipse_distance(rect, p) < half)
+        .any(|p| boundary_crossed(ellipse_distance(rect, p), half))
 }
 pub(crate) fn hit(drawn: &DrawnMarks, point: Point, tolerance: f64) -> Option<usize> {
+    // Native client ownership and toolbar rectangles stay half-open. The
+    // allowance below belongs to painted shapes, never to pixels outside HWND.
     if !contains(drawn.clip, point) {
         return None;
     }
@@ -906,7 +1185,7 @@ pub(crate) fn hit(drawn: &DrawnMarks, point: Point, tolerance: f64) -> Option<us
         .find(|entry| {
             let (rect, ellipse) = match entry.shape {
                 DrawnShape::Text(rect) => {
-                    return rect.overlaps(drawn.clip) && contains(rect, point);
+                    return ink_overlaps(rect, drawn.clip) && contains_hit(rect, point);
                 }
                 DrawnShape::Box(rect) => (rect, false),
                 DrawnShape::Ellipse(rect) => (rect, true),
@@ -915,9 +1194,10 @@ pub(crate) fn hit(drawn: &DrawnMarks, point: Point, tolerance: f64) -> Option<us
             if !painted_visible(rect, ellipse, drawn.clip, 2.25 * unit) {
                 return false;
             }
-            let small = rect.width.max(rect.height) < 40.0 * unit;
+            let small = boundary_crossed(rect.width.max(rect.height), 40.0 * unit);
             if ellipse {
-                ellipse_distance(rect, point) <= tolerance || (small && ellipse_inside(rect, point))
+                boundary_includes(ellipse_distance(rect, point), tolerance)
+                    || (small && ellipse_inside(rect, point))
             } else {
                 let outer = Rect {
                     x: rect.x - tolerance,
@@ -931,7 +1211,7 @@ pub(crate) fn hit(drawn: &DrawnMarks, point: Point, tolerance: f64) -> Option<us
                     width: rect.width - 2.0 * tolerance,
                     height: rect.height - 2.0 * tolerance,
                 };
-                contains(outer, point) && (small || !contains(inner, point))
+                contains_hit(outer, point) && (small || !strictly_contains_hit(inner, point))
             }
         })
         .map(|entry| entry.index)

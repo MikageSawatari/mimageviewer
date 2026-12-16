@@ -430,3 +430,33 @@ ref_board::board_state::tests::marks::four_pixel_release_without_move_is_drag_at
 ```
 
 未確認: 今回の型・コンパイル・自動テスト、実機での消しゴムの挙動。静的な差分検査のみ実施。
+
+
+### 15.7 独立実装レビュー 3 回目の指摘への対応 (2026-12-16)
+
+対象 f1cef42e5 の指摘 2 件について、設計担当から Python による同じ式の計算結果 (2.2499999999999942 / 6.000000000000002) とともに共有を受けて修正した。実装担当による実行結果ではない。判定は記載しない。
+今回のビルド・テスト・rustfmt・独立レビューは未実施 (設計担当が行う)。実機の挙動は未確認。cargo・コミット・内部の helper レビューは行っていない。
+
+共通の規則:
+
+- marks.rs の BOUNDARY_EPS = 1e-6 は DPI に依存しない物理 client px の許容誤差。保存する正規化座標の検査には使わない。
+- 消しゴムの当たりは距離 <= tolerance + EPS として境界を含む。四角の outer は EPS を含む包含、inner は EPS 分以上内側への侵入だけを除外する。文字の箱も同じ包含を使う。
+- 可視判定は距離 < half - EPS として、白い縁が clip にちょうど接するだけを除く。四角の inner による clip 全体の包含と、外側の描画範囲の重なりにも同じ定数を使う。楕円・円でもこの規則を共用する。
+- 小さい形の 40 論理 px 未満の判定は threshold - EPS 未満に揃える。楕円の内側の境界は物理 px の距離による許容を共用する。
+- native client の外へ判定を広げないため、clip の点の所有と帯の矩形は従来の半開区間のまま。これは形の境界の許容とは別の窓の所有規則。
+
+1. 円でない楕円の可視判定に上の規則を適用した。指定の矩形 (-40.25,-45,384,216) / clip (0,0,304,126) と、隅を基準とする拡大縮小で接触距離を 0.01 px ずつ両側へ動かす回帰テストを追加した。hit_revision まで通し、接触と完全に隠れた形を除外する。
+2. 軸を入れ替えた後の x == 0.0 は (y-b).abs() を返す。水平・垂直両方向の短軸の両側で、6 px ちょうどと EPS 内は当たり、6 + 0.01 px は外れることを検査するテストを追加した。
+
+四角の inner / outer と small の境界、四角と円の clip 接触・EPS 内の微小な重なり・0.01 px の重なりもテストに追加した。
+変更ファイル: src/ref_board/marks.rs、本書。
+追加テストの完全名 (すべて未実行):
+
+```text
+ref_board::marks::review_tests::noncircular_ellipse_clip_contact_uses_shared_physical_boundary_allowance
+ref_board::marks::review_tests::minor_axis_six_pixel_boundary_hits_in_both_orientations
+ref_board::marks::review_tests::eraser_box_inner_outer_and_small_boundaries_share_the_allowance
+ref_board::marks::review_tests::ink_clip_overlap_requires_more_than_the_allowance_for_box_and_circle
+```
+
+未確認: 今回の型・コンパイル・自動テスト、実機での消しゴムの操作感。静的な差分検査のみ実施。
