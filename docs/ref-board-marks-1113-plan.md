@@ -1,6 +1,6 @@
 # §1.1113 付箋の画像への書き込み (丸・四角・文字・消しゴム) — 設計
 
-作成: 2026-12-16 / ClaudeCode (設計担当)。状態: **設計第 2 版 (独立レビュー第 1 回 ACCEPT_WITH_CHANGES の P2 3 件を反映、§14)、実装前**。
+作成: 2026-12-16 / ClaudeCode (設計担当)。状態: **設計第 3 版 (独立レビュー第 1・2 回の P2 を反映、§14)、実装前**。
 バックログ: [next-release-backlog.md §1.1113](next-release-backlog.md)。土台: [付箋ボードの設計](reference-board-975-plan.md)。
 
 **実行時の挙動について、この文書の中に設計担当の観測はない** (製品バイナリは起動していない)。
@@ -173,8 +173,12 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
   - 描画の側 (item host) が、書き込みごとに描いた窓の座標の形 (丸・四角の矩形、文字の実測の箱。最小 8 物理 px と client clip を反映) を `DrawnMarks` として持つ。
   - reducer は押下で `Effect::HitMark { item, point, revision }` を出す。Driver はメモの `CollectMemoText` と同じく**同期で終わる**効果として、
     `DrawnMarks` に純粋な当たり判定 `marks::hit(drawn, point, tolerance) -> Option<index>` を掛け、`Event::MarkHit { item, revision, index }` を返す。
-  - reducer は、書き込み中で同じ付箋、`revision` (付箋ごとの書き込みの一覧の版。変えるたびに 1 増やす) が今と同じときだけ、その 1 つを消して `ApplyMarks` / `SaveMarks` を出す。
-    違えば何もしない。描かれていない (読み込み中等) なら `index: None`。
+  - `revision` は付箋ごとの書き込みの一覧の版 (変えるたびに 1 増やす)。reducer が持ち、`ApplyMarks { item, marks, revision }` で描画の側へ渡す。
+    描画の側は `DrawnMarks` に**それを描いたときの版** (`drawn_revision`) を一緒に持つ (第 2 回レビュー)。
+  - Driver は入力を処理してから描くので、消した直後の再描画の前に次のクリックが並ぶことがある。そのため描画の側は、
+    `HitMark` の `revision` と `drawn_revision` が違えば当たりを探さず `index: None` を返す (古い形の番号を今の一覧に当てない)。
+  - reducer は、書き込み中で同じ付箋、応答の `revision` が今の版と同じときだけ、その 1 つを消して `ApplyMarks` / `SaveMarks` を出す。
+    違えば何もしない。描かれていない (読み込み中等) なら `index: None`。素早い 2 回目のクリックが無視されることがあるが、もう一度押せばよい (割り切り)。
   - 判定の規則 (純粋関数、テストでは形を注入する): 丸・四角は線の周り ±6 論理 px、小さい (画面で 40 論理 px 未満の) ものは中まで。文字は箱。
     重なりは新しいものが先。切り抜きの端を新しい輪郭として判定しない (形は切り抜かずにそのまま、clip の外は当たらない)。何にも当たらなければ何もしない。
 - 項目メニューに「書き込み」の子メニューを置く: 丸で印を付ける / 四角で印を付ける / 文字を書く / 消しゴム / (区切り) / 最後の書き込みを消す / 書き込みをすべて消す。
@@ -242,7 +246,8 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 - `board_state` (reducer): 帯のクリックで入る / 替える / 出る、Esc・右クリック・隠す・切り替え・見るだけ・削除・DPI での取消と確定済みの保持、
   クリックとドラッグの確定で `ApplyMarks` + `SaveMarks`、capture の喪失、ほかの付箋の押下・メニュー・貼り付け・ドロップの拒否、
   文字で `Idle` へ出てメモの経路が `TextMark` で開く、Enter 単独の確定、空の文字、上限、変更停止中の拒否。
-  横だけ・縦だけ・逆向き・切り抜きの端のドラッグ、Move の無い Down → 別の位置の UP、`MarkHit` の revision の不一致、書き込み中のコピーの許可、帯の表示の値の変化 (Idle → 移動・道具の切り替え)。
+  横だけ・縦だけ・逆向き・切り抜きの端のドラッグ、Move の無い Down → 別の位置の UP、`MarkHit` の revision の不一致、
+  消した直後の再描画の前に並んだ 2 回目の `HitMark` が古い形を使わない (Driver の契約テスト)、書き込み中のコピーの許可、帯の表示の値の変化 (Idle → 移動・道具の切り替え)。
 - `render_plan`: 書き込みと帯の命令の順番と座標。
 - Driver の契約テスト (`board_memo_contract_tests` と同じ形): 文字の入力欄の開閉と確定が本番の Driver を通る。
 
@@ -270,4 +275,9 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 
 照合の結果として §3.2 (移行の段・不正な行の扱い)、§4 (帯の表示の比較の単位・同じ物理矩形)、§5.1 (`Cropping` の分岐の分け方・コピーを許す・`can_edit` は Idle のまま)、
 §5.4 (`target` で分ける場所)、§6 (往復の写像・元画像の寸法) を追記した。保存の形 (列 + JSON)・版の移行・旧版での拒否・メモの入力欄の使い回し・帯の構成は妥当との判定。
+
+### 第 2 回 (2026-12-16、同じ Codex セッションを継続、第 2 版 f3aec8eb4 に対して)
+
+判定 ACCEPT_WITH_CHANGES。§5.3 の 2 件と照合の追記は閉じた。P2 1 件: 当たり判定に使う描いた形の一覧そのものの版を照合しないと、
+削除と次の問い合わせが再描画の前に並んだとき古い番号を今の一覧へ当て得る → `drawn_revision` を持たせ、不一致なら当たりを返さない契約を §5.5 に追加 (第 3 版)。
 
