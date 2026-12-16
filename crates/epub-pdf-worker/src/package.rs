@@ -464,6 +464,25 @@ fn default_namespace_is_xhtml(attributes: &HashMap<String, String>) -> bool {
         .get("xmlns")
         .is_none_or(|namespace| namespace == "http://www.w3.org/1999/xhtml")
 }
+fn base_href_is_unambiguous(element: &BytesStart<'_>) -> bool {
+    let mut hrefs = 0;
+    for attribute in element.attributes().with_checks(false) {
+        let Ok(attribute) = attribute else {
+            return false;
+        };
+        if attribute.key.as_ref() == b"href" {
+            hrefs += 1;
+            if attribute
+                .value
+                .iter()
+                .any(|byte| matches!(*byte, b'\t' | b'\r' | b'\n'))
+            {
+                return false;
+            }
+        }
+    }
+    hrefs == 1
+}
 // Called only for a possible base. A scan failure merely disqualifies it;
 // the original xhtml_info reader retains responsibility for parse errors.
 fn has_csp_meta(bytes: &[u8]) -> bool {
@@ -474,12 +493,21 @@ fn has_csp_meta(bytes: &[u8]) -> bool {
             Ok(Event::Start(e) | Event::Empty(e))
                 if local(e.name().as_ref()).eq_ignore_ascii_case(b"meta") =>
             {
-                let Ok(a) = attrs(&e, &r) else { return true };
-                if a.iter().any(|(name, value)| {
-                    name.eq_ignore_ascii_case("http-equiv")
+                for attribute in e.attributes().with_checks(false) {
+                    let Ok(attribute) = attribute else {
+                        return true;
+                    };
+                    let Ok(value) = attribute.decoded_and_normalized_value(
+                        quick_xml::XmlVersion::Implicit1_0,
+                        r.decoder(),
+                    ) else {
+                        return true;
+                    };
+                    if attribute.key.as_ref().eq_ignore_ascii_case(b"http-equiv")
                         && value.trim().eq_ignore_ascii_case("Content-Security-Policy")
-                }) {
-                    return true;
+                    {
+                        return true;
+                    }
                 }
             }
             Ok(Event::Eof) => return false,
@@ -489,7 +517,7 @@ fn has_csp_meta(bytes: &[u8]) -> bool {
         buffer.clear();
     }
 }
-fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
+fn xhtml_info(bytes: &[u8], path: &str, media_type: &str) -> Result<XhtmlInfo, EpubError> {
     let mut r = xml(bytes);
     let mut b = Vec::new();
     let mut viewport = None;
@@ -501,7 +529,13 @@ fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
     let mut in_head = false;
     let mut depth = 0usize;
     let mut html_is_certain = false;
-    let mut base = XhtmlBase::Unseen;
+    // The XML reader cannot establish HTML parsing context. Keep other media
+    // types on the original document-relative path, without a CSP scan.
+    let mut base = if media_type == "application/xhtml+xml" {
+        XhtmlBase::Unseen
+    } else {
+        XhtmlBase::Original
+    };
     loop {
         let event = r
             .read_event_into(&mut b)
@@ -536,6 +570,7 @@ fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
                         && !in_body
                         && images == 0
                         && let Some(href) = a.get("href")
+                        && base_href_is_unambiguous(&e)
                         && !has_csp_meta(bytes)
                         && let Ok(reference) = resolve(path, href)
                     {
@@ -822,7 +857,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
         let (mut size, direct_image) = if item.media_type == "image/svg+xml" {
             // An SVG page is printed as a document (iframe), never as <img>: SVG loaded as an
             // image may not fetch external resources, so its <image href="page.jpg"> would be blank.
-            let (s, _) = xhtml_info(&data, &item.path)?;
+            let (s, _) = xhtml_info(&data, &item.path, &item.media_type)?;
             (s, None)
         } else if item.media_type.starts_with("image/") {
             (
@@ -833,7 +868,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
                 }),
             )
         } else if item.media_type == "application/xhtml+xml" || item.media_type == "text/html" {
-            xhtml_info(&data, &item.path)?
+            xhtml_info(&data, &item.path, &item.media_type)?
         } else {
             (None, None)
         };
@@ -917,6 +952,10 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
+        super::xhtml_info(bytes, path, "application/xhtml+xml")
+    }
 
     fn book(opf: &str, extras: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
@@ -1139,6 +1178,99 @@ mod tests {
             assert_eq!(item.direct_image.as_deref(), Some("OPS/images/a.png"));
             assert_eq!((item.width, item.height), (Some(30), Some(40)));
         }
+    }
+    #[test]
+    fn base_v2_non_xhtml_media_keep_document_base() {
+        let opf = opf("ltr", "")
+            .replace("application/xhtml+xml", "text/html")
+            .replace("p.xhtml", "p.html");
+        for head in [
+            r#"<base href="images/"/>"#,
+            r#"<title/><base href="images/"/>"#,
+        ] {
+            let page =
+                format!(r#"<html><head>{head}</head><body><img src="a.png"/></body></html>"#);
+            let package = inspect_bytes(&book(
+                &opf,
+                &[
+                    ("OPS/p.html", page.as_bytes()),
+                    ("OPS/a.png", &png(10, 20)),
+                    ("OPS/images/a.png", &png(30, 40)),
+                ],
+            ))
+            .unwrap();
+            let item = &package.spine[0];
+            assert_eq!(item.direct_image.as_deref(), Some("OPS/a.png"));
+            assert_eq!((item.width, item.height), (Some(10), Some(20)));
+        }
+        let page =
+            br#"<html><head><base href="images/"/></head><body><img src="a.png"/></body></html>"#;
+        for media in [
+            "text/html",
+            "image/svg+xml",
+            "application/xml",
+            "application/xhtml+xml",
+        ] {
+            let expected = if media == "application/xhtml+xml" {
+                "OPS/images/a.png"
+            } else {
+                "OPS/a.png"
+            };
+            assert_eq!(
+                super::xhtml_info(page, "OPS/p.xhtml", media)
+                    .unwrap()
+                    .1
+                    .as_deref(),
+                Some(expected),
+                "{media}"
+            );
+        }
+    }
+    #[test]
+    fn base_v2_duplicate_or_raw_multiline_href_keeps_document_base() {
+        let mut candidates = vec![
+            r#"<base href="x/" href="images/"/>"#.to_owned(),
+            r#"<base href="images/" href="images/"/>"#.to_owned(),
+        ];
+        for separator in ["\t", "\r", "\n", "\r\n"] {
+            candidates.push(format!("<base href=\"im{separator}ages/\"/>"));
+        }
+        for base in candidates {
+            let page =
+                format!(r#"<html><head>{base}</head><body><img src="a.png"/></body></html>"#);
+            let package = base_v2_page_package(&page);
+            assert_eq!(
+                package.spine[0].direct_image.as_deref(),
+                Some("OPS/a.png"),
+                "{base:?}"
+            );
+            assert_eq!(
+                (package.spine[0].width, package.spine[0].height),
+                (Some(10), Some(20))
+            );
+        }
+    }
+    #[test]
+    fn base_v2_duplicate_http_equiv_cannot_hide_csp() {
+        for meta in [
+            r#"<meta http-equiv="Content-Security-Policy" http-equiv="Other"/>"#,
+            r#"<meta http-equiv="Other" http-equiv="Content-Security-Policy"/>"#,
+            r#"<meta HTTP-EQUIV="Content-Security-Policy" http-equiv="Other"/>"#,
+        ] {
+            let page = format!(
+                r#"<html><head>{meta}<base href="images/"/></head><body><img src="a.png"/></body></html>"#
+            );
+            assert!(has_csp_meta(page.as_bytes()));
+            let package = base_v2_page_package(&page);
+            assert_eq!(package.spine[0].direct_image.as_deref(), Some("OPS/a.png"));
+            assert_eq!(
+                (package.spine[0].width, package.spine[0].height),
+                (Some(10), Some(20))
+            );
+        }
+        assert!(has_csp_meta(
+            br#"<html><head><meta http-equiv/></head></html>"#
+        ));
     }
 
     #[test]
