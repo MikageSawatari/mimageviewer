@@ -3,6 +3,8 @@ use super::*;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
+// The production callers of the two queries are `cfg(not(test))`; tests use fakes.
+#[cfg_attr(test, allow(unused_imports))]
 pub(in crate::video) use native::{default_device_rate, device_info, open};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
