@@ -320,7 +320,7 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
         }
     }
     var overlay=0.;
-    if frame.editing.y == -2. {overlay=mask_at(frame.editing.z,frame.editing.w,p);}
+    if frame.editing.y == -2. {overlay=mask_at(frame.freeze.x,frame.freeze.y,p);}
     if frame.editing.y>=0. && frame.editing.y<frame.work.w {
         let i=u32(frame.editing.y); let l=frame.layers[i];
         overlay=mask_at(l.header.y,l.header.z,p);

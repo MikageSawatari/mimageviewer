@@ -160,6 +160,7 @@ enum LoopAnimPhase {
     Exporting { job },                       // 書き出し中 (モーダルの中のモーダル)
     ExportDone { summary },
     ConfirmReset,                            // 「作業をリセット」の確認 (採用した後、Editing からだけ入る、§11.5)
+    ConfirmClearFixed { edit, target },       // 固定の行の内容ある設定を削除する確認 (§12.2)
 }
 ```
 
@@ -225,7 +226,7 @@ struct LoopAnimAutosave {
 
 既存の終了の処理には、止められる終了と止められない終了がある。トレイの「終了」とインストーラによる終了は「避けられない終了」で、既存の終了の経路をそのまま通す決まりになっている (`src/app/sidecar_restore.rs:1608〜1615` の注釈)。窓の × による通常の終了 (`RootCloseIntent::WindowClose`) は、トレイへ格納する設定でも同じ名前で届く (`src/app/root_lifecycle.rs:38〜43`。格納になるかは `:131〜133` の式で決まる)。このツールはどちらの終了も止めないので、止めた後に続ける・取り消す契約を持たない。
 
-| 要求 | `Editing` | 処理中 (`Reading`・`Loading`・`MaskJobPending`・`Exporting`) と採用前の選択 (`ChooseDraft`) | そのほかの段 (`ExportDialog`・`ExportDone`・`ConfirmReset`) |
+| 要求 | `Editing` | 処理中 (`Reading`・`Loading`・`MaskJobPending`・`Exporting`) と採用前の選択 (`ChooseDraft`) | そのほかの段 (`ExportDialog`・`ExportDone`・`ConfirmReset`・`ConfirmClearFixed`) |
 | --- | --- | --- | --- |
 | 利用者 (× / Esc) | 閉じる | 処理中は × を出さず、Esc は処理の取り消し (§9.4・§10.3。`Reading`・`Loading` の取り消しは何も保存せずに閉じる)。`ChooseDraft` の × / Esc は「やめる」と同じで、何も保存せずに閉じる | その段を閉じて `Editing` へ戻る |
 | 窓の × で、トレイへ格納になる (`root_lifecycle.rs:131〜133` の式が真) | メインの窓を出したまま (モーダルの持ち主として扱う)。状態は変えない | 同左 | 同左 |
@@ -279,12 +280,8 @@ struct LoopAnimDoc {
     period_s: f32,
     underlay: [u8; 3],               // 透明の部分の下地。作ったときの fullscreen_image_margin_color
     layers: Vec<LoopAnimLayer>,      // 最大 8。描画の順は §7.2 で決まっていて、並び順は流れと色の効果の重なり以外では効かない
-    freeze: Option<Retained<AnimMask>>, // 動かさない範囲。OFFでも値を残す
-    camera: Option<Retained<CameraMotion>>,
-}
-struct Retained<T> {
-    enabled: bool,                    // falseでもvalueを保存・編集する
-    value: T,                        // 非公開。active()/kept()/kept_mut()で明示して触る
+    freeze: Option<AnimMask>,        // 動かさない範囲。削除の確認はphaseが持つ
+    camera: Option<CameraMotion>,
 }
 struct LoopAnimLayer {
     id: u32,                          // セッションの中で一意 (UI の選択の鍵)。保存する
@@ -303,7 +300,7 @@ struct AnimMask {                      // 補正レイヤーのマスクの部�
 }
 ```
 
-- **固定の行の保持**: `None` は未設定・リセット後。初めてONにすると空の手動マスク／現在の縦横比のカメラ枠を作り、以後は`Retained.enabled`だけを切り替える。OFFでも値・編集対象・履歴・自動保存を保持する。OFFのfreezeは派生マスクを要求せず、OFFのcameraは固定の書き出し枠を使う。構成の読み込みはOFFの保持値も範囲・未知の欄を検査する（再びONにして安全に使うため）。出力側のカメラの縦横比・寸法の検査はONだけ。未リリース形式のため旧JSONの読み替えは持たない。
+- **固定の行の削除**: freeze/cameraは有無だけを持つ。初ONは空の手動マスク（overrideなし、他のマスク設定は初期値）／現在の縦横比のcropを両枠に持つカメラを作る。チェックOFF時にその初期値と異なる場合だけConfirmClearFixedで確認し、削除確定でNoneにする。初期値そのものなら確認なしで削除。無効な保持値は持たない。未リリースのためDB移行・旧JSONの読み替えは加えない。
 - **座標** (第 1 回レビュー #8、第 2 回レビュー #9): 補正レイヤーの型は、型ごとの決まりのまま使う。
   - `work_size` の画素の座標: `RasterVectorMask` の画素と図形 `MaskShape`、`ManualMaskOverride`、被写体・領域の画素、`*_px`。
   - 0〜1 の正規化座標: 線形・円形のグラデーションの始点・終点・中心・半径 (既存の型の決まり。`crates/local-adjust-core/src/lib.rs:5815〜5857` の評価が正規化座標で読む)。
@@ -707,7 +704,7 @@ CREATE TABLE loop_anim_drafts (
 - 左: キャンバス (§9.3)。
 - 右: 固定パネル (coding-conventions の「固定パネル」と `tests/support/scroll_layout.rs` の検査に従う)。見出しの行 (「ループアニメーション」・閉じる ×) と、その下の1行の状態/通知帯は ScrollArea の外。帯は状態の有無によらず同じ高さとし、noticeを優先して表示する。長い通知は折り返さず省略し、全文はホバーで表示する。見出し・帯・本文・操作行の高さには行間と外側8ptを含める。中身:
   1. 「プリセット」のメニュー (§7.6) と「効果を追加」のメニュー (§2.1 の効果)。
-  2. 効果の一覧 (名前・表示の ON/OFF・並べ替え・削除)。「動かさない範囲」と「カメラ」は一覧の固定の行。チェックは使用のON/OFFで、外しても設定を残し、付け直すと同じ設定を使う。OFFでも通常の効果と同じく選択・編集できる。切り替えは各1手のUndo。作業のリセットは保持値も消し、「ゆっくり寄る」はカメラを置換してONにする。
+  2. 効果の一覧 (名前・表示の ON/OFF・並べ替え・削除)。「動かさない範囲」と「カメラ」は一覧の固定の行。チェックOFFは設定の削除。初ON時の値と異なる設定は「この設定を消します。よろしいですか？」→「消す」「やめる」で確認する。初期値そのものなら確認なしで削除する。「消す」はNoneへの変更を1 Undoで採用し、「やめる」/×/Escは値・履歴を変えずチェックもONのまま。再ONは初期値から作る。筆の途中はこの操作を受け付けない。作業のリセットは両設定も消し、「ゆっくり寄る」はカメラを置き換える。
   3. 選択中の効果のつまみ (§7.3)。折り返しの注意の文 (§7.2)。
   4. 選択中の効果のマスク (種類・道具・反転・拡張・ぼかし・被写体を選ぶ・領域)。道具の並びは補正レイヤーと同じ (§9.2)。
 - 下: 固定の操作行 (ScrollArea の外): 再生 / 停止・位置のスライダー・1 ループの秒数・「書き出しの枠で見る」・「書き出し…」・「作業をリセット」・結果の 1 行 (「2560×1440・3.0 秒」)。
@@ -721,9 +718,9 @@ CREATE TABLE loop_anim_drafts (
 | 操作 | キー |
 | --- | --- |
 | マスクの表示・塗る / 消す・道具の切り替え・多角形の確定・図形の削除・パン・スクラブのズーム | 補正レイヤーの `La*` の実際の割り当て。パンは `LaSpacePan` の割り当てに従い、外されていればキーでのパンは無い (中ボタンのドラッグは使える) |
-| 元に戻す / やり直し | アプリの既存の元に戻す・やり直しの割り当て (実装担当がコードで確かめる。既定は Ctrl+Z / Ctrl+Y・Ctrl+Shift+Z)。ドラッグ中は受け付けない |
+| 元に戻す / やり直し | 元に戻すはUndoLastActionの実効割当（既定Ctrl+Z、変更・解除可）、やり直しは固定Ctrl+Y / Ctrl+Shift+Z。ドラッグ中・書き出しの枠で見る間は受け付けない |
 | 再生 / 停止 (固定) | Space の短い押し (押して、ドラッグせずに離す)。`LaSpacePan` が Space のときは、押したままドラッグしたらパンだけで、再生は切り替えない |
-| 閉じる・取り消し (固定) | Esc。下の「入力の持ち主の順」で、popup → 文字の入力欄 → 子の画面 (書き出しの Window・確認) が先に使う。キャンバスでは、筆の途中なら取り消す → 多角形の途中なら取り消す → 閉じる (作業は自動で保存される)。この順で 1 つだけ |
+| 閉じる・取り消し (固定) | Esc。下の「入力の持ち主の順」で、popup → 文字の入力欄 → 子の画面 (書き出しの Window・確認) が先に使う。キャンバスでは、筆の途中なら取り消す → 多角形の途中なら取り消す → 選択中の図形の選択解除 → 閉じる (作業は自動で保存される)。この順で 1 つだけ |
 
 - **入力の持ち主の順** (第 4 回レビュー #2): キーは、(1) 開いている popup、(2) 文字の入力欄、(3) 子の画面 (書き出しの Window・確認・処理中の表示)、(4) キャンバス の順に渡す。前の持ち主が使ったキーは、後ろへ渡さない (パラパラ再生の書き出しの Window の先例、`src/ui_flipbook.rs:1252`)。モーダルの持ち主があっても `La*` の判定は断られないので (`src/keyboard_input.rs:576`・`:656`)、popup と子の画面の保護は、この順で明示的に作る。
 - **キャンバスの中では、固定の入力と `La*` が重なったら `La*` が勝つ**。たとえば利用者が Space か Esc を、`LaSpacePan` 以外の `La*` に割り当てていたら、キャンバスではその押し方は `La*` の操作になり、固定の再生 / 閉じるはそのキーでは働かない (再生は操作行のボタン、閉じるは × で行える)。popup や子の画面が開いているときの Esc は、(1)〜(3) の持ち主が先に使うので、`La*` には渡らない。固定の入力は Space の短い押しと Esc の 2 つだけなので、重なりの判定はこの 2 つについてだけ行う。
@@ -732,6 +729,8 @@ CREATE TABLE loop_anim_drafts (
 - 文字の入力中 (効果の名前) は、上の操作を一つも受け付けない (Ctrl+Z は入力欄の取り消しになる)。
 - 数値欄の文字編集も同じ順で保護する。段AのPanelSliderは画面内のwrapperで実際のDragValue応答を`track_drag_value_focus`へ渡す。描画前の所有を保持し、Escでfocus契約が消えた後もモーダルを閉じず、Spaceを再生へ取らない。レールだけのフォーカスは数値の文字編集として扱わない。
 - キーの押しっぱなし (repeat) で、道具の切り替えや再生の切り替えを繰り返さない。
+
+- 固定行の削除確認`ConfirmClearFixed`も子画面として入力を所有する。Spaceを消費し、Esc/×/「やめる」は削除取消でEditingへ戻る。Enterでの専用確定は設けない（ConfirmResetと同じ）。
 
 ## 13. UI スレッドの I/O と GPU (ui-responsiveness §4)
 
@@ -1211,113 +1210,13 @@ package名はcrates/mcp-server/Cargo.tomlの`mimageviewer-mcp`をソース照合
 指定検査・cargo・ビルド・製品起動・テスト・PNG作成/更新・コミット・ブランチ切替は未実施。実装担当の作業はソース照合と文書編集、差分の静的確認に限る。
 
 
-### 製品修正: 固定の行を無効にしても設定を保持する
+### 固定の行の方針の履歴（plan Bからplan Cへ）
 
-段Eの文書レビューから統括が確認した製品の指摘に対応。公開文書の追従は別の段E文書修正へ回し、今回は製品と本正本だけを変更する。従来はチェックOFFで`None`にし、再ONで初期値に戻していた。通常の効果の層は無効でも選択・編集できるため、固定の2行も使用の切り替えと設定の存在を分離する。
-
-型は`Option<Retained<T>>`（公開の`enabled: bool`と非公開の`value: T`、暗黙のDerefなし）。`None`は未設定／リセット後、`Some`は使用の有無によらず必ず値を持つ。「使用するが値が無い」を表せない。初ONだけ既存の初期値を作る。JSONもこの形を保存し、旧形式の読み替え・DB移行は加えない。チェックの変更は既存のdoc採用・revision・履歴・自動保存に乗る。OFF中の保持値も構成の検査・履歴の画素予算に含め、出力に使うカメラの検査・寸法だけはOFFを無いものとして扱う。
-
-`.freeze` / `.camera` のソース走査による用途の照合:
-
-| 箇所 | 保持値／有効値の扱い |
-| --- | --- |
-| `model.rs` doc / wire / draft / recipe | `Retained`を読み書き。未知の欄・flagやvalue欠落・不正型・範囲外を拒否。OFFの保持値も検査する。docの等値比較はflagと保持値を含むので、変更検出・自動保存から落ちない |
-| `model.rs` export validate / available_size | 有効なcameraだけで縦横比・拡大率・出力寸法の候補を決める。OFFはNoneと同じ |
-| `derive.rs` derive_snapshot / 前回との照合 | 有効なfreezeだけのマスク評価・uniformを要求。OFFはNoneと同じ完全snapshotで、再ONは保持マスクから要求を作る |
-| `render.rs` camera_crop | 有効cameraだけを補間。OFFは固定crop。キャンバスの枠線・書き出しの枠で見る・offscreen書き出しは同じ関数を使う |
-| `render.rs` frame_bytes / freeze_frame_uniform | 現在docの使用フラグでfreezeを止め、古いappliedのマスクが残る間も無効。exportも同じ詰め込みを使う |
-| `render.rs` apply_editing_uniforms / `render.wgsl` | 筆のfreeze previewの編集表示を既存`editing.zw`に分ける。OFFのstroke表示で変位を止めるfreeze selectorを復活させない。uniformサイズ・VRAM資源を増やさない |
-| `ui_loop_anim.rs` panel / `mask.rs` mask_ref・mask_mut | チェックはenabledのみ。OFFも保持されたカメラのつまみ・freezeの選択・マスク編集を受け付ける。初ONだけ空マスク／現在aspectの枠を作る |
-| `ui_loop_anim.rs` footer | 利用者が縦横比を変えたときはOFFの保持カメラも同じ操作で再cropする。単にOFF/ONする操作では値を変えない |
-| `exporting.rs` fit_options | OFFカメラでは保存枠から縦横比を復元せず、通常の固定枠の候補を使う |
-| `presets.rs` | 「ゆっくり寄る」は新しいcameraをenabled=trueで置き換える。他のプリセットは保持値を維持 |
-| `history.rs` / リセット | 無効なfreezeの画素も履歴の予算に含める。リセットはnew docのNone/Noneで保持値ごと消し、既存の保護された1手のUndoで戻す |
-| 既存テストの生成箇所 | `Some(value.into())`へ型追従。GPUだけにfreezeを注入していたfixtureはdocにも有効な設定を明示し、既存期待値は変更しない |
-| その他のgrep一致 | `local-adjust-core`/`local_adjust_effect_ui`の別効果のfreeze強度と`plane_view_wgpu`のcamera uniformは別物のため未変更 |
-
-非GPUの追加回帰は`retained_tests`の設定作成・OFF/ON・各1手Undo/Redo・初期値・リセット・SlowZoom・自動保存の書き手→DB→本番Reading/Loading。後者はGPU採用前までを検査する。`model::tests`では新形式のdraft/recipeの検査と、OFFcameraの出力検査・寸法がNoneと同じことを検査。`derive::tests`と`render::tests`ではOFFfreezeの派生要求・古い常駐uniform・strokeの表示分離、およびOFFcameraの補間入力を検査する。実closeとEditing採用までの統合はGPU資源を必要とするため`retained_tests::gpu_tests`に置く。追加テストの名前とfilterは下記の作業報告に対応する。
-
-実装担当はcargo・ビルド・テスト・製品起動・PNG作成/更新・コミット・ブランチ切替を行わない。既存のテスト期待とPNG baselineは変更しない。テストの成否とスナップショット差の有無は統括の実行待ち。
-
-追加テスト（この修正の実装担当は未実行）:
-
-| 分類 | テスト名 |
-| --- | --- |
-| 非GPU: 対象/初期値/Undo | `retained_disabled_freeze_remains_an_editable_mask_target`、`retained_fixed_settings_toggle_preserves_values_and_each_toggle_is_one_undo`、`retained_first_enable_uses_empty_freeze_and_current_aspect_camera` |
-| 非GPU: 保存と開く流れ | `retained_freeze_autosave_database_and_actual_open_preserve_disabled_mask`、`retained_camera_autosave_database_and_actual_open_preserve_disabled_rects` |
-| 非GPU: リセット/プリセット | `retained_reset_clears_disabled_settings_and_undo_restores_them`、`retained_slow_zoom_replaces_disabled_camera_and_enables_it_as_one_undo` |
-| 非GPU: JSON/出力の検査 | `retained_settings_checked_json_requires_flag_and_value_without_legacy_fallback`、`disabled_retained_camera_export_validation_and_size_match_absence` |
-| 非GPU: 派生/描画入力 | `disabled_retained_freeze_derivation_matches_absence_and_rebuilds_on_enable`、`disabled_retained_camera_uses_fixed_crop_and_restores_motion`、`disabled_retained_freeze_uniform_ignores_stale_applied_mask_and_preview` |
-| GPU: 実close/保存/再採用 | `ui_loop_anim::retained_tests::gpu_tests::retained_fixed_settings_actual_close_flush_and_reopen_adoption_preserve_values` |
-
-変更ファイルは`src/loop_anim/{model,derive,render,history,presets}.rs`、`render.wgsl`、`render/gpu_tests/stage_d.rs`、`export/tests.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/{mask,exporting,retained_tests,export_tests,stage_d_tests}.rs`、`export_dialog/tests.rs`、本設計書。統括へ渡す関連filterは`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。追加分だけなら`test(retained_)`（GPU1件も含む）。
-
-
-#### plan Bの追補: Retainedの明示API
-
-統括の判断で`Deref`/`DerefMut`を削除した。従来の`camera.start`などの暗黙の参照では、使用フラグを見忘れた出力側の参照を型の検査で発見できなかったため。`value`はmodelモジュール内とその子だけから見える非公開欄にする。`enabled`はUI/テストが使用フラグを操作するため公開を維持する。`From<T>`は引き続き有効な設定を作る。JSONの欄名・保持値・挙動は変えない。
-
-- `Retained::active() -> Option<&T>`: 有効な値だけを返す。出力の入口は`LoopAnimDoc::active_freeze() -> Option<&AnimMask>` / `active_camera() -> Option<&CameraMotion>`へ集約する。
-- `Retained::kept() -> &T` / `kept_mut() -> &mut T`: 編集・履歴・検査に保持値を明示して使う。使用フラグは見ない。出力側は使わない。
-- 直列化・docの移送・等値比較・未設定の確認・使用フラグの操作はwrapper自体の操作であり、保持値を取り出さない。
-
-出力側の全参照（以下は関数単位。行はこの追補時のソースを参照）:
-
-| ファイル / 関数 | API |
-| --- | --- |
-| `model.rs` / `active_freeze`, `active_camera` | Optionから`Retained::active`を呼ぶ2入口 |
-| `model.rs` / `LoopAnimExportOptions::validate` | `doc.active_camera()`。得たCameraMotion参照だけを出力の縦横比検査へ渡す |
-| `model.rs` / `available_size` | `doc.active_camera()`。OFFは固定cropの寸法 |
-| `derive.rs` / `derive_snapshot`（要求） | `doc.active_freeze()`。評価関数はAnimMask参照を受ける |
-| `derive.rs` / `derive_snapshot`（前回との比較） | `old.doc.active_freeze()`。OFFの保持値を再利用対象にしない |
-| `render.rs` / `camera_crop` | `doc.active_camera()`。uniform、キャンバスの枠線、書き出しの枠で見る、offscreen描画はこの関数経由 |
-| `render.rs` / `freeze_frame_uniform` | `doc.active_freeze()`。古いappliedデータがあってもOFFを無効にする |
-| `render.rs` / `apply_editing_uniforms` | 効果へのpreview反映は`doc.active_freeze()`で制限。編集用overlayのselectorだけは別欄 |
-| `ui_loop_anim/exporting.rs` / `fit_options` | `doc.active_camera()`があるときだけ枠のaspect復元を試す |
-| `render.wgsl` / displacement | Retainedを直接扱わず上記で詰めたframe.freezeを読む。今回shaderの変更なし |
-
-編集・保存側の全参照:
-
-| ファイル / 関数 | APIまたはwrapperの操作 |
-| --- | --- |
-| `model.rs` / `DocWire::document` | freeze/cameraのwrapper全体を移送 |
-| `model.rs` / `new` | freeze/cameraをNoneに初期化（リセットもこの入口） |
-| `model.rs` / `to_draft_json`、doc/recipeのSerialize | wrapperごと直列化。enabledと保持値を保存 |
-| `model.rs` / `LoopAnimDoc::validate` | freezeは`kept()`、cameraは`*kept()`で保持値を検査 |
-| `history.rs` / `planes`（alpha列とsegmentation列の2箇所） | freezeの`kept()`。OFFの画素も履歴の予算に入れる |
-| `presets.rs` / `apply_preset` | CameraMotionを`From`で有効なwrapperとして置換。既存保持値の読み出しはしない |
-| `ui_loop_anim.rs` / `set_freeze_enabled`, `set_camera_enabled` | `enabled`のみ更新。未設定の初ONは`From`で作る |
-| 同 / `panel_body`（2つのチェック） | `enabled`を表示。保持値の読み出しなし |
-| 同 / `panel_body`（カメラのつまみ） | cameraの`kept_mut()` |
-| 同 / `panel_body`（freezeのマスクのつまみ） | freezeの`kept_mut()` |
-| 同 / `footer`（縦横比を変えた操作） | cameraの`kept_mut()`を1回取り、両枠を同じ保持値の中で再crop |
-| `ui_loop_anim/mask.rs` / `mask_ref`, `mask_mut` | freezeの`kept()` / `kept_mut()` |
-
-テスト側の参照も追従した。`model::tests`の不正枠の変更は`kept_mut()`、`history::tests`の2つの画素変更は`kept_mut()`、`presets.rs`のSlowZoomテストの枠の照合は`kept()`、`ui_loop_anim/export_tests.rs`の再保存マスク照合2箇所は`kept()`、`retained_tests.rs`の初回マスク/カメラとプリセットの値照合は`kept()`を使う。その他の各テストの`.freeze` / `.camera`は、`From`によるfixture作成・Noneの確認・enabledの変更・wrapper全体の比較に限り、値を暗黙に取り出さない。別機能のfreeze強度とplane_viewのcameraは対象外で未変更。
-
-追加（非GPU）は`retained_accessors_separate_active_output_from_kept_editing`。出力用getterの型を関数ポインタで固定し、未設定/有効/OFF中の保持値編集/再ONを照合する。modelのテストコンパイル時には両Retained型が`Deref`/`DerefMut`を実装しない負のtrait検査4つを、既存modifier_ownershipの方式で行う。前のplan Bで追加したGPU/非GPUテストの期待とJSONは変えず、明示APIへ追従する。
-
-この追補の変更ファイルは`model.rs`、`derive.rs`、`render.rs`、`history.rs`、`presets.rs`、`ui_loop_anim.rs`、`ui_loop_anim/{mask,exporting,retained_tests,export_tests}.rs`、本正本。関連filterは引き続き`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`、追加分は`test(retained_)`。実装担当は直接rustfmtと差分の静的照合だけを行い、cargo/ビルド/テスト/製品起動/PNG作成更新/コミット/ブランチ切替は行わない。公開文書も変更しない。
-
-
-#### plan B追補テストの保存3件失敗への対応
-
-統括が関連filterを実行し、最初に`render.rs`のテストclosureの添字がi32に推論されるE0271を`|index: usize|`へ修正した。その修正は保持する。次の関連444件は441件成功、保存後のDB行を読む3件が`Ok(None)`で失敗した。実装担当はこれらのテストを実行せず、以下をソースから追跡した。
-
-原因は(b)テストの共通fixtureであり、OFF設定の保存を落とす製品の不具合ではない。`ui_loop_anim/retained_tests.rs::configured`は両設定を毎回作り、カメラのmiddleをmin=0.2/max=0.8にしていた。`model.rs::validate_camera`は最大1倍cropを基準に両軸の拡大率を検査し、この幅0.6の枠は約1.667倍となる。`limits::CAMERA_ZOOM.max=1.3`に違反する。`LoopAnimDoc::validate`は使用フラグにかかわらず`kept()`の枠を検査するため、freezeをOFFにしたケースもcameraをOFFにしたケースも同じ不正値を含む。
-
-経路は`LoopAnimAutosave::flush` → `LoopAnimDraftWriter::save`（enqueue成功）→ writerの`run` → `store::save_draft` → `doc.to_draft_json` → 上記の検査エラー。DB接続/INSERTの前にErrを返しており、行が存在しないのはその結果。`run`には既に`logger::log("loop_anim: draft write failed: ...")`と`SAVE_FAILURE`の通知がある。silentな早期returnではないのでログは重複追加しない。`written=revision`は送信済みの意味で、非同期の保存成功の証拠にはならない。元のテストはwriterの通知を検査していなかったので、理由がDBのNone unwrapに隠れた。
-
-他の候補も照合した。writerとread_draftは同じcapture済みdataとsource_keyを渡している。Appのfixtureはdata_dirの共有ロックとoverrideを保持する。非GPU側のflushはobserveから1500msに達し、GPU側のcloseはclosing=trueかつrevision=1/written=0で送信する。`shutdown_and_join`のretireは列を捨てず、workerはclosedでも列が空になるまで処理する。既存の`loop_anim_autosave_deadline_extends_and_unchanged_close_never_writes`と`loop_anim_draft_writer_coalesces_mutations_and_read_sees_pending_before_disk`も、flush/save → shutdown_and_join → DB readの同じ順を使う。既存のC2の実close→join→readも同じ。待ち方や保存先を変える必要はない。
-
-修正はテストだけ。共通fixtureのstartを0.05..0.95（約1.111倍）、middleを0.1..0.9（1.25倍）にし、異なる初期値以外の枠を保持する検査を維持する。fixtureの作成時に`doc.validate()`を必須とし、非GPUとGPUのDB read前にはjoin後のwriter.errorsが空であることも検査する。期待を緩めず、writer→DB→本番の開く経路はそのまま残す。
-
-新規非GPUテスト`retained_draft_writer_reports_out_of_range_camera_for_both_enabled_states`は、元の不正な0.2..0.8の枠を有効/無効の両方で送り、join後の失敗通知と行が無いことを検査する。修正した3件は`retained_camera_autosave_database_and_actual_open_preserve_disabled_rects`、`retained_freeze_autosave_database_and_actual_open_preserve_disabled_mask`、GPUの`retained_fixed_settings_actual_close_flush_and_reopen_adoption_preserve_values`。変更ファイルは`src/ui_loop_anim/retained_tests.rs`と本正本のみ（統括のrender.rs修正を維持）。直接rustfmt・差分検査だけを行い、cargo/テスト/製品起動等は未実行。統括向けfilterは`test(retained_) | test(loop_anim_autosave) | test(loop_anim_draft_writer)`、関連全体は従来の`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。
-
+段E文書レビューのデータ喪失懸念を受け、plan Bを9a095708fで実装した。固定行のチェックOFFでも設定を保持し、Retainedの有効フラグと明示APIで出力と編集を分ける案だった。その後の独立レビューで複数の問題が指摘され、統括と設計担当はplan Bを不採用とし、統括がgit revert --no-commitで製品修正を戻した。旧実装とそのテストは現仕様ではない。以下のplan Cへ置き換える。
 
 ### 段Eの1回目の文書レビューへの対応
 
-対象は文書レビューの17項目。修正前に現コードを読み、いずれも指摘の内容と一致したため文書を修正した。固定行は製品修正9a095708f後のRetained/active/keptの挙動で記述する。この製品修正の独立レビューは統括が並行して扱っており、この記録は結果を主張しない。実装担当は実行時の挙動を観測していない。
+以下は当時の修正記録であり、固定行のplan B保持仕様は後述のplan Cで廃止した。対象は文書レビューの17項目。修正前に現コードを読み、いずれも指摘の内容と一致したため文書を修正した。固定行は製品修正9a095708f後のRetained/active/keptの挙動で記述する。この製品修正の独立レビューは統括が並行して扱っており、この記録は結果を主張しない。実装担当は実行時の挙動を観測していない。
 
 | 番号 | コードとの照合と文書修正 |
 | --- | --- |
@@ -1348,3 +1247,57 @@ python scripts/check_site_cards.py
 python scripts/check_ui_glyphs.py
 cargo nextest run -p mimageviewer-mcp -E 'test(help)'
 ```
+
+
+### plan C: 固定の行の設定は確認して削除する
+
+#### 選択の理由
+
+plan Bは「無効だが設定を保持する」という新しい状態を加えた。統括から共有された独立レビューの指摘は、保持カメラとUIのaspectずれによる自動保存失敗、枠の再cropでzoomが崩れる、書き出し検査が不一致値を通す、無効freezeの筆previewが壊れ回収されず再ON後の出力へ漏れる、というものだった。それぞれ独自の規則と回帰テストが必要になり、さらに組合せが増えるため、CLAUDE.mdの「状態の組み合わせを減らす」に従い、設計担当はplan Cを選んだ。通常の効果層への変換も検討したが、cameraは書き出し枠の動き、freezeは変位だけを止める制約であり効果層ではない。変換は大きな再構成になるため採用しない。
+
+データ喪失への対策は、内容がある設定を消す前の明示確認と、確定後の1手のUndoとする。無効な設定の別保存、DB移行、旧JSON形式の読み替えは追加しない。
+
+#### 画面と状態の差分
+
+- 型は従前の`freeze: Option<AnimMask>` / `camera: Option<CameraMotion>`。チェックOFFはNoneへの削除。freezeの初期値は空の手動マスクと初期のマスク設定（追加/削除のoverrideなし）、cameraは現在aspectのcropと等しいstart/middle。初期値と等しければ確認不要で削除する。
+- 変更があれば`ConfirmClearFixed { edit, target }`へ入る。ConfirmResetと同じ子画面として「この設定を消します。よろしいですか？」と「消す」「やめる」を出す。Spaceは子が消費し背面の再生へ渡さず、Esc/×は「やめる」。Enterの専用確定は設けず、ConfirmResetの扱いへ合わせる。popup→文字/数値/IME→子画面→キャンバスの所有順を維持する。
+- 「消す」だけを`edit.adopt`で1手として採用する。「やめる」/×/Escや確認を開くこと自体では文書・履歴を変えない。筆の途中は受付しない。削除をUndoできるのはセッションの履歴がある間で、画面を閉じれば消した構成が自動保存される。Undo上限は通常の1手として既存規則に従う。
+- 状態/通知帯、派生poll、自動保存、再生、root終了・避けられない終了・Remote・closeの経路はConfirmResetと同じ所有へ登録する。確認中に実際にモーダル全体を閉じる場合は、未確定の削除を適用せず、採用済みdocを既存close手順で保存する。1093×614の固定パネル内に両ボタンを置く。
+
+#### 文書と検証の引き継ぎ
+
+manual/loop-animation.htmlは固定行の保持の説明を、内容があるときの削除確認・取消・画面を閉じるまでのUndoへ変更し、Escの説明にも削除確認を含めた。architecture-overview、async-architecture、keymap-spec、display-pipeline、preset-and-adjustment、virtual-foldersのplan Bの現仕様記述を削除し、Option/ConfirmClearFixedへ合わせた。正本の§5.1/§5.4/§6/§12.2/§12.3と本§28を更新。段Eの17項目の文書修正記録は当時の履歴として残すが、その5/17の保持仕様は本plan Cにより廃止する。
+
+実装担当はコードから前提を照合しただけで、cargo・ビルド・テスト・製品起動・PNG作成更新・コミット・ブランチ切替は行わない。検証は統括が行う。文書の検査は従前のcheck_site_cards.py、check_ui_glyphs.py、mimageviewer-mcpのhelp testsを引き継ぐ。
+
+
+#### plan C実装の対応経路と追加テスト
+
+前提はソースで照合した。統括のrevertを保持するindexと`9a095708f^`のsrc差分は空で、plan B前のOption型・固定行・描画/保存のコードへ戻っていた。ConfirmResetはROOTモーダル内の既存子phaseで、専用Enter確定はなく、Spaceはmodal_key_inputで消費し、Esc/×は編集へ戻る。矛盾は見つからなかった。実行時の観測やテスト成功の主張ではない。
+
+追加phaseは`ConfirmClearFixed { edit, target: FixedTarget }`、targetはFreeze/Camera。panel_bodyは変更結果と削除確認要求を返し、UIはその要求をModalAction::AskClearFixedへ渡す。内容の判定ではfreezeの画素/shape/override/反転/拡張/ぼかしを初期値と比べる。比較用のwork_size分の空配列を作らず既存planeを調べる。cameraは現在aspectのcropを両枠と比較する。初ONの生成にも同じ初期値の関数を使う。
+
+| 経路 | 対応 |
+| --- | --- |
+| 開く/取消/確定 | opening::apply_loop_anim_modal_actionへAsk/Clear/Cancelを追加。Askはstroke中を断り、進行中のparameter編集を確定してから子へ移る。取消はdoc/revision/履歴を変えない。ClearだけadoptでNoneを1手採用 |
+| ×/Esc/Space/Enter | 描画中の×とEscはCancelClearFixed。共通modal_key_inputがSpaceを消費し、period=Noneで再生を切り替えない。ConfirmReset同様、専用のEnter確定操作を追加しない。popup/文字/IMEが先 |
+| UI/エラー | 固定status/body/footerを使い両ボタンをスクロール外へ置く。既存pollのエラーはログ/通知とcloseへ流す。adoptの失敗はログとnoticeで知らせてEditingへ戻る |
+| 通常poll/保存/会計 | edit.poll、flush_loop_anim_autosave、Session::vram_bytesにConfirmResetと同じedit所有を追加 |
+| close/終了/Remote | close_loop_animの確定/preview解放、cancel_jobs、drain_cancelled_jobsに追加。既存のmodal登録はloop_animセッションの存在を見ているため新しい登録やdetached条件を足さない。終了/Remoteで未確定の削除を行わず採用docを保存。Remoteは同じtailが派生終端まで持つ |
+
+今回の製品変更は`src/ui_loop_anim.rs`、`src/ui_loop_anim/opening.rs`と新規`src/ui_loop_anim/clear_fixed_tests.rs`。統括のrevertはそのまま保持し、revertで復元された既存テストの期待を変更しない。文書は前項の8ファイル。
+
+追加テスト（すべて未実行）:
+
+- 非GPU: `clear_fixed_camera_initial_value_uses_the_current_non_source_aspect`
+- 非GPU: `clear_fixed_initial_values_uncheck_without_confirmation_through_panel`
+- 非GPU: `clear_fixed_content_uncheck_requests_confirmation_without_editing_document`
+- 非GPU: `clear_fixed_empty_pixels_with_other_mask_content_still_require_confirmation`
+- GPU: `clear_fixed_real_confirmation_delete_adopts_one_undo_and_initial_delete_also_adopts`
+- GPU: `clear_fixed_cancel_button_title_cross_escape_and_space_preserve_document_and_history`
+- GPU: `clear_fixed_active_stroke_cannot_open_confirmation`
+- GPU: `clear_fixed_confirmation_user_exit_and_remote_close_flush_the_unchanged_settings`
+
+本番のpanel_bodyのチェック入力、ModalActionの採用、draw_session_with_inputの子画面、edit.adoptを通す。GPUはEditingの所有にGPU資源が必要なためで、すべてgpu_tests配下に置く。1093×614と546.5×307の実子画面のlabel/button boundsを照合するテストを書き、PNG追加は不要。直接rustfmtとgit diff --checkのみ実施。cargo/ビルド/テスト/製品起動/コミット/ブランチ切替は未実施。
+
+統括向けの追加分filterは`test(clear_fixed)`、関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。文書側は従来のcheck_site_cards.py、check_ui_glyphs.py、`cargo nextest run -p mimageviewer-mcp -E 'test(help)'`も引き継ぐ。

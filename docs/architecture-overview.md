@@ -1166,7 +1166,7 @@ Appの`Option<LoopAnimSession>`がROOT内のモーダルを1つ所有し、未�
 
 | モジュール | 責務 |
 | --- | --- |
-| `loop_anim/model`・`timing` | 最大8効果層、保持可能なfreeze/camera、マスク、出力設定、検査付きrecipe/draft JSON、周期と位相 |
+| `loop_anim/model`・`timing` | 最大8効果層、freeze/camera、マスク、出力設定、検査付きrecipe/draft JSON、周期と位相 |
 | `loop_anim/source` / `export_material` | 画像の結合と同じ編集snapshotから素材を準備し、PDF認証解決・注釈・RAW・縮小・hashをworkerで処理 |
 | `loop_anim/derive`（UploadStateを含む）・`render` | 文書全体の派生snapshot、世代/revisionの採用、GPU資源、プレビュー/書き出し共通WGSL |
 | `loop_anim/history`・`autosave` | 50手/512 MiBの履歴、直前リセット1手の保護、採用後のdocの自動保存期限 |
@@ -1176,9 +1176,9 @@ Appの`Option<LoopAnimSession>`がROOT内のモーダルを1つ所有し、未�
 | `ui_loop_anim`と子module | phase、開く/閉じる/リセット/書き出し/開き直し、固定パネル、選択、入力、popup、jobと結果適用 |
 | `mask_edit::input` / `mask_edit` / `vector_edit` | 補正レイヤーと共有する入力判断、対象選択、alpha編集と図形変換 |
 
-phaseはReading→必要時ChooseDraft→Loading→Editingを基本に、MaskJobPending・ConfirmReset・ExportDialog・Exporting・ExportDoneを同じセッションへ含める。閉じる入口は`close_loop_anim`で、stroke確定→job取消→最終自動保存enqueue→閉鎖。トレイ格納では窓とstrokeを維持し、通常終了を止めない。Remote取得では未完了job・GPUのArc・lease・VRAM会計をtailへ移し、App-global pollが全終端を回収する。
+phaseはReading→必要時ChooseDraft→Loading→Editingを基本に、MaskJobPending・ConfirmReset・ConfirmClearFixed・ExportDialog・Exporting・ExportDoneを同じセッションへ含める。閉じる入口は`close_loop_anim`で、stroke確定→job取消→最終自動保存enqueue→閉鎖。トレイ格納では窓とstrokeを維持し、通常終了を止めない。Remote取得では未完了job・GPUのArc・lease・VRAM会計をtailへ移し、App-global pollが全終端を回収する。
 
-固定のfreeze/cameraはOption<Retained<T>>（enabledと非公開value）で、OFFでも保持・編集・保存し、再ONで同じ値を使う。Derefは持たず、出力はactive_freeze()/active_camera()、編集・履歴・検査はkept()/kept_mut()へ分ける。保持値もJSON検査と履歴予算に含める。リセットはNone/Noneへ戻し、SlowZoomは有効なcameraとして置換する。
+固定のfreeze/cameraはOption<AnimMask>/Option<CameraMotion>で、有効な設定か未設定だけを持つ。チェックOFFは削除で、初期値から変更がある場合だけConfirmClearFixed { edit, target }で確認する。取消は文書・履歴を変えず、削除確定はedit.adoptで1 Undoにする。無効な保持値という状態は持たない。リセットはNone/Noneへ戻し、SlowZoomはcameraを置換する。
 
 確定doc、編集中stroke、採用済みGPUを分離する。筆はbefore/work/layer/stroke_previewを持ち、dirty矩形だけ評価・uploadする。保留previewは層別mapで保持し、その層の派生適用または非stroke編集で外す。履歴・削除・取消・closeはdraw側参照も外し、VRAM計上は重複を除く。ベクター/gradientのドラッグは輪郭を更新し、確定時に派生要求を出す。バケツ・囲み/多角形・1px処理は補正レイヤーと同じ同期処理である。
 

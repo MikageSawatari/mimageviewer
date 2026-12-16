@@ -258,40 +258,8 @@ pub struct LoopAnimDoc {
     pub period_s: f32,
     pub underlay: [u8; 3],
     pub layers: Vec<LoopAnimLayer>,
-    pub freeze: Option<Retained<AnimMask>>,
-    pub camera: Option<Retained<CameraMotion>>,
-}
-
-/// Absence means never configured/reset. Every configured setting has its
-/// value even while disabled, so an enabled-but-missing value is impossible.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Retained<T> {
-    pub enabled: bool,
-    // No field access outside this model module: every caller must choose
-    // output (active) or editing/persistence (kept) semantics explicitly.
-    value: T,
-}
-impl<T> From<T> for Retained<T> {
-    fn from(value: T) -> Self {
-        Self {
-            enabled: true,
-            value,
-        }
-    }
-}
-impl<T> Retained<T> {
-    /// Only enabled settings contribute to rendering and derived requests.
-    pub fn active(&self) -> Option<&T> {
-        self.enabled.then_some(&self.value)
-    }
-    /// Editing and persistence retain the value even while disabled.
-    pub fn kept(&self) -> &T {
-        &self.value
-    }
-    pub fn kept_mut(&mut self) -> &mut T {
-        &mut self.value
-    }
+    pub freeze: Option<AnimMask>,
+    pub camera: Option<CameraMotion>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -851,8 +819,8 @@ struct DocWire {
     period_s: f32,
     underlay: [u8; 3],
     layers: Vec<LoopAnimLayer>,
-    freeze: Option<Retained<AnimMask>>,
-    camera: Option<Retained<CameraMotion>>,
+    freeze: Option<AnimMask>,
+    camera: Option<CameraMotion>,
 }
 impl DocWire {
     fn document(self, source: LoopAnimSource) -> LoopAnimDoc {
@@ -957,12 +925,6 @@ fn validate_size(size: [u32; 2]) -> Result<()> {
 }
 
 impl LoopAnimDoc {
-    pub fn active_freeze(&self) -> Option<&AnimMask> {
-        self.freeze.as_ref().and_then(Retained::active)
-    }
-    pub fn active_camera(&self) -> Option<&CameraMotion> {
-        self.camera.as_ref().and_then(Retained::active)
-    }
     pub fn new(
         source: LoopAnimSource,
         basis: SourceBasis,
@@ -1006,8 +968,8 @@ impl LoopAnimDoc {
             period_s: f32,
             underlay: [u8; 3],
             layers: &'a [LoopAnimLayer],
-            freeze: &'a Option<Retained<AnimMask>>,
-            camera: Option<Retained<CameraMotion>>,
+            freeze: &'a Option<AnimMask>,
+            camera: Option<CameraMotion>,
         }
         checked_json(&Draft {
             basis: self.basis,
@@ -1041,10 +1003,10 @@ impl LoopAnimDoc {
             validate_mask(&layer.mask, self.work_size)?;
         }
         if let Some(mask) = &self.freeze {
-            validate_mask(mask.kept(), self.work_size)?;
+            validate_mask(mask, self.work_size)?;
         }
         if let Some(camera) = self.camera {
-            validate_camera(*camera.kept(), self.work_size, None)?;
+            validate_camera(camera, self.work_size, None)?;
         }
         Ok(())
     }
@@ -1443,65 +1405,6 @@ mod tests {
     use super::*;
     use local_adjust_core::{MaskAlpha, RasterMask, SubjectMask};
 
-    // Same negative-trait assertion used by modifier_ownership: adding an
-    // implicit access path must fail test compilation, not silently bypass OFF.
-    macro_rules! assert_no_implicit_access {
-        ($ty:ty: $trait:path) => {
-            const _: fn() = || {
-                trait AmbiguousIfImpl<A> {
-                    fn marker() {}
-                }
-                impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
-                impl<T: ?Sized + $trait> AmbiguousIfImpl<u8> for T {}
-                let _ = <$ty as AmbiguousIfImpl<_>>::marker;
-            };
-        };
-    }
-    assert_no_implicit_access!(Retained<AnimMask>: std::ops::Deref);
-    assert_no_implicit_access!(Retained<AnimMask>: std::ops::DerefMut);
-    assert_no_implicit_access!(Retained<CameraMotion>: std::ops::Deref);
-    assert_no_implicit_access!(Retained<CameraMotion>: std::ops::DerefMut);
-
-    #[test]
-    fn retained_accessors_separate_active_output_from_kept_editing() {
-        let freeze: fn(&LoopAnimDoc) -> Option<&AnimMask> = LoopAnimDoc::active_freeze;
-        let camera: fn(&LoopAnimDoc) -> Option<&CameraMotion> = LoopAnimDoc::active_camera;
-        let mut document = doc();
-        assert!(freeze(&document).is_none());
-        assert!(camera(&document).is_none());
-        document.freeze = Some(AnimMask::default().into());
-        document.camera = Some(
-            CameraMotion {
-                start: NormalizedRect::FULL,
-                middle: NormalizedRect::FULL,
-            }
-            .into(),
-        );
-        assert_eq!(
-            freeze(&document),
-            document.freeze.as_ref().and_then(Retained::active)
-        );
-        assert_eq!(
-            camera(&document),
-            document.camera.as_ref().and_then(Retained::active)
-        );
-        document.freeze.as_mut().unwrap().enabled = false;
-        document.camera.as_mut().unwrap().enabled = false;
-        document.freeze.as_mut().unwrap().kept_mut().feather_px = 4.;
-        document.camera.as_mut().unwrap().kept_mut().middle.min = [0.1, 0.1];
-        assert!(freeze(&document).is_none());
-        assert!(camera(&document).is_none());
-        assert_eq!(document.freeze.as_ref().unwrap().kept().feather_px, 4.);
-        assert_eq!(
-            document.camera.as_ref().unwrap().kept().middle.min,
-            [0.1, 0.1]
-        );
-        document.freeze.as_mut().unwrap().enabled = true;
-        document.camera.as_mut().unwrap().enabled = true;
-        assert_eq!(freeze(&document).unwrap().feather_px, 4.);
-        assert_eq!(camera(&document).unwrap().middle.min, [0.1, 0.1]);
-    }
-
     fn source() -> LoopAnimSource {
         LoopAnimSource {
             source: CombineSourceRef::File {
@@ -1538,101 +1441,6 @@ mod tests {
     }
     fn raw_recipe(value: &LoopAnimRecipe) -> String {
         serde_json::to_string(value).unwrap()
-    }
-
-    #[test]
-    fn retained_settings_checked_json_requires_flag_and_value_without_legacy_fallback() {
-        let mut document = doc();
-        document.freeze = Some(AnimMask::default().into());
-        document.camera = Some(
-            CameraMotion {
-                start: NormalizedRect::FULL,
-                middle: NormalizedRect::FULL,
-            }
-            .into(),
-        );
-        for enabled in [false, true] {
-            document.freeze.as_mut().unwrap().enabled = enabled;
-            document.camera.as_mut().unwrap().enabled = enabled;
-            let draft: serde_json::Value =
-                serde_json::from_str(&document.to_draft_json().unwrap()).unwrap();
-            assert_eq!(
-                LoopAnimDoc::from_draft_json(&draft.to_string(), source()).unwrap(),
-                document
-            );
-            let saved = recipe(document.clone());
-            assert_eq!(
-                LoopAnimRecipe::from_json(&saved.to_json().unwrap()).unwrap(),
-                saved
-            );
-            for field in ["freeze", "camera"] {
-                let valid = draft[field].clone();
-                let mut missing_flag = valid.clone();
-                missing_flag.as_object_mut().unwrap().remove("enabled");
-                let mut missing_value = valid.clone();
-                missing_value.as_object_mut().unwrap().remove("value");
-                let mut null_value = valid.clone();
-                null_value["value"] = serde_json::Value::Null;
-                let mut bad_flag = valid.clone();
-                bad_flag["enabled"] = serde_json::json!("true");
-                let mut unknown = valid.clone();
-                unknown["unknown"] = serde_json::json!(0);
-                for invalid in [
-                    missing_flag,
-                    missing_value,
-                    null_value,
-                    bad_flag,
-                    unknown,
-                    valid["value"].clone(),
-                ] {
-                    let mut bad_draft = draft.clone();
-                    bad_draft[field] = invalid.clone();
-                    assert!(
-                        LoopAnimDoc::from_draft_json(&bad_draft.to_string(), source()).is_err(),
-                        "{field}: {invalid}"
-                    );
-                    let mut bad_recipe: serde_json::Value =
-                        serde_json::from_str(&saved.to_json().unwrap()).unwrap();
-                    bad_recipe["doc"][field] = invalid;
-                    assert!(
-                        LoopAnimRecipe::from_json(&bad_recipe.to_string()).is_err(),
-                        "recipe {field}"
-                    );
-                }
-            }
-            // Retained values must also be safe to enable after reopening.
-            let mut invalid = draft.clone();
-            invalid["freeze"]["value"]["feather_px"] = serde_json::json!(-1.0);
-            assert!(LoopAnimDoc::from_draft_json(&invalid.to_string(), source()).is_err());
-            invalid = draft.clone();
-            invalid["camera"]["value"]["start"]["min"] = serde_json::json!([-0.1, 0.0]);
-            assert!(LoopAnimDoc::from_draft_json(&invalid.to_string(), source()).is_err());
-        }
-    }
-
-    #[test]
-    fn disabled_retained_camera_export_validation_and_size_match_absence() {
-        let mut document = doc();
-        let mut export = recipe(document.clone()).export;
-        export.aspect = AspectRatio::Square;
-        let absent_size = export.available_size(&document);
-        // Internally valid camera, but incompatible with this export aspect.
-        let frame = NormalizedRect {
-            min: [0.0, 0.0],
-            max: [1.0, 0.5],
-        };
-        document.camera = Some(Retained {
-            enabled: false,
-            value: CameraMotion {
-                start: frame,
-                middle: frame,
-            },
-        });
-        assert!(document.validate().is_ok());
-        assert_eq!(export.available_size(&document), absent_size);
-        assert!(export.validate(&document).is_ok());
-        document.camera.as_mut().unwrap().enabled = true;
-        assert!(export.validate(&document).is_err());
     }
 
     #[test]
@@ -1874,7 +1682,7 @@ mod tests {
             item.mask = mask.clone();
             doc.layers.push(item);
         }
-        doc.freeze = Some(mask.into());
+        doc.freeze = Some(mask);
         let json = recipe(doc).to_json().unwrap();
         assert!(LoopAnimRecipe::from_json(&json).is_ok());
         assert_eq!(
@@ -2077,7 +1885,7 @@ mod tests {
         assert!(validate_camera(camera, [8, 8], None).is_ok());
         assert!(validate_camera(camera, [8, 8], Some(AspectRatio::Square)).is_err());
         let mut document = doc();
-        document.camera = Some(camera.into());
+        document.camera = Some(camera);
         let mut recipe = recipe(document);
         recipe.export.aspect = AspectRatio::Square;
         assert!(recipe.to_json().is_err());
@@ -2158,18 +1966,15 @@ mod tests {
             min: [0.5 - extent[0] / 2.6, 0.5 - extent[1] / 2.6],
             max: [0.5 + extent[0] / 2.6, 0.5 + extent[1] / 2.6],
         };
-        doc.camera = Some(
-            CameraMotion {
-                start: base,
-                middle,
-            }
-            .into(),
-        );
+        doc.camera = Some(CameraMotion {
+            start: base,
+            middle,
+        });
         assert_eq!(export.long_edge_candidates(&doc), vec![720, 1080]);
         export.long_edge = 1080;
         assert!(export.validate(&doc).is_ok());
         assert_eq!(export.canvas_size(&doc), [608, 1080]);
-        doc.camera.as_mut().unwrap().kept_mut().start.min[0] = -0.1;
+        doc.camera.as_mut().unwrap().start.min[0] = -0.1;
         assert!(doc.validate().is_err());
         doc.camera = None;
         doc.work_size = [1, 2560];
@@ -2232,8 +2037,8 @@ impl LoopAnimExportOptions {
         if self.format == ExportFormat::Gif && self.repeats != 1 {
             return Err(invalid("GIFは1ループを書き出します"));
         }
-        if let Some(camera) = doc.active_camera() {
-            validate_camera(*camera, doc.work_size, Some(self.aspect))?;
+        if let Some(camera) = doc.camera {
+            validate_camera(camera, doc.work_size, Some(self.aspect))?;
         }
         if !self.long_edge_candidates(doc).contains(&self.long_edge) {
             return Err(invalid("書き出しの長辺が使える寸法ではありません"));
@@ -2241,7 +2046,7 @@ impl LoopAnimExportOptions {
         Ok(())
     }
     pub fn available_size(&self, doc: &LoopAnimDoc) -> [f32; 2] {
-        let extent = if let Some(c) = doc.active_camera() {
+        let extent = if let Some(c) = doc.camera {
             let a = c.start.size();
             let b = c.middle.size();
             [a[0].min(b[0]), a[1].min(b[1])]

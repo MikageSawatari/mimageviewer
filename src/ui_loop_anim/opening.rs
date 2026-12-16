@@ -438,6 +438,50 @@ impl App {
                     self.start_loop_anim_loading(session, plan, ctx);
                 }
             }
+            ModalAction::AskClearFixed(target) => {
+                let LoopAnimPhase::Editing(edit) = &session.phase else {
+                    return;
+                };
+                if edit.stroke.is_some()
+                    || !fixed_setting_has_content(&edit.doc, session.ui.aspect, target)
+                {
+                    return;
+                }
+                if let LoopAnimPhase::Editing(mut edit) = std::mem::replace(
+                    &mut session.phase,
+                    LoopAnimPhase::Loading(Loading::Failed(String::new())),
+                ) {
+                    edit.finish_parameters();
+                    session.ui.short_space = None;
+                    session.phase = LoopAnimPhase::ConfirmClearFixed { edit, target };
+                    ctx.request_repaint();
+                }
+            }
+            ModalAction::ClearFixed | ModalAction::CancelClearFixed => {
+                if !matches!(session.phase, LoopAnimPhase::ConfirmClearFixed { .. }) {
+                    return;
+                }
+                if let LoopAnimPhase::ConfirmClearFixed { mut edit, target } = std::mem::replace(
+                    &mut session.phase,
+                    LoopAnimPhase::Loading(Loading::Failed(String::new())),
+                ) {
+                    if matches!(action, ModalAction::ClearFixed) {
+                        let mut doc = (*edit.doc).clone();
+                        match target {
+                            FixedTarget::Freeze => doc.freeze = None,
+                            FixedTarget::Camera => doc.camera = None,
+                        }
+                        if let Err(error) = edit.adopt(doc, false) {
+                            crate::logger::log(format!(
+                                "loop_anim: clear fixed setting failed: {error}"
+                            ));
+                            edit.notice = error;
+                        }
+                    }
+                    session.phase = LoopAnimPhase::Editing(edit);
+                    ctx.request_repaint();
+                }
+            }
             ModalAction::AskReset => {
                 if !matches!(session.phase, LoopAnimPhase::Editing(_)) {
                     return;
@@ -509,6 +553,7 @@ impl App {
         let edit = match &session.phase {
             LoopAnimPhase::Editing(edit)
             | LoopAnimPhase::ConfirmReset(edit)
+            | LoopAnimPhase::ConfirmClearFixed { edit, .. }
             | LoopAnimPhase::MaskJobPending { edit, .. }
             | LoopAnimPhase::ExportDialog { edit, .. }
             | LoopAnimPhase::Exporting { edit, .. }

@@ -228,7 +228,7 @@ fn stage_d_masks_freeze_loops_and_preview_export_bytes() {
     assert!(FRAME_BYTES <= u64::from(gpu.device.limits().max_uniform_buffer_binding_size));
     let source = solid([210, 190, 140, 255]);
     for effect in stage_d_effects() {
-        let mut doc = make_doc(vec![effect]);
+        let doc = make_doc(vec![effect]);
         let resources = install(&gpu, &source, &doc, 1.);
         let renderer = export(&gpu, resources.clone());
         let first = renderer.render(&doc, 0., FULL).unwrap();
@@ -246,7 +246,6 @@ fn stage_d_masks_freeze_loops_and_preview_export_bytes() {
         let mut freeze = frozen.uniforms[&SlotId::Layer(0)].clone();
         freeze.effect = None;
         freeze.mask_constant = Some(1.);
-        doc.freeze = Some(AnimMask::default().into());
         frozen.uniforms.insert(SlotId::Freeze, freeze);
         assert_eq!(
             result,

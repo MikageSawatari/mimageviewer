@@ -3214,10 +3214,12 @@ installer shutdown はこの遮断を迂回して通常終了する。
 UIは一つのセッションphaseを進め、workerの終端を非待機pollする。Loading・派生・MaskJobPending・Exportingの各jobには取消と終端があり、UIはjoin/sleepで待たない。ReadingはAI leaseを持たず、Loading/被写体/書き出しはUIで受付を確定した時点で活動leaseを取り、workerの終端まで保持する。領域分割は非AIなのでleaseを取らない。
 
 - 素材: UIで開く時1件の編集snapshotを捕捉し、共通export_materialのworkerでPDF認証のresolve・注釈準備・出力許可・RAW/decode・合成・縮小・hashを行う。snapshotの既存同期読み込みは§1.177の制限で、追加のDB/I/OをUIへ持ち込まない。
-- 派生: immutableなdoc全体のsnapshotをworkerで評価し、freezeはdoc.active_freeze()がある場合だけ評価要求に含める（OFFの保持値は評価しない）。revision/世代の一致した結果を採用する。source/派生textureのupload枠は出力frame番号で共有し、再passで複数枚を載せない。viewerのfs_upload_backlogとは独立する。
+- 派生: immutableなdoc全体のsnapshotをworkerで評価し、freezeはdoc.freezeがある場合だけ評価要求に含める。revision/世代の一致した結果を採用する。source/派生textureのupload枠は出力frame番号で共有し、再passで複数枚を載せない。viewerのfs_upload_backlogとは独立する。
 - 筆/面: strokeはbefore/workと独立previewを持ち、UIでは円/線分のdirty矩形だけ編集・評価・uploadする。各層のpending previewはその層の新revision適用まで保持する。確定後の拡張/ぼかし/場は派生worker、バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理。gradient/vectorのドラッグは輪郭のみ更新する。
 - 被写体/領域: MaskJobPendingがkind/job/対象/編集状態/leaseを所有する。キャンセルは取消を立てて終端を待ち、同時到着の成功も捨ててEditingへ戻る。正常採用は1 Undo、呼吸プリセットのsubject完了はExtendPresetにより追加時の1手へ含める。
 - 色と光/粒子: 既存uniformと評価済みmaskだけを使う。きらめきはGPUで素材を読み、粒子はタイル/寿命/世代をWGSLで評価するため、新しい場・textureを派生workerへ足さない。
+
+ConfirmClearFixedはConfirmResetと同じ採用後の編集状態を所有し、確認中も既存の派生poll・状態/通知帯・自動保存・close経路へ乗る。確認を開く/やめる操作は文書を変えず、削除確定の1回だけadoptし、自動保存対象とする。
 
 AppのLoopAnimDraftWriterはセッションより長く生き、Save/Delete/Readを1本の列で処理する。同じ鍵の待ち命令は最新だけ、Readは待ち内容を優先して検査付きJSON境界を通す。ROOTのrepaint contextは起動時の引渡しで設定する。採用前は保存せず、採用後の確定変更から1.5秒かcloseでenqueueする。process ownerがrun_native後に書き切ってjoinし、UI側close/on_exit/DropはDB I/Oやjoinをしない。保存失敗はログと1回の通知で扱う。
 

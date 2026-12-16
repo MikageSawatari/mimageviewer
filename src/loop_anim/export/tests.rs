@@ -414,19 +414,16 @@ mod gpu_tests {
         });
         pixels.save(source).unwrap();
         let mut recipe = recipe(source, format);
-        recipe.doc.camera = Some(
-            CameraMotion {
-                start: NormalizedRect {
-                    min: [0., 0.],
-                    max: [0.8, 0.8],
-                },
-                middle: NormalizedRect {
-                    min: [0.2, 0.2],
-                    max: [1., 1.],
-                },
-            }
-            .into(),
-        );
+        recipe.doc.camera = Some(CameraMotion {
+            start: NormalizedRect {
+                min: [0., 0.],
+                max: [0.8, 0.8],
+            },
+            middle: NormalizedRect {
+                min: [0.2, 0.2],
+                max: [1., 1.],
+            },
+        });
         recipe.export =
             LoopAnimExportOptions::for_document(&recipe.doc, format, AspectRatio::Source);
         recipe.export.fps = 24;

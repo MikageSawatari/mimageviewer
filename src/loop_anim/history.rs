@@ -37,12 +37,7 @@ fn planes(doc: &LoopAnimDoc) -> HashMap<usize, usize> {
     let mut alpha = |a: &local_adjust_core::MaskAlpha| {
         out.insert(a.as_ptr() as usize, a.len() * size_of::<f32>());
     };
-    for mask in doc
-        .layers
-        .iter()
-        .map(|l| &l.mask)
-        .chain(doc.freeze.iter().map(|setting| setting.kept()))
-    {
+    for mask in doc.layers.iter().map(|l| &l.mask).chain(doc.freeze.iter()) {
         match &mask.source {
             LocalMask::Raster(m) => alpha(&m.alpha),
             LocalMask::RasterVector(m) => alpha(&m.alpha),
@@ -61,12 +56,7 @@ fn planes(doc: &LoopAnimDoc) -> HashMap<usize, usize> {
             alpha(&m.alpha);
         }
     }
-    for mask in doc
-        .layers
-        .iter()
-        .map(|l| &l.mask)
-        .chain(doc.freeze.iter().map(|setting| setting.kept()))
-    {
+    for mask in doc.layers.iter().map(|l| &l.mask).chain(doc.freeze.iter()) {
         if let LocalMask::Segmentation(m) = &mask.source {
             out.insert(
                 m.labels.as_ptr() as usize,
@@ -211,13 +201,10 @@ mod tests {
     fn byte_limit_counts_unique_history_only_planes_and_evicts_oldest() {
         let mut history = History::default();
         let mut current = doc();
-        current.freeze = Some(
-            AnimMask {
-                source: LocalMask::RasterVector(local_adjust_core::RasterVectorMask::empty(8, 8)),
-                ..Default::default()
-            }
-            .into(),
-        );
+        current.freeze = Some(AnimMask {
+            source: LocalMask::RasterVector(local_adjust_core::RasterVectorMask::empty(8, 8)),
+            ..Default::default()
+        });
         let first = Arc::new(current.clone());
         let second = Arc::new(current.clone());
         history.undo.push_back(first.into());
@@ -227,8 +214,7 @@ mod tests {
             0,
             "planes shared with current are free"
         );
-        let LocalMask::RasterVector(mask) = &mut current.freeze.as_mut().unwrap().kept_mut().source
-        else {
+        let LocalMask::RasterVector(mask) = &mut current.freeze.as_mut().unwrap().source else {
             unreachable!()
         };
         mask.alpha_mut()[0] = 1.;
@@ -239,8 +225,7 @@ mod tests {
         );
         let shared = Arc::new(current.clone());
         history.undo.push_back(shared.into());
-        let LocalMask::RasterVector(mask) = &mut current.freeze.as_mut().unwrap().kept_mut().source
-        else {
+        let LocalMask::RasterVector(mask) = &mut current.freeze.as_mut().unwrap().source else {
             unreachable!()
         };
         mask.alpha_mut()[1] = 1.;
@@ -255,13 +240,10 @@ mod tests {
     fn latest_reset_survives_step_and_byte_caps_and_moves_through_undo_redo() {
         let mut before = doc();
         before.period_s = 7.;
-        before.freeze = Some(
-            AnimMask {
-                source: LocalMask::RasterVector(local_adjust_core::RasterVectorMask::empty(8, 8)),
-                ..Default::default()
-            }
-            .into(),
-        );
+        before.freeze = Some(AnimMask {
+            source: LocalMask::RasterVector(local_adjust_core::RasterVectorMask::empty(8, 8)),
+            ..Default::default()
+        });
         let original = Arc::new(before);
         let mut current = Arc::new(doc());
         let mut history = History::default();

@@ -53,6 +53,10 @@ enum LoopAnimPhase {
         reason: String,
     },
     ConfirmReset(Editing),
+    ConfirmClearFixed {
+        edit: Editing,
+        target: FixedTarget,
+    },
     ExportDialog {
         edit: Editing,
         dialog: export_dialog::Dialog,
@@ -172,6 +176,49 @@ impl LoopAnimUiState {
         self.ripple_drag = None;
         self.mask.polygon.clear();
         self.mask.selected_shape = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FixedTarget {
+    Freeze,
+    Camera,
+}
+
+fn initial_freeze(size: [u32; 2]) -> AnimMask {
+    AnimMask {
+        source: local_adjust_core::LocalMask::RasterVector(
+            local_adjust_core::RasterVectorMask::empty(size[0] as usize, size[1] as usize),
+        ),
+        ..Default::default()
+    }
+}
+fn initial_camera(size: [u32; 2], aspect: AspectRatio) -> CameraMotion {
+    let crop = aspect.crop(size);
+    CameraMotion {
+        start: crop,
+        middle: crop,
+    }
+}
+fn fixed_setting_has_content(doc: &LoopAnimDoc, aspect: AspectRatio, target: FixedTarget) -> bool {
+    match target {
+        FixedTarget::Freeze => doc.freeze.as_ref().is_some_and(|m| {
+            let defaults = AnimMask::default();
+            // Inspect the existing plane without allocating a work-sized empty
+            // mask just to decide whether this destructive action needs consent.
+            let empty = matches!(&m.source, local_adjust_core::LocalMask::RasterVector(r)
+                if r.width == doc.work_size[0] as usize && r.height == doc.work_size[1] as usize
+                    && r.alpha.len() == r.width * r.height && r.shapes.is_empty()
+                    && r.alpha.iter().all(|&a| a == 0.));
+            !empty
+                || m.manual_override != defaults.manual_override
+                || m.inverted != defaults.inverted
+                || m.expand_px != defaults.expand_px
+                || m.feather_px != defaults.feather_px
+        }),
+        FixedTarget::Camera => doc
+            .camera
+            .is_some_and(|c| c != initial_camera(doc.work_size, aspect)),
     }
 }
 
@@ -414,6 +461,7 @@ impl App {
             LoopAnimPhase::Editing(edit)
             | LoopAnimPhase::MaskJobPending { edit, .. }
             | LoopAnimPhase::ConfirmReset(edit)
+            | LoopAnimPhase::ConfirmClearFixed { edit, .. }
             | LoopAnimPhase::ExportDialog { edit, .. }
             | LoopAnimPhase::Exporting { edit, .. }
             | LoopAnimPhase::ExportDone { edit, .. } => {
@@ -502,13 +550,17 @@ impl App {
             (
                 LoopAnimPhase::Editing(edit)
                 | LoopAnimPhase::ConfirmReset(edit)
+                | LoopAnimPhase::ConfirmClearFixed { edit, .. }
                 | LoopAnimPhase::ExportDialog { edit, .. }
                 | LoopAnimPhase::ExportDone { edit, .. },
                 Some(render),
             ) => edit.poll(ctx, render, &mut session.0.uploaded_frame).err(),
-            (LoopAnimPhase::Editing(_) | LoopAnimPhase::ConfirmReset(_), None) => {
-                Some("GPU の描画を利用できません".into())
-            }
+            (
+                LoopAnimPhase::Editing(_)
+                | LoopAnimPhase::ConfirmReset(_)
+                | LoopAnimPhase::ConfirmClearFixed { .. },
+                None,
+            ) => Some("GPU の描画を利用できません".into()),
             _ => None,
         };
         let mut failed = match &session.0.phase {
@@ -616,6 +668,7 @@ impl Session {
             LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.cancel(),
             LoopAnimPhase::Editing(edit)
             | LoopAnimPhase::ConfirmReset(edit)
+            | LoopAnimPhase::ConfirmClearFixed { edit, .. }
             | LoopAnimPhase::ExportDialog { edit, .. }
             | LoopAnimPhase::ExportDone { edit, .. } => edit.worker.cancel(),
             LoopAnimPhase::Exporting { operation, edit } => {
@@ -637,6 +690,7 @@ impl Session {
             LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.discard_if_finished(),
             LoopAnimPhase::Editing(edit)
             | LoopAnimPhase::ConfirmReset(edit)
+            | LoopAnimPhase::ConfirmClearFixed { edit, .. }
             | LoopAnimPhase::ExportDialog { edit, .. }
             | LoopAnimPhase::ExportDone { edit, .. } => {
                 let _ = edit.worker.poll(edit.revision);
@@ -665,6 +719,7 @@ impl Session {
                 LoopAnimPhase::Editing(edit)
                 | LoopAnimPhase::MaskJobPending { edit, .. }
                 | LoopAnimPhase::ConfirmReset(edit)
+                | LoopAnimPhase::ConfirmClearFixed { edit, .. }
                 | LoopAnimPhase::ExportDialog { edit, .. }
                 | LoopAnimPhase::Exporting { edit, .. }
                 | LoopAnimPhase::ExportDone { edit, .. } => {
@@ -1669,60 +1724,17 @@ fn finish_path(ui_state: &mut LoopAnimUiState, doc: &mut LoopAnimDoc) -> bool {
     true
 }
 
-fn set_freeze_enabled(doc: &mut LoopAnimDoc, enabled: bool) -> bool {
-    if let Some(setting) = &mut doc.freeze {
-        let changed = setting.enabled != enabled;
-        setting.enabled = enabled;
-        changed
-    } else if enabled {
-        doc.freeze = Some(
-            AnimMask {
-                source: local_adjust_core::LocalMask::RasterVector(
-                    local_adjust_core::RasterVectorMask::empty(
-                        doc.work_size[0] as usize,
-                        doc.work_size[1] as usize,
-                    ),
-                ),
-                ..Default::default()
-            }
-            .into(),
-        );
-        true
-    } else {
-        false
-    }
-}
-
-fn set_camera_enabled(doc: &mut LoopAnimDoc, enabled: bool, aspect: AspectRatio) -> bool {
-    if let Some(setting) = &mut doc.camera {
-        let changed = setting.enabled != enabled;
-        setting.enabled = enabled;
-        changed
-    } else if enabled {
-        let crop = aspect.crop(doc.work_size);
-        doc.camera = Some(
-            CameraMotion {
-                start: crop,
-                middle: crop,
-            }
-            .into(),
-        );
-        true
-    } else {
-        false
-    }
-}
-
 fn panel_body(
     ui: &mut egui::Ui,
     doc: &mut LoopAnimDoc,
     state: &mut LoopAnimUiState,
     warnings: Option<&DeriveWarnings>,
-) -> bool {
+) -> (bool, Option<FixedTarget>) {
     let before_slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     let before_source_kind =
         mask::mask_ref(doc, before_slot).map(|m| std::mem::discriminant(&m.source));
     let mut changed = false;
+    let mut clear_fixed = None;
     ui.weak("元の画像を使用しています");
     let menu = ui.menu_button("効果を追加", |ui| {
         for kind in EffectKind::ALL {
@@ -1812,12 +1824,17 @@ fn panel_body(
         changed = true;
     }
     ui.separator();
-    let mut freeze_on = doc.freeze.as_ref().is_some_and(|setting| setting.enabled);
+    let mut freeze_on = doc.freeze.is_some();
     ui.horizontal(|ui| {
         let freeze = ui.checkbox(&mut freeze_on, "");
         crate::ui_helpers::set_accessibility_label_with(&freeze, || "動かさない範囲を使用");
         if freeze.changed() {
-            changed |= set_freeze_enabled(doc, freeze_on);
+            if !freeze_on && fixed_setting_has_content(doc, state.aspect, FixedTarget::Freeze) {
+                clear_fixed = Some(FixedTarget::Freeze);
+            } else {
+                doc.freeze = freeze_on.then(|| initial_freeze(doc.work_size));
+                changed = true;
+            }
         }
         if ui
             .selectable_label(state.selected_layer.is_none(), "動かさない範囲")
@@ -1827,11 +1844,16 @@ fn panel_body(
             state.mask.active = true;
         }
     });
-    let mut camera_on = doc.camera.as_ref().is_some_and(|setting| setting.enabled);
+    let mut camera_on = doc.camera.is_some();
     if ui.checkbox(&mut camera_on, "カメラ").changed() {
-        changed |= set_camera_enabled(doc, camera_on, state.aspect);
+        if !camera_on && fixed_setting_has_content(doc, state.aspect, FixedTarget::Camera) {
+            clear_fixed = Some(FixedTarget::Camera);
+        } else {
+            doc.camera = camera_on.then(|| initial_camera(doc.work_size, state.aspect));
+            changed = true;
+        }
     }
-    if let Some(camera) = doc.camera.as_mut().map(|setting| setting.kept_mut()) {
+    if let Some(camera) = &mut doc.camera {
         let crop = state.aspect.crop(doc.work_size);
         ui.push_id("camera_start", |ui| {
             ui.label("始まりの枠");
@@ -1887,7 +1909,7 @@ fn panel_body(
         });
     }
     if state.selected_layer.is_none()
-        && let Some(mask) = doc.freeze.as_mut().map(|setting| setting.kept_mut())
+        && let Some(mask) = &mut doc.freeze
     {
         changed |= mask_controls(ui, mask, doc.work_size);
     }
@@ -1921,7 +1943,7 @@ fn panel_body(
             );
         }
     }
-    changed
+    (changed, clear_fixed)
 }
 
 /// One work-to-canvas transform owns paint, point entry and overlay geometry.
@@ -2574,7 +2596,7 @@ fn footer(
             &mut state.aspect,
             &AspectRatio::ALL.map(|a| (a, a.label())),
         ) {
-            if let Some(camera) = doc.camera.as_mut().map(|setting| setting.kept_mut()) {
+            if let Some(camera) = &mut doc.camera {
                 let crop = state.aspect.crop(doc.work_size);
                 for frame in [&mut camera.start, &mut camera.middle] {
                     recrop_camera_frame(frame, old_crop, crop);
@@ -2815,6 +2837,9 @@ enum ModalAction {
     None,
     DiscardDraft,
     AskReset,
+    AskClearFixed(FixedTarget),
+    ClearFixed,
+    CancelClearFixed,
     AskExport,
     CloseExportDone,
     Reset,
@@ -2899,8 +2924,9 @@ fn draw_session_with_input(
             ui.scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
                 ui.horizontal(|ui| {
                     ui.heading("ループアニメーション");
-                    if matches!(session.phase,LoopAnimPhase::Editing(_)|LoopAnimPhase::ChooseDraft {..}|LoopAnimPhase::ConfirmReset(_)|LoopAnimPhase::ExportDone {..}) && ui.button("×").clicked() {
-                        if matches!(session.phase,LoopAnimPhase::ConfirmReset(_)) {action=ModalAction::CancelReset;}
+                    if matches!(session.phase,LoopAnimPhase::Editing(_)|LoopAnimPhase::ChooseDraft {..}|LoopAnimPhase::ConfirmReset(_)|LoopAnimPhase::ConfirmClearFixed{..}|LoopAnimPhase::ExportDone {..}) && ui.button("×").clicked() {
+                        if matches!(session.phase,LoopAnimPhase::ConfirmClearFixed{..}) {action=ModalAction::CancelClearFixed;}
+                        else if matches!(session.phase,LoopAnimPhase::ConfirmReset(_)) {action=ModalAction::CancelReset;}
                         else if matches!(session.phase,LoopAnimPhase::ExportDone {..}) {action=ModalAction::CloseExportDone;}
                         else {close=true;}
                     }
@@ -2933,12 +2959,14 @@ fn draw_session_with_input(
                                         changed |= ui
                                             .add_enabled_ui(edit.stroke.is_none(), |ui| {
                                                 preset_request = stage_d::preset_menu(ui);
-                                                panel_body(
+                                                let (changed, clear_fixed) = panel_body(
                                                     ui,
                                                     &mut next,
                                                     &mut session.ui,
                                                     edit.uploads.target().map(|s| &s.warnings),
-                                                )
+                                                );
+                                                if let Some(target) = clear_fixed { action = ModalAction::AskClearFixed(target); }
+                                                changed
                                             })
                                             .inner;
                                         let slot = session.ui.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
@@ -3054,6 +3082,20 @@ fn draw_session_with_input(
                     if ui.button("捨てて新しく始める").clicked() {action=ModalAction::DiscardDraft;}
                     if ui.button("やめる").clicked() {close=true;}
                 }
+                LoopAnimPhase::ConfirmClearFixed { edit, .. } => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
+                        editing_status(ui, edit.worker.is_busy() || !edit.uploads.is_current(edit.revision), &edit.notice);
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
+                        ui.label("この設定を消します。よろしいですか？");
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("消す").clicked() { action = ModalAction::ClearFixed; }
+                            if ui.button("やめる").clicked() { action = ModalAction::CancelClearFixed; }
+                        });
+                    });
+                }
                 LoopAnimPhase::ConfirmReset(_)=>{
                     ui.label("作業をリセットします。この画面を閉じるまでは、直前のリセットを元に戻せます");
                     if ui.button("リセット").clicked() {action=ModalAction::Reset;}
@@ -3121,6 +3163,11 @@ fn draw_session_with_input(
             action = ModalAction::CloseExportDone;
         }
         Ok((false, None, action))
+    } else if matches!(session.phase, LoopAnimPhase::ConfirmClearFixed { .. }) {
+        if escape_close {
+            action = ModalAction::CancelClearFixed;
+        }
+        Ok((close, None, action))
     } else if matches!(session.phase, LoopAnimPhase::ConfirmReset(_)) {
         if escape_close {
             action = ModalAction::CancelReset;
@@ -3246,9 +3293,6 @@ mod tests;
 mod c2_tests;
 
 #[cfg(test)]
-mod retained_tests;
-
-#[cfg(test)]
 mod export_tests;
 #[cfg(test)]
 mod reopen_tests;
@@ -3262,3 +3306,6 @@ mod stage_d_tests;
 
 #[cfg(test)]
 mod stage_d_mask_tests;
+
+#[cfg(test)]
+mod clear_fixed_tests;

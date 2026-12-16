@@ -1214,7 +1214,7 @@ S3で内部本を独立ビューアへ開く場合も、この独立close規則�
 
 保存済み編集は、新規で一覧内から開く場合はbatch_export_item_for_targetから捕捉する。出力からのReopenは一覧内外ともimage_combine_item_for_source_with_credentialsを使い、一覧内ならSome(index)を渡して、その先のbatch_export_item_for_idxで捕捉する。UIのsnapshotは開く時1件だけという画像の結合と同じ制限に従う。PDF認証はUIで未解決のPdfPasswordSnapshotとして渡し、Loading workerがresolveする。注釈準備・出力許可・RAW等も共通素材準備を通し、PDFデコード優先度はHighNormalを使う。元の書庫/PDFと既存編集DBは変更しない。
 
-loop_animation.dbのdraft鍵は元の画像/ページ、recipe鍵は出力ファイルである。rename_key_migration::STORESによりZIP/PDF本体の改名では中のページのdraft鍵も移し、recipeはcombine_recipesと同じ出力鍵の扱いで移行/purgeする。改名移行の待ち/実行中には新規/Reopenの読取りを始めず、書き手busyの間は改名/削除等を断る。構成DBはメタ情報の持ち運び対象に含めない。
+loop_animation.dbのdraft鍵は元の画像/ページ、recipe鍵は出力ファイルである。rename_key_migration::STORESによりZIP/PDF本体の改名では中のページのdraft鍵も移し、recipeはcombine_recipesと同じ出力鍵の扱いで移行/purgeする。改名移行の待ち/実行中には新規/Reopenの読取りを始めず、書き手busyの間は改名/削除等を断る。構成DBはメタ情報の持ち運び対象に含めない。固定のfreeze/cameraはOptionで保存し、確認後の削除はNoneとして通常の自動保存に乗る。無効な設定を別に保持する形式や旧形式の読み替えは持たない。
 
 [正本](sns-animation-tool-plan.md) §6/§11、[段C記録](sns-animation-tool-stage-c-implementation.md)を参照。
 
