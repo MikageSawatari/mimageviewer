@@ -35,6 +35,7 @@ Undo/Redo・矢印・Tab/Enter・password・AccessKit と次 pass の自動幅�
 drag snapshot の取得は押下先証跡の適格性を確認した後だけにした。
 focus filter の次 pass、範囲外の旧結果、押下座標・フィルタ前の境目・入力列消費、
 タグ確定と予約 focus の回帰を追加・強化。2026-12-16、`click_then_type` 46 件で 45 件成功 (失敗は §1.1116 の ignore 1 件)。同じ 46 件を変更前の builder.rs (4e9771586) でも流し、変更前でも成功する 26 件 (範囲外の固定 24 件と対照 2 件) を確かめた。
+実装の 3 回目の独立レビューで ACCEPT。2026-12-17、ブランチの本体 lib 全件 26414 件成功 (run-heavy `-FullTest`)、UI スナップショット 317 件成功。
 
 ## §1.1031: live の数値入力を focus 喪失後に再解析して書かない (2026-12-16)
 
