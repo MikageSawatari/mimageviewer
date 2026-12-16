@@ -1604,11 +1604,36 @@ pub(crate) fn start(
         let clock = job_clock;
         let diagnostics = job_diagnostics;
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| "音声出力デバイスが見つかりません".to_string())?;
+        let selection = weak_request
+            .upgrade()
+            .map(|r| r.selection.clone())
+            .unwrap_or_default();
+        let endpoint = selection
+            .resolve_endpoint(
+                || {
+                    host.default_output_device()
+                        .and_then(|device| device.id().ok())
+                        .map(|id| id.to_string())
+                },
+                |id| {
+                    id.parse::<cpal::DeviceId>()
+                        .ok()
+                        .and_then(|id| host.device_by_id(&id))
+                        .is_some()
+                },
+            )
+            .map_err(|reason| {
+                if let Some(request) = weak_request.upgrade() {
+                    request.fail_initial(super::audio_device::OutputFailure::Unavailable(
+                        reason.clone(),
+                    ));
+                }
+                reason
+            })?;
         // Bind to the endpoint resolved at open, rather than the default-device monitor.
-        let id = device.id().map_err(|e| e.to_string())?;
+        let id = endpoint
+            .parse::<cpal::DeviceId>()
+            .map_err(|e| e.to_string())?;
         if let Some(request) = weak_request.upgrade() {
             let _ = request.endpoint.set(id.to_string());
         }
@@ -1736,6 +1761,7 @@ pub(crate) fn start(
                     device_name,
                 );
                 format.mix_sample_rate = supported.as_ref().map(|config| config.sample_rate());
+                format.fallback_notice = selection.fallback_notice(&format.label);
                 format
             },
         ))

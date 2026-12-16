@@ -1993,8 +1993,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         perf::init_with_path(true, Some(prog_start), None);
     }
 
-    video::audio_device::initialize_running_rate(Default::default());
-    video::audio::warm_up_default_output_device();
+    video::audio_device::initialize_running_rate((&saved).into());
+    if saved.audio_output_mode == settings::AudioOutputMode::Shared {
+        video::audio::warm_up_default_output_device();
+    }
 
     // Susie プラグインワーカープール: バックグラウンドで初期化する
     // (プラグインが多いと handshake に数百ms かかる可能性があるため、

@@ -9891,6 +9891,7 @@ impl App {
             );
             let interlace_detected = info.dynamic.interlace_detected.load(Ordering::Acquire);
             crate::video::native_presenter::NativeOverlayMetadata {
+                audio_output_status: player.audio_output_status(),
                 item_key: item_key.clone(),
                 file_name,
                 title: info.title.clone(),
@@ -9944,6 +9945,7 @@ impl App {
             }
         } else {
             crate::video::native_presenter::NativeOverlayMetadata {
+                audio_output_status: player.audio_output_status(),
                 item_key,
                 file_name,
                 title: None,

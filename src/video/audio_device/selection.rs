@@ -1,0 +1,276 @@
+use super::*;
+use crate::settings::AudioOutputMode;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutputSelection {
+    pub mode: AudioOutputMode,
+    pub device_id: Option<String>,
+    pub label: String,
+}
+impl From<&crate::settings::Settings> for OutputSelection {
+    fn from(s: &crate::settings::Settings) -> Self {
+        Self {
+            mode: s.audio_output_mode,
+            device_id: s.audio_output_device_id.clone(),
+            label: s.audio_output_device_label.clone(),
+        }
+    }
+}
+impl OutputSelection {
+    pub(in crate::video) fn resolve_endpoint(
+        &self,
+        default: impl FnOnce() -> Option<String>,
+        exists: impl FnOnce(&str) -> bool,
+    ) -> Result<String, String> {
+        if let Some(reason) = self.unsupported() {
+            return Err(reason);
+        }
+        let id = self
+            .device_id
+            .clone()
+            .or_else(default)
+            .ok_or_else(|| "音声を出力できません".to_owned())?;
+        if !exists(&id) {
+            return Err(if self.device_id.is_some() {
+                self.missing_notice()
+            } else {
+                "音声を出力できません".into()
+            });
+        }
+        Ok(id)
+    }
+    pub fn for_consumer(self, headless: bool) -> Self {
+        if headless { Self::default() } else { self }
+    }
+    pub(super) fn unsupported(&self) -> Option<String> {
+        (self.mode == AudioOutputMode::Asio).then(|| {
+            if cfg!(feature = "asio-output") {
+                "このビルドでは ASIO の出力は未実装".to_owned()
+            } else {
+                "このビルドは ASIO に対応していません".to_owned()
+            }
+        })
+    }
+    pub fn fallback_notice(&self, label: &str) -> Option<String> {
+        (self.mode == AudioOutputMode::WasapiExclusive).then(|| {
+            format!(
+                "{label} を排他で使えないため、共有で再生します (このビルドでは排他の出力は未実装)"
+            )
+        })
+    }
+    pub fn missing_notice(&self) -> String {
+        format!("選んだ出力機器 {} が見つかりません", self.label)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct OutputDeviceInfo {
+    pub id: String,
+    pub label: String,
+    pub mix_rate: Option<u32>,
+    pub is_default: bool,
+}
+pub fn enumerate_outputs() -> Receiver<Result<Vec<OutputDeviceInfo>, String>> {
+    service().enumerate(Box::new(enumerate))
+}
+#[cfg(not(test))]
+pub(super) fn enumerate() -> Result<Vec<OutputDeviceInfo>, String> {
+    assert!(running_rate::on_device_thread());
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.id().ok());
+    let devices = host.output_devices().map_err(|e| e.to_string())?;
+    let mut result = Vec::new();
+    for device in devices {
+        let id = device.id().map_err(|e| e.to_string())?;
+        result.push(OutputDeviceInfo {
+            is_default: default.as_ref() == Some(&id),
+            id: id.to_string(),
+            label: device
+                .description()
+                .map(|d| d.name().to_owned())
+                .unwrap_or_default(),
+            mix_rate: device.default_output_config().ok().map(|c| c.sample_rate()),
+        });
+    }
+    Ok(result)
+}
+#[cfg(test)]
+pub(super) fn enumerate() -> Result<Vec<OutputDeviceInfo>, String> {
+    assert!(running_rate::on_device_thread());
+    Ok(Vec::new())
+}
+pub fn output_status(state: &OutputState) -> String {
+    match state {
+        OutputState::Ready { format, .. } => {
+            let mut text = format!(
+                "出力: 共有 / {} / {} kHz 32 bit float",
+                format.label,
+                format.sample_rate as f64 / 1000.0
+            );
+            if format.fallback_notice.is_some() {
+                text.push_str(" (排他を使えなかったため)");
+            }
+            if let Some(rate) = format
+                .mix_sample_rate
+                .filter(|rate| *rate != format.sample_rate)
+            {
+                text.push_str(&format!(
+                    " (Windows が {} kHz へ変換)",
+                    rate as f64 / 1000.0
+                ));
+            }
+            text
+        }
+        OutputState::NoAudio(reason) => format!("出力: なし ({})", failure_label(reason)),
+        OutputState::Lost(reason) => format!(
+            "出力: なし ({}、再生中に使えなくなりました)",
+            failure_label(reason)
+        ),
+        OutputState::Closed => "出力: なし (終了)".into(),
+        _ => "出力: 準備中".into(),
+    }
+}
+fn failure_label(reason: &OutputFailure) -> String {
+    match reason {
+        OutputFailure::Open(s) | OutputFailure::DeviceLost(s) | OutputFailure::Unavailable(s) => {
+            s.clone()
+        }
+        OutputFailure::NoTrack => "音声トラックなし".into(),
+        OutputFailure::Timeout => "時間切れ".into(),
+        OutputFailure::ServiceStopped => "出力サービスが停止しました".into(),
+        OutputFailure::SetupFailed => "音声を準備できません".into(),
+        OutputFailure::DecodeEnded => "音声のデコードが終了しました".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_saved_device_never_resolves_windows_default() {
+        let selected = OutputSelection {
+            device_id: Some("missing".into()),
+            label: "saved".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            selected.resolve_endpoint(
+                || panic!("must not redirect audio"),
+                |id| {
+                    assert_eq!(id, "missing");
+                    false
+                }
+            ),
+            Err(selected.missing_notice())
+        );
+    }
+    #[test]
+    fn enumeration_runs_on_service_thread_with_fake_devices() {
+        let caller = std::thread::current().id();
+        let service = AudioDeviceService::spawn();
+        let rx = service.enumerate(Box::new(move || {
+            assert_ne!(std::thread::current().id(), caller);
+            assert!(running_rate::on_device_thread());
+            Ok(vec![OutputDeviceInfo {
+                id: "fake".into(),
+                label: "fake".into(),
+                mix_rate: Some(44_100),
+                is_default: true,
+            }])
+        }));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap()[0].id,
+            "fake"
+        );
+    }
+    #[test]
+    fn settings_round_trip_and_open_selection_freeze_d3_values() {
+        let mut settings = crate::settings::Settings {
+            audio_output_mode: AudioOutputMode::WasapiExclusive,
+            audio_output_device_id: Some("old".into()),
+            audio_output_device_label: "label".into(),
+            audio_output_sample_rate: Some(96_000),
+            ..Default::default()
+        };
+        let restored: crate::settings::Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            OutputSelection::from(&settings),
+            OutputSelection::from(&restored)
+        );
+        assert_eq!(
+            RunningRateSettings::from(&restored).sample_rate,
+            Some(96_000)
+        );
+        let old = OutputSelection::from(&settings);
+        settings.audio_output_mode = AudioOutputMode::Shared;
+        settings.audio_output_device_id = Some("new".into());
+        settings.audio_output_sample_rate = Some(44_100);
+        let new = OutputSelection::from(&settings);
+        assert_eq!(old.device_id.as_deref(), Some("old"));
+        assert_eq!(new.device_id.as_deref(), Some("new"));
+        assert_eq!(old.mode, AudioOutputMode::WasapiExclusive);
+        assert!(old.fallback_notice("label").is_some());
+        assert!(new.fallback_notice("label").is_none());
+        assert_eq!(new.for_consumer(true), OutputSelection::default());
+    }
+    #[test]
+    fn asio_unavailable_never_probes_another_endpoint() {
+        let selection = OutputSelection {
+            mode: AudioOutputMode::Asio,
+            ..Default::default()
+        };
+        assert!(
+            selection
+                .resolve_endpoint(
+                    || panic!("ASIO must not resolve WASAPI"),
+                    |_| panic!("ASIO must not probe WASAPI")
+                )
+                .is_err()
+        );
+    }
+    #[test]
+    fn same_output_notice_is_shown_once_per_device_and_reason() {
+        let (events, _) = unbounded();
+        let wake = crate::video::EngineEventSender::new(
+            events,
+            Arc::new(crate::video::VideoUiWake::default()),
+        );
+        for (device, expected) in [
+            ("notice-device-one", true),
+            ("notice-device-one", false),
+            ("notice-device-two", true),
+        ] {
+            let request = AudioOutputRequest::new_selected(
+                wake.clone(),
+                true,
+                OutputSelection {
+                    device_id: Some(device.into()),
+                    ..Default::default()
+                },
+            );
+            request.fail_initial(OutputFailure::Unavailable("notice-test-missing".into()));
+            assert_eq!(request.take_notice().is_some(), expected);
+        }
+    }
+    #[test]
+    fn output_status_reports_shared_conversion_fallback_and_loss() {
+        let mut format = OpenedFormat::shared(44_100, "device".into(), "label".into());
+        format.mix_sample_rate = Some(48_000);
+        format.fallback_notice = Some("exclusive unavailable".into());
+        let text = output_status(&OutputState::Ready {
+            sample_rate: 44_100,
+            format,
+        });
+        assert!(text.contains("44.1 kHz"));
+        assert!(text.contains("Windows が 48 kHz"));
+        assert!(text.contains("排他を使えなかったため"));
+        assert!(
+            output_status(&OutputState::Lost(OutputFailure::DeviceLost(
+                "removed".into()
+            )))
+            .contains("再生中に使えなくなりました")
+        );
+    }
+}

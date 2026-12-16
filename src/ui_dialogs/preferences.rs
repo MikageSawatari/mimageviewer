@@ -15,6 +15,7 @@ use crate::ring_shortcut::{
     RingShortcutContext,
 };
 use crate::settings::{Parallelism, Settings};
+mod audio_output;
 
 // The design owner's 620 px measurement is the narrowest measured baseline;
 // allow another 4 px for the preferences pages.
@@ -1517,6 +1518,7 @@ pub(crate) struct PreferencesState {
     // ── 動画ページ用の一時状態 ─────────────────────────────────
     /// `audio_normalize.db` を開けているか。開けていない場合は削除ボタンを出さない。
     pub audio_normalize_db_available: bool,
+    audio_output_devices: audio_output::DeviceList,
     /// 環境設定を開いた時点 / 削除後の音量ノーマライズ測定値件数。
     pub audio_normalize_entry_count: usize,
     /// 音量ノーマライズ測定値削除の確認ダイアログ表示中フラグ。
@@ -2135,6 +2137,7 @@ impl PreferencesState {
             auto_thread_count: 1,
             vram_mib: None,
             audio_normalize_db_available: false,
+            audio_output_devices: Default::default(),
             audio_normalize_entry_count: 0,
             audio_normalize_clear_confirm_open: false,
             audio_normalize_clear_requested: false,

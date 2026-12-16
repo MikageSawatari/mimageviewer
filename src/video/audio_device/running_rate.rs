@@ -1,6 +1,15 @@
 //! The process rate is resolved before stream and plugin work enters the FIFO.
 use super::*;
 use crate::settings::AudioOutputMode;
+thread_local! {
+    static DEVICE_RATE: std::cell::RefCell<Option<Arc<RatePublication>>> = const { std::cell::RefCell::new(None) };
+}
+pub(super) fn enter_device_thread(rate: Arc<RatePublication>) {
+    DEVICE_RATE.with(|slot| *slot.borrow_mut() = Some(rate));
+}
+pub(super) fn on_device_thread() -> bool {
+    DEVICE_RATE.with(|slot| slot.borrow().is_some())
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct RunningRateSettings {
@@ -26,7 +35,7 @@ impl Default for RunningOutput {
 
 #[derive(Default)]
 pub(super) struct RatePublication {
-    value: OnceLock<RunningOutput>,
+    pub(super) value: OnceLock<RunningOutput>,
     lock: Mutex<()>,
     changed: Condvar,
 }
@@ -37,6 +46,13 @@ impl RatePublication {
         self.changed.notify_all();
     }
     pub(super) fn wait(&self) -> RunningOutput {
+        if let Some(output) = self.value.get() {
+            return output.clone();
+        }
+        assert!(
+            !on_device_thread(),
+            "audio-device must not wait for its own rate publication"
+        );
         let mut guard = self.lock.lock().unwrap();
         loop {
             if let Some(output) = self.value.get() {
@@ -126,6 +142,25 @@ pub fn initialize_running_rate(settings: RunningRateSettings) {
 
 /// Worker-only: no device I/O runs on the reader's thread.
 pub fn running_output() -> RunningOutput {
+    if let Some(output) = DEVICE_RATE.with(|slot| {
+        slot.borrow().as_ref().map(|rate| {
+            if rate.value.get().is_none() {
+                let started = Instant::now();
+                rate.publish(resolve(&RunningRateSettings::default()));
+                event(
+                    "resolve_running_rate",
+                    0,
+                    &[
+                        ("inline", true.into()),
+                        ("ms", (started.elapsed().as_millis() as u64).into()),
+                    ],
+                );
+            }
+            rate.value.get().unwrap().clone()
+        })
+    }) {
+        return output;
+    }
     initialize_running_rate(RunningRateSettings::default());
     let started = Instant::now();
     let output = service().rate.wait();
@@ -135,6 +170,18 @@ pub fn running_output() -> RunningOutput {
         &[("ms", (started.elapsed().as_millis() as u64).into())],
     );
     output
+}
+pub fn published_output() -> Option<RunningOutput> {
+    service().rate.value.get().cloned()
+}
+impl From<&crate::settings::Settings> for RunningRateSettings {
+    fn from(settings: &crate::settings::Settings) -> Self {
+        Self {
+            mode: settings.audio_output_mode,
+            endpoint: settings.audio_output_device_id.clone(),
+            sample_rate: settings.audio_output_sample_rate,
+        }
+    }
 }
 pub fn running_sample_rate() -> u32 {
     running_output().sample_rate
@@ -146,6 +193,35 @@ mod tests {
     struct Stream;
     impl PhysicalOutput for Stream {
         fn pause(&self) {}
+    }
+    #[test]
+    fn device_thread_running_output_before_resolution_never_waits_on_fifo() {
+        let service = AudioDeviceService::spawn();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        service
+            .tx
+            .send(Command::WarmUp(
+                Box::new(SharedCpal(move || {
+                    let output = running_output();
+                    tx.send(output.sample_rate).unwrap();
+                    Ok((
+                        Box::new(Stream) as PhysicalStream,
+                        OpenedFormat::shared(output.sample_rate, "fake".into(), "fake".into()),
+                    ))
+                })),
+                Duration::ZERO,
+            ))
+            .unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), 48_000);
+        service.resolve_rate(Box::new(|| panic!("inline resolution must remain final")));
+        let finished = service.enumerate(Box::new(|| Ok(Vec::new())));
+        assert!(
+            finished
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .is_ok()
+        );
+        assert_eq!(service.rate.wait().sample_rate, 48_000);
     }
     #[test]
     fn running_rate_resolves_all_modes_and_query_failure() {

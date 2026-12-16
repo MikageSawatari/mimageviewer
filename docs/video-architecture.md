@@ -2236,9 +2236,14 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
 demux は `begin()` 前の入力エラー・panic を含む終了時に未確定の要求を NoAudio にするため、
 pump の要求前待機は UI の tick を必要とせず終了する。player の終了も Closed で同じ待機を起こす。
 共有の既定 endpoint は開く時点に ID へ解決する。Ready が運ぶ形式のレートで decoder と pump を初期化する。
-この段階では方式・機器の設定はまだ読まず、共有・Windows の既定だけを使う。
+起動時の方式・機器・レートを R の解決へ渡し、Open には方式・機器・表示名の snapshot だけを渡す。
+Remote headless の Open は共有・Windows の既定を使う。保存機器が無ければ音なしにし、別 endpoint へ移さない。
+排他 backend の追加前は同じ endpoint の共有で開き、理由を通知する。ASIO は対応しないビルドでは音なしと通知。
+環境設定の一覧は service の Enumerate で取り、UI は受信結果と公開済み R だけを読む。
+ASIO 無効ビルドでは選択肢を隠し、未操作の保存値を維持する。機器と方式は次の Open、レートは再起動で反映する。
 動作レート R は、設定と起動時 override の確定後に service の `ResolveRunningRate` で一度だけ解決し、
 `OnceLock` で公開する。bridge の起動時読み込み・chain rebuild・EffeTune の worker は R を待つ。
+service 内の読み手は待たず、未公開なら既定の設定でその場で一度だけ確定する。後続の解決要求は公開済みなら実行しない。
 共有 Open は開く時点の endpoint を R で要求し、mix rate が違えば cpal 0.18.2 の WASAPI 自動変換を使う。
 mix rate は表示用の `OpenedFormat.mix_sample_rate` に残す。warm-up は起動時の endpoint ID を 2 ch・R で開く。
 初回 DSP 取得は metadata と出力の確定の両方を待ち、Pending の間も再生の意図と seek 先を保持する。

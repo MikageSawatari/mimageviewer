@@ -7,10 +7,13 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 mod running_rate;
+mod selection;
+pub use running_rate::published_output;
 pub use running_rate::{
     RunningOutput, RunningRateSettings, initialize_running_rate, running_output,
     running_sample_rate,
 };
+pub use selection::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackendKind {
@@ -28,6 +31,7 @@ pub enum SampleEncoding {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedFormat {
+    pub fallback_notice: Option<String>,
     pub mix_sample_rate: Option<u32>,
     pub channels: u16,
     pub encoding: SampleEncoding,
@@ -40,6 +44,7 @@ pub struct OpenedFormat {
 impl OpenedFormat {
     pub(super) fn shared(sample_rate: u32, endpoint_id: String, label: String) -> Self {
         Self {
+            fallback_notice: None,
             mix_sample_rate: None,
             channels: 2,
             encoding: SampleEncoding::Float32,
@@ -77,6 +82,7 @@ pub(super) type OpenJob = Box<dyn OutputBackend>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutputFailure {
+    Unavailable(String),
     NoTrack,
     Open(String),
     Timeout,
@@ -106,6 +112,7 @@ struct Inner {
 }
 
 pub struct AudioOutputRequest {
+    pub(super) selection: OutputSelection,
     service: Arc<AudioDeviceService>,
     pub(super) audio_inactive: Arc<Mutex<Option<super::EngineEvent>>>,
     pub(super) endpoint: OnceLock<String>,
@@ -135,13 +142,29 @@ impl AudioOutputRequest {
     pub(super) fn new(wake: super::EngineEventSender, notify: bool) -> Arc<Self> {
         Self::with_service(wake, notify, Arc::clone(service()))
     }
+    pub(super) fn new_selected(
+        wake: super::EngineEventSender,
+        notify: bool,
+        selection: OutputSelection,
+    ) -> Arc<Self> {
+        Self::with_selection(wake, notify, Arc::clone(service()), selection)
+    }
     fn with_service(
         wake: super::EngineEventSender,
         notify: bool,
         service: Arc<AudioDeviceService>,
     ) -> Arc<Self> {
+        Self::with_selection(wake, notify, service, OutputSelection::default())
+    }
+    fn with_selection(
+        wake: super::EngineEventSender,
+        notify: bool,
+        service: Arc<AudioDeviceService>,
+        selection: OutputSelection,
+    ) -> Arc<Self> {
         let (tx, rx) = unbounded();
         let request = Arc::new(Self {
+            selection,
             service,
             audio_inactive: Arc::new(Mutex::new(None)),
             endpoint: OnceLock::new(),
@@ -317,6 +340,8 @@ impl AudioOutputRequest {
             return false;
         }
         let notice = match &next {
+            OutputState::Ready { format, .. } => format.fallback_notice.clone(),
+            OutputState::NoAudio(OutputFailure::Unavailable(reason)) => Some(reason.clone()),
             OutputState::NoAudio(
                 OutputFailure::Open(reason) | OutputFailure::DeviceLost(reason),
             ) => Some(format!("音声を出力できません ({reason})")),
@@ -353,7 +378,15 @@ impl AudioOutputRequest {
         drop(inner);
         if let Some(notice) = notice {
             crate::logger::log(&notice);
-            if self.notify {
+            static NOTICES: OnceLock<Mutex<std::collections::HashSet<(Option<String>, String)>>> =
+                OnceLock::new();
+            if self.notify
+                && NOTICES
+                    .get_or_init(Default::default)
+                    .lock()
+                    .unwrap()
+                    .insert((self.selection.device_id.clone(), notice.clone()))
+            {
                 *self.notice.lock().unwrap() = Some(notice);
             }
         }
@@ -384,6 +417,10 @@ impl AudioOutputRequest {
 }
 
 enum Command {
+    Enumerate(
+        Sender<Result<Vec<OutputDeviceInfo>, String>>,
+        Box<dyn FnOnce() -> Result<Vec<OutputDeviceInfo>, String> + Send>,
+    ),
     ResolveRunningRate(Box<dyn FnOnce() -> running_rate::RunningOutput + Send>),
     Pause(u64),
     Open(Arc<AudioOutputRequest>, OpenJob, Instant),
@@ -401,6 +438,16 @@ fn service() -> &'static Arc<AudioDeviceService> {
     SERVICE.get_or_init(AudioDeviceService::spawn)
 }
 impl AudioDeviceService {
+    fn enumerate(
+        &self,
+        job: Box<dyn FnOnce() -> Result<Vec<OutputDeviceInfo>, String> + Send>,
+    ) -> Receiver<Result<Vec<OutputDeviceInfo>, String>> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        if self.tx.send(Command::Enumerate(tx.clone(), job)).is_err() {
+            let _ = tx.send(Err("音声の出力機器を取得できません".into()));
+        }
+        rx
+    }
     fn resolve_rate(&self, resolve: Box<dyn FnOnce() -> running_rate::RunningOutput + Send>) {
         self.resolution_sent.get_or_init(|| {
             if self.tx.send(Command::ResolveRunningRate(resolve)).is_err() {
@@ -416,6 +463,7 @@ impl AudioDeviceService {
         let spawned = std::thread::Builder::new()
             .name("audio-device".into())
             .spawn(move || {
+                running_rate::enter_device_thread(Arc::clone(&worker_rate));
                 let mut streams: HashMap<u64, (PhysicalStream, Weak<AudioOutputRequest>)> =
                     HashMap::new();
                 let mut warmup: Option<(PhysicalStream, Instant)> = None;
@@ -439,7 +487,19 @@ impl AudioDeviceService {
                                 Err(_) => break,
                             };
                             match command {
+                                Command::Enumerate(reply, enumerate) => {
+                                    let started = Instant::now();
+                                    let _ = reply.send(enumerate());
+                                    event(
+                                        "enumerate",
+                                        0,
+                                        &[("ms", (started.elapsed().as_millis() as u64).into())],
+                                    );
+                                }
                                 Command::ResolveRunningRate(resolve) => {
+                                    if worker_rate.value.get().is_some() {
+                                        continue;
+                                    }
                                     let started = Instant::now();
                                     let output = std::panic::catch_unwind(
                                         std::panic::AssertUnwindSafe(resolve),

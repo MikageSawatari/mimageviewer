@@ -870,6 +870,9 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+音声出力の一覧は `audio-device` の Enumerate へ要求し、環境設定は結果を非同期で受け取る。
+現在の R の表示は公開済みの値だけを読み、UI で確定待ちをしない。service 内からの R 参照も待機しない。
+
 動作レート R の解決は設定確定後に FIFO へ送るだけとし、UI は待たない。
 R の公開を待つのは bridge の読み込み worker と demux。機器への問い合わせは `audio-device` に閉じ込める。
 

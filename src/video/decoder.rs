@@ -1729,6 +1729,7 @@ pub(super) fn output_failure_kind(
             OutputState::Lost(OutputFailure::DeviceLost(_) | OutputFailure::ServiceStopped)
                 | OutputState::NoAudio(
                     OutputFailure::Open(_)
+                        | OutputFailure::Unavailable(_)
                         | OutputFailure::Timeout
                         | OutputFailure::ServiceStopped
                         | OutputFailure::DeviceLost(_)
@@ -10350,6 +10351,23 @@ pub(in crate::video) mod audio_track_fixture_tests {
         ));
         assert!(worker.join().unwrap());
         output.close();
+    }
+
+    #[test]
+    fn unavailable_selected_output_is_output_failure_instead_of_decode_failure() {
+        use crate::video::audio_device::*;
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (events, _) = bounded(1);
+        let request = AudioOutputRequest::new(
+            EngineEventSender::new(events, Arc::new(VideoUiWake::default())),
+            false,
+        );
+        request.fail_initial(OutputFailure::Unavailable("missing device".into()));
+        assert!(clock.audio_output_request.set(request).is_ok());
+        assert_eq!(
+            super::output_failure_kind(&clock),
+            crate::video::engine::state::AudioLaneFailure::Output
+        );
     }
 
     #[test]

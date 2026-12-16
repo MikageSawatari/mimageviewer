@@ -1,0 +1,291 @@
+use super::*;
+use crate::settings::AudioOutputMode;
+use crate::video::audio_device::{self, OutputDeviceInfo};
+
+#[derive(Default)]
+pub(super) enum DeviceList {
+    #[default]
+    Idle,
+    Loading(crossbeam_channel::Receiver<Result<Vec<OutputDeviceInfo>, String>>),
+    Ready(Vec<OutputDeviceInfo>),
+    Failed(String),
+}
+fn visible_mode(mode: AudioOutputMode) -> AudioOutputMode {
+    if mode == AudioOutputMode::Asio && !cfg!(feature = "asio-output") {
+        AudioOutputMode::Shared
+    } else {
+        mode
+    }
+}
+fn next_rate(settings: &Settings, devices: &[OutputDeviceInfo]) -> Option<u32> {
+    if settings.audio_output_mode != AudioOutputMode::Shared
+        && settings.audio_output_sample_rate.is_some()
+    {
+        return settings.audio_output_sample_rate;
+    }
+    devices
+        .iter()
+        .find(|d| {
+            settings
+                .audio_output_device_id
+                .as_ref()
+                .map_or(d.is_default, |id| id == &d.id)
+        })
+        .and_then(|d| d.mix_rate)
+}
+pub(super) fn draw(ui: &mut egui::Ui, settings: &mut Settings, list: &mut DeviceList) {
+    draw_with_rate(ui, settings, list, audio_device::published_output());
+}
+fn draw_with_rate(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    list: &mut DeviceList,
+    running: Option<audio_device::RunningOutput>,
+) {
+    ui.label(egui::RichText::new("音声の出力").strong());
+    if matches!(list, DeviceList::Idle) {
+        *list = DeviceList::Loading(audio_device::enumerate_outputs());
+    }
+    if let DeviceList::Loading(rx) = list {
+        match rx.try_recv() {
+            Ok(Ok(devices)) => *list = DeviceList::Ready(devices),
+            Ok(Err(reason)) => *list = DeviceList::Failed(reason),
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                *list = DeviceList::Failed("音声の出力機器を取得できません".into())
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .radio(
+                visible_mode(settings.audio_output_mode) == AudioOutputMode::Shared,
+                "Windows の共有",
+            )
+            .clicked()
+        {
+            if settings.audio_output_mode == AudioOutputMode::Asio {
+                settings.audio_output_device_id = None;
+                settings.audio_output_device_label.clear();
+            }
+            settings.audio_output_mode = AudioOutputMode::Shared;
+        }
+        #[cfg(feature = "asio-output")]
+        if ui
+            .radio(settings.audio_output_mode == AudioOutputMode::Asio, "ASIO")
+            .clicked()
+        {
+            settings.audio_output_mode = AudioOutputMode::Asio;
+        }
+        if ui.button("更新").clicked() {
+            *list = DeviceList::Loading(audio_device::enumerate_outputs());
+        }
+    });
+    if settings.audio_output_mode == AudioOutputMode::WasapiExclusive {
+        ui.label("保存済みの方式は WASAPI 排他です。このビルドでは同じ機器の共有で再生してお知らせします。");
+    }
+    let listing_ready = matches!(list, DeviceList::Ready(_));
+    let devices = match list {
+        DeviceList::Ready(devices) => devices.as_slice(),
+        DeviceList::Loading(_) | DeviceList::Idle => {
+            ui.label("読み込み中");
+            &[]
+        }
+        DeviceList::Failed(reason) => {
+            ui.label(reason.as_str());
+            &[]
+        }
+    };
+    let hidden_asio =
+        settings.audio_output_mode == AudioOutputMode::Asio && !cfg!(feature = "asio-output");
+    let current = if hidden_asio {
+        None
+    } else {
+        settings.audio_output_device_id.as_ref()
+    };
+    let label = current
+        .map(|id| {
+            devices
+                .iter()
+                .find(|d| &d.id == id)
+                .map(|d| d.label.clone())
+                .unwrap_or_else(|| {
+                    if listing_ready {
+                        format!("(見つかりません) {}", settings.audio_output_device_label)
+                    } else {
+                        settings.audio_output_device_label.clone()
+                    }
+                })
+        })
+        .unwrap_or_else(|| "Windows の既定".into());
+    let mut selected = None;
+    egui::ComboBox::from_id_salt("audio_output_device")
+        .selected_text(label)
+        .height(180.0)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(current.is_none(), "Windows の既定")
+                .clicked()
+            {
+                selected = Some((None, String::new()));
+            }
+            for device in devices {
+                if ui
+                    .selectable_label(current == Some(&device.id), &device.label)
+                    .clicked()
+                {
+                    selected = Some((Some(device.id.clone()), device.label.clone()));
+                }
+            }
+        });
+    if let Some((id, label)) = selected {
+        if hidden_asio {
+            settings.audio_output_mode = AudioOutputMode::Shared;
+        }
+        settings.audio_output_device_id = id;
+        settings.audio_output_device_label = label;
+    }
+    if let Some(running) = running {
+        ui.label(format!(
+            "いま動いているレート: {} kHz (mIV の起動のときに決まります)",
+            running.sample_rate as f64 / 1000.0
+        ));
+        if let Some(next) = next_rate(settings, devices).filter(|next| *next != running.sample_rate)
+        {
+            ui.label("サンプルレートは、mIV を再起動すると反映されます");
+            if settings.audio_output_mode != AudioOutputMode::Shared
+                && settings.audio_output_sample_rate.is_some()
+            {
+                ui.label(format!("次のレート: {} kHz", next as f64 / 1000.0));
+            } else {
+                ui.label(format!(
+                    "次の起動時の機器の既定 (今は {} kHz)",
+                    next as f64 / 1000.0
+                ));
+            }
+        }
+    } else {
+        ui.label("いま動いているレート: 読み込み中");
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    ui.label("方式・機器は次に開くメディアから反映されます。");
+    ui.add_space(12.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unsupported_asio_is_displayed_as_shared_without_rewriting_saved_settings() {
+        let settings = Settings {
+            audio_output_mode: AudioOutputMode::Asio,
+            ..Default::default()
+        };
+        if !cfg!(feature = "asio-output") {
+            assert_eq!(
+                visible_mode(settings.audio_output_mode),
+                AudioOutputMode::Shared
+            );
+        }
+        assert_eq!(settings.audio_output_mode, AudioOutputMode::Asio);
+    }
+    #[test]
+    fn next_start_rate_uses_device_mix_for_shared_and_setting_for_exclusive() {
+        let devices = vec![OutputDeviceInfo {
+            id: "device".into(),
+            label: "device".into(),
+            mix_rate: Some(44_100),
+            is_default: true,
+        }];
+        let mut settings = Settings {
+            audio_output_sample_rate: Some(96_000),
+            ..Default::default()
+        };
+        assert_eq!(next_rate(&settings, &devices), Some(44_100));
+        settings.audio_output_mode = AudioOutputMode::WasapiExclusive;
+        assert_eq!(next_rate(&settings, &devices), Some(96_000));
+    }
+
+    #[test]
+    fn preferences_audio_output_preserves_hidden_asio_during_unrelated_edit() {
+        use egui_kittest::kittest::Queryable;
+        let mut settings = Settings {
+            audio_output_mode: AudioOutputMode::Asio,
+            audio_output_device_id: Some("saved-asio".into()),
+            audio_output_sample_rate: Some(96_000),
+            ..Default::default()
+        };
+        let before = (
+            settings.audio_output_mode,
+            settings.audio_output_device_id.clone(),
+            settings.audio_output_sample_rate,
+        );
+        let mut list = DeviceList::Ready(Vec::new());
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(520.0, 360.0))
+            .build_ui(|ui| {
+                draw_with_rate(
+                    ui,
+                    &mut settings,
+                    &mut list,
+                    Some(audio_device::RunningOutput::default()),
+                );
+            });
+        harness.run();
+        if !cfg!(feature = "asio-output") {
+            assert!(harness.query_by_label("ASIO").is_none());
+        }
+        drop(harness);
+        settings.video_hw_decode = !settings.video_hw_decode;
+        assert_eq!(
+            before,
+            (
+                settings.audio_output_mode,
+                settings.audio_output_device_id,
+                settings.audio_output_sample_rate
+            )
+        );
+    }
+
+    fn snapshot(size: egui::Vec2, name: &str) {
+        let mut settings = Settings {
+            audio_output_device_id: Some("selected".into()),
+            audio_output_device_label: "テスト機器".into(),
+            ..Default::default()
+        };
+        let mut list = DeviceList::Ready(vec![OutputDeviceInfo {
+            id: "selected".into(),
+            label: "テスト機器".into(),
+            mix_rate: Some(44_100),
+            is_default: false,
+        }]);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+            })
+            .with_size(size)
+            .build_ui(|ui| {
+                draw_with_rate(
+                    ui,
+                    &mut settings,
+                    &mut list,
+                    Some(audio_device::RunningOutput::default()),
+                );
+            });
+        harness.run();
+        harness.snapshot(name);
+    }
+    #[test]
+    fn preferences_audio_output_regular_snapshot() {
+        snapshot(egui::vec2(520.0, 360.0), "preferences_audio_output_regular");
+    }
+    #[test]
+    fn preferences_audio_output_narrow_snapshot() {
+        snapshot(egui::vec2(280.0, 480.0), "preferences_audio_output_narrow");
+    }
+}

@@ -87655,6 +87655,7 @@ impl App {
                 Some(self.local_audio_dsp_chain())
             },
             output_consumer,
+            crate::video::audio_device::OutputSelection::from(&*self.settings),
             #[cfg(windows)]
             native_output_config,
         );
@@ -88119,6 +88120,7 @@ impl App {
             #[cfg(windows)]
             Some(self.local_audio_dsp_chain()),
             crate::video::VideoOutputConsumer::Presentation,
+            crate::video::audio_device::OutputSelection::from(&*self.settings),
             #[cfg(windows)]
             None, // native_output_config (headless = 音楽ビューは egui 描画)
         );

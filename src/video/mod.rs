@@ -12087,9 +12087,18 @@ impl VideoPlayer {
             #[cfg(windows)]
             dsp_chain,
             VideoOutputConsumer::Presentation,
+            audio_device::OutputSelection::default(),
             #[cfg(windows)]
             native_output_config,
         )
+    }
+
+    pub fn audio_output_status(&self) -> String {
+        self.clock
+            .audio_output_request
+            .get()
+            .map(|request| audio_device::output_status(&request.state()))
+            .unwrap_or_default()
     }
 
     pub(crate) fn open_with_output_consumer(
@@ -12108,6 +12117,7 @@ impl VideoPlayer {
         >,
         #[cfg(windows)] dsp_chain: Option<audio::AudioDspChain>,
         output_consumer: VideoOutputConsumer,
+        output_selection: audio_device::OutputSelection,
         #[cfg(windows)] native_output_config: Option<NativeVideoOutputConfig>,
     ) -> Self {
         #[cfg(windows)]
@@ -12294,9 +12304,13 @@ impl VideoPlayer {
         // 実際の出力レートは demux が service の確定値から取得する。
         // ここでは機器へ問い合わせず、出力を取得できない場合の metadata 用の値だけ渡す。
         let target_rate = 48_000;
-        let output_request = audio_device::AudioOutputRequest::new(
+        let output_request = audio_device::AudioOutputRequest::new_selected(
             engine_event_tx.clone(),
             matches!(output_consumer, VideoOutputConsumer::Presentation),
+            output_selection.for_consumer(matches!(
+                output_consumer,
+                VideoOutputConsumer::RemoteHeadless
+            )),
         );
         let _ = clock.audio_output_request.set(Arc::clone(&output_request));
 
