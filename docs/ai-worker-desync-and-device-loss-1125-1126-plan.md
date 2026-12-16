@@ -5,8 +5,8 @@
   報告者の AI の実行方式 (DirectML / TensorRT) は**未確認**。下の欠陥はコードから見つけたもので、
   >>175 の原因と確定したものではない。実行時の挙動は誰も観測していない。
 - 担当: 設計 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol / high、独立レビュー = GPT-6.3 Astra / high (+ agy の第 3 の意見)。
-- 版: v2 (2026-12-17)。v1 (2145459e5) への Astra の設計レビュー (REVISE、P1 4 件・P2 3 件) を反映した。
-  変更点は §7。
+- 版: v3 (2026-12-17)。Astra の設計レビュー 2 回 (どちらも REVISE) を反映した。
+  変更点は §7 (v1→v2)・§8 (v2→v3)。
 
 ## 1. 守る不変条件
 
@@ -14,8 +14,10 @@
   (受信の失敗・時間切れ・形式違反・連番の不一致) は、その場で使用をやめ、以後その worker に要求を送らない。
   形の合わない出力を成功として受け取らない。
 - **I2 (DirectML / TensorRT の中)**: device を失って推論が失敗したら、その device に結び付いたセッションを
-  以後の推論に使わない。失敗を観測した時点から、ほかの要求も古いセッションを取得できない。
-  次の要求は新しいセッション (TensorRT は新しい worker) で処理する。1 つの要求は 1 つの世代のセッションだけを使う。
+  以後の推論に使わない。失敗を観測して世代を進めた後は、どの要求も古いセッションを新たに借りられない
+  (その時点で別の置き場のロックの中で貸し出し済みの 1 回の推論は終わってよい)。古いセッションは実際に解放する
+  (D3D12 の device を作り直せるように)。次の要求は新しいセッション (TensorRT は新しい worker) で処理する。
+  lease を持つ要求 (アップスケール・MangaJaNai・デノイズ) は、作り直された新しいセッションへ途中で移らずに失敗する。
 - どちらも**再試行を足さない**。失敗した 1 回は失敗として扱い、既存の経路 (タイル単位の DirectML への切り替え、
   失敗の通知、worker の作り直し回数の上限) に乗せる。
 
@@ -63,8 +65,11 @@
   - `ok=true` なのに `failure_kind` がある、`ok=false` なのに `failure_kind` が無い、通常の要求への応答で `RuntimeInit`。
   - `Infer` の `ok=true` で `output_shape` が無い、空・0・負の次元、要素数・バイト数の積のオーバーフロー
     (checked 演算)、`PERSIST_OUT_SHM_SIZE` 超え、**その要求の入力に対する出力の形が契約と違う**。
-    最後の検査は pool の中で、共有メモリを読む前に `TileTensorContract::for_builtin(kind, TensorRt)` と既存の
-    `upscale/tensor_contract.rs` の検査を使う (後段の `upscale.rs` の検査は残してよいが、pool の検査が先に worker を捨てる)。
+    最後の検査は pool の中で、共有メモリを読む前に行う。`TileTensorContract::for_builtin(kind, TensorRt)` は既定のタイル寸法を
+    返し、ベンチは寸法を上書きし、worker も入力の寸法を採るので、契約の `tile_size` は**実際の入力** (`input.shape()` の
+    正方形 NCHW を確かめた値) に合わせる。検査は既存の `upscale/tensor_contract.rs` の検査から、形と要素数の共通部分を
+    切り出して pool と後段で共有する (共有メモリは f32 なので要素型の検査は子に残す)。後段の `upscale.rs` の検査は残してよいが、
+    pool の検査が先に worker を捨てる。
 - `ok=false` で `seq` が一致し `failure_kind = CommandRejected` の応答は、対応が取れているので worker を残す (今と同じ)。
   例外は (d) の `DeviceLost`。
 - worker を捨てた後の流れは既存のまま: `TrtWorkerLease::report_failure` が `pool.is_dead()` を見て
@@ -149,59 +154,85 @@
   (`... 887A0005 The GPU device instance has been suspended. ...`) を想定する。
 - コードを捨てている推論箇所 (§3.1) は `AiError::ort_status` に揃え、`DeviceReset` のコードが述語に届くようにする。
 
-### 3.3 AiRuntime: device の世代 1 つで、観測した時点から古いセッションを切り離す
+### 3.3 device の喪失の世代 1 つで、観測した時点から古いセッションを切り離す
 
 ロックを離してから捨てると、その間に待っていた別の要求が失敗したセッションを取得できる (v1 の欠陥)。
-2 つの置き場 (`sessions` と `external_sessions`) のロックは入れ子にしない。そこで **AiRuntime 全体の device の世代**を 1 つ持つ:
+置き場は `AiRuntime` の `sessions` と `external_sessions`、AI 着色の `SanaSessions` の 3 つで、ロックは入れ子にしない。
+そこで **device の喪失の世代**を 1 つ持つ:
 
-- `AiRuntime { device_epoch: AtomicU64, .. }`。`fn note_inference_failure(&self, error: &AiError)` は、`inference_lost_device`
-  が真なら `device_epoch` を 1 増やしてログ 1 行 (`[AI] device lost during inference (epoch N): <detail>`) を出す。
-  **失敗を観測した置き場のロックを持ったまま**呼ぶ (原子的な加算だけで、ほかのロックは取らない)。
-- 各置き場 (`ModelSessions`・`ExternalModelCache`) は自分が属する世代 `seen_epoch` を持つ。置き場への**すべての入口**
-  (取得・作成・推論の貸し出し・lease の解放・`is_loaded`・unload) は、自分のロックの中で最初に
-  `sync_device_epoch(current)` を呼び、`seen_epoch != current` なら中身を全部 drop し (グループの LRU と pin の記録も空にする)、
-  `seen_epoch = current` にする。ロックを持ったまま世代を進めるので、次にロックを取った要求は必ず古い中身を捨ててから使う。
-- 失敗を観測したラッパーは、世代を進めた直後に自分の置き場を同じロックの中で同期してよい (メモリを早く返すため)。
-  もう一方の置き場は次の入口で捨てる (それまで古い中身がメモリに残るだけで、使われることは無い)。
-- **lease の使用時の照合**: `ModelLease` は取得時の `seen_epoch` を持つ。
-  - グループ対象のモデル (アップスケール・MangaJaNai) の推論は lease を渡して行う
-    (`with_leased_session(&lease, f)`。`upscale.rs` のタイル推論と `trt_worker_runtime.rs` の Infer)。ロックの中で
-    同期の後に `lease.epoch != seen_epoch` なら、セッションを貸さずに失敗を返す
-    (「device を失ったためセッションを作り直す」旨の `AiError`)。これで古い要求が再作成された新しいセッションを
-    pin なしで使い、2 世代の出力を混ぜることが無い。
-  - lease の解放 (`Drop`) は世代が違えば何もしない (古い lease が新しい pin を減らさない)。
-  - lease を持たない呼び手 (ベンチ・engine の構築・ログ用の試し) は今の `kind` での貸し出しのままでよい
-    (同期は入口で行われるので古いセッションは使わない)。
+- `DeviceLossEpoch` (中身は `AtomicU64`) を `src/ai/` に置く。本番はプロセスに 1 つ (`DeviceLossEpoch::process()`)。
+  D3D12 の device はプロセス内でアダプターごとに 1 つなので、喪失の単位はプロセス。テストは個別の実体を作って
+  `AiRuntime` と Sana のサービスへ渡す (並行するテストの世代が混ざらない)。TRT worker は別プロセスなので別の実体。
+- `fn note_inference_failure(&self, error: &AiError) -> bool` は、`inference_lost_device` が真なら世代を 1 増やして
+  ログ 1 行 (`[AI] device lost during inference (epoch N): <detail>`) を出し、真を返す。**失敗を観測した置き場のロックを
+  持ったまま**呼ぶ (原子的な加算だけで、ほかのロックは取らない)。
+- 各置き場は自分が属する世代 `seen_epoch` を持つ。置き場の**すべての入口** (取得・作成・貸し出し・lease の解放・
+  `contains_key` / `is_loaded`・unload・外部モデルの明示解放) は、ロックを取る共通の関数を通し、その中で最初に
+  `sync(current)` を呼ぶ。`seen_epoch != current` なら中身を全部 drop し (グループの LRU と pin の記録も空にする)、
+  `seen_epoch = current` にする。世代はロックを持ったまま進めるので、次にロックを取った要求は必ず古い中身を捨ててから使う。
+- **古いセッションを実際に解放する**: device を失った device を参照するセッションが 1 つでも残ると、D3D12 は同じアダプターの
+  device を作り直せない (Microsoft の `D3D12CreateDevice` の仕様。実機では未確認)。そこで世代を進めたラッパーは、
+  自分のロックを離した**後**に、`AiRuntime` の 2 つの置き場を順に同期する (`sync_all_stores()`、ロックは 1 つずつ)。
+  この同期は世代を確かめて古い中身だけを捨て、新しい世代の中身は消さない。待ち・再試行は足さない。
+  Sana の置き場は Sana の worker が次に動くとき (次の要求・アイドル時の確認) に同期する (§3.4)。
+- **lease の使用時の照合**: `ModelLease` は取得時の `seen_epoch` を持つ (置き場への Weak と kind に加えて)。
+  - lease を持つ推論 (アップスケール・MangaJaNai のタイル推論 = `upscale.rs`、worker の Infer = `trt_worker_runtime.rs`、
+    デノイズ = `denoise.rs`) は lease を渡して行う (`with_leased_session(&lease, f)`)。ロックの中で同期の後に
+    `lease.epoch != seen_epoch` なら、セッションを貸さずに失敗を返す (「device を失ったため作り直しが必要」の `AiError`)。
+    途中で作り直された新しいセッションを pin なしで使わず、lease が持つモデルの出どころ (MangaJaNai の source) と pin の数を守る。
+  - lease の解放 (`Drop`) は、保存した `seen_epoch` と置き場の `seen_epoch` が違えば何もしない (古い lease が新しい pin を減らさない)。
+  - lease を持たない複数回の推論 (MI-GAN の複数パス・複数タイル = `ui_erase.rs`、顔検出の解像度ごとの段 = `detect.rs`、
+    ベンチ・engine の構築・ログ用の試し) は、今の `kind` / パスでの貸し出しのまま。途中で世代が進むと、同じモデルファイルから
+    作り直したセッションで続くことがある。同じ重みの健全なセッションの出力は互いに置き換えられるので、世代を固定する状態は足さない
+    (割り切り。古いセッションを使わないことは入口の同期が保証する)。
 - ラッパーは closure の結果が `Err(e)` なら `note_inference_failure(&e)` を呼ぶ。対象は `with_typed_session_and_providers`
   (と、それに委ねる `with_session` / `with_typed_session`)、新しい `with_leased_session`、`with_external_session_traced`、
   `run_transient_session` (SubjectMatte。一時セッション自体は毎回捨てる)。
 - **検出の二重の Result**: `detect.rs`・`detect/ultralytics.rs` は、推論の失敗 (`DetectError::InferenceFailed(AiError)`)
-  を外側の closure の中で `runtime.note_inference_failure(&error)` に渡す (lock を持ったまま。`LoadFailed` との区別は今のまま)。
-  closure の中から呼べるように `note_inference_failure` は `&self` だけで動く。
-- 要求の失敗の報告: device を失ったタイルの失敗で要求は `?` で終わるので、後続のタイルの「作り直し」の失敗で上書きされない。
-- 再読み込みで device がまだ戻っていなければ、作成時の既存の判定 (`create_with_fallback` の DirectML → 既定 → CPU) に乗る。
-  ここに新しい再試行は足さない。
+  を外側の closure の中で `runtime.note_inference_failure(&error)` に渡す (ロックを持ったまま。`LoadFailed` との区別は今のまま)。
+  ロックを離した後の `sync_all_stores()` は、ラッパーが「closure の中で世代が進んだか」を前後の世代の比較で知って行う。
+- **デノイズ + アップスケール**: `final_pipeline.rs` はデノイズが失敗しても拡大モデルがあれば続行する。デノイズの失敗が
+  device の喪失 (`inference_lost_device`) なら続行せず、その失敗を要求の失敗として返す (準備済みの拡大の lease は世代が違うので
+  どのみち拒否され、後段の失敗で元の失敗が上書きされるため)。通常のデノイズの失敗の後の続行は今のまま。
+  `app.rs` の同型の経路 (デノイズ → 拡大) も同じ規則にする。
+- 要求の失敗の報告: タイル推論は直列で、失敗は `?` で要求を終えるので、後続のタイルの失敗で上書きされない。
+- 再読み込みでは、作成時の既存の判定 (`create_with_fallback` の DirectML → 既定 → CPU) に乗る。新しい再試行は足さない。
 - TRT worker の中の `AiRuntime` も同じ規則で動く (worker は (d) で直後に捨てられる)。worker の `LoadedTrtSources` は
   `runtime.is_loaded(kind)` を毎回確かめるので、世代で捨てられたセッションを読み込み済みと誤認しない。
 
 ### 3.4 AI 着色 (Sana)
 
 - `SanaRunner::infer` の失敗を文字列ではなく `SanaInferError { reason: String, device_lost: bool }` で返す
-  (`device_lost` は §3.2 の述語で `SanaSessions::infer` の `AiError` から決める)。
+  (`device_lost` は `SanaSessions::infer` の `AiError` を `note_inference_failure` に渡した結果。真なら世代も進む)。
 - worker の処理で、`runner.infer` から戻った**直後** (要求の停止の理由 `RunStop` を見る前) に `device_lost` なら、
   通常の `idle_since` の更新の代わりに、状態のロックの中で `loaded_sessions = None`、ロックの外で `runner.release_sessions()`
   (アイドル時の解放と同じ手順)、ログ 1 行。推論中に受付の変更・購読者の消失があっても解放する。
   次の要求は通常の読み込み (`needs_load`) を通る。読み込みが `DirectMlUnavailable` で失敗したら、既存どおり受付を閉じる。
+- `LoadedSessions` は読み込んだときの世代を持つ。worker は要求を取り出したとき・アイドル時の確認のときに世代を比べ、
+  違えば同じ手順で解放する (AiRuntime 側が device の喪失を見た場合)。世代の変化で worker を起こす仕組みは足さない
+  (それまでの間は古い device が残る。§3.5)。
 - その要求の失敗の記録は今と同じ (`RunStop::Live` のときだけ `state.failed` に記録し、購読者へ `Failed`)。§4。
-- Sana と AiRuntime はセッションの所有者が別なので、片方が device の喪失を見ても、もう片方のセッションは捨てない
-  (もう片方は自分の推論が失敗したときに同じ規則で捨てる)。
+
+### 3.5 限界 (この設計で直らないこと)
+
+- 画面表示 (wgpu) は Windows では既定で DX12 を使い、D3D12 の device はプロセス内でアダプターごとに 1 つなので、
+  表示と AI が同じ GPU なら、本当に device が失われたときは表示側も同じ device を失う。表示側は device を作り直さない
+  (`render_failure_diagnostics.rs`: 捕捉されないエラーは panic、device lost は次回起動の診断に記録するだけ)。
+  この場合、AI のセッションを作り直しても DirectML の device は作れず、作成時の既存の判定で CPU に落ちるか失敗する。
+  直るのは mIV の再起動だけ (今と同じ)。この設計が直すのは「壊れたセッション・worker を使い続けて、失敗やずれが続く」ことで、
+  device の回復そのものではない。AI だけが別の GPU (DirectML の GPU の選択) の場合や TensorRT の worker (別プロセス) では、
+  作り直しで回復できる見込み (未確認)。
+- Sana の worker が世代の変化に気付くまで (次の要求か、最長でアイドル時の解放 60 秒)、Sana のセッションが古い device を持ち、
+  その間の AiRuntime の作り直しが CPU に落ちることがある (割り切り)。
 
 ## 4. 状態を減らす検討と、まれな失敗の割り切り
 
 - **まれな失敗は割り切り (ログ + 通知 + 次の要求での作り直し)**。device の喪失・worker の応答の乱れは通常の使い方では
   まず起きない。再試行・途中状態の保持・失敗の種類ごとの回復は足さない。
   - 失敗した要求 (タイル・ページ) は失敗として通知する。TensorRT のタイルは既存の DirectML への切り替えで続く。
-  - device を失った時点で進行中だったほかの要求は、次の推論で失敗して終わる (作り直したセッションへは移らない)。
+  - device を失った時点で進行中だったほかの要求のうち、lease を持つもの (アップスケール・デノイズ) は次の推論で失敗して終わる。
+    lease を持たない複数回の推論 (MI-GAN・顔検出の段) は、作り直したセッションで続くことがある (§3.3)。
+  - 単一 GPU で本当に device が失われた場合は、作り直しても GPU には戻らず、再起動が要る (§3.5、今と同じ)。
   - AI 着色で device の喪失のとき失敗した 1 ページは、今の規則どおりプロセスの間 `failed` に残る (再起動まで、そのページは
     失敗の表示)。`failed` から外す案は、表示側が再要求を繰り返して「読み込み → 失敗」を回し続ける組み合わせを増やすので採らない。
   - worker の作り直しの上限 (連続 3 回) を使い切ったら、既存どおり TensorRT を止めて通知する (手動の再起動は既存の入口)。
@@ -211,6 +242,9 @@
   - セッションの捨て方は「device を失ったら AiRuntime の全部」の 1 つ。モデルごと・グループごとの部分的な捨て方は作らない。
   - 「捨てる」をロックの外の後処理にせず、世代 1 つ (原子的な加算) と各置き場の入口の同期にした。2 つのロックの順序と、
     捨てるまでの隙間の組み合わせが無くなる。pin と再作成の食い違いも、lease の世代の照合で切り離す。
+  - 世代を固定するのは、すでに lease を持つ経路だけ。lease を持たない経路に「要求ごとの世代」を足す案は、同じ重みの出力が
+    置き換え可能なので採らない。
+  - 世代の変化で Sana の worker を起こす仕組みは足さない (次の要求かアイドル時の確認で気付く)。
   - stdout を分ける案 (ハンドルの継承・複製・名前付きパイプ) は起動手順と状態を増やすので採らず、行の枠で済ませた。
 - 利用者の作ったデータには触れない (セッション・worker・キャッシュ済みの結果だけ)。
 
@@ -246,12 +280,18 @@ TensorRT (偽の worker、GPU を使わない):
 - `ModelSessions` (偽のセッション): 世代が進むと次の入口で pin 中も含め全セッションを drop し LRU を空にする。
   古い世代の lease の release は新しい pin を減らさない。古い世代の lease での貸し出しは拒否され、
   別の要求が作り直した新しいセッションを使わない。同期の後の `acquire_with` は新しく作る。
-- `ExternalModelCache`: 世代が進むと次の入口で中身を捨て、作り直す。
+- `ExternalModelCache`: 世代が進むと次の入口で中身を捨て、作り直す。外部モデルの明示解放・`contains_key` 系の入口も同期する。
+- ロックを離した後の `sync_all_stores()`: 失敗した側でない置き場の古い中身も解放され、新しい世代の中身は消えない。
+- `with_leased_session`: 世代の違う lease はセッションを借りられない (アップスケール・worker の Infer・デノイズの経路)。
+- デノイズ + アップスケール (`final_pipeline.rs` と `app.rs` の同型の経路): デノイズの device の喪失では拡大へ進まず、
+  元の失敗 (ORT のコードを含む) を返す。通常のデノイズの失敗では今のとおり拡大へ進む (既存のテストを保つ)。
+- worker の pool の契約検査: 既定と違うタイル寸法 (ベンチの上書き) の正常な応答は通り、寸法の違う応答は worker を捨てる。
 - `AiRuntime` (CPU のセッションの既存の fixture、または `acquire_model_with_for_test`): closure が device の喪失の
   エラーを返す → 同じロックを待っていた次の呼び手は古いセッションを受け取らない、別のモデル・外部モデルの置き場も
   次の入口で空になる、元のエラーが返る、次の `acquire_model` で作り直す。device の喪失でない失敗 → 何も捨てない。
 - 検出 (`detect.rs`・`ultralytics.rs`): 推論の device の喪失を注入すると外部モデルの置き場が次の入口で捨てられ、
   `InferenceFailed` / `LoadFailed` の区別は今のまま。
+- AI 着色: AiRuntime 側で世代が進んだ後、Sana の次の要求の取り出しで読み込み済みのセッションが解放され、読み直される。
 - AI 着色 (既存の偽の `SanaRunner`): `device_lost` の失敗 → `release_sessions` が 1 回呼ばれ、次の要求 (別のキー) で
   `load_sessions` が再び呼ばれる。同じキーの再要求は `failed` のまま。推論中に取り消された要求でも解放される。
   device の喪失でない失敗 → 解放しない (今と同じ)。
@@ -277,3 +317,16 @@ TensorRT (偽の worker、GPU を使わない):
 - P2 Sana の解放位置 → 推論の直後、停止の理由を見る前 (§3.4)。
 - P3 すべての `emit_resp` に seq、`ok` と `failure_kind` の組み合わせの違反、ロック取得後の死亡判定、信頼の境界、
   `DuplicateHandle` の記述、上限は「連続」 → 反映。
+
+## 8. v2 からの変更 (Astra の設計レビュー 2 回目、REVISE)
+
+- P1 lease を持たない複数回の推論 (デノイズ・MI-GAN・顔検出) で「1 要求 1 世代」が成り立たない → デノイズは既に lease を
+  持つので `with_leased_session` の対象に入れた。MI-GAN・顔検出は、同じ重みの出力が置き換え可能なので世代を固定しない
+  (I2 と §3.3 に範囲を明記)。
+- P1 デノイズ + アップスケールで元の失敗が後段の失敗に上書きされる → デノイズの device の喪失では拡大へ進まない (§3.3)。
+- P2 もう一方の置き場が古い device を持ち続け、D3D12 の device を作り直せない → ロックを離した後に両方の置き場を順に同期して
+  実際に解放する。世代はプロセスに 1 つにし、Sana も同じ世代で解放する (§3.3・§3.4)。調べた結果、表示 (wgpu の DX12) も
+  同じ device を持つため、単一 GPU の本当の device の喪失は作り直しでは直らないことを §3.5 に書いた。
+- P2 pool の契約検査に実際のタイル寸法が要る → 入力の形から合わせ、検査の共通部分を切り出す (§2.2 (b))。
+- P3 lease の Drop は保存した世代との比較だけ、すべての入口 (`contains_key`・外部モデルの明示解放を含む) を共通のロック関数で
+  同期、I2 の境界を「世代を進めた後に新たに貸さない」と明記 → 反映。
