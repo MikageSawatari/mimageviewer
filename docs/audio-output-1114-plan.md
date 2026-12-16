@@ -1,6 +1,6 @@
 # 音声の出力先を選ぶ・WASAPI 排他・ASIO (§1.1114)
 
-作成: 2026-12-16。状態: **設計中 (r2。独立設計レビュー r1 は REVISE、r2 の再レビュー待ち)。実装は利用者の回答と統括の指示を待つ**。
+作成: 2026-12-16。状態: **設計中 (r3。独立設計レビュー r1・r2 は REVISE、r3 の再レビュー待ち)。実装は利用者の回答と統括の指示を待つ**。
 対象版: v6.4 (段 1〜3 をそろえて出す。利用者の決定、2026-12-16)。
 バックログ: [next-release-backlog.md §1.1114](next-release-backlog.md)。
 担当: 設計・検収 = ClaudeCode Opus 5.5 / high、実装 = Codex GPT-6.1 Sol / high、
@@ -90,7 +90,7 @@ E1 は §5.3、E2 は §8 (検査を足す。作り直しは再起動)、E3 は 
 - 段 1: 環境設定で **出力方式** と **出力機器** を選べる。方式は「Windows の共有 (今と同じ)」「WASAPI 排他」「ASIO」。
   共有の機器は「Windows の既定」または特定の機器。
 - 段 2: WASAPI 排他。Windows のオーディオエンジンを通さず、mIV が作った 2 ch の音を機器の形式へ mIV が変換して直接送る。
-- 段 3: ASIO。`cpal` の `asio` feature。ドライバの出力 1/2。
+- 段 3: ASIO。`asio-sys` (patch 版) を直接使う自前の backend (§7.4)。ドライバの出力 1/2。
 - 3 方式とも、mIV の処理の順序・内容は今と同じ (`run_pump` → `processed` → `fill_output`)。**方式が変えるのは
   `fill_output` が書いた f32 2 ch をどこへどう渡すかだけ**。
 - 既定は「Windows の共有 / Windows の既定」。設定を変えない利用者の音の経路は今と同じ (出力を開く場所・時期の
@@ -128,22 +128,24 @@ E1 は §5.3、E2 は §8 (検査を足す。作り直しは再起動)、E3 は 
 ### 5.1 出力の所有者: `AudioDeviceService` (`audio-device` スレッド)
 
 - 新しいモジュール `src/video/audio_device/` (案)。プロセスに 1 本の `audio-device` スレッドと、そこへ要求を送る
-  `AudioDeviceService` (`Arc`、`App` が起動時に作る。テストでは backend を差し替える)。
-- スレッドが所有するもの: `cpal` の host と device、開いている物理 stream (`cpal` の共有 / 自前の排他 / `cpal` の
-  ASIO)、読み込んだ ASIO ドライバ。
-- 要求は 1 本の FIFO (`crossbeam_channel`)。**どの要求も短く終わるものだけを置く** (長く止まる操作 = ASIO の
-  設定画面は置かない、§7.4)。
-  - `Open { request_id, consumer, source_template, settings, reply }` / `Release { request_id }`
+  `AudioDeviceService` (`Arc`)。テストでは backend を差し替える。
+- 起動の順 (r2 P2-2): 保存設定と起動時の override を確定 → service を作る → `ResolveProcessingRate` を送る (§8.1) →
+  共有のときだけ warm-up (§11)。今の warm-up は `src/lib.rs` 1807 行で設定の読み込みより前なので、設定確定の後へ移す。
+- スレッドが所有するもの: `cpal` の host と device、開いている物理 stream (`cpal` の共有 / 自前の排他 / 自前の ASIO)、
+  読み込んだ ASIO ドライバ、各 endpoint・ドライバを mIV のどの要求が使っているかの台帳 (§10)。
+- 要求は 1 本の FIFO (`crossbeam_channel`)。機器を開く・形式を調べる・ドライバを初期化する処理は遅くなり得る
+  (ドライバ次第)。**利用者の操作の間ずっと戻らない処理 (ASIO の設定画面) は置かない** (§7.4)。待ち行列の先頭に
+  達した時点で、すでに `Closed` の要求の `Open` は実行しない。
+  - `Open { request: Arc<AudioOutputRequest>, consumer, settings }` / `Release { request_id }`
   - `Enumerate { reply }` (環境設定の機器一覧)
-  - `ResolveProcessingRate { settings, reply }` (起動時に 1 回、§8.1)
+  - `ResolveProcessingRate { settings }` (起動時に 1 回、§8.1)
 - 機器の所有と player 固有の再生処理の所有を分ける:
   - service = 物理 stream の作成・破棄・形式の決定・機器の衝突の調停・物理的なエラーの受け取り。
   - player 側 (`AudioOutput`) = pump、`AudioBuffer`、DSP handoff、`clear_buffer`、時計の更新、即時失効 (§5.4)。
     今の `AudioOutput` の公開操作はここに残す。
 - 複数の viewer context の player は同じ service を共有する。service は出力機器という 1 つのプロセス資源の所有者で、
-  各 player の items・cache・texture には触らない。service が player へ返すのは、その player の要求への返事と、
-  その player の stream の物理的な喪失の知らせだけで、どちらも **その player が要求に添えた返信口** を通す
-  (別の player・閉じた画面へ誤配しない)。
+  各 player の items・cache・texture には触らない。service が player へ伝えるのは、その player の `AudioOutputRequest`
+  の状態の遷移 (初回の確定・物理的な喪失) だけで、要求ごとの UI の起床口を通す (別の player・閉じた画面へ誤配しない)。
 
 ### 5.2 backend
 
@@ -153,13 +155,14 @@ trait OutputBackend {
     fn open(&mut self, req: &ResolvedOpen, make_render: &dyn Fn(OpenedFormat) -> RenderFn)
         -> Result<OpenedStream, OpenError>;
 }
-// RenderFn: FnMut(&mut [f32]) — 2 ch interleaved f32 を書く。中身は今の fill_output。
+// RenderFn: FnMut(&mut [f32]) — 2 ch interleaved f32 を書く。中身は今の fill_output に §5.4 の失効の境界を足したもの。
 ```
 
 - `SharedCpal`: `cpal` の WASAPI 共有。開く時点で endpoint を解決し、ID 指定で開く (D4)。
 - `WasapiExclusive`: 自前 (§7.2)。
-- `AsioCpal`: `cpal` の ASIO host (§7.4)。`asio-output` feature が無いビルドでは存在しない。
-- どの backend も `fill_output` を変えずに呼ぶ。機器の形式への変換は backend の内側の最後の段。
+- `AsioDirect`: `asio-sys` を直接使う自前の ASIO (§7.4)。`asio-output` feature が無いビルドでは存在しない。
+  `cpal` の `asio` feature は使わない。
+- 音声の処理 (`fill_output` の中身) は 3 方式で同じ。機器の形式への変換は backend の内側の最後の段。
 - テストでは `FakeBackend` (開いた順・閉じた順・失敗・遅延・喪失の注入を記録する)。
 
 ### 5.3 出力の決まり方: `AudioOutputRequest` (状態は 1 つの所有者に置く)
@@ -168,51 +171,65 @@ trait OutputBackend {
 出力要求を `AudioOutputRequest` (`Arc`、`Mutex + Condvar`) 1 つが所有し、状態を次の 1 つの enum で持つ:
 
 ```text
-enum OutputState {
-    NotRequested,          // demux がまだ音声トラックを確かめていない
-    Pending,               // service が処理中
-    Ready(ReadyOutput),    // 開いた: レート・形式・backend・機器名・source (AudioBuffer)
-    NoAudio(NoAudioReason),// 音なしで確定 (トラック無し・開けない・超過・取消)
-    Closed,                // player が閉じた・失効した
-}
+NotRequested ─→ Pending ─→ Ready ─→ Lost ─→ Closed
+     │             │         │                ↑
+     │             └→ NoAudio ────────────────┤
+     └──────────────────────────────────────→ ┘   (どの状態からも Closed へ。Closed は終端)
+
+Ready(ReadyOutput)   : 開いた。レート・形式・backend・機器名・source (AudioBuffer)・物理 stream の世代
+NoAudio(reason)      : 初回の結果が「音なし」(トラック無し・開けない・超過・ビルド非対応)
+Lost(reason)         : Ready の後で音声を出せなくなった (setup 不成立・出力の喪失・音声レーンの終了)。再取得しない
+Closed               : player が閉じた
 ```
 
-- 状態は **前へだけ進み、確定 (`Ready` / `NoAudio` / `Closed`) は一度だけ**。成功・超過・取消のどれが先でも、
-  最初の確定だけが残る。遅れて開けた stream (超過・取消の後に成功した Open) は、service がその場で解放し、
-  音を出さない・機器を保持しない。
+- **一度だけ決まるのは初回の結果** (`Ready` か `NoAudio`)。成功・超過・取消のどれが先でも、最初の遷移だけが残る。
+  遅れて開けた stream (超過・`Closed` の後に成功した Open) は、service がその場で解放し、音を出さない・機器を保持しない。
+- `Ready → Lost` と `* → Closed` の遷移では、source を失効させ (§5.4)、service へ `Release` を送って物理 stream を放す。
+  `Lost` からは戻らない (同じメディアで出し直さない。D6)。別のメディアを開くときは新しい要求を作る。
+- **音声を出せる** の判定は `Ready` かつ音声レーンが生きていること。`self.audio.is_some()` を使う箇所 (`InfoReceived` の
+  `has_audio_effective`、音声トラック選択の取得、DSP の取得、EOF の判定ほか) を実装担当が全部挙げ、この判定へ置き換える。
 - 手順:
-  1. `VideoPlayer::open` (UI) は `AudioOutputRequest` を作り (`NotRequested`)、デコーダと player に渡す。**待たない。
-     機器へ問い合わせない**。pump スレッドはここで起動してよいが、`Ready` まで何も初期化しない。
-  2. demux (`video-demux` スレッド) が初回の audio setup の前 (`decoder.rs` 2885 行より前) で、音声トラックが
-     あれば `Open` を送って `Pending` にし、確定を待つ (上限 5 秒)。トラックが無ければ `NoAudio(NoTrack)` に確定する (D12)。
-  3. service は §9.1 の順に形式を決める。**候補形式ごとに、その形式専用の `AudioBuffer` と render を作り**、物理
-     stream を開いて開始できたら `Ready` に確定する (fallback でレートが変わっても、前の候補の buffer は使わない)。
-  4. demux は `Ready` のレートで `swresample` を作る。pump は `Ready` の buffer・レートで limiter・stretch・gain ramp・
-     EOS tail を初期化してから最初の `AudioFrame` を受ける。
-  5. `NoAudio` は、今の `start()` 失敗と同じ扱いへ合流させる (`mark_audio_inactive`、映像だけ再生、音声だけの
-     メディアは失敗の表示)。
-- **`self.audio.is_some()` の意味の置き換え**: 今の「出力の初期化に成功した」は、`OutputState::Ready` かどうかに
-  置き換える。`InfoReceived` の `has_audio_effective` は、demux がその `InfoReceived` を送る時点で確定している
-  出力の状態から決める (demux は確定を待ってから info を送る。順序は実装担当が確かめる)。音声トラック選択の取得・
-  DSP の取得・EOF の判定など `self.audio` を使う箇所を実装担当が全部挙げ、同じ置き換えをする。
-- 音声トラックの切替 (`audio_track_selection`) は同じ stream・同じレートを使う (今と同じ)。トラックの無いメディアで
-  後からトラックが増えることは無い。
+  1. `VideoPlayer::open` (UI) は要求を作り (`NotRequested`)、デコーダと player に渡す。**待たない。機器へ問い合わせない**。
+     pump スレッドは起動してよいが、`Ready` まで何も初期化しない。
+  2. demux (`video-demux` スレッド) が初回の audio setup の前 (`decoder.rs` 2885 行より前) で、音声トラックがあれば要求を
+     `Pending` にしてから `Open` を送る (すでに `Closed` なら送らない)。確定を待つ (上限 5 秒)。トラックが無ければ
+     `NoAudio(NoTrack)` (D12)。
+  3. service は §9.1 の順に形式を決める。**候補形式ごとに、その形式専用の `AudioBuffer` と render を作り**、物理 stream を
+     開いて開始できたら `Ready` (fallback でレートが変わっても、前の候補の buffer は使わない)。
+  4. demux は `Ready` のレートで audio setup (`swresample`) を作る。**setup が成り立たない** (保存トラックから既定トラックへの
+     戻りも失敗) ときは、今と同じく映像は続け、要求を `Lost(SetupFailed)` にする (物理 stream を放す。DSP を取得しない)。
+  5. pump は `Ready` の buffer・レートで limiter・stretch・gain ramp・EOS tail を初期化してから最初の `AudioFrame` を受ける。
+  6. `NoAudio` でトラックがある (出力を開けない) 場合も、demux は今と同じく audio setup をして `VideoInfo` の `has_audio`・
+     `opened_audio_stream_index`・トラック一覧を作る (レートは処理レート §8.1 を使う)。そのうえで音声レーンを閉じる
+     (再生側の `has_audio_effective` は false)。今も出力の失敗とデコーダの audio setup は独立していて、Remote の
+     `remote_stream_start_inputs()` はこの metadata に依る (r2 P2-3)。実装担当はこの経路で Remote の開始条件が今と同じに
+     なることを確かめる。
+  7. 再生側は `NoAudio`・`Lost` を、今の `start()` 失敗・音声レーン喪失と同じ扱いへ合流させる (§9.3)。
+- **metadata と readiness の順序** (r2 P1-3): demux は出力の確定を待ってから `VideoInfo` を送る。ただし `InfoReceived` は UI の
+  `VideoPlayer::tick()` が作り、EngineActor が `FirstFrameReady` などを先に処理し得る (`video/mod.rs` 15204〜15347 行付近、
+  `engine/actor.rs` 749〜790・909〜945 行付近)。そこで **EngineActor は、metadata の採用で readiness の要件が決まった・変わった
+  とき、現在の epoch で保持済みの readiness (first frame・buffer ready) を評価し直す**。`InfoReceived(has_audio=false)` より
+  先に `FirstFrameReady` が来た動画が Buffering に残らないようにする。pre-info seek・保存 resume・古い epoch の破棄・terminal
+  failure の先行処理は今のまま。これは今のコードにもある順序の穴で、初期出力の失敗を通常の戻り方にする以上、ここで直す。
+- 音声トラックの切替は同じ stream・同じレートを使う (今と同じ)。
 
 ### 5.4 即時失効と物理的な解放 (D11)
 
-- `AudioOutput::drop` (と player の shutdown・fast-swap・初期化失敗) は、共通の失効経路で次を **その場で** 行う:
-  1. `AudioOutputRequest` を `Closed` に確定 (`Pending` 中なら、後で開けても §5.3 のとおり解放される)。
-  2. source の失効フラグ (`AtomicBool`) を立てる。render は毎回最初にこれを見て、立っていれば無音を書き、
-     時計・診断を更新せず返る (`AudioBuffer` の lock も取らない)。
-  3. pump の cancel、DSP 所有の終了 (`end_local_pump`)、shutdown 通知 (今と同じ)。
+- 失効の経路は 1 つ。`AudioOutput::drop`、player の shutdown・fast-swap・初期化失敗、`Lost` への遷移が同じ関数を呼ぶ:
+  1. 要求を `Closed` (または `Lost`) にする。
+  2. **`AudioBuffer` の lock の中で** 失効の印を立てる (今の `clear_buffer` と同じく UI スレッドが短く lock を取る)。
+  3. pump の cancel、DSP 所有の終了 (`end_local_pump`)、待機中の DSP handoff の終了、shutdown 通知 (今と同じ)。
   4. service へ `Release` を送る (待たない)。
-- service は `Release` を受けたら物理 stream を止めて破棄する。次の `Open` は FIFO でその後に処理されるので、
-  同じ機器を排他・ASIO で取り直すときも順序が保たれる。
-- 保証の分け方: **失効後に mIV が新しく機器へ渡す音は無い** (render が無音を書く)。失効の時点で既に機器の
-  バッファへ渡した分 (共有で数十 ms、排他・ASIO は 1〜2 周期) は鳴り終わり得る (今の `Drop` も、pause の前に
-  渡した分は同じ)。
-- D7 の付け直しは、source が失効していないときだけ行う。物理 stream には世代を持たせ、旧世代の遅延した
-  通知 (エラー・リセット) が新しい世代を止めないようにする。
+- **失効の境界** (r2 P1-2): render は `AudioBuffer` の lock を取った直後に印を見て、立っていれば無音を書き、サンプルを取り出さず、
+  時計・診断を更新せず返る。サンプルは lock の中でしか取り出さないので、**失効の後に始まった取り出しは無い**。
+  失効の瞬間に lock の外で進行中だった 1 回の render (取り出し済みの最大 1 周期) は、機器へ渡り得て、その時計の更新は旧 player の
+  時計に入る。この 1 回は「すでに機器へ渡した分」と同じ扱いにする: 旧 player の時計は破棄後に誰も読まない (native presenter は
+  fast-swap で新 payload の時計へ切り替わる)。実装担当はこの前提 (破棄後に旧時計を読む経路が無い) をコードで確かめ、あれば
+  時計の更新を lock の中の世代確認の後へ移す。
+- service は `Release` を受けたら物理 stream を止めて破棄する。次の `Open` は FIFO でその後に処理されるので、同じ機器を排他・
+  ASIO で取り直すときも順序が保たれる。
+- D7 の付け直しは、要求が `Ready` のときだけ行う。物理 stream には世代を持たせ、旧世代の遅延した通知 (エラー・リセット) が
+  新しい世代を止めないようにする。
 
 ### 5.5 時計
 
@@ -260,7 +277,7 @@ enum OutputState {
   `StreamConfig` は値渡し、`SampleRate` の型、機器名の取り方、エラーの分類 (`ErrorKind`)。**共有の `play()` は
   内部コマンドの送信なので、成功の後で非同期の開始失敗が error callback に来る** → §9.3 の出力喪失として扱う。
   既定機器の stream は使わない (D4)。
-- 0.18 系の ASIO は `asio-sys` 0.4.0 に依存する (§15 の patch はこの版に当てる)。
+- ASIO は `cpal` を通さない (§7.4)。`cpal` 0.18 系が依存する `asio-sys` 0.4.0 を元に patch 版を作る (§15)。
 - 0.18 系へ上げられない理由が見つかったら、設計担当へ返す。
 
 ### 6.3 環境設定の画面
@@ -274,8 +291,10 @@ enum OutputState {
 - サンプルレート: 排他は「機器の既定」と、機器が排他で受けるレート (§7.2。機器を握らずに調べる)。ASIO は
   44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz の固定の一覧 (ドライバを読み込んで調べない。§7.4)。
 - 注意の文 (排他・ASIO のとき): 「再生中は、ほかのアプリの音が出ません。音量は mIV の音量で調整します
-  (Windows の音量は、機器によっては効きません)。」「選んだ出力が使えないときは、音を出さずにお知らせします。」
-  mIV Sound を使っていてレートが起動時と違う場合: 「mIV Sound は、mIV を再起動すると新しいレートで使えます。」
+  (Windows の音量は、機器によっては効きません)。」「排他で使えないときは、同じ機器を共有 (Windows のミキサーを通る) で
+  鳴らしてお知らせします。機器が見つからない・ASIO を使えないときは、音を出さずにお知らせします。」
+  mIV Sound を使っていて、設定のレートが起動時の処理レートと違う場合: 「mIV Sound は、次の起動から新しい設定のレートで
+  動きます。それまでは、レートの違うメディアでは mIV Sound を通しません (音量・正規化・安全リミッタ・再生速度は効きます)。」
 - 一覧は画面を開いたとき (と「更新」ボタン) に service の `Enumerate` で取る。取得中は「読み込み中」、失敗は 1 行。
   **UI スレッドで機器を列挙しない**。ASIO の一覧はレジストリの登録名だけで、ドライバを読み込まない。
 - 設定は次に開くメディアから効く (D3)。
@@ -283,8 +302,9 @@ enum OutputState {
 ### 6.4 いま鳴っている出力の表示
 
 - 動画の右の情報欄と音楽ビューの状態行に 1 行: 例「出力: WASAPI 排他 / <機器名> / 44.1 kHz 32 bit float」。
-  共有へ戻ったとき「出力: Windows の共有 / <機器名> (排他を使えなかったため)」、音なしのとき「出力: なし (<理由>)」。
-  `AudioOutputRequest` の確定値を表示するだけ。mIV Sound を通していないとき (§8.2) もここに出す。
+  共有へ戻ったとき「出力: 共有 / <機器名> (排他を使えなかったため)」、音なしのとき「出力: なし (<理由>)」、再生の途中で
+  失ったとき「出力: なし (<理由>、再生中に使えなくなりました)」。`AudioOutputRequest` の **今の状態** を表示する。
+  mIV Sound を通していないとき (§8.2) もここに出す。
 
 ## 7. 方式ごとの詳細
 
@@ -309,8 +329,8 @@ enum OutputState {
 - 形式: 2 ch で、選んだレートについて次の順に `IsFormatSupported(EXCLUSIVE)` を試し、最初に通ったもの。
   1. float32 (`WAVEFORMATEXTENSIBLE`、`KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`)
   2. int32 (有効 32 bit) 3. int32 container・有効 24 bit 4. int24 packed 5. int16
-  - PCM の 16 bit・24 bit packed は、`WAVEFORMATEXTENSIBLE` で通らなければ通常の `WAVEFORMATEX` でも試す
-    (r1 P2-2、Microsoft の Device Formats)。
+  - PCM の 16 bit・24 bit packed・32 bit は、`WAVEFORMATEXTENSIBLE` で通らなければ通常の `WAVEFORMATEX` でも試す
+    (r1 P2-2・r2 P3、Microsoft の Device Formats)。
 - 変換 (描画スレッド、f32 → 機器の形式): まず [-1, 1] に clamp (安全リミッタの上限は 0 dBFS なので通常は効かない)。
   int16 だけ TPDF ディザ (種を固定した乱数、テストで再現できる)。24-in-32 は有効 24 bit を **上位へ左寄せ**、
   int24 packed は 3 byte の little endian。int32 (有効 32 bit) と float32 はディザなし。
@@ -329,36 +349,43 @@ enum OutputState {
 
 §10。
 
-### 7.4 ASIO (`AsioCpal`)
+### 7.4 ASIO (`AsioDirect`、`asio-sys` を直接使う)
 
-- `cpal` の ASIO host。ドライバの読み込み・呼び出しはすべて `audio-device` スレッド (D1)。`asio-sys` は **プロセスで同時に
-  1 つのドライバしか読み込めない** 前提で扱う (r1 で cpal 0.18.2 の機器列挙がドライバを順に読み込むことも確認。だから
-  一覧はレジストリの登録名だけにし、`cpal` の機器列挙を使わない)。
-- 2 ch: ドライバの出力 1/2 だけ。
-- 形式: `cpal` 0.18.2 は出力のサンプル形式をドライバの形式 (I16・I24・I32・F32) に一致させる必要がある (r1 で確認)。
-  ドライバの形式を調べ、その形式で stream を作り、render の f32 を §7.2 と同じ変換関数でその形式へ変える
-  (int24・int32 の有効ビットの扱いは `cpal` の定義に合わせる)。`cpal` が認識しない形式のドライバは §9.1 (音なし + 通知)。
-- レート: **ASIO はレートの指定を必須にする** (`audio_output_sample_rate`。環境設定で ASIO を選ぶと、まだ値が無ければ
-  48 kHz を入れる)。開くときにそのレートをドライバへ求め、受けなければ §9.1。ドライバの「今のレート」を使う選択肢は
-  置かない (読み込まないとわからず、起動時の処理レートが決まらないため。§8.1)。
-- ドライバを読み込む時期: その ASIO の stream が開いている間だけ (D5)。最後の stream を放したらドライバも放す。起動時・
-  環境設定では読み込まない。
-- **ドライバの設定画面**: mIV からは開かない (推奨、Q7)。`cpal` 0.18.2 系の `asio-sys` に `ASIOControlPanel` の binding が無く
-  (r1 で確認)、設定画面が閉じるまで戻らないドライバでは `audio-device` スレッドの FIFO が止まる。ASIO の機器の多くは
-  付属の設定アプリを持つ。マニュアルで「機器付属の設定アプリで変えてください」と案内する。
-- リセット要求: `cpal` 0.18.2 は `kAsioResetRequest`・resync・レートの変更を `StreamInvalidated` として知らせる
-  (通知は内部で 500 ms まとめられる。`kAsioBufferSizeChange` は内部で大きさを追従し、必ずしも作り直しにならない)。
-  `StreamInvalidated` を受けたら、物理 stream を閉じ、**ドライバの今のレートを問い合わせて** 設定のレートと同じなら同じ
-  source で作り直す (D7)。違えば §9.3。通知の種類だけで判断しない。
-- 未稼働時にレートが 0 を返すドライバがある (`cpal` 0.18.2 が考慮している)。開く前の問い合わせで 0 なら、設定のレートを
-  求めてから確かめる。
+- r2 P1-6: `cpal` 0.18.2 の ASIO は、ID での取得 (`device_by_id`) も機器の列挙をたどり、列挙はドライバを順に読み込む。
+  `asio-sys` はプロセスで同時に 1 つのドライバしか読み込めないので、`cpal` 経由では「B を選んだのに A を読み込む」
+  「A の使用中に B を探せない」が起きる。`Device::default_output_config()` のレートも列挙時の値で、今のレートの問い合わせに
+  ならない。そこで **ASIO は `cpal` を通さず、`asio-sys` (patch 版、§15) を直接使う自前の backend にする**。
+  `cpal` の `asio` feature は有効にしない (cpal 内部の `GLOBAL_ASIO` と所有者が 2 つにならない)。
+  - 実装担当は `asio-sys` 0.4.0 の公開 API (ドライバ名の列挙・名前を指定した読み込み・レートの問い合わせと設定・
+    出力バッファの準備・バッファの callback・メッセージの callback (リセット要求)) で足りるかを最初に確かめる。足りなければ
+    設計担当へ返す (代案は `cpal` の ASIO backend への限定 patch)。
+- ドライバの読み込み・呼び出しはすべて `audio-device` スレッド (D1)。ドライバの一覧はレジストリの登録名だけ
+  (`asio-sys` の名前の列挙。読み込まない)。読み込むのは選んだ名前のドライバだけ。
+- 2 ch: ドライバの出力 1/2 だけ。ASIO のバッファはチャンネルごと (非インタリーブ) なので、render の f32 2 ch を分けて書く。
+- 形式: ドライバのサンプル形式 (int16・int24・int32・float32 と、その有効ビットの変種) を調べ、§7.2 と同じ変換関数で書く。
+  扱えない形式のドライバは §9.1 (音なし + 通知)。
+- レート: **ASIO はレートの指定を必須にする** (`audio_output_sample_rate`。環境設定で ASIO を選ぶと、まだ値が無ければ 48 kHz
+  を入れる)。開くときにドライバの今のレートを問い合わせ、設定と違えば設定のレートを求め、受けなければ §9.1。未稼働時に 0 を
+  返すドライバは、設定のレートを求めてから確かめる。
+- ドライバを読み込む時期: その ASIO の stream が開いている間だけ (D5)。最後の stream を放したらドライバも放す。起動時・環境設定
+  では読み込まない。
+- **ドライバの設定画面**: mIV からは開かない (推奨、Q7)。設定画面が閉じるまで戻らないドライバでは `audio-device` スレッドの FIFO
+  が止まる。機器の多くは付属の設定アプリを持ち、ASIO4ALL はドライバの初期化後にタスクトレイから開ける。FlexASIO は公式の GUI を
+  持たず設定ファイルで変える (アプリの設定ボタンは何もしない、と FlexASIO の文書にある)。マニュアルで機器側の方法を案内する。
+- リセット要求 (`kAsioResetRequest`・resync・レートの変更): メッセージの callback で受けたら、`audio-device` スレッドで物理 stream を
+  閉じ、**ドライバの今のレートを問い合わせる**。設定のレートと同じなら同じ source で作り直す (D7)。違えば §9.3 (外で変えられた
+  レートを mIV が設定値へ戻し直さない)。作り直しに失敗したら §9.3。作り直しの間は短い無音が入り得る。
+  `kAsioBufferSizeChange` はバッファの大きさが変わっただけなので、同じ扱い (作り直し) で足りる。
+- ASIO の callback が止まって、明示の通知も来ない場合を検出できるかは未確認 (§14.2 の実機で確かめる)。
 
 ## 8. サンプルレートと mIV Sound・Remote
 
 ### 8.1 処理レート (プロセスの寿命で固定、D10)
 
 - service は起動時に 1 回 `ResolveProcessingRate` で **処理レート** を決め、memory の値 (`OnceLock<u32>` 相当) で公開する。
-  決まるまでは読む側が待つ (待つのは VST3 の起動時読み込みなど worker だけ。UI は読まない、または未決定として表示)。
+  **公開の条件に、UI・プラグインの読み込み完了・最初のメディアの Open を含めない** (r2 P2-2。プラグインの起動待ちの間にメディアの
+  Open が保留される経路があるので、循環させない)。問い合わせに失敗しても 48 kHz で一度だけ確定する。読む側 (VST3 の起動時読み込み・
+  chain rebuild・EffeTune の読み込み、いずれも worker) は確定を待つ。UI は待たない。
   - 共有: 選んだ機器 (既定なら起動時の既定 endpoint) の既定形式のレート。
   - 排他: `audio_output_sample_rate`、`None` なら機器の既定形式のレート。
   - ASIO: `audio_output_sample_rate` (必須)。ドライバを読み込まずに決まる。
@@ -366,31 +393,43 @@ enum OutputState {
 - 今の `default_output_sample_rate()` の呼び出し 3 か所 (VST3 起動時・chain rebuild・EffeTune の読み込み) は、機器へ問い合わせず
   この値を読む。**だからプロセスの中で bridge のレートは 1 つ** (chain rebuild・EffeTune の読み込み直しも同じレート)。
 - 設定を変えても処理レートは変わらない。次の起動で新しい設定から決まる。
+- 出力が `NoAudio` でトラックがあるときの audio setup (§5.3 の 6.) もこのレートを使う。
 
 ### 8.2 mIV Sound (ユーザー VST3・EffeTune) の適用条件
 
-- **不変条件: ローカルの pump は、DSP の段が「有効・スロットあり・その段のレート = その stream のレート」のときだけ、
-  その段を通す**。この判定を、DSP 所有権の要求 (`has_applicable_stage` → coordinator の reserve)、取得時の reset、seek の
-  reset、通常の処理、PDC、前段 limiter、EOS tail、最後の flush の **すべてで同じ関数** にする (r1 P1-5)。レートが合わない
-  pump は所有権を求めない (別の pump や Remote から奪わない)。
-- 段ごとに判定する (VST3 だけ合う・EffeTune だけ合う、を表せる)。今の `newly_applicable_dsp` の単一の bool は、段ごとの
-  「通せるか」の組へ置き換える。実装担当は handoff の流れ (`request_dsp_handoff`) が段の組の変化で正しく起動することを確かめる。
-- レートが合わないときは、そのメディアではその段を通さず (dry)、**1 回だけ** 知らせる:
-  「mIV Sound は出力のレート (<stream>) が起動時 (<処理>) と違うため、このメディアでは通していません。mIV を再起動すると
-  使えます。」情報欄の出力表示にも出す。
-- D10 によりプロセスの中で bridge のレートは変わらないので、「比べたレートと処理した bridge のレートが違う」競合は起きない
-  (r1 P1-5 の 2. は構造で消える)。VST3 の chain rebuild も同じレートで行う。
+- **不変条件: ローカルの pump は、DSP の段が「有効・スロットあり・その段のレート = その stream のレート」のときだけ、その段を通す**。
+- D10 により、bridge のレートはプロセスの中で 1 つ (処理レート、未読み込みの段も読み込めば処理レートになる)、stream のレートは
+  メディアの中で 1 つ。だから **レートが合うかはメディアごとの定数** になる。`Ready` の時点で段ごとに `rate_ok` を 1 回求めて
+  pump と player に持たせ、今の適用判定 (`has_applicable_stage` ほか、所有権の要求・取得時の reset・seek の reset・通常の処理・PDC・
+  前段 limiter・EOS tail・最後の flush) に **その定数を掛けるだけ** にする。段の有効化・無効化の扱い (token を持っている間の段の
+  追加など) は今のまま変えない (r2 P2-1)。
+- 初回の DSP 取得 (r2 P2-1): 今は autoplay で `begin_dsp_acquisition()` を呼び、metadata が無ければ `AwaitingMetadata` で待つ。
+  新しい形では、出力が未確定 (`NotRequested`・`Pending`) の間も同じ待ちに含める (待つ条件に「出力の確定」を足す)。再生の意図と
+  seek 先は今と同じく保持する。確定の後:
+  | 条件 | 処理 |
+  | --- | --- |
+  | `Ready` かつ `rate_ok` の段があり、再生の意図あり | 今の初回 handoff に合流 |
+  | 通せる段が無い (`rate_ok` が無い・`NoAudio`) | reserve しない |
+  | `Lost`・`Closed` | 待機中の handoff と所有権を終え、遅れた completion で再生を再開しない |
+- レートが合わない pump は所有権を求めない (別の pump や Remote から奪わない)。
+- レートが合わないときは、そのメディアではその段を通さず (dry)、**1 回だけ** 知らせる。文言は原因で分ける (r2 P3):
+  - 設定を変えたため (設定のレート ≠ 処理レート): 「mIV Sound は次の起動から新しい設定のレートで動きます。このメディアでは通して
+    いません。」
+  - 排他を使えず共有へ戻ったなど (設定のレート = 処理レートだが stream のレートが違う): 「出力のレートが <処理> と違うため、この
+    メディアでは mIV Sound を通していません。」
+  - どちらも「音量・正規化・安全リミッタ・再生速度は効いています」を添える。情報欄の出力表示にも出す。
+- これは「mIV の処理はそのまま通す」という利用者の決定の例外なので、Q8 の回答を得てから仕様として確定する。
 
 ### 8.3 Remote
 
-- Remote の headless player は **常に共有** を使う (今と同じ「開く時点の既定」。排他・ASIO の設定を使わない)。
-  音声トラックがあれば出力を求め (D12)、開けなければ `NoAudio` (この player は一時停止のまま使われ、配信音声は時計なし
-  worker なので配信には影響しない)。`has_audio`・`opened_audio_stream_index` などメタデータは出力の可否と無関係に保つ
-  (実装担当が確かめる)。
-- Remote の配信 (`clockless_transcode.rs`) は bridge のレートに合わせる今の仕組みのまま。D10 で bridge のレートが
-  プロセスの中で変わらないので、配信中の作り直しとの調停は要らない。
-- headless の共有 stream が開いている endpoint を、ローカルが後から排他で求めると開けない (§10 の表)。これは今回は
-  そのまま (headless が機器を求めない形にするのは Remote の範囲の変更なので、気になれば別項目)。
+- Remote の headless player は **常に共有** を使う (今と同じ「開く時点の既定」。排他・ASIO の設定を使わない)。音声トラックがあれば
+  出力を求め (D12)、開けなければ `NoAudio`。この player は一時停止のまま使われ、配信音声は時計なし worker なので配信には影響しない。
+  `has_audio`・`opened_audio_stream_index` などの metadata は §5.3 の 6. で今と同じに作る。
+- Remote の配信 (`clockless_transcode.rs`) は bridge のレートに合わせる今の仕組みのまま。D10 で bridge のレートがプロセスの中で
+  変わらないので、配信中の作り直しとの調停は要らない。
+- headless の共有 stream が開いている endpoint を、ローカルが後から求めると §10 の表のとおり共有になる。headless を「機器を求めない
+  player」にする案 (r2 P2-3 の推奨) は Remote の範囲の変更で、headless の衝突の行を減らせるが、今回は採らない (今の headless の
+  経路を変えない方が、Remote の回帰の危険が小さい)。気になれば別項目にする。
 
 ## 9. 開くときの決め方と失敗の戻り方
 
@@ -407,6 +446,9 @@ enum OutputState {
 | ASIO: ドライバが無い・読み込めない・使用中・レートを受けない・形式が扱えない・stream を作れない | 音なし (D13。ASIO と WASAPI の機器が同じ物理機器かは推測しない) | トースト「ASIO <ドライバ名> を使えません (<理由>)」 |
 | ASIO の無いビルドで ASIO が保存されている | 音なし | トースト「このビルドは ASIO に対応していません」 |
 
+| 共有: 選んだ機器はあるが開けない | 音なし | トースト (理由つき) |
+| 排他の fallback の途中で Windows の既定が変わった | 再解決しない。最初に解決した endpoint の共有だけを試す | (上の行と同じ) |
+
 - トーストは起動中に同じ理由・同じ機器で 1 回 (曲ごとに出し続けない)。情報欄の出力表示は毎回。
 - 戻ったときも保存済みの設定は書き換えない (D4)。
 - 共有へ戻ったときのレートは `Ready` が運ぶので、デコーダはそのレートで変換する (§5.3)。mIV Sound は §8.2 で dry になり得る。
@@ -417,19 +459,43 @@ enum OutputState {
 
 ### 9.3 再生中の出力の喪失 (D6)
 
-- 対象: 共有の `DeviceNotAvailable`・`StreamInvalidated`・`play()` 後の非同期の開始失敗、排他の
-  `AUDCLNT_E_DEVICE_INVALIDATED` と音声 event の途絶、ASIO の `StreamInvalidated` でレートが変わっていた場合・ドライバの停止。
-  `BackendSpecific` 等の一時的なエラーは今と同じくログだけ。
-- service は物理 stream を閉じ、その player の要求の返信口へ「出力喪失 (理由)」を送る。player 側は **その player の音声レーン
-  だけを終了させる要求** として demux・audio decoder・pump へ伝える (r1 P1-3):
-  - demux を `detach_audio_lane()` (`decoder.rs` 1679 行) の **唯一の実行者** として保つ。demux は、送信待ち・一時停止中・
-    packet 受信待ち・EOS 待ちの各待ちの地点で、この要求を見て抜けられるようにする (待ちを起こす手段を足す)。
-  - pump は要求を見たら processed・raw を捨て、以後 `notify_audio_active()` や buffer の会計を公開しない。
+- 対象: `cpal` の共有の error callback (r2 P2-5: 0.18.2 の WASAPI はエラーで出力ループを抜けるので、**error callback はすべて出力の
+  喪失として扱う**。ループを抜けない種類 (`Xrun` 等) があれば、実装担当が 0.18.2 のコードで確かめてログだけにする)、`play()` 後の
+  非同期の開始失敗、排他の `AUDCLNT_E_DEVICE_INVALIDATED` と音声 event の途絶、ASIO のレートの変わったリセット・作り直しの失敗・
+  ドライバの停止。
+- service は物理 stream を閉じ、要求を `Ready → Lost(理由)` にする (§5.3)。source は §5.4 で失効する。
+- **音声レーンの終了を全 worker へ届ける** (r2 P1-4):
+  - 要求に「音声レーンの終了」の印と、**閉じることで全員を起こす通知口** (要求が持つ `Sender` を `Lost`・`Closed` で drop する。
+    受け手は channel の切断で起きる) を持たせる。既存の `cancel` (動画全体) は使わない (映像まで止まる)。
+  - demux・audio decoder・pump は、それぞれの待ち (下表) を、この通知口との `select` にする。
+  - demux は通知を見たら `detach_audio_lane()` (`decoder.rs` 1679 行) に合流する。**demux を唯一の実行者に保つ**。映像の packet・
+    seek flush を途中で捨てない。`pending_audio_inactive` を `SeekCompleted` より先に届ける今の規則
+    (`decoder.rs` 3448〜3458・3883〜3894・4210〜4225 行付近) を保つ。
+  - audio decoder は packet 待ち・一時停止の park・frame の送信待ちのどこでも、通知を見て抜ける。
+  - pump は通知を見たら、今の「入力の切断」と同じ後始末 (`audio.rs` 3434〜3452 行付近: キューの破棄・会計の終了・
+    `mark_audio_inactive`) を通り、DSP 所有を放す。**今の `shutdown_rx` での `return` (`audio.rs` 1970・1975 行付近) は後始末を
+    通らないので、shutdown も同じ後始末を通る形に直す**。以後 `notify_audio_active()` や buffer の会計を公開しない。
+
+  | 待ち | 場所 (r2 の確認) |
+  | --- | --- |
+  | demux の control の送信待ち | `decoder.rs` 328〜363 |
+  | 音声 packet の送信待ち | `decoder.rs` 489〜543 |
+  | 映像 packet の送信待ち | `decoder.rs` 408〜444・3978〜3992・4040〜4053 |
+  | seek flush | `decoder.rs` 1748〜1792・3792〜3848 |
+  | EOS の送信と待ち | `decoder.rs` 4156〜4233 |
+  | audio decoder の受信待ち | `decoder.rs` 1805〜1818 |
+  | audio decoder の一時停止 | `decoder.rs` 6486〜6567 |
+  | `audio_tx` の送信待ち | `decoder.rs` 7345〜7395 |
+  | pump の取り込み停止・受信待ち | `audio.rs` 1946〜1985 |
+
   - 合流の条件: トラック選択の終了、音声 packet の配送の終了、`audio_lane_lost` と壁時計の anchor、音声キューの会計のリセット、
-    動画は `AudioInactive`、音声だけは `DecoderEvent::Failed` の配送、seek serial、EOF の判定でキュー残量が 0 になること。
-    `EngineActor` の既存の遷移を使い、新しい `EngineState` は足さない。
-  - 音声だけのメディアの失敗の文言は理由に合わせる: 今の「音声デコード処理が終了したため再生を停止しました」
-    (`decoder.rs` 1653 行) に並べて「音声の出力機器が使えなくなったため再生を停止しました」を足す。
+    動画は `AudioInactive`、音声だけは terminal failure、seek serial、EOF の判定でキュー残量が 0 になること。`EngineActor` の既存の
+    遷移を使い、新しい `EngineState` は足さない。
+- **音声だけのメディアの terminal failure を型で持つ** (r2 P1-5): 今は `drain_engine_events()` が理由の文字列を
+  `AUDIO_ONLY_LANE_LOST_REASON` と完全一致で比べて、player の `error` と `shutdown_workers_for_error()` を起こす
+  (`video/mod.rs` 15208〜15214 行付近)。文字列を増やすと取りこぼすので、失敗の種類 (音声デコードの終了 / 出力機器の喪失) を
+  イベントに型で持たせ、表示文はその種類から作る (「音声デコード処理が終了したため再生を停止しました」「音声の出力機器が使えなく
+  なったため再生を停止しました」)。
 - トースト「音声の出力機器が使えなくなりました (<理由>)。次に開くメディアから、設定の出力で開き直します」。
 - 実装担当は、レーン喪失の既存の経路で合流できない理由が見つかったら、設計担当へ返す。
 
@@ -450,11 +516,14 @@ enum OutputState {
 | 先に持っているもの | 後から求めるもの | 結果 |
 | --- | --- | --- |
 | endpoint X の排他 | X の排他・共有 | 音なし + トースト「ほかの画面で <機器名> を排他で再生中のため、音声を出せません」 |
-| endpoint X の共有 (mIV の別の player・headless) | X の排他 | 開けない → §9.1 のとおり X の共有で開く |
+| endpoint X の共有 (mIV の別の player・headless、1 本以上) | X の排他 | **排他の初期化を試さず** X の共有で開く (r2 P2-4: Windows の「排他モードのアプリケーションを優先する」で mIV 自身の共有 stream を奪わないため)。トーストは §9.1 の排他を使えない行と同じ (理由「mIV のほかの画面が共有で使用中」) |
+| endpoint X の共有 | X の共有 | 通常どおり開く (共有どうしは並べられる) |
 | ASIO ドライバ A | ASIO A | 音なし + トースト「ほかの画面で ASIO <A> を使用中です」(1 つのドライバで 2 本の stream は開かない) |
 | ASIO ドライバ A | ASIO B | 音なし + トースト「ほかの画面で ASIO <A> を使用中のため、<B> を使えません」 |
 | 何かを持っている | 別の endpoint・別の方式 | 通常どおり §9.1 |
 
+- 台帳は endpoint ごとに共有の本数と排他の有無を数える。共有が複数ある間は、1 本が閉じても排他を許さない。
+- Remote headless の失敗はトーストを出さず、ログだけ (§9.2)。
 - 一時停止中の別窓の player も D5 で機器を持ち続ける (Q2 で利用者に確認)。
 - context の移管 (`src/app/viewer_context_registry.rs` 7088〜7135 行付近) で player が動いても、同じ player が要求を持ち続け、
   出力を開き直さない。detached viewer の述語・viewport 経路には触らない (CLAUDE.md の凍結ルール)。触る必要が出たら止めて
@@ -467,7 +536,7 @@ enum OutputState {
 - 出力の確定待ちは demux スレッド (§5.3)。`video-demux` は `decoder.rs` 2260〜2277 行で spawn されるので、初回 audio setup の前で
   待つ限り UI から同期に到達しない (r1 で確認)。
 - 起動時の warm-up (共有のときだけ) は、今と同じく別の短命スレッドで行い、service の FIFO に入れない (150 ms の sleep で最初の
-  `Open` を遅らせない)。排他・ASIO のときは行わない。
+  `Open` を遅らせない)。排他・ASIO のときは行わない。開始の位置は設定の確定の後 (§5.1。今は `lib.rs` 1807 行で設定の読み込みより前)。
 - render (callback) は今も `AudioBuffer` の `Mutex` を取る。service・描画スレッドは、機器の操作 (開く・閉じる・形式の問い合わせ)
   の間にこの lock を持たない。
 - perf event (`cat = "audio_out"`): `device_request` (要求の作成・待ち行列の待ち時間)、`device_open` (backend・機器・レート・形式・
@@ -511,16 +580,20 @@ enum OutputState {
   マニュアル・アプリ内 (環境設定の ASIO の段の下と、ライセンス表示) に置く案。正確な文言・場所の義務は 2.3.5 の契約書で確かめる
   (未確認)。ロゴは使わない (推奨)。
 - **Q6 選んだ出力が使えないとき**:
-  - A (推奨): 別の機器へは自動で出さない。排他を使えないときだけ同じ機器の共有で鳴らす。それ以外は音なし (映像は続く) + 通知。
+  - A (推奨): 別の機器へは自動で出さない。排他を使えないときだけ同じ機器の共有で鳴らす (このときは Windows のミキサーを通る。
+    知らせる)。それ以外 (機器が見つからない・ASIO を使えない) は音なし (映像は続く) + 通知。
   - B: Windows の既定の機器 (共有) で鳴らす (ヘッドホンのつもりがスピーカーから鳴ることがある)。
-- **Q7 ASIO ドライバの設定画面**: A (推奨): mIV からは開かない。機器付属の設定アプリを案内する (`cpal` に入口が無く、閉じるまで
-  戻らないドライバで出力が止まるため)。B: 開くボタンを置く (`asio-sys` への binding の追加と、開いている間の扱いの設計が要る。
-  ASIO4ALL・FlexASIO のように付属アプリの無いドライバでは B が要る)。
-- **Q8 出力レートを変えたときの mIV Sound**: A (推奨): mIV Sound は起動時のレートで動き続け、出力のレートが違うメディアでは通さず、
-  「再起動すると使えます」と知らせる。B: その場で作り直す (実行中の EffeTune の状態の受け渡しの新設、別窓・Remote が使用中の調停。
-  +1 週間以上)。
-- **Q9 機器の設定アプリでレートを変えたとき** (ASIO): 再生中のメディアの音はそこで終わり (映像は続く)、次のメディアから設定の
-  レートで開き直す (推奨。D6)。同じレートでバッファの大きさだけ変えた場合は、音を止めずに付け直す (D7)。
+- **Q7 ASIO ドライバの設定画面**: A (推奨): mIV からは開かない。機器側の方法 (付属の設定アプリ、ASIO4ALL はタスクトレイ、FlexASIO は
+  設定ファイル) をマニュアルで案内する。設定画面が閉じるまで戻らないドライバで出力の処理が止まるため。B: 開くボタンを置く
+  (`asio-sys` への binding の追加と、開いている間の扱いの設計が要る)。
+- **Q8 出力レートを変えたときの mIV Sound** (「mIV の処理はそのまま通す」の例外):
+  - A (推奨): mIV Sound は起動時の設定のレートで動き続ける。設定のレートを変えたら、次の起動まで、レートの違うメディアでは mIV Sound を
+    通さない (知らせる。音量・正規化・安全リミッタ・再生速度は効く)。排他を使えず共有へ戻ってレートが違ったときも、そのメディアでは
+    通さない (再起動しても、その機器が排他で使えない間は同じ)。
+  - B: その場で作り直す (実行中の EffeTune の状態の受け渡しの新設、別窓・Remote が使用中の調停。+1 週間以上)。
+- **Q9 機器の設定アプリでレートを変えたとき** (ASIO): 再生中のメディアの音はそこで終わり (映像は続く)、次のメディアから設定のレートで
+  開き直す (推奨。D6)。同じレートでバッファの大きさだけ変えた場合は、stream を作り直して同じメディアの再生を続ける (D7。作り直しの
+  間に短い無音が入り得る)。
 
 ## 14. 確認の計画
 
@@ -544,6 +617,21 @@ enum OutputState {
 - D7: 同じレートのリセットで同じ source が付け直され、PTS が戻らない。旧世代の遅延通知が新しい世代を止めない。失効済みの source は
   付け直さない。レートが変わっていれば §9.3。
 - 複数 context: 一方の `Release`・喪失・リセットが、他方の時計・キュー・DSP 所有権に作用しない。
+- r2 で足したもの:
+  - callback の失効の競合: lock の取得の直前・lock の待ち・取り出しの後のそれぞれで失効させ、失効の後に始まった取り出しが無い。
+  - 出力の確定の後の audio setup の失敗: 物理 stream を放し、映像だけで続く。DSP 所有権を取らない。
+  - metadata と readiness の逆順: `FirstFrameReady` が `InfoReceived(has_audio=false)` より先でも Playing / Paused に着く。
+    `AudioInactive` の先行、pre-info seek、音声だけの再生も。
+  - 初回の info と出力の喪失が同時: 音声だけでは出力の喪失の理由が残り、worker が終わる。
+  - 喪失の待ちの解除: 上の表の各待ち (packet 待ち・pause の park・control の満杯・映像 packet の送信待ち・EOS の送信待ち) から抜ける。
+  - shutdown が入力の切断と同じ後始末を通る。
+  - DSP の初回の取得: `Pending` の間の autoplay・pause・seek を保ち、確定の後で必要なときだけ handoff。`rate_ok` の無い段で reserve しない。
+  - 起動の順: 処理レートの確定を遅らせても UI が動き、プラグインの読み込みと最初の Open が互いを待たない。
+  - headless の出力の失敗: `opened_audio_stream_index` を保ち、配信の開始条件を満たす。
+  - 共有 → 排他: 自分の共有 stream がある endpoint では、排他 backend の初期化を呼ばない。
+  - ASIO A・B: B を選んだとき A を一度も読み込まない。作り直しの失敗はレーン喪失へ合流。
+  - 音声だけの terminal failure: `first_tick_keeps_audio_only_terminal_reason_when_info_is_also_ready()` を 2 つの理由で。
+  - 依存: `asio-output` 有効の依存グラフに `cpal` の `asio` feature と registry の `asio-sys` が無い (§15)。
 - 設定: 環境設定で選ぶ → OK → 保存 → 次の `Open` の要求に載る、まで通し (メモリ「新設定は編集→OK→効果まで通しで」)。
   `settings_transfer` の分類のテスト。UI のスナップショット (新しい段)。
 - ビルド: `asio-output` 無効で今までどおり通る。有効で `CPAL_ASIO_DIR` が無い・中身が足りないときは、通信も一時ディレクトリの参照もせず
@@ -602,13 +690,19 @@ SDK の写しの文書を主に使った。
   - 2.3.5 で SDK のフォルダ構成が変わった ("reorganizes") とあり、`asio-sys` の build.rs が通るかは未確認。
   - `asio-sys` の README: "Users must comply with Steinberg's licensing terms."
 - **mIV のビルドでの扱い (設計)**:
-  - `asio` は本体 crate の cargo feature `asio-output` (案) で有効にする。**既定は無効** (開発機・Codex の sandbox・CI・`cargo test` は
+  - ASIO は本体 crate の cargo feature `asio-output` (案) で有効にする。**既定は無効** (開発機・Codex の sandbox・CI・`cargo test` は
     SDK 無しで今までどおり)。`--all-features` を使う経路が無いことを実装担当が確かめる。
   - **自動取得を起こさない**: 本体の build.rs や release wrapper の検査だけでは、依存 crate の build.rs が先に走る経路 (直接の
     `cargo check --features asio-output` 等) を防げない (r1 P1-7)。そこで `asio-sys` 0.4.0 に限定の patch を当てた crate
-    (`crates/asio-sys-patched`、`[patch.crates-io]`。既存の `crates/unrar-patched` と同じ形) を使い、その build.rs で
-    **`CPAL_ASIO_DIR` が無い・必要なファイルが無いときは、通信も一時ディレクトリの参照もせずに止める**。ダウンロードの処理は削る。
-    変更点は `PATCHES.md` に書く (Apache-2.0 の改変の表示)。
+    (`crates/asio-sys-patched`) を作り、**本体 crate から path 依存で直接使う** (`asio-sys = { path = ..., optional = true }`、
+    `asio-output` feature で有効)。`cpal` の `asio` feature は有効にしない (§7.4) ので、registry の `asio-sys` は依存グラフに入らない。
+    `[patch.crates-io]` は使わない (r2 P2-6: patch は候補を足すだけで、依存更新で外れ得るため)。patch 版の build.rs は、
+    **`CPAL_ASIO_DIR` (名前は patch 版で `MIV_ASIO_SDK_DIR` に変えてもよい) が無い・必要なファイルが無いときは、通信も一時ディレクトリの
+    参照もせずに止める**。ダウンロードの処理は削る。変更点は `PATCHES.md` に書く (Apache-2.0 の改変の表示)。workspace では
+    `crates/unrar-patched` と同じく member にしない扱いを検討する (実装担当が今の `Cargo.toml` の形に合わせる)。
+  - 依存グラフの検査: テスト (または build script) で `cargo metadata` 相当を見て、`cpal` の `asio` feature が無いこと、`asio-sys` が
+    patch 版の path だけであることを確かめる。`scripts/build-process-policy.ps1` は `--all-features` を許し、`build-release.ps1` は
+    追加の引数を渡すので、SDK 未設定でこれらの経路がはっきり失敗することも確かめる。
   - 生成済みの binding・ライブラリを再利用する判定 (build.rs の既存の判定) が、SDK の版を変えたときに古いものを使わないかを確かめる。
   - SDK はリポジトリに入れない。ビルド機の決まった場所に利用者が置く (場所・バックアップの扱いは契約書の本文を読んでから決める。
     未確認事項)。
@@ -636,11 +730,12 @@ SDK の写しの文書を主に使った。
 ## 17. 実装の段取り (案)
 
 1. `cpal` を 0.18 系へ上げる (§6.2 の移行)。`AudioDeviceService` と `SharedCpal` で今と同じ動作 (開く時点の既定 endpoint の共有) を
-   再現し、`AudioOutputRequest` (§5.3)・即時失効 (§5.4)・出力喪失のレーン終了 (§9.3)・処理レート (§8.1)・DSP の適用条件 (§8.2) に
-   置き換える。ここで E1〜E3 が直る。**ここがいちばん大きく、共有モードを含む再生の土台を変えるので、独立実装レビューをここで 1 回受ける。**
+   再現し、`AudioOutputRequest` (§5.3)・即時失効 (§5.4)・readiness の再評価 (§5.3)・出力喪失のレーン終了 (§9.3)・処理レート (§8.1)・
+   DSP の適用条件 (§8.2) に置き換える。ここで E1〜E3 が直る。**ここがいちばん大きく、共有モードを含む再生の土台を変えるので、独立実装
+   レビューをここで 1 回受ける。**
 2. 段 1: 機器の選択 (設定・環境設定の画面・`Enumerate`・ID での選択・§9.1 の「見つからない」・§10 の表)。
 3. 段 2: `WasapiExclusive` (形式・変換・描画スレッド・戻り方・喪失)。
-4. 段 3: `AsioCpal` (`asio-sys` の patch・feature・ドライバの時期・リセット)。
+4. 段 3: `AsioDirect` (`asio-sys` の patch・feature・ドライバの時期・リセット)。
 5. 文書・perf・ui-responsiveness・公開文書。
 
 区切りごとにコミットし、1 の後と 2〜4 の後で独立実装レビューを受ける (区切り方は統括と相談)。段 1 の土台はテストの段階分けの
@@ -655,6 +750,14 @@ SDK の写しの文書を主に使った。
   設定画面の binding の不在、SDK の自動取得) と P2 7 件。r2 で、即時失効 (D11)、出力要求の単一の状態 (§5.3)、demux が出力を求める
   (D12)、レーン終了の要求 (§9.3)、mIV Sound のレートをプロセスの寿命で固定 (D10)、ASIO の一覧をレジストリだけ・設定画面を出さない
   (§7.4)、`asio-sys` の patch (§15)、別の機器へ自動で出さない (D13) に改めた。
+
+- 2026-12-16: 再レビュー r2 は REVISE。P1 6 件 (`Ready` の後の終了を表せない、callback の失効の競合、metadata と readiness の順序、
+  音声レーン終了を全 worker の待ちへ届ける構造、音声だけの terminal failure の文字列比較、`cpal` の ASIO が名前指定で取得できない) と
+  P2 6 件。D10〜D13 の方針は支持された。r3 で、状態に `Lost` を足して遷移を定義 (§5.3)、失効を `AudioBuffer` の lock の中に置く (§5.4)、
+  EngineActor が metadata の採用で readiness を評価し直す (§5.3)、閉じると全員を起こす通知口と各待ちの `select`・shutdown の後始末
+  (§9.3)、失敗の種類を型で持つ (§9.3)、ASIO を `asio-sys` 直接の backend にする (§7.4)、`rate_ok` をメディアごとの定数にする (§8.2)、
+  起動の順 (§5.1・§8.1)、`NoAudio` でも metadata を作る (§5.3)、共有 → 排他で初期化を試さない (§10)、`asio-sys` を path 依存で直接使う
+  (§15)、Q6〜Q9 の文言、に改めた。
 
 ## 19. r1 のレビューで確かめた、同じ viewer context の経路 (記録)
 
