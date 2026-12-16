@@ -2229,6 +2229,21 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
 
 #### `audio.rs`
 
+§1.1114 の共有出力は、プロセス共通の `audio_device::AudioDeviceService` が持つ
+`audio-device` スレッドの FIFO で開閉する。UI は要求と source を作り、demux が音声トラックを
+見つけたところで `AudioOutputRequest` を開始し、初回結果を最大5秒待つ。音声なしでは機器を開かない。
+共有の既定 endpoint は開く時点に ID へ解決する。Ready が運ぶ形式のレートで decoder と pump を初期化する。
+この段階では方式・機器の設定はまだ読まず、共有・Windows の既定だけを使う。動作レート R は後続の塊 B。
+
+要求は NotRequested / Pending / Ready / NoAudio / Lost / Closed を所有する。
+player の終了・出力喪失では source の buffer lock 内で失効し、render の消費から時計更新までを同じ lock 内で完了する。
+物理 stream の停止・drop は FIFO へ渡す。demux・audio decoder は終了通知の切断または既存の短い待ちから喪失を観測する。
+demux が音声 routing と壁時計への移行を所有し、動画の packet / flush を保持したまま音声を外す。
+音声だけの終端は `AudioLaneFailure` でデコード終了と出力喪失を区別する。
+RemoteHeadless は出力だけの失敗ではエラーにせず、配信用の has_audio と opened_audio_stream_index を保持する。
+初回 metadata の採用では同 epoch の readiness latch を残して再評価する。
+warm-up の stream も service が所有し、150ms の保持期限を FIFO の受信待ちで管理するため、待機時間は後続 Open を塞がない。
+
 - EffeTune 適用時の DSP 順序は normalize → ユーザー VST3 → 任意の EffeTune 前段
   SafetyLimiter → EffeTune → 手動 boost → 常時有効の最終 SafetyLimiter → 出力音量。
   前段は別 instance の ceiling 0 dBFS / lookahead 5 ms / release 100 ms で、

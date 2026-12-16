@@ -27,6 +27,7 @@
 
 pub mod anime4k_policy;
 pub mod audio;
+pub mod audio_device;
 pub mod audio_diagnostics;
 pub mod audio_stretch;
 pub mod audio_track_selection;
@@ -12290,12 +12291,14 @@ impl VideoPlayer {
             g.published_state_handle()
         };
 
-        // 音声出力デバイスのサンプルレートを先に取得し、デコーダーの swresample
-        // 出力レートと cpal ストリームレートを **同じ値** に揃える。
-        // 揃えないとデバイスが期待するレートと違うレートのサンプルが届き、
-        // 「ピッチが下がってスロー再生」になる (ユーザー報告のバグ)。
-        // デバイスが取れなければ 48kHz をフォールバック。
-        let target_rate = audio::default_output_sample_rate().unwrap_or(48_000);
+        // 実際の出力レートは demux が service の確定値から取得する。
+        // ここでは機器へ問い合わせず、出力を取得できない場合の metadata 用の値だけ渡す。
+        let target_rate = 48_000;
+        let output_request = audio_device::AudioOutputRequest::new(
+            engine_event_tx.clone(),
+            matches!(output_consumer, VideoOutputConsumer::Presentation),
+        );
+        let _ = clock.audio_output_request.set(Arc::clone(&output_request));
 
         // perf overlay 用 skip counter を decoder スレッドと共有 (= dropped_full 時に
         // decoder 側から +1)。UI 側 dropped_past は VideoPlayer::tick 内の別 counter。
@@ -12335,6 +12338,7 @@ impl VideoPlayer {
         #[cfg(windows)]
         let native_video_rx = video_rx.clone();
         let audio = match audio::start(
+            Arc::clone(&output_request),
             audio_rx,
             clock.clone(),
             engine_event_tx.clone(),
@@ -12345,6 +12349,7 @@ impl VideoPlayer {
         ) {
             Ok(a) => Some(a),
             Err(e) => {
+                output_request.fail_initial(audio_device::OutputFailure::Open(e.clone()));
                 crate::logger::log(format!("audio output failed: {e} (映像のみ再生)"));
                 // audio 出力失敗 → fallback wall clock で進行させる
                 clock.mark_audio_inactive();
@@ -12537,10 +12542,16 @@ impl VideoPlayer {
     /// のみ。demux の終端 Failed は cancel まで空きを待って送る。
     fn drain_engine_events(&mut self) {
         let mut engine = self.engine.lock().unwrap();
-        let mut audio_only_failed = false;
+        let mut audio_only_failed = None;
         while let Ok(ev) = self.engine_event_rx.try_recv() {
-            if let EngineEvent::Decoder(engine::state::DecoderEvent::Failed { reason }) = &ev {
-                audio_only_failed |= reason == decoder::AUDIO_ONLY_LANE_LOST_REASON;
+            if let EngineEvent::Decoder(engine::state::DecoderEvent::AudioLaneFailed { kind }) = &ev
+            {
+                if *kind == engine::state::AudioLaneFailure::Output
+                    && matches!(self.video_output, VideoOutputState::RemoteHeadless(_))
+                {
+                    continue;
+                }
+                audio_only_failed = Some(*kind);
             }
             let readiness_event = match &ev {
                 EngineEvent::Decoder(engine::state::DecoderEvent::SeekCompleted {
@@ -12577,8 +12588,8 @@ impl VideoPlayer {
             }
         }
         drop(engine);
-        if audio_only_failed && self.error.is_none() {
-            self.error = Some(decoder::AUDIO_ONLY_LANE_LOST_REASON.to_owned());
+        if let Some(kind) = audio_only_failed.filter(|_| self.error.is_none()) {
+            self.error = Some(kind.message().to_owned());
             self.shutdown_workers_for_error();
         }
     }
@@ -12846,6 +12857,16 @@ impl VideoPlayer {
         Some(choice)
     }
 
+    pub(crate) fn take_audio_output_notice(&self) -> Option<String> {
+        if matches!(self.video_output, VideoOutputState::RemoteHeadless(_)) {
+            return None;
+        }
+        self.clock
+            .audio_output_request
+            .get()
+            .and_then(|request| request.take_notice())
+    }
+
     pub fn take_audio_track_open_notice(
         &self,
     ) -> Option<audio_track_selection::AudioTrackOpenNotice> {
@@ -13033,6 +13054,9 @@ impl VideoPlayer {
         let Some(audio) = self.audio.as_ref() else {
             return false;
         };
+        if self.info.is_some() && !audio.output_ready() {
+            return false;
+        }
         if !audio.has_applicable_dsp() {
             audio.note_dsp_acquisition_not_started();
             return false;
@@ -13161,6 +13185,14 @@ impl VideoPlayer {
         if self.info.is_none() {
             return;
         }
+        if self
+            .clock
+            .audio_output_request
+            .get()
+            .is_some_and(|request| request.ended())
+        {
+            return;
+        }
         let requested_position = {
             let mut acquisition = self.dsp_handoff.lock().unwrap();
             match &*acquisition {
@@ -13197,6 +13229,34 @@ impl VideoPlayer {
 
     #[cfg(windows)]
     fn poll_dsp_acquisition(&self) {
+        if self
+            .clock
+            .audio_output_request
+            .get()
+            .is_some_and(|request| request.ended())
+        {
+            if self.info.is_none() {
+                return;
+            }
+            let position = self.dsp_requested_position();
+            if self.cancel_dsp_acquisition()
+                && self.info.as_ref().is_some_and(|info| info.has_video)
+            {
+                if let Some(position) = position {
+                    self.seek_with_play_state(
+                        position.resolve(self.position()),
+                        false,
+                        SeekOrigin::Internal(InternalContinuation::Dsp),
+                    );
+                    self.engine
+                        .lock()
+                        .unwrap()
+                        .apply_internal_continuation(true, InternalContinuation::Dsp);
+                }
+            }
+            return;
+        }
+
         let completion = {
             let mut pending = self.dsp_handoff.lock().unwrap();
             let LocalDspAcquisition::Waiting(current) = &*pending else {
@@ -15232,7 +15292,10 @@ impl VideoPlayer {
                 match result {
                     Ok(mut info) => {
                         *self.audio_track_open_notice.lock().unwrap() = info.open_notice.take();
-                        if self.audio.is_some()
+                        if self
+                            .audio
+                            .as_ref()
+                            .is_some_and(|audio| audio.output_ready())
                             && info.opened_audio_stream_index.is_some()
                             && !self.clock.audio_lane_lost()
                         {
@@ -15267,11 +15330,15 @@ impl VideoPlayer {
                         );
                         // Validate outputs before restoring or publishing adopted metadata.
                         let info_event = if !self.info_event_emitted {
-                            // audio output 起動に失敗した場合 (`self.audio.is_none()`)
+                            // 出力の初回確定が NoAudio の場合も、トラックの metadata は保持する。
                             // は has_audio=false で engine に通知する。さもなくば engine が
                             // BufferReady を永久に待ち Buffering で固まる (= audio が決して
                             // 再生されないため audio.rs から BufferReady が出ない)。
-                            let has_audio_effective = info.has_audio && self.audio.is_some();
+                            let has_audio_effective = info.has_audio
+                                && self
+                                    .audio
+                                    .as_ref()
+                                    .is_some_and(|audio| audio.output_ready());
                             // audio-only ファイル (映像トラック無し) は `has_video=false`。
                             // engine は has_video で `FirstFrameReady` 待ちを gate する
                             // (映像 thread が無く FirstFrameReady が来ないため)。
@@ -15280,8 +15347,21 @@ impl VideoPlayer {
                             // 再生できる出力がゼロ。engine は is_ready(false,false) で永久
                             // Buffering になるので、open エラーとして表面化し worker を畳む
                             // (無音のまま preparing で回り続けるのを防ぐ)。
-                            if !has_video_effective && !has_audio_effective {
-                                self.error = Some("音声出力を初期化できませんでした".to_string());
+                            if !has_video_effective
+                                && !has_audio_effective
+                                && !matches!(self.video_output, VideoOutputState::RemoteHeadless(_))
+                            {
+                                self.error = Some(
+                                    if self.clock.audio_output_request.get().is_some_and(|r| {
+                                        matches!(r.state(), audio_device::OutputState::Lost(_))
+                                    }) {
+                                        decoder::output_failure_kind(&self.clock)
+                                            .message()
+                                            .to_owned()
+                                    } else {
+                                        "音声出力を初期化できませんでした".to_owned()
+                                    },
+                                );
                                 self.shutdown_workers_for_error();
                                 return None;
                             }
@@ -15510,8 +15590,11 @@ impl VideoPlayer {
             // までを保証する。48ms quiet はその後の出力/presenter drain にだけ使い、
             // IPC 中に counter が全て 0 でも EOF/loop を先行させない。
             const EOF_DRAIN_AUDIO_QUIET_TOL: f64 = 0.020;
-            let audio_active_for_eof =
-                self.audio.is_some() && self.info.as_ref().is_some_and(|i| i.has_audio);
+            let audio_active_for_eof = self
+                .audio
+                .as_ref()
+                .is_some_and(|audio| audio.output_ready())
+                && self.info.as_ref().is_some_and(|i| i.has_audio);
             let audio_drained = (!audio_active_for_eof
                 || self.clock.audio_lane_lost()
                 || self.clock.audio_worker_exited()
@@ -15749,8 +15832,11 @@ impl VideoPlayer {
         // audio 無し (video のみ / 非 native transient) は
         // 即 quiet 扱い。閾値の意味は native 側 doc コメント参照。
         const EOF_DRAIN_AUDIO_QUIET_TOL: f64 = 0.020;
-        let audio_active_for_eof =
-            self.audio.is_some() && self.info.as_ref().map(|i| i.has_audio).unwrap_or(false);
+        let audio_active_for_eof = self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| audio.output_ready())
+            && self.info.as_ref().map(|i| i.has_audio).unwrap_or(false);
         let audio_drained = !audio_active_for_eof
             || ((self.clock.audio_lane_lost()
                 || self.clock.audio_worker_exited()
@@ -16234,6 +16320,9 @@ impl VideoPlayer {
         self.stop_video_output();
         self.pause_audio_output();
         self.clear_audio_output_buffer();
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.close();
+        }
         self.audio.take();
         self.thumb_worker.take();
         #[cfg(windows)]
@@ -16269,6 +16358,9 @@ impl VideoPlayer {
         // Drop で pump も join される。
         self.pause_audio_output();
         self.clear_audio_output_buffer();
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.close();
+        }
         self.audio.take();
     }
 }
@@ -16289,6 +16381,9 @@ impl Drop for VideoPlayer {
         }
         self.pause_audio_output();
         self.clear_audio_output_buffer();
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.close();
+        }
         self.audio.take();
         // decoder thread は cancel フラグを見て終了
     }
@@ -19131,8 +19226,8 @@ mod tests {
         player
             .engine_event_tx
             .try_send(super::EngineEvent::Decoder(
-                super::engine::state::DecoderEvent::Failed {
-                    reason: super::decoder::AUDIO_ONLY_LANE_LOST_REASON.to_owned(),
+                super::engine::state::DecoderEvent::AudioLaneFailed {
+                    kind: super::engine::state::AudioLaneFailure::Decode,
                 },
             ))
             .unwrap();
@@ -19151,36 +19246,195 @@ mod tests {
     #[test]
     fn first_tick_keeps_audio_only_terminal_reason_when_info_is_also_ready() {
         use std::sync::atomic::Ordering;
+        for kind in [
+            super::engine::state::AudioLaneFailure::Decode,
+            super::engine::state::AudioLaneFailure::Output,
+        ] {
+            let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                std::path::PathBuf::from("audio-only.flac"),
+            );
+            player.engine.lock().unwrap().begin_loading();
+            player.cancel.store(false, Ordering::Release);
+            let mut info = player.info.take().unwrap();
+            info.has_video = false;
+            let (info_tx, info_rx) = crossbeam_channel::bounded(1);
+            info_tx.send(Ok(info)).unwrap();
+            player.decode.info_rx = info_rx;
+            player
+                .engine_event_tx
+                .try_send(super::EngineEvent::Decoder(
+                    super::engine::state::DecoderEvent::AudioLaneFailed { kind },
+                ))
+                .unwrap();
 
-        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
-            std::path::PathBuf::from("audio-only.flac"),
-        );
-        player.engine.lock().unwrap().begin_loading();
-        player.cancel.store(false, Ordering::Release);
-        let mut info = player.info.take().unwrap();
-        info.has_video = false;
-        let (info_tx, info_rx) = crossbeam_channel::bounded(1);
-        info_tx.send(Ok(info)).unwrap();
-        player.decode.info_rx = info_rx;
-        player
-            .engine_event_tx
-            .try_send(super::EngineEvent::Decoder(
-                super::engine::state::DecoderEvent::Failed {
-                    reason: super::decoder::AUDIO_ONLY_LANE_LOST_REASON.to_owned(),
-                },
-            ))
-            .unwrap();
+            assert_eq!(player.tick(&egui::Context::default()), None);
+            assert_eq!(player.error(), Some(kind.message()));
+            assert_eq!(
+                player.engine_state_code(),
+                super::engine::actor::state_code::IDLE
+            );
+            assert!(player.cancel.load(Ordering::Acquire));
+        }
+    }
 
-        assert_eq!(player.tick(&egui::Context::default()), None);
-        assert_eq!(
-            player.error(),
-            Some(super::decoder::AUDIO_ONLY_LANE_LOST_REASON)
-        );
-        assert_eq!(
-            player.engine_state_code(),
-            super::engine::actor::state_code::IDLE
-        );
-        assert!(player.cancel.load(Ordering::Acquire));
+    #[test]
+    fn headless_output_failure_before_metadata_preserves_remote_start_inputs() {
+        use crate::video::audio_device::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct FakeStream;
+        impl PhysicalOutput for FakeStream {
+            fn pause(&self) {}
+        }
+        for has_video in [false, true] {
+            for lost_before_info in [false, true] {
+                let mut player =
+                    super::VideoPlayer::stream_ready_disconnected_for_test("remote.flac".into());
+                player.cancel.store(false, Ordering::Release);
+                player.engine.lock().unwrap().begin_loading();
+                player.video_output =
+                    super::VideoOutputState::RemoteHeadless(super::HeadlessVideoOutput {
+                        stop: std::sync::Arc::new(AtomicBool::new(false)),
+                        worker: None,
+                    });
+                #[cfg(windows)]
+                {
+                    player.native_output = None;
+                }
+                let request = AudioOutputRequest::isolated_for_test(player.engine_event_tx.clone());
+                if lost_before_info {
+                    request.arm(
+                        Box::new(SharedCpal(|| {
+                            Ok((
+                                Box::new(FakeStream) as PhysicalStream,
+                                OpenedFormat::shared(48_000, "fake".into(), "fake".into()),
+                            ))
+                        })),
+                        Box::new(|| {}),
+                    );
+                    assert!(matches!(request.begin(true), OutputState::Ready { .. }));
+                    request.lost(OutputFailure::DeviceLost("removed".into()));
+                } else {
+                    request.fail_initial(OutputFailure::Open("unavailable".into()));
+                }
+                let _ = player
+                    .clock
+                    .audio_output_request
+                    .set(std::sync::Arc::clone(&request));
+                player.audio = Some(
+                    player
+                        .audio
+                        .take()
+                        .unwrap()
+                        .with_output_request_for_test(request),
+                );
+                let mut info = player.info.take().unwrap();
+                info.has_video = has_video;
+                info.has_audio = true;
+                info.opened_audio_stream_index = Some(2);
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                tx.send(Ok(info)).unwrap();
+                player.decode.info_rx = rx;
+                if lost_before_info {
+                    player
+                        .engine_event_tx
+                        .try_send(super::EngineEvent::Decoder(
+                            super::engine::state::DecoderEvent::AudioLaneFailed {
+                                kind: super::engine::state::AudioLaneFailure::Output,
+                            },
+                        ))
+                        .unwrap();
+                }
+                player.tick(&egui::Context::default());
+                assert!(player.error().is_none());
+                let inputs = player.remote_stream_start_inputs().unwrap();
+                assert_eq!(inputs.audio_stream_index, 2);
+                assert!(inputs.has_audio);
+                assert_eq!(inputs.has_video, has_video);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pending_output_dsp_intent_survives_until_metadata_and_respects_user_pause() {
+        use super::{LocalDspAcquisition, LocalDspPosition};
+        use crate::video::audio::AudioDspChain;
+        use crate::video::audio_device::*;
+        for pause in [false, true] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("pending.mp4".into());
+            let request = AudioOutputRequest::isolated_for_test(player.engine_event_tx.clone());
+            let (entered, opened) = crossbeam_channel::bounded(0);
+            let (unblock, blocked) = crossbeam_channel::bounded(0);
+            request.arm(
+                Box::new(SharedCpal(
+                    move || -> Result<(PhysicalStream, OpenedFormat), String> {
+                        entered.send(()).unwrap();
+                        blocked.recv().unwrap();
+                        Err("unavailable".into())
+                    },
+                )),
+                Box::new(|| {}),
+            );
+            let worker = {
+                let request = std::sync::Arc::clone(&request);
+                std::thread::spawn(move || request.begin(true))
+            };
+            opened.recv().unwrap();
+            let _ = player
+                .clock
+                .audio_output_request
+                .set(std::sync::Arc::clone(&request));
+            let coordinator = std::sync::Arc::new(
+                crate::video::dsp::coordinator::DspProcessingCoordinator::default(),
+            );
+            player.audio = Some(
+                player
+                    .audio
+                    .take()
+                    .unwrap()
+                    .with_dsp_chain_for_test(
+                        AudioDspChain {
+                            user: None,
+                            effetune: std::sync::Arc::new(
+                                crate::effetune::EffetuneAudioSlot::default(),
+                            ),
+                            coordinator,
+                        },
+                        true,
+                    )
+                    .with_output_request_for_test(std::sync::Arc::clone(&request)),
+            );
+            let info = player.info.take().unwrap();
+            assert!(player.begin_dsp_acquisition(LocalDspPosition::Exact(3.0)));
+            player.poll_dsp_acquisition();
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                LocalDspAcquisition::AwaitingMetadata(_)
+            ));
+            player.seek(
+                4.0,
+                super::SeekPlayback::PreserveIntent,
+                super::SeekOrigin::User,
+            );
+            assert!(
+                matches!(player.dsp_requested_position(), Some(LocalDspPosition::Exact(position)) if position == 4.0)
+            );
+            if pause {
+                assert!(player.pause_dsp_acquisition_for_user());
+            }
+            request.fail_initial(OutputFailure::Open("unavailable".into()));
+            player.info = Some(info);
+            player.start_dsp_acquisition_after_metadata();
+            player.poll_dsp_acquisition();
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                LocalDspAcquisition::Idle
+            ));
+            assert_eq!(player.intent_playing(), !pause);
+            unblock.send(()).unwrap();
+            assert!(matches!(worker.join().unwrap(), OutputState::NoAudio(_)));
+        }
     }
 
     #[test]

@@ -870,6 +870,12 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+§1.1114 の共有音声出力は `audio-device` の FIFO で機器の解決・形式取得・開閉を行う。
+UI は要求を作って送るだけで待たず、demux が初回の確定を待つ。終了は source の短い buffer lock で即時失効し、
+物理 stream の drop / join は service に任せる。warm-up の150msは受信期限として扱い、後続要求を止めない。
+`audio_out` の device_request / device_open / output_ready / output_revoke と、要求 ID に結び付けた
+実サンプル消費の最初・最後の時刻で、待ち行列・open・解放と曲間を区別する。
+
 §1.1051 の HQ モデルの判定・旧原本の必要な hash は UI 前の起動段に置く。
 検証未完了は保存値を変えず、起動後1回の通知にする。独立した開発 CLI (bench/compare/TRT smoke) は明示 data_dir で開始時1回だけ同じ段を通す。
 以後のパス解決はモデルを読む worker / CLI だけがメタデータと小さい manifest を読む。
