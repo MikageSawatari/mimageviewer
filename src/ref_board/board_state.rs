@@ -11,6 +11,8 @@ mod tests;
 mod input;
 #[path = "board_item_menu.rs"]
 mod item_menu;
+#[path = "board_marks.rs"]
+mod marking;
 pub(crate) use input::{CursorKind, ExternalInputKind, ItemKey, Modifiers, PointerButton};
 
 use super::{
@@ -43,6 +45,8 @@ pub(crate) struct ShownItem {
     pub view: ItemView,
     pub z: i64,
     pub memo: String,
+    pub marks: Vec<super::marks::Mark>,
+    pub revision: u64,
     pub monitor: Monitor,
 }
 
@@ -66,6 +70,8 @@ impl ShownItem {
             view: row.view.clone(),
             z: row.z,
             memo: row.memo.clone(),
+            marks: row.marks.clone(),
+            revision: 0,
             monitor: Monitor {
                 device: p.monitor_device.clone(),
                 work_rect: p.monitor_work_rect,
@@ -178,6 +184,11 @@ pub(crate) struct CropEdit {
 pub(crate) enum Gesture {
     #[default]
     Idle,
+    Marking {
+        item: ItemId,
+        tool: super::marks::Tool,
+        drag: Option<super::marks::MarkDrag>,
+    },
     Moving(Drag),
     Resizing(Drag, ResizeKind),
     Cropping {
@@ -389,6 +400,12 @@ pub(crate) enum Command {
         origin: Origin,
         position: PlacePosition,
     },
+    MarkTool {
+        item: ItemId,
+        tool: super::marks::Tool,
+    },
+    RemoveLastMark(ItemId),
+    ClearMarks(ItemId),
     EditMemo(ItemId),
     ClearMemo(ItemId),
     StartCrop(ItemId),
@@ -500,6 +517,11 @@ pub(crate) enum Event {
     },
     /// Service/App boundary, distinct from new item-window input.
     ExternalCommand(Command),
+    MarkHit {
+        item: ItemId,
+        revision: u64,
+        index: Option<usize>,
+    },
     MemoFailed {
         session: super::memo::Session,
         error: String,
@@ -623,6 +645,28 @@ pub(crate) enum Effect {
         origin: Origin,
         output: usize,
         rect: super::capture_pixels::CaptureRect,
+    },
+    ApplyMarks {
+        item: ItemId,
+        marks: Vec<super::marks::Mark>,
+        revision: u64,
+    },
+    PreviewMark {
+        item: ItemId,
+        mark: Option<super::marks::Mark>,
+    },
+    SaveMarks {
+        item: ItemId,
+        marks: Vec<super::marks::Mark>,
+    },
+    SetToolbar {
+        item: ItemId,
+        toolbar: Option<super::marks::ToolbarView>,
+    },
+    HitMark {
+        item: ItemId,
+        point: Point,
+        revision: u64,
     },
     ItemAdded,
     NotifyMemoFailure {
@@ -960,8 +1004,9 @@ impl BoardState {
 
     pub fn reduce(mut self, event: Event) -> Transition {
         let presentation = self.pointer_presentation();
+        let toolbar = self.toolbar_presentation();
         let capture = self.capture_token();
-        let was_cropping = matches!(self.gesture, Gesture::Cropping { .. });
+        let was_editing = self.edit_session_item().is_some();
         let source = super::notices::NoticeSource::event(&event);
         let event = event.into_unsourced();
         let before = self.display.saved();
@@ -969,13 +1014,13 @@ impl BoardState {
         self.handle(event, source, &mut effects);
         if self.modal == ModalState::None
             && ((capture.is_some() && self.capture_token().is_none())
-                || (was_cropping && self.gesture == Gesture::Idle))
+                || (was_editing && self.gesture == Gesture::Idle))
         {
             effects.push(Effect::CollectPointer);
         }
         if !self.edits_available()
             || self.modal != ModalState::None
-            || matches!(self.gesture, Gesture::Cropping { .. })
+            || self.edit_session_item().is_some()
         {
             self.pointer.item = None;
         }
@@ -988,6 +1033,23 @@ impl BoardState {
         }
         let next = self.pointer_presentation();
         let mut decoration = Vec::new();
+        let next_toolbar = self.toolbar_presentation();
+        if toolbar != next_toolbar {
+            if toolbar.map(|(item, _)| item) != next_toolbar.map(|(item, _)| item)
+                && let Some((item, _)) = toolbar
+            {
+                decoration.push(Effect::SetToolbar {
+                    item,
+                    toolbar: None,
+                });
+            }
+            if let Some((item, toolbar)) = next_toolbar {
+                decoration.push(Effect::SetToolbar {
+                    item,
+                    toolbar: Some(toolbar),
+                });
+            }
+        }
         if presentation.0 != next.0 {
             if let Some(item) = presentation.0 {
                 decoration.push(Effect::SetBorder {
@@ -1066,18 +1128,28 @@ impl BoardState {
             _ => ModalState::None,
         };
         effects.push(Effect::EndMemoEdit(session));
-        if let Some(text) = text.filter(|text| super::memo::valid_text(text)) {
-            if self.changes == ChangeState::Writable {
-                if let Some(shown) = self.item_mut(edit.item) {
-                    shown.memo = text.clone();
-                    effects.push(Effect::ApplyMemo {
-                        item: edit.item,
-                        text: text.clone(),
-                    });
-                    effects.push(Effect::SaveMemo {
-                        item: edit.item,
-                        text,
-                    });
+        if let Some(text) = text {
+            if let super::memo::Target::TextMark { at, size } = edit.target {
+                if !text.is_empty() {
+                    self.append_mark(
+                        edit.item,
+                        super::marks::Mark::Text { at, size, text },
+                        effects,
+                    );
+                }
+            } else if super::memo::valid_text(&text) {
+                if self.changes == ChangeState::Writable {
+                    if let Some(shown) = self.item_mut(edit.item) {
+                        shown.memo = text.clone();
+                        effects.push(Effect::ApplyMemo {
+                            item: edit.item,
+                            text: text.clone(),
+                        });
+                        effects.push(Effect::SaveMemo {
+                            item: edit.item,
+                            text,
+                        });
+                    }
                 }
             }
         }
@@ -1166,7 +1238,7 @@ impl BoardState {
         }
         match &self.gesture {
             Gesture::Moving(drag) | Gesture::Resizing(drag, _) => (Some(drag.item), None),
-            Gesture::Cropping { edit, .. } => (Some(edit.item), None),
+            Gesture::Cropping { .. } | Gesture::Marking { .. } => (self.edit_session_item(), None),
             Gesture::Idle => {
                 let Some(shown) = self.pointer.item.and_then(|id| self.item(id)) else {
                     return (None, None);
@@ -1181,7 +1253,9 @@ impl BoardState {
                 };
                 (
                     Some(shown.id),
-                    matches!(hit, geometry::Hit::Edge { .. }).then(|| EdgeHint {
+                    (matches!(hit, geometry::Hit::Edge { .. })
+                        && self.toolbar_at(shown.id, self.pointer.point).is_none())
+                    .then(|| EdgeHint {
                         point: self.pointer.point,
                     }),
                 )
@@ -1220,6 +1294,12 @@ impl BoardState {
     fn cancel_gesture(&mut self, effects: &mut Vec<Effect>) {
         match std::mem::take(&mut self.gesture) {
             Gesture::Idle => {}
+            Gesture::Marking { item, drag, .. } => {
+                effects.push(Effect::PreviewMark { item, mark: None });
+                if drag.is_some() {
+                    effects.push(Effect::ReleaseCapture);
+                }
+            }
             Gesture::Resizing(drag, ResizeKind::Crop { original, .. }) => {
                 self.restore_drag(drag, Some(original), true, effects)
             }
@@ -1300,6 +1380,15 @@ impl BoardState {
         effects: &mut Vec<Effect>,
     ) {
         if self.handle_region_capture(&event, effects) {
+            return;
+        }
+        if let Event::MarkHit {
+            item,
+            revision,
+            index,
+        } = event
+        {
+            self.mark_hit(item, revision, index, effects);
             return;
         }
         if let Event::MemoFailed { session, error } = event {
@@ -1695,7 +1784,10 @@ impl BoardState {
             | Event::CaptureUp { .. }
             | Event::CaptureCancel(_)
             | Event::CaptureFailed { .. } => unreachable!(),
-            Event::ExternalCommand(_) | Event::MemoFailed { .. } | Event::MemoFinished { .. } => {
+            Event::ExternalCommand(_)
+            | Event::MarkHit { .. }
+            | Event::MemoFailed { .. }
+            | Event::MemoFinished { .. } => {
                 unreachable!()
             }
             Event::ReconcilePointer => effects.push(Effect::CollectPointer),
@@ -1822,6 +1914,9 @@ impl BoardState {
                 suggested,
                 monitor,
             } => {
+                if matches!(self.gesture, Gesture::Marking { item: owner, .. } if owner == item) {
+                    self.cancel_gesture(effects);
+                }
                 let Some(shown) = self.item(item) else { return };
                 let size = shown.image_size;
                 let view = shown.view.clone();
@@ -1879,23 +1974,29 @@ impl BoardState {
 
     fn command(&mut self, command: Command, effects: &mut Vec<Effect>) {
         match command {
-            Command::EditMemo(item) => {
-                if self.modal == ModalState::None && self.can_edit() {
-                    if let Some(shown) = self.item(item) {
-                        let text = shown.memo.clone();
-                        self.right_menu_press = RightMenuPress::Idle;
-                        self.command(Command::Raise(item), effects);
-                        self.memo_serial = self
-                            .memo_serial
-                            .checked_add(1)
-                            .expect("memo session exhausted");
-                        let edit = super::memo::Edit {
-                            item,
-                            session: super::memo::Session(self.memo_serial),
-                        };
-                        self.modal = ModalState::Reject(super::memo::RejectModal::MemoEdit(edit));
-                        effects.push(Effect::BeginMemoEdit { edit, text });
+            Command::MarkTool { item, tool } => self.select_mark_tool(item, tool, effects),
+            Command::RemoveLastMark(item) => {
+                if self.can_edit()
+                    && let Some(shown) = self.item_mut(item)
+                {
+                    if shown.marks.pop().is_some() {
+                        self.publish_marks(item, effects);
                     }
+                }
+            }
+            Command::ClearMarks(item) => {
+                if self.can_edit()
+                    && let Some(shown) = self.item_mut(item)
+                {
+                    if !shown.marks.is_empty() {
+                        shown.marks.clear();
+                        self.publish_marks(item, effects);
+                    }
+                }
+            }
+            Command::EditMemo(item) => {
+                if let Some(text) = self.item(item).map(|shown| shown.memo.clone()) {
+                    self.begin_memo_target(item, super::memo::Target::Memo, text, effects);
                 }
             }
             Command::ClearMemo(item) => {
@@ -1913,7 +2014,14 @@ impl BoardState {
                     }
                 }
             }
-            Command::PointerReleased { button, .. } => match button {
+            Command::PointerReleased {
+                item,
+                point,
+                button,
+            } => match button {
+                PointerButton::Left if matches!(self.gesture, Gesture::Marking { .. }) => {
+                    self.release_mark(item, point, effects)
+                }
                 PointerButton::Left => self.command(Command::PointerUp, effects),
                 PointerButton::Right => {
                     unreachable!("right release must be adopted before command gates")
@@ -2594,6 +2702,17 @@ impl BoardState {
     fn release_pointer(&mut self, effects: &mut Vec<Effect>) {
         match std::mem::take(&mut self.gesture) {
             Gesture::Idle => {}
+            Gesture::Marking { item, tool, drag } => {
+                self.gesture = Gesture::Marking {
+                    item,
+                    tool,
+                    drag: None,
+                };
+                effects.push(Effect::PreviewMark { item, mark: None });
+                if drag.is_some() {
+                    effects.push(Effect::ReleaseCapture);
+                }
+            }
             Gesture::Resizing(drag, ResizeKind::Crop { .. }) => {
                 self.set_window(drag.item, drag.current);
                 effects.push(Effect::ReleaseCapture);
@@ -2622,6 +2741,14 @@ impl BoardState {
 
     fn capture_lost(&mut self, effects: &mut Vec<Effect>) {
         match std::mem::take(&mut self.gesture) {
+            Gesture::Marking { item, tool, .. } => {
+                self.gesture = Gesture::Marking {
+                    item,
+                    tool,
+                    drag: None,
+                };
+                effects.push(Effect::PreviewMark { item, mark: None });
+            }
             Gesture::Resizing(drag, ResizeKind::Crop { original, .. }) => {
                 self.restore_drag(drag, Some(original), false, effects)
             }

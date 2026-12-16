@@ -74,6 +74,15 @@ pub(super) trait ItemWindowHost {
     ) {
         self.execute(&Effect::BeginMemoEdit { edit, text }, driver);
     }
+    /// Synchronous terminal query, using only shapes from the last completed draw.
+    fn hit_mark(
+        &self,
+        _item: ItemId,
+        _point: super::geometry::Point,
+        _revision: u64,
+    ) -> Option<usize> {
+        None
+    }
     fn maximum_bitmap_size(&self) -> u32 {
         8192
     }
@@ -196,7 +205,10 @@ impl ItemWindowHost for RecordingItemWindowHost {
     fn effect(&mut self, effect: &Effect) {
         if matches!(
             effect,
-            Effect::SetBorder { .. } | Effect::SetEdgeHint(_) | Effect::CollectPointer
+            Effect::SetBorder { .. }
+                | Effect::SetToolbar { .. }
+                | Effect::SetEdgeHint(_)
+                | Effect::CollectPointer
         ) {
             self.pointer_feedback.push(effect.clone());
             return;
@@ -1004,6 +1016,13 @@ pub(super) fn execute_store_effect_from(
             Request::UpdatePlacement {
                 item: *item,
                 placement: placement.clone(),
+            },
+            StoreReply::Saved,
+        ),
+        Effect::SaveMarks { item, marks } => (
+            Request::SaveMarks {
+                item: *item,
+                marks: marks.clone(),
             },
             StoreReply::Saved,
         ),

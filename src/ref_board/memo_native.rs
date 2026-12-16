@@ -216,8 +216,8 @@ impl MemoWindow {
 
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
-            let count = if (&(*state).callbacks).edit.is_some() {
-                memo::MAX_LINES
+            let count = if let Some(edit) = (&(*state).callbacks).edit {
+                edit.target.lines()
             } else {
                 (*state).layout.lines.len()
             };
@@ -280,7 +280,10 @@ impl MemoWindow {
                 PCWSTR(text.as_ptr()),
                 WS_CHILD
                     | WS_VISIBLE
-                    | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32),
+                    | WINDOW_STYLE(match self.session().map(|edit| edit.target) {
+                        Some(memo::Target::TextMark { .. }) => ES_AUTOHSCROLL as u32,
+                        _ => (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+                    }),
                 0,
                 0,
                 rect.right,
@@ -294,7 +297,11 @@ impl MemoWindow {
             SendMessageW(
                 child,
                 EM_SETLIMITTEXT,
-                Some(WPARAM(memo::TEXT_LIMIT)),
+                Some(WPARAM(
+                    self.session()
+                        .map(|edit| edit.target.text_limit())
+                        .unwrap_or(memo::TEXT_LIMIT),
+                )),
                 Some(LPARAM(0)),
             );
             SendMessageW(
@@ -320,12 +327,15 @@ impl MemoWindow {
         unsafe { (&(*self.state.0).callbacks).edit }
     }
     pub fn text(&self) -> Result<String> {
-        read_text(self.child.ok_or(E_UNEXPECTED)?)
+        read_text(
+            self.child.ok_or(E_UNEXPECTED)?,
+            self.session().ok_or(E_UNEXPECTED)?.target,
+        )
     }
 }
-fn read_text(hwnd: HWND) -> Result<String> {
+fn read_text(hwnd: HWND, target: memo::Target) -> Result<String> {
     // Never a zero-size buffer. EDIT enforces the same bounded UTF-16 limit.
-    let mut text = vec![0; memo::TEXT_LIMIT + 1];
+    let mut text = vec![0; target.text_limit() + 1];
     unsafe {
         SetLastError(WIN32_ERROR(0));
     }
@@ -369,13 +379,26 @@ unsafe extern "system" fn edit_proc(
             WM_IME_STARTCOMPOSITION => state.composing.set(true),
             WM_IME_ENDCOMPOSITION => state.composing.set(false),
             WM_KEYDOWN => {
-                if let Some(commit) = memo::edit_key(
+                if let Some(commit) = memo::edit_key_for(
+                    state
+                        .edit
+                        .map(|edit| edit.target)
+                        .unwrap_or(memo::Target::Memo),
                     wparam.0 as u32,
                     GetKeyState(VK_CONTROL.0 as i32) < 0,
                     state.composing.get(),
                 ) {
                     if commit {
-                        post_read(&state, read_text(hwnd));
+                        post_read(
+                            &state,
+                            read_text(
+                                hwnd,
+                                state
+                                    .edit
+                                    .map(|edit| edit.target)
+                                    .unwrap_or(memo::Target::Memo),
+                            ),
+                        );
                     } else {
                         post(&state, None);
                     }
@@ -386,7 +409,16 @@ unsafe extern "system" fn edit_proc(
                 let result = DefSubclassProc(hwnd, message, wparam, lparam);
                 // Read only AFTER EDIT/IME default focus handling. Destruction
                 // can enqueue this too; the reducer's session has already ended.
-                post_read(&state, read_text(hwnd));
+                post_read(
+                    &state,
+                    read_text(
+                        hwnd,
+                        state
+                            .edit
+                            .map(|edit| edit.target)
+                            .unwrap_or(memo::Target::Memo),
+                    ),
+                );
                 return result;
             }
             _ => {}

@@ -5,10 +5,33 @@ pub(crate) const TEXT_LIMIT: usize = 1000; // Unicode EDIT: UTF-16 code units.
 pub(crate) const MAX_LINES: usize = 6;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Session(pub u64);
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Target {
+    Memo,
+    TextMark {
+        at: super::marks::NormPoint,
+        size: f32,
+    },
+}
+impl Target {
+    pub fn text_limit(self) -> usize {
+        match self {
+            Self::Memo => TEXT_LIMIT,
+            Self::TextMark { .. } => super::marks::TEXT_LIMIT,
+        }
+    }
+    pub fn lines(self) -> usize {
+        match self {
+            Self::Memo => MAX_LINES,
+            Self::TextMark { .. } => 1,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Edit {
     pub item: ItemId,
     pub session: Session,
+    pub target: Target,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Click {
@@ -34,14 +57,52 @@ pub(crate) fn valid_text(text: &str) -> bool {
 /// The EDIT default procedure owns IME. Only committed EDIT text is read;
 /// no preedit retrieval, forced commit or synthetic key is used.
 pub(crate) fn edit_key(key: u32, ctrl: bool, composing: bool) -> Option<bool> {
+    edit_key_for(Target::Memo, key, ctrl, composing)
+}
+pub(crate) fn edit_key_for(target: Target, key: u32, ctrl: bool, composing: bool) -> Option<bool> {
     if composing {
         None
     } else {
         match key {
-            13 if ctrl => Some(true),
+            13 if ctrl || matches!(target, Target::TextMark { .. }) => Some(true),
             27 => Some(false),
             _ => None,
         }
+    }
+}
+
+pub(crate) fn text_point(
+    target: Target,
+    image: Rect,
+    view: &super::model::ItemView,
+) -> Option<super::geometry::Point> {
+    let Target::TextMark { at, .. } = target else {
+        return None;
+    };
+    let plan =
+        super::render_plan::render_plan(view, None, image.width as u32, image.height as u32)?;
+    let point = super::marks::to_client(&plan, at);
+    Some(super::geometry::Point {
+        x: image.x + point.x,
+        y: image.y + point.y,
+    })
+}
+/// Feed the same anchor to EDIT creation and resynchronization. A zero-height
+/// virtual image puts a single-line editor below/right of the clicked point.
+pub(crate) fn editor_image(
+    target: Target,
+    image: Rect,
+    view: &super::model::ItemView,
+    dpi: u32,
+) -> Rect {
+    match text_point(target, image, view) {
+        Some(point) => Rect {
+            x: point.x,
+            y: point.y,
+            width: 200.0 * f64::from(dpi.max(1)) / 96.0,
+            height: 0.0,
+        },
+        None => image,
     }
 }
 pub(crate) fn rect(image: Rect, height: i32) -> Rect {
@@ -163,6 +224,59 @@ pub(crate) fn lines(text: &str, width: i32, mut measure: impl FnMut(&str) -> i32
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_mark_target_uses_single_line_limit_enter_and_transformed_anchor() {
+        let target = Target::TextMark {
+            at: super::super::geometry::Point { x: 0.4, y: 0.6 },
+            size: 32.0,
+        };
+        assert_eq!(target.lines(), 1);
+        assert_eq!(target.text_limit(), 100);
+        assert_eq!(Target::Memo.lines(), 6);
+        assert_eq!(edit_key_for(target, 13, false, false), Some(true));
+        for key in [13, 27] {
+            assert_eq!(edit_key_for(target, key, false, true), None);
+        }
+        assert_eq!(edit_key_for(Target::Memo, 13, false, false), None);
+        let image = Rect {
+            x: -100.0,
+            y: 100.0,
+            width: 400.0,
+            height: 200.0,
+        };
+        let view = super::super::model::ItemView {
+            crop: super::super::model::NormRect {
+                left: 0.25,
+                top: 0.25,
+                right: 0.75,
+                bottom: 0.75,
+            },
+            rotation: super::super::model::Rotation90::Deg90,
+            flip_h: true,
+            ..super::super::model::ItemView::default()
+        };
+        let point = text_point(target, image, &view).unwrap();
+        let anchor = editor_image(target, image, &view, 144);
+        assert_eq!(
+            anchor,
+            Rect {
+                x: point.x,
+                y: point.y,
+                width: 300.0,
+                height: 0.0
+            }
+        );
+        let work = Rect {
+            x: -120.0,
+            y: 0.0,
+            width: 320.0,
+            height: 240.0,
+        };
+        let editor = editor_rect(anchor, 30, work);
+        assert!(editor.x >= work.x && editor.x + editor.width <= work.x + work.width);
+        assert!(editor.y >= work.y && editor.y + editor.height <= work.y + work.height);
+        assert_eq!(editor_image(Target::Memo, image, &view, 144), image);
+    }
     #[test]
     fn wrapping_caps_six_lines_and_uses_ellipsis_without_splitting_unicode() {
         let measure = |s: &str| s.chars().count() as i32;

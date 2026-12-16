@@ -1,6 +1,6 @@
 # §1.1113 付箋の画像への書き込み (丸・四角・文字・消しゴム) — 設計
 
-作成: 2026-12-16 / ClaudeCode (設計担当)。状態: **設計第 3 版 (独立レビュー第 1・2 回の P2 を反映、§14)、実装前**。
+作成: 2026-12-16 / ClaudeCode (設計担当)。状態: **設計第 3 版 (設計レビューの記録は §14)、実装済み・ビルドとテストと実装の独立レビューは未実施 (§15)**。
 バックログ: [next-release-backlog.md §1.1113](next-release-backlog.md)。土台: [付箋ボードの設計](reference-board-975-plan.md)。
 
 **実行時の挙動について、この文書の中に設計担当の観測はない** (製品バイナリは起動していない)。
@@ -281,3 +281,89 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 判定 ACCEPT_WITH_CHANGES。§5.3 の 2 件と照合の追記は閉じた。P2 1 件: 当たり判定に使う描いた形の一覧そのものの版を照合しないと、
 削除と次の問い合わせが再描画の前に並んだとき古い番号を今の一覧へ当て得る → `drawn_revision` を持たせ、不一致なら当たりを返さない契約を §5.5 に追加 (第 3 版)。
 
+## 15. 実装記録 (2026-12-16、Codex)
+
+**ビルド・テスト・独立レビューは未実施 (設計担当が行う)**。実機の挙動は未確認。
+cargo (build / check / test / fmt / clippy)・rustfmt・製品バイナリの起動・ネットワーク・コミット・ブランチ操作は行っていない。
+静的な検査として UI glyph lint と git diff --check を実施した。実行時の証拠ではない。
+
+### 15.1 前提と実装の細部
+
+指定の前提はコードで照合し、設計との矛盾は見つからなかった。付箋の入力は native HWND → item_input → board reducer で、本体の KeyAction は通らない。
+通常の左 UP は PointerReleased の位置を捨てて PointerUp にする経路を保ち、Marking だけは受信した UP の位置で終点を求める。
+メモは Reject(MemoEdit) と同期の CollectMemoText → MemoFinished で終わる。その経路に TextMark target を載せ、HitMark も Driver の同期の effect_results に MarkHit を返す。
+
+- marks.rs は JSON の読み書き・検査、往復の写像、図形の箱、帯の位置、描いた形の当たり判定を持つ。NormPoint は既存の Point の別名。
+  永続値の点・矩形は元画像の [0,1]、文字の size は正の有限な f32 (元画像 px)。矩形は幅・高さが正でなければ受け付けない。
+  ドラッグの途中と UP の逆写像は窓外の変位を保ち、完成する箱を最後に crop へ収める。クリックの判定を crop の端で短縮しない。
+- board_marks.rs に Marking 専用の操作を分けた。edit_session_item は切り抜きと書き込みの編集対象だけを返す。
+  共通の受付・ポインタの再照合にはこの helper、図形の入力・capture・Esc には専用分岐、切り抜き命令と切り抜きの DPI 復元には従来の分岐を使う。
+  can_edit は Idle 限定のまま。コピーは従来の画像だけを渡し、Marking 中も許す。
+- 入力の帯と座標変換は draw_batch::physical と同じ整数化を使う。帯の値は対象 ID と選択道具の全体を比較する。
+  道具だけを替えるときは同じ付箋への SetToolbar を 1 回出す。背景と余白への押下も通常の移動へ落とさない。
+- 保存は schema 3。新規は memo と marks の列を持ち、既存は 1 → 2 → 3 を順に進める。
+  SaveMarks は専用 UPDATE と store worker の FIFO を通る。複製も marks を写す。既存の位置・view・crop・memo の UPDATE は marks に触れない。
+- render_plan の MarkOp / ToolbarOp / DecorationOp を native 描画と純粋なテストで共用する。
+  画像 → 書き込み → 既存の枠 → 帯の順。文字は元画像寸法に基づく倍率で、最小 8 物理 px、Yu Gothic UI 太字、正立。
+  marks_paint は書き込みと帯を含む装飾の描画区間を 1 回集計する。
+- item host の DrawnMarks は描画成功時にだけ入れ替え、形の index・client clip・DPI・描いた時の revision を持つ。
+  文字の箱は DirectWrite の metrics と白い縁から作る。HitMark は描画の revision が一致しなければ index を返さない。
+  reducer も所有者・道具・revision・index を検査する。headless の Driver 契約テストは文字の実測箱を注入し、文字数からは推測しない。
+- memo::Edit に target を追加した。EDIT の作成時と再同期に同じ位置 helper を使い、TextMark は 1 行・100 UTF-16 単位・Enter 単独で確定。
+  Driver は文字を押した点の monitor、メモは適用済み画像 rect の monitor を解決する。IME の既定処理と session 付きの終端は維持する。
+
+設計書の機能・所有・受付方針からの逸脱はない。再試行や書き込み専用の回復は追加していない。
+
+### 15.2 変更したファイル
+
+- 新規: src/ref_board/marks.rs、board_marks.rs、board_marks_tests.rs、board_marks_contract_tests.rs。
+- 保存・値: model.rs、store.rs、store_worker.rs。
+- 操作・効果: board_state.rs、board_input.rs、board_item_menu.rs、board_driver.rs、board_thread.rs、notices.rs。
+- 描画: render_plan.rs、item_render.rs、item_window.rs、item_host.rs、draw_batch.rs、board_perf.rs。
+- 文字: memo.rs、memo_native.rs。登録: mod.rs。
+- 既存テストの列 / 帯の効果 / 描画の記録: board_state_tests.rs、board_contract_tests.rs、display_materials.rs、store.rs、item_window.rs、board_item_menu.rs。
+- 文書: 本書、reference-board-975-plan.md §9.1 / §14、keymap-spec.md の固定入力、next-release-backlog.md §1.1113、マニュアル ref-board.html。
+
+### 15.3 追加・修正したテストの完全名 (未実行)
+
+共有 fixture に新しい列を追加しただけの既存テストは個別列挙せず、追加または期待値を修正したテストを列挙する。
+
+```text
+ref_board::marks::tests::json_roundtrip_limits_and_invalid_values
+ref_board::marks::tests::source_client_roundtrip_all_rotations_flips_and_crops
+ref_board::marks::tests::click_axis_minimum_reverse_and_outside_drags_fit_crop
+ref_board::marks::tests::toolbar_shared_layout_reserves_grips_and_rejects_small_images
+ref_board::marks::tests::hit_uses_drawn_shapes_newest_first_clip_and_drawn_revision
+ref_board::board_state::tests::marks::toolbar_click_enters_switches_exits_and_background_never_starts_a_drag
+ref_board::board_state::tests::marks::mark_release_uses_up_position_without_move_and_commits_each_shape_once
+ref_board::board_state::tests::marks::cropped_rotated_marks_use_the_same_rounded_window_map_for_press_and_release
+ref_board::board_state::tests::marks::mark_capture_loss_discards_only_preview_and_lifecycle_cancels_the_session
+ref_board::board_state::tests::marks::marking_rejects_other_items_new_edits_paste_drop_but_allows_copy
+ref_board::board_state::tests::marks::text_exits_marking_into_memo_target_and_empty_invalid_limit_and_stop_are_rejected
+ref_board::board_state::tests::marks::mark_hit_checks_owner_tool_revision_and_deletes_only_the_returned_index
+ref_board::board_thread::driver::contracts::marks::text_mark_edit_uses_production_driver_commit_focus_outside_empty_and_cancel_paths
+ref_board::board_thread::driver::contracts::marks::text_editor_creation_and_resync_use_clicked_monitor_work_area
+ref_board::board_thread::driver::contracts::marks::eraser_second_queued_click_cannot_use_shapes_from_before_the_first_deletion
+ref_board::board_thread::driver::contracts::marks::eraser_uses_injected_measured_text_bounds_and_clipped_shape_not_character_count
+ref_board::board_thread::driver::contracts::marks::item_menu_mark_tools_and_clear_commands_are_enabled_from_current_marks
+ref_board::board_thread::driver::contracts::marks::marks_remain_in_view_only_and_roundtrip_hide_reload_and_duplicate
+ref_board::memo::tests::text_mark_target_uses_single_line_limit_enter_and_transformed_anchor
+ref_board::render_plan::tests::marks_follow_cropped_source_and_draw_before_overlays_then_toolbar
+ref_board::store::tests::marks_migration_preserves_memo_and_dedicated_writes_survive_late_geometry_saves
+ref_board::store::tests::invalid_marks_reject_the_board_load_and_invalid_writes_leave_saved_marks
+ref_board::store::tests::memo_migration_preserves_trial_items_and_dedicated_writes_survive_late_geometry_saves
+ref_board::store::tests::new_database_has_version_incremental_vacuum_wal_and_foreign_keys
+ref_board::store::tests::unknown_version_preserves_original_bytes_schema_rows_and_pragmas
+ref_board::board_state::tests::hover_observation_owns_border_hint_and_ignores_late_leave_and_unchanged_moves
+```
+
+関連 filter は test(/ref_board::/)。実装担当では実行していない。
+
+### 15.4 引き継ぎと未確認
+
+設計担当で rustfmt、コンパイル、上記と既存 ref_board の回帰テスト、実装の独立レビューを行う。
+型・可視性・cfg・import・enum の分岐はコード読みで照合したが、コンパイラでは未確認。
+特に Windows の DirectWrite / D2D 呼出し、Memo target 追加後の native EDIT の style と高さ・位置、共有 recording host に追加した描画と当たり判定の型はコンパイル時の点検対象。
+
+実機での帯の見た目、ホバーの出し消し、混在 DPI、IME、文字の読める大きさ、300 個の描画時間、旧版で schema 3 を開いたときの通知は §13 とともに未確認。
+検証用バイナリは作っていない。設計担当のビルドと自動検証の後に扱う。

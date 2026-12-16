@@ -115,7 +115,7 @@ impl BoardState {
             && self.mode == OperationMode::Movable
             && self.modal == ModalState::None
             && self.item(item).is_some()
-            && !matches!(&self.gesture,Gesture::Cropping {edit,..} if edit.item != item)
+            && self.edit_session_item().is_none_or(|owner| owner == item)
     }
     fn press_admission(&self, item: ItemId, button: PointerButton) -> PressAdmission {
         if button == PointerButton::X
@@ -132,7 +132,7 @@ impl BoardState {
         };
         match &self.gesture {
             Gesture::Idle => PressAdmission::Raise(origin),
-            Gesture::Cropping { edit, .. } if edit.item == item => PressAdmission::Raise(origin),
+            _ if self.edit_session_item() == Some(item) => PressAdmission::Raise(origin),
             _ => PressAdmission::Rejected,
         }
     }
@@ -168,6 +168,16 @@ impl BoardState {
         let Some(shown) = self.item(item) else {
             return CursorKind::Arrow;
         };
+        if self.toolbar_at(item, point).is_some() {
+            return CursorKind::Arrow;
+        }
+        if let Gesture::Marking { item: owner, .. } = self.gesture {
+            return if owner == item {
+                CursorKind::Cross
+            } else {
+                CursorKind::Arrow
+            };
+        }
         if let Gesture::Cropping { edit, .. } = &self.gesture {
             if edit.item != item {
                 return CursorKind::Arrow;
@@ -220,6 +230,9 @@ impl BoardState {
         }
         match &self.gesture {
             Gesture::Moving(drag) | Gesture::Resizing(drag, _) => Some(drag.token),
+            Gesture::Marking {
+                drag: Some(drag), ..
+            } => Some(drag.token),
             Gesture::Cropping {
                 drag: Some(drag), ..
             } => Some(drag.token),
@@ -244,6 +257,18 @@ impl BoardState {
             self.command(Command::Raise(item), effects);
         }
         if button == PointerButton::Right {
+            return;
+        }
+        if let Some(layout) = self.toolbar_at(item, point) {
+            if button == PointerButton::Left && !double_click {
+                if let Some(tool) = layout.tool_at(point) {
+                    self.select_mark_tool(item, tool, effects);
+                }
+            }
+            return;
+        }
+        if matches!(self.gesture, Gesture::Marking { .. }) {
+            self.mark_down(item, point, button, double_click, effects);
             return;
         }
         if let Gesture::Cropping { edit, drag } = &self.gesture {
@@ -364,7 +389,7 @@ impl BoardState {
         {
             return;
         }
-        if matches!(&self.gesture,Gesture::Cropping {edit,..} if edit.item!=item) {
+        if self.edit_session_item().is_some_and(|owner| owner != item) {
             return;
         }
         self.pointer = PointerObservation {
@@ -375,6 +400,7 @@ impl BoardState {
             return;
         }
         match self.gesture.clone() {
+            Gesture::Marking { .. } => self.mark_move(item, point, effects),
             Gesture::Moving(drag) => {
                 let window = WindowGeometry {
                     rect: Rect {
@@ -512,6 +538,12 @@ impl BoardState {
         }
         if key == ItemKey::C && modifiers.ctrl {
             self.command(Command::CopyItem(item), effects);
+            return;
+        }
+        if let Gesture::Marking { item: owner, .. } = self.gesture {
+            if owner == item && key == ItemKey::Escape {
+                self.cancel_gesture(effects);
+            }
             return;
         }
         if let Gesture::Cropping { edit, .. } = &self.gesture {

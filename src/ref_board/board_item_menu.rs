@@ -40,6 +40,36 @@ impl BoardState {
                 )
             })
             .collect();
+        let mut marks_menu: Vec<_> = super::super::marks::TOOLS
+            .into_iter()
+            .enumerate()
+            .map(|(i, tool)| {
+                leaf(
+                    201 + i as u32,
+                    [
+                        "丸で印を付ける",
+                        "四角で印を付ける",
+                        "文字を書く",
+                        "消しゴム",
+                    ][i],
+                    false,
+                    Command::MarkTool { item, tool },
+                )
+            })
+            .collect();
+        marks_menu.push(MenuEntry::separator());
+        marks_menu.push(MenuEntry::leaf(
+            205,
+            "最後の書き込みを消す",
+            false,
+            (editable && !shown.marks.is_empty()).then_some(Command::RemoveLastMark(item)),
+        ));
+        marks_menu.push(MenuEntry::leaf(
+            206,
+            "書き込みをすべて消す",
+            false,
+            (editable && !shown.marks.is_empty()).then_some(Command::ClearMarks(item)),
+        ));
         let boards = workspaces
             .iter()
             .enumerate()
@@ -53,6 +83,7 @@ impl BoardState {
             })
             .collect();
         vec![
+            MenuEntry::submenu("書き込み", marks_menu),
             leaf(1, "切り抜く (&C)", false, Command::StartCrop(item)),
             MenuEntry::leaf(
                 2,
@@ -135,6 +166,7 @@ mod tests {
         };
         let row = ItemRow {
             memo: String::new(),
+            marks: Vec::new(),
             id: ItemId(10),
             workspace_id: WorkspaceId(1),
             image_hash: ImageHash([1; 32]),

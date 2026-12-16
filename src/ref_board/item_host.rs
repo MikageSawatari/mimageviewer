@@ -74,6 +74,7 @@ struct NativeItem {
     surface: ItemSurface,
     window: ItemWindow,
     applied: WindowGeometry,
+    drawn_marks: Option<crate::ref_board::marks::DrawnMarks>,
 }
 
 pub(super) struct NativeItemHost {
@@ -203,7 +204,12 @@ impl NativeItemHost {
                     };
                     editor.sync(
                         &text,
-                        native.applied.rect,
+                        crate::ref_board::memo::editor_image(
+                            edit.target,
+                            native.applied.rect,
+                            &shown.shown.view,
+                            dpi,
+                        ),
                         dpi,
                         shown.shown.view.opacity,
                         Some(monitor.work_area()),
@@ -297,10 +303,16 @@ impl NativeItemHost {
         if let Some(editor) = self.editor.as_mut().filter(|_| editing) {
             // Query the same ScreenSource as creation; no saved/editor position.
             let driver = unsafe { (*native.window.data.0).driver.upgrade() }.ok_or(E_UNEXPECTED)?;
-            match driver.monitor_for(frame.window) {
+            let edit = editor.session().ok_or(E_UNEXPECTED)?;
+            match driver.monitor_for_editor(edit, frame.window) {
                 Ok(monitor) => editor.sync(
                     &frame.memo,
-                    frame.window.rect,
+                    crate::ref_board::memo::editor_image(
+                        edit.target,
+                        frame.window.rect,
+                        &frame.view,
+                        frame.dpi,
+                    ),
                     frame.dpi,
                     frame.view.opacity,
                     Some(monitor.work_area()),
@@ -323,6 +335,11 @@ impl NativeItemHost {
         };
         let scene = RenderScene {
             image_hash: frame.image_hash,
+            image_size: frame.image_size,
+            marks: &frame.marks,
+            mark_preview: frame.mark_preview.as_ref(),
+            revision: frame.revision,
+            toolbar: frame.toolbar,
             view: &frame.view,
             preview: frame.preview,
             border: frame.border,
@@ -333,7 +350,9 @@ impl NativeItemHost {
             dpi: frame.dpi,
             grips: frame.grips,
         };
-        device.draw(&mut native.surface, scene)
+        native.drawn_marks = None;
+        native.drawn_marks = Some(device.draw(&mut native.surface, scene)?);
+        Ok(())
     }
     fn apply(&mut self, op: WindowOp, driver: Option<&Rc<Driver>>) -> WinResult<()> {
         match op {
@@ -394,6 +413,7 @@ impl NativeItemHost {
                     item,
                     NativeItem {
                         memo: None,
+                        drawn_marks: None,
                         surface,
                         window,
                         applied,
@@ -561,6 +581,16 @@ impl ItemWindowHost for NativeItemHost {
     }
     fn order(&mut self, items: &[ItemId]) {
         self.model.order(items);
+    }
+    fn hit_mark(&self, item: ItemId, point: Point, revision: u64) -> Option<usize> {
+        let native = self.windows.get(&item)?;
+        native.drawn_marks.as_ref()?.hit_revision(
+            revision,
+            Point {
+                x: point.x - native.applied.rect.x,
+                y: point.y - native.applied.rect.y,
+            },
+        )
     }
     fn maximum_bitmap_size(&self) -> u32 {
         self.device
