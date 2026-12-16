@@ -1489,6 +1489,123 @@ impl FacetTagSort {
     }
 }
 
+/// Which endpoint is being edited. Bounds constrain only that endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FacetRangeSide {
+    Lower,
+    Upper,
+}
+
+fn facet_edit_range<T: Ord + Copy>(
+    absolute_min: T,
+    absolute_max: T,
+    sibling: Option<T>,
+    side: FacetRangeSide,
+) -> Option<std::ops::RangeInclusive<T>> {
+    let (min, max) = match side {
+        FacetRangeSide::Lower => (
+            absolute_min,
+            sibling.map_or(absolute_max, |v| v.min(absolute_max)),
+        ),
+        FacetRangeSide::Upper => (
+            sibling.map_or(absolute_min, |v| v.max(absolute_min)),
+            absolute_max,
+        ),
+    };
+    (min <= max).then_some(min..=max)
+}
+
+pub(crate) fn facet_date_edit_range(
+    sibling: Option<FacetCalendarDate>,
+    side: FacetRangeSide,
+) -> Option<std::ops::RangeInclusive<FacetCalendarDate>> {
+    facet_edit_range(
+        FacetCalendarDate::new(1970, 1, 1),
+        FacetCalendarDate::new(9999, 12, 31),
+        sibling,
+        side,
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FacetDateComponent {
+    Year,
+    Month,
+    Day,
+}
+
+/// Change only the requested component (apart from month-length sanitation).
+/// Sanitized dates are monotonic in each component, so two binary searches
+/// find the nonempty component interval without scanning thousands of years.
+pub(crate) fn facet_date_component_edit(
+    current: FacetCalendarDate,
+    component: FacetDateComponent,
+    requested: i32,
+    sibling: Option<FacetCalendarDate>,
+    side: FacetRangeSide,
+) -> Option<FacetCalendarDate> {
+    let range = facet_date_edit_range(sibling, side)?;
+    let (min, max) = match component {
+        FacetDateComponent::Year => (1970, 9999),
+        FacetDateComponent::Month => (1, 12),
+        FacetDateComponent::Day => (1, 31),
+    };
+    let candidate = |value: i32| {
+        let mut date = current;
+        match component {
+            FacetDateComponent::Year => date.year = value,
+            FacetDateComponent::Month => date.month = value as u8,
+            FacetDateComponent::Day => date.day = value as u8,
+        }
+        date.sanitize();
+        date
+    };
+    let first_true = |predicate: &dyn Fn(i32) -> bool| {
+        let (mut low, mut high) = (min, max + 1);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if predicate(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        low
+    };
+    let first = first_true(&|value| candidate(value) >= *range.start());
+    let after_last = first_true(&|value| candidate(value) > *range.end());
+    (first < after_last).then(|| candidate(requested.clamp(first, after_last - 1)))
+}
+
+/// Duration keeps zero as an actual bound.
+pub(crate) fn facet_integer_edit_range(
+    sibling: Option<u32>,
+    side: FacetRangeSide,
+) -> std::ops::RangeInclusive<u32> {
+    facet_edit_range(0, u32::MAX, sibling, side).expect("u32 endpoint has a representable range")
+}
+
+pub(crate) fn facet_page_count_edit_range(
+    sibling: Option<u32>,
+    side: FacetRangeSide,
+) -> std::ops::RangeInclusive<u32> {
+    facet_integer_edit_range(sibling.filter(|value| *value > 0), side)
+}
+
+pub(crate) fn facet_size_edit_range(
+    unit: FacetSizeUnit,
+    sibling_bytes: Option<u64>,
+    side: FacetRangeSide,
+) -> Option<std::ops::RangeInclusive<u32>> {
+    let scale = unit.bytes_per_unit();
+    let sibling = sibling_bytes.map(|bytes| match side {
+        FacetRangeSide::Lower => bytes / scale,
+        FacetRangeSide::Upper => bytes.div_ceil(scale),
+    });
+    let range = facet_edit_range(0_u64, u64::from(u32::MAX), sibling, side)?;
+    Some(*range.start() as u32..=*range.end() as u32)
+}
+
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
 )]
@@ -1621,7 +1738,7 @@ pub enum FacetDatePreset {
 
 impl FacetDatePreset {
     pub fn label(self) -> String {
-        match self {
+        match self.sanitized() {
             Self::Today => "今日".to_string(),
             Self::Last3Days => "3日以内".to_string(),
             Self::Last7Days => "7日以内".to_string(),
@@ -1685,15 +1802,16 @@ impl FacetDatePreset {
     }
 
     pub fn matches_mtime(self, mtime: i64, now: i64) -> bool {
+        let preset = self.sanitized();
         if mtime <= 0 {
             return false;
         }
         let modified = local_calendar_date_from_unix(mtime).ordinal();
-        if let Some(days) = self.days() {
+        if let Some(days) = preset.days() {
             let today = local_calendar_date_from_unix(now).ordinal();
             return modified >= today.saturating_sub(days.saturating_sub(1));
         }
-        match self {
+        match preset {
             Self::Range { start, end } => {
                 start.is_none_or(|start| modified >= start.ordinal())
                     && end.is_none_or(|end| modified <= end.ordinal())
@@ -25296,6 +25414,159 @@ mod label_margin_settings_tests {
                 "fullscreen_video_margin_color": [1, 2, 3, 4]
             }))
             .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod numeric_1031_filter_range_tests {
+    use super::*;
+    use FacetRangeSide::{Lower, Upper};
+
+    #[test]
+    fn numeric_1031_date_component_empty_range_and_month_length() {
+        use FacetDateComponent::{Month, Year};
+        assert_eq!(
+            facet_date_component_edit(
+                FacetCalendarDate::new(2027, 8, 20),
+                Month,
+                1,
+                Some(FacetCalendarDate::new(2026, 6, 15)),
+                Lower
+            ),
+            None
+        );
+        assert_eq!(
+            facet_date_component_edit(FacetCalendarDate::new(2024, 2, 29), Year, 2025, None, Lower),
+            Some(FacetCalendarDate::new(2025, 2, 28))
+        );
+        assert_eq!(facet_page_count_edit_range(Some(0), Lower), 0..=u32::MAX);
+        assert_eq!(facet_integer_edit_range(Some(0), Lower), 0..=0);
+    }
+
+    #[test]
+    fn numeric_1031_reversed_date_label_matches_read_normalization() {
+        let reversed = FacetDatePreset::Range {
+            start: Some(FacetCalendarDate::new(2027, 8, 20)),
+            end: Some(FacetCalendarDate::new(2026, 6, 15)),
+        };
+        assert_eq!(reversed.label(), "2026-06-15〜2027-08-20");
+        assert_eq!(reversed.label(), reversed.sanitized().label());
+    }
+
+    #[test]
+    fn size_edit_range_rounds_each_endpoint_in_its_own_unit() {
+        assert_eq!(
+            facet_size_edit_range(FacetSizeUnit::KB, Some(1024 * 1024), Lower),
+            Some(0..=1024)
+        );
+        assert_eq!(
+            facet_size_edit_range(FacetSizeUnit::MB, Some(1025 * 1024), Upper),
+            Some(2..=u32::MAX)
+        );
+        assert_eq!(
+            facet_size_edit_range(FacetSizeUnit::KB, Some(u64::MAX), Upper),
+            None
+        );
+        assert_eq!(
+            facet_size_edit_range(FacetSizeUnit::GB, None, Upper),
+            Some(0..=u32::MAX)
+        );
+    }
+
+    #[test]
+    fn bounded_filter_edits_are_unchanged_by_read_normalization() {
+        for side in [Lower, Upper] {
+            let sibling = FacetCalendarDate::new(2026, 6, 15);
+            let range = facet_date_edit_range(Some(sibling), side).unwrap();
+            for requested in [
+                FacetCalendarDate::new(2025, 1, 1),
+                FacetCalendarDate::new(2027, 1, 1),
+            ] {
+                let edited = requested.clamp(*range.start(), *range.end());
+                let (start, end) = if side == Lower {
+                    (edited, sibling)
+                } else {
+                    (sibling, edited)
+                };
+                let preset = FacetDatePreset::Range {
+                    start: Some(start),
+                    end: Some(end),
+                };
+                assert_eq!(preset.sanitized(), preset);
+            }
+            let range = facet_integer_edit_range(Some(30), side);
+            for requested in [0, 25, 99, u32::MAX] {
+                let edited = requested.clamp(*range.start(), *range.end());
+                let (min, max) = if side == Lower {
+                    (edited, 30)
+                } else {
+                    (30, edited)
+                };
+                let duration = FacetDurationPreset::Range {
+                    min: Some(min),
+                    max: Some(max),
+                };
+                let pages = FacetPageCountPreset::Range {
+                    min: Some(min),
+                    max: Some(max),
+                };
+                assert_eq!(duration.sanitized(), duration);
+                // Page count uses zero as "unspecified", unlike duration.
+                // Keep that existing reader rule and check the effective filter,
+                // rather than requiring the stored Option representation to match.
+                let expected_pages = FacetPageCountPreset::Range {
+                    min: (min > 0).then_some(min),
+                    max: (max > 0).then_some(max),
+                };
+                assert_eq!(pages.sanitized(), expected_pages);
+                assert_eq!(expected_pages.sanitized(), expected_pages);
+                assert_eq!(pages.range_pages(), (min.max(1), Some(max)));
+                for count in [0, 1, 29, 30, 31, u32::MAX] {
+                    let expected = count > 0 && count >= min.max(1) && count <= max;
+                    assert_eq!(pages.matches_pages(count), expected);
+                    assert_eq!(expected_pages.matches_pages(count), expected);
+                }
+            }
+            let range = facet_size_edit_range(FacetSizeUnit::KB, Some(1024 * 1024), side).unwrap();
+            let edited = FacetSizeValue::new(
+                2048_u32.clamp(*range.start(), *range.end()),
+                FacetSizeUnit::KB,
+            );
+            let sibling = FacetSizeValue::new(1, FacetSizeUnit::MB);
+            let (min, max) = if side == Lower {
+                (edited, sibling)
+            } else {
+                (sibling, edited)
+            };
+            let size = FacetSizePreset::Range {
+                min: Some(min),
+                max: Some(max),
+            };
+            assert_eq!(size.sanitized(), size);
+        }
+    }
+
+    #[test]
+    fn date_evaluation_sanitizes_imported_reversed_dates() {
+        let now = 1_767_268_800;
+        let today = local_calendar_date_from_unix(now);
+        let preset = FacetDatePreset::Range {
+            start: Some(FacetCalendarDate::new(
+                today.year + 1,
+                today.month,
+                today.day,
+            )),
+            end: Some(FacetCalendarDate::new(
+                today.year - 1,
+                today.month,
+                today.day,
+            )),
+        };
+        assert!(preset.matches_mtime(now, now));
+        assert_eq!(
+            preset.matches_mtime(now, now),
+            preset.sanitized().matches_mtime(now, now)
         );
     }
 }

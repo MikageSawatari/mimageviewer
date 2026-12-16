@@ -244,7 +244,7 @@ impl SpectrumSource {
                 });
                 ConfiguredModulator {
                     id: modulator.id,
-                    source: modulator.source.clone(),
+                    source: modulator.source.normalized(),
                     floor: calibrated.map_or(manual_floor, |value| value.floor),
                     ceiling: calibrated.map_or(manual_ceiling, |value| value.ceiling),
                 }
@@ -506,7 +506,7 @@ fn modulators_are_valid(modulators: &[Modulator]) -> bool {
         if !ids.insert(modulator.id) {
             return false;
         }
-        match &modulator.source {
+        match &modulator.source.normalized() {
             ModulatorSource::BandEnergy {
                 range,
                 smoothing,
@@ -588,7 +588,7 @@ fn valid_smoothing(smoothing: Smoothing) -> bool {
 }
 
 fn modulator_range_request(modulator: &ConfiguredModulator) -> SpectrumRangeRequest {
-    let (range, weighting) = match modulator.source {
+    let (range, weighting) = match modulator.source.normalized() {
         ModulatorSource::BandEnergy {
             range, weighting, ..
         }
@@ -669,14 +669,14 @@ fn source_runtime_fields(source: &ModulatorSource) -> (BandFeature, Smoothing, f
 }
 
 fn source_manual_range(source: &ModulatorSource) -> (f32, f32) {
-    match *source {
+    match source.normalized() {
         ModulatorSource::BandEnergy { floor, ceiling, .. }
         | ModulatorSource::BandOnset { floor, ceiling, .. } => (floor, ceiling),
     }
 }
 
 fn modulator_calibration_request(modulator: &Modulator) -> Option<ModulatorCalibrationRequest> {
-    let (feature, range, weighting, gain_db, calibration) = match modulator.source {
+    let (feature, range, weighting, gain_db, calibration) = match modulator.source.normalized() {
         ModulatorSource::BandEnergy {
             range,
             weighting,
@@ -953,6 +953,99 @@ mod tests {
     }
 
     #[test]
+    fn saved_narrow_and_outside_ui_numeric_pairs_stay_valid_and_unchanged() {
+        for (low_hz, high_hz) in [(1.005, 1.006), (25_000.0, 25_000.001)] {
+            let mut modulator = a4_modulator(Smoothing::None);
+            match &mut modulator.source {
+                ModulatorSource::BandEnergy {
+                    range,
+                    floor,
+                    ceiling,
+                    calibration,
+                    ..
+                }
+                | ModulatorSource::BandOnset {
+                    range,
+                    floor,
+                    ceiling,
+                    calibration,
+                    ..
+                } => {
+                    *range = BandRange::Hz { low_hz, high_hz };
+                    *floor = 0.5;
+                    *ceiling = 0.50001;
+                    *calibration = BandCalibration::Auto {
+                        low_percentile: 50.0,
+                        high_percentile: 50.01,
+                    };
+                }
+            }
+            let mut source = SpectrumSource::new(48_000, 64, Smoothing::None).unwrap();
+            source
+                .configure_modulators(std::slice::from_ref(&modulator))
+                .unwrap();
+            assert_eq!(source.modulators[0].source, modulator.source);
+            assert_eq!(source.modulators[0].floor, 0.5);
+            assert_eq!(source.modulators[0].ceiling, 0.50001);
+        }
+    }
+
+    #[test]
+    fn reversed_numeric_pairs_match_ordered_preview_and_calibration() {
+        let mut reversed = a4_modulator(Smoothing::None);
+        match &mut reversed.source {
+            ModulatorSource::BandEnergy {
+                range,
+                floor,
+                ceiling,
+                calibration,
+                ..
+            }
+            | ModulatorSource::BandOnset {
+                range,
+                floor,
+                ceiling,
+                calibration,
+                ..
+            } => {
+                *range = BandRange::Hz {
+                    low_hz: 120.0,
+                    high_hz: 40.0,
+                };
+                *floor = 0.8;
+                *ceiling = 0.2;
+                *calibration = BandCalibration::Auto {
+                    low_percentile: 95.0,
+                    high_percentile: 5.0,
+                };
+            }
+        }
+        let ordered = Modulator {
+            source: reversed.source.normalized(),
+            ..reversed.clone()
+        };
+        assert_eq!(
+            modulator_calibration_requests(&[reversed.clone()]),
+            modulator_calibration_requests(&[ordered.clone()])
+        );
+        let mut source = SpectrumSource::new(48_000, 64, Smoothing::None).unwrap();
+        source.configure_modulators(&[reversed.clone()]).unwrap();
+        let first = source.modulators.clone();
+        source.configure_modulators(&[ordered.clone()]).unwrap();
+        assert!(source.modulators == first);
+        let pcm = vec![0.0; 4_800];
+        assert_eq!(
+            calibrate_modulators(&pcm, 48_000, &[reversed.clone()], &|| false),
+            calibrate_modulators(&pcm, 48_000, &[ordered.clone()], &|| false)
+        );
+        let view = music_core::PcmView::new(&pcm, pcm.len() / 2);
+        assert_eq!(
+            calibrate_modulators_view(view, 48_000, 0.05, 0.05, &[reversed], &|| false),
+            calibrate_modulators_view(view, 48_000, 0.05, 0.05, &[ordered], &|| false)
+        );
+    }
+
+    #[test]
     fn invalid_or_duplicate_modulators_are_rejected() {
         let mut source = SpectrumSource::new(48_000, 64, Smoothing::None).unwrap();
         let invalid = Modulator {
@@ -964,7 +1057,7 @@ mod tests {
                 smoothing: Smoothing::None,
                 weighting: BandWeighting::Raw,
                 gain_db: 0.0,
-                floor: 0.8,
+                floor: 0.2,
                 ceiling: 0.2,
                 calibration: BandCalibration::Manual,
                 threshold: 0.0,

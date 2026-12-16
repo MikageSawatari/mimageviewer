@@ -2313,41 +2313,62 @@ fn ui_scale_menu_button(ui: &mut egui::Ui, checked: bool, percent: u32) -> egui:
     ui.add(egui::Button::new(format!("{prefix}{percent}%")).wrap_mode(egui::TextWrapMode::Extend))
 }
 
-fn draw_facet_calendar_date_row(
+pub(crate) fn draw_facet_calendar_date_row(
     ui: &mut egui::Ui,
     label: &str,
     date: &mut Option<FacetCalendarDate>,
+    sibling: Option<FacetCalendarDate>,
+    side: crate::settings::FacetRangeSide,
 ) -> bool {
     let before = *date;
     let mut enabled = date.is_some();
     let mut value = date.unwrap_or_else(FacetCalendarDate::today_local);
     ui.horizontal(|ui| {
         ui.checkbox(&mut enabled, label);
+        if enabled && before.is_none() {
+            if let Some(range) = crate::settings::facet_date_edit_range(sibling, side) {
+                value.sanitize();
+                value = value.clamp(*range.start(), *range.end());
+            } else {
+                enabled = false;
+            }
+        }
         ui.add_enabled_ui(enabled, |ui| {
-            let year = ui.add(
-                egui::DragValue::new(&mut value.year)
-                    .range(1970..=9999)
-                    .suffix("年"),
-            );
-            crate::ime_focus::track_drag_value_focus(&year);
-            crate::ui_helpers::set_accessibility_label_with(&year, || format!("{label} 年"));
-            let month = ui.add(
-                egui::DragValue::new(&mut value.month)
-                    .range(1..=12)
-                    .suffix("月"),
-            );
-            crate::ime_focus::track_drag_value_focus(&month);
-            crate::ui_helpers::set_accessibility_label_with(&month, || format!("{label} 月"));
-            let day = ui.add(
-                egui::DragValue::new(&mut value.day)
-                    .range(1..=31)
-                    .suffix("日"),
-            );
-            crate::ime_focus::track_drag_value_focus(&day);
-            crate::ui_helpers::set_accessibility_label_with(&day, || format!("{label} 日"));
+            for (component, suffix, absolute) in
+                [(0, "年", 1970..=9999), (1, "月", 1..=12), (2, "日", 1..=31)]
+            {
+                let response = ui.add(
+                    egui::DragValue::from_get_set(|new| {
+                        if let Some(new) = new {
+                            let component = match component {
+                                0 => crate::settings::FacetDateComponent::Year,
+                                1 => crate::settings::FacetDateComponent::Month,
+                                _ => crate::settings::FacetDateComponent::Day,
+                            };
+                            if let Some(edited) = crate::settings::facet_date_component_edit(
+                                value, component, new as i32, sibling, side,
+                            ) {
+                                value = edited;
+                            }
+                        }
+                        match component {
+                            0 => value.year as f64,
+                            1 => value.month as f64,
+                            _ => value.day as f64,
+                        }
+                    })
+                    .range(absolute)
+                    .clamp_existing_to_range(false)
+                    .max_decimals(0)
+                    .suffix(suffix),
+                );
+                crate::ime_focus::track_drag_value_focus(&response);
+                crate::ui_helpers::set_accessibility_label_with(&response, || {
+                    format!("{label} {suffix}")
+                });
+            }
         });
     });
-    value.sanitize();
     *date = enabled.then_some(value);
     *date != before
 }
@@ -2364,18 +2385,43 @@ pub(crate) fn draw_facet_size_value_row(
     id: &'static str,
     value: &mut Option<FacetSizeValue>,
     default: FacetSizeValue,
+    sibling_bytes: Option<u64>,
+    side: crate::settings::FacetRangeSide,
 ) -> bool {
     let before = *value;
     let mut enabled = value.is_some();
     let mut current = value.unwrap_or(default);
     ui.horizontal(|ui| {
         let label_response = ui.checkbox(&mut enabled, label);
+        if enabled && before.is_none() {
+            if let Some(range) =
+                crate::settings::facet_size_edit_range(current.unit, sibling_bytes, side)
+            {
+                current.value = current.value.clamp(*range.start(), *range.end());
+            } else {
+                enabled = false;
+            }
+        }
         ui.add_enabled_ui(enabled, |ui| {
             let response = ui
                 .add(
-                    egui::DragValue::new(&mut current.value)
-                        .range(0..=u32::MAX)
-                        .speed(1),
+                    egui::DragValue::from_get_set(|new| {
+                        if let Some(new) = new
+                            && let Some(range) = crate::settings::facet_size_edit_range(
+                                current.unit,
+                                sibling_bytes,
+                                side,
+                            )
+                        {
+                            current.value = (new.clamp(0.0, u32::MAX as f64) as u32)
+                                .clamp(*range.start(), *range.end());
+                        }
+                        current.value as f64
+                    })
+                    .range(0..=u32::MAX)
+                    .clamp_existing_to_range(false)
+                    .max_decimals(0)
+                    .speed(1),
                 )
                 .labelled_by(label_response.id);
             // The grid handles keys before this popup is drawn next pass.
@@ -2397,11 +2443,322 @@ pub(crate) fn draw_facet_size_value_row(
     *value != before
 }
 
+fn draw_image_color_hsl_inputs(
+    ui: &mut egui::Ui,
+    state: &mut crate::color_search::ColorFilterState,
+) -> Option<[u8; 3]> {
+    state.hsl_input.sync_rgb(state.query_rgb);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for (index, label, upper) in [(0, "H", 360), (1, "S", 100), (2, "L", 100)] {
+            let response = ui.add(
+                egui::DragValue::new(&mut state.hsl_input.values[index])
+                    .range(0..=upper)
+                    .prefix(format!("{label} ")),
+            );
+            crate::ui_helpers::set_accessibility_label_with(&response, || format!("HSL {label}"));
+            state.input_has_focus |= response.has_focus();
+            changed |= response.changed();
+        }
+    });
+    changed.then(|| state.hsl_input.edited_rgb())
+}
+
 fn prepare_ai_facet_menu_popup(ui: &mut egui::Ui) {
     ui.set_min_width(260.0);
     ui.set_max_width(520.0);
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
 }
+
+#[cfg(test)]
+mod numeric_1031_filter_tests {
+    use super::*;
+    use crate::settings::FacetRangeSide::{Lower, Upper};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    fn begin_edit<S>(harness: &mut Harness<'_, S>, index: usize) {
+        harness.run_steps(3);
+        harness
+            .get_all_by_role(egui::accesskit::Role::SpinButton)
+            .into_iter()
+            .nth(index)
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+    }
+
+    fn type_part<S>(harness: &mut Harness<'_, S>, index: usize, character: char, expected: &str) {
+        harness.event(egui::Event::Text(character.to_string()));
+        harness.run_steps(2);
+        let field = harness
+            .get_all_by_role(egui::accesskit::Role::SpinButton)
+            .into_iter()
+            .nth(index)
+            .unwrap();
+        assert!(field.is_focused());
+        assert_eq!(field.value().as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn integer_rows_keep_each_typed_prefix_and_stop_at_sibling() {
+        for duration in [false, true] {
+            for side in [Lower, Upper] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui_state(
+                        move |ui, value: &mut Option<u32>| {
+                            if duration {
+                                draw_facet_duration_value_row(
+                                    ui,
+                                    "Value",
+                                    "",
+                                    value,
+                                    1,
+                                    Some(30),
+                                    side,
+                                );
+                            } else {
+                                draw_facet_page_count_value_row(
+                                    ui,
+                                    "Value",
+                                    "pages",
+                                    "",
+                                    value,
+                                    1,
+                                    Some(30),
+                                    side,
+                                );
+                            }
+                        },
+                        Some(30),
+                    );
+                begin_edit(&mut harness, 0);
+                let text = if side == Lower { "99" } else { "25" };
+                for (index, character) in text.chars().enumerate() {
+                    type_part(&mut harness, 0, character, &text[..=index]);
+                    let typed = text[..=index].parse::<u32>().unwrap();
+                    assert_eq!(
+                        *harness.state(),
+                        Some(if side == Lower {
+                            typed.min(30)
+                        } else {
+                            typed.max(30)
+                        })
+                    );
+                }
+                harness.key_press(egui::Key::Enter);
+                harness.run_steps(2);
+                assert_eq!(*harness.state(), Some(30));
+            }
+        }
+    }
+
+    #[test]
+    fn integer_row_accesskit_and_arrow_inputs_stop_at_sibling() {
+        use egui::accesskit::{Action, ActionData, ActionRequest};
+        for side in [Lower, Upper] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(
+                    move |ui, value: &mut Option<u32>| {
+                        draw_facet_duration_value_row(ui, "Value", "", value, 1, Some(30), side);
+                    },
+                    Some(30),
+                );
+            harness.run_steps(3);
+            for (action, data) in [
+                (
+                    if side == Lower {
+                        Action::Increment
+                    } else {
+                        Action::Decrement
+                    },
+                    None,
+                ),
+                (
+                    Action::SetValue,
+                    Some(ActionData::NumericValue(if side == Lower {
+                        99.0
+                    } else {
+                        1.0
+                    })),
+                ),
+                (Action::Focus, None),
+            ] {
+                let (target_node, target_tree) = harness
+                    .get_by_role(egui::accesskit::Role::SpinButton)
+                    .accesskit_node()
+                    .locate();
+                harness.event(egui::Event::AccessKitActionRequest(ActionRequest {
+                    target_node,
+                    target_tree,
+                    action,
+                    data,
+                }));
+                harness.run_steps(2);
+                assert_eq!(*harness.state(), Some(30));
+            }
+            harness.key_press(if side == Lower {
+                egui::Key::ArrowUp
+            } else {
+                egui::Key::ArrowDown
+            });
+            harness.run_steps(2);
+            assert_eq!(*harness.state(), Some(30));
+        }
+    }
+
+    #[test]
+    fn date_components_keep_prefix_and_clamp_whole_date_in_setter() {
+        for (component, text) in [(0, "2027"), (1, "12"), (2, "31")] {
+            let boundary = FacetCalendarDate::new(2026, 6, 15);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(600.0, 200.0))
+                .build_ui_state(
+                    move |ui, value: &mut Option<FacetCalendarDate>| {
+                        draw_facet_calendar_date_row(ui, "Date", value, Some(boundary), Lower);
+                    },
+                    Some(boundary),
+                );
+            begin_edit(&mut harness, component);
+            for (index, character) in text.chars().enumerate() {
+                type_part(&mut harness, component, character, &text[..=index]);
+                assert!(harness.state().unwrap() <= boundary);
+            }
+            assert_eq!(*harness.state(), Some(boundary));
+        }
+    }
+
+    #[test]
+    fn size_row_converts_sibling_bytes_without_replacing_text() {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, value: &mut Option<FacetSizeValue>| {
+                    draw_facet_size_value_row(
+                        ui,
+                        "Size",
+                        "",
+                        "test",
+                        value,
+                        FacetSizeValue::new(1, FacetSizeUnit::KB),
+                        Some(FacetSizeValue::new(1, FacetSizeUnit::MB).bytes()),
+                        Lower,
+                    );
+                },
+                Some(FacetSizeValue::new(512, FacetSizeUnit::KB)),
+            );
+        begin_edit(&mut harness, 0);
+        let text = "2048";
+        for (index, character) in text.chars().enumerate() {
+            type_part(&mut harness, 0, character, &text[..=index]);
+            assert_eq!(
+                harness.state().unwrap().value,
+                text[..=index].parse::<u32>().unwrap().min(1024)
+            );
+        }
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        assert_eq!(harness.state().unwrap().value, 1024);
+        harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+        harness.run_steps(2);
+        harness.get_by_label("GB").click();
+        harness.run_steps(2);
+        assert_eq!(
+            *harness.state(),
+            Some(FacetSizeValue::new(1024, FacetSizeUnit::GB))
+        );
+    }
+
+    #[test]
+    fn imported_filter_values_are_not_normalized_by_drawing() {
+        let imported = FacetCalendarDate {
+            year: 10000,
+            month: 13,
+            day: 32,
+        };
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                move |ui, state: &mut (Option<FacetCalendarDate>, bool)| {
+                    state.1 |= draw_facet_calendar_date_row(
+                        ui,
+                        "Date",
+                        &mut state.0,
+                        Some(FacetCalendarDate::new(2020, 1, 1)),
+                        Lower,
+                    );
+                },
+                (Some(imported), false),
+            );
+        harness.run_steps(4);
+        assert_eq!(*harness.state(), (Some(imported), false));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, state: &mut (Option<FacetSizeValue>, bool)| {
+                    state.1 |= draw_facet_size_value_row(
+                        ui,
+                        "Size",
+                        "",
+                        "empty_range",
+                        &mut state.0,
+                        FacetSizeValue::new(1, FacetSizeUnit::KB),
+                        Some(u64::MAX),
+                        Upper,
+                    );
+                },
+                (Some(FacetSizeValue::new(1, FacetSizeUnit::KB)), false),
+            );
+        harness.run_steps(4);
+        assert!(!harness.state().1);
+        begin_edit(&mut harness, 0);
+        type_part(&mut harness, 0, '9', "9");
+        assert_eq!(
+            *harness.state(),
+            (Some(FacetSizeValue::new(1, FacetSizeUnit::KB)), false)
+        );
+    }
+
+    #[test]
+    fn hsl_rows_preserve_hue_and_saturation_when_rgb_rounds_to_black() {
+        for (component, text) in [(0, "125"), (1, "25"), (2, "25")] {
+            let mut state = crate::color_search::ColorFilterState::default();
+            state.query_rgb = [0, 0, 0];
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(
+                    |ui, state: &mut crate::color_search::ColorFilterState| {
+                        if let Some(rgb) = draw_image_color_hsl_inputs(ui, state) {
+                            state.set_query_rgb(rgb);
+                        }
+                    },
+                    state,
+                );
+            begin_edit(&mut harness, component);
+            for (index, character) in text.chars().enumerate() {
+                type_part(&mut harness, component, character, &text[..=index]);
+                assert_eq!(
+                    harness.state().hsl_input.values[component],
+                    text[..=index].parse::<i32>().unwrap()
+                );
+            }
+            harness.state_mut().set_query_rgb([255, 0, 0]);
+            harness.run_steps(2);
+            assert_eq!(harness.state().hsl_input.values, [0, 100, 50]);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "ui_main/numeric_1031_review_tests.rs"]
+mod numeric_1031_review_tests;
 
 fn draw_facet_duration_value_row(
     ui: &mut egui::Ui,
@@ -2409,8 +2766,39 @@ fn draw_facet_duration_value_row(
     relation: &str,
     value: &mut Option<u32>,
     default: u32,
+    sibling: Option<u32>,
+    side: crate::settings::FacetRangeSide,
 ) -> bool {
-    draw_facet_integer_value_row(ui, label, "分", relation, value, default)
+    draw_facet_integer_value_row(
+        ui,
+        label,
+        "分",
+        relation,
+        value,
+        default,
+        crate::settings::facet_integer_edit_range(sibling, side),
+    )
+}
+
+fn draw_facet_page_count_value_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    unit: &str,
+    relation: &str,
+    value: &mut Option<u32>,
+    default: u32,
+    sibling: Option<u32>,
+    side: crate::settings::FacetRangeSide,
+) -> bool {
+    draw_facet_integer_value_row(
+        ui,
+        label,
+        unit,
+        relation,
+        value,
+        default,
+        crate::settings::facet_page_count_edit_range(sibling, side),
+    )
 }
 
 fn draw_facet_integer_value_row(
@@ -2420,18 +2808,30 @@ fn draw_facet_integer_value_row(
     relation: &str,
     value: &mut Option<u32>,
     default: u32,
+    range: std::ops::RangeInclusive<u32>,
 ) -> bool {
     let before = *value;
     let mut enabled = value.is_some();
     let mut current = value.unwrap_or(default);
     ui.horizontal(|ui| {
         let label_response = ui.checkbox(&mut enabled, label);
+        if enabled && before.is_none() {
+            current = current.clamp(*range.start(), *range.end());
+        }
         ui.add_enabled_ui(enabled, |ui| {
             let response = ui
                 .add(
-                    egui::DragValue::new(&mut current)
-                        .range(0..=u32::MAX)
-                        .speed(1),
+                    egui::DragValue::from_get_set(|new| {
+                        if let Some(new) = new {
+                            current = (new.clamp(0.0, u32::MAX as f64) as u32)
+                                .clamp(*range.start(), *range.end());
+                        }
+                        current as f64
+                    })
+                    .range(0..=u32::MAX)
+                    .clamp_existing_to_range(false)
+                    .max_decimals(0)
+                    .speed(1),
                 )
                 .labelled_by(label_response.id);
             crate::ime_focus::track_drag_value_focus(&response);
@@ -17785,12 +18185,21 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         changed = true;
                     }
                     let mut range_changed = false;
-                    range_changed |= draw_facet_calendar_date_row(ui, "開始", &mut start);
-                    range_changed |= draw_facet_calendar_date_row(ui, "終了", &mut end);
+                    range_changed |= draw_facet_calendar_date_row(
+                        ui,
+                        "開始",
+                        &mut start,
+                        end,
+                        crate::settings::FacetRangeSide::Lower,
+                    );
+                    range_changed |= draw_facet_calendar_date_row(
+                        ui,
+                        "終了",
+                        &mut end,
+                        start,
+                        crate::settings::FacetRangeSide::Upper,
+                    );
                     if range_changed {
-                        if start.zip(end).is_some_and(|(start, end)| start > end) {
-                            std::mem::swap(&mut start, &mut end);
-                        }
                         self.active_facet_filter_mut().date_preset =
                             Some(FacetDatePreset::Range { start, end });
                         changed = true;
@@ -17853,6 +18262,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             "main_min",
                             &mut min,
                             FacetSizeValue::new(100, FacetSizeUnit::KB),
+                            max.map(FacetSizeValue::bytes),
+                            crate::settings::FacetRangeSide::Lower,
                         );
                         range_changed |= draw_facet_size_value_row(
                             ui,
@@ -17861,10 +18272,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             "main_max",
                             &mut max,
                             FacetSizeValue::new(1, FacetSizeUnit::MB),
+                            min.map(FacetSizeValue::bytes),
+                            crate::settings::FacetRangeSide::Upper,
                         );
                         if range_changed {
                             self.active_facet_filter_mut().size_preset =
-                                Some(FacetSizePreset::Range { min, max }.sanitized());
+                                Some(FacetSizePreset::Range { min, max });
                             changed = true;
                         }
                     }
@@ -17942,12 +18355,27 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             if let Some(FacetDurationPreset::Range { mut min, mut max }) =
                 self.settings.facet_filter.duration_preset
             {
-                let mut range_changed =
-                    draw_facet_duration_value_row(ui, "下限", "以上", &mut min, 1);
-                range_changed |= draw_facet_duration_value_row(ui, "上限", "未満", &mut max, 10);
+                let mut range_changed = draw_facet_duration_value_row(
+                    ui,
+                    "下限",
+                    "以上",
+                    &mut min,
+                    1,
+                    max,
+                    crate::settings::FacetRangeSide::Lower,
+                );
+                range_changed |= draw_facet_duration_value_row(
+                    ui,
+                    "上限",
+                    "未満",
+                    &mut max,
+                    10,
+                    min,
+                    crate::settings::FacetRangeSide::Upper,
+                );
                 if range_changed {
                     self.active_facet_filter_mut().duration_preset =
-                        Some(FacetDurationPreset::Range { min, max }.sanitized());
+                        Some(FacetDurationPreset::Range { min, max });
                     changed = true;
                 }
             }
@@ -18052,13 +18480,29 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             if let Some(FacetPageCountPreset::Range { mut min, mut max }) =
                 self.settings.facet_filter.page_count_preset
             {
-                let mut range_changed =
-                    draw_facet_integer_value_row(ui, "下限", "ページ", "以上", &mut min, 1);
-                range_changed |=
-                    draw_facet_integer_value_row(ui, "上限", "ページ", "以下", &mut max, 100);
+                let mut range_changed = draw_facet_page_count_value_row(
+                    ui,
+                    "下限",
+                    "ページ",
+                    "以上",
+                    &mut min,
+                    1,
+                    max,
+                    crate::settings::FacetRangeSide::Lower,
+                );
+                range_changed |= draw_facet_page_count_value_row(
+                    ui,
+                    "上限",
+                    "ページ",
+                    "以下",
+                    &mut max,
+                    100,
+                    min,
+                    crate::settings::FacetRangeSide::Upper,
+                );
                 if range_changed {
                     self.active_facet_filter_mut().page_count_preset =
-                        Some(FacetPageCountPreset::Range { min, max }.sanitized());
+                        Some(FacetPageCountPreset::Range { min, max });
                     changed = true;
                 }
             }
@@ -18399,34 +18843,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 }
             }
             crate::color_search::ColorInputMode::Hsl => {
-                let (h, s, l) = crate::color_search::rgb_to_hsl(self.color_filter.query_rgb);
-                let mut h = h.round() as i32;
-                let mut s = (s * 100.0).round() as i32;
-                let mut l = (l * 100.0).round() as i32;
-                let mut input_changed = false;
-                ui.horizontal(|ui| {
-                    let h_response =
-                        ui.add(egui::DragValue::new(&mut h).range(0..=360).prefix("H "));
-                    crate::ui_helpers::set_accessibility_label(&h_response, "HSL H");
-                    self.color_filter.input_has_focus |= h_response.has_focus();
-                    input_changed |= h_response.changed();
-                    let s_response =
-                        ui.add(egui::DragValue::new(&mut s).range(0..=100).prefix("S "));
-                    crate::ui_helpers::set_accessibility_label(&s_response, "HSL S");
-                    self.color_filter.input_has_focus |= s_response.has_focus();
-                    input_changed |= s_response.changed();
-                    let l_response =
-                        ui.add(egui::DragValue::new(&mut l).range(0..=100).prefix("L "));
-                    crate::ui_helpers::set_accessibility_label(&l_response, "HSL L");
-                    self.color_filter.input_has_focus |= l_response.has_focus();
-                    input_changed |= l_response.changed();
-                });
-                if input_changed {
-                    let rgb = crate::color_search::hsl_to_rgb(
-                        h as f32,
-                        s as f32 / 100.0,
-                        l as f32 / 100.0,
-                    );
+                if let Some(rgb) = draw_image_color_hsl_inputs(ui, &mut self.color_filter) {
                     changed |= self.set_image_color_query_from_ui(rgb);
                 }
             }
