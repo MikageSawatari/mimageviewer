@@ -384,3 +384,42 @@ cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(wheel_input) 
 fixtureを製品本文と同じauto_shrink([false,false])へ変更し、記録されるviewportとwheel受付幅を一致させた。対照にはoverflowとpopup不在のassertを追加し、footer/idle-body検査と同じ右側の空白領域へポインタを送る。最初のpassでoffset>0、後続3passでさらに増加、incoming_smooth.y<−0.1の期待は維持する。凍結側も有効なwheel受付領域を使うので、単にhover外だったために不動という偽陽性を防ぐ。
 
 今回の変更は`src/ui_loop_anim/stage_d_fix5_tests.rs`と本記録のみ。製品コード/PNGは変更しない。直接rustfmt・差分検査のみ実施し、cargo・テスト・ビルド・起動・コミット・ブランチ切替は行っていない。統括の再実行filterは`test(stage_d_fix5_tests)`（共通fixtureを使うwheel回帰全体）。
+
+
+## 再レビュー5回目への対応（fix7）
+
+f71246a47（fix6）を基点とし、統括がvendor照合で採用した3指摘へ対応する。実装担当は実行検証/独立レビューを行っていない。
+
+### 原因と修正
+
+1. panel_wheel_inputの実行時点では、新RawInputはInputState::begin_passで既に前の残量へ合成済みだった。その場所でconsume/discardすると次の新しいノッチも消えた。所有判定は同じ先頭のまま、破棄はloop専用LoopAnimPopupWheelPolicy::input_hookへ移す。viewport別PanelWheelOwnerのpopupと、前パス終了後のMemoryを比較し、所有が終わった場合に前のInputStateのpendingだけを終了する。RawInputのイベントは削除しない。パス先頭のconsume/discardと旧pass番号の比較は削除した。
+2. fixtureのpopupもauto_shrink既定のままだった。固定寸法の親UIをallocate_ui_with_layoutで確保しauto_shrink([false,false])へそろえ、sizing後の実viewportを取得する。置換先のその位置に新しいLineを送れば移動する対照も同じ検査内に置く。
+3. ×でモーダルが閉じると次パスはパネル関数に到達しない。終了判定を描画関数への再到達に依存させず、input_hookが常に境界を扱う形へ移した。UIの×/Esc・読み込み失敗、root終了の入口では、閉じるパス内のend_panel_wheel_ownerも当該popupとpendingを閉じる。次パスにパネルがなく別のScrollAreaだけあっても旧残量を持ち込まない。
+
+### vendorの前提
+
+- Context::begin_passはplugins.on_inputを呼んでから内部begin_pass(new_input)を呼ぶ。input_hookでは新RawInputが未処理であり、input_mut_for(incoming viewport)で前のInputStateを変更できる。
+- 前のContext::end_passではMemory::end_passにより未描画popupが既に削除されている。input_hookのMemory比較はその終了後の状態を読む。
+- discard_pending_scrollはunprocessed_wheel_deltaだけを消し、eventsや現在のdeltaは変えない。今回の実装は新RawInputを一切変更せず、その後のbegin_passで新ノッチは通常処理される。
+- on_end_passはMemory::end_passより前のため、未描画部品を検出する場所として使わない。output_hookでは既にviewport_stackがpopされ、即時子viewportの場合ctx.viewport_idが親へ戻り得る。incoming viewportが明確なinput_hookを採用した。
+- Plugin登録は型単位で重複を抑止される。loop専用の記録がない場合hookは何もせず、他機能のpopupのwheelへ影響させない。keyboard_input.rsや既存共有keyboard policyの実装変更はない。
+
+### 回帰と変更ファイル
+
+新規（非GPU）:
+
+- `stage_d_escape_close_preserves_next_pass_new_body_notch`: 旧tailの有無の両方で、Escで閉じた直後の新しいLineが本文へ届く。
+- `stage_d_replacement_preserves_next_pass_new_popup_notch`: 両描画順で、置換直後の新Lineが置換先へ届く。
+- `stage_d_modal_close_ends_popup_tail_without_another_panel_pass`: wheel直後にモーダルを閉じ、次からpanel関数を呼ばない別ScrollAreaへ旧残量が漏れず、新Lineは届く。
+- `stage_d_wheel_policy_leaves_unrecorded_application_popup_tail_untouched`: loop専用Pluginだけを登録し、loop panelの所有記録がない他画面のpopupは残量と平滑スクロールを維持する。
+
+既存`stage_d_popup_replacement_ends_previous_tail_before_new_owner_scrolls`にもsizing後の実矩形を使う検査と、同じ位置の新Lineでoffsetが増える対照を追加。fix6の所有継続対照・1/60秒・本文通常スクロール・部品消失・footerの検査は維持する。
+
+変更ファイルは`src/ui_loop_anim.rs`（loop専用Pluginと終了境界）、`src/ui_loop_anim/stage_d_fix5_tests.rs`（fixture/回帰）、正本§27.4/§27.5、本記録。共有Contextへloop専用Pluginを登録するが、共有keyboard_inputのpolicy/記録方法は変更しない。通常の画面構成を変えないのでPNGの追加/更新は不要の見込み。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(stage_d_fix5_tests) | test(stage_d_fix3_tests)'
+cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(wheel_input) | test(keyboard_input)'
+```
+
+実装担当は直接rustfmt・git diff --check・グリフlintのみ実施。cargo・ビルド・テスト・製品起動・コミット・ブランチ切替・PNG操作は行っていない。型検査・テスト実行・旧実装との実行比較は統括へ引き継ぐ。

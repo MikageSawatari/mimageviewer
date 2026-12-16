@@ -11,6 +11,7 @@ struct PopupState {
     footer_combo: bool,
     ratio: usize,
     incoming_smooth: egui::Vec2,
+    modal_closed: bool,
 }
 
 fn popup_harness(
@@ -28,6 +29,22 @@ fn popup_harness(
         .build_ui_state(
             move |ui, state: &mut PopupState| {
                 state.incoming_smooth = ui.ctx().input(|input| input.smooth_scroll_delta);
+                if state.modal_closed {
+                    // The loop panel (including its wheel entry) no longer
+                    // draws. An unrelated area in this viewport must not
+                    // inherit its retired smoothing tail.
+                    let body = egui::ScrollArea::vertical()
+                        .id_salt("after_loop_modal_scroll")
+                        .max_height(350.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for row in 0..100 {
+                                ui.label(format!("別画面の行 {row}"));
+                            }
+                        });
+                    state.body = Some(ScrollLayout::from_output(&body));
+                    return;
+                }
                 let wheel = panel_wheel_input(ui.ctx());
                 let layer = modal_layer();
                 egui::Area::new(layer.id)
@@ -48,15 +65,25 @@ fn popup_harness(
                                 let shown = egui::Popup::menu(&button)
                                     .close_behavior(close_behavior)
                                     .show(|ui| {
-                                        let scroll = egui::ScrollArea::vertical()
-                                            .id_salt(("fix6_popup_scroll", index))
-                                            .max_height(120.0)
-                                            .show(ui, |ui| {
-                                                for row in 0..60 {
-                                                    ui.label(format!("popup {index} の行 {row}"));
-                                                }
-                                            });
-                                        ScrollLayout::from_output(&scroll)
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(250.0, 120.0),
+                                            egui::Layout::top_down(egui::Align::LEFT),
+                                            |ui| {
+                                                let scroll = egui::ScrollArea::vertical()
+                                                    .id_salt(("fix7_popup_scroll", index))
+                                                    .max_height(120.0)
+                                                    .auto_shrink([false, false])
+                                                    .show(ui, |ui| {
+                                                        for row in 0..60 {
+                                                            ui.label(format!(
+                                                                "popup {index} の行 {row}"
+                                                            ));
+                                                        }
+                                                    });
+                                                ScrollLayout::from_output(&scroll)
+                                            },
+                                        )
+                                        .inner
                                     });
                                 state.menus[index] = shown.as_ref().map(|shown| shown.inner);
                                 own_popup(ui.ctx(), &button, shown.is_some());
@@ -86,6 +113,10 @@ fn popup_harness(
                                 &mut state.ratio,
                                 &[(0, "元の比率"), (1, "正方形"), (2, "横長")],
                             );
+                        }
+                        if ui.button("モーダルを閉じる").clicked() {
+                            end_panel_wheel_owner(ui.ctx());
+                            state.modal_closed = true;
                         }
                     });
                 finish_panel_wheel_input(ui.ctx(), wheel);
@@ -188,13 +219,152 @@ fn stage_d_popup_replacement_ends_previous_tail_before_new_owner_scrolls() {
             egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT),
             h.state().ids[target]
         );
+        // Wait for the target's sizing pass to finish before selecting the
+        // real wheel viewport. The fixed size/auto_shrink match production.
+        h.run_steps(3);
         let before = h.state().menus[target].unwrap();
-        h.event(egui::Event::PointerMoved(before.inner.center()));
+        let pos = before.inner.center();
+        h.event(egui::Event::PointerMoved(pos));
         h.run_steps(20);
         assert_eq!(h.state().menus[target].unwrap().offset, before.offset);
+        // Prove the exact same position is a working wheel hit target, rather
+        // than accepting a false "no leak" result outside a shrunk viewport.
+        h.event(wheel_event());
+        h.run_steps(1);
+        assert!(h.state().menus[target].unwrap().offset.y > before.offset.y);
         click(&mut h, ["最初のpopup", "別のpopup"][target]);
         assert_idle_body_does_not_move(&mut h);
     }
+}
+
+#[test]
+fn stage_d_escape_close_preserves_next_pass_new_body_notch() {
+    assert_same_timing_keeps_popup_tail(0);
+    for with_tail in [false, true] {
+        let mut h = if with_tail {
+            open_source(0)
+        } else {
+            let mut h = popup_harness(egui::PopupCloseBehavior::IgnoreClicks);
+            h.run_steps(3);
+            click(&mut h, "最初のpopup");
+            h.run_steps(3);
+            h
+        };
+        h.key_press(egui::Key::Escape);
+        h.run_steps(1);
+        assert!(egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_none());
+        // No idle pass between close and this new input: begin_pass must not
+        // mix the retired tail with, then discard, a new owner's first notch.
+        let before = h.state().body.unwrap();
+        h.event(egui::Event::PointerMoved(egui::pos2(
+            before.inner.right() - 20.0,
+            before.inner.center().y,
+        )));
+        h.event(wheel_event());
+        h.run_steps(1);
+        assert!(
+            h.state().body.unwrap().offset.y > before.offset.y,
+            "next-pass body notch was lost, previous tail={with_tail}"
+        );
+    }
+}
+
+#[test]
+fn stage_d_replacement_preserves_next_pass_new_popup_notch() {
+    for source in [0, 1] {
+        assert_same_timing_keeps_popup_tail(source);
+        let mut h = open_source(source);
+        let target = 1 - source;
+        click(&mut h, ["最初のpopup", "別のpopup"][target]);
+        let before = h.state().menus[target].unwrap();
+        let pos = before.inner.center();
+        h.event(egui::Event::PointerMoved(pos));
+        h.event(wheel_event());
+        h.run_steps(1);
+        let after = h.state().menus[target].unwrap();
+        assert!(
+            after.inner.contains(pos),
+            "new notch must hit the target viewport"
+        );
+        assert!(
+            after.offset.y > before.offset.y,
+            "the replacement's first new notch must not be discarded"
+        );
+        h.run_steps(3);
+        assert_eq!(
+            h.state().menus[target].unwrap().inner,
+            after.inner,
+            "the tested viewport must remain valid after sizing finishes"
+        );
+    }
+}
+
+#[test]
+fn stage_d_modal_close_ends_popup_tail_without_another_panel_pass() {
+    assert_same_timing_keeps_popup_tail(0);
+    let mut h = open_source(0);
+    click(&mut h, "モーダルを閉じる");
+    assert!(h.state().modal_closed);
+    h.event(egui::Event::PointerMoved(egui::pos2(300.0, 180.0)));
+    h.run_steps(20);
+    assert_eq!(
+        h.state().body.unwrap().offset,
+        egui::Vec2::ZERO,
+        "the unrelated screen must not inherit a closed modal's tail"
+    );
+    let before = h.state().body.unwrap();
+    h.event(egui::Event::PointerMoved(before.inner.center()));
+    h.event(wheel_event());
+    h.run_steps(1);
+    assert!(
+        h.state().body.unwrap().offset.y > before.offset.y,
+        "fresh wheel on the unrelated screen must still work"
+    );
+}
+
+#[test]
+fn stage_d_wheel_policy_leaves_unrecorded_application_popup_tail_untouched() {
+    let mut h = crate::test_ui::builder()
+        .with_step_dt(1.0 / 60.0)
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            ctx.add_plugin(LoopAnimPopupWheelPolicy);
+        })
+        .with_size(egui::vec2(700.0, 600.0))
+        .build_ui_state(
+            |ui, state: &mut (Option<ScrollLayout>, f32)| {
+                state.1 = ui.input(|input| input.smooth_scroll_delta.y);
+                let menu = ui.menu_button("他の画面のpopup", |ui| {
+                    let scroll = egui::ScrollArea::vertical()
+                        .max_height(120.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for row in 0..60 {
+                                ui.label(format!("別の画面の行 {row}"));
+                            }
+                        });
+                    ScrollLayout::from_output(&scroll)
+                });
+                state.0 = menu.inner;
+            },
+            (None, 0.0),
+        );
+    h.run_steps(3);
+    h.get_by_label("他の画面のpopup").click();
+    h.run_steps(3);
+    let viewport = h.state().0.unwrap().inner;
+    h.event(egui::Event::PointerMoved(viewport.center()));
+    h.run_steps(1);
+    h.event(wheel_event());
+    h.run_steps(1);
+    let first = h.state().0.unwrap().offset.y;
+    assert!(first > 0.0);
+    h.run_steps(3);
+    assert!(h.state().0.unwrap().offset.y > first + 1.0);
+    assert!(
+        h.state().1 < -0.1,
+        "without a loop panel ownership record, the shared viewport tail must be untouched"
+    );
 }
 
 #[test]

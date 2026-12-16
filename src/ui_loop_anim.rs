@@ -392,7 +392,7 @@ impl App {
 
     pub(crate) fn accept_loop_anim_root_close(
         &mut self,
-        _ctx: &egui::Context,
+        ctx: &egui::Context,
         intent: crate::app::root_lifecycle::RootCloseIntent,
     ) -> bool {
         use crate::app::root_lifecycle::RootCloseIntent;
@@ -400,6 +400,7 @@ impl App {
             && (intent == RootCloseIntent::TrayHide
                 || (self.settings.minimize_to_tray_on_close && self.tray_controller.is_some()));
         if !tray {
+            end_panel_wheel_owner(ctx);
             self.close_loop_anim(LoopAnimCloseReason::AppExit);
         }
         false
@@ -555,10 +556,12 @@ impl App {
         }
         self.loop_anim = Some(session);
         if let Some(message) = failed {
+            end_panel_wheel_owner(ctx);
             crate::logger::log(format!("loop_anim: {message}"));
             self.show_feedback_error(message);
             self.close_loop_anim(LoopAnimCloseReason::LoadFailed);
         } else if close {
+            end_panel_wheel_owner(ctx);
             self.close_loop_anim(LoopAnimCloseReason::User);
         } else if let Some(request) = mask_request {
             self.start_loop_anim_mask_job(ctx, request);
@@ -1201,31 +1204,59 @@ impl PanelWheelInput {
     }
 }
 
-#[derive(Clone, Copy)]
-struct PanelWheelPass {
-    pass: u64,
+#[derive(Clone, Copy, Default)]
+struct PanelWheelOwner {
     popup: Option<egui::Id>,
 }
 
-// Decide before any panel widgets/ScrollAreas, including footer controls.
-// A missing widget is retired by egui at end_pass; its closing boundary is
-// therefore visible here on the following pass even if no owner widget drew.
-fn panel_wheel_input(ctx: &egui::Context) -> PanelWheelInput {
-    let id = egui::Id::unique(("loop_anim_panel_wheel", ctx.viewport_id()));
-    let pass = ctx.cumulative_pass_nr();
-    let popup = crate::keyboard_input::popup_at_pass_start(ctx);
-    let previous = ctx.data(|data| data.get_temp::<PanelWheelPass>(id));
-    if previous.is_some_and(|previous| {
-        previous.pass.checked_add(1) == Some(pass)
-            && previous.popup.is_some()
-            && previous.popup != popup
-    }) {
-        // begin_pass has already emitted part of the old tail into this pass.
-        // End both that delta and the queue before any backing area can read it.
-        crate::wheel_input::consume_popup_wheel_input(ctx);
-        ctx.input_mut(|input| input.discard_pending_scroll());
+fn panel_wheel_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("loop_anim_panel_wheel", viewport))
+}
+
+struct LoopAnimPopupWheelPolicy;
+impl egui::Plugin for LoopAnimPopupWheelPolicy {
+    fn debug_name(&self) -> &'static str {
+        "loop_anim_popup_wheel_boundary"
     }
-    ctx.data_mut(|data| data.insert_temp(id, PanelWheelPass { pass, popup }));
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // Memory has retired the previous pass's abandoned popups, but
+        // begin_pass has not merged this RawInput with the old wheel queue.
+        // The Context may still be on another viewport: address the incoming
+        // viewport explicitly and never modify its new RawInput events.
+        let viewport = input.viewport_id;
+        let id = panel_wheel_id(viewport);
+        let previous = ctx.data(|data| data.get_temp::<PanelWheelOwner>(id));
+        if previous
+            .and_then(|p| p.popup)
+            .is_some_and(|popup| egui::Popup::current_open_id_for(ctx, viewport) != Some(popup))
+        {
+            ctx.input_mut_for(viewport, |input| input.discard_pending_scroll());
+            ctx.data_mut(|data| data.remove::<PanelWheelOwner>(id));
+        }
+    }
+}
+
+// A real modal close also ends its popup, even when that popup ignored clicks.
+// Called while the closing pass still owns the InputState, never next pass.
+fn end_panel_wheel_owner(ctx: &egui::Context) {
+    let viewport = ctx.viewport_id();
+    let id = panel_wheel_id(viewport);
+    let previous = ctx.data_mut(|data| data.remove_temp::<PanelWheelOwner>(id));
+    if let Some(popup) = previous.and_then(|p| p.popup) {
+        egui::Popup::close_id(ctx, popup);
+        ctx.input_mut_for(viewport, |input| input.discard_pending_scroll());
+    }
+}
+
+// Decide before any panel widgets/ScrollAreas, including footer controls.
+// The pre-input policy ends retired owners before new input is merged;
+// this function only decides who receives this pass's wheel.
+fn panel_wheel_input(ctx: &egui::Context) -> PanelWheelInput {
+    ctx.add_plugin(LoopAnimPopupWheelPolicy);
+    let id = panel_wheel_id(ctx.viewport_id());
+    let popup = crate::keyboard_input::popup_at_pass_start(ctx);
+    ctx.data_mut(|data| data.insert_temp(id, PanelWheelOwner { popup }));
     PanelWheelInput {
         popup_owns: popup.is_some(),
     }
