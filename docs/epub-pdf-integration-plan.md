@@ -494,8 +494,13 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
    他の base ではなく元の XHTML の文書 URL (OPF の href の query / fragment を含む) で解決する。
    解析は描画の代わりではなく、直接画像印刷・寸法・表紙のための速い経路に限る。
    CSP の解釈や画像再取得のタイミング、HTML の木の修復を再現する組み合わせは増やさず、
-   一致を保証できない文書は「確かでない」として `(None, None)` を返す。文書 URL への推測で代用しない。
-   その場合は XHTML viewport / SVG 寸法も採用せず、以下の既存の通常経路へ渡す。
+   base 要素があり、一致を保証できない文書だけを「確かでない」として直接画像・画像から推定する寸法・
+   表紙の画像に使わない。base がない文書は木の修復や CSP により従来の結果を失わせない。
+   base に依存しない XHTML viewport / SVG 寸法は「確かでない」場合も保持する。
+   直接画像がなければ iframe へ、寸法もなければ以下の既存の通常経路へ渡す。
+   名前空間は prefix ごとの束縛スタックを文書全体で持ち、各要素はその要素で追加した束縛数のみ記録する。
+   閉じると追加数だけ戻し、空要素もその場で戻す。祖先のマップや URI を各要素へ複製せず、
+   要素には名前空間の分類だけを持たせ、保持量を入力の宣言・要素数に比例させる。
 
    | `xhtml_info` が情報を返さない場合 | 既定の動き (コード確認) | その不在自体による失敗 |
    | --- | --- | --- |
@@ -512,9 +517,9 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
    | XML の別名前空間・大文字名の base、SVG spine の base | HTML base として機能しない | 候補にせず、安全検査を誤適用して失敗させない |
    | HTML の大文字 BASE / HREF、HTML template | HTML として解釈される | 名前・属性名を ASCII 小文字化し、HTML template の内容を候補から除外 |
    | HTML の svg / math 内の base / template | HTML の要素ではない | base 候補にも不活性 template にもしない |
-   | CSP meta が `base-uri` 指令を含む | ポリシーにより base が拒否され得る | CSP は解釈せず「確かでない」とし、直接画像と寸法を返さない |
+   | CSP meta が `base-uri` 指令を含む | ポリシーにより base が拒否され得る | base がある場合だけ「確かでない」とし、直接画像と画像由来の寸法を使わない。viewport 等は保持 |
    | 最初に拾った画像参照より後ろの HTML base | 画像が再取得されるかはタイミングに依存し得る | 二つ目以降の base でも「確かでない」とする |
-   | HTML の外来内容の統合点・breakout、属性の大小文字衝突、単純な要素スタックで扱えない構文 | 完全な HTML の木の構築が必要 | 推測せず「確かでない」とする。HTML の読み取りエラーを変換失敗へ持ち込まない |
+   | HTML の外来内容の統合点・breakout、属性の大小文字衝突、単純な要素スタックで扱えない構造 | 完全な HTML の木の構築が必要 | base がある場合だけ「確かでない」とする。全参照の安全検査を完了できない読み取りエラーは従来どおり拒否 |
    | 空・相対・ルート相対・同一仮想ホストの絶対 URL | 文書 URL で解決した base を採る | 同じ URL を採用。末尾 `/` を保ち、ディレクトリとファイルを区別する |
    | 別ホスト・別 scheme・`//host`・`file:` 等の解析可能な URL | base を採る。要求が遮断されても文書 URL に戻るわけではない | 同じ base で画像を解決し、仮想ホストのローカルメンバーに対応しなければ既存の外部画像と同じく直接画像・寸法推定に使わず iframe へ渡す |
    | `data:`・`javascript:` | HTML 規則により文書 URL へ fallback | 同じく文書 URL を使う |
@@ -525,7 +530,9 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
 
    解析側のローカル URL は HTTPS・host `epub.invalid`・標準ポート・認証情報なしに限る。
    外部 base からの `/a.png` も外部のままであり、書庫ルートへ読み替えない。
-   「確かでない」文書では画像の速い経路の解決を行わない。確定できるローカル base と、その base から解決する各画像の双方に、URL の正規化前の越境・encoded separator
+   「確かでない」場合も解決と安全検査を省略しない。base 自身を検査し、全画像について
+   base を適用した解決・元の文書 URL による解決の両方で検査に通ることを要求してから画像情報を捨てる。
+   ローカル base と、その base から解決する各画像の双方に、URL の正規化前の越境・encoded separator
    検査と、復号した実名の Windows 名検査を適用する。先頭の区切り用の空セグメント以外は、
    空パスセグメントも URL の深さに数える (`..` はまずその空セグメントを取り除く)。
    例えばルートの文書からの `a//../../x` はルート内の `x` で、`a//../../../x` は越境として
@@ -553,10 +560,15 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
    `xhtml_base_html_foreign_elements_do_not_set_base_or_template`、
    `xhtml_base_svg_spine_does_not_resolve_html_base`、`xhtml_base_csp_base_uri_is_uncertain`、
    `xhtml_base_after_image_is_uncertain`、`xhtml_base_non_image_references_do_not_fail`、
-   `xhtml_base_html_tree_repair_is_uncertain`、`xhtml_base_uncertain_uses_opf_viewport_fallback` を追加。
+   `xhtml_base_html_tree_repair_is_uncertain`、`xhtml_base_uncertain_preserves_xhtml_viewport` を追加。
    合成 EPUB で参照先・寸法・iframe・表紙の候補なしを検査する構成とし、XML の base を使う既存 fixture は
    XHTML 名前空間を明記した。後置 base の遡及適用と fragment のみの参照を直接画像とする旧期待は撤去した。
    今回追加・変更したテストは未実行。WebView2 の実機確認・再レビューも未実施。
+   再レビューの 3 指摘への対応で `xhtml_base_absent_table_preserves_viewport`、
+   `xhtml_base_absent_csp_preserves_image_and_dimensions`、`xhtml_base_uncertain_still_checks_all_paths`、
+   `namespace_bindings_deep_xml_storage_is_linear` を追加し、viewport 維持の既存テストも訂正した。
+   深さ 5,000 の XML で、実保持する束縛・undo・要素ごとの追加数が各 5,000 であることと、
+   閉じた後に束縛が残らないことを数で検査する。時間の測定はしない。今回のテストも未実行。
 2. **ZIP メンバー同士の大文字小文字の衝突はファイルシステムへ任せる仕様として閉じる**。
    利用者決定 (統括経由、2026-12-16): mIV は展開先のファイルシステムの規則に任せる。
    大文字小文字を区別しない展開先で同じ名前に当たるメンバーは、展開の順で上書きされ、

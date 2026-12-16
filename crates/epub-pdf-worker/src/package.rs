@@ -544,17 +544,76 @@ const MATH_NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
 
 enum XhtmlBase {
     Document,
-    Href(String),
-    Uncertain,
+    Element(Option<String>),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkupNamespace {
+    Html,
+    Svg,
+    Math,
+    Other,
+}
+impl MarkupNamespace {
+    fn from_uri(uri: &str) -> Self {
+        match uri {
+            XHTML_NAMESPACE => Self::Html,
+            SVG_NAMESPACE => Self::Svg,
+            MATH_NAMESPACE => Self::Math,
+            _ => Self::Other,
+        }
+    }
+}
+#[derive(Default)]
+struct NamespaceBindings {
+    prefixes: HashMap<String, Vec<String>>,
+    undo: Vec<String>,
+}
+impl NamespaceBindings {
+    fn enter(&mut self, attributes: &HashMap<String, String>) -> usize {
+        let before = self.undo.len();
+        for (name, uri) in attributes {
+            let prefix = if name == "xmlns" {
+                ""
+            } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+                prefix
+            } else {
+                continue;
+            };
+            self.prefixes
+                .entry(prefix.into())
+                .or_default()
+                .push(uri.clone());
+            self.undo.push(prefix.into());
+        }
+        self.undo.len() - before
+    }
+    fn namespace(&self, prefix: &str) -> MarkupNamespace {
+        MarkupNamespace::from_uri(
+            self.prefixes
+                .get(prefix)
+                .and_then(|values| values.last())
+                .map_or("", String::as_str),
+        )
+    }
+    fn exit(&mut self, count: usize) {
+        for _ in 0..count {
+            let prefix = self.undo.pop().expect("namespace declaration owner");
+            let values = self.prefixes.get_mut(&prefix).expect("namespace binding");
+            values.pop();
+            if values.is_empty() {
+                self.prefixes.remove(&prefix);
+            }
+        }
+    }
 }
 struct MarkupElement {
     name: String,
-    namespace: String,
-    bindings: HashMap<String, String>,
+    namespace: MarkupNamespace,
+    namespace_changes: usize,
 }
 impl MarkupElement {
     fn is_html(&self) -> bool {
-        self.namespace == XHTML_NAMESPACE
+        self.namespace == MarkupNamespace::Html
     }
     fn is_template(&self) -> bool {
         self.is_html() && self.name == "template"
@@ -565,35 +624,37 @@ fn markup_element(
     attributes: &HashMap<String, String>,
     parent: Option<&MarkupElement>,
     html: bool,
+    bindings: &mut NamespaceBindings,
 ) -> MarkupElement {
     let qualified = String::from_utf8_lossy(e.name().as_ref()).into_owned();
     if html {
         let name = qualified.to_ascii_lowercase();
-        let inherited = parent.map_or(XHTML_NAMESPACE, |p| p.namespace.as_str());
+        let inherited = parent.map_or(MarkupNamespace::Html, |p| {
+            if p.namespace == MarkupNamespace::Svg
+                && matches!(p.name.as_str(), "foreignobject" | "desc" | "title")
+            {
+                MarkupNamespace::Html
+            } else {
+                p.namespace
+            }
+        });
         let namespace = match (inherited, name.as_str()) {
-            (XHTML_NAMESPACE, "svg") => SVG_NAMESPACE,
-            (XHTML_NAMESPACE, "math") => MATH_NAMESPACE,
+            (MarkupNamespace::Html, "svg") => MarkupNamespace::Svg,
+            (MarkupNamespace::Html, "math") => MarkupNamespace::Math,
             _ => inherited,
         };
         MarkupElement {
             name,
-            namespace: namespace.into(),
-            bindings: HashMap::new(),
+            namespace,
+            namespace_changes: 0,
         }
     } else {
-        let mut bindings = parent.map(|p| p.bindings.clone()).unwrap_or_default();
-        for (name, value) in attributes {
-            if name == "xmlns" {
-                bindings.insert(String::new(), value.clone());
-            } else if let Some(prefix) = name.strip_prefix("xmlns:") {
-                bindings.insert(prefix.into(), value.clone());
-            }
-        }
+        let namespace_changes = bindings.enter(attributes);
         let (prefix, name) = qualified.split_once(':').unwrap_or(("", &qualified));
         MarkupElement {
             name: name.into(),
-            namespace: bindings.get(prefix).cloned().unwrap_or_default(),
-            bindings,
+            namespace: bindings.namespace(prefix),
+            namespace_changes,
         }
     }
 }
@@ -640,6 +701,8 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
     let mut viewport = None;
     let mut svg = None;
     let mut base = XhtmlBase::Document;
+    let mut uncertain = false;
+    let mut bindings = NamespaceBindings::default();
     let mut image_sources = Vec::new();
     let mut images = 0;
     let mut other = false;
@@ -648,9 +711,8 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
     loop {
         let event = match r.read_event_into(&mut b) {
             Ok(event) => event,
-            // This XML reader is not an HTML tree builder. Let WebView2 handle
-            // HTML syntax that cannot be represented by the simple stack below.
-            Err(_) if html => return Ok((None, None)),
+            // Without a complete token stream the remaining references cannot
+            // be safety-checked; retain the existing parse-error behavior.
             Err(e) => return Err(invalid(e.to_string())),
         };
         let start = matches!(&event, Event::Start(_));
@@ -658,14 +720,27 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
             Event::Eof => break,
             Event::Start(e) | Event::Empty(e) => {
                 if html && e.attributes().any(|attribute| attribute.is_err()) {
-                    return Ok((None, None));
+                    uncertain = true;
                 }
-                let raw = match attrs(&e, &r) {
-                    Ok(attributes) => attributes,
-                    Err(_) if html => return Ok((None, None)),
-                    Err(e) => return Err(e),
+                let raw = if html {
+                    let mut attributes = HashMap::new();
+                    for attribute in e.html_attributes().with_checks(true) {
+                        let attribute = attribute.map_err(|e| invalid(e.to_string()))?;
+                        let name = String::from_utf8_lossy(attribute.key.as_ref()).into_owned();
+                        let value = attribute
+                            .decoded_and_normalized_value(
+                                quick_xml::XmlVersion::Implicit1_0,
+                                r.decoder(),
+                            )
+                            .map_err(|e| invalid(e.to_string()))?
+                            .into_owned();
+                        attributes.insert(name, value);
+                    }
+                    attributes
+                } else {
+                    attrs(&e, &r)?
                 };
-                let element = markup_element(&e, &raw, elements.last(), html);
+                let element = markup_element(&e, &raw, elements.last(), html, &mut bindings);
                 let mut a = HashMap::new();
                 for (name, value) in raw {
                     let name = if html {
@@ -674,11 +749,11 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
                         name
                     };
                     if a.insert(name, value).is_some() {
-                        base = XhtmlBase::Uncertain;
+                        uncertain = true;
                     }
                 }
                 if html
-                    && element.namespace == SVG_NAMESPACE
+                    && element.namespace == MarkupNamespace::Svg
                     && let Some(value) = a.remove("viewbox")
                 {
                     a.insert("viewBox".into(), value);
@@ -701,7 +776,7 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
                 {
                     // A markup-looking token inside HTML raw text is not a
                     // real element. Do not interpret it as a base or template.
-                    base = XhtmlBase::Uncertain;
+                    uncertain = true;
                 }
                 let inert = find_base
                     && (element.is_template() || elements.iter().any(MarkupElement::is_template));
@@ -714,7 +789,7 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
                             "table" | "select" | "noscript" | "plaintext" | "frameset"
                         )
                     {
-                        base = XhtmlBase::Uncertain;
+                        uncertain = true;
                     }
                     // Integration points, foreign-content breakouts and HTML
                     // tree repair require a real tree builder; do not guess.
@@ -778,20 +853,26 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
                                 | "font"
                         )
                     {
-                        base = XhtmlBase::Uncertain;
+                        uncertain = true;
                     }
                     let html_element = find_base && element.is_html();
                     if html_element && name == "base" {
                         if !image_sources.is_empty() {
-                            base = XhtmlBase::Uncertain;
-                        } else if matches!(base, XhtmlBase::Document)
-                            && let Some(href) = a.get("href")
-                        {
-                            base = XhtmlBase::Href(href.clone());
+                            uncertain = true;
+                        }
+                        match &mut base {
+                            XhtmlBase::Document => {
+                                base = XhtmlBase::Element(a.get("href").cloned())
+                            }
+                            XhtmlBase::Element(href) if href.is_none() => {
+                                *href = a.get("href").cloned()
+                            }
+                            _ => {}
                         }
                     }
+
                     if html_element && name == "meta" && csp_has_base_uri(&a) {
-                        base = XhtmlBase::Uncertain;
+                        uncertain = true;
                     }
                     if name == "body" {
                         in_body = true;
@@ -826,6 +907,8 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
                 };
                 if push {
                     elements.push(element);
+                } else {
+                    bindings.exit(element.namespace_changes);
                 }
             }
             Event::End(e) => {
@@ -837,14 +920,15 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
                     end.rsplit(':').next().unwrap_or(&end).to_owned()
                 };
                 if let Some(element) = elements.pop() {
+                    bindings.exit(element.namespace_changes);
                     if element.name != end {
-                        base = XhtmlBase::Uncertain;
+                        uncertain = true;
                     }
                     if element.name == "body" && !inert {
                         in_body = false;
                     }
                 } else {
-                    base = XhtmlBase::Uncertain;
+                    uncertain = true;
                 }
             }
             Event::Text(e)
@@ -858,16 +942,18 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
         }
         b.clear();
     }
-    if !elements.is_empty() || matches!(base, XhtmlBase::Uncertain) {
-        return Ok((None, None));
-    }
+    uncertain |= !elements.is_empty();
+    let has_base = matches!(base, XhtmlBase::Element(_));
     let base = match base {
-        XhtmlBase::Href(href) => xhtml_base(document, &href)?,
-        XhtmlBase::Document => document.clone(),
-        XhtmlBase::Uncertain => unreachable!(),
+        XhtmlBase::Element(Some(href)) => xhtml_base(document, &href)?,
+        _ => document.clone(),
     };
     let mut image = None;
     for src in image_sources {
+        // Validate both possible resolutions before discarding uncertain image data.
+        if has_base && uncertain {
+            xhtml_image(document, document, &src)?;
+        }
         if let Some(reference) = xhtml_image(&base, document, &src)? {
             image = Some(reference);
         }
@@ -875,7 +961,14 @@ fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInf
     let size = viewport
         .map(|(w, h)| (w, h, "xhtml_viewport".into()))
         .or_else(|| svg.map(|(w, h)| (w, h, "svg_viewbox".into())));
-    Ok((size, if images == 1 && !other { image } else { None }))
+    Ok((
+        size,
+        if images == 1 && !other && !(has_base && uncertain) {
+            image
+        } else {
+            None
+        },
+    ))
 }
 fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if libavif_sys::is_avif(bytes) {
@@ -1559,17 +1652,30 @@ mod tests {
         )
     }
     fn assert_uncertain_markup(media_type: &str, head: &str, body: &str) {
+        assert_uncertain_markup_with_size(media_type, head, body, None);
+    }
+    fn assert_uncertain_markup_with_size(
+        media_type: &str,
+        head: &str,
+        body: &str,
+        size: Option<(u32, u32)>,
+    ) {
         let bytes = markup_book(media_type, head, body);
         let package = inspect_bytes(&bytes).unwrap();
         let item = &package.spine[0];
         assert!(item.direct_image.is_none());
         assert_eq!(
             (item.width, item.height, item.size_source.as_deref()),
-            (None, None, None)
+            size.map_or((None, None, None), |(w, h)| (
+                Some(w),
+                Some(h),
+                Some("xhtml_viewport")
+            ))
         );
         let printed = crate::render::print_html(&[item], false);
         assert!(printed.contains("<iframe "));
-        assert!(printed.contains("size:1200px 1700px"));
+        let (w, h) = size.unwrap_or((1200, 1700));
+        assert!(printed.contains(&format!("size:{w}px {h}px")));
         let temp = tempfile::tempdir().unwrap();
         let input = temp.path().join("book.epub");
         fs::write(&input, bytes).unwrap();
@@ -1703,7 +1809,12 @@ mod tests {
                 let head = format!(
                     r#"<meta http-equiv="Content-Security-Policy" content="{policy}"/><meta name="viewport" content="width=600,height=700"/><base href="images/"/>"#
                 );
-                assert_uncertain_markup(media, &head, r#"<img src="a.png"/>"#);
+                assert_uncertain_markup_with_size(
+                    media,
+                    &head,
+                    r#"<img src="a.png"/>"#,
+                    Some((600, 700)),
+                );
             }
         }
         assert_uncertain_markup(
@@ -1759,15 +1870,115 @@ mod tests {
         );
     }
     #[test]
-    fn xhtml_base_uncertain_uses_opf_viewport_fallback() {
+    fn xhtml_base_uncertain_preserves_xhtml_viewport() {
         let opf = r#"<package><metadata><meta property="rendition:viewport">width=800,height=900</meta></metadata><manifest><item id="p" href="p.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p"/></spine></package>"#;
         let page = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><meta http-equiv="Content-Security-Policy" content="base-uri 'none'"/><meta name="viewport" content="width=600,height=700"/><base href="images/"/></head><body><img src="a.png"/></body></html>"#;
         let package = inspect_bytes(&book(opf, &[("OPS/p.xhtml", page)])).unwrap();
         let item = &package.spine[0];
         assert!(item.direct_image.is_none());
-        assert_eq!((item.width, item.height), (Some(800), Some(900)));
-        assert_eq!(item.size_source.as_deref(), Some("opf_viewport"));
-        assert!(crate::render::print_html(&[item], false).contains("size:800px 900px"));
+        assert_eq!((item.width, item.height), (Some(600), Some(700)));
+        assert_eq!(item.size_source.as_deref(), Some("xhtml_viewport"));
+        assert!(crate::render::print_html(&[item], false).contains("size:600px 700px"));
+    }
+    #[test]
+    fn xhtml_base_absent_table_preserves_viewport() {
+        let bytes = markup_book(
+            "text/html",
+            r#"<meta name="viewport" content="width=600,height=700">"#,
+            "<table><tr><td>text</td></tr></table>",
+        );
+        let package = inspect_bytes(&bytes).unwrap();
+        let item = &package.spine[0];
+        assert_eq!((item.width, item.height), (Some(600), Some(700)));
+        assert_eq!(item.size_source.as_deref(), Some("xhtml_viewport"));
+    }
+    #[test]
+    fn xhtml_base_absent_csp_preserves_image_and_dimensions() {
+        for media in ["text/html", "application/xhtml+xml"] {
+            let bytes = markup_book(
+                media,
+                r#"<meta http-equiv="Content-Security-Policy" content="base-uri 'none'"/><meta name="viewport" content="width=600,height=700"/>"#,
+                r#"<img src="a.png"/>"#,
+            );
+            let package = inspect_bytes(&bytes).unwrap();
+            let item = &package.spine[0];
+            assert_eq!((item.width, item.height), (Some(600), Some(700)));
+            assert_eq!(item.direct_image.as_deref(), Some("OPS/a.png"));
+        }
+    }
+    #[test]
+    fn xhtml_base_uncertain_still_checks_all_paths() {
+        for (href, src) in [
+            ("images/", "../../../a.png"),
+            ("images/", "../../a.png"), // Safe with base, unsafe without it.
+            ("images/", "%2e%2e/%2e%2e/%2e%2e/a.png"),
+            ("images/", "bad%2Fa.png"),
+            ("images/", "bad%5Ca.png"),
+            ("images/", "CON.png"),
+            ("../../images/", "a.png"),
+            ("images%2Fother/", "a.png"),
+            ("CON/", "a.png"),
+        ] {
+            let head = format!(
+                r#"<meta http-equiv="Content-Security-Policy" content="base-uri 'self'"/><base href="{href}"/>"#
+            );
+            // A preceding valid image must not prevent checking later references.
+            let body = format!(r#"<img src="a.png"/><img src="{src}"/>"#);
+            assert!(
+                inspect_bytes(&markup_book("application/xhtml+xml", &head, &body)).is_err(),
+                "{href} + {src}"
+            );
+        }
+    }
+    #[test]
+    fn namespace_bindings_deep_xml_storage_is_linear() {
+        let mut source = String::new();
+        for depth in 0..5000 {
+            source.push_str(&format!(r#"<n xmlns:p{depth}="urn:{depth}">"#));
+        }
+        for _ in 0..5000 {
+            source.push_str("</n>");
+        }
+        let mut reader = xml(source.as_bytes());
+        let mut buffer = Vec::new();
+        let mut bindings = NamespaceBindings::default();
+        let mut elements = Vec::new();
+        let mut peak = 0;
+        loop {
+            match reader.read_event_into(&mut buffer).unwrap() {
+                Event::Start(e) => {
+                    let attributes = attrs(&e, &reader).unwrap();
+                    let element =
+                        markup_element(&e, &attributes, elements.last(), false, &mut bindings);
+                    assert_eq!(element.namespace_changes, 1);
+                    elements.push(element);
+                    assert_eq!(bindings.undo.len(), elements.len());
+                    assert_eq!(bindings.prefixes.len(), elements.len());
+                    if elements.len() == 5000 {
+                        assert_eq!(
+                            bindings.prefixes.values().map(Vec::len).sum::<usize>(),
+                            5000
+                        );
+                        assert_eq!(
+                            elements.iter().map(|e| e.namespace_changes).sum::<usize>(),
+                            5000
+                        );
+                    }
+                    peak = peak.max(bindings.undo.len());
+                }
+                Event::End(_) => {
+                    let element = elements.pop().unwrap();
+                    bindings.exit(element.namespace_changes);
+                    assert_eq!(bindings.undo.len(), elements.len());
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+            buffer.clear();
+        }
+        assert_eq!(peak, 5000);
+        assert!(bindings.prefixes.is_empty());
+        assert!(bindings.undo.is_empty());
     }
     #[test]
     fn local_url_resolution_matches_browser_paths() {
