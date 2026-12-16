@@ -876,8 +876,8 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
    python tools/hq_model/build_hq_addon.py --verify-assets target/hq-addon
    ```
    ONNX の変換・最適化・量子化は行わない。登録表の名前・大きさ・SHA-256 と一致しなければ作成は失敗する。
-3. 現在の資産は 4 本の ONNX (`realesrgan_x4plus.onnx`、`realesrgan_x4plus_anime_6b.onnx`、
-   `4x_NMKD-Siax_200k.onnx`、`dejpg_realplksr_otf.onnx`) と `hq-model-index.json`・`LICENSE`・`NOTICE` の 7 件。
+3. 現在の資産は 5 本の ONNX (`realesrgan_x4plus.onnx`、`realesrgan_x4plus_anime_6b.onnx`、`2xNomosUni_esrgan_multijpg_fp32_opset17.onnx`、
+   `4x_NMKD-Siax_200k.onnx`、`dejpg_realplksr_otf.onnx`) と `hq-model-index.json`・`LICENSE`・`NOTICE` の 8 件 (2026-12-16 時点。§1.1072 で 2xNomosUni を足した)。
    LICENSE に BSD-3-Clause の著作権表示と全文が含まれること、NOTICE の作者・入手元・改名・
    ONNX 変換の説明と過去の変換の未確認範囲を確認する。追加モデルを足したら件数・資産も照合する。
 4. 公開担当が利用者の了承を得て、上記 prerelease に資産すべてを添付する。
