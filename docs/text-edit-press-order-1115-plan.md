@@ -1,6 +1,6 @@
 # §1.1115 クリック直後の入力の順序 (TextEdit の押下と文字の処理順) — 設計
 
-状態: 設計 r3 (2026-12-16、Astra r1・r2 の REVISE を受けて範囲を絞り、境界の条件を足した)。実装は統括の指示待ち。v6.3 には入れない (v6.4 以降)。
+状態: 設計 r4 (2026-12-16、Astra r1〜r3 の REVISE を受けて範囲を絞り、境界の条件を足した)。実装は統括の指示待ち。v6.3 には入れない (v6.4 以降)。
 backlog: [next-release-backlog.md の §1.1115](next-release-backlog.md)。
 
 ## 1. 観測と出どころ
@@ -72,6 +72,7 @@ A に当たる欄 (空で hint text 付き、表示中に自動で focus を取�
 | `click_then_type_text_before_press_keeps_old_caret` | C の逆順。`x` → 先頭を押下、続けて `y` | 成功 `yabcx` | 成功 `yabcx` (固定) |
 | `click_then_type_shift_after_press_keeps_existing_text` | 押下 → 離し → Shift → `X` が同じ pass (条件 6 の固定) | 成功 | 成功 (並べ直さない) |
 | `click_then_type_enter_before_press_keeps_committed_text` | Enter → 押下 → `x` が同じ pass (条件 7 の固定) | 成功 `abc` | 成功 (並べ直さない) |
+| `click_then_type_double_click_on_empty_hint_field_is_unchanged` | 空欄 + hint text で 1 回目のクリックの後、二重クリックの押下 → 離し → `t` が同じ pass、続けて `ag` (共通条件 5 の固定。今の結果 `agt` を変えない) | 成功 `agt` | 成功 (部分 1・2 とも効かない) |
 | `click_then_type_same_pass_unfocused_field_keeps_first_char` | D。押下で focus を得る pass の文字 | 失敗 `ag` | `#[ignore]` (§4.4 の対象外。別項目) |
 | `typing_tag_apply_click_then_type_same_pass` | 報告の経路。focus 済みの空欄を押下 → `t` が同じ pass、続けて `ag`。各フレームで下書きと入力位置を確かめる | 失敗 (入力位置 0) | 成功 |
 
@@ -98,14 +99,19 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
 
 直し方は 2 つの部分に分ける。
 
-- **部分 1 (常に)**: 空欄 + hint text の経路で、押下の位置決めに、その pass で適用済みの入力を反映した配置
+- **部分 1 (位置決めの配置)**: 空欄 + hint text の経路で、押下の位置決めに、その pass で適用済みの入力を反映した配置
   (`handle_events` に渡した `galley_clone`) を使う。描画は今と同じく空の配置。hint の無い経路は今も適用済みの配置で
   位置を決めているので、hint の有無で位置決めの配置がそろう。押下の前に文字が入った pass (A の逆順。離しが同じ pass
-  でも次の pass でも) は、これだけで直る。並べ直しの条件には依らない (r2 P2-1)。
-- **部分 2 (条件付き)**: 押下の後に届いた入力を、押下の処理の後に適用する (並べ直し)。条件は次の 1〜9。
+  でも次の pass でも) はこれで直る (r2 P2-1)。
+- **部分 2 (並べ直し)**: 押下の後に届いた入力を、押下の処理の後に適用する。
 
-並べ直す条件 (TextEdit の処理の始め、`handle_events` に入る時点で 1 回だけ判定する。どれか 1 つでも外れたら
-並べ直さず、今と同じ 1 回の処理 (部分 1 だけが効く)):
+両部分とも、下の**共通条件 1〜8 がそろう pass だけ**に効く。部分 2 はさらに条件 9 を要る。部分 1 を常に効かせると、
+範囲外の二重・三重クリックや Shift クリックで選択の範囲が変わり、次の文字が既存の文字を置き換える (r3 P1-1。
+空の配置では単語の選択が `0..0` だが、`t` の入った配置では `0..1` になり、次の `ag` が `t` を消す)。
+
+条件 (TextEdit の処理の始め、`handle_events` に入る時点で 1 回だけ判定する。共通条件のどれかが外れたら、
+部分 1・2 とも効かせず今と同じ。`pointer_button_targets()` などの Context の読み取りは `ui.input()` の closure の外で行う
+(Context の再入を避ける)):
 
 1. **1 行の欄** (`multiline == false`)。複数行のスクロール追従 (r1 P2-4) を範囲から外す。
 2. **前の pass から focus が続いている**: `had_focus_last_frame(id) && has_focus(id)`。この pass の中で得た focus
@@ -117,12 +123,19 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
    `target == Some(id)` (TextEdit の id。`WidgetAtom` に同じ id を渡している)、`eligible == true`。その辺の位置とボタンが、
    境目にするフィルタ前の `Event::PointerButton { pressed: true }` と一致する (列の中の押下もちょうど 1 つ)。
    独自に hit-test しない。
-4. **pass の始めにボタンが 1 つも押されていない** (前の pass からの capture の継続が無い。別のボタンの capture で
-   押下先が別の widget に記録される規則、`vendor/egui/src/context/press_position_tests.rs` を範囲から外す。r2 P2-2)。
-5. **ふつうのクリック**: 押下の側も離しの側も単独のクリック。`press_click_count() <= 1` で、
-   `button_double_clicked(Primary)`・`button_triple_clicked(Primary)` がどちらも false (離しが同じ pass のとき、
-   離しの側で数え直した回数が 2 以上になる場合を外す。r2 P2-2)。押下の後に drag と判定されていない
-   (`!is_decidedly_dragging()` かつ `could_any_button_be_click()`)。
+4. **ボタンの辺がこの押下とその離しだけ**: `InputState::pointer` の `button_edges()` (pass の中の順序付きの辺) が、
+   条件 3 の押下 1 つと、あればその後の同じボタンの離し 1 つだけ。ほかのボタンの辺も、押下より前の離しも無く、
+   pass の終わりに押されているボタンは、離しが無い場合の主ボタンだけ。前の pass から続く capture や保持
+   (`vendor/egui/src/context/press_position_tests.rs` の規則) をこれで外す (r2 P2-2・r3 P3-1)。`any_down()` は pass の終わりの
+   状態なので、それだけでは判定しない。
+5. **ふつうのクリックで、drag になっていない**:
+   - 押下の側: `press_click_count() <= 1`。
+   - 離しが同じ pass にあるとき: その離しの辺の `click` が `Some((_, 1))` (離しの側で数え直した回数も 1。位置の無い
+     離しや、長押しで click にならなかった離しは `None` なので外れる。r3 P2-2)。
+   - 離しが無いとき: `could_any_button_be_click()` (まだ click になり得る保持)。
+   - egui が実際に drag と判定していない: `Context::interaction_snapshot()` の `drag_started` と `dragged` が
+     `Some(id)` でない。`is_decidedly_dragging()` は押下の pass では常に false なので使わない (r3 P2-1。widget の境界を
+     越えた 4 pt の移動でも drag になる規則、`press_position_tests.rs`)。
 6. **Shift が関わらない**: 押下の `modifiers.shift` と、pass の最終の `InputState::modifiers.shift` (`pointer_interaction`
    が読む値) がどちらも false (r2 P1-1。押下の後に Shift を押して大文字を打つ pass を外す)。
 7. **入力の終わりをまたがない**: 押下より前のフィルタ後の入力に、この欄の `return_key` に一致する押下が無い。
@@ -130,10 +143,10 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
    変わる (r2 P1-2。タグの欄の Enter による追加)。`events()` の中で打ち切るのはこの 1 か所だけ。
 8. **IME と別の挿入経路が関わらない**: この欄が変換中でなく (`cursor_purpose` が `ImeComposition` でない)、この pass に
    `Event::Ime` と `Event::MiddleClickPaste` が無い (r1 P1-2・P3-1)。
-9. **押下より後に編集の入力がある**: 押下より後のフィルタ後の入力に、`Event::Text`・`Event::Paste`・`Event::Cut`・
+9. **(部分 2 だけ) 押下より後に編集の入力がある**: 押下より後のフィルタ後の入力に、`Event::Text`・`Event::Paste`・`Event::Cut`・
    `Event::Copy`・押された `Event::Key` (離しは数えない) のどれかがある。離し・移動だけなら並べ直さない (r2 P2-1)。
 
-1〜8 がそろえば、押下の後の入力の持ち主はこの欄だけ: 前の pass から focus を持ち、押下先も自分なので、
+共通条件 1〜8 がそろえば、押下の後の入力の持ち主はこの欄だけ: 前の pass から focus を持ち、押下先も自分なので、
 `SurrenderFocusOn` のどの設定でも (hovered の欄は `pointer_clicked_elsewhere` にならない) focus は動かない。
 ほかの欄は focus を持たない。履歴欄が描画中だけ `Never` にする場合も、▼・× は別の id なので条件 3 で外れる。
 
@@ -152,7 +165,7 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
 4. 押下の処理 (`pointer_interaction`、focus の再要求、新しい押下での `interrupt_ime`) は今の場所のまま。
    位置決めには**前半を反映した配置**を使う (hint の経路では部分 1 の `galley_clone`)。並べ直す pass では、
    位置決めの座標に `interact_pointer_pos()` (離しの位置、または保持中の最後の位置) ではなく条件 3 の押下の位置を
-   使う (layer の変換は `MiddleClickPaste` の経路と同じく `layer_transform_from_global`)。条件 5 で click の距離の内なので
+   使う (layer の変換は `MiddleClickPaste` の経路と同じく `layer_transform_from_global`)。条件 5 で click として成立しているので
    操作の種類は変わらず、文字の位置だけが押した場所に合う。1 行の欄なので `available_width` の前提
    (r1 P2-4 の後半) は崩れない。
 5. 押下の処理の直後、`text_changed` の `response.mark_changed()` より前に、後半を適用する。入る前に
@@ -167,7 +180,7 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
    password 欄は今の layouter と秘匿の規則のまま (並べ直しは文字の扱いを変えない)。
 
 結果: A は `tag` (部分 2)、A の逆順は `tag` (部分 1)、C は `xyabc` (部分 2)、C の逆順は `yabcx` (今と同じ)。
-条件から外れる pass は、部分 1 を除いて今と同じ。
+共通条件から外れる pass は今と同じ (部分 1 も効かない)。
 
 ### 4.3 範囲外 (今の挙動のまま) と理由
 
@@ -213,6 +226,10 @@ pass を押下で分ける案はこの前提を崩すので採らない。持ち
 - 範囲外の固定: 二重・三重クリックの押下と文字が同じ pass、Shift クリック、右クリック (§1.691 の選択の保持)、
   1 pass に押下 2 回、IME の変換中の押下 (Preedit → 押下 → Commit / Disabled / 空 Preedit)、押下先が別の欄
   (2 つの欄、描画順の両方向、離しが同じ pass・次の pass)、複数行の欄、`MiddleClickPaste`。
+- r3 で足した境界: 空欄 + hint text で二重・三重クリックの押下と `t` が同じ pass、続けて `ag` (部分 1 も効かず今と同じ
+  `agt`。選択の範囲も今と同じ)、空欄 + hint text の左端を押して Shift → 大文字、widget の境界を越える 4 pt の移動を
+  伴う押下 (drag) と文字、長押し・位置の無い離し (click にならない) と文字。どれも操作の直後の選択の範囲と次の文字まで
+  確かめる。
 - r2 で足した境界: 押下 → 離し → `ModifiersChanged(SHIFT)` → `Text("X")` が同じ pass (今と同じく既存の文字を消さない)、
   `Enter` → 押下 → `Text` が同じ pass (今と同じく確定する文字列は押下の前のもの。タグの欄の App のテストも)、
   押下は単独で離しの側だけ二重クリックになる位置 (前のクリックから 6 pt の外で押し、内で離す)、前の pass から右ボタンを
@@ -283,4 +300,10 @@ pass を押下で分ける案はこの前提を崩すので採らない。持ち
   条件を 1〜9 にし、§3 にテストを 3 本足した。
 - 2026-12-16、r3 のテスト (run-heavy 経由、`--run-ignored all`): 10 件中 4 件成功・6 件失敗。予想どおり。
   失敗: A、A の逆順 (離しが同じ pass・次の pass)、C、D (`#[ignore]`)、App。成功: B、C の逆順、Shift の固定、Enter の固定。
+- 設計 r3 の独立レビュー (同じ会話の続き、対象 316df82e4): REVISE。P1 1 件 (部分 1 を常に効かせると、範囲外の
+  二重・三重クリックと Shift で選択が変わり文字が消える)、P2 2 件 (`is_decidedly_dragging()` は押下の pass で常に false、
+  `could_any_button_be_click()` は離しの click の成立を保証しない)、P3 2 件 (条件 4 の判定方法、Shift の固定テストを完全一致に)。
+  r4 で両部分を共通条件 1〜8 の下に置き、条件 4・5 を `button_edges()` と `interaction_snapshot()` に合わせ、テストを直した。
+- 2026-12-16、r4 のテスト (run-heavy 経由、`--run-ignored all`): 11 件中 5 件成功・6 件失敗。予想どおり。
+  失敗: A、A の逆順 2 本、C、D (`#[ignore]`)、App。成功: B、C の逆順、Shift の固定 (`abcX`)、Enter の固定、二重クリックの固定 (`agt`)。
 - 実行時の挙動は未確認 (開発側は製品を起動していない)。直した後の確認は、サブ PC で同じ「クリックしてすぐ入力」を頼む。

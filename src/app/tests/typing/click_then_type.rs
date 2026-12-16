@@ -194,11 +194,8 @@ fn click_then_type_shift_after_press_keeps_existing_text() {
         egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
         egui::Event::Text("X".into()),
     ]);
-    assert!(
-        field.text.contains("abc"),
-        "existing text was replaced: {:?}",
-        field.text
-    );
+    // The current order: `X` at the old caret (end), then the Shift-click.
+    assert_eq!(field.text, "abcX");
 }
 
 #[test]
@@ -217,6 +214,21 @@ fn click_then_type_enter_before_press_keeps_committed_text() {
         egui::Event::Text("x".into()),
     ]);
     assert_eq!(field.text, "abc");
+}
+
+#[test]
+fn click_then_type_double_click_on_empty_hint_field_is_unchanged() {
+    // Pin (design §4.1 common condition 5, review r3 P1-1): a double click is
+    // out of scope for both parts of the fix. Hit-testing the word selection
+    // against the galley that already contains `t` would select `t` and let
+    // the next `ag` replace it, so the current result must stay as it is.
+    let mut field = Field::new("", true, true);
+    let center = field.rect.center();
+    field.hover(center);
+    field.pass(vec![pointer(center, true), pointer(center, false)]);
+    field.click_and_type_in_one_pass(center, "t");
+    field.type_text("ag");
+    assert_eq!(field.text, "agt");
 }
 
 #[test]
