@@ -56,6 +56,13 @@
   - 内部引数 `--browser-view` (窓の位置の指定が必須、一般向けには案内していない)。
 - 残る作業の見込み: 一般向けの引数を 1 つ足し、窓の位置を省けるようにする (省けば通常の位置)。未起動から呼ばれたときのメインの窓の見せ方 (前面か裏か) を決める。閲覧中の追加 open・複数窓での対象は BrowserView の置き換えの規則に合わせる。マニュアルに書く。detached の凍結の対象なので、構造的修正であることを ClaudeCode と Codex の双方で合意し、detached-rework-plan §11 に記録する。規模はレビュー込みで数日の見込み。
 
+### 1.1123 全件のテストでときどき落ちる 2 件 (v6.4) — v6.3 の公開前の test-script 版の全件 (2026-12-16)
+
+- 状態: 起票。v6.3 では直さない (統括の判断、どちらも v6.2.0 から変更のないテストと製品のコード)。
+- 観測 (統括、`.\scripts\test-lib-full.ps1 -Features test-script`、master `a30195f84`): 1 回目は 26,567 件のうち `app::tests::audio_favsearch_sidecar_tests::favorite_search_worker_installs_sources_before_loading_and_requeries_on_refresh` が 300 秒の timeout、2 回目は `app::archive_inner_book_s2::section1675_inner_resume_fence_across_composition_wait` が 0.39 秒で失敗 (失敗の出力は記録に残らなかった)。それぞれ、もう一方の回では成功している。単独では前者 30/30、後者 40/40 成功。
+- 後者は [depth-parallax-realmachine50-investigation.md](depth-parallax-realmachine50-investigation.md) の記録でも 1 回落ちている (`sidecar_restore_active` の事前条件。saved=false・索引の完了済みの時期に依存する見込み、未確定)。
+- やること: 失敗の出力を残す形で全件を回し (nextest の失敗の出力の保存)、どの非同期の完了の順序に依存しているかを特定する。テストの作り (完了を待つ条件) の誤りなら fixture を直し、製品の順序の問題なら構造で直す。待ち時間を延ばす・再試行するだけの直しはしない。
+
 ### 1.1122 高画質モードの標準のモデルを、すべて TensorRT で動かせるようにする (v6.4) — 利用者の要望 (2026-12-16)
 
 - 状態: 起票。v6.4 で整備する (利用者の決定 12-16)。
