@@ -11,7 +11,7 @@
 //!   出力バッファに書き込む。バッファ枯渇時は無音で埋める。
 //!
 //! ## 注意
-//! `cpal::Stream` は !Send なので、cpal の RT スレッドに「閉じ込めて」管理する必要がある。
+//! cpal 0.18.2 の WASAPI stream は Send + Sync。機器を開いた時点の endpoint に固定する。
 //! [`AudioOutput`] が drop されたら自動で停止する。
 
 use std::sync::Arc;
@@ -140,7 +140,7 @@ impl Drop for FillTiming<'_> {
 /// 音声出力ストリーム。drop すると `pause` + Stream drop + pump スレッド join を
 /// 順序通りに行い、別動画への切替時に前動画の音声が残らないようにする。
 pub struct AudioOutput {
-    /// cpal Stream は !Send。Option にして drop 時に明示的に落とす。
+    /// Option にして drop 時に明示的に落とす。
     stream: Option<cpal::Stream>,
     /// pump / cpal callback が共有する audio buffer。fast video switch では旧ソースの
     /// processed/raw 音声を先に捨て、ハードウェアへ流れる残りを最小化する。
@@ -602,6 +602,12 @@ pub fn warm_up_default_output_device() {
                 crate::logger::log("[startup] cpal warm-up skipped: no output device".to_string());
                 return;
             };
+            let Ok(id) = device.id() else {
+                return;
+            };
+            let Some(device) = host.device_by_id(&id) else {
+                return;
+            };
             let Ok(supported) = device.default_output_config() else {
                 crate::logger::log(
                     "[startup] cpal warm-up skipped: default output config unavailable".to_string(),
@@ -614,12 +620,13 @@ pub fn warm_up_default_output_device() {
             let error_count_callback = Arc::clone(&error_count);
             let error_category_callback = Arc::clone(&error_category);
             let Ok(stream) = device.build_output_stream(
-                &config,
+                config,
                 |out: &mut [f32], _: &cpal::OutputCallbackInfo| out.fill(0.0),
                 move |err| {
-                    let category = match err {
-                        cpal::StreamError::DeviceNotAvailable => 1,
-                        cpal::StreamError::BackendSpecific { .. } => 2,
+                    let category = if err.kind() == cpal::ErrorKind::DeviceNotAvailable {
+                        1
+                    } else {
+                        2
                     };
                     error_category_callback.store(category, Ordering::Relaxed);
                     error_count_callback.fetch_add(1, Ordering::Relaxed);
@@ -1447,7 +1454,7 @@ pub fn default_output_sample_rate() -> Option<u32> {
     let host = cpal::default_host();
     let device = host.default_output_device()?;
     let cfg = device.default_output_config().ok()?;
-    Some(cfg.sample_rate().0)
+    Some(cfg.sample_rate())
 }
 
 #[cfg(windows)]
@@ -1495,12 +1502,20 @@ pub(crate) fn start(
     let device = host
         .default_output_device()
         .ok_or_else(|| "音声出力デバイスが見つかりません".to_string())?;
+    // Bind to the endpoint resolved at open, rather than the default-device monitor.
+    let id = device.id().map_err(|e| e.to_string())?;
+    let device = host
+        .device_by_id(&id)
+        .ok_or_else(|| "音声出力デバイスが見つかりません".to_string())?;
     let supported = device
         .default_output_config()
         .map_err(|e| format!("default_output_config: {e}"))?;
-    let sample_rate = supported.sample_rate().0;
+    let sample_rate = supported.sample_rate();
     let device_default_channels = supported.channels();
-    let device_name = device.name().unwrap_or_else(|_| "unknown".to_owned());
+    let device_name = device
+        .description()
+        .map(|d| d.name().to_owned())
+        .unwrap_or_else(|_| "unknown".to_owned());
     let diagnostics_enabled = crate::perf::is_enabled();
     #[cfg(windows)]
     let (vst_enabled, vst_active_slots) = dsp_chain
@@ -1522,7 +1537,7 @@ pub(crate) fn start(
     let channels: u16 = 2;
     let config = cpal::StreamConfig {
         channels,
-        sample_rate: cpal::SampleRate(sample_rate),
+        sample_rate,
         buffer_size: cpal::BufferSize::Default,
     };
 
@@ -1603,7 +1618,7 @@ pub(crate) fn start(
     let mut previous_expected_period_ns: u64 = 0;
     let stream = device
         .build_output_stream(
-            &config,
+            config,
             move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 let callback_entry = diagnostics_enabled.then(std::time::Instant::now);
                 if let Some(entry) = callback_entry {
@@ -1634,10 +1649,7 @@ pub(crate) fn start(
                 );
             },
             move |err| {
-                let category = match err {
-                    cpal::StreamError::DeviceNotAvailable => 1,
-                    cpal::StreamError::BackendSpecific { .. } => 2,
-                };
+                let category = if err.kind() == cpal::ErrorKind::DeviceNotAvailable { 1 } else { 2 };
                 error_diagnostics.record_device_error(category);
             },
             None,

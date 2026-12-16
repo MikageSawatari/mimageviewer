@@ -793,3 +793,11 @@ Cargo は依存の C ビルドを行わず、`crates/libavif-sys` の小さな C
 vendor/licenses のバイトをそのままコピーし、`.gitattributes -text` で保持する。
 about の全文表示と同梱版、installer / portable の配布リストも更新する。
 ソース再配布義務はない。
+
+## 音声出力の ASIO SDK について (§1.1114、実装準備)
+
+本体の `asio-output` feature は既定で無効。現在は依存を持たない宣言だけで、ASIO の出力 backend は未実装。
+`cpal` の `asio` feature は有効にしない。SDK と `asio-sys` 0.4.0 のソースを入手した後、
+自動ダウンロードを削除した `crates/asio-sys-patched` を本体から optional な path 依存で使う予定。
+SDK が無い場合は通信も一時ディレクトリの探索もせずにビルドを止める。SDK はリポジトリに含めない。
+詳細と未実装の範囲は `audio-output-1114-plan.md` §15 を参照。
