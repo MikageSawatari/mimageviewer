@@ -3941,7 +3941,6 @@ impl App {
             .drag_area(egui::WindowDrag::Anywhere)
             .enabled(
                 !transfer_dialog_open
-                    && !user_models_dialog_open
                     && !operation_script_confirm_open
                     && !registration_dialog_open
                     && !vlm_dialog_open

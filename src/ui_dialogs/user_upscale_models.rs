@@ -499,6 +499,16 @@ fn draw_dialog(
     memo: &mut String,
     error: Option<&str>,
 ) -> DialogAction {
+    let backdrop =
+        egui::Modal::new(egui::Id::unique("user-upscale-backdrop")).frame(egui::Frame::NONE);
+    let backdrop_layer = backdrop.area.layer();
+    let dialog_id = egui::Id::unique("user-upscale-dialog");
+    let dialog_layer = egui::LayerId::new(egui::Order::Foreground, dialog_id);
+    // Keep the resizable Window directly above the native modal input boundary,
+    // including when reopening its existing Area. The parent keeps its opacity.
+    ctx.set_sublayer(backdrop_layer, dialog_layer);
+    ctx.move_to_top(backdrop_layer);
+    backdrop.show(ctx, |_| {});
     let mut action = DialogAction::None;
     let mut open = true;
     let busy = matches!(
@@ -509,7 +519,7 @@ fn draw_dialog(
     let review = matches!(snapshot.operation, RegistryOperation::Review(_));
     let screen = ctx.content_rect().shrink(12.0);
     egui::Window::new(match dialog { Dialog::Add(_) => "モデルを追加", Dialog::Rename(..) => "モデルの名前を変える", Dialog::Delete(_) => "モデルを削除" })
-        .id(egui::Id::unique("user-upscale-dialog")).order(egui::Order::Foreground)
+        .id(dialog_id).order(egui::Order::Foreground)
         .open(&mut open).collapsible(false).resizable(true)
         .default_pos(screen.min).default_size(egui::vec2(520.0, 420.0).min(screen.size()))
         .max_size(screen.size()).constrain_to(screen)
@@ -694,6 +704,229 @@ mod tests {
             state.registry.as_ref().unwrap().snapshot().operation,
             RegistryOperation::Idle
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_modal_keeps_preferences_opaque_and_blocks_background_until_cancel() {
+        use super::super::preferences::{PreferencesOpenRequest, PreferencesPage};
+        use egui_kittest::kittest::NodeT;
+
+        fn painted_rects(output: &egui::FullOutput) -> Vec<&egui::epaint::RectShape> {
+            fn collect<'a>(shape: &'a egui::Shape, rects: &mut Vec<&'a egui::epaint::RectShape>) {
+                match shape {
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            collect(shape, rects);
+                        }
+                    }
+                    egui::Shape::Rect(rect) => rects.push(rect),
+                    _ => {}
+                }
+            }
+            let mut rects = Vec::new();
+            for shape in &output.shapes {
+                collect(&shape.shape, &mut rects);
+            }
+            rects
+        }
+
+        fn click_at(
+            harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
+            pos: egui::Pos2,
+        ) {
+            harness.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(1);
+            }
+        }
+
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let snapshot = crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル");
+            let id = snapshot.items[0].id;
+            app.user_upscale.registry = Some(UserUpscaleRegistry::for_typing_test(snapshot));
+            app.open_preferences_request(PreferencesOpenRequest {
+                page: PreferencesPage::AiBackend,
+                anchor: Some("ai-backend/upscale-models"),
+            });
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(move |ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::ime_focus::install_ime_input_policy(ctx);
+                    crate::os_theme::apply_resolved(ctx, theme);
+                })
+                .with_size(egui::vec2(1600.0, 1600.0))
+                .build_ui_state(
+                    |root, app| {
+                        app.update_ime_state(root.ctx());
+                        app.poll_user_upscale_models(root.ctx());
+                        app.show_preferences_dialog(root.ctx());
+                    },
+                    app,
+                );
+            harness.run_steps(20);
+            let background = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("環境設定"));
+            let backdrop = egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("user-upscale-backdrop"),
+            );
+            let dialog = egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("user-upscale-dialog"),
+            );
+            let fill = egui::Frame::window(&harness.ctx.style()).fill;
+            assert_eq!(fill.a(), 255);
+            let backdrop_color = egui::Modal::new(backdrop.id).backdrop_color;
+            // The second Add also exercises the reused Window/backdrop layers.
+            for action in [
+                ManagementAction::Add,
+                ManagementAction::Rename(id),
+                ManagementAction::Delete(id),
+                ManagementAction::Add,
+            ] {
+                let ctx = harness.ctx.clone();
+                harness
+                    .state_mut()
+                    .apply_user_model_management(&ctx, action);
+                // A leaked Add would clear this draft even if the dialog kind stayed Add.
+                harness.state_mut().user_upscale.name = "保持する名前".into();
+                harness.run_steps(12);
+                // Keep parent targets exposed: clicks must reach the backdrop, not child controls.
+                let mut area = egui::AreaState::load(&harness.ctx, dialog.id).unwrap();
+                area.set_left_top_pos(egui::pos2(950.0, 40.0));
+                harness
+                    .ctx
+                    .memory_mut(|memory| memory.areas_mut().set_state(dialog, area));
+                harness.run_steps(12);
+                let layers: Vec<_> = harness.ctx.memory(|memory| memory.layer_ids().collect());
+                let at = |layer| {
+                    layers
+                        .iter()
+                        .position(|candidate| *candidate == layer)
+                        .unwrap()
+                };
+                assert!(at(background) < at(backdrop));
+                assert_eq!(at(backdrop) + 1, at(dialog));
+                assert_eq!(
+                    harness.ctx.memory(|memory| memory.top_modal_layer()),
+                    Some(backdrop)
+                );
+                assert!(
+                    !harness
+                        .ctx
+                        .memory(|memory| memory.allows_interaction(background))
+                );
+                assert!(
+                    harness
+                        .ctx
+                        .memory(|memory| memory.allows_interaction(dialog))
+                );
+                let rects = painted_rects(harness.output());
+                assert!(
+                    rects
+                        .iter()
+                        .any(|rect| rect.rect == harness.ctx.content_rect()
+                            && rect.fill == backdrop_color)
+                );
+                for layer in [background, dialog] {
+                    let window = harness
+                        .ctx
+                        .memory(|memory| memory.area_rect(layer.id))
+                        .unwrap();
+                    assert!(
+                        rects
+                            .iter()
+                            .any(|rect| (rect.rect.left() - window.left()).abs() <= 1.0
+                                && (rect.rect.width() - window.width()).abs() <= 1.0
+                                && (rect.rect.height() - window.height()).abs() <= 1.0
+                                && rect.fill == fill),
+                        "Window frame must remain fully opaque: {layer:?}"
+                    );
+                }
+                let original =
+                    std::mem::discriminant(&harness.state().user_upscale.dialog.unwrap());
+                // Raw pointer events exercise hit testing rather than AccessKit's disabled gate.
+                for label in ["追加…", "  OK  "] {
+                    let pos = harness.get_by_label(label).rect().center();
+                    let window = harness
+                        .ctx
+                        .memory(|memory| memory.area_rect(dialog.id))
+                        .unwrap();
+                    assert!(
+                        !window.contains(pos),
+                        "background target must be exposed: {label}"
+                    );
+                    click_at(&mut harness, pos);
+                    assert_eq!(harness.state().user_upscale.name, "保持する名前");
+                    assert!(harness.state().show_preferences);
+                    assert!(harness.state().pref_state.is_some());
+                    assert_eq!(
+                        std::mem::discriminant(&harness.state().user_upscale.dialog.unwrap()),
+                        original
+                    );
+                }
+                let window = harness
+                    .ctx
+                    .memory(|memory| memory.area_rect(dialog.id))
+                    .unwrap();
+                let cancel = harness
+                    .get_all_by_label("キャンセル")
+                    .find(|node| window.contains_rect(node.rect()))
+                    .unwrap();
+                assert!(!cancel.accesskit_node().is_disabled());
+                let pos = cancel.rect().center();
+                click_at(&mut harness, pos);
+                harness.run_steps(12);
+                assert!(!harness.state().user_upscale_modal_open());
+                assert!(harness.state().show_preferences);
+                assert!(
+                    harness
+                        .ctx
+                        .memory(|memory| memory.top_modal_layer())
+                        .is_none()
+                );
+                assert!(
+                    harness
+                        .ctx
+                        .memory(|memory| memory.allows_interaction(background))
+                );
+                // Positive control: the same parent button works again after cancellation.
+                let pos = harness.get_by_label("追加…").rect().center();
+                click_at(&mut harness, pos);
+                harness.run_steps(12);
+                assert!(matches!(
+                    harness.state().user_upscale.dialog,
+                    Some(Dialog::Add(_))
+                ));
+                let window = harness
+                    .ctx
+                    .memory(|memory| memory.area_rect(dialog.id))
+                    .unwrap();
+                let pos = harness
+                    .get_all_by_label("キャンセル")
+                    .find(|node| window.contains_rect(node.rect()))
+                    .unwrap()
+                    .rect()
+                    .center();
+                click_at(&mut harness, pos);
+                harness.run_steps(12);
+                assert!(!harness.state().user_upscale_modal_open());
+            }
+            // Close the clean preferences draft without writing settings.
+            let pos = harness.get_by_label("キャンセル").rect().center();
+            click_at(&mut harness, pos);
+            assert!(!harness.state().show_preferences);
+        }
     }
 
     #[test]
