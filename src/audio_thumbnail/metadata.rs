@@ -1,8 +1,8 @@
 //! Album-art-only metadata inspection. No recursive EXIF, owned tag objects, or codecs.
 use crate::audio_album_art::Error;
+use crate::exif_orientation::inline_tiff_orientation as tiff_orientation;
 
 pub(crate) const DECODE_BUDGET: u64 = 160 * 1024 * 1024;
-const EXIF_LIMIT: usize = 64 * 1024;
 
 /// Walk every marker, including between scans. Stuffed bytes and restart markers
 /// stay in entropy data. The caller cannot miss a later SOF/DNL changing dimensions.
@@ -79,65 +79,6 @@ fn jpeg_segments(
         pos = end;
         entropy = marker == 0xda;
     }
-}
-
-pub(crate) fn tiff_orientation(
-    data: &[u8],
-    check: &mut (impl FnMut() -> Result<(), Error> + ?Sized),
-) -> Result<Option<u16>, Error> {
-    // Only IFD0 inline SHORT/count=1 is relevant. Never follow Exif/GPS/next-IFD offsets.
-    if data.len() < 8 || data.len() > EXIF_LIMIT {
-        return Ok(None);
-    }
-    let little = match &data[..2] {
-        b"II" => true,
-        b"MM" => false,
-        _ => return Ok(None),
-    };
-    let u16_at = |pos: usize| -> Option<u16> {
-        let b: [u8; 2] = data.get(pos..pos.checked_add(2)?)?.try_into().ok()?;
-        Some(if little {
-            u16::from_le_bytes(b)
-        } else {
-            u16::from_be_bytes(b)
-        })
-    };
-    let u32_at = |pos: usize| -> Option<u32> {
-        let b: [u8; 4] = data.get(pos..pos.checked_add(4)?)?.try_into().ok()?;
-        Some(if little {
-            u32::from_le_bytes(b)
-        } else {
-            u32::from_be_bytes(b)
-        })
-    };
-    if u16_at(2) != Some(42) {
-        return Ok(None);
-    }
-    let Some(ifd) = u32_at(4).map(|n| n as usize).filter(|n| *n >= 8) else {
-        return Ok(None);
-    };
-    let Some(count) = u16_at(ifd).map(usize::from) else {
-        return Ok(None);
-    };
-    let Some(start) = ifd.checked_add(2) else {
-        return Ok(None);
-    };
-    if start
-        .checked_add(count * 12)
-        .is_none_or(|end| end > data.len())
-    {
-        return Ok(None);
-    }
-    for i in 0..count {
-        if i % 64 == 0 {
-            check()?;
-        }
-        let pos = start + i * 12;
-        if u16_at(pos) == Some(0x112) && u16_at(pos + 2) == Some(3) && u32_at(pos + 4) == Some(1) {
-            return Ok(u16_at(pos + 8).filter(|value| (1..=8).contains(value)));
-        }
-    }
-    Ok(None)
 }
 
 pub(crate) fn orientation(

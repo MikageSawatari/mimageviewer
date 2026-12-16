@@ -1306,6 +1306,8 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe
 
 ### 20.1 P1: EXIF展開を音声埋め込み経路から除外
 
+2026-12-16 §1.354: TIFF の有界読み取りを `exif_orientation.rs` へ共通化。音声の64KiB・IFD0 inline SHORT限定と取消確認を保持し、一般画像は旧rexif 0.7.6互換の直接Exif/GPS参照・整数型も入力比例の索引で読む（cargo・独立レビュー未実施）。
+
 旧 `audio_thumbnail::decode_picture` → `thumb_loader::apply_exif_orientation_from_bytes` →
 `rexif::parse_buffer` は全IFD/参照先を展開し、入力sizeだけでは出力割当を有界にできなかった。
 `audio_thumbnail/metadata.rs` はJPEG APP1 / PNG eXIfをsliceで検査し、64KiB以下のTIFF内の
