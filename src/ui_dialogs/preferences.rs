@@ -1374,6 +1374,11 @@ pub(crate) struct PreferencesState {
     initial_video_normal_wheel_settings: crate::ring_shortcut::VideoNormalWheelSettings,
     /// 取り込み・AI の編集と、操作カスタマイズ側の live 更新を区別する基準値。
     initial_fullscreen_primary_click: crate::settings::FullscreenPrimaryClickMode,
+    /// 操作カスタマイズ表示中の共有取り込み・初期値への復元も live を更新する。
+    /// 未編集のグループを古い写しで巻き戻さないための開始時の値。
+    initial_keymap: crate::keymap::KeymapSettings,
+    initial_ring_shortcuts: crate::ring_shortcut::RingShortcutSettings,
+    initial_gamepad_enabled: bool,
     /// 現在選択中のページ
     pub selected: PreferencesPage,
     /// 拡張子の追加欄。入力途中の値は永続設定へ混ぜない。
@@ -2018,6 +2023,9 @@ impl PreferencesState {
             video_media_memory_clear_requested: false,
             initial_video_normal_wheel_settings: s.ring_shortcuts.video_normal_wheel_settings(),
             initial_fullscreen_primary_click: s.fullscreen_primary_click,
+            initial_keymap: s.keymap.clone(),
+            initial_ring_shortcuts: s.ring_shortcuts.clone(),
+            initial_gamepad_enabled: s.gamepad_enabled,
             selected: PreferencesPage::General,
             file_type_extension_input: String::new(),
             file_type_extension_error: None,
@@ -4666,11 +4674,36 @@ impl App {
             &state.settings,
         )
         .with_preferences_owned_settings(&self.settings);
+        bundle.fullscreen_primary_click = resolve_dialog_edited_value(
+            state.initial_fullscreen_primary_click,
+            bundle.fullscreen_primary_click,
+            self.settings.fullscreen_primary_click,
+        );
+        bundle.gamepad_enabled = resolve_dialog_edited_value(
+            state.initial_gamepad_enabled,
+            bundle.gamepad_enabled,
+            self.settings.gamepad_enabled,
+        );
+        bundle.keymap = resolve_dialog_edited_value(
+            &state.initial_keymap,
+            &bundle.keymap,
+            &self.settings.keymap,
+        )
+        .clone();
         let wheel_settings = resolve_dialog_edited_value(
             state.initial_video_normal_wheel_settings,
             bundle.ring_shortcuts.video_normal_wheel_settings(),
             self.settings.ring_shortcuts.video_normal_wheel_settings(),
         );
+        // Resolve the shared wheel triple separately from the remaining ring
+        // group. Editing only the wheel must not discard an imported ring map.
+        let mut edited_ring = bundle.ring_shortcuts.clone();
+        let mut live_ring = self.settings.ring_shortcuts.clone();
+        edited_ring.set_video_normal_wheel_settings(state.initial_video_normal_wheel_settings);
+        live_ring.set_video_normal_wheel_settings(state.initial_video_normal_wheel_settings);
+        bundle.ring_shortcuts =
+            resolve_dialog_edited_value(&state.initial_ring_shortcuts, &edited_ring, &live_ring)
+                .clone();
         bundle
             .ring_shortcuts
             .set_video_normal_wheel_settings(wheel_settings);

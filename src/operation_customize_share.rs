@@ -114,12 +114,14 @@ impl OperationCustomizeBundle {
             exported_at: _,
             label: _,
             // Operation Customize owns these: Preferences inherits live values.
-            // The caller separately resolves ring's shared normal-wheel triple.
+            // On an Operation Customize commit, the caller resolves each group
+            // against its initial/live values (imports/reset can replace live).
+            // Ring's shared normal-wheel triple is resolved independently.
             keymap: _,
             ring_shortcuts: _,
             gamepad_enabled: _,
             // Shared with Preferences imports / AI: the caller resolves
-            // initial/edited/live before applying the final Preferences draft.
+            // initial/edited/live before committing either dialog's draft.
             fullscreen_primary_click: _,
             // Preferences owns these even when Operation Customize commits.
             menu_layout,
