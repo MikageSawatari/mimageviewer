@@ -1,12 +1,5 @@
 ﻿# 仮想フォルダ (ZIP / RAR / PDF / EPUB) 処理
 
-## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
-
-ループアニメーション (§1.1094 段A、実装差分・検証待ち) も一覧のZIP内画像とPDFページを1枚の元画像として読み込む。
-ZIPはcanonicalのArchiveEntryを使い、通常画像と同じアニメーション判定・EXIF・RAW規則を通す。
-PDFは既存素材デコードのHighNormalを使う。UIはパスワードの暗号文snapshotだけを取りworkerで復号する。
-書庫やPDFの内容、既存編集DBは変更しない。[段 A の記録](sns-animation-tool-stage-a-implementation.md) を参照。
-
 ## パラパラ再生 (§1.995)
 
 一覧で開いた ZIP の中の画像・PDF のページも、普通の画像と同じ選択対象にする。
@@ -1214,6 +1207,16 @@ S3で内部本を独立ビューアへ開く場合も、この独立close規則�
   Esc が検索を抜ける想定外を避けるため `auto_open_for_current_container()` が偽になり適用しない。
 
 ---
+
+## ループアニメーションの素材と保存鍵 (§1.1094)
+
+一覧で開いたZIP内画像・PDFページを1枚の素材として受け付ける。書庫/PDF本体を選んで全ページへ展開する入口ではなく、通常画像と同じ1件選択の受付である。sourceはFile/ZipEntry/PdfPageを持ち、canonical decoderと共通export_materialを使ってアニメーション画像をworkerで拒否する。
+
+保存済み編集は一覧内ならbatch_export_item_for_target、一覧外の開き直しならimage_combine_item_for_source_with_credentialsから捕捉する。UIのsnapshotは開く時1件だけという画像の結合と同じ制限に従う。PDF認証はUIで未解決のPdfPasswordSnapshotとして渡し、Loading workerがresolveする。注釈準備・出力許可・RAW等も共通素材準備を通し、PDFデコード優先度はHighNormalを使う。元の書庫/PDFと既存編集DBは変更しない。
+
+loop_animation.dbのdraft鍵は元の画像/ページ、recipe鍵は出力ファイルである。rename_key_migration::STORESによりZIP/PDF本体の改名では中のページのdraft鍵も移し、recipeはcombine_recipesと同じ出力鍵の扱いで移行/purgeする。改名移行の待ち/実行中には新規/Reopenの読取りを始めず、書き手busyの間は改名/削除等を断る。構成DBはメタ情報の持ち運び対象に含めない。
+
+[正本](sns-animation-tool-plan.md) §6/§11、[段C記録](sns-animation-tool-stage-c-implementation.md)を参照。
 
 ## 3. 分岐ポイント (修正漏れ要注意)
 

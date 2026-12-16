@@ -1,28 +1,5 @@
 # UI スレッドの応答性 (Ctrl+↑↓ 連打が引っかからないために)
 
-## ループアニメーションの筆の予算 (§1.1094 B2、未検証)
-
-通常筆・境界筆・隙間補完は円／線分の矩形だけを書き、previewも同じ矩形だけ評価・uploadする。
-隙間補完は探索haloを含むscratchへ限定し、既存の全plane版は変更しない。
-textureの初期値はGPU copy／clearで作り、定数の画像サイズのupload配列をUIで組まない。
-バケツ・囲み／多角形・1px処理は補正レイヤーと同じくUIで同期実行する (統括判断)。
-確定マスクの拡張／ぼかし・場は派生worker。面処理にはperf eventと2560×1440の比較計測テストを置く。
-ドラッグ中のgradient／vectorはハンドル表示だけを更新する。
-`loop_anim/stroke_rect`に評価矩形の画素数とCPU時間、`mask_edit`に面処理の時間を記録する。
-層ごとの保留最大9枚＋編集中1枚をVRAMへ計上する。各層の実際の適用で保留を外す。
-計測テストの実測値は統括の実行待ちである。
-[段 B の記録](sns-animation-tool-stage-b-implementation.md) に検証の引継ぎを記載する。
-
-
-## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
-
-入口の選択走査は2件目で打ち切り、スタックを展開しない。素材のI/O・復号・デコード・縮小・hashと
-マスク評価・場の生成をworkerへ置く。UIは非待機poll、編集操作 (上記B2の同期面処理を含む)、GPU uploadとpaint callbackを行う。
-sourceと派生textureは出力frame番号で一つのupload枠を共有し、再passでも複数枚を載せない。
-viewer indexに依存する既存fs_upload_backlogとは共有しない (2026-12-15統括決定)。描画には画像サイズのCPUループを持ち込まない。
-`loop_anim/open`・`derive`・`upload`・`frame`で所要時間を記録する。Rust/GPU実行・実機計測は未実施。
-[段 A の記録](sns-animation-tool-stage-a-implementation.md) に検証filterと残る判断を記載する。
-
 ## 持ち込みアップスケールの登録 (§1.1073 段3、実装済み・検証待ち)
 
 環境設定の「アップスケールのモデル」が唯一のファイル受付で、既存と同じ OS ファイル選択の後は
@@ -1300,6 +1277,18 @@ intent sequence で関連する操作を照合する。navigation の再試行�
 成功や滞留と断定しない。比較時は同じ操作・同程度の件数と cold/warm 条件で各 `ms` を見る。
 
 ---
+
+### ループアニメーション (§1.1094、正本§13)
+
+入口は選択走査を2件目で打ち切り、スタックを展開しない。UIは既存snapshot APIで開く時1件だけ保存済み編集を捕捉する。この同期読み込みは画像の結合と同じ§1.177の既知の制限で、snapshotの捕捉と読み出しを分ける共通化は持たない。PDF認証は保存済みの暗号文と、すでに開いているPDFのセッション認証情報をsnapshotへ捕捉し、workerでresolveする。UIでは保存済みパスワードを復号しない。
+
+新しいloop_animation.dbのopen/読み書き、素材のmetadata、デコード・注釈準備・編集合成・縮小・hash、maskの派生評価・場、エンコード/公開/recipe保存/索引読込みはworkerが行う。UIは非待機poll・編集・世代の採用・GPU upload・paint callbackを行い、join/sleep/再試行を入れない。本棚パスは書き出しWindowを開く時だけ解決してDialogへ保持し、毎フレーム解決しない。
+
+筆の画素コピーは開始時1回。円/線分の矩形だけ編集し、previewは同じdirtyのunionを1フレーム1回評価・部分uploadする。隙間補完は探索halo込みのscratchへ限定する。previewの初期内容はstroke.beforeの同じ層に一致させ、resident/appliedはドラッグ中に変更しない。層別pendingを保持し、GPUの参照を重複除外して会計する。バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理で、perf区間と2560×1440の比較計測テストを置く。拡張/ぼかし/場は派生worker、gradient/vectorドラッグは輪郭だけを更新する。
+
+状態/通知は固定1行帯、本文は固定領域内のScrollAreaとする。popupのwheel所有はパネル先頭で1回確定し、終了した所有者のpendingはloop専用Pluginのinput_hookで新RawInputの取込み前に破棄する。popup内の平滑スクロールは保持し、本文やcanvasへの流入を防ぐ。失敗時はログと通知で扱い、再試行や復帰状態を増やさない。
+
+計装はloop_anim/open・derive・upload・frame・export、stroke_rect、mask_editの面処理を使う。[正本](sns-animation-tool-plan.md)と[段B](sns-animation-tool-stage-b-implementation.md)・[段C](sns-animation-tool-stage-c-implementation.md)・[段D](sns-animation-tool-stage-d-implementation.md)の記録を参照。過去の「未検証」印は統括によるA〜Dの関連テスト/独立レビュー完了報告に伴い整理した。実機の見た目・既定値の利用者判断は確認用ビルド2で扱う。
 
 ## 5. 既知のパターン: Ctrl+↑↓ 引っかかり (2026-04 解決済み)
 

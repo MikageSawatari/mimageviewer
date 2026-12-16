@@ -1,6 +1,6 @@
 # 静止画のループアニメーション (SNS 向けの加工ツール) 設計
 
-- 状態: **設計の第 10 版 (2026-12-14)**。第 5 版は独立設計レビューで ACCEPT (第 5 回)。その後、利用者の Q14・Q15 の決定を受けて、作業中の構成を自動で保存する形に変えた (§5.3・§11.5)。第 6 回〜第 8 回のレビュー (REVISE、7 件・5 件・1 件) を反映し、第 9 回で ACCEPT。その後、書き出したファイルから開く動作を利用者の案に変えた (§11.3・§11.6)。**第 10 回で ACCEPT**。利用者の確認待ちは無い。実装は未着手。バックログ番号は統括が master で扱う (元の項目は [§1.1094](next-release-backlog.md))。
+- 状態: **設計の第 10 版 (2026-12-14)**。第 5 版は独立設計レビューで ACCEPT (第 5 回)。その後、利用者の Q14・Q15 の決定を受けて、作業中の構成を自動で保存する形に変えた (§5.3・§11.5)。第 6 回〜第 8 回のレビュー (REVISE、7 件・5 件・1 件) を反映し、第 9 回で ACCEPT。その後、書き出したファイルから開く動作を利用者の案に変えた (§11.3・§11.6)。**第 10 回で ACCEPT**。段A〜Dは独立レビュー受入・統括の関連テスト実行を経てコミット済み（HEAD `182a63ae7`）。段Eは文書整備。確認用ビルド2は利用者の確認待ち、段F（深度）は見積もり待ち。masterへは未取り込み。バックログ番号は統括が master で扱う (元の項目は [§1.1094](next-release-backlog.md))。
 - 担当: 設計 = ClaudeCode Opus 5.5 (統括から起こした子セッション)。実装 = Codex GPT-6.1 Sol / high。独立レビュー = 実装者とは別の GPT-6.1 Sol / xhigh (CLAUDE.md・AGENTS.md の既定)。
 - 調査: [sns-animation-tool-research.md](sns-animation-tool-research.md) (加工の種類・手法・ライセンス・置き場所の比較・参考ツール)。用語と番号 (#1〜#20) は調査報告 §2.2 に合わせる。
 - 出どころ: コードの主張には「ファイル:行」を付ける。実行時の挙動は、この設計では観測していない。見た目の品質は手法からの見積もりで、利用者が目で見て決める (§19)。
@@ -840,9 +840,10 @@ CREATE TABLE loop_anim_drafts (
 
 ## 20. 文書の更新 (実装と同時)
 
-- `htdocs/mimageviewer/manual/` (新しい頁) と `htdocs/mimageviewer/index.html` (機能のカード)。他の製品の名前を書かない。通信は無い。端末内に保存するデータ (`loop_animation.db`。書き出したときの構成と、作業中の構成。どちらにも元の画像のパスとマスクが入る) が増えるので、`privacy.html` の「端末内に保存されるデータ」に足す (CLAUDE.md の公開文書の規則)。
-- 設計文書: architecture-overview (モジュール)、async-architecture (派生の worker・後片付けの持ち主・lease)、ui-responsiveness (§13)、keymap-spec (固定の入力の理由、§12.3)、virtual-folders (ZIP・PDF の素材)、preset-and-adjustment (補正レイヤーとの境界・マスク編集の部品)、display-pipeline (使わないことの記載)、docs/README.md の索引。
-- バックログ §1.1094 の状態。
+- **済み**: 新しい頁 `htdocs/mimageviewer/manual/loop-animation.html`、目次 `manual/index.html` と一般サイド目次の写し、関連する `manual/grid.html` / `manual/shortcuts.html` を更新。製品ページ `htdocs/mimageviewer/index.html` に機能カードと端末内保存の記述、`privacy.html#loop-animation-data`（英語は`#loop-animation-data-en`）に構成・元のパス・マスク・画像/サイドカーへ書かないこと・削除方法を記載。公開文言は現行コードに合わせる。
+- **済み**: `docs/architecture-overview.md`（モジュール）、`async-architecture.md`（派生worker・tail・lease）、`ui-responsiveness.md`（§13）、`keymap-spec.md`（固定入力の理由・§12.3）、`virtual-folders.md`（ZIP/PDF素材）、`preset-and-adjustment.md`（補正レイヤーとの境界・mask_edit）、`display-pipeline.md`（通常表示を使わない）、`docs/README.md`（設計書/段A〜Dの記録への索引）。各領域文書の同一機能の段別冒頭差分を現在の単一節に統合。正本と各段実装記録の歴史は維持する。
+- **済み**: `docs/next-release-backlog.md` §1.1094本文だけを更新（段A〜D済み、段E文書、ビルド2利用者待ち、段F見積もり待ち、master未取り込み）。
+- 検査の実行/図の作成は統括が担当する。詳細と変更した頁の一覧は末尾の「段Eの差分」を参照。
 
 ## 21. 独立レビューの記録
 
@@ -1152,3 +1153,54 @@ own_popup_idはEscとsublayerだけを担当し、wheelの判定/消費はしな
 所有の決定はパネル先頭で1回のまま維持する。終了した所有者の残量は、loop anim専用Pluginのinput_hook（Memory::end_pass後、新しいRawInputのbegin_pass処理前）で終える。記録済みのloop panel所有popupが同じviewportのMemoryで閉じた/替わった場合に、前のInputStateへinput_mut_forでdiscard_pending_scrollを呼ぶだけにする。RawInputのイベントや今回のdeltaには触れず、開始時のpanel_wheel_inputによる次パスの消費/破棄は外す。×や読み込み失敗、root終了のUI入口でも、閉じるパス内でend_panel_wheel_ownerにより当該popupと残量を終了する。閉じた後にパネルが描かれることを前提にしない。
 
 hookはloop animが記録した所有だけを見る。記録が無い/所有が続く場合は何もしない。既存のkeyboard_inputのpolicyは変更せず、loop専用PluginをContextへ追加する（型単位の重複登録はvendorが防ぐ）。入力hookではincoming viewportを明示し、別の窓の入力を触らない。popup内の検査fixtureも固定寸法+auto_shrink(false,false)へそろえ、sizing後の実領域で、新しいLine入力が動く対照を加える。詳細は段D実装記録を参照。
+
+
+## 28. 段 E の差分（2026-12-17）
+
+### 対象と実施範囲
+
+段DまでのHEADは182a63ae7。段A〜Dの独立レビュー受入と関連テストの実行は統括の報告による。段Eの実装担当は文書だけを更新し、製品コード、CHANGELOG.md、manual/changelog.html、画像は変更しない。cargo/ビルド/テスト/製品起動/コミット/ブランチ切替、指定の検査スクリプトも実行しない。以下の照合はソースを読んだ結果であり、実行時の観測ではない。
+
+### 1〜6の結果と変更文書
+
+1. `htdocs/mimageviewer/manual/loop-animation.html`を追加。既存共通ヘッダー/サイド目次/main.contentとh1、本文を伴うh2の階層を継承。入口の全理由、配置、8プリセット/11効果、mask操作と補正レイヤーの既存頁へのリンク、再生/秒数、書き出し/保存先/同名、作業の保存とリセット、出力からの開き直し、キー、ZIP/PDF、追加ファイルの条件、privacyへのリンクを記載。
+2. `manual/index.html`の目次カード、一般サイド目次の写し39頁（新頁含む）、`manual/grid.html`の右クリック2項目、`manual/shortcuts.html#loop-animation`を更新。変更禁止のmanual/changelog.htmlは目次の写しも含め未変更。sound配下は共通目次の写しではなく音響専用の目次なので追加しない。
+3. `htdocs/mimageviewer/index.html`のパラパラ再生の直後へカードを追加（本文90字）。安心の保存カードもcombine.db/loop_animation.dbへ追従（本文109字）。新カードは見出し1つ+本文1段落、150字以内。新しい他製品名・絵文字・実装用語・版固有の説明を足さない。
+4. `htdocs/mimageviewer/privacy.html#loop-animation-data`と`#loop-animation-data-en`を追加。元画像ごとの作業中/出力ごとの構成、両方の元パスとmask、画像/横のファイルに構成を書かないこと、終了してデータフォルダのloop_animation.dbを消す方法を記載。既存network節は限定列挙ではなく、loopの処理/保存/書き出しに新たな送信処理はない。画像/構成を外部に送信しない説明を新節にも置く。
+5. 10設計文書を整理: architecture-overview（編集モジュールmap）、async-architecture（worker/lease/終了所有）、ui-responsiveness（§4）、keymap-spec（パラパラ再生の次）、virtual-folders/display-pipeline（分岐チェックリストの前）、preset-and-adjustment（スコープの後）、ui-snapshot-policy（目的の後）、key-customization-impl-plan（パラパラ再生の次）、docs/README（索引）。同じ機能の段別冒頭記録を現在の1節へ統合し、A〜Dの検証待ち印を外した。他機能の未検証印には触れず、正本と各段の履歴、image-combine/flipbook/depthのC1共通化の記録も保持。
+6. `docs/next-release-backlog.md`の§1.1094見出し下だけ更新。A: e96b17105/f08bcd809、B:315ea0757、C:5cc3fdccf、D:182a63ae7。E文書、確認用ビルド2は利用者確認待ち、F深度は見積もり待ち、master未取り込みを記載。見出しと他項目はそのまま。
+
+### コードで照合した文言・値・キー
+
+- ui_loop_animの受付: 「1 枚の画像を選んでください」「1 枚の静止画を選んでください」「一覧の準備中です」「リモート接続中は使えません」「マスクを作っています。終わってから開いてください」「前の処理を終わらせています」「アニメーション画像は素材にできません」。openingの「名前の変更が完了するまでお待ちください」「名前変更後の情報を移行しています」も受付前に使う。
+- EffectKind/PresetKindの実ラベルを使用。8効果上限、8プリセット、11種類の効果。PERIODは1〜10秒/初期3秒、MASK_FEATHER初期12px。角度UIは度、光の走りの合成初期スクリーン。通常の効果は既存層を残して追加し、カメラのプリセットは置換。
+- ExportFormat/limits/Dialog: MP4/GIF、MP4は24/30/60fps（初期30）・長辺1280、GIFは2/4/5/6/8cs（初期5）・長辺480。小さな素材では候補/実寸が変わる。GIFは1ループ・無限繰り返し。通常は連番、同名は連番/スキップ/上書き。Reopenの置換は初期ON。前回設定は起動中のメモリのみ。
+- Autosaveは確定した変更から1500ms、続く変更で延期、閉じる際のflush。Resetは確認後1手Undoで戻せる。Reopenは出力recipeを読み、素材の採用後に元画像のdraftを置換する。draftのパスはJSONではなくDBのsource_keyが正本なので、公開文書は記録全体として元パスを含むと説明する。
+- キーはLa*の実効割当（解除も共通）。固定はSpaceの短押しとEsc、文字/数値/IME・popup・子画面が優先。Space保持のpanはその割当がある場合だけ。Undoはアプリの実割当、Redoは既存Ctrl+Y/Ctrl+Shift+Z。多角形頂点戻しが文書Undoより先。
+- source/export_materialは保存済み編集のsnapshotを合成する。PDFのcurrent session passwordと保存済みpasswordはPdfPasswordSnapshot/resolveの既存方針で使う。PDFファイルを保存し直す操作は不要なので、そのように読める初稿表現を修正。
+
+### 名前の出現場所（確認用ビルド2の名称変更時の対象）
+
+公開側は新頁のtitle/description/breadcrumb/h1/本文、indexの機能カード/保存カード、privacyの日英新節とリンク、gridの右クリック2行、shortcutsの追加節、manual/indexの目次カードと次のサイド目次。一般目次の写し（39頁）:
+
+`adjustment.html`, `ai-integration.html`, `analysis.html`, `annotation.html`, `books.html`, `browser-integration.html`, `clipboard-capture.html`, `collections.html`, `conceal.html`, `detectors.html`, `effetune.html`, `erase.html`, `export.html`, `external-tools.html`, `faq.html`, `formats.html`, `fullscreen.html`, `gamepad.html`, `getting-started.html`, `grid.html`, `image-combine.html`, `index.html`, `known-issues.html`, `local-adjustment.html`, `loop-animation.html`, `metadata-transfer.html`, `music-video.html`, `music.html`, `operation-script.html`, `ref-board.html`, `remote.html`, `search.html`, `settings.html`, `shortcuts.html`, `stack.html`, `tags.html`, `troubleshooting.html`, `tutorial.html`, `video.html`
+
+設計側は上記10文書の統合節とREADME索引、本正本の機能名/§20/§28、backlog §1.1094本文。段A〜Dの実装記録や調査書にある名前は履歴なので、後から改名しても当時の記録として区別する。
+
+### 食い違い・古い記述の訂正
+
+現段階のUI/保存について設計と異なる新仕様は見つからなかった。整理前の横断文書はA/B時点の「元の画素のみ」「被写体/領域はB3予定」「共通入力第2段待ち」「Cの保存/書き出しは後段」を残していたので、現在の共有素材/既存job/両canvas接続/保存とReopenへ更新。seedの旧bitcast、length<=grainの破壊的制約、旧wheel所有も、有限16bit上下・要求値の独立保存とshader min・専用input_hookへ合わせた。正本冒頭の「実装未着手」も現状へ訂正。各段実装記録の当時の検証待ちは履歴として消さない。
+
+### 図と統括へ渡す検査
+
+画像の作成/流用はない。任意の追加候補はmanual/loop-animation.html#screenの実画面1枚（左画像、右の固定見出し/通知帯と効果/マスク、下の再生/秒数/書き出し/リセット）。本文と表だけで操作を追えるよう記載したため必須ではない。作成/目視は確認用ビルド2で統括と利用者が行う。
+
+```powershell
+python scripts/check_site_cards.py
+python scripts/check_ui_glyphs.py
+cargo nextest run -p mimageviewer-mcp -E 'test(help)'
+```
+
+package名はcrates/mcp-server/Cargo.tomlの`mimageviewer-mcp`をソース照合。help_buildはmanual直下/soundのHTMLのmain.content/h1/見出し本文を取り込み、changelogは除外する。新頁はその形へ合わせた。既存help全頁/節の検査を統括が実行する。追加するなら`loop_animation_help_is_searchable_and_retrievable_offline`で新頁名/開き直し/自動保存の検索と取得を固定する案があるが、今回はcrates変更禁止の文書段なので実装しない。
+
+指定検査・cargo・ビルド・製品起動・テスト・PNG作成/更新・コミット・ブランチ切替は未実施。実装担当の作業はソース照合と文書編集、差分の静的確認に限る。

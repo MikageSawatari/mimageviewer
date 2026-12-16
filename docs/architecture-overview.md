@@ -1,90 +1,5 @@
 # アーキテクチャ概観
 
-## ループアニメーションの色・光・粒子とプリセット (§1.1094 D)
-
-`loop_anim::model`の11効果は同じchecked JSON境界を通る。色と光4種は変位/流れと下地合成の後、粒子はその上に重ねる。いずれも作業座標pのマスクを使い、freezeを掛けない。編集mask overlayは最後。
-`render`のLayer160 bytes/Frame1376 bytesとbindingを維持し、点/粒の評価は同じWGSL内で行う。追加の場・texture・中間passは無く、C3の書き出しも同じ結果を使う。
-`loop_anim::presets`は8プリセットの純粋な文書生成を持ち、`ui_loop_anim::stage_d`が既存のUndo/選択/筆/subject jobへ接続する。呼吸のsubject完了は型付き履歴方針でプリセットの1手に含める。ユーザープリセット保存/Settings/新KeyActionは追加しない。
-実装差分、仮の細部、未実行テストとPNGの引継ぎは[段Dの記録](sns-animation-tool-stage-d-implementation.md)を参照。
-
-## ループアニメーションの書き出し・出力構成・開き直し (§1.1094 C3)
-
-採用済みEditingはExportDialog/Exporting/ExportDoneでも同じphase内に残り、doc/revision/Undoと自動保存を共有する。
-書き出しworkerはDepthExportProcessOwnerの登録を共有し、型付き1channelで進捗とLoopAnimExportOutcomeを返す。
-専用offscreen描画器が位相の絵を生成し、共通anim_exportへ並行数1で渡す。公開後のrecipe upsertも同じjobが行う。
-GPU描画先・readback・uniform/fallbackは受付から終端まで会計し、Remoteのtailへ移しても会計とleaseを維持する。
-終端はAppのapply_loop_anim_export_outcomeへ集め、tailも公開済みrecipeの索引失効を反映してから資源を手放す。
-session/tailのExportingは未回収の終端も含めて共通loop_anim_writes_pendingで書き手に数え、改名/削除/本の操作と移行開始を止める。recipe保存は引き続きexport workerが所有する。
-
-anim_export_uiは保存先・命名・同名の扱いと警告の純粋な共通部品。flipbook側は従来のUIへ値を投影して戻す。
-loop側の子Windowがpopup/文字入力の次にキーを所有する。縦横比とcamera枠の変更は既存の固定操作行にまとめる。
-本棚のパスは子Windowを開く時だけ解決してDialogが保持し、編集/Windowのフレームでは解決しない。
-書き出し設定はSessionと起動中のAppメモリ、公開時のrecipeに持ち、Settingsへは追加しない。
-LoopAnimIndexは世代付きworker結果で出力鍵だけを読み、C2の失効印を消費する。
-通常/tailとも書き出しの終端回収後に索引をpollし、そのframeで失効の再読み込みを開始する。
-MP4/GIFの1件からのReadingは出力recipeだけを読み、既存ReopenLookupとsnapshot builderを通して固定work_sizeで採用する。
-新規/Reopenの受付は共通helperで先行Shell改名と移行のqueue/in-flight/boot retryを確認し、残っていればReadより前に断る。
-Reopenの素材が採用されるまで元画像のdraftを変えず、採用後は無変更closeでも置き換える。
-変更ファイル・テスト・Windowの切り出し理由は[段C実装記録](sns-animation-tool-stage-c-implementation.md)を参照。
-
-## ループアニメーションの保存と開く流れ (§1.1094 C2)
-
-`loop_anim::store` が `loop_animation.db` のdraftとrecipeの検査付き読み書きを持つ。
-Appの `LoopAnimDraftWriter` はSave/Delete/Readを1本の列で処理し、同じ鍵の待ち命令は最新にまとめる。
-起動時のAppへの引渡しでROOTのrepaint contextを一度だけ設定し、新規/Reopenのどちらから使っても完了/失敗でUIを起こす。
-読み取りは待ち内容を優先し、JSONの保存形を経由して同じ検査を通す。process ownerはrun_native後にjoinし、
-Appのclose/on_exit/Dropは最終snapshotのenqueueだけを行う。writer自体はUIへDB I/Oやjoinを持ち込まない。
-素材snapshotは画像の結合と同じUI上の既存APIで開くとき1件だけ捕捉する。同期読み込みは§1.177の既知の制限として別件であり、捨て直しでも同じsnapshotを再利用する。
-Readingはdraftと素材の有無をworkerで読み、使えないdraftはChooseDraftで選ぶ。Loading受付でAI活動leaseを取り、
-共通 `export_material` で保存済み編集を反映する。PDF認証のresolveはworkerだけで行う。
-採用した時点でだけautosaveを作り、確定した変更から1.5秒、またはcloseで渡す。basisの差だけではdirtyにしない。
-ConfirmResetは編集状態を保持し、キャンセル/×/Escで戻る。リセットは同じsource/work_sizeの空文書に置き換える1手。
-直前1回のリセットの手だけは通常の50手/512MiBから除外し、次のリセットで普通の手へ戻す。
-STORESはsource_keyのdraftとoutput_keyのrecipeを別に宣言し、出力の索引失効はrecipe行の変更で立てる。
-C3はこの上の節で書き出し・索引・出力からの開き直しを接続する。C2の変更範囲・出現箇所の対応・テストは
-[段Cの実装記録](sns-animation-tool-stage-c-implementation.md#c2-保存自動保存開く流れリセット鍵の移行)に記録する。
-
-## ループアニメーションのマスク編集 (§1.1094 B2、続きの差分・検証待ち)
-
-`ui_loop_anim::mask` がセッション固有の道具・pointer の捕捉・stroke work を持ち、
-`mask_edit` の対象選択・準備・描画関数と `vector_edit` を呼ぶ。
-入力判断共通化の第1段は統括が関連851件成功を報告し、`4d971ec25`でコミットした。
-第2段ではループ側も`mask_edit::input`の押下・切替・捕捉／継続／終端・頂点Undoの判断へ接続した（実行検証待ち）。
-必要なhit testだけを順に問い合わせ、各所有者が幾何と入出力を実行する。文書Redo／Undoのキーはmask_editへ移さない。
-マスク・view drag・効果handleは順序付きpointer sampleを消費する。捕捉の終端はtransportだけが所有し、
-文書cleanupは新しい捕捉を消さない。frame全体の離上flagで後続のstrokeを終えない。
-`ui_loop_anim::canvas_input`は1sampleの配送が終わってから次のeventを扱う。Pressの開始可否は
-配送時の最新canvas変換で決め、受理したPressだけを捕捉する。wheelもこの順に反映する。
-保持キーは補正側と同じ`key_held_action`をframe単位で読む。独自のキーedge追跡・物理slotの変換は持たない。
-Appに残す境界とループ側の各file:lineを[段Bの分岐対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)へ記録した。
-`LoopAnimUiState::selected_layer`は選択中の効果レイヤーのstable ID（`None`は動かさない範囲）。
-Appの一覧カーソルとは別の所有者で、一覧の`selected`と名前を共有しない。
-`loop_anim::history` はセッション内の50手／512 MiBのUndo。文書とマスクplaneはArcで共有する。
-ドラッグ中のR8マスクはresident/appliedと別の資源。筆の円／線分の矩形だけをUIで書き、
-確定後の拡張・ぼかし・場は既存の派生workerに任せる。
-バケツ・囲み／多角形・1px処理は補正レイヤーと同じく同期実行し、perf eventを置く。
-previewは層ごとのmapで保持し、その層の派生データの適用または非strokeのmask変更で外す。
-初期baseはbeforeの層と一致するpending／同revisionのresidentからcopyし、無ければbeforeを1回全評価する。
-dirtyだけをworkから評価・更新する。未完の囲み／図形作成は正常release以外でfillしない。
-previewはDeviceハンドルでbind groupを即時更新でき、取消・履歴・削除・closeの時点で古いR8の所有も外す。
-会計はstroke・pending・draw側の参照を重複除外し、最大保留9枚＋編集中1枚を数える。Remote tailへR8を持ち越さない。
-[段 B の実装記録](sns-animation-tool-stage-b-implementation.md) に設計からの調整と統括への引継ぎを記載した。
-
-
-## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
-
-`loop_anim` が検査済みJSONの境界、時間、素材の準備、派生の完全snapshotとGPU描画を持つ。
-`ui_loop_anim` の一つのセッションはROOT上のモーダルで、読み込み・アップロード・編集をphaseで分ける。
-B3では被写体／領域の`MaskJobPending`も同じphaseが所有する。推論のleaseはUI受付時に取り、領域分割はlease無し。
-終了要求は既存root_lifecycleのaccept列とtray modal ownerへ登録する。closeはstroke確定→取消→最終自動保存のenqueue→閉鎖で終了を止めない。
-Remoteで閉じる際の未完了jobはAppの1つの`loop_anim_tail`へ移し、全終端までgpuのArcとLoopAnimationのVRAM会計を保持する。
-後片付けはApp-global logicでRemote barrierの前に回収し、表示や別窓の述語に依存しない。
-補正レイヤーとは `local-adjust-core::MaskSpec` と評価関数だけを共有し、補正文書やDBは変更しない。
-素材はC2から共通export_materialで保存済み編集を合成する。静止画判定にはcanonical decoderのコンテナprobeを再利用する。
-描画用と書き出し用は同じWGSLを使い、GPU資源の会計は `VramSubsystem::LoopAnimation` に置く。
-段Aは保存済み編集の反映・DB・書き出しUIを持たない。実装状況と検証の引継ぎは
-[段 A の記録](sns-animation-tool-stage-a-implementation.md) を参照。
-
 ## 持ち込みアップスケールの登録表 (§1.1073 段3、実装済み・検証待ち)
 
 `ai::user_upscale_registry` が持ち込み ONNX の登録情報と管理ファイルの寿命を担う。
@@ -1244,6 +1159,36 @@ STORES でも全消去する。STORES の通知は `caption_display_stale` で3 
 detachedは既存の共通パネルを使い、述語・viewport・bundleの交換は変えない。Remoteの表示とIPCは対象外。
 詳細は [画像の設計 §21.11.2](local-vlm-caption-plan.md#21112-v1-4a-画像の説明文の表示) と
 [本の設計 §21.13](local-vlm-caption-plan.md#2113-v1-4b-の設計-2026-11-03)。
+
+### ループアニメーション (§1.1094)
+
+Appの`Option<LoopAnimSession>`がROOT内のモーダルを1つ所有し、未完了処理の後片付けは`Option<LoopAnimTail>`が1つ所有する。通常viewer・detachedの表示変換や既存の補正文書とは別の所有者である。
+
+| モジュール | 責務 |
+| --- | --- |
+| `loop_anim/model`・`timing` | 最大8効果層、カメラ、マスク、出力設定、検査付きrecipe/draft JSON、周期と位相 |
+| `loop_anim/source` / `export_material` | 画像の結合と同じ編集snapshotから素材を準備し、PDF認証解決・注釈・RAW・縮小・hashをworkerで処理 |
+| `loop_anim/derive`（UploadStateを含む）・`render` | 文書全体の派生snapshot、世代/revisionの採用、GPU資源、プレビュー/書き出し共通WGSL |
+| `loop_anim/history`・`autosave` | 50手/512 MiBの履歴、直前リセット1手の保護、採用後のdocの自動保存期限 |
+| `loop_anim/store`（LoopAnimIndexを含む）・`draft_writer` | `loop_animation.db`の検査付き読み書き、プロセス寿命のSave/Delete/Read列、出力鍵の世代付き索引 |
+| `loop_anim/export` / `anim_export`・`anim_export_ui` | 位相ごとのoffscreen描画、MP4/GIFの符号化と公開、公開後のrecipe保存、保存先/命名/警告の共通UI |
+| `loop_anim/presets` | 8つの組み込みプリセットの文書操作。既存層を残して追加し、上限超過は組全体を拒否 |
+| `ui_loop_anim`と子module | phase、開く/閉じる/リセット/書き出し/開き直し、固定パネル、選択、入力、popup、jobと結果適用 |
+| `mask_edit::input` / `mask_edit` / `vector_edit` | 補正レイヤーと共有する入力判断、対象選択、alpha編集と図形変換 |
+
+phaseはReading→必要時ChooseDraft→Loading→Editingを基本に、MaskJobPending・ConfirmReset・ExportDialog・Exporting・ExportDoneを同じセッションへ含める。閉じる入口は`close_loop_anim`で、stroke確定→job取消→最終自動保存enqueue→閉鎖。トレイ格納では窓とstrokeを維持し、通常終了を止めない。Remote取得では未完了job・GPUのArc・lease・VRAM会計をtailへ移し、App-global pollが全終端を回収する。
+
+確定doc、編集中stroke、採用済みGPUを分離する。筆はbefore/work/layer/stroke_previewを持ち、dirty矩形だけ評価・uploadする。保留previewは層別mapで保持し、その層の派生適用または非stroke編集で外す。履歴・削除・取消・closeはdraw側参照も外し、VRAM計上は重複を除く。ベクター/gradientのドラッグは輪郭を更新し、確定時に派生要求を出す。バケツ・囲み/多角形・1px処理は補正レイヤーと同じ同期処理である。
+
+11効果のうち色と光4種は変位/流れと下地合成の後、粒子はその上、編集中マスクは最後に描く。色と光・粒子にはfreezeを掛けない。Layer160 bytes/Frame1376 bytesを維持し、seedは上下16bitを有限f32で渡す。きらめきの要求長さは独立に保存し、実際の支持範囲だけmin(length,grain)とする。追加の場/textureは持たない。
+
+素材snapshotは開く時にUIで1件だけ取得する（画像の結合と同じ§1.177の既知の同期読み込み）。PDF復号と新DBのI/Oはworkerだけが行う。採用後の確定変更から1.5秒、またはcloseでdraft writerへ渡す。Reopenは出力recipeだけを読み、保存したwork_sizeで採用後に元画像のdraftを置き換える。
+
+書き出しは`DepthExportWorkers::spawn_typed`とprocess ownerのjoinを共用し、並行数1で符号化する。通常/tailの結果は`apply_loop_anim_export_outcome`へ集め、公開済みrecipeの索引失効を適用してから資源を解放する。draft writerとsession/tailの未回収Exportingは共通`loop_anim_writes_pending`で書き手busyに数える。改名/削除/移行との順序は既存STORESと共通受付が所有する。
+
+固定通知帯はスクロール外の1行、状態/noticeの有無で本文やpopupを動かさない。wheel所有はパネル先頭で1回決め、popup所有中は本文のmouse_wheelを無効にする。loop専用Pluginのinput_hookが、新RawInputの取込み前に終わった所有者のpendingだけを破棄する。共有keyboard policyのviewport/pass snapshotを参照し、他機能のpopupには作用しない。
+
+正本は[設計書](sns-animation-tool-plan.md)、経緯と統括による検証記録は[段A](sns-animation-tool-stage-a-implementation.md)・[段B](sns-animation-tool-stage-b-implementation.md)・[段C](sns-animation-tool-stage-c-implementation.md)・[段D](sns-animation-tool-stage-d-implementation.md)を参照。A〜Dの実装と関連検証/独立レビューの完了は統括報告に基づく。名称・つまみ・プリセットの見た目の利用者確認は確認用ビルド2で扱う。
 
 ### UI オーバーレイ / ダイアログ
 

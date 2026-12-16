@@ -1,10 +1,5 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
-§1.1094 C3: 書き出しWindow・Exporting・ExportDoneは既存の局所固定入力の子の持ち主として追加する。
-新しいKeyAction/ini割当は追加しない。popup→文字/数値/IME→子→キャンバスの順で、子のEscはLa*の変更で奪わない。
-WindowのEsc/×は編集へ、ExportingのEscは取消、ExportDoneのEsc/×は編集へ戻る。詳細はkeymap-specと段C実装記録を参照。
-
-
 §1.938: 既存の `GridOpenSelectedAsList` は複数ウィンドウでも main の一覧移動に使う。
 ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複数ウィンドウで無効にし、
 ショートカット一覧の絞り込みも開き方ごとの共通判定を使う。新しい Action・既定キー・ini 名は追加しない。
@@ -377,6 +372,10 @@ tooltip の幅・Label と文字列は従来の `on_hover_text` と同じにす�
 §1.925: `FsMangaScopeCycle` / `FsMangaScaleCycle` をFsImage / Press / 既定なしで追加。
 通常モデルの循環とリング候補は維持する。`FsAiModelReset` は実効キーから2項目をモード別に戻す。
 詳細とhandler-level回帰は [MangaJaNai設計](mangajanai-925-plan.md) §5.7・§11。
+
+## ループアニメーションの局所入力 (§1.1094)
+
+新しいKeyAction/設定項目は追加せず、補正レイヤーのLa*を実効割当で共有する。Spaceの短い押しとEscはモーダル内の固定入力として扱い、popup→文字/数値/IME→子画面→キャンバスの順に所有する。キャンバスではLa*が固定キーに優先し、repeatで操作を繰り返さない。書き出しWindowのEsc/×は編集へ戻り、書き出し中のEscは取消、完了のEsc/×は編集へ戻る。保持キーは補正側と同じフレーム単位のKeyHoldで、物理slotを独自変換しない。詳しい所有・条件・wheel境界は[keymap-spec](keymap-spec.md#ループアニメーション-11094)と[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。
 
 ## 0. スコープ確定 (前提)
 

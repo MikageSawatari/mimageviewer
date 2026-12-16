@@ -1,12 +1,5 @@
 # 表示パイプライン (サムネイル / フルスクリーン)
 
-## ループアニメーション (§1.1094 段 A、実装差分・検証待ち)
-
-専用のモーダルとWGSLで描き、通常viewerの表示変換・補正結果cacheには接続しない。
-段Aの元画像はcanonical decoderとPDF素材デコードでworker上に準備する。
-画面とoffscreenは同じWGSLを使い、符号化sRGBのpremultiplied値から下地を合成する。
-通常viewerと別窓のviewport・述語は変更しない。[段 A の記録](sns-animation-tool-stage-a-implementation.md) を参照。
-
 ## 表示だけの色覚シミュレーション (§1.931)
 
 App 共通の ON/OFF と Settings の型・程度から `cvd_sim` が 2 行列と法線を生成する。
@@ -4704,6 +4697,14 @@ edit/final の clone は生存するが、raw cache がある証明には使わ�
 
 
 ---
+
+## ループアニメーションの独立描画経路 (§1.1094)
+
+ループアニメーションはROOT内の専用モーダルで、通常viewerの表示変換・補正結果cache・detached viewport経路を使わない。保存済み編集のsnapshotを共通export_materialへ渡し、workerで素材を合成・縮小して専用GPU資源へ載せる。PDF認証のresolveと注釈準備もworkerが所有する。
+
+プレビューとoffscreen書き出しは同じrender.wgslを使う。符号化sRGBのpremultiplied値から下地を合成し、変位/流れ→色と光→粒子→編集中マスクoverlayの順に描く。色と光・粒子のmaskは出力位置pで評価し、freezeは変位/流れにだけ効く。Layer160 bytes/Frame1376 bytesのuniformと既存mask/fieldを共用し、点/粒はshader内で評価する。VRAMはVramSubsystem::LoopAnimationへ計上する。
+
+stroke_previewは採用済みresident/appliedと独立し、書き出しでは未確定strokeを受け付けない。frame renderer/readbackの資源も同じ会計に含め、Remote tailは全job終端までGPUのArcを保持する。[正本](sns-animation-tool-plan.md) §7/§8と[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。
 
 ## 4. 分岐チェックリスト
 

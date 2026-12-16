@@ -1,14 +1,3 @@
-§1.1094 段Dは`ui_loop_anim::stage_d_tests::gpu_tests`へ新snapshot 11件を定義する。5効果（明滅/きらめき/光の走り/色の循環/粒子）のdark 1093×614とlight 200%相当、プリセットメニューdark。baseline名の全一覧は[段D実装記録](sns-animation-tool-stage-d-implementation.md)を参照。実装担当はPNGを生成/更新していない。統括が初回baseline生成・目視と更新指定なしの比較を行う。既存PNGの期待値は変更しない。
-
-§1.1094 C3は `ui_loop_anim::export_dialog::tests::gpu_tests::` の
-`loop_anim_export_snapshot_mp4_settings_small_screen` / `loop_anim_export_snapshot_gif_settings_small_screen` /
-`loop_anim_export_snapshot_replace_small_screen_200_percent` を追加する。
-新しいPNG名は `loop_anim_export_mp4_settings_small_screen` / `loop_anim_export_gif_settings_small_screen` /
-`loop_anim_export_replace_small_screen_200_percent`。1093×614と200%相当で、本番のWindow rendererと固定操作行を使う。
-実装担当は生成していない。統括が新しいPNGを生成・目視し、更新指定なしで比較する。
-共通化したパラパラ再生の `ui_snapshot::flipbook_export_settings_small_screen` / `flipbook_export_progress_small_screen` と
-既存の3D写真の書き出しPNGは変更せずに比較する。差が出た場合は更新せず報告する。
-
 §1.1073 段3は `ui_dialogs::user_upscale_models::tests::gpu_tests::user_upscale_list_light` /
 `user_upscale_list_dark` / `user_upscale_register_light` / `user_upscale_register_dark` の4枚を追加する。
 製品と同じ一覧・登録画面を使い、1093×614 の200%相当で描く。App・実ファイル・通信・モデル推論は起動しない。
@@ -497,6 +486,12 @@ egui の描画結果を PNG スナップショットとして保存し、意図�
 - 機能テスト (値の正しさ、ロジックの挙動) → 通常のユニット/統合テストで行う
 - パフォーマンステスト → `bench_scroll` 等のベンチマークで行う
 - E2E シナリオテスト → `docs/e2e-smoke-test.md` の Computer Use 手動実行で行う
+
+## ループアニメーションのsnapshot範囲 (§1.1094)
+
+`ui_loop_anim::stage_d_tests::gpu_tests`は5効果（明滅/きらめき/光の走り/色の循環/粒子）のdark 1093×614、light 200%相当と、プリセットメニューdarkの11件を持つ。`ui_loop_anim::export_dialog::tests::gpu_tests`はMP4/GIF設定と置換の3件（`loop_anim_export_mp4_settings_small_screen` / `loop_anim_export_gif_settings_small_screen` / `loop_anim_export_replace_small_screen_200_percent`）を持つ。固定帯・本文・フッターやpickerの到達性は別のScrollLayout/入力回帰でも検査する。
+
+これらのPNG生成/更新と関連テストは統括が担当し、A〜Dの独立レビュー完了が報告されている。経緯とbaseline名は[段C](sns-animation-tool-stage-c-implementation.md)・[段D](sns-animation-tool-stage-d-implementation.md)を参照。既存パラパラ再生/3D写真のPNGは共通化で期待を緩めない。利用者による見た目の確認は確認用ビルド2で扱う。段Eの文書更新では製品起動・PNGの生成/流用を行わない。
 
 ## 実行
 

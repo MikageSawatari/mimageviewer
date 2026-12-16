@@ -139,6 +139,10 @@
     <h3 id="image-combine-data">画像の結合の構成</h3>
     <p>画像を結合して書き出すと、元の画像の絶対パス（ZIP・PDF は本体の場所と画像名・ページ番号）、並び、ラベルの文字、配置や出力の設定を、mImageViewer のデータフォルダの <code>combine.db</code> だけに保存します。「結合をやり直す」で読み直すための記録です。結合した画像そのものやフォルダの <code>mimageviewer.dat</code> にはこの構成を書かず、元の画像の EXIF・AI プロンプトなども出力へ転記しません。見た目として描いたラベルは出力画像に残ります。</p>
     <p>mImageViewer 内で結合した画像を改名・移動すると記録を引き継ぎ、削除すると構成の記録も削除します。構成は設定の持ち運び・メタ情報の移行には含みません。元の画像を改名・移動しても構成内のパスは変えません。<a href="manual/image-combine.html#reopen">結合のやり直しの使い方</a>もご覧ください。</p>
+    <h3 id="loop-animation-data">ループアニメーションの構成</h3>
+    <p>ループアニメーションでは、元の画像ごとの作業中の構成を自動保存し、書き出すと出力ごとの構成も、mImageViewer のデータフォルダの <code>loop_animation.db</code> に保存します。どちらの記録にも、元の画像の保存場所（ZIP・PDF は本体の場所と画像名・ページ番号）、効果とその設定、マスクが含まれます。元画像、書き出した MP4・GIF、画像の横のファイルには、この構成を書き込みません。出力ファイルだけをほかの場所へ渡しても、これらの編集用の記録は渡りません。</p>
+    <p>この編集・書き出しのために、画像や構成を外部へ送信しません。操作方法は<a href="manual/loop-animation.html">ループアニメーションのマニュアル</a>をご覧ください。</p>
+    <p>構成をすべて削除するには、mImageViewer を終了してから、データフォルダの <code>loop_animation.db</code> を手動で削除してください。通常版では <code>%APPDATA%\mimageviewer\</code>、ポータブル版では実行ファイルと同じ場所の <code>data</code> フォルダにあります。別のデータフォルダを指定している場合は、その場所のファイルを削除します。保存した作業の続きや出力の構成を開き直せなくなりますが、元画像と書き出したファイル自体は残ります。</p>
     <h3 id="browser-integration-data">ブラウザ連携の登録と保存先</h3>
     <p>環境設定の「起動と連携 → ブラウザ連携」で「ブラウザ連携を使う」をオンにすると、
       Chrome と Edge が同じ PC の mIV を見つけるために、現在の Windows アカウントへ次の登録を作ります。
@@ -502,6 +506,10 @@
     <h3 id="image-combine-data-en">Image combine layouts</h3>
     <p>When you combine images and save the result, the App saves the absolute paths of the source images (for ZIP and PDF, the location of the file plus the image name or page number), their order, the label text, and the layout and output settings only in <code>combine.db</code> in the App's data folder. This record lets you reopen the layout with "Redo combine" (結合をやり直す). The layout is not written into the combined image itself or into the folder's <code>mimageviewer.dat</code>, and EXIF, AI prompts and similar information from the source images are not copied to the output. Labels drawn as part of the picture remain in the output image.</p>
     <p>Renaming or moving a combined image within mImageViewer carries the record over; deleting it also deletes the layout record. Layouts are not included in settings portability or metadata transfer. Renaming or moving the source images does not change the paths stored in the layout. See also <a href="manual/image-combine.html#reopen">how to redo a combine</a>.</p>
+    <h3 id="loop-animation-data-en">Loop animation configurations</h3>
+    <p>Loop animation (ループアニメーション) automatically saves work in progress for each source image. When an animation is exported, it also saves the configuration for that output in <code>loop_animation.db</code> in mImageViewer's data folder. Both records include the source location (for ZIP and PDF, the file location and image name or page number), effects and their settings, and masks. These configurations are not written into the source image, the exported MP4 or GIF, or files beside the image. Sharing only the output file does not share these editing records.</p>
+    <p>This editing and export process does not send images or configurations to an external service. See the <a href="manual/loop-animation.html">loop animation manual</a> for instructions.</p>
+    <p>To remove all these configurations, exit mImageViewer and manually delete <code>loop_animation.db</code> from its data folder. Normally this is <code>%APPDATA%\mimageviewer\</code>; the portable edition uses the <code>data</code> folder next to the executable. If you selected a different data folder, delete the file there instead. This removes the ability to resume saved work or reopen output configurations, but leaves source images and exported files intact.</p>
     <h3 id="browser-integration-data-en">Browser integration registration and saved images</h3>
     <p>Turning on browser integration under Preferences → Startup and Integration (起動と連携) → Browser Integration (ブラウザ連携) creates the following entries for your current Windows account so Chrome and Edge can find mIV on this PC.
       Only a regular installation using the default data folder can change registration. Portable installations and launches with a separately specified data folder leave it unchanged.</p>
