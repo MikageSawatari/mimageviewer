@@ -10,6 +10,17 @@
 採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
 それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
 
+## §1.1031: live の数値入力を focus 喪失後に再解析して書かない (2026-12-16)
+
+`src/widgets/drag_value.rs` の focus 喪失後の再解析による書き込みを
+`update_while_editing == false` の場合だけにした。live の欄では TextEdit の changed で
+最終の IME 確定も書くため、古い文字列を再解析すると変更後の相手の範囲で別の値を作ってしまう。
+文字列の除去、live 更新、確定時だけ書く欄の既存の経路は保持する。
+`src/widgets/drag_value_numeric_edit_tests.rs` に実 Context の headless 回帰を追加。
+範囲を戻した後の focus 喪失、custom parser、IME 確定と Enter/クリック、deferred の経路、
+矢印/AccessKit の setter 制約、表示のみでの保存値の保持を検査する。
+既存の `slider_tests` の §1.445 丸め回帰も引き続き対象。cargo・テスト実行は設計担当へ引き継ぐ。
+
 ## §1.1074 P2: 押下の位置から click / drag の候補を決める（段2、2026-12-16）
 
 0.38.0 判定: 実装。押下と移動が同じ pass、離しが次の pass になると、

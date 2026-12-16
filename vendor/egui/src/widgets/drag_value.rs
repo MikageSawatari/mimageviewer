@@ -536,9 +536,12 @@ impl Widget for DragValue<'_> {
             // one more frame, in which Escape is no longer pressed.
             let edit_state = ui.data_mut(|data| data.remove_temp::<EditState>(id));
             let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
+            // Live edits were already applied by TextEdit, including a final IME commit.
+            // Replaying their text could write a different value if the setter bounds changed.
             // Ignore the text if the value was changed by something else while we were editing it,
             // or we would revert that change.
-            if !cancelled
+            if !update_while_editing
+                && !cancelled
                 && let Some(value_text) = edit_state
                     .filter(|edit_state| edit_state.value == old_value)
                     .map(|edit_state| edit_state.text)
@@ -798,6 +801,10 @@ impl HasClasses for DragValue<'_> {
         &mut self.classes
     }
 }
+
+#[cfg(test)]
+#[path = "drag_value_numeric_edit_tests.rs"]
+mod numeric_edit_tests;
 
 #[cfg(test)]
 mod tests {

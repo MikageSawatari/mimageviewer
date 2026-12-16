@@ -99,6 +99,81 @@ pub enum BandRange {
     Semitone { low_midi: u8, high_midi: u8 },
 }
 
+/// The three numeric pairs edited by the modulator inspector. UI bounds are
+/// intentionally separate from saved-value normalization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModulatorPair {
+    Hertz,
+    Percentile,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairSide {
+    Low,
+    High,
+}
+
+impl ModulatorPair {
+    pub fn edit_range(self, side: PairSide, sibling: f32) -> Option<std::ops::RangeInclusive<f32>> {
+        let (low_min, low_max, high_min, high_max, gap): (f32, f32, f32, f32, f32) = match self {
+            Self::Hertz => (1.0, 24_000.0, 1.0, 24_000.0, 0.01),
+            Self::Percentile => (0.0, 99.0, 1.0, 100.0, 0.1),
+            Self::Manual => (0.0, 0.999, 0.001, 1.0, 0.001),
+        };
+        if !sibling.is_finite() {
+            return None;
+        }
+        let (min, max) = match side {
+            PairSide::Low => (low_min, low_max.min(sibling - gap)),
+            PairSide::High => (high_min.max(sibling + gap), high_max),
+        };
+        (min <= max).then_some(min..=max)
+    }
+}
+
+/// Imported values retain their precision, span and absolute limits. Only
+/// reversed endpoints are exchanged; invalid values remain for validation.
+pub fn normalized_modulator_pair(low: f32, high: f32) -> (f32, f32) {
+    if low > high { (high, low) } else { (low, high) }
+}
+
+impl ModulatorSource {
+    pub fn normalized(&self) -> Self {
+        let mut source = self.clone();
+        match &mut source {
+            Self::BandEnergy {
+                range,
+                floor,
+                ceiling,
+                calibration,
+                ..
+            }
+            | Self::BandOnset {
+                range,
+                floor,
+                ceiling,
+                calibration,
+                ..
+            } => {
+                if let BandRange::Hz { low_hz, high_hz } = range {
+                    (*low_hz, *high_hz) = normalized_modulator_pair(*low_hz, *high_hz);
+                }
+                (*floor, *ceiling) = normalized_modulator_pair(*floor, *ceiling);
+                if let BandCalibration::Auto {
+                    low_percentile,
+                    high_percentile,
+                } = calibration
+                {
+                    (*low_percentile, *high_percentile) =
+                        normalized_modulator_pair(*low_percentile, *high_percentile);
+                }
+            }
+        }
+        source
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BandWeighting {
     #[default]
@@ -419,7 +494,22 @@ pub struct GradientStop {
 pub struct GradientStops(Vec<GradientStop>);
 
 impl GradientStops {
-    /// Validates and stably sorts stops. For duplicate positions, the later
+    /// Inclusive neighboring positions allowed when editing one stop.
+    pub fn position_edit_range(&self, index: usize) -> Option<std::ops::RangeInclusive<f32>> {
+        Self::position_edit_range_in(&self.0, index)
+    }
+
+    pub fn position_edit_range_in(
+        stops: &[GradientStop],
+        index: usize,
+    ) -> Option<std::ops::RangeInclusive<f32>> {
+        stops.get(index)?;
+        let low = index.checked_sub(1).map_or(0.0, |i| stops[i].position);
+        let high = stops.get(index + 1).map_or(1.0, |stop| stop.position);
+        Some(low..=high)
+    }
+
+    /// Validates and stably sorts stops. When positions are equal, the later
     /// stop is authoritative at the exact boundary.
     pub fn new(mut stops: Vec<GradientStop>) -> Result<Self, GradientStopsError> {
         if stops.is_empty() {
@@ -739,3 +829,80 @@ impl fmt::Display for TrackError {
 }
 
 impl std::error::Error for TrackError {}
+
+#[cfg(test)]
+mod numeric_pair_tests {
+    use super::*;
+
+    #[test]
+    fn modulator_edit_bounds_preserve_sibling_and_read_normalization() {
+        for pair in [
+            ModulatorPair::Hertz,
+            ModulatorPair::Percentile,
+            ModulatorPair::Manual,
+        ] {
+            let (low, high) = match pair {
+                ModulatorPair::Hertz => (40.0, 120.0),
+                ModulatorPair::Percentile => (5.0, 95.0),
+                ModulatorPair::Manual => (0.2, 0.8),
+            };
+            for input in [-1e6_f32, 0.0, 0.25, 1e6] {
+                let bounded_low = input.clamp(
+                    *pair.edit_range(PairSide::Low, high).unwrap().start(),
+                    *pair.edit_range(PairSide::Low, high).unwrap().end(),
+                );
+                assert_eq!(
+                    normalized_modulator_pair(bounded_low, high),
+                    (bounded_low, high)
+                );
+                let range = pair.edit_range(PairSide::High, low).unwrap();
+                let bounded_high = input.clamp(*range.start(), *range.end());
+                assert_eq!(
+                    normalized_modulator_pair(low, bounded_high),
+                    (low, bounded_high)
+                );
+            }
+        }
+        assert!(
+            ModulatorPair::Hertz
+                .edit_range(PairSide::Low, 1.006)
+                .is_none()
+        );
+        assert!(
+            ModulatorPair::Manual
+                .edit_range(PairSide::High, 1.0)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn modulator_read_normalization_only_swaps() {
+        for (low, high) in [
+            (25_000.0, 25_000.001),
+            (1.005, 1.006),
+            (50.0, 50.01),
+            (0.5, 0.50001),
+        ] {
+            assert_eq!(normalized_modulator_pair(low, high), (low, high));
+            assert_eq!(normalized_modulator_pair(high, low), (low, high));
+        }
+    }
+
+    #[test]
+    fn gradient_edit_bounds_include_equal_neighbors() {
+        let stops = GradientStops::new(vec![
+            GradientStop {
+                position: 0.1,
+                color: Rgba8::BLACK,
+            },
+            GradientStop {
+                position: 0.8,
+                color: Rgba8::WHITE,
+            },
+        ])
+        .unwrap();
+        assert_eq!(stops.position_edit_range(0), Some(0.0..=0.8));
+        assert_eq!(stops.position_edit_range(1), Some(0.1..=1.0));
+        assert_eq!(stops.position_edit_range(2), None);
+    }
+}

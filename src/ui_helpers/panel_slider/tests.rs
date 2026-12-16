@@ -222,106 +222,76 @@ fn panel_slider_drag_still_reports_change_and_dragging() {
     assert_ne!(test.value, 40);
 }
 
-#[derive(Clone, Copy, Debug)]
-enum ReleasedOuterConstraint {
-    RadialMask,
-    SpeedLines,
-}
-
-impl ReleasedOuterConstraint {
-    fn range(self) -> RangeInclusive<f32> {
-        match self {
-            Self::RadialMask => 0.0..=1.5,
-            Self::SpeedLines => 0.02..=1.0,
-        }
-    }
-
-    fn normalize(self, value: f32) -> f32 {
-        // The same caller-owned constraints exist before PanelSlider (89d2dc89f):
-        // draw_local_mask_editor and draw_focus_motion_effect_params respectively.
-        match self {
-            Self::RadialMask => value.max(0.1 + 0.001),
-            Self::SpeedLines if value < 0.16 => 0.16 + 0.02,
-            Self::SpeedLines => value,
-        }
-    }
-}
-
-fn enter_with_released_constraint(
-    case: ReleasedOuterConstraint,
-    shared: bool,
-    text: &str,
-) -> (f32, usize) {
-    use egui_kittest::kittest::Queryable;
-    let mut harness = crate::test_ui::builder()
-        .with_size(egui::vec2(400.0, 200.0))
-        .build_ui_state(
-            move |ui, state: &mut (f32, usize)| {
-                // Both original callsites are linear, with no step/custom formatter/parser.
-                // Keep layout fixed here: compare value handling, not the old auto-ID bug.
-                if shared {
-                    ui.add(PanelSlider::new(&mut state.0, case.range()).text("Outer"));
-                } else {
-                    ui.add(egui::Slider::new(&mut state.0, case.range()).text("Outer"));
-                }
-                let normalized = case.normalize(state.0);
-                if normalized != state.0 {
-                    state.1 += 1;
-                    state.0 = normalized;
-                }
-            },
-            (0.9_f32, 0_usize),
-        );
-    harness.run_steps(3);
-    harness
-        .get_by_role(egui::accesskit::Role::SpinButton)
-        .click();
-    harness.run_steps(2);
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.run_steps(1);
-    for character in text.chars() {
-        harness.event(egui::Event::Text(character.to_string()));
-        harness.run_steps(2);
-        assert!(
-            harness
-                .get_by_role(egui::accesskit::Role::SpinButton)
-                .is_focused()
-        );
-    }
-    *harness.state()
-}
-
+// §1.1031: the absolute rail is unchanged; only the setter enforces the sibling bound.
 #[test]
 fn panel_slider_numeric_sample_avoids_released_cross_field_normalization() {
-    for case in [
-        ReleasedOuterConstraint::RadialMask,
-        ReleasedOuterConstraint::SpeedLines,
-    ] {
-        let old = enter_with_released_constraint(case, false, "0.25");
-        let shared = enter_with_released_constraint(case, true, "0.25");
-        assert!(
-            old.1 > 0,
-            "{case:?}: leading zero triggers the released constraint"
-        );
-        assert_ne!(
-            old.0, 0.25,
-            "the old renderer also replaces the interrupted text"
-        );
-        assert_eq!(
-            shared, old,
-            "{case:?}: migration preserves the released behavior"
-        );
-        let (text, target, custom) = sample_input::<f32>(&case.range(), None, None, None);
-        assert_eq!(text, ".250");
-        assert_eq!(target, 0.25);
-        assert!(!custom);
-        for shared in [false, true] {
-            let actual = enter_with_released_constraint(case, shared, &text);
-            assert_eq!(
-                actual,
-                (0.25, 0),
-                "{case:?}, shared={shared}: every parsed prefix is valid"
-            );
+    use egui_kittest::kittest::{NodeT, Queryable};
+    for shared in [false, true] {
+        for inner in [0.1_f32, 0.3] {
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(400.0, 200.0))
+                .build_ui_state(
+                    move |ui, state: &mut f32| {
+                        let mut setter = |new: Option<f64>| {
+                            if let Some(new) = new {
+                                *state = (new as f32).clamp(inner + 0.0001, 1.5);
+                            }
+                            *state as f64
+                        };
+                        if shared {
+                            ui.add(
+                                PanelSlider::from_get_set(0.0..=1.5, &mut setter)
+                                    .clamping(egui::SliderClamping::Edits)
+                                    .text("Outer"),
+                            );
+                        } else {
+                            ui.add(
+                                egui::Slider::from_get_set(0.0..=1.5, &mut setter)
+                                    .clamping(egui::SliderClamping::Edits)
+                                    .text("Outer"),
+                            );
+                        }
+                        ui.label("Outside");
+                    },
+                    0.9_f32,
+                );
+            harness.run_steps(3);
+            harness
+                .get_by_role(egui::accesskit::Role::SpinButton)
+                .click();
+            harness.run_steps(2);
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            harness.run_steps(1);
+            let mut text = String::new();
+            for character in "0.25".chars() {
+                text.push(character);
+                harness.event(egui::Event::Text(character.to_string()));
+                harness.run_steps(2);
+                // Every prefix must be preserved: if it were replaced, the final
+                // saved value would differ even after the following characters.
+                let parsed = text.parse::<f32>().unwrap();
+                assert_eq!(
+                    *harness.state(),
+                    parsed.clamp(inner + 0.0001, 1.5),
+                    "{text}"
+                );
+                assert!(
+                    harness
+                        .get_by_role(egui::accesskit::Role::SpinButton)
+                        .is_focused()
+                );
+                assert_eq!(
+                    harness
+                        .get_by_role(egui::accesskit::Role::SpinButton)
+                        .accesskit_node()
+                        .value()
+                        .as_deref(),
+                    Some(text.as_str())
+                );
+            }
+            harness.get_by_label("Outside").click();
+            harness.run_steps(3);
+            assert_eq!(*harness.state(), 0.25_f32.max(inner + 0.0001));
         }
     }
 }

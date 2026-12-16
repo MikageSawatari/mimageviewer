@@ -607,3 +607,13 @@ python scripts/check_ui_glyphs.py
 
 CI には現状未統合だが、UI 文字列を新規追加・変更したコミット前に手動で
 1 度走らせる慣行にする。
+
+## 兄弟の値で範囲が決まる数値欄 (§1.1031)
+
+打った値は打鍵ごとに書く (`update_while_editing` は既定の true)。組の決まりを欄の書き込みの後で当てない。
+DragValue・Slider・PanelSlider は `from_get_set` の setter で、絶対の範囲と相手による範囲へ収める。
+相手を押したり入れ替えたりしない。空の範囲なら書かず、getter は保存値を返す。
+Slider は `SliderClamping::Edits`、DragValue は `clamp_existing_to_range(false)` とし、表示だけでは保存値を変えない。
+rail・`.range(..)` の絶対の範囲は固定する。範囲と読む側の正規化は、組ごとに型の crate の関数へ集約し、
+キャンバスのつまみも同じ範囲を使う。外から来た保存値は読む側で正規化し、表示しただけで書き戻さない。
+設計と例外は [正本](numeric-edit-normalization-1031-plan.md) を参照。

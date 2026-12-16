@@ -5837,6 +5837,77 @@ fn eval_linear_gradient(width: usize, height: usize, mask: LinearGradientMask) -
     out
 }
 
+/// Which member of a constrained numeric pair is being edited.
+#[derive(Clone, Copy, Debug)]
+pub enum PairEndpoint {
+    Lower,
+    Upper,
+}
+
+pub const RADIAL_MASK_GAP: f32 = 0.0001;
+pub const RADIAL_EFFECT_GAP: f32 = 0.001;
+
+fn pair_edit_range(
+    sibling: f32,
+    endpoint: PairEndpoint,
+    min: f32,
+    max: f32,
+    gap: f32,
+) -> Option<std::ops::RangeInclusive<f32>> {
+    let (start, end) = match endpoint {
+        PairEndpoint::Lower => {
+            let mut end = sibling - gap;
+            // Subtraction can round up: keep the reader's addition within the sibling.
+            if end + gap > sibling {
+                end = end.next_down();
+            }
+            (min, max.min(end))
+        }
+        PairEndpoint::Upper => (min.max(sibling + gap), max),
+    };
+    (sibling.is_finite() && start <= end).then_some(start..=end)
+}
+
+/// Absolute rails remain unchanged; an empty editable range rejects the write.
+pub fn radial_mask_edit_range(
+    sibling: f32,
+    endpoint: PairEndpoint,
+) -> Option<std::ops::RangeInclusive<f32>> {
+    pair_edit_range(sibling, endpoint, 0.0, 1.5, RADIAL_MASK_GAP)
+}
+
+pub fn radial_effect_edit_range(
+    sibling: f32,
+    endpoint: PairEndpoint,
+) -> Option<std::ops::RangeInclusive<f32>> {
+    let (min, max) = match endpoint {
+        PairEndpoint::Lower => (0.0, 0.98),
+        PairEndpoint::Upper => (0.02, 1.0),
+    };
+    pair_edit_range(sibling, endpoint, min, max, RADIAL_EFFECT_GAP)
+}
+
+pub fn luma_range_edit_range(
+    sibling: f32,
+    endpoint: PairEndpoint,
+) -> Option<std::ops::RangeInclusive<f32>> {
+    pair_edit_range(sibling, endpoint, 0.0, 1.0, 0.0)
+}
+
+pub fn normalize_radial_mask_radii(inner: f32, outer: f32) -> (f32, f32) {
+    let inner = inner.max(0.0);
+    (inner, outer.max(inner + RADIAL_MASK_GAP))
+}
+
+pub fn normalize_radial_effect_radii(inner: f32, outer: f32) -> (f32, f32) {
+    let (inner, outer) = normalize_luma_range(inner.clamp(0.0, 1.0), outer.clamp(0.0, 1.0));
+    (inner, outer.max(inner + RADIAL_EFFECT_GAP).min(1.0))
+}
+
+pub fn normalize_luma_range(a: f32, b: f32) -> (f32, f32) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
 fn eval_radial_gradient(width: usize, height: usize, mask: RadialGradientMask) -> Vec<f32> {
     if !mask.initialized {
         return vec![0.0; width * height];
@@ -5844,10 +5915,8 @@ fn eval_radial_gradient(width: usize, height: usize, mask: RadialGradientMask) -
     let mut out = vec![0.0; width * height];
     let wf = width.max(1) as f32;
     let hf = height.max(1) as f32;
-    let inner_x = mask.inner_radius.max(0.0);
-    let inner_y = mask.inner_radius_y.max(0.0);
-    let outer_x = mask.outer_radius.max(inner_x + 0.0001);
-    let outer_y = mask.outer_radius_y.max(inner_y + 0.0001);
+    let (inner_x, outer_x) = normalize_radial_mask_radii(mask.inner_radius, mask.outer_radius);
+    let (inner_y, outer_y) = normalize_radial_mask_radii(mask.inner_radius_y, mask.outer_radius_y);
     out.par_iter_mut().enumerate().for_each(|(i, alpha)| {
         let x = i % width;
         let y = i / width;
@@ -5885,7 +5954,7 @@ fn ellipse_radius_for_direction(rx: f32, ry: f32, ux: f32, uy: f32) -> f32 {
 
 fn eval_luma_range(image: RgbaImageRef<'_>, mask: RangeMask) -> Vec<f32> {
     let mut out = vec![0.0; image.width * image.height];
-    let (min, max) = ordered_pair(mask.min, mask.max);
+    let (min, max) = normalize_luma_range(mask.min, mask.max);
     out.par_iter_mut()
         .zip(image.pixels.par_chunks_exact(4))
         .for_each(|(alpha, px)| {
@@ -5931,10 +6000,6 @@ fn range_alpha(value: f32, min: f32, max: f32, feather: f32) -> f32 {
     } else {
         (1.0 - (value - max) / feather).clamp(0.0, 1.0)
     }
-}
-
-fn ordered_pair(a: f32, b: f32) -> (f32, f32) {
-    if a <= b { (a, b) } else { (b, a) }
 }
 
 fn morph_alpha(src: &[f32], width: usize, height: usize, radius: i32) -> Vec<f32> {
@@ -13629,12 +13694,7 @@ fn apply_speed_lines(src: &[u8], width: usize, height: usize, params: SpeedLines
     let line_count = params.line_count.clamp(4, 360);
     let line_width = params.line_width_px.clamp(0.25, 32.0);
     let softness_px = (line_width * params.softness.clamp(0.0, 1.0) * 2.5).max(0.35);
-    let mut inner = params.inner_radius.clamp(0.0, 1.0);
-    let mut outer = params.outer_radius.clamp(0.0, 1.0);
-    if outer < inner {
-        std::mem::swap(&mut inner, &mut outer);
-    }
-    outer = outer.max(inner + 0.001).min(1.0);
+    let (inner, outer) = normalize_radial_effect_radii(params.inner_radius, params.outer_radius);
     let length = params.length.clamp(0.05, 1.0);
     let cx = params.center[0].clamp(0.0, 1.0) * width.saturating_sub(1) as f32;
     let cy = params.center[1].clamp(0.0, 1.0) * height.saturating_sub(1) as f32;
@@ -13763,12 +13823,7 @@ fn apply_radial_flash(
     let cx = params.center[0].clamp(0.0, 1.0) * width.saturating_sub(1) as f32;
     let cy = params.center[1].clamp(0.0, 1.0) * height.saturating_sub(1) as f32;
     let max_dist = farthest_corner_distance(width, height, cx, cy).max(1.0);
-    let mut inner = params.inner_radius.clamp(0.0, 1.0);
-    let mut outer = params.outer_radius.clamp(0.0, 1.0);
-    if outer < inner {
-        std::mem::swap(&mut inner, &mut outer);
-    }
-    outer = outer.max(inner + 0.001).min(1.0);
+    let (inner, outer) = normalize_radial_effect_radii(params.inner_radius, params.outer_radius);
     let softness = params.softness.clamp(0.0, 1.0);
     let angular_softness = (0.006 + softness * 0.18).min(0.45);
     let radial_softness = (0.015 + softness * 0.18).min(0.35);
@@ -24669,5 +24724,97 @@ LUT_3D_SIZE 2
         );
         let out = apply_layers(src.as_ref(), &[layer]).unwrap();
         assert_eq!(out.pixels, src.pixels);
+    }
+}
+
+#[cfg(test)]
+mod numeric_pair_1031_tests {
+    use super::*;
+
+    #[test]
+    fn numeric_pair_1031_ranges_are_reader_fixed_points() {
+        let rules: [(
+            fn(f32, PairEndpoint) -> Option<std::ops::RangeInclusive<f32>>,
+            fn(f32, f32) -> (f32, f32),
+        ); 3] = [
+            (radial_mask_edit_range, normalize_radial_mask_radii),
+            (radial_effect_edit_range, normalize_radial_effect_radii),
+            (luma_range_edit_range, normalize_luma_range),
+        ];
+        for (range_fn, normalize) in rules {
+            for i in 0..=1000 {
+                let sibling = i as f32 / 1000.0;
+                for endpoint in [PairEndpoint::Lower, PairEndpoint::Upper] {
+                    if let Some(range) = range_fn(sibling, endpoint) {
+                        for proposal in [-10.0_f32, 0.25, 10.0] {
+                            let value = proposal.clamp(*range.start(), *range.end());
+                            let pair = match endpoint {
+                                PairEndpoint::Lower => (value, sibling),
+                                PairEndpoint::Upper => (sibling, value),
+                            };
+                            assert_eq!(normalize(pair.0, pair.1), pair);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(radial_mask_edit_range(0.0, PairEndpoint::Lower).is_none());
+        assert!(radial_mask_edit_range(1.5, PairEndpoint::Upper).is_none());
+        assert!(radial_effect_edit_range(0.0, PairEndpoint::Lower).is_none());
+        assert!(radial_effect_edit_range(1.0, PairEndpoint::Upper).is_none());
+    }
+
+    #[test]
+    fn numeric_pair_1031_imported_values_preserve_rendering() {
+        let mask = RadialGradientMask {
+            initialized: true,
+            center: [0.5, 0.5],
+            inner_radius: 0.3,
+            inner_radius_y: 0.2,
+            outer_radius: 0.1,
+            outer_radius_y: 0.1,
+        };
+        let mut effective = mask;
+        (effective.inner_radius, effective.outer_radius) =
+            normalize_radial_mask_radii(mask.inner_radius, mask.outer_radius);
+        (effective.inner_radius_y, effective.outer_radius_y) =
+            normalize_radial_mask_radii(mask.inner_radius_y, mask.outer_radius_y);
+        assert_eq!(
+            eval_radial_gradient(40, 40, mask),
+            eval_radial_gradient(40, 40, effective)
+        );
+        assert_eq!(normalize_radial_mask_radii(0.3, 0.1), (0.3, 0.3 + 0.0001));
+        assert_eq!(normalize_radial_effect_radii(0.8, 0.2), (0.2, 0.8));
+        let speed = SpeedLinesParams {
+            inner_radius: 0.8,
+            outer_radius: 0.2,
+            strength: 1.0,
+            ..Default::default()
+        };
+        let effective_speed = SpeedLinesParams {
+            inner_radius: 0.2,
+            outer_radius: 0.8,
+            ..speed.clone()
+        };
+        let flash = RadialFlashParams {
+            inner_radius: 0.8,
+            outer_radius: 0.2,
+            strength: 1.0,
+            ..Default::default()
+        };
+        let effective_flash = RadialFlashParams {
+            inner_radius: 0.2,
+            outer_radius: 0.8,
+            ..flash.clone()
+        };
+        let pixels = vec![128; 40 * 40 * 4];
+        assert_eq!(
+            apply_speed_lines(&pixels, 40, 40, speed),
+            apply_speed_lines(&pixels, 40, 40, effective_speed)
+        );
+        assert_eq!(
+            apply_radial_flash(&pixels, 40, 40, flash),
+            apply_radial_flash(&pixels, 40, 40, effective_flash)
+        );
     }
 }

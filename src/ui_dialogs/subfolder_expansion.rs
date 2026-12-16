@@ -10,35 +10,7 @@ use crate::settings::{
     FacetCalendarDate, FacetDatePreset, FacetSizePreset, FacetSizeUnit, FacetSizeValue,
 };
 
-fn draw_calendar_date_row(ui: &mut egui::Ui, label: &str, date: &mut Option<FacetCalendarDate>) {
-    let mut enabled = date.is_some();
-    let mut value = date.unwrap_or_else(FacetCalendarDate::today_local);
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut enabled, label);
-        ui.add_enabled_ui(enabled, |ui| {
-            let response = ui.add(
-                egui::DragValue::new(&mut value.year)
-                    .range(1970..=9999)
-                    .suffix("年"),
-            );
-            crate::ui_helpers::set_accessibility_label_with(&response, || format!("{label} / 年"));
-            let response = ui.add(
-                egui::DragValue::new(&mut value.month)
-                    .range(1..=12)
-                    .suffix("月"),
-            );
-            crate::ui_helpers::set_accessibility_label_with(&response, || format!("{label} / 月"));
-            let response = ui.add(
-                egui::DragValue::new(&mut value.day)
-                    .range(1..=31)
-                    .suffix("日"),
-            );
-            crate::ui_helpers::set_accessibility_label_with(&response, || format!("{label} / 日"));
-        });
-    });
-    value.sanitize();
-    *date = enabled.then_some(value);
-}
+use crate::ui_main::draw_facet_calendar_date_row as draw_calendar_date_row;
 
 fn draw_kind_filter(ui: &mut egui::Ui, filter: &mut SubfolderExpansionScanFilter) {
     ui.horizontal_wrapped(|ui| {
@@ -105,6 +77,8 @@ fn draw_size_filter(ui: &mut egui::Ui, filter: &mut SubfolderExpansionScanFilter
                 "subexpand_min",
                 &mut min,
                 FacetSizeValue::new(100, FacetSizeUnit::KB),
+                max.map(FacetSizeValue::bytes),
+                crate::settings::FacetRangeSide::Lower,
             );
             draw_size_value_row(
                 ui,
@@ -113,9 +87,11 @@ fn draw_size_filter(ui: &mut egui::Ui, filter: &mut SubfolderExpansionScanFilter
                 "subexpand_max",
                 &mut max,
                 FacetSizeValue::new(1, FacetSizeUnit::MB),
+                min.map(FacetSizeValue::bytes),
+                crate::settings::FacetRangeSide::Upper,
             );
         });
-        filter.size_preset = Some(FacetSizePreset::Range { min, max }.sanitized());
+        filter.size_preset = Some(FacetSizePreset::Range { min, max });
     }
 }
 
@@ -179,10 +155,22 @@ fn draw_date_filter(ui: &mut egui::Ui, filter: &mut SubfolderExpansionScanFilter
         }
         Some(FacetDatePreset::Range { mut start, mut end }) => {
             ui.indent("subfolder_expansion_date_range", |ui| {
-                draw_calendar_date_row(ui, "開始", &mut start);
-                draw_calendar_date_row(ui, "終了", &mut end);
+                draw_calendar_date_row(
+                    ui,
+                    "開始",
+                    &mut start,
+                    end,
+                    crate::settings::FacetRangeSide::Lower,
+                );
+                draw_calendar_date_row(
+                    ui,
+                    "終了",
+                    &mut end,
+                    start,
+                    crate::settings::FacetRangeSide::Upper,
+                );
             });
-            filter.date_preset = Some(FacetDatePreset::Range { start, end }.sanitized());
+            filter.date_preset = Some(FacetDatePreset::Range { start, end });
         }
         _ => {}
     }

@@ -6147,3 +6147,30 @@ mod tests {
         assert_eq!(snapshot.diag.items_found, 2);
     }
 }
+
+#[cfg(test)]
+mod numeric_1031_scan_tests {
+    use super::*;
+
+    #[test]
+    fn scan_filter_uses_normalized_imported_date_and_size_ranges() {
+        use crate::settings::{
+            FacetCalendarDate, FacetDatePreset, FacetItemKind, FacetSizePreset, FacetSizeUnit,
+            FacetSizeValue,
+        };
+        let filter = SubfolderExpansionScanFilter {
+            kinds: BTreeSet::new(),
+            date_preset: Some(FacetDatePreset::Range {
+                start: Some(FacetCalendarDate::new(2030, 1, 1)),
+                end: Some(FacetCalendarDate::new(2020, 1, 1)),
+            }),
+            size_preset: Some(FacetSizePreset::Range {
+                min: Some(FacetSizeValue::new(2, FacetSizeUnit::MB)),
+                max: Some(FacetSizeValue::new(1, FacetSizeUnit::MB)),
+            }),
+        };
+        let now = 1_767_268_800;
+        assert!(filter.file_matches(FacetItemKind::Image, now, 1_500_000, now));
+        assert!(!filter.file_matches(FacetItemKind::Image, now, 500_000, now));
+    }
+}
