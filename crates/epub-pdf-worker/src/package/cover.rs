@@ -254,7 +254,7 @@ fn select_from_archive_with_entry_limit<R: Read + Seek>(
                 None
             } else {
                 member(zip, &first.path, DOCUMENT_LIMIT)?
-                    .map(|bytes| xhtml_info(&bytes, &first.url))
+                    .map(|bytes| xhtml_info(&bytes, &first.url, &first.media_type))
                     .transpose()?
                     .and_then(|(_, direct)| direct.map(|r| r.path))
             }
@@ -592,7 +592,7 @@ mod tests {
         let old_image = png(300, 400);
         let base_image = png(200, 300);
         let opf = opf("", FIRST_MANIFEST, FIRST_SPINE);
-        let page = br#"<html><head><base href="images/"/></head><body><img src="first.png"/></body></html>"#;
+        let page = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="images/"/></head><body><img src="first.png"/></body></html>"#;
         let result = select(&book(
             &opf,
             &[

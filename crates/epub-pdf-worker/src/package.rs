@@ -364,18 +364,32 @@ fn xhtml_base(document: &Url, href: &str) -> Result<Url, EpubError> {
     }
     Ok(url)
 }
-fn xhtml_image(base: &Url, src: &str) -> Result<Option<MemberReference>, EpubError> {
+fn xhtml_image(
+    base: &Url,
+    document: &Url,
+    src: &str,
+) -> Result<Option<MemberReference>, EpubError> {
     // Keep the existing policy for explicitly external image references.
     if is_external_href(src) {
         return Ok(None);
     }
-    let Ok(url) = base.join(&clean_href(src)) else {
+    let src = clean_href(src);
+    // Empty/query/fragment-only image attributes are not image resources.
+    if src.split(['?', '#']).next().unwrap_or("").is_empty() {
+        return Ok(None);
+    }
+    let Ok(url) = base.join(&src) else {
         return Ok(None);
     };
     if !is_local_virtual_url(&url) {
         return Ok(None);
     }
-    resolve_local_url(base, src).map(Some)
+    check_reference_path(base, &src)?;
+    let member = local_url_path(&url, true)?;
+    if member.is_empty() || member.ends_with('/') || member == local_url_path(document, false)? {
+        return Ok(None);
+    }
+    resolve_local_url(base, &src).map(Some)
 }
 fn read_member<R: Read + Seek>(z: &mut ZipArchive<R>, name: &str) -> Result<Vec<u8>, EpubError> {
     let mut f = z
@@ -524,85 +538,337 @@ fn svg_size(a: &HashMap<String, String>) -> Option<(u32, u32)> {
     ))
 }
 type XhtmlInfo = (Option<(u32, u32, String)>, Option<MemberReference>);
-fn xhtml_info(bytes: &[u8], document: &Url) -> Result<XhtmlInfo, EpubError> {
+const XHTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
+const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
+const MATH_NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
+
+enum XhtmlBase {
+    Document,
+    Href(String),
+    Uncertain,
+}
+struct MarkupElement {
+    name: String,
+    namespace: String,
+    bindings: HashMap<String, String>,
+}
+impl MarkupElement {
+    fn is_html(&self) -> bool {
+        self.namespace == XHTML_NAMESPACE
+    }
+    fn is_template(&self) -> bool {
+        self.is_html() && self.name == "template"
+    }
+}
+fn markup_element(
+    e: &BytesStart<'_>,
+    attributes: &HashMap<String, String>,
+    parent: Option<&MarkupElement>,
+    html: bool,
+) -> MarkupElement {
+    let qualified = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+    if html {
+        let name = qualified.to_ascii_lowercase();
+        let inherited = parent.map_or(XHTML_NAMESPACE, |p| p.namespace.as_str());
+        let namespace = match (inherited, name.as_str()) {
+            (XHTML_NAMESPACE, "svg") => SVG_NAMESPACE,
+            (XHTML_NAMESPACE, "math") => MATH_NAMESPACE,
+            _ => inherited,
+        };
+        MarkupElement {
+            name,
+            namespace: namespace.into(),
+            bindings: HashMap::new(),
+        }
+    } else {
+        let mut bindings = parent.map(|p| p.bindings.clone()).unwrap_or_default();
+        for (name, value) in attributes {
+            if name == "xmlns" {
+                bindings.insert(String::new(), value.clone());
+            } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+                bindings.insert(prefix.into(), value.clone());
+            }
+        }
+        let (prefix, name) = qualified.split_once(':').unwrap_or(("", &qualified));
+        MarkupElement {
+            name: name.into(),
+            namespace: bindings.get(prefix).cloned().unwrap_or_default(),
+            bindings,
+        }
+    }
+}
+fn html_void(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+fn csp_has_base_uri(attributes: &HashMap<String, String>) -> bool {
+    attributes
+        .get("http-equiv")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("content-security-policy"))
+        && attributes.get("content").is_some_and(|content| {
+            content.split(';').any(|directive| {
+                directive
+                    .split_ascii_whitespace()
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("base-uri"))
+            })
+        })
+}
+fn xhtml_info(bytes: &[u8], document: &Url, media_type: &str) -> Result<XhtmlInfo, EpubError> {
+    let html = media_type == "text/html";
+    let find_base = media_type != "image/svg+xml";
     let mut r = xml(bytes);
+    if html {
+        r.config_mut().check_end_names = false;
+    }
     let mut b = Vec::new();
     let mut viewport = None;
     let mut svg = None;
-    let mut base_href = None;
+    let mut base = XhtmlBase::Document;
     let mut image_sources = Vec::new();
     let mut images = 0;
     let mut other = false;
     let mut in_body = false;
-    let mut template_depth = 0usize;
+    let mut elements: Vec<MarkupElement> = Vec::new();
     loop {
-        match r
-            .read_event_into(&mut b)
-            .map_err(|e| invalid(e.to_string()))?
-        {
-            // Template contents belong to an inert document fragment, not the
-            // document tree whose first base determines image references.
-            Event::Start(e) if template_depth > 0 || local(e.name().as_ref()) == b"template" => {
-                template_depth += 1;
-            }
-            Event::End(_) if template_depth > 0 => template_depth -= 1,
+        let event = match r.read_event_into(&mut b) {
+            Ok(event) => event,
+            // This XML reader is not an HTML tree builder. Let WebView2 handle
+            // HTML syntax that cannot be represented by the simple stack below.
+            Err(_) if html => return Ok((None, None)),
+            Err(e) => return Err(invalid(e.to_string())),
+        };
+        let start = matches!(&event, Event::Start(_));
+        match event {
             Event::Eof => break,
-            _ if template_depth > 0 => {}
             Event::Start(e) | Event::Empty(e) => {
-                let name = local(e.name().as_ref()).to_vec();
-                let a = attrs(&e, &r)?;
-                if name == b"base" && base_href.is_none() {
-                    base_href = a.get("href").cloned();
+                if html && e.attributes().any(|attribute| attribute.is_err()) {
+                    return Ok((None, None));
                 }
-                if name == b"body" {
-                    in_body = true;
-                }
-                if name == b"meta" && attr(&a, "name") == Some("viewport") {
-                    viewport = attr(&a, "content").and_then(dimensions);
-                }
-                if name == b"svg" && svg.is_none() {
-                    svg = svg_size(&a);
-                }
-                if (name == b"img" || name == b"image") && in_body {
-                    images += 1;
-                    if let Some(src) = attr(&a, "src").or_else(|| attr(&a, "href")) {
-                        image_sources.push(src.to_owned());
+                let raw = match attrs(&e, &r) {
+                    Ok(attributes) => attributes,
+                    Err(_) if html => return Ok((None, None)),
+                    Err(e) => return Err(e),
+                };
+                let element = markup_element(&e, &raw, elements.last(), html);
+                let mut a = HashMap::new();
+                for (name, value) in raw {
+                    let name = if html {
+                        name.to_ascii_lowercase()
+                    } else {
+                        name
+                    };
+                    if a.insert(name, value).is_some() {
+                        base = XhtmlBase::Uncertain;
                     }
                 }
-                if in_body
-                    && !matches!(
-                        name.as_slice(),
-                        b"body"
-                            | b"div"
-                            | b"span"
-                            | b"svg"
-                            | b"image"
-                            | b"img"
-                            | b"a"
-                            | b"p"
-                            | b"base"
-                    )
+                if html
+                    && element.namespace == SVG_NAMESPACE
+                    && let Some(value) = a.remove("viewbox")
                 {
-                    other = true;
+                    a.insert("viewBox".into(), value);
+                }
+                if html
+                    && elements.iter().any(|parent| {
+                        parent.is_html()
+                            && matches!(
+                                parent.name.as_str(),
+                                "script"
+                                    | "style"
+                                    | "title"
+                                    | "textarea"
+                                    | "iframe"
+                                    | "xmp"
+                                    | "noembed"
+                                    | "noframes"
+                            )
+                    })
+                {
+                    // A markup-looking token inside HTML raw text is not a
+                    // real element. Do not interpret it as a base or template.
+                    base = XhtmlBase::Uncertain;
+                }
+                let inert = find_base
+                    && (element.is_template() || elements.iter().any(MarkupElement::is_template));
+                let name = element.name.as_str();
+                if !inert {
+                    if html
+                        && element.is_html()
+                        && matches!(
+                            name,
+                            "table" | "select" | "noscript" | "plaintext" | "frameset"
+                        )
+                    {
+                        base = XhtmlBase::Uncertain;
+                    }
+                    // Integration points, foreign-content breakouts and HTML
+                    // tree repair require a real tree builder; do not guess.
+                    if html
+                        && !element.is_html()
+                        && matches!(
+                            name,
+                            "foreignobject"
+                                | "desc"
+                                | "title"
+                                | "mi"
+                                | "mo"
+                                | "mn"
+                                | "ms"
+                                | "mtext"
+                                | "annotation-xml"
+                                | "b"
+                                | "big"
+                                | "blockquote"
+                                | "body"
+                                | "br"
+                                | "center"
+                                | "code"
+                                | "dd"
+                                | "div"
+                                | "dl"
+                                | "dt"
+                                | "em"
+                                | "embed"
+                                | "h1"
+                                | "h2"
+                                | "h3"
+                                | "h4"
+                                | "h5"
+                                | "h6"
+                                | "head"
+                                | "hr"
+                                | "i"
+                                | "img"
+                                | "li"
+                                | "listing"
+                                | "menu"
+                                | "meta"
+                                | "nobr"
+                                | "ol"
+                                | "p"
+                                | "pre"
+                                | "ruby"
+                                | "s"
+                                | "small"
+                                | "span"
+                                | "strong"
+                                | "strike"
+                                | "sub"
+                                | "sup"
+                                | "table"
+                                | "tt"
+                                | "u"
+                                | "ul"
+                                | "var"
+                                | "font"
+                        )
+                    {
+                        base = XhtmlBase::Uncertain;
+                    }
+                    let html_element = find_base && element.is_html();
+                    if html_element && name == "base" {
+                        if !image_sources.is_empty() {
+                            base = XhtmlBase::Uncertain;
+                        } else if matches!(base, XhtmlBase::Document)
+                            && let Some(href) = a.get("href")
+                        {
+                            base = XhtmlBase::Href(href.clone());
+                        }
+                    }
+                    if html_element && name == "meta" && csp_has_base_uri(&a) {
+                        base = XhtmlBase::Uncertain;
+                    }
+                    if name == "body" {
+                        in_body = true;
+                    }
+                    if name == "meta" && attr(&a, "name") == Some("viewport") {
+                        viewport = attr(&a, "content").and_then(dimensions);
+                    }
+                    if name == "svg" && svg.is_none() {
+                        svg = svg_size(&a);
+                    }
+                    if (name == "img" || name == "image") && in_body {
+                        images += 1;
+                        if let Some(src) = attr(&a, "src").or_else(|| attr(&a, "href")) {
+                            image_sources.push(src.to_owned());
+                        }
+                    }
+                    if in_body
+                        && !(matches!(
+                            name,
+                            "body" | "div" | "span" | "svg" | "image" | "img" | "a" | "p"
+                        ) || html_element && name == "base")
+                    {
+                        other = true;
+                    }
+                }
+                // HTML ignores '/>' on non-void HTML elements. XML and foreign
+                // elements, including SVG, honor an empty-element token.
+                let push = if html && element.is_html() {
+                    !html_void(name)
+                } else {
+                    start
+                };
+                if push {
+                    elements.push(element);
                 }
             }
-            Event::End(e) if local(e.name().as_ref()) == b"body" => in_body = false,
-            Event::Text(e) if in_body && !e.as_ref().iter().all(u8::is_ascii_whitespace) => {
+            Event::End(e) => {
+                let inert = find_base && elements.iter().any(MarkupElement::is_template);
+                let end = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let end = if html {
+                    end.to_ascii_lowercase()
+                } else {
+                    end.rsplit(':').next().unwrap_or(&end).to_owned()
+                };
+                if let Some(element) = elements.pop() {
+                    if element.name != end {
+                        base = XhtmlBase::Uncertain;
+                    }
+                    if element.name == "body" && !inert {
+                        in_body = false;
+                    }
+                } else {
+                    base = XhtmlBase::Uncertain;
+                }
+            }
+            Event::Text(e)
+                if in_body
+                    && !(find_base && elements.iter().any(MarkupElement::is_template))
+                    && !e.as_ref().iter().all(u8::is_ascii_whitespace) =>
+            {
                 other = true
             }
             _ => {}
         }
         b.clear();
     }
-    // Resolve after the whole document: the first base may follow an image.
-    let base = base_href
-        .as_deref()
-        .map(|href| xhtml_base(document, href))
-        .transpose()?
-        .unwrap_or_else(|| document.clone());
+    if !elements.is_empty() || matches!(base, XhtmlBase::Uncertain) {
+        return Ok((None, None));
+    }
+    let base = match base {
+        XhtmlBase::Href(href) => xhtml_base(document, &href)?,
+        XhtmlBase::Document => document.clone(),
+        XhtmlBase::Uncertain => unreachable!(),
+    };
     let mut image = None;
     for src in image_sources {
-        if let Some(reference) = xhtml_image(&base, &src)? {
+        if let Some(reference) = xhtml_image(&base, document, &src)? {
             image = Some(reference);
         }
     }
@@ -834,7 +1100,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
         let (mut size, direct_image) = if item.media_type == "image/svg+xml" {
             // An SVG page is printed as a document (iframe), never as <img>: SVG loaded as an
             // image may not fetch external resources, so its <image href="page.jpg"> would be blank.
-            let (s, _) = xhtml_info(&data, &item.url)?;
+            let (s, _) = xhtml_info(&data, &item.url, &item.media_type)?;
             (s, None)
         } else if item.media_type.starts_with("image/") {
             (
@@ -845,7 +1111,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
                 }),
             )
         } else if item.media_type == "application/xhtml+xml" || item.media_type == "text/html" {
-            xhtml_info(&data, &item.url)?
+            xhtml_info(&data, &item.url, &item.media_type)?
         } else {
             (None, None)
         };
@@ -929,6 +1195,10 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    fn xhtml_info(bytes: &[u8], document: &Url) -> Result<XhtmlInfo, EpubError> {
+        super::xhtml_info(bytes, document, "application/xhtml+xml")
+    }
 
     fn book(opf: &str, extras: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
@@ -1035,7 +1305,7 @@ mod tests {
             r#"<svg><image xlink:href="a.png?v=1&amp;b=2#view"/></svg>"#,
         ] {
             let page = format!(
-                r#"<html><head><base href="images/"/></head><body>{element}</body></html>"#
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="images/"/></head><body>{element}</body></html>"#
             );
             let package = inspect_bytes(&book(
                 &opf("ltr", ""),
@@ -1064,7 +1334,7 @@ mod tests {
             &[
                 (
                     "OPS/p.xhtml",
-                    br#"<html><body><img src="a.png"/></body></html>"#,
+                    br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="a.png"/></body></html>"#,
                 ),
                 ("OPS/a.png", &image),
             ],
@@ -1107,8 +1377,9 @@ mod tests {
                 "OPS/images/a.png",
             ),
         ] {
-            let page =
-                format!(r#"<html><head>{bases}</head><body><img src="a.png"/></body></html>"#);
+            let page = format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head>{bases}</head><body><img src="a.png"/></body></html>"#
+            );
             assert_eq!(
                 xhtml_info(page.as_bytes(), &member_url("OPS/p.xhtml"))
                     .unwrap()
@@ -1118,15 +1389,11 @@ mod tests {
                 "{bases}"
             );
         }
-        // Resolve all image references against the final document base, not
-        // whichever base had been seen when the image token was read.
-        let page = br#"<html><body><img src="a.png"/><base href="images/"/></body></html>"#;
+        // A late base can race the browser's image loading. Leave it to WebView2.
+        let page = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="a.png"/><base href="images/"/></body></html>"#;
         assert_eq!(
-            xhtml_info(page, &member_url("OPS/p.xhtml"))
-                .unwrap()
-                .1
-                .as_deref(),
-            Some("OPS/images/a.png")
+            xhtml_info(page, &member_url("OPS/p.xhtml")).unwrap(),
+            (None, None)
         );
     }
     #[test]
@@ -1147,7 +1414,7 @@ mod tests {
             ("images/?v=1#base", "OPS/images/a.png"),
         ] {
             let page = format!(
-                r#"<html><head><base href="{href}"/></head><body><img src="a.png"/></body></html>"#
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="{href}"/></head><body><img src="a.png"/></body></html>"#
             );
             let reference = xhtml_info(page.as_bytes(), &member_url("OPS/p.xhtml"))
                 .unwrap()
@@ -1158,11 +1425,8 @@ mod tests {
         }
         let mut document = member_url("OPS/p.xhtml");
         document.set_query(Some("v=1&b=2"));
-        let page = br##"<html><head><base href=""/></head><body><img src="#view"/></body></html>"##;
-        let reference = xhtml_info(page, &document).unwrap().1.unwrap();
-        assert_eq!(reference.path, "OPS/p.xhtml");
-        assert_eq!(reference.url.query(), Some("v=1&b=2"));
-        assert_eq!(reference.url.fragment(), Some("view"));
+        let page = br##"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href=""/></head><body><img src="#view"/></body></html>"##;
+        assert_eq!(xhtml_info(page, &document).unwrap(), (None, None));
     }
     #[test]
     fn xhtml_base_external_urls_do_not_fall_back_to_local_images() {
@@ -1177,7 +1441,7 @@ mod tests {
         ] {
             for src in ["a.png", "/a.png"] {
                 let page = format!(
-                    r#"<html><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
+                    r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
                 );
                 let package = inspect_bytes(&book(
                     &opf("ltr", ""),
@@ -1210,7 +1474,7 @@ mod tests {
             ("images/", "a//%2e%2e/%2e%2e/%2e%2e/x.png", "x.png"),
         ] {
             let page = format!(
-                r#"<html><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
             );
             let reference = xhtml_info(page.as_bytes(), &document).unwrap().1.unwrap();
             assert_eq!(reference.path, expected, "{href} + {src}");
@@ -1234,7 +1498,7 @@ mod tests {
             ("images/", "a//%2e%2e/%2e%2e/%2e%2e/%2e%2e/x.png"),
         ] {
             let page = format!(
-                r#"<html><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
             );
             let error = xhtml_info(page.as_bytes(), &document).unwrap_err();
             assert!(
@@ -1265,13 +1529,245 @@ mod tests {
             ("/", "../a.png"),
         ] {
             let page = format!(
-                r#"<html><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
             );
             assert!(
                 xhtml_info(page.as_bytes(), &member_url("OPS/p.xhtml")).is_err(),
                 "{href} + {src}"
             );
         }
+    }
+    fn markup_book(media_type: &str, head: &str, body: &str) -> Vec<u8> {
+        let page_name = if media_type == "text/html" {
+            "p.html"
+        } else {
+            "p.xhtml"
+        };
+        let opf = format!(
+            r#"<package><metadata><meta property="rendition:layout">pre-paginated</meta></metadata><manifest><item id="p" href="{page_name}" media-type="{media_type}"/></manifest><spine><itemref idref="p"/></spine></package>"#
+        );
+        let page = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head>{head}</head><body>{body}</body></html>"#
+        );
+        book(
+            &opf,
+            &[
+                (&format!("OPS/{page_name}"), page.as_bytes()),
+                ("OPS/a.png", &png(200, 300)),
+                ("OPS/images/a.png", &png(300, 400)),
+            ],
+        )
+    }
+    fn assert_uncertain_markup(media_type: &str, head: &str, body: &str) {
+        let bytes = markup_book(media_type, head, body);
+        let package = inspect_bytes(&bytes).unwrap();
+        let item = &package.spine[0];
+        assert!(item.direct_image.is_none());
+        assert_eq!(
+            (item.width, item.height, item.size_source.as_deref()),
+            (None, None, None)
+        );
+        let printed = crate::render::print_html(&[item], false);
+        assert!(printed.contains("<iframe "));
+        assert!(printed.contains("size:1200px 1700px"));
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("book.epub");
+        fs::write(&input, bytes).unwrap();
+        assert!(matches!(
+            select_cover(&input).unwrap(),
+            CoverSelection::None {
+                reason: CoverNoneReason::NoCandidate
+            }
+        ));
+    }
+    #[test]
+    fn xhtml_base_respects_xml_namespaces_and_case() {
+        for head in [
+            r#"<BASE href="images/"/>"#,
+            r#"<base HREF="images/"/>"#,
+            r#"<ex:base xmlns:ex="urn:example" href="../../invalid/"/>"#,
+            r#"<base xmlns="urn:example" href="../../invalid/"/>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><base href="../../invalid/"/></svg>"#,
+        ] {
+            let package = inspect_bytes(&markup_book(
+                "application/xhtml+xml",
+                head,
+                r#"<img src="a.png"/>"#,
+            ))
+            .unwrap();
+            assert_eq!(
+                package.spine[0].direct_image.as_deref(),
+                Some("OPS/a.png"),
+                "{head}"
+            );
+            assert_eq!(
+                (package.spine[0].width, package.spine[0].height),
+                (Some(200), Some(300))
+            );
+        }
+        for head in [
+            r#"<h:base xmlns:h="http://www.w3.org/1999/xhtml" href="images/"/>"#,
+            r#"<ex:base xmlns:ex="urn:example" href="ignored/"/><base href="images/"/>"#,
+            r#"<ex:template xmlns:ex="urn:example"><base href="images/"/></ex:template>"#,
+            r#"<h:template xmlns:h="http://www.w3.org/1999/xhtml"><base href="ignored/"/></h:template><base href="images/"/>"#,
+            r#"<section xmlns:h="urn:example"><h:base href="ignored/"/></section><h:base xmlns:h="http://www.w3.org/1999/xhtml" href="images/"/>"#,
+        ] {
+            let package = inspect_bytes(&markup_book(
+                "application/xhtml+xml",
+                head,
+                r#"<img src="a.png"/>"#,
+            ))
+            .unwrap();
+            assert_eq!(
+                package.spine[0].direct_image.as_deref(),
+                Some("OPS/images/a.png"),
+                "{head}"
+            );
+        }
+        // An absent XHTML default namespace must not invent an HTML base.
+        let page = br#"<html><head><base href="../../invalid/"/></head><body><img src="a.png"/></body></html>"#;
+        assert_eq!(
+            xhtml_info(page, &member_url("OPS/p.xhtml"))
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("OPS/a.png")
+        );
+        let page = br#"<h:html xmlns:h="http://www.w3.org/1999/xhtml"><h:head><h:base href="images/"/></h:head><h:body><h:img src="a.png"/></h:body></h:html>"#;
+        assert_eq!(
+            xhtml_info(page, &member_url("OPS/p.xhtml"))
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("OPS/images/a.png")
+        );
+    }
+    #[test]
+    fn xhtml_base_html_names_are_ascii_case_insensitive() {
+        for head in [
+            r#"<BASE HREF="images/">"#,
+            r#"<base HREF="images/"/>"#,
+            r#"<BASE href="images/"/><base href="ignored/"/>"#,
+            r#"<TITLE>A book</TITLE><BASE HREF="images/">"#,
+            r#"<TEMPLATE><base href="ignored/"></TEMPLATE><BASE HREF="images/">"#,
+        ] {
+            let package =
+                inspect_bytes(&markup_book("text/html", head, r#"<IMG SRC="a.png">"#)).unwrap();
+            let item = &package.spine[0];
+            assert_eq!(item.path, "OPS/p.html");
+            assert_eq!(
+                item.direct_image.as_deref(),
+                Some("OPS/images/a.png"),
+                "{head}"
+            );
+            assert_eq!((item.width, item.height), (Some(300), Some(400)));
+        }
+    }
+    #[test]
+    fn xhtml_base_html_foreign_elements_do_not_set_base_or_template() {
+        for foreign in ["svg", "math"] {
+            let head = format!(
+                r#"<{foreign}><base href="../../invalid/"/><template><base href="ignored/"/></template></{foreign}>"#
+            );
+            let package =
+                inspect_bytes(&markup_book("text/html", &head, r#"<img src="a.png">"#)).unwrap();
+            assert_eq!(package.spine[0].direct_image.as_deref(), Some("OPS/a.png"));
+            let head = format!(r#"{head}<BASE HREF="images/">"#);
+            let package =
+                inspect_bytes(&markup_book("text/html", &head, r#"<img src="a.png">"#)).unwrap();
+            assert_eq!(
+                package.spine[0].direct_image.as_deref(),
+                Some("OPS/images/a.png")
+            );
+        }
+    }
+    #[test]
+    fn xhtml_base_svg_spine_does_not_resolve_html_base() {
+        let opf = r#"<package><manifest><item id="p" href="p.svg" media-type="image/svg+xml"/></manifest><spine><itemref idref="p"/></spine></package>"#;
+        let page = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 700"><base href="../../invalid/"/><base xmlns="http://www.w3.org/1999/xhtml" href="../../invalid/"/></svg>"#;
+        let package = inspect_bytes(&book(opf, &[("OPS/p.svg", page)])).unwrap();
+        assert!(package.spine[0].direct_image.is_none());
+        assert_eq!(
+            (package.spine[0].width, package.spine[0].height),
+            (Some(600), Some(700))
+        );
+    }
+    #[test]
+    fn xhtml_base_csp_base_uri_is_uncertain() {
+        for media in ["application/xhtml+xml", "text/html"] {
+            for policy in [
+                "base-uri 'none'",
+                "default-src 'self'; BASE-URI 'self'",
+                "base-uri https://epub.invalid",
+            ] {
+                let head = format!(
+                    r#"<meta http-equiv="Content-Security-Policy" content="{policy}"/><meta name="viewport" content="width=600,height=700"/><base href="images/"/>"#
+                );
+                assert_uncertain_markup(media, &head, r#"<img src="a.png"/>"#);
+            }
+        }
+        assert_uncertain_markup(
+            "text/html",
+            r#"<META HTTP-EQUIV="content-security-policy" CONTENT="base-uri 'none'"><BASE HREF="images/">"#,
+            r#"<IMG SRC="a.png">"#,
+        );
+    }
+    #[test]
+    fn xhtml_base_after_image_is_uncertain() {
+        for media in ["application/xhtml+xml", "text/html"] {
+            assert_uncertain_markup(media, "", r#"<img src="a.png"/><base href="images/"/>"#);
+            assert_uncertain_markup(
+                media,
+                r#"<base href="images/"/>"#,
+                r#"<img src="a.png"/><base href="ignored/"/>"#,
+            );
+        }
+    }
+    #[test]
+    fn xhtml_base_non_image_references_do_not_fail() {
+        for media in ["application/xhtml+xml", "text/html"] {
+            for base in ["", r#"<base href="/"/>"#, r#"<base href="images/"/>"#] {
+                for src in ["", "#x", "?v=1"] {
+                    let body = format!(r#"<img src="{src}"/>"#);
+                    assert_uncertain_markup(media, base, &body);
+                    let body = format!(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="{src}"/></svg>"#
+                    );
+                    assert_uncertain_markup(media, base, &body);
+                }
+            }
+        }
+        for src in ["p.xhtml", "p.xhtml#x", "./", "images/"] {
+            assert_uncertain_markup(
+                "application/xhtml+xml",
+                "",
+                &format!(r#"<img src="{src}"/>"#),
+            );
+        }
+    }
+    #[test]
+    fn xhtml_base_html_tree_repair_is_uncertain() {
+        assert_uncertain_markup(
+            "text/html",
+            r#"<base href=images/>"#,
+            r#"<img src="a.png">"#,
+        );
+        assert_uncertain_markup(
+            "text/html",
+            "",
+            r#"<svg><foreignObject><base href="images/"/></foreignObject></svg><img src="a.png">"#,
+        );
+    }
+    #[test]
+    fn xhtml_base_uncertain_uses_opf_viewport_fallback() {
+        let opf = r#"<package><metadata><meta property="rendition:viewport">width=800,height=900</meta></metadata><manifest><item id="p" href="p.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p"/></spine></package>"#;
+        let page = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><meta http-equiv="Content-Security-Policy" content="base-uri 'none'"/><meta name="viewport" content="width=600,height=700"/><base href="images/"/></head><body><img src="a.png"/></body></html>"#;
+        let package = inspect_bytes(&book(opf, &[("OPS/p.xhtml", page)])).unwrap();
+        let item = &package.spine[0];
+        assert!(item.direct_image.is_none());
+        assert_eq!((item.width, item.height), (Some(800), Some(900)));
+        assert_eq!(item.size_source.as_deref(), Some("opf_viewport"));
+        assert!(crate::render::print_html(&[item], false).contains("size:800px 900px"));
     }
     #[test]
     fn local_url_resolution_matches_browser_paths() {
