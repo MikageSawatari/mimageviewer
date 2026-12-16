@@ -21,7 +21,7 @@ fn document(kind: EffectKind) -> LoopAnimDoc {
 #[test]
 fn stage_d_numeric_controls_accept_each_character_and_keep_focus() {
     use crate::ui_helpers::panel_slider::assert_numeric_entry_survives_conditional_rows;
-    for kind in EFFECTS {
+    for kind in EFFECTS.into_iter().chain([EffectKind::Sway]) {
         let samples: &[(&str, &str, f64)] = match kind {
             EffectKind::Flicker => &[("強さ", ".234", 0.234)],
             EffectKind::Sparkle => &[
@@ -45,6 +45,7 @@ fn stage_d_numeric_controls_accept_each_character_and_keep_focus() {
                 ("横揺れ", ".123", 0.123),
                 ("不透明度", ".765", 0.765),
             ],
+            EffectKind::Sway => &[("角度 (度)", "270.5", 270.5)],
             _ => unreachable!(),
         };
         for &(label, input, expected) in samples
@@ -54,6 +55,9 @@ fn stage_d_numeric_controls_accept_each_character_and_keep_focus() {
             let mut effect = kind.effect();
             if let LoopAnimEffect::Particles(params) = &mut effect {
                 params.kind = ParticleKind::Snow;
+            }
+            if let LoopAnimEffect::Sway(params) = &mut effect {
+                params.direction = SwayDirection::Angle(0.0);
             }
             let (effect, _) = assert_numeric_entry_survives_conditional_rows(
                 (effect, AnimMask::default()),
@@ -68,6 +72,7 @@ fn stage_d_numeric_controls_accept_each_character_and_keep_focus() {
                 (EffectKind::LightSweep, "向き (度)") => Some((-89.5_f32).to_radians()),
                 (EffectKind::Particles, "向き (度)") => Some((-134.5_f32).to_radians()),
                 (EffectKind::HueCycle, "量 (度)") => Some(90.5_f32.to_radians()),
+                (EffectKind::Sway, "角度 (度)") => Some((-89.5_f32).to_radians()),
                 _ => None,
             };
             if let Some(expected) = expected_radians {
@@ -85,8 +90,68 @@ fn angle_radians(effect: &LoopAnimEffect) -> f32 {
         LoopAnimEffect::LightSweep(p) => p.angle,
         LoopAnimEffect::HueCycle(p) => p.amount,
         LoopAnimEffect::Particles(p) => p.angle,
+        LoopAnimEffect::Sway(p) => match p.direction {
+            SwayDirection::Angle(angle) => angle,
+            SwayDirection::Auto => unreachable!(),
+        },
         _ => unreachable!(),
     }
+}
+
+#[test]
+fn stage_d_sparkle_grain_typed_and_pasted_inputs_preserve_sibling_length() {
+    use crate::ui_helpers::panel_slider::{
+        PanelSliderRecord, begin_panel_slider_recording, take_panel_slider_records,
+    };
+    use egui_kittest::kittest::Queryable;
+    let mut results = Vec::new();
+    for chunks in [vec!["0", ".", "0", "7", "6"], vec!["0.076"]] {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(700.0, 1200.0))
+            .build_ui_state(
+                |ui, data: &mut (LoopAnimEffect, Vec<PanelSliderRecord>)| {
+                    begin_panel_slider_recording();
+                    stage_d::effect_controls(ui, &mut data.0, 3.0);
+                    data.1 = take_panel_slider_records();
+                },
+                (EffectKind::Sparkle.effect(), Vec::new()),
+            );
+        harness.run_steps(3);
+        let record = harness
+            .state()
+            .1
+            .iter()
+            .find(|r| r.label == "量 (格子の大きさ)")
+            .unwrap()
+            .clone();
+        let editors: Vec<_> = harness
+            .get_all_by_role(egui::accesskit::Role::SpinButton)
+            .filter(|node| {
+                record.rect.expand(1.0).contains(node.rect().center())
+                    && node.rect().left() >= record.rail_rect.right() - 1.0
+            })
+            .collect();
+        assert_eq!(editors.len(), 1);
+        editors[0].click();
+        drop(editors);
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        for text in chunks {
+            harness.event(egui::Event::Text(text.into()));
+            harness.run_steps(2);
+        }
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        results.push(harness.into_state().0);
+    }
+    assert_eq!(results[0], results[1]);
+    let LoopAnimEffect::Sparkle(p) = &results[0] else {
+        unreachable!()
+    };
+    assert!((p.grain - 0.076).abs() < 1e-6);
+    assert_eq!(p.length, limits::SPARKLE_LENGTH.default);
 }
 
 #[test]
@@ -107,6 +172,7 @@ fn stage_d_angle_display_focus_and_blur_preserve_radian_bits() {
         EffectKind::LightSweep,
         EffectKind::HueCycle,
         EffectKind::Particles,
+        EffectKind::Sway,
     ] {
         for enter in [false, true] {
             let mut effect = kind.effect();
@@ -122,6 +188,10 @@ fn stage_d_angle_display_focus_and_blur_preserve_radian_bits() {
                 LoopAnimEffect::HueCycle(p) => {
                     p.amount = 0.987_654;
                     "量 (度)"
+                }
+                LoopAnimEffect::Sway(p) => {
+                    p.direction = SwayDirection::Angle(-1.234_567);
+                    "角度 (度)"
                 }
                 _ => unreachable!(),
             };
@@ -229,6 +299,8 @@ fn on_modal_layer<R>(ctx: &egui::Context, paint: impl FnOnce(&mut egui::Ui) -> R
             let screen = ctx.content_rect();
             ui.set_min_size(screen.size());
             ui.set_max_size(screen.size());
+            ui.painter()
+                .rect_filled(screen, 0.0, ui.visuals().window_fill());
             paint(ui)
         })
         .inner

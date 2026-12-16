@@ -290,7 +290,7 @@ fn sparkle_threshold_color_pulse_and_finite_length_are_gpu_sampled() {
     let doc = make_doc(vec![EffectKind::Sparkle.effect()]);
     let body = r#"
         var l=frame.layers[0]; l.params=vec4(.5,64.,.6,1.);
-        let cell=vec2<i32>(0); let seed=bitcast<u32>(l.field.y);
+        let cell=vec2<i32>(0); let seed=seed_u32(l.field.yz);
         let point=vec2(cell_random(cell,seed,0u),cell_random(cell,seed,1u))*64.;
         l.time.z=.5-cell_random(cell,seed,2u);
         if v.position.x<16. {return vec4(sparkle(l,point/64.),1.);}
@@ -376,7 +376,7 @@ fn particles_are_premultiplied_over_and_color_layers_follow_ui_order() {
     let body = r#"
         var l=frame.layers[0]; l.params=vec4(.001,10.,0.,64.);
         l.field=vec4(1.,0.,4.,1.); l.aux=vec4(1.,0.,0.,.5);
-        let seed=bitcast<u32>(l.centers[0].x); let cell=vec2<i32>(0);
+        let seed=seed_u32(l.centers[0].xw); let cell=vec2<i32>(0);
         let particle_seed=hash_u32(seed);
         let offset=cell_random(cell,particle_seed,0u);
         let age=floor(v.position.x/16.)*.25;
@@ -474,5 +474,127 @@ fn editing_mask_overlay_is_above_color_and_particles() {
             }
         });
         assert_rgba(shown[i], expected);
+    }
+}
+
+#[test]
+fn stage_d_seed_halves_are_finite_exact_and_change_gpu_patterns() {
+    let gpu = OffscreenGpu::new();
+    let source = solid([180, 180, 180, 255]);
+    for kind in [EffectKind::Sparkle, EffectKind::Particles] {
+        let mut patterns = Vec::new();
+        for seed in [1, 2, 9, u32::MAX] {
+            let mut effect = kind.effect();
+            let (slots, seed_expression) = match &mut effect {
+                LoopAnimEffect::Sparkle(p) => {
+                    p.seed = seed;
+                    p.threshold = 0.6;
+                    p.grain = 0.08;
+                    p.length = 0.08;
+                    p.strength = 0.2;
+                    ([17, 18], "seed_u32(frame.layers[0].field.yz)")
+                }
+                LoopAnimEffect::Particles(p) => {
+                    p.seed = seed;
+                    p.density = 256.;
+                    p.size = 0.04;
+                    p.distance = 0.05;
+                    p.sway = 0.0;
+                    ([24, 27], "seed_u32(frame.layers[0].centers[0].xw)")
+                }
+                _ => unreachable!(),
+            };
+            let doc = make_doc(vec![effect]);
+            let resources = install(&gpu, &source, &doc, 1.);
+            let packed = frame_bytes(
+                &resources,
+                &doc,
+                0.137,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.)),
+                FULL,
+            );
+            for slot in slots {
+                let offset = (20 + slot) * 4;
+                let half = f32::from_le_bytes(packed[offset..offset + 4].try_into().unwrap());
+                assert!(half == 0. || half.is_normal(), "{kind:?} seed={seed}");
+                assert!((0.0..=65535.0).contains(&half));
+            }
+            let body = format!(
+                "let seed={seed_expression}; return vec4<f32>(f32(seed&255u),f32((seed>>8u)&255u),f32((seed>>16u)&255u),f32(seed>>24u))/255.;"
+            );
+            let decoded = shader_renderer(&gpu, resources.clone(), probe_shader(&body))
+                .render(&doc, 0.137, FULL)
+                .unwrap();
+            assert_eq!(pixel(&decoded, 32, 32), seed.to_le_bytes());
+            let output = export(&gpu, resources).render(&doc, 0.137, FULL).unwrap();
+            for previous in &patterns {
+                assert_ne!(&output, previous, "{kind:?} seed={seed}: spatial pattern");
+            }
+            patterns.push(output);
+        }
+    }
+}
+
+#[test]
+fn stage_d_particle_envelope_is_finite_at_lifetime_boundaries() {
+    let gpu = OffscreenGpu::new();
+    let doc = make_doc(vec![EffectKind::Particles.effect()]);
+    let source = solid([0, 0, 0, 255]);
+    let body = r#"
+        let ages=array<f32,8>(0.,.0000001,.25,.5,.75,.9999999,1.,1.0000001);
+        let a=ages[u32(v.position.x)/8u];
+        let envelope=particle_envelope(a);
+        if !(envelope>=0. && envelope<=1.) {return vec4(1.,0.,0.,1.);}
+        return vec4(0.,envelope,0.,1.);
+    "#;
+    let output = shader_renderer(&gpu, install(&gpu, &source, &doc, 1.), probe_shader(body))
+        .render(&doc, 0., FULL)
+        .unwrap();
+    assert!(
+        output
+            .chunks_exact(4)
+            .all(|p| p[0] == 0 && p[2] == 0 && p[3] == 255)
+    );
+    for (x, expected) in [
+        (4, 0),
+        (12, 0),
+        (20, 128),
+        (28, 255),
+        (36, 128),
+        (44, 0),
+        (52, 0),
+        (60, 0),
+    ] {
+        assert_rgba(pixel(&output, x, 32), [0, expected, 0, 255]);
+    }
+}
+
+#[test]
+fn stage_d_sparkle_requested_length_clamps_only_rendered_support() {
+    let gpu = OffscreenGpu::new();
+    let source = solid([180, 180, 180, 255]);
+    let mut effect = EffectKind::Sparkle.effect();
+    let LoopAnimEffect::Sparkle(p) = &mut effect else {
+        unreachable!()
+    };
+    p.grain = 0.02;
+    p.length = 0.12;
+    p.threshold = 0.6;
+    let requested = make_doc(vec![effect.clone()]);
+    let LoopAnimEffect::Sparkle(p) = &mut effect else {
+        unreachable!()
+    };
+    p.length = p.grain;
+    let limited = make_doc(vec![effect]);
+    let full = export(&gpu, install(&gpu, &source, &requested, 1.));
+    let capped = export(&gpu, install(&gpu, &source, &limited, 1.));
+    let wide = SHADER
+        .replace("for(var y=-1;y<=1;y+=1)", "for(var y=-2;y<=2;y+=1)")
+        .replace("for(var x=-1;x<=1;x+=1)", "for(var x=-2;x<=2;x+=1)");
+    let wider = shader_renderer(&gpu, install(&gpu, &source, &requested, 1.), wide);
+    for phase in [0., 0.137, 0.5, 0.731, 0.99999] {
+        let output = full.render(&requested, phase, FULL).unwrap();
+        assert_eq!(output, capped.render(&limited, phase, FULL).unwrap());
+        assert_eq!(output, wider.render(&requested, phase, FULL).unwrap());
     }
 }

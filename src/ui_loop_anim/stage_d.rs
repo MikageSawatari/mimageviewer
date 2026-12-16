@@ -3,7 +3,7 @@ use super::*;
 use crate::loop_anim::presets::{PresetFollowUp, PresetKind, apply_preset};
 
 #[derive(Clone, Copy)]
-enum AngleControl {
+pub(super) enum AngleControl {
     Direction,
     Amount,
 }
@@ -43,7 +43,12 @@ fn format_degrees(degrees: f64) -> String {
     format!("{degrees:.1}")
 }
 
-fn angle_knob(ui: &mut egui::Ui, label: &str, radians: &mut f32, control: AngleControl) -> bool {
+pub(super) fn angle_knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    radians: &mut f32,
+    control: AngleControl,
+) -> bool {
     let before = radians.to_bits();
     let degrees = control.degrees(*radians);
     let displayed = format_degrees(degrees);
@@ -91,22 +96,9 @@ pub(super) fn effect_controls(ui: &mut egui::Ui, effect: &mut LoopAnimEffect, pe
         }
         LoopAnimEffect::Sparkle(p) => {
             changed |= knob(ui, "量 (格子の大きさ)", &mut p.grain, SPARKLE_GRAIN);
-            // The finite star support must fit a cell, including while typing.
-            if p.length > p.grain {
-                p.length = p.grain;
-                changed = true;
-            }
             changed |= knob(ui, "明るさの閾値", &mut p.threshold, SPARKLE_THRESHOLD);
             changed |= knob(ui, "強さ", &mut p.strength, SPARKLE_STRENGTH);
-            changed |= knob(
-                ui,
-                "光の長さ",
-                &mut p.length,
-                ParamRange {
-                    max: p.grain,
-                    ..SPARKLE_LENGTH
-                },
-            );
+            changed |= knob(ui, "光の長さ", &mut p.length, SPARKLE_LENGTH);
             changed |= labeled_choice(
                 ui,
                 "光の色",
@@ -204,23 +196,48 @@ fn labeled_choice<T: Copy + PartialEq>(
     .inner
 }
 
-fn color(ui: &mut egui::Ui, value: &mut [u8; 3]) -> bool {
+pub(super) fn color(ui: &mut egui::Ui, value: &mut [u8; 3]) -> bool {
+    let before = *value;
     ui.horizontal(|ui| {
         ui.label("色");
-        // egui's color picker uses the pre-button auto id, unlike ComboBox's
-        // response-id popup. Keep it above the ROOT modal and claim native Esc.
-        let popup_id = ui.auto_id_with("popup");
-        let response = ui.color_edit_button_srgb(value);
-        crate::ui_helpers::set_accessibility_label(&response, "色");
-        own_popup_id(
-            ui.ctx(),
-            &response,
-            popup_id,
-            egui::Popup::is_id_open(ui.ctx(), popup_id),
+        let popup_id = ui.make_persistent_id("loop_anim_color_popup");
+        let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        let response = ui.button("色を選ぶ");
+        let (swatch, _) = ui.allocate_exact_size(egui::vec2(24.0, 18.0), egui::Sense::hover());
+        ui.painter().rect_filled(
+            swatch,
+            2.0,
+            egui::Color32::from_rgb(value[0], value[1], value[2]),
         );
-        response.changed()
-    })
-    .inner
+        let screen = ui.ctx().content_rect();
+        let shown = egui::Popup::menu(&response)
+            .id(popup_id)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.spacing_mut().slider_width = (screen.width() - 48.0).clamp(100.0, 275.0);
+                let _scroll = egui::ScrollArea::vertical()
+                    .id_salt("color_picker_scroll")
+                    .max_height((screen.height() - 32.0).max(1.0))
+                    .show(ui, |ui| {
+                        let mut color = egui::Color32::from_rgb(value[0], value[1], value[2]);
+                        egui::color_picker::color_picker_color32(
+                            ui,
+                            &mut color,
+                            egui::color_picker::Alpha::Opaque,
+                        );
+                        *value = [color.r(), color.g(), color.b()];
+                    });
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        popup_id.with("layout"),
+                        crate::test_ui::scroll_layout::ScrollLayout::from_output(&_scroll),
+                    )
+                });
+            });
+        own_popup_id(ui.ctx(), &response, popup_id, was_open || shown.is_some());
+    });
+    before != *value
 }
 
 pub(super) fn preset_menu(ui: &mut egui::Ui) -> Option<PresetKind> {
@@ -257,6 +274,18 @@ impl Editing {
         self.adopt(applied.doc, false)?;
         if let Some(id) = applied.selected_layer {
             state.select_layer(Some(id));
+            // A preset creates a new editing context. Do not carry a target
+            // from the previously selected layer into its new mask source.
+            state.mask.target = match &mask::mask_ref(&self.doc, SlotId::Layer(id))
+                .expect("preset selected its new layer")
+                .source
+            {
+                local_adjust_core::LocalMask::Raster(_)
+                | local_adjust_core::LocalMask::RasterVector(_) => {
+                    crate::app::LocalAdjustMaskEditTarget::Base
+                }
+                _ => crate::app::LocalAdjustMaskEditTarget::None,
+            };
         }
         self.notice.clear();
         match applied.follow_up {
@@ -269,6 +298,7 @@ impl Editing {
                 Ok(None)
             }
             PresetFollowUp::Brush => {
+                state.export_view = false;
                 state.mask.active = true;
                 state.mask.show = true;
                 state.mask.tool = crate::app::LocalAdjustMaskTool::Brush;

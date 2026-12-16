@@ -286,6 +286,12 @@ impl Session {
                     };
                     match adopted {
                         Ok(()) => {
+                            if history == MaskJobHistory::ExtendPreset {
+                                // A preset selects a new procedural mask, whose
+                                // original range is not the manual Base target.
+                                // Ordinary mask jobs retain the user's target.
+                                self.ui.mask.target = crate::app::LocalAdjustMaskEditTarget::None;
+                            }
                             edit.notice.clear();
                             None
                         }

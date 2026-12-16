@@ -1147,6 +1147,25 @@ fn rect_array(rect: NormalizedRect) -> [f32; 4] {
     [rect.min[0], rect.min[1], rect.max[0], rect.max[1]]
 }
 
+// Status rows are outside the stable controls scope: asynchronous completion
+// may change their count without changing any descendant widget/popup identity.
+fn editing_controls<R>(
+    ui: &mut egui::Ui,
+    preparing: bool,
+    notice: &str,
+    draw: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    if preparing {
+        ui.weak("効果を準備しています...");
+    }
+    if !notice.is_empty() {
+        ui.label(notice);
+    }
+    let id = ui.make_persistent_id("loop_anim_editing_controls");
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), draw)
+        .inner
+}
+
 fn own_popup(ctx: &egui::Context, response: &egui::Response, open: bool) {
     own_popup_id(ctx, response, response.id.with("popup"), open);
 }
@@ -1312,7 +1331,8 @@ fn effect_controls(
                 changed = true;
             }
             if let SwayDirection::Angle(value) = &mut p.direction {
-                changed |= knob(ui, "角度 (ラジアン)", value, ANGLE);
+                changed |=
+                    stage_d::angle_knob(ui, "角度 (度)", value, stage_d::AngleControl::Direction);
             }
             changed |= cycles(ui, &mut p.cycles, period);
         }
@@ -2783,11 +2803,9 @@ fn draw_session_with_input(
                                     .max_height(layout.body.height())
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        if edit.worker.is_busy()
-                                            || !edit.uploads.is_current(edit.revision)
-                                        {
-                                            ui.weak("効果を準備しています...");
-                                        }
+                                        editing_controls(ui,
+                                            edit.worker.is_busy() || !edit.uploads.is_current(edit.revision),
+                                            &edit.notice, |ui| {
                                         changed |= ui
                                             .add_enabled_ui(edit.stroke.is_none(), |ui| {
                                                 preset_request = stage_d::preset_menu(ui);
@@ -2831,9 +2849,7 @@ fn draw_session_with_input(
                                                 }
                                             }
                                         }
-                                        if !edit.notice.is_empty() {
-                                            ui.label(&edit.notice);
-                                        }
+                                        });
                                     });
                             },
                         );
@@ -3106,6 +3122,8 @@ mod export_tests;
 #[cfg(test)]
 mod reopen_tests;
 
+#[cfg(test)]
+mod stage_d_fix3_tests;
 #[cfg(test)]
 mod stage_d_tests;
 

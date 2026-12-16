@@ -470,6 +470,7 @@ pub struct SparkleParams {
     pub grain: f32,
     pub threshold: f32,
     pub strength: f32,
+    /// Requested length; the shader uses min(length, grain) without editing it.
     pub length: f32,
     pub color: SparkleColor,
     pub cycles: u32,
@@ -1181,9 +1182,6 @@ fn validate_effect(effect: &LoopAnimEffect) -> Result<()> {
             range(p.threshold, SPARKLE_THRESHOLD, "明るさの閾値")?;
             range(p.strength, SPARKLE_STRENGTH, "強さ")?;
             range(p.length, SPARKLE_LENGTH, "光の長さ")?;
-            if p.length > p.grain {
-                return Err(invalid("光の長さが格子の大きさを超えています"));
-            }
         }
         LoopAnimEffect::LightSweep(p) => {
             range(p.angle, ANGLE, "向き")?;
@@ -1612,11 +1610,6 @@ mod tests {
         for &(kind, field, bounds) in fields {
             let mut document = doc();
             document.layers.push(layer(1, kind.effect()));
-            // Isolate each endpoint from sparkle's relational length <= grain.
-            if let LoopAnimEffect::Sparkle(p) = &mut document.layers[0].effect {
-                p.grain = limits::SPARKLE_GRAIN.max;
-                p.length = 0.0;
-            }
             let baseline: serde_json::Value =
                 serde_json::from_str(&document.to_draft_json().unwrap()).unwrap();
             let tag = format!("{kind:?}");
@@ -1657,13 +1650,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn stage_d_sparkle_checked_json_preserves_requested_length_above_grain() {
+        let mut document = doc();
         let LoopAnimEffect::Sparkle(mut p) = EffectKind::Sparkle.effect() else {
             unreachable!()
         };
-        p.length = p.grain;
-        validate_effect(&LoopAnimEffect::Sparkle(p.clone())).unwrap();
-        p.length += 0.001;
-        assert!(validate_effect(&LoopAnimEffect::Sparkle(p)).is_err());
+        p.grain = limits::SPARKLE_GRAIN.min;
+        p.length = limits::SPARKLE_LENGTH.max;
+        document.layers.push(layer(1, LoopAnimEffect::Sparkle(p)));
+        let json = document.to_draft_json().unwrap();
+        let decoded = LoopAnimDoc::from_draft_json(&json, source()).unwrap();
+        assert_eq!(decoded.layers, document.layers);
     }
 
     #[test]

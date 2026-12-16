@@ -407,6 +407,12 @@ fn flow_noise_seed(seed: u32) -> f32 {
     ((seed ^ (seed >> 10) ^ (seed >> 20) ^ (seed >> 30)) & 1023) as f32
 }
 
+// Each half is exactly representable as a finite, non-subnormal f32 (or zero).
+// No float evaluation has to preserve an integer's NaN/subnormal bit pattern.
+fn seed_halves(seed: u32) -> [f32; 2] {
+    [(seed & 0xffff) as f32, (seed >> 16) as f32]
+}
+
 fn frame_bytes(
     gpu: &LoopAnimGpuSet,
     doc: &LoopAnimDoc,
@@ -553,8 +559,7 @@ fn frame_bytes(
                     p.length * short,
                 ]);
                 out[16] = u8::from(p.color == SparkleColor::Source) as f32;
-                // Preserve the integer seed exactly; WGSL bitcasts it back.
-                out[17] = f32::from_bits(p.seed);
+                out[17..19].copy_from_slice(&seed_halves(p.seed));
             }
             LoopAnimEffect::LightSweep(p) => {
                 out[0] = 9.;
@@ -605,10 +610,12 @@ fn frame_bytes(
                 ]);
                 out[20..23].copy_from_slice(&p.color.map(|v| f32::from(v) / 255.));
                 out[23] = p.opacity;
-                out[24..27].copy_from_slice(&[
-                    f32::from_bits(p.seed),
+                let [seed_low, seed_high] = seed_halves(p.seed);
+                out[24..28].copy_from_slice(&[
+                    seed_low,
                     p.cycles as f32,
                     timing::phase(f64::from(phase)) * p.cycles as f32,
+                    seed_high,
                 ]);
             }
         }

@@ -16,7 +16,7 @@ struct Layer {
     field: vec4<f32>,
     // turbulence circle xy / jiggle anchor xy; jiggle normal xy
     aux: vec4<f32>,
-    // Stage D reuses these slots: particles seed bits/cycles/whole turns.
+    // Stage D reuses these slots: particles seed lo16/cycles/whole turns/hi16.
     centers: array<vec4<f32>,4>,
 };
 struct Frame {
@@ -103,11 +103,14 @@ fn cell_random(cell: vec2<i32>, seed: u32, stream: u32) -> f32 {
     let h=hash_u32(bitcast<u32>(cell.x)^hash_u32(bitcast<u32>(cell.y))^hash_u32(seed+stream*0x9e3779b9u));
     return f32(h>>8u)/16777216.;
 }
+fn seed_u32(halves: vec2<f32>) -> u32 {
+    return (u32(halves.y)<<16u)|u32(halves.x);
+}
 fn sparkle(layer: Layer, p: vec2<f32>) -> vec3<f32> {
-    let grid=layer.params.y; let reach=layer.params.w;
+    let grid=layer.params.y; let reach=min(layer.params.w,grid);
     if reach<=0. || layer.params.x<=0. {return vec3(0.);}
     let xy=p*frame.work.xy; let cell=vec2<i32>(floor(xy/grid));
-    let seed=bitcast<u32>(layer.field.y); var light=vec3(0.);
+    let seed=seed_u32(layer.field.yz); var light=vec3(0.);
     for(var y=-1;y<=1;y+=1) {for(var x=-1;x<=1;x+=1) {
         let neighbor=cell+vec2(x,y);
         let point=(vec2<f32>(neighbor)+vec2(cell_random(neighbor,seed,0u),cell_random(neighbor,seed,1u)))*grid;
@@ -182,12 +185,16 @@ fn color_light(color: vec3<f32>, layer: Layer, p: vec2<f32>, mask: f32) -> vec3<
     if kind==10u {return mix(color,hue_rotate(color,layer),mask);}
     return color;
 }
+fn particle_envelope(age: f32) -> f32 {
+    let s=sin(.5*TAU*age);
+    return s*s;
+}
 fn particle_over(color: vec3<f32>, layer: Layer, p: vec2<f32>, mask: f32) -> vec3<f32> {
     if mask<=0. {return color;}
     let tile=layer.params.w; let xy=p*frame.work.xy;
     let cell=vec2<i32>(floor(xy/tile)); let direction=layer.field.xy;
     let normal=vec2(-direction.y,direction.x);
-    let seed=bitcast<u32>(layer.centers[0].x);
+    let seed=seed_u32(layer.centers[0].xw);
     let cycles=layer.centers[0].y; let turns=layer.centers[0].z;
     var result=color;
     for(var y=-1;y<=1;y+=1) {for(var x=-1;x<=1;x+=1) {
@@ -208,7 +215,7 @@ fn particle_over(color: vec3<f32>, layer: Layer, p: vec2<f32>, mask: f32) -> vec
                 let along=clamp(dot(d,direction),-max(size*.5-width,0.),max(size*.5-width,0.));
                 shape=1.-smoothstep(0.,width,length(d-direction*along));
             } else {shape=1.-smoothstep(0.,size,length(d));}
-            var envelope=pow(sin(.5*TAU*age),2.);
+            var envelope=particle_envelope(age);
             if layer.field.w==2. {envelope*=.5+.5*sin(TAU*age);}
             let alpha=clamp(mask*layer.aux.w*envelope*shape,0.,1.);
             // Explicit PM-over of the particle onto an opaque encoded-sRGB base.
