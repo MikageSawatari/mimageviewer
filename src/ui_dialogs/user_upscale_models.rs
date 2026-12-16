@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn assert_completion_keeps_preferences_key_ownership(event: RegistryEvent) {
+    fn assert_completion_keeps_preferences_key_ownership(make_event: fn() -> RegistryEvent) {
         use super::super::preferences::PreferencesPage;
 
         for (key, dirty, searching) in [
@@ -735,6 +735,7 @@ mod tests {
                 "写真用モデル",
             ));
             let mut busy = (*idle).clone();
+            let event = make_event();
             busy.operation = match &event {
                 RegistryEvent::Published { .. } => RegistryOperation::Saving,
                 RegistryEvent::Cancelled => RegistryOperation::Cancelling,
@@ -789,7 +790,7 @@ mod tests {
                     memory.surrender_focus(id);
                 }
             });
-            harness.state_mut().1 = Some(event.clone());
+            harness.state_mut().1 = Some(make_event());
             harness.key_press(key);
             harness.run_steps(1);
             let app = &harness.state().0;
@@ -863,7 +864,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn user_upscale_published_completion_keeps_preferences_enter_escape_owned_by_modal() {
-        assert_completion_keeps_preferences_key_ownership(RegistryEvent::Published {
+        assert_completion_keeps_preferences_key_ownership(|| RegistryEvent::Published {
             deleted: None,
         });
     }
@@ -871,7 +872,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn user_upscale_cancelled_completion_keeps_preferences_enter_escape_owned_by_modal() {
-        assert_completion_keeps_preferences_key_ownership(RegistryEvent::Cancelled);
+        assert_completion_keeps_preferences_key_ownership(|| RegistryEvent::Cancelled);
     }
 
     #[cfg(windows)]
