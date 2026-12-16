@@ -950,7 +950,7 @@ mod tests {
                 egui::Order::Foreground,
                 egui::Id::unique("user-upscale-dialog"),
             );
-            let fill = egui::Frame::window(&harness.ctx.style()).fill;
+            let fill = egui::Frame::window(&harness.ctx.global_style()).fill;
             assert_eq!(fill.a(), 255);
             let backdrop_color = egui::Modal::new(backdrop.id).backdrop_color;
             // The second Add also exercises the reused Window/backdrop layers.
