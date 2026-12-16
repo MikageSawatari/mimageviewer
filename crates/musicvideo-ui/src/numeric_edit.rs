@@ -105,7 +105,7 @@ mod tests {
                         self.id = response.id;
                         self.rect = response.rect;
                         self.changed = response.changed();
-                        ui.button("Outside");
+                        let _ = ui.button("Outside");
                     });
                 },
             ));

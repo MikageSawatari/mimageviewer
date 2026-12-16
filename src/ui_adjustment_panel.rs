@@ -19423,14 +19423,14 @@ mod numeric_pair_1031_tests {
                 assert!(!harness.state().1);
                 if inner == 2.0 {
                     for label in [case.labels().0, case.labels().1] {
-                        let target_node = harness
+                        let (target_node, target_tree) = harness
                             .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
                             .accesskit_node()
-                            .id();
+                            .locate();
                         harness.event(egui::Event::AccessKitActionRequest(
                             egui::accesskit::ActionRequest {
                                 action: egui::accesskit::Action::SetValue,
-                                target_tree: egui::accesskit::TreeId::ROOT,
+                                target_tree,
                                 target_node,
                                 data: Some(egui::accesskit::ActionData::NumericValue(0.25)),
                             },
@@ -19494,7 +19494,7 @@ mod numeric_pair_1031_tests {
         use crate::ui_helpers::panel_slider::{
             PanelSliderRecord, begin_panel_slider_recording, take_panel_slider_records,
         };
-        use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
+        use egui::accesskit::{Action, ActionData, ActionRequest};
         for case in CASES {
             for lower in [true, false] {
                 let mut harness = crate::test_ui::builder()
@@ -19552,13 +19552,13 @@ mod numeric_pair_1031_tests {
                         None,
                     ),
                 ] {
-                    let target_node = harness
+                    let (target_node, target_tree) = harness
                         .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
                         .accesskit_node()
-                        .id();
+                        .locate();
                     harness.event(egui::Event::AccessKitActionRequest(ActionRequest {
                         action,
-                        target_tree: TreeId::ROOT,
+                        target_tree,
                         target_node,
                         data,
                     }));
