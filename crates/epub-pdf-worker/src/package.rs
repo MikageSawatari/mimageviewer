@@ -241,15 +241,33 @@ fn is_external_href(href: &str) -> bool {
     }
 }
 fn resolve(base: &str, href: &str) -> Result<MemberReference, EpubError> {
+    if !base.is_empty() {
+        safe_path(base)?;
+    }
+    resolve_local_url(&member_url(base), href)
+}
+fn resolve_local_url(base: &Url, href: &str) -> Result<MemberReference, EpubError> {
     let href = clean_href(href);
     // Explicit schemes (including C:/x and file:) and network paths never map to members,
     // even when their host happens to be epub.invalid. Callers skip these resources.
     if is_external_href(&href) {
         return Err(invalid(format!("external EPUB reference: {href}")));
     }
-    if !base.is_empty() {
-        safe_path(base)?;
-    }
+    check_reference_path(base, &href)?;
+    let url = base
+        .join(&href)
+        .map_err(|e| invalid(format!("invalid EPUB reference: {e}")))?;
+    let member = local_url_path(&url, false)?;
+    // Rebuild using the same encoding as generated HTML, retaining query/fragment separately.
+    let mut browser_url = member_url(&member);
+    browser_url.set_query(url.query());
+    browser_url.set_fragment(url.fragment());
+    Ok(MemberReference {
+        path: member,
+        url: browser_url,
+    })
+}
+fn check_reference_path(base: &Url, href: &str) -> Result<(), EpubError> {
     let path = href
         .split(['?', '#'])
         .next()
@@ -258,7 +276,7 @@ fn resolve(base: &str, href: &str) -> Result<MemberReference, EpubError> {
     let mut depth = if path.starts_with('/') {
         0
     } else {
-        base.matches('/').count()
+        base.path().matches('/').count().saturating_sub(1)
     };
     // Url::join clamps traversal at the root. Reject escape before that evidence is lost.
     for (index, segment) in path.split('/').enumerate() {
@@ -280,12 +298,14 @@ fn resolve(base: &str, href: &str) -> Result<MemberReference, EpubError> {
                     .checked_sub(1)
                     .ok_or_else(|| invalid(format!("unsafe archive path: {href}")))?;
             }
+            // Interior empty segments occupy a URL path slot too: '..'
+            // removes that slot before removing the preceding named segment.
             _ => depth += 1,
         }
     }
-    let url = member_url(base)
-        .join(&href)
-        .map_err(|e| invalid(format!("invalid EPUB reference: {e}")))?;
+    Ok(())
+}
+fn local_url_path(url: &Url, allow_root: bool) -> Result<String, EpubError> {
     let member = url
         .path_segments()
         .ok_or_else(|| invalid("invalid local URL"))?
@@ -297,15 +317,65 @@ fn resolve(base: &str, href: &str) -> Result<MemberReference, EpubError> {
         })
         .collect::<Result<Vec<_>, _>>()?
         .join("/");
-    safe_path(&member)?;
-    // Rebuild using the same encoding as generated HTML, retaining query/fragment separately.
-    let mut browser_url = member_url(&member);
-    browser_url.set_query(url.query());
-    browser_url.set_fragment(url.fragment());
-    Ok(MemberReference {
-        path: member,
-        url: browser_url,
-    })
+    if !allow_root || !member.is_empty() {
+        safe_path(&member)?;
+    }
+    Ok(member)
+}
+fn is_local_virtual_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("epub.invalid")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+fn xhtml_base(document: &Url, href: &str) -> Result<Url, EpubError> {
+    let href = clean_href(href);
+    let Ok(url) = document.join(&href) else {
+        return Ok(document.clone());
+    };
+    // HTML's frozen base URL falls back for parsing failure and these schemes.
+    // Request blocking happens later and does not invalidate an external base.
+    if matches!(url.scheme(), "data" | "javascript") {
+        return Ok(document.clone());
+    }
+    if is_local_virtual_url(&url) {
+        // Preserve raw dot segments until the archive escape check has run, even
+        // for an absolute base pointing explicitly at the virtual host.
+        let normalized = href.replace('\\', "/");
+        let path = if normalized
+            .get(..6)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https:"))
+        {
+            &normalized[6..]
+        } else {
+            &normalized
+        };
+        let path = if path.starts_with("//") {
+            let authority = path.trim_start_matches('/');
+            let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+            let rest = &authority[end..];
+            if rest.starts_with('/') { rest } else { "/" }
+        } else {
+            path
+        };
+        check_reference_path(document, path)?;
+        local_url_path(&url, true)?;
+    }
+    Ok(url)
+}
+fn xhtml_image(base: &Url, src: &str) -> Result<Option<MemberReference>, EpubError> {
+    // Keep the existing policy for explicitly external image references.
+    if is_external_href(src) {
+        return Ok(None);
+    }
+    let Ok(url) = base.join(&clean_href(src)) else {
+        return Ok(None);
+    };
+    if !is_local_virtual_url(&url) {
+        return Ok(None);
+    }
+    resolve_local_url(base, src).map(Some)
 }
 fn read_member<R: Read + Seek>(z: &mut ZipArchive<R>, name: &str) -> Result<Vec<u8>, EpubError> {
     let mut f = z
@@ -454,23 +524,36 @@ fn svg_size(a: &HashMap<String, String>) -> Option<(u32, u32)> {
     ))
 }
 type XhtmlInfo = (Option<(u32, u32, String)>, Option<MemberReference>);
-fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
+fn xhtml_info(bytes: &[u8], document: &Url) -> Result<XhtmlInfo, EpubError> {
     let mut r = xml(bytes);
     let mut b = Vec::new();
     let mut viewport = None;
     let mut svg = None;
-    let mut image = None;
+    let mut base_href = None;
+    let mut image_sources = Vec::new();
     let mut images = 0;
     let mut other = false;
     let mut in_body = false;
+    let mut template_depth = 0usize;
     loop {
         match r
             .read_event_into(&mut b)
             .map_err(|e| invalid(e.to_string()))?
         {
+            // Template contents belong to an inert document fragment, not the
+            // document tree whose first base determines image references.
+            Event::Start(e) if template_depth > 0 || local(e.name().as_ref()) == b"template" => {
+                template_depth += 1;
+            }
+            Event::End(_) if template_depth > 0 => template_depth -= 1,
+            Event::Eof => break,
+            _ if template_depth > 0 => {}
             Event::Start(e) | Event::Empty(e) => {
                 let name = local(e.name().as_ref()).to_vec();
                 let a = attrs(&e, &r)?;
+                if name == b"base" && base_href.is_none() {
+                    base_href = a.get("href").cloned();
+                }
                 if name == b"body" {
                     in_body = true;
                 }
@@ -483,17 +566,21 @@ fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
                 if (name == b"img" || name == b"image") && in_body {
                     images += 1;
                     if let Some(src) = attr(&a, "src").or_else(|| attr(&a, "href")) {
-                        // An external image is not a local page image; the page takes the
-                        // iframe path, where the request is blocked.
-                        if !is_external_href(src) {
-                            image = Some(resolve(path, src)?);
-                        }
+                        image_sources.push(src.to_owned());
                     }
                 }
                 if in_body
                     && !matches!(
                         name.as_slice(),
-                        b"body" | b"div" | b"span" | b"svg" | b"image" | b"img" | b"a" | b"p"
+                        b"body"
+                            | b"div"
+                            | b"span"
+                            | b"svg"
+                            | b"image"
+                            | b"img"
+                            | b"a"
+                            | b"p"
+                            | b"base"
                     )
                 {
                     other = true;
@@ -503,10 +590,21 @@ fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
             Event::Text(e) if in_body && !e.as_ref().iter().all(u8::is_ascii_whitespace) => {
                 other = true
             }
-            Event::Eof => break,
             _ => {}
         }
         b.clear();
+    }
+    // Resolve after the whole document: the first base may follow an image.
+    let base = base_href
+        .as_deref()
+        .map(|href| xhtml_base(document, href))
+        .transpose()?
+        .unwrap_or_else(|| document.clone());
+    let mut image = None;
+    for src in image_sources {
+        if let Some(reference) = xhtml_image(&base, &src)? {
+            image = Some(reference);
+        }
     }
     let size = viewport
         .map(|(w, h)| (w, h, "xhtml_viewport".into()))
@@ -736,7 +834,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
         let (mut size, direct_image) = if item.media_type == "image/svg+xml" {
             // An SVG page is printed as a document (iframe), never as <img>: SVG loaded as an
             // image may not fetch external resources, so its <image href="page.jpg"> would be blank.
-            let (s, _) = xhtml_info(&data, &item.path)?;
+            let (s, _) = xhtml_info(&data, &item.url)?;
             (s, None)
         } else if item.media_type.starts_with("image/") {
             (
@@ -747,7 +845,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<Package, EpubError> {
                 }),
             )
         } else if item.media_type == "application/xhtml+xml" || item.media_type == "text/html" {
-            xhtml_info(&data, &item.path)?
+            xhtml_info(&data, &item.url)?
         } else {
             (None, None)
         };
@@ -919,11 +1017,259 @@ mod tests {
         ] {
             let page = format!("<html><body>{element}</body></html>");
             assert_eq!(
-                xhtml_info(page.as_bytes(), "titlepage.xhtml")
+                xhtml_info(page.as_bytes(), &member_url("titlepage.xhtml"))
                     .unwrap()
                     .1
                     .as_deref(),
                 Some("cover.jpg")
+            );
+        }
+    }
+    #[test]
+    fn xhtml_base_selects_image_dimensions_and_print_source() {
+        let old_image = png(10, 20);
+        let base_image = png(30, 40);
+        for element in [
+            r#"<img src="a.png?v=1&amp;b=2#view"/>"#,
+            r#"<svg><image href="a.png?v=1&amp;b=2#view"/></svg>"#,
+            r#"<svg><image xlink:href="a.png?v=1&amp;b=2#view"/></svg>"#,
+        ] {
+            let page = format!(
+                r#"<html><head><base href="images/"/></head><body>{element}</body></html>"#
+            );
+            let package = inspect_bytes(&book(
+                &opf("ltr", ""),
+                &[
+                    ("OPS/p.xhtml", page.as_bytes()),
+                    ("OPS/a.png", &old_image),
+                    ("OPS/images/a.png", &base_image),
+                ],
+            ))
+            .unwrap();
+            let item = &package.spine[0];
+            assert_eq!(item.direct_image.as_deref(), Some("OPS/images/a.png"));
+            assert_eq!((item.width, item.height), (Some(30), Some(40)));
+            assert_eq!(item.size_source.as_deref(), Some("image_intrinsic"));
+            assert!(
+                crate::render::print_html(&[item], false)
+                    .contains(r#"src="https://epub.invalid/OPS/images/a%2Epng?v=1&amp;b=2#view""#)
+            );
+        }
+    }
+    #[test]
+    fn xhtml_base_absent_keeps_document_relative_image() {
+        let image = png(10, 20);
+        let package = inspect_bytes(&book(
+            &opf("ltr", ""),
+            &[
+                (
+                    "OPS/p.xhtml",
+                    br#"<html><body><img src="a.png"/></body></html>"#,
+                ),
+                ("OPS/a.png", &image),
+            ],
+        ))
+        .unwrap();
+        let item = &package.spine[0];
+        assert_eq!(item.direct_image.as_deref(), Some("OPS/a.png"));
+        assert_eq!((item.width, item.height), (Some(10), Some(20)));
+        assert!(
+            crate::render::print_html(&[item], false)
+                .contains(r#"src="https://epub.invalid/OPS/a%2Epng""#)
+        );
+    }
+    #[test]
+    fn xhtml_base_first_href_wins_including_empty_and_invalid_values() {
+        for (bases, expected) in [
+            (
+                r#"<base target="_blank"/><base href="images/"/><base href="other/"/>"#,
+                "OPS/images/a.png",
+            ),
+            (
+                r#"<template><base href="ignored/"/></template><base href="images/"/>"#,
+                "OPS/images/a.png",
+            ),
+            (r#"<base href=""/><base href="images/"/>"#, "OPS/a.png"),
+            (
+                r#"<base href="http://["/><base href="images/"/>"#,
+                "OPS/a.png",
+            ),
+            (
+                r#"<base href="data:text/plain,test"/><base href="images/"/>"#,
+                "OPS/a.png",
+            ),
+            (
+                r#"<base href="javascript:void(0)"/><base href="images/"/>"#,
+                "OPS/a.png",
+            ),
+            (
+                r#"<base href="images/"/><base href="../../unsafe/"/>"#,
+                "OPS/images/a.png",
+            ),
+        ] {
+            let page =
+                format!(r#"<html><head>{bases}</head><body><img src="a.png"/></body></html>"#);
+            assert_eq!(
+                xhtml_info(page.as_bytes(), &member_url("OPS/p.xhtml"))
+                    .unwrap()
+                    .1
+                    .as_deref(),
+                Some(expected),
+                "{bases}"
+            );
+        }
+        // Resolve all image references against the final document base, not
+        // whichever base had been seen when the image token was read.
+        let page = br#"<html><body><img src="a.png"/><base href="images/"/></body></html>"#;
+        assert_eq!(
+            xhtml_info(page, &member_url("OPS/p.xhtml"))
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("OPS/images/a.png")
+        );
+    }
+    #[test]
+    fn xhtml_base_local_urls_keep_directory_file_root_and_encoding_semantics() {
+        for (href, expected) in [
+            ("images/", "OPS/images/a.png"),
+            ("images/base.xhtml", "OPS/images/a.png"),
+            ("images", "OPS/a.png"),
+            ("/", "a.png"),
+            ("../images/", "images/a.png"),
+            ("images/%2e%2e/", "OPS/a.png"),
+            (r"images\", "OPS/images/a.png"),
+            ("https://epub.invalid/images/", "images/a.png"),
+            ("HTTPS://epub.invalid/images/", "images/a.png"),
+            ("//epub.invalid/images/", "images/a.png"),
+            ("https:images/", "OPS/images/a.png"),
+            ("images%2520%23/", "OPS/images%20#/a.png"),
+            ("images/?v=1#base", "OPS/images/a.png"),
+        ] {
+            let page = format!(
+                r#"<html><head><base href="{href}"/></head><body><img src="a.png"/></body></html>"#
+            );
+            let reference = xhtml_info(page.as_bytes(), &member_url("OPS/p.xhtml"))
+                .unwrap()
+                .1
+                .unwrap();
+            assert_eq!(reference.path, expected, "{href}");
+            assert_eq!(reference.url, member_url(expected), "{href}");
+        }
+        let mut document = member_url("OPS/p.xhtml");
+        document.set_query(Some("v=1&b=2"));
+        let page = br##"<html><head><base href=""/></head><body><img src="#view"/></body></html>"##;
+        let reference = xhtml_info(page, &document).unwrap().1.unwrap();
+        assert_eq!(reference.path, "OPS/p.xhtml");
+        assert_eq!(reference.url.query(), Some("v=1&b=2"));
+        assert_eq!(reference.url.fragment(), Some("view"));
+    }
+    #[test]
+    fn xhtml_base_external_urls_do_not_fall_back_to_local_images() {
+        for href in [
+            "https://example.invalid/images/",
+            "http://epub.invalid/images/",
+            "//example.invalid/images/",
+            "file:///images/",
+            "about:blank",
+            "https://epub.invalid:444/images/",
+            "https://user@epub.invalid/images/",
+        ] {
+            for src in ["a.png", "/a.png"] {
+                let page = format!(
+                    r#"<html><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
+                );
+                let package = inspect_bytes(&book(
+                    &opf("ltr", ""),
+                    &[
+                        ("OPS/p.xhtml", page.as_bytes()),
+                        ("OPS/a.png", &png(10, 20)),
+                    ],
+                ))
+                .unwrap();
+                let item = &package.spine[0];
+                assert!(item.direct_image.is_none(), "{href} + {src}");
+                assert_eq!((item.width, item.height), (None, None));
+                assert!(
+                    crate::render::print_html(&[item], false)
+                        .contains(r#"<iframe src="https://epub.invalid/OPS/p%2Exhtml""#)
+                );
+            }
+        }
+    }
+    #[test]
+    fn xhtml_base_empty_segments_match_browser_paths_and_escape_checks() {
+        let document = member_url("p.xhtml");
+        for (href, src, expected) in [
+            ("a//../../", "x.png", "x.png"),
+            ("a//../../base.xhtml", "x.png", "x.png"),
+            ("a//%2e%2e/%2E%2E/", "x.png", "x.png"),
+            ("https://epub.invalid/a//../../", "x.png", "x.png"),
+            ("/", "a//../../x.png", "x.png"),
+            ("images/", "a//../../../x.png", "x.png"),
+            ("images/", "a//%2e%2e/%2e%2e/%2e%2e/x.png", "x.png"),
+        ] {
+            let page = format!(
+                r#"<html><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
+            );
+            let reference = xhtml_info(page.as_bytes(), &document).unwrap().1.unwrap();
+            assert_eq!(reference.path, expected, "{href} + {src}");
+            let browser = document.join(href).unwrap().join(src).unwrap();
+            assert_eq!(
+                percent_decode_str(reference.url.path())
+                    .decode_utf8()
+                    .unwrap(),
+                percent_decode_str(browser.path()).decode_utf8().unwrap(),
+                "{href} + {src}"
+            );
+        }
+        // One more parent segment really crosses the root, whether it occurs
+        // in the base itself or in an image reference resolved from that base.
+        for (href, src) in [
+            ("a//../../../", "x.png"),
+            ("a//%2e%2e/%2e%2e/%2e%2e/", "x.png"),
+            ("https://epub.invalid/a//../../../", "x.png"),
+            ("/", "a//../../../x.png"),
+            ("images/", "a//../../../../x.png"),
+            ("images/", "a//%2e%2e/%2e%2e/%2e%2e/%2e%2e/x.png"),
+        ] {
+            let page = format!(
+                r#"<html><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
+            );
+            let error = xhtml_info(page.as_bytes(), &document).unwrap_err();
+            assert!(
+                error.message.contains("unsafe archive path"),
+                "{href} + {src}: {error}"
+            );
+        }
+    }
+    #[test]
+    fn xhtml_base_and_images_reject_unsafe_local_paths() {
+        for (href, src) in [
+            ("../../images/", "a.png"),
+            ("%2e%2e/%2E%2e/images/", "a.png"),
+            ("images//../../../../", "a.png"),
+            ("https://epub.invalid/../images/", "a.png"),
+            ("//epub.invalid/%2e%2e/images/", "a.png"),
+            ("images%2Fother/", "a.png"),
+            ("images%5Cother/", "a.png"),
+            ("images/%FF/", "a.png"),
+            ("CON/", "a.png"),
+            ("bad%3Aname/", "a.png"),
+            ("images./", "a.png"),
+            ("images/", "../../../a.png"),
+            ("images/", "%2e%2e/%2e%2e/%2e%2e/a.png"),
+            ("images/", "bad%2Fname.png"),
+            ("images/", "bad%5Cname.png"),
+            ("images/", "CON.png"),
+            ("/", "../a.png"),
+        ] {
+            let page = format!(
+                r#"<html><head><base href="{href}"/></head><body><img src="{src}"/></body></html>"#
+            );
+            assert!(
+                xhtml_info(page.as_bytes(), &member_url("OPS/p.xhtml")).is_err(),
+                "{href} + {src}"
             );
         }
     }
@@ -1243,7 +1589,7 @@ mod tests {
             let attribute = href.replace('\t', "&#9;");
             let page = format!(r#"<html><body><img src="{attribute}"/></body></html>"#);
             assert!(
-                xhtml_info(page.as_bytes(), "OPS/p.xhtml")
+                xhtml_info(page.as_bytes(), &member_url("OPS/p.xhtml"))
                     .unwrap()
                     .1
                     .is_none(),
@@ -1454,7 +1800,7 @@ mod tests {
             Some((600, 700))
         );
         assert!(
-            xhtml_info(br#"<svg viewBox="0 0 600 700"/>"#, "OPS/p.svg")
+            xhtml_info(br#"<svg viewBox="0 0 600 700"/>"#, &member_url("OPS/p.svg"))
                 .unwrap()
                 .0
                 .is_some()
@@ -1462,7 +1808,7 @@ mod tests {
         assert!(
             xhtml_info(
                 br#"<svg viewBox="0 0 600 700" xmlns="http://www.w3.org/2000/svg"/>"#,
-                "OPS/p.svg"
+                &member_url("OPS/p.svg")
             )
             .unwrap()
             .0

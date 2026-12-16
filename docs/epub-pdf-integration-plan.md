@@ -405,8 +405,9 @@ RAR/7z の `archive_cache` には相乗りせず、**専用の保存先と DB �
 ファイルを一致させる。ルート直下の OPF で相対参照に余分な `/` を付けていた不具合を、
 URL と ZIP 内の実名の境界を分離して修正する。新しい非同期状態は必要なく、既存の変換モーダルは維持する。
 
-- OPF の href は OPF 自身、XHTML の画像 src / SVG href・xlink:href は XHTML 自身を基準とし、
-  container.xml の full-path はコンテナルートを基準とする。基準 URL は実名の各セグメントを
+- OPF の href は OPF 自身、container.xml の full-path はコンテナルートを基準とする。
+  XHTML の画像 src / SVG href・xlink:href は、下記の `<base href>` を反映した文書の実効 base を基準とする。
+  基準 URL は実名の各セグメントを
   percent-encode して作り、WHATWG URL (`url::Url`) で解決する。解決済みの実名を再復号しない。
 - `/x` はルートの `x` に解決する。EPUB 3.3 の書籍記述としては不適合だが、ブラウザとの
   一致を優先する互換動作として受け入れる。以前の `OPS/x` への解決や fallback は行わない。
@@ -418,7 +419,8 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
   この検査はパーサが扱う参照に適用し、CSS 等を含む全参照の EPUB 適合検査ではない。
 - `http:`、`https:`、`data:`、`file:`、`//host`、UNC 相当の二重 backslash 等は従来どおり
   ローカルメンバーへ対応させずスキップする。`C:/x` も scheme を持つ参照としてスキップする。
-  同一仮想ホストを明記した絶対 URL もメンバー参照へ変換しない。
+  同一仮想ホストを明記した絶対 URL もメンバー参照へ変換しない (画像等の参照に対する従来の規則。
+  文書の base の採否は下記の HTML 規則で別途決める)。
   外部参照の分類では従来の Unicode 空白 trim も維持し、先頭 NBSP 等付きの未使用
   manifest item を書籍全体の失敗にしない。この trim は分類だけに適用し、ローカル名の
   WHATWG 解決へは渡さない (ローカル実名の NBSP 等は保持する)。spine がその外部 item を
@@ -430,7 +432,8 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
   Windows 不正名等は従来の承認済み安全規則に従い拒否し、manifest の id と href をエラーに付ける。
 - URL の path をセグメントごとに一度だけ UTF-8 復号し、ZIP の実名で完全一致検索する。
   ローカル参照の encoded separator `%2F` / `%5C` は拒否する。query / fragment は実名から分離し、
-  ブラウザ用 URL に保持する。`#id`、`?v=1`、空参照は参照元メンバーを維持する。
+  ブラウザ用 URL に保持する。`#id`、`?v=1`、空参照は基準 URL のメンバーを維持する
+  (XHTML に base があればその URL が基準)。
 - ZIP のファイルエントリの生の名前は別途検証する。percent-decode や `?` / `#` 除去、名前の置換はしない。
   絶対パス・drive / UNC・実際の `.` / `..`・空セグメント・backslash、不正文字、末尾の点・空白、
   Windows の予約名や長すぎる構成要素を拒否する。
@@ -451,36 +454,74 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
   大文字小文字だけが違う名前も使用済みとして扱う。作成時も `create_new` を使う。
   生成内容・配置するディレクトリ・印刷設定は変えず、採用した実名を既存の URL 生成へ渡す。
 - `CONVERTER_OUTPUT_VERSION` は上げない (1 のまま)。上げると、以前に変換した全ての本が同名 PDF 保存のたびに
-  再変換になる。出力が変わるのは `/x` を使う不適合な本や `%` / `#` を含む名前など一部に限られ、
+  再変換になる。出力が変わるのは `/x` を使う不適合な本や `%` / `#` を含む名前、
+  `<base href>` により参照先が変わる本など一部に限られ、
   それらも旧出力は閲覧できていたため、全件の再変換に見合わない (2026-10-01 設計担当判断。独立レビューは「両方に別内容の x がある本では旧出力を保存に再利用する」と指摘したが、利用者が据え置きを決定)。
+  §1.315 の `<base href>` (2026-12-16) でも 1 のままにした。理由と費用 (コード読み: `src/epub_convert.rs` の同名 PDF 保存の再利用の条件、`src/epub_cache.rs` の `current_generation`):
+  - この版は**同名 PDF 保存のときの再利用だけ**を決める。閲覧は元の EPUB の状態 (大きさ・更新時刻) が同じ世代をそのまま使い、版を見ない。そのため、版を上げても、変換済みの本の閲覧は作り直されない。
+  - 上げた場合の費用: 変換済みのすべての EPUB が、同名 PDF 保存のたびに作り直しになる (base を使わない本を含む)。閲覧の結果は変わらない。
+  - 据え置いた場合の費用: `<base href>` を使い、参照先が変わる本で変換済みのものは、閲覧も同名 PDF 保存も古い結果 (文書の場所を基準にした画像) のまま残る。元の EPUB が変わる (大きさ・更新時刻) か、利用者が EPUB のキャッシュを消すと、新しい規則で変換し直す。対象は base で画像の参照先が変わる本に限られ、古い結果も閲覧はできていた (§1.315 の前から)。
+  - 判断: 据え置き (設計担当、2026-12-16)。版を上げても閲覧は直らず、費用 (全件の保存時の作り直し) だけが残るため。対象の本の閲覧を直すには EPUB のキャッシュの消去が要る。これを利用者へ案内するかは独立レビューと統括の判断に回す。
 
-残した 3 件の扱い (§1.315、2026-12-16 の実装依頼に基づく調査・変更。コンパイル・テスト・独立レビューは未実施):
+残した 3 件の扱い (§1.315、2026-12-16。段 2 は実装済み・テスト未実行。独立レビューは未実施):
 
-1. **`<base href>` は未実装のまま停止**。目標は XHTML の画像参照を WebView2 と同じ effective base で
-   解決し、書庫外への越境・encoded separator・Windows 不正名の既存検査を保つこと。
-   現状の `xhtml_info` は XHTML メンバー自身を基準にし、`inspect_bytes` がその画像から寸法を推定する。
-   `print_html` の固定レイアウト直接画像経路は、その URL を外側の `<img>` にして XHTML 自体を読まない。
-   例えば `OPS/p.xhtml` に `<base href="images/"/><img src="a.png"/>` があり、
-   `OPS/a.png` と `OPS/images/a.png` に異なる画像・寸法がある本では、現状は前者を直接印刷できる。
-   base を反映すると後者へ切り替わるため、今成功する本の画像とページ寸法を変え得る。
-   「今変換できる本の結果が変わる件は実装しない」という依頼の停止条件に従い、解析コードは変更しない。
-   これはソースから分かる経路であり、該当する実本や WebView2 での実行結果を確認したものではない。
-   描画ホストは `<base>` の除去・書換えをせず、iframe には元 XHTML、リフローには style だけを加えた
-   コピーを渡す。`webview.rs` は仮想ホスト以外への要求・ナビゲーションを遮断するが、
-   不正な base の採否や fallback は WebView2 側の処理で、Rust 側に同じ解釈の実装はない。
-   書庫外・不正な base を含む一致規則の確定と、既存出力が変わる場合の判断は次の設計課題とする。
-2. **ZIP メンバー同士の大文字小文字の衝突は調査のみ**。`extract_file` は ZIP の順番に
-   各エントリの名前を安全検査し、`File::create` で展開する。通常の大文字小文字を区別しない
-   Windows の展開先では `OPS/a.png` と `OPS/A.png` が同じファイルに対応し、後の内容が残る。
-   `read_member` / `maybe_member` の ZIP 内検索は実名で行うので、解析した画像の寸法と実際に
-   描画する展開後の内容が違う可能性もある。この挙動は変更しない。
+1. **`<base href>` を反映する**。段 1 では、今成功する本の画像・寸法が変わるため停止したが、
+   利用者が「明らかに間違っているものは動作を変えてしまってよい」「(1)はなおすほうがよさそう」と
+   決定した (統括経由、2026-12-16)。例えば `OPS/p.xhtml` の `<base href="images/"/>` と
+   `<img src="a.png"/>` は `OPS/images/a.png` を選び、従来の `OPS/a.png` は使わない。
+   `xhtml_info` の解決済み `MemberReference` を `inspect_bytes` の寸法推定と
+   `print_html` の直接画像印刷で共有し、OPF・container の基準は変えない。
+   表紙抽出の先頭 XHTML も `first.url` を渡すため、base で選ばれた画像の実名・寸法を表紙の判定と報告に使う。
 
-   | 修正候補 | 現在変換できる本への影響 |
-   | --- | --- |
-   | 衝突する内容が同一なら許容、異なるなら失敗にする | 同一内容なら維持できる。異なる内容が衝突していて現在成功する本は変換失敗へ変わる |
-   | 別名へ展開し、各参照も対応する ZIP メンバーへ書き換える | 異なる内容を両方保存できるが、従来は後の内容を表示していた参照が変わり得る。OPF・XHTML・SVG・CSS 等の参照と基準 URL をまとめて扱う設計が必要 |
-   | 衝突を報告するだけで従来の展開を続ける | 成功する本の結果は保つが、上書きと解析・描画の不一致は解消しない |
+   [HTML Standard の document base URL](https://html.spec.whatwg.org/multipage/urls-and-fetching.html#document-base-urls) と
+   [base の frozen base URL](https://html.spec.whatwg.org/multipage/semantics.html#the-base-element) に従う。
+   文書順で最初の **href を持つ** base だけを選び、href のない base と二つ目以降は使わない。
+   `template` の内容は文書本体の子孫ではないため、そこにある base は選ばない。
+   空の href や fallback になる値でも一つ目を選んだ事実は維持する。base 自身の href は、
+   他の base ではなく元の XHTML の文書 URL (OPF の href の query / fragment を含む) で解決する。
+   画像の解決は文書全体を読んだ後に行い、画像より後に置かれた base も反映する。
 
+   | 最初の href 付き base | HTML 規則から分かる描画側の扱い | mIV の解析側 |
+   | --- | --- | --- |
+   | base なし・href なしのみ | 文書 URL が基準 | XHTML 自身を基準とする |
+   | 空・相対・ルート相対・同一仮想ホストの絶対 URL | 文書 URL で解決した base を採る | 同じ URL を採用。末尾 `/` を保ち、ディレクトリとファイルを区別する |
+   | 別ホスト・別 scheme・`//host`・`file:` 等の解析可能な URL | base を採る。要求が遮断されても文書 URL に戻るわけではない | 同じ base で画像を解決し、仮想ホストのローカルメンバーに対応しなければ既存の外部画像と同じく直接画像・寸法推定に使わず iframe へ渡す |
+   | `data:`・`javascript:` | HTML 規則により文書 URL へ fallback | 同じく文書 URL を使う |
+   | URL として解析不能 (例 `http://[`) | 文書 URL へ fallback | 同じく文書 URL を使う。二つ目の base は採らない |
+   | ローカル base の `..` / encoded dot によるルート越境 | WHATWG の URL 解析はルートへ clamp する | clamp 前の生の参照を検査して拒否。安全規則による変換失敗とし、別ファイルへの読み替えはしない |
+   | ローカル base の encoded separator・Windows 不正名・不正な UTF-8 復号 | URL の解析自体は通る場合がある | 既存の安全規則で拒否し、変換失敗にする |
+
+   解析側のローカル URL は HTTPS・host `epub.invalid`・標準ポート・認証情報なしに限る。
+   外部 base からの `/a.png` も外部のままであり、書庫ルートへ読み替えない。
+   ローカル base と、その base から解決する各画像の双方に、URL の正規化前の越境・encoded separator
+   検査と、復号した実名の Windows 名検査を適用する。先頭の区切り用の空セグメント以外は、
+   空パスセグメントも URL の深さに数える (`..` はまずその空セグメントを取り除く)。
+   例えばルートの文書からの `a//../../x` はルート内の `x` で、`a//../../../x` は越境として
+   join の clamp 前に拒否する。base 自身と base からの画像参照にも同じ検査・数え方を使う。
+   query / fragment 内の `..` は越境として数えない。base が指すディレクトリ自体の実在は要求しない。
+   画像 src 等に明記された外部 URL を直接画像にしない従来の分類は維持する。
+
+   描画側は `render.rs` で iframe へ元 XHTML、リフローへ style だけ加えたコピーを渡し、
+   base を除去・書換えしない。`webview.rs::install_request_guard` は URL 解決後の要求に 403 を返し、
+   仮想ホスト外のナビゲーションも中止する。これらは base 要素を不採用にする処理ではない。
+   上表の描画側はこのコードと HTML 規則に基づく説明で、実機 WebView2 での base の採否、
+   外部要求遮断時の表示、直接画像 / iframe の一致、ページ寸法は **未確認**。
+
+   追加テストは `xhtml_base_selects_image_dimensions_and_print_source`、
+   `xhtml_base_absent_keeps_document_relative_image`、
+   `xhtml_base_first_href_wins_including_empty_and_invalid_values`、
+   `xhtml_base_local_urls_keep_directory_file_root_and_encoding_semantics`、
+   `xhtml_base_empty_segments_match_browser_paths_and_escape_checks`、
+   `xhtml_base_external_urls_do_not_fall_back_to_local_images`、
+   `xhtml_base_and_images_reject_unsafe_local_paths`。中心となる参照先・寸法・印刷 src のテストは
+   修正前のコードでは旧画像を選ぶため失敗する構成 (実行はしていない)。実行コマンドは
+   `cargo test -p epub-pdf-worker --lib package::tests::xhtml_base_`。
+2. **ZIP メンバー同士の大文字小文字の衝突はファイルシステムへ任せる仕様として閉じる**。
+   利用者決定 (統括経由、2026-12-16): mIV は展開先のファイルシステムの規則に任せる。
+   大文字小文字を区別しない展開先で同じ名前に当たるメンバーは、展開の順で上書きされ、
+   特別な処置はしない。`extract_file` のコードは変更しない。同一内容かを比較して異なる場合だけ
+   失敗にする案や、別名へ展開して参照も書き換える案は採用しない。
+   ZIP 内の実名で解析した画像の寸法と、展開後に描画する内容が違い得ることもこの仕様に含む。
 3. **生成名の衝突回避を実装**。上記の命名規則を両生成経路で共有する。ZIP メンバー同士の
    展開衝突 (2) は変更しない。追加した worker 単体テストは
    `generated_html_keeps_available_names_and_content`、
@@ -488,8 +529,7 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
    `generated_html_avoids_case_only_archive_members` (Windows 限定)。合成 EPUB を一時展開し、
    元メンバーの保持、連番・ディレクトリ・生成済みファイルとの衝突回避、空いている従来名と
    生成内容の維持を検査する。実行予定 filter は
-   `cargo test -p epub-pdf-worker --bin mimageviewer-epub-pdf render::tests::generated_html_`。
-   1 は停止条件に従って実装しておらず、base 対応の単体テストも追加していない。
+   `cargo test -p epub-pdf-worker --lib render::tests::generated_html_`。
 
 回帰検証は合成 EPUB と一時展開先だけを使い、実ユーザーの本・設定には触れない。
 WebView2 の実描画と URL→Windows ファイル配送は別途承認された実機検証の対象とする。
