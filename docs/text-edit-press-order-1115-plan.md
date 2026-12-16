@@ -1,0 +1,356 @@
+# §1.1115 クリック直後の入力の順序 (TextEdit の押下と文字の処理順) — 設計
+
+状態: 設計 r4、独立レビューで ACCEPT (GPT-6.3 Astra / high、2026-12-16)。r1〜r3 の REVISE を受けて範囲を絞り、境界の条件を足した。実装は統括の指示 (2026-12-16) で Codex が担当。v6.3 には入れない (v6.4 以降)。
+backlog: [next-release-backlog.md の §1.1115](next-release-backlog.md)。
+
+## 1. 観測と出どころ
+
+- サブ PC の Claude の報告 (`C:\home\mimageviewer-subpc\v630\results-subpc\k1216b\report-k1216b-add1.md`、写真と tags.db):
+  「タグを付ける/外す」ダイアログ (一覧で <kbd>T</kbd>) のタグの欄をクリックし、待たずに画面操作ツールで
+  文字列をまとめて入力すると、先頭の 1 文字が末尾に付く (`tag-echo-05` → `ag-echo-05t`)。
+  egui 0.37 の版 (d74eaf900) で 4 件中 3 件、0.38 の版で 4 件中 2 件。クリックの後 0.5 秒待つと、どちらも 4 件中 0 件。
+- 実行時の挙動について、開発側の観測は無い。以下の原因はコードの読みと、§3 のテスト (headless の egui と App のフレーム) による。
+
+## 2. 原因 (コードの参照)
+
+### 2.1 欄
+
+`src/ui_dialogs/tag_apply.rs` の `crate::ime_focus::add_sized_singleline(... &mut self.tag_apply_input ...)`。
+hint text `作品名・作者名など` 付き。何も focus されていなければ毎フレーム `input_resp.request_focus()` で
+focus を取り直すので、利用者がクリックする時点で欄はふつう focus を持ち、空 (付けた後に `tag_apply_input.clear()`)。
+`crate::ime_focus` / `crates/egui-ime` の helper は入力位置を変えない (`set_char_range` は
+`select_all_on_dialog_open` だけで、このダイアログは使っていない)。
+
+### 2.2 入力位置を先頭へ戻す処理
+
+`vendor/egui/src/widgets/text_edit/builder.rs` の `TextEdit::show_returning_text`:
+
+1. **キーと文字の処理が先**: 欄の配置を作る途中で `handle_events` → `events()` が、その pass の
+   `Event::Text` / `Key` / `Ime` を全部処理し、最後に `state.cursor.set_char_range` で入力位置を保存する
+   (`t` を入れて入力位置 1)。
+2. **押下の処理が後**: 配置の確保 (`allocate`) の後、`state.cursor.pointer_interaction(...)` が
+   `response.hovered() && any_pressed()` のとき `ccursor_range = CCursorRange::one(cursor_at_pointer)` で
+   入力位置を押下の位置に置き直す。
+3. **空欄 + hint text では古い配置で位置を決める**: 文字列が空で hint text があると、`handle_events` には
+   配置の写し (`galley_clone`) を渡し、押下の位置決めと描画には**文字を入れる前の空の配置** (`galley`) を使う
+   (「最初の 1 打鍵は 1 フレーム遅れて表示する」の注記)。空の配置ではどこを押しても位置 0。
+
+押下と最初の文字が同じ pass に入ると (画面操作ツールのクリック直後の入力、人の速い入力でも起こり得る)、
+1 で `t` が入った後に 2・3 が入力位置を 0 へ戻し、残りの文字は `t` の前に入る。待つと押下と文字が別の
+pass に分かれ、押下の pass では空欄の位置 0 が正しく、次の pass の文字はその後に入る。件数がばらつくのは、
+押下と最初の文字が同じ pass に入るかどうかが、描画の間合いで決まるため。
+
+**根本原因**: TextEdit は 1 pass の中の押下と、押下より後に届いたキー・文字を、時間の順ではなく
+「キー・文字 → 押下」の固定の順で処理する。空欄 + hint text では、さらに押下の位置を古い配置で決める。
+
+### 2.3 同じ原因の別の現れ方 (同じ形の欄)
+
+原因は egui の TextEdit 自体にあるので、mIV のすべての TextEdit (helper 経由・raw とも) が同じ順序で動く。
+現れ方は欄の状態で 3 つに分かれる (§3 のテストで固定):
+
+| 欄の状態 | 押下と同じ pass の文字 | 今の結果 (例) | 正しい結果 |
+| --- | --- | --- | --- |
+| A. 空・hint text あり・すでに focus | 末尾へ回る | `tag` → `agt` | `tag` |
+| B. 空・hint text なし・すでに focus | 見た目は正しい (押下位置が新しい配置の末尾) | `tag` | `tag` |
+| C. 文字あり・すでに focus、文字の前を押す | 押す前の入力位置に入り、続きは押した位置に入る | `abc` + `x`,`y` → `yabcx` | `xyabc` |
+| D. focus なし (クリックで focus を得る) | 捨てられる (`events()` は focus のある欄だけ処理) | `tag` → `ag` | `tag` |
+
+A に当たる欄 (空で hint text 付き、表示中に自動で focus を取る) の数え上げは §6。
+
+## 3. 再現テスト (今のコードで落ちる)
+
+`src/app/tests/typing/click_then_type.rs`。素の `egui::Context` と TextEdit 1 つのもの (A〜D と順序の対) と、
+本物の App のフレームでタグのダイアログを通すものがある。
+
+| テスト | 形 | 今 | 直した後 |
+| --- | --- | --- | --- |
+| `click_then_type_same_pass_empty_hint_field_keeps_first_char_first` | A。押下 → `t` が同じ pass、続けて `ag` | 失敗 `agt` | 成功 `tag` |
+| `click_then_type_same_pass_empty_field_without_hint_control` | B (対照) | 成功 | 成功 |
+| `click_then_type_same_pass_nonempty_field_inserts_at_clicked_position` | C。`abc` の先頭を押下 → `x`、続けて `y` | 失敗 `yabcx` | 成功 `xyabc` |
+| `click_then_type_text_before_press_on_empty_hint_field` | A の逆順。`t` → 押下 → 離しが同じ pass、続けて `ag` | 失敗 `agt` | 成功 `tag` (部分 1) |
+| `click_then_type_text_before_press_release_next_pass_on_empty_hint_field` | A の逆順で、離しと `ag` が次の pass | 失敗 `agt` | 成功 `tag` (部分 1) |
+| `click_then_type_text_before_press_keeps_old_caret` | C の逆順。`x` → 先頭を押下、続けて `y` | 成功 `yabcx` | 成功 `yabcx` (固定) |
+| `click_then_type_shift_after_press_keeps_existing_text` | 押下 → 離し → Shift → `X` が同じ pass (条件 6 の固定) | 成功 | 成功 (並べ直さない) |
+| `click_then_type_enter_before_press_keeps_committed_text` | Enter → 押下 → `x` が同じ pass (条件 7 の固定) | 成功 `abc` | 成功 (並べ直さない) |
+| `click_then_type_double_click_on_empty_hint_field_is_unchanged` | 空欄 + hint text で 1 回目のクリックの後、二重クリックの押下 → 離し → `t` が同じ pass、続けて `ag` (共通条件 5 の固定。今の結果 `agt` を変えない) | 成功 `agt` | 成功 (部分 1・2 とも効かない) |
+| `click_then_type_same_pass_unfocused_field_keeps_first_char` | D。押下で focus を得る pass の文字 | 失敗 `ag` | `#[ignore]` (§1.1116) |
+| `typing_tag_apply_click_then_type_same_pass` | 報告の経路。focus 済みの空欄を押下 → `t` が同じ pass、続けて `ag`。各フレームで下書きと入力位置を確かめる | 失敗 (入力位置 0) | 成功 |
+
+App のテストは、準備で欄の中央を押しているので、二重クリックにならないよう欄の右寄り (中央から 6 px より遠い)
+を押す (Astra r1 P3-2)。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/click_then_type/)'
+```
+
+結果は §7。
+
+## 4. 直し方
+
+### 4.1 範囲: 欄の持ち主が変わらない押下だけを、届いた順に処理する
+
+設計 r1 は「すべての TextEdit で、押下より前の入力・押下・押下より後の入力を届いた順に処理する」だった。
+独立レビュー (Astra r1、REVISE) で、次の組み合わせが TextEdit ごとの `has_focus()` では一意に決まらないと指摘された:
+押下で focus が別の欄へ移る pass の文字の持ち主 (描画順で両方の欄に入る・どちらにも入らない)、IME の変換中の押下と
+確定・取消、1 pass の複数の押下、二重・三重クリック、複数行のスクロール追従。
+
+CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る代わりに、**持ち主も選択の単位も変わらない押下**に
+範囲を絞る。報告の形 (A) と C はこの範囲に入る。範囲外の pass は今と同じ 1 回の処理のまま (挙動を変えない)。
+
+直し方は 2 つの部分に分ける。
+
+- **部分 1 (位置決めの配置)**: 空欄 + hint text の経路で、押下の位置決めに、その pass で適用済みの入力を反映した配置
+  (`handle_events` に渡した `galley_clone`) を使う。描画は今と同じく空の配置。hint の無い経路は今も適用済みの配置で
+  位置を決めているので、hint の有無で位置決めの配置がそろう。押下の前に文字が入った pass (A の逆順。離しが同じ pass
+  でも次の pass でも) はこれで直る (r2 P2-1)。
+- **部分 2 (並べ直し)**: 押下の後に届いた入力を、押下の処理の後に適用する。
+
+両部分とも、下の**共通条件 1〜8 がそろう pass だけ**に効く。部分 2 はさらに条件 9 を要る。部分 1 を常に効かせると、
+範囲外の二重・三重クリックや Shift クリックで選択の範囲が変わり、次の文字が既存の文字を置き換える (r3 P1-1。
+空の配置では単語の選択が `0..0` だが、`t` の入った配置では `0..1` になり、次の `ag` が `t` を消す)。
+
+条件 (TextEdit の処理の始め、`handle_events` に入る時点で 1 回だけ判定する。共通条件のどれかが外れたら、
+部分 1・2 とも効かせず今と同じ。`pointer_button_targets()` などの Context の読み取りは `ui.input()` の closure の外で行う
+(Context の再入を避ける)):
+
+1. **1 行の欄** (`multiline == false`)。複数行のスクロール追従 (r1 P2-4) を範囲から外す。
+2. **前の pass から focus が続いている**: `had_focus_last_frame(id) && has_focus(id)`。この pass の中で得た focus
+   (履歴欄の `activate_reserved_focus`、egui の予約された focus・AccessKit の focus 要求の実体化) は範囲外 (r2 P2-3)。
+   `ui.widget_style()` の `read_response` で起こる別の場所の押下による focus の放棄 (r1 P1-1 の後半) の後に判定する。
+   `set_focus_lock_filter` も `had_focus_last_frame` を要るので、後半の前の掛け直しが効く。
+3. **この pass の押下はちょうど 1 回で、主ボタン、押下先がこの欄**: `Context::pointer_button_targets()` (§1.1074 P2、
+   begin_pass で前 pass の widget から押下ごとに決めた証跡) の押下の辺がちょうど 1 つで、`button == Primary`、
+   `target == Some(id)` (TextEdit の id。`WidgetAtom` に同じ id を渡している)、`eligible == true`。その辺の位置とボタンが、
+   境目にするフィルタ前の `Event::PointerButton { pressed: true }` と一致する (列の中の押下もちょうど 1 つ)。
+   独自に hit-test しない。
+4. **ボタンの辺がこの押下とその離しだけ**: `InputState::pointer` の `button_edges()` (pass の中の順序付きの辺) が、
+   条件 3 の押下 1 つと、あればその後の同じボタンの離し 1 つだけ。ほかのボタンの辺も、押下より前の離しも無く、
+   pass の終わりに押されているボタンは、離しが無い場合の主ボタンだけ。前の pass から続く capture や保持
+   (`vendor/egui/src/context/press_position_tests.rs` の規則) をこれで外す (r2 P2-2・r3 P3-1)。`any_down()` は pass の終わりの
+   状態なので、それだけでは判定しない。
+5. **ふつうのクリックで、drag になっていない**:
+   - 押下の側: `press_click_count() <= 1`。
+   - 離しが同じ pass にあるとき: その離しの辺の `click` が `Some((_, 1))` (離しの側で数え直した回数も 1。位置の無い
+     離しや、長押しで click にならなかった離しは `None` なので外れる。r3 P2-2)。
+   - 離しが無いとき: `could_any_button_be_click()` (まだ click になり得る保持)。
+   - egui が実際に drag と判定していない: `Context::interaction_snapshot()` の `drag_started` と `dragged` が
+     `Some(id)` でない。`is_decidedly_dragging()` は押下の pass では常に false なので使わない (r3 P2-1。widget の境界を
+     越えた 4 pt の移動でも drag になる規則、`press_position_tests.rs`)。
+6. **Shift が関わらない**: 押下の `modifiers.shift` と、pass の最終の `InputState::modifiers.shift` (`pointer_interaction`
+   が読む値) がどちらも false (r2 P1-1。押下の後に Shift を押して大文字を打つ pass を外す)。
+7. **入力の終わりをまたがない**: 押下より前のフィルタ後の入力に、この欄の `return_key` に一致する押下が無い。
+   1 行の欄の `events()` は `return_key` で focus を手放して打ち切るので、押下より後を適用すると、確定する文字列が
+   変わる (r2 P1-2。タグの欄の Enter による追加)。`events()` の中で打ち切るのはこの 1 か所だけ。
+8. **IME と別の挿入経路が関わらない**: この欄が変換中でなく (`cursor_purpose` が `ImeComposition` でない)、この pass に
+   `Event::Ime` と `Event::MiddleClickPaste` が無い (r1 P1-2・P3-1)。
+9. **(部分 2 だけ) 押下より後に編集の入力がある**: 押下より後のフィルタ後の入力に、`Event::Text`・`Event::Paste`・`Event::Cut`・
+   `Event::Copy`・押された `Event::Key` (離しは数えない) のどれかがある。離し・移動だけなら並べ直さない (r2 P2-1)。
+
+共通条件 1〜8 がそろえば、押下の後の入力の持ち主はこの欄だけ: 前の pass から focus を持ち、押下先も自分なので、
+`SurrenderFocusOn` のどの設定でも (hovered の欄は `pointer_clicked_elsewhere` にならない) focus は動かない。
+ほかの欄は focus を持たない。履歴欄が描画中だけ `Never` にする場合も、▼・× は別の id なので条件 3 で外れる。
+
+### 4.2 並べ直しの手順
+
+`vendor/egui/src/widgets/text_edit/builder.rs` の `TextEdit::show_returning_text` と `events()` だけを変える。
+
+1. 境目は、フィルタ前の `InputState::events` の中の、条件 3 の押下 (`Event::PointerButton { pressed: true }`) の位置。
+   前半・後半それぞれを、そのときの focus のフィルタで絞る (フィルタ後の配列に境目の位置を流用しない。r1 P2-2)。
+2. `events()` を「前処理 (undoer への最初の `feed_state`)」「入力列の適用」「後処理 (`set_char_range` と最後の
+   `feed_state`)」に分ける。並べ直さない pass は今と同じ 1 回の呼び出しと同じ順になる。並べ直す pass では
+   前処理 1 回・適用 2 回・後処理 1 回で、undoer へは今と同じく前後の 2 回だけ渡す (r1 P2-3)。前半の適用の後は
+   入力位置を `state.cursor` に置く (押下の処理がそこから読む)。
+3. 配置の途中の `handle_events` は前半だけを適用する。AccessKit の値の設定 (`accesskit_set_text_request`) は
+   今と同じくこの 1 回目だけで扱う (全入力の最後の値を使う今の規則のまま。時間の順の対象外と明記する)。
+4. 押下の処理 (`pointer_interaction`、focus の再要求、新しい押下での `interrupt_ime`) は今の場所のまま。
+   位置決めには**前半を反映した配置**を使う (hint の経路では部分 1 の `galley_clone`)。並べ直す pass では、
+   位置決めの座標に `interact_pointer_pos()` (離しの位置、または保持中の最後の位置) ではなく条件 3 の押下の位置を
+   使う (layer の変換は `MiddleClickPaste` の経路と同じく `layer_transform_from_global`)。条件 5 で単独のクリックが成立しているか、まだその候補として保持中なので (先の離しを待つ処理は足さない)、
+   操作の種類は変わらず、文字の位置だけが押した場所に合う。1 行の欄なので `available_width` の前提
+   (r1 P2-4 の後半) は崩れない。
+5. 押下の処理の直後、`text_changed` の `response.mark_changed()` より前に、後半を適用する。入る前に
+   `set_focus_lock_filter` を今と同じく掛け直す (押下の `request_focus` が filter を初期化するため。r1 P2-2)。
+   入力位置は押下の処理の後の `state.cursor` から読む。
+6. 後半で文字が変わったら、配置を作り直して描画に使い (hint の経路を除く)、`request_repaint` する。
+   今の pass の確保済みの幅は前半の配置のまま (自動幅の欄は次の pass で合う。今の hint の経路の
+   「最初の 1 打鍵は 1 フレーム遅れ」と同じ扱い)。横のスクロール位置 (`text_offset`) は今と同じく、後の処理で
+   最終の配置と入力位置から決まる。
+7. 出力の統合: `prev_cursor_range` は前半の適用の前の値 (押下による選択の変化も `selection_changed` に入る)。
+   `cursor_range` と保存する状態は後半の後の値。`text_changed` は前半・後半の OR で、`mark_changed` は今の 1 か所だけ。
+   password 欄は今の layouter と秘匿の規則のまま (並べ直しは文字の扱いを変えない)。
+
+結果: A は `tag` (部分 2)、A の逆順は `tag` (部分 1)、C は `xyabc` (部分 2)、C の逆順は `yabcx` (今と同じ)。
+共通条件から外れる pass は今と同じ (部分 1 も効かない)。
+
+### 4.3 範囲外 (今の挙動のまま) と理由
+
+| 形 | 理由 |
+| --- | --- |
+| 押下で focus が別の欄・別の widget へ移る pass (D を含む) | 押下の後の入力の持ち主を決めるには、TextEdit ごとの `has_focus()` ではなく、pass の中の入力の持ち主を 1 か所で決める仕組みが要る (r1 P1-1)。本件の範囲を超えるので、症状のパッチは入れず §1.1116 にする (§4.4) |
+| IME の変換中・`Ime` を含む pass | 未確定文字はバッファの中の選択範囲で表され、押下で範囲が移ると確定・取消の位置が食い違う (r1 P1-2)。今の「新しい押下で中断」の規則のまま |
+| 1 pass に押下が 2 回以上、二重・三重クリック、Shift クリック、右クリック | 集約された `Response` と押下の対応、単語・行の選択の単位、§1.691 の選択の保持 (r1 P2-1・P3-1) |
+| 複数行の欄 | 配置の確保の後の挿入でスクロールの追従が崩れ得る (r1 P2-4)。複数行の自動 focus の欄は動画のしおりの一括貼り付けだけ |
+| 押下の後に Shift を押す、押下より前に Enter、pass の中で得た focus、前の pass からのボタンの capture、drag | 条件 2・4〜7 (r2 P1-1・P1-2・P2-2・P2-3)。並べ直すと、選択の置換・確定する文字列・持ち主が変わり得る |
+| 押下の無い pass (drag の継続中の入力など) | 境目が無い。今と同じ |
+
+### 4.4 別項目にするもの (§1.1116)
+
+統括が §1.1116 を取った (master 902a7549e)。master の backlog の本文は取り込みのときに統括が入れる。本文の案:
+
+> ### 1.1116 クリックで focus を得る pass の文字が捨てられる / 押下で欄を移る pass の文字の持ち主 — §1.1115 の調査から (2026-12-16)
+>
+> - 状態: 起票。§1.1115 の設計 (`docs/text-edit-press-order-1115-plan.md` §4.3) で範囲外にした残り。実行時の観測は無い (headless のテストとコードの読み)。
+> - 1: focus の無い 1 行の欄をクリックし、同じ pass に文字が届くと、その文字が捨てられる。egui の TextEdit の `events()` は focus のある欄だけ処理し、押下の focus の要求はその後に来る。テスト `click_then_type_same_pass_unfocused_field_keeps_first_char` (`#[ignore]`)。
+> - 2: focus のある欄 A から欄 B を押し、同じ pass に文字が届くと、A・B のどちらが文字を受け取るかが、`SurrenderFocusOn` の設定・離しの pass・描画の順で変わる。TextEdit ごとの `has_focus()` では一意に決まらない (Astra r1 P1-1)。
+> - 直すには、pass の中で入力の持ち主を 1 か所で決める仕組みが要る。egui の pass を押下で分ける案は、mIV の Win32 キー列 (`src/key_input.rs`) が egui の入力と同じ配送フレームに属する前提 (`src/app/update_phases.rs` の `input_begin_key_frame`) を崩すので採らない。mIV は描画の前にキー操作の持ち主を決めている (`keyboard_owner_for_pass`)。D の改善では、その文字がショートカットへ流れないことも確かめる。
+
+### 4.5 採らない案と理由
+
+- **mIV 側でクリックの後に待つ・入力を遅らせる・入力位置を末尾へ直す**: 遅らせる・後から直すのは症状の
+  パッチ (CLAUDE.md の「バグ修正の一般原則」)。C も残る。
+- **egui の pass 自体を押下の位置で分ける** (押下より後の入力を次の pass へ持ち越す): 全 widget で順序が合うが、
+  mIV の Win32 キー列 (`src/key_input.rs`) は egui の入力と同じ配送フレームに属する前提で、ショートカットの判定は
+  その列から読む。egui の入力だけを次の pass へ送ると、キーの押下と文字が別のフレームに分かれる。キー列も同じ位置で
+  分けるには、Win32 のメッセージと winit のイベントの順序を突き合わせる仕組みが要り、影響の範囲が大きい。
+- **すべての TextEdit で並べ直す (設計 r1)**: §4.1 のとおり、持ち主の変わる組み合わせと IME を扱い切れない。
+- **空欄 + hint text の位置決めだけ新しい配置にする**: A のうち中央を押した場合だけ直り、C と、欄の左寄りを押した
+  A は残る。§4.2 の 4 として含める。
+
+### 4.6 状態の組み合わせを減らす検討 (CLAUDE.md「設計の簡素化」)
+
+新しい状態・フラグ・pass をまたぐ持ち越しは作らない。判定は pass ごとに入力と既存の証跡から 1 回で決まり、
+外れたら今と同じ経路。並べ直す範囲を「持ち主も選択の単位も変わらない」押下に絞ったことで、欄の切り替え・IME・
+複数の押下・複数行の組み合わせを扱わずに済む (r1 で指摘された組み合わせの大半)。まれな失敗に当たるものは無い。
+
+### 4.7 実装で足すテスト (実装の受け入れ条件)
+
+§3 のテストに加えて、実装担当が足す。範囲外の形は「今と同じ結果」を、実装の前の版で記録した値と比べて固定する。
+
+- 範囲外の固定: 二重・三重クリックの押下と文字が同じ pass、Shift クリック、右クリック (§1.691 の選択の保持)、
+  1 pass に押下 2 回、IME の変換中の押下 (Preedit → 押下 → Commit / Disabled / 空 Preedit)、押下先が別の欄
+  (2 つの欄、描画順の両方向、離しが同じ pass・次の pass)、複数行の欄、`MiddleClickPaste`。
+- r4 の補足 (Astra r4 P3、設計は変えない):
+  - 前半・後半の両方に文字がある pass: 空欄 + hint text で `Text("t")` → 中央を押下 → 離し → `Text("ag")` が `tag`、
+    `abc` の末尾で `Text("x")` → 先頭を押下 → 離し → `Text("y")` が `yabcx`。文字列に加えて入力位置も確かめる。後半の始めに
+    描画用の空の配置で `state.cursor.range()` を取ると入力位置が 0 に戻るので、後半も前半を反映した編集用の配置を使う。
+  - 部分 1 だけが効く pass の出力の整合: 空欄 + hint text に `abc` を入れてから同じ pass で文字の途中を押す。押下の後の
+    保存状態と `output.cursor_range` が一致すること。
+- r3 で足した境界: 空欄 + hint text で二重・三重クリックの押下と `t` が同じ pass、続けて `ag` (部分 1 も効かず今と同じ
+  `agt`。選択の範囲も今と同じ)、空欄 + hint text の左端を押して Shift → 大文字、widget の境界を越える 4 pt の移動を
+  伴う押下 (drag) と文字、長押し・位置の無い離し (click にならない) と文字。どれも操作の直後の選択の範囲と次の文字まで
+  確かめる。
+- r2 で足した境界: 押下 → 離し → `ModifiersChanged(SHIFT)` → `Text("X")` が同じ pass (今と同じく既存の文字を消さない)、
+  `Enter` → 押下 → `Text` が同じ pass (今と同じく確定する文字列は押下の前のもの。タグの欄の App のテストも)、
+  押下は単独で離しの側だけ二重クリックになる位置 (前のクリックから 6 pt の外で押し、内で離す)、前の pass から右ボタンを
+  押したまま主ボタンを押す、この pass で予約の focus を実体化した欄 (履歴欄)。
+- 範囲内の整合: 押下の後の矢印・Tab・Enter (filter の掛け直し)、並べ直した後の Undo / Redo、
+  `output.cursor_range` と保存状態の一致、`response.changed()`、password 欄。hint の経路の AccessKit の選択
+  (描画用の空の配置から作るので、この pass ではずれ得る。今の「1 フレーム遅れ」と同じく、次の pass で最終の
+  入力位置に合うこと。r2 P3-2)、自動幅の欄への長い貼り付けの次の pass の幅と横スクロールの位置。
+- App のフレーム: §3 の App のテストに加え、範囲内の押下の後の文字がショートカットにならないこと
+  (今のテストの harness は KeyAction への変換を毎フレーム検査する)。
+
+### 4.8 触れないもの
+
+- `pointer_interaction` の中身 (§1.691 の右クリックの選択保持、二重・三重クリック、Shift クリック、drag の継続)。
+- `crate::ime_focus` / `crates/egui-ime` の helper、`tag_apply.rs` の自動 focus (原因ではない)。
+- §1.1074 P2 の押下ごとの証跡 (読むだけ)。
+
+## 5. vendor の egui の変更であることの扱い
+
+- 直す場所は vendor の egui なので、`vendor/egui/PATCHES.md` に節を足す (ファイル / hunk と保持する規則)。
+- ブランチで本体 lib 全件 (`.\scripts\test-lib-full.ps1` を run-heavy の `-FullTest`) が要る (vendor の egui は共有の土台)。
+- 上流 egui にも同じ順序の問題がある (0.38.0 の `builder.rs` は mIV の差分の外の箇所)。外へ出すのは利用者の判断が要るので、
+  今は出さない (統括、2026-12-16)。出せる形の要約は §8。
+
+## 6. 同じ形の欄 (A: 空・hint text・表示中に自動 focus)
+
+2026-12-16 のコード読み (製品コードのみ、テストは除く)。A の形がそろうもの (表示中に自動で focus を取り直す、
+またはボタンで focus を要求する。開いたときにふつう空。hint text あり):
+
+| 欄 | 場所 | focus の取り方 |
+| --- | --- | --- |
+| タグを付ける/外すのタグ (報告の欄) | `src/ui_dialogs/tag_apply.rs` `add_sized_singleline` | 何も focus が無ければ毎フレーム |
+| メタデータ欄の「+」のタグ入力 (画像・音楽) | `src/ui_metadata_panel.rs` `add_sized_singleline` | 「+」で要求 |
+| 動画の overlay の「+」のタグ入力 | `src/video/native_presenter/overlay_draw.rs` `add_sized_singleline` | 「+」で要求 |
+| Ctrl+T のタグ表示の欄 (`#タグ`) | `src/ui_main.rs` `ui_history_field::show_singleline` | 開いたとき |
+| Ctrl+G・Ctrl+F・お気に入り検索・Everything の検索欄 | `src/global_search_ui.rs`・`src/ui_main.rs`・`src/global_search_ui/everything/ui.rs` | 開いたとき (下書きが残っていれば文字ありで C の形) |
+| PDF のパスワード・書庫のパスワード | `src/ui_dialogs/pdf_password.rs`・`src/ui_dialogs/archive_convert.rs` `add_singleline_sensitive` | 何も focus が無ければ毎フレーム |
+| mIV Remote の PIN の変更 | `src/remote_ipc/ui.rs` `add_singleline_sensitive` | 「PIN を変更」の後に 1 回 |
+| 題名の無いしおりの名前 (本・動画)、名前の無い補正の保存枠 | `src/ui_adjustment_panel.rs`・`overlay_draw.rs` | 編集の開始時 |
+| 動画のしおりの一括貼り付け (複数行) | `overlay_draw.rs` raw `TextEdit::multiline` | 開いたとき・何も focus が無ければ毎フレーム |
+
+文字の入った欄 (開くフォルダ・書き出し名など) は C の形、自動で focus を取らない欄 (ファセットの絞り込み、
+環境設定の検索、文字の注釈のフォント検索など) は D の形に当たる。アドレス欄・コレクション名・本の名前・
+スマートフォルダの条件は hint text が無いので A には当たらず、C・D の形だけ当たる。名前の変更は Win32 の
+ダイアログで egui ではない。今回の修正 (§4) で直るのは、1 行の欄で前の pass から focus を持つ欄を押した場合
+(A・C) と、空欄 + hint text で押下の前に文字が入った場合 (部分 1)。D・複数行の欄・§4.3 の範囲外の形は残る。D と欄の切り替えは
+§1.1116 で扱う。欄ごとの対処はしない。
+
+## 7. 記録
+
+- 2026-12-16 17:47、run-heavy 経由 (`cargo nextest run -p mimageviewer --lib -E 'test(/click_then_type/)'`、
+  土台は master 99ab939be + このテスト): 5 件中 1 件成功・4 件失敗。予想どおり。
+  - A `click_then_type_same_pass_empty_hint_field_keeps_first_char_first`: 失敗、`"agt"` (期待 `"tag"`)。
+  - B `click_then_type_same_pass_empty_field_without_hint_control`: 成功 (対照)。
+  - C `click_then_type_same_pass_nonempty_field_inserts_at_clicked_position`: 失敗、`"yabcx"` (期待 `"xyabc"`)。
+  - D `click_then_type_same_pass_unfocused_field_keeps_first_char`: 失敗、`"ag"` (期待 `"tag"`)。
+  - `typing_tag_apply_click_then_type_same_pass`: 失敗。押下と `t` の pass の直後に `caret/composition end`
+    が 0 (期待 1)。下書きは `t` で、入力位置だけが先頭へ戻った。報告の `tag-echo-05` → `ag-echo-05t` と同じ。
+- 設計 r1 の独立レビュー (GPT-6.3 Astra / high、read-only、2026-12-16、対象 c1936ad25): REVISE。P1 2 件
+  (押下で欄を移る pass の文字の持ち主、IME の変換中の押下)、P2 4 件 (複数の押下・二重クリック、filter、2 回の
+  `events()` の統合と undoer、複数行のスクロール)、P3 2 件 (クリックの種類・password、App のテストが二重クリックに
+  なり得る)。原因の分析 (A〜D) は正しいとの確認。r2 で §4 の範囲を絞り、§3 にテストを足した。
+- 2026-12-16、r2 のテスト (run-heavy 経由、`--run-ignored all`): 7 件中 2 件成功・5 件失敗。予想どおり。
+  失敗: A (`agt`)、A の逆順 (`agt`)、C (`yabcx`)、D (`ag`、`#[ignore]`)、App (入力位置 0)。
+  成功: B (対照)、C の逆順 (`yabcx`、固定)。
+- 設計 r2 の独立レビュー (同じ会話の続き、対象 1dc827e0f): REVISE。P1 2 件 (押下の後の Shift で選択の置換、押下より
+  前の Enter をまたぐ)、P2 3 件 (条件 7 と A の逆順の不整合、単一の押下の証跡と離しの側のクリック回数・capture・座標、
+  pass の中で得た focus)、P3 2 件 (§6 の旧結論、hint の経路の AccessKit の選択と自動幅)。r3 で §4.1 を部分 1・2 に分け、
+  条件を 1〜9 にし、§3 にテストを 3 本足した。
+- 2026-12-16、r3 のテスト (run-heavy 経由、`--run-ignored all`): 10 件中 4 件成功・6 件失敗。予想どおり。
+  失敗: A、A の逆順 (離しが同じ pass・次の pass)、C、D (`#[ignore]`)、App。成功: B、C の逆順、Shift の固定、Enter の固定。
+- 設計 r3 の独立レビュー (同じ会話の続き、対象 316df82e4): REVISE。P1 1 件 (部分 1 を常に効かせると、範囲外の
+  二重・三重クリックと Shift で選択が変わり文字が消える)、P2 2 件 (`is_decidedly_dragging()` は押下の pass で常に false、
+  `could_any_button_be_click()` は離しの click の成立を保証しない)、P3 2 件 (条件 4 の判定方法、Shift の固定テストを完全一致に)。
+  r4 で両部分を共通条件 1〜8 の下に置き、条件 4・5 を `button_edges()` と `interaction_snapshot()` に合わせ、テストを直した。
+- 2026-12-16、r4 のテスト (run-heavy 経由、`--run-ignored all`): 11 件中 5 件成功・6 件失敗。予想どおり。
+  失敗: A、A の逆順 2 本、C、D (`#[ignore]`)、App。成功: B、C の逆順、Shift の固定 (`abcX`)、Enter の固定、二重クリックの固定 (`agt`)。
+- 設計 r4 の独立レビュー (同じ会話の続き、対象 8b603a3c2): **ACCEPT**。P1・P2 なし。P3 3 件 (前半・後半の両方に文字が
+  ある pass のテスト、部分 1 だけの pass の出力の整合、保持中のクリックの説明) は実装で扱える補足で、§4.2 の 4 と §4.7 に入れた。
+- 2026-12-16、実装 (GPT-6.1 Sol / high、builder.rs の `press_order_plan` と前半・押下・後半の順、テスト 27 本追加)。run-heavy 経由の `click_then_type` 38 件 (`--run-ignored all`): 37 件成功。失敗は D (`#[ignore]`、§1.1116) の 1 件だけで予想どおり。途中で直したのはコンパイルエラー 3 件と、テスト側の期待値の誤り 4 件 (選択の primary/secondary の取り違え、hint の経路で文字が入った pass の描画用の配置から位置を取った、範囲外の長押しの次の pass の drag の値、App のテストの候補件数の前提)。実装の誤りは無かった。
+- 実装の 1 回目の独立レビュー (GPT-6.3 Astra / high、対象 d7e4f611c): REVISE。P2 3 件 (分割位置を決めた後に layouter や atom が live の入力を消費すると後半がずれる、§4.7 のタグ確定と予約 focus のテストが無い、focus filter の掛け直しをテストが検出しない)、P3 3 件 (範囲外のテストの一部が条件を外しても通る、App のテストの入力が T から変わった、後半の後の重複配置)。第 3 の意見 (agy、gemini-4-neon-high): REVISE。事実は Astra と重なる 2 件 (空振りのテスト、重複配置) と、押下の無いフレームでも `interaction_snapshot` が書き込みロックを取る件。誤り 1 件 (部分 1 は押下位置で hit-test しない: クリックの pass の `interact_pointer_pos` は離しの位置で後の移動を含まない、context.rs:2048-2061)。変更前からある件 1 件 (押下の後、同じ pass でポインタが欄の外へ出るとキャレットが動かない。変更前も同じ)。
+- 修正 1 (Sol): 前後の入力を判定時の同じ `ui.input` の中で切り出して保存、重複配置を撤去、`interaction_snapshot` を押下の確認の後へ、テストを追加・強化 (46 件)。2026-12-16、run-heavy 経由: 新しい版で 45 件成功 (失敗は D の 1 件)。同じ 46 件を変更前の builder.rs (4e9771586) で流すと 26 件成功・20 件失敗。成功の 26 件は範囲外の固定 24 件と、今も正しい対照 2 件 (hint の無い空欄、押下の前後に文字がある C の逆順)。変更前で落ちる 20 件は範囲内の修正を確かめるテストと D。途中で固定値の推定の誤り 2 件 (予約 focus の欄の入力位置、Tab の後の focus) を、両方の版の実測に合わせて直した。
+- 実装の 2 回目の独立レビュー (同じ会話の続き、対象 94c4ca788): REVISE。製品コードの不具合は無し。P2 1 件 (履歴欄のテストは kittest の `event()` が 1 件ずつ別のフレームになり、同じ pass の入力になっていない)、P3 3 件 (タグ確定の App テストが準備のクリックと二重クリックになり得る、フィルタ前の分割位置のテストが添字の誤用を検出できない、比較結果の分類)。agy の誤りの 1 件 (部分 1 の座標) は、こちらの判断に同意。
+- 修正 2 (Sol、テストと builder.rs の prefix の複製を借用へ): 2026-12-16、run-heavy 経由で新しい版 46 件中 45 件成功 (失敗は D)。変更前の builder.rs では 26 件成功・20 件失敗で、内訳は前回と同じ。履歴欄 (押下・離し・文字を 1 フレーム) は変更前でも成功 (`agt`、固定値どおり)。分割位置のテストは変更前で入力位置 0 (新しい版は 1) と予想どおり区別する。
+- 実装の 3 回目の独立レビュー (同じ会話の続き、対象 62d50e74c): **ACCEPT**。P1・P2・P3 なし。前回の 4 件はすべて解消。
+- 2026-12-17、ブランチでの本体 lib 全件 (run-heavy の `-FullTest`、`.\scripts\test-lib-full.ps1`): 62d50e74c では 26414 件中 1 件失敗。`ime_focus::tests::raw_text_edits_are_ime_aware_or_explicitly_exempt` が、このテストの低レベル fixture の素の TextEdit 3 か所を数えた。理由付きの除外を足して (3dd36545f) 流し直し、26414 件すべて成功 (151 件はスキップ)。IME 関連と `click_then_type` (`test(/ime/) | test(/click_then_type/)`) は 1186 件すべて成功、UI スナップショット (`cargo test -p mimageviewer --test integration ui_snapshot::`) は 317 件成功 (1 件 ignore)。
+- 実行時の挙動は未確認 (開発側は製品を起動していない)。直した後の確認は、サブ PC で同じ「クリックしてすぐ入力」を頼む。
+
+## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
+
+上流の egui へは報告しない (利用者の判断、2026-12-16)。要約は記録として残す。
+
+Not submitted: the user decided not to report this upstream (2026-12-16). Kept as a record only.
+
+**Title:** TextEdit applies a pass's keyboard input before its pointer press (caret jumps / first keystroke moves to the end)
+
+**Repro (egui 0.38.0, also 0.37):** a focused, empty single-line `TextEdit` with `hint_text`. Deliver one `RawInput` with
+`PointerButton { pressed: true }`, `PointerButton { pressed: false }` and `Text("t")` (press inside the field), then a second
+`RawInput` with `Text("ag")`. Result: `"agt"` instead of `"tag"`. Happens in practice when a click and the first keystroke land
+in the same frame (UI automation, fast typing on a busy frame). Without hint text the visible result is correct only because the
+press maps to the end of the new text; with existing text `"abc"`, pressing in front of it and typing `x`, `y` this way gives
+`"yabcx"` instead of `"xyabc"`.
+
+**Cause:** in `TextEdit::show_returning_text`, `events()` applies all of the pass's Text/Key events and stores the caret, and only
+afterwards `TextCursorState::pointer_interaction` places the caret at the press. In the hint-text path the press is also
+hit-tested against the stale empty galley (the one kept for painting), which always maps to index 0.
+
+**Fix (as implemented in mIV, scoped):** for a single-line field that already had focus in the previous pass, when the pass has
+exactly one plain primary press on that field (single click by both press- and release-side click counts, not dragged, no
+Shift, no IME / middle-click paste, no return key before the press): apply the events before the press, then the press
+(hit-tested at the press position against the galley with those events applied), then the events after the press. In the
+same scope, the hint-text path hit-tests against the galley with this pass's applied input. Everything else keeps the
+current single-pass order. Not covered: a press that moves focus to another widget in the same pass (keyboard ownership
+within a pass would need a central owner).
+
