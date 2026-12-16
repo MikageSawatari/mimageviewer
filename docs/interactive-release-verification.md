@@ -88,12 +88,15 @@ S0 の環境確認 (同計画 §12) もこの範囲で行う。サブ PC の Cla
 
 利用者決定 (2026-11-21): リリース前の ReleaseChecks は、公開前にサブ PC で流す
 (手順は [リリース手順チェックリスト](release-checklist.md) 9.6、仕組みは
-[自動化計画 §11](release-check-automation-plan.md#relcheck-subpc-kit))。これは手順の決定であって、常設の実行了承ではない。
+[自動化計画 §11](release-check-automation-plan.md#relcheck-subpc-kit))。
 
-- 統括は毎回、依頼を送る前に、対象のキット (kit ID と manifest の SHA-256)、サブ PC での事前確認
-  (`Test-SubPcEnvironment.ps1`、使い捨ての窓 2 つ) と本番 (`ui-smoke.ps1 -Scenario ReleaseChecks -FromKit`) 各 1 回、
-  見込み時間、使い捨て data を利用者へ示し、了承をもらう。了承した範囲を依頼文に書く。
-- サブ PC 担当は依頼文の範囲だけを実行する。NOT_READY・SKIPPED・FAIL でも流し直さない (流し直しは改めて了承をもらう)。
+- **常設の了承 (2026-12-16 利用者決定)**: サブ PC・サブ PC2 で流す ReleaseChecks とテストは、Remote Control のセッションが
+  つながっていて、利用者から特別な指示 (「この後サブ PC を使う」など) が無ければ、統括が毎回の了承なしで依頼してよい。
+  利用者の言葉: 「ReleaseCheckやテストですが、許可なくサブPC・サブPC２で実行してOKのルールとしたいです。リモで起動中で、特別な指示がされてない限り実施OKとしてください」。
+  2026-11-21〜12-16 は毎回了承をもらっていた。
+- 統括は依頼を送ったら、対象のキット (kit ID と manifest の SHA-256)・見込み時間を利用者へ一言伝える。依頼文には範囲
+  (事前確認 1 回と本番 1 回) と、この常設の了承によることを書く。
+- サブ PC 担当は依頼文の範囲だけを実行する。NOT_READY・SKIPPED・FAIL でも自分では流し直さない (流し直すかは統括が決めて改めて依頼する)。
 - 起動するのはキットの試験用 portable (`portable,test-script`、manifest と hash を照合したもの) だけで、data はキットの中の使い捨て。
   サブ PC のインストール版・`%APPDATA%\mimageviewer`・利用者の実データは使わない。
 - 夜間試験は 2026-12-11 から保留 (下の節)。保留中は時間枠の制約は無く、ReleaseChecks やほかの確認をいつ依頼してもよい。

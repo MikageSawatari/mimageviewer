@@ -6,8 +6,8 @@
 「mImageViewer 実機確認」セッション) へ SendMessage で場所を伝える。メッセージには「依頼文を `\\tsclient` から直接読まず、
 PowerShell の `Copy-Item` でサブ PC の C: (例 `C:\miv-relcheck\<kit-id>-brief.md`) へコピーしてから読む」と書く
 (ファイルを読む機能は UNC path を読むたびに許可を求め、利用者が押すまで止まる。2026-12-01 に止まった)。送る前に「次の依頼を受けられるか」を聞き、前の依頼が
-終わっていることを確かめる (届かないときは Remote Control が切れている。つなぎ直しは利用者に頼む)。依頼を送る前に、キット・事前確認と本番・見込み時間を利用者へ示して
-了承をもらい、その範囲を依頼文に書く ([実行確認](interactive-release-verification.md) の「サブ PC のキットで流す ReleaseChecks」)。
+終わっていることを確かめる (届かないときは Remote Control が切れている。つなぎ直しは利用者に頼む)。2026-12-16 から常設の了承があり、Remote Control がつながっていて利用者の特別な指示が無ければ、
+毎回の了承なしで送ってよい。送ったらキットと見込み時間を利用者へ一言伝え、範囲 (事前確認 1 回と本番 1 回) と了承の根拠を依頼文に書く ([実行確認](interactive-release-verification.md) の「サブ PC のキットで流す ReleaseChecks」)。
 
 手順の背景とキットの仕組みは [自動化計画 §11](release-check-automation-plan.md#relcheck-subpc-kit)。
 サブ PC 担当の一般の決まりは [subpc-test-brief.md](subpc-test-brief.md)。
