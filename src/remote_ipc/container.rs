@@ -5176,6 +5176,7 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn thumbnail_admitted(
         &self,
         request: &mimageviewer_ipc::ThumbnailRequest,
@@ -5183,9 +5184,24 @@ impl ContainerEngine {
         catalog_admission: crate::catalog::CatalogAdmission,
         cancel: &Arc<AtomicBool>,
     ) -> ThumbnailResponse {
+        let settings = match self.settings_for_listing() {
+            Ok(settings) => settings,
+            Err(error) => return thumbnail_error_from_media(media_error_from_remote_write(error)),
+        };
+        self.thumbnail_admitted_with_listing(request, context, catalog_admission, cancel, &settings)
+    }
+
+    pub(super) fn thumbnail_admitted_with_listing(
+        &self,
+        request: &mimageviewer_ipc::ThumbnailRequest,
+        context: &WorkerContext,
+        catalog_admission: crate::catalog::CatalogAdmission,
+        cancel: &Arc<AtomicBool>,
+        listing: &crate::settings::Settings,
+    ) -> ThumbnailResponse {
         let started = Instant::now();
         let source_kind = media_source_kind(&request.address);
-        let resolved = match self.resolve(&request.address) {
+        let resolved = match self.resolve_with_listing(&request.address, Some(listing)) {
             Ok(resolved) => resolved,
             Err(error) => return thumbnail_error_from_media(error),
         };
@@ -5202,7 +5218,7 @@ impl ContainerEngine {
                     &resolved,
                     &metadata,
                     crate::raw::RawBrightness::default(),
-                    &self.current_file_type_visibility().ok()?,
+                    &listing.file_type_visibility,
                 )
                 .ok()
                 .flatten()
@@ -5218,6 +5234,7 @@ impl ContainerEngine {
             context,
             Some(cancel),
             None,
+            Some(listing),
         ) {
             Ok(loaded) => color_image_to_dynamic_image(&loaded.pixels)
                 .and_then(|image| {
@@ -5340,7 +5357,11 @@ impl ContainerEngine {
                 return PageResponse::Error(media_error(MediaErrorCode::BadRequest, message));
             }
         }
-        let resolved = match self.resolve(&request.address) {
+        let listing = match self.settings_for_listing() {
+            Ok(settings) => settings,
+            Err(error) => return PageResponse::Error(media_error_from_remote_write(error)),
+        };
+        let resolved = match self.resolve_with_listing(&request.address, Some(&listing)) {
             Ok(resolved) => resolved,
             Err(error) => return PageResponse::Error(error),
         };
@@ -5355,6 +5376,7 @@ impl ContainerEngine {
             request.render_context.as_ref(),
             rotation,
             resolve_stage.as_mut(),
+            Some(&listing),
         ) {
             Ok(plan) => plan,
             Err(error) => return PageResponse::Error(error),
@@ -5368,7 +5390,10 @@ impl ContainerEngine {
             || view_trim_plan.spread_partner().is_some()
         {
             match self.adjustment_render_settings() {
-                Ok(settings) => Some(settings),
+                Ok(mut settings) => {
+                    settings.file_type_visibility = listing.file_type_visibility.clone();
+                    Some(settings)
+                }
                 Err(error) => return PageResponse::Error(error.into_media_error()),
             }
         } else {
@@ -5382,6 +5407,7 @@ impl ContainerEngine {
             raw_settings
                 .as_ref()
                 .map(|settings| settings.raw_brightness),
+            Some(&listing),
         ) {
             Ok(start) => start,
             Err(error) => return PageResponse::Error(error),
@@ -5527,6 +5553,7 @@ impl ContainerEngine {
                     None,
                     raw_pins.as_ref(),
                     catalog_admission,
+                    Some(&listing),
                 )
             },
             || {
@@ -5543,6 +5570,7 @@ impl ContainerEngine {
                     load_timing,
                     None,
                     raw_pins.as_ref(),
+                    Some(&listing),
                 )?;
                 if cancel.load(Ordering::Acquire) {
                     return Err(media_error(
@@ -6425,6 +6453,7 @@ impl ContainerEngine {
                     None,
                     Some(&raw_pins),
                     catalog_admission,
+                    None,
                 )
                 .map_err(remote_ai_media_error)?
             } else {
@@ -6441,6 +6470,7 @@ impl ContainerEngine {
                     None,
                     Some(&raw_pins),
                     catalog_admission,
+                    None,
                 )
                 .map_err(remote_ai_media_error)?;
             let (bytes, width, height) =
@@ -8022,7 +8052,14 @@ impl ContainerEngine {
         render_context: Option<&RemotePageRenderContext>,
         rotation: crate::rotation_db::Rotation,
     ) -> Result<RemoteViewTrimPlan, MediaError> {
-        self.remote_view_trim_plan_timed(page_address, resolved, render_context, rotation, None)
+        self.remote_view_trim_plan_timed(
+            page_address,
+            resolved,
+            render_context,
+            rotation,
+            None,
+            None,
+        )
     }
 
     fn remote_view_trim_plan_timed(
@@ -8032,10 +8069,11 @@ impl ContainerEngine {
         render_context: Option<&RemotePageRenderContext>,
         rotation: crate::rotation_db::Rotation,
         wait_stage: Option<&mut RemotePageStageGuard>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<RemoteViewTrimPlan, MediaError> {
         // Keep the existing page/context ownership validation even when rotation makes the trim
         // result empty. Only the DB lookup and Auto source/partner work are skipped.
-        let keys = self.remote_view_trim_keys(page_address, resolved, render_context)?;
+        let keys = self.remote_view_trim_keys(page_address, resolved, render_context, listing)?;
         // Desktop display geometry drops the effective content bbox for every saved rotation.
         // Resolve that invariant at plan creation so Auto trim cannot start source/partner work
         // whose result is forbidden from reaching the rotated page.
@@ -8108,8 +8146,8 @@ impl ContainerEngine {
                     "見開き Auto の相手ページが現在ページと同じです",
                 ));
             }
-            let partner_resolved = self.resolve(&partner)?;
-            self.remote_view_trim_keys(&partner, &partner_resolved, render_context)?;
+            let partner_resolved = self.resolve_with_listing(&partner, listing)?;
+            self.remote_view_trim_keys(&partner, &partner_resolved, render_context, listing)?;
             let partner_key = crate::edit_source::page_key_for_remote(
                 &partner_resolved.logical,
                 &partner.subresource,
@@ -8149,12 +8187,13 @@ impl ContainerEngine {
         cancel: &AtomicBool,
         wait_stage: Option<&mut RemotePageStageGuard>,
         raw_brightness: Option<crate::raw::RawBrightness>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<RemotePartnerStart<Option<egui::Rect>, RemotePartnerAutoTrimRequest>, MediaError>
     {
         let Some(partner) = plan.spread_partner() else {
             return Ok(RemotePartnerStart::NotRequired);
         };
-        let resolved = self.resolve(partner)?;
+        let resolved = self.resolve_with_listing(partner, listing)?;
         if let Some(bbox) = self.remote_auto_trim_bbox_cache_lookup_timed(
             partner,
             &resolved,
@@ -8193,6 +8232,7 @@ impl ContainerEngine {
             None,
             None,
             current_catalog_admission(),
+            None,
         )
     }
 
@@ -8208,12 +8248,13 @@ impl ContainerEngine {
         mut wait_stage: Option<&mut RemotePageStageGuard>,
         raw_pins: Option<&RawDepPins>,
         catalog_admission: crate::catalog::CatalogAdmission,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<Option<egui::Rect>, MediaError> {
         let partner = match plan {
             RemoteViewTrimPlan::AutoSpread { partner, .. } => {
                 // 相手 request を待たない。heavy worker が 1 本でも進められるよう、cache miss
                 // なら現在の worker が同じ cancel token で相手 raw raster を解決する。
-                let partner_resolved = self.resolve(partner)?;
+                let partner_resolved = self.resolve_with_listing(partner, listing)?;
                 let partner_auto_trim_bbox = self.remote_auto_trim_bbox_timed(
                     partner,
                     &partner_resolved,
@@ -8224,6 +8265,7 @@ impl ContainerEngine {
                     wait_stage.as_deref_mut(),
                     raw_pins,
                     catalog_admission,
+                    listing,
                 )?;
                 RemotePartnerResult::Resolved(partner_auto_trim_bbox)
             }
@@ -8258,6 +8300,7 @@ impl ContainerEngine {
             None,
             None,
             current_catalog_admission(),
+            None,
         )
     }
 
@@ -8337,6 +8380,7 @@ impl ContainerEngine {
         mut wait_stage: Option<&mut RemotePageStageGuard>,
         raw_pins: Option<&RawDepPins>,
         catalog_admission: crate::catalog::CatalogAdmission,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<Option<egui::Rect>, MediaError> {
         if let Some(bbox) = self.remote_auto_trim_bbox_cache_lookup_timed(
             address,
@@ -8362,6 +8406,7 @@ impl ContainerEngine {
             None,
             wait_stage,
             raw_pins,
+            listing,
         )
         .map(|loaded| loaded.auto_trim_bbox)
     }
@@ -8371,6 +8416,7 @@ impl ContainerEngine {
         page_address: &RemoteAddress,
         resolved: &ResolvedPath,
         render_context: Option<&RemotePageRenderContext>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<crate::spread_db::SpreadContainerKey, MediaError> {
         let Some(render_context) = render_context else {
             let root = match page_address.subresource {
@@ -8390,7 +8436,7 @@ impl ContainerEngine {
             return Ok(crate::spread_db::container_key_with_fallback(root, &[]));
         };
         let context_address = &render_context.context_address;
-        let context = self.resolve(context_address)?;
+        let context = self.resolve_with_listing(context_address, listing)?;
         match (&page_address.subresource, &context_address.subresource) {
             (RemoteSubresource::File, RemoteSubresource::File)
                 if std::fs::metadata(&context.canonical)
@@ -8661,6 +8707,7 @@ impl ContainerEngine {
         context: &WorkerContext,
         external_cancel: Option<&Arc<AtomicBool>>,
         adjustment_preview: Option<&mimageviewer_ipc::RemoteAdjustmentPreview>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<LoadedImage, MediaError> {
         self.load_image_timed(
             address,
@@ -8675,6 +8722,7 @@ impl ContainerEngine {
             None,
             None,
             None,
+            listing,
         )
     }
 
@@ -8693,10 +8741,17 @@ impl ContainerEngine {
         mut page_timing: Option<RemotePageLoadTiming>,
         mut ambient_wait_stage: Option<&mut RemotePageStageGuard>,
         raw_pins: Option<&RawDepPins>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<LoadedImage, MediaError> {
-        let listing_settings = self
-            .settings_for_listing()
-            .map_err(media_error_from_remote_write)?;
+        let loaded_settings;
+        let listing_settings = if let Some(settings) = listing {
+            settings
+        } else {
+            loaded_settings = self
+                .settings_for_listing()
+                .map_err(media_error_from_remote_write)?;
+            &loaded_settings
+        };
         let catalog_work = crate::catalog::CatalogWork::with_admission(
             &crate::catalog::default_cache_dir(),
             load_kind.admission(),
@@ -13774,6 +13829,7 @@ pub(super) mod tests {
                 None,
                 None,
                 Some(&pins),
+                None,
             );
             assert!(loaded.is_ok(), "pinned RAW {index}: {:?}", loaded.err());
         }
@@ -17128,6 +17184,7 @@ pub(super) mod tests {
                         &WorkerContext::without_databases(),
                         None,
                         None,
+                        None,
                     )
                     .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
                 assert!(!loaded.pixels.pixels().is_empty());
@@ -17426,6 +17483,7 @@ pub(super) mod tests {
             &WorkerContext::without_databases(),
             None,
             None,
+            None,
         );
         assert!(loaded.is_ok(), "stale SourceOnly PDF: {:?}", loaded.err());
         assert!(!crate::catalog::db_path_for(&cache_dir, &pdf_path).exists());
@@ -17498,6 +17556,7 @@ pub(super) mod tests {
             &WorkerContext::without_databases(),
             None,
             None,
+            None,
         );
         assert!(
             loaded.is_ok(),
@@ -17521,6 +17580,7 @@ pub(super) mod tests {
             crate::rotation_db::Rotation::None,
             true,
             &WorkerContext::without_databases(),
+            None,
             None,
             None,
         );
@@ -17992,7 +18052,7 @@ pub(super) mod tests {
         assert!(
             matches!(
                 engine
-                    .prepare_remote_auto_trim_partner_timed(&plan, 1024, &cancel, None, None)
+                    .prepare_remote_auto_trim_partner_timed(&plan, 1024, &cancel, None, None, None)
                     .unwrap(),
                 RemotePartnerStart::Resolve(_)
             ),
@@ -18008,7 +18068,7 @@ pub(super) mod tests {
             .unwrap();
 
         match engine
-            .prepare_remote_auto_trim_partner_timed(&plan, 1024, &cancel, None, None)
+            .prepare_remote_auto_trim_partner_timed(&plan, 1024, &cancel, None, None, None)
             .unwrap()
         {
             RemotePartnerStart::Cached(bbox) => assert_eq!(bbox, expected),
@@ -18018,7 +18078,7 @@ pub(super) mod tests {
         assert!(
             matches!(
                 engine
-                    .prepare_remote_auto_trim_partner_timed(&plan, 2048, &cancel, None, None)
+                    .prepare_remote_auto_trim_partner_timed(&plan, 2048, &cancel, None, None, None)
                     .unwrap(),
                 RemotePartnerStart::Resolve(_)
             ),
@@ -18414,6 +18474,7 @@ pub(super) mod tests {
                     true,
                     &worker,
                     Some(&cancel),
+                    None,
                     None,
                 )
                 .unwrap();
@@ -21989,35 +22050,116 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn remote_load_image_timed_reads_listing_once_for_decode_and_composite() {
+    fn remote_page_entry_reads_listing_once_for_decode_and_composite() {
         let _data = crate::data_dir::TestDataDirGuard::new();
         initialize_remote_page_edit_databases();
         let temp = tempfile::tempdir().unwrap();
         let page = temp.path().join("01.png");
-        image::RgbImage::from_pixel(4, 3, image::Rgb([30, 60, 90]))
-            .save(&page)
-            .unwrap();
-        let (engine, _, reads) = mutable_listing_engine(Default::default());
-        let address = RemoteAddress::file(page.to_string_lossy().into_owned());
-        let resolved = engine.resolve(&address).unwrap();
-        reads.store(0, Ordering::Relaxed);
-        engine
-            .load_image_timed(
-                &address,
-                &resolved,
-                64,
-                RemoteImageLoadKind::CompositedPage(current_catalog_admission()),
-                crate::rotation_db::Rotation::None,
-                true,
+        let partner = temp.path().join("02.png");
+        write_auto_trim_test_page(&page, 40, 20);
+        write_auto_trim_test_page(&partner, 20, 40);
+        let archive = temp.path().join("pages.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("01.png", &std::fs::read(&page).unwrap()),
+                ("02.png", &std::fs::read(&partner).unwrap()),
+            ],
+        );
+        for zipped in [false, true] {
+            for spread in [false, true] {
+                let (mut engine, _, reads) = mutable_listing_engine(crate::settings::Settings {
+                    auto_view_trim_default_enabled: true,
+                    ..Default::default()
+                });
+                engine.view_trim_db = LateCreatedReadOnlyDb::missing_fixture();
+                let container = RemoteAddress::file(
+                    if zipped { &archive } else { temp.path() }
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                let address = if zipped {
+                    zip_entry_address(&container, "01.png")
+                } else {
+                    RemoteAddress::file(page.to_string_lossy().into_owned())
+                };
+                let partner = if zipped {
+                    zip_entry_address(&container, "02.png")
+                } else {
+                    RemoteAddress::file(partner.to_string_lossy().into_owned())
+                };
+                let response = engine.page_with_job_cancel_and_priority(
+                    PageRequest {
+                        job_id: format!("listing-{zipped}-{spread}"),
+                        display_request_id: None,
+                        address,
+                        target_px: 128,
+                        priority: PagePriority::Foreground,
+                        render_context: Some(RemotePageRenderContext {
+                            context_address: container,
+                            display_slot: if spread {
+                                RemotePageDisplaySlot::SpreadLeft
+                            } else {
+                                RemotePageDisplaySlot::Single
+                            },
+                            spread_partner: spread.then_some(partner),
+                        }),
+                        adjustment_preview: None,
+                    },
+                    &WorkerContext::open(),
+                    Arc::new(AtomicBool::new(false)),
+                    &|| PagePriority::Foreground,
+                );
+                assert!(matches!(response, PageResponse::Success(_)), "{response:?}");
+                assert_eq!(
+                    reads.load(Ordering::Relaxed),
+                    1,
+                    "zip={zipped} spread={spread}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remote_thumbnail_handle_shares_listing_with_container_generation() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        let page = temp.path().join("01.png");
+        write_auto_trim_test_page(&page, 40, 20);
+        let archive = temp.path().join("pages.zip");
+        write_remote_ai_test_zip(&archive, &[("01.png", &std::fs::read(&page).unwrap())]);
+        for zipped in [false, true] {
+            let (engine, _, reads) = mutable_listing_engine(Default::default());
+            let thumbnails = super::super::thumbnail::ThumbnailEngine::new(Default::default());
+            let address = if zipped {
+                zip_entry_address(
+                    &RemoteAddress::file(archive.to_string_lossy().into_owned()),
+                    "01.png",
+                )
+            } else {
+                RemoteAddress::file(page.to_string_lossy().into_owned())
+            };
+            let (cancel, _wake) = super::super::session::RemoteOperationCancellation::for_test();
+            let response = thumbnails.handle(
+                mimageviewer_ipc::ThumbnailRequest {
+                    address,
+                    source_address: None,
+                    target_px: 64,
+                },
                 &WorkerContext::open(),
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-        assert_eq!(reads.load(Ordering::Relaxed), 1);
+                &engine,
+                &mimageviewer_ipc::RemoteSessionIdentity {
+                    client_id: "listing-test".into(),
+                    session_id: "0123456789abcdef0123456789abcdef".into(),
+                },
+                &cancel,
+            );
+            assert!(
+                matches!(response, ThumbnailResponse::Success { .. }),
+                "{response:?}"
+            );
+            assert_eq!(reads.load(Ordering::Relaxed), 1, "zip={zipped}");
+        }
     }
 
     #[test]
