@@ -1446,6 +1446,24 @@ mod tests {
 
     const RAW_TEXT_EDIT_EXEMPTIONS: &[RawTextEditExemption] = &[
         RawTextEditExemption {
+            path: "src/app/tests/typing/click_then_type.rs",
+            line_anchor: "multiline(&mut *text)",
+            expected_occurrences: 1,
+            reason: "§1.1115 vendor egui TextEdit の press と入力の順序を直接検証する低レベル test fixture",
+        },
+        RawTextEditExemption {
+            path: "src/app/tests/typing/click_then_type.rs",
+            line_anchor: "singleline(&mut *text)",
+            expected_occurrences: 1,
+            reason: "§1.1115 vendor egui TextEdit の press と入力の順序を直接検証する低レベル test fixture",
+        },
+        RawTextEditExemption {
+            path: "src/app/tests/typing/click_then_type.rs",
+            line_anchor: "singleline(&mut texts[n])",
+            expected_occurrences: 1,
+            reason: "§1.1115 同じ pass で別の欄へ press が移る順序を検証する低レベル test fixture",
+        },
+        RawTextEditExemption {
             path: "src/ui_dialogs/name_part.rs",
             line_anchor: "singleline(&mut name)",
             expected_occurrences: 1,
