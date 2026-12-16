@@ -87,7 +87,7 @@ Redoへ進む。対象変更は保留の確定後に図形選択を外し、道�
 出力MP4/GIFの右クリックから構成を開く入口も持つが、キー操作は追加しない。
 書き出しWindowはpopupと文字/数値/IMEを先に扱い、Esc/タイトル×/キャンセルでEditingへ戻る。
 書き出し中のEscは取消要求だけで、終端まで画面を保持する。ExportDoneのEsc/×/閉じるはEditingへ戻る。
-これらの子画面ではLa*へ配送しない。Space/Enter/Escのeguiとnativeの配送を子が消費し、背面の再生・道具へ渡さない。
+これらの子画面ではLa*へ配送しない。ExportDialogはSpace/Enter/Escを、Exporting・ExportDoneはSpace/Escをeguiとnativeの両配送で消費し、背面の再生・道具へ渡さない。後者はEnterを消費しない。
 
 LaShowMask・LaPaintAdd/Erase・LaToolBrush〜Ellipse・LaConfirmPolygon・LaDeleteShape・LaSpacePan・
 LaScrubZoomHold は、App の実効 Keymap をそのまま使う。利用者の変更と `none` に従う。
@@ -95,7 +95,7 @@ LaScrubZoomHold は、App の実効 Keymap をそのまま使う。利用者の�
 筆／図形のドラッグ・ビューのドラッグ・ポインター保持中は履歴を操作しない。
 
 固定入力は Space の短い押しと Esc の二つ。アプリ全体のモーダルの中だけの局所操作のため
-KeyAction の対象外とする。popup→文字／数値／IME→子画面 (MaskJobPending・書き出しWindow・Exporting・ExportDone)→キャンバスの順に入力を所有する。
+KeyAction の対象外とする。popup→文字／数値／IME→子画面 (MaskJobPending・ConfirmReset・書き出しWindow・Exporting・ExportDone)→キャンバスの順に入力を所有する。
 キャンバスでは La* と重なった固定キーを実行しない。たとえば LaToolBrush=Esc なら筆を選び、
 popup の中の Esc は popup が先に使う。Loading／MaskJobPending の取消は La* の割当で妨げない。
 Space が LaSpacePan のときだけは、短い押下の再生と保持ドラッグのパンを両立する。
@@ -108,14 +108,14 @@ Space は押してから0.5秒以内、ポインターを5pt超動かさずに�
 パン／ズームの保持キーは補正レイヤーと同じ、フレーム単位の実効KeyHoldを読む。
 同frameのキーedgeとpointerの前後は扱わない。物理slotの区別を再実装せず、状態の組合せを増やさないため。
 repeat は消費するだけで切り替えを繰り返さない。固定キーは egui / native の両配送から消費する。
-Esc は筆の途中なら取消→多角形の頂点列の取消→閉じる。面処理の専用待機状態は持たない。
+Esc は筆の途中なら取消→多角形の頂点列の取消→選択中の図形の選択解除→閉じる。面処理の専用待機状態は持たない。
 MaskJobPendingのEscは取消を立て、終端を待ってEditingへ戻る。同時に届いた結果も捨て、repeatで繰り返さない。
 処理中は×を出さず、キャンセルだけを受け付ける。Space・La*・Undoは編集へ渡さない。
 実際の閉じる入口は `close_loop_anim` のままとし、筆はそこで確定する。
 
 ホイールでズーム、中ボタン／LaSpacePan の保持ドラッグでパン、LaScrubZoomHold の保持ドラッグで
 左右ズーム。筆系の Shift+ホイールは既存の半径変更 helper を使う。
-書き出しの枠で見る間は道具を受け付けない。
+書き出しの枠で見る間は画像上の道具、wheelズーム、中ボタンpan、文書Undo/Redoを受け付けない。
 名前は IME helper を使い、その編集中は La*・固定キー・画面の Undo を受け付けない。
 数値の文字編集は `track_drag_value_focus` の wrapper へ登録する。描画前の所有を保持して、
 Esc で数値の focus 契約が消えた後もモーダルを閉じず、Space は欄へ残す。

@@ -1313,3 +1313,38 @@ package名はcrates/mcp-server/Cargo.tomlの`mimageviewer-mcp`をソース照合
 修正はテストだけ。共通fixtureのstartを0.05..0.95（約1.111倍）、middleを0.1..0.9（1.25倍）にし、異なる初期値以外の枠を保持する検査を維持する。fixtureの作成時に`doc.validate()`を必須とし、非GPUとGPUのDB read前にはjoin後のwriter.errorsが空であることも検査する。期待を緩めず、writer→DB→本番の開く経路はそのまま残す。
 
 新規非GPUテスト`retained_draft_writer_reports_out_of_range_camera_for_both_enabled_states`は、元の不正な0.2..0.8の枠を有効/無効の両方で送り、join後の失敗通知と行が無いことを検査する。修正した3件は`retained_camera_autosave_database_and_actual_open_preserve_disabled_rects`、`retained_freeze_autosave_database_and_actual_open_preserve_disabled_mask`、GPUの`retained_fixed_settings_actual_close_flush_and_reopen_adoption_preserve_values`。変更ファイルは`src/ui_loop_anim/retained_tests.rs`と本正本のみ（統括のrender.rs修正を維持）。直接rustfmt・差分検査だけを行い、cargo/テスト/製品起動等は未実行。統括向けfilterは`test(retained_) | test(loop_anim_autosave) | test(loop_anim_draft_writer)`、関連全体は従来の`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。
+
+
+### 段Eの1回目の文書レビューへの対応
+
+対象は文書レビューの17項目。修正前に現コードを読み、いずれも指摘の内容と一致したため文書を修正した。固定行は製品修正9a095708f後のRetained/active/keptの挙動で記述する。この製品修正の独立レビューは統括が並行して扱っており、この記録は結果を主張しない。実装担当は実行時の挙動を観測していない。
+
+| 番号 | コードとの照合と文書修正 |
+| --- | --- |
+| 1 | `presets.rs::apply_preset`のWaterSurfaceはTurbulence/LightSweepへ独立maskを作り、additions.firstを選ぶ。manualの「きらめき」を「光の走り」に直し、最初は揺らぎ、光の走りの範囲は別に選択して塗ると記載 |
+| 2 | `mask.rs::MaskUi::default`はactive=false。tool_panelの「マスクを編集」、canvasのactive分岐、handle_canvas_inputの点列/中心、finish_pathとselect_layerのclearを照合。manualへカラー/gradientはON、根元/経路/中心はOFF、点列の確定と選択変更で破棄を追加 |
+| 3 | `rename_key_migration::STORES`のdraft source_keyの移行/purgeとloop_anim_testsを照合。recipe内sourceのJSONは書き換えず、opening::read_reopenは記録場所のmetadataを読む。manualへ元画像の改名/移動/削除とdraftの関係、過去出力からのReopenができなくなる注意を追加 |
+| 4 | 移行はPathMigrationCollision::DestinationWins。loop_anim_recipe_rename_collision_removes_old_row_and_invalidates_output_indexも宛先保持/旧行削除を検査するコード。manualへ宛先にも構成がある場合はそちらが残ると明記 |
+| 5 | set_freeze_enabled/set_camera_enabledは既存enabledのみ変更。mask_ref/mask_mut/つまみはkept、描画/派生はactive_*。manualへ固定行のOFF保持/再ON/無効中の編集を記載 |
+| 6 | LoopAnimExportOptionsの6欄だけをsession/last_export_optionsに記憶。Dialog::newはDestination::default、filename_loop template、RenameとReopened.replace=trueを毎回作る。manualへ記憶の対象を列挙し、保存先/名前/同名の扱いの初期化とreplaceの毎回ONを追加 |
+| 7 | timing::line_boil_switchesはperiod_s*rateをdrawingsの倍数に丸め、renderのLineBoilはそのswitchesでindexを作る。UIはrateを秒あたりの枚数として指定する。manualの「長くすればゆっくり」を一律の説明にせず、ラインボイルの例外を記載 |
+| 8 | canvas_shortcutsのEscはcancel_stroke→polygon.clear→selected_shape.take→外側のclose。manual/shortcuts/keymap-specへ図形の選択解除を追加 |
+| 9 | UndoLastActionは実効割当、keymap::MetaRedoは固定ctrl_shift(Z)/ctrl(Y)。manual/shortcutsでUndoの変更/解除と固定Redoを分けた |
+| 10 | ConfirmResetの文言は「この画面を閉じるまでは、直前のリセットを元に戻せます」。closeは最終autosaveし履歴はSessionとともに破棄。manualへ閉じるまでのUndoと、リセットを取り消さずに閉じると空の構成が保存される注意を追加 |
+| 11 | canvasのPointerScope受付、handle_canvas_input、canvas_shortcutsの!export_viewを照合。manual/shortcuts/keymap-specへ画像上の編集に加えwheelズーム・中ボタンpan・文書Undo/Redoの停止を記載 |
+| 12 | openingのsnapshotは新規一覧内でbatch_export_item_for_target、Reopenは内外ともwith_credentials。一覧内はSome(index)からresolverのbatch_export_item_for_idxへ進む。virtual-foldersを訂正 |
+| 13 | render.wgsl::fs_mainは変位/flowでsourceをsampleしてからunderlayを合成し、color_light→particle_over→overlay。display-pipelineの下地合成の位置を訂正 |
+| 14 | draw_session_with_inputのConfirmResetはcanvasへキーを渡さずEscをCancelResetへ変換。keymap-specの子画面の列挙へConfirmResetを追加 |
+| 15 | Dialog::showがSpace/Enter/Escをclaim。Exporting/Doneは共通modal_key_input（Space）/handle_modal_keys（Esc）を通りEnterをclaimしない。keymap-specの一括説明を分離 |
+| 16 | exporting::Operationはallocation_bytesとleaseのArcを所有。Session::vram_bytesが予約を会計へ加算。workerはLoopAnimExportRequest(doc/gpu/options/device/queue等)と別引数leaseのArcを受け、GPU/DB後にdropする。UIは終端回収まで自分のlease参照を保持。async-architectureで両所有者を区別 |
+| 17 | architecture-overviewへRetainedの構造/非公開value/activeとkept/リセット/SlowZoomを追加。async-architectureへ無効freezeは派生要求しないこと、display-pipelineへ無効固定行の扱い、preset-and-adjustmentへ無効中のmask編集を反映 |
+
+変更文書は`htdocs/mimageviewer/manual/loop-animation.html`、`manual/shortcuts.html`、`docs/architecture-overview.md`、`async-architecture.md`、`display-pipeline.md`、`keymap-spec.md`、`preset-and-adjustment.md`、`virtual-folders.md`、本正本。公開文書では実装の型名や版の説明を出さず、キー表はUndo/Redoを短い別行にした。データ喪失の説明は省略せず、元画像と出力の記録を分ける。製品ページのカード・privacy・画像・CHANGELOGは変更しない。製品コードも変更しない。
+
+統括へ渡す検査は前回と同じ3つでよい（package名はcrates/mcp-server/Cargo.tomlのmimageviewer-mcpを再照合）。main.contentとh1/h2構造・既存のid/リンク先は維持し、新しい画像・テストは不要。実装担当は差分の静的確認だけを行い、以下のスクリプト・cargo/ビルド/テスト/製品起動・コミット・ブランチ切替は実行しない。
+
+```powershell
+python scripts/check_site_cards.py
+python scripts/check_ui_glyphs.py
+cargo nextest run -p mimageviewer-mcp -E 'test(help)'
+```

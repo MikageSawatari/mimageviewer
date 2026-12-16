@@ -390,7 +390,7 @@ disabled だった頃は顕在化していなかった 2 点を併せて修正�
 
 App非依存のf32 alpha編集・対象選択・図形変換をmask_edit/vector_editから呼び、押下優先順、対象/道具切替時の後始末、捕捉・継続・終端、polygon頂点Undoの判断はmask_edit::inputを両側が使う。App/Sessionが状態の読み書き・文書履歴・保存を持つ。未完の囲み/図形作成は正常releaseだけで採用し、中断時は適用済み筆/vector/gradientを確定する。編集OFFは点列/選択を外す。消しゴム・隠蔽のキャンバス入力は変更しない。
 
-全体・手動・線形・円形・輝度・カラーに加えて、被写体は既存subject推論、領域は既存非AI分割を使う。バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理。strokeと層別GPU previewは専用編集状態が所有し、resident/appliedとは分離する。編集対象の元の範囲はmanualならBase、それ以外はNoneで表す。
+全体・手動・線形・円形・輝度・カラーに加えて、被写体は既存subject推論、領域は既存非AI分割を使う。バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理。strokeと層別GPU previewは専用編集状態が所有し、resident/appliedとは分離する。編集対象の元の範囲はmanualならBase、それ以外はNoneで表す。固定のfreeze/cameraはRetainedの使用フラグをOFFにしても設定を残す。freezeのmask_ref/mask_mutはkept()/kept_mut()を通し、OFFでも通常の無効層と同じく選択・編集できる。出力側はactive_*()だけを使う。
 
 loop_anim::presetsの8種は既存層を残して上へ追加する。最大8層を超える組全体は拒否し、カメラは1つを置き換える。新しい層に合うmask対象を選び、呼吸のsubject結果はプリセット追加と同じ1 Undoに含める。アドオンなしの呼吸は全体maskのまま案内し、水面は独立した2つの空manual maskを作り、編集表示/Brushへ戻す。利用者によるプリセット保存は持たず、補正のプリセットDBとは共有しない。名称・つまみ・見た目の利用者確認は確認用ビルド2で扱う。
 
