@@ -167,6 +167,59 @@ fn click_then_type_text_before_press_keeps_old_caret() {
 }
 
 #[test]
+fn click_then_type_text_before_press_release_next_pass_on_empty_hint_field() {
+    // As above, but the release arrives in the next pass with the rest of the
+    // text, so no edit input follows the press in its own pass (design §4.1
+    // part 1: the hit-test galley alone must already be the applied one).
+    let mut field = Field::new("", true, true);
+    let center = field.rect.center();
+    field.hover(center);
+    field.pass(vec![egui::Event::Text("t".into()), pointer(center, true)]);
+    field.pass(vec![pointer(center, false), egui::Event::Text("ag".into())]);
+    assert_eq!(field.text, "tag");
+}
+
+#[test]
+fn click_then_type_shift_after_press_keeps_existing_text() {
+    // Pin (design §4.1 condition 6, review r2 P1-1): Shift pressed after a plain
+    // click and before an upper-case letter, all in one pass. The press is then
+    // handled as a Shift-click by pointer_interaction (it reads the pass's final
+    // modifiers); the letter must not replace the existing text with it.
+    let mut field = Field::new("abc", false, true);
+    let before_text = egui::pos2(field.rect.left() + 1.0, field.rect.center().y);
+    field.hover(before_text);
+    field.pass(vec![
+        pointer(before_text, true),
+        pointer(before_text, false),
+        egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+        egui::Event::Text("X".into()),
+    ]);
+    assert!(
+        field.text.contains("abc"),
+        "existing text was replaced: {:?}",
+        field.text
+    );
+}
+
+#[test]
+fn click_then_type_enter_before_press_keeps_committed_text() {
+    // Pin (design §4.1 condition 7, review r2 P1-2): Enter ends the input of a
+    // single-line field before the press, so the text a caller commits on Enter
+    // (e.g. the tag apply dialog) must not gain the characters typed after the
+    // press in the same pass.
+    let mut field = Field::new("abc", false, true);
+    let before_text = egui::pos2(field.rect.left() + 1.0, field.rect.center().y);
+    field.hover(before_text);
+    field.pass(vec![
+        key(egui::Key::Enter, true, egui::Modifiers::NONE),
+        pointer(before_text, true),
+        pointer(before_text, false),
+        egui::Event::Text("x".into()),
+    ]);
+    assert_eq!(field.text, "abc");
+}
+
+#[test]
 #[ignore = "§1.1115 design §4.3/§4.4: focus moving to the field in the pass of the press is out of scope; separate backlog item"]
 fn click_then_type_same_pass_unfocused_field_keeps_first_char() {
     // When the click is what focuses the field, the characters of the same
