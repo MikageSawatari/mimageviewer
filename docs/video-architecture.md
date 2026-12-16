@@ -2248,6 +2248,7 @@ Remote headless の Open は共有・Windows の既定を使う。保存機器�
 排他は `audio_device/exclusive/native.rs` の stream ごとの `audio-exclusive` スレッドで開く。
 COM の初期化から endpoint/client の解放までをそのスレッドに閉じ込め、MMCSS Pro Audio と
 音声・停止の二つの event で動かす。最初の書き込みは Start 前、以後は周期ごとに全バッファへ書く。
+MMCSS の登録失敗はログに残して登録なしで続ける。`stream_open.mmcss` に登録の成否を記録し、成功した登録だけ終了時に解除する。
 音声 event の途絶は有界の待ちで喪失へ合流し、停止 event で解放できる。停止・join は service が行う。
 R の 2 ch で float32 / int32 / 24-in-32 / packed24 / int16 を順に問い合わせ、PCM は通常の WAVEFORMATEX も試す。
 変換と int16 の種固定 TPDF ディザ、alignment の client 再取得手順は `exclusive.rs` で fake と共有する。
@@ -2255,10 +2256,12 @@ R の 2 ch で float32 / int32 / 24-in-32 / packed24 / int16 を順に問い合�
 失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
 service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
 共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。
-warm-up の共有も台帳に数える。ASIO は対応しないビルドでは音なしと通知。
+warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
+設定値の Asio は保持し、保存されていた場合は音なしと通知。環境設定の無関係な編集ではその値を変更しない。
 通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
 (未解決なら保存機器 ID) と通知理由。テストは service ごとに履歴を分離する。
 環境設定の一覧は service の Enumerate で取り、UI は受信結果と公開済み R だけを読む。
+音声の出力の段は `video/audio-output` の検索 anchor で包み、方式を同じ行、一覧の更新を機器選択の隣に置く。
 排他の受けるレートは 44.1/48/88.2/96/176.4/192 kHz を IsFormatSupported だけで問い合わせ、Initialize は呼ばない。
 排他の機器の既定レートは PKEY_AudioEngine_DeviceFormat、取得できなければ GetMixFormat を使う。
 共有の mix rate とは分けて保持し、再起動時のレート表示と R の解決を同じ規則にする。

@@ -1839,6 +1839,21 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["変更履歴", "release", "バージョン"]
     ),
     entry!(
+        "video/audio-output",
+        Video,
+        "音声の出力",
+        [
+            "出力機器",
+            "オーディオ",
+            "WASAPI",
+            "排他",
+            "サンプルレート",
+            "スピーカー",
+            "ヘッドホン",
+            "Windows の共有"
+        ]
+    ),
+    entry!(
         "video/hardware-decode",
         Video,
         "ハードウェアデコードを有効にする",
@@ -2085,6 +2100,29 @@ pub(super) fn search_preferences(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn audio_output_terms_reach_the_video_audio_output_anchor() {
+        for query in [
+            "音声の出力",
+            "出力機器",
+            "オーディオ",
+            "WASAPI",
+            "排他",
+            "サンプルレート",
+            "スピーカー",
+            "ヘッドホン",
+        ] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::Video
+                        && entry.anchor == "video/audio-output"),
+                "{query}"
+            );
+        }
+        assert!(anchors_in_pages_source(PAGES_SOURCE).contains(&"video/audio-output"));
+    }
 
     #[test]
     fn folder_thumb_layout_search_uses_folder_layout_anchor() {

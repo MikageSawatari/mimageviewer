@@ -230,9 +230,15 @@ pub(in crate::video) fn open(
                 || -> windows::core::Result<()> {
                     let _com = Com::new(COINIT_MULTITHREADED)?;
                     let mut task = 0;
-                    let _mmcss = Mmcss(unsafe {
-                        AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task)?
-                    });
+                    let mmcss = optional_mmcss(
+                        unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
+                            .map(Mmcss),
+                        |error| {
+                            crate::logger::log(format!(
+                                "exclusive MMCSS registration failed: {error}"
+                            ))
+                        },
+                    );
                     let audio = Event::new(false)?;
                     let device = endpoint(&id)?;
                     let client = client(&device)?;
@@ -309,6 +315,7 @@ pub(in crate::video) fn open(
                                     ("backend", "WasapiExclusive".into()),
                                     ("sample_rate", rate.into()),
                                     ("period_100ns", period.into()),
+                                    ("mmcss", mmcss.is_some().into()),
                                 ],
                             );
                             let _ = reply.send(Ok(opened));

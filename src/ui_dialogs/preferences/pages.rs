@@ -9542,7 +9542,9 @@ pub(super) fn draw_video_bar_visibility_settings(
 }
 
 pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices);
+    anchored(ui, state, "video/audio-output", |ui, state| {
+        super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices);
+    });
     {
         anchored(ui, state, "video/hardware-decode", |ui, state| {
             let s = &mut state.settings;

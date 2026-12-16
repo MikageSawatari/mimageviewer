@@ -11,7 +11,7 @@ pub(super) enum DeviceList {
     Failed(String),
 }
 fn visible_mode(mode: AudioOutputMode) -> AudioOutputMode {
-    if mode == AudioOutputMode::Asio && !cfg!(feature = "asio-output") {
+    if mode == AudioOutputMode::Asio {
         AudioOutputMode::Shared
     } else {
         mode
@@ -94,33 +94,23 @@ pub(super) fn draw_with_rate(
             }
             settings.audio_output_mode = AudioOutputMode::Shared;
         }
-        #[cfg(feature = "asio-output")]
         if ui
-            .radio(settings.audio_output_mode == AudioOutputMode::Asio, "ASIO")
+            .radio(
+                settings.audio_output_mode == AudioOutputMode::WasapiExclusive,
+                "WASAPI 排他",
+            )
             .clicked()
         {
-            settings.audio_output_mode = AudioOutputMode::Asio;
-        }
-        if ui.button("更新").clicked() {
-            *list = DeviceList::Loading(audio_device::enumerate_outputs());
+            if settings.audio_output_mode == AudioOutputMode::Asio {
+                settings.audio_output_device_id = None;
+                settings.audio_output_device_label.clear();
+            }
+            settings.audio_output_mode = AudioOutputMode::WasapiExclusive;
         }
     });
-    if ui
-        .radio(
-            settings.audio_output_mode == AudioOutputMode::WasapiExclusive,
-            "WASAPI 排他",
-        )
-        .clicked()
-    {
-        if settings.audio_output_mode == AudioOutputMode::Asio {
-            settings.audio_output_device_id = None;
-            settings.audio_output_device_label.clear();
-        }
-        settings.audio_output_mode = AudioOutputMode::WasapiExclusive;
-    }
     if settings.audio_output_mode == AudioOutputMode::WasapiExclusive {
         ui.label("再生中は、ほかのアプリの音が出ません。音量は mIV の音量で調整します (Windows の音量は、機器によっては効きません)。");
-        ui.label("排他で使えないときは、同じ機器を共有 (Windows のミキサーを通る) で鳴らしてお知らせします。");
+        ui.label("排他で使えないときは、同じ機器を共有 (Windows のミキサーを通る) で鳴らしてお知らせします。機器が見つからないときは、音を出さずにお知らせします。");
     }
     let listing_ready = matches!(list, DeviceList::Ready(_));
     let devices = match list {
@@ -134,8 +124,7 @@ pub(super) fn draw_with_rate(
             &[]
         }
     };
-    let hidden_asio =
-        settings.audio_output_mode == AudioOutputMode::Asio && !cfg!(feature = "asio-output");
+    let hidden_asio = settings.audio_output_mode == AudioOutputMode::Asio;
     let current = if hidden_asio {
         None
     } else {
@@ -157,28 +146,45 @@ pub(super) fn draw_with_rate(
         })
         .unwrap_or_else(|| "Windows の既定".into());
     let mut selected = None;
+    let mut refresh = false;
     let device_label = ui.label("出力機器:");
-    egui::ComboBox::from_id_salt("audio_output_device")
-        .selected_text(label)
-        .height(180.0)
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(current.is_none(), "Windows の既定")
-                .clicked()
-            {
-                selected = Some((None, String::new()));
-            }
-            for device in devices {
+    ui.horizontal(|ui| {
+        let refresh_width = ui
+            .painter()
+            .layout_no_wrap(
+                "更新".into(),
+                egui::TextStyle::Button.resolve(ui.style()),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x
+            + ui.spacing().button_padding.x * 2.0;
+        let refresh_width = refresh_width.max(ui.spacing().interact_size.x);
+        egui::ComboBox::from_id_salt("audio_output_device")
+            .width((ui.available_width() - refresh_width - ui.spacing().item_spacing.x).max(0.0))
+            .truncate()
+            .selected_text(label)
+            .height(180.0)
+            .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(current == Some(&device.id), &device.label)
+                    .selectable_label(current.is_none(), "Windows の既定")
                     .clicked()
                 {
-                    selected = Some((Some(device.id.clone()), device.label.clone()));
+                    selected = Some((None, String::new()));
                 }
-            }
-        })
-        .response
-        .labelled_by(device_label.id);
+                for device in devices {
+                    if ui
+                        .selectable_label(current == Some(&device.id), &device.label)
+                        .clicked()
+                    {
+                        selected = Some((Some(device.id.clone()), device.label.clone()));
+                    }
+                }
+            })
+            .response
+            .labelled_by(device_label.id);
+        refresh = ui.button("更新").clicked();
+    });
     if let Some((id, label)) = selected {
         if hidden_asio {
             settings.audio_output_mode = AudioOutputMode::Shared;
@@ -246,12 +252,55 @@ pub(super) fn draw_with_rate(
             .request_repaint_after(std::time::Duration::from_millis(50));
     }
     ui.label("方式・機器は次に開くメディアから反映されます。");
+    if refresh {
+        *list = DeviceList::Loading(audio_device::enumerate_outputs());
+    }
     ui.add_space(12.0);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn output_controls_keep_modes_and_device_refresh_on_their_rows() {
+        use egui_kittest::kittest::Queryable;
+        for width in [280.0, 520.0] {
+            let mut settings = Settings {
+                audio_output_device_id: Some("saved".into()),
+                audio_output_device_label: "Very long output device name ".repeat(12),
+                ..Default::default()
+            };
+            let mut list = DeviceList::Ready(Vec::new());
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(width, 480.0))
+                .build_ui(|ui| {
+                    draw_with_rate(
+                        ui,
+                        &mut settings,
+                        &mut list,
+                        Some(audio_device::RunningOutput::default()),
+                    )
+                });
+            harness.run();
+            let shared = harness
+                .get_by_role_and_label(egui::accesskit::Role::RadioButton, "Windows の共有")
+                .rect();
+            let exclusive = harness
+                .get_by_role_and_label(egui::accesskit::Role::RadioButton, "WASAPI 排他")
+                .rect();
+            let device = harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+                .rect();
+            let refresh = harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, "更新")
+                .rect();
+            assert!((shared.center().y - exclusive.center().y).abs() < 1.0);
+            assert!((device.center().y - refresh.center().y).abs() < 1.0);
+            assert!(device.right() <= refresh.left() && refresh.right() <= width);
+            assert!(harness.query_by_label("ASIO").is_none());
+        }
+    }
     #[test]
     fn exclusive_controls_select_only_advertised_rates_and_keep_endpoint() {
         use egui_kittest::kittest::Queryable;
@@ -306,12 +355,10 @@ mod tests {
             audio_output_mode: AudioOutputMode::Asio,
             ..Default::default()
         };
-        if !cfg!(feature = "asio-output") {
-            assert_eq!(
-                visible_mode(settings.audio_output_mode),
-                AudioOutputMode::Shared
-            );
-        }
+        assert_eq!(
+            visible_mode(settings.audio_output_mode),
+            AudioOutputMode::Shared
+        );
         assert_eq!(settings.audio_output_mode, AudioOutputMode::Asio);
     }
     #[test]
@@ -431,9 +478,7 @@ mod tests {
                 );
             });
         harness.run();
-        if !cfg!(feature = "asio-output") {
-            assert!(harness.query_by_label("ASIO").is_none());
-        }
+        assert!(harness.query_by_label("ASIO").is_none());
         drop(harness);
         settings.video_hw_decode = !settings.video_hw_decode;
         assert_eq!(

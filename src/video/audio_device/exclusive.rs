@@ -1,5 +1,14 @@
 //! Format negotiation and conversion shared by the native renderer and fake tests.
 use super::*;
+fn optional_mmcss<T, E>(result: Result<T, E>, failed: impl FnOnce(E)) -> Option<T> {
+    match result {
+        Ok(guard) => Some(guard),
+        Err(error) => {
+            failed(error);
+            None
+        }
+    }
+}
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
@@ -179,6 +188,19 @@ impl Converter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mmcss_failure_logs_once_and_keeps_registration_optional() {
+        let failures = std::cell::RefCell::new(Vec::new());
+        assert_eq!(
+            optional_mmcss(Ok::<_, &str>(7), |_| panic!("registration succeeded")),
+            Some(7)
+        );
+        assert_eq!(
+            optional_mmcss::<u32, _>(Err("denied"), |error| failures.borrow_mut().push(error)),
+            None
+        );
+        assert_eq!(*failures.borrow(), vec!["denied"]);
+    }
     #[test]
     fn format_order_and_plain_pcm_fallback() {
         let mut tried = Vec::new();

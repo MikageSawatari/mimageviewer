@@ -52,13 +52,8 @@ impl OutputSelection {
         if headless { Self::default() } else { self }
     }
     pub(super) fn unsupported(&self) -> Option<String> {
-        (self.mode == AudioOutputMode::Asio).then(|| {
-            if cfg!(feature = "asio-output") {
-                "このビルドでは ASIO の出力は未実装".to_owned()
-            } else {
-                "このビルドは ASIO に対応していません".to_owned()
-            }
-        })
+        (self.mode == AudioOutputMode::Asio)
+            .then(|| "このビルドは ASIO に対応していません".to_owned())
     }
     pub fn fallback_notice(&self, label: &str, reason: &str) -> Option<String> {
         (self.mode == AudioOutputMode::WasapiExclusive)
@@ -347,6 +342,10 @@ mod tests {
             mode: AudioOutputMode::Asio,
             ..Default::default()
         };
+        assert_eq!(
+            selection.unsupported().as_deref(),
+            Some("このビルドは ASIO に対応していません")
+        );
         assert!(
             selection
                 .resolve_endpoint(
