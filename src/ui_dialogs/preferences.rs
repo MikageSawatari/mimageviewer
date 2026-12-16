@@ -10346,6 +10346,7 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
         let mut state = preferences_state_for_test(&app.settings);
+        state.settings.audio_output_sample_rate = Some(192_000);
         state.audio_output_devices = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
             id: "fake-device".into(),
             label: "Fake output".into(),
@@ -10360,7 +10361,10 @@ mod tests {
                     ui,
                     &mut state.settings,
                     &mut state.audio_output_devices,
-                    Some(RunningOutput::default()),
+                    Some(RunningOutput {
+                        sample_rate: 96_000,
+                        endpoint: None,
+                    }),
                 );
             });
         harness.run();
@@ -10379,11 +10383,58 @@ mod tests {
             Some("fake-device")
         );
         assert_eq!(restored.audio_output_device_label, "Fake output");
+        assert_eq!(restored.audio_output_sample_rate, Some(192_000));
+        let mut reopened = preferences_state_for_test(&restored);
+        reopened.audio_output_devices = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+            id: "fake-device".into(),
+            label: "Fake output".into(),
+            mix_rate: Some(44_100),
+            is_default: false,
+        }]);
+        let mut display = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(620.0, 600.0))
+            .build_ui(|ui| {
+                audio_output::draw_with_rate(
+                    ui,
+                    &mut reopened.settings,
+                    &mut reopened.audio_output_devices,
+                    Some(RunningOutput {
+                        sample_rate: 96_000,
+                        endpoint: None,
+                    }),
+                );
+            });
+        display.run();
+        assert_eq!(
+            display
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+                .value()
+                .as_deref(),
+            Some("Fake output")
+        );
+        assert!(
+            display
+                .query_by_label("いま動いているレート: 96 kHz (mIV の起動のときに決まります)")
+                .is_some()
+        );
+        assert!(
+            display
+                .query_by_label("サンプルレートは、mIV を再起動すると反映されます")
+                .is_some()
+        );
+        assert!(
+            display
+                .query_by_label("次の起動時の機器の既定 (今は 44.1 kHz)")
+                .is_some()
+        );
+        drop(display);
         app.install_preferences_settings(restored);
-        let opened = open_selected_fake_for_test(app.next_audio_output_selection());
+        let opened = open_selected_fake_for_test(app.next_audio_output_selection(), 96_000);
         let OutputState::Ready { format, .. } = opened else {
             panic!("fake open failed")
         };
+        assert_eq!(format.sample_rate, 96_000);
         assert_eq!(format.endpoint_id, "fake-device");
         assert_eq!(format.label, "Fake output");
     }

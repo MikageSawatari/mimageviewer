@@ -7272,7 +7272,7 @@ fn run_vst3_startup_load(
             total,
             entry.path
         ));
-        if let Err(e) = crate::video::audio_device::load_running_plugin(
+        if let Err(e) = crate::video::audio_device::load_running_plugin_if_current(
             crate::video::audio_device::PluginLoadEntry::Startup,
             &*bridge,
             crate::video::audio_device::PluginLoad {
@@ -7284,6 +7284,7 @@ fn run_vst3_startup_load(
                 position: entry.gui_pos,
                 size: entry.gui_size,
             },
+            || !bridge.is_chain_rebuild_stale(my_gen),
         ) {
             crate::logger::log(format!(
                 "vst3 startup add_plugin {} failed: {e} (このプラグインのみスキップ)",

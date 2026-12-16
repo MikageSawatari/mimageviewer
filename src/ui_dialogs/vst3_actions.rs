@@ -296,7 +296,9 @@ impl App {
                         ));
                         return;
                     }
-                    if let Err(e) = crate::video::audio_device::load_running_plugin(crate::video::audio_device::PluginLoadEntry::Rebuild, &*bridge, crate::video::audio_device::PluginLoad { path: &entry.path, block_size: 480, bypass: entry.bypass, hidden: entry.user_hidden, state: entry.state.as_deref(), position: entry.gui_pos, size: entry.gui_size }) {
+                    if let Err(e) = crate::video::audio_device::load_running_plugin_if_current(crate::video::audio_device::PluginLoadEntry::Rebuild, &*bridge, crate::video::audio_device::PluginLoad { path: &entry.path, block_size: 480, bypass: entry.bypass, hidden: entry.user_hidden, state: entry.state.as_deref(), position: entry.gui_pos, size: entry.gui_size },
+                || !bridge.is_chain_rebuild_stale(my_gen),
+) {
                         crate::logger::log(format!(
                             "vst3 chain-rebuild add_plugin {} failed: {e}",
                             entry.path

@@ -780,11 +780,7 @@ impl EngineActor {
                 }
                 // Seeking → Buffering (preroll、READY を待つ)
                 // **epoch++ しない** (= handle_seek_request で既に進めた値、設計 v4)
-                let latch = self.latch.clone();
                 self.transition_to_buffering(actual_pts);
-                if latch.epoch == self.current_seek_epoch() {
-                    self.latch = latch;
-                }
                 self.try_transition_from_buffering();
             }
             DecoderEvent::FirstFrameReady { epoch, pts } => {
@@ -1030,6 +1026,40 @@ mod tests {
         assert_eq!(actor.state, EngineState::Playing);
         actor.handle_audio_event(AudioEvent::BufferStarved { epoch });
         assert_eq!(actor.state, EngineState::Playing);
+    }
+    fn assert_seek_discards_early_audio_readiness(has_video: bool) {
+        let mut actor = fresh_actor();
+        actor.has_audio = true;
+        actor.has_video = has_video;
+        actor.handle_seek_request(3.0);
+        let epoch = actor.current_seek_epoch();
+        if has_video {
+            actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 3.0 });
+        }
+        actor.handle_audio_event(AudioEvent::BufferReady {
+            epoch,
+            pts: 0.0,
+            wall_now: Instant::now(),
+        });
+        actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+            epoch,
+            actual_pts: 3.0,
+        });
+        assert_eq!(actor.state, EngineState::Buffering);
+        actor.handle_audio_event(AudioEvent::BufferReady {
+            epoch,
+            pts: 3.0,
+            wall_now: Instant::now(),
+        });
+        assert_eq!(actor.state, EngineState::Playing);
+    }
+    #[test]
+    fn seek_completed_discards_early_audio_readiness_with_video() {
+        assert_seek_discards_early_audio_readiness(true);
+    }
+    #[test]
+    fn seek_completed_discards_early_audio_readiness_audio_only() {
+        assert_seek_discards_early_audio_readiness(false);
     }
 
     #[test]

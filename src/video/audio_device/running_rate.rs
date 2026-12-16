@@ -1,6 +1,24 @@
 //! The process rate is resolved before stream and plugin work enters the FIFO.
 use super::*;
 use crate::settings::AudioOutputMode;
+#[cfg(test)]
+thread_local! {
+    static TEST_RATE: std::cell::RefCell<Option<Box<dyn Fn() -> u32>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn with_running_rate_for_test<T>(
+    rate: impl Fn() -> u32 + 'static,
+    body: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<Box<dyn Fn() -> u32>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_RATE.with(|r| *r.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(TEST_RATE.with(|r| r.borrow_mut().replace(Box::new(rate))));
+    body()
+}
 thread_local! {
     static DEVICE_RATE: std::cell::RefCell<Option<Arc<RatePublication>>> = const { std::cell::RefCell::new(None) };
 }
@@ -142,6 +160,13 @@ pub fn initialize_running_rate(settings: RunningRateSettings) {
 
 /// Worker-only: no device I/O runs on the reader's thread.
 pub fn running_output() -> RunningOutput {
+    #[cfg(test)]
+    if let Some(sample_rate) = TEST_RATE.with(|r| r.borrow().as_ref().map(|get| get())) {
+        return RunningOutput {
+            sample_rate,
+            endpoint: None,
+        };
+    }
     if let Some(output) = DEVICE_RATE.with(|slot| {
         slot.borrow().as_ref().map(|rate| {
             if rate.value.get().is_none() {
@@ -321,7 +346,7 @@ mod tests {
                 "PluginLoadEntry::Effetune",
             ),
         ] {
-            assert!(source.contains("audio_device::load_running_plugin("));
+            assert!(source.contains("audio_device::load_running_plugin"));
             assert!(source.contains(entry));
             assert!(!source.contains("default_output_sample_rate()"));
         }

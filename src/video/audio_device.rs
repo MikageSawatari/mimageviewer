@@ -9,9 +9,13 @@ use std::time::{Duration, Instant};
 mod plugin_loading;
 mod running_rate;
 mod selection;
+#[cfg(all(test, windows))]
+pub(crate) use plugin_loading::intercept_plugin_addition_for_test;
 pub use plugin_loading::*;
 pub use running_rate::published_output;
 pub(crate) use running_rate::resolve_with;
+#[cfg(test)]
+pub(crate) use running_rate::with_running_rate_for_test;
 pub use running_rate::{
     RunningOutput, RunningRateSettings, initialize_running_rate, running_output,
     running_sample_rate,

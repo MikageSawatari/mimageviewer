@@ -10690,7 +10690,8 @@ pub(in crate::video) mod audio_track_fixture_tests {
             state_code::BUFFERING,
             state_code::EOF,
         ] {
-            let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+            let serial = Arc::new(AtomicU64::new(0));
+            let clock = Arc::new(AvClock::new(1.0, serial.clone()));
             let cancel = Arc::new(AtomicBool::new(false));
             let (events, received) = bounded(1);
             let output = fake_output(
@@ -10710,6 +10711,34 @@ pub(in crate::video) mod audio_track_fixture_tests {
                 .unwrap()
                 .unwrap();
             assert!(info.has_audio && info.has_video);
+            let mut actor = EngineActor::new(
+                OpenOptions {
+                    autoplay: state != state_code::PAUSED,
+                    ..Default::default()
+                },
+                serial,
+                Arc::clone(&clock),
+            );
+            actor.begin_loading();
+            actor.handle_decoder_event(DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: info.duration_secs,
+                has_video: info.has_video,
+                has_audio: info.has_audio,
+            });
+            actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 });
+            if state == state_code::PLAYING || state == state_code::PAUSED {
+                actor.handle_audio_event(AudioEvent::BufferReady {
+                    epoch: 0,
+                    pts: 0.0,
+                    wall_now: std::time::Instant::now(),
+                });
+                assert_eq!(
+                    actor.published_state_handle().load(Ordering::Acquire),
+                    state
+                );
+            }
+
             let selection = handles
                 .audio_track_selection_rx
                 .recv_timeout(Duration::from_secs(10))
@@ -10726,7 +10755,11 @@ pub(in crate::video) mod audio_track_fixture_tests {
                 assert!(handles.audio_rx.is_full());
             }
             if state == state_code::SEEKING {
-                clock.request_seek(1.0);
+                actor.handle_seek_request(1.0);
+                actor.handle_decoder_event(DecoderEvent::FirstFrameReady {
+                    epoch: clock.current_seek_serial(),
+                    pts: 1.0,
+                });
             }
             if state == state_code::EOF {
                 clock.note_audio_decoded_eos(0);
@@ -10736,13 +10769,43 @@ pub(in crate::video) mod audio_track_fixture_tests {
             output.lost(crate::video::audio_device::OutputFailure::DeviceLost(
                 "removed".into(),
             ));
+
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while !clock.audio_lane_lost() && std::time::Instant::now() < deadline {
-                while received.try_recv().is_ok() {}
+            let expected = if state == state_code::PAUSED {
+                state_code::PAUSED
+            } else {
+                state_code::PLAYING
+            };
+            let mut inactive_received = false;
+            while std::time::Instant::now() < deadline {
+                for event in received.try_iter() {
+                    match event {
+                        EngineEvent::Audio(event) => {
+                            inactive_received |= matches!(event, AudioEvent::AudioInactive);
+                            actor.handle_audio_event(event);
+                        }
+                        EngineEvent::Decoder(event) => actor.handle_decoder_event(event),
+                    }
+                }
                 while handles.video_rx.try_recv().is_ok() {}
+                if inactive_received
+                    && clock.audio_lane_lost()
+                    && actor.published_state_handle().load(Ordering::Acquire) == expected
+                {
+                    break;
+                }
                 std::thread::yield_now();
             }
+            assert!(
+                inactive_received,
+                "demux must deliver AudioInactive, state={state}"
+            );
             assert!(clock.audio_lane_lost(), "state={state}");
+            assert_eq!(
+                actor.published_state_handle().load(Ordering::Acquire),
+                expected,
+                "state={state}"
+            );
             assert!(matches!(
                 output.state(),
                 crate::video::audio_device::OutputState::Lost(_)
@@ -10751,28 +10814,6 @@ pub(in crate::video) mod audio_track_fixture_tests {
             assert_eq!(
                 selection.request(selection.snapshot().applied.stream_index),
                 AudioTrackRequestOutcome::Rejected
-            );
-            let epoch = clock.current_seek_serial();
-            let mut actor = EngineActor::new(
-                OpenOptions::default(),
-                Arc::new(AtomicU64::new(epoch)),
-                Arc::clone(&clock),
-            );
-            actor.handle_decoder_event(DecoderEvent::InfoReceived {
-                epoch,
-                duration_secs: info.duration_secs,
-                has_video: true,
-                has_audio: false,
-            });
-            actor.handle_audio_event(AudioEvent::AudioInactive);
-            actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 1.0 });
-            actor.handle_decoder_event(DecoderEvent::SeekCompleted {
-                epoch,
-                actual_pts: 1.0,
-            });
-            assert_eq!(
-                actor.published_state_handle().load(Ordering::Acquire),
-                state_code::PLAYING
             );
             cancel.store(true, Ordering::Release);
             output.close();

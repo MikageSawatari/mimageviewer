@@ -2239,6 +2239,8 @@ demux は非 Ready の後に R を待ち直さない。Closed/cancel は準備�
 metadata 用レートは公開済み R、未公開なら呼び出し元の既定値を使う。この値を R として公開しない。
 NoTrack/Closed は lane 喪失を発行しない。実際の喪失ではトラック選択を閉じてから時計へ公開する。
 UI の選択 snapshot と受付、DSP の予約は出力要求の Ready 境界に従い、保存用 snapshot は別に保持する。
+文字起こし・波形・Norm の適用済みトラック参照も保持中の snapshot を使い、出力喪失で open 時の値へ戻さない。
+SeekCompleted は同 epoch の先行映像 readiness を保ち、音声 readiness は seek 完了後の通知を待つ。
 BufferReady の channel 送信は buffer lock 内、UI の起床は unlock 後に行う。
 共有の既定 endpoint は開く時点に ID へ解決する。Ready が運ぶ形式のレートで decoder と pump を初期化する。
 起動時の方式・機器・レートを R の解決へ渡し、Open には方式・機器・表示名の snapshot だけを渡す。
@@ -2247,10 +2249,12 @@ Remote headless の Open は共有・Windows の既定を使う。保存機器�
 通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
 (未解決なら保存機器 ID) と通知理由。テストは service ごとに履歴を分離する。
 環境設定の一覧は service の Enumerate で取り、UI は受信結果と公開済み R だけを読む。
+機器の既定レートは列挙で取得できたときだけ表示し、取得中・失敗・機器不存在を内部の 48 kHz として表示しない。
 ASIO 無効ビルドでは選択肢を隠し、未操作の保存値を維持する。機器と方式は次の Open、レートは再起動で反映する。
 動作レート R は、設定と起動時 override の確定後に service の `ResolveRunningRate` で一度だけ解決し、
 `OnceLock` で公開する。bridge の起動時読み込み・chain rebuild・EffeTune の worker は R を待つ。
 3入口は `audio_device/plugin_loading.rs` を通り、レート指定の無い共通 API から R を loader へ渡す。
+startup と rebuild は R の取得後にも世代を確認してから追加する。
 service 内の読み手は待たず、未公開なら既定の設定でその場で一度だけ確定する。後続の解決要求は公開済みなら実行しない。
 共有 Open は開く時点の endpoint を R で要求し、mix rate が違えば cpal 0.18.2 の WASAPI 自動変換を使う。
 mix rate は表示用の `OpenedFormat.mix_sample_rate` に残す。warm-up は起動時の endpoint ID を 2 ch・R で開く。

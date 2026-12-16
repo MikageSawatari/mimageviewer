@@ -154,16 +154,24 @@ fn failure_label(reason: &OutputFailure) -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn open_selected_fake_for_test(selection: OutputSelection) -> OutputState {
+pub(crate) fn open_selected_fake_for_test(
+    selection: OutputSelection,
+    current_rate: u32,
+) -> OutputState {
     struct Stream;
     impl PhysicalOutput for Stream {
         fn pause(&self) {}
     }
     let (tx, _) = unbounded();
+    let service = AudioDeviceService::spawn();
+    service.resolve_rate(Box::new(move || RunningOutput {
+        sample_rate: current_rate,
+        endpoint: None,
+    }));
     let request = AudioOutputRequest::with_selection(
         crate::video::EngineEventSender::new(tx, Arc::new(crate::video::VideoUiWake::default())),
         false,
-        AudioDeviceService::spawn(),
+        service,
         selection.clone(),
     );
     request.arm(
@@ -171,7 +179,7 @@ pub(crate) fn open_selected_fake_for_test(selection: OutputSelection) -> OutputS
             let (id, ()) = selection.resolve_device(|| None, |_| Some(()))?;
             Ok((
                 Box::new(Stream) as PhysicalStream,
-                OpenedFormat::shared(48_000, id, selection.label),
+                OpenedFormat::shared(super::running_sample_rate(), id, selection.label),
             ))
         })),
         Box::new(|| {}),

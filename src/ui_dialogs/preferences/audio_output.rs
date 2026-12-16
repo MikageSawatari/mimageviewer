@@ -18,6 +18,20 @@ fn visible_mode(mode: AudioOutputMode) -> AudioOutputMode {
     }
 }
 fn next_rate(settings: &Settings, devices: &[OutputDeviceInfo]) -> Option<u32> {
+    let explicit = settings.audio_output_mode == AudioOutputMode::Asio
+        || (settings.audio_output_mode == AudioOutputMode::WasapiExclusive
+            && settings.audio_output_sample_rate.is_some_and(|r| r > 0));
+    if !explicit
+        && !devices.iter().any(|d| {
+            settings
+                .audio_output_device_id
+                .as_ref()
+                .map_or(d.is_default, |id| id == &d.id)
+                && d.mix_rate.is_some_and(|r| r > 0)
+        })
+    {
+        return None;
+    }
     Some(
         audio_device::resolve_with(&audio_device::RunningRateSettings::from(settings), |id| {
             devices
@@ -216,6 +230,48 @@ mod tests {
             settings.audio_output_mode = mode;
             settings.audio_output_sample_rate = rate;
             assert_eq!(next_rate(&settings, &devices), Some(expected));
+        }
+    }
+    #[test]
+    fn unknown_device_rates_never_display_the_internal_48000_fallback() {
+        use egui_kittest::kittest::Queryable;
+        for case in 0..3 {
+            let (_keep_sender, rx) = crossbeam_channel::bounded(1);
+            let mut list = match case {
+                0 => DeviceList::Loading(rx),
+                1 => DeviceList::Failed("unavailable".into()),
+                _ => DeviceList::Ready(Vec::new()),
+            };
+            let mut settings = Settings {
+                audio_output_device_id: Some("missing".into()),
+                ..Default::default()
+            };
+            assert_eq!(next_rate(&settings, &[]), None);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(620.0, 600.0))
+                .build_ui(|ui| {
+                    draw_with_rate(
+                        ui,
+                        &mut settings,
+                        &mut list,
+                        Some(audio_device::RunningOutput {
+                            sample_rate: 44_100,
+                            endpoint: None,
+                        }),
+                    );
+                });
+            harness.run_steps(3);
+            assert!(
+                harness
+                    .query_by_label("次の起動時の機器の既定 (今は 48 kHz)")
+                    .is_none()
+            );
+            assert!(
+                harness
+                    .query_by_label("サンプルレートは、mIV を再起動すると反映されます")
+                    .is_none()
+            );
         }
     }
 

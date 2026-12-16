@@ -14480,8 +14480,9 @@ impl VideoPlayer {
     }
 
     pub(crate) fn applied_audio_stream_index(&self) -> Option<usize> {
-        self.audio_track_selection()
-            .map(|selection| selection.applied.stream_index)
+        self.audio_track_selection
+            .as_ref()
+            .map(|selection| selection.snapshot().applied.stream_index)
             .or_else(|| {
                 self.info
                     .as_ref()
@@ -19672,6 +19673,8 @@ mod tests {
             1
         );
         assert_eq!(player.info().unwrap().audio_tracks.len(), info_tracks);
+        assert_eq!(player.applied_audio_stream_index(), Some(1));
+        assert_eq!(player.info().unwrap().opened_audio_stream_index, Some(2));
     }
 
     #[cfg(windows)]
