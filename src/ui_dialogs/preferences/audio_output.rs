@@ -160,29 +160,39 @@ pub(super) fn draw_with_rate(
             .x
             + ui.spacing().button_padding.x * 2.0;
         let refresh_width = refresh_width.max(ui.spacing().interact_size.x);
-        egui::ComboBox::from_id_salt("audio_output_device")
-            .width((ui.available_width() - refresh_width - ui.spacing().item_spacing.x).max(0.0))
-            .truncate()
-            .selected_text(label)
-            .height(180.0)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(current.is_none(), "Windows の既定")
-                    .clicked()
-                {
-                    selected = Some((None, String::new()));
-                }
-                for device in devices {
-                    if ui
-                        .selectable_label(current == Some(&device.id), &device.label)
-                        .clicked()
-                    {
-                        selected = Some((Some(device.id.clone()), device.label.clone()));
-                    }
-                }
-            })
-            .response
-            .labelled_by(device_label.id);
+        // A truncating ComboBox grows to the width it is given, so give it a bounded child
+        // area: compact for short names, truncated at the bound for long ones, and the
+        // refresh button always stays on the same row.
+        let max_combo_width =
+            (ui.available_width() - refresh_width - ui.spacing().item_spacing.x).clamp(0.0, 360.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(max_combo_width, ui.spacing().interact_size.y),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                egui::ComboBox::from_id_salt("audio_output_device")
+                    .truncate()
+                    .selected_text(label)
+                    .height(180.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(current.is_none(), "Windows の既定")
+                            .clicked()
+                        {
+                            selected = Some((None, String::new()));
+                        }
+                        for device in devices {
+                            if ui
+                                .selectable_label(current == Some(&device.id), &device.label)
+                                .clicked()
+                            {
+                                selected = Some((Some(device.id.clone()), device.label.clone()));
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(device_label.id);
+            },
+        );
         refresh = ui.button("更新").clicked();
     });
     if let Some((id, label)) = selected {

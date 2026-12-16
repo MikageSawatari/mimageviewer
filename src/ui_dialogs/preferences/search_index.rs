@@ -2487,6 +2487,11 @@ mod tests {
                     assert_eq!(entry.title, PreferencesPage::FileTypeVisibility.label());
                     assert!(PREFERENCES_SOURCE.contains("ui.heading(state.selected.label())"));
                     PREFERENCES_SOURCE
+                } else if entry.anchor == "video/audio-output" {
+                    assert!(PAGES_SOURCE.contains(
+                        "super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices)"
+                    ));
+                    include_str!("audio_output.rs")
                 } else if entry.anchor == "thumbnail/folder-background" {
                     assert!(PAGES_SOURCE.contains(
                         "super::folder_background::draw_settings(ui, &mut state.settings)"
