@@ -235,6 +235,8 @@ pub struct AvClock {
     audio_lane_lost: AtomicBool,
     pub(super) audio_output_request:
         std::sync::OnceLock<Arc<super::audio_device::AudioOutputRequest>>,
+    pub(super) audio_track_selection:
+        std::sync::OnceLock<Arc<super::audio_track_selection::AudioTrackSelection>>,
     /// 測定前の音量ノーマライズなど、再生開始前に audio-pump の処理済み先読みを一時停止する。
     /// true の間は audio-pump が raw→processed 変換を止め、解除後に現行 gain で preroll する。
     audio_preroll_suspended: AtomicBool,
@@ -386,6 +388,7 @@ impl AvClock {
             audio_active: AtomicBool::new(false),
             audio_lane_lost: AtomicBool::new(false),
             audio_output_request: std::sync::OnceLock::new(),
+            audio_track_selection: std::sync::OnceLock::new(),
             audio_preroll_suspended: AtomicBool::new(false),
             demux_exhausted: AtomicBool::new(false),
             decode_failed: AtomicBool::new(false),
@@ -464,6 +467,8 @@ impl AvClock {
     }
 
     pub fn add_audio_tx_queued_secs_for_epoch(&self, delta_secs: f64, epoch: u64) {
+        // This accounting entry alone takes request.inner; callers hold no AudioBuffer.
+        // Render/pump clock publication methods below never reenter the request.
         let update = || {
             if self.audio_tx_accounting_epoch() == epoch {
                 self.add_audio_tx_queued_secs(delta_secs);

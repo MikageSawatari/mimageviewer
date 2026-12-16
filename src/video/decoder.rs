@@ -1749,6 +1749,23 @@ fn publish_audio_lane_end(
     cancel: &AtomicBool,
 ) {
     // Only the demux calls this, including while retaining a back-pressured video message.
+    if cancel.load(Ordering::Acquire) {
+        return;
+    }
+    if clock.audio_output_request.get().is_some_and(|r| {
+        matches!(
+            r.state(),
+            super::audio_device::OutputState::Closed
+                | super::audio_device::OutputState::NoAudio(
+                    super::audio_device::OutputFailure::NoTrack
+                )
+        )
+    }) {
+        return;
+    }
+    if let Some(selection) = clock.audio_track_selection.get() {
+        selection.close_lane();
+    }
     if clock.audio_lane_lost() {
         return;
     }
@@ -1769,11 +1786,37 @@ fn publish_audio_lane_end(
     }
 }
 
+fn initial_lane_rate(
+    state: super::audio_device::OutputState,
+    fallback: u32,
+    published: impl FnOnce() -> Option<u32>,
+    cancelled: bool,
+) -> Option<u32> {
+    use super::audio_device::OutputState;
+    if cancelled || matches!(state, OutputState::Closed) {
+        return None;
+    }
+    Some(match state {
+        OutputState::Ready { sample_rate, .. } => sample_rate,
+        _ => published().unwrap_or(fallback),
+    })
+}
+
 fn observe_output_lane_end(clock: &AvClock, cancel: &AtomicBool) -> bool {
+    if cancel.load(Ordering::Acquire) {
+        return false;
+    }
     let Some(request) = clock.audio_output_request.get() else {
         return false;
     };
-    if !request.ended() {
+    let lost = match request.state() {
+        super::audio_device::OutputState::Lost(_) => true,
+        super::audio_device::OutputState::NoAudio(reason) => {
+            reason != super::audio_device::OutputFailure::NoTrack
+        }
+        _ => false,
+    };
+    if !lost {
         return false;
     }
     retry_audio_inactive(
@@ -2985,10 +3028,15 @@ fn run_decoder(
         let _ = request.has_video.set(has_video);
     }
     let target_audio_sample_rate = if let Some(request) = &output_request {
-        match request.begin(initial_stream_index.is_some()) {
-            super::audio_device::OutputState::Ready { sample_rate, .. } => sample_rate,
-            _ => super::audio_device::running_sample_rate(),
-        }
+        let Some(rate) = initial_lane_rate(
+            request.begin(initial_stream_index.is_some()),
+            target_audio_sample_rate,
+            || super::audio_device::published_output().map(|o| o.sample_rate),
+            cancel.load(Ordering::Acquire),
+        ) else {
+            return;
+        };
+        rate
     } else {
         target_audio_sample_rate
     };
@@ -3025,6 +3073,7 @@ fn run_decoder(
         Arc::new(crate::video::audio_track_selection::AudioTrackSelection::new(setup.stream_idx))
     });
     if let Some(selection) = audio_track_selection.as_ref() {
+        let _ = clock.audio_track_selection.set(Arc::clone(selection));
         let _ = audio_track_selection_tx.try_send(Arc::clone(selection));
     }
 
@@ -10369,6 +10418,65 @@ pub(in crate::video) mod audio_track_fixture_tests {
             crate::video::engine::state::AudioLaneFailure::Output
         );
     }
+    #[test]
+    fn timeout_closed_and_no_track_never_wait_for_running_rate() {
+        use crate::video::audio_device::*;
+        for reason in [OutputFailure::Timeout, OutputFailure::NoTrack] {
+            assert_eq!(
+                super::initial_lane_rate(OutputState::NoAudio(reason), 48_000, || None, false),
+                Some(48_000)
+            );
+        }
+        assert_eq!(
+            super::initial_lane_rate(
+                OutputState::Closed,
+                48_000,
+                || panic!("closed must not read R"),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            super::initial_lane_rate(
+                OutputState::NoAudio(OutputFailure::Timeout),
+                48_000,
+                || Some(96_000),
+                false
+            ),
+            Some(96_000)
+        );
+    }
+    #[test]
+    fn no_track_closed_and_cancelled_video_do_not_publish_audio_loss() {
+        use crate::video::audio_device::*;
+        for closed in [false, true] {
+            let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+            let (tx, rx) = bounded(8);
+            let request = AudioOutputRequest::new(
+                EngineEventSender::new(tx, Arc::new(VideoUiWake::default())),
+                false,
+            );
+            request.has_video.set(true).unwrap();
+            if closed {
+                request.close();
+            } else {
+                request.begin(false);
+            }
+            assert!(clock.audio_output_request.set(request).is_ok());
+            for _ in 0..3 {
+                assert!(!super::observe_output_lane_end(
+                    &clock,
+                    &AtomicBool::new(false)
+                ));
+            }
+            assert!(!super::observe_output_lane_end(
+                &clock,
+                &AtomicBool::new(true)
+            ));
+            assert!(!clock.audio_lane_lost());
+            assert!(rx.try_recv().is_err());
+        }
+    }
 
     #[test]
     fn input_error_before_begin_releases_output_waiter_without_ui_tick() {
@@ -10639,6 +10747,33 @@ pub(in crate::video) mod audio_track_fixture_tests {
                 output.state(),
                 crate::video::audio_device::OutputState::Lost(_)
             ));
+            assert!(selection.active_snapshot().is_none());
+            assert_eq!(
+                selection.request(selection.snapshot().applied.stream_index),
+                AudioTrackRequestOutcome::Rejected
+            );
+            let epoch = clock.current_seek_serial();
+            let mut actor = EngineActor::new(
+                OpenOptions::default(),
+                Arc::new(AtomicU64::new(epoch)),
+                Arc::clone(&clock),
+            );
+            actor.handle_decoder_event(DecoderEvent::InfoReceived {
+                epoch,
+                duration_secs: info.duration_secs,
+                has_video: true,
+                has_audio: false,
+            });
+            actor.handle_audio_event(AudioEvent::AudioInactive);
+            actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 1.0 });
+            actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+                epoch,
+                actual_pts: 1.0,
+            });
+            assert_eq!(
+                actor.published_state_handle().load(Ordering::Acquire),
+                state_code::PLAYING
+            );
             cancel.store(true, Ordering::Release);
             output.close();
         }

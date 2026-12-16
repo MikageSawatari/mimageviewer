@@ -189,11 +189,18 @@ impl EngineEventSender {
         &self,
         event: EngineEvent,
     ) -> Result<(), crossbeam_channel::TrySendError<EngineEvent>> {
-        let result = self.tx.try_send(event);
+        let result = self.try_send_without_wake(event);
         if result.is_ok() {
             self.ui_wake.wake();
         }
         result
+    }
+
+    pub(crate) fn try_send_without_wake(
+        &self,
+        event: EngineEvent,
+    ) -> Result<(), crossbeam_channel::TrySendError<EngineEvent>> {
+        self.tx.try_send(event)
     }
 
     pub(crate) fn send_timeout(
@@ -12093,6 +12100,21 @@ impl VideoPlayer {
         )
     }
 
+    fn audio_lane_error_detail(&self, kind: engine::state::AudioLaneFailure) -> String {
+        if kind == engine::state::AudioLaneFailure::Output {
+            if let Some(request) = self.clock.audio_output_request.get() {
+                let state = request.state();
+                if matches!(
+                    state,
+                    audio_device::OutputState::NoAudio(_) | audio_device::OutputState::Lost(_)
+                ) {
+                    return audio_device::output_status(&state);
+                }
+            }
+        }
+        kind.message().to_owned()
+    }
+
     pub fn audio_output_status(&self) -> String {
         self.clock
             .audio_output_request
@@ -12603,7 +12625,7 @@ impl VideoPlayer {
         }
         drop(engine);
         if let Some(kind) = audio_only_failed.filter(|_| self.error.is_none()) {
-            self.error = Some(kind.message().to_owned());
+            self.error = Some(self.audio_lane_error_detail(kind));
             self.shutdown_workers_for_error();
         }
     }
@@ -12821,9 +12843,19 @@ impl VideoPlayer {
     }
 
     pub fn audio_track_selection(&self) -> Option<AudioTrackSelectionSnapshot> {
-        self.audio_track_selection
-            .as_ref()
-            .map(|selection| selection.snapshot())
+        let mut snapshot = None;
+        let mut read = || {
+            snapshot = self
+                .audio_track_selection
+                .as_ref()
+                .and_then(|s| s.active_snapshot());
+        };
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.if_ready(read);
+        } else if !self.clock.audio_lane_lost() {
+            read();
+        }
+        snapshot
     }
 
     #[cfg(feature = "test-script")]
@@ -12844,7 +12876,7 @@ impl VideoPlayer {
 
     /// UI-thread writer harvests a completed explicit request, including during retirement.
     pub(crate) fn take_confirmed_audio_track_choice(&self) -> Option<SavedAudioTrackChoice> {
-        let snapshot = self.audio_track_selection()?;
+        let snapshot = self.audio_track_selection.as_ref()?.snapshot();
         if snapshot.applied.generation == 0
             || snapshot.desired.generation != snapshot.applied.generation
             || self
@@ -12861,7 +12893,7 @@ impl VideoPlayer {
     }
 
     pub(crate) fn explicit_unchanged_audio_track_choice(&self) -> Option<SavedAudioTrackChoice> {
-        let snapshot = self.audio_track_selection()?;
+        let snapshot = self.audio_track_selection.as_ref()?.snapshot();
         if snapshot.desired != snapshot.applied {
             return None;
         }
@@ -12895,6 +12927,9 @@ impl VideoPlayer {
 
     /// UI thread polls this on the owning player. A failure is announced once per generation.
     pub fn take_audio_track_failure_notification(&self) -> bool {
+        if self.audio_track_selection().is_none() {
+            return false;
+        }
         let deferred = self.engine_state_code() == engine::actor::state_code::EOF;
         self.audio_track_selection
             .as_ref()
@@ -12918,7 +12953,18 @@ impl VideoPlayer {
         }) {
             return rejected;
         }
-        let (request, choice) = selection.request_with_choice(stream_index);
+        let mut admission = None;
+        let mut admit = || {
+            admission = Some(selection.request_with_choice(stream_index));
+        };
+        if let Some(output) = self.clock.audio_output_request.get() {
+            output.if_ready(admit);
+        } else if !self.clock.audio_lane_lost() {
+            admit();
+        }
+        let Some((request, choice)) = admission else {
+            return rejected;
+        };
         match request {
             AudioTrackRequestOutcome::Rejected => return rejected,
             AudioTrackRequestOutcome::Unchanged => {
@@ -15391,15 +15437,15 @@ impl VideoPlayer {
                                 && !matches!(self.video_output, VideoOutputState::RemoteHeadless(_))
                             {
                                 self.error = Some(
-                                    if self.clock.audio_output_request.get().is_some_and(|r| {
-                                        matches!(r.state(), audio_device::OutputState::Lost(_))
-                                    }) {
-                                        decoder::output_failure_kind(&self.clock)
-                                            .message()
-                                            .to_owned()
-                                    } else {
-                                        "音声出力を初期化できませんでした".to_owned()
-                                    },
+                                    self.clock
+                                        .audio_output_request
+                                        .get()
+                                        .map(|r| audio_device::output_status(&r.state()))
+                                        .unwrap_or_else(|| {
+                                            decoder::output_failure_kind(&self.clock)
+                                                .message()
+                                                .to_owned()
+                                        }),
                                 );
                                 self.shutdown_workers_for_error();
                                 return None;
@@ -19561,6 +19607,71 @@ mod tests {
         assert!(player.audio_track_selection.is_none());
         assert!(player.take_audio_track_open_notice().is_some());
         assert_eq!(player.take_audio_track_open_notice(), None);
+    }
+
+    #[test]
+    fn initial_audio_only_output_reason_survives_repeated_terminal_shutdown() {
+        use super::audio_device::*;
+        for _ in 0..2 {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("missing.flac".into());
+            let request = AudioOutputRequest::new(player.engine_event_tx.clone(), false);
+            request.fail_initial(OutputFailure::Unavailable("saved DAC missing".into()));
+            player.audio = Some(
+                player
+                    .audio
+                    .take()
+                    .unwrap()
+                    .with_output_request_for_test(std::sync::Arc::clone(&request)),
+            );
+            assert!(player.clock.audio_output_request.set(request).is_ok());
+            let mut info = player.info.take().unwrap();
+            info.has_video = false;
+            info.has_audio = true;
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            tx.send(Ok(info)).unwrap();
+            player.decode.info_rx = rx;
+            player.tick(&egui::Context::default());
+            assert!(player.error().unwrap().contains("saved DAC missing"));
+            assert!(matches!(
+                player.clock.audio_output_request.get().unwrap().state(),
+                OutputState::Closed
+            ));
+        }
+    }
+    #[test]
+    fn ended_audio_lane_hides_and_rejects_selection_but_keeps_confirmed_choice() {
+        let mut player =
+            super::VideoPlayer::stream_ready_disconnected_for_test("tracks.mkv".into());
+        player.set_opened_audio_stream_for_test(1, 1);
+        player.set_opened_audio_stream_for_test(2, 1);
+        let selection = player.audio_track_selection.as_ref().unwrap();
+        let (outcome, _) = selection.request_with_choice(1);
+        assert!(!matches!(
+            outcome,
+            super::AudioTrackRequestOutcome::Rejected
+        ));
+        selection.apply(selection.snapshot().desired);
+        let info_tracks = player.info().unwrap().audio_tracks.len();
+        let request =
+            super::audio_device::AudioOutputRequest::new(player.engine_event_tx.clone(), false);
+        request.fail_initial(super::audio_device::OutputFailure::Unavailable(
+            "lost".into(),
+        ));
+        assert!(player.clock.audio_output_request.set(request).is_ok());
+        assert!(player.audio_track_selection().is_none());
+        assert!(matches!(
+            player.select_audio_track(2).outcome,
+            super::AudioTrackSelectOutcome::Rejected
+        ));
+        assert_eq!(
+            player
+                .take_confirmed_audio_track_choice()
+                .unwrap()
+                .stream_index,
+            1
+        );
+        assert_eq!(player.info().unwrap().audio_tracks.len(), info_tracks);
     }
 
     #[cfg(windows)]

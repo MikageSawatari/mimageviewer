@@ -6,13 +6,18 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+mod plugin_loading;
 mod running_rate;
 mod selection;
+pub use plugin_loading::*;
 pub use running_rate::published_output;
+pub(crate) use running_rate::resolve_with;
 pub use running_rate::{
     RunningOutput, RunningRateSettings, initialize_running_rate, running_output,
     running_sample_rate,
 };
+#[cfg(test)]
+pub(crate) use selection::open_selected_fake_for_test;
 pub use selection::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +220,8 @@ impl AudioOutputRequest {
         matches!(self.state(), OutputState::Ready { .. })
     }
     pub(super) fn if_ready(&self, update: impl FnOnce()) {
+        // Lock order: request.inner precedes AudioBuffer/coordinator/selection.
+        // Buffer-held clock updates must not call this or state()/ready().
         let inner = self.inner.lock().unwrap();
         if matches!(inner.state, OutputState::Ready { .. }) {
             update();

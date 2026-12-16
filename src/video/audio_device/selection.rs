@@ -17,11 +17,20 @@ impl From<&crate::settings::Settings> for OutputSelection {
     }
 }
 impl OutputSelection {
+    #[cfg(test)]
     pub(in crate::video) fn resolve_endpoint(
         &self,
         default: impl FnOnce() -> Option<String>,
         exists: impl FnOnce(&str) -> bool,
     ) -> Result<String, String> {
+        self.resolve_device(default, |id| exists(id).then_some(()))
+            .map(|(id, _)| id)
+    }
+    pub(in crate::video) fn resolve_device<T>(
+        &self,
+        default: impl FnOnce() -> Option<String>,
+        find: impl FnOnce(&str) -> Option<T>,
+    ) -> Result<(String, T), String> {
         if let Some(reason) = self.unsupported() {
             return Err(reason);
         }
@@ -30,14 +39,14 @@ impl OutputSelection {
             .clone()
             .or_else(default)
             .ok_or_else(|| "音声を出力できません".to_owned())?;
-        if !exists(&id) {
+        let Some(device) = find(&id) else {
             return Err(if self.device_id.is_some() {
                 self.missing_notice()
             } else {
                 "音声を出力できません".into()
             });
-        }
-        Ok(id)
+        };
+        Ok((id, device))
     }
     pub fn for_consumer(self, headless: bool) -> Self {
         if headless { Self::default() } else { self }
@@ -145,6 +154,34 @@ fn failure_label(reason: &OutputFailure) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn open_selected_fake_for_test(selection: OutputSelection) -> OutputState {
+    struct Stream;
+    impl PhysicalOutput for Stream {
+        fn pause(&self) {}
+    }
+    let (tx, _) = unbounded();
+    let request = AudioOutputRequest::with_selection(
+        crate::video::EngineEventSender::new(tx, Arc::new(crate::video::VideoUiWake::default())),
+        false,
+        AudioDeviceService::spawn(),
+        selection.clone(),
+    );
+    request.arm(
+        Box::new(SharedCpal(move || {
+            let (id, ()) = selection.resolve_device(|| None, |_| Some(()))?;
+            Ok((
+                Box::new(Stream) as PhysicalStream,
+                OpenedFormat::shared(48_000, id, selection.label),
+            ))
+        })),
+        Box::new(|| {}),
+    );
+    let state = request.begin(true);
+    request.close();
+    state
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -164,6 +201,25 @@ mod tests {
             ),
             Err(selected.missing_notice())
         );
+    }
+    #[test]
+    fn selected_device_lookup_is_once_and_returns_the_acquired_device() {
+        let selection = OutputSelection {
+            device_id: Some("id".into()),
+            ..Default::default()
+        };
+        let count = std::cell::Cell::new(0);
+        let (id, device) = selection
+            .resolve_device(
+                || panic!("not default"),
+                |id| {
+                    count.set(count.get() + 1);
+                    assert_eq!(id, "id");
+                    Some(42)
+                },
+            )
+            .unwrap();
+        assert_eq!((id.as_str(), device, count.get()), ("id", 42, 1));
     }
     #[test]
     fn enumeration_runs_on_service_thread_with_fake_devices() {

@@ -332,10 +332,19 @@ impl AudioOutput {
         control.dsp_armed.store(true, Ordering::Release);
         let epoch = control.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         let coordinator = Arc::clone(&control.chain.coordinator);
-        let Some(request) = coordinator.reserve(DspOwner::Local {
-            pump_instance: control.pump_instance,
-            epoch,
-        }) else {
+        let mut reserved = None;
+        let mut reserve = || {
+            reserved = coordinator.reserve(DspOwner::Local {
+                pump_instance: control.pump_instance,
+                epoch,
+            });
+        };
+        if let Some(output) = &self.request {
+            output.if_ready(reserve);
+        } else {
+            reserve();
+        }
+        let Some(request) = reserved else {
             control.dsp_armed.store(false, Ordering::Release);
             return Err(LocalDspHandoffStartError::CoordinatorUnavailable);
         };
@@ -1608,8 +1617,8 @@ pub(crate) fn start(
             .upgrade()
             .map(|r| r.selection.clone())
             .unwrap_or_default();
-        let endpoint = selection
-            .resolve_endpoint(
+        let (endpoint, device) = selection
+            .resolve_device(
                 || {
                     host.default_output_device()
                         .and_then(|device| device.id().ok())
@@ -1619,7 +1628,6 @@ pub(crate) fn start(
                     id.parse::<cpal::DeviceId>()
                         .ok()
                         .and_then(|id| host.device_by_id(&id))
-                        .is_some()
                 },
             )
             .map_err(|reason| {
@@ -1638,9 +1646,6 @@ pub(crate) fn start(
             let _ = request.endpoint.set(id.to_string());
         }
 
-        let device = host
-            .device_by_id(&id)
-            .ok_or_else(|| "音声出力デバイスが見つかりません".to_string())?;
         let supported = device.default_output_config().ok();
         let sample_rate = super::audio_device::running_sample_rate();
         let device_default_channels = supported
@@ -3067,6 +3072,7 @@ fn run_pump(
         //   - PDC 等で audible < target → max は target. anchor が target で固定
         //   - 失敗 / 初期 open: pump_anchor_target = None → audible 単独 (既存挙動)
         //   - BufferStarved (再 buffering): audible は再生位置 >> 旧 target → audible 採用
+        let mut wake_buffer_ready = false;
         let publication_guard = buffer.lock().unwrap();
         if publication_guard.revoked {
             break;
@@ -3134,13 +3140,15 @@ fn run_pump(
                     Some(target) => cur_audible_pts.max(target),
                     None => cur_audible_pts,
                 };
-                let _ = engine_event_tx.try_send(crate::video::engine::EngineEvent::Audio(
-                    crate::video::engine::state::AudioEvent::BufferReady {
-                        epoch: cur_serial,
-                        pts: report_pts,
-                        wall_now: std::time::Instant::now(),
-                    },
-                ));
+                wake_buffer_ready = engine_event_tx
+                    .try_send_without_wake(crate::video::engine::EngineEvent::Audio(
+                        crate::video::engine::state::AudioEvent::BufferReady {
+                            epoch: cur_serial,
+                            pts: report_pts,
+                            wall_now: std::time::Instant::now(),
+                        },
+                    ))
+                    .is_ok();
             }
         }
 
@@ -3150,6 +3158,9 @@ fn run_pump(
         // The callback publishes this pair under the same existing buffer lock. Copy only;
         // formatting/logging after unlocking keeps the serial and PTS coherent and RT-safe.
         drop(publication_guard);
+        if wake_buffer_ready {
+            engine_event_tx.wake_ui();
+        }
         let first_output = {
             let _buf = buffer.lock().unwrap();
             let serial = diagnostics.first_output_serial.load(Ordering::Acquire);
@@ -4044,6 +4055,76 @@ mod tests {
 
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn lost_output_cannot_reserve_or_revoke_sibling_dsp_grant() {
+        use crate::video::dsp::coordinator::{DspOwner, DspProcessingCoordinator};
+        let coordinator = Arc::new(DspProcessingCoordinator::default());
+        let owner = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: u64::MAX,
+                epoch: 1,
+            })
+            .unwrap();
+        let handoff = coordinator
+            .wait_handoff(
+                owner,
+                std::time::Instant::now() + std::time::Duration::from_secs(1),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(handoff.grant());
+        drop(handoff);
+        let (tx, _) = bounded(1);
+        let output = super::super::audio_device::AudioOutputRequest::new(
+            crate::video::EngineEventSender::new(
+                tx,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+            false,
+        );
+        struct Stream;
+        impl super::super::audio_device::PhysicalOutput for Stream {
+            fn pause(&self) {}
+        }
+        output.arm(
+            Box::new(super::super::audio_device::SharedCpal(|| {
+                Ok((
+                    Box::new(Stream) as super::super::audio_device::PhysicalStream,
+                    super::super::audio_device::OpenedFormat::shared(
+                        48_000,
+                        "fake".into(),
+                        "fake".into(),
+                    ),
+                ))
+            })),
+            Box::new(|| {}),
+        );
+        assert!(matches!(
+            output.begin(true),
+            super::super::audio_device::OutputState::Ready { .. }
+        ));
+        output.lost(super::super::audio_device::OutputFailure::DeviceLost(
+            "removed".into(),
+        ));
+        let audio = AudioOutput::connected_without_output_for_test(48_000)
+            .with_dsp_chain_for_test(
+                AudioDspChain {
+                    user: None,
+                    effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                    coordinator: Arc::clone(&coordinator),
+                },
+                true,
+            )
+            .with_output_request_for_test(output);
+        assert!(
+            audio
+                .request_dsp_handoff(Arc::new(crate::video::VideoUiWake::default()))
+                .is_err()
+        );
+        assert!(coordinator.is_granted(owner));
+    }
+
     #[test]
     fn shared_open_and_warmup_config_use_running_rate_and_stereo() {
         for rate in [44_100, 96_000] {
@@ -4064,6 +4145,67 @@ mod tests {
         assert!(warmup.contains(".endpoint"));
         assert!(warmup.contains("shared_stream_config(rate)"));
         assert!(!warmup.contains("default_output_device()"));
+    }
+
+    #[test]
+    fn buffer_ready_wakes_ui_after_releasing_publication_buffer() {
+        let clock = make_clock();
+        let buffer = make_buffer(1_000);
+        let (frames, rx) = bounded(1);
+        let (shutdown, stopped) = bounded(1);
+        let (events, received) = bounded(8);
+        let (woke, wake_result) = bounded(1);
+        let wake = Arc::new(crate::video::VideoUiWake::default());
+        let wake_buffer = Arc::clone(&buffer);
+        assert!(
+            wake.wake
+                .set(Arc::new(move || {
+                    let _ = woke.try_send(wake_buffer.try_lock().is_ok());
+                }))
+                .is_ok()
+        );
+        let events = crate::video::EngineEventSender::new(events, wake);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker = std::thread::spawn(move || {
+            run_pump(
+                rx,
+                stopped,
+                buffer,
+                worker_cancel,
+                clock,
+                events,
+                Arc::new(AtomicU8::new(state_code::BUFFERING)),
+                make_diag(),
+                #[cfg(windows)]
+                None,
+                #[cfg(windows)]
+                None,
+            )
+        });
+        frames
+            .send(AudioFrame {
+                samples: vec![0.25; 1_000],
+                pts_secs: 0.0,
+                duration_secs: 0.5,
+                seek_serial: 0,
+                stream_index: 0,
+                seek_target_secs: None,
+                queued_wall_secs: 0.5,
+                audio_tx_accounting_epoch: 0,
+            })
+            .unwrap();
+        let result = wake_result.recv_timeout(std::time::Duration::from_secs(3));
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown.try_send(());
+        worker.join().unwrap();
+        assert_eq!(result, Ok(true));
+        assert!(received.try_iter().any(|e| matches!(
+            e,
+            crate::video::engine::EngineEvent::Audio(
+                crate::video::engine::state::AudioEvent::BufferReady { .. }
+            )
+        )));
     }
 
     #[cfg(feature = "test-script")]

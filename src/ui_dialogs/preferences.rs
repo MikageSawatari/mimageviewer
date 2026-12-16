@@ -3001,6 +3001,12 @@ impl App {
         }
     }
 
+    pub(crate) fn next_audio_output_selection(
+        &self,
+    ) -> crate::video::audio_device::OutputSelection {
+        crate::video::audio_device::OutputSelection::from(&*self.settings)
+    }
+
     pub(crate) fn install_preferences_settings(&mut self, mut settings: Settings) {
         settings.ref_board_hotkey_hint_shown = self.settings.ref_board_hotkey_hint_shown;
         // This is the accepted boundary, before executor reconfiguration,
@@ -10331,6 +10337,55 @@ mod tests {
             VideoNormalWheelActionId::AdjustVolume,
             "Videoページで未変更なら、操作カスタマイズ側の新しい値を巻き戻さない"
         );
+    }
+
+    #[test]
+    fn audio_device_selection_ok_save_reload_reaches_next_open() {
+        use crate::video::audio_device::*;
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::app::setup_app_for_test();
+        let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+        let mut state = preferences_state_for_test(&app.settings);
+        state.audio_output_devices = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+            id: "fake-device".into(),
+            label: "Fake output".into(),
+            mix_rate: Some(44_100),
+            is_default: false,
+        }]);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(620.0, 600.0))
+            .build_ui(|ui| {
+                audio_output::draw_with_rate(
+                    ui,
+                    &mut state.settings,
+                    &mut state.audio_output_devices,
+                    Some(RunningOutput::default()),
+                );
+            });
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+            .click();
+        harness.run();
+        harness.get_by_label("Fake output").click();
+        harness.run();
+        drop(harness);
+        app.pref_state = Some(Box::new(state));
+        app.commit_preferences_dialog(&egui::Context::default());
+        let restored = db.load_into_settings().unwrap();
+        assert_eq!(
+            restored.audio_output_device_id.as_deref(),
+            Some("fake-device")
+        );
+        assert_eq!(restored.audio_output_device_label, "Fake output");
+        app.install_preferences_settings(restored);
+        let opened = open_selected_fake_for_test(app.next_audio_output_selection());
+        let OutputState::Ready { format, .. } = opened else {
+            panic!("fake open failed")
+        };
+        assert_eq!(format.endpoint_id, "fake-device");
+        assert_eq!(format.label, "Fake output");
     }
 
     #[test]

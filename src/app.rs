@@ -7253,7 +7253,6 @@ fn run_vst3_startup_load(
     if plugins.is_empty() {
         return;
     }
-    let sample_rate = crate::video::audio_device::running_sample_rate();
     let total = plugins.len();
     for (idx, entry) in plugins.into_iter().enumerate() {
         if bridge.is_chain_rebuild_stale(my_gen) {
@@ -7273,15 +7272,18 @@ fn run_vst3_startup_load(
             total,
             entry.path
         ));
-        if let Err(e) = bridge.add_plugin(
-            &entry.path,
-            sample_rate,
-            480,
-            entry.bypass,
-            entry.user_hidden,
-            entry.state.as_deref(),
-            entry.gui_pos,
-            entry.gui_size,
+        if let Err(e) = crate::video::audio_device::load_running_plugin(
+            crate::video::audio_device::PluginLoadEntry::Startup,
+            &*bridge,
+            crate::video::audio_device::PluginLoad {
+                path: &entry.path,
+                block_size: 480,
+                bypass: entry.bypass,
+                hidden: entry.user_hidden,
+                state: entry.state.as_deref(),
+                position: entry.gui_pos,
+                size: entry.gui_size,
+            },
         ) {
             crate::logger::log(format!(
                 "vst3 startup add_plugin {} failed: {e} (このプラグインのみスキップ)",
@@ -87655,7 +87657,7 @@ impl App {
                 Some(self.local_audio_dsp_chain())
             },
             output_consumer,
-            crate::video::audio_device::OutputSelection::from(&*self.settings),
+            self.next_audio_output_selection(),
             #[cfg(windows)]
             native_output_config,
         );
@@ -88120,7 +88122,7 @@ impl App {
             #[cfg(windows)]
             Some(self.local_audio_dsp_chain()),
             crate::video::VideoOutputConsumer::Presentation,
-            crate::video::audio_device::OutputSelection::from(&*self.settings),
+            self.next_audio_output_selection(),
             #[cfg(windows)]
             None, // native_output_config (headless = 音楽ビューは egui 描画)
         );

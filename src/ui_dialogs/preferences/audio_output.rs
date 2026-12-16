@@ -18,25 +18,20 @@ fn visible_mode(mode: AudioOutputMode) -> AudioOutputMode {
     }
 }
 fn next_rate(settings: &Settings, devices: &[OutputDeviceInfo]) -> Option<u32> {
-    if settings.audio_output_mode != AudioOutputMode::Shared
-        && settings.audio_output_sample_rate.is_some()
-    {
-        return settings.audio_output_sample_rate;
-    }
-    devices
-        .iter()
-        .find(|d| {
-            settings
-                .audio_output_device_id
-                .as_ref()
-                .map_or(d.is_default, |id| id == &d.id)
+    Some(
+        audio_device::resolve_with(&audio_device::RunningRateSettings::from(settings), |id| {
+            devices
+                .iter()
+                .find(|d| id.map_or(d.is_default, |id| id == d.id))
+                .and_then(|d| d.mix_rate.map(|rate| (d.id.clone(), rate)))
         })
-        .and_then(|d| d.mix_rate)
+        .sample_rate,
+    )
 }
 pub(super) fn draw(ui: &mut egui::Ui, settings: &mut Settings, list: &mut DeviceList) {
     draw_with_rate(ui, settings, list, audio_device::published_output());
 }
-fn draw_with_rate(
+pub(super) fn draw_with_rate(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     list: &mut DeviceList,
@@ -159,8 +154,9 @@ fn draw_with_rate(
         if let Some(next) = next_rate(settings, devices).filter(|next| *next != running.sample_rate)
         {
             ui.label("サンプルレートは、mIV を再起動すると反映されます");
-            if settings.audio_output_mode != AudioOutputMode::Shared
-                && settings.audio_output_sample_rate.is_some()
+            if settings.audio_output_mode == AudioOutputMode::Asio
+                || (settings.audio_output_mode == AudioOutputMode::WasapiExclusive
+                    && settings.audio_output_sample_rate.is_some_and(|r| r > 0))
             {
                 ui.label(format!("次のレート: {} kHz", next as f64 / 1000.0));
             } else {
@@ -211,6 +207,16 @@ mod tests {
         assert_eq!(next_rate(&settings, &devices), Some(44_100));
         settings.audio_output_mode = AudioOutputMode::WasapiExclusive;
         assert_eq!(next_rate(&settings, &devices), Some(96_000));
+        for (mode, rate, expected) in [
+            (AudioOutputMode::Asio, None, 48_000),
+            (AudioOutputMode::Asio, Some(0), 48_000),
+            (AudioOutputMode::WasapiExclusive, Some(0), 44_100),
+            (AudioOutputMode::Shared, Some(0), 44_100),
+        ] {
+            settings.audio_output_mode = mode;
+            settings.audio_output_sample_rate = rate;
+            assert_eq!(next_rate(&settings, &devices), Some(expected));
+        }
     }
 
     #[test]

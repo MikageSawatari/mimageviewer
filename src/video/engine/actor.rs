@@ -780,7 +780,12 @@ impl EngineActor {
                 }
                 // Seeking → Buffering (preroll、READY を待つ)
                 // **epoch++ しない** (= handle_seek_request で既に進めた値、設計 v4)
+                let latch = self.latch.clone();
                 self.transition_to_buffering(actual_pts);
+                if latch.epoch == self.current_seek_epoch() {
+                    self.latch = latch;
+                }
+                self.try_transition_from_buffering();
             }
             DecoderEvent::FirstFrameReady { epoch, pts } => {
                 if epoch < self.current_seek_epoch() {
@@ -894,6 +899,7 @@ impl EngineActor {
                     // AudioRendered 配線未完の compat shim)。
                     let pts = self.av_clock.now_secs();
                     self.transition_to_buffering(pts);
+                    self.try_transition_from_buffering();
                 }
             }
             AudioEvent::AudioInactive => {
@@ -984,6 +990,46 @@ mod tests {
 
     fn fresh_actor() -> EngineActor {
         fresh_actor_with_opts(OpenOptions::default())
+    }
+
+    #[test]
+    fn seek_completed_rechecks_both_orders_of_video_ready_and_audio_loss() {
+        for inactive_first in [false, true] {
+            for from_eof in [false, true] {
+                let mut actor = fresh_actor();
+                actor.has_audio = true;
+                actor.has_video = true;
+                if from_eof {
+                    actor.state = EngineState::Eof;
+                }
+                actor.handle_seek_request(2.0);
+                let epoch = actor.current_seek_epoch();
+                if inactive_first {
+                    actor.handle_audio_event(AudioEvent::AudioInactive);
+                }
+                actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 2.0 });
+                if !inactive_first {
+                    actor.handle_audio_event(AudioEvent::AudioInactive);
+                }
+                actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+                    epoch,
+                    actual_pts: 2.0,
+                });
+                assert_eq!(actor.state, EngineState::Playing);
+            }
+        }
+    }
+    #[test]
+    fn video_only_buffer_starved_rechecks_retained_first_frame() {
+        let mut actor = fresh_actor();
+        actor.has_audio = false;
+        actor.has_video = true;
+        actor.transition_to_buffering(0.0);
+        let epoch = actor.current_seek_epoch();
+        actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 0.0 });
+        assert_eq!(actor.state, EngineState::Playing);
+        actor.handle_audio_event(AudioEvent::BufferStarved { epoch });
+        assert_eq!(actor.state, EngineState::Playing);
     }
 
     #[test]

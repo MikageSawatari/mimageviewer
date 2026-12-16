@@ -63,7 +63,7 @@ impl RatePublication {
     }
 }
 
-fn resolve_with(
+pub(crate) fn resolve_with(
     settings: &RunningRateSettings,
     probe: impl FnOnce(Option<&str>) -> Option<(String, u32)>,
 ) -> RunningOutput {
@@ -310,12 +310,19 @@ mod tests {
 
     #[test]
     fn bridge_loading_entries_read_running_rate_without_device_queries() {
-        for source in [
-            include_str!("../../app.rs"),
-            include_str!("../../ui_dialogs/vst3_actions.rs"),
-            include_str!("../../effetune/mod.rs"),
+        for (source, entry) in [
+            (include_str!("../../app.rs"), "PluginLoadEntry::Startup"),
+            (
+                include_str!("../../ui_dialogs/vst3_actions.rs"),
+                "PluginLoadEntry::Rebuild",
+            ),
+            (
+                include_str!("../../effetune/mod.rs"),
+                "PluginLoadEntry::Effetune",
+            ),
         ] {
-            assert!(source.contains("audio_device::running_sample_rate()"));
+            assert!(source.contains("audio_device::load_running_plugin("));
+            assert!(source.contains(entry));
             assert!(!source.contains("default_output_sample_rate()"));
         }
     }
