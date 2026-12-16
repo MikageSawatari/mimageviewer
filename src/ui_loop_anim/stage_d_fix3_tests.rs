@@ -62,8 +62,10 @@ fn picker_harness(size: egui::Vec2) -> egui_kittest::Harness<'static, PickerStat
             crate::keyboard_input::install_popup_escape_policy(ctx);
         })
         .with_size(size)
+        .with_step_dt(1.0 / 60.0)
         .build_ui_state(
             |ui, state: &mut PickerState| {
+                let wheel = panel_wheel_input(ui.ctx());
                 #[cfg(windows)]
                 if state.native_escape && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
                     crate::key_input::set_test_frame(vec![crate::key_input::KeyEdge {
@@ -107,6 +109,7 @@ fn picker_harness(size: egui::Vec2) -> egui_kittest::Harness<'static, PickerStat
                             });
                         });
                     });
+                finish_panel_wheel_input(ui.ctx(), wheel);
                 state.popup = egui::Popup::current_open_id_for(ui.ctx(), egui::ViewportId::ROOT);
                 state.hue = state.popup.and_then(|id| hue_bar(ui.ctx(), id));
                 // end_pass drains Graphics into FullOutput. Capture geometry

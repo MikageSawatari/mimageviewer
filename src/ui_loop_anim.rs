@@ -1184,15 +1184,59 @@ fn own_popup_id(ctx: &egui::Context, response: &egui::Response, id: egui::Id, op
             response.layer_id,
             egui::LayerId::new(egui::Order::Foreground, id),
         );
-        crate::wheel_input::consume_popup_wheel_input(ctx);
     }
-    let current = egui::Popup::current_open_id_for(ctx, ctx.viewport_id());
-    if (started.is_some() && current != started) || (open && current != Some(id)) {
-        // Toggle can return no contents; opening a later popup can also
-        // replace a previously drawn owner. Both end the previous owner's
-        // current delta and queued tail before a backing ScrollArea runs.
+}
+
+#[derive(Clone, Copy)]
+struct PanelWheelInput {
+    popup_owns: bool,
+}
+
+impl PanelWheelInput {
+    fn scroll_source(self) -> egui::scroll_area::ScrollSource {
+        egui::scroll_area::ScrollSource {
+            mouse_wheel: !self.popup_owns,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PanelWheelPass {
+    pass: u64,
+    popup: Option<egui::Id>,
+}
+
+// Decide before any panel widgets/ScrollAreas, including footer controls.
+// A missing widget is retired by egui at end_pass; its closing boundary is
+// therefore visible here on the following pass even if no owner widget drew.
+fn panel_wheel_input(ctx: &egui::Context) -> PanelWheelInput {
+    let id = egui::Id::unique(("loop_anim_panel_wheel", ctx.viewport_id()));
+    let pass = ctx.cumulative_pass_nr();
+    let popup = crate::keyboard_input::popup_at_pass_start(ctx);
+    let previous = ctx.data(|data| data.get_temp::<PanelWheelPass>(id));
+    if previous.is_some_and(|previous| {
+        previous.pass.checked_add(1) == Some(pass)
+            && previous.popup.is_some()
+            && previous.popup != popup
+    }) {
+        // begin_pass has already emitted part of the old tail into this pass.
+        // End both that delta and the queue before any backing area can read it.
         crate::wheel_input::consume_popup_wheel_input(ctx);
         ctx.input_mut(|input| input.discard_pending_scroll());
+    }
+    ctx.data_mut(|data| data.insert_temp(id, PanelWheelPass { pass, popup }));
+    PanelWheelInput {
+        popup_owns: popup.is_some(),
+    }
+}
+
+fn finish_panel_wheel_input(ctx: &egui::Context, input: PanelWheelInput) {
+    if input.popup_owns {
+        // Popup ScrollAreas have now read their smooth delta. Canvas tools
+        // consume raw events, so suppress passthrough without ending the tail.
+        // Ownership is the immutable decision from the panel's start.
+        crate::wheel_input::consume_popup_wheel_input(ctx);
     }
 }
 
@@ -2730,6 +2774,7 @@ fn draw_session_with_input(
     render: Option<&egui_wgpu::RenderState>,
     subject_available: bool,
 ) -> Result<(bool, Option<MaskJobRequest>, ModalAction), String> {
+    let panel_wheel = panel_wheel_input(ctx);
     if !ctx.input(|input| input.focused) {
         session.ui.short_space = None;
     }
@@ -2818,6 +2863,7 @@ fn draw_session_with_input(
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
                                 egui::ScrollArea::vertical()
+                                    .scroll_source(panel_wheel.scroll_source())
                                     .id_salt("loop_anim_effects")
                                     .max_height(layout.body.height())
                                     .auto_shrink([false, false])
@@ -2893,6 +2939,7 @@ fn draw_session_with_input(
                         ctx.request_repaint();
                     }
                     let phase = session.ui.playback.phase(now, edit.doc.period_s);
+                    finish_panel_wheel_input(ctx, panel_wheel);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
                         if mask_request.is_some() {
                             // This frame accepted a modal job. Do not deliver a
@@ -2929,7 +2976,7 @@ fn draw_session_with_input(
                 LoopAnimPhase::ExportDone {edit,summary} => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
-                        egui::ScrollArea::vertical().max_height(layout.body.height()).auto_shrink([false,true]).show(ui,|ui| {
+                        egui::ScrollArea::vertical().scroll_source(panel_wheel.scroll_source()).max_height(layout.body.height()).auto_shrink([false,true]).show(ui,|ui| {
                             ui.label("書き出しました");
                             ui.label(summary.path.to_string_lossy());
                             ui.label(format!("{}×{}",summary.size[0],summary.size[1]));
@@ -2979,6 +3026,9 @@ fn draw_session_with_input(
                 }
             }
         });
+    if !canvas_owns {
+        finish_panel_wheel_input(ctx, panel_wheel);
+    }
     if let Some(message) = failure {
         // Preserve the adopted doc for the single close/autosave owner.
         ctx.request_repaint();

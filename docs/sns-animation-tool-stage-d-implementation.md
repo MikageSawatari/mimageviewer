@@ -333,3 +333,54 @@ cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(wheel_input) 
 スナップショットのPNGの追加/更新対象はない見込み。通知帯の文字/寸法とpopup描画は同じで、変わるのはtooltipの所有と入力の境界のみ。実装担当はPNGを操作していない。
 
 実装担当は直接rustfmt、差分検査、UIグリフの静的lintのみ行う。cargo・ビルド・テスト・製品起動・コミット・ブランチ切替は行っていない。修正後の実行検証は統括へ引き継ぐ。
+
+
+## 再レビュー4回目への対応（fix6）
+
+11a3e2f42（fix5）を基点とする。独立レビュー（Astra）の3指摘を統括がコードで照合し、部品ごとの判定を増やさずパネル先頭へ所有の確定を集約する方針に従った。実装担当はテスト/レビューを実行していない。
+
+### 原因と採用した所有の境界
+
+- fix5のwheelテスト2件は既定step_dt=.25秒で、press/releaseの前に残量が尽きていた。fixtureを1/60秒へ変更し、clickを明示的なpress/releaseの2passにする。同じ時間でpopupを保持した対照ではoffsetがさらに進み、panel処理前のincoming_smooth.yが−0.1未満であることも検査する。単なるScrollArea内のoffsetアニメーションではなく、平滑化残量が実際に境界時刻まで残る対照とする。
+- 部品ごとのown_popup_idは、層切替等で元の部品が描かれないと到達しない。またフッターのComboBoxでは本文のScrollAreaの後に到達する。描画後のMemoryを読む方式は、Memory::end_passが未描画popupを消す前に本文がdeltaを読めるため、閉じる境界の確定として不十分だった。
+- 新しいpanel_wheel_inputをdraw_session_with_inputの先頭で1回呼ぶ。開始時にpopupがあるパスでは非popupのScrollAreaにmouse_wheel=falseを渡す。本文/フッターの順序に依存せず、bodyやExportDoneのScrollAreaへ同じ決定を渡す。popup内のScrollAreaは変更しない。
+- Context dataのviewport別PanelWheelPassが前パスの開始IDとpass番号を1件持つ。隣接パスでSomeから別値になった境界だけ、本文を描く前にconsume_popup_wheel_inputとdiscard_pending_scrollで当該passへ出たdeltaと未処理残量を終える。panelの再開時など古いpassの値は使わない。新しいpopup registry、部品ごとのwheel状態は持たない。
+- own_popup_idからwheelの処理をすべて削除し、Escのclaimとsublayerだけにする。finish_panel_wheel_inputは先頭の不変な決定に従い、popupがそのpassを所有する場合に描画後の生イベント/現在deltaを消費するだけ。canvasの筆サイズ/zoomが生wheelを読むために必要で、所有の再判定やpending残量の破棄は行わない。
+
+### vendorとの照合
+
+keyboard_inputの既存入力policyはinput_hookで開始前のviewportを明示してMemory popupを捕捉し、popup_at_pass_startは同じviewport/passの値だけを返す。ScrollAreaはscroll_source.mouse_wheelがfalseならwheel deltaを受け取るブロックへ入らず、trueでもホバー/drag中の領域だけが平滑化deltaを受け取る。Memory::end_passはkeepされなかったpopupを消す。これらは提案の前提と一致しており、別方式へ変える必要はなかった。
+
+### テストと変更ファイル
+
+変更ファイルは`src/ui_loop_anim.rs`、`src/ui_loop_anim/stage_d_fix5_tests.rs`、`src/ui_loop_anim/stage_d_fix3_tests.rs`、正本§27.3/§27.4、本記録。
+
+| テスト | 変更/検査内容 |
+| --- | --- |
+| `stage_d_popup_toggle_close_ends_tail_before_body_scroll` | 既存を置換。1/60秒の同時間対照で残量の生存を検査し、再クリックで閉じた後の本文offsetは不動 |
+| `stage_d_popup_replacement_ends_previous_tail_before_new_owner_scrolls` | 既存を置換。両描画順、同時間対照、Memoryの置換後に新popupと本文へ残量が渡らない |
+| `stage_d_removed_popup_widget_cannot_scroll_body_on_its_last_pass` | 新規・非GPU。層切替と同じ条件描画の消失を再現し、own_popup自体が呼ばれないパスと次のパスでも本文は不動 |
+| `stage_d_footer_popup_owns_wheel_before_the_earlier_body_scrollarea` | 新規・非GPU。実choiceを本文後に描き、開いた状態で本文上に送ったLine wheelが本文を動かさない |
+| `stage_d_body_without_popup_keeps_normal_smooth_wheel_scrolling` | 新規・非GPU。popupなしの本文はLine wheel後の無入力passでも移動量が増える対照 |
+
+fix3のpicker fixtureもパネル先頭/終了の共通経路へ追従し、1/60秒に変更する。既存Esc・色選択面・tooltipの検査は残す。すべてのMouseWheelはphase/sourceを含め全欄を指定している。
+
+```powershell
+# 新規/置換した所有テストと既存picker
+cargo nextest run -p mimageviewer --lib -E 'test(stage_d_fix5_tests) | test(stage_d_fix3_tests)'
+# 本番canvas/パネル/既存入力の関連範囲
+cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(wheel_input) | test(keyboard_input)'
+```
+
+レイアウト/文字/配色/描画順は変更していないためPNGの追加/更新は不要の見込み。実装担当は直接rustfmt、差分検査、グリフlintのみで、cargo・ビルド・テスト・製品起動・コミット・ブランチ切替・PNG操作は行っていない。旧実装への実際の差し戻し実行も行っておらず、対照の成立と旧方式での不変条件の破れは追加テストとソース照合として引き継ぐ。
+
+
+### fix6b: 本文のwheel対照fixtureの幅を修正
+
+統括がfix6の関連426件を実行し424件成功。`stage_d_body_without_popup_keeps_normal_smooth_wheel_scrolling`と`stage_d_footer_popup_owns_wheel_before_the_earlier_body_scrollarea`は、共通対照helperの最初のoffset増加で失敗した。実装担当は実行していない。
+
+原因はfixtureの本文ScrollAreaがauto_shrink既定[true,true]だったこと。vendorのshow_viewport_dynはbegin時のinner_rectをScrollAreaOutputへ返すが、Prepared::endは非スクロール軸のauto_shrink=trueで実際のinner幅をcontent_size.x（短いラベル幅）へ縮め、その後のouter_rectでwheelのhover判定をする。返された広いinner_rectの中心/右端へ送ったポインタは、実際のwheel受付範囲外だった。本文には100行のoverflowがあり、step_dtも1/60秒。新しいContextにpopupはなく、panel_wheel_inputはmouse_wheel=trueを返し、境界の破棄/finishの消費も走らないため、製品側の所有判定が原因ではない。
+
+fixtureを製品本文と同じauto_shrink([false,false])へ変更し、記録されるviewportとwheel受付幅を一致させた。対照にはoverflowとpopup不在のassertを追加し、footer/idle-body検査と同じ右側の空白領域へポインタを送る。最初のpassでoffset>0、後続3passでさらに増加、incoming_smooth.y<−0.1の期待は維持する。凍結側も有効なwheel受付領域を使うので、単にhover外だったために不動という偽陽性を防ぐ。
+
+今回の変更は`src/ui_loop_anim/stage_d_fix5_tests.rs`と本記録のみ。製品コード/PNGは変更しない。直接rustfmt・差分検査のみ実施し、cargo・テスト・ビルド・起動・コミット・ブランチ切替は行っていない。統括の再実行filterは`test(stage_d_fix5_tests)`（共通fixtureを使うwheel回帰全体）。
