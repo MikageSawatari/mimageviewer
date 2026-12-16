@@ -59,6 +59,10 @@ pub(crate) enum Request {
         item: ItemId,
         placement: Placement,
     },
+    SaveMarks {
+        item: ItemId,
+        marks: Vec<super::marks::Mark>,
+    },
     UpdateMemo {
         item: ItemId,
         memo: String,
@@ -413,6 +417,7 @@ fn execute(
         Request::UpdatePlacement { item, placement } => {
             Response::Changed(store.update_placement(item, &placement)?)
         }
+        Request::SaveMarks { item, marks } => Response::Changed(store.update_marks(item, &marks)?),
         Request::UpdateMemo { item, memo } => Response::Changed(store.update_memo(item, &memo)?),
         Request::UpdateView { item, view } => Response::Changed(store.update_view(item, &view)?),
         Request::UpdateCrop {

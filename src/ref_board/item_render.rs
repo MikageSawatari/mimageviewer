@@ -25,17 +25,23 @@ use windows_numerics::Matrix3x2;
 use super::{
     display_materials::MaterialStatus,
     display_pixels::DisplayPixels,
-    geometry::{Point, Rect},
+    geometry::{ImageSize, Point, Rect},
     item_flash::{self, Flash},
+    marks::{DrawnMark, DrawnMarks, DrawnShape, Mark, ToolbarView},
     model::{ImageHash, ItemView, NormRect},
     render_plan::{
-        CropOverlayInk, CropOverlayOp, RenderPlan, SurfacePlan, SurfaceSetupOp, Transform,
-        placeholder_text, render_plan,
+        CropOverlayInk, CropOverlayOp, DecorationOp, MarkOp, RenderPlan, SurfacePlan,
+        SurfaceSetupOp, ToolbarOp, Transform, placeholder_text, render_plan,
     },
 };
 
 pub(crate) struct RenderScene<'a> {
     pub image_hash: ImageHash,
+    pub image_size: ImageSize,
+    pub marks: &'a [Mark],
+    pub mark_preview: Option<&'a Mark>,
+    pub revision: u64,
+    pub toolbar: Option<ToolbarView>,
     pub view: &'a ItemView,
     pub preview: Option<NormRect>,
     pub border: bool,
@@ -70,6 +76,10 @@ pub(crate) struct Device {
     context: ID2D1DeviceContext,
     composition: IDCompositionDevice,
     text: IDWriteTextFormat,
+    write: IDWriteFactory,
+    mark_red: ID2D1SolidColorBrush,
+    toolbar_background: ID2D1SolidColorBrush,
+    toolbar_selection: ID2D1SolidColorBrush,
     foreground: ID2D1SolidColorBrush,
     outline: ID2D1SolidColorBrush,
     shade: ID2D1SolidColorBrush,
@@ -154,12 +164,21 @@ impl Device {
                 },
                 None,
             )?;
+            let brush =
+                |r, g, b, a| context.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None);
+            let mark_red = brush(229.0 / 255.0, 38.0 / 255.0, 46.0 / 255.0, 1.0)?;
+            let toolbar_background = brush(43.0 / 255.0, 43.0 / 255.0, 43.0 / 255.0, 0.85)?;
+            let toolbar_selection = brush(0.42, 0.42, 0.42, 1.0)?;
             Ok(Self {
                 _d3d: d3d,
                 _d2d: d2d,
                 context,
                 composition,
                 text,
+                write,
+                mark_red,
+                toolbar_background,
+                toolbar_selection,
                 foreground,
                 outline,
                 shade,
@@ -253,7 +272,7 @@ impl Device {
         self.bitmaps.clear();
     }
 
-    pub fn draw(&mut self, item: &mut ItemSurface, scene: RenderScene<'_>) -> Result<()> {
+    pub fn draw(&mut self, item: &mut ItemSurface, scene: RenderScene<'_>) -> Result<DrawnMarks> {
         let surface_plan = SurfacePlan::new(scene.width, scene.height, self.maximum_bitmap_size())
             .ok_or(E_INVALIDARG)?;
         let plan = render_plan(scene.view, scene.preview, scene.width, scene.height)
@@ -271,13 +290,13 @@ impl Device {
             item.width = surface_plan.width;
             item.height = surface_plan.height;
         }
-        unsafe {
+        let drawn_marks = unsafe {
             let mut offset = POINT::default();
             let dxgi: IDXGISurface = measure(Kind::BeginDraw, || {
                 item.surface.BeginDraw(None, &mut offset)
             })?;
             // Pair DComp BeginDraw even when wrapping the atlas surface fails.
-            let drawn = (|| -> Result<()> {
+            let drawn = (|| -> Result<DrawnMarks> {
                 let target = self.context.CreateBitmapFromDxgiSurface(
                     &dxgi,
                     Some(&bitmap_properties(
@@ -286,7 +305,7 @@ impl Device {
                 )?;
                 self.context.SetTarget(&target);
                 measure(Kind::BeginDraw, || self.context.BeginDraw());
-                self.draw_commands(
+                let commands = self.draw_commands(
                     bitmap,
                     &plan,
                     scene.status,
@@ -298,13 +317,15 @@ impl Device {
                     scene.permanent_border,
                     surface_plan,
                     offset,
+                    &scene,
                 );
                 let result = measure(Kind::D2dEndDraw, || self.context.EndDraw(None, None));
                 self.context.SetTarget(None::<&ID2D1Image>);
-                result
+                result?;
+                commands
             })();
             let ended = measure(Kind::DcompEndDraw, || item.surface.EndDraw());
-            drawn?;
+            let drawn_marks = drawn?;
             ended?;
             item.visual.SetContent(&item.surface)?;
             item.visual.SetTransform2(&native_transform(
@@ -314,7 +335,8 @@ impl Device {
             // One opacity covers the composed image, editor and placeholder.
             // Applying it separately to overlapping primitives changes alpha.
             item.opacity.SetOpacity2(plan.opacity)?;
-        }
+            drawn_marks
+        };
         let clock_origin = self.clock_origin;
         let mut backend = NativeFlash {
             device: self,
@@ -334,7 +356,7 @@ impl Device {
             // Flash errors are cosmetic and one-shot, never HostFailure/rebuild.
             crate::logger::log(format!("[RefBoard] item flash: {error}"));
         }
-        Ok(())
+        Ok(drawn_marks)
     }
 
     /// Commit only after every dirty item's EndDraw and visual updates finish.
@@ -405,7 +427,8 @@ impl Device {
         permanent_border: bool,
         surface_plan: SurfacePlan,
         offset: POINT,
-    ) {
+        scene: &RenderScene<'_>,
+    ) -> Result<DrawnMarks> {
         unsafe {
             // Image, editor, placeholder text and clip all use native client
             // coordinates, uniformly reduced into the bounded drawing surface.
@@ -501,28 +524,213 @@ impl Device {
                     );
                 }
             }
-            for op in plan.overlays(width, height, dpi, grips, permanent_border, border) {
-                let brush = |ink| match ink {
-                    CropOverlayInk::Shade => &self.shade,
-                    CropOverlayInk::Outline => &self.outline,
-                    CropOverlayInk::Foreground => &self.foreground,
-                };
-                match op {
-                    CropOverlayOp::Fill { rect, ink } => {
-                        self.context.FillRectangle(&native_rect(rect), brush(ink));
-                    }
-                    CropOverlayOp::Stroke { rect, ink, width } => {
-                        self.context.DrawRectangle(
-                            &native_rect(rect),
-                            brush(ink),
-                            width as f32,
-                            None,
-                        );
+            let mut drawn = DrawnMarks {
+                revision: scene.revision,
+                dpi,
+                clip: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: f64::from(width),
+                    height: f64::from(height),
+                },
+                shapes: Vec::new(),
+            };
+            let result = (|| -> Result<()> {
+                let _span = super::board_perf::Span::new(Kind::MarksPaint);
+                for op in plan.decorations(
+                    scene.marks,
+                    scene.mark_preview,
+                    scene.image_size,
+                    scene.toolbar,
+                    width,
+                    height,
+                    dpi,
+                    grips,
+                    permanent_border,
+                    border,
+                    status == MaterialStatus::Ready,
+                ) {
+                    match op {
+                        DecorationOp::Mark(op) => {
+                            if let Some(entry) = self.draw_mark(op, dpi)? {
+                                drawn.shapes.push(entry);
+                            }
+                        }
+                        DecorationOp::Toolbar(op) => self.draw_toolbar(op, dpi),
+                        DecorationOp::Overlay(op) => {
+                            let brush = |ink| match ink {
+                                CropOverlayInk::Shade => &self.shade,
+                                CropOverlayInk::Outline => &self.outline,
+                                CropOverlayInk::Foreground => &self.foreground,
+                            };
+                            match op {
+                                CropOverlayOp::Fill { rect, ink } => {
+                                    self.context.FillRectangle(&native_rect(rect), brush(ink))
+                                }
+                                CropOverlayOp::Stroke { rect, ink, width } => {
+                                    self.context.DrawRectangle(
+                                        &native_rect(rect),
+                                        brush(ink),
+                                        width as f32,
+                                        None,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-            }
+                Ok(())
+            })();
             self.context.PopAxisAlignedClip();
+            result?;
+            Ok(drawn)
         }
+    }
+    unsafe fn draw_mark(&self, op: MarkOp, dpi: u32) -> Result<Option<DrawnMark>> {
+        unsafe {
+            let stroke = 3.0 * dpi.max(1) as f32 / 96.0;
+            let (index, shape) = match op {
+                MarkOp::Ellipse { index, rect } => {
+                    let ellipse = D2D1_ELLIPSE {
+                        point: native_point(Point {
+                            x: rect.x + rect.width / 2.0,
+                            y: rect.y + rect.height / 2.0,
+                        }),
+                        radiusX: (rect.width / 2.0) as f32,
+                        radiusY: (rect.height / 2.0) as f32,
+                    };
+                    self.context
+                        .DrawEllipse(&ellipse, &self.foreground, stroke * 1.5, None);
+                    self.context
+                        .DrawEllipse(&ellipse, &self.mark_red, stroke, None);
+                    (index, DrawnShape::Ellipse(rect))
+                }
+                MarkOp::Box { index, rect } => {
+                    self.context.DrawRectangle(
+                        &native_rect(rect),
+                        &self.foreground,
+                        stroke * 1.5,
+                        None,
+                    );
+                    self.context
+                        .DrawRectangle(&native_rect(rect), &self.mark_red, stroke, None);
+                    (index, DrawnShape::Box(rect))
+                }
+                MarkOp::Text {
+                    index,
+                    at,
+                    size,
+                    text,
+                } => {
+                    let format = self.write.CreateTextFormat(
+                        w!("Yu Gothic UI"),
+                        None,
+                        DWRITE_FONT_WEIGHT_BOLD,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        size,
+                        w!("ja-JP"),
+                    )?;
+                    format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    let text: Vec<_> = text.encode_utf16().collect();
+                    let layout = self
+                        .write
+                        .CreateTextLayout(&text, &format, f32::MAX, f32::MAX)?;
+                    let mut metrics = DWRITE_TEXT_METRICS::default();
+                    layout.GetMetrics(&mut metrics)?;
+                    for (x, y) in [
+                        (-1.0, -1.0),
+                        (0.0, -1.0),
+                        (1.0, -1.0),
+                        (-1.0, 0.0),
+                        (1.0, 0.0),
+                        (-1.0, 1.0),
+                        (0.0, 1.0),
+                        (1.0, 1.0),
+                    ] {
+                        self.context.DrawTextLayout(
+                            native_point(Point {
+                                x: at.x + x,
+                                y: at.y + y,
+                            }),
+                            &layout,
+                            &self.foreground,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        );
+                    }
+                    self.context.DrawTextLayout(
+                        native_point(at),
+                        &layout,
+                        &self.mark_red,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    );
+                    (
+                        index,
+                        DrawnShape::Text(Rect {
+                            x: at.x + f64::from(metrics.left) - 1.0,
+                            y: at.y + f64::from(metrics.top) - 1.0,
+                            width: f64::from(metrics.widthIncludingTrailingWhitespace) + 2.0,
+                            height: f64::from(metrics.height) + 2.0,
+                        }),
+                    )
+                }
+            };
+            Ok(index.map(|index| DrawnMark { index, shape }))
+        }
+    }
+    unsafe fn draw_toolbar(&self, op: ToolbarOp, dpi: u32) {
+        unsafe {
+            let u = dpi.max(1) as f32 / 96.0;
+            match op {
+                ToolbarOp::Background(rect) => self.context.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: native_rect(rect),
+                        radiusX: 4.0 * u,
+                        radiusY: 4.0 * u,
+                    },
+                    &self.toolbar_background,
+                ),
+                ToolbarOp::Selected(rect) => self.context.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: native_rect(rect),
+                        radiusX: 2.0 * u,
+                        radiusY: 2.0 * u,
+                    },
+                    &self.toolbar_selection,
+                ),
+                ToolbarOp::Box(rect) => {
+                    self.context
+                        .DrawRectangle(&native_rect(rect), &self.foreground, 1.5 * u, None)
+                }
+                ToolbarOp::Ellipse(rect) => self.context.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: native_point(Point {
+                            x: rect.x + rect.width / 2.0,
+                            y: rect.y + rect.height / 2.0,
+                        }),
+                        radiusX: (rect.width / 2.0) as f32,
+                        radiusY: (rect.height / 2.0) as f32,
+                    },
+                    &self.foreground,
+                    1.5 * u,
+                    None,
+                ),
+                ToolbarOp::Line(a, b) => self.context.DrawLine(
+                    native_point(a),
+                    native_point(b),
+                    &self.foreground,
+                    1.5 * u,
+                    None,
+                ),
+            }
+        }
+    }
+}
+
+fn native_point(point: Point) -> windows_numerics::Vector2 {
+    windows_numerics::Vector2 {
+        X: point.x as f32,
+        Y: point.y as f32,
     }
 }
 

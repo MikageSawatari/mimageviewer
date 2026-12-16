@@ -427,6 +427,7 @@ ShareX・Snipaste・PixPin で共通の型 (§2.3) に合わせる。
 | <kbd>1</kbd> / <kbd>2</kbd> | 左 / 右へ 90 度回転 |
 | <kbd>3</kbd> / <kbd>4</kbd> | 左右反転 / 上下反転 |
 | <kbd>C</kbd> | 切り抜きの編集 (§7) |
+| 帯 / 項目メニューの「書き込み」 | 丸・四角・文字・消しゴム。書き込み中の Esc / 右クリックで終了、文字欄は Enter で確定 ([§1.1113 の設計](ref-board-marks-1113-plan.md)) |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd> | 見えている範囲の画像をクリップボードへコピー |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> | クリップボードの画像を新しい付箋として置く |
 | <kbd>Delete</kbd> | この付箋をボードから外す (確認なし。どのボードからも使われなくなった画像は DB からも消える) |
@@ -637,15 +638,14 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 
 ## 14. 永続データ
 
-- 新しい保存先 `ref_board.db` (data-dir 直下)。未リリースだが試用データを保持するため、メモ追加は **1 → 2 の最小の ALTER** とする。
-  - 版の確認: `user_version` が 0 (新規) なら表を作って 2 にする。1 は `memo TEXT NOT NULL DEFAULT ''` の ADD COLUMN と版更新を同じ transaction で行う。2 はそのまま使う。**それ以外 (新しい版の mIV が作った等) なら書き換えず、
-    読み取りもせず、そのセッションは付箋ボードを使えないと通知する** (原本を残す)。
+- 保存先 `ref_board.db` (data-dir 直下、リリース済み)。`user_version` は新規 3、既存は 1 → 2 (memo) → 3 (marks) と順に移行する。列追加と版更新は各段の transaction で行う ([書き込みの設計 §3.2](ref-board-marks-1113-plan.md#32-保存-永続データスキーマ変更))。
+  - readonly の事前検査と開いた後の検査は 0〜3。それ以外は書き換えず、そのセッションは付箋ボードを使えないと通知する (原本を残す)。
   - `auto_vacuum = INCREMENTAL` は**表を作る前に**設定する。画像を消したあとに store worker が `PRAGMA incremental_vacuum(N)` で上限付きで領域を返す。
 - 表 (案):
   - `workspaces(id INTEGER PRIMARY KEY AUTOINCREMENT, name, sort_order, topmost, created_ms, updated_ms)` … ID は再利用しない (§5.2-1)
   - `images(hash TEXT PRIMARY KEY, width, height, has_alpha, webp BLOB, source_label, created_ms)`
   - `items(id INTEGER PRIMARY KEY, workspace_id REFERENCES workspaces(id) ON DELETE CASCADE, image_hash REFERENCES images(hash),
-    x, y, scale, monitor_device, monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z, created_ms, updated_ms, memo TEXT NOT NULL DEFAULT '')`
+    x, y, scale, monitor_device, monitor_work_rect, dpi, rotation, flip_h, flip_v, crop_l, crop_t, crop_r, crop_b, opacity, z, created_ms, updated_ms, memo TEXT NOT NULL DEFAULT '', marks TEXT NOT NULL DEFAULT '')`
   - `state(key PRIMARY KEY, value)` … 表示・選択の希望 (`empty` / `hidden:<id>` / `shown:<id>`)、操作の状態 (動かせる / 見るだけ)
   - `PRAGMA foreign_keys = ON`。
 - **保存した表示値は「選択の希望」であり、ボードの有無を保証する値ではない**。

@@ -1,4 +1,6 @@
 use super::*;
+#[path = "board_marks_tests.rs"]
+mod marks;
 
 const A: WorkspaceId = WorkspaceId(1);
 const B: WorkspaceId = WorkspaceId(2);
@@ -17,6 +19,10 @@ fn hover_observation_owns_border_hint_and_ignores_late_leave_and_unchanged_moves
     assert!(matches!(
         moved.effects.as_slice(),
         [
+            Effect::SetToolbar {
+                item: ITEM,
+                toolbar: Some(_)
+            },
             Effect::SetBorder {
                 item: ITEM,
                 visible: true
@@ -32,8 +38,12 @@ fn hover_observation_owns_border_hint_and_ignores_late_leave_and_unchanged_moves
         .state
         .reduce(Event::Command(Command::PointerMove { item: other, point }));
     assert_eq!(
-        &next.effects[..2],
-        &[
+        next.effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::SetBorder { .. }))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
             Effect::SetBorder {
                 item: ITEM,
                 visible: false
@@ -56,6 +66,10 @@ fn hover_observation_owns_border_hint_and_ignores_late_leave_and_unchanged_moves
     assert_eq!(
         left.effects,
         [
+            Effect::SetToolbar {
+                item: other,
+                toolbar: None
+            },
             Effect::SetBorder {
                 item: other,
                 visible: false
@@ -1371,7 +1385,10 @@ impl CheckedReduce for BoardState {
         transition.effects.retain(|effect| {
             !matches!(
                 effect,
-                Effect::SetBorder { .. } | Effect::SetEdgeHint(_) | Effect::CollectPointer
+                Effect::SetBorder { .. }
+                    | Effect::SetToolbar { .. }
+                    | Effect::SetEdgeHint(_)
+                    | Effect::CollectPointer
             )
         });
         transition
@@ -1421,6 +1438,7 @@ fn row(id: ItemId) -> ItemRow {
 fn row_in(workspace_id: WorkspaceId, id: ItemId) -> ItemRow {
     ItemRow {
         memo: String::new(),
+        marks: Vec::new(),
         id,
         workspace_id,
         image_hash: ImageHash([id.0 as u8; 32]),
