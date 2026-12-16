@@ -5871,9 +5871,9 @@ pub(crate) fn run_local_adjust_subject_segmentation(
             &model_path,
             cancel,
             |session| {
-                let outputs = session
-                    .run(ort::inputs![input_tensor])
-                    .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet run: {err}")))?;
+                let outputs = session.run(ort::inputs![input_tensor]).map_err(|err| {
+                    crate::ai::AiError::ort_status(&err, format!("BiRefNet run: {err}"))
+                })?;
                 let (shape, raw) = outputs[0]
                     .try_extract_tensor::<f32>()
                     .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet extract: {err}")))?;

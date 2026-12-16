@@ -2077,6 +2077,20 @@ TensorRT worker も同じ表と上限を使い、本体とは別に数える。�
 実在確認と再取得を行い、各 Infer の終了まで保持する。動画の本体側 lease は従来どおり 1 フレームの全タイル・仕上げまで。
 TRT の `LoadModel` は上限も送り、worker はモデルの準備前に自身の atomic へ適用する。親の source cache は最後に送った上限も保持し、
 上限が変わった後は source が同じでも次の要求で `LoadModel` を送る。通常のタイルごとの冗長な LoadModel は増やさない。
+worker のコマンドは Mutex で直列化し、`WorkerRequest { seq, command }` の連番と応答の `seq` を照合する。
+起動の連番は 0、通常の要求は 1 から増やす。stdout はバイト列の行で読み、`@miv-trt-resp ` の枠付き行だけを
+応答へ渡し、枠のない行 (空行・非 UTF-8 を含む) は長さを制限してログへ流す。
+書込・flush・受信・時間切れ・解析・連番・応答形式の失敗は型付きの exchange 境界から同じ破棄入口を通す。
+Infer の成功は checked 演算による容量と実入力寸法に合わせた `TileTensorContract` の形・要素数を検証してから共有メモリを読む。
+`DeviceLost` も worker を破棄する。一致した `CommandRejected` は保持する。
+退役 pool の共有メモリは新しい pool と別名なので、古い worker の遅延書込は次の要求へ届かない。
+既存のタイル単位の DirectML 切り替え・再作成の上限と通知は維持する。
+
+`AiRuntime` の device 喪失は共通述語で判定し、観測したセッション置き場のロック内で `device_epoch` を進める。
+本体・外部モデルの各入口は自身のロック内で世代を同期し、pin と LRU を含む古いセッションを解放する。
+観測元のロックを離した後にも両置き場を順に同期する。lease は使用時に世代を照合し、古い lease の返却は新しい pin を減らさない。
+Sana は単一 worker が推論失敗直後に自身のセッションを解放する。所有者間の解放や再試行は追加しない。
+詳細と回復の限界は [応答ずれ・device 喪失設計](ai-worker-desync-and-device-loss-1125-1126-plan.md) を参照。
 外した際のログは `[AI] session evicted <kind> group=<group> (kept: ...)` に統一する。
 CPU の倍率検証は直接作った CPU セッションを使うテスト専用入口に限る。
 lease はセッションの callback の中で drop せず、drop 時のロックが poison でも中身を回収して返す。

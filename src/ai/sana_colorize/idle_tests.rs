@@ -40,10 +40,13 @@ impl SanaRunner for IdleRunner {
         input: &SanaInput,
         _: AiColorizeTags,
         cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<AiColorizeResult>, String> {
+    ) -> Result<Option<AiColorizeResult>, SanaInferError> {
         self.events.send(IdleEvent::Started(input.luma[0])).unwrap();
         match self.finish.recv_timeout(GUARD).unwrap() {
-            Finish::Failure => Err("idle fixture inference failure".into()),
+            Finish::Failure => Err(SanaInferError {
+                reason: "idle fixture inference failure".into(),
+                device_lost: false,
+            }),
             Finish::Success => Ok((!cancelled()).then(|| AiColorizeResult {
                 w: input.w,
                 h: input.h,
@@ -406,7 +409,7 @@ fn ai_colorize_idle_cancelled_session_load_expires_without_first_inference() {
             _: &SanaInput,
             _: AiColorizeTags,
             _: &mut dyn FnMut() -> bool,
-        ) -> Result<Option<AiColorizeResult>, String> {
+        ) -> Result<Option<AiColorizeResult>, SanaInferError> {
             panic!("abandoned session load must not infer");
         }
     }

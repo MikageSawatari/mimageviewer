@@ -127,9 +127,9 @@ fn run_worker_with_args(args: Vec<String>) -> ! {
             runtime.with_session(kind, |session| {
                 let tensor = ort::value::Tensor::from_array(dummy)
                     .map_err(|e| super::AiError::Ort(format!("warmup tensor: {e}")))?;
-                let _ = session
-                    .run(ort::inputs![tensor])
-                    .map_err(|e| super::AiError::Ort(format!("warmup session.run: {e}")))?;
+                let _ = session.run(ort::inputs![tensor]).map_err(|e| {
+                    super::AiError::ort_status(&e, format!("warmup session.run: {e}"))
+                })?;
                 Ok(())
             })
         },

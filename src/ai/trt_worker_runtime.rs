@@ -20,7 +20,10 @@
 use std::io::{BufRead, BufReader, Write};
 
 use super::trt_model_source::{LoadedTrtSources, TrtModelSource};
-use super::trt_worker_proto::{TRT_INFER_WORKER_ARG, WorkerCmd, WorkerInferBreakdown, WorkerResp};
+use super::trt_worker_proto::{
+    RESPONSE_PREFIX, TRT_INFER_WORKER_ARG, WorkerCmd, WorkerFailureKind, WorkerInferBreakdown,
+    WorkerRequest, WorkerResp,
+};
 use super::{AiBackend, ModelKind};
 use std::path::PathBuf;
 
@@ -58,9 +61,10 @@ pub fn run_infer_worker() -> ! {
     let runtime = match super::runtime::AiRuntime::new_with_backend(AiBackend::TensorRt) {
         Ok(rt) => rt,
         Err(e) => {
-            emit_resp(&WorkerResp::runtime_init_err(format!(
-                "AiRuntime init failed: {e}"
-            )));
+            emit_resp(
+                Some(0),
+                &WorkerResp::runtime_init_err(format!("AiRuntime init failed: {e}")),
+            );
             crate::logger::log(format!("[TRT-worker] AiRuntime init 失敗: {e}"));
             crate::exit_with_logs(1);
         }
@@ -68,11 +72,14 @@ pub fn run_infer_worker() -> ! {
 
     let active = runtime.active_backend();
     if active.effective != AiBackend::TensorRt {
-        emit_resp(&WorkerResp::runtime_init_err(format!(
-            "TensorRT pack 未利用、effective={:?} (理由: {})",
-            active.effective,
-            active.fallback_reason.as_deref().unwrap_or("不明")
-        )));
+        emit_resp(
+            Some(0),
+            &WorkerResp::runtime_init_err(format!(
+                "TensorRT pack 未利用、effective={:?} (理由: {})",
+                active.effective,
+                active.fallback_reason.as_deref().unwrap_or("不明")
+            )),
+        );
         crate::logger::log(format!(
             "[TRT-worker] TRT で初期化されず、effective={:?}",
             active.effective
@@ -83,7 +90,7 @@ pub fn run_infer_worker() -> ! {
     // ハンドシェイク: 起動成功を親に通知
     let mut handshake = WorkerResp::ok_simple(0);
     handshake.data_dir = Some(crate::data_dir::get());
-    emit_resp(&handshake);
+    emit_resp(Some(0), &handshake);
     crate::logger::log("[TRT-worker] 初期化完了、コマンド待機開始".to_string());
 
     let mm = super::model_manager::ModelManager::new();
@@ -109,17 +116,16 @@ pub fn run_infer_worker() -> ! {
         if line.trim().is_empty() {
             continue;
         }
-        let cmd: WorkerCmd = match serde_json::from_str(&line) {
-            Ok(c) => c,
-            Err(e) => {
-                emit_resp(&WorkerResp::err(format!(
-                    "コマンド JSON のパースに失敗: {e} ({line:?})"
-                )));
+        let request = match parse_request(&line) {
+            Ok(request) => request,
+            Err(response) => {
+                emit_resp(None, &response);
                 continue;
             }
         };
 
-        match cmd {
+        let seq = Some(request.seq);
+        match request.command {
             WorkerCmd::LoadModel {
                 upscale_resident_limit,
                 kind,
@@ -135,7 +141,7 @@ pub fn run_infer_worker() -> ! {
                     engine_dir,
                     upscale_resident_limit,
                 );
-                emit_resp(&resp);
+                emit_resp(seq, &resp);
             }
             WorkerCmd::Infer {
                 kind,
@@ -150,7 +156,7 @@ pub fn run_infer_worker() -> ! {
                 // The parent cache only avoids redundant LoadModel IPC. The worker
                 // owns live sessions and rechecks this identity after every eviction.
                 // Both ordinary upscale (3) and MangaJaNai (2) use this path.
-                let (_model_lease, _, tensors) = match prepare_worker_model(
+                let (model_lease, _, tensors) = match prepare_worker_model(
                     &runtime,
                     &mm,
                     &mut loaded_sources,
@@ -160,7 +166,7 @@ pub fn run_infer_worker() -> ! {
                 ) {
                     Ok(prepared) => prepared,
                     Err(error) => {
-                        emit_resp(&WorkerResp::err(error));
+                        emit_resp(seq, &worker_failure(&error));
                         continue;
                     }
                 };
@@ -168,7 +174,7 @@ pub fn run_infer_worker() -> ! {
                 let resp = handle_infer(
                     &runtime,
                     tensors,
-                    &kind,
+                    &model_lease,
                     &input_shm,
                     input_bytes,
                     &input_shape,
@@ -180,17 +186,17 @@ pub fn run_infer_worker() -> ! {
                 let resp = handle_infer(
                     &runtime,
                     tensors,
-                    &kind,
+                    &model_lease,
                     &input_shm,
                     input_bytes,
                     &input_shape,
                     &output_shm,
                     output_capacity,
                 );
-                emit_resp(&resp);
+                emit_resp(seq, &resp);
             }
             WorkerCmd::Shutdown => {
-                emit_resp(&WorkerResp::ok_simple(0));
+                emit_resp(seq, &WorkerResp::ok_simple(0));
                 crate::logger::log("[TRT-worker] Shutdown 受信、終了".to_string());
                 break;
             }
@@ -250,7 +256,7 @@ impl ShmCache {
 fn handle_infer(
     runtime: &super::runtime::AiRuntime,
     mut tensors: super::upscale::TileTensorContract,
-    kind_str: &str,
+    lease: &super::runtime::ModelLease,
     input_shm: &str,
     input_bytes: usize,
     input_shape: &[i64],
@@ -258,10 +264,6 @@ fn handle_infer(
     output_capacity: usize,
     shm_cache: &mut ShmCache,
 ) -> WorkerResp {
-    let Some(kind) = ModelKind::from_str(kind_str) else {
-        return WorkerResp::err(format!("unknown model_kind: {kind_str}"));
-    };
-
     // 形状チェック
     if input_shape.len() != 4
         || input_shape[0] != 1
@@ -347,7 +349,7 @@ fn handle_infer(
     let mut session_run_ms_inner: f64 = 0.0;
     let mut tensor_conversion_ms: f64 = 0.0;
     let result: Result<Vec<i64>, super::AiError> =
-        runtime.with_typed_session(kind, |session, _element_type| {
+        runtime.with_leased_session(lease, |session, _element_type, _providers| {
             let t_tensor = std::time::Instant::now();
             let element_type = match tensors.input_precision {
                 super::model_catalog::ModelPrecision::Fp32 => {
@@ -368,7 +370,7 @@ fn handle_infer(
                 let t_one = std::time::Instant::now();
                 let _outputs = session
                     .run(ort::inputs![tensor.view()])
-                    .map_err(|e| super::AiError::Ort(format!("session.run: {e}")))?;
+                    .map_err(|e| super::AiError::ort_status(&e, format!("session.run: {e}")))?;
                 consec_times.push(t_one.elapsed().as_secs_f64() * 1000.0);
                 // _outputs はこのスコープで drop
             }
@@ -376,7 +378,7 @@ fn handle_infer(
             let t_one = std::time::Instant::now();
             let outputs = session
                 .run(ort::inputs![tensor.view()])
-                .map_err(|e| super::AiError::Ort(format!("session.run: {e}")))?;
+                .map_err(|e| super::AiError::ort_status(&e, format!("session.run: {e}")))?;
             consec_times.push(t_one.elapsed().as_secs_f64() * 1000.0);
             session_run_ms_inner = t_run.elapsed().as_secs_f64() * 1000.0;
             if bench_loop_n > 1 {
@@ -424,7 +426,7 @@ fn handle_infer(
             };
             WorkerResp::ok_infer(elapsed_ms, shape, breakdown)
         }
-        Err(e) => WorkerResp::err(format!("inference failed: {e}")),
+        Err(e) => worker_failure(&e),
     }
 }
 
@@ -437,7 +439,7 @@ const PERSIST_IN_SHM_SIZE_HINT: usize = 4 * 1024 * 1024;
 fn handle_infer(
     _runtime: &super::runtime::AiRuntime,
     _tensors: super::upscale::TileTensorContract,
-    _kind_str: &str,
+    _lease: &super::runtime::ModelLease,
     _input_shm: &str,
     _input_bytes: usize,
     _input_shape: &[i64],
@@ -481,7 +483,7 @@ fn handle_load_model(
     runtime.set_upscale_resident_limit(upscale_resident_limit);
     match prepare_worker_model(runtime, mm, loaded_sources, kind_str, onnx_path, engine_dir) {
         Ok((_lease, elapsed_ms, _tensors)) => WorkerResp::ok_simple(elapsed_ms),
-        Err(error) => WorkerResp::err(error),
+        Err(error) => worker_failure(&error),
     }
 }
 
@@ -500,15 +502,17 @@ fn prepare_worker_model(
         u64,
         super::upscale::TileTensorContract,
     ),
-    String,
+    super::AiError,
 > {
-    let kind =
-        ModelKind::from_str(kind_str).ok_or_else(|| format!("unknown model_kind: {kind_str}"))?;
-    let tensors = super::upscale::TileTensorContract::for_builtin(kind, AiBackend::TensorRt)
-        .map_err(|error| error.to_string())?;
+    let kind = ModelKind::from_str(kind_str).ok_or_else(|| {
+        super::AiError::ImageProcessing(format!("unknown model_kind: {kind_str}"))
+    })?;
+    let tensors = super::upscale::TileTensorContract::for_builtin(kind, AiBackend::TensorRt)?;
     let source = if kind.is_mangajanai() {
         let (Some(onnx_path), Some(engine_dir)) = (onnx_path, engine_dir) else {
-            return Err("MangaJaNai requires validated ONNX and engine paths".to_owned());
+            return Err(super::AiError::ImageProcessing(
+                "MangaJaNai requires validated ONNX and engine paths".to_owned(),
+            ));
         };
         TrtModelSource::MangaJaNai {
             kind,
@@ -516,7 +520,8 @@ fn prepare_worker_model(
             engine_dir,
         }
     } else {
-        worker_model_source(kind_str, onnx_path, engine_dir)?
+        worker_model_source(kind_str, onnx_path, engine_dir)
+            .map_err(super::AiError::ImageProcessing)?
     };
     let (lease, elapsed_ms) = loaded_sources.acquire_with(
         &source,
@@ -524,7 +529,8 @@ fn prepare_worker_model(
         || {
             // Validate only when creating/replacing the session, not on each tile.
             let (onnx_path, engine_dir) = source.worker_paths();
-            let validated = worker_model_source(kind_str, onnx_path, engine_dir)?;
+            let validated = worker_model_source(kind_str, onnx_path, engine_dir)
+                .map_err(super::AiError::ImageProcessing)?;
             runtime.unload_model(kind);
             let t0 = std::time::Instant::now();
             let lease = match &validated {
@@ -535,37 +541,76 @@ fn prepare_worker_model(
                 } => runtime.acquire_model_with_trt_engine_dir(kind, onnx_path, engine_dir),
                 TrtModelSource::Builtin(_) => match mm.model_path(kind) {
                     Some(path) => runtime.acquire_model(kind, &path),
-                    None => return Err(format!("model file not found for {kind:?}")),
+                    None => {
+                        return Err(super::AiError::ImageProcessing(format!(
+                            "model file not found for {kind:?}"
+                        )));
+                    }
                 },
-            }
-            .map_err(|error| format!("load_model failed: {error}"))?;
+            }?;
             let elapsed_ms = t0.elapsed().as_millis() as u64;
             crate::logger::log(format!(
                 "[TRT-worker] LoadModel {kind_str}: {elapsed_ms} ms"
             ));
             Ok((lease, elapsed_ms))
         },
-        || {
-            runtime
-                .acquire_loaded_model(kind)
-                .map(|lease| (lease, 0))
-                .map_err(|error| format!("acquire loaded model failed: {error}"))
-        },
+        || runtime.acquire_loaded_model(kind).map(|lease| (lease, 0)),
     )?;
     Ok((lease, elapsed_ms, tensors))
 }
 
 /// レスポンスを stdout に行単位 JSON で書く。flush も毎回。
-fn emit_resp(resp: &WorkerResp) {
+fn emit_resp(seq: Option<u64>, resp: &WorkerResp) {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    if let Ok(s) = serde_json::to_string(resp) {
-        let _ = writeln!(out, "{s}");
-        let _ = out.flush();
-    }
+    let _ = write_response(&mut out, seq, resp);
 }
 
 /// `main.rs` から呼ぶ判定: 子プロセスならこれが true。
+fn parse_request(line: &str) -> Result<WorkerRequest, WorkerResp> {
+    serde_json::from_str(line)
+        .map_err(|error| WorkerResp::err(format!("command JSON parse failed: {error} ({line:?})")))
+}
+
+fn write_response(
+    out: &mut impl Write,
+    seq: Option<u64>,
+    resp: &WorkerResp,
+) -> std::io::Result<()> {
+    let mut resp = resp.clone();
+    resp.seq = seq;
+    let json = serde_json::to_string(&resp)?;
+    writeln!(out, "{RESPONSE_PREFIX}{json}")?;
+    out.flush()
+}
+
+fn worker_lost_device(error: &super::AiError) -> bool {
+    if super::failed_due_to_device_loss(error) {
+        return true;
+    }
+    let detail = match error {
+        super::AiError::Ort(detail) | super::AiError::OrtStatus { detail, .. } => detail,
+        _ => return false,
+    }
+    .to_ascii_lowercase();
+    [
+        "cudaerrorillegaladdress",
+        "illegal memory access",
+        "cudaerrorlaunchfailure",
+        "unspecified launch failure",
+    ]
+    .iter()
+    .any(|marker| detail.contains(marker))
+}
+
+fn worker_failure(error: &super::AiError) -> WorkerResp {
+    let mut response = WorkerResp::err(error.to_string());
+    if worker_lost_device(error) {
+        response.failure_kind = Some(WorkerFailureKind::DeviceLost);
+    }
+    response
+}
+
 pub fn is_worker_invocation() -> bool {
     std::env::args().any(|a| a == TRT_INFER_WORKER_ARG)
 }
@@ -774,5 +819,90 @@ mod mangajanai_tests {
                 }
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod ai_1125_tests {
+    use super::super::AiError;
+    #[test]
+    fn ai_1125_discarded_session_reports_device_lost_without_synthetic_ort_status() {
+        let error = AiError::SessionDiscardedAfterDeviceLoss;
+        let response = worker_failure(&error);
+        let detail = error.to_string();
+        assert_eq!(response.failure_kind, Some(WorkerFailureKind::DeviceLost));
+        assert_eq!(response.error.as_deref(), Some(detail.as_str()));
+        assert!(!super::super::inference_lost_device(&error));
+    }
+    use super::*;
+    fn decode(seq: Option<u64>, response: WorkerResp) -> WorkerResp {
+        let mut bytes = Vec::new();
+        write_response(&mut bytes, seq, &response).unwrap();
+        assert!(bytes.starts_with(RESPONSE_PREFIX.as_bytes()));
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        serde_json::from_slice(&bytes[RESPONSE_PREFIX.len()..]).unwrap()
+    }
+    #[test]
+    fn ai_1125_request_sequence_echo_parse_failure_and_handshake_framing() {
+        let request = parse_request(r#"{"seq":42,"command":{"cmd":"shutdown"}}"#).unwrap();
+        assert_eq!(
+            decode(Some(request.seq), WorkerResp::ok_simple(0)).seq,
+            Some(42)
+        );
+        let bad = parse_request("broken").unwrap_err();
+        let bad = decode(None, bad);
+        assert_eq!(bad.seq, None);
+        assert_eq!(bad.failure_kind, Some(WorkerFailureKind::CommandRejected));
+        assert_eq!(decode(Some(0), WorkerResp::ok_simple(0)).seq, Some(0));
+        let init = decode(
+            Some(0),
+            WorkerResp::runtime_init_err("initialization failed"),
+        );
+        assert_eq!(init.seq, Some(0));
+        assert_eq!(init.failure_kind, Some(WorkerFailureKind::RuntimeInit));
+    }
+    #[test]
+    fn ai_1125_worker_inference_and_preparation_classify_device_loss_before_formatting() {
+        for detail in [
+            "cudaErrorIllegalAddress",
+            "illegal memory access",
+            "CUDAERRORLAUNCHFAILURE",
+            "unspecified launch failure",
+            "DXGI_ERROR_DEVICE_REMOVED",
+            "887a0007",
+        ] {
+            // Both inference and model preparation use this response constructor.
+            let error = AiError::Ort(detail.into());
+            assert!(worker_lost_device(&error));
+            assert_eq!(
+                decode(Some(9), worker_failure(&error)).failure_kind,
+                Some(WorkerFailureKind::DeviceLost)
+            );
+        }
+        let reset = AiError::OrtStatus {
+            code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+            detail: "device reset".into(),
+        };
+        assert_eq!(
+            worker_failure(&reset).failure_kind,
+            Some(WorkerFailureKind::DeviceLost)
+        );
+        for detail in [
+            "cudaErrorDevicesUnavailable",
+            "out of memory",
+            "invalid shape",
+            "ExecutionProviderFailure",
+            "\\dml\\internal.cpp",
+        ] {
+            let error = AiError::Ort(detail.into());
+            assert!(!worker_lost_device(&error));
+            assert_eq!(
+                worker_failure(&error).failure_kind,
+                Some(WorkerFailureKind::CommandRejected)
+            );
+        }
+        assert!(!worker_lost_device(&AiError::ImageProcessing(
+            "illegal memory access".into()
+        )));
     }
 }

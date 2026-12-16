@@ -2550,6 +2550,34 @@ mod tests {
     }
 
     #[test]
+    fn ai_1125_dead_endpoint_next_request_uses_new_pool_and_valid_output() {
+        let first = FakeEndpoint::healthy();
+        let second = FakeEndpoint::healthy();
+        let factory = FakeFactory::new([
+            FactoryOutcome::Success(first.clone()),
+            FactoryOutcome::Success(second),
+        ]);
+        let owner =
+            TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        let old = route(&owner, anime_kind());
+        let old_id = old.pool_id().unwrap();
+        first.kill();
+        let input = Array4::<f32>::zeros((1, 3, 1, 1));
+        let mut output = vec![99.0; 3];
+        assert!(old.infer(anime_kind(), &input, &mut output, false).is_err());
+        let next = route(&owner, anime_kind());
+        assert_ne!(next.pool_id(), Some(old_id));
+        let (shape, _) = next
+            .infer(anime_kind(), &input, &mut output, false)
+            .unwrap();
+        assert_eq!(shape, vec![1, 3, 1, 1]);
+        assert_eq!(output, vec![0.0; 3]);
+        assert_eq!(factory.starts.load(Ordering::Acquire), 2);
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
+    }
+
+    #[test]
     fn first_three_matching_deaths_restart_and_fourth_is_terminal() {
         let endpoints: Vec<_> = (0..4).map(|_| FakeEndpoint::healthy()).collect();
         let factory = FakeFactory::new(endpoints.iter().cloned().map(FactoryOutcome::Success));

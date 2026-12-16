@@ -74,6 +74,7 @@ fn tensor_element_type(precision: ModelPrecision) -> ort::value::TensorElementTy
 }
 
 mod tensor_contract;
+pub(crate) use tensor_contract::validate_tile_output_shape;
 pub use tensor_contract::{TileOutputError, validate_tile_output};
 
 impl PreparedModel {
@@ -1479,7 +1480,7 @@ type InferBreakdown = TileTiming;
 /// (= extract_tile が tile_size 固定で zero-pad した不要領域を捨てる)。
 /// 通常は `dims[3]` / `dims[2]` をそのまま使うが、入力を pad した場合は呼び出し側で
 /// `tile.w * scale` / `tile.h * scale` を渡す。
-fn validate_tile_output_shape(
+fn validate_tile_crop_shape(
     dims: &[i64],
     element_count: usize,
     crop_w: usize,
@@ -1538,7 +1539,7 @@ fn build_tile_output_into(
     output: &mut TileOutput,
 ) -> Result<f64, AiError> {
     let (out_ch, actual_out_h, actual_out_w) =
-        validate_tile_output_shape(dims, raw.len(), crop_w, crop_h)?;
+        validate_tile_crop_shape(dims, raw.len(), crop_w, crop_h)?;
     let t_copy = std::time::Instant::now();
     let in_plane_size = actual_out_h * actual_out_w;
     let out_plane_size = crop_h * crop_w;
@@ -1637,7 +1638,7 @@ fn run_tile_inference(
                 breakdown.route = "trt_fallback_dml";
                 // T51 (Codex P2 / 2026-05-16): worker 由来エラーで in-flight upscale 全体を
                 // 中断するのではなく、このタイルだけ DirectML フォールバックで再 inference する。
-                // worker mark_dead 自体は trt_worker_pool の `classify_io_error` が担当 (T48)。
+                // worker の破棄は trt_worker_pool の exchange 境界が担当。
                 // lease を DirectML へ落とし、同じ request の残りタイルもローカル経路に固定する。
                 crate::logger::log(format!(
                     "[AI upscale] TRT worker failed for tile ({model_kind:?}): {e} — DirectML フォールバックを試行"
@@ -1652,7 +1653,7 @@ fn run_tile_inference(
     }
     {
         // ローカル DirectML 経路 (既存)
-        runtime.with_typed_session_and_providers(model_kind, |session, _element_type, providers| {
+        let infer = |session: &mut ort::session::Session, _element_type, providers| {
             let t0 = std::time::Instant::now();
             let input_tensor =
                 tile_input_tensor(input, Some(tensor_element_type(tensors.input_precision)))?;
@@ -1662,6 +1663,8 @@ fn run_tile_inference(
             let t_run = std::time::Instant::now();
             let outputs = {
                 let _gpu_inference = super::gpu_pressure::GpuInferenceGuard::for_session(providers);
+                #[cfg(all(test, windows))]
+                model_lease_tests::injected_tile_failure(runtime, model_kind)?;
                 session.run(ort::inputs![input_tensor])
             }
             .map_err(|e| AiError::ort_status(&e, format!("run ({model_kind:?}): {e}")))?;
@@ -1681,7 +1684,11 @@ fn run_tile_inference(
                     ..breakdown
                 },
             ))
-        })
+        };
+        match model_lease.as_ref() {
+            Some(lease) => runtime.with_leased_session(lease, infer),
+            None => runtime.with_typed_session_and_providers(model_kind, infer),
+        }
     }
 }
 
