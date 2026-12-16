@@ -1,6 +1,6 @@
 # 音声の出力先を選ぶ・WASAPI 排他・ASIO (§1.1114)
 
-作成: 2026-12-16。状態: **r4 (利用者の回答 §13 を反映、2026-12-16)**。r1・r2 は REVISE、r3 は ACCEPT (独立設計レビュー、GPT-6.3 Astra / high。r3 の P2 3 件・P3 7 件は r3.1 で反映)。r4 は Q8 の回答で §8 を置き換えたので、同じレビューの会話で再確認する。実装は統括の指示を待つ (v6.3 の公開まで master へ入れない)。
+作成: 2026-12-16。状態: **r4 は独立設計レビューで REVISE (2026-12-16)。§8 (Q8) の形を利用者に相談中で、修正を止めている (§18)**。r1・r2 は REVISE、r3 は ACCEPT (独立設計レビュー、GPT-6.3 Astra / high。r3 の P2 3 件・P3 7 件は r3.1 で反映)。r4 は Q8 の回答で §8 を置き換えたので、同じレビューの会話で再確認する。実装は統括の指示を待つ (v6.3 の公開まで master へ入れない)。
 対象版: v6.4 (段 1〜3 をそろえて出す。利用者の決定、2026-12-16)。
 バックログ: [next-release-backlog.md §1.1114](next-release-backlog.md)。
 担当: 設計・検収 = ClaudeCode Opus 5.5 / high、実装 = Codex GPT-6.1 Sol / high、
@@ -953,6 +953,13 @@ SDK の写しの文書を主に使った。
   (VST3 の chain rebuild、EffeTune の終了時の状態の保存と読み込み、所有権の調停の `resetting`) を組み合わせ、新しく作るのは
   EffeTune の `Running → Reloading` の遷移、作り直しの所有者 `MivSoundRebuild`、Remote の handoff の後のレートの読み直し、作り直しの
   間の Remote の待ちの延長。ASIO の契約の手順を §15.1 に足した。
+- 2026-12-16: r4 の再レビュー (同じ会話、GPT-6.3 Astra / high) は **REVISE**。P1 6 件: 作り直し中の bridge の一時的な空状態で
+  自分の取得要求が revoke される、後続のローカルの取得 (曲送り) が 2 秒で時間切れになり dry で始まる、EffeTune の終了用の final capture は
+  読み込み直しに使えない (queue が止まる)、Remote は handoff の前に段と EffeTune の世代を確定していてレートの読み直しだけでは足りない、
+  通常の終了で `quiesce_for_exit` が作り直しを待てず保存を飛ばす、VST3 の chain rebuild の世代は直列化の機構ではない。P2 6 件 (MCP の
+  ロックと取り消しを終わらせるのは利用者への相談の対象、ほか)。レビューは「r4 は重すぎる」とし、**案 C** (mIV Sound の処理レートを
+  固定し、出力の stream のレートと違うときだけ mIV Sound の後で mIV が変換する) を比べる案として示した。統括の指示 (作り直しが今の範囲で
+  難しければ理由と代わりの案を添えて止める) により、r4 の修正は止めて利用者の判断を待つ。
 
 ## 19. r1 のレビューで確かめた、同じ viewer context の経路 (記録)
 
