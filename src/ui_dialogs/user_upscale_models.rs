@@ -944,7 +944,11 @@ mod tests {
                     app,
                 );
             harness.run_steps(20);
-            let background = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("環境設定"));
+            // egui::Window::new(title) hashes `title.text()` (an Option<Cow<str>>), not the bare str.
+            let background = egui::LayerId::new(
+                egui::Order::Middle,
+                egui::Id::unique(Some(std::borrow::Cow::Borrowed("環境設定"))),
+            );
             let backdrop = user_upscale_backdrop_layer();
             let dialog = egui::LayerId::new(
                 egui::Order::Foreground,
