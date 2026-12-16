@@ -12,6 +12,7 @@ struct PopupState {
     ratio: usize,
     incoming_smooth: egui::Vec2,
     modal_closed: bool,
+    wheel_delivery: Option<(u64, bool)>,
 }
 
 fn popup_harness(
@@ -29,6 +30,12 @@ fn popup_harness(
         .build_ui_state(
             move |ui, state: &mut PopupState| {
                 state.incoming_smooth = ui.ctx().input(|input| input.smooth_scroll_delta);
+                let incoming_wheel = ui.input(|input| {
+                    input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                });
                 if state.modal_closed {
                     // The loop panel (including its wheel entry) no longer
                     // draws. An unrelated area in this viewport must not
@@ -46,6 +53,19 @@ fn popup_harness(
                     return;
                 }
                 let wheel = panel_wheel_input(ui.ctx());
+                if incoming_wheel {
+                    // Record this exact input pass before any ScrollArea reads
+                    // it. A sizing/repaint pass must not overwrite the proof.
+                    state.wheel_delivery = Some((
+                        ui.ctx().cumulative_pass_nr(),
+                        ui.input(|input| {
+                            input
+                                .events
+                                .iter()
+                                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                        }),
+                    ));
+                }
                 let layer = modal_layer();
                 egui::Area::new(layer.id)
                     .order(layer.order)
@@ -137,16 +157,41 @@ fn wheel_event() -> egui::Event {
 
 fn click(harness: &mut egui_kittest::Harness<'_, PopupState>, label: &str) {
     let pos = harness.get_by_label(label).rect().center();
-    harness.event(egui::Event::PointerMoved(pos));
     for pressed in [true, false] {
-        harness.event(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        harness.run_steps(1);
+        step_events(
+            harness,
+            [
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
     }
+}
+
+fn step_events(
+    h: &mut egui_kittest::Harness<'_, PopupState>,
+    events: impl IntoIterator<Item = egui::Event>,
+) {
+    // Harness::event queues one FRAME per event. Direct RawInput is required
+    // when multiple events must be handled in the very next input pass.
+    assert!(h.input_mut().events.is_empty());
+    h.input_mut().events.extend(events);
+    h.step();
+}
+
+fn step_new_notch(h: &mut egui_kittest::Harness<'_, PopupState>, pos: egui::Pos2) {
+    let pass = h.ctx.cumulative_pass_nr();
+    step_events(h, [egui::Event::PointerMoved(pos), wheel_event()]);
+    assert_eq!(
+        h.state().wheel_delivery,
+        Some((pass, true)),
+        "the first pass after the ownership boundary must retain its new wheel input"
+    );
 }
 
 fn line_notch(harness: &mut egui_kittest::Harness<'_, PopupState>, index: usize) {
@@ -250,22 +295,22 @@ fn stage_d_escape_close_preserves_next_pass_new_body_notch() {
             h.run_steps(3);
             h
         };
-        h.key_press(egui::Key::Escape);
-        h.run_steps(1);
+        h.key_down(egui::Key::Escape);
+        h.step();
         assert!(egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_none());
         // No idle pass between close and this new input: begin_pass must not
         // mix the retired tail with, then discard, a new owner's first notch.
         let before = h.state().body.unwrap();
-        h.event(egui::Event::PointerMoved(egui::pos2(
-            before.inner.right() - 20.0,
-            before.inner.center().y,
-        )));
-        h.event(wheel_event());
-        h.run_steps(1);
+        step_new_notch(
+            &mut h,
+            egui::pos2(before.inner.right() - 20.0, before.inner.center().y),
+        );
         assert!(
             h.state().body.unwrap().offset.y > before.offset.y,
             "next-pass body notch was lost, previous tail={with_tail}"
         );
+        h.key_up(egui::Key::Escape);
+        h.step();
     }
 }
 
@@ -278,19 +323,17 @@ fn stage_d_replacement_preserves_next_pass_new_popup_notch() {
         click(&mut h, ["最初のpopup", "別のpopup"][target]);
         let before = h.state().menus[target].unwrap();
         let pos = before.inner.center();
-        h.event(egui::Event::PointerMoved(pos));
-        h.event(wheel_event());
-        h.run_steps(1);
+        step_new_notch(&mut h, pos);
         let after = h.state().menus[target].unwrap();
         assert!(
             after.inner.contains(pos),
             "new notch must hit the target viewport"
         );
-        assert!(
-            after.offset.y > before.offset.y,
-            "the replacement's first new notch must not be discarded"
-        );
         h.run_steps(3);
+        assert!(
+            h.state().menus[target].unwrap().offset.y > before.offset.y,
+            "the retained first-pass notch must scroll the replacement after sizing"
+        );
         assert_eq!(
             h.state().menus[target].unwrap().inner,
             after.inner,
@@ -313,9 +356,13 @@ fn stage_d_modal_close_ends_popup_tail_without_another_panel_pass() {
         "the unrelated screen must not inherit a closed modal's tail"
     );
     let before = h.state().body.unwrap();
-    h.event(egui::Event::PointerMoved(before.inner.center()));
-    h.event(wheel_event());
-    h.run_steps(1);
+    step_events(
+        &mut h,
+        [
+            egui::Event::PointerMoved(before.inner.center()),
+            wheel_event(),
+        ],
+    );
     assert!(
         h.state().body.unwrap().offset.y > before.offset.y,
         "fresh wheel on the unrelated screen must still work"
@@ -393,9 +440,7 @@ fn stage_d_footer_popup_owns_wheel_before_the_earlier_body_scrollarea() {
     assert!(egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_some());
     let before = h.state().body.unwrap();
     let pos = egui::pos2(before.inner.right() - 20.0, before.inner.center().y);
-    h.event(egui::Event::PointerMoved(pos));
-    h.event(wheel_event());
-    h.run_steps(1);
+    step_new_notch(&mut h, pos);
     assert_eq!(
         h.state().body.unwrap().offset,
         before.offset,

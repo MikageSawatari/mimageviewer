@@ -423,3 +423,35 @@ cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(wheel_input) 
 ```
 
 実装担当は直接rustfmt・git diff --check・グリフlintのみ実施。cargo・ビルド・テスト・製品起動・コミット・ブランチ切替・PNG操作は行っていない。型検査・テスト実行・旧実装との実行比較は統括へ引き継ぐ。
+
+
+## 再レビュー6回目への対応（fix8、テストのみ）
+
+bd37a198e（fix7）を基点とする。独立レビュー（Astra）は製品コードの新しい不具合はなく前回3件は修正済みと判定し、統括がkittestのイベント配送の指摘を照合して採用した。製品コードと正本の設計は変更しない。
+
+### 原因と入力のパス順
+
+使用中のegui_kittest 0.37.0のHarness::stepはqueued_eventsを取り出し、各イベントをinput.eventsへ1件足すたびstep_implする。key_pressもdown/upをキューへ2件入れるので、run_steps(1)で両方のフレームが先に済んでいた。PointerMovedとMouseWheelをh.eventで続けても別フレームになり、旧方式の破棄が先の移動パスで済んでから新ノッチが届く偽陽性だった。
+
+step_eventsでh.input_mut().eventsへ同じRawInputのイベント列を直接入れ、h.stepを1回だけ呼ぶ。クリックhelperも移動+押下のRawInput、移動+解放のRawInputの計2stepにする。Escはkey_downだけで閉じ、解放は新ノッチの検査後へ遅らせる。所有変更後にアイドルや単独PointerMovedのパスを挟まない。
+
+fixtureは入力pass番号とpanel_wheel_inputの直後のMouseWheelイベント残存を、incoming wheelのあるパスだけ記録する。これでsizing/repaintによる後続パスと最初の入力受理を区別し、記録のpass番号が新入力前のcumulative_pass_nrと一致することを検査する。置換テストは最初のパスでイベントが消えないこと、実viewport内への入力であること、その後3passでoffsetが増えることを分けて検査する。
+
+旧f71246a47では、この最初のパスに新ノッチを含むRawInputが既に取り込まれている状態でpanel_wheel_inputがconsume_popup_wheel_inputを呼ぶため、直後のイベント残存がfalseとなる。今回は前に単独移動/keyupのパスを挟まないので、新入力が消えてpass番号付きの受理assertで失敗する（旧実装へ戻した実行検証は行っていない）。
+
+### 変更したテスト
+
+- `stage_d_escape_close_preserves_next_pass_new_body_notch`: key_downの閉じるパスの直後に、移動とwheelを同じRawInputで投入。旧tail有無両方のケース、最初のoffset増加を維持。
+- `stage_d_replacement_preserves_next_pass_new_popup_notch`: クリック解放の次のRawInputで新入力を投入。最初のパスのイベント受理とsizing後のoffset増加を別々に検査。両描画順と実矩形の検査を維持。
+- `stage_d_footer_popup_owns_wheel_before_the_earlier_body_scrollarea`: 同じパスのつもりで並べていた移動+wheelを直接RawInputへ変更し、そのパスの入力受理後も本文が動かないことを維持。
+- `stage_d_modal_close_ends_popup_tail_without_another_panel_pass`: モーダル閉鎖後の新しい移動+wheelも同じRawInputへ統一。古い残量が別画面へ漏れない期待は維持。
+
+共有click helperを通る既存の再クリック閉鎖、置換後の不動、部品消失、所有継続の対照も、正しい2パスのクリックへ追従する。line_notchとpopupなし本文対照の移動→明示1step→wheelは意図的な別パスなので変更しない。入力キューを使う他画面popup/tooltipの検査は所有境界直後の入力を検査しておらず変更不要。1/60秒、同時間の所有継続対照、旧tailの非流入検査は残す。
+
+変更ファイルは`src/ui_loop_anim/stage_d_fix5_tests.rs`と本記録のみ。製品コード、PNG、正本の設計は変更しない。新しいテスト名やテストの削除はなく、既存回帰の入力列と観測を修正した。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(stage_d_fix5_tests)'
+```
+
+直接rustfmtとgit diff --checkのみ実施。cargo・ビルド・テスト・旧実装での実行比較・製品起動・コミット・ブランチ切替・PNG操作は行っていない。実行検証は統括へ引き継ぐ。
