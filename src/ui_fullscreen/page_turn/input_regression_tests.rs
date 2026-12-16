@@ -55,9 +55,6 @@ impl SharedImmediateFrame {
         assert!(app.fullscreen_idx.is_none());
         (app, Self::install(&ctx))
     }
-    pub(crate) fn turning() -> (crate::app::AppTestEnvForTest, Self) {
-        root_897::turning()
-    }
     pub(crate) fn canonical_continuation(&self, app: &mut App) {
         root_897::canonical_continuation(app, self);
     }
