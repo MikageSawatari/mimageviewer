@@ -2539,9 +2539,10 @@ mod numeric_1031_filter_tests {
                     );
                 begin_edit(&mut harness, 0);
                 let text = if side == Lower { "99" } else { "25" };
-                for (index, character) in text.chars().enumerate() {
-                    type_part(&mut harness, 0, character, &text[..=index]);
-                    let typed = text[..=index].parse::<u32>().unwrap();
+                for (index, character) in text.char_indices() {
+                    let end = index + character.len_utf8();
+                    type_part(&mut harness, 0, character, &text[..end]);
+                    let typed = text[..end].parse::<u32>().unwrap();
                     assert_eq!(
                         *harness.state(),
                         Some(if side == Lower {
@@ -2627,8 +2628,9 @@ mod numeric_1031_filter_tests {
                     Some(boundary),
                 );
             begin_edit(&mut harness, component);
-            for (index, character) in text.chars().enumerate() {
-                type_part(&mut harness, component, character, &text[..=index]);
+            for (index, character) in text.char_indices() {
+                let end = index + character.len_utf8();
+                type_part(&mut harness, component, character, &text[..end]);
                 assert!(harness.state().unwrap() <= boundary);
             }
             assert_eq!(*harness.state(), Some(boundary));
@@ -2656,11 +2658,12 @@ mod numeric_1031_filter_tests {
             );
         begin_edit(&mut harness, 0);
         let text = "2048";
-        for (index, character) in text.chars().enumerate() {
-            type_part(&mut harness, 0, character, &text[..=index]);
+        for (index, character) in text.char_indices() {
+            let end = index + character.len_utf8();
+            type_part(&mut harness, 0, character, &text[..end]);
             assert_eq!(
                 harness.state().unwrap().value,
-                text[..=index].parse::<u32>().unwrap().min(1024)
+                text[..end].parse::<u32>().unwrap().min(1024)
             );
         }
         harness.key_press(egui::Key::Enter);
@@ -2742,11 +2745,12 @@ mod numeric_1031_filter_tests {
                     state,
                 );
             begin_edit(&mut harness, component);
-            for (index, character) in text.chars().enumerate() {
-                type_part(&mut harness, component, character, &text[..=index]);
+            for (index, character) in text.char_indices() {
+                let end = index + character.len_utf8();
+                type_part(&mut harness, component, character, &text[..end]);
                 assert_eq!(
                     harness.state().hsl_input.values[component],
-                    text[..=index].parse::<i32>().unwrap()
+                    text[..end].parse::<i32>().unwrap()
                 );
             }
             harness.state_mut().set_query_rgb([255, 0, 0]);
