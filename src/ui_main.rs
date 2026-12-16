@@ -2325,24 +2325,31 @@ pub(crate) fn draw_facet_calendar_date_row(
     let mut value = date.unwrap_or_else(FacetCalendarDate::today_local);
     ui.horizontal(|ui| {
         ui.checkbox(&mut enabled, label);
+        if enabled && before.is_none() {
+            if let Some(range) = crate::settings::facet_date_edit_range(sibling, side) {
+                value.sanitize();
+                value = value.clamp(*range.start(), *range.end());
+            } else {
+                enabled = false;
+            }
+        }
         ui.add_enabled_ui(enabled, |ui| {
             for (component, suffix, absolute) in
                 [(0, "年", 1970..=9999), (1, "月", 1..=12), (2, "日", 1..=31)]
             {
                 let response = ui.add(
                     egui::DragValue::from_get_set(|new| {
-                        if let Some(new) = new
-                            && let Some(range) =
-                                crate::settings::facet_date_edit_range(sibling, side)
-                        {
-                            let mut candidate = value;
-                            match component {
-                                0 => candidate.year = new.clamp(1970.0, 9999.0) as i32,
-                                1 => candidate.month = new.clamp(1.0, 12.0) as u8,
-                                _ => candidate.day = new.clamp(1.0, 31.0) as u8,
+                        if let Some(new) = new {
+                            let component = match component {
+                                0 => crate::settings::FacetDateComponent::Year,
+                                1 => crate::settings::FacetDateComponent::Month,
+                                _ => crate::settings::FacetDateComponent::Day,
+                            };
+                            if let Some(edited) = crate::settings::facet_date_component_edit(
+                                value, component, new as i32, sibling, side,
+                            ) {
+                                value = edited;
                             }
-                            candidate.sanitize();
-                            value = candidate.clamp(*range.start(), *range.end());
                         }
                         match component {
                             0 => value.year as f64,
@@ -2386,6 +2393,15 @@ pub(crate) fn draw_facet_size_value_row(
     let mut current = value.unwrap_or(default);
     ui.horizontal(|ui| {
         let label_response = ui.checkbox(&mut enabled, label);
+        if enabled && before.is_none() {
+            if let Some(range) =
+                crate::settings::facet_size_edit_range(current.unit, sibling_bytes, side)
+            {
+                current.value = current.value.clamp(*range.start(), *range.end());
+            } else {
+                enabled = false;
+            }
+        }
         ui.add_enabled_ui(enabled, |ui| {
             let response = ui
                 .add(
@@ -2507,7 +2523,7 @@ mod numeric_1031_filter_tests {
                                     side,
                                 );
                             } else {
-                                draw_facet_integer_value_row(
+                                draw_facet_page_count_value_row(
                                     ui,
                                     "Value",
                                     "pages",
@@ -2740,6 +2756,10 @@ mod numeric_1031_filter_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "ui_main/numeric_1031_review_tests.rs"]
+mod numeric_1031_review_tests;
+
 fn draw_facet_duration_value_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -2749,10 +2769,18 @@ fn draw_facet_duration_value_row(
     sibling: Option<u32>,
     side: crate::settings::FacetRangeSide,
 ) -> bool {
-    draw_facet_integer_value_row(ui, label, "分", relation, value, default, sibling, side)
+    draw_facet_integer_value_row(
+        ui,
+        label,
+        "分",
+        relation,
+        value,
+        default,
+        crate::settings::facet_integer_edit_range(sibling, side),
+    )
 }
 
-fn draw_facet_integer_value_row(
+fn draw_facet_page_count_value_row(
     ui: &mut egui::Ui,
     label: &str,
     unit: &str,
@@ -2762,17 +2790,39 @@ fn draw_facet_integer_value_row(
     sibling: Option<u32>,
     side: crate::settings::FacetRangeSide,
 ) -> bool {
+    draw_facet_integer_value_row(
+        ui,
+        label,
+        unit,
+        relation,
+        value,
+        default,
+        crate::settings::facet_page_count_edit_range(sibling, side),
+    )
+}
+
+fn draw_facet_integer_value_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    unit: &str,
+    relation: &str,
+    value: &mut Option<u32>,
+    default: u32,
+    range: std::ops::RangeInclusive<u32>,
+) -> bool {
     let before = *value;
     let mut enabled = value.is_some();
     let mut current = value.unwrap_or(default);
     ui.horizontal(|ui| {
         let label_response = ui.checkbox(&mut enabled, label);
+        if enabled && before.is_none() {
+            current = current.clamp(*range.start(), *range.end());
+        }
         ui.add_enabled_ui(enabled, |ui| {
             let response = ui
                 .add(
                     egui::DragValue::from_get_set(|new| {
                         if let Some(new) = new {
-                            let range = crate::settings::facet_integer_edit_range(sibling, side);
                             current = (new.clamp(0.0, u32::MAX as f64) as u32)
                                 .clamp(*range.start(), *range.end());
                         }
@@ -18430,7 +18480,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             if let Some(FacetPageCountPreset::Range { mut min, mut max }) =
                 self.settings.facet_filter.page_count_preset
             {
-                let mut range_changed = draw_facet_integer_value_row(
+                let mut range_changed = draw_facet_page_count_value_row(
                     ui,
                     "下限",
                     "ページ",
@@ -18440,7 +18490,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     max,
                     crate::settings::FacetRangeSide::Lower,
                 );
-                range_changed |= draw_facet_integer_value_row(
+                range_changed |= draw_facet_page_count_value_row(
                     ui,
                     "上限",
                     "ページ",

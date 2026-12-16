@@ -1527,12 +1527,69 @@ pub(crate) fn facet_date_edit_range(
     )
 }
 
-/// Duration and page count both use the full u32 integer domain.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FacetDateComponent {
+    Year,
+    Month,
+    Day,
+}
+
+/// Change only the requested component (apart from month-length sanitation).
+/// Sanitized dates are monotonic in each component, so two binary searches
+/// find the nonempty component interval without scanning thousands of years.
+pub(crate) fn facet_date_component_edit(
+    current: FacetCalendarDate,
+    component: FacetDateComponent,
+    requested: i32,
+    sibling: Option<FacetCalendarDate>,
+    side: FacetRangeSide,
+) -> Option<FacetCalendarDate> {
+    let range = facet_date_edit_range(sibling, side)?;
+    let (min, max) = match component {
+        FacetDateComponent::Year => (1970, 9999),
+        FacetDateComponent::Month => (1, 12),
+        FacetDateComponent::Day => (1, 31),
+    };
+    let candidate = |value: i32| {
+        let mut date = current;
+        match component {
+            FacetDateComponent::Year => date.year = value,
+            FacetDateComponent::Month => date.month = value as u8,
+            FacetDateComponent::Day => date.day = value as u8,
+        }
+        date.sanitize();
+        date
+    };
+    let first_true = |predicate: &dyn Fn(i32) -> bool| {
+        let (mut low, mut high) = (min, max + 1);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if predicate(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        low
+    };
+    let first = first_true(&|value| candidate(value) >= *range.start());
+    let after_last = first_true(&|value| candidate(value) > *range.end());
+    (first < after_last).then(|| candidate(requested.clamp(first, after_last - 1)))
+}
+
+/// Duration keeps zero as an actual bound.
 pub(crate) fn facet_integer_edit_range(
     sibling: Option<u32>,
     side: FacetRangeSide,
 ) -> std::ops::RangeInclusive<u32> {
     facet_edit_range(0, u32::MAX, sibling, side).expect("u32 endpoint has a representable range")
+}
+
+pub(crate) fn facet_page_count_edit_range(
+    sibling: Option<u32>,
+    side: FacetRangeSide,
+) -> std::ops::RangeInclusive<u32> {
+    facet_integer_edit_range(sibling.filter(|value| *value > 0), side)
 }
 
 pub(crate) fn facet_size_edit_range(
@@ -1681,7 +1738,7 @@ pub enum FacetDatePreset {
 
 impl FacetDatePreset {
     pub fn label(self) -> String {
-        match self {
+        match self.sanitized() {
             Self::Today => "今日".to_string(),
             Self::Last3Days => "3日以内".to_string(),
             Self::Last7Days => "7日以内".to_string(),
@@ -25365,6 +25422,37 @@ mod label_margin_settings_tests {
 mod numeric_1031_filter_range_tests {
     use super::*;
     use FacetRangeSide::{Lower, Upper};
+
+    #[test]
+    fn numeric_1031_date_component_empty_range_and_month_length() {
+        use FacetDateComponent::{Month, Year};
+        assert_eq!(
+            facet_date_component_edit(
+                FacetCalendarDate::new(2027, 8, 20),
+                Month,
+                1,
+                Some(FacetCalendarDate::new(2026, 6, 15)),
+                Lower
+            ),
+            None
+        );
+        assert_eq!(
+            facet_date_component_edit(FacetCalendarDate::new(2024, 2, 29), Year, 2025, None, Lower),
+            Some(FacetCalendarDate::new(2025, 2, 28))
+        );
+        assert_eq!(facet_page_count_edit_range(Some(0), Lower), 0..=u32::MAX);
+        assert_eq!(facet_integer_edit_range(Some(0), Lower), 0..=0);
+    }
+
+    #[test]
+    fn numeric_1031_reversed_date_label_matches_read_normalization() {
+        let reversed = FacetDatePreset::Range {
+            start: Some(FacetCalendarDate::new(2027, 8, 20)),
+            end: Some(FacetCalendarDate::new(2026, 6, 15)),
+        };
+        assert_eq!(reversed.label(), "2026-06-15〜2027-08-20");
+        assert_eq!(reversed.label(), reversed.sanitized().label());
+    }
 
     #[test]
     fn size_edit_range_rounds_each_endpoint_in_its_own_unit() {

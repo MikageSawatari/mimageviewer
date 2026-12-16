@@ -12,6 +12,91 @@ use crate::settings::{
 
 use crate::ui_main::draw_facet_calendar_date_row as draw_calendar_date_row;
 
+#[cfg(test)]
+mod numeric_1031_review_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn numeric_1031_subfolder_enabling_date_and_size_clamps_defaults() {
+        for upper in [false, true] {
+            let date = if upper {
+                FacetCalendarDate::new(9999, 12, 31)
+            } else {
+                FacetCalendarDate::new(1970, 1, 1)
+            };
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(800.0, 400.0))
+                .build_ui_state(
+                    |ui, filter: &mut SubfolderExpansionScanFilter| {
+                        draw_date_filter(ui, filter);
+                    },
+                    SubfolderExpansionScanFilter {
+                        date_preset: Some(FacetDatePreset::Range {
+                            start: upper.then_some(date),
+                            end: (!upper).then_some(date),
+                        }),
+                        ..Default::default()
+                    },
+                );
+            h.run_steps(3);
+            h.get_by_role_and_label(
+                egui::accesskit::Role::CheckBox,
+                if upper { "終了" } else { "開始" },
+            )
+            .click();
+            h.run_steps(2);
+            assert_eq!(
+                h.state().date_preset,
+                Some(FacetDatePreset::Range {
+                    start: Some(date),
+                    end: Some(date)
+                })
+            );
+            let size = FacetSizeValue::new(
+                if upper { 2 } else { 1 },
+                if upper {
+                    FacetSizeUnit::MB
+                } else {
+                    FacetSizeUnit::KB
+                },
+            );
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(800.0, 400.0))
+                .build_ui_state(
+                    |ui, filter: &mut SubfolderExpansionScanFilter| {
+                        draw_size_filter(ui, filter);
+                    },
+                    SubfolderExpansionScanFilter {
+                        size_preset: Some(FacetSizePreset::Range {
+                            min: upper.then_some(size),
+                            max: (!upper).then_some(size),
+                        }),
+                        ..Default::default()
+                    },
+                );
+            h.run_steps(3);
+            h.get_by_role_and_label(
+                egui::accesskit::Role::CheckBox,
+                if upper { "上限" } else { "下限" },
+            )
+            .click();
+            h.run_steps(2);
+            let Some(FacetSizePreset::Range {
+                min: Some(min),
+                max: Some(max),
+            }) = h.state().size_preset
+            else {
+                panic!("enabled range")
+            };
+            assert_eq!(min.bytes(), size.bytes());
+            assert_eq!(max.bytes(), size.bytes());
+        }
+    }
+}
+
 fn draw_kind_filter(ui: &mut egui::Ui, filter: &mut SubfolderExpansionScanFilter) {
     ui.horizontal_wrapped(|ui| {
         ui.label("種類:");

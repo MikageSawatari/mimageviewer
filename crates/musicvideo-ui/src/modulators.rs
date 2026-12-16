@@ -840,6 +840,7 @@ fn hz_to_midi_position(hz: f32) -> f32 {
 }
 
 fn hz_range_to_midi(low_hz: f32, high_hz: f32) -> (u8, u8) {
+    let (low_hz, high_hz) = musicvideo_core::normalized_modulator_pair(low_hz, high_hz);
     let low = hz_to_midi_position(low_hz).ceil() as u8;
     let high = hz_to_midi_position(high_hz).floor() as u8;
     if low <= high {
@@ -853,6 +854,10 @@ fn hz_range_to_midi(low_hz: f32, high_hz: f32) -> (u8, u8) {
 fn midi_edge_hz(midi: u8, half_step: f32) -> f32 {
     440.0 * 2.0_f32.powf((midi as f32 + half_step * 0.5 - 69.0) / 12.0)
 }
+
+#[cfg(test)]
+#[path = "modulators_numeric_tests.rs"]
+mod numeric_tests;
 
 #[cfg(test)]
 mod tests {

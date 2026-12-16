@@ -161,3 +161,56 @@ cargo nextest run -p musicvideo-ui --lib -E 'test(numeric_edit::tests::modulator
 ```
 
 修正後のコンパイル・テストの再実行は設計担当へ引き継ぐ。製品起動・コミットはしない。
+
+## 独立実装レビュー指摘の修正 (HEAD 9cb385dd2 から、2026-12-16)
+
+設計担当から、修正前の関連 filter 60 / musicvideo-ui 141 / musicvideo-core 170 /
+local-adjust-core 277 / vendor egui 288 / parity 17 の成功が報告された。以下の追加差分は未コンパイル・未実行。
+
+製品コード:
+
+- P1: `settings.rs` に `facet_date_component_edit` を追加。月の日数で sanitize した日付は各成分について単調なので二分探索で有効な成分の区間を求める。`ui_main.rs` の setter はその成分だけを編集し、空の区間なら無変更。年・月の打ちかけで他の成分を失っていた旧 D2 の日付規則を改訂した。
+- P2-1: 共通の日付・サイズ・整数の行で、チェックが無効→有効になったときも既定値を編集範囲へ収める。既存の有効な行を表示するだけでは書かない。日付・サイズの空範囲は有効にしない (D1 の無書込み方針)。サブ展開も共通の行を通る。
+- P2-2: `settings.rs::facet_page_count_edit_range` で相手の 0 を未指定として除外。ページ数/長さの wrapper がそれぞれの型側の範囲を同じ整数行へ渡す。編集値としての 0 と長さの 0 は保持。
+- P3-1: `modulators.rs::hz_range_to_midi` の先頭で `normalized_modulator_pair` を通す。逆転 880/220 Hz が 1 音に縮む経路を修正。
+- P3-3: `FacetDatePreset::label` も sanitized を通す。
+
+旧実装が反した決まりは、P2-1 の「すべての編集入口を同じ範囲へ収める」D1/D2、P2-2/P3-1/P3-3 の「読む側の意味と正規化をそろえる」D2/D3。P1 は利用者から改訂された D2 を実装した。
+
+設計書に記録した判断:
+
+- 日付全体を相手へ収めると年・月の途中入力で未編集の月・日まで失うので、月の日数の補正を除いて編集成分だけを動かす。
+- チェック有効化時の範囲が空なら、有効にしない。
+- ページ数の相手の 0 は未指定。長さの 0 は境界。
+
+追加テスト:
+
+| 場所 | 関数名 |
+| --- | --- |
+| `src/ui_main/numeric_1031_review_tests.rs` | `numeric_1031_date_components_preserve_unedited_month_and_day` |
+| 同上 | `numeric_1031_enabling_integer_defaults_stops_at_sibling` |
+| 同上 | `numeric_1031_enabling_date_and_size_defaults_obeys_range_or_stays_disabled` |
+| 同上 | `numeric_1031_page_zero_sibling_is_unspecified_but_duration_zero_is_bound` |
+| `src/ui_dialogs/subfolder_expansion.rs` | `numeric_1031_subfolder_enabling_date_and_size_clamps_defaults` |
+| `src/settings.rs` | `numeric_1031_date_component_empty_range_and_month_length` |
+| 同上 | `numeric_1031_reversed_date_label_matches_read_normalization` |
+| `crates/musicvideo-ui/src/modulators_numeric_tests.rs` | `source_editor_pair_inputs_keep_partial_text_and_sibling_in_actual_inspector` |
+| 同上 | `source_editor_manual_undo_sibling_then_blur_keeps_redo_through_finish` |
+| 同上 | `hz_note_conversion_uses_the_normalized_saved_pair` |
+
+P3-2 の新しいテストは、実際の begin_frame → inspector → draw_modulators → edit_source → finish を通す。
+手動の `.9` / `.25` と Hz/% の字別入力を Energy/Onset 双方、上下ともに検査する。
+旧 caller の後補正を戻すと兄弟が動くか、保存値と編集状態が食い違って次 pass の文字列が置き換わり、文字列/兄弟保持の assert が失敗する。
+履歴もプロジェクトの実欄を動かし、兄弟を UI で編集して履歴を作った後、`.9` / `.1` を入力 → Undo → blur → redo の finish を通す。
+旧 D8 の focus 喪失後の再解析では Undo 後に古い文字列が再適用され、finish で redo が消えるため履歴深さの assert が失敗する。
+以上はコード読みによる反例の確認であり、旧コードへ戻したテスト実行はしていない。
+
+共有 runner での再実行:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(numeric_1031) | test(numeric_pair_1031) | test(panel_slider_numeric_sample)'
+cargo nextest run -p musicvideo-ui --lib -E 'test(source_editor_) | test(hz_note_conversion_) | test(modulators::tests) | test(numeric_edit::tests)'
+```
+
+通常の最終 gate は既存の `test-lib-full.ps1` / `test-full.ps1` を維持する。
+歌詞の行の時刻 (`checked_time`) は今回未変更の対象外候補として報告済み。設計担当が別件へ送る。
