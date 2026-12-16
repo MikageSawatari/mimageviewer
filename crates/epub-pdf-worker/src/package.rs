@@ -459,6 +459,11 @@ enum XhtmlBase {
     Original,
     Local(String),
 }
+fn default_namespace_is_xhtml(attributes: &HashMap<String, String>) -> bool {
+    attributes
+        .get("xmlns")
+        .is_none_or(|namespace| namespace == "http://www.w3.org/1999/xhtml")
+}
 // Called only for a possible base. A scan failure merely disqualifies it;
 // the original xhtml_info reader retains responsibility for parse errors.
 fn has_csp_meta(bytes: &[u8]) -> bool {
@@ -494,18 +499,29 @@ fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
     let mut other = false;
     let mut in_body = false;
     let mut in_head = false;
+    let mut depth = 0usize;
+    let mut html_is_certain = false;
     let mut base = XhtmlBase::Unseen;
     loop {
         let event = r
             .read_event_into(&mut b)
             .map_err(|e| invalid(e.to_string()))?;
         let opens_element = matches!(&event, Event::Start(_));
+        let closes_element = matches!(&event, Event::End(_));
         match event {
             Event::Start(e) | Event::Empty(e) => {
                 let name = local(e.name().as_ref()).to_vec();
                 let a = attrs(&e, &r)?;
-                if name == b"head" {
-                    in_head = opens_element;
+                if depth == 0 {
+                    html_is_certain = opens_element
+                        && e.name().as_ref() == b"html"
+                        && default_namespace_is_xhtml(&a);
+                }
+                if depth == 1 {
+                    in_head = html_is_certain
+                        && opens_element
+                        && e.name().as_ref() == b"head"
+                        && default_namespace_is_xhtml(&a);
                 }
                 if name.eq_ignore_ascii_case(b"base")
                     && matches!(base, XhtmlBase::Unseen)
@@ -515,6 +531,8 @@ fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
                     base = XhtmlBase::Original;
                     if e.name().as_ref() == b"base"
                         && in_head
+                        && depth == 2
+                        && default_namespace_is_xhtml(&a)
                         && !in_body
                         && images == 0
                         && let Some(href) = a.get("href")
@@ -561,12 +579,18 @@ fn xhtml_info(bytes: &[u8], path: &str) -> Result<XhtmlInfo, EpubError> {
                 }
             }
             Event::End(e) if local(e.name().as_ref()) == b"body" => in_body = false,
-            Event::End(e) if local(e.name().as_ref()) == b"head" => in_head = false,
+            Event::End(e) if depth == 2 && local(e.name().as_ref()) == b"head" => in_head = false,
             Event::Text(e) if in_body && !e.as_ref().iter().all(u8::is_ascii_whitespace) => {
                 other = true
             }
             Event::Eof => break,
             _ => {}
+        }
+        if opens_element {
+            depth += 1;
+        }
+        if closes_element {
+            depth = depth.saturating_sub(1);
         }
         b.clear();
     }
@@ -1056,6 +1080,64 @@ mod tests {
                 r#"<html><head><base href="images/"/></head><body><img src="{src}"/></body></html>"#
             );
             assert!(xhtml_info(page.as_bytes(), "OPS/p.xhtml").is_err(), "{src}");
+        }
+    }
+    fn base_v2_page_package(page: &str) -> Package {
+        inspect_bytes(&book(
+            &opf("ltr", ""),
+            &[
+                ("OPS/p.xhtml", page.as_bytes()),
+                ("OPS/a.png", &png(10, 20)),
+                ("OPS/images/a.png", &png(30, 40)),
+            ],
+        ))
+        .unwrap()
+    }
+    #[test]
+    fn base_v2_nested_or_nonroot_base_keeps_document_base() {
+        for wrapper in ["title", "template", "noscript", "svg"] {
+            let page = format!(
+                r#"<html><head><{wrapper}><base href="images/"/></{wrapper}></head><body><img src="a.png"/></body></html>"#
+            );
+            let package = base_v2_page_package(&page);
+            let item = &package.spine[0];
+            assert_eq!(item.direct_image.as_deref(), Some("OPS/a.png"), "{wrapper}");
+            assert_eq!((item.width, item.height), (Some(10), Some(20)));
+        }
+        for page in [
+            r#"<section><html><head><base href="images/"/></head><body><img src="a.png"/></body></html></section>"#,
+            r#"<html><section><head><base href="images/"/></head></section><body><img src="a.png"/></body></html>"#,
+            r#"<html><head/><base href="images/"/><body><img src="a.png"/></body></html>"#,
+        ] {
+            let package = base_v2_page_package(page);
+            assert_eq!(package.spine[0].direct_image.as_deref(), Some("OPS/a.png"));
+        }
+    }
+    #[test]
+    fn base_v2_foreign_default_namespace_keeps_document_base() {
+        for page in [
+            r#"<html><head><base xmlns="urn:example" href="images/"/></head><body><img src="a.png"/></body></html>"#,
+            r#"<html><head xmlns="urn:example"><base href="images/"/></head><body><img src="a.png"/></body></html>"#,
+            r#"<html xmlns="urn:example"><head><base href="images/"/></head><body><img src="a.png"/></body></html>"#,
+            r#"<html><head><base xmlns="" href="images/"/></head><body><img src="a.png"/></body></html>"#,
+        ] {
+            let package = base_v2_page_package(page);
+            let item = &package.spine[0];
+            assert_eq!(item.direct_image.as_deref(), Some("OPS/a.png"));
+            assert_eq!((item.width, item.height), (Some(10), Some(20)));
+        }
+    }
+    #[test]
+    fn base_v2_direct_children_with_xhtml_namespace_are_certain() {
+        for page in [
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="images/"/></head><body><img src="a.png"/></body></html>"#,
+            r#"<html><head xmlns="http://www.w3.org/1999/xhtml"><base xmlns="http://www.w3.org/1999/xhtml" href="images/"/></head><body><img src="a.png"/></body></html>"#,
+            r#"<html xmlns:ex="urn:example"><head><title/><base xmlns:ex="urn:example" href="images/"/></head><body><img src="a.png"/></body></html>"#,
+        ] {
+            let package = base_v2_page_package(page);
+            let item = &package.spine[0];
+            assert_eq!(item.direct_image.as_deref(), Some("OPS/images/a.png"));
+            assert_eq!((item.width, item.height), (Some(30), Some(40)));
         }
     }
 

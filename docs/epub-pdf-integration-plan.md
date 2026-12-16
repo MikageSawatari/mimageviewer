@@ -479,6 +479,11 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
    次をすべて満たす base に限り、画像参照の `resolve(path, src)` の基準を解決済みの実名へ差し替える。
    - 接頭辞のない小文字の `base` で、小文字の `href` を持つ最初の候補。
    - 最初の body に入る前の head 内にあり、拾う画像より前。
+   - 文書の最上位要素が接頭辞なし・小文字の `html`、その直接の子が `head`、さらにその直接の子が `base`。
+     開いている要素の深さで html=1・head=2・base=3 と直接の親子関係を確認する。
+     title・template・noscript・svg 等の中の base は採用しない。
+   - html・head・base に接頭辞なしの `xmlns` があれば、値が `http://www.w3.org/1999/xhtml` と一致する。
+     別の値や空値なら採用せず、`xmlns:ex` 等の接頭辞付き宣言は見ない。
    - 文書全体に `http-equiv="Content-Security-Policy"` の meta がない。
      CSP の有無だけは候補を見つけた時に別走査で確認し、解釈はしない。base がない文書にはこの走査を行わない。
    - `resolve(文書の実名, href)` が既存の安全検査を含めて成功するローカル参照。
@@ -488,7 +493,8 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
    §1.315 前と同じ文書の位置を基準とする。最初の候補を採用できなくても後続の base へ乗り換えない。
    base 自体の解決・検査失敗では新しいエラーを出さない。採用した base による画像参照は、
    従来の `resolve` をそのまま使い、越境・encoded separator・Windows 不正名は従来と同じくエラーにする。
-   属性の扱い・名前空間・文書種別の分岐・木の修復・空や fragment のみの参照の特別扱いは追加しない。
+   属性の扱い・名前空間の追跡・文書種別の分岐・木の修復・空や fragment のみの参照の特別扱いは追加しない。
+   名前空間について行うのは対象の 3 要素に記された既定 `xmlns` の値の比較だけとする。
    本文内 base が既存の `other` 判定にかかる点も維持する。表紙も既存の `xhtml_info` 呼び出しで同じ基準を使う。
    例: `OPS/p.xhtml` の head に `<base href="images/"/>` があれば、`a.png` は
    `OPS/images/a.png` を直接画像・寸法推定・表紙に使う。
@@ -502,6 +508,9 @@ URL と ZIP 内の実名の境界を分離して修正する。新しい非同�
    `base_v2_first_href_only_is_considered`、
    `base_v2_certain_image_reference_keeps_resolve_safety_checks`、
    `first_page_base_v2_selects_certain_base_image`。
+   再レビュー 3 回目への対応で `base_v2_nested_or_nonroot_base_keeps_document_base`、
+   `base_v2_foreign_default_namespace_keeps_document_base`、
+   `base_v2_direct_children_with_xhtml_namespace_are_certain` を追加 (未実行)。
 
 2. **ZIP メンバー同士の大文字小文字の衝突はファイルシステムへ任せる仕様として閉じる**。
    利用者決定 (統括経由、2026-12-16): mIV は展開先のファイルシステムの規則に任せる。
