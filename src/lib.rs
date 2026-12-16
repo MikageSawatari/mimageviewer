@@ -1801,11 +1801,6 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         }
     }
 
-    // WASAPI can take over a second to create the first output stream on a cold
-    // boot. Warm it in the background so the first video open does not freeze
-    // the UI long enough for queued fullscreen-close inputs/focus checks to win.
-    video::audio::warm_up_default_output_device();
-
     if let Some(config) = &play_test_config {
         if !config.path.is_file() {
             eprintln!("--play-test path is not a file: {}", config.path.display());
@@ -1997,6 +1992,9 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     if saved.perf_log_enabled && !perf::is_enabled() {
         perf::init_with_path(true, Some(prog_start), None);
     }
+
+    video::audio_device::initialize_running_rate(Default::default());
+    video::audio::warm_up_default_output_device();
 
     // Susie プラグインワーカープール: バックグラウンドで初期化する
     // (プラグインが多いと handshake に数百ms かかる可能性があるため、

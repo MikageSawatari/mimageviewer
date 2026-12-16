@@ -6,6 +6,12 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+mod running_rate;
+pub use running_rate::{
+    RunningOutput, RunningRateSettings, initialize_running_rate, running_output,
+    running_sample_rate,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackendKind {
     SharedCpal,
@@ -22,6 +28,7 @@ pub enum SampleEncoding {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedFormat {
+    pub mix_sample_rate: Option<u32>,
     pub channels: u16,
     pub encoding: SampleEncoding,
     pub sample_rate: u32,
@@ -33,6 +40,7 @@ pub struct OpenedFormat {
 impl OpenedFormat {
     pub(super) fn shared(sample_rate: u32, endpoint_id: String, label: String) -> Self {
         Self {
+            mix_sample_rate: None,
             channels: 2,
             encoding: SampleEncoding::Float32,
             sample_rate,
@@ -376,6 +384,7 @@ impl AudioOutputRequest {
 }
 
 enum Command {
+    ResolveRunningRate(Box<dyn FnOnce() -> running_rate::RunningOutput + Send>),
     Pause(u64),
     Open(Arc<AudioOutputRequest>, OpenJob, Instant),
     Release(u64, Instant),
@@ -383,6 +392,8 @@ enum Command {
 }
 pub struct AudioDeviceService {
     tx: Sender<Command>,
+    rate: Arc<running_rate::RatePublication>,
+    resolution_sent: OnceLock<()>,
 }
 
 fn service() -> &'static Arc<AudioDeviceService> {
@@ -390,9 +401,19 @@ fn service() -> &'static Arc<AudioDeviceService> {
     SERVICE.get_or_init(AudioDeviceService::spawn)
 }
 impl AudioDeviceService {
+    fn resolve_rate(&self, resolve: Box<dyn FnOnce() -> running_rate::RunningOutput + Send>) {
+        self.resolution_sent.get_or_init(|| {
+            if self.tx.send(Command::ResolveRunningRate(resolve)).is_err() {
+                self.rate.publish(Default::default());
+                crate::logger::log("audio rate service unavailable; using 48000 Hz");
+            }
+        });
+    }
     fn spawn() -> Arc<Self> {
         let (tx, rx) = unbounded();
-        let _ = std::thread::Builder::new()
+        let rate = Arc::new(running_rate::RatePublication::default());
+        let worker_rate = Arc::clone(&rate);
+        let spawned = std::thread::Builder::new()
             .name("audio-device".into())
             .spawn(move || {
                 let mut streams: HashMap<u64, (PhysicalStream, Weak<AudioOutputRequest>)> =
@@ -418,6 +439,22 @@ impl AudioDeviceService {
                                 Err(_) => break,
                             };
                             match command {
+                                Command::ResolveRunningRate(resolve) => {
+                                    let started = Instant::now();
+                                    let output = std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(resolve),
+                                    )
+                                    .unwrap_or_default();
+                                    event(
+                                        "resolve_running_rate",
+                                        0,
+                                        &[
+                                            ("sample_rate", output.sample_rate.into()),
+                                            ("ms", (started.elapsed().as_millis() as u64).into()),
+                                        ],
+                                    );
+                                    worker_rate.publish(output);
+                                }
                                 Command::Pause(id) => {
                                     if let Some((stream, _)) = streams.get(&id) {
                                         stream.pause();
@@ -499,6 +536,7 @@ impl AudioDeviceService {
                         }
                         Ok(())
                     }));
+                worker_rate.publish(Default::default());
                 if !matches!(result, Ok(Ok(()))) {
                     for command in rx.try_iter() {
                         if let Command::Open(request, _, _) = command {
@@ -512,7 +550,15 @@ impl AudioDeviceService {
                     }
                 }
             });
-        Arc::new(Self { tx })
+        if spawned.is_err() {
+            rate.publish(Default::default());
+            crate::logger::log("audio-device thread unavailable; using 48000 Hz");
+        }
+        Arc::new(Self {
+            tx,
+            rate,
+            resolution_sent: OnceLock::new(),
+        })
     }
 }
 

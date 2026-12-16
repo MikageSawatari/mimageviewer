@@ -13054,7 +13054,14 @@ impl VideoPlayer {
         let Some(audio) = self.audio.as_ref() else {
             return false;
         };
-        if self.info.is_some() && !audio.output_ready() {
+        if self.info.is_some()
+            && !audio.output_ready()
+            && self
+                .clock
+                .audio_output_request
+                .get()
+                .is_none_or(|request| request.ended())
+        {
             return false;
         }
         if !audio.has_applicable_dsp() {
@@ -13068,7 +13075,9 @@ impl VideoPlayer {
             let mut acquisition = self.dsp_handoff.lock().unwrap();
             match &mut *acquisition {
                 LocalDspAcquisition::Waiting(_) => return true,
-                LocalDspAcquisition::AwaitingMetadata(existing) if self.info.is_none() => {
+                LocalDspAcquisition::AwaitingMetadata(existing)
+                    if self.info.is_none() || !audio.output_ready() =>
+                {
                     if matches!(requested_position, LocalDspPosition::Exact(_)) {
                         *existing = requested_position;
                     }
@@ -13107,7 +13116,7 @@ impl VideoPlayer {
             .unwrap()
             .apply_internal_continuation(false, InternalContinuation::Dsp);
         self.clock.set_paused_position(position_secs);
-        if self.info.is_none() {
+        if self.info.is_none() || !audio.output_ready() {
             *self.dsp_handoff.lock().unwrap() =
                 LocalDspAcquisition::AwaitingMetadata(requested_position);
             return true;
@@ -13186,6 +13195,13 @@ impl VideoPlayer {
             return;
         }
         if self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| !audio.output_ready())
+        {
+            return;
+        }
+        if self
             .clock
             .audio_output_request
             .get()
@@ -13229,6 +13245,15 @@ impl VideoPlayer {
 
     #[cfg(windows)]
     fn poll_dsp_acquisition(&self) {
+        if self
+            .clock
+            .audio_output_request
+            .get()
+            .is_some_and(|request| matches!(request.state(), audio_device::OutputState::Closed))
+        {
+            self.cancel_dsp_acquisition();
+            return;
+        }
         if self
             .clock
             .audio_output_request
@@ -19356,11 +19381,73 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn dsp_without_applicable_stage_does_not_reserve_and_closed_wait_does_not_resume() {
+        use super::{LocalDspAcquisition, LocalDspPosition};
+        use crate::video::audio::AudioDspChain;
+        use crate::video::audio_device::AudioOutputRequest;
+        for applicable in [false, true] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("rate.mp4".into());
+            let request = AudioOutputRequest::isolated_for_test(player.engine_event_tx.clone());
+            let _ = player
+                .clock
+                .audio_output_request
+                .set(std::sync::Arc::clone(&request));
+            player.audio = Some(
+                player
+                    .audio
+                    .take()
+                    .unwrap()
+                    .with_dsp_chain_for_test(
+                        AudioDspChain {
+                            user: None,
+                            effetune: std::sync::Arc::new(
+                                crate::effetune::EffetuneAudioSlot::default(),
+                            ),
+                            coordinator: std::sync::Arc::new(
+                                crate::video::dsp::coordinator::DspProcessingCoordinator::default(),
+                            ),
+                        },
+                        applicable,
+                    )
+                    .with_output_request_for_test(std::sync::Arc::clone(&request)),
+            );
+            assert_eq!(
+                player.begin_dsp_acquisition(LocalDspPosition::Exact(3.0)),
+                applicable
+            );
+            if applicable {
+                assert!(matches!(
+                    &*player.dsp_handoff.lock().unwrap(),
+                    LocalDspAcquisition::AwaitingMetadata(_)
+                ));
+            } else {
+                assert!(matches!(
+                    &*player.dsp_handoff.lock().unwrap(),
+                    LocalDspAcquisition::Idle
+                ));
+            }
+            request.close();
+            player.poll_dsp_acquisition();
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                LocalDspAcquisition::Idle
+            ));
+            if applicable {
+                assert!(!player.intent_playing());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn pending_output_dsp_intent_survives_until_metadata_and_respects_user_pause() {
         use super::{LocalDspAcquisition, LocalDspPosition};
         use crate::video::audio::AudioDspChain;
         use crate::video::audio_device::*;
-        for pause in [false, true] {
+        for (pause, metadata_available) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
             let mut player =
                 super::VideoPlayer::stream_ready_disconnected_for_test("pending.mp4".into());
             let request = AudioOutputRequest::isolated_for_test(player.engine_event_tx.clone());
@@ -19405,7 +19492,11 @@ mod tests {
                     )
                     .with_output_request_for_test(std::sync::Arc::clone(&request)),
             );
-            let info = player.info.take().unwrap();
+            let deferred_info = if metadata_available {
+                None
+            } else {
+                player.info.take()
+            };
             assert!(player.begin_dsp_acquisition(LocalDspPosition::Exact(3.0)));
             player.poll_dsp_acquisition();
             assert!(matches!(
@@ -19424,7 +19515,9 @@ mod tests {
                 assert!(player.pause_dsp_acquisition_for_user());
             }
             request.fail_initial(OutputFailure::Open("unavailable".into()));
-            player.info = Some(info);
+            if let Some(info) = deferred_info {
+                player.info = Some(info);
+            }
             player.start_dsp_acquisition_after_metadata();
             player.poll_dsp_acquisition();
             assert!(matches!(

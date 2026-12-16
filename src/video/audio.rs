@@ -611,27 +611,31 @@ impl AudioOutput {
     }
 }
 
+fn shared_stream_config(sample_rate: u32) -> cpal::StreamConfig {
+    cpal::StreamConfig {
+        channels: 2,
+        sample_rate,
+        buffer_size: cpal::BufferSize::Default,
+    }
+}
+
 pub fn warm_up_default_output_device() {
+    super::audio_device::initialize_running_rate(Default::default());
     super::audio_device::warm_up(Box::new(super::audio_device::SharedCpal(|| {
         let host = cpal::default_host();
-        let default = host
-            .default_output_device()
-            .ok_or("no default audio output")?;
-        let id = default.id().map_err(|e| e.to_string())?;
+        let output = super::audio_device::running_output();
+        let id = output
+            .endpoint
+            .ok_or("no resolved warm-up endpoint")?
+            .parse::<cpal::DeviceId>()
+            .map_err(|e| e.to_string())?;
         let device = host
             .device_by_id(&id)
-            .ok_or("default audio output disappeared")?;
-        let rate = device
-            .default_output_config()
-            .map_err(|e| e.to_string())?
-            .sample_rate();
+            .ok_or("warm-up endpoint disappeared")?;
+        let rate = output.sample_rate;
         let stream = device
             .build_output_stream(
-                cpal::StreamConfig {
-                    channels: 2,
-                    sample_rate: rate,
-                    buffer_size: cpal::BufferSize::Default,
-                },
+                shared_stream_config(rate),
                 |out: &mut [f32], _| out.fill(0.0),
                 |e| crate::logger::log(format!("audio warm-up: {e}")),
                 None,
@@ -1457,17 +1461,6 @@ fn audible_pts_after_latency(
     (input_pts_secs - latency_source_secs, latency_source_secs)
 }
 
-/// 既定音声出力デバイスのサンプルレートを取得する (実際にはストリームは開かない)。
-///
-/// mIV Sound の読み込み worker が使う。UI からは呼ばない。
-/// メディアの decoder / pump は、この問い合わせではなく出力要求の確定値を使う。
-pub fn default_output_sample_rate() -> Option<u32> {
-    let host = cpal::default_host();
-    let device = host.default_output_device()?;
-    let cfg = device.default_output_config().ok()?;
-    Some(cfg.sample_rate())
-}
-
 #[cfg(windows)]
 #[derive(Clone)]
 pub struct AudioDspChain {
@@ -1510,6 +1503,8 @@ pub(crate) fn start(
     diagnostics: Arc<AudioDiagnostics>,
     #[cfg(windows)] dsp_chain: Option<AudioDspChain>,
 ) -> Result<AudioOutput, String> {
+    // Queue resolution before Open; the FIFO owner must never wait on its own queue.
+    super::audio_device::initialize_running_rate(Default::default());
     let sample_rate = 48_000;
     let buffer = Arc::new(Mutex::new(AudioBuffer {
         revoked: false,
@@ -1621,22 +1616,19 @@ pub(crate) fn start(
         let device = host
             .device_by_id(&id)
             .ok_or_else(|| "音声出力デバイスが見つかりません".to_string())?;
-        let supported = device
-            .default_output_config()
-            .map_err(|e| format!("default_output_config: {e}"))?;
-        let sample_rate = supported.sample_rate();
-        let device_default_channels = supported.channels();
+        let supported = device.default_output_config().ok();
+        let sample_rate = super::audio_device::running_sample_rate();
+        let device_default_channels = supported
+            .as_ref()
+            .map(|config| config.channels())
+            .unwrap_or(2);
         let device_name = device
             .description()
             .map(|d| d.name().to_owned())
             .unwrap_or_else(|_| "unknown".to_owned());
         let diagnostics_enabled = crate::perf::is_enabled();
         let channels: u16 = 2;
-        let config = cpal::StreamConfig {
-            channels,
-            sample_rate,
-            buffer_size: cpal::BufferSize::Default,
-        };
+        let config = shared_stream_config(sample_rate);
 
         {
             let mut buffer = buffer.lock().unwrap();
@@ -1737,7 +1729,15 @@ pub(crate) fn start(
                 diagnostics: Arc::clone(&diagnostics),
                 stream_id,
             }) as super::audio_device::PhysicalStream,
-            super::audio_device::OpenedFormat::shared(sample_rate, id.to_string(), device_name),
+            {
+                let mut format = super::audio_device::OpenedFormat::shared(
+                    sample_rate,
+                    id.to_string(),
+                    device_name,
+                );
+                format.mix_sample_rate = supported.as_ref().map(|config| config.sample_rate());
+                format
+            },
         ))
     }));
     let revoke = Box::new(move || {
@@ -4017,6 +4017,28 @@ mod tests {
     //! 各シナリオで意図通り動くことを構造的に保証する。
 
     use super::*;
+
+    #[test]
+    fn shared_open_and_warmup_config_use_running_rate_and_stereo() {
+        for rate in [44_100, 96_000] {
+            let config = super::shared_stream_config(rate);
+            assert_eq!(config.sample_rate, rate);
+            assert_eq!(config.channels, 2);
+            assert!(matches!(config.buffer_size, cpal::BufferSize::Default));
+        }
+        let source = include_str!("audio.rs");
+        let warmup = source
+            .split("pub fn warm_up_default_output_device()")
+            .nth(1)
+            .unwrap()
+            .split("impl Drop for AudioOutput")
+            .next()
+            .unwrap();
+        assert!(warmup.contains("running_output()"));
+        assert!(warmup.contains(".endpoint"));
+        assert!(warmup.contains("shared_stream_config(rate)"));
+        assert!(!warmup.contains("default_output_device()"));
+    }
 
     #[cfg(feature = "test-script")]
     #[test]

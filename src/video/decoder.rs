@@ -2986,7 +2986,7 @@ fn run_decoder(
     let target_audio_sample_rate = if let Some(request) = &output_request {
         match request.begin(initial_stream_index.is_some()) {
             super::audio_device::OutputState::Ready { sample_rate, .. } => sample_rate,
-            _ => target_audio_sample_rate,
+            _ => super::audio_device::running_sample_rate(),
         }
     } else {
         target_audio_sample_rate

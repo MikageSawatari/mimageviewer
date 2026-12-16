@@ -290,7 +290,7 @@ impl App {
                     return;
                 }
                 let sample_rate =
-                    crate::video::audio::default_output_sample_rate().unwrap_or(48_000);
+                    crate::video::audio_device::running_sample_rate();
                 for entry in plugins {
                     if bridge.is_chain_rebuild_stale(my_gen) {
                         crate::logger::log(format!(

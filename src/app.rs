@@ -7253,7 +7253,7 @@ fn run_vst3_startup_load(
     if plugins.is_empty() {
         return;
     }
-    let sample_rate = crate::video::audio::default_output_sample_rate().unwrap_or(48_000);
+    let sample_rate = crate::video::audio_device::running_sample_rate();
     let total = plugins.len();
     for (idx, entry) in plugins.into_iter().enumerate() {
         if bridge.is_chain_rebuild_stale(my_gen) {

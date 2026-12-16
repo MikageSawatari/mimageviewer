@@ -1,0 +1,289 @@
+//! The process rate is resolved before stream and plugin work enters the FIFO.
+use super::*;
+use crate::settings::AudioOutputMode;
+
+#[derive(Clone, Debug, Default)]
+pub struct RunningRateSettings {
+    pub mode: AudioOutputMode,
+    pub endpoint: Option<String>,
+    pub sample_rate: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RunningOutput {
+    pub sample_rate: u32,
+    pub endpoint: Option<String>,
+}
+
+impl Default for RunningOutput {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48_000,
+            endpoint: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RatePublication {
+    value: OnceLock<RunningOutput>,
+    lock: Mutex<()>,
+    changed: Condvar,
+}
+impl RatePublication {
+    pub(super) fn publish(&self, output: RunningOutput) {
+        let _guard = self.lock.lock().unwrap();
+        let _ = self.value.set(output);
+        self.changed.notify_all();
+    }
+    pub(super) fn wait(&self) -> RunningOutput {
+        let mut guard = self.lock.lock().unwrap();
+        loop {
+            if let Some(output) = self.value.get() {
+                return output.clone();
+            }
+            guard = self.changed.wait(guard).unwrap();
+        }
+    }
+}
+
+fn resolve_with(
+    settings: &RunningRateSettings,
+    probe: impl FnOnce(Option<&str>) -> Option<(String, u32)>,
+) -> RunningOutput {
+    // An explicit exclusive rate needs no endpoint query; ASIO must never load a driver here.
+    if settings.mode == AudioOutputMode::WasapiExclusive
+        && let Some(sample_rate) = settings.sample_rate.filter(|r| *r > 0)
+    {
+        return RunningOutput {
+            sample_rate,
+            endpoint: None,
+        };
+    }
+    if settings.mode == AudioOutputMode::Asio {
+        return RunningOutput {
+            sample_rate: settings.sample_rate.filter(|r| *r > 0).unwrap_or(48_000),
+            endpoint: None,
+        };
+    }
+    let found = probe(settings.endpoint.as_deref());
+    let sample_rate = if settings.mode == AudioOutputMode::WasapiExclusive {
+        settings
+            .sample_rate
+            .filter(|r| *r > 0)
+            .or_else(|| found.as_ref().map(|(_, rate)| *rate))
+    } else {
+        found.as_ref().map(|(_, rate)| *rate)
+    }
+    .filter(|r| *r > 0)
+    .unwrap_or(48_000);
+    RunningOutput {
+        sample_rate,
+        endpoint: found.map(|(id, _)| id),
+    }
+}
+
+pub(super) fn resolve(settings: &RunningRateSettings) -> RunningOutput {
+    let output = resolve_with(settings, probe_endpoint);
+    if (settings.mode == AudioOutputMode::Shared
+        || (settings.mode == AudioOutputMode::WasapiExclusive
+            && settings.sample_rate.filter(|r| *r > 0).is_none()))
+        && output.endpoint.is_none()
+    {
+        crate::logger::log(format!(
+            "audio endpoint rate query failed; using {} Hz",
+            output.sample_rate
+        ));
+    }
+    output
+}
+
+#[cfg(not(test))]
+fn probe_endpoint(endpoint: Option<&str>) -> Option<(String, u32)> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    let id = match endpoint {
+        Some(id) => id.parse::<cpal::DeviceId>().ok()?,
+        None => host.default_output_device()?.id().ok()?,
+    };
+    let device = host.device_by_id(&id)?;
+    Some((
+        id.to_string(),
+        device.default_output_config().ok()?.sample_rate(),
+    ))
+}
+
+// Library tests use fake rates and backends, including indirect player setup.
+#[cfg(test)]
+fn probe_endpoint(_endpoint: Option<&str>) -> Option<(String, u32)> {
+    None
+}
+
+/// Enqueue once, without waiting on the UI. Startup calls this after overrides.
+pub fn initialize_running_rate(settings: RunningRateSettings) {
+    service().resolve_rate(Box::new(move || resolve(&settings)));
+}
+
+/// Worker-only: no device I/O runs on the reader's thread.
+pub fn running_output() -> RunningOutput {
+    initialize_running_rate(RunningRateSettings::default());
+    let started = Instant::now();
+    let output = service().rate.wait();
+    event(
+        "running_rate_wait",
+        0,
+        &[("ms", (started.elapsed().as_millis() as u64).into())],
+    );
+    output
+}
+pub fn running_sample_rate() -> u32 {
+    running_output().sample_rate
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Stream;
+    impl PhysicalOutput for Stream {
+        fn pause(&self) {}
+    }
+    #[test]
+    fn running_rate_resolves_all_modes_and_query_failure() {
+        for (mode, requested, mix, expected) in [
+            (AudioOutputMode::Shared, Some(96_000), Some(44_100), 44_100),
+            (AudioOutputMode::Shared, None, None, 48_000),
+            (AudioOutputMode::WasapiExclusive, None, Some(44_100), 44_100),
+            (
+                AudioOutputMode::WasapiExclusive,
+                Some(96_000),
+                Some(44_100),
+                96_000,
+            ),
+            (AudioOutputMode::WasapiExclusive, None, None, 48_000),
+            (AudioOutputMode::Asio, Some(96_000), None, 96_000),
+            (AudioOutputMode::Asio, None, None, 48_000),
+            (AudioOutputMode::Asio, Some(0), None, 48_000),
+        ] {
+            let settings = RunningRateSettings {
+                mode,
+                endpoint: Some("selected".into()),
+                sample_rate: requested,
+            };
+            let output = resolve_with(&settings, |id| {
+                assert_ne!(mode, AudioOutputMode::Asio);
+                assert!(!(mode == AudioOutputMode::WasapiExclusive && requested.is_some()));
+                assert_eq!(id, Some("selected"));
+                mix.map(|rate| ("resolved".into(), rate))
+            });
+            assert_eq!(output.sample_rate, expected);
+        }
+        let output = resolve_with(&RunningRateSettings::default(), |id| {
+            assert_eq!(id, None);
+            Some(("startup-default".into(), 44_100))
+        });
+        assert_eq!(output.endpoint.as_deref(), Some("startup-default"));
+    }
+
+    #[test]
+    fn rate_resolution_is_fifo_once_and_publication_is_immutable() {
+        let service = AudioDeviceService::spawn();
+        let (entered, started) = crossbeam_channel::bounded(1);
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        service.resolve_rate(Box::new(move || {
+            entered.send(()).unwrap();
+            blocked.recv().unwrap();
+            RunningOutput {
+                sample_rate: 44_100,
+                endpoint: Some("startup".into()),
+            }
+        }));
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        // Reconfiguration is ignored even while the first resolution is blocked.
+        service.resolve_rate(Box::new(|| panic!("rate must resolve only once")));
+        assert!(service.rate.value.get().is_none());
+        let (warmed, warmup) = crossbeam_channel::bounded(1);
+        let rate = Arc::clone(&service.rate);
+        service
+            .tx
+            .send(Command::WarmUp(
+                Box::new(SharedCpal(move || {
+                    let output = rate.wait();
+                    warmed.send((output.sample_rate, output.endpoint)).unwrap();
+                    Ok((
+                        Box::new(Stream) as PhysicalStream,
+                        OpenedFormat::shared(
+                            output.sample_rate,
+                            "startup".into(),
+                            "startup".into(),
+                        ),
+                    ))
+                })),
+                Duration::ZERO,
+            ))
+            .unwrap();
+        assert!(warmup.try_recv().is_err());
+        release.send(()).unwrap();
+        assert_eq!(
+            warmup.recv_timeout(Duration::from_secs(3)).unwrap(),
+            (44_100, Some("startup".into()))
+        );
+        assert_eq!(service.rate.wait().sample_rate, 44_100);
+        service.rate.publish(RunningOutput::default());
+        assert_eq!(service.rate.wait().sample_rate, 44_100);
+    }
+
+    #[test]
+    fn bridge_loading_entries_read_running_rate_without_device_queries() {
+        for source in [
+            include_str!("../../app.rs"),
+            include_str!("../../ui_dialogs/vst3_actions.rs"),
+            include_str!("../../effetune/mod.rs"),
+        ] {
+            assert!(source.contains("audio_device::running_sample_rate()"));
+            assert!(!source.contains("default_output_sample_rate()"));
+        }
+    }
+
+    #[test]
+    fn later_open_uses_process_rate_after_endpoint_and_setting_changes() {
+        let service = AudioDeviceService::spawn();
+        service.resolve_rate(Box::new(|| RunningOutput {
+            sample_rate: 44_100,
+            endpoint: Some("old".into()),
+        }));
+        for endpoint in ["old", "new"] {
+            let (events, _) = unbounded();
+            let request = AudioOutputRequest::with_service(
+                crate::video::EngineEventSender::new(
+                    events,
+                    Arc::new(crate::video::VideoUiWake::default()),
+                ),
+                false,
+                Arc::clone(&service),
+            );
+            let rate = Arc::clone(&service.rate);
+            request.arm(
+                Box::new(SharedCpal(move || {
+                    let rate = rate.wait().sample_rate;
+                    Ok((
+                        Box::new(Stream) as PhysicalStream,
+                        OpenedFormat::shared(rate, endpoint.into(), endpoint.into()),
+                    ))
+                })),
+                Box::new(|| {}),
+            );
+            assert!(matches!(
+                request.begin(true),
+                OutputState::Ready {
+                    sample_rate: 44_100,
+                    ..
+                }
+            ));
+            request.close();
+            service.resolve_rate(Box::new(|| RunningOutput {
+                sample_rate: 96_000,
+                endpoint: Some("new".into()),
+            }));
+        }
+    }
+}

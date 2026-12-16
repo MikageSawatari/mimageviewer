@@ -870,6 +870,9 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+動作レート R の解決は設定確定後に FIFO へ送るだけとし、UI は待たない。
+R の公開を待つのは bridge の読み込み worker と demux。機器への問い合わせは `audio-device` に閉じ込める。
+
 §1.1114 の共有音声出力は `audio-device` の FIFO で機器の解決・形式取得・開閉を行う。
 UI は要求を作って送るだけで待たず、demux が初回の確定を待つ。終了は source の短い buffer lock で即時失効し、
 物理 stream の drop / join は service に任せる。warm-up の150msは受信期限として扱い、後続要求を止めない。

@@ -2236,7 +2236,14 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
 demux は `begin()` 前の入力エラー・panic を含む終了時に未確定の要求を NoAudio にするため、
 pump の要求前待機は UI の tick を必要とせず終了する。player の終了も Closed で同じ待機を起こす。
 共有の既定 endpoint は開く時点に ID へ解決する。Ready が運ぶ形式のレートで decoder と pump を初期化する。
-この段階では方式・機器の設定はまだ読まず、共有・Windows の既定だけを使う。動作レート R は後続の塊 B。
+この段階では方式・機器の設定はまだ読まず、共有・Windows の既定だけを使う。
+動作レート R は、設定と起動時 override の確定後に service の `ResolveRunningRate` で一度だけ解決し、
+`OnceLock` で公開する。bridge の起動時読み込み・chain rebuild・EffeTune の worker は R を待つ。
+共有 Open は開く時点の endpoint を R で要求し、mix rate が違えば cpal 0.18.2 の WASAPI 自動変換を使う。
+mix rate は表示用の `OpenedFormat.mix_sample_rate` に残す。warm-up は起動時の endpoint ID を 2 ch・R で開く。
+初回 DSP 取得は metadata と出力の確定の両方を待ち、Pending の間も再生の意図と seek 先を保持する。
+bridge は常に R で読み込むため、ローカルの段の適用判定へレート比較を追加しない。
+Remote の時計なし配信は適用可能な段があれば bridge の R、なければ従来の 48 kHz を使う。
 
 要求は NotRequested / Pending / Ready / NoAudio / Lost / Closed を所有する。
 player の終了・出力喪失では source の buffer lock 内で失効し、render の消費から時計更新までを同じ lock 内で完了する。

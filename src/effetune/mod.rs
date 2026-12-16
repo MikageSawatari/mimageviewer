@@ -1951,7 +1951,7 @@ fn load_worker(
     let state = saved
         .as_ref()
         .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
-    let sample_rate = crate::video::audio::default_output_sample_rate().unwrap_or(48_000);
+    let sample_rate = crate::video::audio_device::running_sample_rate();
     let path_string = bundle.to_string_lossy();
     bridge
         .add_plugin(
