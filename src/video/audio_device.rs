@@ -192,13 +192,16 @@ impl AudioOutputRequest {
     }
     pub(super) fn take_notice(&self) -> Option<String> {
         let notice = self.notice.lock().unwrap().take()?;
-        static NOTICES: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-        let key = format!("{:?}:{notice}", self.endpoint.get());
-        NOTICES
-            .get_or_init(Default::default)
+        let endpoint = self
+            .endpoint
+            .get()
+            .cloned()
+            .or_else(|| self.selection.device_id.clone());
+        self.service
+            .notices
             .lock()
             .unwrap()
-            .insert(key)
+            .insert((endpoint, notice.clone()))
             .then_some(notice)
     }
 
@@ -378,15 +381,7 @@ impl AudioOutputRequest {
         drop(inner);
         if let Some(notice) = notice {
             crate::logger::log(&notice);
-            static NOTICES: OnceLock<Mutex<std::collections::HashSet<(Option<String>, String)>>> =
-                OnceLock::new();
-            if self.notify
-                && NOTICES
-                    .get_or_init(Default::default)
-                    .lock()
-                    .unwrap()
-                    .insert((self.selection.device_id.clone(), notice.clone()))
-            {
+            if self.notify {
                 *self.notice.lock().unwrap() = Some(notice);
             }
         }
@@ -428,6 +423,8 @@ enum Command {
     WarmUp(OpenJob, Duration),
 }
 pub struct AudioDeviceService {
+    // Production shares one service; isolated tests own their own notice history.
+    notices: Mutex<std::collections::HashSet<(Option<String>, String)>>,
     tx: Sender<Command>,
     rate: Arc<running_rate::RatePublication>,
     resolution_sent: OnceLock<()>,
@@ -615,6 +612,7 @@ impl AudioDeviceService {
             crate::logger::log("audio-device thread unavailable; using 48000 Hz");
         }
         Arc::new(Self {
+            notices: Mutex::new(Default::default()),
             tx,
             rate,
             resolution_sent: OnceLock::new(),

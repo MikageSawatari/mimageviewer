@@ -2239,6 +2239,8 @@ pump の要求前待機は UI の tick を必要とせず終了する。player �
 起動時の方式・機器・レートを R の解決へ渡し、Open には方式・機器・表示名の snapshot だけを渡す。
 Remote headless の Open は共有・Windows の既定を使う。保存機器が無ければ音なしにし、別 endpoint へ移さない。
 排他 backend の追加前は同じ endpoint の共有で開き、理由を通知する。ASIO は対応しないビルドでは音なしと通知。
+通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
+(未解決なら保存機器 ID) と通知理由。テストは service ごとに履歴を分離する。
 環境設定の一覧は service の Enumerate で取り、UI は受信結果と公開済み R だけを読む。
 ASIO 無効ビルドでは選択肢を隠し、未操作の保存値を維持する。機器と方式は次の Open、レートは再起動で反映する。
 動作レート R は、設定と起動時 override の確定後に service の `ResolveRunningRate` で一度だけ解決し、

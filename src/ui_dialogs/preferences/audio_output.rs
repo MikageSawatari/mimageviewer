@@ -122,6 +122,7 @@ fn draw_with_rate(
         })
         .unwrap_or_else(|| "Windows の既定".into());
     let mut selected = None;
+    let device_label = ui.label("出力機器:");
     egui::ComboBox::from_id_salt("audio_output_device")
         .selected_text(label)
         .height(180.0)
@@ -140,7 +141,9 @@ fn draw_with_rate(
                     selected = Some((Some(device.id.clone()), device.label.clone()));
                 }
             }
-        });
+        })
+        .response
+        .labelled_by(device_label.id);
     if let Some((id, label)) = selected {
         if hidden_asio {
             settings.audio_output_mode = AudioOutputMode::Shared;
@@ -226,6 +229,7 @@ mod tests {
         );
         let mut list = DeviceList::Ready(Vec::new());
         let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(520.0, 360.0))
             .build_ui(|ui| {
                 draw_with_rate(

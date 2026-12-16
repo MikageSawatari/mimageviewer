@@ -232,25 +232,59 @@ mod tests {
     }
     #[test]
     fn same_output_notice_is_shown_once_per_device_and_reason() {
+        // Identical keys in concurrent services must not share a process-static history.
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let service = AudioDeviceService::spawn();
+                    let (events, _) = unbounded();
+                    let wake = crate::video::EngineEventSender::new(
+                        events,
+                        Arc::new(crate::video::VideoUiWake::default()),
+                    );
+                    for (device, reason, expected) in [
+                        ("notice-device-one", "missing", true),
+                        ("notice-device-one", "missing", false),
+                        ("notice-device-two", "missing", true),
+                        ("notice-device-one", "unavailable", true),
+                    ] {
+                        let request = AudioOutputRequest::with_selection(
+                            wake.clone(),
+                            true,
+                            Arc::clone(&service),
+                            OutputSelection {
+                                device_id: Some(device.into()),
+                                ..Default::default()
+                            },
+                        );
+                        request.fail_initial(OutputFailure::Unavailable(reason.into()));
+                        assert_eq!(request.take_notice().is_some(), expected);
+                        assert!(request.take_notice().is_none());
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    }
+    #[test]
+    fn default_output_notices_are_deduplicated_by_resolved_endpoint() {
+        let service = AudioDeviceService::spawn();
         let (events, _) = unbounded();
         let wake = crate::video::EngineEventSender::new(
             events,
             Arc::new(crate::video::VideoUiWake::default()),
         );
-        for (device, expected) in [
-            ("notice-device-one", true),
-            ("notice-device-one", false),
-            ("notice-device-two", true),
-        ] {
-            let request = AudioOutputRequest::new_selected(
+        for (endpoint, expected) in [("first", true), ("second", true), ("first", false)] {
+            let request = AudioOutputRequest::with_selection(
                 wake.clone(),
                 true,
-                OutputSelection {
-                    device_id: Some(device.into()),
-                    ..Default::default()
-                },
+                Arc::clone(&service),
+                OutputSelection::default(),
             );
-            request.fail_initial(OutputFailure::Unavailable("notice-test-missing".into()));
+            request.endpoint.set(endpoint.into()).unwrap();
+            request.fail_initial(OutputFailure::Unavailable("same failure".into()));
             assert_eq!(request.take_notice().is_some(), expected);
         }
     }

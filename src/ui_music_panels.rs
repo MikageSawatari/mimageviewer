@@ -1515,9 +1515,6 @@ impl App {
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.set_width(ui.available_width());
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    ui.label(player.audio_output_status());
-                }
 
                 // 統一順序 (画像/動画/音声共通): ★ → タグ → 内容 (★ は固定高で先頭、
                 // 可変高のタグを中間に置く。ユーザー確定 2026-07-02)。
