@@ -1,6 +1,6 @@
 # 音声の出力先を選ぶ・WASAPI 排他・ASIO (§1.1114)
 
-作成: 2026-12-16。状態: **設計中 (r3。独立設計レビュー r1・r2 は REVISE、r3 の再レビュー待ち)。実装は利用者の回答と統括の指示を待つ**。
+作成: 2026-12-16。状態: **設計 ACCEPT (独立設計レビュー r1・r2 REVISE → r3 ACCEPT、2026-12-16、GPT-6.3 Astra / high。r3 の P2 3 件・P3 7 件は r3.1 で反映)。実装は利用者の回答 (§13) と統括の指示を待つ**。
 対象版: v6.4 (段 1〜3 をそろえて出す。利用者の決定、2026-12-16)。
 バックログ: [next-release-backlog.md §1.1114](next-release-backlog.md)。
 担当: 設計・検収 = ClaudeCode Opus 5.5 / high、実装 = Codex GPT-6.1 Sol / high、
@@ -205,10 +205,18 @@ Closed               : player が閉じた
      `remote_stream_start_inputs()` はこの metadata に依る (r2 P2-3)。実装担当はこの経路で Remote の開始条件が今と同じに
      なることを確かめる。
   7. 再生側は `NoAudio`・`Lost` を、今の `start()` 失敗・音声レーン喪失と同じ扱いへ合流させる (§9.3)。
+  8. **再生できる条件を consumer で分ける** (r3 P2-1): Presentation は今のとおり「映像も実効の音声も無ければ失敗」。
+     RemoteHeadless は、配信に必要な audio setup と metadata が成り立っていれば、ローカルの出力の失敗 (`NoAudio`) だけでは
+     初期化エラーにしない (今の `video/mod.rs` 15274〜15287 行付近は、両方 false なら `self.info` の格納 (15343 行付近) より前に
+     終了するので、音声だけのファイルを Remote で開くと `remote_stream_start_inputs()` に届かない)。audio setup そのものが
+     成り立たない場合の失敗は今のまま。段 2 以降は「ローカルが既定 endpoint を排他で持っている間に Remote で音楽を開く」で
+     通常の操作として起きる。
 - **metadata と readiness の順序** (r2 P1-3): demux は出力の確定を待ってから `VideoInfo` を送る。ただし `InfoReceived` は UI の
   `VideoPlayer::tick()` が作り、EngineActor が `FirstFrameReady` などを先に処理し得る (`video/mod.rs` 15204〜15347 行付近、
   `engine/actor.rs` 749〜790・909〜945 行付近)。そこで **EngineActor は、metadata の採用で readiness の要件が決まった・変わった
-  とき、現在の epoch で保持済みの readiness (first frame・buffer ready) を評価し直す**。`InfoReceived(has_audio=false)` より
+  とき、現在の epoch で保持済みの readiness (first frame・buffer ready) を評価し直す**。このとき latch を消さない
+  (r3 P3-4: `engine/actor.rs` 523〜530 行付近の `transition_to_buffering()` は同じ epoch でも `buffer_ready` と `audio_anchor` を消す
+  ので、初回の metadata の採用と seek の後の buffering を区別する。432〜439 行付近の表示モード変更時の再評価が参考になる)。`InfoReceived(has_audio=false)` より
   先に `FirstFrameReady` が来た動画が Buffering に残らないようにする。pre-info seek・保存 resume・古い epoch の破棄・terminal
   failure の先行処理は今のまま。これは今のコードにもある順序の穴で、初期出力の失敗を通常の戻り方にする以上、ここで直す。
 - 音声トラックの切替は同じ stream・同じレートを使う (今と同じ)。
@@ -220,12 +228,12 @@ Closed               : player が閉じた
   2. **`AudioBuffer` の lock の中で** 失効の印を立てる (今の `clear_buffer` と同じく UI スレッドが短く lock を取る)。
   3. pump の cancel、DSP 所有の終了 (`end_local_pump`)、待機中の DSP handoff の終了、shutdown 通知 (今と同じ)。
   4. service へ `Release` を送る (待たない)。
-- **失効の境界** (r2 P1-2): render は `AudioBuffer` の lock を取った直後に印を見て、立っていれば無音を書き、サンプルを取り出さず、
-  時計・診断を更新せず返る。サンプルは lock の中でしか取り出さないので、**失効の後に始まった取り出しは無い**。
-  失効の瞬間に lock の外で進行中だった 1 回の render (取り出し済みの最大 1 周期) は、機器へ渡り得て、その時計の更新は旧 player の
-  時計に入る。この 1 回は「すでに機器へ渡した分」と同じ扱いにする: 旧 player の時計は破棄後に誰も読まない (native presenter は
-  fast-swap で新 payload の時計へ切り替わる)。実装担当はこの前提 (破棄後に旧時計を読む経路が無い) をコードで確かめ、あれば
-  時計の更新を lock の中の世代確認の後へ移す。
+- **失効の境界** (r2 P1-2・r3 P2-2): render は `AudioBuffer` の lock を取った直後に印を見て、立っていれば無音を書き、サンプルを
+  取り出さず、時計・診断を更新せず返る。**サンプルの取り出しから時計の更新 (`set_audio_pts()` / `set_audio_pts_jump()`) までを
+  lock の中で終える** (今の `audio.rs` 3796〜3813 行付近は lock を放してから時計を書くので、ここを変える)。だから失効の後に始まった
+  取り出しは無く、失効の後に旧 callback が時計を書き戻すことも無い。`Lost` では同じ player が映像を続けて時計を使う (レーン喪失は
+  Wall anchor を書く、`decoder.rs` 1694〜1697 行付近) ので、「旧時計は誰も読まない」には頼らない。失効の瞬間に機器へ渡し終えた
+  分 (最大 1 周期) が鳴り得るのは割り切る。UI から callback の終わりを待つ仕組みは作らない。
 - service は `Release` を受けたら物理 stream を止めて破棄する。次の `Open` は FIFO でその後に処理されるので、同じ機器を排他・
   ASIO で取り直すときも順序が保たれる。
 - D7 の付け直しは、要求が `Ready` のときだけ行う。物理 stream には世代を持たせ、旧世代の遅延した通知 (エラー・リセット) が
@@ -376,6 +384,16 @@ Closed               : player が閉じた
   閉じ、**ドライバの今のレートを問い合わせる**。設定のレートと同じなら同じ source で作り直す (D7)。違えば §9.3 (外で変えられた
   レートを mIV が設定値へ戻し直さない)。作り直しに失敗したら §9.3。作り直しの間は短い無音が入り得る。
   `kAsioBufferSizeChange` はバッファの大きさが変わっただけなので、同じ扱い (作り直し) で足りる。
+- r3 P3-6 で `asio-sys` 0.4.0 の公開 API (名前の列挙・指定の読み込み・チャンネル数・レートの問い合わせと変更・出力形式・バッファの
+  作成・開始・停止・buffer と event の callback・レート変更と reset と resync の通知) で基本の構成が作れることを確認済み。段 3 の
+  実装担当が確かめること:
+  - `kAsioResetRequest` では **ドライバの終了・再初期化まで** 行う (`dispose_buffers()` だけで済ませない)。
+  - `kAsioBufferSizeChange` の対応可否の問い合わせに応え、実際の要求も event callback で受ける。
+  - buffer callback と event callback の両方を登録解除する (event callback の登録先はグローバルなので、世代の確認だけでは登録が残る)。
+  - `output_data_type()` は先頭チャンネルの形式を返す。出力 1/2 で形式が違うドライバまで扱うなら binding の追加が要り得る
+    (扱わないなら §9.1 の「形式が扱えない」)。
+  - `set_sample_rate()` は一部のドライバでバッファの作成・開始・停止・ドライバの再読み込みまで行う。開くときの設定に伴う通知と、
+    再生中の外部の変更を混同しない。
 - ASIO の callback が止まって、明示の通知も来ない場合を検出できるかは未確認 (§14.2 の実機で確かめる)。
 
 ## 8. サンプルレートと mIV Sound・Remote
@@ -399,8 +417,10 @@ Closed               : player が閉じた
 
 - **不変条件: ローカルの pump は、DSP の段が「有効・スロットあり・その段のレート = その stream のレート」のときだけ、その段を通す**。
 - D10 により、bridge のレートはプロセスの中で 1 つ (処理レート、未読み込みの段も読み込めば処理レートになる)、stream のレートは
-  メディアの中で 1 つ。だから **レートが合うかはメディアごとの定数** になる。`Ready` の時点で段ごとに `rate_ok` を 1 回求めて
-  pump と player に持たせ、今の適用判定 (`has_applicable_stage` ほか、所有権の要求・取得時の reset・seek の reset・通常の処理・PDC・
+  メディアの中で 1 つ。だから **レートが合うかはメディアごとの定数** になる。`Ready` の時点で `rate_ok = 開いた stream のレート ==
+  処理レート` を 1 回求めて pump と player に持たせる (r3 P3-3: bridge の今の値とは比べない。未読み込みの段の `sample_rate` は 0
+  なので、比べると後から読み込む段を恒久的に外してしまう。D10 の下では両段に共通の定数でよく、有効・スロットの有無だけを段ごとに
+  動的に見る)。これを今の適用判定 (`has_applicable_stage` ほか、所有権の要求・取得時の reset・seek の reset・通常の処理・PDC・
   前段 limiter・EOS tail・最後の flush) に **その定数を掛けるだけ** にする。段の有効化・無効化の扱い (token を持っている間の段の
   追加など) は今のまま変えない (r2 P2-1)。
 - 初回の DSP 取得 (r2 P2-1): 今は autoplay で `begin_dsp_acquisition()` を呼び、metadata が無ければ `AwaitingMetadata` で待つ。
@@ -410,7 +430,9 @@ Closed               : player が閉じた
   | --- | --- |
   | `Ready` かつ `rate_ok` の段があり、再生の意図あり | 今の初回 handoff に合流 |
   | 通せる段が無い (`rate_ok` が無い・`NoAudio`) | reserve しない |
-  | `Lost`・`Closed` | 待機中の handoff と所有権を終え、遅れた completion で再生を再開しない |
+  | `Lost`・映像あり | 待機中の handoff と所有権を終え、遅れた completion では再開しない。待っていた再生の意図と seek 先は、既存の dry で続ける経路へ渡す (利用者が pause 済みなら再開しない。r3 P2-3: 取得待ちは内部 pause を出していて (`video/mod.rs` 13081〜13089 行付近)、取り消すだけでは pause が残る。`video/mod.rs` 19314〜19357 行付近の既存テストが参考) |
+  | `Lost`・音声だけ | terminal failure (§9.3) |
+  | `Closed` | 待機と所有権を終え、続けない |
 - レートが合わない pump は所有権を求めない (別の pump や Remote から奪わない)。
 - レートが合わないときは、そのメディアではその段を通さず (dry)、**1 回だけ** 知らせる。文言は原因で分ける (r2 P3):
   - 設定を変えたため (設定のレート ≠ 処理レート): 「mIV Sound は次の起動から新しい設定のレートで動きます。このメディアでは通して
@@ -460,21 +482,28 @@ Closed               : player が閉じた
 ### 9.3 再生中の出力の喪失 (D6)
 
 - 対象: `cpal` の共有の error callback (r2 P2-5: 0.18.2 の WASAPI はエラーで出力ループを抜けるので、**error callback はすべて出力の
-  喪失として扱う**。ループを抜けない種類 (`Xrun` 等) があれば、実装担当が 0.18.2 のコードで確かめてログだけにする)、`play()` 後の
+  喪失として扱う**。ループを抜けない種類があれば、実装担当が 0.18.2 のコードと有効にする feature で確かめてログだけにする。r3 P3-7: `realtime`
+  feature 有効時の優先度設定の失敗は通知の後も続く。既定機器の変更の通知も続くが D4 の ID 指定で起きない)、`play()` 後の
   非同期の開始失敗、排他の `AUDCLNT_E_DEVICE_INVALIDATED` と音声 event の途絶、ASIO のレートの変わったリセット・作り直しの失敗・
   ドライバの停止。
 - service は物理 stream を閉じ、要求を `Ready → Lost(理由)` にする (§5.3)。source は §5.4 で失効する。
 - **音声レーンの終了を全 worker へ届ける** (r2 P1-4):
   - 要求に「音声レーンの終了」の印と、**閉じることで全員を起こす通知口** (要求が持つ `Sender` を `Lost`・`Closed` で drop する。
     受け手は channel の切断で起きる) を持たせる。既存の `cancel` (動画全体) は使わない (映像まで止まる)。
-  - demux・audio decoder・pump は、それぞれの待ち (下表) を、この通知口との `select` にする。
+  - demux・audio decoder・pump は、それぞれの待ち (下表) から音声レーンの終了を観測できるようにする (r3 P3-1)。無期限の受信待ちは
+    この通知口との `select` にし、すでに短い timeout で cancel・seek を調べている箇所は同じ地点で終了の印も調べる (全箇所を機械的に
+    `select` にしなくてよい)。切断済みの受信口は以後いつも選ばれるので、demux は最初の detach の後、音声終了の通知を `select` の
+    対象から外す (`never()` への切替か、音声レーンの有無の既存の分岐で)。
   - demux は通知を見たら `detach_audio_lane()` (`decoder.rs` 1679 行) に合流する。**demux を唯一の実行者に保つ**。映像の packet・
     seek flush を途中で捨てない。`pending_audio_inactive` を `SeekCompleted` より先に届ける今の規則
     (`decoder.rs` 3448〜3458・3883〜3894・4210〜4225 行付近) を保つ。
   - audio decoder は packet 待ち・一時停止の park・frame の送信待ちのどこでも、通知を見て抜ける。
   - pump は通知を見たら、今の「入力の切断」と同じ後始末 (`audio.rs` 3434〜3452 行付近: キューの破棄・会計の終了・
     `mark_audio_inactive`) を通り、DSP 所有を放す。**今の `shutdown_rx` での `return` (`audio.rs` 1970・1975 行付近) は後始末を
-    通らないので、shutdown も同じ後始末を通る形に直す**。以後 `notify_audio_active()` や buffer の会計を公開しない。
+    通らないので、shutdown も同じ後始末を通る形に直す**。外側の `while !cancel` を抜ける経路も含め、**終了の理由によらず共通の
+    後始末** を通る (r3 P3-2)。以後 `notify_audio_active()` (2211〜2214 行付近)・processed の commit (2860〜2893)・会計と
+    BufferReady (2940〜3008) を公開しない。`AudioWorkerExitGuard` による終了と出力喪失の通知が近接しても、demux は一度だけ detach し、
+    出力喪失の理由を保つ。
 
   | 待ち | 場所 (r2 の確認) |
   | --- | --- |
@@ -495,7 +524,9 @@ Closed               : player が閉じた
   `AUDIO_ONLY_LANE_LOST_REASON` と完全一致で比べて、player の `error` と `shutdown_workers_for_error()` を起こす
   (`video/mod.rs` 15208〜15214 行付近)。文字列を増やすと取りこぼすので、失敗の種類 (音声デコードの終了 / 出力機器の喪失) を
   イベントに型で持たせ、表示文はその種類から作る (「音声デコード処理が終了したため再生を停止しました」「音声の出力機器が使えなく
-  なったため再生を停止しました」)。
+  なったため再生を停止しました」)。要求がすでに `Lost` で、demux の terminal event がまだ届かないうちに UI が metadata を受ける
+  順序でも、要求が持つ `Lost` の理由を同じ型の失敗の判定へ合流させ、汎用の「音声出力を初期化できませんでした」で本来の理由を
+  上書きしない (r3 P3-5)。
 - トースト「音声の出力機器が使えなくなりました (<理由>)。次に開くメディアから、設定の出力で開き直します」。
 - 実装担当は、レーン喪失の既存の経路で合流できない理由が見つかったら、設計担当へ返す。
 
@@ -627,7 +658,11 @@ Closed               : player が閉じた
   - shutdown が入力の切断と同じ後始末を通る。
   - DSP の初回の取得: `Pending` の間の autoplay・pause・seek を保ち、確定の後で必要なときだけ handoff。`rate_ok` の無い段で reserve しない。
   - 起動の順: 処理レートの確定を遅らせても UI が動き、プラグインの読み込みと最初の Open が互いを待たない。
-  - headless の出力の失敗: `opened_audio_stream_index` を保ち、配信の開始条件を満たす。
+  - headless の出力の失敗: 映像つきと音声だけの両方で、`opened_audio_stream_index` を保ち、`remote_stream_start_inputs()` の取得まで届く (r3 P2-1)。
+  - 時計の書き戻し: 実サンプルの取り出しの後に `Lost` → Wall anchor の設定 → 旧 callback の残りが動いても、Audio anchor を書き戻さない (r3 P2-2)。
+  - DSP 取得待ちの間の `Lost`: 映像ありは待っていた再生の意図で dry に続く、pause 済みなら再開しない、音声だけは terminal failure (r3 P2-3)。
+  - readiness の逆順: `BufferReady → FirstFrameReady → InfoReceived`、音声だけの `BufferReady → InfoReceived` で latch が残る (r3 P3-4)。
+  - DSP の通常経路: `Ready` の時点で未読み込みの段が、再生中に読み込み・有効化されると通る (r3 P3-3)。
   - 共有 → 排他: 自分の共有 stream がある endpoint では、排他 backend の初期化を呼ばない。
   - ASIO A・B: B を選んだとき A を一度も読み込まない。作り直しの失敗はレーン喪失へ合流。
   - 音声だけの terminal failure: `first_tick_keeps_audio_only_terminal_reason_when_info_is_also_ready()` を 2 つの理由で。
@@ -758,6 +793,11 @@ SDK の写しの文書を主に使った。
   (§9.3)、失敗の種類を型で持つ (§9.3)、ASIO を `asio-sys` 直接の backend にする (§7.4)、`rate_ok` をメディアごとの定数にする (§8.2)、
   起動の順 (§5.1・§8.1)、`NoAudio` でも metadata を作る (§5.3)、共有 → 排他で初期化を試さない (§10)、`asio-sys` を path 依存で直接使う
   (§15)、Q6〜Q9 の文言、に改めた。
+- 2026-12-16: 再レビュー r3 は **ACCEPT** (P1 なし)。P2 3 件 (Remote headless の音声だけのメディアの再生できる条件、失効の時計の書き込みを
+  lock の中へ、DSP 取得待ちの `Lost` で再生の意図を引き継ぐ) と P3 7 件 (待ちの観測の実装の余地、pump の全終了経路の後始末、`rate_ok` は
+  処理レートと比べる、latch を消さない再評価、`Lost` の理由の合流、ASIO の reset と callback の登録解除、共有の非終端エラー) を r3.1 で
+  反映 (設計担当。再レビューは受けず、実装の 1 回目の独立レビューで確かめる)。Q8 は利用者の既決事項の例外なので、設計の ACCEPT とは
+  別に利用者の承認が要る (r3 の指摘)。
 
 ## 19. r1 のレビューで確かめた、同じ viewer context の経路 (記録)
 
