@@ -302,3 +302,34 @@ cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(wheel_input)'
 既存Hueバーの検査と同じく、fixtureの描画中に選択面とclipを記録する。`picker_surface`はShape::Vecを再帰走査し、テクスチャのUVが両軸とも正の長さで半texel内側にあるRectを一意に探す。UVの高さが0のHueバー、UVが0から始まる市松模様とは区別し、サイズの正方形判定には依存しない。検査時には記録済みの矩形を使い、clip内に面が収まることも検査する。実押下でRGBが変わること、状態切替後のボタン/popup/選択面/clip/RGBが同じであることは維持する。製品コードの変更は不要。
 
 今回の変更は`src/ui_loop_anim/stage_d_fix3_tests.rs`と本記録のみ。修正後のテストは未実行。統括の再実行filterは`test(stage_d_status_changes_do_not_move_color_picker_or_held_color)`。
+
+
+## 再レビュー3回目への対応（fix5）
+
+fix4のf7b05fe65を基点とする。独立レビュー（Astra）の2件を統括がvendorと照合して採用し、実装担当は以下を修正した。実装担当によるレビューやテスト実行の結果ではない。
+
+| 項目 | 原因 / 対応 | 回帰テスト（非GPU） |
+| --- | --- | --- |
+| P2 Toggle閉じ・別popupへの置換のwheel残量 | Popup::showはToggleでMemoryを更新してから、閉じていればNoneを返す。inner.is_someだけでは閉じたパスの所有を見落とした。既存PopupEscapeInputPolicyのviewport/pass付きスナップショットを`keyboard_input::popup_at_pass_start`として共用する（従来のEscape読取りも同じ関数を読む）。own_popup_idはパス開始時の所有者も含めて処理し、開始時と描画後のMemory所有者が異なる境界でconsume_popup_wheel_input+discard_pending_scrollを呼ぶ。保持中は残量を保つ。色pickerの個別was_openを削除し、ComboBox・効果追加・プリセットも同じhelperを通す | `stage_d_popup_toggle_close_ends_tail_before_body_scroll`、`stage_d_popup_replacement_ends_previous_tail_before_new_owner_scrolls` |
+| P3 通知tooltipの二重表示 | Labelはshow_tooltip_when_elidedが既定trueで、省略時に自分でon_hover_textを呼ぶ。editing_statusの明示on_hover_textを削除し標準に統一 | `stage_d_status_has_one_elided_tooltip_and_none_for_short_notice`。描画中にTooltip層の全文TextShapeを数え、長文は1、短文は0 |
+
+新しい保持bool、popup registry、入力hookは足さない。既存のviewport別・pass別の記録を使うため、異なる窓や古いpassの状態を混ぜない。Escapeの先取り/claim規則は維持する。既存のEsc閉じの回帰`stage_d_popup_line_notch_keeps_smoothing_tail_until_close`と`stage_d_color_popup_modified_escape_claims_both_deliveries_on_close_frame`は変更せず残す。
+
+変更ファイル:
+
+- `src/keyboard_input.rs`: 既存のパス開始スナップショットの読取りを共用APIとして公開。記録方法とEscapeの意味論は不変
+- `src/ui_loop_anim.rs`: 共通popup所有の境界判定、通知tooltipの重複除去、テストmodule登録
+- `src/ui_loop_anim/stage_d.rs`: 色picker独自の開始時フラグを削除し共通helperへ統合
+- `src/ui_loop_anim/stage_d_fix5_tests.rs`（新規）: 上記3回帰
+- 正本§27.3、本記録
+
+```powershell
+# 新規回帰
+cargo nextest run -p mimageviewer --lib -E 'test(stage_d_fix5_tests)'
+# 既存のEsc・色picker・popup・wheel/共有snapshotの回帰
+cargo nextest run -p mimageviewer --lib -E 'test(loop_anim) | test(wheel_input) | test(keyboard_input)'
+```
+
+スナップショットのPNGの追加/更新対象はない見込み。通知帯の文字/寸法とpopup描画は同じで、変わるのはtooltipの所有と入力の境界のみ。実装担当はPNGを操作していない。
+
+実装担当は直接rustfmt、差分検査、UIグリフの静的lintのみ行う。cargo・ビルド・テスト・製品起動・コミット・ブランチ切替は行っていない。修正後の実行検証は統括へ引き継ぐ。

@@ -1129,3 +1129,10 @@ Settings・新しいKeyAction・IPCの版・detachedの述語/viewport経路は�
 fix3は91f1b5750でコミット済み。統括の関連テスト374件成功を受領。再レビューの新規3指摘に対し、popupの共通所有は開いている間consume_popup_wheel_inputで平滑化残量を保ち、閉じる境界だけdiscard_pending_scrollで残量を終える（wheel-smoothing-tail-plan §2.1、全画面HUDの既存経路と同じ）。色pickerだけの特例にはしない。
 
 状態/noticeはスクロール本文の外の固定1行帯へ移す。ModalLayoutが常にその行と前後spacingを確保し、通知がないときも操作部分の座標を保つ。通知優先・省略+hover全文とし、長さで高さを変えない。固定scope IDも維持する。本文が末尾までスクロールされていても通知が見える。全テスト名、PNG更新対象と未実施の検証は段D実装記録を参照。
+
+
+### 27.3 再レビュー3回目への対応（fix5）
+
+popupのwheel所有境界は、Escape用の既存viewport/passスナップショットを読み、パス開始時のMemory popupと描画後のMemory popupを比較する。ボタンのToggleでPopup::showがNoneを返す場合も、別のpopupが前のpopupを置き換える場合も、共通own_popup_idで現在のdeltaと平滑化残量を終える。保持中のScrollAreaの残量は保つ。色picker個別のwas_openは削除し、共通所有へ統合する。新しい状態フィールドや入力policyを増やさない。
+
+固定通知帯の長文tooltipはLabel::truncateの標準機能だけで表示する。非省略時は出さず、省略時に全文を一度だけ出す。通知帯やpopupの見た目を変える変更ではない。検証状況と回帰名は段D実装記録を参照。

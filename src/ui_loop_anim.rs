@@ -1158,8 +1158,7 @@ fn editing_status(ui: &mut egui::Ui, preparing: bool, notice: &str) {
         ""
     };
     if !text.is_empty() {
-        ui.add(egui::Label::new(text).truncate())
-            .on_hover_text(text);
+        ui.add(egui::Label::new(text).truncate());
     }
 }
 
@@ -1175,10 +1174,9 @@ fn own_popup(ctx: &egui::Context, response: &egui::Response, open: bool) {
 }
 
 fn own_popup_id(ctx: &egui::Context, response: &egui::Response, id: egui::Id, open: bool) {
-    if open {
-        if crate::keyboard_input::popup_owned_escape_at_pass_start(ctx, id)
-            && crate::keyboard_input::popup_escape_pressed(ctx)
-        {
+    let started = crate::keyboard_input::popup_at_pass_start(ctx);
+    if open || started == Some(id) {
+        if started == Some(id) && crate::keyboard_input::popup_escape_pressed(ctx) {
             egui::Popup::close_id(ctx, id);
             crate::keyboard_input::claim_popup_escape(ctx);
         }
@@ -1187,11 +1185,14 @@ fn own_popup_id(ctx: &egui::Context, response: &egui::Response, id: egui::Id, op
             egui::LayerId::new(egui::Order::Foreground, id),
         );
         crate::wheel_input::consume_popup_wheel_input(ctx);
-        if !egui::Popup::is_id_open(ctx, id) {
-            // The closing popup owns the remainder as well as this pass's
-            // delta. It must not be delivered to a backing ScrollArea.
-            ctx.input_mut(|input| input.discard_pending_scroll());
-        }
+    }
+    let current = egui::Popup::current_open_id_for(ctx, ctx.viewport_id());
+    if (started.is_some() && current != started) || (open && current != Some(id)) {
+        // Toggle can return no contents; opening a later popup can also
+        // replace a previously drawn owner. Both end the previous owner's
+        // current delta and queued tail before a backing ScrollArea runs.
+        crate::wheel_input::consume_popup_wheel_input(ctx);
+        ctx.input_mut(|input| input.discard_pending_scroll());
     }
 }
 
@@ -3140,6 +3141,8 @@ mod reopen_tests;
 
 #[cfg(test)]
 mod stage_d_fix3_tests;
+#[cfg(test)]
+mod stage_d_fix5_tests;
 #[cfg(test)]
 mod stage_d_tests;
 

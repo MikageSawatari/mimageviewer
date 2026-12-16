@@ -201,7 +201,6 @@ pub(super) fn color(ui: &mut egui::Ui, value: &mut [u8; 3]) -> bool {
     ui.horizontal(|ui| {
         ui.label("色");
         let popup_id = ui.make_persistent_id("loop_anim_color_popup");
-        let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let response = ui.button("色を選ぶ");
         let (swatch, _) = ui.allocate_exact_size(egui::vec2(24.0, 18.0), egui::Sense::hover());
         ui.painter().rect_filled(
@@ -235,7 +234,7 @@ pub(super) fn color(ui: &mut egui::Ui, value: &mut [u8; 3]) -> bool {
                     )
                 });
             });
-        own_popup_id(ui.ctx(), &response, popup_id, was_open || shown.is_some());
+        own_popup_id(ui.ctx(), &response, popup_id, shown.is_some());
     });
     before != *value
 }
