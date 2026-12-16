@@ -894,7 +894,9 @@ test("a page that never boots says so instead of staying black", async () => {
   const boot = app.match(/export async function boot\(\)[\s\S]*?\n}\n/)?.[0] ?? "";
   assert.equal(app.match(/window\.__mivRemoteAppStarted = true/g)?.length, 1);
   assert.match(boot, /try\s*\{\s*renderLoading\("接続を確認しています"\);[\s\S]*window\.__mivRemoteAppStarted = true/);
-  assert.match(boot, /catch \(error\)\s*\{\s*sendBootFailureTelemetry\(stage, error\);\s*renderError\(error\);/);
+  assert.match(boot, /catch \(error\)\s*\{\s*handleBootFailure\(stage, error\);/);
+  const failureHandler = app.match(/function handleBootFailure\([\s\S]*?\n}\n/)?.[0] ?? "";
+  assert.match(failureHandler, /sendBootFailureTelemetry\(stage, error\);\s*renderError\(error\);/);
   assert.match(boot, /stage = "pin_login";\s*renderPinLogin/);
   assert.match(boot, /stage = "authenticated_startup";\s*await enterAuthenticatedApp\(\)/);
 });

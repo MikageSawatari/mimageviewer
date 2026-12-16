@@ -46,6 +46,7 @@
 `error_name` は `Error` / `EvalError` / `RangeError` / `ReferenceError` / `SyntaxError` /
 `TypeError` / `URIError` / `AggregateError` だけを許し、それ以外・種類不明は `other`。
 両方とも PIN 認証 cookie が必要で、認証切れなら 401 となり記録されない。送信失敗は再送せず捨てる。
+PIN cookie が無い状態での起動の失敗はサーバ側のログに残らない (画面の表示だけ)。
 
 ### 読み方の例
 

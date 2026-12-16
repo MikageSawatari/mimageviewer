@@ -1747,9 +1747,13 @@ export async function boot() {
     stage = "authenticated_startup";
     await enterAuthenticatedApp();
   } catch (error) {
-    sendBootFailureTelemetry(stage, error);
-    renderError(error);
+    handleBootFailure(stage, error);
   }
+}
+
+function handleBootFailure(stage, error) {
+  sendBootFailureTelemetry(stage, error);
+  renderError(error);
 }
 
 function sendBootFailureTelemetry(stage, error) {
@@ -2651,6 +2655,7 @@ function renderPinLogin(initialRemainingSeconds = 0) {
     message.classList.remove("error");
     const candidate = pin.value;
     pin.value = "";
+    let stage = "pin_auth";
     try {
       const response = await fetch("/api/auth/pin", {
         method: "POST",
@@ -2660,6 +2665,8 @@ function renderPinLogin(initialRemainingSeconds = 0) {
       });
       const result = await response.json().catch(() => ({}));
       if (response.ok && result.authenticated) {
+        // ここから先は PIN フォームが外れるため、起動失敗の表示・記録を boot と共有する。
+        stage = "authenticated_startup";
         clearInterval(state.authCountdownTimer);
         state.authCountdownTimer = 0;
         updateHud();
@@ -2677,7 +2684,11 @@ function renderPinLogin(initialRemainingSeconds = 0) {
         submit.disabled = false;
         pin.focus();
       }
-    } catch {
+    } catch (error) {
+      if (stage === "authenticated_startup") {
+        handleBootFailure(stage, error);
+        return;
+      }
       message.textContent = "サーバーに接続できませんでした。";
       message.classList.add("error");
       submit.disabled = false;
