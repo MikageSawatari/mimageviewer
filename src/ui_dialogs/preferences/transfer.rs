@@ -448,6 +448,9 @@ mod tests {
     }
 
     fn with_operation_open_after_primary_click_import(check: impl FnOnce(&mut App)) {
+        // Synthetic coexistence for the retained merge unit tests. The product
+        // cannot open Settings Restore / Preferences beside Operation Customize
+        // after the shared context-menu dialog admission in §1.1018 stage 4.
         use crate::settings::FullscreenPrimaryClickMode;
 
         let mut app = crate::app::setup_app_for_test();

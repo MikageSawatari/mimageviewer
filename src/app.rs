@@ -25766,6 +25766,13 @@ impl App {
             .is_some()
     }
 
+    /// Shared dialog-entry admission, excluding only the calling menu.
+    /// Keep the same blockers (including sidecar restore and omitted entries)
+    /// as the menu bar / toolbar; a menu must not block its own command.
+    pub(crate) fn dialog_entry_allowed(&self) -> bool {
+        !self.main_chrome_pointer_blocked()
+    }
+
     pub(crate) fn modal_dialog_block_reason(&self) -> Option<&'static str> {
         self.modal_dialog_block_reason_including_menus(true)
     }

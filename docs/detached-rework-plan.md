@@ -1464,6 +1464,18 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-16: §1.1018 右クリックからのダイアログ入口を共通受付に乗せる（実装・コンパイル/実行未確認）
+
+- 対象: `fix/small-bugs-next`、基点 `83548435d`。設計担当からの段4の指示に従う。レビューは起動していない。
+- 触れた範囲: `src/ui_dialogs/context_menu.rs` の Grid / Fullscreen が共有する command dispatch、native の結果採用と fullscreen の egui fallback の `close_fullscreen` 判定。
+  detached viewer の右クリックも `present_fs_context_menu_for_frame` → `show_fs_context_menu` → 同じ dispatch を通る。
+  `App::dialog_entry_allowed` は既存の `main_chrome_pointer_blocked` に委ね、呼び出し元メニューだけを除いた共通の blocker 表を使う。
+- 判断理由: ダイアログの入口の受付所有がメニューバー・toolbar・キーでは共通化されているのに、右クリックだけ迂回していた境界を揃える構造的修正。
+  detached 専用の症状 guard、時間待ち、retry、再描画、追加 state は作らない。拒否した設定項目の fullscreen 閉鎖も、同じ受付結果に従わせる。
+  window / viewport の生成・破棄・binding・mount・registry・placement・入力配送は変更しない。
+- 新しいテスト `section11018_detached_context_settings_rejects_without_changing_owner` と、共通 handler / fullscreen fallback の正負対照を追加した。コンパイル・実行・実機確認は設計担当へ引き継ぐ。
+- 全 surface の棚卸しと対象外の操作は [段4の受付記録](context-menu-dialog-admission-1018.md) を参照。
+
 ### 2026-12-16: §1.1003 紙めくり中の操作スクリプトの移動を共通 barrier に保持する (実装・R2と関連7件成功・初回replayの修正は後続の件)
 
 - ブランチ `fix/small-bugs-next`。受理済みの移動が入力の fact の欠落で消える境界を直す。

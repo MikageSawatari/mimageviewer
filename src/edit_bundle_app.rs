@@ -167,6 +167,11 @@ impl App {
                 .flatten(),
         };
         if self.page_has_any_bundle_edit(idx, &target_key) {
+            // This request currently comes only from the context menu. Preserve
+            // immediate paste below; admit only the overwrite dialog here.
+            if !self.dialog_entry_allowed() {
+                return;
+            }
             self.edit_bundle_paste_pending = Some(request);
         } else {
             self.start_apply_page_edit_bundle(request);

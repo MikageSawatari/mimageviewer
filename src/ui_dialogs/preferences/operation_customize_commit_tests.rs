@@ -1,3 +1,8 @@
+//! 三者解決を残すための単体回帰。複数の編集 state や外部更新を直接作るケースは、
+//! §1.1018 段4の入口排他後は製品の UI では起きない併存を検査している。
+//! 現在のグループ単位の解決を維持する検査であり、併存を許す仕様や、別項目同士の
+//! 更新を細かい粒度で合成する仕様を要求するものではない。
+
 use super::tests::preferences_state_for_test;
 use super::*;
 use crate::operation_customize_share::OperationCustomizeBundle;
