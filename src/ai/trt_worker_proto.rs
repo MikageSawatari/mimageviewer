@@ -9,21 +9,19 @@
 //! タイル単位 (12+ MB/output) の推論を捌けないため。
 //!
 //! プロトコル例:
-//! ```text
-//! 親 → 子: '{"cmd":"load_model","kind":"realesrgan_anime6b","upscale_resident_limit":3}\n'
-//! 子 → 親: '{"ok":true,"elapsed_ms":1234}\n'
-//!
-//! 親 → 子: '{"cmd":"infer","kind":"realesrgan_anime6b",
-//!            "input_shm":"miv_trt_in_1234_0","input_bytes":786432,
-//!            "input_shape":[1,3,256,256],
-//!            "output_shm":"miv_trt_out_1234_0","output_capacity":12582912}\n'
-//! 子 → 親: '{"ok":true,"elapsed_ms":15,"output_shape":[1,3,1024,1024]}\n'
-//!
-//! 親 → 子: '{"cmd":"shutdown"}\n'
-//! (子はセッションを破棄して exit)
-//! ```
+//! Requests wrap a command in {seq, command}; responses carry the same seq.
+//! Response lines begin with the fixed RESPONSE_PREFIX. Startup uses seq 0,
+//! ordinary commands use increasing nonzero sequence numbers.
 
 use serde::{Deserialize, Serialize};
+
+pub const RESPONSE_PREFIX: &str = "@miv-trt-resp ";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerRequest {
+    pub seq: u64,
+    pub command: WorkerCmd,
+}
 
 /// 親 → 子 へのコマンド。stdin に行単位 JSON で書く。
 ///
@@ -90,6 +88,7 @@ pub struct WorkerInferBreakdown {
 /// `ok: bool` で成功/失敗を表現する untagged 風 (`tag` 無し)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerResp {
+    pub seq: Option<u64>,
     pub ok: bool,
     /// コマンド実行に要した時間 (ms)。Infer の場合は内部処理全体 (with_session 含む)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,7 +106,7 @@ pub struct WorkerResp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<WorkerFailureKind>,
     /// Startup handshake only: actual resolved worker data directory.
-    /// Optional so ordinary use can still accept an older worker; isolated diagnostics require it.
+    /// Optional for ordinary responses; startup diagnostics require it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<std::path::PathBuf>,
 }
@@ -117,11 +116,13 @@ pub struct WorkerResp {
 pub enum WorkerFailureKind {
     RuntimeInit,
     CommandRejected,
+    DeviceLost,
 }
 
 impl WorkerResp {
     pub fn ok_simple(elapsed_ms: u64) -> Self {
         Self {
+            seq: None,
             ok: true,
             elapsed_ms: Some(elapsed_ms),
             output_shape: None,
@@ -138,6 +139,7 @@ impl WorkerResp {
         breakdown: WorkerInferBreakdown,
     ) -> Self {
         Self {
+            seq: None,
             ok: true,
             elapsed_ms: Some(elapsed_ms),
             output_shape: Some(output_shape),
@@ -150,6 +152,7 @@ impl WorkerResp {
 
     pub fn err(msg: impl Into<String>) -> Self {
         Self {
+            seq: None,
             ok: false,
             elapsed_ms: None,
             output_shape: None,
@@ -162,6 +165,7 @@ impl WorkerResp {
 
     pub fn runtime_init_err(msg: impl Into<String>) -> Self {
         Self {
+            seq: None,
             ok: false,
             elapsed_ms: None,
             output_shape: None,

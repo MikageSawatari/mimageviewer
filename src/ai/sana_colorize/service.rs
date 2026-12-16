@@ -580,6 +580,21 @@ struct Shared {
     diagnostic_checkpoint: Mutex<Option<CheckpointPublisher>>,
 }
 
+#[derive(Debug)]
+pub(super) struct SanaInferError {
+    reason: String,
+    device_lost: bool,
+}
+
+impl From<crate::ai::AiError> for SanaInferError {
+    fn from(error: crate::ai::AiError) -> Self {
+        Self {
+            device_lost: crate::ai::inference_lost_device(&error),
+            reason: error.to_string(),
+        }
+    }
+}
+
 /// The only injectable boundary. Tests can stop at individual step boundaries
 /// without a GPU, ORT initialization, sleeps, or access to the normal profile.
 pub(super) trait SanaRunner: Send + 'static {
@@ -590,7 +605,7 @@ pub(super) trait SanaRunner: Send + 'static {
         input: &SanaInput,
         tags: AiColorizeTags,
         cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<AiColorizeResult>, String>;
+    ) -> Result<Option<AiColorizeResult>, SanaInferError>;
     fn step_counts(&self) -> (usize, usize) {
         (0, 0)
     }
@@ -613,12 +628,12 @@ impl SanaRunner for DirectMlRunner {
         input: &SanaInput,
         tags: AiColorizeTags,
         cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<AiColorizeResult>, String> {
+    ) -> Result<Option<AiColorizeResult>, SanaInferError> {
         self.sessions
             .as_mut()
             .expect("sessions loaded by worker")
             .infer(input, tags, cancelled)
-            .map_err(|e| e.to_string())
+            .map_err(SanaInferError::from)
     }
     fn step_counts(&self) -> (usize, usize) {
         self.sessions.as_ref().map_or((0, 0), |s| s.last_stats())
@@ -1124,8 +1139,11 @@ pub(crate) fn test_ticket_for_test(
             _: &SanaInput,
             _: AiColorizeTags,
             _: &mut dyn FnMut() -> bool,
-        ) -> Result<Option<AiColorizeResult>, String> {
-            Err("state-transition fixture does not infer".into())
+        ) -> Result<Option<AiColorizeResult>, SanaInferError> {
+            Err(SanaInferError {
+                reason: "state-transition fixture does not infer".into(),
+                device_lost: false,
+            })
         }
     }
     let service = Arc::new(
@@ -1188,7 +1206,7 @@ pub(crate) fn gated_service_for_test() -> (
             input: &SanaInput,
             _: AiColorizeTags,
             cancelled: &mut dyn FnMut() -> bool,
-        ) -> Result<Option<AiColorizeResult>, String> {
+        ) -> Result<Option<AiColorizeResult>, SanaInferError> {
             self.entered.send(()).unwrap();
             self.resume
                 .recv_timeout(Duration::from_secs(10))
@@ -1607,6 +1625,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
         let mut model_failure = None;
         let mut inferred = false;
         let mut inference_ms = 0.0;
+        let mut inference_steps = (0, 0);
         let result = if check_cancel() {
             Ok(None)
         } else if let Some(result) = shared.disk.as_ref().and_then(|d| d.lookup(request.key)) {
@@ -1670,20 +1689,37 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 let started = Instant::now();
                 let result = runner.infer(&request.input, request.tags, &mut check_cancel);
                 let finished_at = Instant::now();
-                shared
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .loaded_sessions
-                    .as_mut()
-                    .expect("inference requires loaded sessions")
-                    .idle_since = finished_at;
+                if crate::perf::is_enabled() {
+                    // Releasing the runner also drops its completed step counts.
+                    inference_steps = runner.step_counts();
+                }
+                let device_lost = result.as_ref().is_err_and(|error| error.device_lost);
+                {
+                    let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if device_lost {
+                        state.loaded_sessions = None;
+                    } else {
+                        state
+                            .loaded_sessions
+                            .as_mut()
+                            .expect("inference requires loaded sessions")
+                            .idle_since = finished_at;
+                    }
+                }
+                // The worker owns the sessions even if admission or subscribers
+                // changed during inference. Release before resolving RunStop.
+                if device_lost {
+                    runner.release_sessions();
+                    crate::logger::log(
+                        "[AI colorize] device lost during inference: sessions released",
+                    );
+                }
                 inference_ms = finished_at.duration_since(started).as_secs_f64() * 1000.0;
-                result
+                result.map_err(|error| error.reason)
             }
         };
         if inferred && crate::perf::is_enabled() {
-            let (full, skipped) = runner.step_counts();
+            let (full, skipped) = inference_steps;
             let (queued_display, queued_background) = queued_counts.unwrap_or_default();
             crate::perf::event(
                 "ai_colorize",

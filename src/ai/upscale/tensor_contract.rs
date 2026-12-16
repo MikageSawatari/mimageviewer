@@ -58,6 +58,22 @@ pub fn validate_tile_output(
     element_type: Option<TensorElementType>,
     element_count: usize,
 ) -> Result<(), TileOutputError> {
+    validate_tile_output_shape(contract, dims, element_count)?;
+    if element_type != Some(tensor_element_type(contract.output_precision)) {
+        return Err(TileOutputError::ElementType {
+            expected: contract.output_precision,
+            actual: element_type,
+        });
+    }
+    Ok(())
+}
+
+/// Shape/count boundary used before reading untrusted worker shared memory.
+pub fn validate_tile_output_shape(
+    contract: TileTensorContract,
+    dims: &[i64],
+    element_count: usize,
+) -> Result<(), TileOutputError> {
     let side = contract
         .tile_size
         .checked_mul(contract.scale)
@@ -68,12 +84,6 @@ pub fn validate_tile_output(
         return Err(TileOutputError::Shape {
             expected,
             actual: dims.to_vec(),
-        });
-    }
-    if element_type != Some(tensor_element_type(contract.output_precision)) {
-        return Err(TileOutputError::ElementType {
-            expected: contract.output_precision,
-            actual: element_type,
         });
     }
     let side = usize::try_from(side).map_err(|_| TileOutputError::InvalidContract)?;

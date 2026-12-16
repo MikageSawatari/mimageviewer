@@ -24,6 +24,8 @@ pub(crate) mod display_probe;
 pub(crate) mod failure;
 pub mod final_pipeline;
 pub(crate) mod gpu_pressure;
+mod inference_failure;
+pub(crate) use inference_failure::inference_lost_device;
 #[cfg(windows)]
 pub(crate) mod image_job_input;
 pub(crate) mod job_item_timing;

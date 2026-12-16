@@ -23,8 +23,8 @@ use std::collections::VecDeque;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Instant, SystemTime};
 
 use ort::session::Session;
@@ -44,6 +44,10 @@ pub mod directml;
 #[cfg(feature = "dev-tools")]
 #[path = "footprint_bench.rs"]
 pub mod footprint_bench;
+
+#[cfg(test)]
+#[path = "device_loss_tests.rs"]
+mod device_loss_tests;
 
 #[cfg(test)]
 #[path = "transient_session_tests.rs"]
@@ -682,13 +686,22 @@ pub(crate) fn temporary_user_upscale_session(path: &Path) -> Result<Session, AiE
 /// FIFO by load time, capped at two even during construction.
 /// Cache hits do not change load order. Eviction drops the oldest session.
 struct ExternalModelCache<T> {
+    seen_epoch: u64,
     entries: VecDeque<(ExternalModelKey, T)>,
 }
 
 impl<T> ExternalModelCache<T> {
     fn new() -> Self {
         Self {
+            seen_epoch: 0,
             entries: VecDeque::new(),
+        }
+    }
+
+    fn sync(&mut self, current: u64) {
+        if self.seen_epoch != current {
+            self.entries.clear();
+            self.seen_epoch = current;
         }
     }
 
@@ -801,6 +814,7 @@ impl ModelSession {
 /// Drop only after returning from any session callback (the same mutex is used).
 #[must_use = "retain the model lease until the request finishes"]
 pub struct ModelLease {
+    epoch: u64,
     sessions: Weak<Mutex<ModelSessions<ModelSession>>>,
     kind: UpscaleModelRef,
 }
@@ -809,7 +823,7 @@ impl Drop for ModelLease {
     fn drop(&mut self) {
         if let Some(sessions) = self.sessions.upgrade() {
             let mut sessions = sessions.lock().unwrap_or_else(|error| error.into_inner());
-            sessions.release(self.kind);
+            sessions.release_epoch(self.kind, self.epoch);
         }
     }
 }
@@ -827,6 +841,7 @@ impl Drop for ModelLease {
 /// - TRT で動かないモデル (MI-GAN など) は DirectML で動かせる
 /// - TRT クラッシュで GUI 全体が落ちない
 pub struct AiRuntime {
+    device_epoch: AtomicU64,
     /// ModelKind → Session のキャッシュ (DirectML ローカルセッション)。
     /// Session::run() は &mut self なので Mutex が必要。
     sessions: Arc<Mutex<ModelSessions<ModelSession>>>,
@@ -841,6 +856,48 @@ pub struct AiRuntime {
 }
 
 impl AiRuntime {
+    fn lock_sessions(&self) -> MutexGuard<'_, ModelSessions<ModelSession>> {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions.sync(self.device_epoch.load(Ordering::Acquire));
+        sessions
+    }
+
+    fn lock_external_sessions(&self) -> MutexGuard<'_, ExternalModelCache<Session>> {
+        let mut sessions = self
+            .external_sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions.sync(self.device_epoch.load(Ordering::Acquire));
+        sessions
+    }
+
+    /// Called while the observing session store is still locked. No other lock is taken.
+    pub(crate) fn note_inference_failure(&self, error: &AiError) -> bool {
+        if !super::inference_lost_device(error) {
+            return false;
+        }
+        let epoch = self.device_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        crate::logger::log(format!(
+            "[AI] device lost during inference (epoch {epoch}): {error}"
+        ));
+        true
+    }
+
+    /// Never nest store locks; preserve sessions already created in the current epoch.
+    fn sync_all_stores(&self) {
+        drop(self.lock_sessions());
+        drop(self.lock_external_sessions());
+    }
+
+    fn finish_inference<R>(&self, result: &Result<R, AiError>) {
+        if let Err(error) = result {
+            self.note_inference_failure(error);
+        }
+    }
+
     /// SubjectMatte never enters the shared cache. Worker-only: the private
     /// matte lock covers creation, inference and destruction, independently of
     /// ordinary sessions. The callback must return owned data, not session borrows.
@@ -880,8 +937,14 @@ impl AiRuntime {
             return Err(AiError::Cancelled);
         }
         let mut session = create()?;
+        let epoch = self.device_epoch.load(Ordering::Acquire);
         let result = infer(&mut session);
+        self.finish_inference(&result);
         drop(session); // Must finish destruction before releasing the matte lock.
+        drop(_guard);
+        if self.device_epoch.load(Ordering::Acquire) != epoch {
+            self.sync_all_stores();
+        }
         result
     }
 
@@ -921,6 +984,7 @@ impl AiRuntime {
             sessions: Arc::new(Mutex::new(ModelSessions::with_upscale_resident_limit(
                 trt_worker_lifecycle.upscale_resident_limit_source(),
             ))),
+            device_epoch: AtomicU64::new(0),
             external_sessions: Mutex::new(ExternalModelCache::new()),
             subject_matte_lock: Mutex::new(()),
             backend: ActiveBackend {
@@ -967,7 +1031,7 @@ impl AiRuntime {
     ) {
         let kind: UpscaleModelRef = kind.into();
         Self::require_shared_model(kind).expect("test fixtures must use the correct session owner");
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         sessions
             .acquire_with(kind, || {
                 Ok::<_, AiError>(ModelSession::new(session, providers))
@@ -1038,6 +1102,7 @@ impl AiRuntime {
             sessions: Arc::new(Mutex::new(ModelSessions::with_upscale_resident_limit(
                 trt_worker_lifecycle.upscale_resident_limit_source(),
             ))),
+            device_epoch: AtomicU64::new(0),
             external_sessions: Mutex::new(ExternalModelCache::new()),
             subject_matte_lock: Mutex::new(()),
             backend: active.backend.clone(),
@@ -1087,7 +1152,7 @@ impl AiRuntime {
             crate::perf::close_nav::WaitSite::AiSessions,
             "is_loaded",
         );
-        let sessions = self.sessions.lock().unwrap();
+        let sessions = self.lock_sessions();
         wait.acquired();
         sessions.contains_key(&kind)
     }
@@ -1113,7 +1178,7 @@ impl AiRuntime {
                 "Explicit TRT engine directory requires an effective TensorRT backend".into(),
             ));
         }
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         if sessions.contains_key(&kind) {
             return Err(AiError::Ort(format!(
                 "Unload {kind:?} before selecting an explicit TRT engine directory"
@@ -1154,7 +1219,7 @@ impl AiRuntime {
             crate::perf::close_nav::WaitSite::AiSessions,
             "load_model",
         );
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         wait.acquired();
         sessions.load_unleased_with(kind, || {
             self.create_model_session(kind, model_path, force_cpu)
@@ -1183,7 +1248,7 @@ impl AiRuntime {
             crate::perf::close_nav::WaitSite::AiSessions,
             "acquire_model",
         );
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         wait.acquired();
         self.acquire_model_locked(&mut sessions, kind, create)
     }
@@ -1198,6 +1263,7 @@ impl AiRuntime {
         Self::require_shared_model(kind)?;
         sessions.acquire_with(kind, create)?;
         Ok(ModelLease {
+            epoch: sessions.seen_epoch,
             sessions: if model_requires_lease(kind) {
                 Arc::downgrade(&self.sessions)
             } else {
@@ -1210,7 +1276,7 @@ impl AiRuntime {
     /// Worker commands are serialized; pin the loaded session for one infer command.
     pub(crate) fn acquire_loaded_model(&self, kind: ModelKind) -> Result<ModelLease, AiError> {
         Self::require_shared_model(kind)?;
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         if !sessions.contains_key(&kind) {
             return Err(AiError::ModelNotFound(kind));
         }
@@ -1235,10 +1301,7 @@ impl AiRuntime {
     #[cfg(test)]
     pub(crate) fn model_lease_count_for_test(&self, kind: impl Into<UpscaleModelRef>) -> usize {
         let kind: UpscaleModelRef = kind.into();
-        self.sessions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lease_count(kind)
+        self.lock_sessions().lease_count(kind)
     }
 
     fn create_model_session(
@@ -1330,10 +1393,7 @@ impl AiRuntime {
     /// independent cache mutex waits for any in-flight inference to return.
     pub(crate) fn release_external_session(&self, path: &Path) -> Result<(), AiError> {
         let path = std::fs::canonicalize(path)?;
-        self.external_sessions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove_path(&path);
+        self.lock_external_sessions().remove_path(&path);
         Ok(())
     }
 
@@ -1351,7 +1411,7 @@ impl AiRuntime {
         let mut prepare = ExternalSessionPreparePerf::new(trace_label);
         let key = ExternalModelKey::read(path)?;
         prepare.cache = "lock_failed";
-        let mut sessions = self.external_sessions.lock().unwrap();
+        let mut sessions = self.lock_external_sessions();
         let model_path = key.path.clone();
         prepare.cache = "hit";
         let session = sessions.get_or_load(key, || {
@@ -1370,7 +1430,14 @@ impl AiRuntime {
             Ok::<_, AiError>(session)
         })?;
         drop(prepare);
-        f(session)
+        let epoch = self.device_epoch.load(Ordering::Acquire);
+        let result = f(session);
+        self.finish_inference(&result);
+        drop(sessions);
+        if self.device_epoch.load(Ordering::Acquire) != epoch {
+            self.sync_all_stores();
+        }
+        result
     }
 
     /// TensorRT + CUDA EP を登録する。
@@ -1511,24 +1578,66 @@ impl AiRuntime {
             SessionExecutionProviders,
         ) -> Result<R, AiError>,
     {
-        let kind: UpscaleModelRef = kind.into();
+        self.with_session_inner(kind.into(), None, f)
+    }
+
+    /// A request must never switch to a replacement session after device loss.
+    pub(crate) fn with_leased_session<F, R>(&self, lease: &ModelLease, f: F) -> Result<R, AiError>
+    where
+        F: FnOnce(
+            &mut Session,
+            Option<ort::value::TensorElementType>,
+            SessionExecutionProviders,
+        ) -> Result<R, AiError>,
+    {
+        self.with_session_inner(lease.kind, Some(lease), f)
+    }
+
+    fn with_session_inner<F, R>(
+        &self,
+        kind: UpscaleModelRef,
+        lease: Option<&ModelLease>,
+        f: F,
+    ) -> Result<R, AiError>
+    where
+        F: FnOnce(
+            &mut Session,
+            Option<ort::value::TensorElementType>,
+            SessionExecutionProviders,
+        ) -> Result<R, AiError>,
+    {
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
             "with_session",
         );
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         wait.acquired();
+        if let Some(lease) = lease {
+            if lease.epoch != sessions.seen_epoch {
+                return Err(AiError::OrtStatus {
+                    code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+                    detail: "Device was lost; acquire a new model lease".into(),
+                });
+            }
+        }
+        let epoch = self.device_epoch.load(Ordering::Acquire);
         let session = sessions.get_mut(&kind).ok_or_else(|| match kind {
             UpscaleModelRef::Builtin(kind) => AiError::ModelNotFound(kind),
             UpscaleModelRef::User(_) => {
                 AiError::ImageProcessing("Registered upscale session is unavailable".into())
             }
         })?;
-        f(
+        let result = f(
             &mut session.session,
             session.input_element_type,
             session.providers,
-        )
+        );
+        self.finish_inference(&result);
+        drop(sessions);
+        if self.device_epoch.load(Ordering::Acquire) != epoch {
+            self.sync_all_stores();
+        }
+        result
     }
 
     /// 指定モデルのセッションをアンロードする。
@@ -1539,7 +1648,7 @@ impl AiRuntime {
             crate::perf::close_nav::WaitSite::AiSessions,
             "unload_model",
         );
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.lock_sessions();
         wait.acquired();
         sessions.remove(&kind);
     }
@@ -1548,9 +1657,7 @@ impl AiRuntime {
     #[cfg(feature = "dev-tools")]
     pub fn release_external_session_for_bench(&self, path: &Path) -> Result<(), AiError> {
         let canonical_path = std::fs::canonicalize(path).map_err(AiError::Io)?;
-        self.external_sessions
-            .lock()
-            .unwrap()
+        self.lock_external_sessions()
             .remove_path_for_bench(&canonical_path);
         Ok(())
     }
@@ -1558,7 +1665,7 @@ impl AiRuntime {
     /// The real inference mutex, without constructing an ORT session/GPU device.
     #[cfg(test)]
     pub(crate) fn hold_sessions_for_test(&self, held: impl FnOnce()) {
-        let _sessions = self.sessions.lock().unwrap();
+        let _sessions = self.lock_sessions();
         held();
     }
 }

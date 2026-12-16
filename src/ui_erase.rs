@@ -4418,7 +4418,7 @@ fn inpaint_migan_single_pass(
         let tile_rgb = runtime.with_session(crate::ai::ModelKind::InpaintMiGan, |session| {
             let outputs = session
                 .run(ort::inputs!["input" => input_tensor])
-                .map_err(|e| crate::ai::AiError::Ort(format!("MI-GAN run: {e}")))?;
+                .map_err(|e| crate::ai::AiError::ort_status(&e, format!("MI-GAN run: {e}")))?;
             let (_shape, raw) = outputs[0]
                 .try_extract_tensor::<f32>()
                 .map_err(|e| crate::ai::AiError::Ort(format!("MI-GAN extract: {e}")))?;

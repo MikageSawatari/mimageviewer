@@ -92255,8 +92255,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        crate::logger::log(format!("[AI] Denoise failed for idx={idx}: {e}"));
-                        if upscale_model.is_none() {
+                        if abort_after_denoise_failure(idx, &e, upscale_model.is_some()) {
                             return;
                         }
                     }
@@ -115203,6 +115202,49 @@ fn save_video_resume_position(
     watched.remove(&key);
     map.insert(key, crate::settings::VideoResumePosition::Media(position));
     true
+}
+
+/// Keep the original failure in the legacy worker's log before ending its channel.
+fn abort_after_denoise_failure(idx: usize, error: &crate::ai::AiError, has_upscale: bool) -> bool {
+    crate::logger::log(format!("[AI] Denoise failed for idx={idx}: {error}"));
+    !has_upscale || crate::ai::inference_lost_device(error)
+}
+
+#[cfg(all(test, windows))]
+mod ai_1126_denoise_tests {
+    use super::abort_after_denoise_failure;
+    use crate::ai::AiError;
+
+    #[test]
+    fn ai_1126_app_denoise_failure_logs_original_and_stops_only_when_required() {
+        for (error, has_upscale, expected_abort) in [
+            (
+                AiError::OrtStatus {
+                    code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+                    detail: "original denoise device loss".into(),
+                },
+                true,
+                true,
+            ),
+            (
+                AiError::Ort("DXGI_ERROR_DEVICE_REMOVED in denoise".into()),
+                true,
+                true,
+            ),
+            (AiError::Ort("ordinary denoise failure".into()), true, false),
+            (AiError::Ort("ordinary denoise failure".into()), false, true),
+        ] {
+            let detail = error.to_string();
+            let (abort, logs) = crate::logger::capture_for_test(|| {
+                abort_after_denoise_failure(7, &error, has_upscale)
+            });
+            assert_eq!(abort, expected_abort);
+            assert_eq!(
+                logs,
+                vec![format!("[AI] Denoise failed for idx=7: {detail}")]
+            );
+        }
+    }
 }
 
 /// AI worker スレッド上で 1 ジョブ (denoise / upscale) を実行する。

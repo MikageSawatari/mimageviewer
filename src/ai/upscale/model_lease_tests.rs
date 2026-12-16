@@ -868,3 +868,112 @@ fn isolated(name: &str) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn ai_1126_upscale_stale_lease_stops_before_borrowing_recreated_session() {
+    if isolated("ai_1126_upscale_stale_lease_stops_before_borrowing_recreated_session") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let prepared = prepare(&runtime, &environment, X, model_path(&directory));
+    let recreated = Mutex::new(None);
+    let result = pipeline(
+        &runtime,
+        prepared,
+        &Arc::new(AtomicBool::new(false)),
+        Some(&|done, total| {
+            if done == 0 {
+                return;
+            }
+            assert!(total > 1);
+            assert_eq!(done, 1, "a stale request must not finish another tile");
+            let error = runtime.with_session(X, |_| {
+                Err::<(), _>(AiError::OrtStatus {
+                    code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+                    detail: "injected device loss between tiles".into(),
+                })
+            });
+            assert!(error.is_err());
+            *recreated.lock().unwrap() = Some(acquire(&runtime, &environment, X));
+        }),
+    );
+    assert!(result.is_err());
+    assert_eq!(runtime.model_lease_count_for_test(X), 1);
+    drop(recreated);
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+}
+
+#[test]
+fn ai_1126_final_denoise_device_loss_does_not_continue_upscale() {
+    if isolated("ai_1126_final_denoise_device_loss_does_not_continue_upscale") {
+        return;
+    }
+    use crate::ai::final_pipeline::*;
+    use crate::mangajanai_addon::{MangaAdmitted, Snapshot};
+    use crate::mangajanai_trt_addon::TrtEngineSnapshot;
+    const DENOISE: ModelKind = ModelKind::DenoiseRealplksr;
+    const UPSCALE: ModelKind = ModelKind::UpscaleRealEsrganAnime6B;
+    struct Progress<'a>(&'a AiRuntime);
+    impl FinalAiProgressSink for Progress<'_> {
+        fn denoising(&self, done: usize, total: usize) {
+            if done == 0 {
+                return;
+            }
+            assert!(total > 1);
+            assert_eq!(done, 1);
+            self.0
+                .with_session(DENOISE, |_| {
+                    Err::<(), _>(AiError::OrtStatus {
+                        code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+                        detail: "injected device loss after denoise tile".into(),
+                    })
+                })
+                .unwrap_err();
+        }
+        fn upscaling(&self, _: usize, _: usize) {
+            panic!("device-lost denoise must stop before upscale");
+        }
+    }
+    let environment = environment();
+    let runtime = AiRuntime::cpu_with_session_for_test(
+        DENOISE,
+        SessionExecutionProviders::WithoutDirectMl,
+        session(&environment, 1),
+    );
+    runtime.insert_session_for_test(
+        UPSCALE,
+        SessionExecutionProviders::WithoutDirectMl,
+        session(&environment, 4),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let manager = crate::hq_model_addon::test_support::manager(directory.path().to_owned());
+    let result = execute_selected_final_ai(
+        &runtime,
+        &manager,
+        FinalAiExecutionRequest {
+            source: Arc::new(egui::ColorImage::filled([300, 300], egui::Color32::GRAY)),
+            denoise_kind: Some(DENOISE),
+            upscale_kind: Some(UPSCALE.into()),
+            background_mode: 0,
+            manga_levels_strength: 0,
+            snapshot: MangaAdmitted {
+                models: Arc::new(Snapshot::installed_at_for_test(3, directory.path())),
+                engines: Arc::new(TrtEngineSnapshot::usable_for_test(4)),
+            },
+            info: Default::default(),
+            upscale_snapshot: None,
+        },
+        &Arc::new(AtomicBool::new(false)),
+        &Progress(&runtime),
+    );
+    let Err(FinalAiExecutionError::Failed(error)) = result else {
+        panic!("device-lost denoise must fail the final request");
+    };
+    assert_eq!(
+        error.diagnostic().ort_code,
+        Some(ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32)
+    );
+    assert!(!runtime.is_loaded(UPSCALE));
+}
