@@ -19343,11 +19343,12 @@ mod numeric_pair_1031_tests {
                     let (initial_inner, initial_outer) =
                         if lower { (0.1, 0.2) } else { (inner, 0.9) };
                     let mut harness = crate::test_ui::builder()
+                        .with_context_setup(crate::ui_fonts::configure_fonts)
                         .with_size(egui::vec2(600.0, 2200.0))
                         .build_ui_state(
                             move |ui, state: &mut (LocalAdjustmentLayer, bool)| {
                                 state.1 = case.draw(ui, &mut state.0);
-                                ui.button("Outside");
+                                let _ = ui.button("Outside");
                             },
                             (case.layer(initial_inner, initial_outer), false),
                         );
@@ -19411,6 +19412,7 @@ mod numeric_pair_1031_tests {
         for case in CASES {
             for (inner, outer) in [(0.8, 0.2), (2.0, -1.0)] {
                 let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
                     .with_size(egui::vec2(600.0, 2200.0))
                     .build_ui_state(
                         move |ui, state: &mut (LocalAdjustmentLayer, bool)| {
@@ -19466,7 +19468,19 @@ mod numeric_pair_1031_tests {
                 kind,
                 start: [0.0, 0.0],
             };
-            let norm = if lower { [1.0, 1.0] } else { [0.0, 0.0] };
+            let LocalMask::RadialGradient(mask) = &app.local_adjust_page_layers[&0][0].mask else {
+                unreachable!();
+            };
+            let center = mask.center;
+            let mut norm = center;
+            let axis = if y { 1 } else { 0 };
+            // The handler takes an absolute normalized position, not a radius.
+            // Drag inner beyond outer, or outer all the way to the center.
+            norm[axis] += if lower { 0.5 } else { 0.0 };
+            assert_eq!(
+                (norm[axis] - center[axis]).abs(),
+                if lower { 0.5 } else { 0.0 }
+            );
             assert!(app.apply_local_adjust_gradient_drag(&drag, norm, false));
             let pair = case.pair(&app.local_adjust_page_layers[&0][0]);
             let range = radial_mask_edit_range(
@@ -19486,6 +19500,15 @@ mod numeric_pair_1031_tests {
                     (0.1, *range.start())
                 }
             );
+            let LocalMask::RadialGradient(mask) = &app.local_adjust_page_layers[&0][0].mask else {
+                unreachable!();
+            };
+            assert_eq!(mask.center, center);
+            let other_axis = if y { Case::MaskX } else { Case::MaskY };
+            assert_eq!(
+                other_axis.pair(&app.local_adjust_page_layers[&0][0]),
+                (0.1, 0.3)
+            );
         }
     }
 
@@ -19498,6 +19521,7 @@ mod numeric_pair_1031_tests {
         for case in CASES {
             for lower in [true, false] {
                 let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
                     .with_size(egui::vec2(600.0, 2200.0))
                     .build_ui_state(
                         move |ui, state: &mut (LocalAdjustmentLayer, Vec<PanelSliderRecord>)| {
@@ -19686,6 +19710,7 @@ mod numeric_pair_1031_tests {
             app.local_adjust_page_layers.insert(0, before.clone());
             app.set_local_adjust_layers_for_idx_with_undo(0, before, after, "sibling edit".into());
             let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(600.0, 2200.0))
                 .build_ui_state(
                     move |ui, app: &mut crate::app::AppTestEnvForTest| {

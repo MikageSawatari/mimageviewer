@@ -1,6 +1,6 @@
 # §1.1031 実装の引き継ぎ (2026-12-16)
 
-正本は [設計 v11.1](numeric-edit-normalization-1031-plan.md)。実装の独立レビュー、Rust のコンパイル、テストの実行結果はまだない。
+正本は [設計 v11.1](numeric-edit-normalization-1031-plan.md)。以下は初回実装の引き継ぎ。設計担当から返された検証結果と、その後の修正は末尾に追記する。実装の独立レビューは未実施。
 製品起動・コミット・`cargo fmt` 以外の Cargo は実行していない。
 本体 workspace と `vendor/egui` で引数なしの `cargo fmt` が成功。`git diff --check` は成功、
 `python scripts/check_ui_glyphs.py` は危険なグリフ 0 件。
@@ -138,3 +138,26 @@ Esc・閉じる・既存の履歴・§1.445 の丸めの回帰は、追加回帰
 MV の入力テストは製品と同じ共通 widget と EditorState を使用し、inspector 全体への入力ではない。
 グラデーションは実 renderer、補正は実欄と App の canvas/履歴を通す。
 画像スナップショットの再生成・比較も共有 runner 側で未実施。
+
+## 共有 runner の失敗 11 件への修正 (2026-12-16)
+
+開始 HEAD は `d941cf627`、ツリー clean。設計担当から、コンパイル成功と
+local-adjust-core 277 / musicvideo-core 170 / vendor egui 288 / local_adjust_core_parity 17 の成功が報告された。
+これらは設計担当の実行結果であり、今回こちらでは再実行していない。
+
+製品コードの変更はない。以下はすべてテストの前提・操作・期待の修正。
+
+- `src/ui_adjustment_panel.rs` / `src/ui_main.rs`: §1.1031 の全日本語 UI harness に既存の `ui_fonts::configure_fonts` を設定。フォント不足 8 件を修正。併せて日付の成分ごとの setter、整数の上下限、補正の範囲・空範囲・Undo 境界の期待をソースで再照合した。
+- `src/settings.rs`: ページ数 0 は既存の未指定表現なので、`Some(0)` の構造的な保持を要求していたテストを修正。正規化後の表現を厳密に比較し、実効範囲と 0/1/29/30/31/u32::MAX の評価結果も検査する。長さの `Some(0)` 保持の期待は変更しない。
+- `src/ui_adjustment_panel.rs`: キャンバスへの入力は絶対の正規化位置で、半径は中心との差の絶対値だった。外側への旧 `[0,0]` は中心 `[0.5,0.5]` から距離 0.5 となり、境界へ縮める操作ではない。外側は実際の中心へ、内側は相手を越える距離 0.5 へ送る。範囲端との厳密一致に加え、中心と他軸も不変と検査する。
+- `crates/musicvideo-ui/src/numeric_edit.rs`: `0.299_f32 + 0.001_f32` の境界は `0x3e999999`、十進定数 `0.3_f32` は `0x3e99999a`。許容幅を加えず、製品の範囲端との完全一致、changed、読取正規化の固定点を検査する。
+- 正本へページ数の既存 0 表現と、実効値としての不変条件の補足を 1 行追記した。
+
+再実行する filter (共有 runner の既存設定で実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(ui_adjustment_panel::numeric_pair_1031_tests) | test(ui_main::numeric_1031_filter_tests) | test(settings::numeric_1031_filter_range_tests::bounded_filter_edits_are_unchanged_by_read_normalization)'
+cargo nextest run -p musicvideo-ui --lib -E 'test(numeric_edit::tests::modulator_pair_arrows_accessibility_and_drags_stop_at_sibling)'
+```
+
+修正後のコンパイル・テストの再実行は設計担当へ引き継ぐ。製品起動・コミットはしない。

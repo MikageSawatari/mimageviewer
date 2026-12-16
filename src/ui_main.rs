@@ -2492,33 +2492,35 @@ mod numeric_1031_filter_tests {
     fn integer_rows_keep_each_typed_prefix_and_stop_at_sibling() {
         for duration in [false, true] {
             for side in [Lower, Upper] {
-                let mut harness = crate::test_ui::builder().build_ui_state(
-                    move |ui, value: &mut Option<u32>| {
-                        if duration {
-                            draw_facet_duration_value_row(
-                                ui,
-                                "Value",
-                                "",
-                                value,
-                                1,
-                                Some(30),
-                                side,
-                            );
-                        } else {
-                            draw_facet_integer_value_row(
-                                ui,
-                                "Value",
-                                "pages",
-                                "",
-                                value,
-                                1,
-                                Some(30),
-                                side,
-                            );
-                        }
-                    },
-                    Some(30),
-                );
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui_state(
+                        move |ui, value: &mut Option<u32>| {
+                            if duration {
+                                draw_facet_duration_value_row(
+                                    ui,
+                                    "Value",
+                                    "",
+                                    value,
+                                    1,
+                                    Some(30),
+                                    side,
+                                );
+                            } else {
+                                draw_facet_integer_value_row(
+                                    ui,
+                                    "Value",
+                                    "pages",
+                                    "",
+                                    value,
+                                    1,
+                                    Some(30),
+                                    side,
+                                );
+                            }
+                        },
+                        Some(30),
+                    );
                 begin_edit(&mut harness, 0);
                 let text = if side == Lower { "99" } else { "25" };
                 for (index, character) in text.chars().enumerate() {
@@ -2544,12 +2546,14 @@ mod numeric_1031_filter_tests {
     fn integer_row_accesskit_and_arrow_inputs_stop_at_sibling() {
         use egui::accesskit::{Action, ActionData, ActionRequest};
         for side in [Lower, Upper] {
-            let mut harness = crate::test_ui::builder().build_ui_state(
-                move |ui, value: &mut Option<u32>| {
-                    draw_facet_duration_value_row(ui, "Value", "", value, 1, Some(30), side);
-                },
-                Some(30),
-            );
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(
+                    move |ui, value: &mut Option<u32>| {
+                        draw_facet_duration_value_row(ui, "Value", "", value, 1, Some(30), side);
+                    },
+                    Some(30),
+                );
             harness.run_steps(3);
             for (action, data) in [
                 (
@@ -2598,6 +2602,7 @@ mod numeric_1031_filter_tests {
         for (component, text) in [(0, "2027"), (1, "12"), (2, "31")] {
             let boundary = FacetCalendarDate::new(2026, 6, 15);
             let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(600.0, 200.0))
                 .build_ui_state(
                     move |ui, value: &mut Option<FacetCalendarDate>| {
@@ -2616,21 +2621,23 @@ mod numeric_1031_filter_tests {
 
     #[test]
     fn size_row_converts_sibling_bytes_without_replacing_text() {
-        let mut harness = crate::test_ui::builder().build_ui_state(
-            |ui, value: &mut Option<FacetSizeValue>| {
-                draw_facet_size_value_row(
-                    ui,
-                    "Size",
-                    "",
-                    "test",
-                    value,
-                    FacetSizeValue::new(1, FacetSizeUnit::KB),
-                    Some(FacetSizeValue::new(1, FacetSizeUnit::MB).bytes()),
-                    Lower,
-                );
-            },
-            Some(FacetSizeValue::new(512, FacetSizeUnit::KB)),
-        );
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, value: &mut Option<FacetSizeValue>| {
+                    draw_facet_size_value_row(
+                        ui,
+                        "Size",
+                        "",
+                        "test",
+                        value,
+                        FacetSizeValue::new(1, FacetSizeUnit::KB),
+                        Some(FacetSizeValue::new(1, FacetSizeUnit::MB).bytes()),
+                        Lower,
+                    );
+                },
+                Some(FacetSizeValue::new(512, FacetSizeUnit::KB)),
+            );
         begin_edit(&mut harness, 0);
         let text = "2048";
         for (index, character) in text.chars().enumerate() {
@@ -2660,35 +2667,39 @@ mod numeric_1031_filter_tests {
             month: 13,
             day: 32,
         };
-        let mut harness = crate::test_ui::builder().build_ui_state(
-            move |ui, state: &mut (Option<FacetCalendarDate>, bool)| {
-                state.1 |= draw_facet_calendar_date_row(
-                    ui,
-                    "Date",
-                    &mut state.0,
-                    Some(FacetCalendarDate::new(2020, 1, 1)),
-                    Lower,
-                );
-            },
-            (Some(imported), false),
-        );
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                move |ui, state: &mut (Option<FacetCalendarDate>, bool)| {
+                    state.1 |= draw_facet_calendar_date_row(
+                        ui,
+                        "Date",
+                        &mut state.0,
+                        Some(FacetCalendarDate::new(2020, 1, 1)),
+                        Lower,
+                    );
+                },
+                (Some(imported), false),
+            );
         harness.run_steps(4);
         assert_eq!(*harness.state(), (Some(imported), false));
-        let mut harness = crate::test_ui::builder().build_ui_state(
-            |ui, state: &mut (Option<FacetSizeValue>, bool)| {
-                state.1 |= draw_facet_size_value_row(
-                    ui,
-                    "Size",
-                    "",
-                    "empty_range",
-                    &mut state.0,
-                    FacetSizeValue::new(1, FacetSizeUnit::KB),
-                    Some(u64::MAX),
-                    Upper,
-                );
-            },
-            (Some(FacetSizeValue::new(1, FacetSizeUnit::KB)), false),
-        );
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, state: &mut (Option<FacetSizeValue>, bool)| {
+                    state.1 |= draw_facet_size_value_row(
+                        ui,
+                        "Size",
+                        "",
+                        "empty_range",
+                        &mut state.0,
+                        FacetSizeValue::new(1, FacetSizeUnit::KB),
+                        Some(u64::MAX),
+                        Upper,
+                    );
+                },
+                (Some(FacetSizeValue::new(1, FacetSizeUnit::KB)), false),
+            );
         harness.run_steps(4);
         assert!(!harness.state().1);
         begin_edit(&mut harness, 0);
@@ -2704,14 +2715,16 @@ mod numeric_1031_filter_tests {
         for (component, text) in [(0, "125"), (1, "25"), (2, "25")] {
             let mut state = crate::color_search::ColorFilterState::default();
             state.query_rgb = [0, 0, 0];
-            let mut harness = crate::test_ui::builder().build_ui_state(
-                |ui, state: &mut crate::color_search::ColorFilterState| {
-                    if let Some(rgb) = draw_image_color_hsl_inputs(ui, state) {
-                        state.set_query_rgb(rgb);
-                    }
-                },
-                state,
-            );
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(
+                    |ui, state: &mut crate::color_search::ColorFilterState| {
+                        if let Some(rgb) = draw_image_color_hsl_inputs(ui, state) {
+                            state.set_query_rgb(rgb);
+                        }
+                    },
+                    state,
+                );
             begin_edit(&mut harness, component);
             for (index, character) in text.chars().enumerate() {
                 type_part(&mut harness, component, character, &text[..=index]);

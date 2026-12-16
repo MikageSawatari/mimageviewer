@@ -25424,7 +25424,21 @@ mod numeric_1031_filter_range_tests {
                     max: Some(max),
                 };
                 assert_eq!(duration.sanitized(), duration);
-                assert_eq!(pages.sanitized(), pages);
+                // Page count uses zero as "unspecified", unlike duration.
+                // Keep that existing reader rule and check the effective filter,
+                // rather than requiring the stored Option representation to match.
+                let expected_pages = FacetPageCountPreset::Range {
+                    min: (min > 0).then_some(min),
+                    max: (max > 0).then_some(max),
+                };
+                assert_eq!(pages.sanitized(), expected_pages);
+                assert_eq!(expected_pages.sanitized(), expected_pages);
+                assert_eq!(pages.range_pages(), (min.max(1), Some(max)));
+                for count in [0, 1, 29, 30, 31, u32::MAX] {
+                    let expected = count > 0 && count >= min.max(1) && count <= max;
+                    assert_eq!(pages.matches_pages(count), expected);
+                    assert_eq!(expected_pages.matches_pages(count), expected);
+                }
             }
             let range = facet_size_edit_range(FacetSizeUnit::KB, Some(1024 * 1024), side).unwrap();
             let edited = FacetSizeValue::new(

@@ -383,19 +383,30 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }]);
         }
-        let mut input = Input::new(
-            0.3,
-            ModulatorPair::Manual.edit_range(PairSide::High, 0.299),
-            0.001..=1.0,
-            false,
-        );
+        let sibling = 0.299_f32;
+        let bounds = ModulatorPair::Manual
+            .edit_range(PairSide::High, sibling)
+            .unwrap();
+        let boundary = *bounds.start();
+        // The production bound is f32 addition, not the rounded decimal 0.3.
+        assert_eq!(boundary, sibling + 0.001_f32);
+        assert!(boundary < 0.3_f32);
+        let mut input = Input::new(0.3, Some(bounds), 0.001..=1.0, false);
         input.frame(vec![egui::Event::AccessKitActionRequest(ActionRequest {
             action: Action::Decrement,
             target_tree: TreeId::ROOT,
             target_node: input.id.accesskit_id(),
             data: None,
         })]);
-        assert_eq!(input.value, 0.3);
+        assert_eq!(input.value, boundary);
+        assert!(
+            input.changed,
+            "decrement moves from decimal 0.3 to the f32 boundary"
+        );
+        assert_eq!(
+            musicvideo_core::normalized_modulator_pair(sibling, input.value),
+            (sibling, boundary)
+        );
     }
 
     #[test]
