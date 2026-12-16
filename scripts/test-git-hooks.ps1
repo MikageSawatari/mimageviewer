@@ -116,7 +116,7 @@ function Ref-Line([string] $Name, [string] $Sha, [string] $RemoteSha = $oldCommi
     return "$Name $Sha $Name $RemoteSha`n"
 }
 function Check-Hook {
-    param([string] $Lines, [int] $Code = 0, [int] $CargoCount = 4, [bool] $Lfs = $true,
+    param([string] $Lines, [int] $Code = 0, [int] $CargoCount = 1, [bool] $Lfs = $true,
         [hashtable] $ExtraEnv = @{}, [string[]] $Messages = @())
     foreach ($path in @($cargoArgs, $cargoInput, $lfsArgs, $lfsInput)) {
         if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
@@ -133,9 +133,7 @@ function Check-Hook {
     foreach ($key in $ExtraEnv.Keys) { $environment[$key] = $ExtraEnv[$key] }
     $result = Run-Process $sh @($hook, 'origin', $remoteUrl) $Lines $environment
     Assert-That ($result.Code -eq $Code) "Expected exit $Code, got $($result.Code): $($result.Err)"
-    $expectedCargo = (@('fmt --all --check', 'clippy --all-targets',
-        'check -p mimageviewer --all-targets --features test-script --message-format=json',
-        'check --bin mimageviewer-core --features portable') | Select-Object -First $CargoCount) -join "`n"
+    $expectedCargo = (@('fmt --all --check') | Select-Object -First $CargoCount) -join "`n"
     if ($CargoCount -gt 0) { $expectedCargo += "`n" }
     Assert-That ((File-Text $cargoArgs) -ceq $expectedCargo) "Wrong Cargo commands/order: $(File-Text $cargoArgs)"
     Assert-That ((File-Text $cargoInput) -ceq '') 'Cargo consumed stdin'
@@ -236,7 +234,7 @@ try {
 
     # Report an unavailable shell once, before attempting the hook cases.
     $shellProbe = Run-Process $sh @('--version')
-    Assert-That ($shellProbe.Code -eq 0) "Git for Windows sh cannot start (exit $($shellProbe.Code)); 20 hook cases not run: $($shellProbe.Err)"
+    Assert-That ($shellProbe.Code -eq 0) "Git for Windows sh cannot start (exit $($shellProbe.Code)); hook cases not run: $($shellProbe.Err)"
 
     [IO.File]::WriteAllText((Join-Path $repo 'content.txt'), "old`n", $utf8)
     [void] (Git @('add', 'content.txt'))
@@ -274,11 +272,8 @@ exit 0
 '@).Replace("`r`n", "`n") + "`n", $utf8)
     $fakePython = (@'
 #!/bin/sh
-if [ "$1" = -3 ]; then shift; fi
-if [ "$1" = -c ]; then exit "${FAKE_PYTHON_MISSING:-0}"; fi
-if [ "$1" != scripts/check_rust_warnings.py ]; then echo "wrong warning script" >&2; exit 8; fi
-if [ -n "$FAKE_WARNING_FAIL" ]; then echo "new rustc warning" >&2; exit 1; fi
-cargo check -p mimageviewer --all-targets --features test-script --message-format=json
+printf 'unexpected Python invocation\n' >> "$FAKE_CARGO_ARGS"
+exit 127
 '@).Replace("`r`n", "`n") + "`n"
     foreach ($name in @('python3', 'python', 'py')) {
         [IO.File]::WriteAllText((Join-Path $bin $name), $fakePython, $utf8)
@@ -290,13 +285,13 @@ cat >> "$FAKE_LFS_INPUT"
 exit "${FAKE_LFS_EXIT:-0}"
 '@).Replace("`r`n", "`n") + "`n", $utf8)
     $headLine = Ref-Line "refs/heads/$branch" $headCommit
-    Test-Case 'HEAD push: four checks and original LFS stdin/argv' { Check-Hook $headLine }
+    Test-Case 'HEAD push: fmt only and original LFS stdin/argv' { Check-Hook $headLine }
     Test-Case 'Lightweight tag at HEAD' { Check-Hook (Ref-Line 'refs/tags/lightweight' $headCommit) }
     Test-Case 'Annotated tag at HEAD: peel to commit' { Check-Hook (Ref-Line 'refs/tags/annotated' $annotated) }
     Test-Case 'Tag at different tree: stop with ref/commit/HEAD and next steps' {
         Check-Hook (Ref-Line 'refs/tags/old-tag' $oldCommit) -Code 1 -CargoCount 0 -Lfs $false -Messages @('refs/tags/old-tag', $oldCommit, $headCommit, 'checkout', 'separately', 'PUSH_SKIP_CHECKS=1')
     }
-    Test-Case 'Same tree different commit: four checks' { Check-Hook (Ref-Line 'refs/heads/same-tree' $sameTreeCommit) }
+    Test-Case 'Same tree different commit: fmt only' { Check-Hook (Ref-Line 'refs/heads/same-tree' $sameTreeCommit) }
     Test-Case 'Two refs with different trees: no checks even after matching ref' {
         Check-Hook ($headLine + (Ref-Line 'refs/tags/old-tag' $oldCommit)) -Code 1 -CargoCount 0 -Lfs $false
     }
@@ -304,7 +299,7 @@ exit "${FAKE_LFS_EXIT:-0}"
         Check-Hook ($headLine + (Ref-Line 'refs/tags/annotated' $annotated) + (Ref-Line 'refs/heads/same-tree' $sameTreeCommit))
     }
     Test-Case 'New branch: remote SHA zero still runs checks' { Check-Hook (Ref-Line 'refs/heads/new' $headCommit $zero) }
-    Test-Case 'Detached HEAD: four checks' {
+    Test-Case 'Detached HEAD: fmt only' {
         [void] (Git @('checkout', '--detach', $headCommit))
         try { Check-Hook $headLine } finally { [void] (Git @('checkout', $branch)) }
     }
@@ -317,17 +312,13 @@ exit "${FAKE_LFS_EXIT:-0}"
     }
     Test-Case 'LFS failure: exact exit code propagated' { Check-Hook $headLine -Code 23 -ExtraEnv @{ FAKE_LFS_EXIT = '23' } }
     Test-Case 'fmt failure: no clippy/check/LFS' { Check-Hook $headLine -Code 1 -CargoCount 1 -Lfs $false -ExtraEnv @{ FAKE_CARGO_FAIL = 'fmt' } }
-    Test-Case 'clippy failure: no portable check/LFS' { Check-Hook $headLine -Code 1 -CargoCount 2 -Lfs $false -ExtraEnv @{ FAKE_CARGO_FAIL = 'clippy' } }
-    Test-Case 'warning cargo check failure: no portable check/LFS' {
-        Check-Hook $headLine -Code 1 -CargoCount 3 -Lfs $false -ExtraEnv @{ FAKE_CARGO_FAIL = 'check' }
+    Test-Case 'fmt success: clippy and portable are not called, LFS runs' {
+        Check-Hook $headLine -ExtraEnv @{ FAKE_CARGO_FAIL = 'clippy' }
+        Check-Hook $headLine -ExtraEnv @{ FAKE_CARGO_FAIL = 'portable' }
     }
-    Test-Case 'warning increase: no portable check/LFS' {
-        Check-Hook $headLine -Code 1 -CargoCount 2 -Lfs $false -ExtraEnv @{ FAKE_WARNING_FAIL = '1' } -Messages @('new rustc warning', 'warning gate failed', 'PUSH_SKIP_CHECKS=1')
+    Test-Case 'Python missing or unusable: fmt and LFS still run' {
+        Check-Hook $headLine -ExtraEnv @{ FAKE_PYTHON_MISSING = '127'; FAKE_WARNING_FAIL = '1' }
     }
-    Test-Case 'Python missing or unusable: fail closed before warning/portable check/LFS' {
-        Check-Hook $headLine -Code 1 -CargoCount 2 -Lfs $false -ExtraEnv @{ FAKE_PYTHON_MISSING = '127' } -Messages @('Python 3.10+', 'push stopped', 'PUSH_SKIP_CHECKS=1')
-    }
-    Test-Case 'portable check failure: no LFS' { Check-Hook $headLine -Code 1 -Lfs $false -ExtraEnv @{ FAKE_CARGO_FAIL = 'portable' } }
     Test-Case 'Unresolvable HEAD: clear error, no Cargo/LFS' {
         [void] (Git @('symbolic-ref', 'HEAD', 'refs/heads/missing'))
         try {

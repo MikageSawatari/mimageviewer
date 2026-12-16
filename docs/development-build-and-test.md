@@ -795,7 +795,11 @@ runner自体は `powershell -NoProfile -File scripts/test-live-windows-runner.ps
 release のビルドと、本体 lib だけを対象にする `test-lib-full.ps1` には上限を追加しない。
 根拠は [テストのビルドメモリ対策 §2.3・§3](test-build-memory-plan.md#23-1910-ビルドの同時数の上限) を参照。
 
-`test-full.ps1` はnextestの存在を確認してから、上記のviewer context監査と次のコマンドを順に実行する。
+`test-full.ps1` は既存テストの前に `cargo clippy --all-targets` (deny の lint だけで停止、`-D warnings` なし)、
+`python scripts/check_rust_warnings.py`、`cargo check --bin mimageviewer-core --features portable` をこの順に実行する。
+Python は 3.10 以降を `python3`・`python`・`py -3` の順で探し、なければ失敗する。
+警告の基準と更新手順は [git-workflow.md の Formatting](git-workflow.md#formatting) を参照。
+続いて nextest の存在を確認してから、上記のviewer context監査と次のコマンドを順に実行する。
 未導入なら `cargo install cargo-nextest --locked` を案内して非ゼロ終了し、cargo testへ代替しない。
 各段のexit codeを検査し、失敗した段より後は実行しない。nextest各段には共通で
 `--profile default --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast --no-tests fail`

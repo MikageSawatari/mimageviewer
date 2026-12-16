@@ -72,11 +72,49 @@ public static class MivTestErrorMode
     Push-Location $repoRoot
     try {
         & (Join-Path $PSScriptRoot 'setup-test-dlls.ps1') -RepoRoot $repoRoot -CargoProfile test
-        # No cargo-test fallback: process isolation is part of this gate.
-        & cargo nextest --version
+        # Keep warn-level clippy lints advisory; only deny-level lints fail.
+        Write-Host '[test-full] cargo clippy --all-targets'
+        & cargo clippy --all-targets
         $gateExit = $LASTEXITCODE
-        if ($gateExit -ne 0) {
-            Write-Host '[test-full] cargo-nextest is required. Install with: cargo install cargo-nextest --locked'
+        if ($gateExit -eq 0) {
+            Write-Host '[test-full] python scripts/check_rust_warnings.py'
+            # Probe Store aliases and old interpreters as well as missing commands.
+            $pythonCommand = $null
+            $pythonPrefix = @()
+            foreach ($candidate in @('python3', 'python', 'py')) {
+                $prefix = @()
+                if ($candidate -eq 'py') { $prefix = @('-3') }
+                try {
+                    & $candidate @prefix -c 'import sys; sys.exit(sys.version_info < (3, 10))' *> $null
+                    if ($LASTEXITCODE -eq 0) {
+                        $pythonCommand = $candidate
+                        $pythonPrefix = $prefix
+                        break
+                    }
+                } catch {
+                    # Unavailable interpreters do not prevent trying the next one.
+                }
+            }
+            if ($null -eq $pythonCommand) {
+                Write-Host '[test-full] Python 3.10+ is required for the rustc warning gate. Install Python; gate stopped.'
+                $gateExit = 1
+            } else {
+                & $pythonCommand @pythonPrefix scripts/check_rust_warnings.py
+                $gateExit = $LASTEXITCODE
+            }
+        }
+        if ($gateExit -eq 0) {
+            Write-Host '[test-full] cargo check --bin mimageviewer-core --features portable'
+            & cargo check --bin mimageviewer-core --features portable
+            $gateExit = $LASTEXITCODE
+        }
+        if ($gateExit -eq 0) {
+            # No cargo-test fallback: process isolation is part of this gate.
+            & cargo nextest --version
+            $gateExit = $LASTEXITCODE
+            if ($gateExit -ne 0) {
+                Write-Host '[test-full] cargo-nextest is required. Install with: cargo install cargo-nextest --locked'
+            }
         }
         if ($gateExit -eq 0) {
             $gateExit = Invoke-MivViewerContextAudit $repoRoot
