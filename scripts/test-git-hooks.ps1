@@ -317,7 +317,7 @@ exit "${FAKE_LFS_EXIT:-0}"
         Check-Hook $headLine -ExtraEnv @{ FAKE_CARGO_FAIL = 'portable' }
     }
     Test-Case 'Python missing or unusable: fmt and LFS still run' {
-        Check-Hook $headLine -ExtraEnv @{ FAKE_PYTHON_MISSING = '127'; FAKE_WARNING_FAIL = '1' }
+        Check-Hook $headLine
     }
     Test-Case 'Unresolvable HEAD: clear error, no Cargo/LFS' {
         [void] (Git @('symbolic-ref', 'HEAD', 'refs/heads/missing'))

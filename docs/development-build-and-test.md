@@ -17,7 +17,7 @@
 | 了承済みのリリース前実アプリ検証 | `.\scripts\ui-smoke.ps1 -Scenario <対象> -InteractiveApproved` | [実行確認](interactive-release-verification.md)後だけ。通常の開発反復・test-fullへ自動連結しない |
 | 毎リリースのidle／perf正規確認 | `.\scripts\ui-smoke.ps1 -Scenario ReleaseChecks -InteractiveApproved` | 2026-10-11採用。利用者がPowerShellで実行。隔離seed＋5 idle＋cached／uncached perf、全結果は `target/ui-smoke/runs/<run-id>/` |
 | サブPCでbuildせずidle／perf確認 | `.\scripts\ui-smoke.ps1 -Scenario ReleaseChecks -FromKit -InteractiveApproved` | 2026-11-21決定。メインPCで検証済みキットを作成してローカルへコピー。Python 3.10以上、git／cargo不要。[作成・環境確認・結果受け取り](release-check-automation-plan.md#relcheck-subpc-kit) |
-| リリース前の自動テスト一式 | `.\scripts\test-full.ps1` | nextestでworkspace 全体 + テストを持つ補助 bin + 除外された vendor 4 crate の lib test、cargo testでworkspace doctest |
+| リリース前の自動テスト一式 | `.\scripts\test-full.ps1` | clippy・警告の増加・portable check、nextestでworkspace 全体 + テストを持つ補助 bin + 除外された vendor 4 crate の lib test、cargo testでworkspace doctest |
 | 承認済みの standalone eframe窓試験 | `.\scripts\test-live-windows.ps1 -InteractiveApproved` | 利用者が隔離 desktop/session で実行する ignored live 試験1件。自動 gate には接続しない |
 | 配布成果物を生成 | `.\scripts\build-dist.ps1` | 全体テスト、clean、release、installer、portable |
 
@@ -795,11 +795,11 @@ runner自体は `powershell -NoProfile -File scripts/test-live-windows-runner.ps
 release のビルドと、本体 lib だけを対象にする `test-lib-full.ps1` には上限を追加しない。
 根拠は [テストのビルドメモリ対策 §2.3・§3](test-build-memory-plan.md#23-1910-ビルドの同時数の上限) を参照。
 
-`test-full.ps1` は既存テストの前に `cargo clippy --all-targets` (deny の lint だけで停止、`-D warnings` なし)、
-`python scripts/check_rust_warnings.py`、`cargo check --bin mimageviewer-core --features portable` をこの順に実行する。
+`test-full.ps1` は DLL 準備直後に nextest の存在を確認し、既存テストの前に `cargo clippy --locked --all-targets` (deny の lint だけで停止、`-D warnings` なし)、
+`python scripts/check_rust_warnings.py`、`cargo check --locked --bin mimageviewer-core --features portable` をこの順に実行する。
 Python は 3.10 以降を `python3`・`python`・`py -3` の順で探し、なければ失敗する。
 警告の基準と更新手順は [git-workflow.md の Formatting](git-workflow.md#formatting) を参照。
-続いて nextest の存在を確認してから、上記のviewer context監査と次のコマンドを順に実行する。
+続いて上記のviewer context監査と次のコマンドを順に実行する。
 未導入なら `cargo install cargo-nextest --locked` を案内して非ゼロ終了し、cargo testへ代替しない。
 各段のexit codeを検査し、失敗した段より後は実行しない。nextest各段には共通で
 `--profile default --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast --no-tests fail`

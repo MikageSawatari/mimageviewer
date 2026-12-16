@@ -10,7 +10,7 @@ pre-push の雛形は `scripts/git-hooks/pre-push`、導入は `.\scripts\instal
 
 利用者決定 (2026-12-17): 「clippyの警告は、push時よりは、全体のテストを行うときにあわせて確認できればそれで十分そうにおもいます。」「はい、移して」。配布ビルド後の重複検査を避けるため、clippy・警告の増加・portable の確認を `test-full.ps1` の既存テストの前へ移した。
 
-`test-full.ps1` は `cargo clippy --all-targets` (deny の lint だけで停止、`-D warnings` なし) → `python scripts/check_rust_warnings.py` (内部で `cargo check -p mimageviewer --all-targets --features test-script --message-format=json`) → `cargo check --bin mimageviewer-core --features portable` の順で実行する。各段が失敗すれば後続へ進まず非ゼロで終了する。
+`test-full.ps1` は DLL 準備直後に nextest の存在を確認し、`cargo clippy --locked --all-targets` (deny の lint だけで停止、`-D warnings` なし) → `python scripts/check_rust_warnings.py` (内部で `cargo check --locked -p mimageviewer --all-targets --features test-script --message-format=json`) → `cargo check --locked --bin mimageviewer-core --features portable` の順で実行する。各段が失敗すれば後続へ進まず非ゼロで終了する。
 
 木が違えば検査せず停止するので、その commit の checkout から push するか、木の違う ref を分ける。削除と木・blob を指すタグだけなら fmt を省く。`PUSH_SKIP_CHECKS=1` では木の照合と fmt を省くが、git-lfs は省かず元の ref 一覧を渡す。通常のリリース push で検査を省略する必要はない。共有 hooks は 2026-12-02 に統括が導入済み。雛形の更新後も、導入は master を checkout した本体の作業場所から統括が流す (`core.hooksPath` が全 worktree 共通の `C:\home\mimageviewer\.git\hooks` を指すので、入れた時点で全セッションに効く。`-DryRun` で写し先と退避名だけを表示できる)。Python の検査スクリプトと基準は各 checkout の `scripts/` を使い、hooks へはコピーしない。
 

@@ -20,7 +20,7 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
-COMMAND = ["cargo", "check", "-p", "mimageviewer", "--all-targets",
+COMMAND = ["cargo", "check", "--locked", "-p", "mimageviewer", "--all-targets",
            "--features", "test-script", "--message-format=json"]
 HEADER = """# rustc warning baseline v2: JSON object per line; positions are not keys.
 # Command: python scripts/check_rust_warnings.py --update
@@ -216,7 +216,7 @@ def main(argv=None):
                   'Only for warnings explicitly accepted by the design lead (e.g. detached freeze):\n'
                   '  python scripts/check_rust_warnings.py --update\n'
                   'Review the baseline diff and explain retained warnings in the commit message.\n'
-                  'Emergency bypass: PUSH_SKIP_CHECKS=1 git push', file=sys.stderr)
+                  'Warning gate stopped.', file=sys.stderr)
             return 1
         removed = accepted - current
         if removed:
@@ -225,8 +225,7 @@ def main(argv=None):
         print(f"[warning-gate] OK ({sum(current.values())} rustc warnings).", file=sys.stderr)
         return 0
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"[warning-gate] Check failed: {error}. Push stopped.\n"
-              "Emergency bypass: PUSH_SKIP_CHECKS=1 git push", file=sys.stderr)
+        print(f"[warning-gate] Check failed: {error}. Warning gate stopped.", file=sys.stderr)
         return 1
 
 

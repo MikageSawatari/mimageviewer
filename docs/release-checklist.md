@@ -60,7 +60,7 @@ F3・F4 統合後のポータブル文言・Counter・説明書の照合記録�
   mIV Sound の保存先は `data/effetune`、旧 APPDATA の共有データは移行しない。
   任意のユーザー VST が独自に APPDATA 等を使うことはある。
   設計・保守方針 (CI guard 等) は [docs/portable-build-plan.md](portable-build-plan.md)。
-  `portable` feature の cfg 分岐は `scripts/test-full.ps1` の `cargo check --bin mimageviewer-core --features portable` が番人。
+  `portable` feature の cfg 分岐は `scripts/test-full.ps1` の `cargo check --locked --bin mimageviewer-core --features portable` が番人。
   test-full は既存テストの前に clippy → rustc warning の増加検査 (`test-script` 付きの本体とリポジトリ内 path 依存) → portable check の順で確認する。
   warning 検査には Python 3.10 以降が必要。`scripts/warning-baseline.txt` の初期生成・明示的に受け入れた警告の更新は
   `python scripts/check_rust_warnings.py --update` で行い、差分を確認して保持理由をコミットに残す
@@ -370,7 +370,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    - `cargo fmt --all --check` を、**配布ビルドの入力の作業場所で**流す (`.claude\worktrees\` の中でも通る。v5.10.1 は通らなかったため
      整形の崩れがビルドの後に見つかり、タグとビルドの入力が 1 ファイルずれた。§1.961)。
    - viewer context 監査 (`cargo test --locked -p viewer_context_audit` + `cargo run --locked -p viewer_context_audit`) は、
-     9.8 の `test-lib-full.ps1` と `test-full.ps1` が最初に同じ 2 つを同じ引数で流し、失敗ならテストへ進まずに止まる
+     9.8 の `test-lib-full.ps1` は最初に、`test-full.ps1` は nextest の事前確認と clippy・警告の増加・portable check の後に、同じ 2 つを同じ引数で流す。失敗なら後続のテストへ進まずに止まる
      (`scripts/test-tools-common.ps1` の `Invoke-MivViewerContextAudit`)。9.8 は毎リリース必須なので、ここで別に流さなくてよい。
      9.8 より前に確かめたいときだけ手で流す。
    v5.6.0 は公開後の CI で、v5.9.0 は公開前の手元の実行で、監査の許可リストに未登録の API が見つかった。

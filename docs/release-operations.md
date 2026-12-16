@@ -237,7 +237,7 @@ perf/idle検証および実アプリsmokeの実行前に適用する。必須検
   「コンパイルが通る」だけでは不十分 — **実行して初めて stale assertion が出る**
   (過去に統合テストの実行時 failure を push 直前に踏んだ)。
 - `cargo test --bin mimageviewer-core` は `tests/` 配下の統合テストを**実行しない**。
-  pre-push の `cargo clippy --all-targets` は tests/ を**コンパイルするだけで実行しない**。
+  `test-full.ps1` の `cargo clippy --locked --all-targets` は tests/ を**コンパイルするだけで実行しない**。
 - **`cargo test 2>&1 | tail -N` を使わない**: ① tail の exit 0 が cargo の失敗を隠す、
   ② cargo は最初に失敗したバイナリで停止するので tail には末尾しか出ない。
   background 実行 (real exit code が返る) + 全文確認で見る。

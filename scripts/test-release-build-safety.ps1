@@ -349,10 +349,10 @@ Assert-OrderedText $testFull @(
     'public static extern uint SetErrorMode(uint mode);',
     'public static extern uint GetErrorMode();',
     '$effectiveMode = [MivTestErrorMode]::GetErrorMode()',
-    '& cargo clippy --all-targets',
-    '& $pythonCommand @pythonPrefix scripts/check_rust_warnings.py',
-    '& cargo check --bin mimageviewer-core --features portable',
     '& cargo nextest --version',
+    '& cargo clippy --locked --all-targets',
+    "`$warningResult = Invoke-MivTool `$pythonCommand (`$pythonPrefix + @('scripts/check_rust_warnings.py')) `$repoRoot",
+    '& cargo check --locked --bin mimageviewer-core --features portable',
     '& cargo nextest run --workspace --features pack-build-tools @nextestArgs',
     '& cargo test --workspace --features pack-build-tools --doc --no-fail-fast',
     '& cargo nextest run --manifest-path vendor/egui/Cargo.toml --lib @nextestArgs',
@@ -394,9 +394,12 @@ public static class MivFakeCargo
             int offset = launcher ? 1 : 0;
             if (args.Length > offset && args[offset] == "-c")
             {
+                if (args.Length != offset + 2 || args[offset + 1] != "import sys; sys.exit(sys.version_info < (3, 10))") return 97;
+                if (Environment.GetEnvironmentVariable("MIV_FAKE_PYTHON_STDERR") == "1") Console.Error.WriteLine("Python probe warning");
                 File.AppendAllText(Environment.GetEnvironmentVariable("MIV_FAKE_PYTHON_LOG"), interpreter + Environment.NewLine);
                 return interpreter == Environment.GetEnvironmentVariable("MIV_FAKE_PYTHON_AVAILABLE") ? 0 : 127;
             }
+            if (interpreter != Environment.GetEnvironmentVariable("MIV_FAKE_PYTHON_AVAILABLE")) return 96;
             if (args.Length != offset + 1 || args[offset] != "scripts/check_rust_warnings.py") return 99;
         }
         // DLL staging needs metadata, but only test-gate children belong in
@@ -410,7 +413,7 @@ public static class MivFakeCargo
         string log = Environment.GetEnvironmentVariable("MIV_FAKE_CARGO_LOG");
         int call = File.Exists(log) ? File.ReadAllLines(log).Length + 1 : 1;
         uint mode = GetErrorMode();
-        File.AppendAllText(log, String.Format("call={0};mode=0x{1:X8};jobs={2};args={3}{4}", call, mode, Environment.GetEnvironmentVariable("CARGO_BUILD_JOBS"), String.Join(" ", args), Environment.NewLine));
+        File.AppendAllText(log, String.Format("call={0};mode=0x{1:X8};jobs={2};tool={5};args={3}{4}", call, mode, Environment.GetEnvironmentVariable("CARGO_BUILD_JOBS"), String.Join(" ", args), Environment.NewLine, interpreter));
         int failCall;
         int failCode;
         Int32.TryParse(Environment.GetEnvironmentVariable("MIV_FAKE_CARGO_FAIL_CALL"), out failCall);
@@ -443,13 +446,29 @@ param(
     [int] $FailCall,
     [int] $FailCode,
     [string] $PythonAvailable = 'python3',
+    [switch] $MissingPython3,
+    [switch] $PythonStderr,
     [AllowEmptyString()] [string] $BuildJobs = '',
     [switch] $SuppressCrashDialogs
 )
 
 $ErrorActionPreference = 'Stop'
 $stubDir = Split-Path -Parent $FakeCargo
+if ($MissingPython3) {
+    # Truly absent command, not an executable returning 127. PATH stays isolated.
+    $commandDir = Join-Path $stubDir ('missing-python-' + [guid]::NewGuid().ToString('N'))
+    [void] [IO.Directory]::CreateDirectory($commandDir)
+    foreach ($name in @('cargo', 'python', 'py')) {
+        Copy-Item -LiteralPath (Join-Path $stubDir ($name + '.exe')) -Destination $commandDir
+    }
+    $FakeCargo = Join-Path $commandDir 'cargo.exe'
+    $stubDir = $commandDir
+}
 $env:PATH = $stubDir
+# Functions/aliases must never be used as Python applications or reuse stale exits.
+function python3 { throw 'Python function must not run' }
+Set-Alias python python3
+$env:MIV_FAKE_PYTHON_STDERR = if ($PythonStderr) { '1' } else { '0' }
 $expectedCargo = [System.IO.Path]::GetFullPath($FakeCargo)
 $cargoCommands = @(Get-Command cargo -CommandType Application -ErrorAction Stop)
 if ($cargoCommands.Count -ne 1) {
@@ -532,10 +551,10 @@ exit $gateExit
     }
 
     $expectedStages = @(
-        'clippy --all-targets',
-        'scripts/check_rust_warnings.py',
-        'check --bin mimageviewer-core --features portable',
         'nextest --version',
+        'clippy --locked --all-targets',
+        'scripts/check_rust_warnings.py',
+        'check --locked --bin mimageviewer-core --features portable',
         'test --locked -p viewer_context_audit',
         'run --locked -p viewer_context_audit',
         'nextest run --workspace --features pack-build-tools',
@@ -555,23 +574,30 @@ exit $gateExit
         }
     }
     # Probe order and py -3 fallback, including missing/old/Store-alias Python.
-    foreach ($available in @('python3', 'python', 'py', 'none')) {
-        $probeLog = Join-Path $testRootFull ("probe-$available.log")
-        $probeOutput = @(& powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $stubRunner -TestFull $testFullPath -FakeCargo $fakeCargo -CargoLog $probeLog -FailCall 0 -FailCode 0 -PythonAvailable $available -SuppressCrashDialogs 2>&1)
+    foreach ($pythonCase in @(
+        @{ Name = 'python3'; Available = 'python3'; Flags = @(); Probes = 'python3' },
+        @{ Name = 'python'; Available = 'python'; Flags = @(); Probes = 'python3,python' },
+        @{ Name = 'py'; Available = 'py'; Flags = @(); Probes = 'python3,python,py' },
+        @{ Name = 'none'; Available = 'none'; Flags = @(); Probes = 'python3,python,py' },
+        @{ Name = 'missing'; Available = 'python'; Flags = @('-MissingPython3'); Probes = 'python' },
+        @{ Name = 'stderr'; Available = 'python3'; Flags = @('-PythonStderr'); Probes = 'python3' }
+    )) {
+        $available = $pythonCase.Available
+        $pythonFlags = $pythonCase.Flags
+        $probeLog = Join-Path $testRootFull ("probe-$($pythonCase.Name).log")
+        $probeOutput = @(& powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $stubRunner -TestFull $testFullPath -FakeCargo $fakeCargo -CargoLog $probeLog -FailCall 0 -FailCode 0 -PythonAvailable $available -SuppressCrashDialogs @pythonFlags 2>&1)
         $probeExit = $LASTEXITCODE
         $probeCalls = @(Get-Content -LiteralPath $probeLog -Encoding UTF8)
         $probes = @(Get-Content -LiteralPath ($probeLog + '.python') -Encoding UTF8)
-        $expectedProbes = switch ($available) {
-            'python3' { 'python3' }
-            'python' { 'python3,python' }
-            default { 'python3,python,py' }
-        }
-        Assert-True (($probes -join ',') -eq $expectedProbes) "wrong Python probe order: $probes"
+        Assert-True (($probes -join ',') -eq $pythonCase.Probes) "wrong Python probe order: $probes"
         if ($available -eq 'none') {
-            Assert-True ($probeExit -eq 1 -and $probeCalls.Count -eq 1) 'missing Python did not stop before portable/tests'
+            Assert-True ($probeExit -eq 1 -and $probeCalls.Count -eq 2) 'missing Python did not stop before portable/tests'
             Assert-True (($probeOutput -join "`n").Contains('Python 3.10+ is required')) 'missing Python diagnostic absent'
         } else {
             Assert-True ($probeExit -eq 0 -and $probeCalls.Count -eq 14) "Python fallback failed: $available"
+            Assert-True ($probeCalls[2].Contains(";tool=$available;")) 'warning gate did not use the selected Python executable'
+            $expectedPythonArgs = if ($available -eq 'py') { '-3 scripts/check_rust_warnings.py' } else { 'scripts/check_rust_warnings.py' }
+            Assert-True ($probeCalls[2].EndsWith('args=' + $expectedPythonArgs)) 'warning gate Python arguments changed'
         }
     }
     # Every stage, including missing nextest and doctests, must stop the gate.
@@ -588,7 +614,7 @@ exit $gateExit
         foreach ($call in $failureCalls) {
             Assert-True ($call.Contains(';jobs=8;')) "failure path child escaped build jobs cap: $call"
         }
-        if ($failCall -eq 4) {
+        if ($failCall -eq 1) {
             Assert-True (($failureOutput -join "`n").Contains('cargo install cargo-nextest --locked')) 'missing nextest did not print installation instructions'
         }
     }
@@ -601,7 +627,7 @@ exit $gateExit
     }
 }
 
-Write-Host '[release-build-safety-test] caller/ordering/stub checks PASS (9 jobs selector cases; 29 gate runs: 2 success, 9 jobs, 4 Python, 14 stage failures)'
+Write-Host '[release-build-safety-test] caller/ordering/stub checks PASS (9 jobs selector cases; 31 gate runs: 2 success, 9 jobs, 6 Python, 14 stage failures)'
 & (Join-Path $PSScriptRoot 'test-build-process-policy.ps1') -PowerShellOnly:$PowerShellOnly
 
 Write-Host '[release-build-safety-test] PASS'
