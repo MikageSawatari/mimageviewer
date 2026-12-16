@@ -1,6 +1,6 @@
 # §1.1113 付箋の画像への書き込み (丸・四角・文字・消しゴム) — 設計
 
-作成: 2026-12-16 / ClaudeCode (設計担当)。状態: **設計第 1 版、独立レビュー前、実装前**。
+作成: 2026-12-16 / ClaudeCode (設計担当)。状態: **設計第 2 版 (独立レビュー第 1 回 ACCEPT_WITH_CHANGES の P2 3 件を反映、§14)、実装前**。
 バックログ: [next-release-backlog.md §1.1113](next-release-backlog.md)。土台: [付箋ボードの設計](reference-board-975-plan.md)。
 
 **実行時の挙動について、この文書の中に設計担当の観測はない** (製品バイナリは起動していない)。
@@ -76,7 +76,9 @@ Mark = Ellipse { rect: NormRect }        // 丸。rect に内接する楕円
 - 書き込みの保存は専用の `UPDATE items SET marks=?1,updated_ms=?2 WHERE id=?3` (`SaveMarks`)。その付箋の一覧をまるごと書く (付箋 1 行の 1 列。ボード全体は書き直さない)。
   遅れて届く位置・表示・切り抜きの保存は marks を書かない。複製は memo と同じく marks も写す。付箋を外すと行ごと消える。
 - 読み込み: 形式が読めない・版 `v` が 1 でない・値が範囲外のときは、memo の検査と同じく**その行を不正として扱う** (既存の不正な行の扱いに乗せる)。
+  既存の扱いでは、不正な行が 1 つあると**そのボードの一覧の読み込み全体が失敗**する (`store.rs` の一覧読み込み)。
   mIV が書くのは検査済みの値だけなので、起きるのは DB を外から書き換えたときだけ (まれな失敗として割り切る)。
+- 移行は段を順に進める形にする (開いた時点の `version` を 1 回読んで分岐する今の形のままだと、1 → 2 の後の 2 → 3 が走らない)。
 
 ## 4. 道具の帯
 
@@ -92,8 +94,13 @@ Mark = Ellipse { rect: NormRect }        // 丸。rect に内接する楕円
 - 出すとき: 「動かせる」状態で、ポインタが乗っている付箋 (今のホバーの二重枠と同じ条件) で、手の操作が `Idle` のとき。
   および書き込み中 (`Marking`、§5) の付箋では、ポインタが外れていても出したまま、選んでいる道具を示す。
   見るだけ・移動中・拡大縮小中・切り抜き中・メニューやメモの編集中・変更の受付の停止中は出さない。
-- reducer の `pointer_presentation` の決まりに 1 つ足し、変化したときだけ `SetToolbar { item, toolbar: Option<ToolbarView> }` を出す (`SetBorder` と同じ所で)。
+- reducer に帯の表示の導出 (`toolbar_presentation() -> Option<(ItemId, ToolbarView)>`) を足し、**その値全体**が変化したときだけ
+  `SetToolbar { item, toolbar: Option<ToolbarView> }` を出す (`SetBorder` と同じ所で)。対象の付箋が同じでも、Idle → 移動では帯が消え、
+  Idle → 書き込み中や道具の切り替えでは帯の中身が変わるため、枠の対象 ID だけを比べない。
+  書き込み中は、ポインタの観測 (`pointer.item`) が消されても手の操作の持ち主から導く。ポインタの観測 (`PointerObserved`) を Idle だけで受ける今の決まりは変えない。
   `ToolbarView` は選んでいる道具 (`Option<Tool>`) だけを持ち、位置は描画側で `toolbar_layout` から求める。
+- `toolbar_layout` には、描画と当たり判定で**同じ窓の物理矩形・DPI・`GripMetrics`** を渡す。描画側は適用済みの物理矩形 (`item_host` の applied rect) を使うので、
+  入力側も同じ整数化の規則にそろえる。帯の背景・余白を含む全域で、カーソルは矢印、押しても図形の操作・移動に落ちない。
 - 帯の上ではカーソルを矢印にし、端のヒント (「Ctrl+ドラッグ: 切り抜き」) を出さない。書き込み中の画像の上では十字にする。
 
 ## 5. 操作
@@ -112,6 +119,14 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
   (`press_admission` の有効化・前面化、ほかの付箋の押下・項目メニューの拒否、貼り付け・ドロップの拒否、`pointer_presentation`、
   `reduce` のポインタの再照合、`cancel_gesture`、DPI の変更、見るだけ・隠す・切り替え・削除・終了の先の取消) は、
   `Marking` も同じ側に入れる。分け方を 1 か所の helper (`edit_session_item()` など) にまとめ、書き漏らしを避ける。
+- ただし `Cropping` の分岐を機械的に全部置き換えない (第 1 回レビュー)。分け方:
+  - 共通 helper へ: 編集対象だけの項目メニュー・有効化 / Raise・Move の受付 (`board_input.rs` の press admission と pointer_move の対象の絞り)、
+    編集の終了後のポインタの再照合・観測の消去・枠の対象の導出 (`board_state.rs` の `reduce` と `pointer_presentation`)。
+  - `Marking` 専用の分岐: カーソル (十字)、capture、押下 (図形・文字・消しゴム)、Move (プレビュー)、キー (Esc だけ)。切り抜きの枠の操作・Enter の確定は継承しない。
+  - 切り抜き専用のまま: `BeginCrop` / `CropTo` / `ConfirmCrop` などの命令と、DPI の変更での切り抜き専用の窓の復元。DPI の変更では書き込み中を取り消してから通常の `dpi_changed` に進む。
+  - コピー (Ctrl+C・メニュー): 切り抜き中は禁止だが、書き込み中は表示の範囲を変えないので**許す** (今までどおり書き込みを含めない画像)。
+  - `can_edit()` は `Idle` だけのまま。書き込み中の新しい操作は専用の分岐で受ける。付箋を外す (Delete・メニュー) は今の「手の操作中は拒否」のまま。
+    「削除で取り消す」はボードの削除のこと。
 - 違い: 書き込み中は窓の位置・大きさ・表示を変えない (切り抜きのような一時的な全体表示はしない)。そのため取消で窓を戻す処理は無く、
   取消は「描いている途中の 1 つを捨てて `Idle` に戻る」だけ。**確定済みの書き込みは取消でも残る** (1 つずつ確定のたびに保存済み)。
 
@@ -127,8 +142,12 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 ### 5.3 丸・四角
 
 - 画像の上 (帯の外) で左を押すと capture を取り、ドラッグで箱を作る (途中は `PreviewMark` で描くだけ、保存しない)。
-- 離したとき: 動きが縦横とも 4 論理 px 未満なら**クリック**とみなし、押した点を中心に画面で 28 論理 px の丸 / 四角を置く (地図に印を付けるのは主にクリック)。
-  それ以上ならドラッグの箱をそのまま使う。箱は元画像の範囲 `[0,1]` と今の切り抜きの範囲に収める (見えない場所に書き込まない)。
+- 離したとき: **離した位置の画面座標 (`PointerReleased` の point) から終点を求める**。今の左 UP の経路は位置を捨てて `PointerUp` にするので、
+  書き込み中の左 UP だけは位置を持ったまま確定へ進める (途中の Move が無く、押した所と違う所で離す場合も同じ)。移動・拡大縮小の確定経路は変えない。
+- 動きが縦横とも 4 論理 px 未満なら**クリック**とみなし、押した点を中心に画面で 28 論理 px の丸 / 四角を置く (地図に印を付けるのは主にクリック)。
+  それ以外はドラッグの箱を使い、**各軸が 4 論理 px (かつ元画像 1 px) に満たなければ、その軸だけ中心を保って広げる** (横だけ・縦だけのドラッグで高さ / 幅 0 にしない)。
+  各軸の大きさの上限は今の切り抜きの幅・高さ。最後に箱を今の切り抜きの範囲 (元画像の `[0,1]` の内側) へ平行移動で収める (見えない場所に新しく書き込まない)。
+  プレビューにも同じ規則を使う。
 - 確定ごとに `ApplyMarks` (描画) と `SaveMarks` (保存) を出す。書き込み中のまま、続けて次の印を付けられる。
 - capture を予期せず失ったら、描いていた 1 つを捨てる (書き込み中のまま)。左のダブルクリックは無視する (2 つ目を作らない)。
 - 正円・正方形にそろえる Shift などの修飾キーは付けない (後回し)。
@@ -141,13 +160,23 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 - 入力は**メモの編集の経路をそのまま使う** (`memo::Edit` に「何を編集するか」の `target: Memo | TextMark { at, size }` を足す)。
   IME は EDIT の既定の処理に任せ、変換中の Enter / Esc は EDIT に渡す (メモと同じ)。
   違いは 3 つだけ: 1 行の EDIT (改行なし)、**Enter 単独で確定** (メモは Ctrl+Enter)、入力欄の位置と幅 (押した点の右下、幅は画面で 200 論理 px を作業領域に収める)。
+  `target` で分ける場所 (第 1 回レビューの照合): 確定の処理 (`finish_memo`: 文字は空なら何も足さない・メモは空なら消す、上限と保存先)、
+  EDIT の作成 (`memo_native` の高さ・style・上限・Enter の判定)、`item_host` の作成時と再同期の両方の位置 (今は `frame.memo` と画像の rect を渡している)、
+  `board_driver` の作業領域 (画像が複数の画面にまたがるときは、押した点のある画面の作業領域に収める)。
   focus の喪失・欄外の押下で確定、Esc で取消、空なら何も作らない (メモと同じ)。上限 100 UTF-16 単位は `EM_SETLIMITTEXT`。
 - 確定すると `Mark::Text` を足して `ApplyMarks` と `SaveMarks`。既存の文字の書き直しはしない (消しゴムで消して書き直す)。
 
 ### 5.5 消す
 
 - 消しゴムの道具で画像の上を左クリックすると、その点に当たる書き込みのうち**いちばん新しい 1 つ**を消して保存する。書き込み中のまま続けて消せる。
-  当たり判定は画面の座標で: 丸・四角は線の周り ±6 論理 px と、小さい (画面で 40 論理 px 未満の) ものは中まで、文字は文字の箱。何にも当たらなければ何もしない。
+- 当たり判定は**最後に描いた形**で行う。文字の箱は DirectWrite の実測でしか分からず、文字数からの推測では日本語・絵文字・フォントの代替で描画とずれるため (第 1 回レビュー)。
+  - 描画の側 (item host) が、書き込みごとに描いた窓の座標の形 (丸・四角の矩形、文字の実測の箱。最小 8 物理 px と client clip を反映) を `DrawnMarks` として持つ。
+  - reducer は押下で `Effect::HitMark { item, point, revision }` を出す。Driver はメモの `CollectMemoText` と同じく**同期で終わる**効果として、
+    `DrawnMarks` に純粋な当たり判定 `marks::hit(drawn, point, tolerance) -> Option<index>` を掛け、`Event::MarkHit { item, revision, index }` を返す。
+  - reducer は、書き込み中で同じ付箋、`revision` (付箋ごとの書き込みの一覧の版。変えるたびに 1 増やす) が今と同じときだけ、その 1 つを消して `ApplyMarks` / `SaveMarks` を出す。
+    違えば何もしない。描かれていない (読み込み中等) なら `index: None`。
+  - 判定の規則 (純粋関数、テストでは形を注入する): 丸・四角は線の周り ±6 論理 px、小さい (画面で 40 論理 px 未満の) ものは中まで。文字は箱。
+    重なりは新しいものが先。切り抜きの端を新しい輪郭として判定しない (形は切り抜かずにそのまま、clip の外は当たらない)。何にも当たらなければ何もしない。
 - 項目メニューに「書き込み」の子メニューを置く: 丸で印を付ける / 四角で印を付ける / 文字を書く / 消しゴム / (区切り) / 最後の書き込みを消す / 書き込みをすべて消す。
   後ろの 2 つは書き込みが 1 つ以上のときだけ有効。すべて消すは確認なし (メモを消すと同じ)。メニューは帯を出せない小さな付箋の入口も兼ねる。
 - 取り消し (Ctrl+Z) とやり直しは作らない。消しゴムと「最後の書き込みを消す」で足りるとみる (後回し)。
@@ -162,6 +191,10 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 
 - `render_plan` に純粋な描画命令を足す (`MarkOp::Ellipse / Box / Text`、帯の `ToolbarOp`)。書き込みは画像の写し方 (`plan.source` と `plan.transform`) と同じ写像で
   窓の座標へ直し、窓の大きさの中で描く (はみ出しは既存の client clip で切れる)。切り抜きの編集中の全体表示でも同じ写像で正しい位置に出る。
+- 写像は**往復できる 1 組の関数**にまとめる: 元画像の正規化座標 ⇄ `plan.source` の中の単位座標 ⇄ `plan.transform` ⇄ 窓の座標。
+  押下の点から元画像の座標を求める入力側もこれを使う。既存の `geometry::source_point` は切り抜きの編集の全体表示専用で、切り抜き済みの通常の付箋には使えない。
+- 文字の大きさ・既定の丸の大きさの換算には、**元画像の寸法** (`ShownItem.image_size`) を使う。worker が縮めた表示用の bitmap の寸法は使わない。
+- 既存の書き込みは、切り抜きとの交わりに置き換えずにそのまま描いて clip で切る。
 - 順番: 画像 → 書き込み → 切り抜きの枠とホバーの二重枠 (既存) → 帯。不透明度は付箋全体に 1 回掛かる (既存の DComp の効果)。
 - 文字は DirectWrite の `Yu Gothic UI` の太字、大きさは `size × 表示倍率`。文字の配置は毎回作ってよい (300 個までなので小さい)。
   `board_perf` に描画の区間を 1 つ足し、書き込みが多いときの描画時間を perf ログで見られるようにする。
@@ -177,6 +210,7 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 | 帯の表示 | reducer の判定 → `SetToolbar` | 窓の model が持ち、描画は `toolbar_layout` から |
 | 保存 | store worker | `SaveMarks { item, marks }` → `Store::update_marks`。受付順 |
 | 文字の下書き | EDIT だけ (メモと同じ) | `MemoFinished` → reducer が `Mark::Text` を足す |
+| 描いた形 (消しゴムの当たり判定用) | item host (描画の側) | 描画のたびに作り直す。`HitMark` → 同期で `MarkHit` を返す。reducer は revision を照合して消すかを決める |
 
 - すべて board スレッドの中。App・egui・detached・viewport には触れない。設定 (`Settings`) にも足さない。
 - 変更の受付が止まっている (`ChangeState::Stopped`) ときは入れない・帯を出さない (`edits_available` に乗る)。
@@ -208,6 +242,7 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 - `board_state` (reducer): 帯のクリックで入る / 替える / 出る、Esc・右クリック・隠す・切り替え・見るだけ・削除・DPI での取消と確定済みの保持、
   クリックとドラッグの確定で `ApplyMarks` + `SaveMarks`、capture の喪失、ほかの付箋の押下・メニュー・貼り付け・ドロップの拒否、
   文字で `Idle` へ出てメモの経路が `TextMark` で開く、Enter 単独の確定、空の文字、上限、変更停止中の拒否。
+  横だけ・縦だけ・逆向き・切り抜きの端のドラッグ、Move の無い Down → 別の位置の UP、`MarkHit` の revision の不一致、書き込み中のコピーの許可、帯の表示の値の変化 (Idle → 移動・道具の切り替え)。
 - `render_plan`: 書き込みと帯の命令の順番と座標。
 - Driver の契約テスト (`board_memo_contract_tests` と同じ形): 文字の入力欄の開閉と確定が本番の Driver を通る。
 
@@ -222,3 +257,17 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint }
 
 帯の見た目と大きさ、高 DPI と混在 DPI、ホバーで出し消しするときのちらつき、IME での文字の入力 (変換中の Enter / Esc、確定)、
 文字の大きさと読みやすさ、書き込みが多いときの描画の速さ、v6.2 で v6.3 の DB を開いたときの通知。
+
+## 14. 独立レビューの記録
+
+### 第 1 回 (2026-12-16、Codex `gpt-6.1-sol` / xhigh / read-only、第 1 版 5bc9ef347 に対して)
+
+判定 ACCEPT_WITH_CHANGES。P1 なし。P2 3 件をすべて第 2 版に反映した:
+
+1. 横だけ・縦だけのドラッグで高さ / 幅 0 の箱になり `NormRect::is_valid` を満たさない → 各軸の最小と、切り抜きの範囲への収め方を §5.3 に定義。
+2. 左 UP の位置を今の経路 (`PointerReleased` → `PointerUp`) が捨てる → 書き込み中の左 UP は離した位置で確定 (§5.3)。
+3. 文字の消しゴムの判定に描画の実測が要るのに経路が無い → 描画の側が描いた形を持ち、同期で終わる効果で当たりを返す (§5.5)。
+
+照合の結果として §3.2 (移行の段・不正な行の扱い)、§4 (帯の表示の比較の単位・同じ物理矩形)、§5.1 (`Cropping` の分岐の分け方・コピーを許す・`can_edit` は Idle のまま)、
+§5.4 (`target` で分ける場所)、§6 (往復の写像・元画像の寸法) を追記した。保存の形 (列 + JSON)・版の移行・旧版での拒否・メモの入力欄の使い回し・帯の構成は妥当との判定。
+
