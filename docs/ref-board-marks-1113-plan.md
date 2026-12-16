@@ -406,3 +406,27 @@ ref_board::board_thread::driver::contracts::marks::pointer_toolbar_double_clicks
 ```
 
 ビルド時の重点: MarkDrag の追加フィールドの初期化、EDITOR の作成時と再同期時の DPI の可視範囲、Windows の WM_CHAR 分岐。実機の警告音・IME と混在 DPI の見た目は未確認。
+
+
+### 15.6 独立実装レビュー 2 回目の指摘への対応 (2026-12-16)
+
+対象 e2715fc56 の指摘 3 件について、設計担当がコードで照合した旨を受領して修正した。
+設計担当から、旧式の距離計算は Python でも、中心の本来の距離 9 px に対して 5.0625 px になるとの共有があった。実装担当による実行結果ではない。
+今回のビルド・テスト・rustfmt・独立レビューは未実施 (設計担当が行う)。実機の挙動は未確認。cargo・コミット・内部の helper レビューは行っていない。
+
+1. ellipse_distance の二分法は u = t + b² へ変数を替えた。分母は短軸側が u、長軸側が u + (a-b)(a+b) とし、解の近くの桁落ちを避ける。半径 0 は線分または点への距離、円は中心への距離と半径の差で計算する。100×100 px の (25,14) → (75,32) を shape → client_rect → hit_revision に通す回帰テストと、退化した楕円・軸近傍の距離のテストを追加した。
+2. 四角の内側が clip を覆うかは、半開の contains ではなく上下左右を等号込みで直接比較する。楕円は白い縁までの距離が半幅と等しいだけでは可視としない。四角と楕円で、clip 全体を囲んで接するだけ・わずかに描かれる・完全に隠れる、の 3 状態を検査するテストを追加した。
+3. 物理座標の境界テストに幅 400 px・開始 112 px を追加した。reducer にも Down (112,100) → Move なし → UP (116,100) を追加し、28 px のクリック図形ではなく 4 px のドラッグ図形を確定することを検査する。
+
+変更ファイル: src/ref_board/marks.rs、src/ref_board/board_marks_tests.rs、本書。
+追加・修正テストの完全名 (すべて未実行):
+
+```text
+ref_board::marks::review_tests::integer_drag_ellipse_center_roundtrip_stays_outside_eraser_tolerance
+ref_board::marks::review_tests::degenerate_ellipse_distance_is_distance_to_segment_or_point
+ref_board::marks::review_tests::enclosing_outline_contact_is_hidden_but_positive_clip_overlap_is_visible
+ref_board::marks::review_tests::click_boundary_uses_physical_deltas_at_different_origins
+ref_board::board_state::tests::marks::four_pixel_release_without_move_is_drag_at_rounding_sensitive_origin
+```
+
+未確認: 今回の型・コンパイル・自動テスト、実機での消しゴムの挙動。静的な差分検査のみ実施。

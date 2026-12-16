@@ -216,6 +216,27 @@ fn mark_release_uses_up_position_without_move_and_commits_each_shape_once() {
 }
 
 #[test]
+fn four_pixel_release_without_move_is_drag_at_rounding_sensitive_origin() {
+    let mut state = ready();
+    let shown = state.item_mut(ITEM).unwrap();
+    shown.window.rect.x = 0.0;
+    shown.window.rect.y = 0.0;
+    assert_eq!(shown.window.rect.width, 400.0);
+    let pressed = down(enter(state, Tool::Box), Point { x: 112.0, y: 100.0 });
+    assert!(!saved(&pressed));
+    let released = up(pressed.state, Point { x: 116.0, y: 100.0 });
+    assert!(saved(&released));
+    let Mark::Box { rect } = released.state.item(ITEM).unwrap().marks[0] else {
+        unreachable!()
+    };
+    let (plan, _) = released.state.mark_plan(ITEM).unwrap();
+    let rect = marks::client_rect(&plan, rect);
+    assert!((rect.width - 4.0).abs() < 1e-10);
+    assert!((rect.height - 4.0).abs() < 1e-10);
+    assert_eq!(released.state.item(ITEM).unwrap().marks.len(), 1);
+}
+
+#[test]
 fn cropped_rotated_marks_use_the_same_rounded_window_map_for_press_and_release() {
     let mut state = ready();
     let shown = state.item_mut(ITEM).unwrap();

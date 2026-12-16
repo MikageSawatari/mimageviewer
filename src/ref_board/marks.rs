@@ -330,30 +330,233 @@ mod review_tests {
     }
     #[test]
     fn click_boundary_uses_physical_deltas_at_different_origins() {
-        let plan = render_plan(&ItemView::default(), None, 713, 997).unwrap();
-        for origin in [13.0, 317.0] {
-            for delta in [3.0, 4.0, 5.0] {
-                let a = Point {
-                    x: origin,
-                    y: 100.0,
-                };
-                let b = Point {
-                    x: origin + delta,
-                    y: 100.0,
-                };
-                let Mark::Box { rect } = make(
-                    &plan,
-                    from_client(&plan, a),
-                    from_client(&plan, b),
-                    Some((a, b)),
-                ) else {
-                    unreachable!()
-                };
-                assert!(
-                    (client_rect(&plan, rect).width - if delta < 4.0 { 28.0 } else { delta }).abs()
-                        < 1e-9
-                );
+        for (width, origins) in [(713, [13.0, 317.0]), (400, [112.0, 317.0])] {
+            let plan = render_plan(&ItemView::default(), None, width, 997).unwrap();
+            for origin in origins {
+                for delta in [3.0, 4.0, 5.0] {
+                    let a = Point {
+                        x: origin,
+                        y: 100.0,
+                    };
+                    let b = Point {
+                        x: origin + delta,
+                        y: 100.0,
+                    };
+                    let Mark::Box { rect } = make(
+                        &plan,
+                        from_client(&plan, a),
+                        from_client(&plan, b),
+                        Some((a, b)),
+                    ) else {
+                        unreachable!()
+                    };
+                    assert!(
+                        (client_rect(&plan, rect).width - if delta < 4.0 { 28.0 } else { delta })
+                            .abs()
+                            < 1e-9
+                    );
+                }
             }
+        }
+    }
+    #[test]
+    fn integer_drag_ellipse_center_roundtrip_stays_outside_eraser_tolerance() {
+        let plan = render_plan(&ItemView::default(), None, 100, 100).unwrap();
+        let a = Point { x: 25.0, y: 14.0 };
+        let b = Point { x: 75.0, y: 32.0 };
+        let Mark::Ellipse { rect } = shape(
+            Tool::Ellipse,
+            MarkDrag {
+                token: CaptureToken(1),
+                anchor: from_client(&plan, a),
+                current: from_client(&plan, b),
+                physical_anchor: a,
+                physical_current: b,
+            },
+            &plan,
+            ImageSize {
+                width: 100,
+                height: 100,
+            },
+            96,
+        ) else {
+            unreachable!()
+        };
+        let rect = client_rect(&plan, rect);
+        let drawn = DrawnMarks {
+            revision: 7,
+            dpi: 96,
+            clip: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            shapes: vec![DrawnMark {
+                index: 0,
+                shape: DrawnShape::Ellipse(rect),
+            }],
+        };
+        for point in [
+            Point { x: 50.0, y: 23.0 },
+            Point {
+                x: 50.0 + 1e-14,
+                y: 23.0 + 1.78e-15,
+            },
+        ] {
+            assert!((ellipse_distance(rect, point) - 9.0).abs() < 1e-10);
+            assert_eq!(drawn.hit_revision(7, point), None);
+        }
+        assert_eq!(drawn.hit_revision(7, Point { x: 50.0, y: 15.0 }), Some(0));
+    }
+    #[test]
+    fn degenerate_ellipse_distance_is_distance_to_segment_or_point() {
+        for (rect, point, expected) in [
+            (
+                Rect {
+                    x: 2.0,
+                    y: 3.0,
+                    width: 0.0,
+                    height: 0.0,
+                },
+                Point { x: 5.0, y: 7.0 },
+                5.0,
+            ),
+            (
+                Rect {
+                    x: 2.0,
+                    y: 3.0,
+                    width: 10.0,
+                    height: 0.0,
+                },
+                Point { x: 7.0, y: 7.0 },
+                4.0,
+            ),
+            (
+                Rect {
+                    x: 2.0,
+                    y: 3.0,
+                    width: 10.0,
+                    height: 0.0,
+                },
+                Point { x: 15.0, y: 7.0 },
+                5.0,
+            ),
+            (
+                Rect {
+                    x: 2.0,
+                    y: 3.0,
+                    width: 0.0,
+                    height: 10.0,
+                },
+                Point { x: 6.0, y: 8.0 },
+                4.0,
+            ),
+            (
+                Rect {
+                    x: 2.0,
+                    y: 3.0,
+                    width: 0.0,
+                    height: 10.0,
+                },
+                Point { x: 5.0, y: 17.0 },
+                5.0,
+            ),
+        ] {
+            let distance = ellipse_distance(rect, point);
+            assert!(distance.is_finite());
+            assert!((distance - expected).abs() < 1e-12);
+        }
+        let rect = Rect {
+            x: 25.0,
+            y: 14.0,
+            width: 50.0,
+            height: 18.0,
+        };
+        for offset in [0.0, 1.78e-15, 1e-12] {
+            assert!(
+                (ellipse_distance(
+                    rect,
+                    Point {
+                        x: 50.0 + offset,
+                        y: 23.0 + offset
+                    }
+                ) - 9.0)
+                    .abs()
+                    < 1e-10
+            );
+        }
+    }
+    #[test]
+    fn enclosing_outline_contact_is_hidden_but_positive_clip_overlap_is_visible() {
+        for delta in [0.0, -0.01, 0.01] {
+            let clip = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 128.0,
+                height: 128.0,
+            };
+            let rect = Rect {
+                x: -10.0,
+                y: -10.0,
+                width: 140.25 + delta,
+                height: 148.0,
+            };
+            assert_eq!(painted_visible(rect, false, clip, 2.25), delta < 0.0);
+            let drawn = DrawnMarks {
+                revision: 0,
+                dpi: 96,
+                clip,
+                shapes: vec![DrawnMark {
+                    index: 0,
+                    shape: DrawnShape::Box(rect),
+                }],
+            };
+            assert_eq!(
+                drawn.hit_revision(
+                    0,
+                    Point {
+                        x: 127.999,
+                        y: 64.0
+                    }
+                ),
+                if delta < 0.0 { Some(0) } else { None }
+            );
+            // The circle encloses the entire clip. Its white inner edge passes
+            // exactly through (12,16) when radius = hypot(12,16) + 2.25.
+            let clip = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 12.0,
+                height: 16.0,
+            };
+            let radius = 22.25 + delta;
+            let rect = Rect {
+                x: -radius,
+                y: -radius,
+                width: 2.0 * radius,
+                height: 2.0 * radius,
+            };
+            assert_eq!(painted_visible(rect, true, clip, 2.25), delta < 0.0);
+            let drawn = DrawnMarks {
+                revision: 0,
+                dpi: 96,
+                clip,
+                shapes: vec![DrawnMark {
+                    index: 0,
+                    shape: DrawnShape::Ellipse(rect),
+                }],
+            };
+            assert_eq!(
+                drawn.hit_revision(
+                    0,
+                    Point {
+                        x: 11.999,
+                        y: 15.999
+                    }
+                ),
+                if delta < 0.0 { Some(0) } else { None }
+            );
         }
     }
     #[test]
@@ -597,26 +800,37 @@ fn ellipse_distance(rect: Rect, point: Point) -> f64 {
         std::mem::swap(&mut a, &mut b);
         std::mem::swap(&mut x, &mut y);
     }
+    // A zero minor radius is a segment (including the zero-length point).
+    if b == 0.0 {
+        return (x - a).max(0.0).hypot(y);
+    }
+    if a == b {
+        return (x.hypot(y) - a).abs();
+    }
+    let d = (a - b) * (a + b);
     if y == 0.0 {
-        let d = a * a - b * b;
         if d > 0.0 && a * x < d {
             let qx = a * a * x / d;
             return (qx - x).hypot(b * (1.0 - (qx / a).powi(2)).max(0.0).sqrt());
         }
         return (x - a).abs();
     }
-    let mut low = -b * b;
-    let mut high = (a * x).hypot(b * y);
-    for _ in 0..80 {
-        let t = (low + high) / 2.0;
-        if (a * x / (t + a * a)).powi(2) + (b * y / (t + b * b)).powi(2) > 1.0 {
-            low = t;
+    // Solve in u = t + b². Never recover the small minor-axis denominator
+    // by subtracting nearly equal numbers when the point is near the axis.
+    let mut low = b * y;
+    let mut high = (a * x).hypot(b * y) + b * b;
+    for _ in 0..128 {
+        let u = low + (high - low) / 2.0;
+        if u == low || u == high {
+            break;
+        }
+        if (a * x / (u + d)).powi(2) + (b * y / u).powi(2) > 1.0 {
+            low = u;
         } else {
-            high = t;
+            high = u;
         }
     }
-    let t = high;
-    (a * a * x / (t + a * a) - x).hypot(b * b * y / (t + b * b) - y)
+    (a * a * x / (high + d) - x).hypot(b * b * y / high - y)
 }
 fn corners(r: Rect) -> [Point; 4] {
     [
@@ -657,7 +871,11 @@ fn painted_visible(rect: Rect, ellipse: bool, clip: Rect, half: f64) -> bool {
             width: rect.width - 2.0 * half,
             height: rect.height - 2.0 * half,
         };
-        return !inner.is_valid() || corners(clip).iter().any(|p| !contains(inner, *p));
+        return !inner.is_valid()
+            || !(inner.x <= clip.x
+                && inner.y <= clip.y
+                && inner.x + inner.width >= clip.x + clip.width
+                && inner.y + inner.height >= clip.y + clip.height);
     }
     let center = Point {
         x: rect.x + rect.width / 2.0,
@@ -674,7 +892,8 @@ fn painted_visible(rect: Rect, ellipse: bool, clip: Rect, half: f64) -> bool {
     points
         .into_iter()
         .chain([nearest])
-        .any(|p| ellipse_distance(rect, p) <= half)
+        // Touching the client boundary alone paints no area inside the clip.
+        .any(|p| ellipse_distance(rect, p) < half)
 }
 pub(crate) fn hit(drawn: &DrawnMarks, point: Point, tolerance: f64) -> Option<usize> {
     if !contains(drawn.clip, point) {
