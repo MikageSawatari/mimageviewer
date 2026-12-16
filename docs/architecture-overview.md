@@ -1237,6 +1237,9 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | `changelog_markdown.rs` | 更新履歴 (GitHub release body) の Markdown サブセット描画。バージョン更新ダイアログ (`ui_dialogs/update_notice.rs`) から呼ばれ、見出し / 箇条書き / `**強調**` / `` `コード` `` / `<kbd>キー</kbd>` を整形。`egui_kittest` のスナップショットテスト対象 |
 | `version_highlights.rs` (v2.0.0) | 更新後の「重要な変更点」(④)。exe 埋め込みテーブル + 純関数 `highlights_to_show` (またぎ累積、unit test) + 描画 `render`。ダイアログは `ui_dialogs/whats_new.rs`。`update_check` (更新前・ネット・全文) と別物で、更新後・オフライン・操作/既定変更の主要部分のみ。`whats_new_acknowledged_version` から未読を選び、利用者が閉じたときだけ保存。main の起動通知は `startup_notice_viewer_open` で3モードの閲覧中を保留し、描画とモーダル判定を同じ visible helper へ揃える。詳細は [変更点表示計画 §2](version-highlights-plan.md#2-トリガと既読記録-12322026-10-19) |
 
+本のしおり DB の読み取り専用入口は、DB 未作成と `sqlite_master` に `book_bookmarks` 表がない状態を、どちらもしおり 0 件として扱う（書き手は表を作成してから保存する）。
+表の確認は `book_bookmarks::open_readonly_at` に集約し、メタ情報転送・Remote・集約ビューで共有する。破損・ロックなど、ほかの SQL エラーはそのまま返す。
+
 ### 検索 / インデクサ / タグ
 
 **全体像は [search-architecture.md](search-architecture.md) を参照**。

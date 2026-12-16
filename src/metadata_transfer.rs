@@ -2269,8 +2269,9 @@ where
     }
 
     let book_path = data_dir.join("book_bookmarks.db");
-    if book_path.is_file() {
-        let mut conn = open_readonly(&book_path)?;
+    if let Some(mut conn) = crate::book_bookmarks::open_readonly_at(&book_path).map_err(db_error)? {
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(db_error)?;
         prepare_metadata_scope(&mut conn, &index, &index, cancel)?;
         let mut stmt = conn
             .prepare(
@@ -8235,6 +8236,26 @@ mod tests {
 
     fn init_data_dir(path: &Path) {
         ensure_database_schemas(path).unwrap();
+    }
+
+    #[test]
+    fn export_book_bookmarks_before_schema_initialization_is_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let data = temp.path().join("data");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::write(source.join("page.jpg"), b"image fixture").unwrap();
+        let writer = Connection::open(data.join("book_bookmarks.db")).unwrap();
+
+        let summary =
+            export_at(&data, &source, true, &AtomicBool::new(false), no_progress).unwrap();
+        assert!(summary.entries > 0);
+        assert_eq!(summary.book_bookmarks, 0);
+        let tables: i64 = writer
+            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tables, 0);
     }
 
     #[test]
