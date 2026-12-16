@@ -254,7 +254,7 @@ fn select_from_archive_with_entry_limit<R: Read + Seek>(
                 None
             } else {
                 member(zip, &first.path, DOCUMENT_LIMIT)?
-                    .map(|bytes| xhtml_info(&bytes, &first.url, &first.media_type))
+                    .map(|bytes| xhtml_info(&bytes, &first.path))
                     .transpose()?
                     .and_then(|(_, direct)| direct.map(|r| r.path))
             }
@@ -588,11 +588,11 @@ mod tests {
         );
     }
     #[test]
-    fn first_page_base_selects_member_and_its_dimensions() {
-        let old_image = png(300, 400);
-        let base_image = png(200, 300);
+    fn first_page_base_v2_selects_certain_base_image() {
+        let old_image = png(200, 300);
+        let base_image = png(300, 400);
         let opf = opf("", FIRST_MANIFEST, FIRST_SPINE);
-        let page = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="images/"/></head><body><img src="first.png"/></body></html>"#;
+        let page = br#"<html><head><base href="images/"/></head><body><img src="first.png"/></body></html>"#;
         let result = select(&book(
             &opf,
             &[
@@ -602,8 +602,8 @@ mod tests {
             ],
         ));
         let json = serde_json::to_value(&result).unwrap();
-        assert_eq!(json["width"], 200);
-        assert_eq!(json["height"], 300);
+        assert_eq!(json["width"], 300);
+        assert_eq!(json["height"], 400);
         assert_found(
             result,
             CoverRule::FirstPage,
