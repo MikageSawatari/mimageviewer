@@ -1139,11 +1139,14 @@ fn click_then_type_filtered_key_before_raw_press_boundary() {
     f.hover(p);
     f.pass(vec![
         key(egui::Key::Tab, true, egui::Modifiers::NONE),
+        key(egui::Key::Tab, false, egui::Modifiers::NONE),
         pointer(p, true),
+        key(egui::Key::ArrowRight, true, egui::Modifiers::NONE),
         pointer(p, false),
-        egui::Event::Text("x".into()),
     ]);
-    assert_eq!(f.text, "xabc");
+    // Both Tabs are filtered out. Reusing raw index 2 on that list would apply ArrowRight before the press.
+    // Old result: ArrowRight at the end does nothing, then the press places the caret at 0.
+    assert_eq!(f.text, "abc");
     f.assert_cursor(1, 1);
 }
 
@@ -1176,9 +1179,9 @@ fn click_then_type_tag_enter_before_press_commits_old_draft() {
         .into_iter()
         .rev()
         .find(|f| f.id == h.id)
-        .unwrap()
-        .rect
-        .center();
+        .map(|field| egui::pos2(field.rect.right() - 20.0, field.rect.center().y))
+        .unwrap();
+    // Stay well away from the setup click at the center, so double-click exclusion cannot mask Enter.
     h.tick(vec![egui::Event::PointerMoved(p)]);
     // This pass commits and clears the draft; the typing harness's end-caret contract is inapplicable.
     h.checks = FieldChecks::Opening;

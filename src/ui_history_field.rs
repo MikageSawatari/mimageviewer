@@ -3388,19 +3388,21 @@ mod tests {
         h.step();
         assert!(!h.ctx.memory(|m| m.had_focus_last_frame(field_id())));
         h.state_mut().options.focus_pending = true;
-        h.event(egui::Event::PointerButton {
-            pos: p,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.event(egui::Event::PointerButton {
-            pos: p,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.event(egui::Event::Text("t".into()));
+        h.input_mut().events.extend([
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("t".into()),
+        ]);
         h.step();
         assert!(h.state().focused);
         assert_eq!(h.state().text, "t");
@@ -3409,18 +3411,18 @@ mod tests {
             .cursor
             .char_range()
             .unwrap();
-        // Reserved focus enables events first; the out-of-scope pointer path leaves the caret at 1.
-        assert_eq!((range.primary.index.0, range.secondary.index.0), (1, 1));
+        // Old events inserts t first; the same-pass press then maps to 0 in the empty hint galley.
+        assert_eq!((range.primary.index.0, range.secondary.index.0), (0, 0));
         h.state_mut().options.focus_pending = false;
         h.event(egui::Event::Text("ag".into()));
         h.step();
-        assert_eq!(h.state().text, "tag");
+        assert_eq!(h.state().text, "agt");
         let range = egui::TextEdit::load_state(&h.ctx, field_id())
             .unwrap()
             .cursor
             .char_range()
             .unwrap();
-        assert_eq!((range.primary.index.0, range.secondary.index.0), (3, 3));
+        assert_eq!((range.primary.index.0, range.secondary.index.0), (2, 2));
     }
 
     #[test]

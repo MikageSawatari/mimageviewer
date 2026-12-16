@@ -686,6 +686,14 @@ impl<'t> TextEdit<'t> {
                 };
                 prev_cursor_range = state.cursor.range(galley);
 
+                let live_events;
+                let input_events = match &press_order {
+                    Some(plan) if plan.suffix.is_some() => plan.prefix.as_slice(),
+                    _ => {
+                        live_events = ui.input(|i| i.filtered_events(&event_filter));
+                        live_events.as_slice()
+                    }
+                };
                 let (changed, new_cursor_range) = events(
                     ui,
                     &mut state,
@@ -702,10 +710,7 @@ impl<'t> TextEdit<'t> {
                         char_limit,
                         return_key,
                     },
-                    &match &press_order {
-                        Some(plan) if plan.suffix.is_some() => plan.prefix.clone(),
-                        _ => ui.input(|i| i.filtered_events(&event_filter)),
-                    },
+                    input_events,
                     if press_order.as_ref().is_some_and(|p| p.suffix.is_some()) {
                         EventsPhase::BeforePress
                     } else {
