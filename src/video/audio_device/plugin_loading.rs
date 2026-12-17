@@ -343,6 +343,8 @@ mod direct_load_inventory_tests {
             ("ui_dialogs/thumb_quality_fullscreen.rs", 1),
             ("ui_fullscreen/cvd_indicator_tests.rs", 8),
             ("ui_fullscreen/page_turn.rs", 1),
+            ("ui_loop_anim.rs", 1),
+            ("ui_loop_anim/stage_d_fix5_tests.rs", 1),
             ("ui_main/address_breadcrumb.rs", 1),
             ("ui_main.rs", 1),
             ("ui_page_overview.rs", 2),
