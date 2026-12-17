@@ -83212,7 +83212,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 ),
             );
             let ctx = egui::Context::default();
-            app.show_trt_install_dialog(&ctx);
+            app.poll_trt_install(&ctx);
             assert!(app.trt_install_state.is_none());
             assert_eq!(app.settings.ai_backend.as_deref(), Some("tensorrt"));
             let preferences = app.pref_state.as_mut().unwrap();
@@ -83233,6 +83233,106 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 app.settings.ai_backend
             );
         }
+    }
+
+    #[test]
+    fn trt_stage2c_fullscreen_poll_applies_success_without_drawing_dialog() {
+        use crate::ai::tensorrt_installer::{
+            InstallHandle, InstallOperation, InstallOutcome, InstallSuccess,
+        };
+        let mut app = setup_app();
+        app.fullscreen_idx = Some(0);
+        app.trt_install_state = Some(
+            crate::ui_dialogs::trt_install::TrtInstallState::for_ui_test(
+                InstallHandle::for_ui_test(
+                    vec![],
+                    InstallOutcome::Success(InstallSuccess::Updated(
+                        crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(Some(2)),
+                    )),
+                    None,
+                ),
+                InstallOperation::Update,
+                true,
+            ),
+        );
+        app.poll_trt_install(&egui::Context::default());
+        assert!(app.trt_install_state.is_none());
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(
+            app.ai_runtime_init
+                .trt_worker_lifecycle()
+                .builtin_engine_set()
+                .unwrap()
+                .usable_kinds
+                .len(),
+            7
+        );
+        // 描画経路へ回収を戻さないため、全画面描画より前の共通logicへの接続も固定する。
+        assert!(include_str!("logic_service.rs").contains("self.poll_trt_install(ctx);"));
+    }
+
+    #[test]
+    fn trt_stage2c_install_waits_for_uninstall_then_opens_confirmation_once() {
+        use crate::ai::tensorrt_installer::InstallOperation;
+        let mut app = setup_app();
+        let permit = app
+            .ai_runtime_init
+            .trt_worker_lifecycle()
+            .begin_pack_uninstall()
+            .unwrap();
+        app.pref_state = Some(Box::new(
+            crate::ui_dialogs::preferences::PreferencesState::for_trt_ui_test(&app.settings),
+        ));
+        app.pref_state.as_mut().unwrap().trt_install_requested = Some(InstallOperation::Install);
+        for _ in 0..2 {
+            app.apply_trt_pack_requests();
+            assert!(app.trt_install_state.is_none());
+            assert_eq!(
+                app.pref_state.as_ref().unwrap().trt_install_requested,
+                Some(InstallOperation::Install)
+            );
+        }
+        permit.complete();
+        app.apply_trt_pack_requests();
+        assert!(app.trt_install_state.is_some());
+        assert!(app.pref_state.is_none());
+        app.apply_trt_pack_requests();
+        assert!(app.trt_install_state.is_some());
+    }
+
+    #[test]
+    fn trt_stage2c_reopened_preferences_stay_uninstalled_while_deletion_is_delayed() {
+        let mut app = setup_app();
+        let pack = app.tmp.path().join("tensorrt");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("INSTALL_OK"), br#"{"version":3}"#).unwrap();
+        std::fs::write(pack.join("onnxruntime.dll"), b"fixture").unwrap();
+        assert!(crate::ai::tensorrt_pack::is_pack_installed());
+        let owner = app.ai_runtime_init.trt_worker_lifecycle();
+        let permit = owner.begin_pack_uninstall().unwrap();
+        let reopened = crate::ui_dialogs::preferences::PreferencesState::from_settings(
+            &app.settings,
+            crate::external_tool::LaunchTarget::None,
+            None,
+            owner.snapshot(),
+            false,
+            0,
+            0,
+            0,
+        );
+        assert!(!reopened.trt_pack_installed);
+        assert_eq!(
+            (
+                reopened.trt_pack_size_mib,
+                reopened.trt_engine_cache_size_mib
+            ),
+            (0, 0)
+        );
+        assert!(reopened.trt_builtin_engines.is_none());
+        app.pref_state = Some(Box::new(reopened));
+        // 完了をここまで遅らせ、ファイルがまだ存在する再表示も未導入になることを検査。
+        permit.complete();
+        assert!(!app.pref_state.as_ref().unwrap().trt_pack_installed);
     }
 
     #[test]
@@ -83289,7 +83389,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 true,
             ),
         );
-        app.show_trt_install_dialog(&egui::Context::default());
+        app.poll_trt_install(&egui::Context::default());
         assert!(app.trt_install_state.is_none());
         assert_eq!(app.settings.ai_backend.as_deref(), Some("directml"));
         let preferences = app.pref_state.as_ref().unwrap();
@@ -83335,10 +83435,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ),
         );
         let ctx = egui::Context::default();
-        ctx.run_pass(egui::RawInput::default(), |ctx| {
-            app.show_trt_install_dialog(ctx)
-        })
-        .drop_without_applying_deltas();
+        ctx.run_pass(egui::RawInput::default(), |ctx| app.poll_trt_install(ctx))
+            .drop_without_applying_deltas();
         for operation in [InstallOperation::Install, InstallOperation::Update] {
             let preferences = app.pref_state.as_mut().unwrap();
             preferences.trt_install_requested = Some(operation);
@@ -83354,10 +83452,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.trt_install_state.is_some() {
             assert!(std::time::Instant::now() < deadline);
-            ctx.run_pass(egui::RawInput::default(), |ctx| {
-                app.show_trt_install_dialog(ctx)
-            })
-            .drop_without_applying_deltas();
+            ctx.run_pass(egui::RawInput::default(), |ctx| app.poll_trt_install(ctx))
+                .drop_without_applying_deltas();
             std::thread::yield_now();
         }
         assert!(app.pref_state.as_ref().unwrap().trt_pack_installed);

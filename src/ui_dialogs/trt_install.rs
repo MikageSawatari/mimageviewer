@@ -134,7 +134,6 @@ impl TrtInstallState {
                 self.phase = TrtInstallPhase::Closed;
             }
             InstallOutcome::Failed(message) => {
-                crate::logger::log(format!("[TRT install] {message}"));
                 self.phase = if close_requested {
                     TrtInstallPhase::Closed
                 } else {
@@ -259,12 +258,13 @@ impl App {
         }
     }
 
-    pub(crate) fn show_trt_install_dialog(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_trt_install(&mut self, ctx: &egui::Context) {
         // 状態を取り出す前に終了結果を回収し、所有者がAppに残ったまま成功を処理する。
         let outcome = self
             .trt_install_state
             .as_mut()
             .and_then(TrtInstallState::pump_progress);
+        let completed = outcome.is_some();
         match outcome {
             Some(InstallOutcome::Success(success)) => self.apply_trt_install_success(success, ctx),
             Some(InstallOutcome::Failed(message)) => {
@@ -278,6 +278,24 @@ impl App {
             }
             _ => {}
         }
+        if self
+            .trt_install_state
+            .as_ref()
+            .is_some_and(|state| state.phase == TrtInstallPhase::Closed)
+        {
+            self.trt_install_state = None;
+        }
+        if completed
+            || self
+                .trt_install_state
+                .as_ref()
+                .is_some_and(|state| state.handle.is_some())
+        {
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn show_trt_install_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut state) = self.trt_install_state.take() else {
             return;
         };
@@ -302,10 +320,10 @@ impl App {
         if close || !open {
             state.request_close();
         }
+        if state.handle.is_some() {
+            ctx.request_repaint(); // この描画で開始・キャンセルを依頼した場合も次のpollへ進める。
+        }
         if state.phase != TrtInstallPhase::Closed {
-            if state.handle.is_some() {
-                ctx.request_repaint();
-            }
             self.trt_install_state = Some(state);
         }
     }
@@ -388,7 +406,8 @@ fn draw_confirm_phase(ui: &mut egui::Ui, state: &mut TrtInstallState, close: &mu
                 }
             }
             ui.separator();
-            ui.label("ダウンロードは中断・再開できます。完了後、TensorRT がその場で自動的に有効になります。");
+            ui.label("ダウンロードは中断・再開できます。");
+            ui.label("完了後、TensorRT がその場で有効になります。");
         }
         InstallOperation::Update => {
             ui.label("TensorRT パックを更新します。");

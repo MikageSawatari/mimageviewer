@@ -404,7 +404,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("標準モデル用の TensorRT パック").strong());
                 ui.label("mImageViewer が標準モデルを TensorRT 用に変換したエンジンを含みます。追加の学習は行っていません。変換元の著作権とライセンスは各モデルの作者に帰属します。");
-                ui.label("パックの保存先の NOTICE-models.txt に帰属と変更内容、LICENSE-models.txt にライセンス全文を記載しています。");
+                ui.label("パックの保存先の NOTICE-models.txt に各モデルの帰属と変更内容、LICENSE-models.txt にライセンスの本文または参照先を記載しています。");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("白黒漫画モデル用の TensorRT エンジン").strong());
                 crate::ui_mangajanai::draw_trt_credits(ui);

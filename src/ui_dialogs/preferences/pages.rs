@@ -8375,7 +8375,7 @@ fn trt_pack_update_message(state: &PreferencesState) -> Option<&'static str> {
     }
     if engines.engine_set == Some(crate::ai::trt_engine_table::ENGINE_SET_ALL_STANDARD) {
         Some(
-            "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります (最大 約 151 MB)",
+            "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります。\n(最大 約 151 MB)",
         )
     } else {
         Some(
@@ -8422,7 +8422,7 @@ mod trt_stage2c_preferences_tests {
         assert_eq!(
             trt_pack_update_message(&state(Some(2), true)),
             Some(
-                "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります (最大 約 151 MB)"
+                "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります。\n(最大 約 151 MB)"
             )
         );
         assert_eq!(trt_pack_update_message(&state(Some(2), false)), None);
@@ -8619,14 +8619,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     // cache に保持し、組み込みモデルの lazy demand では Eligible のまま DirectML を返す。
     // cache がある間は AI demand ごとの pack 再検査はしない。
     let trt_unavailable = new_choice == AiBackend::TensorRt && !state.trt_pack_installed;
-    let pending_change = if trt_unavailable {
-        false
-    } else {
-        match new_choice {
-            AiBackend::TensorRt => !state.trt_worker_active,
-            AiBackend::DirectMl | AiBackend::Cpu => state.trt_worker_active,
-        }
-    };
+    let pending_change = state.ai_backend_change_pending(new_choice);
     ui.horizontal_wrapped(|ui| {
         if trt_unavailable {
             ui.label("現在動作中: DirectML");
@@ -8668,7 +8661,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
             if ui
                 .button("TensorRT パックをダウンロード (即時実行)")
                 .on_hover_text(
-                    "押すとすぐダウンロードを開始します。\n\
+                    "確認画面で「開始」を押すとダウンロードします。\n\
                      OK / キャンセルとは無関係です。\n\n\
                      GitHub Releases から CUDA / cuDNN / TensorRT runtime と \
                      事前ビルド済み AI エンジンをダウンロードします (約 2.36 GB)。\n\

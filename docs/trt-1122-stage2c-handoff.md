@@ -33,7 +33,7 @@ UIの進捗表示用のphaseと、取得threadの終端結果を分けた。新�
 `activate_tensorrt_after_install`、更新成功は `pack_updated` だけへ進む。
 閉じる依頼後の失敗はログと警告通知を出して閉じ、通常の失敗は取得画面に表示する。
 取得画面がある間はConfirm/Done/Errorでも要求を保留せず、要求を消してログ1行で断る。
-削除中の取得要求も消費して拒否する。
+削除中の新規取得要求は同じ環境設定で保持し、削除完了後に一度だけ確認画面へ進む (修正2)。
 
 使用量の背景取得は受信口の置換/破棄だけで古い結果を退ける。再試行・回復待ち・世代管理を追加しない。
 取得量ではなくディスク使用量のため、画面のMiB表記は残す。取得の進捗は十進MBへ統一した。
@@ -170,6 +170,62 @@ UIグリフとカード検査も成功。libテストのコンパイルは15件�
 - runnerのnextest filterは前回と同じ (本書「テストとrunner」)。6枚のPNG生成/目視/通常比較も引き続き必要。
   この修正でもcargo・整形・コミット・補助レビュー・exe/GPU/ネットワーク実行はしていない。
 - 修正後の `git diff --check` は成功、カード検査は61件・違反0。changelogの差分がないことも確認した。
+
+## 段2c 修正2 (2026-12-18、runner待ち)
+
+独立レビュー `trt-1122-stage2c-review-r1.md` と第3の意見 `trt-1122-stage2c-agy-r1.md` を全文読了。
+列挙されたP2/P3をコードで確認し、すべて採用した。設計担当の `c4db17523` のDB引数修正・PNG6枚は維持。
+今回もcargo・整形・コミット・補助レビュー・製品exe/GPU/ネットワークを実行していない。
+
+| 変更ファイル | 内容 |
+| --- | --- |
+| `src/ui_dialogs/trt_install.rs` | `poll_trt_install` に回収/成功処理/Closed解放/進行と完了のrepaintを分離。描画位置は変更なし。失敗ログはinstaller側だけ。新規確認の末尾を2つの短い行へ |
+| `src/app/logic_service.rs` | HQモデル等と同じ共通logicでpollする。全画面の早期return・環境設定の描画より先に成功を反映 |
+| `src/ui_dialogs/preferences.rs` | 削除中の新規取得要求は保持し、取得画面がある場合の破棄を維持。初期化に渡された削除中snapshotで未導入/サイズ0/理由なしにする。既存のパック判定・走査も削除中は呼ばない。保存backendの表示用投影を追加し、編集差分をworkerの状態から独立させる |
+| `src/ui_dialogs/preferences/pages.rs` | パック導入済みの場合だけengine集合を要求する入口に接続。「OKを押すと反映」は保存backendとの選択差だけで判定。取得tooltipと不足案内の改行を訂正 |
+| `src/app/tests.rs` | 既存の成功/保持テストをpollへ接続。全画面・削除中の新規要求・削除中の再表示の3回帰を追加 |
+| `src/ui_dialogs/about.rs`・`htdocs/mimageviewer/index.html`・`manual/settings.html` | LICENSEの本文/参照先という正しい案内へ。htdocsは取得確認の手順と削除対象、更新ボタンの表示条件も訂正 |
+| `docs/tensorrt-pack-release-notes.md` | 自動取得ではなく環境設定→確認画面→開始の手順へ |
+| 本書 | 修正2と下の最終対照表を追記。初回の該当文言より、この対照表を優先する |
+
+新規テスト (全て `trt_stage2c` filterに一致):
+
+- `app::tests::still_window_mode_key_tests::trt_stage2c_fullscreen_poll_applies_success_without_drawing_dialog`
+- 同 `trt_stage2c_install_waits_for_uninstall_then_opens_confirmation_once`
+- 同 `trt_stage2c_reopened_preferences_stay_uninstalled_while_deletion_is_delayed`
+- `ui_dialogs::preferences::tests::trt_stage2c_pending_backend_change_is_independent_of_worker_activity`
+
+既存の `trt_stage2c_install_success_reconciles_reopened_preferences_before_ok`、
+`trt_stage2c_update_preserves_unsaved_edits_and_refreshes_open_preferences`、
+`trt_stage2c_retains_owner_until_result_and_discards_all_requests` は描画ではなくpollを呼ぶよう変更。
+案内出し分けテストの期待値は新しい改行に更新した。
+全画面回帰は全画面状態のAppに完了結果を注入し、描画せずpollでcacheを更新・解放する。
+共通logicの接続もsource assertionで確認する。製品の全画面描画・GPU実行を伴う検証はしていない。
+削除はpermitを保持して完了を遅らせ、一時領域に物理パックが残った再表示を検査する。
+新規確認までのテストでGPUを照会しないよう、test構成のSM照会だけNoneにした (製品の照会は従来どおり)。
+
+runner filterは前回と同じ。新しい4件も既存filterに入る。型検査・テスト・整形・UIグリフ検査はrunnerへ。
+snapshotの更新対象は **`trt_stage2c_install_confirm_light` と `trt_stage2c_missing_files_dark` の2枚**。
+残る4枚も更新指定なしで比較する。環境設定全体の未保存backend表示は既存fixtureの直接のPNG対象ではなく、headless回帰で検査する。
+
+### 修正2のUI・htdocs・release notes対照表
+
+| 場所 | 変更前 → 変更後 |
+| --- | --- |
+| about・index・settingsのモデルライセンス案内 | 「LICENSE-models.txt にライセンス全文」または「ライセンス全文は LICENSE-models.txt」→「NOTICE-models.txt に各モデルの帰属と変更内容、LICENSE-models.txt にライセンスの本文または参照先」。配布物本文は変更しない |
+| 環境設定の取得tooltip | 「押すとすぐダウンロードを開始します。」→「確認画面で『開始』を押すとダウンロードします。」 |
+| 環境設定の反映注記 | worker未稼働なら「OKを押すと反映」→保存backendと編集backendが異なる場合だけ表示 (表示文字列は同じ) |
+| ファイル不足の案内 | 「…直ります (最大 約 151 MB)」→「…直ります。」の後に改行して「(最大 約 151 MB)」。幅560で数値と単位が別行になるのを避ける |
+| 新規取得の確認 | 「ダウンロードは中断・再開できます。完了後、TensorRT がその場で自動的に有効になります。」→2行「ダウンロードは中断・再開できます。」「完了後、TensorRT がその場で有効になります。」 |
+| indexの取得手順 | 「ボタン 1 つで自動ダウンロードされ」→「確認画面で『開始』を押すとダウンロードされ」 |
+| settingsの取得前提 | 「アプリ内のボタン 1 つで完結し」→「アプリ内の確認画面で『開始』を押すと取得でき」 |
+| settingsの削除行 | 「エンジンキャッシュを削除」「パック内の事前ビルド済みエンジンを削除」→「TensorRT パックを削除」「エンジンだけでなく、DLL を含むパック全体を削除」 |
+| settingsの更新行 | 「取得済みのパックに更新やファイルの不足があるとき」→その前に「TensorRT を選んだときの詳細欄で、」を追加 |
+| release notesの冒頭 | 有効化時に自動取得、ボタン押下で自動取得→環境設定から取得できるパック、ボタンで確認画面が開き「開始」で取得 |
+
+表の『』は実際の文字列では「」。Q3は未決のまま7種を維持し、まれな失敗の回復機構やworker再起動は足していない。
+削除中の保持は同じ環境設定にある新規取得要求だけ。更新/重複削除の拒否と取得画面所有中の即時破棄は維持する。
+修正後のdiff空白検査は成功、カード検査は61件・違反0。Rustの型検査/テスト・グリフ・PNGは未実行。
 
 ## Q3で高速汎用を外す場合の文言・文書の照合一覧
 
