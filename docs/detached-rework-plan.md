@@ -10135,3 +10135,17 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
   作り直し (bundle plan §13.1 の P1-6〜P1-8): 開く要求の受付時に子へ渡す値を 1 つ作り、開くすべての経路で受け渡す。添字ではなく安定した識別を渡して子が引き直す。
   promote で残った値は使わず、promote 後の旧持ち主の無効化のテストは残す。3 回目のレビューで合意を取り直す。
 - 案 B の作り直し (2026-12-17、bundle plan §16): 開くすべての経路 (記述子から新しく作る・フォルダの項目の走査・読み込み済みの静止画の fork・書庫の変換・passive の窓の作り直し) の受付で値を作り、今の運び手 (`DetachedGridItemOpenPlan`・`FolderOpenScanPurpose::GridFolderCandidate`・`ProductionForkSpec::MaterializedStill`・`DetachedGridArchiveOpenRequestOwner`・`DetachedImageWindowSnapshot`) に載せ、子の持ち主の確定 (`finish_commit_build`・`finish_fork`) の後に子の閲覧の経路として採用する。コレクションの根・動画と音声の fork・promote には渡さない。一覧から開いたのでない開き方には空の値。設計レビュー 3 回目で合意を取る。
+
+### 2026-12-18 A-B リピート (§1.1143): 音楽の ParkedLive 表示の連続再生の状態
+
+[video-architecture.md の「A-B リピート (§1.1143)」](video-architecture.md#a-b-リピート-11143) による。
+A-B の状態は再生中の `VideoPlayer` が持ち (viewer context ごとの `fs_cache` にある)、連続再生の設定は App に 1 つ。
+連続再生中は A-B を消さずに無効として導く (今のループ設定と同じ扱い)。この表示のために
+`src/ui_fullscreen.rs::draw_parked_live_music_window` で、非操作表示の描画時に対象 context から取得する snapshot の `continuous_mode` を
+描画のたびに App の今の値で上書きし、snapshot に A-B の状態 (`ab_repeat`) を足した。
+それぞれの値をその持ち主 (player / App) から導く変更で、別の context の player を書き換えない。追加の
+フラグ・時間窓・一括 reset・毎 tick の掃除は入れていない。detached の述語、viewport の生成・切り替え、
+placement、focus、入力の所有、park / 復帰の所有・遷移は変更していない。
+**ClaudeCode (設計担当) と Codex (独立レビュー Astra、実装レビュー 2 回目) の双方が「症状パッチではなく
+構造的修正である」ことに合意した。** 連続再生の設定を変えたときに全 context の player の A-B を消す案と、
+毎 tick 掃除する案は、context をまたぐ一括 reset になるため採らなかった。

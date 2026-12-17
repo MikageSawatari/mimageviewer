@@ -722,6 +722,7 @@ enum MusicHudItem {
     Start,
     Play,
     Loop,
+    AbRepeat,
     Continuous,
     Prev,
     Next,
@@ -739,10 +740,11 @@ enum MusicHudItem {
 }
 
 #[cfg(windows)]
-const MUSIC_HUD_ITEMS: [MusicHudItem; 17] = [
+const MUSIC_HUD_ITEMS: [MusicHudItem; 18] = [
     MusicHudItem::Start,
     MusicHudItem::Play,
     MusicHudItem::Loop,
+    MusicHudItem::AbRepeat,
     MusicHudItem::Continuous,
     MusicHudItem::Prev,
     MusicHudItem::Next,
@@ -761,7 +763,7 @@ const MUSIC_HUD_ITEMS: [MusicHudItem; 17] = [
 
 #[cfg(windows)]
 struct MusicHudRowLayout {
-    rects: [Option<egui::Rect>; 17],
+    rects: [Option<egui::Rect>; 18],
     time_text: String,
 }
 
@@ -779,7 +781,7 @@ impl MusicHudRowLayout {
 #[cfg(windows)]
 #[derive(Clone)]
 struct MusicHudRowMetrics {
-    widths: [Option<f32>; 17],
+    widths: [Option<f32>; 18],
     time_text: String,
     short_time: String,
     short_width: f32,
@@ -795,7 +797,7 @@ impl MusicHudRowMetrics {
         has_tracks: bool,
     ) -> Self {
         use MusicHudItem::*;
-        let mut widths = [Some(28.0); 17];
+        let mut widths = [Some(28.0); 18];
         widths[Time as usize] = Some(time_width.max(132.0));
         widths[Speed as usize] = Some(28.0 * 1.55);
         widths[Track as usize] = has_tracks.then_some(62.0);
@@ -883,9 +885,9 @@ fn music_hud_legacy_playback_layout(
     let cy = (hud.top() + 22.0 + hud.bottom()) * 0.5;
     let rect =
         |x, width| egui::Rect::from_min_size(egui::pos2(x, cy - 14.0), egui::vec2(width, 28.0));
-    let mut slots = [None; 17];
+    let mut slots = [None; 18];
     let mut x = hud.left() + 10.0;
-    for item in MUSIC_HUD_ITEMS.into_iter().take(8) {
+    for item in MUSIC_HUD_ITEMS.into_iter().take(9) {
         if matches!(item, Loop | PrevMarker) {
             x += 8.0;
         }
@@ -894,7 +896,7 @@ fn music_hud_legacy_playback_layout(
         x += width + 8.0;
     }
     let mut right = hud.right() - 10.0;
-    for item in MUSIC_HUD_ITEMS.into_iter().skip(8).rev() {
+    for item in MUSIC_HUD_ITEMS.into_iter().skip(9).rev() {
         if let Some(width) = metrics.widths[item as usize] {
             slots[item as usize] = Some(rect(right - width, width));
             right -= width;
@@ -928,12 +930,13 @@ fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHu
     let core_count = 4.0 + usize::from(metrics.widths[Track as usize].is_some()) as f32;
     let gap = 8.0_f32.min(available / (core_count + 1.0));
     let mut widths = metrics.widths;
-    let total = |widths: &[Option<f32>; 17]| {
+    let total = |widths: &[Option<f32>; 18]| {
         widths.iter().flatten().sum::<f32>()
             + gap * widths.iter().flatten().count().saturating_sub(1) as f32
     };
     let drop_order = [
-        Fx, Limiter, Db, Speed, Norm, Continuous, Loop, Volume, NextMarker, PrevMarker, Start,
+        Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker, PrevMarker,
+        Start,
     ];
     for item in drop_order {
         if total(&widths) <= available {
@@ -956,9 +959,9 @@ fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHu
         }
     }
     let cy = (hud.top() + 22.0 + hud.bottom()) * 0.5;
-    let mut rects = [None; 17];
+    let mut rects = [None; 18];
     let mut x = hud.left() + padding;
-    for item in MUSIC_HUD_ITEMS.into_iter().take(8) {
+    for item in MUSIC_HUD_ITEMS.into_iter().take(9) {
         if let Some(width) = widths[item as usize] {
             rects[item as usize] = Some(egui::Rect::from_min_size(
                 egui::pos2(x, cy - 14.0),
@@ -968,7 +971,7 @@ fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHu
         }
     }
     let mut right = hud.right() - padding;
-    for item in MUSIC_HUD_ITEMS.into_iter().skip(8).rev() {
+    for item in MUSIC_HUD_ITEMS.into_iter().skip(9).rev() {
         if let Some(width) = widths[item as usize] {
             rects[item as usize] = Some(egui::Rect::from_min_size(
                 egui::pos2(right - width, cy - 14.0),
@@ -2040,6 +2043,13 @@ impl App {
                 ),
             );
         }
+        crate::video::native_presenter::overlay_draw::draw_ab_repeat_range(
+            &painter,
+            bar_rect,
+            dur,
+            chrome.ab_repeat,
+            chrome.continuous_mode.is_enabled(),
+        );
         if dur > 0.0 {
             let marker_color = egui::Color32::from_rgb(255, 220, 82);
             for &s in &marker_secs {
@@ -2114,6 +2124,7 @@ impl App {
             seek_start,
             toggle_play,
             cycle_loop,
+            advance_ab_repeat,
             cycle_continuous,
             toggle_mute,
             set_vol,
@@ -2195,6 +2206,14 @@ impl App {
             self.music_seek_to(fs_idx, s);
         }
         // ループ / 連続再生の切替 (共有 video_loop_mode / video_continuous_mode)。
+        if advance_ab_repeat {
+            self.execute_video_key_action(
+                &ctx,
+                fs_idx,
+                crate::keymap::KeyAction::VideoAbRepeat,
+                crate::app::VideoKeyActionSurface::EguiMusic,
+            );
+        }
         if cycle_loop {
             self.cycle_music_loop_mode(&ctx, fs_idx);
         }
@@ -2302,6 +2321,7 @@ struct MusicHudRowActions {
     seek_start: bool,
     toggle_play: bool,
     cycle_loop: bool,
+    advance_ab_repeat: bool,
     cycle_continuous: bool,
     toggle_mute: bool,
     set_vol: Option<f64>,
@@ -2342,6 +2362,7 @@ fn draw_music_playback_row(
     let muted = chrome.muted;
     let speed = chrome.playback_speed;
     let continuous_mode = chrome.continuous_mode;
+    let ab_repeat = chrome.ab_repeat;
     let marker_secs = &chrome.bookmark_secs;
     let loop_eff = crate::settings::effective_loop_mode(
         chrome.loop_mode,
@@ -2357,6 +2378,7 @@ fn draw_music_playback_row(
     let mut seek_start = false;
     let mut toggle_play = false;
     let mut cycle_loop = false;
+    let mut advance_ab_repeat = false;
     let mut cycle_continuous = false;
     let mut toggle_mute = false;
     let mut set_vol = None;
@@ -2444,7 +2466,7 @@ fn draw_music_playback_row(
         // 配色は動画 HUD (native_presenter) と揃える: 連続再生中は淡色 + no-op、mode_active は
         // 水色、ブックマークモードは「ブックマークアイコン + 小さめループアイコン」の合成表示。
         use crate::settings::VideoLoopMode;
-        let continuous_active = continuous_mode.is_enabled();
+        let continuous_active = continuous_mode.is_enabled() || !ab_repeat.is_off();
         let mode_active = !continuous_active && !matches!(loop_eff, VideoLoopMode::Off);
         let loop_icon_color = if continuous_active {
             egui::Color32::from_gray(120)
@@ -2453,8 +2475,10 @@ fn draw_music_playback_row(
         } else {
             egui::Color32::from_rgb(238, 238, 238)
         };
-        let loop_tooltip = if continuous_active {
+        let loop_tooltip = if continuous_mode.is_enabled() {
             "連続再生中はループ無効"
+        } else if !ab_repeat.is_off() {
+            "A-B リピート中はループを切り替えられません"
         } else {
             match loop_eff {
                 VideoLoopMode::Off => "ループ再生",
@@ -2492,7 +2516,11 @@ fn draw_music_playback_row(
                     &painter,
                     egui::pos2(ic.x, ic.y - ir * 0.55),
                     ir * 0.32,
-                    egui::Color32::from_rgb(255, 220, 82),
+                    if continuous_active {
+                        loop_icon_color
+                    } else {
+                        egui::Color32::from_rgb(255, 220, 82)
+                    },
                 );
             }
             _ => {
@@ -2502,6 +2530,34 @@ fn draw_music_playback_row(
         if resp.clicked() {
             cycle_loop = true;
         }
+    }
+
+    if let Some(r) = layout.rects[MusicHudItem::AbRepeat as usize] {
+        let tooltip = if continuous_mode.is_enabled() {
+            "連続再生中は A-B リピート無効".into()
+        } else {
+            crate::video::native_presenter::overlay_draw::ab_repeat_tooltip(ab_repeat)
+        };
+        let resp = ui
+            .interact(
+                r,
+                ui.scope_id().with(("music_hud_ab_repeat", fs_idx)),
+                button_sense,
+            )
+            .hover_tip_dark(label_with_shortcut(
+                &tooltip,
+                keymap
+                    .first_chord_label(crate::keymap::KeyAction::VideoAbRepeat)
+                    .as_deref(),
+            ));
+        crate::video::native_presenter::overlay_draw::draw_ab_repeat_button(
+            &painter,
+            r,
+            ab_repeat,
+            continuous_mode.is_enabled(),
+            resp.hovered(),
+        );
+        advance_ab_repeat = resp.clicked();
     }
 
     if let Some(r) = layout.rects[MusicHudItem::Continuous as usize] {
@@ -2883,6 +2939,7 @@ fn draw_music_playback_row(
         seek_start,
         toggle_play,
         cycle_loop,
+        advance_ab_repeat,
         cycle_continuous,
         toggle_mute,
         set_vol,
@@ -3017,6 +3074,7 @@ fn music_hud_snapshot_chrome() -> MusicChromeViewState {
         volume: 1.0,
         muted: false,
         loop_mode: crate::settings::VideoLoopMode::Off,
+        ab_repeat: crate::video::AbRepeatState::Off,
         continuous_mode: crate::video::VideoContinuousMode::Off,
         row_secs: 30.0,
         audio_effects: Default::default(),
@@ -3034,16 +3092,41 @@ fn music_hud_snapshot_chrome() -> MusicChromeViewState {
 
 #[cfg(windows)]
 pub fn draw_music_playback_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_music_playback_snapshot(ui, false);
+    draw_music_playback_snapshot(ui, false, crate::video::AbRepeatState::Off, false);
 }
 
 #[cfg(windows)]
 pub fn draw_music_multitrack_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_music_playback_snapshot(ui, true);
+    draw_music_playback_snapshot(ui, true, crate::video::AbRepeatState::Off, false);
 }
 
 #[cfg(windows)]
-fn draw_music_playback_snapshot(ui: &mut egui::Ui, multitrack: bool) {
+pub fn draw_music_ab_repeat_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_playback_snapshot(
+        ui,
+        false,
+        crate::video::AbRepeatState::APending { a: 35.0 },
+        false,
+    );
+}
+
+#[cfg(windows)]
+pub fn draw_music_ab_repeat_continuous_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_playback_snapshot(
+        ui,
+        false,
+        crate::video::AbRepeatState::Active { a: 35.0, b: 80.0 },
+        true,
+    );
+}
+
+#[cfg(windows)]
+fn draw_music_playback_snapshot(
+    ui: &mut egui::Ui,
+    multitrack: bool,
+    ab_repeat: crate::video::AbRepeatState,
+    continuous: bool,
+) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
     let hud = egui::Rect::from_min_max(
@@ -3055,11 +3138,26 @@ fn draw_music_playback_snapshot(ui: &mut egui::Ui, multitrack: bool) {
     ui.painter()
         .rect_filled(hud, 0.0, egui::Color32::from_black_alpha(150));
     let mut chrome = music_hud_snapshot_chrome();
+    chrome.ab_repeat = ab_repeat;
+    if continuous {
+        chrome.continuous_mode = crate::video::VideoContinuousMode::Continuous;
+    }
     chrome.position_secs = 15.0;
     chrome.duration_secs = 156.0;
     chrome.playing = true;
     chrome.normalize_ui_state =
         crate::video::normalize_types::NormalizeUiState::OnApplied { gain_db: 0.0 };
+    let bar = egui::Rect::from_min_max(
+        egui::pos2(hud.left() + 10.0, hud.top() + 7.0),
+        egui::pos2(hud.right() - 10.0, hud.top() + 15.0),
+    );
+    crate::video::native_presenter::overlay_draw::draw_ab_repeat_range(
+        ui.painter(),
+        bar,
+        chrome.duration_secs,
+        chrome.ab_repeat,
+        chrome.continuous_mode.is_enabled(),
+    );
     let rows = if multitrack {
         music_hud_multitrack_fixture_rows().to_vec()
     } else {
@@ -3634,10 +3732,10 @@ mod tests {
             );
             // v4.4.0 left group boundaries and right-anchored slots, not the new resolver.
             for (item, left) in [
-                Start, Play, Loop, Continuous, Prev, Next, PrevMarker, NextMarker,
+                Start, Play, Loop, AbRepeat, Continuous, Prev, Next, PrevMarker, NextMarker,
             ]
             .into_iter()
-            .zip([10.0, 46.0, 90.0, 126.0, 162.0, 198.0, 242.0, 278.0])
+            .zip([10.0, 46.0, 90.0, 126.0, 162.0, 198.0, 234.0, 278.0, 314.0])
             {
                 let rect = layout.rects[item as usize].unwrap();
                 assert_eq!(
@@ -4246,10 +4344,11 @@ mod tests {
         let metrics = metrics.unwrap();
         // Track selection is retained; every optional control follows this order.
         let order = [
-            Fx, Limiter, Db, Speed, Norm, Continuous, Loop, Volume, NextMarker, PrevMarker, Start,
+            Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker,
+            PrevMarker, Start,
         ];
 
-        let mut previous = [true; 17];
+        let mut previous = [true; 18];
         let mut descending = Vec::new();
         for width in (1..=950).rev() {
             let hud = egui::Rect::from_min_size(

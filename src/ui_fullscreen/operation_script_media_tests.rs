@@ -784,6 +784,79 @@ fn operation_script_media_continuous_loop_refuses_script_without_changing_key_be
 }
 
 #[test]
+fn operation_script_media_ab_repeat_exclusion_matches_video_and_music() {
+    let _input = crate::key_input::lock_test_input();
+    for audio in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Some(audio), "[]");
+        if !audio {
+            app.video_audio_mode = None;
+        }
+        let path = app.fs_video_player(0).unwrap().path().clone();
+        let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+        player.set_has_video_for_test(!audio);
+        player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
+        player.set_position_for_test(2.0);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.video_continuous_mode = crate::video::VideoContinuousMode::Off;
+        ctx.run_pass(raw(vec![]), |ctx| {
+            assert!(app.native_video_script_action_admitted(0, KeyAction::VideoAbRepeat));
+            let (_, rejected, _) =
+                app.execute_fullscreen_script_action(ctx, KeyAction::VideoAbRepeat);
+            assert!(!rejected);
+            assert_eq!(
+                app.player_ab_repeat(0),
+                crate::video::AbRepeatState::APending { a: 2.0 }
+            );
+            app.fs_video_player(0).unwrap().set_position_for_test(8.0);
+            assert!(
+                !app.execute_fullscreen_script_action(ctx, KeyAction::VideoAbRepeat)
+                    .1
+            );
+            assert_eq!(
+                app.player_ab_repeat(0),
+                crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 }
+            );
+            assert!(
+                !app.execute_fullscreen_script_action(ctx, KeyAction::VideoAbRepeat)
+                    .1
+            );
+            assert_eq!(app.player_ab_repeat(0), crate::video::AbRepeatState::Off);
+            for ab in [
+                crate::video::AbRepeatState::APending { a: 2.0 },
+                crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+            ] {
+                app.fs_video_player(0).unwrap().set_ab_repeat(ab);
+                let before = app.settings.video_loop_mode;
+                assert!(
+                    app.execute_fullscreen_script_action(ctx, KeyAction::VideoLoop)
+                        .1
+                );
+                assert_eq!(app.settings.video_loop_mode, before);
+                assert_eq!(app.player_ab_repeat(0), ab);
+            }
+            let saved = crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 };
+            app.fs_video_player(0).unwrap().set_ab_repeat(saved);
+            app.video_continuous_mode = crate::video::VideoContinuousMode::Continuous;
+            assert!(!app.native_video_script_action_admitted(0, KeyAction::VideoAbRepeat));
+            assert!(
+                app.execute_fullscreen_script_action(ctx, KeyAction::VideoAbRepeat)
+                    .1
+            );
+            assert_eq!(app.player_ab_repeat(0), saved);
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    }
+}
+
+#[test]
 fn operation_script_media_music_loop_key_keeps_setting_changes_before_player_is_cached() {
     let _input = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();

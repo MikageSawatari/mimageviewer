@@ -289,6 +289,15 @@ pub fn draw_video_bar_visibility_snapshot_fixture(ui: &mut egui::Ui) {
 }
 
 #[doc(hidden)]
+pub fn draw_video_click_play_pause_snapshot_fixture(ui: &mut egui::Ui) {
+    let mut settings = Settings {
+        video_click_toggles_playback: true,
+        ..Settings::default()
+    };
+    pages::draw_video_click_play_pause_setting(ui, &mut settings);
+}
+
+#[doc(hidden)]
 pub fn draw_book_resume_meter_settings_snapshot_fixture(ui: &mut egui::Ui) {
     pages::draw_book_resume_meter_settings(ui, &mut Settings::default());
 }
@@ -4109,7 +4118,7 @@ impl App {
         let registration_dialog_open = self.agent_registration_dialog_open();
         let user_models_block_keys = self.user_upscale_blocks_preferences_keys(ctx);
         let vlm_dialog_open = self.vlm_setup.modal_open();
-        let tagger_dialog_open = self.tagger_setup.modal_open();
+        let tagger_dialog_open = self.tagger_modal_before_draw || self.tagger_setup.modal_open();
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
@@ -4163,8 +4172,9 @@ impl App {
         egui::Window::new("環境設定")
             .drag_area(egui::WindowDrag::Anywhere)
             .close_button_enabled(!child_blocks_parent)
+            .movable(!child_blocks_parent)
+            .resizable(!child_blocks_parent)
             .open(&mut open)
-            .resizable(true)
             .collapsible(false)
             .default_pos(dialog_pos)
             .default_size([720.0, 520.0])

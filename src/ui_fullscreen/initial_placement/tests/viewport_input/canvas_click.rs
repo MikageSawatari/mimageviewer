@@ -385,6 +385,25 @@ fn canvas_move_745_video_keeps_legacy_playback_click_action() {
 }
 
 #[test]
+fn video_click_1147_disabled_video_has_no_canvas_click_action() {
+    for (zoom, pan) in [
+        (1.0, egui::Vec2::ZERO),
+        (1.0, egui::vec2(40.0, 20.0)),
+        (0.8, egui::Vec2::ZERO),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = reading_app(&ctx, SpreadMode::Single);
+        app.settings.video_click_toggles_playback = false;
+        app.fs_zoom = zoom;
+        app.fs_pan = pan;
+        assert!(matches!(
+            planned_click(&mut app, true, false),
+            FsCanvasClickAction::None
+        ));
+    }
+}
+
+#[test]
 fn canvas_move_745_z_compare_and_trim_keep_their_legacy_canvas_clicks() {
     for mode in 0..3 {
         let ctx = egui::Context::default();

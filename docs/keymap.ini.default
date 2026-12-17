@@ -722,6 +722,7 @@
 # VideoMute = M ; 動画のミュートを切り替える
 # VideoAudioEffectsToggle = Shift+M ; 音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする
 # VideoLoop = L ; 動画のループ方式を順に切り替える
+# VideoAbRepeat = Shift+L ; A-B リピートの A・B を決める / 解除する
 # VideoRotateCw = R ; 現在の動画を右に90度回転する
 # VideoRotateCcw = Shift+R ; 現在の動画を左に90度回転する
 # VideoMarkerPrev = J ; 前のチャプター/ブックマーク/ピンへ移動する

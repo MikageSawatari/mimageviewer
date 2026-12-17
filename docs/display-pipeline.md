@@ -4907,3 +4907,9 @@ clap → irot → imir を一度だけ適用し、不正 clap は無視する。
 後段 EXIF / WIC orientation を重ねない。サムネイルの source_dims はこの変換後の寸法。
 WIC / Susie 成功時は既存の orientation 規則を使う（bounded WIC は内部で適用済み）。
 背景処理・先読みは dav1d 1 thread、需要のフルサイズは 4 threads。
+
+
+### 全画面の進み具合の表示
+
+全画面の控えめな進捗線は、各 viewport の 1 回の描画内で FsProgressLine を集約し、上部バーより手前の最前面レイヤーで描く。
+ページ一覧も呼び出し内で完結し、ナビゲータの除外矩形は None。集約値を App や ctx.data に保持しない。

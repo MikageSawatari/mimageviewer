@@ -871,3 +871,10 @@ folder構成のadapter/sidecar v2を外し、既存metadata transfer v11とprefe
 分類assertは全457 / 対象144 / 除外313、wire142のまま。folderの新しい設定字段は追加していない。
 ログは`target/G-1242-g4f-detach-focused-settings_transfer.log`と
 `target/G-1242-g4f-detach-focused-metadata_transfer.log`。全体gateは今回のhandoffで別途記録する。
+
+
+### 全画面の進み具合の表示
+
+`fullscreen_progress_style` (進み具合の表示) は Stage1 の選択設定。
+`Standard` (標準、既定) / `Subtle` (控えめ) を書き出し・取り込み対象とする。
+未知の選択値と欠落値は現在の設定を保つ (控えめの取り込み先も同じ)。新規設定のため移行はない。

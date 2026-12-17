@@ -1,3 +1,4 @@
+use crate::ui_fullscreen::progress_style::{FsProgressLine, FsProgressStyle};
 use crate::video::gpu_renderer::OUTPUT_RING_SIZE;
 use crate::video::native_diagnostics::{
     DiagnosticClock, DiagnosticSample, DiagnosticSink, NativeDiagnostics,
@@ -3003,6 +3004,7 @@ struct NativeEguiOverlayState {
     /// 「BM 設定 + BM 無し動画」のとき、`video_loop_enabled` は effective から導出した
     /// bool が入るが、`video_loop_mode` は表示用に Bookmark のまま維持する。
     video_loop_mode: crate::settings::VideoLoopMode,
+    ab_repeat: crate::video::AbRepeatState,
     video_continuous_mode: crate::video::VideoContinuousMode,
     video_checked: bool,
     vst3_available: bool,
@@ -3131,6 +3133,8 @@ struct NativeEguiOverlayState {
     /// 直前の render_once で実際に描画した上部バーの可視状態。
     /// top_bar_visible は hover ヒステリシス用に残し、region はこの snapshot を参照する。
     top_bar_drawn_visible: bool,
+    progress_style: crate::settings::FullscreenProgressStyle,
+    native_seek_presentation: FsProgressStyle,
     /// 直前の render_once で実際に描画した下部バーの可視状態。
     /// HWND hit-test region は上下とも再判定せず、描画 snapshot を参照する。
     bottom_hud_visible: bool,
@@ -5264,6 +5268,10 @@ pub struct NativeOverlayMetadata {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeOverlayShortcutLabels {
+    pub video_scale_filter_next: Option<String>,
+    pub adjust_slots: Vec<Option<String>>,
+    pub frame_step_back: Option<String>,
+    pub frame_step_forward: Option<String>,
     pub play_pause: Option<String>,
     pub seek_start: Option<String>,
     pub volume_up: Option<String>,
@@ -5273,6 +5281,7 @@ pub struct NativeOverlayShortcutLabels {
     pub mute: Option<String>,
     pub audio_effects: Option<String>,
     pub loop_mode: Option<String>,
+    pub ab_repeat: Option<String>,
     pub marker_prev: Option<String>,
     pub marker_next: Option<String>,
     pub pin: Option<String>,
@@ -6832,10 +6841,14 @@ pub enum NativeOverlayCommand {
         direction: i32,
     },
     ToggleLoop,
+    AdvanceAbRepeat,
     ToggleContinuous,
     AddBookmarkCurrent,
     AddBookmarkAt {
         target_secs: f64,
+    },
+    SetPinCurrent {
+        clicked_secs: f64,
     },
     SetPinAt {
         target_secs: f64,
@@ -10334,6 +10347,13 @@ impl NativeRenderCore {
         self.reconcile_info_panel_reservation()
     }
 
+    pub(crate) fn video_scale_shortcut_label(&self) -> Option<String> {
+        self.egui_overlay
+            .as_ref()
+            .and_then(|overlay| overlay.video_metadata.as_ref())
+            .and_then(|metadata| metadata.shortcuts.video_scale_filter_next.clone())
+    }
+
     pub fn set_overlay_metadata(&mut self, metadata: Option<NativeOverlayMetadata>) {
         if let Some(overlay) = self.egui_overlay.as_mut() {
             overlay.set_metadata(metadata);
@@ -10459,6 +10479,13 @@ impl NativeRenderCore {
     pub fn set_overlay_loop_enabled(&mut self, enabled: bool) {
         if let Some(overlay) = self.egui_overlay.as_mut() {
             overlay.set_loop_enabled(enabled);
+        }
+    }
+
+    /// A-B の状態を overlay に伝える。同値の判定は overlay state が所有する。
+    pub fn set_overlay_ab_repeat(&mut self, state: crate::video::AbRepeatState) {
+        if let Some(overlay) = self.egui_overlay.as_mut() {
+            overlay.set_ab_repeat(state);
         }
     }
 
@@ -11935,6 +11962,25 @@ mod cvd_tests {
     }
 
     #[test]
+    fn ab_repeat_overlay_deduplicates_in_render_core() {
+        let mut overlay = overlay();
+        overlay.dirty = false;
+        overlay.set_ab_repeat(crate::video::AbRepeatState::Off);
+        assert!(!overlay.dirty);
+        for state in [
+            crate::video::AbRepeatState::APending { a: 2.0 },
+            crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+            crate::video::AbRepeatState::Off,
+        ] {
+            overlay.set_ab_repeat(state);
+            assert!(overlay.dirty);
+            overlay.dirty = false;
+            overlay.set_ab_repeat(state);
+            assert!(!overlay.dirty);
+        }
+    }
+
+    #[test]
     fn native_cvd_is_absent_from_scale_preparation_and_releases_display_resources() {
         // Structural guards cover real-HWND-only code without starting a viewer.
         let source = include_str!("render_core.rs");
@@ -12281,6 +12327,7 @@ impl NativeEguiOverlayState {
             bottom_hud_text: Default::default(),
             video_loop_enabled: false,
             video_loop_mode: crate::settings::VideoLoopMode::Off,
+            ab_repeat: crate::video::AbRepeatState::Off,
             video_continuous_mode: crate::video::VideoContinuousMode::Off,
             video_checked: false,
             vst3_available: false,
@@ -12367,6 +12414,8 @@ impl NativeEguiOverlayState {
             seek_strip_pending_inventory: None,
             jump_textures: HashMap::new(),
             top_bar_drawn_visible: false,
+            progress_style: crate::settings::FullscreenProgressStyle::Standard,
+            native_seek_presentation: FsProgressStyle::Standard,
             bottom_hud_visible: false,
             top_bar_visible: false,
             right_panel_visible: false,
@@ -13710,6 +13759,11 @@ impl NativeEguiOverlayState {
     }
 
     fn set_chrome_state(&mut self, state: crate::video::NativeChromeState) {
+        let style = state.policy.progress_style.normalized();
+        if self.progress_style != style {
+            self.progress_style = style;
+            self.dirty = true;
+        }
         let projection = (state.surface(), state.policy.suppression);
         if self.chrome_projection != projection {
             self.chrome_projection = projection;
@@ -13913,6 +13967,14 @@ impl NativeEguiOverlayState {
             return;
         }
         self.video_loop_enabled = enabled;
+        self.dirty = true;
+    }
+
+    fn set_ab_repeat(&mut self, state: crate::video::AbRepeatState) {
+        if self.ab_repeat == state {
+            return;
+        }
+        self.ab_repeat = state;
         self.dirty = true;
     }
 
@@ -14783,7 +14845,8 @@ impl NativeEguiOverlayState {
             && !navigation_preview_visible
             && self.first_frame_presented
             && self.video_error.is_none();
-        let seek_status_visible = raw_seek_status_visible;
+        let seek_status_visible =
+            raw_seek_status_visible && self.native_seek_presentation != FsProgressStyle::LineOnly;
         let status_visible = !tile_overlay_visible
             && !navigation_preview_visible
             && (self.video_error.is_some() || !self.first_frame_presented || seek_status_visible);
@@ -14823,6 +14886,16 @@ impl NativeEguiOverlayState {
                 right: width_px,
                 bottom: to_px(HUD_TOP_HEIGHT).min(height_px),
             });
+        }
+
+        if raw_seek_status_visible
+            && self.native_seek_presentation != FsProgressStyle::Standard
+            && !top_bar_visible_flag
+        {
+            regions.push(rect_to_px(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width_points, 3.0),
+            )));
         }
 
         // 下 HUD (seek 行 + コントロール 行) 表示中。実描画する解決済みの帯だけを region にする。
@@ -15717,6 +15790,7 @@ impl NativeEguiOverlayState {
         let playback_speed = self.video_playback_speed;
         let checked = self.video_checked;
         let loop_mode = self.video_loop_mode;
+        let ab_repeat = self.ab_repeat;
         let continuous_mode = self.video_continuous_mode;
         let first_frame_presented = self.first_frame_presented;
         let video_error = self.video_error.clone();
@@ -15811,6 +15885,11 @@ impl NativeEguiOverlayState {
             && !navigation_preview_visible
             && first_frame_presented
             && video_error.is_none();
+        let native_seek_presentation =
+            FsProgressStyle::presentation(self.progress_style, top_bar_hover_visible);
+        self.native_seek_presentation = native_seek_presentation;
+        let seek_line_visible =
+            raw_seek_status_visible && native_seek_presentation != FsProgressStyle::Standard;
         let toast_visible = toast.is_some();
         let bookmark_title_edit_visible = bookmark_title_edit.is_some();
         let bulk_bookmark_dialog_visible = bulk_bookmark_dialog.is_some();
@@ -15833,7 +15912,8 @@ impl NativeEguiOverlayState {
             normalize_state_snap.ui_state,
             crate::video::normalize_types::NormalizeUiState::Scanning
         );
-        let seek_status_visible = raw_seek_status_visible;
+        let seek_status_visible =
+            raw_seek_status_visible && native_seek_presentation != FsProgressStyle::LineOnly;
         let status_visible = video_error.is_some() || !first_frame_presented || seek_status_visible;
         let bottom_hud_visible = bar_visibility.bottom_hud_visible;
         let seek_strip_visible =
@@ -15856,7 +15936,8 @@ impl NativeEguiOverlayState {
         // CVD placement consumes the same actual rectangles as diagnostics; collect
         // them even when diagnostic snapshots are disabled.
         let record_draw_rects = record_draw_rects || display_color_snapshot.is_some();
-        let overlay_visible = display_color_snapshot.is_some()
+        let overlay_visible = seek_line_visible
+            || display_color_snapshot.is_some()
             || navigation_preview_visible
             || tile_overlay_visible
             || seek_strip_visible
@@ -16218,6 +16299,15 @@ impl NativeEguiOverlayState {
                             );
                         }
                         return;
+                    }
+                    if seek_line_visible {
+                        FsProgressLine::Indeterminate.paint(
+                            ctx,
+                            egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(overlay_width_points, overlay_height_points),
+                            ),
+                        );
                     }
                     if let Some(error) = video_error.as_deref() {
                         draw_native_center_status(
@@ -16644,6 +16734,7 @@ impl NativeEguiOverlayState {
                                 hud_rect,
                                 is_playing,
                                 loop_mode,
+                                ab_repeat,
                                 continuous_mode,
                                 markers_present: !timeline_markers.is_empty(),
                                 volume,
@@ -16732,6 +16823,10 @@ impl NativeEguiOverlayState {
                                 );
                             }
                             if position_controls_available {
+                                draw_ab_repeat_range(
+                                    painter, bar_rect, duration_secs, ab_repeat,
+                                    continuous_mode.is_enabled(),
+                                );
                                 for marker in &timeline_markers {
                                     draw_timeline_marker(painter, bar_rect, duration_secs, *marker);
                                 }
@@ -18347,6 +18442,7 @@ struct NativeBottomControls<'a> {
     hud_rect: egui::Rect,
     is_playing: bool,
     loop_mode: crate::settings::VideoLoopMode,
+    ab_repeat: crate::video::AbRepeatState,
     continuous_mode: crate::video::VideoContinuousMode,
     markers_present: bool,
     volume: f64,
@@ -18449,6 +18545,7 @@ fn draw_native_bottom_controls(
         hud_rect,
         is_playing,
         loop_mode,
+        ab_repeat,
         continuous_mode,
         markers_present,
         volume,
@@ -18549,14 +18646,15 @@ fn draw_native_bottom_controls(
             // ボタン表示は BM のまま (active 背景 + BM 装飾) になる。
             use crate::settings::VideoLoopMode;
 
-            let mode_active = !continuous_active && !matches!(loop_mode, VideoLoopMode::Off);
+            let loop_blocked = continuous_active || !ab_repeat.is_off();
+            let mode_active = !loop_blocked && !matches!(loop_mode, VideoLoopMode::Off);
             draw_overlay_button_bg(
                 painter,
                 loop_rect,
-                loop_resp.hovered() && !continuous_active,
+                loop_resp.hovered() && !loop_blocked,
                 mode_active,
             );
-            let icon_color = if continuous_active {
+            let icon_color = if loop_blocked {
                 egui::Color32::from_gray(120)
             } else if mode_active {
                 egui::Color32::from_rgb(170, 230, 255)
@@ -18586,7 +18684,11 @@ fn draw_native_bottom_controls(
                         egui::Align2::CENTER_CENTER,
                         "CH",
                         crate::ui_fonts::hud_text_font(11.0),
-                        egui::Color32::from_rgb(115, 210, 255),
+                        if loop_blocked {
+                            icon_color
+                        } else {
+                            egui::Color32::from_rgb(115, 210, 255)
+                        },
                     );
                 }
                 VideoLoopMode::Bookmark => {
@@ -18602,12 +18704,18 @@ fn draw_native_bottom_controls(
                         painter,
                         egui::pos2(c.x, c.y - r * 0.55),
                         r * 0.32,
-                        egui::Color32::from_rgb(255, 220, 82),
+                        if loop_blocked {
+                            icon_color
+                        } else {
+                            egui::Color32::from_rgb(255, 220, 82)
+                        },
                     );
                 }
             }
             let hover_text = if continuous_active {
                 "連続再生中はループ無効".to_owned()
+            } else if !ab_repeat.is_off() {
+                "A-B リピート中はループを切り替えられません".to_owned()
             } else {
                 native_label_with_shortcut(
                     match loop_mode {
@@ -18620,8 +18728,35 @@ fn draw_native_bottom_controls(
                 )
             };
             let loop_resp = loop_resp.hover_tip_dark(hover_text);
-            if loop_resp.clicked() && !continuous_active {
+            if loop_resp.clicked() && !loop_blocked {
                 commands.push(NativeOverlayCommand::ToggleLoop);
+            }
+        }
+        if let Some(rect) = layout.get(HudItem::AbRepeat) {
+            let tooltip = if continuous_active {
+                "連続再生中は A-B リピート無効".to_owned()
+            } else {
+                super::overlay_draw::ab_repeat_tooltip(ab_repeat)
+            };
+            let resp = ui
+                .interact(
+                    rect,
+                    egui::Id::unique("native_video_ab_repeat"),
+                    egui::Sense::click(),
+                )
+                .hover_tip_dark(native_label_with_shortcut(
+                    &tooltip,
+                    shortcut_labels.and_then(|s| s.ab_repeat.as_deref()),
+                ));
+            super::overlay_draw::draw_ab_repeat_button(
+                base_painter,
+                rect,
+                ab_repeat,
+                continuous_active,
+                resp.hovered(),
+            );
+            if resp.clicked() {
+                commands.push(NativeOverlayCommand::AdvanceAbRepeat);
             }
         }
         if let Some(continuous_rect) = layout.get(HudItem::Continuous) {
@@ -18740,7 +18875,10 @@ fn draw_native_bottom_controls(
                 prev_frame_rect,
                 "native_video_prev_frame",
                 -1,
-                "前のフレーム [Ctrl+Shift+←]",
+                &native_label_with_shortcut(
+                    "前のフレーム",
+                    shortcut_labels.and_then(|labels| labels.frame_step_back.as_deref()),
+                ),
                 frame_step_hold,
                 commands,
             );
@@ -18779,7 +18917,10 @@ fn draw_native_bottom_controls(
                 next_frame_rect,
                 "native_video_next_frame",
                 1,
-                "次のフレーム [Ctrl+Shift+→]",
+                &native_label_with_shortcut(
+                    "次のフレーム",
+                    shortcut_labels.and_then(|labels| labels.frame_step_forward.as_deref()),
+                ),
                 frame_step_hold,
                 commands,
             );
@@ -19137,14 +19278,37 @@ fn native_hud_multitrack_fixture_metadata() -> NativeOverlayMetadata {
 }
 
 pub fn draw_native_multitrack_bottom_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_native_bottom_snapshot(ui, false);
+    draw_native_bottom_snapshot(ui, false, crate::video::AbRepeatState::Off, false);
 }
 
 pub fn draw_native_normalize_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_native_bottom_snapshot(ui, true);
+    draw_native_bottom_snapshot(ui, true, crate::video::AbRepeatState::Off, false);
 }
 
-fn draw_native_bottom_snapshot(ui: &mut egui::Ui, scan: bool) {
+pub fn draw_native_ab_repeat_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot(
+        ui,
+        false,
+        crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+        false,
+    );
+}
+
+pub fn draw_native_ab_repeat_continuous_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot(
+        ui,
+        false,
+        crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+        true,
+    );
+}
+
+fn draw_native_bottom_snapshot(
+    ui: &mut egui::Ui,
+    scan: bool,
+    ab_repeat: crate::video::AbRepeatState,
+    continuous: bool,
+) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
     let hud = egui::Rect::from_min_max(
@@ -19187,6 +19351,7 @@ fn draw_native_bottom_snapshot(ui: &mut egui::Ui, scan: bool) {
         2.0,
         egui::Color32::from_gray(228),
     );
+    super::overlay_draw::draw_ab_repeat_range(ui.painter(), bar, 30.0, ab_repeat, continuous);
     let mut commands = Vec::new();
     let mut frame_hold = None;
     let mut volume_target = None;
@@ -19205,7 +19370,12 @@ fn draw_native_bottom_snapshot(ui: &mut egui::Ui, scan: bool) {
             hud_rect: hud,
             is_playing: false,
             loop_mode: crate::settings::VideoLoopMode::Off,
-            continuous_mode: crate::video::VideoContinuousMode::Off,
+            ab_repeat,
+            continuous_mode: if continuous {
+                crate::video::VideoContinuousMode::Continuous
+            } else {
+                crate::video::VideoContinuousMode::Off
+            },
             markers_present: false,
             volume: 1.0,
             playback_speed: 1.0,
@@ -22126,6 +22296,389 @@ mod chrome_suppression_interaction_tests {
                 crate::egui_output::discard_headless_output(output.full_output);
             }
         }
+    }
+
+    fn native_seek_shape_any(
+        shape: &egui::Shape,
+        predicate: &impl Fn(&egui::Shape) -> bool,
+    ) -> bool {
+        predicate(shape)
+            || match shape {
+                egui::Shape::Vec(children) => children
+                    .iter()
+                    .any(|child| native_seek_shape_any(child, predicate)),
+                _ => false,
+            }
+    }
+
+    fn assert_native_seek_frame(
+        overlay: &NativeEguiOverlayState,
+        output: &NativeOverlayLogicalOutput,
+        presentation: FsProgressStyle,
+        box_visible: bool,
+        line_visible: bool,
+    ) {
+        assert_eq!(overlay.native_seek_presentation, presentation);
+        let width = overlay.width as f32 / overlay.pixels_per_point;
+        let height = overlay.height as f32 / overlay.pixels_per_point;
+        let center = crate::video::native_presenter::overlay_draw::native_center_status_rect(
+            width,
+            height,
+            "シーク中...",
+            false,
+        );
+        let contains = |predicate: &dyn Fn(&egui::Shape) -> bool| {
+            output
+                .full_output
+                .shapes
+                .iter()
+                .any(|clipped| native_seek_shape_any(&clipped.shape, &predicate))
+        };
+        assert_eq!(
+            contains(
+                &|shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == "シーク中...")
+            ),
+            box_visible,
+            "seek title: presentation={presentation:?}"
+        );
+        assert_eq!(
+            contains(
+                &|shape| matches!(shape, egui::Shape::Rect(r) if r.rect == center && r.fill.a() > 0)
+            ),
+            box_visible,
+            "seek background: presentation={presentation:?}"
+        );
+        let track = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 3.0));
+        assert_eq!(
+            contains(
+                &|shape| matches!(shape, egui::Shape::Rect(r) if r.rect == track && r.fill == egui::Color32::from_white_alpha(40))
+            ),
+            line_visible,
+            "progress track: presentation={presentation:?}"
+        );
+        // Inspect regions immediately after this output, before any following render.
+        let regions = overlay.compute_hud_regions();
+        let px = |v: f32| (v * overlay.pixels_per_point).round() as i32;
+        assert_eq!(
+            regions.iter().any(|r| r.left == px(center.left())
+                && r.top == px(center.top())
+                && r.right == px(center.right())
+                && r.bottom == px(center.bottom())),
+            box_visible,
+            "seek box region: presentation={presentation:?}"
+        );
+        assert_eq!(
+            regions.iter().any(|r| r.left == 0
+                && r.top == 0
+                && r.right == overlay.width as i32
+                && r.bottom == px(3.0)),
+            line_visible && !overlay.top_bar_drawn_visible,
+            "a separate line band is present only when the top bar does not cover it"
+        );
+        if line_visible {
+            assert!(
+                regions.iter().any(|r| r.left == 0
+                    && r.top == 0
+                    && r.right == overlay.width as i32
+                    && r.bottom >= px(3.0)),
+                "the drawn line must be covered by this frame's HUD region"
+            );
+        }
+    }
+
+    fn prepare_native_seek_status_area(overlay: &mut NativeEguiOverlayState) {
+        assert!(overlay.first_frame_presented && overlay.video_error.is_none());
+        assert!(overlay.video_is_seeking);
+        let id = egui::Id::unique("native_video_center_status");
+        assert!(
+            overlay.egui_ctx.memory(|m| m.area_rect(id)).is_none(),
+            "fixture must not have drawn the status Area yet"
+        );
+        // Reveal through the normal input/render path. A newly created egui Area
+        // first runs an invisible sizing pass (area.rs), requesting another paint.
+        // Fixture warmup only sized the bars, since no seek was active then.
+        pointer(overlay, egui::pos2(640.0, 20.0));
+        let sizing_output = frame(overlay);
+        assert!(overlay.seek_status_visible);
+        assert!(overlay.egui_ctx.memory(|m| m.area_rect(id)).is_some());
+        assert_eq!(
+            sizing_output.full_output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            Duration::ZERO
+        );
+        drop(sizing_output);
+        let output = frame(overlay);
+        let presentation = FsProgressStyle::presentation(overlay.progress_style, true);
+        assert_native_seek_frame(
+            overlay,
+            &output,
+            presentation,
+            true,
+            presentation != FsProgressStyle::Standard,
+        );
+    }
+
+    #[test]
+    fn native_seek_status_initial_sizing_frame_requests_next_paint() {
+        let (mut overlay, mut chrome) = fixture(false);
+        chrome.policy.bars = Default::default();
+        overlay.set_chrome_state(chrome);
+        overlay.video_is_seeking = true;
+        overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
+        pointer(&mut overlay, egui::pos2(640.0, 360.0));
+        assert!(overlay.first_frame_presented && overlay.video_error.is_none());
+        assert!(overlay.tile_overlay.is_none() && overlay.navigation_preview.is_none());
+        let id = egui::Id::unique("native_video_center_status");
+        assert!(overlay.egui_ctx.memory(|m| m.area_rect(id)).is_none());
+        let first = frame(&mut overlay);
+        assert!(
+            overlay.seek_status_visible,
+            "the 150 ms seek gate has already elapsed"
+        );
+        assert_eq!(overlay.native_seek_presentation, FsProgressStyle::Standard);
+        assert!(
+            overlay.egui_ctx.memory(|m| m.area_rect(id)).is_some(),
+            "production did run the status Area"
+        );
+        assert!(!first.full_output.shapes.iter().any(|clipped| native_seek_shape_any(&clipped.shape, &|shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == "シーク中..."))), "the first Area pass only measures its size");
+        assert_eq!(
+            first.full_output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            Duration::ZERO
+        );
+        drop(first);
+        let visible = frame(&mut overlay);
+        assert_native_seek_frame(&overlay, &visible, FsProgressStyle::Standard, true, false);
+    }
+
+    #[test]
+    fn native_seek_observer_finds_nested_text_shapes() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                "シーク中...".into(),
+                egui::FontId::proportional(20.0),
+                egui::Color32::WHITE,
+            );
+            ui.painter()
+                .add(egui::Shape::Vec(vec![egui::Shape::Vec(vec![
+                    egui::Shape::Text(egui::epaint::TextShape::new(
+                        egui::pos2(10.0, 10.0),
+                        galley,
+                        egui::Color32::WHITE,
+                    )),
+                ])]));
+        });
+        assert!(output.shapes.iter().any(|clipped| native_seek_shape_any(
+            &clipped.shape,
+            &|shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == "シーク中...")
+        )));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn progress_native_draw_snapshot_hover_lock_cursor_tile_and_preview() {
+        let (mut overlay, mut chrome) = fixture(false);
+        chrome.policy.progress_style = crate::settings::FullscreenProgressStyle::Subtle;
+        chrome.policy.bars = Default::default();
+        overlay.set_chrome_state(chrome);
+        overlay.video_is_seeking = true;
+        overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
+        prepare_native_seek_status_area(&mut overlay);
+        pointer(&mut overlay, egui::pos2(640.0, 360.0));
+        for _ in 0..4 {
+            frame(&mut overlay);
+        }
+        let output = frame(&mut overlay);
+        assert!(output.overlay_visible);
+        assert_native_seek_frame(&overlay, &output, FsProgressStyle::LineOnly, false, true);
+        assert_eq!(overlay.native_seek_presentation, FsProgressStyle::LineOnly);
+        assert!(output.window_intents.iter().any(|intent| matches!(
+            intent,
+            NativeWindowIntent::SetCursorPolicy {
+                auto_hide_allowed: true,
+                ..
+            }
+        )));
+        drop(output);
+        chrome.policy.bars.top_locked = true;
+        overlay.set_chrome_state(chrome);
+        let locked_output = frame(&mut overlay);
+        assert_native_seek_frame(
+            &overlay,
+            &locked_output,
+            FsProgressStyle::LineOnly,
+            false,
+            true,
+        );
+        assert_eq!(
+            overlay.native_seek_presentation,
+            FsProgressStyle::LineOnly,
+            "locking does not reveal details"
+        );
+        assert!(overlay.top_bar_drawn_visible);
+        assert!(
+            !overlay
+                .compute_hud_regions()
+                .iter()
+                .any(|r| r.top == 0 && r.bottom == 3)
+        );
+        pointer(&mut overlay, egui::pos2(640.0, 20.0));
+        let details_output = frame(&mut overlay);
+        assert_native_seek_frame(
+            &overlay,
+            &details_output,
+            FsProgressStyle::LineAndDetails,
+            true,
+            true,
+        );
+        assert_eq!(
+            overlay.native_seek_presentation,
+            FsProgressStyle::LineAndDetails
+        );
+        overlay.tile_overlay = Some(NativeOverlayTileOverlay::preparing());
+        let tile_output = frame(&mut overlay);
+        assert_native_seek_frame(
+            &overlay,
+            &tile_output,
+            FsProgressStyle::LineAndDetails,
+            false,
+            false,
+        );
+        assert!(
+            !overlay
+                .compute_hud_regions()
+                .iter()
+                .any(|r| r.top == 0 && r.bottom == 3)
+        );
+        overlay.tile_overlay = None;
+        overlay.navigation_preview = Some(NativeOverlayNavigationPreview {
+            file_name: "preview".into(),
+            subtitle: String::new(),
+            thumbnail: None,
+        });
+        let preview_output = frame(&mut overlay);
+        assert_native_seek_frame(
+            &overlay,
+            &preview_output,
+            overlay.native_seek_presentation,
+            false,
+            false,
+        );
+        assert!(
+            !overlay
+                .compute_hud_regions()
+                .iter()
+                .any(|r| r.top == 0 && r.bottom == 3)
+        );
+        overlay.navigation_preview = None;
+        overlay.video_is_seeking = false;
+        overlay.seek_status_visible_since = None;
+        let completed_output = frame(&mut overlay);
+        assert!(!overlay.seek_status_visible);
+        assert_native_seek_frame(
+            &overlay,
+            &completed_output,
+            overlay.native_seek_presentation,
+            false,
+            false,
+        );
+    }
+
+    #[test]
+    fn progress_native_line_touch_release_does_not_leave_pointer_capture() {
+        let (mut overlay, mut chrome) = fixture(false);
+        chrome.policy.progress_style = crate::settings::FullscreenProgressStyle::Subtle;
+        chrome.policy.bars = Default::default();
+        overlay.set_chrome_state(chrome);
+        overlay.video_is_seeking = true;
+        overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
+        pointer(&mut overlay, egui::pos2(640.0, 360.0));
+        let output = frame(&mut overlay);
+        assert_native_seek_frame(&overlay, &output, FsProgressStyle::LineOnly, false, true);
+        drop(output);
+        assert_eq!(overlay.native_seek_presentation, FsProgressStyle::LineOnly);
+        touch(
+            &mut overlay,
+            egui::pos2(640.0, 1.0),
+            NativeVideoTouchPhase::Start,
+        );
+        frame(&mut overlay);
+        touch(
+            &mut overlay,
+            egui::pos2(640.0, 1.0),
+            NativeVideoTouchPhase::End,
+        );
+        frame(&mut overlay);
+        assert!(!overlay.egui_ctx.input(|i| i.pointer.any_down()));
+        assert!(!overlay.egui_ctx.egui_is_using_pointer());
+    }
+
+    #[test]
+    fn progress_style_native_policy_dirty_and_seek_regions() {
+        for style in [
+            crate::settings::FullscreenProgressStyle::Standard,
+            crate::settings::FullscreenProgressStyle::Subtle,
+        ] {
+            let (mut overlay, mut chrome) = fixture(false);
+            // Apply bars and the opposite style before isolating style dirty.
+            chrome.policy.bars = Default::default();
+            chrome.policy.progress_style =
+                if style == crate::settings::FullscreenProgressStyle::Standard {
+                    crate::settings::FullscreenProgressStyle::Subtle
+                } else {
+                    crate::settings::FullscreenProgressStyle::Standard
+                };
+            overlay.set_chrome_state(chrome);
+            overlay.dirty = false;
+            chrome.policy.progress_style = style;
+            overlay.set_chrome_state(chrome);
+            assert!(
+                overlay.dirty,
+                "changing only progress style must request a paint"
+            );
+            overlay.dirty = false;
+            overlay.set_chrome_state(chrome);
+            assert!(
+                !overlay.dirty,
+                "reapplying the same style must remain clean"
+            );
+            overlay.video_is_seeking = true;
+            overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
+            prepare_native_seek_status_area(&mut overlay);
+            for y in [360.0, 20.0, 360.0] {
+                pointer(&mut overlay, egui::pos2(640.0, y));
+                let output = frame(&mut overlay);
+                let expected = FsProgressStyle::presentation(style, y == 20.0);
+                assert_native_seek_frame(
+                    &overlay,
+                    &output,
+                    expected,
+                    expected != FsProgressStyle::LineOnly,
+                    style == crate::settings::FullscreenProgressStyle::Subtle,
+                );
+            }
+            overlay.video_is_seeking = false;
+            overlay.seek_status_visible_since = None;
+            frame(&mut overlay);
+            assert!(!overlay.seek_status_visible);
+        }
+    }
+    #[test]
+    fn progress_seek_minimum_holds_from_last_display_and_reseek() {
+        let now = Instant::now();
+        let shown = now - Duration::from_millis(299);
+        assert!(seek_status_visible_for_times(false, None, Some(shown), now));
+        assert!(!seek_status_visible_for_times(
+            false,
+            None,
+            Some(shown),
+            now + Duration::from_millis(1)
+        ));
+        assert!(seek_status_visible_for_times(
+            true,
+            Some(now - Duration::from_millis(150)),
+            Some(shown),
+            now + Duration::from_millis(1)
+        ));
     }
 
     fn frame(overlay: &mut NativeEguiOverlayState) -> HeadlessLogicalOutput {

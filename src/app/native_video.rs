@@ -5885,6 +5885,7 @@ impl App {
             | Ev::TogglePlay
             | Ev::ToggleMute
             | Ev::ToggleLoop
+            | Ev::AdvanceAbRepeat
             | Ev::ToggleContinuous
             | Ev::SetVolume { .. }
             | Ev::SetVideoAdjustments { .. }
@@ -5896,6 +5897,7 @@ impl App {
             | Ev::FrameStep { .. }
             | Ev::AddBookmarkCurrent
             | Ev::AddBookmarkAt { .. }
+            | Ev::SetPinCurrent { .. }
             | Ev::SetPinAt { .. }
             | Ev::JumpMarker { .. }
             | Ev::SaveFrameToFile
@@ -7091,6 +7093,14 @@ impl App {
             crate::video::NativeVideoOutputEvent::ToggleMute => {
                 self.handle_native_video_toggle_mute_command(ctx, fs_idx);
             }
+            crate::video::NativeVideoOutputEvent::AdvanceAbRepeat => {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAbRepeat,
+                    VideoKeyActionSurface::Native,
+                );
+            }
             crate::video::NativeVideoOutputEvent::ToggleLoop => {
                 self.handle_native_video_toggle_loop_command(ctx, fs_idx);
             }
@@ -7188,6 +7198,13 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::AddBookmarkCurrent => {
                 self.handle_native_video_add_bookmark_command(ctx, fs_idx, None);
+            }
+            crate::video::NativeVideoOutputEvent::SetPinCurrent { clicked_secs } => {
+                let target_secs = self
+                    .fs_video_player(fs_idx)
+                    .map(|player| player.current_marker_secs_or(clicked_secs))
+                    .unwrap_or(clicked_secs);
+                self.handle_native_video_set_pin_command(ctx, fs_idx, target_secs);
             }
             crate::video::NativeVideoOutputEvent::SetPinAt { target_secs } => {
                 self.handle_native_video_set_pin_command(ctx, fs_idx, target_secs);
@@ -7710,6 +7727,14 @@ impl App {
             self.mark_native_video_hud_activity(ctx);
             return;
         }
+        if !self.player_ab_repeat(fs_idx).is_off() {
+            self.show_native_video_overlay_warning(
+                "A-B リピート中はループを切り替えられません".into(),
+                false,
+            );
+            self.mark_native_video_hud_activity(ctx);
+            return;
+        }
         // Phase 1: チャプター / ブックマークの有無を取得 (player から snapshot)
         let (path, has_ch) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
@@ -7750,10 +7775,23 @@ impl App {
     /// 各種 seek 後 (J/K, ←/→, シークバー, タイル seek, マーカージャンプ),
     /// ブックマーク CRUD 直後, ナビゲーション後。
     pub(crate) fn apply_loop_mode_to_player(&mut self, fs_idx: usize) {
-        if self.video_continuous_mode.is_enabled() {
+        let ab = self.player_ab_repeat(fs_idx);
+        let playback = crate::video::ab_repeat::effective_loop_playback(
+            self.video_continuous_mode.is_enabled(),
+            ab,
+            self.settings.video_loop_mode,
+            false,
+            false,
+        );
+        // Applying loop intent must not consume a crossing before the boundary tick.
+        if self.video_continuous_mode.is_enabled() || playback.ab_target.is_some() {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                player.set_loop_enabled(false);
-                player.set_native_loop_enabled(false);
+                player.set_loop_enabled(playback.enabled);
+                if let Some(a) = playback.ab_target {
+                    player.set_loop_target_secs(a);
+                }
+                player.set_native_ab_repeat(ab);
+                player.set_native_loop_enabled(playback.enabled);
                 player.set_native_loop_mode(self.settings.video_loop_mode);
                 player.set_native_continuous_mode(self.video_continuous_mode);
             }
@@ -7791,10 +7829,18 @@ impl App {
                 crate::settings::start_at(&bookmark_starts, seek_base).unwrap_or(0.0)
             }
         };
-        let enabled = !matches!(eff, crate::settings::VideoLoopMode::Off);
+        let enabled = crate::video::ab_repeat::effective_loop_playback(
+            false,
+            ab,
+            display_mode,
+            has_ch,
+            has_bm,
+        )
+        .enabled;
 
         // Phase 3: 再度 player を借りて状態を push
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            player.set_native_ab_repeat(ab);
             player.set_loop_enabled(enabled);
             player.set_loop_target_secs(target);
             #[cfg(windows)]
@@ -7818,30 +7864,16 @@ impl App {
         if self.video_continuous_mode.is_enabled() {
             return None;
         }
-        let display_mode = self.settings.video_loop_mode;
-        // 早期 return: HUD 表示は CH/BM でも、effective が Off/Full なら何もしない
-        // (= データ無し動画では境界 tick が発火しない)。
-        if matches!(
-            display_mode,
-            crate::settings::VideoLoopMode::Off | crate::settings::VideoLoopMode::Full
-        ) {
-            return None;
-        }
         // Phase 1: player + cache から必要データを snapshot。再生中でなければ何もしない。
         // 一時停止 / scrub 中は baseline だけ最新位置に更新 (Codex P2 第7ラウンド —
         // 一時停止中に境界手前へ scrub すると即ループ開始点へ戻されるのを防ぐ)。
-        let (cur, serial, chapters_owned, is_playing, speed) = {
+        let (cur, serial, is_playing, speed) = {
             let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
                 return None;
             };
-            let chapters = player
-                .info()
-                .map(|i| i.chapters.clone())
-                .unwrap_or_default();
             (
                 player.position_secs(),
                 player.current_seek_serial(),
-                chapters,
                 player.is_playing(),
                 player.playback_speed(),
             )
@@ -7851,6 +7883,18 @@ impl App {
             return None;
         }
 
+        if let crate::video::AbRepeatState::Active { a, b } = self.player_ab_repeat(fs_idx) {
+            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
+        }
+        let display_mode = self.settings.video_loop_mode;
+        // 早期 return: HUD 表示は CH/BM でも、effective が Off/Full なら何もしない
+        // (= データ無し動画では境界 tick が発火しない)。
+        if matches!(
+            display_mode,
+            crate::settings::VideoLoopMode::Off | crate::settings::VideoLoopMode::Full
+        ) {
+            return None;
+        }
         // bookmarks は cache 直読み (DB fallback しない)
         let bookmarks = match self
             .fullscreen_video_marker_cache
@@ -7861,6 +7905,13 @@ impl App {
             None => return None,
         };
 
+        let chapters_owned = match self.fs_cache.get(&fs_idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player
+                .info()
+                .map(|i| i.chapters.clone())
+                .unwrap_or_default(),
+            _ => return None,
+        };
         let chapter_starts = crate::video::decoder::boundary_starts_from_chapters(&chapters_owned);
         let bookmark_starts = crate::video_bookmarks::boundary_starts_from_bookmarks(&bookmarks);
         let has_ch = !chapter_starts.is_empty();
@@ -9274,6 +9325,13 @@ impl App {
             (!labels.is_empty()).then(|| labels.join(" / "))
         };
         crate::video::native_presenter::NativeOverlayShortcutLabels {
+            video_scale_filter_next: self.keymap.ui_chord_label(KeyAction::VideoScaleFilterNext),
+            adjust_slots: crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS
+                .iter()
+                .map(|action| self.keymap.ui_chord_label(*action))
+                .collect(),
+            frame_step_back: self.keymap.ui_chord_label(KeyAction::VideoFrameStepBack),
+            frame_step_forward: self.keymap.ui_chord_label(KeyAction::VideoFrameStepForward),
             play_pause: chord_list(KeyAction::VideoPlayPause),
             seek_start: self.keymap.first_chord_label(KeyAction::VideoSeekStart),
             volume_up: self.keymap.first_chord_label(KeyAction::VideoVolumeUp),
@@ -9285,6 +9343,7 @@ impl App {
                 .keymap
                 .first_chord_label(KeyAction::VideoAudioEffectsToggle),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
+            ab_repeat: self.keymap.first_chord_label(KeyAction::VideoAbRepeat),
             marker_prev: self.keymap.first_chord_label(KeyAction::VideoMarkerPrev),
             marker_next: self.keymap.first_chord_label(KeyAction::VideoMarkerNext),
             pin: self.keymap.first_chord_label(KeyAction::VideoPin),
@@ -9816,6 +9875,7 @@ impl App {
                 info_locked: self.fs_info_panel.locked,
                 suppression: self.settings.fullscreen_chrome_suppression,
                 notification_duration: self.settings.notification_duration,
+                progress_style: self.settings.fullscreen_progress_style.normalized(),
             },
             detached,
         }
@@ -12354,12 +12414,19 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
     ) -> bool {
-        if self.video_tile_mode_active {
+        let music_view = self.fs_music_view_active(fs_idx);
+        if !music_view && self.video_tile_mode_active {
             self.handle_native_video_set_tile_pin_command(ctx, fs_idx)
         } else {
             let target_secs = self
                 .fs_video_player(fs_idx)
-                .map(|player| player.position())
+                .map(|player| {
+                    if music_view {
+                        player.position()
+                    } else {
+                        player.current_marker_secs()
+                    }
+                })
                 .unwrap_or(0.0);
             self.handle_native_video_set_pin_command(ctx, fs_idx, target_secs);
             true
@@ -12659,7 +12726,7 @@ impl App {
                 if player.error().is_some() || player.info().is_none() {
                     None
                 } else {
-                    let pts = target_secs.unwrap_or_else(|| player.user_seek_base_secs());
+                    let pts = target_secs.unwrap_or_else(|| player.current_marker_secs());
                     Some((
                         player.path().clone(),
                         finite_video_target_secs(pts, player.duration()),
@@ -12982,7 +13049,10 @@ impl App {
             && !self.normalize_scan_is_modal_for_current_player(fs_idx)
             && !self.native_video_script_input_blocked()
             && self.fs_context_menu_idx.is_none()
-            && !(action == KeyAction::VideoLoop && self.video_continuous_mode.is_enabled())
+            && !(action == KeyAction::VideoLoop
+                && (self.video_continuous_mode.is_enabled()
+                    || !self.player_ab_repeat(fs_idx).is_off()))
+            && !(action == KeyAction::VideoAbRepeat && self.video_continuous_mode.is_enabled())
     }
 
     pub(crate) fn execute_video_key_action(
@@ -13015,6 +13085,7 @@ impl App {
                     | KeyAction::VideoVolumeUp
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoLoop
+                    | KeyAction::VideoAbRepeat
                     | KeyAction::VideoSeekStart
                     | KeyAction::VideoSeekBackSmall
                     | KeyAction::VideoSeekForwardSmall
@@ -13258,6 +13329,11 @@ impl App {
             KeyAction::VideoMute => {
                 if self.toggle_video_session_mute_for_fs_idx(fs_idx) && surface == Native {
                     self.request_native_video_hud_repaint(ctx);
+                }
+            }
+            KeyAction::VideoAbRepeat => {
+                if !self.advance_ab_repeat(ctx, fs_idx, surface) {
+                    return rejected();
                 }
             }
             KeyAction::VideoLoop => {
@@ -14072,6 +14148,20 @@ impl App {
                 NativeVideoKeyOutcome::Action(KeyAction::VideoMute)
             }
             // L: loop (4 段階サイクル: Off → Full → Chapter → Bookmark)
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoAbRepeat, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAbRepeat,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeat)
+            }
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoLoop, &key) => {
                 self.execute_video_key_action(
                     ctx,
@@ -16037,18 +16127,35 @@ impl App {
     }
 
     #[cfg(windows)]
+    #[cfg(test)]
     pub(crate) fn native_boundary_hint_text(hint: crate::ui_fullscreen::FsBoundaryHint) -> String {
+        Self::native_boundary_hint_text_with_keymap(&crate::keymap::Keymap::default(), hint)
+    }
+
+    #[cfg(windows)]
+    fn native_boundary_hint_text_with_keymap(
+        keymap: &crate::keymap::Keymap,
+        hint: crate::ui_fullscreen::FsBoundaryHint,
+    ) -> String {
         match hint {
             crate::ui_fullscreen::FsBoundaryHint::Edge { scope, at_end, .. } => {
                 if scope == crate::ui_fullscreen::FsBoundaryEdgeScope::ListOrder {
                     return scope.title(at_end).to_string();
                 }
-                let body = if at_end {
-                    "[Ctrl]+[↓] ツリー順で次へ"
+                let action = if at_end {
+                    KeyAction::FsCtrlNavNext
                 } else {
-                    "[Ctrl]+[↑] ツリー順で前へ"
+                    KeyAction::FsCtrlNavPrev
                 };
-                format!("{}  {}", scope.title(at_end), body)
+                let desc = if at_end {
+                    "ツリー順で次へ"
+                } else {
+                    "ツリー順で前へ"
+                };
+                match keymap.ui_key_parts(action) {
+                    Some(key) => format!("{}  {key} {desc}", scope.title(at_end)),
+                    None => scope.title(at_end).to_owned(),
+                }
             }
             crate::ui_fullscreen::FsBoundaryHint::NoImageFolder { forward, .. } => {
                 if forward {
@@ -16072,7 +16179,7 @@ impl App {
                 }
             }
             crate::ui_fullscreen::FsBoundaryHint::NavNoOp { reason, .. } => {
-                Self::nav_noop_title(reason).to_string()
+                Self::nav_noop_title(keymap, reason).to_string()
             }
         }
     }
@@ -16087,7 +16194,7 @@ impl App {
             hint,
         ) {
             self.show_native_video_feedback(
-                Self::native_boundary_hint_text(hint),
+                Self::native_boundary_hint_text_with_keymap(&self.keymap, hint),
                 true,
                 crate::feedback::FeedbackKind::Info,
                 crate::feedback::FeedbackTiming::Immediate(2.5),
@@ -17284,7 +17391,10 @@ impl App {
         let started_at = context_menu_tests::PressTimeForTest(started_at);
         let click_like =
             moved_sq <= 36 && started_at.elapsed() <= std::time::Duration::from_millis(500);
-        if !click_like || self.dsp_bridge.has_visible_editor() {
+        if !click_like
+            || !self.settings.video_click_toggles_playback
+            || self.dsp_bridge.has_visible_editor()
+        {
             return None;
         }
         self.handle_native_video_toggle_play_command(ctx, fs_idx);
@@ -19356,6 +19466,47 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn ab_repeat_native_key_dispatch_ignores_repeat_and_uses_rebound_action() {
+        use crate::video::AbRepeatState;
+        let (mut app, idx) = setup_seek_app();
+        app.settings.audio_normalize_enabled = false;
+        app.video_continuous_mode = crate::video::VideoContinuousMode::Off;
+        app.fs_video_player(idx)
+            .unwrap()
+            .set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
+        app.fs_video_player(idx).unwrap().set_position_for_test(2.0);
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAbRepeat = Shift+L\n");
+        let ctx = egui::Context::default();
+        let mut key = crate::video::native_window::NativeVideoKeyEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1),
+            virtual_key: 0x4c,
+            scan_code: 0,
+            extended: false,
+            shift: true,
+            ctrl: false,
+            alt: false,
+            repeat: true,
+        };
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        assert_eq!(app.player_ab_repeat(idx), AbRepeatState::Off);
+        key.repeat = false;
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        assert_eq!(
+            app.player_ab_repeat(idx),
+            AbRepeatState::APending { a: 2.0 }
+        );
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAbRepeat = F16\n");
+        key.virtual_key = 0x7f;
+        key.shift = false;
+        app.fs_video_player(idx).unwrap().set_position_for_test(8.0);
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        assert_eq!(
+            app.player_ab_repeat(idx),
+            AbRepeatState::Active { a: 2.0, b: 8.0 }
+        );
+    }
+
+    #[test]
     fn paused_seek_handlers_preserve_pause_and_explicit_commands_start() {
         use crate::video::{NativeVideoOutputEvent as Ev, PlaybackStartOrigin};
         for route in [
@@ -19560,6 +19711,174 @@ mod configurable_video_seek_dispatch_tests {
                 "{clock}/{requested}/{next}"
             );
             assert!(!player.intent_playing());
+        }
+    }
+
+    #[test]
+    fn video_scale_overlay_shortcut_tracks_current_keymap() {
+        let (mut app, _) = setup_seek_app();
+        for (binding, expected) in [("F13", Some("F13")), ("none", None)] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\nVideoScaleFilterNext = {binding}\n"
+            ));
+            assert_eq!(
+                app.native_overlay_shortcut_labels()
+                    .video_scale_filter_next
+                    .as_deref(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn pending_pin_refresh_reads_the_same_worker_after_marker_no_frame() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.install_marker_thumbnail_worker_for_test();
+            player.settle_marker_thumbnail_for_test(9.0, None);
+            assert!(!player.request_marker_thumbnail_warmup(9.0));
+        }
+        app.handle_native_video_set_pin_command(&ctx, idx, 10.0);
+        assert!(app.pending_pin_thumb_refresh.is_some());
+        assert_eq!(
+            app.fs_video_player(idx)
+                .unwrap()
+                .pending_marker_thumbnail_target_for_test(),
+            Some(10.0)
+        );
+        app.fs_video_player(idx)
+            .unwrap()
+            .settle_marker_thumbnail_for_test(10.0, Some(10.04));
+        app.tick_pending_pin_thumb_refresh(&ctx);
+        assert!(app.pending_pin_thumb_refresh.is_none());
+        assert_eq!(
+            app.video_pin_db.as_ref().unwrap().lookup_pts(&path),
+            Some(10.0)
+        );
+        assert!(
+            !app.video_pin_db
+                .as_ref()
+                .unwrap()
+                .lookup(&path)
+                .unwrap()
+                .thumb_webp
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn current_marker_handlers_use_displayed_frame_but_music_and_explicit_positions_do_not() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let _input = crate::key_input::lock_test_input();
+        for route in [
+            "b",
+            "egui-b",
+            "hud-bookmark",
+            "p",
+            "jump-pin",
+            "explicit-pin",
+            "explicit-bookmark",
+            "music",
+            "music-pin",
+        ] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            let path = app.fs_video_player(idx).unwrap().path().clone();
+            {
+                let player = app.fs_video_player(idx).unwrap();
+                player.set_position_for_test(10.0);
+                player.set_last_displayed_pts_for_test(10.0);
+                player.step_frame(1);
+                player.set_last_displayed_pts_for_test(10.04);
+            }
+            match route {
+                "b" => {
+                    app.dispatch_native_video_key_event(&ctx, idx, native_key(0x42, false, false));
+                }
+                "egui-b" => {
+                    ctx.run_pass(
+                        egui::RawInput {
+                            focused: true,
+                            events: vec![egui::Event::Key {
+                                key: egui::Key::B,
+                                physical_key: Some(egui::Key::B),
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            }],
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            let _ = app.keyboard_owner_for_pass(ctx);
+                            let _ = app.handle_video_input(ctx, idx, Some(&path));
+                        },
+                    )
+                    .drop_without_applying_deltas();
+                }
+                "hud-bookmark" => {
+                    app.handle_native_video_output_event(&ctx, idx, 0, Ev::AddBookmarkCurrent);
+                }
+                "p" => {
+                    app.pin_current_native_video_frame_for_input(&ctx, idx);
+                }
+                "jump-pin" => {
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        0,
+                        Ev::SetPinCurrent { clicked_secs: 9.0 },
+                    );
+                }
+                "explicit-pin" => {
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        0,
+                        Ev::SetPinAt { target_secs: 9.0 },
+                    );
+                }
+                "explicit-bookmark" => {
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        0,
+                        Ev::AddBookmarkAt { target_secs: 9.0 },
+                    );
+                }
+                "music-pin" => {
+                    app.video_audio_mode = Some(idx);
+                    app.pin_current_native_video_frame_for_input(&ctx, idx);
+                }
+                "music" => {
+                    app.video_audio_mode = Some(idx);
+                    app.add_music_bookmark_at_current(idx);
+                }
+                _ => unreachable!(),
+            }
+            let expected = match route {
+                "music" | "music-pin" => 10.0,
+                "explicit-pin" | "explicit-bookmark" => 9.0,
+                _ => 10.04,
+            };
+            if matches!(route, "p" | "jump-pin" | "explicit-pin" | "music-pin") {
+                assert_eq!(
+                    app.video_pin_db.as_ref().unwrap().lookup_pts(&path),
+                    Some(expected),
+                    "{route}"
+                );
+            } else {
+                assert!(
+                    app.video_bookmark_db
+                        .as_ref()
+                        .unwrap()
+                        .list_marker_entries(&path)
+                        .iter()
+                        .any(|entry| entry.pts_secs == expected),
+                    "{route}"
+                );
+            }
         }
     }
 

@@ -1289,6 +1289,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["AI 先読み", "進捗", "前後ページ", "ステータス"]
     ),
     entry!(
+        "spread/progress-style",
+        SpreadMode,
+        "進み具合の表示",
+        ["標準", "控えめ", "進捗", "細い線"]
+    ),
+    entry!(
         "spread/page-layout",
         SpreadMode,
         "デフォルトのページ構成",
@@ -1880,6 +1886,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "マウスオーバーのサムネイル",
             "サムネイルストリップ表示中の通常シークバー"
         ]
+    ),
+    entry!(
+        "video/click-play-pause",
+        Video,
+        "動画の画面のクリックで再生 / 一時停止する",
+        ["クリック", "再生", "一時停止", "タップ"]
     ),
     entry!(
         "video/seek-steps",
@@ -2819,6 +2831,19 @@ mod tests {
             .expect("the moved recycle-bin setting must remain searchable");
         assert_eq!(result.page, PreferencesPage::Folder);
         assert_eq!(result.page.label(), "フォルダ・ファイル");
+    }
+
+    #[test]
+    fn video_click_1147_search_opens_video_setting() {
+        for query in ["動画 クリック", "動画 再生", "動画 一時停止", "動画 タップ"]
+        {
+            let result = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "video/click-play-pause")
+                .expect("動画のクリック設定が検索できる");
+            assert_eq!(result.page, PreferencesPage::Video);
+        }
+        assert!(PAGES_SOURCE.contains("anchored(ui, state, \"video/click-play-pause\""));
     }
 
     #[test]

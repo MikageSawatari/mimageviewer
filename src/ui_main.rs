@@ -1016,6 +1016,7 @@ fn checked_selection_overlay_top(available_rect: egui::Rect) -> f32 {
 
 /// チェック件数をメイン一覧の右上へ表示する。「選択解除」が押されたら true を返す。
 fn show_checked_selection_overlay(
+    keymap: &crate::keymap::Keymap,
     ctx: &egui::Context,
     available_rect: egui::Rect,
     checked_count: usize,
@@ -1046,7 +1047,10 @@ fn show_checked_selection_overlay(
                         );
                         clear_clicked = ui
                             .button("選択解除")
-                            .on_hover_text("チェックをすべて解除 (Ctrl+D)")
+                            .on_hover_text(keymap.ui_action_parenthesis_label(
+                                "チェックをすべて解除",
+                                crate::keymap::KeyAction::GridDeselect,
+                            ))
                             .clicked();
                     });
                 });
@@ -14027,8 +14031,12 @@ impl App {
         if self.viewer_session_blocks_main_window() || self.any_dialog_open() {
             return;
         }
-        if show_checked_selection_overlay(ctx, root_ui.available_rect_before_wrap(), checked_count)
-            && self.grid_item_input_allowed()
+        if show_checked_selection_overlay(
+            &self.keymap,
+            ctx,
+            root_ui.available_rect_before_wrap(),
+            checked_count,
+        ) && self.grid_item_input_allowed()
         {
             self.checked.clear();
         }
@@ -15199,7 +15207,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     } else if let Some(r) = disabled_reason {
                         r.to_string()
                     } else {
-                        "現在の絞り込み結果をスナップショットに固定\n(★/Ctrl+F/S/G の結果範囲内のみで巡回)".to_string()
+                        self.keymap.snapshot_scope_hint()
                     };
                     let resp = ui
                         .add_enabled(enabled, egui::Button::new(rich).small())
@@ -16399,7 +16407,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.settings.show_toolbar_prev_folder || self.settings.show_toolbar_next_folder;
         if ui
             .checkbox(&mut show_tree_nav, "ツリー順の前/次フォルダ (▲/▼)")
-            .on_hover_text("Ctrl+↑/↓ と同じく、深さ優先のツリー順で前後のフォルダへ移動します。")
+            .on_hover_text(self.keymap.tree_navigation_hint())
             .changed()
         {
             self.settings.show_toolbar_prev_folder = show_tree_nav;
@@ -19306,6 +19314,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         new_row: bool,
         last_anchors: &[(crate::settings::ToolbarSectionId, egui::Rect)],
     ) -> egui::InnerResponse<AddressBarOutput> {
+        let parent_hint = self
+            .keymap
+            .ui_key_parts(crate::keymap::KeyAction::GridParentFolder)
+            .map(|key| format!(" {key}"))
+            .unwrap_or_default();
+        let tree_prev_hint = self
+            .keymap
+            .ui_chord_label(crate::keymap::KeyAction::GridTreeFolderPrev)
+            .map(|key| format!(" [{key}]"))
+            .unwrap_or_default();
+        let tree_next_hint = self
+            .keymap
+            .ui_chord_label(crate::keymap::KeyAction::GridTreeFolderNext)
+            .map(|key| format!(" [{key}]"))
+            .unwrap_or_default();
+
         let ctx = &ui.ctx().clone();
 
         let enter_pressed = self.dialog_enter_pressed(ctx);
@@ -19748,9 +19772,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             // 検索中: ⬆ は検索仮想階層を 1 段ドリルアップする
                             // (BS と同じ動作)。最上位 (集約ビュー / 結果一覧) では disabled。
                             let up_hover = if search_drilled_in {
-                                "検索結果を 1 階層戻る [BS]"
+                                format!("検索結果を 1 階層戻る{parent_hint}")
                             } else {
-                                "これ以上戻れません"
+                                "これ以上戻れません".to_owned()
                             };
                             if ui
                                 .add_enabled(search_drilled_in, egui::Button::new("⬆"))
@@ -19766,50 +19790,60 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             } else if snapshot_active {
                                 "★固定中は親フォルダへ移動できません".to_string()
                             } else if local_search_blocks_parent {
-                                "Ctrl+F フィルタ中は親フォルダへ移動できません\nEsc または × で検索を閉じます"
+                                format!("{filter_key} フィルタ中は親フォルダへ移動できません\nEsc または × で検索を閉じます", filter_key = self.keymap.ui_chord_label(KeyAction::GlobalLocalSearch).unwrap_or_else(|| "現在地検索".to_owned()))
                                     .to_string()
                             } else {
                                 match parent_nav_target.as_ref() {
                                     #[cfg(test)]
                                     Some(AddressBarNav::Favorite(_)) => {
-                                        "親フォルダへ [BS]".to_string()
+                                        format!("親フォルダへ{parent_hint}").to_string()
                                     }
                                     Some(AddressBarNav::Direct(p, _))
                                     | Some(AddressBarNav::CollectionSource { path: p, .. }) => {
-                                        format!("親フォルダへ [BS]\n{}", p.to_string_lossy())
+                                        format!(
+                                            "親フォルダへ{parent_hint}\n{}",
+                                            p.to_string_lossy()
+                                        )
                                     }
                                     Some(AddressBarNav::GridFolder(intent))
                                     | Some(AddressBarNav::GridVirtual(intent)) => {
                                         format!(
-                                            "親フォルダへ [BS]\n{}",
+                                            "親フォルダへ{parent_hint}\n{}",
                                             intent.path.to_string_lossy()
                                         )
                                     }
                                     Some(AddressBarNav::DriveList(Some(origin))) => {
-                                        format!("ドライブ一覧へ [BS]\n{}", origin.to_string_lossy())
+                                        format!(
+                                            "ドライブ一覧へ{parent_hint}\n{}",
+                                            origin.to_string_lossy()
+                                        )
                                     }
                                     Some(AddressBarNav::DriveList(None)) => {
-                                        "ドライブ一覧へ [BS]".to_string()
+                                        format!("ドライブ一覧へ{parent_hint}").to_string()
                                     }
                                     Some(AddressBarNav::ReadingHistory(_)) => {
-                                        "閲覧履歴へ戻る [BS]".to_string()
+                                        format!("閲覧履歴へ戻る{parent_hint}").to_string()
                                     }
                                     Some(AddressBarNav::ReadingHistoryRootExit) => self
                                         .reading_history_root_exit_target_label()
-                                        .map(|label| format!("親へ戻る [BS]\n{label}"))
-                                        .unwrap_or_else(|| "ドライブ一覧へ [BS]".to_string()),
+                                        .map(|label| format!("親へ戻る{parent_hint}\n{label}"))
+                                        .unwrap_or_else(|| {
+                                            format!("ドライブ一覧へ{parent_hint}").to_string()
+                                        }),
                                     Some(AddressBarNav::Bookmarks) => {
-                                        "ブックマークへ戻る [BS]".to_string()
+                                        format!("ブックマークへ戻る{parent_hint}").to_string()
                                     }
                                     Some(AddressBarNav::RatingViewBack) => {
                                         if self.rating_view_nav_stack.is_empty() {
-                                            "レーティング一覧を閉じる [BS]".to_string()
+                                            format!("レーティング一覧を閉じる{parent_hint}")
+                                                .to_string()
                                         } else {
-                                            "レーティング一覧へ戻る [BS]".to_string()
+                                            format!("レーティング一覧へ戻る{parent_hint}")
+                                                .to_string()
                                         }
                                     }
                                     Some(AddressBarNav::Collection(_)) => {
-                                        "コレクションへ戻る [BS]".to_string()
+                                        format!("コレクションへ戻る{parent_hint}").to_string()
                                     }
                                     Some(AddressBarNav::CollectionOpen(_)) => {
                                         "コレクションを開く".to_string()
@@ -19828,7 +19862,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         | AddressBarNav::RecentFolder(_)
                                         | AddressBarNav::SavedGroupReady(_),
                                     )
-                                    | None => "親フォルダへ [BS]".to_string(),
+                                    | None => format!("親フォルダへ{parent_hint}").to_string(),
                                 }
                             };
                             if ui
@@ -19876,22 +19910,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             has_current
                         };
                         let prev_hover = if snapshot_active {
-                            "★固定リストの前へ [Ctrl+↑]"
+                            format!("★固定リストの前へ{tree_prev_hint}")
                         } else if search_active {
-                            "前のヒットフォルダへ [Ctrl+↑]"
+                            format!("前のヒットフォルダへ{tree_prev_hint}")
                         } else if subfolder_expansion_on {
-                            "サブ展開中はフォルダ移動しません"
+                            "サブ展開中はフォルダ移動しません".to_owned()
                         } else {
-                            "ツリー順で前のフォルダへ [Ctrl+↑]"
+                            format!("ツリー順で前のフォルダへ{tree_prev_hint}")
                         };
                         let next_hover = if snapshot_active {
-                            "★固定リストの次へ [Ctrl+↓]"
+                            format!("★固定リストの次へ{tree_next_hint}")
                         } else if search_active {
-                            "次のヒットフォルダへ [Ctrl+↓]"
+                            format!("次のヒットフォルダへ{tree_next_hint}")
                         } else if subfolder_expansion_on {
-                            "サブ展開中はフォルダ移動しません"
+                            "サブ展開中はフォルダ移動しません".to_owned()
                         } else {
-                            "ツリー順で次のフォルダへ [Ctrl+↓]"
+                            format!("ツリー順で次のフォルダへ{tree_next_hint}")
                         };
                         if ui
                             .add_enabled(tree_enabled, egui::Button::new("▲"))
@@ -20125,8 +20159,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     // (検索 / ZIP ツリー / ドライブ一覧では無効)。
                                     if stack_available {
                                         let resp = ui.selectable_label(stack_on, "スタック").hover_tip(
-                                "似たファイルを自動で分類して 1 つに畳んで表示 [トグル]。スタックを開くと \
-                                 ↓↑ で全画像送り・Shift+↓↑ で次/前のスタックへ (分類ルールはヘルプ参照)",
+                                format!("似たファイルを自動で分類して 1 つに畳んで表示 [トグル]。スタックを開くと \
+                                 ↓↑ で全画像送り・{stack_keys} で次/前のスタックへ (分類ルールはヘルプ参照)", stack_keys = self.keymap.ui_action_group_label(&[KeyAction::FsStackJumpNext,KeyAction::FsStackJumpPrev], "", false).unwrap_or_else(|| "スタックの前後移動".to_owned())),
                             );
                                         if resp.clicked() {
                                             stack_toggle = true;
@@ -20743,8 +20777,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     ui,
                     &self.search_tag_bridge,
                     44.0,
-                    "mIV タグは Ctrl+F の絞り込み対象には混ぜません。\n\
-                     ここからタグビューを開いて tags.db のタグ付き項目を表示できます。",
+                    &format!("mIV タグは {filter_key} の絞り込み対象には混ぜません。\n\
+                     ここからタグビューを開いて tags.db のタグ付き項目を表示できます。", filter_key = self.keymap.ui_chord_label(KeyAction::GlobalLocalSearch).unwrap_or_else(|| "現在地検索".to_owned())),
                 );
             }
             ui.add_space(2.0);
@@ -34629,8 +34663,12 @@ mod checked_selection_overlay_tests {
                     .show(root_ui, |_| {});
                 *available_top_in_ui.lock().unwrap() =
                     Some(root_ui.available_rect_before_wrap().top());
-                let _ =
-                    show_checked_selection_overlay(ctx, root_ui.available_rect_before_wrap(), 3);
+                let _ = show_checked_selection_overlay(
+                    &crate::keymap::Keymap::default(),
+                    ctx,
+                    root_ui.available_rect_before_wrap(),
+                    3,
+                );
             });
 
         harness.run();
@@ -34648,8 +34686,12 @@ mod checked_selection_overlay_tests {
             .with_size(egui::vec2(480.0, 300.0))
             .build_ui(|root_ui| {
                 let ctx = &root_ui.ctx().clone();
-                let _ =
-                    show_checked_selection_overlay(ctx, root_ui.available_rect_before_wrap(), 0);
+                let _ = show_checked_selection_overlay(
+                    &crate::keymap::Keymap::default(),
+                    ctx,
+                    root_ui.available_rect_before_wrap(),
+                    0,
+                );
             });
 
         harness.run();
@@ -34664,8 +34706,12 @@ mod checked_selection_overlay_tests {
             .with_size(egui::vec2(480.0, 300.0))
             .build_ui(|root_ui| {
                 let ctx = &root_ui.ctx().clone();
-                let _ =
-                    show_checked_selection_overlay(ctx, root_ui.available_rect_before_wrap(), 1);
+                let _ = show_checked_selection_overlay(
+                    &crate::keymap::Keymap::default(),
+                    ctx,
+                    root_ui.available_rect_before_wrap(),
+                    1,
+                );
             });
 
         harness.run();
@@ -34682,7 +34728,12 @@ mod checked_selection_overlay_tests {
             .with_size(egui::vec2(480.0, 300.0))
             .build_ui(move |root_ui| {
                 let ctx = &root_ui.ctx().clone();
-                if show_checked_selection_overlay(ctx, root_ui.available_rect_before_wrap(), 2) {
+                if show_checked_selection_overlay(
+                    &crate::keymap::Keymap::default(),
+                    ctx,
+                    root_ui.available_rect_before_wrap(),
+                    2,
+                ) {
                     clicked_in_ui.store(true, Ordering::Relaxed);
                 }
             });
@@ -34702,7 +34753,12 @@ mod checked_selection_overlay_tests {
             .with_size(egui::vec2(480.0, 300.0))
             .build_ui(move |root_ui| {
                 let ctx = &root_ui.ctx().clone();
-                if show_checked_selection_overlay(ctx, root_ui.available_rect_before_wrap(), 2) {
+                if show_checked_selection_overlay(
+                    &crate::keymap::Keymap::default(),
+                    ctx,
+                    root_ui.available_rect_before_wrap(),
+                    2,
+                ) {
                     clicked_in_ui.store(true, Ordering::Relaxed);
                 }
             });

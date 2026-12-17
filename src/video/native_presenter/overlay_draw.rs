@@ -629,6 +629,7 @@ pub(super) fn draw_native_video_left_panel(
                     commands,
                 ),
                 NativeVideoLeftPanelTab::Adjustment => draw_native_video_adjustment_body(
+                    shortcut_labels,
                     ui,
                     content_rect,
                     adjustment_tab,
@@ -676,6 +677,7 @@ fn register_native_combo_indicator_obstacle(combo: &egui::InnerResponse<Option<(
 }
 
 fn draw_native_video_adjustment_body(
+    shortcut_labels: Option<&NativeOverlayShortcutLabels>,
     ui: &mut egui::Ui,
     rect: egui::Rect,
     tab: &mut NativeVideoAdjustmentTab,
@@ -1058,7 +1060,7 @@ fn draw_native_video_adjustment_body(
                     let response = ui
                         .add_enabled(name.is_some(), egui::Button::new(key.clone()).small())
                         .on_hover_text(match name {
-                            Some(name) => format!("{name}\nCtrl+{key} で読み込む"),
+                            Some(name) => shortcut_labels.and_then(|labels| labels.adjust_slots.get(slot_idx)).and_then(|key| key.as_deref()).map(|key| format!("{name}\n{key} で読み込む")).unwrap_or_else(|| name.to_owned()),
                             None => format!("スロット{key} は空です"),
                         });
                     if response.clicked() {
@@ -1227,8 +1229,8 @@ pub(crate) fn draw_native_jump_panel_body(
             shortcut_labels.and_then(|s| s.pin.as_deref()),
         ));
         if pin_resp.clicked() {
-            commands.push(NativeOverlayCommand::SetPinAt {
-                target_secs: position_secs,
+            commands.push(NativeOverlayCommand::SetPinCurrent {
+                clicked_secs: position_secs,
             });
         }
     }
@@ -8224,6 +8226,180 @@ pub(crate) fn draw_overlay_speed_control(
     result
 }
 
+pub(crate) fn ab_repeat_tooltip(state: crate::video::AbRepeatState) -> String {
+    use crate::video::AbRepeatState;
+    match state {
+        AbRepeatState::Off => "A-B リピート: A を決める".into(),
+        AbRepeatState::APending { a } => format!(
+            "A-B リピート: A {} / B を決める",
+            crate::video_jump::format_jump_entry_time(a, [a])
+        ),
+        AbRepeatState::Active { a, b } => format!(
+            "A-B リピート: {} - {} / 解除する",
+            crate::video_jump::format_jump_entry_time(a, [a, b]),
+            crate::video_jump::format_jump_entry_time(b, [a, b])
+        ),
+    }
+}
+
+pub(crate) fn draw_ab_repeat_button(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    state: crate::video::AbRepeatState,
+    disabled: bool,
+    hovered: bool,
+) {
+    let painter = painter.with_clip_rect(rect);
+    draw_overlay_button_bg(
+        &painter,
+        rect,
+        hovered && !disabled,
+        !disabled && matches!(state, crate::video::AbRepeatState::Active { .. }),
+    );
+    let color = if disabled {
+        egui::Color32::from_gray(120)
+    } else if !state.is_off() {
+        egui::Color32::from_rgb(170, 230, 255)
+    } else {
+        egui::Color32::from_rgb(238, 238, 238)
+    };
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        if matches!(state, crate::video::AbRepeatState::APending { .. }) {
+            "A"
+        } else {
+            "A-B"
+        },
+        crate::ui_fonts::hud_text_font(11.0),
+        color,
+    );
+}
+
+pub(crate) fn draw_ab_repeat_range(
+    painter: &egui::Painter,
+    bar: egui::Rect,
+    duration: f64,
+    state: crate::video::AbRepeatState,
+    disabled: bool,
+) {
+    if !duration.is_finite() || duration <= 0.0 {
+        return;
+    }
+    let (a, b) = match state {
+        crate::video::AbRepeatState::Off => return,
+        crate::video::AbRepeatState::APending { a } => (a, None),
+        crate::video::AbRepeatState::Active { a, b } => (a, Some(b)),
+    };
+    let (line_color, band_color) = if disabled {
+        (
+            egui::Color32::from_gray(120),
+            egui::Color32::from_rgba_unmultiplied(120, 120, 120, 96),
+        )
+    } else {
+        (
+            egui::Color32::from_rgb(255, 158, 64),
+            egui::Color32::from_rgba_unmultiplied(255, 158, 64, 96),
+        )
+    };
+    let x = |secs: f64| bar.left() + bar.width() * (secs / duration).clamp(0.0, 1.0) as f32;
+    if let Some(b) = b {
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(x(a), bar.top()), egui::pos2(x(b), bar.bottom())),
+            0.0,
+            band_color,
+        );
+    }
+    for secs in std::iter::once(a).chain(b) {
+        painter.line_segment(
+            [
+                egui::pos2(x(secs), bar.top() - 7.0),
+                egui::pos2(x(secs), bar.bottom() + 7.0),
+            ],
+            egui::Stroke::new(2.0, line_color),
+        );
+    }
+}
+
+#[cfg(test)]
+mod ab_repeat_overlap_tests {
+    use super::*;
+
+    #[test]
+    fn continuous_ab_range_keeps_endpoints_and_uses_gray_for_pending_and_active() {
+        let ctx = egui::Context::default();
+        let bar = egui::Rect::from_min_max(egui::pos2(10.0, 30.0), egui::pos2(110.0, 38.0));
+        for state in [
+            crate::video::AbRepeatState::APending { a: 2.0 },
+            crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+        ] {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                draw_ab_repeat_range(ui.painter(), bar, 10.0, state, true);
+            });
+            let lines = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == egui::Color32::from_gray(120) =>
+                    {
+                        Some(points[0].x)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                lines,
+                if matches!(state, crate::video::AbRepeatState::Active { .. }) {
+                    vec![30.0, 90.0]
+                } else {
+                    vec![30.0]
+                }
+            );
+            if matches!(state, crate::video::AbRepeatState::Active { .. }) {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(120, 120, 120, 96)))
+                );
+            }
+            crate::egui_output::discard_headless_output(output);
+        }
+    }
+
+    #[test]
+    fn ab_pending_line_extends_beyond_coincident_bookmark_drawn_after_it() {
+        let ctx = egui::Context::default();
+        let bar = egui::Rect::from_min_max(egui::pos2(10.0, 30.0), egui::pos2(110.0, 38.0));
+        let output = ctx.run_ui(Default::default(), |ui| {
+            draw_ab_repeat_range(
+                ui.painter(),
+                bar,
+                10.0,
+                crate::video::AbRepeatState::APending { a: 5.0 },
+                false,
+            );
+            // Same order and geometry as the music seek row: bookmark on top.
+            ui.painter().line_segment(
+                [
+                    egui::pos2(60.0, bar.top() - 4.0),
+                    egui::pos2(60.0, bar.bottom() + 4.0),
+                ],
+                egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 220, 82)),
+            );
+        });
+        let orange = egui::Color32::from_rgb(255, 158, 64);
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::LineSegment { points, stroke }
+                if stroke.color == orange && points[0] == egui::pos2(60.0, 23.0)
+                    && points[1] == egui::pos2(60.0, 45.0))
+        }));
+        crate::egui_output::discard_headless_output(output);
+    }
+}
+
 pub(super) fn format_overlay_time(secs: f64) -> String {
     crate::video_jump::format_time(secs)
 }
@@ -10581,6 +10757,7 @@ mod panel_slider_g_tests {
                         adjustments.brightness = if row { 1.0 } else { 0.0 };
                     }
                     draw_native_video_adjustment_body(
+                        None,
                         ui,
                         egui::Rect::from_min_size(
                             ui.next_widget_position(),
@@ -10625,6 +10802,7 @@ mod panel_slider_g_tests {
                         error: None,
                     }];
                     draw_native_video_adjustment_body(
+                        None,
                         ui,
                         egui::Rect::from_min_size(
                             ui.next_widget_position(),

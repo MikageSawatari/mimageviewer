@@ -1320,6 +1320,49 @@ impl Chord {
         self.format_name(false)
     }
 
+    /// UI spelling is built from physical chord parts (the plus key is one part).
+    fn ui_parts(self, short_backspace: bool) -> Vec<String> {
+        let Self::Key {
+            ctrl,
+            shift,
+            alt,
+            key,
+        } = self
+        else {
+            return vec![self.display_name()];
+        };
+        let plus = shift && key == KeyName::Semicolon;
+        let question = shift && key == KeyName::Slash;
+        let mut parts = Vec::new();
+        if ctrl {
+            parts.push("Ctrl".to_owned());
+        }
+        if shift && !plus && !question {
+            parts.push("Shift".to_owned());
+        }
+        if alt {
+            parts.push("Alt".to_owned());
+        }
+        parts.push(
+            if plus {
+                "+"
+            } else if question {
+                "?"
+            } else {
+                match key {
+                    KeyName::Left => "←",
+                    KeyName::Right => "→",
+                    KeyName::Up => "↑",
+                    KeyName::Down => "↓",
+                    KeyName::Backspace if short_backspace => "BS",
+                    _ => key.display_name(),
+                }
+            }
+            .to_owned(),
+        );
+        parts
+    }
+
     pub fn settings_name(self) -> String {
         self.format_name(true)
     }
@@ -2036,6 +2079,7 @@ pub enum KeyAction {
     VideoMute,
     VideoAudioEffectsToggle,
     VideoLoop,
+    VideoAbRepeat,
     VideoRotateCw,
     VideoRotateCcw,
     VideoMarkerPrev,
@@ -2767,6 +2811,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoMute,
     KeyAction::VideoAudioEffectsToggle,
     KeyAction::VideoLoop,
+    KeyAction::VideoAbRepeat,
     KeyAction::VideoRotateCw,
     KeyAction::VideoRotateCcw,
     KeyAction::VideoMarkerPrev,
@@ -5222,6 +5267,7 @@ impl KeyAction {
             VideoMute => "VideoMute",
             VideoAudioEffectsToggle => "VideoAudioEffectsToggle",
             VideoLoop => "VideoLoop",
+            VideoAbRepeat => "VideoAbRepeat",
             VideoRotateCw => "VideoRotateCw",
             VideoRotateCcw => "VideoRotateCcw",
             VideoMarkerPrev => "VideoMarkerPrev",
@@ -6116,6 +6162,7 @@ impl KeyAction {
             VideoMute => "動画のミュートを切り替える",
             VideoAudioEffectsToggle => "音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする",
             VideoLoop => "動画のループ方式を順に切り替える",
+            VideoAbRepeat => "A-B リピートの A・B を決める / 解除する",
             VideoRotateCw => "現在の動画を右に90度回転する",
             VideoRotateCcw => "現在の動画を左に90度回転する",
             VideoMarkerPrev => "前のチャプター/ブックマーク/ピンへ移動する",
@@ -6798,6 +6845,7 @@ impl KeyAction {
             | VideoMute
             | VideoAudioEffectsToggle
             | VideoLoop
+            | VideoAbRepeat
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -7476,6 +7524,7 @@ impl KeyAction {
             | VideoMute
             | VideoAudioEffectsToggle
             | VideoLoop
+            | VideoAbRepeat
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -8169,6 +8218,7 @@ impl KeyAction {
             VideoMute => ChordList::one(Chord::key(M)),
             VideoAudioEffectsToggle => ChordList::one(Chord::shift(M)),
             VideoLoop => ChordList::one(Chord::key(L)),
+            VideoAbRepeat => ChordList::one(Chord::shift(L)),
             VideoRotateCw => ChordList::one(Chord::key(R)),
             VideoRotateCcw => ChordList::one(Chord::shift(R)),
             VideoMarkerPrev => ChordList::one(Chord::key(J)),
@@ -9232,6 +9282,236 @@ impl Keymap {
             return false;
         }
         key_held_via_os(permit.viewport(), name)
+    }
+
+    pub fn ui_chord_label(&self, action: KeyAction) -> Option<String> {
+        self.effective_chords(action)
+            .first()
+            .map(|chord| chord.ui_parts(false).join("+"))
+    }
+
+    pub fn ui_key_parts(&self, action: KeyAction) -> Option<String> {
+        self.effective_chords(action).first().map(|chord| {
+            chord
+                .ui_parts(true)
+                .iter()
+                .map(|part| format!("[{part}]"))
+                .collect::<Vec<_>>()
+                .join("+")
+        })
+    }
+
+    pub fn ui_cycle_label(&self, label: &str, actions: &[(KeyAction, &str)]) -> String {
+        let hints = actions
+            .iter()
+            .filter_map(|(action, desc)| {
+                self.ui_chord_label(*action)
+                    .map(|key| format!("{key}: {desc}"))
+            })
+            .collect::<Vec<_>>();
+        if hints.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{label} [{}]", hints.join(" / "))
+        }
+    }
+
+    /// Compress a group with identical modifiers without parsing display strings.
+    pub fn ui_action_group_label(
+        &self,
+        actions: &[KeyAction],
+        separator: &str,
+        word_arrows: bool,
+    ) -> Option<String> {
+        let chords = actions
+            .iter()
+            .filter_map(|action| self.effective_chords(*action).first().copied())
+            .collect::<Vec<_>>();
+        let first = *chords.first()?;
+        let mut prefix = first.ui_parts(false);
+        prefix.pop();
+        if chords.iter().all(|chord| {
+            let mut parts = chord.ui_parts(false);
+            parts.pop();
+            chord.key_name().is_some() && parts == prefix
+        }) {
+            let mut parts = first.ui_parts(false);
+            parts.pop();
+            let keys = chords
+                .iter()
+                .map(|chord| {
+                    if word_arrows {
+                        match chord.key_name() {
+                            Some(KeyName::Left) => return "左".to_owned(),
+                            Some(KeyName::Right) => return "右".to_owned(),
+                            _ => {}
+                        }
+                    }
+                    chord.ui_parts(false).pop().unwrap()
+                })
+                .collect::<Vec<_>>()
+                .join(separator);
+            parts.push(keys);
+            Some(parts.join("+"))
+        } else {
+            Some(
+                chords
+                    .iter()
+                    .map(|chord| chord.ui_parts(false).join("+"))
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+            )
+        }
+    }
+
+    pub fn multi_window_viewer_description(&self) -> String {
+        format!(
+            "画像を開くたびに、新しいウィンドウで開きます。閲覧中心の方のためのモードです。動画/音声は 1 つのメディアウィンドウで再生します。フルスクリーンへの切り替え{}も可能です。",
+            self.ui_hint_prefix(KeyAction::FsToggleWindowMode, "（", "）")
+        )
+    }
+
+    pub fn saved_mask_slots_hint(&self, kind: &str, actions: [KeyAction; 2]) -> String {
+        let assigned = actions
+            .into_iter()
+            .enumerate()
+            .filter(|(_, action)| !self.effective_chords(*action).is_empty())
+            .collect::<Vec<_>>();
+        let actions = assigned
+            .iter()
+            .map(|(_, action)| *action)
+            .collect::<Vec<_>>();
+        let Some(keys) = self.ui_action_group_label(&actions, "/", false) else {
+            return String::new();
+        };
+        let slots = assigned
+            .iter()
+            .map(|(index, _)| (index + 1).to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("フルスクリーン中 {keys} で{kind}保存 {slots} を即適用")
+    }
+
+    pub fn metadata_index_label(&self) -> String {
+        self.ui_action_parenthesis_label("アイテム索引", KeyAction::GlobalMetadataSearch)
+    }
+
+    pub fn metadata_search_description(&self) -> String {
+        let key = self
+            .ui_chord_label(KeyAction::GlobalMetadataSearch)
+            .unwrap_or_else(|| "アイテム検索".to_owned());
+        let index_label = self.metadata_index_label();
+        format!(
+            "{key} はお気に入りの「アイテム索引」を使い、画像 / PDF / 動画を\nファイル名・EXIF・AI プロンプト等で横断検索します。\nアイテム索引が作成されていないお気に入りは対象になりません。\n「お気に入り」→「編集」で、対象の行の「{index_label}」に\nチェックを入れてください。"
+        )
+    }
+
+    pub fn ui_hint_prefix(&self, action: KeyAction, before: &str, after: &str) -> String {
+        self.ui_chord_label(action)
+            .map(|key| format!("{before}{key}{after}"))
+            .unwrap_or_default()
+    }
+
+    pub fn ui_colon_label(&self, label: &str, action: KeyAction) -> String {
+        self.ui_chord_label(action)
+            .map(|key| format!("[{key}:{label}]"))
+            .unwrap_or_else(|| label.to_owned())
+    }
+
+    pub fn container_rating_phrase(&self) -> String {
+        self.rating_chord_summary_label(true)
+            .map(|keys| format!("の {keys} による"))
+            .unwrap_or_else(|| "への".to_owned())
+    }
+
+    pub fn folder_advance_hint(&self) -> String {
+        format!(
+            "{}次のフォルダや本を開きます。先頭で前へ送ったときは止まります。",
+            self.ui_hint_prefix(KeyAction::FsCtrlNavNext, "", " と同じ順で、")
+        )
+    }
+
+    pub fn snapshot_scope_hint(&self) -> String {
+        let keys = self
+            .ui_action_group_label(
+                &[
+                    KeyAction::GlobalLocalSearch,
+                    KeyAction::GlobalFavSearch,
+                    KeyAction::GlobalMetadataSearch,
+                ],
+                "/",
+                false,
+            )
+            .map(|keys| format!("/{keys}"))
+            .unwrap_or_default();
+        format!("現在の絞り込み結果をスナップショットに固定\n(★{keys} の結果範囲内のみで巡回)")
+    }
+
+    pub fn tree_navigation_hint(&self) -> String {
+        let prefix = self
+            .ui_action_group_label(
+                &[KeyAction::GridTreeFolderPrev, KeyAction::GridTreeFolderNext],
+                "/",
+                false,
+            )
+            .map(|keys| format!("{keys} と同じく、"))
+            .unwrap_or_default();
+        format!("{prefix}深さ優先のツリー順で前後のフォルダへ移動します。")
+    }
+
+    pub fn empty_folder_hint_lines(&self, action: KeyAction) -> Vec<String> {
+        self.ui_key_parts(action)
+            .map(|key| {
+                vec![
+                    "[Esc] でサムネイル一覧に戻り".to_owned(),
+                    format!("{key} で空フォルダを越えて移動できます"),
+                ]
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn erase_delete_hint(&self) -> String {
+        self.ui_chord_label(KeyAction::EraseDeleteShape)
+            .map(|key| format!("{}:選択削除", if key == "Delete" { "Del" } else { &key }))
+            .unwrap_or_default()
+    }
+
+    pub fn erase_exit_hint(&self) -> String {
+        let prefix = self.ui_hint_prefix(KeyAction::EraseConfirm, "", "/");
+        format!("{prefix}Esc:補完して終了 (選択中Esc:解除)")
+    }
+
+    pub fn ui_action_label(&self, label: &str, action: KeyAction) -> String {
+        self.ui_chord_label(action)
+            .map(|key| format!("{label} [{key}]"))
+            .unwrap_or_else(|| label.to_owned())
+    }
+
+    pub fn ui_action_parenthesis_label(&self, label: &str, action: KeyAction) -> String {
+        self.ui_chord_label(action)
+            .map(|key| format!("{label} ({key})"))
+            .unwrap_or_else(|| label.to_owned())
+    }
+
+    pub fn clear_adjust_label(&self, action: KeyAction) -> String {
+        let chords = self.effective_chords(action);
+        let chord = chords
+            .iter()
+            .find(|chord| {
+                matches!(
+                    chord,
+                    Chord::Key {
+                        ctrl: false,
+                        shift: false,
+                        alt: false,
+                        ..
+                    }
+                )
+            })
+            .or_else(|| chords.first());
+        chord
+            .map(|chord| format!("個別設定を解除 [{}]", chord.ui_parts(false).join("+")))
+            .unwrap_or_else(|| "個別設定を解除".to_owned())
     }
 
     pub fn first_chord_label(&self, action: KeyAction) -> Option<String> {
@@ -13498,6 +13778,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn video_ab_repeat_default_and_ini_roundtrip_without_conflicts() {
+        let action = KeyAction::VideoAbRepeat;
+        let chord = Chord::shift(KeyName::L);
+        assert!(KeyAction::all().contains(&action));
+        assert_eq!(action.ini_name(), "VideoAbRepeat");
+        assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+        assert_eq!(action.context(), KeyContext::FsVideo);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(
+            action.default_chords().iter().collect::<Vec<_>>(),
+            vec![chord]
+        );
+        assert!(
+            KeyAction::all()
+                .iter()
+                .copied()
+                .filter(|&other| other != action)
+                .all(|other| !other.default_chords().iter().any(|other| other == chord))
+        );
+        let keymap = Keymap::from_ini_str("[FsVideo]\nVideoAbRepeat = Shift+L\n");
+        assert!(keymap.warnings().is_empty());
+        assert_eq!(keymap.effective_chords(action), vec![chord]);
+        let restored = Keymap::from_settings(&KeymapSettings::from_keymap(&keymap));
+        assert_eq!(restored.effective_chords(action), vec![chord]);
+        // A-B is deliberately keyboard / HUD only; no ring action is introduced.
+        assert!(!ring_action_enum_names_from_source().contains("VideoAbRepeat"));
     }
 
     /// 一覧の一括書き出しは、フルスクリーンの書き出しと**別の action** として持つ。
@@ -20454,3 +20763,7 @@ mod local_search_history_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "keymap/shortcut_literal_tests.rs"]
+mod shortcut_literal_tests;

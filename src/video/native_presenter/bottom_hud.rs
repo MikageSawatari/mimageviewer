@@ -165,6 +165,7 @@ pub(super) enum Item {
     Replay,
     Play,
     Loop,
+    AbRepeat,
     Continuous,
     Prev,
     Next,
@@ -187,10 +188,11 @@ pub(super) enum Item {
     Lock,
 }
 
-const ITEMS: [Item; 23] = [
+const ITEMS: [Item; 24] = [
     Item::Replay,
     Item::Play,
     Item::Loop,
+    Item::AbRepeat,
     Item::Continuous,
     Item::Prev,
     Item::Next,
@@ -215,7 +217,7 @@ const ITEMS: [Item; 23] = [
 
 #[derive(Clone)]
 pub(super) struct Metrics {
-    widths: [Option<f32>; 23],
+    widths: [Option<f32>; 24],
     time: Arc<Galley>,
     short: Arc<Galley>,
     short_width: f32,
@@ -252,9 +254,10 @@ mod tests {
                     (Replay, 10.0),
                     (Play, 46.0),
                     (Loop, 90.0),
-                    (Prev, 162.0),
-                    (Next, 198.0),
-                    (PrevFrame, 322.0),
+                    (AbRepeat, 126.0),
+                    (Prev, 198.0),
+                    (Next, 234.0),
+                    (PrevFrame, 358.0),
                     (Lock, 1962.0),
                     (Strip, 1926.0),
                 ] {
@@ -262,10 +265,10 @@ mod tests {
                 }
                 assert!((wide.get(Time).unwrap().left() - 1322.6).abs() < 0.001);
                 let order = [
-                    Fx, Limiter, Db, Speed, Norm, Continuous, Loop, Volume, PrevFrame, CopyFrame,
-                    SaveFrame, NextFrame, PrevMarker, NextMarker, Replay,
+                    Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, PrevFrame,
+                    CopyFrame, SaveFrame, NextFrame, PrevMarker, NextMarker, Replay,
                 ];
-                let mut previous = [true; 23];
+                let mut previous = [true; 24];
                 let mut descending = Vec::new();
                 for width in (1..=2000).rev() {
                     let layout = Layout::resolve(
@@ -403,7 +406,7 @@ impl Metrics {
         strip: bool,
     ) -> Self {
         use Item::*;
-        let mut widths = [Some(button); 23];
+        let mut widths = [Some(button); 24];
         widths[Time as usize] = Some(time.size().x.max(132.0));
         widths[Speed as usize] = Some(labels.speed.size().x.max(button * 1.55));
         widths[Track as usize] = labels.track.as_ref().map(|label| label.size().x.max(62.0));
@@ -424,7 +427,7 @@ impl Metrics {
 }
 
 pub(super) struct Layout {
-    pub(super) rects: [Option<Rect>; 23],
+    pub(super) rects: [Option<Rect>; 24],
     pub(super) time: Arc<Galley>,
     pub(super) labels: Labels,
 }
@@ -446,9 +449,9 @@ impl Layout {
             )
         };
         // Preserve released coordinates only when the complete row fits.
-        let mut rects = [None; 23];
+        let mut rects = [None; 24];
         let mut x = row.left() + 10.0;
-        for item in ITEMS.into_iter().take(12) {
+        for item in ITEMS.into_iter().take(13) {
             if matches!(item, Loop | PrevMarker | PrevFrame) {
                 x += 8.0;
             }
@@ -457,7 +460,7 @@ impl Layout {
             x += width + 8.0;
         }
         let mut right = row.right() - 10.0;
-        for item in ITEMS.into_iter().skip(12).rev() {
+        for item in ITEMS.into_iter().skip(13).rev() {
             if let Some(width) = metrics.widths[item as usize] {
                 rects[item as usize] = Some(rect(right - width, width));
                 right -= width;
@@ -480,7 +483,7 @@ impl Layout {
             + usize::from(metrics.widths[Strip as usize].is_some()) as f32;
         let gap = 8.0_f32.min(available / (core_count + 1.0));
         let mut widths = metrics.widths;
-        let total = |widths: &[Option<f32>; 23]| {
+        let total = |widths: &[Option<f32>; 24]| {
             widths.iter().flatten().sum::<f32>()
                 + gap * widths.iter().flatten().count().saturating_sub(1) as f32
         };
@@ -491,6 +494,7 @@ impl Layout {
             &[Speed],
             &[Norm],
             &[Continuous],
+            &[AbRepeat],
             &[Loop],
             &[Volume],
             &[PrevFrame, CopyFrame, SaveFrame, NextFrame],
@@ -519,16 +523,16 @@ impl Layout {
                 *slot = width;
             }
         }
-        rects = [None; 23];
+        rects = [None; 24];
         x = row.left() + padding;
-        for item in ITEMS.into_iter().take(12) {
+        for item in ITEMS.into_iter().take(13) {
             if let Some(width) = widths[item as usize] {
                 rects[item as usize] = Some(rect(x, width));
                 x += width + gap;
             }
         }
         right = row.right() - padding;
-        for item in ITEMS.into_iter().skip(12).rev() {
+        for item in ITEMS.into_iter().skip(13).rev() {
             if let Some(width) = widths[item as usize] {
                 rects[item as usize] = Some(rect(right - width, width));
                 right -= width + gap;
