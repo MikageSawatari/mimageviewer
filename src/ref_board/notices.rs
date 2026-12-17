@@ -145,7 +145,8 @@ impl NoticeSource {
                 },
                 // Native board commands or gesture continuations without an
                 // item payload. Service translation carries an explicit source.
-                Command::CaptureRegion
+                Command::SetMarkStyle(_)
+                | Command::CaptureRegion
                 | Command::BeginCapture { .. }
                 | Command::PointerMove { .. }
                 | Command::PointerLeave(_)

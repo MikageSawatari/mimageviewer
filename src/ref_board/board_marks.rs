@@ -6,6 +6,66 @@ use crate::ref_board::{
 };
 
 impl BoardState {
+    pub(super) fn apply_mark_style(&mut self, choice: marks::MarkStyleChoice) {
+        if !self.edits_available() || self.modal != ModalState::None {
+            return;
+        }
+        match choice {
+            marks::MarkStyleChoice::Color(i) => {
+                if let Some((v, _)) = marks::COLORS.get(i) {
+                    self.mark_style.color = *v;
+                }
+            }
+            marks::MarkStyleChoice::Width(i) => {
+                if let Some((v, _)) = marks::WIDTHS.get(i) {
+                    self.mark_style.width = *v;
+                }
+            }
+            marks::MarkStyleChoice::TextSize(i) => {
+                if let Some((v, _)) = marks::TEXT_SIZES.get(i) {
+                    self.mark_style.text_size = *v;
+                }
+            }
+        }
+    }
+    pub(super) fn press_toolbar(
+        &mut self,
+        item: ItemId,
+        hit: marks::ToolbarHit,
+        effects: &mut Vec<Effect>,
+    ) {
+        if let marks::ToolbarHit::Tool(tool) = hit {
+            self.select_mark_tool_pressed(item, tool, effects, true);
+            return;
+        }
+        let Gesture::Marking {
+            item: owner,
+            tool,
+            drag: None,
+            ..
+        } = self.gesture
+        else {
+            return;
+        };
+        if owner != item {
+            return;
+        }
+        match hit {
+            marks::ToolbarHit::StyleButton => {
+                if let Gesture::Marking { style_open, .. } = &mut self.gesture {
+                    *style_open = !*style_open;
+                }
+            }
+            marks::ToolbarHit::Color(i) => self.apply_mark_style(marks::MarkStyleChoice::Color(i)),
+            marks::ToolbarHit::Size(i) => self.apply_mark_style(if tool == Tool::Text {
+                marks::MarkStyleChoice::TextSize(i)
+            } else {
+                marks::MarkStyleChoice::Width(i)
+            }),
+            _ => {}
+        }
+    }
+
     pub(super) fn edit_session_item(&self) -> Option<ItemId> {
         match &self.gesture {
             Gesture::Cropping { edit, .. } => Some(edit.item),
@@ -25,6 +85,17 @@ impl BoardState {
             Gesture::Marking { item, tool, .. } => (item, Some(tool)),
             _ => return None,
         };
+        let view = ToolbarView {
+            selected,
+            style: self.mark_style,
+            style_open: matches!(
+                self.gesture,
+                Gesture::Marking {
+                    style_open: true,
+                    ..
+                }
+            ),
+        };
         let shown = self.item(item)?;
         let rect = super::super::draw_batch::physical(shown.window).rect;
         if selected.is_none()
@@ -37,24 +108,41 @@ impl BoardState {
             return None;
         }
         marks::toolbar_layout(
-            rect,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                ..rect
+            },
             shown.monitor.dpi,
             self.grip_metrics(shown.monitor.dpi),
+            view,
         )?;
-        Some((item, ToolbarView { selected }))
+        Some((item, view))
     }
+    /// Screen input is converted to the same physical client coordinates used
+    /// by drawing. Return the hit so callers cannot mix coordinate systems.
     /// Background and padding swallow presses too, not just the four buttons.
-    pub(super) fn toolbar_at(&self, item: ItemId, point: Point) -> Option<marks::ToolbarLayout> {
-        if self.toolbar_presentation()?.0 != item {
+    pub(super) fn toolbar_at(&self, item: ItemId, point: Point) -> Option<marks::ToolbarHit> {
+        let (owner, view) = self.toolbar_presentation()?;
+        if owner != item {
             return None;
         }
         let shown = self.item(item)?;
+        let rect = super::super::draw_batch::physical(shown.window).rect;
         let layout = marks::toolbar_layout(
-            super::super::draw_batch::physical(shown.window).rect,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                ..rect
+            },
             shown.monitor.dpi,
             self.grip_metrics(shown.monitor.dpi),
+            view,
         )?;
-        marks::contains(layout.bounds, point).then_some(layout)
+        layout.hit(Point {
+            x: point.x - rect.x,
+            y: point.y - rect.y,
+        })
     }
     pub(super) fn mark_plan(
         &self,
@@ -104,6 +192,7 @@ impl BoardState {
                 self.gesture = Gesture::Marking {
                     item,
                     tool,
+                    style_open: false,
                     drag: None,
                 };
                 effects.push(Effect::FocusItem(item));
@@ -112,6 +201,7 @@ impl BoardState {
                 item: owner,
                 tool: selected,
                 drag: None,
+                ..
             } if owner == item => {
                 if selected == tool {
                     self.cancel_gesture(effects);
@@ -119,6 +209,7 @@ impl BoardState {
                     self.gesture = Gesture::Marking {
                         item,
                         tool,
+                        style_open: false,
                         drag: None,
                     };
                 }
@@ -149,6 +240,7 @@ impl BoardState {
             item: owner,
             tool,
             drag: None,
+            style_open,
         } = self.gesture
         else {
             return;
@@ -187,14 +279,18 @@ impl BoardState {
                     return;
                 }
                 let shown = self.item(item).unwrap();
-                let size = (16.0 * f64::from(shown.monitor.dpi)
+                let size = (f64::from(self.mark_style.text_size) * f64::from(shown.monitor.dpi)
                     / 96.0
                     / marks::image_scale(&plan, shown.image_size))
                     as f32;
                 self.gesture = Gesture::Idle;
                 self.begin_memo_target_pressed(
                     item,
-                    memo::Target::TextMark { at, size },
+                    memo::Target::TextMark {
+                        at,
+                        size,
+                        color: self.mark_style.color,
+                    },
                     String::new(),
                     effects,
                     true,
@@ -208,6 +304,7 @@ impl BoardState {
                 self.gesture = Gesture::Marking {
                     item,
                     tool,
+                    style_open,
                     drag: Some(MarkDrag {
                         token,
                         anchor: at,
@@ -226,6 +323,7 @@ impl BoardState {
             item,
             tool,
             drag: Some(drag),
+            ..
         } = self.gesture
             && let Some(shown) = self.item(item)
             && let Some((plan, _)) = self.mark_plan(item)
@@ -238,6 +336,7 @@ impl BoardState {
                     &plan,
                     shown.image_size,
                     shown.monitor.dpi,
+                    self.mark_style,
                 )),
             });
         }
@@ -263,6 +362,7 @@ impl BoardState {
         let Gesture::Marking {
             item: owner,
             tool,
+            style_open,
             drag: Some(mut drag),
         } = self.gesture
         else {
@@ -275,6 +375,7 @@ impl BoardState {
         self.gesture = Gesture::Marking {
             item,
             tool,
+            style_open,
             drag: None,
         };
         effects.push(Effect::PreviewMark { item, mark: None });
@@ -285,7 +386,14 @@ impl BoardState {
         {
             drag.current = current;
             drag.physical_current = point;
-            let mark = marks::shape(tool, drag, &plan, shown.image_size, shown.monitor.dpi);
+            let mark = marks::shape(
+                tool,
+                drag,
+                &plan,
+                shown.image_size,
+                shown.monitor.dpi,
+                self.mark_style,
+            );
             self.append_mark(item, mark, effects);
         }
     }

@@ -955,6 +955,8 @@ mod tests {
         );
         let marks = vec![Mark::Box {
             rect: NormRect::default(),
+            color: crate::ref_board::marks::LEGACY_COLOR,
+            width: crate::ref_board::marks::LEGACY_WIDTH,
         }];
         store.update_marks(id, &marks).unwrap();
         store.update_placement(id, &original.placement).unwrap();
@@ -1001,6 +1003,8 @@ mod tests {
         add(&mut store, ws, &image(2));
         let good = vec![Mark::Ellipse {
             rect: NormRect::default(),
+            color: crate::ref_board::marks::LEGACY_COLOR,
+            width: crate::ref_board::marks::LEGACY_WIDTH,
         }];
         store.update_marks(id, &good).unwrap();
         assert!(
@@ -1020,6 +1024,87 @@ mod tests {
                 .unwrap();
             assert!(store.load_items(ws).is_err());
         }
+    }
+
+    #[test]
+    fn legacy_v3_marks_load_and_styled_marks_save_reload_duplicate() {
+        use crate::ref_board::marks::{self, Mark, MarkColor};
+        let (temp, mut store) = fixture();
+        let ws = store.create_workspace("styles").unwrap().id;
+        let id = add(&mut store, ws, &image(1));
+        let old = r#"{"v":1,"m":[{"k":"e","l":0,"t":0,"r":1,"b":1},{"k":"r","l":0,"t":0,"r":1,"b":1},{"k":"t","x":0.5,"y":0.5,"s":16,"text":"old"}]}"#;
+        store
+            .conn
+            .execute("UPDATE items SET marks=?1 WHERE id=?2", params![old, id.0])
+            .unwrap();
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+        let loaded = store.load_items(ws).unwrap().remove(0).marks;
+        assert_eq!(loaded, marks::from_json(old).unwrap());
+        assert!(matches!(
+            loaded[0],
+            Mark::Ellipse {
+                color: MarkColor(0xE5262E),
+                width: 3.0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            loaded[1],
+            Mark::Box {
+                color: MarkColor(0xE5262E),
+                width: 3.0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            loaded[2],
+            Mark::Text {
+                color: MarkColor(0xE5262E),
+                ..
+            }
+        ));
+        store.update_marks(id, &loaded).unwrap();
+        let json: String = store
+            .conn
+            .query_row("SELECT marks FROM items WHERE id=?1", [id.0], |r| r.get(0))
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for mark in json["m"].as_array().unwrap() {
+            assert_eq!(mark["c"], "#E5262E");
+            if mark["k"] != "t" {
+                assert_eq!(mark["w"].as_f64(), Some(3.0));
+            }
+        }
+        let styled = vec![
+            Mark::Box {
+                rect: NormRect::default(),
+                color: MarkColor(0x123456),
+                width: 7.5,
+            },
+            Mark::Text {
+                at: super::super::geometry::Point { x: 0.5, y: 0.5 },
+                size: 24.0,
+                text: "new".into(),
+                color: MarkColor(0xF5C400),
+            },
+        ];
+        store.update_marks(id, &styled).unwrap();
+        assert_eq!(store.duplicate_item(id).unwrap().unwrap().marks, styled);
+        drop(store);
+        let store = Store::open_at(&temp.path().join(DB_NAME)).unwrap();
+        assert!(
+            store
+                .load_items(ws)
+                .unwrap()
+                .iter()
+                .all(|row| row.marks == styled)
+        );
     }
 
     #[test]
