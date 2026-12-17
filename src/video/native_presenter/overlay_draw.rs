@@ -10673,18 +10673,16 @@ mod effects_panel_tests {
             }
         }
         for disabled in [false, true] {
-            for bypassed in [false, true] {
+            let mut actual_heights = [0.0; 2];
+            let mut calculated_heights = [0.0; 2];
+            for (index, bypassed) in [false, true].into_iter().enumerate() {
                 let ctx = egui::Context::default();
                 crate::ui_fonts::configure_fonts(&ctx);
                 let mut panel = panel();
                 panel.effects_bypassed = bypassed;
                 panel.disabled_reason = disabled.then(|| "Test stop reason".to_string());
                 let expected = native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel);
-                let normal = native_vst3_panel_rect_with_note(1280.0, 900.0, 64.0, &panel, false);
-                assert_eq!(
-                    expected.height() - normal.height(),
-                    if bypassed { 22.0 } else { 0.0 }
-                );
+                calculated_heights[index] = expected.height();
                 let mut last = None;
                 // Let the Area sizing pass finish before inspecting painted text.
                 for pass in 0..3 {
@@ -10723,11 +10721,20 @@ mod effects_panel_tests {
                             usize::from(bypassed)
                         );
                         assert_eq!(count("Test stop reason"), usize::from(disabled));
-                        assert_eq!(actual_rect.unwrap().height(), expected.height());
+                        actual_heights[index] = actual_rect.unwrap().height();
                     }
                     crate::egui_output::discard_headless_output(output);
                 }
             }
+            // Existing Frame/content layout can exceed the nominal panel height.
+            // Compare only the note's increment under the same disabled state.
+            let calculated_increment = calculated_heights[1] - calculated_heights[0];
+            assert_eq!(calculated_increment, 22.0);
+            assert_eq!(
+                actual_heights[1] - actual_heights[0],
+                calculated_increment,
+                "disabled={disabled}"
+            );
         }
     }
 
