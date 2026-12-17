@@ -1028,7 +1028,7 @@ fn section1032_container_backtracking_wait_cannot_snapshot_retired_request_as_di
     assert!(app.favsearch_pending.is_none());
     assert_eq!(app.favsearch.query, app.favsearch.last_executed);
     assert_eq!(
-        app.snapshot_button_disabled_reason(),
+        app.snapshot_button_disabled_reason().as_deref(),
         Some("検索結果の確定後にお試しください (Ctrl+S)")
     );
 }

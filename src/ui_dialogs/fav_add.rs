@@ -192,11 +192,11 @@ impl App {
                     ui.add_space(2.0);
                     ui.checkbox(
                         &mut self.fav_add_auto_index_structure,
-                        "コンテナ索引 (フォルダ・ZIP・PDF を Ctrl+S で名前検索)",
+                        self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalFavSearch).map(|key| format!("コンテナ索引 (フォルダ・ZIP・PDF を {key} で名前検索)")).unwrap_or_else(|| "コンテナ索引 (フォルダ・ZIP・PDF を名前検索)".to_owned()),
                     );
                     ui.checkbox(
                         &mut self.fav_add_auto_index_metadata,
-                        "アイテム索引 (画像・PDF・動画をファイル名 / タグ / EXIF 等で Ctrl+G 検索)",
+                        self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).map(|key| format!("アイテム索引 (画像・PDF・動画をファイル名 / タグ / EXIF 等で {key} 検索)")).unwrap_or_else(|| "アイテム索引 (画像・PDF・動画をファイル名 / タグ / EXIF 等で検索)".to_owned()),
                     );
                     if favorite_add_similar_control_visible(self.similar_feature_capability()) {
                         ui.checkbox(

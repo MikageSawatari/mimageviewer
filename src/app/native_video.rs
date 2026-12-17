@@ -5897,6 +5897,7 @@ impl App {
             | Ev::FrameStep { .. }
             | Ev::AddBookmarkCurrent
             | Ev::AddBookmarkAt { .. }
+            | Ev::SetPinCurrent { .. }
             | Ev::SetPinAt { .. }
             | Ev::JumpMarker { .. }
             | Ev::SaveFrameToFile
@@ -7196,6 +7197,13 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::AddBookmarkCurrent => {
                 self.handle_native_video_add_bookmark_command(ctx, fs_idx, None);
+            }
+            crate::video::NativeVideoOutputEvent::SetPinCurrent { clicked_secs } => {
+                let target_secs = self
+                    .fs_video_player(fs_idx)
+                    .map(|player| player.current_marker_secs_or(clicked_secs))
+                    .unwrap_or(clicked_secs);
+                self.handle_native_video_set_pin_command(ctx, fs_idx, target_secs);
             }
             crate::video::NativeVideoOutputEvent::SetPinAt { target_secs } => {
                 self.handle_native_video_set_pin_command(ctx, fs_idx, target_secs);
@@ -9312,6 +9320,13 @@ impl App {
             (!labels.is_empty()).then(|| labels.join(" / "))
         };
         crate::video::native_presenter::NativeOverlayShortcutLabels {
+            video_scale_filter_next: self.keymap.ui_chord_label(KeyAction::VideoScaleFilterNext),
+            adjust_slots: crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS
+                .iter()
+                .map(|action| self.keymap.ui_chord_label(*action))
+                .collect(),
+            frame_step_back: self.keymap.ui_chord_label(KeyAction::VideoFrameStepBack),
+            frame_step_forward: self.keymap.ui_chord_label(KeyAction::VideoFrameStepForward),
             play_pause: chord_list(KeyAction::VideoPlayPause),
             seek_start: self.keymap.first_chord_label(KeyAction::VideoSeekStart),
             volume_up: self.keymap.first_chord_label(KeyAction::VideoVolumeUp),
@@ -12388,12 +12403,19 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
     ) -> bool {
-        if self.video_tile_mode_active {
+        let music_view = self.fs_music_view_active(fs_idx);
+        if !music_view && self.video_tile_mode_active {
             self.handle_native_video_set_tile_pin_command(ctx, fs_idx)
         } else {
             let target_secs = self
                 .fs_video_player(fs_idx)
-                .map(|player| player.position())
+                .map(|player| {
+                    if music_view {
+                        player.position()
+                    } else {
+                        player.current_marker_secs()
+                    }
+                })
                 .unwrap_or(0.0);
             self.handle_native_video_set_pin_command(ctx, fs_idx, target_secs);
             true
@@ -12693,7 +12715,7 @@ impl App {
                 if player.error().is_some() || player.info().is_none() {
                     None
                 } else {
-                    let pts = target_secs.unwrap_or_else(|| player.user_seek_base_secs());
+                    let pts = target_secs.unwrap_or_else(|| player.current_marker_secs());
                     Some((
                         player.path().clone(),
                         finite_video_target_secs(pts, player.duration()),
@@ -16059,18 +16081,35 @@ impl App {
     }
 
     #[cfg(windows)]
+    #[cfg(test)]
     pub(crate) fn native_boundary_hint_text(hint: crate::ui_fullscreen::FsBoundaryHint) -> String {
+        Self::native_boundary_hint_text_with_keymap(&crate::keymap::Keymap::default(), hint)
+    }
+
+    #[cfg(windows)]
+    fn native_boundary_hint_text_with_keymap(
+        keymap: &crate::keymap::Keymap,
+        hint: crate::ui_fullscreen::FsBoundaryHint,
+    ) -> String {
         match hint {
             crate::ui_fullscreen::FsBoundaryHint::Edge { scope, at_end, .. } => {
                 if scope == crate::ui_fullscreen::FsBoundaryEdgeScope::ListOrder {
                     return scope.title(at_end).to_string();
                 }
-                let body = if at_end {
-                    "[Ctrl]+[↓] ツリー順で次へ"
+                let action = if at_end {
+                    KeyAction::FsCtrlNavNext
                 } else {
-                    "[Ctrl]+[↑] ツリー順で前へ"
+                    KeyAction::FsCtrlNavPrev
                 };
-                format!("{}  {}", scope.title(at_end), body)
+                let desc = if at_end {
+                    "ツリー順で次へ"
+                } else {
+                    "ツリー順で前へ"
+                };
+                match keymap.ui_key_parts(action) {
+                    Some(key) => format!("{}  {key} {desc}", scope.title(at_end)),
+                    None => scope.title(at_end).to_owned(),
+                }
             }
             crate::ui_fullscreen::FsBoundaryHint::NoImageFolder { forward, .. } => {
                 if forward {
@@ -16094,7 +16133,7 @@ impl App {
                 }
             }
             crate::ui_fullscreen::FsBoundaryHint::NavNoOp { reason, .. } => {
-                Self::nav_noop_title(reason).to_string()
+                Self::nav_noop_title(keymap, reason).to_string()
             }
         }
     }
@@ -16109,7 +16148,7 @@ impl App {
             hint,
         ) {
             self.show_native_video_feedback(
-                Self::native_boundary_hint_text(hint),
+                Self::native_boundary_hint_text_with_keymap(&self.keymap, hint),
                 true,
                 crate::feedback::FeedbackKind::Info,
                 crate::feedback::FeedbackTiming::Immediate(2.5),
@@ -19552,6 +19591,174 @@ mod configurable_video_seek_dispatch_tests {
                 "{clock}/{requested}/{next}"
             );
             assert!(!player.intent_playing());
+        }
+    }
+
+    #[test]
+    fn video_scale_overlay_shortcut_tracks_current_keymap() {
+        let (mut app, _) = setup_seek_app();
+        for (binding, expected) in [("F13", Some("F13")), ("none", None)] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\nVideoScaleFilterNext = {binding}\n"
+            ));
+            assert_eq!(
+                app.native_overlay_shortcut_labels()
+                    .video_scale_filter_next
+                    .as_deref(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn pending_pin_refresh_reads_the_same_worker_after_marker_no_frame() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.install_marker_thumbnail_worker_for_test();
+            player.settle_marker_thumbnail_for_test(9.0, None);
+            assert!(!player.request_marker_thumbnail_warmup(9.0));
+        }
+        app.handle_native_video_set_pin_command(&ctx, idx, 10.0);
+        assert!(app.pending_pin_thumb_refresh.is_some());
+        assert_eq!(
+            app.fs_video_player(idx)
+                .unwrap()
+                .pending_marker_thumbnail_target_for_test(),
+            Some(10.0)
+        );
+        app.fs_video_player(idx)
+            .unwrap()
+            .settle_marker_thumbnail_for_test(10.0, Some(10.04));
+        app.tick_pending_pin_thumb_refresh(&ctx);
+        assert!(app.pending_pin_thumb_refresh.is_none());
+        assert_eq!(
+            app.video_pin_db.as_ref().unwrap().lookup_pts(&path),
+            Some(10.0)
+        );
+        assert!(
+            !app.video_pin_db
+                .as_ref()
+                .unwrap()
+                .lookup(&path)
+                .unwrap()
+                .thumb_webp
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn current_marker_handlers_use_displayed_frame_but_music_and_explicit_positions_do_not() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let _input = crate::key_input::lock_test_input();
+        for route in [
+            "b",
+            "egui-b",
+            "hud-bookmark",
+            "p",
+            "jump-pin",
+            "explicit-pin",
+            "explicit-bookmark",
+            "music",
+            "music-pin",
+        ] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            let path = app.fs_video_player(idx).unwrap().path().clone();
+            {
+                let player = app.fs_video_player(idx).unwrap();
+                player.set_position_for_test(10.0);
+                player.set_last_displayed_pts_for_test(10.0);
+                player.step_frame(1);
+                player.set_last_displayed_pts_for_test(10.04);
+            }
+            match route {
+                "b" => {
+                    app.dispatch_native_video_key_event(&ctx, idx, native_key(0x42, false, false));
+                }
+                "egui-b" => {
+                    ctx.run_pass(
+                        egui::RawInput {
+                            focused: true,
+                            events: vec![egui::Event::Key {
+                                key: egui::Key::B,
+                                physical_key: Some(egui::Key::B),
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            }],
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            let _ = app.keyboard_owner_for_pass(ctx);
+                            let _ = app.handle_video_input(ctx, idx, Some(&path));
+                        },
+                    )
+                    .drop_without_applying_deltas();
+                }
+                "hud-bookmark" => {
+                    app.handle_native_video_output_event(&ctx, idx, 0, Ev::AddBookmarkCurrent);
+                }
+                "p" => {
+                    app.pin_current_native_video_frame_for_input(&ctx, idx);
+                }
+                "jump-pin" => {
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        0,
+                        Ev::SetPinCurrent { clicked_secs: 9.0 },
+                    );
+                }
+                "explicit-pin" => {
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        0,
+                        Ev::SetPinAt { target_secs: 9.0 },
+                    );
+                }
+                "explicit-bookmark" => {
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        0,
+                        Ev::AddBookmarkAt { target_secs: 9.0 },
+                    );
+                }
+                "music-pin" => {
+                    app.video_audio_mode = Some(idx);
+                    app.pin_current_native_video_frame_for_input(&ctx, idx);
+                }
+                "music" => {
+                    app.video_audio_mode = Some(idx);
+                    app.add_music_bookmark_at_current(idx);
+                }
+                _ => unreachable!(),
+            }
+            let expected = match route {
+                "music" | "music-pin" => 10.0,
+                "explicit-pin" | "explicit-bookmark" => 9.0,
+                _ => 10.04,
+            };
+            if matches!(route, "p" | "jump-pin" | "explicit-pin" | "music-pin") {
+                assert_eq!(
+                    app.video_pin_db.as_ref().unwrap().lookup_pts(&path),
+                    Some(expected),
+                    "{route}"
+                );
+            } else {
+                assert!(
+                    app.video_bookmark_db
+                        .as_ref()
+                        .unwrap()
+                        .list_marker_entries(&path)
+                        .iter()
+                        .any(|entry| entry.pts_secs == expected),
+                    "{route}"
+                );
+            }
         }
     }
 

@@ -5,6 +5,7 @@
 use super::*;
 
 pub(super) trait NativeFrameRefreshPresenter {
+    fn video_scale_shortcut_label(&self) -> Option<String>;
     fn present(
         &mut self,
         frame: &VideoFrame,
@@ -69,6 +70,9 @@ pub(super) trait NativeFrameRefreshPresenter {
 }
 
 impl NativeFrameRefreshPresenter for native_presenter::NativeRenderCore {
+    fn video_scale_shortcut_label(&self) -> Option<String> {
+        native_presenter::NativeRenderCore::video_scale_shortcut_label(self)
+    }
     fn present(
         &mut self,
         frame: &VideoFrame,

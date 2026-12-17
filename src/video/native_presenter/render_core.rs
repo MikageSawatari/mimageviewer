@@ -5267,6 +5267,10 @@ pub struct NativeOverlayMetadata {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeOverlayShortcutLabels {
+    pub video_scale_filter_next: Option<String>,
+    pub adjust_slots: Vec<Option<String>>,
+    pub frame_step_back: Option<String>,
+    pub frame_step_forward: Option<String>,
     pub play_pause: Option<String>,
     pub seek_start: Option<String>,
     pub volume_up: Option<String>,
@@ -6839,6 +6843,9 @@ pub enum NativeOverlayCommand {
     AddBookmarkCurrent,
     AddBookmarkAt {
         target_secs: f64,
+    },
+    SetPinCurrent {
+        clicked_secs: f64,
     },
     SetPinAt {
         target_secs: f64,
@@ -10334,6 +10341,13 @@ impl NativeRenderCore {
         }
         self.sync_overlay_video_scale_state();
         self.reconcile_info_panel_reservation()
+    }
+
+    pub(crate) fn video_scale_shortcut_label(&self) -> Option<String> {
+        self.egui_overlay
+            .as_ref()
+            .and_then(|overlay| overlay.video_metadata.as_ref())
+            .and_then(|metadata| metadata.shortcuts.video_scale_filter_next.clone())
     }
 
     pub fn set_overlay_metadata(&mut self, metadata: Option<NativeOverlayMetadata>) {
@@ -18797,7 +18811,10 @@ fn draw_native_bottom_controls(
                 prev_frame_rect,
                 "native_video_prev_frame",
                 -1,
-                "前のフレーム [Ctrl+Shift+←]",
+                &native_label_with_shortcut(
+                    "前のフレーム",
+                    shortcut_labels.and_then(|labels| labels.frame_step_back.as_deref()),
+                ),
                 frame_step_hold,
                 commands,
             );
@@ -18836,7 +18853,10 @@ fn draw_native_bottom_controls(
                 next_frame_rect,
                 "native_video_next_frame",
                 1,
-                "次のフレーム [Ctrl+Shift+→]",
+                &native_label_with_shortcut(
+                    "次のフレーム",
+                    shortcut_labels.and_then(|labels| labels.frame_step_forward.as_deref()),
+                ),
                 frame_step_hold,
                 commands,
             );

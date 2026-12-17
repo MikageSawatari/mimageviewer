@@ -5127,3 +5127,26 @@ latest-value で pump が一度も採用しなかった ID／途中の状態は�
 カーソル非表示を妨げるステータスは箱だけ。線は widget を持たず、既存の 150 ms / 最低 300 ms を維持する。
 上端の帯で開始した入力は HUD が受ける。policy のスタイルだけの変更でも overlay を dirty にする。
 表示先の host / generation の判定は変更しない。
+
+## 現在フレームのマーカーと厳密サムネイル (§1.1146)
+
+動画の現在位置ブックマーク・ピンは VideoPlayer::current_marker_secs を使う。
+frame step が有効な間は最後に表示公開した PTS を優先し、未公開なら position() を使う。
+それ以外は従来の user_seek_base_secs（未完了の利用者 seek の target を含む）を使う。
+ジャンプパネルの SetPinCurrent { clicked_secs } だけは、frame step 以外でクリック時刻を保つ。
+音楽ビューは従来の時計／seek 基準を保ち、明示の AddBookmarkAt / SetPinAt は置換しない。
+この規則は presenter の表示公開直後と、音声 readiness が停止 anchor を設定した後の両方に適用する。
+
+thumbnail.rs の EXACT_FRAME_EPSILON_SECS は 1µs。許容 0 秒の別要求キャッシュ再利用は
+実際の PTS と要求位置の差がこの値以下の場合だけ認める。fps による1フレーム幅への拡張はしない。
+同一要求の resolved_requests は decode が選んだ結果を再利用し、VFR の次のフレームや
+EOF の最後のフレームを保持する。厳密 decode の到達判定は pts >= target - epsilon。
+正の許容の過去側優先は変えない。
+
+マーカー warmup は未処理・処理中の要求だけが枠を占める。マーカー自身と hover/Remote の
+Ready / NoFrame は確定済み、Superseded は未確定。同じ worker の確定結果は pending pin の
+後追い取得からも読める。永続 DB 形式を変えず、保存済みサムネイルの作り直しは行わない。
+
+相対シークが先頭・末尾で何も発行しない場合は frame step の表示基準を保持する。
+実シーク・再生の開始時に解除し、EOF 再生では DSP の取得待ちへ入る前に解除する。
+音楽ビューのブックマークは従来の seek 基準、右クリックの現在位置ピンは従来の position() を保つ。

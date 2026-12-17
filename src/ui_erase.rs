@@ -3027,7 +3027,7 @@ impl App {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(
-                                    "フルスクリーン中 F7/F8 で消しゴム保存 1/2 を即適用",
+                                    self.keymap.saved_mask_slots_hint("消しゴム", [crate::keymap::KeyAction::FsApplyErase1,crate::keymap::KeyAction::FsApplyErase2]),
                                 )
                                 .size(10.0)
                                 .color(egui::Color32::from_gray(150)),
@@ -3058,15 +3058,15 @@ impl App {
                         // 長い 1 行はパネル幅キャップ (= PANEL_W) で折り返される。
                         // Label に `.wrap()` を付けないと TextWrapMode::Extend で
                         // 1 行が PANEL_W を超えて Frame::popup を広げる原因になる。
-                        let help = "E/Esc:補完して終了 (選択中Esc:解除)\n\
-                            Space+ドラッグ:一時パン\n\
+                        let help = format!("{hint0}\n\
+                            {hint1}\n\
                             Ctrl+ホイール:ズーム\n\
                             矢印:シフト [/]:回転 (Ctrl:10倍)\n\
-                            S:選択/ハンドル微調整\n\
+                            {hint2}\n\
                             Shift/Alt+ハンドル:拘束/中心固定\n\
-                            多角形:始点クリック/右クリック/Enterで確定 Escで取消\n\
-                            Ctrl+Z:戻す  Ctrl+Y/Ctrl+Shift+Z:やり直す\n\
-                            Del:選択削除";
+                            多角形:始点クリック/右クリック{polygon_key}で確定 Escで取消\n\
+                            {hint3}  {hint4}\n\
+                            {hint5}", polygon_key = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseConfirmPolygon).map(|key| format!("/{key}")).unwrap_or_default(), hint0 = self.keymap.erase_exit_hint(), hint1 = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseSpacePan).map(|key| format!("{key}+ドラッグ:一時パン")).unwrap_or_default(), hint2 = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseToolSelect).map(|key| format!("{key}:選択/ハンドル微調整")).unwrap_or_default(), hint3 = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseUndo).map(|key| format!("{key}:戻す")).unwrap_or_default(), hint4 = Some(self.keymap.chord_labels(crate::keymap::KeyAction::EraseRedo).join("/" )).filter(|keys| !keys.is_empty()).map(|key| format!("{key}:やり直す")).unwrap_or_default(), hint5 = self.keymap.erase_delete_hint());
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(help)
