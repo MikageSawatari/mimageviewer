@@ -11,7 +11,7 @@
 コードで追った経路:
 
 1. 補正パネルの「モデルを管理…」(`src/ui_adjustment_panel.rs` の `model_management_requested`) と
-   「漫画のアップスケールの設定」(`manga_engine_preferences_requested`) は `open_preferences_page` →
+   白黒漫画モデルの「アドオン一覧を開く」(`manga_engine_preferences_requested`、`src/ui_mangajanai.rs`) は `open_preferences_page` →
    `open_preferences_request` を呼び、`show_preferences = true` にする。
 2. 環境設定はメインの窓 (ROOT) の `render_main_settings_dialogs` でだけ描く
    (`src/app/update_phases.rs`)。専用の全画面 viewport が出ている間は ROOT の窓の裏に描かれる。
@@ -36,7 +36,7 @@
 | 付箋サービスからの管理・設定 (`ref_board.rs::poll_ref_board_main_request_with_visibility`) | 全画面を閉じる (`close_fullscreen_to_completion`) |
 | 情報パネルのタグのリンク (`open_tag_view_for_tag`) | 全画面を閉じる |
 | 深度・AI 着色・白黒漫画の取得、編集用追加パック、VST3、`?` など | 全画面の viewport に描く (owner surface で振り分け済み) |
-| **補正パネル「モデルを管理…」「漫画のアップスケールの設定」** | **何もしない → §1.1129** |
+| **補正パネル「モデルを管理…」「アドオン一覧を開く」** | **何もしない → §1.1129** |
 | **情報パネルの類似画像「お気に入りの設定を開く」(2 か所、`ui_metadata_panel.rs`)** | **何もしない → 同じ形 (`show_favorites_editor`、`"favorites_editor"`)** |
 
 これ以外に棚卸しで見つかったが今回は直さないもの (§5 の後続候補)。
@@ -61,42 +61,63 @@ VST3 マネージャのように両方の viewport で描くと位置が二重�
 detached viewer (F12 の別ウィンドウ) は対象外。メインの窓は別の窓として見えているので、全画面を閉じない
 (`viewer_session_blocks_main_window()` が false)。detached の述語・viewport 経路は変えない。
 
-### 2.2 所有: 全画面のフレームの閉じる確定点の 1 か所で、状態から導く
+### 2.2 所有: 受け付けた要求 1 回ぶんだけ、全画面のフレームの close へ渡す (設計レビュー 1 回目で改めた)
 
-新しい状態 (bool / Option / pending) は足さない。次の述語を App に 1 つ置く:
+1 回目の案 (毎フレーム「メイン専用ダイアログが出ていて全画面が覆っている」から close を導く) は取り下げた。
+Astra の設計レビュー 1 回目 (P1・P2) の指摘どおり、close が即時に終わらない場合 (PDF / ZIP / 画像フォルダの
+本から親へ戻る走査を受け付けた場合、`src/app.rs` の `handle_fullscreen_close_request_owned` →
+`close_return`) に毎フレーム close を出し直し、走査を取り消し続ける (`snapshot_ops.rs` は 2 回目の close で
+前の走査を取り消す)。また、ダイアログを開いている間に別の経路 (AI 連携の `open_in_viewer`、起動中の別
+インスタンスからの受け渡し、起動の解決の完了など) で開いた全画面まで、次のフレームで閉じてしまう。
 
-```text
-main_window_dialog_waits_for_viewer_close() =
-    viewer_session_blocks_main_window()          // 専用全画面・埋め込み全画面、detached ではない
-    && (show_preferences || show_favorites_editor) // 全画面から開けるメイン専用ダイアログ
-```
+改めた形:
 
-全画面の 1 フレームの最後で `close_fs` を確定する箇所 (`ui_fullscreen.rs` の footer、
-`handle_fs_navigation_with_render_perf` に渡す直前) で `close_fs |= 述語` とする。
-これで × ・右クリックと同じ閉じる経路 (戻りナビ・ページ一覧の受け付けを含む) を通る。
-パネルのボタンは今のまま `open_preferences_page` / `show_favorites_editor = true` を呼ぶだけでよく、
-入口ごとの分岐を足さない。`open_preferences_request` が断った場合 (エージェント登録中・本の構成の編集中・
-設定の移行中・コレクションの並べ替え中) は `show_preferences` が立たないので全画面も閉じない。
+1. App に入口を 1 つ置く。`request_main_window_dialog_from_viewer(request) -> MainWindowDialogOpen`
+   (`#[must_use]`)。`request` は型付きの列挙 (`Preferences(PreferencesOpenRequest)` / `FavoritesEditor`)。
+   - 受け付けの判定は既存のものを使う。右クリックと同じ `dialog_entry_allowed()` と、環境設定なら
+     `open_preferences_request` の既存の断り (エージェント登録・本の構成の編集・設定の移行・
+     コレクションの並べ替え)。`open_preferences_request` は受け付けたかを返すようにする。
+   - 断ったら何も変えず `Refused` を返す。
+   - 受け付けたらダイアログの表示フラグを立て、`viewer_session_blocks_main_window()` (detached ではない
+     全画面・埋め込み全画面) なら `OpenedCloseViewer`、そうでなければ `Opened` を返す。
+2. 補正パネル (`draw_adjustment_panel`) と情報パネル (`draw_metadata_panel` の類似画像の 2 ボタン) は、
+   自分で `open_preferences_page` / `show_favorites_editor = true` を呼ばず、この入口を呼ぶ。結果の
+   `OpenedCloseViewer` を、そのフレームのパネルの出力として全画面のフレームへ返し、全画面のフレームは
+   既存の `close_fs` に OR する (footer の outcome の集計 `exit_accepted` より前)。close を出すのはこの
+   1 回だけで、以後のフレームでは出し直さない。close の実行は × ・右クリックと同じ既存の経路
+   (親へ戻る走査・ページ一覧の受け付けを含む) に任せ、その所有を変えない。
+3. 右クリックの `native_menu_command_closes_fullscreen` (外部ツールの設定) は残す。動画の全画面では
+   通常の再生中も `ui_fullscreen.rs` の native video の早期 return (`native_video_backdrop_target_for_fs`) で
+   footer を通らないため。補正パネルと類似画像のボタンは動画の全画面の経路には描かれない
+   (Astra のコード読み)。同じフレームで右クリックとパネルの両方から閉じても、`close_fs` は bool の OR で
+   1 回にまとまる。
 
-対象ダイアログの列挙は述語の中の 1 か所に置き、「全画面から開けて、メインの窓でしか描かれない」ものを
-足すときはここに足す、とコメントで残す。
+失敗の扱い (CLAUDE.md「まれな失敗は既定で割り切る」): close を受け付けた後に親へ戻る走査が失敗して
+本を開いたまま残る場合 (既存の仕様で、閲覧を残す)、環境設定は裏に開いたままになる。このときも右上の ×
+では閉じられる (報告者の観察どおり)。走査の失敗はディスクの読み取りの失敗などでまれなので、仕組みは
+足さず、ログに 1 行出す。
 
-右クリックの `native_menu_command_closes_fullscreen` (外部ツールの設定) はそのまま残す。動画の起動カバー中の
-早期 return の経路 (`ui_fullscreen.rs` の `present_fs_context_menu_for_frame(ctx, None)` → 即時 close) は
-footer を通らないため。footer の述語とは同じ結論になり、二重に閉じても close は 1 回で終わる
-(要確認事項としてレビューに挙げる)。
+全画面の外から開く経路 (メニューバー等) は今のまま `open_preferences_page` を使う。
 
-### 2.3 確認してほしい点 (レビュー依頼)
+### 2.3 detached rework 計画 §2 との関係
 
-- footer で導く形 (状態から導く 1 か所の消費) と、`open_preferences_request` が型付きの結果を返して
-  呼び出し元が `close_fs` へ流す形のどちらが正しいか。後者は入口ごとに配線が要り、全画面の外から
-  開く入口 (将来の MCP 等) を拾えない。
-- 環境設定・お気に入りの編集を開いている間に、全画面を開く経路が残っていないか。残っていると、開いた
-  全画面が次のフレームで閉じる。グリッドからは `grid_open_from_click_allowed` で止まる。AI 連携の
-  `open_in_viewer`、操作スクリプト、スライドショー、Remote などを確認してほしい。
-- 埋め込み全画面と動画の全画面でも footer を通るか。
-- detached rework 計画 §2 との関係: viewport の生成・破棄・placement・入力配送は変えず、
-  `viewer_session_blocks_main_window()` を読むだけ。構造的修正か症状パッチかの判断を求める。
+viewport の生成・破棄・placement・HWND の検出・入力配送は変えず、detached 用の状態も足さない。既存の
+`viewer_session_blocks_main_window()` を読み、受け付けた要求を既存の close の所有者へ渡すだけ。
+Astra は設計レビュー 1 回目で「既存の session の述語を読み、受け付けたダイアログの要求を既存の close の
+所有者へ流すのは構造的修正」と明示して合意した (毎フレーム導く形には合意していない)。`detached-rework-plan.md`
+§11 に記録する。
+
+### 2.4 テスト (レビュー 1 回目の要求を含む)
+
+- 全画面 (専用 viewport の状態) で補正パネルの要求から環境設定を開くと、そのフレームで close が 1 回出て、
+  全画面が閉じ、`show_preferences` が残り、全画面の入力の停止がもう効かないこと。お気に入りの編集も同じ。
+- 複数フレーム: PDF / ZIP または画像フォルダの本から親へ戻る走査を保留したまま数フレーム回し、走査の
+  要求が同じまま取り消されず、1 回だけ採用されて全画面が閉じ、ダイアログが見えること
+  (`src/app/tests/ui_scan_853_tests.rs` の仕組みを使う)。
+- 断った場合 (`dialog_entry_allowed()` が偽・`open_preferences_request` の断り) は何も変えず閉じないこと。
+- ダイアログが開いている間に別の経路で開いた全画面が、次のフレームで閉じないこと。
+- detached では閉じないこと (正負の対照)。埋め込み全画面でも閉じること。
+- 同じフレームで右クリックの「外部ツールの設定」とパネルの要求が重なっても close は 1 回。
 
 ## 3. §1.1130 の調べた結果
 
@@ -106,7 +127,7 @@ footer を通らないため。footer の述語とは同じ結論になり、二
 
 タスクの一覧 (`show_video_upscale_tasks_window`) についてコードで確かめたこと:
 
-- メニュー「アップスケールのタスクを表示」(既定では隠しコマンド) はツールメニューにあり、
+- メニュー「アップスケールタスク表示」(ツールメニュー、既定で表示) は
   `show_video_upscale_tasks = true` にするだけ。開いている間はもともと true なので、**開いているのに
   見えない状態になると、メニューは何もしない**。再起動で false に戻る (保存しない) ので戻る。
 - 窓は開いている間、メインの窓の毎フレームの描画で描かれる (`render_main_conversion_dialogs`)。
@@ -128,21 +149,18 @@ AI の進捗の窓・付箋の一覧・履歴など) ので、報告者への確
 
 1. 計装: メニューの「表示」コマンド (アップスケールのタスク・AI 説明文の進捗・AI タグの進捗・
    文字起こしの進捗) を、窓が既に開いているときに選んだら、通常ログに 1 行出す
-   (コマンド名、窓の rect、メインの窓の content rect、その窓が最前面の層か)。次に同じことが起きたら
-   ログで見分けられる。
+   (コマンド名、窓の rect、メインの窓の content rect、前のフレームで見えていたか、折りたたまれているか、
+   前面化の前の層の順)。`move_to_top` はパスの終わりで効くので、結果の順は次のフレームの最初に 1 行で
+   確かめて出す。次に同じことが起きたらログで見分けられる。
 2. 既に開いている窓を「表示」したら前面へ移す (`ctx.move_to_top`)。OS の窓と同じ「表示」の意味で、
    今は何もしない無言の経路を無くす。窓の Id は描画と前面化で同じ定数を使う。
 
-2 は原因の修正ではないことを backlog と完了報告に明記する。レビューで不要と判断されたら 1 だけにする。
+2 は原因の修正ではないことを backlog と完了報告に明記する。Astra は設計レビュー 1 回目で、原因と切り離した使い勝手の改善として 1・2 とも支持した。完了済み・失敗のタスクが一覧に溜まり、描画が毎フレームその全件を複製して回すことは見つかったが、表示が消える・メニューが効かない理由にはならない (同レビュー)。
 
-## 4. テスト
+## 4. テスト (§1.1130)
 
-- §1.1129: 全画面 (専用 viewport の状態) を開き、補正パネルの要求で環境設定を開いたフレームで、
-  footer が全画面を閉じ、`show_preferences` が残り、`modal_input_blocked` がもう全画面に効かないこと。
-  お気に入りの編集も同じ。detached では閉じないこと (正負の対照)。`open_preferences_request` が断る
-  場合は閉じないこと。埋め込み全画面でも閉じること。
-- 状態だけで閉じる述語の単体テスト (表の各組み合わせ)。
-- §1.1130: 開いている窓に「表示」を選ぶと前面の層になること、ログの行が出ること。
+- 開いている窓に「表示」を選ぶと、次のフレームで最前面の層になること、ログの行が出ること。
+- 開いていない窓に「表示」を選んだときの挙動は今のまま (開くだけ、ログは出さない)。
 
 ## 5. 今回直さない同じ形の入口 (後続候補)
 
@@ -150,7 +168,8 @@ AI の進捗の窓・付箋の一覧・履歴など) ので、報告者への確
 
 - 全画面の右クリック「名前の変更」: Windows 標準の名前入力 (owner はメインの HWND)。専用の静止画全画面では
   開くが、全画面との重なり順は未確認。動画の全画面と埋め込み全画面ではメインの描画の段が走らないので
-  起動されず、`show_rename_dialog` (`"rename"`) が全画面の入力を止めたままになる (コード読み)。
+  起動されず、`show_rename_dialog` (`"rename"`) が全画面の入力を止めたままになる (コード読み、Astra も
+  設計レビュー 1 回目で確認した不具合と判断)。専用全画面で動いている挙動を確かめてから、別の項目で扱う。
 - 手動の更新確認の結果が全画面を開いた後に届くと `show_update_dialog` が全画面の裏に出る。
 - 全画面のまま起動した場合の設定の起動時の問題の案内 (`startup_notice_viewer_open` を見ていない)。
 - 動画の全画面・埋め込み全画面ではメインの描画の段が走らないため、ROOT でだけ描くダイアログは
