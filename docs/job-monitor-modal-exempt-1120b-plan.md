@@ -1,102 +1,102 @@
-# §1.1120 の続き: 進み具合の窓は、どの確認が開いていても操作できる (設計)
+# §1.1120 の続き: 進み具合の窓を、モデルの確認などの幕の上に出して操作できるようにする (設計)
 
-- 状態: 設計 第 2 版 (2026-12-18、設計担当 ClaudeCode Opus 5.5)。§1.1120 本体は master 8e5660177 に入っている。
+- 状態: 設計 第 3 版 (2026-12-18、設計担当 ClaudeCode Opus 5.5)。§1.1120 本体は master 8e5660177 に入っている。
 - 利用者の言葉 (統括経由、2026-12-18): 「3つが同時に開くケースはレアだとおもうので、一旦masterに取り込むで問題ないですが、このあとこの問題は改善できないでしょうか？ボタンがあるのに押せないのは困るので、修正はしたいです。」
 
 ## 1. 症状と原因
 
-環境設定・進み具合の窓 (「AI 説明文を作成」・「AI でタグを付ける」・文字起こしの進み具合) ・VLM / タグ付けのモデルの
-確認が同時に開いている間、進み具合の窓の「中止」が押せない。
+環境設定・進み具合の窓 (「AI 説明文を作成」・「AI でタグを付ける」・「文字起こしを作成」) ・VLM / タグ付けの
+モデルの確認が同時に開いている間、進み具合の窓の「中止」が押せない。
 
-原因 (コード): 環境設定の子は、全画面の `egui::Modal` の幕 (`modal_backdrop::ModalWindow::show_backdrop` /
-`egui::Modal`) で背面を止める。egui の modal は「最上位の modal 層より下の層すべて」の入力を止める
-(`vendor/egui/src/memory/mod.rs` の `is_above_modal_layer` / `allows_interaction` / `layer_id_at`)。進み具合の窓は
-Order::Middle の modeless Window なので、どの modal の下にも入る。同じことは環境設定の外の全画面の確認
-(コレクション・履歴の消去など) でも起きる。
+原因 (コード): 環境設定の上の VLM / タグ付けの確認は `modal_backdrop::ModalWindow` で、全画面の幕
+(`egui::Modal`、Order::Foreground) の上に確認の Window を sublayer で載せる。egui は最上位の modal 層より下の層
+すべての入力を止める (`vendor/egui/src/memory/mod.rs` の `is_above_modal_layer` / `allows_interaction`、
+`hit_test.rs` の背面の除外)。進み具合の窓は Order::Middle の modeless Window なので、幕の下に入る。
 
-## 2. 第 1 版 (親だけを止める) をやめた理由
+## 2. 検討した案
 
-第 1 版は「子が止めるのは表で決めた親の窓だけ」にして全画面の modal をやめる案だった。独立レビュー (Astra、
-2026-12-18、REVISE) で次が分かった:
+1. 第 1 版「子が止めるのは親の窓だけ」(全画面の modal をやめる): 不採用。親と並んで開ける窓
+   (設定の復元・AI 連携・操作カスタマイズ) どうしが状態でつながっていて (例: 取り込み中に登録確認を始めると、
+   完了後の `open_preferences_page` が拒否される)、全画面の modal が消していた組み合わせが戻る。
+   親の止め方の作り直しでリサイズ・AccessKit・キーの所有者も漏れる (独立レビュー r1)。
+2. 第 2 版「幕に穴をあけ、進み具合の窓の場所だけ下へ通す」: 不採用。egui の widget の hit test は幕の widget に
+   先に当たり、穴の入力は描画・hover・押下・解放のすべてで例外が要る。別の窓に隠れた進み具合の窓の「中止」を
+   見えないまま押せる (独立レビュー r2)。
+3. **第 3 版 (採用): 進み具合の窓を、幕と確認の Window の間の層に移す。** 見えている所だけが押せ、egui の通常の
+   描画順と hit test がそのまま使える。統括の「どの窓がどの窓を止めるかを 1 か所で決める」は、ModalWindow の幕が
+   「どの窓を自分の上に通すか」を決める 1 か所になる。
+4. 不採用: 「中止」のボタンだけ通す案 (統括が避けるよう指示)。進み具合の窓を常に Foreground にする案
+   (確認がない時も環境設定などの上に出てしまう)。
 
-- 親と並んで開ける窓 (設定の復元・AI 連携・操作カスタマイズ) どうしが状態でつながっている。例: 取り込み中に
-  AI 連携の登録確認を始めると、取り込みの完了後に `open_preferences_page` が拒否され、下書きが見えなくなる
-  (`preferences/transfer.rs:172-202`、`preferences.rs:3345-3357`)。全画面の modal はこの組み合わせを消していた。
-- 親の止め方を `ui.disable()` と幕に移すと、親のリサイズの継続・AccessKit の操作・生のキーの所有者が漏れる。
-- 子ごとにどの窓と組み合わせてよいかを調べ直す必要があり、組み合わせが増える (CLAUDE.md「状態の組み合わせを
-  減らす」に反する)。
+簡素化の検討: 確認と進み具合の窓の組み合わせは、環境設定を開いていないときは今でも出荷済み (VLM・タグ付けの確認は
+環境設定の外では幕なしで、進み具合の窓が押せる)。この変更は、環境設定の上でも同じ組み合わせにそろえるだけで、
+新しい組み合わせを作らない。
 
-## 3. 方針 (第 2 版)
-
-**全画面の modal はそのまま残し、止めない窓を「進み具合の窓」という種類で 1 か所に決める。**
-
-進み具合の窓 (job monitor) の条件:
+## 3. 進み具合の窓 (job monitor) の条件
 
 1. modeless の Window で、App が持つ背景の job 1 つの進み具合を見せる。
-2. 操作は「閉じる」(表示を隠すだけ、job は続く) と「中止」(その job に止まるよう頼む) だけ。
-3. 中止で起きる状態の変化 (job が終わる) は、利用者が何もしなくても job の完了や失敗としていつでも起きる。
-   したがって、どの確認が開いていても、中止を受け付けることで新しい状態の組み合わせは生まれない。
-   確認の側は今でも、開いている間に job が終わることに耐えている必要がある。
+2. job への操作は「閉じる」(表示を隠すだけ、job は続く) と「中止」だけ。窓の移動・中のスクロール・文字の選択は
+   マウスでできてよい。
+3. 中止は、ほかの操作の排他 (作成中は削除・モデルの取り込みや削除を受け付けない等) を早く解かない。
+   中止しても、worker が終わるまで job は「作成中」のままで、終わったときの処理は自然な完了と同じ境界を通る
+   (独立レビュー r2 で caption・auto tag・transcript を確認済み: `caption_job.rs:154-163,477-520`、
+   `auto_tag_job.rs:891-985,629-635`、`transcript_job.rs:136-154,357-415`)。
 
-今の該当: 「AI 説明文を作成」(`caption_job.rs`)、「AI でタグを付ける」(`auto_tag_job.rs`)、文字起こしの進み具合
-(`transcript_job.rs`、条件を満たすか実装担当が確かめる)。ほかの進み具合の窓 (動画の拡大のタスク・一括変換・削除の
-進み具合など) は条件 2・3 を満たすか確かめてから足す (今回は足さない)。
-
-不採用: 「中止」のボタンだけ通す案 (統括が避けるよう指示)。進み具合の窓を Foreground の最上位へ出す案
-(確認の窓と重なって上を覆う)。第 1 版の親だけを止める案 (§2)。
+該当: caption (`caption_job.rs`)、auto tag (`auto_tag_job.rs`)、transcript (`transcript_job.rs`)。
 
 ## 4. 仕組み
 
-### 4.1 egui (vendor) の修正 — `PATCHES.md` に記録する
+### 4.1 幕の側 (1 か所): `ModalWindow::show_backdrop`
 
-`Memory` に「modal を貫通する層」の集合を足す (名前は実装担当が決める。以下 `modal_exempt`)。
+- 幕が「進み具合の窓を上に通す幕」であることを、その pass の `ctx.data` に記録する (幕の LayerId)。
+- 対象は `ModalWindow` の幕だけ (環境設定の上の VLM・タグ付け・ユーザーモデル・AI 連携の登録確認)。
+  `egui::Modal` を直接使う確認 (設定の書き出し/取り込み・操作スクリプト・フォルダの背景色・フォルダを対象にする確認・
+  コレクションなど) やリモートの操作権の幕・処理全体を止める幕は今のまま止める (独立レビュー r2 P2-2)。
+  これらを通すかは、1 つずつ条件を確かめてから ModalWindow へ移す (別件)。
 
-- 登録: `Memory::exempt_from_modal(layer)`。その pass に描く進み具合の窓が、自分の Window を描く前に呼ぶ。
-  hover の判定は前 pass の層を使うので、集合は「この pass の登録」と「前 pass の登録」の両方を持ち、`end_pass` で
-  入れ替える (`visible_areas_*` と同じ形)。
-- ポインタ: `Memory::layer_id_at(pos)` で、ヒットした層が modal 層かその下で、pos がある exempt の層の上
-  (見えていて、その層の矩形の中) にあり、かつ pos が modal の中身の矩形 (下の 4.2) の外なら、その exempt の層を返す。
-  exempt の層どうしは今の重なり順の上のほう。
-- 操作の許可: `allows_interaction(layer)` は exempt の層で true。AccessKit の操作もこれで通る。
-- キーボード: focus は通さない。`interested_in_focus` と Tab の移動は今のまま modal 層とその上だけ
-  (確認の中で Tab を押して進み具合の窓の「中止」へ移り、Enter で止めてしまうことを防ぐ)。
-  egui がクリックで focus を移すなら、exempt の層ではクリックで focus を取らない。
-- 見た目: `egui::Modal::show` の幕を、全画面の矩形から exempt の層の矩形を除いた形で塗る (縦横の辺で区切った
-  格子のうち、exempt の矩形に入らない区画だけを塗る)。窓の影の分だけ少し広げる。進み具合の窓は暗くならない。
-  幕の上に描かれる確認の中身は今のまま。
-- modal の中身の矩形: `Modal::show` が中身の scope の矩形を `Memory` に残し、次の pass の `layer_id_at` が使う。
-  確認の中身と進み具合の窓が重なった所では、確認が上 (今と同じ)。`ModalWindow` の幕は中身が空なので、
-  上の Window の層が先にヒットする。
-- 幕のクリック: 穴の上のクリックは進み具合の窓へ届き、`backdrop_response.clicked()` にならない
-  (確認が閉じない)。穴の外の幕のクリックは今のまま。
+### 4.2 進み具合の窓の側: `JobMonitorWindow` (modal_backdrop.rs、仮名)
 
-### 4.2 mIV 側
+- 描く前に `ctx.memory(|m| m.top_modal_layer())` (前 pass の最上位の modal) を見る。それが 4.1 で記録された幕なら、
+  Window を Order::Foreground にし、`set_sublayer_below_siblings(backdrop, monitor)` (下の 4.3) で幕のすぐ上・
+  確認の Window の下に置く。そうでなければ今までどおり Order::Middle。
+- 幕の上にいる間 (attached):
+  - ボタンは `Sense::CLICK` (focus を取らない) にする。Tab・Enter・Space で「中止」「閉じる」が動かない。
+    attached になった pass に、focus がこの窓の widget にあれば手放す。
+  - × (タイトルバーの閉じる) も focus を取らないことを確かめる (取るなら × を使わず「閉じる」だけにする)。
+  - Escape は今のまま (`common_modal_dialog_open` で止まる。transcript には Escape の処理が無い)。
+- 幕が消えると次の pass から Order::Middle に戻る。LayerId が変わるので、egui はその窓を Middle の最前面に出す。
+- 1 pass の遅れ: 確認が開いた最初の pass は前 pass の modal を見るので Middle のまま (幕の下)。次の pass から上に出る。
+  確認が閉じた次の 1 pass は Foreground に残る (親の幕が無いので sublayer の並べ替えは何もしない)。どちらも入力の
+  所有者は変わらない (最初の pass は止まる側、最後の pass は操作できる側)。
 
-- `ui_dialogs/modal_backdrop.rs` に `JobMonitorWindow` (仮名) を置く。`window(title, id)` が egui の Window を作り、
-  描く前に `exempt_from_modal` を登録する。進み具合の窓 3 つはこれで作る。条件 (§3) をこの型の doc comment に書く。
-- 進み具合の窓の Escape は今のまま (`common_modal_dialog_open` で止まる)。
-- 確認の側・環境設定の側は変えない (§1.1120 の形のまま)。
+### 4.3 egui (vendor) の小さい修正 — `PATCHES.md` に記録する
+
+`Areas::end_pass` は sublayer を「前の相対順」で親の直後に並べる。進み具合の窓を確認の Window より必ず下にするため、
+`Memory::set_sublayer_below_siblings(parent, child)` (名前は実装担当が決める) を足し、その pass にこれで登録した子を
+同じ親のほかの子より前に並べる。それ以外の並べ替えは変えない。
 
 ## 5. 変わること・変わらないこと
 
-- 変わる: どの全画面の確認・ダイアログが開いていても、進み具合の窓の「閉じる」「中止」をマウスで押せる。
-  幕は進み具合の窓の上だけ抜ける。環境設定の外の確認でも同じになる。
-- 変わらない: 確認の間、メインの窓・環境設定・ほかの modeless の窓は今までどおり止まる。確認の Enter/Escape・
-  Tab の範囲は変わらない。進み具合の窓のキーボード操作 (Escape で閉じる) も modal の間は止まったまま。
+- 変わる: 環境設定の上で VLM・タグ付けのモデルの確認、ユーザーモデル、AI 連携の登録確認が開いている間も、
+  進み具合の窓が幕の上 (確認の下) に明るく出て、「閉じる」「中止」・移動をマウスでできる。
+- 変わらない: 確認の間、メインの窓・環境設定・ほかの modeless の窓は止まる。確認の Enter/Escape・Tab の範囲は
+  変わらない。`egui::Modal` の確認の下では進み具合の窓は止まったまま。
 
 ## 6. テスト (handler-level)
 
-1. vendor egui のテスト: modal の下の exempt の層のボタンがクリックで押せる (初回 pass から、前 pass の登録で)。
-   exempt でない層は止まる。確認の中身と exempt の層が重なる所のクリックは確認へ行く。穴のクリックで
-   `should_close()` が true にならない。Tab で exempt の層へ focus が移らない。AccessKit の Click が exempt の層で通る。
-   幕の塗りが exempt の矩形を避ける (塗った矩形の集合が exempt の矩形と重ならず、残りを覆う)。
-2. mIV: 環境設定 + 本物の `show_caption_job_progress` / `show_auto_tag_job_progress` + VLM / タグ付けの確認
-   (本番の描画順、tagger は環境設定より先) で、「中止」で job が止まる。環境設定のボタン・× は押せないまま。
+1. vendor: `set_sublayer_below_siblings` の子が、同じ親の通常の子より下に並ぶ (前の順・前面化の要求・新しい層の
+   すべての組み合わせ)。ほかの sublayer の並びは変わらない。
+2. mIV (本番の描画順、tagger の確認は auto tag の進み具合より先、VLM は後): 環境設定 + 本物の
+   `show_caption_job_progress` / `show_auto_tag_job_progress` / `show_transcript_job_progress` + VLM・タグ付けの確認で、
+   生の PointerButton の押下と解放で「中止」が押せ、job が Stopping になる。環境設定のボタン・× は押せないまま。
    確認のボタンは押せる。
-3. mIV: 環境設定の外の全画面の確認 (例: `egui::Modal` を使うどれか 1 つ) の下でも「中止」が押せる。
-4. 既存の §1.1120 のテスト (`modal_backdrop.rs` の `stacking_tests`・`child_backdrop_tests`・各子の backdrop の
-   テスト) は意味を変えずに通る。幕の色の検査は、全画面の塗りが「穴あきの塗り」になる場合に合わせる。
-5. スナップショット: 進み具合の窓が無い既存のスナップショットは変わらない。
+3. 層の順: 進み具合の窓が幕より上・確認の Window より下。進み具合の窓を押したあとも確認が上。確認と進み具合の窓が
+   重なった所のクリックは確認へ行く。
+4. focus: attached の間、Tab・Shift+Tab で進み具合の窓へ focus が移らない。attached 前に「中止」に focus があった
+   場合も、attached の後の Enter/Space で中止しない。AccessKit の Click は通る。
+5. `egui::Modal` の確認 (例: フォルダの背景色の確認) の下では、進み具合の窓は今までどおり押せない。
+6. 開閉: 確認を閉じた後、進み具合の窓が Middle に戻り、環境設定と通常どおり重なる。確認の最初の pass・最後の pass。
+7. 既存の §1.1120 のテストはそのまま通る。
 
 ## 7. まれな失敗
 
