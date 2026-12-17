@@ -428,12 +428,25 @@ fn source_naming(source: &LoopAnimSource) -> crate::anim_export_ui::SourceNaming
     naming
 }
 
+pub(super) fn available_preview_size(
+    doc: &LoopAnimDoc,
+    aspect: AspectRatio,
+    format: ExportFormat,
+) -> [u32; 2] {
+    LoopAnimExportOptions {
+        aspect,
+        format,
+        ..Default::default()
+    }
+    .preview_size(doc)
+}
+
 pub(super) fn paint_frozen_canvas(
     ui: &mut egui::Ui,
     edit: &Editing,
     state: &LoopAnimUiState,
     now: Instant,
-    format: ExportFormat,
+    size: [u32; 2],
 ) {
     let rect = ui
         .allocate_exact_size(ui.available_size(), egui::Sense::hover())
@@ -444,12 +457,6 @@ pub(super) fn paint_frozen_canvas(
         phase,
         rect_array(state.aspect.crop(edit.doc.work_size)),
     );
-    let size = LoopAnimExportOptions {
-        aspect: state.aspect,
-        format,
-        ..Default::default()
-    }
-    .preview_size(&edit.doc);
     let paint = CanvasTransform::fit(rect.shrink(8.), size, 1., egui::Vec2::ZERO).rect();
     ui.painter()
         .with_clip_rect(rect)

@@ -578,7 +578,10 @@ pub(super) mod gpu_tests {
                     match &modal.0.phase {
                         LoopAnimPhase::Loading(Loading::Failed(reason)) => {
                             if scenario == "aspect" {
-                                assert!(reason.contains("縦横比が変わった"));
+                                assert_eq!(
+                                    reason.as_str(),
+                                    "元の画像の縦横比が作業したときと合わないため、マスクの位置を合わせられません。極端に細長い画像では、元の画像を変えていなくてもこうなることがあります"
+                                );
                             }
                             break;
                         }

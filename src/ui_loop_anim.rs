@@ -2407,12 +2407,7 @@ fn canvas(
     let doc = edit.stroke.as_ref().map_or(edit.doc.as_ref(), |s| &s.work);
     let frame = camera_crop(doc, phase, rect_array(state.aspect.crop(doc.work_size)));
     let paint = if state.export_view {
-        let size = LoopAnimExportOptions {
-            aspect: state.aspect,
-            format,
-            ..Default::default()
-        }
-        .preview_size(doc);
+        let size = exporting::available_preview_size(doc, state.aspect, format);
         CanvasTransform::fit(rect.shrink(8.), size, 1., egui::Vec2::ZERO).rect()
     } else {
         canvas_from_work.rect()
@@ -3022,7 +3017,7 @@ fn draw_session_with_input(
                             // This frame accepted a modal job. Do not deliver a
                             // later canvas press before App installs its phase;
                             // a preset's result must extend that one edit only.
-                            exporting::paint_frozen_canvas(ui, edit, &session.ui, now, session.export_options.format);
+                            exporting::paint_frozen_canvas(ui, edit, &session.ui, now, exporting::available_preview_size(&edit.doc,session.ui.aspect,session.export_options.format));
                         } else if let Some(render) = render {
                             if let Err(message) =
                                 canvas(ui, edit, &mut session.ui, phase, keymap, render, session.export_options.format)
@@ -3036,11 +3031,11 @@ fn draw_session_with_input(
                     }
                 }
                 LoopAnimPhase::ExportDialog {edit,dialog} => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now,dialog.options().format));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now,dialog.options().canvas_size(&edit.doc)));
                 }
                 LoopAnimPhase::Exporting {edit,operation} => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui| {
-                        exporting::paint_frozen_canvas(ui,edit,&session.ui,now,session.export_options.format);
+                        exporting::paint_frozen_canvas(ui,edit,&session.ui,now,operation.options.canvas_size(&edit.doc));
                     });
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
                         let label=ui.label(if operation.stopping {"処理が終わるのを待っています..."} else {"書き出しています..."});
@@ -3051,7 +3046,7 @@ fn draw_session_with_input(
                     ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
                 LoopAnimPhase::ExportDone {edit,summary} => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now,session.export_options.format));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now,summary.size));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
                         egui::ScrollArea::vertical().scroll_source(panel_wheel.scroll_source()).max_height(layout.body.height()).auto_shrink([false,true]).show(ui,|ui| {
                             ui.label("書き出しました");
@@ -3301,3 +3296,6 @@ mod stage_d_mask_tests;
 
 #[cfg(test)]
 mod clear_fixed_tests;
+
+#[cfg(test)]
+mod preview_size_tests;

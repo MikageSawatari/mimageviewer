@@ -472,8 +472,8 @@ struct SourceBasis {
 ### 7.7 寸法と縦横比 (第 1 回レビュー #11)
 
 - 書き出しの縦横比: 素材に合わせる / 16:9 / 9:16 / 1:1 / 4:5 (パラパラ再生 §22.3 と同じ選択肢)。素材に合わせる以外は、中央を切り取る固定の枠で画像を切り取る。カメラがあるときはcamera.aspectが正本で、出力設定もその値を使う。
-- **書き出しに使える寸法**: 作業の寸法とcamera.aspect（カメラが無いときは出力のaspect）から画素単位の基準cropの辺長を直接計算し、`max(start.zoom, middle.zoom)`で割った寸法を `E` とする（カメラが無ければ拡大率は1）。生成した矩形のmax−minを画素へ戻す計算は使わず、centerの位置で候補寸法が変わらないようにする。長辺の候補は `E` の長辺以下のものだけ出す。候補が 1 つも残らないときは、「実寸」(E の長辺) を 1 つだけ出す。
-- 丸め: 短辺 = round(長辺 × 比)。MP4 は各辺を偶数に切り下げ、最低 2。GIF は各辺を最低 1。「書き出しの枠で見る」と書き出し画面の表示寸法も、同じEと出力の比・丸めから求める。描画用のcrop矩形を整数へ切り捨てて表示の比を作らない。パラパラ再生の寸法の規則 (`src/flipbook/export_model.rs:377` の `canvas_size`) と同じ考え方。
+- **書き出しに使える寸法**: 作業の寸法とcamera.aspect（カメラが無いときは出力のaspect）から画素単位の基準cropの辺長を直接計算し、`max(start.zoom, middle.zoom)`で割った寸法を `E` とする（カメラが無ければ拡大率は1）。生成した矩形のmax−minを画素へ戻す計算は使わず、centerの位置で候補寸法が変わらないようにする。整数への切り捨ては共通helperで行い、f32で保存したzoomの表現誤差に由来する差だけを考慮する。候補・validate・preview・available_sizeはこの同じhelperを通す。誤差予算は`MAX_WORK_EDGE × u / (1-u)`（`u = f32::EPSILON / 2`）。f32の単位丸め誤差が`u`、zoomが1以上、使える辺がMAX_WORK_EDGE以下であることから、除算への伝播を含む画素寸法への誤差はこの上限内となる。MAX_WORK_EDGE=2560では約0.000152588pxで、1pxより十分小さい。新しい一般的な画像一致の許容差ではなく、保存したf32のzoomを整数寸法へ変える一箇所だけの規則とする。長辺の候補は、この規則で求めた使える整数長辺以下のものだけ出す。候補が1つも残らないときは、その長辺を「実寸」として1つだけ出す。
+- 丸め: 短辺 = round(長辺 × 比)。MP4 は各辺を偶数に切り下げ、最低 2。GIF は各辺を最低 1。編集中の「書き出しの枠で見る」とマスクjobを受け付けたフレームの背景表示は、設定が未確定なので同じEから求める最大の整数長辺を使う。書き出し画面は選択中のdialog設定、書き出し中はoperationの設定のcanvas_size、完了画面は実際に書き出したsummary.sizeを使う。選択済みの長辺を最大値へ置き換えない。描画用のcrop矩形を整数へ切り捨てて表示の比を作らない。パラパラ再生の寸法の規則 (`src/flipbook/export_model.rs:377` の `canvas_size`) と同じ考え方。
 - 例: 2560×1440 の素材を 9:16 で切ると、枠は 810×1440。1.3 倍のカメラなら `E` は約 623×1108 で、MP4 の候補は 720 と 1080 だけになる。
 
 ## 8. GPU の資源とメモリ
@@ -810,7 +810,7 @@ CREATE TABLE loop_anim_drafts (
 - **Undo**: 履歴を積むのは操作の始まりだけ。ドラッグ中に doc を作り直さない。50 手と 512 MiB の上限で古い手から捨てる。
 - **筆の stroke**: 確定でだけ Undo に積む。離す・フォーカスを失う・道具の切り替え・実際に閉じる要求 (利用者の ×・終了・Remote の取得) で確定し、Esc でだけ取消になる。トレイへの格納の拒否では stroke が続く。画素が変わらない筆は履歴に残らない。stroke の間は書き出し・リセットを押せない。stroke の表示が採用済みの GPU のデータを書き換えない。反転した手動のマスク・削除のマスクを消す筆・派生の worker が終わる前に 2 本続けて描く筆・マスクの種類を変えた直後の筆で、`stroke_preview` の値が、確定後の評価 (拡張・ぼかしを除く) と一致する (第 2 回レビュー #4、第 3 回レビュー #2・#3、第 4 回レビュー #1・#3)。
 - **自動保存**: 確定した編集から 1.5 秒で書き手へ渡り、続けて編集すると延びる。閉じる理由のどれでも、採用した doc を変えていれば最後の状態が書かれる (閉じるときは待たない)。何も変えずに閉じると書かれない。採用の前の段 (`Reading`・`ChooseDraft`・`Loading`) で閉じる・`LoadFailed`・「やめる」では、何も書かれず行が残る。ループの秒数か下地だけを変えた構成が残り、開き直して何もせずに閉じても残る。書き手の待ちが鍵ごとに最新 1 件になる。閉じた直後・リセットの直後に開き直すと、待っている保存の内容が読まれる。書き手に待ちがある間は、削除 (UI・Remote) と改名の移行が始まらない。セッションを閉じた後・アプリの終了の後 (join) に書き切る。保存の失敗の通知が 1 回だけ出る。
-- **開く流れ** (§11.6): 候補の無い画像を新しく開いて何もせずに閉じると、行は作られず、直後の改名・削除も断られない。作業中の構成を「捨てて新しく始める」を選んで何もせずに閉じると、行が置き換わる。同じ画像を開き直すと前の作業で開く。作業中の構成が検査に外れる・縦横比が変わったとき確認が出て、「やめる」(× / Esc も同じ) で行が残り何も保存されず、「捨てて新しく始める」で置き換わる。`ChooseDraft` から採用せずに `Editing` に入る経路が無い。書き出したファイルから「この構成で元の画像を開く...」で開くと、確認なしで元の画像の作業中の構成が書き出したときの構成に置き換わり (何も変えずに閉じても置き換わる)、その後に元の画像から開くとその構成で開く。作業中の構成の `work_size` が出力の構成と違っても、出力の構成の寸法で素材が作られる。出力の構成の縦横比が合わない・素材の準備に失敗した・採用の前に閉じたときは、作業中の構成が変わらない。リセットの確認 → リセット → Ctrl+Z で戻る。リセットを 2 回すると、前のリセットの手が上限で捨てられ得る (履歴の量が上限 + 構成 1 つ分を超えない)。元の画像 (ZIP・PDF の中のページを含む) の改名・移動で鍵が引き継がれ、削除で行が消える。
+- **開く流れ** (§11.6): 候補の無い画像を新しく開いて何もせずに閉じると、行は作られず、直後の改名・削除も断られない。作業中の構成を「捨てて新しく始める」を選んで何もせずに閉じると、行が置き換わる。同じ画像を開き直すと前の作業で開く。作業中の構成が検査に外れる・作業時と縦横比が合わないとき確認が出て、「やめる」(× / Esc も同じ) で行が残り何も保存されず、「捨てて新しく始める」で置き換わる。`ChooseDraft` から採用せずに `Editing` に入る経路が無い。書き出したファイルから「この構成で元の画像を開く...」で開くと、確認なしで元の画像の作業中の構成が書き出したときの構成に置き換わり (何も変えずに閉じても置き換わる)、その後に元の画像から開くとその構成で開く。作業中の構成の `work_size` が出力の構成と違っても、出力の構成の寸法で素材が作られる。出力の構成の縦横比が合わない・素材の準備に失敗した・採用の前に閉じたときは、作業中の構成が変わらない。リセットの確認 → リセット → Ctrl+Z で戻る。リセットを 2 回すると、前のリセットの手が上限で捨てられ得る (履歴の量が上限 + 構成 1 つ分を超えない)。元の画像 (ZIP・PDF の中のページを含む) の改名・移動で鍵が引き継がれ、削除で行が消える。
 - **状態の遷移**: 開く → 推論 → キャンセル → 編集。§5.4 の表のすべての枡。Remote の取得で、job が後片付けの持ち主へ移り、終わるまで VRAM の会計が残る。後片付けの間は入口が押せない。page edit の待ちがメインか別窓のどちらにあっても開けない (第 1 回レビュー #6・#7・#13)。
 - **AI の lease**: 要求を受け付けた時点で lease を持ち、job が終わると返す。Remote の取得で取消が立つ。
 - **素材**: 画像・ZIP 内画像・PDF のページを、画像の結合と同じ snapshot と準備の処理で作る (補正・切り取り・回転・注釈の反映)。注釈の付いた PDF と、変換した書庫の中の画像を、変えずに開き直せる (`annotation_space`・`composition_identity`)。アニメーションの GIF・APNG・WebP を開かない。16 bit の画像・巨大な画像・ZIP の中の同じ形式が、画像の結合と同じ扱いになる。PDF のパスワードの snapshot を worker で解き、UI で復号しない (resolver の差し替えを含む)。`Loading` の間 AI の lease を持ち、Remote の取得では後片付けの持ち主が持つ。素材を変えて書き出し直すと、次に開いたときの知らせが消える (第 1 回レビュー #14・#16、第 2 回レビュー #3・#5・#6・#15)。
@@ -1445,3 +1445,34 @@ GPU契約はソース照合で変更なし。render::camera_cropは共有camera_
 変更ファイル: `src/loop_anim/model.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/{exporting,clear_fixed_tests,canvas_tests,mask_tests,stage_d_mask_tests}.rs`、`docs/architecture-overview.md`、本正本。項目4のLoading/basis比較・opening.rs・source.rsは変更していない。保存basisと現素材basisを比べる段C修正が後続で必要。PNG作成/更新や既存snapshot期待の変更は行わない。
 
 直接rustfmtとgit diff --checkのみ実施。統括向けfilterは`test(clear_fixed) | test(camera_export) | test(camera_preview) | test(camera_parameter)`、関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。UIのプレビュー枠の丸め差は意図した製品修正で、見た目の比較は統括の検査に委ねる。
+
+
+#### カメラの値保持・再レビュー2回目への対応（fixC6）
+
+統括が共有したAstraの3指摘をソースから追跡した。以下は実装担当による実行観測ではない。cargo・ビルド・テスト・製品起動・コミット・ブランチ切替・PNG操作は行わない。
+
+1. `available_size_pixels`は矩形の逆算を取り除いた後も、f32保存値のzoomをf64へ正確に拡張して割り、単純にfloorしていた。1.1f32/1.2f32は利用者が指定した値よりわずかに大きく、1408/1.1や1536/1.2の数学的な1280が1279.99997等となる。候補とavailable_sizeのf32丸めも食い違っていた。整数化を共通helperへまとめ、`MAX_WORK_EDGE × u / (1-u)`（`u = f32::EPSILON / 2`）のf32表現誤差予算内だけ整数境界を同じものとして扱う。候補、候補を使うvalidate、未確定preview、available_sizeを同じ整数化へ通す。2560の上限では約0.000152588px。1.1/1.2の各直上のf32は、この例では境界までの差が予算を超えるため1280を含めない。異なるzoomを広い許容差で同一視せず、中心位置でも結果を変えない。
+2. `c3_reopen_cancel_decode_failure_and_aspect_mismatch_preserve_previous_source_draft`は旧部分文「縦横比が変わった」を要求していた。製品の通知は「元の画像の縦横比が作業したときと合わないため、マスクの位置を合わせられません。極端に細長い画像では、元の画像を変えていなくてもこうなることがあります」に変更済みだった。テストはこの現行の全文を照合し、製品文言は変えない。リポジトリ全体の旧文言検索で他の一致は§16の一般記述だけだったため、そちらも「作業時と縦横比が合わない」へ直した。§11.3に記録された極端比の整数縮小による既知の制限（統括判断で直さない）はそのままとし、素材照合の製品経路を変更しない。
+3. `preview_size`は選択済みの長辺も最大の長辺へ置き換えていた。1000×5/初期camera/Source/MP4では、最大1000×4と出力720×4で比が異なる。呼び出し元を分け、編集中とマスクjob受付フレームの背景だけ最大寸法、ExportDialogはdialogの選択設定、Exportingはoperationの設定、ExportDoneはsummaryの実寸法を使う。書き出しの画面は確定した出力寸法と同じ表示枠になる。GPUのcrop矩形・uniform配置は変更しない。
+
+§7.7の現仕様を整数化の精度根拠と画面ごとの表示寸法へ更新した。修正ファイル・追加/変更テストの名前とfilterは実装の引き継ぎへ追記する。文書とテストの静的差分確認だけを行い、テストの成否は統括へ委ねる。
+
+
+fixC6実装の引き継ぎ:
+
+- 共通`floor_available_edge`だけが誤差予算を加えてfloorする。available_sizeは整数化済みの値をf32として返し、long_edge_candidatesと最大previewもそれを使う。validateは同じ候補を検査する。f32の別の丸め方で1280を表示しつつ拒否する状態をなくす。誤差予算は保存poseの検査・画像の一致判定へ流用しない。
+- 表示側はpaint_frozen_canvasへ決定済みのsizeを渡す。編集キャンバスのexport_viewとmask job受付フレームはavailable_preview_size（最大）、ExportDialogはdialog.options().canvas_size、Exportingはoperation.options.canvas_size、ExportDoneはsummary.size（実際の出力）を選ぶ。各phaseの呼出元を照合し、表示関数内で選択済みの長辺を上書きしない。
+
+テスト:
+
+| 区分 | 名前 |
+| --- | --- |
+| 新規・非GPU | `camera_zoom_f32_integer_boundary_rounding_is_shared_by_size_consumers` |
+| 新規・GPU | `ui_loop_anim::preview_size_tests::gpu_tests::fixed_export_phases_preview_selected_output_size_instead_of_available_size` |
+| 変更・GPU | `c3_reopen_cancel_decode_failure_and_aspect_mismatch_preserve_previous_source_draft` |
+
+非GPUの回帰は1408×792/1.1と1536×864/1.2、それぞれの直上のf32、左右/中央位置を通し、候補・validate・available_size・previewが同じ規則に従うことを検査する。1.1/1.2は1280を含み、直上の値は画素差が約0.000166/0.000178pxで予算を超えるので含めない。MP4最大previewはその場合1278になる。GPUの表示回帰は実際のdraw_session_with_inputで3つの確定phaseを描き、1000×5素材の選択出力720×4（180:1）がshader callbackの枠へ使われることを検査する。旧最大1000×4（250:1）との差も検査する。PNGの期待値は変更しない。
+
+変更ファイルは`src/loop_anim/model.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/exporting.rs`、`src/ui_loop_anim/reopen_tests.rs`、新規`src/ui_loop_anim/preview_size_tests.rs`、本正本。直接rustfmtとgit diff --checkのみ実施。cargo/ビルド/テスト/製品起動/コミット/ブランチ切替は未実行。
+
+統括向けfilterは`test(camera_zoom) | test(preview_size) | test(c3_reopen_cancel_decode_failure_and_aspect_mismatch_preserve_previous_source_draft)`。関連全体は従前の`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。

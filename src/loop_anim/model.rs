@@ -1972,6 +1972,44 @@ mod tests {
         }
     }
     #[test]
+    fn camera_zoom_f32_integer_boundary_rounding_is_shared_by_size_consumers() {
+        for (size, zoom) in [([1408, 792], 1.1_f32), ([1536, 864], 1.2_f32)] {
+            // The decimal knob values undershoot 1280 by ~0.000028/0.000051 px,
+            // inside the f32 rounding budget. Their next representable zooms
+            // undershoot by ~0.000166/0.000178 px, outside that budget: those
+            // deliberately smaller frames must exclude 1280, without tolerance
+            // growing to swallow each successive representable zoom.
+            for (zoom, accepted) in [(zoom, true), (f32::from_bits(zoom.to_bits() + 1), false)] {
+                for x in [0., 0.5, 1.] {
+                    let mut doc = doc();
+                    doc.work_size = size;
+                    doc.camera = Some(CameraMotion {
+                        aspect: AspectRatio::Source,
+                        start: CameraPose::default(),
+                        middle: CameraPose::new(zoom, [x, 0.5])
+                            .constrained(size, AspectRatio::Source),
+                    });
+                    doc.validate().unwrap();
+                    let options = LoopAnimExportOptions {
+                        aspect: AspectRatio::Source,
+                        long_edge: 1280,
+                        ..Default::default()
+                    };
+                    assert_eq!(options.long_edge_candidates(&doc).contains(&1280), accepted);
+                    assert_eq!(options.validate(&doc).is_ok(), accepted);
+                    assert_eq!(
+                        options.available_size(&doc)[0],
+                        if accepted { 1280. } else { 1279. }
+                    );
+                    assert_eq!(
+                        options.preview_size(&doc)[0],
+                        if accepted { 1280 } else { 1278 }
+                    );
+                }
+            }
+        }
+    }
+    #[test]
     fn camera_preview_size_matches_export_rounding_without_reading_bounds() {
         for format in [ExportFormat::Mp4, ExportFormat::Gif] {
             for x in [0.4, 0.5, 0.6] {
@@ -2040,6 +2078,17 @@ mod tests {
         export.format = ExportFormat::Gif;
         assert_eq!(export.canvas_size(&doc), [1, 1]);
     }
+}
+
+/// An f32 zoom in [1, 1.3] has relative representation error at most
+/// u = EPSILON/2. For an edge <= MAX_WORK_EDGE, division by that zoom can
+/// undershoot an integer by at most MAX_WORK_EDGE*u/(1-u). At 2560 this is
+/// about 0.000153 pixels (over 6500 times smaller than 1 pixel). This budget
+/// belongs only to quantizing pixel extents, never to pose validation.
+fn floor_available_edge(edge: f64) -> u32 {
+    let u = f64::from(f32::EPSILON) * 0.5;
+    let allowance = f64::from(limits::MAX_WORK_EDGE) * u / (1. - u);
+    (edge + allowance).floor().max(0.) as u32
 }
 
 #[allow(dead_code)] // Stage A previews the aspect; encoding settings are used in Stage C.
@@ -2123,22 +2172,23 @@ impl LoopAnimExportOptions {
         base.map(|edge| edge / zoom)
     }
     pub fn available_size(&self, doc: &LoopAnimDoc) -> [f32; 2] {
-        self.available_size_pixels(doc).map(|edge| edge as f32)
+        self.available_size_pixels(doc)
+            .map(|edge| floor_available_edge(edge) as f32)
     }
     /// Natural-size framing, using the export aspect, rounding and format rules.
     /// Position/phase cannot change the presentation aspect through bound rounding.
     pub fn preview_size(&self, doc: &LoopAnimDoc) -> [u32; 2] {
-        let available = self.available_size_pixels(doc);
+        let available = self.available_size(doc);
         let options = Self {
             aspect: doc.camera.map_or(self.aspect, |c| c.aspect),
-            long_edge: available[0].max(available[1]).floor().max(1.) as u32,
+            long_edge: available[0].max(available[1]).max(1.) as u32,
             ..self.clone()
         };
         options.canvas_size(doc)
     }
     pub fn long_edge_candidates(&self, doc: &LoopAnimDoc) -> Vec<u32> {
-        let size = self.available_size_pixels(doc);
-        let max = size[0].max(size[1]).floor().max(1.0) as u32;
+        let size = self.available_size(doc);
+        let max = size[0].max(size[1]).max(1.0) as u32;
         let presets: &[u32] = match self.format {
             ExportFormat::Mp4 => &limits::MP4_LONG_EDGES,
             ExportFormat::Gif => &limits::GIF_LONG_EDGES,
