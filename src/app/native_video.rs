@@ -9808,6 +9808,7 @@ impl App {
                 info_locked: self.fs_info_panel.locked,
                 suppression: self.settings.fullscreen_chrome_suppression,
                 notification_duration: self.settings.notification_duration,
+                progress_style: self.settings.fullscreen_progress_style.normalized(),
             },
             detached,
         }

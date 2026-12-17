@@ -655,6 +655,7 @@ impl NativeBarLockState {
 /// Raw policy owned by the source's viewer context. Resolve at the render destination.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeChromePolicy {
+    pub progress_style: crate::settings::FullscreenProgressStyle,
     pub bars: NativeBarLockState,
     pub side_panel_mode: crate::settings::FsSidePanelMode,
     pub(crate) info_open: crate::ui_helpers::MetadataPanelOpenState,
@@ -751,6 +752,7 @@ mod chrome_suppression_transport_tests {
 
     fn policy() -> NativeChromePolicy {
         NativeChromePolicy {
+            progress_style: crate::settings::FullscreenProgressStyle::Subtle,
             bars: NativeBarLockState {
                 top_locked: true,
                 bottom_lock: BottomBarLock::BarAndStrip,

@@ -12,11 +12,20 @@ pub(crate) enum RawLoadingStatus {
     Unsupported,
     Failed,
     SourceFailed,
+    BlockedPreview,
 }
 
 impl RawLoadingStatus {
+    pub(crate) fn progress(self) -> Option<Option<f32>> {
+        match self {
+            Self::Queued | Self::Reading => Some(None),
+            Self::Developing(p) => Some(Some(p as f32 / 100.0)),
+            _ => None,
+        }
+    }
     pub(crate) fn label(self) -> String {
         match self {
+            Self::BlockedPreview => RAW_BLOCKED_PREVIEW_NOTICE.into(),
             Self::Queued => "RAW 現像待ち".into(),
             Self::Reading => "RAW 読み込み中".into(),
             Self::Developing(percent) => format!("RAW 現像中 {percent}%"),
@@ -84,6 +93,145 @@ pub(crate) fn paint_processing_status_overlay(
     painter.galley(text_rect.min, galley, egui::Color32::WHITE);
     crate::cvd_sim::add_indicator_obstacle(painter.ctx(), bg);
     bg
+}
+
+/// The caller has already admitted the existing processing-status setting and surface.
+pub(crate) fn paint_progress_status_overlay(
+    painter: &egui::Painter,
+    mut image_rect: egui::Rect,
+    raw: Option<RawLoadingStatus>,
+    fallback: &str,
+    presentation: crate::ui_fullscreen::progress_style::FsProgressStyle,
+    line: &mut crate::ui_fullscreen::progress_style::FsProgressLine,
+    seek_top: Option<f32>,
+) -> Option<egui::Rect> {
+    use crate::ui_fullscreen::progress_style::FsProgressStyle;
+    let progress = raw.map_or(Some(None), |status| status.progress());
+    if !progress.map_or(true, |fraction| presentation.register(line, fraction)) {
+        return None;
+    }
+    if presentation == FsProgressStyle::LineAndDetails {
+        if let Some(top) = seek_top {
+            image_rect.max.y = image_rect.max.y.min(top);
+        }
+    }
+    Some(paint_processing_status_overlay(
+        painter,
+        image_rect,
+        &raw.map_or_else(|| fallback.to_owned(), |status| status.label()),
+    ))
+}
+
+#[cfg(test)]
+mod progress_style_tests {
+    use super::*;
+    use crate::ui_fullscreen::progress_style::{FsProgressLine, FsProgressStyle};
+
+    #[test]
+    fn raw_results_never_schedule_progress_animation() {
+        for status in [
+            RawLoadingStatus::Unsupported,
+            RawLoadingStatus::BlockedPreview,
+            RawLoadingStatus::Failed,
+            RawLoadingStatus::SourceFailed,
+        ] {
+            let ctx = egui::Context::default();
+            for _ in 0..5 {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let mut line = FsProgressLine::Empty;
+                    assert!(
+                        paint_progress_status_overlay(
+                            ui.painter(),
+                            ui.max_rect(),
+                            Some(status),
+                            "",
+                            FsProgressStyle::LineOnly,
+                            &mut line,
+                            None
+                        )
+                        .is_some()
+                    );
+                    assert_eq!(line, FsProgressLine::Empty);
+                    line.paint(&ctx, ui.max_rect());
+                });
+                output.drop_without_applying_deltas();
+            }
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut line = FsProgressLine::Empty;
+                paint_progress_status_overlay(
+                    ui.painter(),
+                    ui.max_rect(),
+                    Some(status),
+                    "",
+                    FsProgressStyle::LineOnly,
+                    &mut line,
+                    None,
+                );
+                line.paint(&ctx, ui.max_rect());
+            });
+            assert!(
+                output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                    > std::time::Duration::from_secs(1)
+            );
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn raw_progress_and_results_keep_box_top_and_line_distinct() {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        for status in [
+            None,
+            Some(RawLoadingStatus::Queued),
+            Some(RawLoadingStatus::Reading),
+            Some(RawLoadingStatus::Developing(40)),
+            Some(RawLoadingStatus::Unsupported),
+            Some(RawLoadingStatus::BlockedPreview),
+            Some(RawLoadingStatus::Failed),
+            Some(RawLoadingStatus::SourceFailed),
+        ] {
+            for style in [
+                FsProgressStyle::Standard,
+                FsProgressStyle::LineOnly,
+                FsProgressStyle::LineAndDetails,
+            ] {
+                let mut line = FsProgressLine::Empty;
+                let mut bg = None;
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    bg = paint_progress_status_overlay(
+                        ui.painter(),
+                        rect,
+                        status,
+                        "PDF 再レンダリング中...",
+                        style,
+                        &mut line,
+                        Some(240.0),
+                    );
+                });
+                let progress = status.map_or(Some(None), RawLoadingStatus::progress);
+                assert_eq!(
+                    bg.is_some(),
+                    style != FsProgressStyle::LineOnly || progress.is_none()
+                );
+                let expected = if style == FsProgressStyle::Standard || progress.is_none() {
+                    FsProgressLine::Empty
+                } else if let Some(Some(p)) = progress {
+                    FsProgressLine::Determinate(p)
+                } else {
+                    FsProgressLine::Indeterminate
+                };
+                assert_eq!(line, expected);
+                if style == FsProgressStyle::LineAndDetails {
+                    assert!(bg.unwrap().bottom() < 240.0);
+                }
+                if style == FsProgressStyle::Standard {
+                    assert!(bg.unwrap().bottom() > 240.0);
+                }
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
 }
 
 #[doc(hidden)]

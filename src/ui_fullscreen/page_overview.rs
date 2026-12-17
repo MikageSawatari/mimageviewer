@@ -1080,7 +1080,17 @@ impl App {
             return (close_requested, close_results);
         }
         let Some(view) = self.page_overview_view() else {
-            self.draw_viewer_shared_overlays(ui, surface, &ctx);
+            let mut progress_line = FsProgressLine::Empty;
+            let presentation = self.fullscreen_progress_presentation(&ctx, None);
+            self.draw_viewer_shared_overlays(
+                ui,
+                surface,
+                &ctx,
+                presentation,
+                &mut progress_line,
+                None,
+            );
+            progress_line.paint(&ctx, surface);
             self.draw_viewer_shared_dialogs(&ctx);
             return (close_requested, close_results);
         };
@@ -1158,7 +1168,10 @@ impl App {
             );
         }
         close_requested |= Self::draw_page_overview_window_close(ui, surface) && enabled;
-        self.draw_viewer_shared_overlays(ui, surface, &ctx);
+        let mut progress_line = FsProgressLine::Empty;
+        let presentation = self.fullscreen_progress_presentation(&ctx, None);
+        self.draw_viewer_shared_overlays(ui, surface, &ctx, presentation, &mut progress_line, None);
+        progress_line.paint(&ctx, surface);
         self.draw_viewer_shared_dialogs(&ctx);
         (close_requested, close_results)
     }

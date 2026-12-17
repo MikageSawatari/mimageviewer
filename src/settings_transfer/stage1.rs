@@ -449,6 +449,11 @@ impl Stage1Value for FullscreenSeekDirection {
         ])
     }
 }
+impl Stage1Value for FullscreenProgressStyle {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(Self::all().iter().map(|&v| (v, v.label().into())).collect())
+    }
+}
 impl Stage1Value for FullscreenSeekPageLabelPosition {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(

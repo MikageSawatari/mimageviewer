@@ -601,6 +601,10 @@ pub mod ui_fonts;
 mod ui_fullscreen;
 #[doc(hidden)]
 pub use ui_fullscreen::draw_composition_editor_hud_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_fullscreen::{
+    draw_progress_details_snapshot_fixture, draw_progress_line_snapshot_fixture,
+};
 pub mod ui_startup;
 #[doc(hidden)]
 pub use ui_fullscreen::{
