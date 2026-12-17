@@ -108,27 +108,41 @@ impl BoardState {
             return None;
         }
         marks::toolbar_layout(
-            rect,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                ..rect
+            },
             shown.monitor.dpi,
             self.grip_metrics(shown.monitor.dpi),
             view,
         )?;
         Some((item, view))
     }
+    /// Screen input is converted to the same physical client coordinates used
+    /// by drawing. Return the hit so callers cannot mix coordinate systems.
     /// Background and padding swallow presses too, not just the four buttons.
-    pub(super) fn toolbar_at(&self, item: ItemId, point: Point) -> Option<marks::ToolbarLayout> {
+    pub(super) fn toolbar_at(&self, item: ItemId, point: Point) -> Option<marks::ToolbarHit> {
         let (owner, view) = self.toolbar_presentation()?;
         if owner != item {
             return None;
         }
         let shown = self.item(item)?;
+        let rect = super::super::draw_batch::physical(shown.window).rect;
         let layout = marks::toolbar_layout(
-            super::super::draw_batch::physical(shown.window).rect,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                ..rect
+            },
             shown.monitor.dpi,
             self.grip_metrics(shown.monitor.dpi),
             view,
         )?;
-        marks::contains(layout.bounds, point).then_some(layout)
+        layout.hit(Point {
+            x: point.x - rect.x,
+            y: point.y - rect.y,
+        })
     }
     pub(super) fn mark_plan(
         &self,

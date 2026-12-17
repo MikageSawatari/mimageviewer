@@ -89,6 +89,71 @@ fn styled_ready() -> BoardState {
 }
 
 #[test]
+fn toolbar_render_and_screen_input_agree_at_128_dpi_fit_boundary() {
+    use crate::ref_board::render_plan::{ToolbarOp, toolbar_ops};
+    for left in [0.0, 640.0, -640.0] {
+        for width in [343, 344, 345] {
+            let mut state = ready();
+            let shown = state.item_mut(ITEM).unwrap();
+            shown.monitor.dpi = 128;
+            shown.window.rect = Rect {
+                x: left,
+                y: 80.0,
+                width: f64::from(width),
+                height: 240.0,
+            };
+            let state = enter(state, Tool::Text);
+            let view = state.toolbar_presentation().unwrap().1;
+            let grips = state.grip_metrics(128);
+            let ops = toolbar_ops(Some(view), width, 240, 128, grips);
+            let drawn_style = ops.iter().any(|op| matches!(op, ToolbarOp::Swatch { .. }));
+            let unit = 128.0 / 96.0;
+            let point = Point {
+                x: left + f64::from(width) / 2.0 + 62.0 * unit,
+                y: 80.0 + grips.y + 18.0 * unit,
+            };
+            assert_eq!(
+                state.toolbar_at(ITEM, point) == Some(marks::ToolbarHit::StyleButton),
+                drawn_style
+            );
+            if width == 344 {
+                assert!(drawn_style);
+            }
+            let band = marks::toolbar_layout(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: f64::from(width),
+                    height: 240.0,
+                },
+                128,
+                grips,
+                view,
+            )
+            .unwrap();
+            for (i, button) in band.buttons.iter().enumerate() {
+                let p = midpoint(*button);
+                assert_eq!(
+                    state.toolbar_at(
+                        ITEM,
+                        Point {
+                            x: left + p.x,
+                            y: 80.0 + p.y
+                        }
+                    ),
+                    Some(marks::ToolbarHit::Tool(marks::TOOLS[i]))
+                );
+            }
+            if drawn_style {
+                let pressed = down(state, point);
+                assert!(pressed.state.toolbar_presentation().unwrap().1.style_open);
+                assert!(pressed.state.memo_edit().is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn style_toolbar_values_toggle_and_capture_preserve_open_without_redundant_effects() {
     let state = enter(ready(), Tool::Box);
     let p = midpoint(style_band(&state).style_button.unwrap());

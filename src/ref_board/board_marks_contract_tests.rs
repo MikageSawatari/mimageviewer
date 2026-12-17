@@ -176,6 +176,41 @@ fn eraser_second_queued_click_cannot_use_shapes_from_before_the_first_deletion()
 }
 
 #[test]
+fn eraser_removes_width_five_mark_through_recording_host() {
+    let f = Fixture::new();
+    f.command(Command::SetMarkStyle(
+        crate::ref_board::marks::MarkStyleChoice::Width(2),
+    ));
+    select(&f, Tool::Ellipse);
+    let point = Point { x: 140.0, y: 120.0 };
+    click(&f, point);
+    f.settle();
+    assert!(matches!(
+        f.saved().marks[0],
+        Mark::Ellipse { width: 5.0, .. }
+    ));
+    {
+        let drawn = f.trace.drawn_marks.borrow();
+        assert!(matches!(
+            drawn[&f.item].shapes[0].shape,
+            DrawnShape::Ellipse(_, 5.0)
+        ));
+    }
+    select(&f, Tool::Eraser);
+    f.trace.mark_queries.borrow_mut().clear();
+    click(&f, point);
+    f.settle();
+    assert!(
+        f.trace
+            .mark_queries
+            .borrow()
+            .iter()
+            .any(|(_, _, _, hit)| *hit == Some(0))
+    );
+    assert!(f.saved().marks.is_empty());
+}
+
+#[test]
 fn driver_moves_preview_without_saving_then_release_or_capture_loss_clears_it() {
     for lost in [false, true] {
         let f = Fixture::new();

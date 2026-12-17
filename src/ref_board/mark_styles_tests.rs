@@ -8,9 +8,16 @@ fn legacy_json_and_arbitrary_styles_roundtrip_keep_v1_keys() {
     for mark in &marks {
         match mark {
             Mark::Ellipse { color, width, .. } | Mark::Box { color, width, .. } => {
-                assert_eq!((*color, *width), (LEGACY_COLOR, LEGACY_WIDTH));
+                assert_eq!((*color, *width), (MarkColor(0xE5262E), 3.0));
             }
-            Mark::Text { color, .. } => assert_eq!(*color, LEGACY_COLOR),
+            Mark::Text { color, .. } => assert_eq!(*color, MarkColor(0xE5262E)),
+        }
+    }
+    let default_json: serde_json::Value = serde_json::from_str(&to_json(&marks).unwrap()).unwrap();
+    for mark in default_json["m"].as_array().unwrap() {
+        assert_eq!(mark["c"], "#E5262E");
+        if mark["k"] != "t" {
+            assert_eq!(mark["w"].as_f64(), Some(3.0));
         }
     }
     for mark in &mut marks {
@@ -45,8 +52,74 @@ fn legacy_json_and_arbitrary_styles_roundtrip_keep_v1_keys() {
             assert!(new.get("w").is_some());
         }
     }
-    assert_eq!(MarkStyle::default().color, LEGACY_COLOR);
-    assert_eq!(MarkStyle::default().width, LEGACY_WIDTH);
+    assert_eq!(MarkStyle::default().color, MarkColor(0xE5262E));
+    assert_eq!(MarkStyle::default().width, 3.0);
+}
+
+#[test]
+fn colors_above_rgb_range_reject_all_mark_variants() {
+    let color = MarkColor(0x1000000);
+    for mark in [
+        Mark::Ellipse {
+            rect: NormRect::default(),
+            color,
+            width: 3.0,
+        },
+        Mark::Box {
+            rect: NormRect::default(),
+            color,
+            width: 3.0,
+        },
+        Mark::Text {
+            at: Point { x: 0.5, y: 0.5 },
+            size: 16.0,
+            text: "text".into(),
+            color,
+        },
+    ] {
+        assert!(!valid(&mark));
+        assert!(to_json(&[mark]).is_err());
+    }
+}
+
+#[test]
+fn width_five_halo_is_visible_and_erasable_three_pixels_outside_clip() {
+    let rect = Rect {
+        x: -83.0,
+        y: 20.0,
+        width: 80.0,
+        height: 80.0,
+    };
+    let clip = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 120.0,
+    };
+    for ellipse in [false, true] {
+        for width in [2.0, 3.0, 5.0] {
+            let visible = width == 5.0;
+            assert_eq!(
+                painted_visible(rect, ellipse, clip, 0.75 * f64::from(width)),
+                visible
+            );
+            let shape = if ellipse {
+                DrawnShape::Ellipse(rect, width)
+            } else {
+                DrawnShape::Box(rect, width)
+            };
+            let drawn = DrawnMarks {
+                revision: 1,
+                dpi: 96,
+                clip,
+                shapes: vec![DrawnMark { index: 0, shape }],
+            };
+            assert_eq!(
+                drawn.hit_revision(1, Point { x: 0.1, y: 60.0 }),
+                visible.then_some(0)
+            );
+        }
+    }
 }
 
 #[test]

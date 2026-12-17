@@ -259,11 +259,9 @@ impl BoardState {
         if button == PointerButton::Right {
             return;
         }
-        if let Some(layout) = self.toolbar_at(item, point) {
+        if let Some(hit) = self.toolbar_at(item, point) {
             if button == PointerButton::Left {
-                if let Some(hit) = layout.hit(point) {
-                    self.press_toolbar(item, hit, effects);
-                }
+                self.press_toolbar(item, hit, effects);
             }
             return;
         }

@@ -1049,7 +1049,7 @@ mod tests {
         assert!(matches!(
             loaded[0],
             Mark::Ellipse {
-                color: marks::LEGACY_COLOR,
+                color: MarkColor(0xE5262E),
                 width: 3.0,
                 ..
             }
@@ -1057,7 +1057,7 @@ mod tests {
         assert!(matches!(
             loaded[1],
             Mark::Box {
-                color: marks::LEGACY_COLOR,
+                color: MarkColor(0xE5262E),
                 width: 3.0,
                 ..
             }
@@ -1065,10 +1065,22 @@ mod tests {
         assert!(matches!(
             loaded[2],
             Mark::Text {
-                color: marks::LEGACY_COLOR,
+                color: MarkColor(0xE5262E),
                 ..
             }
         ));
+        store.update_marks(id, &loaded).unwrap();
+        let json: String = store
+            .conn
+            .query_row("SELECT marks FROM items WHERE id=?1", [id.0], |r| r.get(0))
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for mark in json["m"].as_array().unwrap() {
+            assert_eq!(mark["c"], "#E5262E");
+            if mark["k"] != "t" {
+                assert_eq!(mark["w"].as_f64(), Some(3.0));
+            }
+        }
         let styled = vec![
             Mark::Box {
                 rect: NormRect::default(),

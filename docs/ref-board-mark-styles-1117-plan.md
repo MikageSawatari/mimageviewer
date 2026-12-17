@@ -88,7 +88,7 @@ MarkStyle { color: MarkColor, width: f32, text_size: f32 }   // これから置�
     `Marking` を作り直す経路はすべて `style_open` を引き継ぐ。道具の切り替えだけが `false` にする (第 3 版、レビュー 2 回目 P3-5)。
   - 2 段目: 色 6 つ (塗りの丸の見本) → 間 8 px → 大きさ 3 つ。大きさは、丸・四角では線の太さ (横線の見本を 3 種の太さで今の色と縁で描く)、文字では文字の大きさ (「A」を 3 種の大きさで描く)。
     各ボタン 22 論理 px 四方、間 2 px、余白 3 px。2 段目の幅は 6×22 + 5×2 + 8 + 3×22 + 2×2 + 2×3 = 226 論理 px。
-  - 開いている間の外枠は 2 段を囲む 1 つの角丸 (幅 226、高さ 28 + 26)。外枠と 2 段目は今の 100 px の帯と同じ中心で横にそろえる (道具 4 つの位置は動かない)。選んでいる色・大きさは選んでいる道具と同じく明るい地で示す。
+  - 開いている間の外枠は 2 段を囲む 1 つの角丸 (幅 226、高さ 28 + 26)。外枠と 2 段目は今の 100 px の帯と同じ中心で横にそろえる (道具 4 つの位置は動かない)。選んでいる色・大きさは選んでいる道具と同じく明るい地で示す。開いている間は「書き方」も明るい地で示す。
   - 見本は暗い帯の上でも見えるように、色の見本の丸に対照の細い輪郭 (縁と同じ規則、`halo_for` の色) を付ける。線の見本も書き込みと同じ縁付きで描く (第 2 版、レビュー P3-4)。
 - 位置と大きさは今と同じく `toolbar_layout` 1 つで求め、描画と当たり判定の両方が使う。引数は `ToolbarView` (道具・開閉) から決まる:
   - 「書き方」のボタンは、**開いたときの 2 段の外枠も**今の収まりの規則 (左右の角のつかみの内側・上のつかみの下・下に 24 論理 px 以上の余り) に収まるときだけ出す。
@@ -436,3 +436,13 @@ recording host の変更は `board_driver::contracts` 全体にも共通する�
 - 利用者の指示に従い cargo・rustfmt は実行していない。ビルド・テスト実行・整形は設計担当の共有 runner で未確認。テストの成功を主張するものではない。
 - Windows ネイティブの brush / DirectWrite の実描画、開いた帯の見た目・縁・DPI 別表示は未確認。製品バイナリの起動・外部ファイルの取得・コミット・ブランチ切り替えはしていない。
 - Native の付箋描画なので、PNG の生成を行わず、共通の描画命令・順序・座標・値を headless テストに追加した。実描画の確認は設計担当へ引き継ぐ。
+
+### 独立レビュー指摘の修正 (159c4bce1 に対して、2026-12-17)
+
+- Astra P3-1: 帯の収まりと当たりを描画と同じ原点ゼロの物理クライアント座標で計算する。スクリーンの入力点は整数化した窓の左上を引いて変換し、`toolbar_at` は layout でなく `ToolbarHit` を返す。128 DPI・幅 343/344/345・原点 0/640/-640 の描画と当たりの一致、道具 4 つ、書き方の押下が文字入力にならない回帰を追加。
+- Astra P3-2: 純粋テストと store の旧 JSON 読み込みで赤を `MarkColor(0xE5262E)`、幅を 3.0 と直接比較し、書き出した `c` / `w` も `#E5262E` / 3 と検査する。
+- Astra P3-3: clip の外 3 px に右端がある丸・四角で、幅 2/3 は不可視・消去不可、幅 5 は可視・消去可能を検査する。recording host に実際に幅 5 が渡り消去できる契約テストも追加。
+- agy P3 (選択表示): 開いている書き方ボタンへ `Selected` を出す。§5 に指定の 1 文を追記し、開閉とプリセットの色・線幅・文字サイズの選択背景の回帰を追加。
+- agy P3 (RGB 範囲): `MarkColor(0x1000000)` の丸・四角・文字を、それぞれ `valid` と `to_json` が拒否する回帰を追加。
+- 追加テスト: `ref_board::board_state::tests::marks::toolbar_render_and_screen_input_agree_at_128_dpi_fit_boundary`、`ref_board::marks::styles_tests::width_five_halo_is_visible_and_erasable_three_pixels_outside_clip`、`ref_board::board_driver::contracts::marks::eraser_removes_width_five_mark_through_recording_host`、`ref_board::render_plan::tests::open_style_button_and_preset_choices_have_selected_backgrounds`、`ref_board::marks::styles_tests::colors_above_rgb_range_reject_all_mark_variants`。既存の `ref_board::marks::styles_tests::legacy_json_and_arbitrary_styles_roundtrip_keep_v1_keys` と `ref_board::store::tests::legacy_v3_marks_load_and_styled_marks_save_reload_duplicate` を強化。
+- 変更は `src/ref_board/` の `board_marks.rs`・`board_input.rs`・`board_marks_tests.rs`・`render_plan.rs`・`mark_styles_tests.rs`・`store.rs`・`board_marks_contract_tests.rs` と本書 §5 の指定文・§14 のみ。cargo・ビルド・テスト・rustfmt・コミットは実行していない。追加した試験の成否と実描画は未確認。

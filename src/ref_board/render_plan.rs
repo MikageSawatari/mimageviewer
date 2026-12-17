@@ -334,6 +334,9 @@ pub(crate) fn toolbar_ops(
         }
     }
     if let Some(rect) = layout.style_button {
+        if toolbar.style_open {
+            ops.push(ToolbarOp::Selected(rect));
+        }
         ops.push(ToolbarOp::Swatch {
             rect: inset(rect, 5.0 * u),
             color: toolbar.style.color,
@@ -662,6 +665,57 @@ pub(crate) fn render_plan(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_style_button_and_preset_choices_have_selected_backgrounds() {
+        use crate::ref_board::marks::{self, MarkStyle, Tool, ToolbarView};
+        let grips = crate::ref_board::geometry::GripMetrics::assumed(96);
+        for tool in [Tool::Box, Tool::Text] {
+            let view = ToolbarView {
+                selected: Some(tool),
+                style_open: true,
+                style: MarkStyle {
+                    color: marks::COLORS[2].0,
+                    width: marks::WIDTHS[2].0,
+                    text_size: marks::TEXT_SIZES[0].0,
+                },
+            };
+            let band = marks::toolbar_layout(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 300.0,
+                    height: 180.0,
+                },
+                96,
+                grips,
+                view,
+            )
+            .unwrap();
+            let ops = toolbar_ops(Some(view), 300, 180, 96, grips);
+            assert!(ops.contains(&ToolbarOp::Selected(band.style_button.unwrap())));
+            for (i, rect) in band.colors.iter().enumerate() {
+                assert_eq!(ops.contains(&ToolbarOp::Selected(*rect)), i == 2);
+            }
+            for (i, rect) in band.sizes.iter().enumerate() {
+                assert_eq!(
+                    ops.contains(&ToolbarOp::Selected(*rect)),
+                    i == if tool == Tool::Text { 0 } else { 2 }
+                );
+            }
+            let ops = toolbar_ops(
+                Some(ToolbarView {
+                    style_open: false,
+                    ..view
+                }),
+                300,
+                180,
+                96,
+                grips,
+            );
+            assert!(!ops.contains(&ToolbarOp::Selected(band.style_button.unwrap())));
+        }
+    }
+
     #[test]
     fn styled_mark_ops_and_toolbar_samples_share_values_order_and_layout() {
         use super::*;
