@@ -41,16 +41,14 @@ fn key_frame(
                 egui::Pos2::ZERO,
                 egui::vec2(960.0, 640.0),
             )),
-            modifiers,
-            events: [true, false]
-                .into_iter()
-                .map(|pressed| egui::Event::Key {
+            events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                .chain([true, false].into_iter().map(|pressed| egui::Event::Key {
                     key,
                     physical_key: None,
                     pressed,
                     repeat: false,
                     modifiers,
-                })
+                }))
                 .collect(),
             ..Default::default()
         },
