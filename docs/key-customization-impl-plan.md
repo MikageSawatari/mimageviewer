@@ -1,5 +1,9 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.1143: `VideoAbRepeat` は FsVideo / Press、既定 Shift+L。動画・音楽の共通操作へ配送し、
+egui は `consume_action_no_repeat`、native は repeat なしの dispatch を使う。
+通常ループとは別の一時操作で、リングには追加しない。詳細は [動画設計](video-architecture.md) の A-B リピート。
+
 §1.938: 既存の `GridOpenSelectedAsList` は複数ウィンドウでも main の一覧移動に使う。
 ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複数ウィンドウで無効にし、
 ショートカット一覧の絞り込みも開き方ごとの共通判定を使う。新しい Action・既定キー・ini 名は追加しない。

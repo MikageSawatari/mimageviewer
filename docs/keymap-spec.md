@@ -2073,6 +2073,7 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 
 | キー / 入力 | 動作 | 備考 |
 |---|---|---|
+| <kbd>Shift</kbd>+<kbd>L</kbd> | A-B リピートの A・B を決める / 解除する | Action: `VideoAbRepeat`。FsVideo / Press、自動繰り返しなし。動画・音楽の HUD「A-B」と共通。連続再生中は無効、A だけの状態も含め通常ループの切り替えは受けない。リングは対象外 |
 | <kbd>?</kbd> (既定) | 現在の動画フルスクリーンコンテキストで使えるショートカット一覧を表示 | Action: `HelpShowContextShortcuts`。egui 経路と Windows native 動画 overlay の両方で対応 |
 | <kbd>Space</kbd> / <kbd>Enter</kbd> | 再生 / 一時停止トグル | Action: `VideoPlayPause`。動画 HUD 2 段化リデザイン (Phase 1) で Space を再生/停止に変更 (旧: 選択トグル)。チェックしたい場合は Esc で一覧へ戻る |
 | 既定キーなし | 動画フルスクリーンを閉じて一覧へ戻る | Action: `VideoCloseFullscreen`。<kbd>Esc</kbd> は固定入力として残しつつ、操作カスタマイズで追加の閉じるキーを割り当てられる |

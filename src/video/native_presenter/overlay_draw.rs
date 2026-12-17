@@ -8168,6 +8168,89 @@ pub(crate) fn draw_overlay_speed_control(
     result
 }
 
+pub(crate) fn ab_repeat_tooltip(state: crate::video::AbRepeatState) -> String {
+    use crate::video::AbRepeatState;
+    match state {
+        AbRepeatState::Off => "A-B リピート: A を決める".into(),
+        AbRepeatState::APending { a } => format!(
+            "A-B リピート: A {} / B を決める",
+            crate::video_jump::format_jump_entry_time(a, [a])
+        ),
+        AbRepeatState::Active { a, b } => format!(
+            "A-B リピート: {} - {} / 解除する",
+            crate::video_jump::format_jump_entry_time(a, [a, b]),
+            crate::video_jump::format_jump_entry_time(b, [a, b])
+        ),
+    }
+}
+
+pub(crate) fn draw_ab_repeat_button(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    state: crate::video::AbRepeatState,
+    disabled: bool,
+    hovered: bool,
+) {
+    let painter = painter.with_clip_rect(rect);
+    draw_overlay_button_bg(
+        &painter,
+        rect,
+        hovered && !disabled,
+        !disabled && matches!(state, crate::video::AbRepeatState::Active { .. }),
+    );
+    let color = if disabled {
+        egui::Color32::from_gray(120)
+    } else if !state.is_off() {
+        egui::Color32::from_rgb(170, 230, 255)
+    } else {
+        egui::Color32::from_rgb(238, 238, 238)
+    };
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        if matches!(state, crate::video::AbRepeatState::APending { .. }) {
+            "A"
+        } else {
+            "A-B"
+        },
+        crate::ui_fonts::hud_text_font(11.0),
+        color,
+    );
+}
+
+pub(crate) fn draw_ab_repeat_range(
+    painter: &egui::Painter,
+    bar: egui::Rect,
+    duration: f64,
+    state: crate::video::AbRepeatState,
+) {
+    if !duration.is_finite() || duration <= 0.0 {
+        return;
+    }
+    let (a, b) = match state {
+        crate::video::AbRepeatState::Off => return,
+        crate::video::AbRepeatState::APending { a } => (a, None),
+        crate::video::AbRepeatState::Active { a, b } => (a, Some(b)),
+    };
+    let x = |secs: f64| bar.left() + bar.width() * (secs / duration).clamp(0.0, 1.0) as f32;
+    if let Some(b) = b {
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(x(a), bar.top()), egui::pos2(x(b), bar.bottom())),
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(255, 158, 64, 96),
+        );
+    }
+    for secs in std::iter::once(a).chain(b) {
+        painter.line_segment(
+            [
+                egui::pos2(x(secs), bar.top() - 4.0),
+                egui::pos2(x(secs), bar.bottom() + 4.0),
+            ],
+            egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 158, 64)),
+        );
+    }
+}
+
 pub(super) fn format_overlay_time(secs: f64) -> String {
     crate::video_jump::format_time(secs)
 }
