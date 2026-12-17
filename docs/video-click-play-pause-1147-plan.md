@@ -42,7 +42,9 @@ egui 側 (`ui_fullscreen.rs` の前面のクリックの判定) は、カーソ�
 - フィールド: `Settings::video_click_toggles_playback: bool`、`#[serde(default = "default_true")]`。旧設定に無いときは ON (今の挙動)。新しいキーなので移行は不要 (旧版は未知のキーを読まない)。`#[serde(default)]` だけにすると旧設定で OFF になるので使わない。
 - 置き場所: 環境設定 → **動画** → 「再生」の段に、チェックボックス「動画の画面のクリックで再生 / 一時停止する」(anchor `video/click-play-pause`)。説明 1 行: 「OFF にすると、画面のクリックでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。」
 - 操作カスタマイズ → マウスボタンの「閲覧中の左クリック」の説明 (「動画・編集中・360 度表示のクリックと、タッチのタップは変わりません。」) に、「動画のクリックは 環境設定 → 動画 で変えられます。」を足す。
-- 設定の書き出し・取り込みと MCP の `get_settings` / `set_settings`: `src/settings_transfer.rs` の表に `@prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain)` で登録する (`video_hw_decode` と同じ形)。MCP の設定表 (`docs/mcp-guide-settings-plan.md` の key と anchor の表) にも 1 行。
+- 設定の書き出し・取り込みと MCP の `get_settings` / `set_settings`: `src/settings_transfer.rs` の **`prefs_export`** に `video_click_toggles_playback: bool => @prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);` で登録する。`video_hw_decode` は `exclude` の中の `@prefs` (MCP だけで、書き出しの対象外) なので、その形は使わない (Astra 設計レビュー 1 回目 P1-2)。`prefs_export` なら書き出し・取り込み・`capture_stage1`・`stage1_validate` (MCP) に共通で展開される。
+- ほかに登録が要る箇所 (Astra 1 回目 P2-4): `src/settings.rs` の `Default` (true)、環境設定の検索の索引 (`src/ui_dialogs/preferences/search_index.rs`、動画のページに新しい anchor と検索語)、`settings_transfer.rs` の非既定値の fixture と件数の網羅テスト、`settings_transfer/stage1.rs` の件数、操作カスタマイズ → マウスボタンの説明文を変えることで変わる既存のスナップショット (`src/ui_dialogs/preferences.rs` のテスト)。`preferences_snapshot` は clone なので個別の登録は要らない。
+- 旧**設定ファイル**にキーが無いときは ON。旧**書き出しファイル**にキーが無いときは、取り込み先の今の値を保つ (既存の転送の規則)。MCP の設定表 (`docs/mcp-guide-settings-plan.md` の key と anchor の表) にも 1 行。
 - HUD・キーには出さない。`KeyAction` も足さない (常に切り替える性質の設定ではなく、マウスの固定入力の可否。理由を `docs/keymap-spec.md` に書く)。
 
 ### 3.1 置き場所の判断 (採らなかった案)
@@ -55,43 +57,54 @@ egui 側 (`ui_fullscreen.rs` の前面のクリックの判定) は、カーソ�
 ### 4.1 設定 OFF のとき
 
 - native: 離したときの判定で、`click_like` かつ設定 ON のときだけ `handle_native_video_toggle_play_command` を呼ぶ。押下の記録 (`PlaybackClick`) は今のまま作る (止めるのは離したときの判定の 1 か所だけにし、押下側の分岐を増やさない)。設定は離したときに読む (設定の変更は環境設定の OK で確定するので、押してから離すまでに変わる組み合わせは扱わない)。
-- egui: `plan_fs_canvas_click` の `is_video` 分岐で、設定 OFF なら `ToggleVideo` を作らず `FsCanvasClickAction::None` を返す。画像のページ送り (`PageSide`) の分岐へは落とさない。
-- 音楽の画面: §5 の 1 で背景のクリックで再生・停止する経路が見つかれば、同じ設定で止める。タイムラインのクリックのシークは変えない。
+- egui: `plan_fs_canvas_click` の `is_video` 分岐で、設定 OFF なら `ToggleVideo` を作らず `FsCanvasClickAction::None` を返す (分岐の早期 return を保ち、画像のページ送り `PageSide` へは落とさない)。egui-winit はタッチから左ボタンの押下・離しも作るので、egui の動画ではタップも今は `ToggleVideo` になる。**設定 OFF はこのタップにも効かせる** (「画面のクリック・タップで再生 / 一時停止しない」)。タッチ由来かを見分けて分ける案は、入力の相関の仕組みを読み足すことになり、OFF を選ぶ利用者にとって分ける利点も無いので採らない (Astra 1 回目 P2-3 への判断)。native の動画のタッチは今も本体のタップで再生・停止しない (操作部を出す・左右のシーク) ので変わらない。
+- 音楽の画面: Astra 1 回目の確認で、背景のクリックで再生・停止する入口は §1.1 の 2 か所で全部 (動画→音声モードは `FsFrameState.is_video` が true なので egui の分岐に入る)。純粋な音声 (`GridItem::Audio`) の既存の planner の経路 (`PageSide` になり得る) は今回変えない。タイムラインのクリックのシーク・操作バーの再生ボタンも変えない。
 
 ### 4.2 変えないもの
 
-操作バーの再生ボタン (動画・音楽)、Space / Enter などのキー、リング・マウスジェスチャ・ゲームパッド・操作スクリプトの再生 / 一時停止、マウスボタンに割り当てた操作、タッチのタップ、タイル表示のクリック、360 度・拡大のドラッグ、右クリックメニューを閉じるクリック、ダブルクリック (今も何もしない)、mIV Remote の操作 (Remote 側の画面が持つ)。
+操作バーの再生ボタン (動画・音楽)、Space / Enter などのキー、リング・マウスジェスチャ・ゲームパッド・操作スクリプトの再生 / 一時停止、マウスボタンに割り当てた操作、native の動画のタッチ、タイル表示のクリック (`TileSeek`)、360 度・拡大のドラッグ、右クリックメニューを閉じるクリック、ダブルクリック (native は今も何もしない、egui は変形の解除)、ParkedLive の窓の左クリック (その窓へ戻る要求)、mIV Remote の操作 (Remote 側の画面が持つ)。
 
 ## 5. 前面に出すクリックの直し方
 
-1 つの判定にまとめる: presenter の窓 `hwnd` について「`GetForegroundWindow()` が NULL でなく、`GetAncestor(hwnd, GA_ROOT)` と等しい」を `presenter_root_is_foreground(hwnd)` として `src/video/native_window.rs` に置く。
+### 5.1 ParkedLive の復帰との関係 (Astra 1 回目 P1-1)
 
-- `WM_MOUSEACTIVATE`: 子窓は `eat = want_eat && !presenter_root_is_foreground(hwnd)`。トップレベル (popup) は今のまま (無条件に捨てる。実際に壊れているのは子窓だけなので、popup の判定は変えない)。
-- タッチ: `native_touch_is_activation_tap` / `native_touch_should_request_focus_claim` の子窓の引数を「プロセスが前面か」から「自分のルートが前面か」に替える (関数の引数名も替え、同じ意味を 2 つの綴りで持たない)。popup 側の `presenter_is_foreground` は今のまま。
-- NULL (他のアプリから戻る途中) は「前面でない」→ 捨てる、で今と同じ。前面が自分のルートのときの普通のクリックは捨てない、で今と同じ。変わるのは「前面が mIV の別のトップレベルの窓」のときだけ (捨てる = 前に出すだけで再生・停止しない)。egui 側の判定 (窓単位) と同じになる。
-- 判定はメッセージを受けたときに毎回読み、HWND を覚えておかない (状態を足さない)。
-- 実装担当が確かめること: (a) 窓の中の動画の HUD の窓 (`WS_EX_NOACTIVATE`) が前面になり得ないこと、なり得るならルートとの関係。(b) `foreground_belongs_to_current_process_strict` のほかの呼び出し元 (同じ問いに使っていないか。違う問いならそのまま)。(c) F12 の別ウィンドウと複数ウィンドウモードの窓で、presenter が子窓になる場合とトップレベルになる場合。
-- 採らなかった案: 前の前面の窓を覚えておいて比べる (egui 側の `fs_prev_foreground_hwnd` と同じ形) — `WM_MOUSEACTIVATE` の時点の前面は OS が保証する値なので、覚える状態は要らない。プロセス判定に「別の窓なら」の例外を足す — 同じ問いに述語が 2 つになる。
+F12・複数ウィンドウの受け身の窓で動き続けている動画 (ParkedLive) は、presenter の左ボタンの押下を App が受けて、離しでその窓へ戻る要求 (`queue_native_video_parked_live_activation_request`、`src/app/native_video.rs` の `native_video_parked_live_input_window_id` の分岐) に変える。再生・停止には行かない。この窓の受け付けの所有者は detached の入力の表 (`src/key_input.rs` の `native_detached_targets`、種類 `NativeDetachedInputTargetKind::ParkedLive`) で、親の `ClientBoundary` は ParkedLive を外している (`src/app/detached_activation.rs`)。このクリックを `MA_ACTIVATEANDEAT` で捨てると、窓は OS の上で前面になっても viewer の context が切り替わらない。最初の案 (子窓は「ルートが前面でなければ捨てる」だけ) はこれを壊すので取り下げた。
 
-### 5.1 detached viewer リワーク中のルール
+### 5.2 直し方
 
-F12 の別ウィンドウ・複数ウィンドウの presenter の入力の受け付けに触れる。CLAUDE.md の「Detached viewer リワーク中のルール」に従い、(1) 着手前に `docs/detached-rework-plan.md` §2 を読む (2) 設計レビューで「症状パッチではなく構造的修正である」ことに Astra の合意を取る (3) `docs/detached-rework-plan.md` §11 に記録する。分類は BA-7 (入力が属する窓 = 所有者の判定をプロセスで代用していた)。HWND の捕捉の仕方 (BA-1) は変えない (自分の HWND からルートを引くだけ)。delay・retry・guard・追加の repaint は足さない。
+子窓の HTCLIENT の左クリックの `WM_MOUSEACTIVATE` を、受けた時点の事実だけで次のように決める:
+
+1. presenter のホスト (detached の入力の表に登録されたトップレベルの窓) が **detached の入力の表に受け身の受け付け先 (Parked / ParkedLive) として登録されている**とき: 今のまま捨てない (`MA_ACTIVATE`)。受け身の窓の最初のクリックは既存の所有者が「戻る」に変える。
+2. それ以外で、`GetForegroundWindow()` が NULL でなく `GetAncestor(hwnd, GA_ROOT)` と等しいとき: 捨てない (今の普通のクリック)。
+3. それ以外 (前面が NULL・他のアプリ・**mIV の別のトップレベルの窓**): 捨てる (`MA_ACTIVATEANDEAT`)。変わるのは「前面が mIV の別の窓で、この窓が受け身の受け付け先でない」ときだけ。
+
+- 1 の問い合わせは、タッチがすでに使っている所有者 (`sink.detached_activation_host` の `Bound { allocation, .. }` と、`key_input` の `installed_hwnds` の該当の登録) を読むだけの関数を `src/key_input.rs` に 1 つ足す (書き換えない。状態を足さない)。タッチの `begin_native_media_touch` が見ている種類と同じものを読む。
+- トップレベル (popup) は今のまま (無条件に捨てる)。実際に壊れているのは子窓だけなので、popup の判定は変えない。
+- タッチ: `native_touch_is_activation_tap` / `native_touch_should_request_focus_claim` の子窓の引数を「プロセスが前面か」から 2・3 と同じ「自分のルートが前面か」に替える (引数名も替え、同じ意味を 2 つの綴りで持たない)。受け身の窓のタッチはすでに `NativeMediaTouchRoute::ActivateOnly` が所有するので 1 に当たる分岐は要らない。タッチは `WM_POINTERDOWN` の時点で前面を読むので、マウスと同じ時点の値である保証は無い (実機確認の項目に残す)。
+- 判定はメッセージを受けたときに毎回読み、HWND や前の前面を覚えておかない。
+- 窓の構成 (Astra 1 回目の確認): F12・複数ウィンドウは `DetachedViewerChild`、通常の窓は `MainWindowChild`、全画面は `FullscreenBorderless`。独立の HUD の窓は全画面だけで `WS_EX_NOACTIVATE`・`MA_NOACTIVATE`。VST3 の編集画面は別プロセス (今も捨てる)。自分のルートが前面の普通のクリックを新しい判定が捨てる根拠は見つからない (実機の前面の遷移は未確認)。
+- 採らなかった案: (a) 前の前面を覚えて比べる (egui 側の `fs_prev_foreground_hwnd` の形) — `WM_MOUSEACTIVATE` の時点の前面は OS が渡す値で足りる。(b) 捨てずに押下へ「前に出すクリック」の印を付けて App で判定する — 押下を受ける操作バーの部品 (overlay の `primary_clicked`) まで印を見る必要が出て、入口が増える。(c) detached を全部外す — 窓の中の動画 (メインの窓) と同じ不具合が detached の能動の窓にも残る。
+
+### 5.3 detached viewer リワーク中のルール
+
+F12 の別ウィンドウ・複数ウィンドウの presenter の入力の受け付けに触れる。CLAUDE.md の「Detached viewer リワーク中のルール」に従い、(1) 着手前に `docs/detached-rework-plan.md` §2 を読む (2) 設計レビューで「症状パッチではなく構造的修正である」ことに Astra の合意を取る (3) `docs/detached-rework-plan.md` §11 に記録する。分類は BA-7 (入力が属する窓 = 所有者の判定をプロセスで代用していた。受け身の窓の受け付けは既存の所有者に残す)。HWND の捕捉の仕方 (BA-1) は変えない (自分の HWND からルートを引くだけ)。delay・retry・guard・追加の repaint は足さない。
 
 ## 6. 状態の組み合わせ (CLAUDE.md の簡素化の方針)
 
-- 新しい状態は設定の bool 1 つ。押下の記録・前面の判定に新しい状態を足さない。
+- 新しい状態は設定の bool 1 つ。押下の記録・前面の判定に新しい状態を足さない (受け身の受け付け先かは既存の detached の入力の表を読むだけ)。
+- egui の動画のタップをクリックと分けず、同じ設定で止める (見分ける仕組みを足さない)。
 - 設定は離したときに読むだけで、押下中の変更などの組み合わせは扱わない。
 - 前面の判定は 1 つの関数にまとめ、マウスとタッチで同じものを使う。
 - まれな失敗は割り切り (ログ + 通知)。この変更に新しい失敗の経路は無い。
 
 ## 7. テスト (handler-level。旧コードで落ちるものを含める)
 
-1. native: `handle_native_video_mouse_button` に押下・離しを渡し、設定 OFF で `handle_native_video_toggle_play_command` が走らない (再生状態が変わらない)、ON で今どおり変わる。`src/app/native_video/context_menu_tests.rs` の既存の形 (`PressTimeForTest`) を使う。
-2. egui: `plan_fs_canvas_click` に動画の本体のクリックを渡し、OFF で `None` (`PageSide` でもない)、ON で `ToggleVideo`。`src/ui_fullscreen/initial_placement/tests/viewport_input/canvas_click.rs` の `canvas_move_745_video_keeps_legacy_playback_click_action` と同じ形。
-3. 動画→音声モードと `GridItem::Audio` の画面で、OFF のとき背景のクリックで再生状態が変わらないこと (§5 の 1 で見つけた経路があればその経路で)。
-4. 設定: 旧設定 (キーが無い) を読むと ON、`settings_transfer` の書き出し・取り込みで値が往復する、MCP の `set_settings` で変えられる (既存の `settings_transfer` の網羅テストに乗る形)。
-5. 前面の判定: 判定を純粋な関数 (`is_child`, `foreground`, `root`) で書き、(a) 前面 NULL → 捨てる (b) 前面 = 自分のルート → 捨てない (c) 前面 = mIV の別の窓 → 捨てる (**旧コードで落ちる**) (d) popup は今どおり、をテストする。タッチの `native_touch_is_activation_tap` も同じ 4 通り。`src/test_native_focus.rs` の差し替えを使えるならそれで。
-6. 環境設定の動画のページのスナップショット (`tests/ui_snapshot.rs`) を更新する (該当があれば)。
+1. native: `handle_native_video_mouse_button` に押下・離しを渡し、設定 OFF で再生状態が変わらず、押下の記録 (`native_video_pointer_down`) が解放される。ON で今どおり変わる。OFF でも明示の再生コマンド (`VideoPlayPause` のキー・操作バーのコマンド) は効く。`src/app/native_video/context_menu_tests.rs` の既存の形 (`PressTimeForTest`) を使う。
+2. egui: `src/ui_fullscreen/double_click_close_tests.rs` の実 handler (`Canvas::merge`) を使い、動画の本体・動画→音声モードの背景・純粋な音声の画面で、OFF のとき再生状態が変わらず、ページも送らない (`PageSide` に落ちない)。ON で今どおり。`plan_fs_canvas_click` 単体の `canvas_move_745_video_keeps_legacy_playback_click_action` の形も OFF の版を足す。
+3. 設定: 旧設定 (キーが無い) を読むと ON、書き出し・取り込みで false が往復する、旧書き出しファイル (キー無し) の取り込みで今の値が保たれる、MCP の `set_settings` で変えられる (`settings_transfer` の網羅テストに乗せる)。環境設定の検索で新しい項目が見つかる。
+4. 前面の判定: `WM_MOUSEACTIVATE` の処理が実際に呼ぶ判定を、(子窓か, HTCLIENT か, 左か, 前面, ルート, 受け身の受け付け先か) を受ける純粋な関数に抜き出し、本番の wndproc がその関数を呼ぶ形にする。(a) 前面 NULL → 捨てる (b) 前面 = 自分のルート → 捨てない (c) 前面 = 同じプロセスの別の窓 → 捨てる (**旧コードで落ちる**) (d) 他のアプリ → 捨てる (e) 受け身の受け付け先 → 前面が別の窓でも捨てない (f) 右・中ボタン・非クライアント領域は今どおり (g) popup は今どおり。タッチの `native_touch_is_activation_tap` / `native_touch_should_request_focus_claim` も同じ前面の場合分け。
+5. ParkedLive: 受け身の窓への最初の左クリック (押下・離し) で、戻る要求がちょうど 1 件、再生の変更が 0 件 (既存の `src/app/tests.rs` の ParkedLive の down/up のテストより上流、前面の判定を通す形で。上流から通せない部分は 4 の (e) で固定する)。
+6. 環境設定の動画のページ (新しいチェックボックス) と操作カスタマイズ → マウスボタン (説明文) のスナップショットを更新・追加する。
 
 ## 8. 文書
 
@@ -101,4 +114,4 @@ F12 の別ウィンドウ・複数ウィンドウの presenter の入力の受�
 
 ## 9. レビュー記録
 
-(設計レビュー・実装レビューの結果をここに追記する。)
+- 設計レビュー 1 回目 (Astra gpt-6.3-astra / high、2026-12-18、dd97c9f8b): 要再設計。P1-1 受け身の窓 (ParkedLive) の復帰クリックを捨てると戻れなくなる → §5.1・§5.2 で受け身の受け付け先は今のまま残す形に改めた。P1-2 `video_hw_decode` の形 (`exclude` の `@prefs`) では書き出しに入らない → `prefs_export` に登録 (§3)。P2-3 egui の動画のタップも `ToggleVideo` になる → OFF はタップにも効かせると判断 (§4.1)。P2-4 登録の漏れ → §3 に列挙。P2-5 前面の判定のテストが本番の判定を通らない → §7 の 4・5。P3 (ダブルクリック・タッチの記述の精度) → §4.2。detached の合意: 1 回目の案全体には不合意 (`GA_ROOT` による同定自体は構造的と評価)、受け身の窓の復帰を既存の経路に残す設計なら合意できる、とのこと → 2 回目で確認する。
