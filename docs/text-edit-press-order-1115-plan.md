@@ -389,7 +389,7 @@ PointerButton{pressed} → PointerButton{released} → Ime(Enabled) → Ime(Pree
   (上流の「新しい押下は入力位置を動かすので、進行中の変換を終える」) のは、**押下の時点で進行中の変換**のためにある。
   届いた順では、押下の時点にまだ変換は無い。
 
-### 9.4 直し方 (r4 案)
+### 9.4 直し方 (r5 案)
 
 §4 の `press_order_plan` の範囲を、**押下と離しが同じ pass にそろい、押下の後に新しい変換が始まった pass**
 (押下より後は IME・ポインタ・キーの離しと、それに付く時刻などの付帯情報だけ) へ広げる。
@@ -423,7 +423,10 @@ r1 からの変更 (Astra ime-r1、REVISE):
     同じ配列にそのまま当てない) が、次のものだけでできている: `Event::Ime`、ポインタの移動 (`PointerMoved`・`MouseMoved`・
     `PointerGone`)、この押下の離し (条件 4 の辺)、その離しの付帯情報 (同じボタンで `pressed: false` の `PointerButtonTime`。
     Windows では §1.919 の入力時刻の取得が押下と離しのそれぞれの直前に入れる。ime-r3 P1)、`PointerInputProvenance` (付帯情報で、
-    ふつうの処理は無視する)、キーの離し (`Event::Key { pressed: false }`) (許す種類を列挙し、ほかは全部外す。外れた
+    ふつうの処理は無視する)、キーの離し (`Event::Key { pressed: false }`)、`ModifiersChanged` (r5。mIV の App は毎フレーム、
+    欄を描く前に `resync_egui_modifiers_from_os` で値が同じでも入力の列の末尾へ足す、`src/app.rs` の `resync_egui_modifiers_from_os`。
+    これを外すと、実アプリでは IME の経路が 1 度も成立しない。`ModifiersChanged` は `InputState` の修飾キーを更新するだけで、
+    文字も選択も変えない。Shift は条件 6 が押下と pass の終わりの修飾キーで別に外す) (許す種類を列挙し、ほかは全部外す。外れた
     pass は今の挙動に戻るだけなので、迷う種類は外す側に置く)。`Text`・`Paste`・`Cut`・`Copy`・押された
     `Key` (Ctrl+A などの選択の変更)・AccessKit の要求 (`SetTextSelection` など) が 1 つでも混ざれば外す (ime-r2 P2)。
     変換が始まった後に変換の範囲をふつうの選択で置き換える入力を、新しい経路に持ち込まないため。押下より後の
@@ -591,6 +594,37 @@ vendor テストがあればそこ)。
 - 利用者の指示により cargo・nextest・ビルド・テスト・製品起動は実行していない。
   変更した Rust 2ファイルを standalone rustfmt で整形しただけで、コンパイル結果・テスト結果・
   今回の実装レビュー結果は無い。コミットなし。共有 runner の検証と実装レビュー、実機確認は未実施。
+
+- 2026-12-17、統括から基点実装 commit `07b272be6` の共有 runner 結果を受領:
+  `cargo nextest run -p mimageviewer --lib --run-ignored all -E 'test(/click_then_type/) | test(/ime/)'`
+  は1222件中1217件成功・5件失敗。統括指定の対応対象は
+  `typing_tag_apply_click_then_type_ime_same_pass` の押下フレームの中断要求 assertion だけ。
+  Field-level IME テストはすべて成功したとの報告。残りは §1.1116 の ignore と無関係な ignored benchmark。
+- この App 失敗をソースで追跡し、**r4 条件9dの設計漏れ**を確認。
+  `src/app.rs` の `update_frame` は `resync_egui_modifiers_from_os` を呼び (調査時110474行)、
+  その後 `render_main_dialogs_before_open` (110944行) → `show_tag_apply_dialog`
+  (`src/app/update_phases.rs:892`) → TextEdit (`src/ui_dialogs/tag_apply.rs:128`) を描く。
+  resync は focused の Windows 入力に、値が同じでも無条件で
+  `input.events.push(Event::ModifiersChanged(modifiers))` を行う (`src/app.rs:70160`)。
+  今回のテストは ROOT.focused=true を設定しており、この追加を通る。
+  従って欄が読む列は `押下 → 離し → Enabled → Preedit t → ModifiersChanged` になる。
+- `EventFilter::matches` は Key 以外をそのまま通す
+  (`vendor/egui/src/data/input/event_filter.rs:50`)。末尾の ModifiersChanged は
+  `press_order_plan` の9d許可列挙 (`builder.rs:1436`) に無く、`_ => false` により
+  `None` へ戻る (`builder.rs:1462`)。Whole で変換を処理した後、新押下が実際に
+  `mem.interrupt_ime()` を要求する (`builder.rs:955`)。
+  end_pass がその要求を IME 出力へ反映する (`vendor/egui/src/context.rs:3529`) ので、
+  テストの出力読取の誤りではない。複数 pass の OR を仮定しなくても中断要求を説明できる。
+  harness の tick 同様に ModifiersChanged を先頭へ足しても、App が末尾へ追加する分は残る。
+  実アプリにも存在する経路なので、テスト設定だけの違いとして期待値を true に変えることはしない。
+- 統括の「設計変更が必要なら停止」に従い、実装・テスト・§9.4 は変更せず停止。
+  次は9dで ModifiersChanged を扱う設計判断・独立レビューが必要。
+  今回はこの §9.8 記録だけを追加し、cargo・テスト・ビルド・コミットは実行していない。
+  現状の再実行では同じ App assertion の失敗が残る見込みで、修正後の成功結果は未受領。
+- 設計 r5 (設計担当、2026-12-17): 9d の許す種類に `ModifiersChanged` を足す。値は問わない (Shift は条件 6 で外れる)。
+  r4 の独立レビューの後の小さい変更なので、別の設計レビューは挟まず、実装の 1 回目の独立レビュー (Astra と agy) で
+  この変更も確かめる。テストは、App のフレームのテストに加えて、Field の列の末尾に `ModifiersChanged(NONE)` を足す形と、
+  `ModifiersChanged(SHIFT)` で外れる形 (条件 6) を足す。
 
 ## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
 
