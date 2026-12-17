@@ -2034,6 +2034,7 @@ pub enum KeyAction {
     VideoNextFile,
     VideoPrevFile,
     VideoMute,
+    VideoAudioEffectsToggle,
     VideoLoop,
     VideoRotateCw,
     VideoRotateCcw,
@@ -2764,6 +2765,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoNextFile,
     KeyAction::VideoPrevFile,
     KeyAction::VideoMute,
+    KeyAction::VideoAudioEffectsToggle,
     KeyAction::VideoLoop,
     KeyAction::VideoRotateCw,
     KeyAction::VideoRotateCcw,
@@ -5218,6 +5220,7 @@ impl KeyAction {
             VideoNextFile => "VideoNextFile",
             VideoPrevFile => "VideoPrevFile",
             VideoMute => "VideoMute",
+            VideoAudioEffectsToggle => "VideoAudioEffectsToggle",
             VideoLoop => "VideoLoop",
             VideoRotateCw => "VideoRotateCw",
             VideoRotateCcw => "VideoRotateCcw",
@@ -6111,6 +6114,7 @@ impl KeyAction {
             VideoNextFile => "次のファイルへ移動する",
             VideoPrevFile => "前のファイルへ移動する",
             VideoMute => "動画のミュートを切り替える",
+            VideoAudioEffectsToggle => "音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする",
             VideoLoop => "動画のループ方式を順に切り替える",
             VideoRotateCw => "現在の動画を右に90度回転する",
             VideoRotateCcw => "現在の動画を左に90度回転する",
@@ -6792,6 +6796,7 @@ impl KeyAction {
             | VideoNextFile
             | VideoPrevFile
             | VideoMute
+            | VideoAudioEffectsToggle
             | VideoLoop
             | VideoRotateCw
             | VideoRotateCcw
@@ -7469,6 +7474,7 @@ impl KeyAction {
             | VideoNextFile
             | VideoPrevFile
             | VideoMute
+            | VideoAudioEffectsToggle
             | VideoLoop
             | VideoRotateCw
             | VideoRotateCcw
@@ -8161,6 +8167,7 @@ impl KeyAction {
             VideoNextFile => ChordList::one(Chord::key(Down)),
             VideoPrevFile => ChordList::one(Chord::key(Up)),
             VideoMute => ChordList::one(Chord::key(M)),
+            VideoAudioEffectsToggle => ChordList::one(Chord::shift(M)),
             VideoLoop => ChordList::one(Chord::key(L)),
             VideoRotateCw => ChordList::one(Chord::key(R)),
             VideoRotateCcw => ChordList::one(Chord::shift(R)),
@@ -11915,6 +11922,40 @@ mod tests {
         assert_eq!(
             restored.effective_chords(KeyAction::VideoRotateCcw),
             vec![Chord::key(KeyName::F17)]
+        );
+    }
+
+    #[test]
+    fn audio_effects_1142_default_binding_and_publication() {
+        let action = KeyAction::VideoAudioEffectsToggle;
+        assert!(ALL_ACTIONS.contains(&action));
+        assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+        assert_eq!(action.context(), KeyContext::FsVideo);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(
+            action.default_chords().iter().collect::<Vec<_>>(),
+            vec![Chord::shift(KeyName::M)]
+        );
+        assert!(native_video_shortcut_action(action));
+        let reference = format!(
+            "# {} = Shift+M ; {}",
+            action.ini_name(),
+            action.description()
+        );
+        assert!(include_str!("../docs/keymap.ini.default").contains(&reference));
+        assert!(Keymap::default_reference_ini().contains(&reference));
+        let keymap = Keymap::from_ini_str("[FsVideo]\nVideoAudioEffectsToggle = Shift+M\n");
+        let conflicts: Vec<_> = keymap
+            .binding_conflicts()
+            .into_iter()
+            .filter(|conflict| conflict.action == action || conflict.other_action == Some(action))
+            .collect();
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+        assert!(
+            keymap
+                .command_display_rows_for_active_scopes(FS_VIDEO_ACTIVE_SCOPES, false)
+                .iter()
+                .any(|row| row.spec.action == action)
         );
     }
 

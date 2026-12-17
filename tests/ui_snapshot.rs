@@ -7206,3 +7206,19 @@ fn fullscreen_cvd_indicator_corner_dark() {
         mimageviewer::draw_fullscreen_cvd_indicator_snapshot_fixture,
     );
 }
+
+#[test]
+#[cfg(windows)]
+fn audio_effects_hud_states_dark() {
+    snapshot_with_theme_at_size("audio_effects_hud_states_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark, egui::vec2(220.0, 80.0), None,
+        mimageviewer::video::native_presenter::draw_audio_effects_snapshot_fixture);
+}
+
+#[test]
+#[cfg(windows)]
+fn audio_effects_hud_states_light() {
+    snapshot_with_theme_at_size("audio_effects_hud_states_light",
+        mimageviewer::os_theme::ResolvedTheme::Light, egui::vec2(220.0, 80.0), None,
+        mimageviewer::video::native_presenter::draw_audio_effects_snapshot_fixture);
+}

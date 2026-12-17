@@ -809,3 +809,5 @@ dsp/mod.rs  (2102)
 
 - `chain_process` と `scratch_a` / `scratch_b` は削除済み。
 - `PluginSlot` も当時の 60-field 級構造から縮小済み。現在の負債は前記の責務 / lock 境界を正とする。
+
+音響調整の一時オフはプラグインごとの bypass を変更しない、保存しないローカル出力の操作。[§1.1142 の設計](audio-effects-bypass-1142-plan.md)を参照。

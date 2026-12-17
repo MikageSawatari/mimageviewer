@@ -4946,3 +4946,7 @@ latest-value で pump が一度も採用しなかった ID／途中の状態は�
 設計担当が共有ランナーで関連テスト 173 件を実行し全件成功。App の dispatch と presenter の CPU 論理描画では
 再現しない。その後、44041ff3f の関連 196 件も設計担当が実行し全件成功。今回の P2 対応で追加した
 置換・矩形・raise 順序・region・可視性の観測テストは未実行。原因と修正要否は実機ログを得るまで未確定。
+
+## 音響調整の FX (§1.1142)
+
+native HUD と音楽 HUD は Norm の隣に FX を置き、狭幅では Limiter より先に落とす。App から渡す一時オフ / 有効な設定を確認済みの状態で点灯・斜線・消灯を導く。native は既存 metadata の比較で dirty にする。ブロックごとに一度読んだ値をローカルの両段で共有し、復帰 reset はそのブロックの permit を使う。権利・handoff・再生意図は変えない。詳細は [設計](audio-effects-bypass-1142-plan.md)。

@@ -1318,6 +1318,13 @@ impl AudioDspTail {
         };
     }
 
+    fn start_local(&mut self, serial: u64, bypassed: bool) {
+        self.start(serial);
+        if bypassed && let Self::Draining(plan) = self {
+            plan.upstream_frames = 0;
+        }
+    }
+
     pub(crate) fn complete(&self) -> bool {
         match self {
             Self::Empty => true,
@@ -1527,9 +1534,33 @@ fn audible_pts_after_latency(
     (input_pts_secs - latency_source_secs, latency_source_secs)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AudioEffectsHudState {
+    pub bypassed: bool,
+    pub configured: bool,
+}
+
+impl AudioEffectsHudState {
+    pub(crate) fn tooltip(self, shortcut: Option<&str>) -> String {
+        let mut text = "音響調整 (mIV Sound・VST3) を一時的にオン・オフします".to_string();
+        if let Some(key) = shortcut {
+            text.push_str(&format!(" [{key}]"));
+        }
+        text.push_str(if self.bypassed {
+            "\n音響調整を一時的にオフにしています"
+        } else if self.configured {
+            "\n有効な効果の設定を確認済みです"
+        } else {
+            "\n有効な効果の設定は確認されていません"
+        });
+        text
+    }
+}
+
 #[cfg(windows)]
 #[derive(Clone)]
 pub struct AudioDspChain {
+    pub effects_bypass: Arc<AtomicBool>,
     pub user: Option<Arc<crate::video::dsp::DspBridge>>,
     pub effetune: Arc<crate::effetune::EffetuneAudioSlot>,
     pub coordinator: Arc<crate::video::dsp::coordinator::DspProcessingCoordinator>,
@@ -1998,6 +2029,67 @@ fn boost_audio_pump_priority() {
     }
 }
 
+// A new seek serial already has the intake/handoff reset; only restore within one serial.
+fn effects_restore_needed(history: &mut Option<(u64, bool)>, serial: u64, bypassed: bool) -> bool {
+    let restoring = *history == Some((serial, true)) && !bypassed;
+    *history = Some((serial, bypassed));
+    restoring
+}
+
+#[cfg(windows)]
+// The caller holds this permit through reset, processing, and commit. Never reacquire it here.
+fn reset_local_audio_effects(
+    _permit: &crate::video::dsp::coordinator::DspPermit,
+    user: Option<&Arc<crate::video::dsp::DspBridge>>,
+    slot: Option<&crate::effetune::EffetuneAudioSlot>,
+    serial: u64,
+    cancel: &AtomicBool,
+) -> (Option<String>, Option<(u64, String)>) {
+    let mut user_error = None;
+    if let Some(bridge) =
+        user.filter(|bridge| bridge.is_enabled() && bridge.active_slot_count() > 0)
+    {
+        let result = bridge.try_reset_plugins_sync();
+        audio_epoch_event(
+            "plugin_reset",
+            serial,
+            &[
+                ("stage", serde_json::Value::from("user_vst")),
+                (
+                    "latency_frames",
+                    serde_json::Value::from(bridge.total_latency_samples()),
+                ),
+                ("acknowledged", serde_json::Value::from(result.is_ok())),
+            ],
+        );
+        if let Err(error) = result {
+            user_error = Some(error);
+        }
+    }
+    if !cancel.load(Ordering::Acquire)
+        && let Some((generation, bridge)) = slot.and_then(|slot| slot.snapshot())
+    {
+        let result = bridge.try_reset_plugins_sync();
+        audio_epoch_event(
+            "plugin_reset",
+            serial,
+            &[
+                ("stage", serde_json::Value::from("effetune")),
+                ("generation", serde_json::Value::from(generation)),
+                (
+                    "latency_frames",
+                    serde_json::Value::from(bridge.total_latency_samples()),
+                ),
+                ("acknowledged", serde_json::Value::from(result.is_ok())),
+            ],
+        );
+        if let Err(error) = result {
+            return (user_error, Some((generation, error)));
+        }
+    }
+    (user_error, None)
+}
+
 /// raw / processed 2 段構造の audio pump (Codex 助言、2026-05)。
 ///
 /// **動作**:
@@ -2032,9 +2124,9 @@ fn run_pump(
     #[cfg(windows)]
     boost_audio_pump_priority();
     #[cfg(windows)]
-    let (dsp_bridge, effetune_slot) = match dsp_chain {
-        Some(chain) => (chain.user, Some(chain.effetune)),
-        None => (None, None),
+    let (dsp_bridge, effetune_slot, effects_bypass) = match dsp_chain {
+        Some(chain) => (chain.user, Some(chain.effetune), chain.effects_bypass),
+        None => (None, None, Arc::new(AtomicBool::new(false))),
     };
 
     // VST3 process_block 用の出力バッファ。再利用して realloc を抑える。
@@ -2075,6 +2167,12 @@ fn run_pump(
     let mut safety_limiter = SafetyLimiter::new(sample_rate, 2);
     let mut effetune_input_limiter = EffetuneInputLimiter::new(sample_rate);
     let mut dsp_tail = AudioDspTail::default();
+    #[cfg(windows)]
+    let mut effects_history: Option<(u64, bool)> = None;
+    #[cfg(windows)]
+    let mut last_effects_processed = (false, false);
+    #[cfg(windows)]
+    let mut tail_effects_bypassed = false;
     let mut epoch_trace = AudioEpochTrace::default();
     let mut logged_first_output_serial = u64::MAX;
     let mut time_stretcher = TimeStretcher::new(sample_rate);
@@ -2234,68 +2332,31 @@ fn run_pump(
                             .local_permit(control.pump_instance)
                     });
                 #[cfg(windows)]
-                if let Some(b) = &dsp_bridge {
-                    // T20 (Claude R3-3): cancel check を `reset_plugins_sync` 前に挟む。
-                    // `reset_plugins_sync` は bridge ごとに最大 2 秒の timeout を持ち、複数
-                    // bridge が active な状態で動画切替 → AudioOutput::drop が起きると、
-                    // pump が reset 待ちで 4-8 秒進めなくなる。Drop は side-thread join に
-                    // 切り替え済 (`audio-output-drop-join`) なので UI は freeze しないが、
-                    // pump exit が遅れて次の動画で audio 再起動が遅延する。cancel check で
-                    // shutdown 中は reset を skip して即 exit させる。
-                    if _reset_permit.is_some()
-                        && !cancel.load(Ordering::Acquire)
-                        && b.is_enabled()
-                        && b.active_slot_count() > 0
-                    {
-                        let result = b.try_reset_plugins_sync();
-                        audio_epoch_event(
-                            "plugin_reset",
-                            frame_seek_serial,
-                            &[
-                                ("stage", serde_json::Value::from("user_vst")),
-                                (
-                                    "latency_frames",
-                                    serde_json::Value::from(b.total_latency_samples()),
-                                ),
-                                ("acknowledged", serde_json::Value::from(result.is_ok())),
-                            ],
-                        );
-                        if let Err(error) = result {
-                            crate::logger::log(format!(
-                                "[VST3] CRITICAL: reset_plugins_sync failed: {error}; pre-seek audio may leak briefly"
-                            ));
-                        }
-                    }
-                }
-                #[cfg(windows)]
-                if _reset_permit.is_some()
-                    && seen_valid_audio_frame
-                    && !cancel.load(Ordering::Acquire)
-                    && let Some(slot) = effetune_slot.as_ref()
-                    && let Some((generation, bridge)) = slot.snapshot()
+                if !cancel.load(Ordering::Acquire)
+                    && let Some(permit) = _reset_permit.as_ref()
                 {
-                    let result = bridge.try_reset_plugins_sync();
-                    audio_epoch_event(
-                        "plugin_reset",
+                    let (user_error, sound_error) = reset_local_audio_effects(
+                        permit,
+                        dsp_bridge.as_ref(),
+                        effetune_slot.as_deref().filter(|_| seen_valid_audio_frame),
                         frame_seek_serial,
-                        &[
-                            ("stage", serde_json::Value::from("effetune")),
-                            ("generation", serde_json::Value::from(generation)),
-                            (
-                                "latency_frames",
-                                serde_json::Value::from(bridge.total_latency_samples()),
-                            ),
-                            ("acknowledged", serde_json::Value::from(result.is_ok())),
-                        ],
+                        &cancel,
                     );
-                    if let Err(error) = result {
+                    if let Some(error) = user_error {
+                        crate::logger::log(format!(
+                            "[VST3] CRITICAL: reset_plugins_sync failed: {error}; pre-seek audio may leak briefly"
+                        ));
+                    }
+                    if let Some((generation, error)) = sound_error {
                         effetune_reset_failed_serial = Some(frame_seek_serial);
-                        slot.report_failure_once(
-                            generation,
-                            crate::effetune::EffetuneFailure::ProcessFailed(format!(
-                                "seek reset: {error}"
-                            )),
-                        );
+                        if let Some(slot) = effetune_slot.as_ref() {
+                            slot.report_failure_once(
+                                generation,
+                                crate::effetune::EffetuneFailure::ProcessFailed(format!(
+                                    "seek reset: {error}"
+                                )),
+                            );
+                        }
                     }
                 }
                 last_seen_seek_serial = frame_seek_serial;
@@ -2609,6 +2670,47 @@ fn run_pump(
                     }
                     break;
                 };
+                #[cfg(windows)]
+                let block_effects_bypassed = effects_bypass.load(Ordering::Acquire);
+                #[cfg(windows)]
+                {
+                    let restoring = effects_restore_needed(
+                        &mut effects_history,
+                        raw.seek_serial,
+                        block_effects_bypassed,
+                    );
+                    if restoring
+                        && !cancel.load(Ordering::Acquire)
+                        && let Some(crate::video::dsp::coordinator::LocalBlockMode::Dsp(permit)) =
+                            block_mode.as_ref()
+                    {
+                        let (user_error, sound_error) = reset_local_audio_effects(
+                            permit,
+                            dsp_bridge.as_ref(),
+                            effetune_slot.as_deref(),
+                            raw.seek_serial,
+                            &cancel,
+                        );
+                        if let Some(error) = user_error {
+                            crate::logger::log(format!(
+                                "[VST3] CRITICAL: reset_plugins_sync failed: {error}; pre-seek audio may leak briefly"
+                            ));
+                        }
+                        if let Some((generation, error)) = sound_error {
+                            effetune_reset_failed_serial = Some(raw.seek_serial);
+                            if let Some(slot) = effetune_slot.as_ref() {
+                                slot.report_failure_once(
+                                    generation,
+                                    crate::effetune::EffetuneFailure::ProcessFailed(format!(
+                                        "seek reset: {error}"
+                                    )),
+                                );
+                            }
+                        }
+                        effetune_input_limiter.reset();
+                    }
+                    last_effects_processed = (false, false);
+                }
                 if snap_next_normalize_gain
                     || last_processed_normalize_stream != Some(raw.stream_index)
                     || pending_normalize_stream == Some(raw.stream_index)
@@ -2634,8 +2736,13 @@ fn run_pump(
                     Vec<f32>,
                     f64,
                 ) = if let Some(b) = &dsp_bridge {
-                    if dsp_allowed && b.is_enabled() && b.active_slot_count() > 0 {
+                    if dsp_allowed
+                        && !block_effects_bypassed
+                        && b.is_enabled()
+                        && b.active_slot_count() > 0
+                    {
                         fx_out.resize(stretched.samples.len(), 0.0);
+                        last_effects_processed.0 = true;
                         let process_result = b.process_block(&stretched.samples, &mut fx_out);
                         let success = process_result.is_ok();
                         if success {
@@ -2741,7 +2848,10 @@ fn run_pump(
                 #[cfg(windows)]
                 let mut effetune_generation = None;
                 #[cfg(windows)]
-                if dsp_allowed && let Some(slot) = effetune_slot.as_ref() {
+                if dsp_allowed
+                    && !block_effects_bypassed
+                    && let Some(slot) = effetune_slot.as_ref()
+                {
                     if let Some((generation, bridge)) = slot.snapshot() {
                         if effetune_reset_failed_serial != Some(raw.seek_serial) {
                             let effetune_latency_secs =
@@ -2766,6 +2876,7 @@ fn run_pump(
                                             generation,
                                             slot.pre_limiter_enabled(),
                                         );
+                                    last_effects_processed.1 = true;
                                     match bridge.process_block(input, &mut effetune_out) {
                                         Ok(()) => {
                                             effetune_applied = true;
@@ -2802,7 +2913,7 @@ fn run_pump(
                 }
 
                 #[cfg(windows)]
-                if !effetune_applied {
+                if !effetune_applied && !block_effects_bypassed {
                     effetune_input_limiter.reset();
                 }
 
@@ -2906,6 +3017,15 @@ fn run_pump(
                     && buffer.lock().unwrap().raw_pending.is_empty()
                 {
                     if clock.begin_audio_tail(eos_serial) {
+                        #[cfg(windows)]
+                        {
+                            tail_effects_bypassed = effects_bypass.load(Ordering::Acquire);
+                            dsp_tail.start_local(eos_serial, tail_effects_bypassed);
+                            if tail_effects_bypassed {
+                                last_effects_processed = (false, false);
+                            }
+                        }
+                        #[cfg(not(windows))]
                         dsp_tail.start(eos_serial);
                         audio_epoch_event(
                             "drain_begin",
@@ -2933,7 +3053,9 @@ fn run_pump(
                     |generation, latency_frames, input, output| {
                         #[cfg(windows)]
                         {
-                            if !local_tail_dsp_allowed(dsp_allowed, eos_serial, &clock, &cancel) {
+                            if tail_effects_bypassed
+                                || !local_tail_dsp_allowed(dsp_allowed, eos_serial, &clock, &cancel)
+                            {
                                 return false;
                             }
                             let Some(slot) = effetune_slot.as_ref() else {
@@ -3692,7 +3814,8 @@ fn run_pump(
     // 通常終了 (= 動画 EOF / 停止) では tail silence を吐き切る価値があるが、cancel 経由
     // (= 動画切替 / Drop) では即 exit したいので skip。
     #[cfg(windows)]
-    if !cancel.load(Ordering::Acquire)
+    if (last_effects_processed.0 || last_effects_processed.1)
+        && !cancel.load(Ordering::Acquire)
         && let Some(_flush_permit) = dsp_control
             .as_ref()
             .filter(|control| control.dsp_armed.load(Ordering::Acquire))
@@ -3704,12 +3827,12 @@ fn run_pump(
             })
     {
         if let Some(b) = &dsp_bridge {
-            if b.is_enabled() && b.active_slot_count() > 0 {
+            if last_effects_processed.0 && b.is_enabled() && b.active_slot_count() > 0 {
                 b.flush_silence(480, 10);
             }
         }
         if let Some((_, bridge)) = effetune_slot.as_ref().and_then(|slot| slot.snapshot()) {
-            if bridge.is_enabled() && bridge.active_slot_count() > 0 {
+            if last_effects_processed.1 && bridge.is_enabled() && bridge.active_slot_count() > 0 {
                 bridge.flush_silence(480, 10);
             }
         }
@@ -4226,6 +4349,7 @@ mod tests {
         let audio = AudioOutput::connected_without_output_for_test(48_000)
             .with_dsp_chain_for_test(
                 AudioDspChain {
+                    effects_bypass: Arc::new(AtomicBool::new(false)),
                     user: None,
                     effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                     coordinator: Arc::clone(&coordinator),
@@ -4378,6 +4502,7 @@ mod tests {
 
         let coordinator = Arc::new(DspProcessingCoordinator::default());
         let chain = AudioDspChain {
+            effects_bypass: Arc::new(AtomicBool::new(false)),
             user: None,
             effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
             coordinator: Arc::clone(&coordinator),
@@ -4463,11 +4588,308 @@ mod tests {
         assert!(buffer.lock().unwrap().processed.is_empty());
     }
 
+    #[test]
+    fn effects_bypass_seek_first_block_does_not_double_reset() {
+        let mut history = None;
+        assert!(!effects_restore_needed(&mut history, 0, true));
+        assert!(!effects_restore_needed(&mut history, 1, false));
+        assert!(!effects_restore_needed(&mut history, 1, true));
+        assert!(effects_restore_needed(&mut history, 1, false));
+        assert!(!effects_restore_needed(&mut history, 1, false));
+    }
+
+    #[cfg(windows)]
+    struct EffectsTestProcessor {
+        resets: AtomicU64,
+        calls: AtomicU64,
+        delay: Mutex<std::collections::VecDeque<f32>>,
+        flip_during_process: Option<Arc<AtomicBool>>,
+    }
+
+    #[cfg(windows)]
+    impl Default for EffectsTestProcessor {
+        fn default() -> Self {
+            Self {
+                resets: AtomicU64::new(0),
+                calls: AtomicU64::new(0),
+                delay: Mutex::new(std::collections::VecDeque::from(vec![0.0; 8])),
+                flip_during_process: None,
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl crate::video::dsp::TestAudioProcessor for EffectsTestProcessor {
+        fn reset(&self) -> Result<(), String> {
+            self.resets.fetch_add(1, Ordering::AcqRel);
+            *self.delay.lock().unwrap() = std::collections::VecDeque::from(vec![0.0; 8]);
+            Ok(())
+        }
+        fn latency(&self) -> u32 {
+            4
+        }
+        fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            if let Some(flag) = &self.flip_during_process {
+                flag.store(true, Ordering::Release);
+            }
+            let mut delay = self.delay.lock().unwrap();
+            for (src, dst) in input.iter().zip(output) {
+                delay.push_back(*src);
+                *dst = delay.pop_front().unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn effects_bypass_pump_shares_block_value_and_restores_without_handoff() {
+        use crate::video::dsp::{
+            DspBridge,
+            coordinator::{DspOwner, DspProcessingCoordinator},
+        };
+        let coordinator = Arc::new(DspProcessingCoordinator::default());
+        let mut chain = test_chain(coordinator.clone());
+        chain.effetune.set_pre_limiter_enabled(false);
+        let user = Arc::new(EffectsTestProcessor::default());
+        let sound = Arc::new(EffectsTestProcessor::default());
+        let user_bridge = DspBridge::new();
+        user_bridge.install_audio_processor_for_test(user.clone());
+        let sound_bridge = DspBridge::new();
+        sound_bridge.install_audio_processor_for_test(sound.clone());
+        chain.user = Some(user_bridge);
+        chain.effetune.publish_audio_for_test(7, sound_bridge);
+        let bypass = chain.effects_bypass.clone();
+        bypass.store(true, Ordering::Release);
+        assert!(chain.has_applicable_stage());
+        let request = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: 1142,
+                epoch: 1,
+            })
+            .unwrap();
+        assert!(
+            coordinator
+                .wait_handoff(
+                    request,
+                    std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+                .grant()
+        );
+        let control = Arc::new(LocalDspControl {
+            pump_instance: 1142,
+            epoch: AtomicU64::new(1),
+            chain: chain.clone(),
+            dsp_armed: AtomicBool::new(true),
+            applicable_seen: AtomicBool::new(true),
+            test_applicable: AtomicBool::new(false),
+            test_handoff_spawn_failure: AtomicBool::new(false),
+            test_handoff_attempts: AtomicU64::new(0),
+            before_dry_commit: None,
+        });
+        let (tx, shutdown, cancel, buffer, pump) = start_test_pump(chain, control.clone());
+        send_test_frame(&tx, 0.0);
+        assert!(processed_reaches(&buffer, 1));
+        let dry = buffer.lock().unwrap().processed.pop_front().unwrap();
+        assert_eq!(dry.pdc_latency_secs_at_process, 0.005); // final limiter remains
+        assert!(
+            dry.samples[480..]
+                .iter()
+                .all(|sample| (*sample - 0.25).abs() < 0.0001)
+        );
+        assert_eq!(user.calls.load(Ordering::Acquire), 0);
+        assert_eq!(sound.calls.load(Ordering::Acquire), 0);
+        let initial_resets = user.resets.load(Ordering::Acquire);
+        bypass.store(false, Ordering::Release);
+        send_test_frame(&tx, 0.02);
+        assert!(processed_reaches(&buffer, 1));
+        let wet = buffer.lock().unwrap().processed.pop_front().unwrap();
+        assert!((wet.pdc_latency_secs_at_process - (0.010 + 8.0 / 48_000.0)).abs() < 1e-9);
+        assert!(
+            wet.samples[976..]
+                .iter()
+                .all(|sample| (*sample - 0.25).abs() < 0.0001)
+        );
+        assert_eq!(user.resets.load(Ordering::Acquire), initial_resets + 1);
+        assert_eq!(sound.resets.load(Ordering::Acquire), 1);
+        assert_eq!(user.calls.load(Ordering::Acquire), 1);
+        assert_eq!(sound.calls.load(Ordering::Acquire), 1);
+        bypass.store(true, Ordering::Release);
+        send_test_frame(&tx, 0.04);
+        assert!(processed_reaches(&buffer, 1));
+        let dry_again = buffer.lock().unwrap().processed.pop_front().unwrap();
+        assert_eq!(dry_again.pdc_latency_secs_at_process, 0.005);
+        assert!(
+            dry_again.samples[480..]
+                .iter()
+                .all(|sample| (*sample - 0.25).abs() < 0.0001)
+        );
+        assert_eq!(user.resets.load(Ordering::Acquire), initial_resets + 1);
+        assert_eq!(control.test_handoff_attempts.load(Ordering::Acquire), 0);
+        assert!(coordinator.is_granted(request));
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown.send(());
+        pump.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn effects_bypass_mid_block_change_does_not_split_stages() {
+        use crate::video::dsp::{
+            DspBridge,
+            coordinator::{DspOwner, DspProcessingCoordinator},
+        };
+        let coordinator = Arc::new(DspProcessingCoordinator::default());
+        let mut chain = test_chain(coordinator.clone());
+        chain.effetune.set_pre_limiter_enabled(false);
+        let user = Arc::new(EffectsTestProcessor {
+            flip_during_process: Some(chain.effects_bypass.clone()),
+            ..Default::default()
+        });
+        let sound = Arc::new(EffectsTestProcessor::default());
+        let bridge = DspBridge::new();
+        bridge.install_audio_processor_for_test(user.clone());
+        chain.user = Some(bridge);
+        let bridge = DspBridge::new();
+        bridge.install_audio_processor_for_test(sound.clone());
+        chain.effetune.publish_audio_for_test(1, bridge);
+        let request = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: 1142,
+                epoch: 1,
+            })
+            .unwrap();
+        assert!(
+            coordinator
+                .wait_handoff(
+                    request,
+                    std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+                .grant()
+        );
+        let control = Arc::new(LocalDspControl {
+            pump_instance: 1142,
+            epoch: AtomicU64::new(1),
+            chain: chain.clone(),
+            dsp_armed: AtomicBool::new(true),
+            applicable_seen: AtomicBool::new(true),
+            test_applicable: AtomicBool::new(false),
+            test_handoff_spawn_failure: AtomicBool::new(false),
+            test_handoff_attempts: AtomicU64::new(0),
+            before_dry_commit: None,
+        });
+        let (tx, shutdown, cancel, buffer, pump) = start_test_pump(chain, control);
+        send_test_frame(&tx, 0.0);
+        assert!(processed_reaches(&buffer, 1));
+        assert_eq!(user.calls.load(Ordering::Acquire), 1);
+        assert_eq!(sound.calls.load(Ordering::Acquire), 1);
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown.send(());
+        pump.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn effects_bypass_tokenless_pump_never_resets_or_processes() {
+        let coordinator =
+            Arc::new(crate::video::dsp::coordinator::DspProcessingCoordinator::default());
+        let mut chain = test_chain(coordinator);
+        let processor = Arc::new(EffectsTestProcessor::default());
+        let bridge = crate::video::dsp::DspBridge::new();
+        bridge.install_audio_processor_for_test(processor.clone());
+        chain.user = Some(bridge);
+        let bypass = chain.effects_bypass.clone();
+        bypass.store(true, Ordering::Release);
+        let control = Arc::new(LocalDspControl {
+            pump_instance: 1142,
+            epoch: AtomicU64::new(0),
+            chain: chain.clone(),
+            dsp_armed: AtomicBool::new(true),
+            applicable_seen: AtomicBool::new(true),
+            test_applicable: AtomicBool::new(false),
+            test_handoff_spawn_failure: AtomicBool::new(false),
+            test_handoff_attempts: AtomicU64::new(0),
+            before_dry_commit: None,
+        });
+        let (tx, shutdown, cancel, buffer, pump) = start_test_pump(chain, control);
+        send_test_frame(&tx, 0.0);
+        assert!(processed_reaches(&buffer, 1));
+        buffer.lock().unwrap().processed.clear();
+        bypass.store(false, Ordering::Release);
+        send_test_frame(&tx, 0.02);
+        assert!(processed_reaches(&buffer, 1));
+        assert_eq!(processor.resets.load(Ordering::Acquire), 0);
+        assert_eq!(processor.calls.load(Ordering::Acquire), 0);
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown.send(());
+        pump.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn effects_reset_uses_held_permit_during_another_reservation() {
+        use crate::video::dsp::{
+            DspBridge,
+            coordinator::{DspOwner, DspProcessingCoordinator},
+        };
+        let coordinator = Arc::new(DspProcessingCoordinator::default());
+        let request = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: 1142,
+                epoch: 1,
+            })
+            .unwrap();
+        assert!(
+            coordinator
+                .wait_handoff(
+                    request,
+                    std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+                .grant()
+        );
+        let permit = coordinator.local_permit(1142).unwrap();
+        let _next = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: 1143,
+                epoch: 1,
+            })
+            .unwrap();
+        assert!(coordinator.local_permit(1142).is_none());
+        let processor = Arc::new(EffectsTestProcessor::default());
+        let bridge = DspBridge::new();
+        bridge.install_audio_processor_for_test(processor.clone());
+        let sound = Arc::new(EffectsTestProcessor::default());
+        let sound_bridge = DspBridge::new();
+        sound_bridge.install_audio_processor_for_test(sound.clone());
+        let slot = crate::effetune::EffetuneAudioSlot::default();
+        slot.publish_audio_for_test(7, sound_bridge);
+        assert_eq!(
+            reset_local_audio_effects(
+                &permit,
+                Some(&bridge),
+                Some(&slot),
+                0,
+                &AtomicBool::new(false)
+            ),
+            (None, None)
+        );
+        assert_eq!(processor.resets.load(Ordering::Acquire), 1);
+        assert_eq!(sound.resets.load(Ordering::Acquire), 1);
+    }
+
     #[cfg(windows)]
     fn test_chain(
         coordinator: Arc<crate::video::dsp::coordinator::DspProcessingCoordinator>,
     ) -> AudioDspChain {
         AudioDspChain {
+            effects_bypass: Arc::new(AtomicBool::new(false)),
             user: None,
             effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
             coordinator,
@@ -4906,6 +5328,44 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn effects_bypass_tail_freezes_at_start_and_keeps_final_limiter_drain() {
+        for bypassed in [true, false] {
+            let mut pre = EffetuneInputLimiter::new(1_000);
+            let mut limiter = SafetyLimiter::new(1_000, 2);
+            let mut samples = vec![0.25; 20];
+            limiter.process_block(&mut samples);
+            let mut chunk = make_chunk(samples, 0.0, 2_000.0);
+            chunk.effetune_generation = Some(7);
+            let mut tail = AudioDspTail::default();
+            tail.capture(&chunk, 20, 0, limiter.lookahead_frames, 1.0);
+            tail.start_local(0, bypassed);
+            let mut calls = 0;
+            let mut output = Vec::new();
+            // Changing the app flag after start must not affect this plan.
+            let flag = AtomicBool::new(bypassed);
+            while let Some(chunk) = tail.next(
+                1_000,
+                &mut pre,
+                &mut limiter,
+                false,
+                |_, _, input, output| {
+                    calls += 1;
+                    output.copy_from_slice(input);
+                    true
+                },
+                || {},
+            ) {
+                flag.store(!bypassed, Ordering::Release);
+                output.extend(chunk.samples);
+            }
+            assert!(tail.complete());
+            assert!(!output.is_empty());
+            assert!(output.iter().any(|sample| *sample > 0.0));
+            assert_eq!(calls == 0, bypassed);
         }
     }
 

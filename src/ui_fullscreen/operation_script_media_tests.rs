@@ -635,6 +635,7 @@ fn operation_script_media_resolved_bodies_match_real_video_and_music_key_handler
         for action in [
             KeyAction::VideoPlayPause,
             KeyAction::VideoMute,
+            KeyAction::VideoAudioEffectsToggle,
             KeyAction::VideoVolumeUp,
             KeyAction::VideoVolumeDown,
             KeyAction::VideoLoop,
@@ -703,6 +704,7 @@ fn operation_script_media_resolved_bodies_match_real_video_and_music_key_handler
                                     player.user_seek_base_secs()
                                 ),
                                 (
+                                    app.audio_effects_bypassed(),
                                     app.settings.video_muted,
                                     app.settings.video_volume,
                                     app.settings.video_loop_mode,

@@ -21407,6 +21407,8 @@ pub struct App {
     #[cfg(windows)]
     pub(crate) effetune: Box<crate::effetune::EffetuneController>,
     #[cfg(windows)]
+    pub(crate) audio_effects_bypass: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(windows)]
     pub(crate) audio_plugin_migration: crate::effetune::startup::StartupMigration,
     /// VST3 プラグイン管理ウィンドウ (= プレイバックパネル) の表示状態。
     pub(crate) show_vst3_manager: bool,
@@ -23838,6 +23840,8 @@ impl App {
             dsp_processing: std::sync::Arc::new(
                 crate::video::dsp::coordinator::DspProcessingCoordinator::default(),
             ),
+            #[cfg(windows)]
+            audio_effects_bypass: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(windows)]
             effetune: Box::new(crate::effetune::EffetuneController::new_with_startup_gate(
                 audio_plugin_migration.gate(),
@@ -36804,8 +36808,46 @@ impl App {
     }
 
     #[cfg(windows)]
+    pub(crate) fn audio_effects_bypassed(&self) -> bool {
+        self.audio_effects_bypass
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn audio_effects_hud_state(&self) -> crate::video::audio::AudioEffectsHudState {
+        crate::video::audio::AudioEffectsHudState {
+            bypassed: self.audio_effects_bypassed(),
+            configured: (self.dsp_bridge.is_enabled() && self.dsp_bridge.active_slot_count() > 0)
+                || (matches!(
+                    self.effetune.runtime,
+                    crate::effetune::EffetuneRuntime::Running { .. }
+                ) && matches!(
+                    self.effetune.effective_state(),
+                    Some(crate::effetune::EffectiveState::Effective)
+                )),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn toggle_audio_effects_bypass(&mut self, ctx: &egui::Context) {
+        let bypassed = !self.audio_effects_bypassed();
+        self.audio_effects_bypass
+            .store(bypassed, std::sync::atomic::Ordering::Release);
+        let text = if bypassed {
+            "音響調整: 一時オフ"
+        } else {
+            "音響調整: オン"
+        }
+        .to_string();
+        self.show_feedback_toast(text);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        self.request_native_video_hud_repaint(ctx);
+    }
+
+    #[cfg(windows)]
     pub(crate) fn local_audio_dsp_chain(&self) -> crate::video::audio::AudioDspChain {
         crate::video::audio::AudioDspChain {
+            effects_bypass: Arc::clone(&self.audio_effects_bypass),
             user: Some(self.dsp_bridge.clone()),
             effetune: Arc::clone(&self.effetune.slot),
             coordinator: Arc::clone(&self.dsp_processing),
@@ -36821,13 +36863,15 @@ impl App {
 
     #[cfg(windows)]
     pub(crate) fn effetune_toolbar_active(&self) -> bool {
-        matches!(
-            self.effetune.runtime,
-            crate::effetune::EffetuneRuntime::Running { .. }
-        ) && matches!(
-            self.effetune.effective_state(),
-            Some(crate::effetune::EffectiveState::Effective)
-        )
+        !self.audio_effects_bypassed()
+            && matches!(
+                self.effetune.runtime,
+                crate::effetune::EffetuneRuntime::Running { .. }
+            )
+            && matches!(
+                self.effetune.effective_state(),
+                Some(crate::effetune::EffectiveState::Effective)
+            )
     }
 
     #[cfg(windows)]
@@ -36863,6 +36907,34 @@ impl App {
 
     #[cfg(windows)]
     pub(crate) fn effetune_toolbar_tooltip(&self) -> String {
+        let text = self.effetune_toolbar_base_tooltip();
+        if !self.audio_effects_bypassed() {
+            return text;
+        }
+        let shortcut = self
+            .keymap
+            .first_chord_label(crate::keymap::KeyAction::VideoAudioEffectsToggle);
+        let restore = shortcut.map_or_else(
+            || "操作バーの FX".to_string(),
+            |key| format!("[{key}] または操作バーの FX"),
+        );
+        let line = format!("音響調整の効果を一時的にオフにしています ({restore} で戻します)");
+        if matches!(
+            self.effetune.runtime,
+            crate::effetune::EffetuneRuntime::Running { .. }
+        ) {
+            text.lines()
+                .filter(|line| !line.starts_with("音響調整は有効です"))
+                .chain(std::iter::once(line.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            format!("{text}\n{line}")
+        }
+    }
+
+    #[cfg(windows)]
+    fn effetune_toolbar_base_tooltip(&self) -> String {
         if self.audio_plugin_migration.waiting() {
             return "音響調整のデータを確認中です".into();
         }

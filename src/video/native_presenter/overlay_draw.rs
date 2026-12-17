@@ -5902,6 +5902,9 @@ pub(super) fn draw_native_vst3_panel(
                 });
 
                 ui.separator();
+                if panel.effects_bypassed {
+                    ui.label("音響調整を一時的にオフにしています");
+                }
                 egui::ScrollArea::vertical()
                     .scroll_source(egui::scroll_area::ScrollSource {
                         drag: egui::scroll_area::DragScroll::Always,
@@ -7332,7 +7335,7 @@ pub(super) fn native_vst3_panel_rect(
 ) -> egui::Rect {
     let width = 380.0_f32.min((overlay_width_points - 32.0).max(260.0));
     let row_count = panel.slots.len().max(1).min(10) as f32;
-    let desired_height = 154.0 + row_count * 28.0;
+    let desired_height = 154.0 + row_count * 28.0 + if panel.effects_bypassed { 22.0 } else { 0.0 };
     // パネル下端 = 解決済みの通常バー上端 - 10pt の隙間。
     // 通常バーを隠す場合も、同じ bottom_bar_height から最大高を解く。
     let max_height =
@@ -8822,6 +8825,7 @@ pub(crate) mod tests {
         >,
     ) -> NativeOverlayMetadata {
         NativeOverlayMetadata {
+            audio_effects: Default::default(),
             audio_output_status: "出力: 共有 / テスト機器 / 48 kHz 32 bit float".into(),
             item_key: "test-video".to_owned(),
             file_name: "test-video.mp4".to_owned(),

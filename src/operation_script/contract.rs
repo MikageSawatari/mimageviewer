@@ -165,7 +165,7 @@ operations! {
         FsPixelGrid, FsPageTurnAnimationToggle, FsDepthParallax, FsSlideshow,
     ];
     A, VIDEO => [
-        VideoPlayPause, VideoMute, VideoVolumeUp, VideoVolumeDown, VideoLoop,
+        VideoPlayPause, VideoMute, VideoAudioEffectsToggle, VideoVolumeUp, VideoVolumeDown, VideoLoop,
         VideoSeekStart, VideoSeekBackSmall, VideoSeekForwardSmall,
         VideoSeekBackMedium, VideoSeekForwardMedium, VideoSeekBackLarge,
         VideoSeekForwardLarge, VideoSeekStripToggle,

@@ -269,6 +269,11 @@ impl EffetuneAudioSlot {
             .filter(|(generation, _)| *generation > self.failed_generation.load(Ordering::Acquire))
     }
 
+    #[cfg(test)]
+    pub(crate) fn publish_audio_for_test(&self, generation: u64, bridge: Arc<DspBridge>) {
+        self.publish(generation, bridge);
+    }
+
     fn publish(&self, generation: u64, bridge: Arc<DspBridge>) {
         *self.current.lock().unwrap() = Some((generation, bridge));
     }
@@ -2883,6 +2888,24 @@ mod tests {
                 .contains("音響調整は有効です")
         );
         assert_eq!(fs::read(&path).unwrap(), closed);
+    }
+
+    #[test]
+    fn audio_effects_toolbar_bypass_replaces_running_status_and_covers_idle() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.effetune.runtime = EffetuneRuntime::Running { generation: 7 };
+        app.effetune.captures.latest.lock().unwrap().effective = Some(EffectiveState::Effective);
+        assert!(app.effetune_toolbar_active());
+        app.toggle_audio_effects_bypass(&ctx);
+        assert!(!app.effetune_toolbar_active());
+        let tooltip = app.effetune_toolbar_tooltip();
+        assert!(tooltip.contains("一時的にオフ"));
+        assert!(!tooltip.contains("音響調整は有効です"));
+        app.effetune.runtime = EffetuneRuntime::Idle;
+        assert!(app.effetune_toolbar_tooltip().contains("一時的にオフ"));
+        app.toggle_audio_effects_bypass(&ctx);
+        assert!(!app.effetune_toolbar_tooltip().contains("一時的にオフ"));
     }
 
     #[test]

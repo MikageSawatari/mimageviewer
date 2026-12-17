@@ -11914,6 +11914,7 @@ pub(crate) struct MusicChromeViewState {
     pub(crate) loop_mode: crate::settings::VideoLoopMode,
     pub(crate) continuous_mode: crate::video::VideoContinuousMode,
     pub(crate) row_secs: f64,
+    pub(crate) audio_effects: crate::video::audio::AudioEffectsHudState,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
     pub(crate) bookmark_secs: Vec<f64>,
     pub(crate) bookmarks_loaded: bool,
@@ -25406,6 +25407,16 @@ impl App {
             loop_mode: self.settings.video_loop_mode,
             continuous_mode: self.video_continuous_mode,
             row_secs: self.music_timeline_row_secs,
+            audio_effects: {
+                #[cfg(windows)]
+                {
+                    self.audio_effects_hud_state()
+                }
+                #[cfg(not(windows))]
+                {
+                    Default::default()
+                }
+            },
             normalize_ui_state,
             bookmark_secs,
             bookmarks_loaded: self.music_bookmarks_loaded_for.is_some(),
@@ -25434,6 +25445,7 @@ impl App {
             loop_mode: info.loop_mode,
             continuous_mode: info.continuous_mode,
             row_secs: info.row_secs,
+            audio_effects: Default::default(),
             normalize_ui_state: info.normalize_ui_state,
             bookmark_secs: info.bookmark_secs.clone(),
             bookmarks_loaded: info.bookmarks_loaded,
@@ -25578,7 +25590,8 @@ impl App {
         let Some(layout) = Self::parked_live_music_window_layout(full_rect, edge_trigger) else {
             return;
         };
-        let chrome = Self::parked_live_music_chrome_view_state(info);
+        let mut chrome = Self::parked_live_music_chrome_view_state(info);
+        chrome.audio_effects = self.audio_effects_hud_state();
         let chrome_response = self.draw_music_top_chrome(
             ui,
             layout.top_rect,
@@ -39756,6 +39769,24 @@ impl App {
         // 音楽ビュー: M キーでミュート切替 (動画の VideoMute を共有)。セッションミュート +
         // settings.video_muted を反転し、下 HUD のミュートボタンと挙動を揃える。モーダル / IME /
         // TextEdit フォーカス中は消費しない。
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoAudioEffectsToggle)
+        {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAudioEffectsToggle,
+                VideoKeyActionSurface::EguiMusic,
+            );
+        }
+
         if fs_music_view_active
             && self.fs_context_menu_idx.is_none()
             && !self.ime_input_active(ctx)
@@ -65954,6 +65985,9 @@ impl App {
         let shift_up = self.keymap.consume_action(ctx, KeyAction::VideoVolumeUp);
         let shift_down = self.keymap.consume_action(ctx, KeyAction::VideoVolumeDown);
         // ↑↓ プレーンは root 側で VideoPrevFile/VideoNextFile として扱う。
+        let effects_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoAudioEffectsToggle);
         let mute_key = self.keymap.consume_action(ctx, KeyAction::VideoMute);
         let loop_key = self.keymap.consume_action(ctx, KeyAction::VideoLoop);
         // Phase 5.4.1: B キーで現在位置にブックマーク追加 (動画モード限定)。
@@ -66283,6 +66317,15 @@ impl App {
         if let Some(v) = new_vol {
             self.settings.video_volume = v;
             self.settings.save();
+        }
+        #[cfg(windows)]
+        if effects_key {
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAudioEffectsToggle,
+                VideoKeyActionSurface::EguiVideo,
+            );
         }
         if mute_key {
             #[cfg(windows)]
@@ -110591,6 +110634,7 @@ mod music_overflow_tests {
             loop_mode: Default::default(),
             continuous_mode: Default::default(),
             row_secs: 30.0,
+            audio_effects: Default::default(),
             normalize_ui_state: Default::default(),
             bookmark_secs: Vec::new(),
             bookmarks_loaded: true,

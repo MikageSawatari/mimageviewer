@@ -1426,6 +1426,7 @@ pub enum NativeVideoOutputEvent {
     /// 音量ノーマライズボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /
     /// OnUnmeasured → スキャン起動)。詳細は `App::handle_toggle_normalize`。
     ToggleNormalize,
+    ToggleAudioEffects,
     /// 音量ノーマライズボタン右クリック (どの状態からでもグローバル OFF 化、救済経路)。
     DisableNormalize,
     /// スキャン中の進捗パネル × ボタン or ESC でキャンセル。
@@ -5950,6 +5951,7 @@ fn send_native_overlay_command(
         Command::RemoveTag { name } => NativeVideoOutputEvent::RemoveTag { name },
         Command::OpenTagViewForTag { name } => NativeVideoOutputEvent::OpenTagViewForTag { name },
         Command::ToggleNormalize => NativeVideoOutputEvent::ToggleNormalize,
+        Command::ToggleAudioEffects => NativeVideoOutputEvent::ToggleAudioEffects,
         Command::DisableNormalize => NativeVideoOutputEvent::DisableNormalize,
         Command::CancelNormalizeScan => NativeVideoOutputEvent::CancelNormalizeScan,
     };
@@ -10791,6 +10793,9 @@ fn run_native_video_output(
                                         NativeVideoOutputEvent::OpenTagViewForTag { name },
                                     );
                                 }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleAudioEffects => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::ToggleAudioEffects);
+                                }
                                 crate::video::native_presenter::NativeOverlayCommand::ToggleNormalize => {
                                     send_native_output_event(
                                         &ui_event_tx,
@@ -11977,6 +11982,7 @@ impl VideoPlayer {
     pub(crate) fn enable_dsp_acquisition_for_test(&mut self) {
         self.audio = Some(self.audio.take().unwrap().with_dsp_chain_for_test(
             audio::AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: Arc::new(dsp::coordinator::DspProcessingCoordinator::default()),
@@ -16831,6 +16837,7 @@ mod tests {
             }
             player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                 super::audio::AudioDspChain {
+                    effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     user: None,
                     effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                     coordinator: std::sync::Arc::new(
@@ -16879,6 +16886,7 @@ mod tests {
         player.mark_eof_for_test(30.0);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             super::audio::AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(
@@ -17267,6 +17275,7 @@ mod tests {
         player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             super::audio::AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(
@@ -17324,6 +17333,7 @@ mod tests {
         player.clock.set_paused_position(5.0);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             super::audio::AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::clone(&coordinator),
@@ -17363,6 +17373,7 @@ mod tests {
             player.set_last_displayed_pts_for_test(1.0);
             player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                 super::audio::AudioDspChain {
+                    effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     user: None,
                     effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                     coordinator: std::sync::Arc::new(
@@ -17462,6 +17473,9 @@ mod tests {
                 player.audio =
                     Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                         super::audio::AudioDspChain {
+                            effects_bypass: std::sync::Arc::new(
+                                std::sync::atomic::AtomicBool::new(false),
+                            ),
                             user: None,
                             effetune: std::sync::Arc::new(
                                 crate::effetune::EffetuneAudioSlot::default(),
@@ -17523,6 +17537,7 @@ mod tests {
             let (mut player, tx, info) = loading_resume_player(Media(12.0), false);
             player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                 super::audio::AudioDspChain {
+                    effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     user: None,
                     effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                     coordinator: std::sync::Arc::new(
@@ -18275,6 +18290,7 @@ mod tests {
         let paused = player.position();
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(DspProcessingCoordinator::default()),
@@ -18606,6 +18622,7 @@ mod tests {
         let mut player = selection_player(true);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::clone(&coordinator),
@@ -18668,6 +18685,7 @@ mod tests {
         let mut player = selection_player(true);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::clone(&coordinator),
@@ -19461,6 +19479,9 @@ mod tests {
                     .unwrap()
                     .with_dsp_chain_for_test(
                         AudioDspChain {
+                            effects_bypass: std::sync::Arc::new(
+                                std::sync::atomic::AtomicBool::new(false),
+                            ),
                             user: None,
                             effetune: std::sync::Arc::new(
                                 crate::effetune::EffetuneAudioSlot::default(),
@@ -19543,6 +19564,9 @@ mod tests {
                     .unwrap()
                     .with_dsp_chain_for_test(
                         AudioDspChain {
+                            effects_bypass: std::sync::Arc::new(
+                                std::sync::atomic::AtomicBool::new(false),
+                            ),
                             user: None,
                             effetune: std::sync::Arc::new(
                                 crate::effetune::EffetuneAudioSlot::default(),
@@ -19690,6 +19714,7 @@ mod tests {
         player.clock.set_paused_position(7.0);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator,
@@ -19748,6 +19773,7 @@ mod tests {
             player.pending_resume_secs = Some(crate::settings::VideoResumePosition::Media(12.0));
             player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                 AudioDspChain {
+                    effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     user: None,
                     effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                     coordinator: std::sync::Arc::clone(&coordinator),
@@ -19799,6 +19825,7 @@ mod tests {
         player.pending_resume_secs = Some(crate::settings::VideoResumePosition::Media(12.0));
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(DspProcessingCoordinator::default()),
@@ -19843,6 +19870,7 @@ mod tests {
         );
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(DspProcessingCoordinator::default()),
@@ -19874,6 +19902,7 @@ mod tests {
         );
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(DspProcessingCoordinator::default()),
