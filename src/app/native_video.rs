@@ -1892,6 +1892,13 @@ impl App {
         if let Some(message) = self
             .take_audio_track_open_notice_toast(fs_idx)
             .or_else(|| self.take_audio_track_failure_toast(fs_idx))
+            .map(str::to_owned)
+            .or_else(|| {
+                self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
+                    FsCacheEntry::Video { player, .. } => player.take_audio_output_notice(),
+                    _ => None,
+                })
+            })
         {
             if self.fs_music_view_active(fs_idx) {
                 self.show_feedback_warning(message.to_string());
@@ -9884,6 +9891,7 @@ impl App {
             );
             let interlace_detected = info.dynamic.interlace_detected.load(Ordering::Acquire);
             crate::video::native_presenter::NativeOverlayMetadata {
+                audio_output_status: player.audio_output_status(),
                 item_key: item_key.clone(),
                 file_name,
                 title: info.title.clone(),
@@ -9937,6 +9945,7 @@ impl App {
             }
         } else {
             crate::video::native_presenter::NativeOverlayMetadata {
+                audio_output_status: player.audio_output_status(),
                 item_key,
                 file_name,
                 title: None,

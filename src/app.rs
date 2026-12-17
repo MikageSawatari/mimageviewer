@@ -7253,7 +7253,6 @@ fn run_vst3_startup_load(
     if plugins.is_empty() {
         return;
     }
-    let sample_rate = crate::video::audio::default_output_sample_rate().unwrap_or(48_000);
     let total = plugins.len();
     for (idx, entry) in plugins.into_iter().enumerate() {
         if bridge.is_chain_rebuild_stale(my_gen) {
@@ -7273,34 +7272,47 @@ fn run_vst3_startup_load(
             total,
             entry.path
         ));
-        if let Err(e) = bridge.add_plugin(
-            &entry.path,
-            sample_rate,
-            480,
-            entry.bypass,
-            entry.user_hidden,
-            entry.state.as_deref(),
-            entry.gui_pos,
-            entry.gui_size,
-        ) {
-            crate::logger::log(format!(
-                "vst3 startup add_plugin {} failed: {e} (このプラグインのみスキップ)",
-                entry.path
-            ));
-            if !bridge.is_enabled() {
-                crate::logger::log(
+        let result = crate::video::audio_device::load_running_plugin_if_current(
+            crate::video::audio_device::PluginLoadEntry::Startup,
+            &*bridge,
+            crate::video::audio_device::PluginLoad {
+                path: &entry.path,
+                block_size: 480,
+                bypass: entry.bypass,
+                hidden: entry.user_hidden,
+                state: entry.state.as_deref(),
+                position: entry.gui_pos,
+                size: entry.gui_size,
+            },
+            || !bridge.is_chain_rebuild_stale(my_gen),
+        );
+        if !crate::video::audio_device::finish_startup_load(
+            result,
+            || {
+                crate::logger::log(format!(
+                    "[VST3 startup] loaded {}/{}: {}",
+                    idx + 1,
+                    total,
+                    entry.path
+                ));
+            },
+            |e| {
+                crate::logger::log(format!(
+                    "vst3 startup add_plugin {} failed: {e} (このプラグインのみスキップ)",
+                    entry.path
+                ));
+                if !bridge.is_enabled() {
+                    crate::logger::log(
                     "[VST3 startup] stopped because the bridge was disabled after a plugin timeout"
                         .to_string(),
                 );
-                break;
-            }
-        } else {
-            crate::logger::log(format!(
-                "[VST3 startup] loaded {}/{}: {}",
-                idx + 1,
-                total,
-                entry.path
-            ));
+                    return false;
+                }
+
+                true
+            },
+        ) {
+            return;
         }
     }
 }
@@ -87655,6 +87667,7 @@ impl App {
                 Some(self.local_audio_dsp_chain())
             },
             output_consumer,
+            self.next_audio_output_selection(),
             #[cfg(windows)]
             native_output_config,
         );
@@ -88119,6 +88132,7 @@ impl App {
             #[cfg(windows)]
             Some(self.local_audio_dsp_chain()),
             crate::video::VideoOutputConsumer::Presentation,
+            self.next_audio_output_selection(),
             #[cfg(windows)]
             None, // native_output_config (headless = 音楽ビューは egui 描画)
         );

@@ -2229,6 +2229,70 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
 
 #### `audio.rs`
 
+§1.1114 の共有・排他出力は、プロセス共通の `audio_device::AudioDeviceService` が持つ
+`audio-device` スレッドの FIFO で開閉する。UI は要求と source を作り、demux が音声トラックを
+見つけたところで `AudioOutputRequest` を開始し、初回結果を最大5秒待つ。音声なしでは機器を開かない。
+要求前の input 調査を待つ pump の `wait_for_begin()` と、期限付きの結果待ちを分ける。
+demux は `begin()` 前の入力エラー・panic を含む終了時に未確定の要求を NoAudio にするため、
+pump の要求前待機は UI の tick を必要とせず終了する。player の終了も Closed で同じ待機を起こす。
+demux は非 Ready の後に R を待ち直さない。Closed/cancel は準備を終え、音を出さない lane の
+metadata 用レートは公開済み R、未公開なら呼び出し元の既定値を使う。この値を R として公開しない。
+NoTrack/Closed は lane 喪失を発行しない。実際の喪失ではトラック選択を閉じてから時計へ公開する。
+UI の選択 snapshot と受付、DSP の予約は出力要求の Ready 境界に従い、保存用 snapshot は別に保持する。
+文字起こし・波形・Norm の適用済みトラック参照も保持中の snapshot を使い、出力喪失で open 時の値へ戻さない。
+SeekCompleted は同 epoch の先行映像 readiness を保ち、音声 readiness は seek 完了後の通知を待つ。
+BufferReady の channel 送信は buffer lock 内、UI の起床は unlock 後に行う。
+共有の既定 endpoint は開く時点に ID へ解決する。Ready が運ぶ形式のレートで decoder と pump を初期化する。
+起動時の方式・機器・レートを R の解決へ渡し、Open には方式・機器・表示名の snapshot だけを渡す。
+Remote headless の Open は共有・Windows の既定を使う。保存機器が無ければ音なしにし、別 endpoint へ移さない。
+排他は `audio_device/exclusive/native.rs` の stream ごとの `audio-exclusive` スレッドで開く。
+COM の初期化から endpoint/client の解放までをそのスレッドに閉じ込め、MMCSS Pro Audio と
+音声・停止の二つの event で動かす。最初の書き込みは Start 前、以後は周期ごとに全バッファへ書く。
+MMCSS の登録失敗はログに残して登録なしで続ける。`stream_open.mmcss` に登録の成否を記録し、成功した登録だけ終了時に解除する。
+音声 event の途絶は有界の待ちで喪失へ合流し、停止 event で解放できる。停止・join は service が行う。
+R の 2 ch で float32 / int32 / 24-in-32 / packed24 / int16 を順に問い合わせ、PCM は通常の WAVEFORMATEX も試す。
+変換と int16 の種固定 TPDF ディザ、alignment の client 再取得手順は `exclusive.rs` で fake と共有する。
+排他を開けなければ、最初に解決した同じ endpoint の共有へ R で戻り、理由を通知する。
+endpoint 解決後の調停は `audio_device/connection.rs` に集め、本番と fake は同じ台帳判定・source 初期化・共有への戻り・lease・喪失 callback を通る。
+差し替えるのは物理 open だけ。source の失効も AudioBuffer の共通関数で行う。
+COM エラーは COM の寿命内で String に変換して破棄し、喪失通知は機器・MMCSS・COM の解放後に一か所から出す。
+IsFormatSupported は S_OK だけを対応とし、S_FALSE・形式非対応以外のエラーは原因を保って返す。
+排他の既定レートは DEVICE_STATE_ACTIVE の機器だけから取る。render が全ゼロのブロックにはディザを加えず、種も進めない。
+開始前の失敗は exclusive_open_failed に理由を残し、stream_open に対応する stream だけ stream_end を出す。
+失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
+service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
+共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。
+warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
+設定値の Asio は保持し、保存されていた場合は音なしと通知。環境設定の無関係な編集ではその値を変更しない。
+通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
+(未解決なら保存機器 ID) と通知理由。テストは service ごとに履歴を分離する。
+環境設定の一覧は service の Enumerate で取り、UI は受信結果と公開済み R だけを読む。
+音声の出力の段は `video/audio-output` の検索 anchor で包み、方式を同じ行、一覧の更新を機器選択の隣に置く。
+排他の受けるレートは 44.1/48/88.2/96/176.4/192 kHz を IsFormatSupported だけで問い合わせ、Initialize は呼ばない。
+排他の機器の既定レートは PKEY_AudioEngine_DeviceFormat、取得できなければ GetMixFormat を使う。
+共有の mix rate とは分けて保持し、再起動時のレート表示と R の解決を同じ規則にする。
+機器の既定レートは列挙で取得できたときだけ表示し、取得中・失敗・機器不存在を内部の 48 kHz として表示しない。
+ASIO 無効ビルドでは選択肢を隠し、未操作の保存値を維持する。機器と方式は次の Open、レートは再起動で反映する。
+動作レート R は、設定と起動時 override の確定後に service の `ResolveRunningRate` で一度だけ解決し、
+`OnceLock` で公開する。bridge の起動時読み込み・chain rebuild・EffeTune の worker は R を待つ。
+3入口は `audio_device/plugin_loading.rs` を通り、レート指定の無い共通 API から R を loader へ渡す。
+startup と rebuild は R の取得後にも世代を確認してから追加する。
+service 内の読み手は待たず、未公開なら既定の設定でその場で一度だけ確定する。後続の解決要求は公開済みなら実行しない。
+共有 Open は開く時点の endpoint を R で要求し、mix rate が違えば cpal 0.18.2 の WASAPI 自動変換を使う。
+mix rate は表示用の `OpenedFormat.mix_sample_rate` に残す。warm-up は起動時の endpoint ID を 2 ch・R で開く。
+初回 DSP 取得は metadata と出力の確定の両方を待ち、Pending の間も再生の意図と seek 先を保持する。
+bridge は常に R で読み込むため、ローカルの段の適用判定へレート比較を追加しない。
+Remote の時計なし配信は適用可能な段があれば bridge の R、なければ従来の 48 kHz を使う。
+
+要求は NotRequested / Pending / Ready / NoAudio / Lost / Closed を所有する。
+player の終了・出力喪失では source の buffer lock 内で失効し、render の消費から時計更新までを同じ lock 内で完了する。
+物理 stream の停止・drop は FIFO へ渡す。demux・audio decoder は終了通知の切断または既存の短い待ちから喪失を観測する。
+demux が音声 routing と壁時計への移行を所有し、動画の packet / flush を保持したまま音声を外す。
+音声だけの終端は `AudioLaneFailure` でデコード終了と出力喪失を区別する。
+RemoteHeadless は出力だけの失敗ではエラーにせず、配信用の has_audio と opened_audio_stream_index を保持する。
+初回 metadata の採用では同 epoch の readiness latch を残して再評価する。
+warm-up の stream も service が所有し、150ms の保持期限を FIFO の受信待ちで管理するため、待機時間は後続 Open を塞がない。
+
 - EffeTune 適用時の DSP 順序は normalize → ユーザー VST3 → 任意の EffeTune 前段
   SafetyLimiter → EffeTune → 手動 boost → 常時有効の最終 SafetyLimiter → 出力音量。
   前段は別 instance の ceiling 0 dBFS / lookahead 5 ms / release 100 ms で、

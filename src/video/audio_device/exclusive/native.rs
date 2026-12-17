@@ -1,0 +1,502 @@
+//! Exclusive stream interfaces are created and released on the render thread.
+use super::*;
+use std::sync::Arc;
+use windows::Win32::{
+    Foundation::*,
+    Media::Audio::*,
+    System::{Com::*, Threading::*},
+};
+use windows::core::{GUID, PCWSTR, w};
+
+struct Com;
+impl Com {
+    fn new(model: COINIT) -> windows::core::Result<Self> {
+        unsafe {
+            CoInitializeEx(None, model).ok()?;
+        }
+        Ok(Self)
+    }
+}
+impl Drop for Com {
+    fn drop(&mut self) {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+struct Event(HANDLE);
+// Kernel events support cross-thread SetEvent/wait. No COM pointer crosses threads.
+unsafe impl Send for Event {}
+unsafe impl Sync for Event {}
+impl Event {
+    fn new(manual: bool) -> windows::core::Result<Self> {
+        unsafe { Ok(Self(CreateEventW(None, manual, false, None)?)) }
+    }
+}
+impl Drop for Event {
+    fn drop(&mut self) {
+        unsafe {
+            if let Err(error) = CloseHandle(self.0) {
+                crate::logger::log(format!("exclusive event close: {error}"));
+            }
+        }
+    }
+}
+struct Mmcss(HANDLE);
+impl Drop for Mmcss {
+    fn drop(&mut self) {
+        unsafe {
+            if let Err(error) = AvRevertMmThreadCharacteristics(self.0) {
+                crate::logger::log(format!("exclusive MMCSS release: {error}"));
+            }
+        }
+    }
+}
+struct Started(IAudioClient);
+impl Drop for Started {
+    fn drop(&mut self) {
+        unsafe {
+            if let Err(error) = self.0.Stop() {
+                crate::logger::log(format!("exclusive stop: {error}"));
+            }
+        }
+    }
+}
+struct WasapiExclusive {
+    request_id: u64,
+    started: bool,
+    stop: Arc<Event>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+impl PhysicalOutput for WasapiExclusive {
+    // fill_output gates transport pause; keep the endpoint and events until Release (D5).
+    fn pause(&self) {}
+}
+impl Drop for WasapiExclusive {
+    fn drop(&mut self) {
+        unsafe {
+            if let Err(error) = SetEvent(self.stop.0) {
+                crate::logger::log(format!("exclusive stop signal: {error}"));
+            }
+        }
+        if let Some(worker) = self.worker.take() {
+            if worker.join().is_err() {
+                crate::logger::log("exclusive renderer join failed");
+            }
+        }
+        stream_end_if_started(self.started, || {
+            super::super::event(
+                "stream_end",
+                self.request_id,
+                &[
+                    ("stream_id", self.request_id.into()),
+                    ("backend", "WasapiExclusive".into()),
+                ],
+            );
+        });
+    }
+}
+fn endpoint(id: &str) -> windows::core::Result<IMMDevice> {
+    let id = id
+        .parse::<cpal::DeviceId>()
+        .map_err(|_| windows::core::Error::from_hresult(E_INVALIDARG))?;
+    let raw = id.id();
+    let wide: Vec<u16> = raw.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        devices.GetDevice(PCWSTR(wide.as_ptr()))
+    }
+}
+fn client(device: &IMMDevice) -> windows::core::Result<IAudioClient> {
+    unsafe { device.Activate(CLSCTX_ALL, None) }
+}
+fn wave(candidate: Candidate, rate: u32) -> WAVEFORMATEXTENSIBLE {
+    let mut format = WAVEFORMATEXTENSIBLE::default();
+    format.Format.wFormatTag = if candidate.extensible { 0xfffe } else { 1 };
+    format.Format.nChannels = 2;
+    format.Format.nSamplesPerSec = rate;
+    format.Format.wBitsPerSample = (candidate.encoding.bytes() * 8) as u16;
+    format.Format.nBlockAlign = (candidate.encoding.bytes() * 2) as u16;
+    format.Format.nAvgBytesPerSec = rate * candidate.encoding.bytes() as u32 * 2;
+    format.Format.cbSize = if candidate.extensible { 22 } else { 0 };
+    format.Samples.wValidBitsPerSample = if candidate.encoding == Encoding::Int24In32 {
+        24
+    } else {
+        format.Format.wBitsPerSample
+    };
+    format.dwChannelMask = 3;
+    format.SubFormat = GUID::from_u128(if candidate.encoding == Encoding::Float {
+        0x00000003_0000_0010_8000_00aa00389b71
+    } else {
+        0x00000001_0000_0010_8000_00aa00389b71
+    });
+    format
+}
+fn negotiate(client: &IAudioClient, rate: u32) -> windows::core::Result<Option<Candidate>> {
+    try_choose_format(|candidate| {
+        let format = wave(candidate, rate);
+        let code = unsafe {
+            client.IsFormatSupported(
+                AUDCLNT_SHAREMODE_EXCLUSIVE,
+                std::ptr::addr_of!(format.Format),
+                None,
+            )
+        };
+        support_result(code.0)
+            .map_err(|code| windows::core::Error::from_hresult(windows::core::HRESULT(code)))
+    })
+}
+fn require_active(device: &IMMDevice) -> windows::core::Result<()> {
+    if active_device(unsafe { device.GetState()? }.0) {
+        Ok(())
+    } else {
+        Err(windows::core::Error::from_hresult(
+            AUDCLNT_E_DEVICE_INVALIDATED,
+        ))
+    }
+}
+fn wait_for_render(stop: &Event, audio: &Event, timeout: u32) -> windows::core::Result<Wake> {
+    let result = unsafe { WaitForMultipleObjects(&[stop.0, audio.0], false, timeout) };
+    if result == WAIT_OBJECT_0 {
+        Ok(Wake::Stop)
+    } else if result.0 == WAIT_OBJECT_0.0 + 1 {
+        Ok(Wake::Audio)
+    } else if result == WAIT_TIMEOUT {
+        Err(windows::core::Error::new(
+            AUDCLNT_E_DEVICE_INVALIDATED,
+            "audio event timeout",
+        ))
+    } else if result == WAIT_FAILED {
+        Err(windows::core::Error::from_win32())
+    } else {
+        Err(windows::core::Error::from_hresult(E_UNEXPECTED))
+    }
+}
+fn default_rate(device: &IMMDevice) -> windows::core::Result<u32> {
+    unsafe {
+        if let Ok(store) = device.OpenPropertyStore(STGM_READ) {
+            if let Ok(mut value) = store.GetValue(&PKEY_AudioEngine_DeviceFormat) {
+                let rate =
+                    if value.Anonymous.Anonymous.vt == windows::Win32::System::Variant::VT_BLOB {
+                        let blob = value.Anonymous.Anonymous.Anonymous.blob;
+                        if blob.cbSize >= std::mem::size_of::<WAVEFORMATEX>() as u32
+                            && !blob.pBlobData.is_null()
+                        {
+                            Some(
+                                std::ptr::read_unaligned(blob.pBlobData.cast::<WAVEFORMATEX>())
+                                    .nSamplesPerSec,
+                            )
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                let _ =
+                    windows::Win32::System::Com::StructuredStorage::PropVariantClear(&mut value);
+                if let Some(rate) = rate.filter(|rate| *rate > 0) {
+                    return Ok(rate);
+                }
+            }
+        }
+        let client = client(device)?;
+        let format = client.GetMixFormat()?;
+        let rate = (*format).nSamplesPerSec;
+        CoTaskMemFree(Some(format.cast()));
+        Ok(rate)
+    }
+}
+pub(in crate::video) fn device_info(id: &str) -> Result<(Option<u32>, Vec<u32>), String> {
+    // Queries share cpal's STA; the dedicated renderer initializes its own MTA.
+    let _com = Com::new(COINIT_APARTMENTTHREADED).map_err(|e| e.to_string())?;
+    let device = endpoint(id).map_err(|e| e.to_string())?;
+    require_active(&device).map_err(|e| e.to_string())?;
+    let rate = default_rate(&device).map_err(|e| e.to_string()).ok();
+    let client = client(&device).map_err(|e| e.to_string())?;
+    let mut rates = Vec::new();
+    for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+        if negotiate(&client, rate)
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            rates.push(rate);
+        }
+    }
+    Ok((rate, rates))
+}
+// The production caller (running_rate) is `cfg(not(test))`.
+#[cfg_attr(test, allow(dead_code))]
+pub(in crate::video) fn default_device_rate(id: &str) -> Option<u32> {
+    let _com = Com::new(COINIT_APARTMENTTHREADED)
+        .map_err(|e| e.to_string())
+        .ok()?;
+    let device = endpoint(id).map_err(|e| e.to_string()).ok()?;
+    require_active(&device).map_err(|e| e.to_string()).ok()?;
+    default_rate(&device).map_err(|e| e.to_string()).ok()
+}
+pub(in crate::video) fn open(
+    request_id: u64,
+    id: String,
+    label: String,
+    rate: u32,
+    mut render: impl FnMut(&mut [f32]) + Send + 'static,
+    lost: impl Fn(String) + Send + 'static,
+) -> Result<(PhysicalStream, OpenedFormat), String> {
+    let stop = Arc::new(Event::new(true).map_err(|e| e.to_string())?);
+    let worker_stop = stop.clone();
+    let (reply, ready) = crossbeam_channel::bounded(1);
+    let worker = std::thread::Builder::new()
+        .name("audio-exclusive".into())
+        .spawn(move || {
+            let mut announced = false;
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+                    let com = Com::new(COINIT_MULTITHREADED).map_err(|e| e.to_string())?;
+                    scoped_result(com, || -> windows::core::Result<()> {
+                        let mut task = 0;
+                        let mmcss = optional_mmcss(
+                            unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
+                                .map(Mmcss),
+                            |error| {
+                                crate::logger::log(format!(
+                                    "exclusive MMCSS registration failed: {error}"
+                                ))
+                            },
+                        );
+                        let audio = Event::new(false)?;
+                        let device = endpoint(&id)?;
+                        let client = client(&device)?;
+                        let candidate = negotiate(&client, rate)?.ok_or_else(|| {
+                            windows::core::Error::new(
+                                AUDCLNT_E_UNSUPPORTED_FORMAT,
+                                format!(
+                                    "{} kHz の 2ch 形式に対応していません",
+                                    rate as f64 / 1000.0
+                                ),
+                            )
+                        })?;
+                        let format = wave(candidate, rate);
+                        let mut period = 0;
+                        unsafe {
+                            client.GetDevicePeriod(Some(&mut period), None)?;
+                        }
+                        period = period.max(1);
+                        let initialize = |client: &IAudioClient, period| unsafe {
+                            client.Initialize(
+                                AUDCLNT_SHAREMODE_EXCLUSIVE,
+                                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                period,
+                                period,
+                                std::ptr::addr_of!(format.Format),
+                                None,
+                            )
+                        };
+                        let (client, period) = initialize_aligned(
+                            client,
+                            period,
+                            rate,
+                            initialize,
+                            |client| unsafe { client.GetBufferSize() },
+                            || self::client(&device),
+                            |error| error.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED,
+                        )?;
+                        unsafe {
+                            client.SetEventHandle(audio.0)?;
+                        }
+                        let frames = unsafe { client.GetBufferSize()? };
+                        let output: IAudioRenderClient = unsafe { client.GetService()? };
+                        let mut samples = vec![0.0; frames as usize * 2];
+                        let mut converter = Converter::default();
+                        let mut write = || -> windows::core::Result<()> {
+                            render_to_device(&mut render, &mut samples, |samples| {
+                                let data = unsafe { output.GetBuffer(frames)? };
+                                let bytes = unsafe {
+                                    std::slice::from_raw_parts_mut(
+                                        data,
+                                        samples.len() * candidate.encoding.bytes(),
+                                    )
+                                };
+                                render_bytes(samples, &mut converter, candidate.encoding, bytes);
+                                unsafe {
+                                    output.ReleaseBuffer(frames, 0)?;
+                                }
+                                Ok(())
+                            })
+                        };
+                        let _started = Started(client.clone());
+                        let mut opened = OpenedFormat::shared(rate, id, label);
+                        opened.backend = BackendKind::WasapiExclusive;
+                        opened.encoding = candidate.encoding.sample_encoding();
+                        let timeout = (period.saturating_mul(2) / 10_000 + 200)
+                            .clamp(1, u32::MAX as i64) as u32;
+                        let running = render_loop(
+                            &mut write,
+                            || {
+                                unsafe {
+                                    client.Start()?;
+                                }
+                                super::super::event(
+                                    "stream_open",
+                                    request_id,
+                                    &[
+                                        ("stream_id", request_id.into()),
+                                        ("backend", "WasapiExclusive".into()),
+                                        ("sample_rate", rate.into()),
+                                        ("period_100ns", period.into()),
+                                        ("mmcss", mmcss.is_some().into()),
+                                    ],
+                                );
+                                let _ = reply.send(Ok(opened));
+                                announced = true;
+                                Ok(())
+                            },
+                            || wait_for_render(&worker_stop, &audio, timeout),
+                        );
+                        running?;
+                        Ok(())
+                    })
+                }));
+            let error = match result {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some("exclusive renderer panicked".into()),
+            };
+            if let Some(error) = error {
+                if announced {
+                    lost(error);
+                } else {
+                    let _ = reply.send(Err(error));
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let mut stream = WasapiExclusive {
+        request_id,
+        started: false,
+        stop,
+        worker: Some(worker),
+    };
+    match ready.recv() {
+        Ok(Ok(format)) => {
+            stream.started = true;
+            Ok((Box::new(stream), format))
+        }
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err("exclusive renderer stopped before ready".into()),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wave_formats_are_stereo_at_requested_rate_with_correct_valid_bits() {
+        let chosen = choose_format(|candidate| {
+            let format = wave(candidate, 96_000);
+            // Copy packed fields before assertions, which borrow their operands.
+            let (channels, rate, bits, align, size, tag) = (
+                format.Format.nChannels,
+                format.Format.nSamplesPerSec,
+                format.Format.wBitsPerSample,
+                format.Format.nBlockAlign,
+                format.Format.cbSize,
+                format.Format.wFormatTag,
+            );
+            let valid = unsafe { format.Samples.wValidBitsPerSample };
+            assert_eq!(channels, 2);
+            assert_eq!(rate, 96_000);
+            assert_eq!(bits, candidate.encoding.bytes() as u16 * 8);
+            assert_eq!(align, bits / 4);
+            assert_eq!(size, if candidate.extensible { 22 } else { 0 });
+            assert_eq!(tag, if candidate.extensible { 0xfffe } else { 1 });
+            assert_eq!(
+                valid,
+                if candidate.encoding == Encoding::Int24In32 {
+                    24
+                } else {
+                    bits
+                }
+            );
+            false
+        });
+        assert!(chosen.is_none());
+    }
+    #[test]
+    fn stop_event_releases_wait_without_device_event() {
+        let stop = Arc::new(Event::new(true).unwrap());
+        let signal = stop.clone();
+        let worker = std::thread::spawn(move || {
+            let audio = Event::new(false).unwrap();
+            matches!(wait_for_render(&stop, &audio, 1000).unwrap(), Wake::Stop)
+        });
+        unsafe {
+            SetEvent(signal.0).unwrap();
+        }
+        assert!(worker.join().unwrap());
+    }
+    #[test]
+    fn absent_device_event_has_a_bounded_timeout_and_stop_has_priority() {
+        let stop = Event::new(true).unwrap();
+        let audio = Event::new(false).unwrap();
+        assert_eq!(
+            wait_for_render(&stop, &audio, 1).err().unwrap().code(),
+            AUDCLNT_E_DEVICE_INVALIDATED
+        );
+        unsafe {
+            SetEvent(stop.0).unwrap();
+            SetEvent(audio.0).unwrap();
+        }
+        assert!(matches!(
+            wait_for_render(&stop, &audio, 0).unwrap(),
+            Wake::Stop
+        ));
+    }
+    #[test]
+    #[ignore = "probe: requires a real WASAPI endpoint"]
+    fn probe_exclusive_default_device_capabilities() {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        let id = cpal::default_host()
+            .default_output_device()
+            .unwrap()
+            .id()
+            .unwrap();
+        let (rate, rates) = device_info(&id.to_string()).unwrap();
+        assert!(rate.is_some_and(|rate| rate > 0));
+        assert!(!rates.is_empty());
+    }
+    #[test]
+    #[ignore = "probe: takes a real WASAPI endpoint exclusively"]
+    fn probe_exclusive_initial_write_and_stop() {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let id = cpal::default_host()
+            .default_output_device()
+            .unwrap()
+            .id()
+            .unwrap()
+            .to_string();
+        let (rate, _) = device_info(&id).unwrap();
+        let rate = rate.expect("device default rate");
+        let writes = Arc::new(AtomicUsize::new(0));
+        let count = writes.clone();
+        let errors = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let lost = errors.clone();
+        let (stream, format) = open(
+            0,
+            id,
+            "probe".into(),
+            rate,
+            move |out| {
+                out.fill(0.0);
+                count.fetch_add(1, Ordering::AcqRel);
+            },
+            move |error| {
+                lost.lock().unwrap().push(error);
+            },
+        )
+        .unwrap();
+        assert_eq!(format.backend, BackendKind::WasapiExclusive);
+        assert!(writes.load(Ordering::Acquire) > 0);
+        drop(stream);
+        assert!(errors.lock().unwrap().is_empty());
+    }
+}

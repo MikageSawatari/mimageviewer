@@ -5463,9 +5463,69 @@ pub(crate) struct FavoriteViewOverlay {
     pub(crate) common: FavoriteViewState,
 }
 
+/// Physical audio routing is local to this PC and is not transferred.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AudioOutputMode {
+    #[default]
+    Shared,
+    WasapiExclusive,
+    Asio,
+}
+
+#[cfg(test)]
+mod audio_output_settings_tests {
+    use super::{AudioOutputMode, Settings};
+
+    #[test]
+    fn old_settings_default_to_shared_windows_default_output() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.audio_output_mode, AudioOutputMode::Shared);
+        assert!(settings.audio_output_device_id.is_none());
+        assert!(settings.audio_output_device_label.is_empty());
+        assert!(settings.audio_output_sample_rate.is_none());
+    }
+
+    #[test]
+    fn audio_output_settings_roundtrip_including_unavailable_asio() {
+        for mode in [
+            AudioOutputMode::Shared,
+            AudioOutputMode::WasapiExclusive,
+            AudioOutputMode::Asio,
+        ] {
+            let settings = Settings {
+                audio_output_mode: mode,
+                audio_output_device_id: Some("endpoint-or-driver".to_owned()),
+                audio_output_device_label: "output".to_owned(),
+                audio_output_sample_rate: Some(96_000),
+                ..Settings::default()
+            };
+            let loaded: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(loaded.audio_output_mode, mode);
+            assert_eq!(
+                loaded.audio_output_device_id,
+                settings.audio_output_device_id
+            );
+            assert_eq!(
+                loaded.audio_output_device_label,
+                settings.audio_output_device_label
+            );
+            assert_eq!(loaded.audio_output_sample_rate, Some(96_000));
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(remote = "Settings")]
 pub struct Settings {
+    #[serde(default)]
+    pub audio_output_mode: AudioOutputMode,
+    #[serde(default)]
+    pub audio_output_device_id: Option<String>,
+    #[serde(default)]
+    pub audio_output_device_label: String,
+    #[serde(default)]
+    pub audio_output_sample_rate: Option<u32>,
     /// OS-global board shortcuts are preferences, separate from the application keymap.
     #[serde(default)]
     pub(crate) ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
@@ -9007,6 +9067,10 @@ fn sanitize_optional_details_column_width(width: &mut Option<f32>) {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            audio_output_mode: AudioOutputMode::Shared,
+            audio_output_device_id: None,
+            audio_output_device_label: String::new(),
+            audio_output_sample_rate: None,
             ref_board_hotkeys: Default::default(),
             ref_board_history_enabled: true,
             ref_board_border_enabled: true,

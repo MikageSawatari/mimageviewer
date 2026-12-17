@@ -5203,6 +5203,7 @@ pub struct NativeOverlayTagDef {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeOverlayMetadata {
+    pub audio_output_status: String,
     pub item_key: String,
     pub file_name: String,
     pub title: Option<String>,
@@ -18996,6 +18997,7 @@ fn draw_native_bottom_controls(
 
 fn native_hud_multitrack_fixture_metadata() -> NativeOverlayMetadata {
     NativeOverlayMetadata {
+        audio_output_status: String::new(),
         item_key: "test-video".to_owned(),
         file_name: "test-video.mp4".to_owned(),
         title: None,

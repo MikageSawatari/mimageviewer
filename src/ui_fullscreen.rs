@@ -66866,7 +66866,10 @@ impl App {
             hud_top.max(band_top + 1.0)
         };
         let central_rect = egui::Rect::from_min_max(
-            egui::pos2(content_rect.left() + content_gutter, band_top),
+            egui::pos2(
+                content_rect.left() + content_gutter,
+                (band_top + 20.0).min(central_bottom - 1.0),
+            ),
             egui::pos2(content_rect.right() - content_gutter, central_bottom),
         );
 
@@ -67025,6 +67028,19 @@ impl App {
         // 後段のパネル・popup 描画前に戻して背面の ScrollArea に渡さない。
         let mut panel_scroll_input = pointer_over_panel
             .then(|| FsHudPopupWheelInput::take(ctx, FsHudPopupWheelTarget::TopBar));
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            let status_rect = egui::Rect::from_min_max(
+                egui::pos2(central_rect.left(), band_top),
+                egui::pos2(central_rect.right(), central_rect.top()),
+            );
+            ui.painter().with_clip_rect(status_rect).text(
+                status_rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                player.audio_output_status(),
+                egui::FontId::proportional(12.0),
+                fg,
+            );
+        }
         if show_timeline {
             // タイムラインは複数行 (row) になり中央領域より高くなるので ScrollArea で縦スクロール。
             // 子 UI は常に DARK visuals (フルスクリーン内は黒背景ベース統一)。

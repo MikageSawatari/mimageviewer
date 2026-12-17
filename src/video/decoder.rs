@@ -346,6 +346,9 @@ fn send_demux_msg_cancel_aware<T>(
         queue_cap,
     );
     loop {
+        if observe_output_lane_end(clock, cancel) && stream == "audio" {
+            return false;
+        }
         if cancel.load(Ordering::Acquire) {
             return false;
         }
@@ -425,6 +428,9 @@ fn send_demux_packet_seek_aware<T>(
         queue_cap,
     );
     loop {
+        if observe_output_lane_end(clock, cancel) && stream == "audio" {
+            return DemuxPacketSend::AudioDisconnected;
+        }
         if cancel.load(Ordering::Acquire) {
             return DemuxPacketSend::Cancelled;
         }
@@ -507,6 +513,9 @@ fn send_audio_packet_with_video_drain(
         AUDIO_PACKET_QUEUE_CAP,
     );
     loop {
+        if observe_output_lane_end(clock, cancel) {
+            return DemuxPacketSend::AudioDisconnected;
+        }
         if cancel.load(Ordering::Acquire) {
             return DemuxPacketSend::Cancelled;
         }
@@ -1656,13 +1665,12 @@ pub(super) const AUDIO_ONLY_LANE_LOST_REASON: &str =
 /// Audio-only has no remaining decode lane. The demux exits immediately, so
 /// unlike AudioInactive this terminal event cannot be retried by its loop.
 fn send_audio_only_lane_failed(
+    kind: crate::video::engine::state::AudioLaneFailure,
     cancel: &AtomicBool,
     engine_event_tx: &crate::video::EngineEventSender,
 ) {
     let mut event = crate::video::engine::EngineEvent::Decoder(
-        crate::video::engine::state::DecoderEvent::Failed {
-            reason: AUDIO_ONLY_LANE_LOST_REASON.to_string(),
-        },
+        crate::video::engine::state::DecoderEvent::AudioLaneFailed { kind },
     );
     engine_event_tx.wake_ui();
     loop {
@@ -1686,17 +1694,23 @@ fn detach_audio_lane(
     has_video: bool,
     cancel: &AtomicBool,
 ) {
+    if let Some(request) = clock.audio_output_request.get() {
+        request.lost(super::audio_device::OutputFailure::DecodeEnded);
+    }
     if let Some(selection) = selection {
         selection.close_lane();
     }
     *audio_stream_idx = None;
     *audio_time_base = None;
+    if clock.audio_lane_lost() {
+        return;
+    }
     let current_pts = clock.now_secs();
     clock.mark_audio_lane_lost();
     clock.set_fallback_anchor(current_pts);
     clock.reset_audio_bookkeeping_only();
     if !has_video {
-        send_audio_only_lane_failed(cancel, engine_event_tx);
+        send_audio_only_lane_failed(output_failure_kind(clock), cancel, engine_event_tx);
         return;
     }
     *pending_audio_inactive = Some(crate::video::engine::EngineEvent::Audio(
@@ -1705,10 +1719,123 @@ fn detach_audio_lane(
     retry_audio_inactive(pending_audio_inactive, engine_event_tx);
 }
 
+pub(super) fn output_failure_kind(
+    clock: &AvClock,
+) -> crate::video::engine::state::AudioLaneFailure {
+    use super::audio_device::{OutputFailure, OutputState};
+    if clock.audio_output_request.get().is_some_and(|r| {
+        matches!(
+            r.state(),
+            OutputState::Lost(OutputFailure::DeviceLost(_) | OutputFailure::ServiceStopped)
+                | OutputState::NoAudio(
+                    OutputFailure::Open(_)
+                        | OutputFailure::Unavailable(_)
+                        | OutputFailure::Timeout
+                        | OutputFailure::ServiceStopped
+                        | OutputFailure::DeviceLost(_)
+                )
+        )
+    }) {
+        crate::video::engine::state::AudioLaneFailure::Output
+    } else {
+        crate::video::engine::state::AudioLaneFailure::Decode
+    }
+}
+
+fn publish_audio_lane_end(
+    clock: &AvClock,
+    events: &crate::video::EngineEventSender,
+    has_video: bool,
+    cancel: &AtomicBool,
+) {
+    // Only the demux calls this, including while retaining a back-pressured video message.
+    if cancel.load(Ordering::Acquire) {
+        return;
+    }
+    if clock.audio_output_request.get().is_some_and(|r| {
+        matches!(
+            r.state(),
+            super::audio_device::OutputState::Closed
+                | super::audio_device::OutputState::NoAudio(
+                    super::audio_device::OutputFailure::NoTrack
+                )
+        )
+    }) {
+        return;
+    }
+    if let Some(selection) = clock.audio_track_selection.get() {
+        selection.close_lane();
+    }
+    if clock.audio_lane_lost() {
+        return;
+    }
+    let current_pts = clock.now_secs();
+    clock.mark_audio_lane_lost();
+    clock.set_fallback_anchor(current_pts);
+    clock.reset_audio_bookkeeping_only();
+    if !has_video {
+        send_audio_only_lane_failed(output_failure_kind(clock), cancel, events);
+        return;
+    }
+    if let Some(request) = clock.audio_output_request.get() {
+        let mut pending = request.audio_inactive.lock().unwrap();
+        *pending = Some(crate::video::engine::EngineEvent::Audio(
+            crate::video::engine::state::AudioEvent::AudioInactive,
+        ));
+        retry_audio_inactive(&mut pending, events);
+    }
+}
+
+fn initial_lane_rate(
+    state: super::audio_device::OutputState,
+    fallback: u32,
+    published: impl FnOnce() -> Option<u32>,
+    cancelled: bool,
+) -> Option<u32> {
+    use super::audio_device::OutputState;
+    if cancelled || matches!(state, OutputState::Closed) {
+        return None;
+    }
+    Some(match state {
+        OutputState::Ready { sample_rate, .. } => sample_rate,
+        _ => published().unwrap_or(fallback),
+    })
+}
+
+fn observe_output_lane_end(clock: &AvClock, cancel: &AtomicBool) -> bool {
+    if cancel.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(request) = clock.audio_output_request.get() else {
+        return false;
+    };
+    let lost = match request.state() {
+        super::audio_device::OutputState::Lost(_) => true,
+        super::audio_device::OutputState::NoAudio(reason) => {
+            reason != super::audio_device::OutputFailure::NoTrack
+        }
+        _ => false,
+    };
+    if !lost {
+        return false;
+    }
+    retry_audio_inactive(
+        &mut request.audio_inactive.lock().unwrap(),
+        request.event_sender(),
+    );
+    if let Some(has_video) = request.has_video.get() {
+        publish_audio_lane_end(clock, request.event_sender(), *has_video, cancel);
+    }
+    true
+}
+
 struct AudioWorkerExitGuard(Arc<AvClock>);
 
 impl Drop for AudioWorkerExitGuard {
     fn drop(&mut self) {
+        if let Some(request) = self.0.audio_output_request.get() {
+            request.lost(super::audio_device::OutputFailure::DecodeEnded);
+        }
         self.0.note_audio_worker_exit();
     }
 }
@@ -1802,6 +1929,24 @@ enum AudioDecodeInput {
     Packet(AudioPacketMsg),
 }
 
+fn recv_audio_decode_input_with_output(
+    audio_ctl_rx: &Receiver<AudioControlMsg>,
+    audio_pkt_rx: &Receiver<AudioPacketMsg>,
+    clock: &AvClock,
+) -> Option<AudioDecodeInput> {
+    let end = clock
+        .audio_output_request
+        .get()
+        .map(|r| r.lane_end())
+        .unwrap_or_else(crossbeam_channel::never);
+    crossbeam_channel::select_biased! {
+        recv(end) -> _ => None,
+        recv(audio_ctl_rx) -> msg => msg.ok().map(AudioDecodeInput::Control),
+        recv(audio_pkt_rx) -> msg => msg.ok().map(AudioDecodeInput::Packet),
+    }
+}
+
+#[cfg(test)]
 fn recv_audio_decode_input(
     audio_ctl_rx: &Receiver<AudioControlMsg>,
     audio_pkt_rx: &Receiver<AudioPacketMsg>,
@@ -2292,6 +2437,11 @@ pub(crate) fn spawn_with_initial_audio_track(
                     initial_audio_track,
                 );
             }));
+            // Early input errors and panic can return before begin(). Do not leave
+            // the pump waiting for a request that this demux will never start.
+            if let Some(request) = clock_for_panic.audio_output_request.get() {
+                request.fail_initial(super::audio_device::OutputFailure::DecodeEnded);
+            }
             if outcome.is_err() {
                 // info 未送信 (= 再生開始前の panic) なら Err を流して open path を
                 // エラー表示に倒す (info_rx の Err 経路 = VideoPlayer.error)。
@@ -2873,6 +3023,23 @@ fn run_decoder(
             Some(choice),
         ) == Some(choice.stream_index)
     });
+    let output_request = clock.audio_output_request.get().cloned();
+    if let Some(request) = &output_request {
+        let _ = request.has_video.set(has_video);
+    }
+    let target_audio_sample_rate = if let Some(request) = &output_request {
+        let Some(rate) = initial_lane_rate(
+            request.begin(initial_stream_index.is_some()),
+            target_audio_sample_rate,
+            || super::audio_device::published_output().map(|o| o.sample_rate),
+            cancel.load(Ordering::Acquire),
+        ) else {
+            return;
+        };
+        rate
+    } else {
+        target_audio_sample_rate
+    };
     let selected_audio_stream = initial_stream_index.and_then(|index| input.stream(index));
     #[cfg(test)]
     let injected_open_setup_failure = clock.take_audio_setup_failure_for_test();
@@ -2897,10 +3064,16 @@ fn run_decoder(
                 .ok()
         });
     }
+    if audio_setup.is_none() {
+        if let Some(request) = &output_request {
+            request.lost(super::audio_device::OutputFailure::SetupFailed);
+        }
+    }
     let audio_track_selection = audio_setup.as_ref().map(|setup| {
         Arc::new(crate::video::audio_track_selection::AudioTrackSelection::new(setup.stream_idx))
     });
     if let Some(selection) = audio_track_selection.as_ref() {
+        let _ = clock.audio_track_selection.set(Arc::clone(selection));
         let _ = audio_track_selection_tx.try_send(Arc::clone(selection));
     }
 
@@ -3420,7 +3593,11 @@ fn run_decoder(
     let mut pending_seek_completed: Option<(u64, f64)> = None;
     // AudioInactive is a one-shot readiness change; a full engine event lane
     // must not lose it, including while demux is idle at EOF.
-    let mut pending_audio_inactive: Option<crate::video::engine::EngineEvent> = None;
+    let pending_audio_inactive = clock
+        .audio_output_request
+        .get()
+        .map(|request| Arc::clone(&request.audio_inactive))
+        .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
     // Both decode workers start at open serial 0. Requests made while opening
     // are still pending and must be handled before any packet gets their serial.
     let mut demux_serial = DemuxSerial(0);
@@ -3430,13 +3607,15 @@ fn run_decoder(
         if cancel.load(Ordering::Acquire) {
             break;
         }
-        if audio_stream_idx_for_demux.is_some() && clock.audio_worker_exited() {
+        if audio_stream_idx_for_demux.is_some()
+            && (observe_output_lane_end(&clock, &cancel) || clock.audio_worker_exited())
+        {
             detach_audio_lane(
                 &mut audio_stream_idx_for_demux,
                 &mut audio_time_base_for_demux,
                 &clock,
                 audio_track_selection.as_deref(),
-                &mut pending_audio_inactive,
+                &mut pending_audio_inactive.lock().unwrap(),
                 &engine_event_tx,
                 video_stream_idx.is_some(),
                 &cancel,
@@ -3445,11 +3624,14 @@ fn run_decoder(
                 break 'outer;
             }
         }
-        retry_audio_inactive(&mut pending_audio_inactive, &engine_event_tx);
+        retry_audio_inactive(
+            &mut pending_audio_inactive.lock().unwrap(),
+            &engine_event_tx,
+        );
         // 前回失敗した SeekCompleted を再送。新しい seek が始まっていたら (serial が進んで
         // いたら) demux はこの後その seek を処理して新しい SeekCompleted を送るので、stale な
         // pending は捨てる。
-        if pending_audio_inactive.is_none()
+        if pending_audio_inactive.lock().unwrap().is_none()
             && let Some((pending_serial, pending_pts)) = pending_seek_completed
         {
             if pending_serial != clock.current_seek_serial() {
@@ -3835,7 +4017,7 @@ fn run_decoder(
                         &mut audio_time_base_for_demux,
                         &clock,
                         audio_track_selection.as_deref(),
-                        &mut pending_audio_inactive,
+                        &mut pending_audio_inactive.lock().unwrap(),
                         &engine_event_tx,
                         video_stream_idx.is_some(),
                         &cancel,
@@ -3886,7 +4068,7 @@ fn run_decoder(
                     actual_pts: audio_adoption_start_secs,
                 },
             );
-            if pending_audio_inactive.is_some() {
+            if pending_audio_inactive.lock().unwrap().is_some() {
                 pending_seek_completed = Some((serial, audio_adoption_start_secs));
             } else {
                 match engine_event_tx.try_send(completed) {
@@ -4109,7 +4291,7 @@ fn run_decoder(
                                 &mut audio_time_base_for_demux,
                                 &clock,
                                 audio_track_selection.as_deref(),
-                                &mut pending_audio_inactive,
+                                &mut pending_audio_inactive.lock().unwrap(),
                                 &engine_event_tx,
                                 video_stream_idx.is_some(),
                                 &cancel,
@@ -4192,13 +4374,15 @@ fn run_decoder(
                     crate::logger::log(format!("video decoder finished: {}", path.display()));
                     break 'outer;
                 }
-                if audio_stream_idx_for_demux.is_some() && clock.audio_worker_exited() {
+                if audio_stream_idx_for_demux.is_some()
+                    && (observe_output_lane_end(&clock, &cancel) || clock.audio_worker_exited())
+                {
                     detach_audio_lane(
                         &mut audio_stream_idx_for_demux,
                         &mut audio_time_base_for_demux,
                         &clock,
                         audio_track_selection.as_deref(),
-                        &mut pending_audio_inactive,
+                        &mut pending_audio_inactive.lock().unwrap(),
                         &engine_event_tx,
                         video_stream_idx.is_some(),
                         &cancel,
@@ -4207,8 +4391,11 @@ fn run_decoder(
                         break 'outer;
                     }
                 }
-                retry_audio_inactive(&mut pending_audio_inactive, &engine_event_tx);
-                if pending_audio_inactive.is_none() {
+                retry_audio_inactive(
+                    &mut pending_audio_inactive.lock().unwrap(),
+                    &engine_event_tx,
+                );
+                if pending_audio_inactive.lock().unwrap().is_none() {
                     if let Some((pending_serial, pending_pts)) = pending_seek_completed {
                         if pending_serial != clock.current_seek_serial() {
                             pending_seek_completed = None;
@@ -6484,11 +6671,15 @@ fn run_audio_decode(
     let mut pause_park_last_log: Option<std::time::Instant> = None;
 
     'outer: loop {
-        if cancel.load(Ordering::Acquire) {
+        if cancel.load(Ordering::Acquire)
+            || clock.audio_output_request.get().is_some_and(|r| r.ended())
+        {
             break;
         }
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire)
+                || clock.audio_output_request.get().is_some_and(|r| r.ended())
+            {
                 break 'outer;
             }
             let live_seek_serial = clock.current_seek_serial();
@@ -6564,7 +6755,7 @@ fn run_audio_decode(
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let msg = match recv_audio_decode_input(&audio_ctl_rx, &audio_pkt_rx) {
+        let msg = match recv_audio_decode_input_with_output(&audio_ctl_rx, &audio_pkt_rx, &clock) {
             Some(m) => m,
             // demux 側が exit (= run_decoder 終了 / cancel) → channel sender drop →
             // 自スレッドも exit。
@@ -6621,7 +6812,9 @@ fn run_audio_decode(
                 }
                 let mut frame = Audio::empty();
                 while setup.decoder.receive_frame(&mut frame).is_ok() {
-                    if cancel.load(Ordering::Acquire) {
+                    if cancel.load(Ordering::Acquire)
+                        || clock.audio_output_request.get().is_some_and(|r| r.ended())
+                    {
                         break 'outer;
                     }
                     if !emit_audio_frame(
@@ -6721,7 +6914,9 @@ fn run_audio_decode(
                 }
                 let mut frame = Audio::empty();
                 while setup.decoder.receive_frame(&mut frame).is_ok() {
-                    if cancel.load(Ordering::Acquire) {
+                    if cancel.load(Ordering::Acquire)
+                        || clock.audio_output_request.get().is_some_and(|r| r.ended())
+                    {
                         break 'outer;
                     }
                     if clock.current_seek_serial() != current_seek_serial {
@@ -6962,14 +7157,17 @@ fn drain_audio_resampler(
 ) -> bool {
     use ffmpeg_the_third::format::sample::{Sample, Type as SampleType};
     use ffmpeg_the_third::util::frame::audio::Audio;
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire) || clock.audio_output_request.get().is_some_and(|r| r.ended())
+    {
         return false;
     }
     let mut flushed_frames = 0;
     // The same-rate multichannel fast path never sends input to swr.
     if setup.fast_downmix.is_none() && timeline.output_pts().is_some() {
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire)
+                || clock.audio_output_request.get().is_some_and(|r| r.ended())
+            {
                 return false;
             }
             if clock.current_seek_serial() != serial {
@@ -7050,7 +7248,8 @@ fn emit_audio_frame(
     use ffmpeg::util::frame::audio::Audio;
     use ffmpeg_the_third as ffmpeg;
 
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire) || clock.audio_output_request.get().is_some_and(|r| r.ended())
+    {
         return false;
     }
     let emit_t0 = std::time::Instant::now();
@@ -7241,7 +7440,8 @@ fn emit_audio_samples(
     engine_state: &std::sync::atomic::AtomicU8,
     cancel: &AtomicBool,
 ) -> bool {
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire) || clock.audio_output_request.get().is_some_and(|r| r.ended())
+    {
         return false;
     }
     let ConvertedAudio {
@@ -7286,7 +7486,8 @@ fn emit_audio_samples(
     // 1 stereo pair = 2 float (samples_per_sec stereo = setup.out_rate * 2)
     let frame_sample_pairs = samples.len() / CHANNELS;
     let duration_secs = frame_sample_pairs as f64 / setup.out_rate as f64;
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire) || clock.audio_output_request.get().is_some_and(|r| r.ended())
+    {
         return false;
     }
     if clock.current_seek_serial() != current_seek_serial {
@@ -7343,7 +7544,9 @@ fn emit_audio_samples(
     );
     let mut pending_frame = Some(frame_out);
     loop {
-        if cancel.load(Ordering::Acquire) {
+        if cancel.load(Ordering::Acquire)
+            || clock.audio_output_request.get().is_some_and(|r| r.ended())
+        {
             clock.add_audio_tx_queued_secs_for_epoch(-queued_wall_secs, audio_tx_accounting_epoch);
             return false;
         }
@@ -10155,6 +10358,468 @@ pub(in crate::video) mod audio_track_fixture_tests {
     use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
     use std::time::Duration;
 
+    fn fake_output(
+        clock: &Arc<AvClock>,
+        events: EngineEventSender,
+    ) -> Arc<crate::video::audio_device::AudioOutputRequest> {
+        use crate::video::audio_device::*;
+        struct Stream;
+        impl PhysicalOutput for Stream {
+            fn pause(&self) {}
+        }
+        let request = AudioOutputRequest::new(events, false);
+        request.arm(
+            Box::new(SharedCpal(|| {
+                Ok((
+                    Box::new(Stream) as PhysicalStream,
+                    OpenedFormat::shared(48_000, "fake".into(), "fake".into()),
+                ))
+            })),
+            Box::new(|| {}),
+        );
+        assert!(matches!(request.begin(true), OutputState::Ready { .. }));
+        assert!(clock.audio_output_request.set(Arc::clone(&request)).is_ok());
+        request
+    }
+
+    #[test]
+    fn output_loss_wakes_packet_receiver_without_dropping_producer() {
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (events, _) = bounded(4);
+        let output = fake_output(
+            &clock,
+            EngineEventSender::new(events, Arc::new(VideoUiWake::default())),
+        );
+        let (_control, controls) = bounded(1);
+        let (_packet, packets) = bounded(1);
+        let worker = std::thread::spawn(move || {
+            super::recv_audio_decode_input_with_output(&controls, &packets, &clock).is_none()
+        });
+        output.lost(crate::video::audio_device::OutputFailure::DeviceLost(
+            "removed".into(),
+        ));
+        assert!(worker.join().unwrap());
+        output.close();
+    }
+
+    #[test]
+    fn unavailable_selected_output_is_output_failure_instead_of_decode_failure() {
+        use crate::video::audio_device::*;
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (events, _) = bounded(1);
+        let request = AudioOutputRequest::new(
+            EngineEventSender::new(events, Arc::new(VideoUiWake::default())),
+            false,
+        );
+        request.fail_initial(OutputFailure::Unavailable("missing device".into()));
+        assert!(clock.audio_output_request.set(request).is_ok());
+        assert_eq!(
+            super::output_failure_kind(&clock),
+            crate::video::engine::state::AudioLaneFailure::Output
+        );
+    }
+    #[test]
+    fn timeout_closed_and_no_track_never_wait_for_running_rate() {
+        use crate::video::audio_device::*;
+        for reason in [OutputFailure::Timeout, OutputFailure::NoTrack] {
+            assert_eq!(
+                super::initial_lane_rate(OutputState::NoAudio(reason), 48_000, || None, false),
+                Some(48_000)
+            );
+        }
+        assert_eq!(
+            super::initial_lane_rate(
+                OutputState::Closed,
+                48_000,
+                || panic!("closed must not read R"),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            super::initial_lane_rate(
+                OutputState::NoAudio(OutputFailure::Timeout),
+                48_000,
+                || Some(96_000),
+                false
+            ),
+            Some(96_000)
+        );
+    }
+    #[test]
+    fn no_track_closed_and_cancelled_video_do_not_publish_audio_loss() {
+        use crate::video::audio_device::*;
+        for closed in [false, true] {
+            let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+            let (tx, rx) = bounded(8);
+            let request = AudioOutputRequest::new(
+                EngineEventSender::new(tx, Arc::new(VideoUiWake::default())),
+                false,
+            );
+            request.has_video.set(true).unwrap();
+            if closed {
+                request.close();
+            } else {
+                request.begin(false);
+            }
+            assert!(clock.audio_output_request.set(request).is_ok());
+            for _ in 0..3 {
+                assert!(!super::observe_output_lane_end(
+                    &clock,
+                    &AtomicBool::new(false)
+                ));
+            }
+            assert!(!super::observe_output_lane_end(
+                &clock,
+                &AtomicBool::new(true)
+            ));
+            assert!(!clock.audio_lane_lost());
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn input_error_before_begin_releases_output_waiter_without_ui_tick() {
+        use crate::video::audio_device::*;
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (events, _received) = bounded(64);
+        let output = AudioOutputRequest::new(
+            EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+            false,
+        );
+        output.arm(
+            Box::new(SharedCpal(
+                || -> Result<(PhysicalStream, OpenedFormat), String> {
+                    panic!("input probing failed before requesting a device")
+                },
+            )),
+            Box::new(|| {}),
+        );
+        assert!(clock.audio_output_request.set(Arc::clone(&output)).is_ok());
+        let (entered, started) = bounded(0);
+        let (finished, result) = bounded(1);
+        let waiter = {
+            let output = Arc::clone(&output);
+            std::thread::spawn(move || {
+                entered.send(()).unwrap();
+                finished.send(output.wait_for_begin()).unwrap();
+            })
+        };
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        // A fresh directory guarantees a missing input without using fixture media.
+        let directory = tempfile::tempdir().unwrap();
+        let handles = spawn(
+            directory.path().join("missing.mkv"),
+            clock,
+            cancel,
+            48_000,
+            false,
+            crate::settings::VideoDeinterlaceMode::Off,
+            #[cfg(windows)]
+            None,
+            Arc::new(AtomicU8::new(state_code::LOADING)),
+            EngineEventSender::new(events, Arc::new(VideoUiWake::default())),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(super::VideoDynamicState::default()),
+        );
+        assert!(
+            handles
+                .info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(3)).unwrap(),
+            OutputState::NoAudio(OutputFailure::DecodeEnded)
+        );
+        assert_eq!(
+            output.lane_end().recv_timeout(Duration::from_secs(3)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        );
+        waiter.join().unwrap();
+        output.close();
+    }
+
+    #[test]
+    fn initial_output_failure_keeps_audio_metadata_for_video_and_audio_only() {
+        use crate::video::audio_device::*;
+        for name in ["multi.mkv", "multi-audio.m4a"] {
+            let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (events, _received) = bounded(64);
+            let output = AudioOutputRequest::new(
+                EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+                false,
+            );
+            output.arm(
+                Box::new(SharedCpal(
+                    || -> Result<(PhysicalStream, OpenedFormat), String> {
+                        Err("unavailable".into())
+                    },
+                )),
+                Box::new(|| {}),
+            );
+            assert!(matches!(output.begin(true), OutputState::NoAudio(_)));
+            assert!(clock.audio_output_request.set(Arc::clone(&output)).is_ok());
+            let handles = spawn_headless(
+                name,
+                Arc::clone(&clock),
+                Arc::clone(&cancel),
+                Arc::new(AtomicU8::new(state_code::BUFFERING)),
+                events,
+            );
+            let info = handles
+                .info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert!(info.has_audio);
+            assert!(info.opened_audio_stream_index.is_some());
+            assert!(!info.audio_tracks.is_empty());
+            cancel.store(true, Ordering::Release);
+            output.close();
+        }
+    }
+
+    #[test]
+    fn setup_failure_after_ready_retires_output_and_keeps_video() {
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        clock.fail_next_audio_setup_for_test();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (events, _received) = bounded(64);
+        let output = fake_output(
+            &clock,
+            EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+        );
+        let handles = spawn_headless(
+            "multi.mkv",
+            Arc::clone(&clock),
+            Arc::clone(&cancel),
+            Arc::new(AtomicU8::new(state_code::BUFFERING)),
+            events,
+        );
+        let info = handles
+            .info_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert!(info.has_video);
+        assert!(!info.has_audio);
+        assert_eq!(
+            output.state(),
+            crate::video::audio_device::OutputState::Lost(
+                crate::video::audio_device::OutputFailure::SetupFailed
+            )
+        );
+        assert!(
+            output
+                .lane_end()
+                .recv_timeout(Duration::from_secs(1))
+                .is_err()
+        );
+        cancel.store(true, Ordering::Release);
+        output.close();
+    }
+
+    #[test]
+    fn output_loss_with_full_engine_and_video_queues_preserves_video_message() {
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (events, received) = bounded(1);
+        let output = fake_output(
+            &clock,
+            EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+        );
+        let _ = output.has_video.set(true);
+        events
+            .send(EngineEvent::Decoder(DecoderEvent::FirstFrameReady {
+                epoch: 0,
+                pts: 0.0,
+            }))
+            .unwrap();
+        let (video, queued) = bounded(1);
+        video.send(8_u8).unwrap();
+        let (entered, started) = bounded(0);
+        let (finished, done) = bounded(1);
+        let worker_clock = Arc::clone(&clock);
+        let worker = std::thread::spawn(move || {
+            entered.send(()).unwrap();
+            let result = super::send_demux_packet_seek_aware(
+                &video,
+                17,
+                &worker_clock,
+                &AtomicU8::new(state_code::BUFFERING),
+                &AtomicBool::new(false),
+                "video",
+                1,
+            );
+            finished.send(result).unwrap();
+        });
+        started.recv().unwrap();
+        output.lost(crate::video::audio_device::OutputFailure::DeviceLost(
+            "removed".into(),
+        ));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !clock.audio_lane_lost() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(clock.audio_lane_lost());
+        assert_eq!(queued.recv().unwrap(), 8);
+        assert!(matches!(
+            done.recv_timeout(Duration::from_secs(2)).unwrap(),
+            super::DemuxPacketSend::Sent
+        ));
+        assert_eq!(queued.recv().unwrap(), 17);
+        received.recv().unwrap();
+        super::observe_output_lane_end(&clock, &AtomicBool::new(false));
+        assert!(matches!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            EngineEvent::Audio(AudioEvent::AudioInactive)
+        ));
+        worker.join().unwrap();
+        output.close();
+    }
+
+    #[test]
+    fn output_loss_in_play_pause_seek_buffering_eos_and_track_switch_detaches_lane() {
+        for state in [
+            state_code::PLAYING,
+            state_code::PAUSED,
+            state_code::SEEKING,
+            state_code::BUFFERING,
+            state_code::EOF,
+        ] {
+            let serial = Arc::new(AtomicU64::new(0));
+            let clock = Arc::new(AvClock::new(1.0, serial.clone()));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (events, received) = bounded(1);
+            let output = fake_output(
+                &clock,
+                EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+            );
+            let handles = spawn_headless(
+                "multi.mkv",
+                Arc::clone(&clock),
+                Arc::clone(&cancel),
+                Arc::new(AtomicU8::new(state)),
+                events,
+            );
+            let info = handles
+                .info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert!(info.has_audio && info.has_video);
+            let mut actor = EngineActor::new(
+                OpenOptions {
+                    autoplay: state != state_code::PAUSED,
+                    ..Default::default()
+                },
+                serial,
+                Arc::clone(&clock),
+            );
+            actor.begin_loading();
+            actor.handle_decoder_event(DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: info.duration_secs,
+                has_video: info.has_video,
+                has_audio: info.has_audio,
+            });
+            actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 });
+            if state == state_code::PLAYING || state == state_code::PAUSED {
+                actor.handle_audio_event(AudioEvent::BufferReady {
+                    epoch: 0,
+                    pts: 0.0,
+                    wall_now: std::time::Instant::now(),
+                });
+                assert_eq!(
+                    actor.published_state_handle().load(Ordering::Acquire),
+                    state
+                );
+            }
+
+            let selection = handles
+                .audio_track_selection_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            if state == state_code::PLAYING {
+                clock.set_fallback_anchor(100.0);
+                clock.set_playing(true);
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !handles.audio_rx.is_full() && std::time::Instant::now() < deadline {
+                    while handles.video_rx.try_recv().is_ok() {}
+                    while received.try_recv().is_ok() {}
+                    std::thread::yield_now();
+                }
+                assert!(handles.audio_rx.is_full());
+            }
+            if state == state_code::SEEKING {
+                actor.handle_seek_request(1.0);
+                actor.handle_decoder_event(DecoderEvent::FirstFrameReady {
+                    epoch: clock.current_seek_serial(),
+                    pts: 1.0,
+                });
+            }
+            if state == state_code::EOF {
+                clock.note_audio_decoded_eos(0);
+                assert!(clock.begin_audio_tail(0));
+            }
+            selection.request(1);
+            output.lost(crate::video::audio_device::OutputFailure::DeviceLost(
+                "removed".into(),
+            ));
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let expected = if state == state_code::PAUSED {
+                state_code::PAUSED
+            } else {
+                state_code::PLAYING
+            };
+            let mut inactive_received = false;
+            while std::time::Instant::now() < deadline {
+                for event in received.try_iter() {
+                    match event {
+                        EngineEvent::Audio(event) => {
+                            inactive_received |= matches!(event, AudioEvent::AudioInactive);
+                            actor.handle_audio_event(event);
+                        }
+                        EngineEvent::Decoder(event) => actor.handle_decoder_event(event),
+                    }
+                }
+                while handles.video_rx.try_recv().is_ok() {}
+                if inactive_received
+                    && clock.audio_lane_lost()
+                    && actor.published_state_handle().load(Ordering::Acquire) == expected
+                {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            assert!(
+                inactive_received,
+                "demux must deliver AudioInactive, state={state}"
+            );
+            assert!(clock.audio_lane_lost(), "state={state}");
+            assert_eq!(
+                actor.published_state_handle().load(Ordering::Acquire),
+                expected,
+                "state={state}"
+            );
+            assert!(matches!(
+                output.state(),
+                crate::video::audio_device::OutputState::Lost(_)
+            ));
+            assert!(selection.active_snapshot().is_none());
+            assert_eq!(
+                selection.request(selection.snapshot().applied.stream_index),
+                AudioTrackRequestOutcome::Rejected
+            );
+            cancel.store(true, Ordering::Release);
+            output.close();
+        }
+    }
+
     fn fixture_path(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("testdata/audio-tracks")
@@ -11479,7 +12144,7 @@ pub(in crate::video) mod audio_track_fixture_tests {
                 }
             };
             match event {
-                EngineEvent::Decoder(event @ DecoderEvent::Failed { .. }) => {
+                EngineEvent::Decoder(event @ DecoderEvent::AudioLaneFailed { .. }) => {
                     actor.handle_decoder_event(event);
                     failed = true;
                     break;
@@ -11543,7 +12208,11 @@ pub(in crate::video) mod audio_track_fixture_tests {
         let (done_tx, done_rx) = bounded(1);
         let worker = std::thread::spawn(move || {
             started_tx.send(()).unwrap();
-            super::send_audio_only_lane_failed(&worker_cancel, &sender);
+            super::send_audio_only_lane_failed(
+                crate::video::engine::state::AudioLaneFailure::Decode,
+                &worker_cancel,
+                &sender,
+            );
             done_tx.send(()).unwrap();
         });
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();

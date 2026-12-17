@@ -6742,6 +6742,14 @@ pub(super) fn draw_native_metadata_panel(
                 );
             let mut rows = vec![
                 (
+                    "出力",
+                    metadata
+                        .audio_output_status
+                        .strip_prefix("出力: ")
+                        .unwrap_or(&metadata.audio_output_status)
+                        .to_owned(),
+                ),
+                (
                     "文字起こし",
                     crate::transcript_panel::summary_value(transcript),
                 ),
@@ -8814,6 +8822,7 @@ pub(crate) mod tests {
         >,
     ) -> NativeOverlayMetadata {
         NativeOverlayMetadata {
+            audio_output_status: "出力: 共有 / テスト機器 / 48 kHz 32 bit float".into(),
             item_key: "test-video".to_owned(),
             file_name: "test-video.mp4".to_owned(),
             title: Some(title),

@@ -1323,6 +1323,12 @@ impl DspBridge {
         initial_window_pos: Option<(i32, i32)>,
         initial_window_size: Option<(u32, u32)>,
     ) -> Result<usize, String> {
+        #[cfg(test)]
+        if let Some(result) =
+            crate::video::audio_device::intercept_plugin_addition_for_test(sample_rate)
+        {
+            return result;
+        }
         self.add_plugin_with_load_timeout(
             plugin_path,
             sample_rate,

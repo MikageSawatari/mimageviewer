@@ -130,9 +130,15 @@ pub enum DecoderEvent {
     },
     /// seek 完了 (= avformat_seek_file 後の最初の post-seek decode 直前)。
     /// `actual_pts` は seek 後の最初の動画 PTS の見込み (decoder が確定した値)。
-    SeekCompleted { epoch: SeekEpoch, actual_pts: f64 },
+    SeekCompleted {
+        epoch: SeekEpoch,
+        actual_pts: f64,
+    },
     /// post-seek (or open) の最初の動画 frame が decode/blit 完了し UI に届いた。
-    FirstFrameReady { epoch: SeekEpoch, pts: f64 },
+    FirstFrameReady {
+        epoch: SeekEpoch,
+        pts: f64,
+    },
     /// demux 入力終端後、出力の drain が完了し再生末尾に到達。
     /// VideoPlayer::tick が確定する。demux の先読み完了通知とは別。
     EofReached {
@@ -140,7 +146,12 @@ pub enum DecoderEvent {
         duration_secs: f64,
     },
     /// open / decode が致命的に失敗した (panic 相当)。EngineActor は Idle に戻す。
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
+    AudioLaneFailed {
+        kind: AudioLaneFailure,
+    },
 }
 
 /// EngineActor が受け取る audio 由来の events。
@@ -174,7 +185,7 @@ pub enum AudioEvent {
 /// 外部経路は `AvClock::request_seek`、engine 内部経路は
 /// `EngineActor::handle_seek_request` 経由で `av_clock.request_seek` をディスパッチする。
 /// SeekCompleted / Buffering 入場では epoch を進めない (= 既に進めた値を使う)。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ReadinessLatch {
     /// この latch が属する seek 世代。stale 検出に使う。
     pub epoch: SeekEpoch,
@@ -485,5 +496,19 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), names.len(), "state names must be distinct");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioLaneFailure {
+    Decode,
+    Output,
+}
+impl AudioLaneFailure {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Decode => crate::video::decoder::AUDIO_ONLY_LANE_LOST_REASON,
+            Self::Output => "音声の出力機器が使えなくなったため再生を停止しました",
+        }
     }
 }

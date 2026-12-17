@@ -945,6 +945,10 @@ preferences_policy! {
         video_seek_strip_span => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         video_seek_bar_locked => @prefs("動画の下部バーとシークストリップの固定", "video/bar-visibility", |_, _| true, video_lock, video_lock) "保持数の prune、EXIF 任意文字列、動画下部固定の scope 外状態変更、デインターレースの性能 tuning";
         video_seek_strip_locked => "保持数の prune、EXIF 任意文字列、動画下部固定の scope 外状態変更、デインターレースの性能 tuning";
+        audio_output_mode => "PC 固有の音声出力方式";
+        audio_output_device_id => "PC 固有の音声出力機器";
+        audio_output_device_label => "PC 固有の音声出力機器の表示名";
+        audio_output_sample_rate => "PC 固有の音声出力レート";
         video_autoplay => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         video_autoplay_mode => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         video_loop => "現行 enum の互換 mirror";
@@ -3425,7 +3429,20 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 561); // §1.1073 adds upscale selection rules.
+        for key in [
+            "audio_output_mode",
+            "audio_output_device_id",
+            "audio_output_device_label",
+            "audio_output_sample_rate",
+        ] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|(name, reason)| *name == key && reason.is_some())
+            );
+            assert!(!wire_keys().contains(&key));
+        }
+        assert_eq!(entries.len(), 565); // §1.1114 adds four PC-local audio output fields.
         assert_eq!(
             entries
                 .iter()
@@ -3438,7 +3455,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            365 // Includes the local history directory, the non-editable hint mark, the facet tag popup's display order, §1.995 flipbook export options and the §1.1036 page-count facet marker.
+            369 // Includes the four PC-local audio output fields (§1.1114).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
