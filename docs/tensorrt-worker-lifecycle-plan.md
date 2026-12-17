@@ -41,7 +41,8 @@ ClaudeCode が RTX 4090 の隔離 portable profile で TensorRT pack の
    自動再試行する。推論中の worker death は従来どおり最初の 3 回を自動回復し、回復後に
    成功した inference が無いまま 4 回目に死んだとき terminal にする。
 4. TensorRT が `Eligible` / `Starting` / `Failed` / `Disabled` の間も現在の要求は DirectML で完了する。
-   SubjectMatte、MI-GAN、RealESRGAN General v3 は従来どおり常に in-process 経路を使う。
+   SubjectMatte、MI-GAN は従来どおり常に in-process 経路を使う。§1.1122 以降、組み込みモデルは
+   pack / engine の判定 cache が使える種類に含めた場合だけ worker に回す (§5.2)。
 5. backend / pack / app lifetime が変わった後の遅い start completion を attach しない。
    旧 pool の遅い I/O failure で新 pool を detach しない。
 6. UI thread では pack scan、process spawn / handshake、sleep、pool shutdown / wait を行わない。
@@ -153,8 +154,12 @@ OS が start task / child process thread を作れない実際の spawn error �
 `Internal(TaskPanicked)` として直ちに terminal にし、同じ不具合を silent retry しない。
 
 `Disabled` の reason は `BackendNotRequested`、`PackUnavailable(PackStatus)`、`PackUninstalling`、`AppRetired` を
-区別する。TensorRT 設定だが Missing / Stale / Corrupt と判定できた pack は、各 demand で disk を
-調べ直さず `PackUnavailable` に留める。pack install 完了か backend の明示的な再選択で再評価する。
+区別する。§1.1122 以降、組み込みモデルの lazy demand の前に Missing / Stale / Corrupt と判定できた pack は、
+組み込み engine 集合を空として cache に保持し、`Eligible` のまま DirectML を返す。
+判定の計算時に理由を 1 行ログへ残し、cache がある間は各 demand で disk を調べ直さない。
+backend の明示的な選択などで start task に入った場合の最終 pack 検査では、従来どおり
+`Disabled(PackUnavailable)` になり得る。pack install 完了や cache の更新・無効化は
+[§1.1122 §2.2](trt-all-standard-1122-plan.md#22-経路の述語-エンジンの組とファイル) に従う。
 `AppRetired` は absorbing state とし、終了後に到着した backend 選択、pack install、manual restart、
 pack uninstall、AI demand のどれからも revision や task を作らない。
 
@@ -274,17 +279,24 @@ budget を更新し、後続は dedup log だけにする。successful inference
 
 ### 5.2 model routing
 
-worker demand を発生させるのは現在の配布 engine 対象だけである。
+§1.1122 以降、組み込みの worker 対応能力は次の 7 種である。
 
 - `UpscaleRealEsrganX4Plus`
 - `UpscaleRealEsrganAnime6B`
+- `UpscaleRealEsrGeneralV3`
 - `UpscaleRealCugan4x`
 - `UpscaleNmkdSiax4x`
+- `UpscaleNomosUni2x`
 - `DenoiseRealplksr`
 
-`InpaintMiGan`、`SubjectMatte`、`UpscaleRealEsrGeneralV3` は owner が `Attached` でも DirectML であり、
-これらだけの request は `Eligible` から start させない。`build_trt_pack` の required engine list と
-同じ model predicate を共有または相互回帰する。
+実際の worker demand は、カタログの対応能力と `BuiltinEngineSet` cache の使える種類の両方を
+満たす場合だけ発生する。pack が Valid で、宣言された `engine_set` が含む種類の固定名の
+engine / 必要な profile がそろっていなければ DirectML とする。組が無い・未知なら従来の 5 種が
+候補となり、`engine_set: 2` なら 7 種が候補となる。未知の組は計算時に 1 行ログへ残す。
+pack が Missing / Stale / Corrupt なら集合は空で、lazy demand は `Eligible` から start させない。
+`InpaintMiGan`、`SubjectMatte` は owner が `Attached` でも DirectML である。
+`build_trt_pack` の固定の表とカタログの対応能力は相互回帰し、実行経路の条件は
+[§1.1122 §2.2](trt-all-standard-1122-plan.md#22-経路の述語-エンジンの組とファイル) を正本とする。
 
 ### 5.3 Remote
 
@@ -381,7 +393,10 @@ worker lifecycle と route に限定する。
    matching pool の inference success 後だけ death budget が reset される。
 9. request route は全 tile で同じ。途中 attach では DirectML 維持、worker death は失敗 tile から
    DirectML へ一方向に fallback。
-10. SubjectMatte / MI-GAN / General v3 request は `Eligible` でも start しない。他 5 model は同じ gate。
+10. SubjectMatte / MI-GAN request は `Eligible` でも start しない。組み込み 7 種は同じ pack / engine
+    cache の述語を通す。組無しの旧 pack では General v3 / NomosUni は DirectML、組 2 でファイルが
+    そろえば worker の対象になる。Missing / Stale / Corrupt の空集合では、lazy demand は
+    `Eligible` のまま DirectML を返し、追加 demand で start や pack の再検査を行わない。
 11. Remote digest generation が pool replace で変わり、read だけでは start しない。
 12. Remote acquire barrier は `Starting` のみを新 blocker とし、completion / failure / disable で解除。
 13. OS の start task / child spawn failure は typed transient として最大 1 retry、task panic / reaper 作成失敗は

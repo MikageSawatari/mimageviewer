@@ -8482,8 +8482,9 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
         "DirectML"
     };
     // TensorRT を選択しているが pack が未インストールの場合、UI 上で「実際には
-    // DirectML で動作する」ことを明示する。lifecycle owner も pack status を
-    // `Disabled(PackUnavailable)` として保持し、AI demand ごとの再検査はしない。
+    // DirectML で動作する」ことを明示する。lifecycle owner は空の組み込み engine 集合を
+    // cache に保持し、組み込みモデルの lazy demand では Eligible のまま DirectML を返す。
+    // cache がある間は AI demand ごとの pack 再検査はしない。
     let trt_unavailable = new_choice == AiBackend::TensorRt && !state.trt_pack_installed;
     let pending_change = if trt_unavailable {
         false

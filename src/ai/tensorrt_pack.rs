@@ -135,9 +135,9 @@ impl BuiltinEngineSet {
         root: &std::path::Path,
     ) -> Self {
         if *status != PackStatus::Valid {
-            if let PackStatus::Corrupt(detail) = status {
-                crate::logger::log(format!("[AI] TRT pack unavailable: {detail}"));
-            }
+            crate::logger::log(format!(
+                "[AI] TRT pack unavailable ({status:?}); using DirectML"
+            ));
             return Self::default();
         }
         let value = match std::fs::read(sentinel)
@@ -152,6 +152,13 @@ impl BuiltinEngineSet {
             }
         };
         let engine_set = declared_engine_set(&value);
+        if let Some(declared) = engine_set
+            && declared != super::trt_engine_table::ENGINE_SET_ALL_STANDARD
+        {
+            crate::logger::log(format!(
+                "[AI] TRT unknown engine_set={declared}; using the five published v3 engines"
+            ));
+        }
         let usable_kinds = super::trt_engine_table::engines_for_set(engine_set)
             .filter(|entry| {
                 builtin_engine_files_present(entry.kind, &root.join(entry.kind.as_str()))
@@ -232,23 +239,75 @@ mod tests {
 #[cfg(test)]
 mod builtin_engine_set_tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn builtin_engine_set_matrix_pack_declaration_and_required_files() {
+        use super::super::ModelKind::*;
+
         let temp = tempfile::tempdir().unwrap();
         let sentinel = temp.path().join("INSTALL_OK");
         let root = temp.path().join("engines");
-        for declaration in [
-            serde_json::Value::Null,
-            serde_json::json!(2),
-            serde_json::json!(999),
-            serde_json::json!("2"),
+        let legacy = [
+            UpscaleRealEsrganX4Plus,
+            UpscaleRealEsrganAnime6B,
+            UpscaleRealCugan4x,
+            UpscaleNmkdSiax4x,
+            DenoiseRealplksr,
+        ];
+        let all_standard = [
+            UpscaleRealEsrganX4Plus,
+            UpscaleRealEsrganAnime6B,
+            UpscaleRealCugan4x,
+            UpscaleNmkdSiax4x,
+            DenoiseRealplksr,
+            UpscaleRealEsrGeneralV3,
+            UpscaleNomosUni2x,
+        ];
+        // Literal inputs and expected sets must not depend on the product parser.
+        for (metadata, expected_declaration, expected_kinds) in [
+            (serde_json::json!({"version": 3}), None, legacy.as_slice()),
+            (
+                serde_json::json!({"version": 3, "engine_set": 2}),
+                Some(2),
+                all_standard.as_slice(),
+            ),
+            (
+                serde_json::json!({"version": 3, "engine_set": 999}),
+                Some(999),
+                legacy.as_slice(),
+            ),
+            (
+                serde_json::json!({"version": 3, "engine_set": "2"}),
+                None,
+                legacy.as_slice(),
+            ),
         ] {
-            let mut metadata = serde_json::json!({"version": 3, "engine_set": declaration});
-            if declaration.is_null() {
-                metadata.as_object_mut().unwrap().remove("engine_set");
-            }
             std::fs::write(&sentinel, metadata.to_string()).unwrap();
+            for entry in super::super::trt_engine_table::ENGINES {
+                let directory = root.join(entry.kind.as_str());
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join(entry.engine_filename), b"not hashed").unwrap();
+                if let Some(profile) = entry.profile_filename {
+                    std::fs::write(directory.join(profile), b"not hashed").unwrap();
+                }
+            }
+            let complete = BuiltinEngineSet::compute_at(&PackStatus::Valid, &sentinel, &root);
+            assert_eq!(complete.engine_set, expected_declaration, "{metadata}");
+            assert_eq!(
+                complete.usable_kinds.len(),
+                expected_kinds.len(),
+                "{metadata}"
+            );
+            assert_eq!(
+                complete
+                    .usable_kinds
+                    .iter()
+                    .copied()
+                    .collect::<HashSet<_>>(),
+                expected_kinds.iter().copied().collect::<HashSet<_>>(),
+                "{metadata}"
+            );
             for entry in super::super::trt_engine_table::ENGINES {
                 let directory = root.join(entry.kind.as_str());
                 std::fs::create_dir_all(&directory).unwrap();
@@ -267,22 +326,20 @@ mod builtin_engine_set_tests {
                     }
                     for status in [PackStatus::Valid, PackStatus::Missing, PackStatus::Stale(2)] {
                         let set = BuiltinEngineSet::compute_at(&status, &sentinel, &root);
-                        let declared =
-                            declared_engine_set(&serde_json::json!({"engine_set": declaration}));
                         let expected = status == PackStatus::Valid
-                            && (declared == Some(2) || entry.published.is_some())
+                            && expected_kinds.contains(&entry.kind)
                             && missing != "engine"
                             && (missing != "profile" || entry.profile_filename.is_none());
                         assert_eq!(
                             set.contains(entry.kind),
                             expected,
-                            "{:?} {declaration} {missing} {status:?}",
+                            "{:?} {metadata} {missing} {status:?}",
                             entry.kind
                         );
                         assert_eq!(
                             set.engine_set,
                             if status == PackStatus::Valid {
-                                declared
+                                expected_declaration
                             } else {
                                 None
                             }
