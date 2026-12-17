@@ -92,6 +92,73 @@
       「S はフォルダ・ZIP・PDF・EPUB を探す / G はお気に入りのメタ情報を探す / F は今見ている場所を絞る / T はタグで探す / R は Everything でファイル・フォルダを探す」と覚えると使い分けが簡単です。
     </p>
 
+    <nav class="page-toc">
+      <div class="page-toc-title">目次</div>
+      <ul>
+        <li><a href="#overview">1. 5 つの検索モードの使い分け</a>
+          <ul>
+            <li><a href="#search-input">検索欄の入力と開閉</a></li>
+            <li><a href="#pinned-search">検索欄の常設</a></li>
+            <li><a href="#search-input-history">検索欄の入力履歴</a></li>
+            <li><a href="#search-by-name">一覧の項目の名前で検索</a></li>
+            <li><a href="#use-name-part">名前の一部を検索・コピー・タグに使う</a></li>
+          </ul>
+        </li>
+        <li><a href="#ctrl-s">2. Ctrl+S: コンテナ検索</a>
+          <ul>
+            <li><a href="#ctrl-s-filters">絞り込みフィルタ</a></li>
+          </ul>
+        </li>
+        <li><a href="#ctrl-f">3. Ctrl+F: 現在地フィルタ</a>
+          <ul>
+            <li><a href="#ctrl-f-rules">アイテム種別ごとの絞り込みルール</a></li>
+            <li><a href="#ctrl-f-zip">ZIP 内を表示中の場合</a></li>
+            <li><a href="#ctrl-f-pdf">PDF / EPUB のページを表示中の場合</a></li>
+          </ul>
+        </li>
+        <li><a href="#ctrl-g">4. Ctrl+G: アイテム検索</a>
+          <ul>
+            <li><a href="#ctrl-g-kind">種類と検索対象で絞り込む</a></li>
+            <li><a href="#ctrl-g-min-length">最小クエリ長の制限</a></li>
+            <li><a href="#ctrl-g-tag-suggest">タグ候補への橋渡し</a></li>
+          </ul>
+        </li>
+        <li><a href="#ctrl-t">5. Ctrl+T: タグビュー</a>
+          <ul>
+            <li><a href="#ai-tag-filters">AI のタグと内容の区分で今の一覧を絞る</a></li>
+          </ul>
+        </li>
+        <li><a href="#ctrl-r">6. Ctrl+R: Everything ファイル名検索</a></li>
+        <li><a href="#query-syntax">7. 検索クエリ構文 (Ctrl+S / Ctrl+F / Ctrl+G 共通)</a>
+          <ul>
+            <li><a href="#or-mode">OR 検索モード</a></li>
+          </ul>
+        </li>
+        <li><a href="#filters">8. 絞り込みドロップダウン</a>
+          <ul>
+            <li><a href="#filter-favorites">お気に入り (Ctrl+S / Ctrl+G)</a></li>
+            <li><a href="#filter-kind-ctrl-s">種別 (Ctrl+S 専用)</a></li>
+            <li><a href="#filter-kind-ctrl-g">種別 (Ctrl+G 専用)</a></li>
+            <li><a href="#target">検索対象 (Ctrl+F / Ctrl+G 共通)</a></li>
+          </ul>
+        </li>
+        <li><a href="#results">9. 結果の読み方</a>
+          <ul>
+            <li><a href="#results-ctrl-f">Ctrl+F の結果表示</a></li>
+            <li><a href="#results-ctrl-g">Ctrl+G の結果表示 (一覧 / 集約)</a></li>
+          </ul>
+        </li>
+        <li><a href="#search-index">10. 検索索引の作成と保守</a>
+          <ul>
+            <li><a href="#search-index-enable">ON にする手順</a></li>
+            <li><a href="#search-index-progress">進捗の確認</a></li>
+            <li><a href="#search-index-rebuild">索引の再構築</a></li>
+          </ul>
+        </li>
+        <li><a href="#shortcuts">11. 関連ショートカット</a></li>
+      </ul>
+    </nav>
+
     <h2 id="overview">1. 5 つの検索モードの使い分け</h2>
 
     <div class="scroll-x">
@@ -225,7 +292,7 @@
     <p>コンテナ検索の入力欄で <kbd>Enter</kbd> を押すと、入力を確定して結果一覧を操作できます。
     結果一覧では <kbd>Enter</kbd> で選択した項目を開けます。結果から開いた本やフォルダの中でも、入力欄で確定すると検索結果の一覧へ戻ります。</p>
 
-    <h3>絞り込みフィルタ</h3>
+    <h3 id="ctrl-s-filters">絞り込みフィルタ</h3>
     <ul>
       <li><strong>お気に入り</strong>: 「すべて」または単一のお気に入り配下に絞り込み。コンテナ索引 ON のお気に入りだけが候補に出ます。</li>
       <li><strong>種別</strong>: <strong>すべて / フォルダ / ZIP / PDF・EPUB</strong> から 1 つ選んで絞り込み。</li>
@@ -246,7 +313,7 @@
     <p>現在地を絞り込み中でも、フォルダバーの ← / → や <kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd> で履歴を移動できます。
     移動先では絞り込みを終えて全件を表示します。コンテナ検索・アイテム検索・タグビュー・Everything の結果表示中や★固定中は、履歴移動を使えません。</p>
 
-    <h3>アイテム種別ごとの絞り込みルール</h3>
+    <h3 id="ctrl-f-rules">アイテム種別ごとの絞り込みルール</h3>
     <p>現在地フィルタはグリッドに表示されているすべての種類のアイテムを対象にします:</p>
     <ul>
       <li><strong>フォルダ / ZIP / 対応アーカイブ / PDF / EPUB ファイル</strong>: ファイル名と、作成・取り込み済みの AI 説明文でマッチ判定します。</li>
@@ -260,12 +327,12 @@
     すべて非表示になります。これは意図どおりの動作です (「EXIF で絞った場合は画像だけ残る」)。</p>
     <p>マッチ件数は検索バーに「<strong>X/Y 件</strong>」と表示されます。すべての可視マッチをカウントします。</p>
 
-    <h3>ZIP 内を表示中の場合</h3>
+    <h3 id="ctrl-f-zip">ZIP 内を表示中の場合</h3>
     <p>ZIP を開いた状態では、検索対象が<strong>ファイル名のみ</strong>に固定されます。
     ZIP 内の画像は AI プロンプト・EXIF などのメタ情報を逐次読み取る仕組みを持たないため、ファイル名で素早く絞り込む用途に特化しています。
     I/O なしで即座に動作するため、大きなアーカイブでも快適に使えます。</p>
 
-    <h3>PDF / EPUB のページを表示中の場合</h3>
+    <h3 id="ctrl-f-pdf">PDF / EPUB のページを表示中の場合</h3>
     <p>PDF / EPUB を開いてページ一覧を表示しているときは、<kbd>Ctrl</kbd>+<kbd>F</kbd> は<strong>無効</strong>になります (ショートカット無反応・検索バーは開きません)。
     ページは連番の名前しか持たないため、絞り込んでも得られる情報がほとんどないためです。</p>
 
@@ -282,7 +349,7 @@
     説明文がない本を名前で探すには <kbd>Ctrl</kbd>+<kbd>S</kbd> を使います。PDF・EPUB は説明文がなくてもアイテム検索の対象です。</p>
     <p>普通のフォルダを選んで AI 説明文を作ると、中の画像や本が対象になり、そのフォルダ自身の表紙の説明文は作りません。中の画像は画像として検索結果に出ます。フォルダの表紙だけから作るのは、製本した本と、設定の「画像のみのフォルダを本として扱う」がオンのときの画像だけのフォルダです。本棚の中は自動索引の対象外です。以前に作成・取り込み済みのフォルダ自身の説明文は残り、設定に関係なく検索に使い続けます。不要な説明文をフォルダ単位で削除すると、その中の説明文も一緒に消えます。</p>
 
-    <h3>種類と検索対象で絞り込む</h3>
+    <h3 id="ctrl-g-kind">種類と検索対象で絞り込む</h3>
     <ul>
       <li>「種類」の<strong>書庫・フォルダの本</strong>を選ぶと、説明文がある書庫とフォルダだけに絞れます。PDF・EPUB は「PDF / EPUB ファイル」で探せます。</li>
       <li>「検索対象」の<strong>AI 説明</strong>では、保存済みの説明文・画像内の文字・検索語で探せます。「すべての対象」にも含まれます。</li>
@@ -308,7 +375,7 @@
       </div>
     </div>
 
-    <h3>最小クエリ長の制限</h3>
+    <h3 id="ctrl-g-min-length">最小クエリ長の制限</h3>
     <p>Ctrl+G は候補が広がりすぎないよう、通常の検索語に以下の最小長を要求します:</p>
     <ul>
       <li>CJK (日本語・中国語・韓国語): <strong>2 文字以上</strong></li>
@@ -322,7 +389,7 @@
       1 文字の語は、長い語と組み合わせても使えません。除外語 (<code>-語</code>) はこの制限の対象外です。</p>
     <p>Ctrl+F と Ctrl+S にはこの制約はありません (直接文字列一致のため短いトークンでも動きます)。</p>
 
-    <h3>タグ候補への橋渡し</h3>
+    <h3 id="ctrl-g-tag-suggest">タグ候補への橋渡し</h3>
     <p>mIV タグは Ctrl+G / Ctrl+F の検索結果には混ぜませんが、入力した語が mIV タグ名と
     一致または前方一致すると、検索バーの下に「タグ候補」が表示されます (Ctrl+G と Ctrl+F の両方)。
     候補ボタンを押すと、そのタグの <kbd>Ctrl</kbd>+<kbd>T</kbd> タグビューを開けます。</p>
@@ -489,16 +556,16 @@
       </table>
     </div>
 
-    <h3>お気に入り (Ctrl+S / Ctrl+G)</h3>
+    <h3 id="filter-favorites">お気に入り (Ctrl+S / Ctrl+G)</h3>
     <p>「すべて」または特定の 1 つのお気に入りに絞ります。複数のお気に入りをまたぐ検索で、
     対象を狭めたいときに使います。Ctrl+S ではコンテナ索引 ON のお気に入り、Ctrl+G ではアイテム索引 ON
     のお気に入りだけが候補に出ます。</p>
 
-    <h3>種別 (Ctrl+S 専用)</h3>
+    <h3 id="filter-kind-ctrl-s">種別 (Ctrl+S 専用)</h3>
     <p><strong>すべて / フォルダ / ZIP ファイル / PDF・EPUB ファイル</strong>から 1 つを選んで絞り込みます。
     「本だけ探したい」「フォルダだけ一覧したい」といった場面で使います。</p>
 
-    <h3>種別 (Ctrl+G 専用)</h3>
+    <h3 id="filter-kind-ctrl-g">種別 (Ctrl+G 専用)</h3>
     <p><strong>画像 / PDF・EPUB ファイル / 動画ファイル / 音声ファイル</strong>から 1 つを選んで絞り込みます。
     「PDF のタイトルだけで検索したい」「音声ファイルだけに絞りたい」といった用途に使います。</p>
 
@@ -527,14 +594,14 @@
 
     <h2 id="results">9. 結果の読み方</h2>
 
-    <h3>Ctrl+F の結果表示</h3>
+    <h3 id="results-ctrl-f">Ctrl+F の結果表示</h3>
     <ul>
       <li>マッチしたアイテムだけがグリッドに残り、ヒット件数が検索バー右に「X/Y 件」で出ます。</li>
       <li>通常のサムネイル操作 (Space / Enter でフルスクリーン等) はそのまま使えます。</li>
       <li>Esc / × で元のフォルダ全表示に戻ります。</li>
     </ul>
 
-    <h3>Ctrl+G の結果表示 (一覧 / 集約)</h3>
+    <h3 id="results-ctrl-g">Ctrl+G の結果表示 (一覧 / 集約)</h3>
     <p>Ctrl+G の結果は <strong>一覧</strong> と <strong>集約</strong> の 2 種類の表示で見られます。
     検索バーの「集約」トグルボタンで切り替えます。</p>
     <ul>
@@ -586,7 +653,7 @@
       </table>
     </div>
 
-    <h3>ON にする手順</h3>
+    <h3 id="search-index-enable">ON にする手順</h3>
     <ol>
       <li>メニュー「お気に入り」→「編集」でお気に入りダイアログを開く。</li>
       <li>お気に入りごとに並んだ「コンテナ索引」「アイテム索引」「別バージョン索引」から、使うものを ON にする
@@ -595,7 +662,7 @@
           以降は自動監視でファイル追加/削除/変更を反映します。</li>
     </ol>
 
-    <h3>進捗の確認</h3>
+    <h3 id="search-index-progress">進捗の確認</h3>
     <p>初期スキャン中は次の場所で進捗を確認できます:</p>
     <ul>
       <li><strong>ウィンドウタイトルバー</strong>: <code>(インデックス更新中)</code> がサフィックスに出ます
@@ -610,7 +677,7 @@
     <p>最初の索引作成には長い時間がかかる場合があります。バックグラウンドで進み、途中で
     mImageViewer を終了しても、次回起動時に続きから再開されます。</p>
 
-    <h3>索引の再構築</h3>
+    <h3 id="search-index-rebuild">索引の再構築</h3>
     <p>起動時には管理情報で正常に登録された項目数と全文索引の文書件数も確認します。全文索引の文書が少ない場合は、
       「索引の更新に失敗しました。mIV を再起動すると索引を作り直します。」と通知し、
       お気に入り編集に次回起動時の再構築案内を残します。その場で索引を消すことはありません。
