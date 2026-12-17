@@ -506,6 +506,8 @@ vendor テストがあればそこ)。
 - Windows の実際の列 (ime-r3 P1): `PointerButtonTime(pressed=true)` → 押下 → `PointerButtonTime(pressed=false)` → 離し →
   `Enabled` → `Preedit "t"` を、短いふつうのクリックの時間で 1 pass に与える (`click_then_type.rs` の既存の時刻付きの入力を
   参考にする)。打ち切りを頼まず、確定で `たぎ` になること。時刻の無い合成の列だけでは、実機の経路を確かめたことにならない。
+  時刻がクリックの判定に使われるよう `RawInput::input_clock` を設定し (既存の `Field::time`)、短い押下の時間で単一の
+  クリックが成立したことも確かめる (ime-r4 P3)。
 - 離しが変換の後に来る形 (9c で対象): 押下 → `Enabled` → `Preedit "t"` → 離しを 1 pass で与えても、1 本目と同じく打ち切りを
   頼まず、確定で `たぎ` になること。
 - ほかの打ち切りの要求が残ること: IME の経路が成立した pass で、別の経路が打ち切りを頼むと、`should_interrupt_composition`
@@ -538,6 +540,9 @@ vendor テストがあればそこ)。
   離しの直前に `PointerButtonTime` が入るので、9d が直したいクリックそのものを外す)、P3 1 件 (9d は境目の押下を除いた範囲に
   当てる、見出しと条件の数)。r4 で 9d に離しの `PointerButtonTime` と `PointerInputProvenance` を足し、判定の範囲を明記し、
   §9.7 に時刻付きの列のテストを足した。
+- 設計 r4 の独立レビュー (同じ会話の続き、対象 4bc524281): **ACCEPT**。P1・P2 なし。P3 1 件 (時刻付きのテストでは
+  `input_clock` を設定し、単一のクリックの成立も確かめる) は実装の補足で、§9.7 に入れた。OS 側の取り消しの推論と、直した後の
+  実機の結果は未確認のまま。
 
 ## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
 
