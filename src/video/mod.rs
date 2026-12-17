@@ -25,6 +25,9 @@
 //! (mikage.to に tarball 配置) で MIT ライセンスの mIV と共存可能。詳細は
 //! CLAUDE.md の「FFmpeg ライセンス対応」節を参照。
 
+pub mod ab_repeat;
+pub use ab_repeat::{AbRepeatAdvance, AbRepeatState};
+
 pub mod anime4k_policy;
 pub mod audio;
 pub mod audio_device;
@@ -509,6 +512,7 @@ pub struct VideoPlayer {
     /// の seek 先 (秒、`f64::to_bits`)。Full ループでは `0.0` 固定だが、CH/BM ループでは
     /// app 側で「現区間の開始秒」を書き戻す。
     loop_target_bits: AtomicU64,
+    ab_repeat: Mutex<AbRepeatState>,
     /// EOF ループ発火前に drain 条件が連続して成立し始めた時刻。
     ///
     /// 旧実装の「3 UI tick」は 16ms pump があることを前提に約48msを表していた。UI cadence
@@ -1341,6 +1345,7 @@ pub enum NativeVideoOutputEvent {
     TogglePlay,
     ToggleMute,
     ToggleLoop,
+    AdvanceAbRepeat,
     ToggleContinuous,
     SetVolume {
         volume: f64,
@@ -1763,6 +1768,10 @@ enum NativeVideoOutputCommand {
     ResetSidePanelSession,
     SetLoopEnabled {
         enabled: bool,
+    },
+    /// 一時的な A-B の表示状態。render core が同値更新を抑制する。
+    SetAbRepeat {
+        state: AbRepeatState,
     },
     /// HUD ボタン表示用のループモード (= ユーザー設定の video_loop_mode、display mode)。
     /// 再生挙動には `SetLoopEnabled` の bool を使う (= effective mode から導出)。
@@ -2215,7 +2224,7 @@ impl<F> FramePresentationState<F> {
 }
 
 #[cfg(windows)]
-const NATIVE_COMMAND_LATEST_SLOTS: usize = 38;
+const NATIVE_COMMAND_LATEST_SLOTS: usize = 39;
 
 #[cfg(all(windows, test))]
 mod cvd_transport_tests {
@@ -2246,7 +2255,7 @@ mod cvd_transport_tests {
             snapshot: Some(selected.clone()),
         };
         assert_eq!(native_command_latest_slot(&command), Some(35));
-        assert_eq!(NATIVE_COMMAND_LATEST_SLOTS, 38);
+        assert_eq!(NATIVE_COMMAND_LATEST_SLOTS, 39);
         output.set_display_color_transform(Some(selected.clone()));
         let first = rx.drain();
         assert!(
@@ -2647,6 +2656,7 @@ fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usiz
         NativeVideoOutputCommand::SetChromeSnapshot { .. } => Some(6),
         NativeVideoOutputCommand::SetLoopEnabled { .. } => Some(7),
         NativeVideoOutputCommand::SetLoopMode { .. } => Some(8),
+        NativeVideoOutputCommand::SetAbRepeat { .. } => Some(38),
         NativeVideoOutputCommand::SetContinuousMode { .. } => Some(9),
         NativeVideoOutputCommand::SetVst3Available { .. } => Some(10),
         NativeVideoOutputCommand::SetHudDimmed { .. } => Some(11),
@@ -4108,6 +4118,12 @@ impl NativeVideoOutput {
         let _ = self
             .command_tx
             .send(NativeVideoOutputCommand::SetLoopEnabled { enabled });
+    }
+
+    fn set_ab_repeat(&self, state: AbRepeatState) {
+        let _ = self
+            .command_tx
+            .send(NativeVideoOutputCommand::SetAbRepeat { state });
     }
 
     fn set_loop_mode(&self, mode: crate::settings::VideoLoopMode) {
@@ -5925,6 +5941,7 @@ fn send_native_overlay_command(
         Command::CopyFrameToClipboard => NativeVideoOutputEvent::CopyFrameToClipboard,
         Command::FrameStep { direction } => NativeVideoOutputEvent::FrameStep { direction },
         Command::ToggleLoop => NativeVideoOutputEvent::ToggleLoop,
+        Command::AdvanceAbRepeat => NativeVideoOutputEvent::AdvanceAbRepeat,
         Command::ToggleContinuous => NativeVideoOutputEvent::ToggleContinuous,
         Command::AddBookmarkCurrent => NativeVideoOutputEvent::AddBookmarkCurrent,
         Command::AddBookmarkAt { target_secs } => {
@@ -8219,6 +8236,40 @@ fn recreated_native_render_config(
     }
 }
 
+// A reused output must discard transient display state before the new player is installed.
+fn reset_ab_repeat_on_source_switch(current: &mut Option<AbRepeatState>) -> AbRepeatState {
+    *current = Some(AbRepeatState::Off);
+    AbRepeatState::Off
+}
+
+#[cfg(test)]
+mod ab_repeat_source_switch_tests {
+    use super::*;
+    #[test]
+    fn source_switch_discards_pending_and_active_ab_display() {
+        for old in [
+            AbRepeatState::APending { a: 2.0 },
+            AbRepeatState::Active { a: 2.0, b: 8.0 },
+        ] {
+            let mut current = Some(old);
+            assert_ne!(current, Some(AbRepeatState::Off));
+            let display = reset_ab_repeat_on_source_switch(&mut current);
+            assert_eq!(display, AbRepeatState::Off);
+            assert_eq!(current, Some(AbRepeatState::Off));
+        }
+        let source = include_str!("mod.rs");
+        let arm = source
+            .split("NativeVideoOutputCommand::SwitchSource { payload } => {")
+            .last()
+            .unwrap()
+            .split_once("NativeVideoOutputCommand::SetZOrderRecoveryPermit")
+            .expect("the next command must bound the SwitchSource arm")
+            .0;
+        assert!(arm.contains("reset_ab_repeat_on_source_switch(&mut cur_ab_repeat)"));
+        assert!(arm.contains("presenter.set_overlay_ab_repeat(ab_repeat)"));
+    }
+}
+
 #[cfg(windows)]
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
@@ -8365,6 +8416,7 @@ fn run_native_video_output(
     // push」するため、これらを presenter 側で覚えておかないと SwitchPlacement 後の
     // 新 presenter が default に戻る。
     let mut cur_loop_enabled: Option<bool> = None;
+    let mut cur_ab_repeat: Option<AbRepeatState> = None;
     let mut cur_loop_mode: Option<crate::settings::VideoLoopMode> = None;
     let mut cur_continuous_mode: Option<VideoContinuousMode> = None;
     let mut cur_video_compact: Option<bool> = None;
@@ -9039,6 +9091,10 @@ fn run_native_video_output(
                         cur_loop_enabled = Some(enabled);
                         presenter.set_overlay_loop_enabled(enabled);
                     }
+                    NativeVideoOutputCommand::SetAbRepeat { state } => {
+                        cur_ab_repeat = Some(state);
+                        presenter.set_overlay_ab_repeat(state);
+                    }
                     NativeVideoOutputCommand::SetLoopMode { mode } => {
                         cur_loop_mode = Some(mode);
                         presenter.set_overlay_loop_mode(mode);
@@ -9276,6 +9332,8 @@ fn run_native_video_output(
                         );
                         presenter.set_overlay_fallback_file_name(cur_fallback_file_name.clone());
                         presenter.set_overlay_metadata(None);
+                        let ab_repeat = reset_ab_repeat_on_source_switch(&mut cur_ab_repeat);
+                        presenter.set_overlay_ab_repeat(ab_repeat);
                         presenter.set_overlay_timeline_markers(Vec::new());
                         presenter.set_overlay_jump_entries(Vec::new());
                         cur_transcript_snapshot = Default::default();
@@ -9631,6 +9689,9 @@ fn run_native_video_output(
                             }
                             if let Some(enabled) = cur_loop_enabled {
                                 new_presenter.set_overlay_loop_enabled(enabled);
+                            }
+                            if let Some(state) = cur_ab_repeat {
+                                new_presenter.set_overlay_ab_repeat(state);
                             }
                             if let Some(mode) = cur_loop_mode {
                                 new_presenter.set_overlay_loop_mode(mode);
@@ -10632,6 +10693,9 @@ fn run_native_video_output(
                                         event_epoch,
                                         NativeVideoOutputEvent::ToggleMute,
                                     );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::AdvanceAbRepeat => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::AdvanceAbRepeat);
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::ToggleLoop => {
                                     send_native_output_event(
@@ -11715,6 +11779,7 @@ impl VideoPlayer {
             last_seen_seek_serial: 0,
             loop_enabled: AtomicBool::new(false),
             loop_target_bits: AtomicU64::new(0),
+            ab_repeat: Mutex::new(AbRepeatState::Off),
             eof_loop_quiet_since: None,
             seek_inflight_since: None,
             seek_eof_stuck_since: None,
@@ -12335,6 +12400,7 @@ impl VideoPlayer {
                 last_seen_seek_serial: 0,
                 loop_enabled: AtomicBool::new(false),
                 loop_target_bits: AtomicU64::new(0u64), // = (0.0_f64).to_bits()
+                ab_repeat: Mutex::new(AbRepeatState::Off),
                 eof_loop_quiet_since: None,
                 seek_inflight_since: None,
                 seek_eof_stuck_since: None,
@@ -12619,6 +12685,7 @@ impl VideoPlayer {
             last_seen_seek_serial: 0,
             loop_enabled: AtomicBool::new(false),
             loop_target_bits: AtomicU64::new(0u64),
+            ab_repeat: Mutex::new(AbRepeatState::Off),
             eof_loop_quiet_since: None,
             seek_inflight_since: None,
             seek_eof_stuck_since: None,
@@ -14410,7 +14477,7 @@ impl VideoPlayer {
     /// 0.0 に強制フォールバックする。これによりループは「全長を最初から」になり、stutter が
     /// 解消する (= ユーザー意図とは違う挙動だが、stutter loop よりは害が少ない無難な選択)。
     fn clamp_loop_seek_target(&self, target_secs: f64) -> f64 {
-        const SAFE_LOOP_MIN_REMAINING_SECS: f64 = 1.0;
+        use ab_repeat::SAFE_LOOP_MIN_REMAINING_SECS;
         let clamped = self.clamp_seek_target(target_secs);
         if let Some(info) = &self.info {
             if info.duration_secs > 0.0
@@ -14648,7 +14715,33 @@ impl VideoPlayer {
         }
     }
 
-    /// ループ再生 ON/OFF を更新。App は毎 poll_video で settings 値を反映する。
+    /// この再生だけの A-B 状態。設定や Remote の IPC には保存しない。
+    pub fn ab_repeat(&self) -> AbRepeatState {
+        *self.ab_repeat.lock().unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loop_enabled_for_test(&self) -> bool {
+        self.loop_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_ab_repeat(&self, state: AbRepeatState) {
+        if state.is_off() {
+            self.clear_ab_repeat();
+        } else {
+            *self.ab_repeat.lock().unwrap() = state;
+        }
+    }
+
+    pub fn clear_ab_repeat(&self) {
+        let mut state = self.ab_repeat.lock().unwrap();
+        if matches!(*state, AbRepeatState::Active { .. }) {
+            self.set_loop_target_secs(0.0);
+        }
+        *state = AbRepeatState::Off;
+    }
+
+    /// ループ再生 ON/OFF を更新。App は毎 poll_video で実効値を反映する。
     pub fn set_loop_enabled(&self, enabled: bool) {
         self.loop_enabled
             .store(enabled, std::sync::atomic::Ordering::Release);
@@ -15232,9 +15325,16 @@ impl VideoPlayer {
         }
     }
 
+    /// A-B の表示状態は毎 tick 送り、同値の判定は render core に任せる。
+    #[cfg(windows)]
+    pub fn set_native_ab_repeat(&self, state: AbRepeatState) {
+        if let Some(output) = &self.native_output {
+            output.set_ab_repeat(state);
+        }
+    }
+
     /// HUD ボタン表示用のループモード (= ユーザー設定の display_mode) を presenter に伝える。
     /// 再生挙動 (= EOF で seek するか) には `set_native_loop_enabled` の bool を別途使う。
-    /// 両者は app 側で `effective_loop_mode` を経由して算出される。
     #[cfg(windows)]
     pub fn set_native_loop_mode(&self, mode: crate::settings::VideoLoopMode) {
         if let Some(output) = self.native_output.as_ref() {

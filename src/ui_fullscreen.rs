@@ -12041,6 +12041,7 @@ pub(crate) struct MusicChromeViewState {
     pub(crate) volume: f64,
     pub(crate) muted: bool,
     pub(crate) loop_mode: crate::settings::VideoLoopMode,
+    pub(crate) ab_repeat: crate::video::AbRepeatState,
     pub(crate) continuous_mode: crate::video::VideoContinuousMode,
     pub(crate) row_secs: f64,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
@@ -25544,6 +25545,7 @@ impl App {
             volume,
             muted,
             loop_mode: self.settings.video_loop_mode,
+            ab_repeat: self.player_ab_repeat(fs_idx),
             continuous_mode: self.video_continuous_mode,
             row_secs: self.music_timeline_row_secs,
             normalize_ui_state,
@@ -25572,6 +25574,7 @@ impl App {
             volume: info.volume,
             muted: info.muted,
             loop_mode: info.loop_mode,
+            ab_repeat: info.ab_repeat,
             continuous_mode: info.continuous_mode,
             row_secs: info.row_secs,
             normalize_ui_state: info.normalize_ui_state,
@@ -25718,7 +25721,8 @@ impl App {
         let Some(layout) = Self::parked_live_music_window_layout(full_rect, edge_trigger) else {
             return;
         };
-        let chrome = Self::parked_live_music_chrome_view_state(info);
+        let mut chrome = Self::parked_live_music_chrome_view_state(info);
+        chrome.continuous_mode = self.video_continuous_mode;
         let chrome_response = self.draw_music_top_chrome(
             ui,
             layout.top_rect,
@@ -38838,6 +38842,9 @@ impl App {
                 if self.fs_context_menu_idx.is_some()
                     || self.normalize_scan_is_modal_for_current_player(fs_idx)
                     || (key_action == KeyAction::VideoLoop
+                        && (self.video_continuous_mode.is_enabled()
+                            || !self.player_ab_repeat(fs_idx).is_off()))
+                    || (key_action == KeyAction::VideoAbRepeat
                         && self.video_continuous_mode.is_enabled())
                     || (self.fs_music_view_active(fs_idx)
                         && self.music_fullscreen_editor_or_modal_blocks_input(ctx, fs_idx))
@@ -39791,6 +39798,26 @@ impl App {
             );
             #[cfg(not(windows))]
             self.cycle_music_loop_mode(ctx, fs_idx);
+        }
+
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeat)
+        {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeat,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
+            let _ = (ctx, fs_idx);
         }
 
         // 音楽ビュー: W キーで頭出し (先頭へ seek + 即再生、動画の VideoSeekStart を共有)。
@@ -66244,6 +66271,9 @@ impl App {
         // ↑↓ プレーンは root 側で VideoPrevFile/VideoNextFile として扱う。
         let mute_key = self.keymap.consume_action(ctx, KeyAction::VideoMute);
         let loop_key = self.keymap.consume_action(ctx, KeyAction::VideoLoop);
+        let ab_repeat_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeat);
         // Phase 5.4.1: B キーで現在位置にブックマーク追加 (動画モード限定)。
         // 画像モードの Shift+B (透過背景循環) とは handle_video_input 先行 consume で分離。
         let bookmark_key = self.keymap.consume_action(ctx, KeyAction::VideoBookmark);
@@ -66586,6 +66616,15 @@ impl App {
             {
                 self.toggle_video_session_mute_for_fs_idx(fs_idx);
             }
+        }
+        #[cfg(windows)]
+        if ab_repeat_key {
+            key_action = self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeat,
+                VideoKeyActionSurface::EguiVideo,
+            );
         }
         if loop_key {
             // cycle_native_video_loop_common は app/native_video.rs (cfg(windows)) に
@@ -90567,6 +90606,7 @@ mod tests {
             volume: 0.75,
             muted: false,
             loop_mode: crate::settings::VideoLoopMode::Bookmark,
+            ab_repeat: crate::video::AbRepeatState::Active { a: 5.0, b: 42.0 },
             continuous_mode: crate::video::VideoContinuousMode::Continuous,
             row_secs: 30.0,
             normalize_ui_state: crate::video::normalize_types::NormalizeUiState::OnApplied {
@@ -90597,6 +90637,7 @@ mod tests {
         assert_eq!(chrome.playback_speed, 1.25);
         assert_eq!(chrome.volume, 0.75);
         assert_eq!(chrome.loop_mode, crate::settings::VideoLoopMode::Bookmark);
+        assert_eq!(chrome.ab_repeat, info.ab_repeat);
         assert_eq!(
             chrome.continuous_mode,
             crate::video::VideoContinuousMode::Continuous
@@ -111767,6 +111808,7 @@ mod music_overflow_tests {
             volume: 1.0,
             muted: false,
             loop_mode: Default::default(),
+            ab_repeat: Default::default(),
             continuous_mode: Default::default(),
             row_secs: 30.0,
             normalize_ui_state: Default::default(),

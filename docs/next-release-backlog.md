@@ -70,7 +70,7 @@
 
 ### 1.1143 ブックマークを作らずに A-B の区間を一時的にくり返す (A-B リピート) (v6.4 に間に合えば) — 5ch >>194・>>195 の要望 (2026-12-18)
 
-- 状態: 番号の確保のみ。
+- 状態: 実装済み・独立レビュー ACCEPT・関連テスト成功、master 取り込み前で実機は未確認 (2026-12-18、ブランチ `claude/ab-repeat-1143-1dd55b`)。Shift+L で A → B → 解除、操作バーの「A-B」ボタン。連続再生中は止まり (解除はしない)、連続再生を切ると戻る。設計は [video-architecture.md の「A-B リピート (§1.1143)」](video-architecture.md#a-b-リピート-11143)。
 - 今 (コードの読み): ループは Off / Full / Chapter / Bookmark の 4 つ (`src/settings.rs`)。区間のくり返しはブックマークの区間だけ (`tick_native_video_loop_boundary`、音楽は `tick_music_loop_boundary`)。
 - 手間: 中。境界で戻る仕組みは使い回せる。A/B の一時の状態 (保存しない)・KeyAction・シークバーの表示・今のループとの関係を決め、動画と音楽の両方に作る。
 

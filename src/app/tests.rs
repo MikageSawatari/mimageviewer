@@ -1,4 +1,7 @@
 #[cfg(windows)]
+mod ab_repeat;
+
+#[cfg(windows)]
 use super::presentation_transition::{DetachedHostLease, DetachedTargetLease, PresentationRequest};
 use super::*;
 use crate::ui_dialogs::context_menu::DeleteTarget;

@@ -3004,6 +3004,7 @@ struct NativeEguiOverlayState {
     /// 「BM 設定 + BM 無し動画」のとき、`video_loop_enabled` は effective から導出した
     /// bool が入るが、`video_loop_mode` は表示用に Bookmark のまま維持する。
     video_loop_mode: crate::settings::VideoLoopMode,
+    ab_repeat: crate::video::AbRepeatState,
     video_continuous_mode: crate::video::VideoContinuousMode,
     video_checked: bool,
     vst3_available: bool,
@@ -5274,6 +5275,7 @@ pub struct NativeOverlayShortcutLabels {
     pub prev_file: Option<String>,
     pub mute: Option<String>,
     pub loop_mode: Option<String>,
+    pub ab_repeat: Option<String>,
     pub marker_prev: Option<String>,
     pub marker_next: Option<String>,
     pub pin: Option<String>,
@@ -6832,6 +6834,7 @@ pub enum NativeOverlayCommand {
         direction: i32,
     },
     ToggleLoop,
+    AdvanceAbRepeat,
     ToggleContinuous,
     AddBookmarkCurrent,
     AddBookmarkAt {
@@ -10461,6 +10464,13 @@ impl NativeRenderCore {
         }
     }
 
+    /// A-B の状態を overlay に伝える。同値の判定は overlay state が所有する。
+    pub fn set_overlay_ab_repeat(&mut self, state: crate::video::AbRepeatState) {
+        if let Some(overlay) = self.egui_overlay.as_mut() {
+            overlay.set_ab_repeat(state);
+        }
+    }
+
     /// HUD ボタン表示用のループモード (= ユーザー設定の display_mode) を overlay に伝える。
     pub fn set_overlay_loop_mode(&mut self, mode: crate::settings::VideoLoopMode) {
         if let Some(overlay) = self.egui_overlay.as_mut() {
@@ -11934,6 +11944,25 @@ mod cvd_tests {
     }
 
     #[test]
+    fn ab_repeat_overlay_deduplicates_in_render_core() {
+        let mut overlay = overlay();
+        overlay.dirty = false;
+        overlay.set_ab_repeat(crate::video::AbRepeatState::Off);
+        assert!(!overlay.dirty);
+        for state in [
+            crate::video::AbRepeatState::APending { a: 2.0 },
+            crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+            crate::video::AbRepeatState::Off,
+        ] {
+            overlay.set_ab_repeat(state);
+            assert!(overlay.dirty);
+            overlay.dirty = false;
+            overlay.set_ab_repeat(state);
+            assert!(!overlay.dirty);
+        }
+    }
+
+    #[test]
     fn native_cvd_is_absent_from_scale_preparation_and_releases_display_resources() {
         // Structural guards cover real-HWND-only code without starting a viewer.
         let source = include_str!("render_core.rs");
@@ -12280,6 +12309,7 @@ impl NativeEguiOverlayState {
             bottom_hud_text: Default::default(),
             video_loop_enabled: false,
             video_loop_mode: crate::settings::VideoLoopMode::Off,
+            ab_repeat: crate::video::AbRepeatState::Off,
             video_continuous_mode: crate::video::VideoContinuousMode::Off,
             video_checked: false,
             vst3_available: false,
@@ -13919,6 +13949,14 @@ impl NativeEguiOverlayState {
             return;
         }
         self.video_loop_enabled = enabled;
+        self.dirty = true;
+    }
+
+    fn set_ab_repeat(&mut self, state: crate::video::AbRepeatState) {
+        if self.ab_repeat == state {
+            return;
+        }
+        self.ab_repeat = state;
         self.dirty = true;
     }
 
@@ -15734,6 +15772,7 @@ impl NativeEguiOverlayState {
         let playback_speed = self.video_playback_speed;
         let checked = self.video_checked;
         let loop_mode = self.video_loop_mode;
+        let ab_repeat = self.ab_repeat;
         let continuous_mode = self.video_continuous_mode;
         let first_frame_presented = self.first_frame_presented;
         let video_error = self.video_error.clone();
@@ -16677,6 +16716,7 @@ impl NativeEguiOverlayState {
                                 hud_rect,
                                 is_playing,
                                 loop_mode,
+                                ab_repeat,
                                 continuous_mode,
                                 markers_present: !timeline_markers.is_empty(),
                                 volume,
@@ -16765,6 +16805,10 @@ impl NativeEguiOverlayState {
                                 );
                             }
                             if position_controls_available {
+                                draw_ab_repeat_range(
+                                    painter, bar_rect, duration_secs, ab_repeat,
+                                    continuous_mode.is_enabled(),
+                                );
                                 for marker in &timeline_markers {
                                     draw_timeline_marker(painter, bar_rect, duration_secs, *marker);
                                 }
@@ -18380,6 +18424,7 @@ struct NativeBottomControls<'a> {
     hud_rect: egui::Rect,
     is_playing: bool,
     loop_mode: crate::settings::VideoLoopMode,
+    ab_repeat: crate::video::AbRepeatState,
     continuous_mode: crate::video::VideoContinuousMode,
     markers_present: bool,
     volume: f64,
@@ -18422,6 +18467,7 @@ fn draw_native_bottom_controls(
         hud_rect,
         is_playing,
         loop_mode,
+        ab_repeat,
         continuous_mode,
         markers_present,
         volume,
@@ -18522,14 +18568,15 @@ fn draw_native_bottom_controls(
             // ボタン表示は BM のまま (active 背景 + BM 装飾) になる。
             use crate::settings::VideoLoopMode;
 
-            let mode_active = !continuous_active && !matches!(loop_mode, VideoLoopMode::Off);
+            let loop_blocked = continuous_active || !ab_repeat.is_off();
+            let mode_active = !loop_blocked && !matches!(loop_mode, VideoLoopMode::Off);
             draw_overlay_button_bg(
                 painter,
                 loop_rect,
-                loop_resp.hovered() && !continuous_active,
+                loop_resp.hovered() && !loop_blocked,
                 mode_active,
             );
-            let icon_color = if continuous_active {
+            let icon_color = if loop_blocked {
                 egui::Color32::from_gray(120)
             } else if mode_active {
                 egui::Color32::from_rgb(170, 230, 255)
@@ -18559,7 +18606,11 @@ fn draw_native_bottom_controls(
                         egui::Align2::CENTER_CENTER,
                         "CH",
                         crate::ui_fonts::hud_text_font(11.0),
-                        egui::Color32::from_rgb(115, 210, 255),
+                        if loop_blocked {
+                            icon_color
+                        } else {
+                            egui::Color32::from_rgb(115, 210, 255)
+                        },
                     );
                 }
                 VideoLoopMode::Bookmark => {
@@ -18575,12 +18626,18 @@ fn draw_native_bottom_controls(
                         painter,
                         egui::pos2(c.x, c.y - r * 0.55),
                         r * 0.32,
-                        egui::Color32::from_rgb(255, 220, 82),
+                        if loop_blocked {
+                            icon_color
+                        } else {
+                            egui::Color32::from_rgb(255, 220, 82)
+                        },
                     );
                 }
             }
             let hover_text = if continuous_active {
                 "連続再生中はループ無効".to_owned()
+            } else if !ab_repeat.is_off() {
+                "A-B リピート中はループを切り替えられません".to_owned()
             } else {
                 native_label_with_shortcut(
                     match loop_mode {
@@ -18593,8 +18650,35 @@ fn draw_native_bottom_controls(
                 )
             };
             let loop_resp = loop_resp.hover_tip_dark(hover_text);
-            if loop_resp.clicked() && !continuous_active {
+            if loop_resp.clicked() && !loop_blocked {
                 commands.push(NativeOverlayCommand::ToggleLoop);
+            }
+        }
+        if let Some(rect) = layout.get(HudItem::AbRepeat) {
+            let tooltip = if continuous_active {
+                "連続再生中は A-B リピート無効".to_owned()
+            } else {
+                super::overlay_draw::ab_repeat_tooltip(ab_repeat)
+            };
+            let resp = ui
+                .interact(
+                    rect,
+                    egui::Id::unique("native_video_ab_repeat"),
+                    egui::Sense::click(),
+                )
+                .hover_tip_dark(native_label_with_shortcut(
+                    &tooltip,
+                    shortcut_labels.and_then(|s| s.ab_repeat.as_deref()),
+                ));
+            super::overlay_draw::draw_ab_repeat_button(
+                base_painter,
+                rect,
+                ab_repeat,
+                continuous_active,
+                resp.hovered(),
+            );
+            if resp.clicked() {
+                commands.push(NativeOverlayCommand::AdvanceAbRepeat);
             }
         }
         if let Some(continuous_rect) = layout.get(HudItem::Continuous) {
@@ -19085,14 +19169,37 @@ fn native_hud_multitrack_fixture_metadata() -> NativeOverlayMetadata {
 }
 
 pub fn draw_native_multitrack_bottom_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_native_bottom_snapshot(ui, false);
+    draw_native_bottom_snapshot(ui, false, crate::video::AbRepeatState::Off, false);
 }
 
 pub fn draw_native_normalize_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_native_bottom_snapshot(ui, true);
+    draw_native_bottom_snapshot(ui, true, crate::video::AbRepeatState::Off, false);
 }
 
-fn draw_native_bottom_snapshot(ui: &mut egui::Ui, scan: bool) {
+pub fn draw_native_ab_repeat_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot(
+        ui,
+        false,
+        crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+        false,
+    );
+}
+
+pub fn draw_native_ab_repeat_continuous_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot(
+        ui,
+        false,
+        crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+        true,
+    );
+}
+
+fn draw_native_bottom_snapshot(
+    ui: &mut egui::Ui,
+    scan: bool,
+    ab_repeat: crate::video::AbRepeatState,
+    continuous: bool,
+) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
     let hud = egui::Rect::from_min_max(
@@ -19135,6 +19242,7 @@ fn draw_native_bottom_snapshot(ui: &mut egui::Ui, scan: bool) {
         2.0,
         egui::Color32::from_gray(228),
     );
+    super::overlay_draw::draw_ab_repeat_range(ui.painter(), bar, 30.0, ab_repeat, continuous);
     let mut commands = Vec::new();
     let mut frame_hold = None;
     let mut volume_target = None;
@@ -19153,7 +19261,12 @@ fn draw_native_bottom_snapshot(ui: &mut egui::Ui, scan: bool) {
             hud_rect: hud,
             is_playing: false,
             loop_mode: crate::settings::VideoLoopMode::Off,
-            continuous_mode: crate::video::VideoContinuousMode::Off,
+            ab_repeat,
+            continuous_mode: if continuous {
+                crate::video::VideoContinuousMode::Continuous
+            } else {
+                crate::video::VideoContinuousMode::Off
+            },
             markers_present: false,
             volume: 1.0,
             playback_speed: 1.0,

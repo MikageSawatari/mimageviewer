@@ -2073,6 +2073,7 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 
 | キー / 入力 | 動作 | 備考 |
 |---|---|---|
+| <kbd>Shift</kbd>+<kbd>L</kbd> | A-B リピートの A・B を決める / 解除する | Action: `VideoAbRepeat`。FsVideo / Press、自動繰り返しなし。動画・音楽の HUD「A-B」と共通。連続再生中は無効、A だけの状態も含め通常ループの切り替えは受けない。リングは対象外 |
 | <kbd>?</kbd> (既定) | 現在の動画フルスクリーンコンテキストで使えるショートカット一覧を表示 | Action: `HelpShowContextShortcuts`。egui 経路と Windows native 動画 overlay の両方で対応 |
 | <kbd>Space</kbd> / <kbd>Enter</kbd> | 再生 / 一時停止トグル | Action: `VideoPlayPause`。動画 HUD 2 段化リデザイン (Phase 1) で Space を再生/停止に変更 (旧: 選択トグル)。チェックしたい場合は Esc で一覧へ戻る |
 | 既定キーなし | 動画フルスクリーンを閉じて一覧へ戻る | Action: `VideoCloseFullscreen`。<kbd>Esc</kbd> は固定入力として残しつつ、操作カスタマイズで追加の閉じるキーを割り当てられる |
@@ -2101,11 +2102,11 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | <kbd>Ctrl</kbd>+<kbd>PageUp</kbd> / <kbd>PageDown</kbd> | 前 / 次の兄弟フォルダへ | タグ結果から開いた本では Ctrl+↑↓ と同じ結果順。結果の動画を直接見ている場合は案内だけ。コレクション・スマートフォルダから開いた本では Ctrl+↑↓ と同じ由来順（ZIP 内 DFS は飛ばす）。それ以外は同じ親の直下だけを対象にし、空フォルダも skip しない。ほかの検索中は無効。detached は Ctrl+↑↓ が Collection origin を使う場合だけ同じ順を使い、それ以外の既存制約は維持する |
 | <kbd>M</kbd> | ミュート トグル | |
 | 既定キーなし | 次の再生可能な音声トラックへ循環 | Action: `VideoNextAudioTrack`。`[FsVideo]` で割り当て可能。動画 HUD と動画→音声モード HUD の「音声 N」からも直接選べる。1 本以下では何もしない |
-| <kbd>L</kbd> | ループ再生 トグル | 連続再生 ON 中は無効化し、「連続再生中はループ無効」を表示 |
+| <kbd>L</kbd> | ループ再生 トグル | 連続再生 ON 中は無効化し、「連続再生中はループ無効」を表示。A-B リピート中も無効（A だけの状態を含む） |
 | <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> | 右 / 左に90度回転 | Action: `VideoRotateCw` / `VideoRotateCcw`。向きをファイルごとに保存。通常動画の拡大表示はリセットする。シークプレビュー・タイルには反映しない |
 | <kbd>B</kbd> | ブックマーク追加 (現在位置 🔖) | |
 | <kbd>S</kbd> | タイルモード ON/OFF | |
-| HUD 連続再生ボタン | オフ → 連続再生 → 連続再生 + ループを循環 | ループ再生とは排他。アプリ再起動時は OFF |
+| HUD 連続再生ボタン | オフ → 連続再生 → 連続再生 + ループを循環 | 連続再生中は通常ループと A-B を無効として扱う。A/B は保持して灰色で表示し、連続再生を切ると再び有効になる。アプリ再起動時は OFF |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | 現在フレームをキャプチャ保存フォルダへ保存 | v0.10 MVP。egui / native presenter 両経路で有効 |
 | <kbd>X</kbd> / <kbd>C</kbd> / <kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>Alt</kbd>+<kbd>C</kbd> | 比較ビュー対象外のため silent no-op | native presenter 経路でも passthrough しない |
 | <kbd>P</kbd> | 現在再生位置をピン留め (= HUD 📌 ボタンと同等)。タイル中はタイルカーソル位置をピン留め | v0.9.x、グリッドの P (folder_thumb_pin toggle) と統一した「P = Pin」 |

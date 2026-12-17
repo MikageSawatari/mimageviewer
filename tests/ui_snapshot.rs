@@ -6478,6 +6478,52 @@ fn tracks_hud_native_543pt_dark() {
 
 #[test]
 #[cfg(windows)]
+fn ab_repeat_native_active_hud_dark() {
+    snapshot_with_theme_at_size(
+        "ab_repeat_native_active_hud_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1200.0, 180.0),
+        None,
+        mimageviewer::video::native_presenter::draw_native_ab_repeat_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn ab_repeat_music_pending_hud_dark() {
+    snapshot_with_theme_at_size(
+        "ab_repeat_music_pending_hud_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1000.0, 180.0),
+        None,
+        mimageviewer::ui_music_panels::draw_music_ab_repeat_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn ab_repeat_native_continuous_hud_dark() {
+    snapshot_with_theme_at_size(
+        "ab_repeat_native_continuous_hud_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1200.0, 180.0), None,
+        mimageviewer::video::native_presenter::draw_native_ab_repeat_continuous_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn ab_repeat_music_continuous_hud_dark() {
+    snapshot_with_theme_at_size(
+        "ab_repeat_music_continuous_hud_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1000.0, 180.0), None,
+        mimageviewer::ui_music_panels::draw_music_ab_repeat_continuous_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
 fn tracks_hud_native_360pt_dark() {
     snapshot_with_theme_at_size(
         "tracks_hud_native_360pt_dark",
