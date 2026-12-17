@@ -52,6 +52,7 @@ pub struct OpenedFormat {
     pub endpoint_id: String,
     pub label: String,
     pub generation: u64,
+    pub device_buffer_duration: Duration,
 }
 impl OpenedFormat {
     pub(super) fn shared(sample_rate: u32, endpoint_id: String, label: String) -> Self {
@@ -65,6 +66,7 @@ impl OpenedFormat {
             endpoint_id,
             label,
             generation: 1,
+            device_buffer_duration: Duration::ZERO,
         }
     }
 }
@@ -219,8 +221,23 @@ impl AudioOutputRequest {
             .then_some(notice)
     }
 
+    #[cfg(test)]
+    pub(super) fn set_ready_format_for_test(&self, format: OpenedFormat) {
+        self.inner.lock().unwrap().state = OutputState::Ready {
+            sample_rate: format.sample_rate,
+            format,
+        };
+    }
+
     pub fn state(&self) -> OutputState {
         self.inner.lock().unwrap().state.clone()
+    }
+    /// Copy only the live device latency; do not clone endpoint labels on every tick.
+    pub(super) fn ready_device_buffer_duration(&self) -> Duration {
+        match &self.inner.lock().unwrap().state {
+            OutputState::Ready { format, .. } => format.device_buffer_duration,
+            _ => Duration::ZERO,
+        }
     }
     pub(super) fn event_sender(&self) -> &super::EngineEventSender {
         &self.wake
@@ -694,6 +711,28 @@ mod tests {
     }
     fn pending(request: &AudioOutputRequest) {
         request.inner.lock().unwrap().state = OutputState::Pending;
+    }
+
+    #[test]
+    fn ready_device_buffer_duration_returns_only_the_live_format_duration() {
+        let request = request();
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
+        pending(&request);
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
+        let mut exclusive = format();
+        exclusive.backend = BackendKind::WasapiExclusive;
+        exclusive.device_buffer_duration = Duration::from_millis(40);
+        request.set_ready_format_for_test(exclusive);
+        assert_eq!(
+            request.ready_device_buffer_duration(),
+            Duration::from_millis(40)
+        );
+        request.set_ready_format_for_test(format());
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
+        request.lost(OutputFailure::DeviceLost("removed".into()));
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
+        request.close();
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
     }
 
     #[test]
