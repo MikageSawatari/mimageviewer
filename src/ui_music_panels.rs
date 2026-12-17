@@ -735,10 +735,11 @@ enum MusicHudItem {
     Volume,
     Db,
     Limiter,
+    More,
 }
 
 #[cfg(windows)]
-const MUSIC_HUD_ITEMS: [MusicHudItem; 16] = [
+const MUSIC_HUD_ITEMS: [MusicHudItem; 17] = [
     MusicHudItem::Start,
     MusicHudItem::Play,
     MusicHudItem::Loop,
@@ -755,12 +756,16 @@ const MUSIC_HUD_ITEMS: [MusicHudItem; 16] = [
     MusicHudItem::Volume,
     MusicHudItem::Db,
     MusicHudItem::Limiter,
+    MusicHudItem::More,
 ];
 
 #[cfg(windows)]
 struct MusicHudRowLayout {
-    rects: [Option<egui::Rect>; 16],
+    rects: [Option<egui::Rect>; 17],
     time_text: String,
+    full_time: String,
+    hidden: Vec<MusicHudItem>,
+    nominal_widths: [Option<f32>; 17],
 }
 
 #[cfg(windows)]
@@ -777,7 +782,7 @@ impl MusicHudRowLayout {
 #[cfg(windows)]
 #[derive(Clone)]
 struct MusicHudRowMetrics {
-    widths: [Option<f32>; 16],
+    widths: [Option<f32>; 17],
     time_text: String,
     short_time: String,
     short_width: f32,
@@ -793,7 +798,8 @@ impl MusicHudRowMetrics {
         has_tracks: bool,
     ) -> Self {
         use MusicHudItem::*;
-        let mut widths = [Some(28.0); 16];
+        let mut widths = [Some(28.0); 17];
+        widths[More as usize] = None;
         widths[Time as usize] = Some(time_width.max(132.0));
         widths[Speed as usize] = Some(28.0 * 1.55);
         widths[Track as usize] = has_tracks.then_some(62.0);
@@ -881,7 +887,7 @@ fn music_hud_legacy_playback_layout(
     let cy = (hud.top() + 22.0 + hud.bottom()) * 0.5;
     let rect =
         |x, width| egui::Rect::from_min_size(egui::pos2(x, cy - 14.0), egui::vec2(width, 28.0));
-    let mut slots = [None; 16];
+    let mut slots = [None; 17];
     let mut x = hud.left() + 10.0;
     for item in MUSIC_HUD_ITEMS.into_iter().take(8) {
         if matches!(item, Loop | PrevMarker) {
@@ -905,6 +911,9 @@ fn music_hud_legacy_playback_layout(
         Some(MusicHudRowLayout {
             rects: slots,
             time_text: metrics.time_text.clone(),
+            full_time: metrics.time_text.clone(),
+            hidden: Vec::new(),
+            nominal_widths: metrics.widths,
         })
     } else {
         // Any omission belongs to the shared priority order, including tracks.
@@ -916,6 +925,15 @@ fn music_hud_legacy_playback_layout(
 /// No stored compact state or viewport minimum width is needed.
 #[cfg(windows)]
 fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHudRowLayout {
+    music_hud_row_layout_reserved(hud, metrics, false)
+}
+
+#[cfg(windows)]
+fn music_hud_row_layout_reserved(
+    hud: egui::Rect,
+    metrics: MusicHudRowMetrics,
+    reserve_more: bool,
+) -> MusicHudRowLayout {
     use MusicHudItem::*;
     if let Some(layout) = music_hud_legacy_playback_layout(hud, &metrics) {
         return layout;
@@ -923,10 +941,13 @@ fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHu
     let area = hud.width().max(0.0);
     let padding = 10.0_f32.min(area * 0.1);
     let available = (area - 2.0 * padding).max(0.0);
-    let core_count = 4.0 + usize::from(metrics.widths[Track as usize].is_some()) as f32;
+    let core_count = 4.0
+        + f32::from(u8::from(reserve_more))
+        + usize::from(metrics.widths[Track as usize].is_some()) as f32;
     let gap = 8.0_f32.min(available / (core_count + 1.0));
     let mut widths = metrics.widths;
-    let total = |widths: &[Option<f32>; 16]| {
+    widths[More as usize] = reserve_more.then_some(28.0);
+    let total = |widths: &[Option<f32>; 17]| {
         widths.iter().flatten().sum::<f32>()
             + gap * widths.iter().flatten().count().saturating_sub(1) as f32
     };
@@ -939,6 +960,14 @@ fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHu
         }
         widths[item as usize] = None;
     }
+    if !reserve_more
+        && drop_order
+            .into_iter()
+            .any(|item| !matches!(item, Limiter | Db) && widths[item as usize].is_none())
+    {
+        return music_hud_row_layout_reserved(hud, metrics, true);
+    }
+    let full_time = metrics.time_text.clone();
     let mut time_text = metrics.time_text;
     if total(&widths) > available {
         widths[Time as usize] = Some(metrics.short_width);
@@ -954,7 +983,7 @@ fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHu
         }
     }
     let cy = (hud.top() + 22.0 + hud.bottom()) * 0.5;
-    let mut rects = [None; 16];
+    let mut rects = [None; 17];
     let mut x = hud.left() + padding;
     for item in MUSIC_HUD_ITEMS.into_iter().take(8) {
         if let Some(width) = widths[item as usize] {
@@ -975,7 +1004,21 @@ fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHu
             right -= width + gap;
         }
     }
-    MusicHudRowLayout { rects, time_text }
+    let hidden = MUSIC_HUD_ITEMS
+        .into_iter()
+        .filter(|item| {
+            metrics.widths[*item as usize].is_some()
+                && (rects[*item as usize].is_none()
+                    || matches!(item, Time) && time_text != full_time)
+        })
+        .collect();
+    MusicHudRowLayout {
+        rects,
+        time_text,
+        full_time,
+        hidden,
+        nominal_widths: metrics.widths,
+    }
 }
 
 /// Shared by the real HUD and snapshots. Only arrows are registered later by
@@ -4152,7 +4195,7 @@ mod tests {
             Limiter, Db, Speed, Norm, Continuous, Loop, Volume, NextMarker, PrevMarker, Start,
         ];
 
-        let mut previous = [true; 16];
+        let mut previous = [true; 17];
         let mut descending = Vec::new();
         for width in (1..=950).rev() {
             let hud = egui::Rect::from_min_size(
