@@ -375,7 +375,7 @@ impl CameraMotion {
 /// The only pose-to-rectangle conversion. The stored parameters are never
 /// reconstructed from these rounded bounds, including after aspect changes.
 pub fn camera_frame(size: [u32; 2], aspect: AspectRatio, pose: CameraPose) -> NormalizedRect {
-    let pose = pose.constrained(size, aspect);
+    debug_assert_eq!(pose, pose.constrained(size, aspect));
     let half = pose.half_size(size, aspect);
     NormalizedRect {
         min: std::array::from_fn(|i| pose.center[i] - half[i]),
@@ -1414,6 +1414,9 @@ fn validate_camera(
     for pose in [camera.start, camera.middle] {
         range(pose.zoom, limits::CAMERA_ZOOM, "カメラの拡大率")?;
         point(pose.center)?;
+        if pose != pose.constrained(size, camera.aspect) {
+            return Err(invalid("カメラの中心が枠を画像の外へ出しています"));
+        }
         let frame = camera_frame(size, camera.aspect, pose);
         point(frame.min)?;
         point(frame.max)?;
@@ -1907,6 +1910,7 @@ mod tests {
         for pose in [
             serde_json::json!({"zoom": 1.31, "center": [0.5,0.5]}),
             serde_json::json!({"zoom":1.,"center":[-0.1,0.5]}),
+            serde_json::json!({"zoom":1.,"center":[0.,0.]}),
             serde_json::json!({"zoom":null,"center":[0.5,0.5]}),
             serde_json::json!({"min":[0.,0.],"max":[1.,1.]}),
         ] {
@@ -1915,13 +1919,76 @@ mod tests {
             assert!(
                 LoopAnimDoc::from_draft_json(&bad.to_string(), document.source.clone()).is_err()
             );
+            let mut output: serde_json::Value = serde_json::from_str(&raw_recipe(&saved)).unwrap();
+            output["export"]["aspect"] = serde_json::json!("Wide");
+            output["doc"]["camera"]["start"] = bad["camera"]["start"].clone();
+            assert!(LoopAnimRecipe::from_json(&output.to_string()).is_err());
         }
         let mut old = baseline.clone();
         old["camera"] = serde_json::json!({"start":{"min":[0.,0.],"max":[1.,1.]},"middle":{"min":[0.,0.],"max":[1.,1.]}});
         assert!(LoopAnimDoc::from_draft_json(&old.to_string(), document.source.clone()).is_err());
+        let mut output: serde_json::Value = serde_json::from_str(&raw_recipe(&saved)).unwrap();
+        output["export"]["aspect"] = serde_json::json!("Wide");
+        output["doc"]["camera"] = old["camera"].clone();
+        assert!(LoopAnimRecipe::from_json(&output.to_string()).is_err());
         let mut unknown = baseline;
         unknown["camera"]["aspect"] = serde_json::json!("Unknown");
         assert!(LoopAnimDoc::from_draft_json(&unknown.to_string(), document.source).is_err());
+    }
+    #[test]
+    fn camera_export_integer_boundary_candidates_do_not_depend_on_center() {
+        for (size, aspect, zoom, expected) in [
+            ([1600, 900], AspectRatio::Source, 1.25, 1280),
+            ([2559, 1080], AspectRatio::Wide, 1., 1920),
+            ([2400, 720], AspectRatio::Wide, 1., 1280),
+        ] {
+            for x in [0.4, 0.5, 1.] {
+                let mut doc = doc();
+                doc.work_size = size;
+                doc.camera = Some(CameraMotion {
+                    aspect,
+                    start: CameraPose::default(),
+                    middle: CameraPose::new(zoom, [x, 0.5]).constrained(size, aspect),
+                });
+                let options = LoopAnimExportOptions {
+                    aspect,
+                    long_edge: expected,
+                    ..Default::default()
+                };
+                assert!(
+                    options.long_edge_candidates(&doc).contains(&expected),
+                    "{size:?} x={x}"
+                );
+                assert_eq!(options.available_size(&doc)[0], expected as f32);
+                options.validate(&doc).unwrap();
+                LoopAnimRecipe {
+                    v: 1,
+                    doc,
+                    export: options,
+                }
+                .to_json()
+                .unwrap();
+            }
+        }
+    }
+    #[test]
+    fn camera_preview_size_matches_export_rounding_without_reading_bounds() {
+        for format in [ExportFormat::Mp4, ExportFormat::Gif] {
+            for x in [0.4, 0.5, 0.6] {
+                let mut doc = doc();
+                doc.work_size = [10, 5];
+                doc.camera = Some(CameraMotion {
+                    aspect: AspectRatio::Source,
+                    start: CameraPose::new(1.25, [x, 0.5]),
+                    middle: CameraPose::new(1.25, [x, 0.5]),
+                });
+                doc.validate().unwrap();
+                let options =
+                    LoopAnimExportOptions::for_document(&doc, format, AspectRatio::Source);
+                assert_eq!(options.preview_size(&doc), [8, 4]);
+                assert_eq!(options.preview_size(&doc), options.canvas_size(&doc));
+            }
+        }
     }
     #[test]
     fn camera_parameter_validation_accepts_uniform_extreme_crops() {
@@ -2030,22 +2097,47 @@ impl LoopAnimExportOptions {
         }
         Ok(())
     }
-    pub fn available_size(&self, doc: &LoopAnimDoc) -> [f32; 2] {
-        let extent = if let Some(c) = doc.camera {
-            let [a, b] = c.frames(doc.work_size);
-            let a = a.size();
-            let b = b.size();
-            [a[0].min(b[0]), a[1].min(b[1])]
-        } else {
-            self.aspect.crop(doc.work_size).size()
+    fn available_size_pixels(&self, doc: &LoopAnimDoc) -> [f64; 2] {
+        let aspect = doc.camera.map_or(self.aspect, |c| c.aspect);
+        let [w, h] = doc.work_size.map(f64::from);
+        let base = match aspect {
+            AspectRatio::Source => [w, h],
+            _ => {
+                let (n, d) = match aspect {
+                    AspectRatio::Wide => (16., 9.),
+                    AspectRatio::Portrait => (9., 16.),
+                    AspectRatio::Square => (1., 1.),
+                    AspectRatio::FourFive => (4., 5.),
+                    AspectRatio::Source => unreachable!(),
+                };
+                if w * d > h * n {
+                    [h * n / d, h]
+                } else {
+                    [w, w * d / n]
+                }
+            }
         };
-        [
-            extent[0] * doc.work_size[0] as f32,
-            extent[1] * doc.work_size[1] as f32,
-        ]
+        let zoom = doc
+            .camera
+            .map_or(1., |c| f64::from(c.start.zoom.max(c.middle.zoom)));
+        base.map(|edge| edge / zoom)
+    }
+    pub fn available_size(&self, doc: &LoopAnimDoc) -> [f32; 2] {
+        self.available_size_pixels(doc).map(|edge| edge as f32)
+    }
+    /// Natural-size framing, using the export aspect, rounding and format rules.
+    /// Position/phase cannot change the presentation aspect through bound rounding.
+    pub fn preview_size(&self, doc: &LoopAnimDoc) -> [u32; 2] {
+        let available = self.available_size_pixels(doc);
+        let options = Self {
+            aspect: doc.camera.map_or(self.aspect, |c| c.aspect),
+            long_edge: available[0].max(available[1]).floor().max(1.) as u32,
+            ..self.clone()
+        };
+        options.canvas_size(doc)
     }
     pub fn long_edge_candidates(&self, doc: &LoopAnimDoc) -> Vec<u32> {
-        let size = self.available_size(doc);
+        let size = self.available_size_pixels(doc);
         let max = size[0].max(size[1]).floor().max(1.0) as u32;
         let presets: &[u32] = match self.format {
             ExportFormat::Mp4 => &limits::MP4_LONG_EDGES,

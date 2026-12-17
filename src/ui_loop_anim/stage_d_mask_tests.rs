@@ -132,6 +132,7 @@ mod gpu_tests {
                             0.,
                             &crate::keymap::Keymap::default(),
                             &render,
+                            ExportFormat::Mp4,
                         )
                         .unwrap();
                     });

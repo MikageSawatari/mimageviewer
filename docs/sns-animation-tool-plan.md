@@ -310,7 +310,7 @@ struct AnimMask {                      // 補正レイヤーのマスクの部�
 ```
 
 - **固定の行の削除**: freeze/cameraは有無だけを持つ。初ONは空の手動マスク（overrideなし、他のマスク設定は初期値）／現在の縦横比をaspectに、両poseをzoom=1.0・crop中心にしたカメラを作る。チェックOFF時にその初期値と異なる場合だけConfirmClearFixedで確認し、削除確定でNoneにする。初期値そのものなら確認なしで削除。無効な保持値は持たない。未リリースのためDB移行・旧JSONの読み替えは加えない。
-- **カメラと編集の縦横比・姿勢**: カメラがある間は`camera.aspect`が縦横比の正本で、UIの`state.aspect`はそこから読む。縦横比の変更はcameraの文書編集なので、Undo/Redoでaspectと両poseが一緒に戻る。cameraが無い間だけstate.aspectをUI/出力設定として使う。初期値は両poseのzoom=1.0・center=crop中心との完全一致で判定し、許容差は持たない。つまみはposeを直接編集する。保存する矩形や矩形からのzoom/位置/aspectの逆算は無い。パラメーターから矩形へは共通`camera_frame(size, aspect, pose)`だけで変換し、中心±半径で作る。プレビュー・書き出し・枠線・検査はこの関数を使う。倍率・中心の有限値と範囲、画像の外を見せない制約を保ち、検査を通すための新しい許容差は足さない。カメラを含むdraft/recipeもこの形で保存し、未リリースのため旧矩形形式の読み替えやDB移行は行わない。
+- **カメラと編集の縦横比・姿勢**: カメラがある間は`camera.aspect`が縦横比の正本で、UIの`state.aspect`はそこから読む。縦横比の変更はcameraの文書編集なので、Undo/Redoでaspectと両poseが一緒に戻る。cameraが無い間だけstate.aspectをUI/出力設定として使う。初期値は両poseのzoom=1.0・center=crop中心との完全一致で判定し、許容差は持たない。つまみはposeを直接編集する。保存する矩形や矩形からのzoom/位置/aspectの逆算は無い。パラメーターから矩形へは共通`camera_frame(size, aspect, pose)`だけで変換し、中心±半径で作る。プレビュー・書き出し・枠線・検査はこの関数を使う。保存するposeは常に`pose == pose.constrained(work_size, camera.aspect)`であることを不変条件とする。つまみ・縦横比変更・プリセットは編集側で制約済みの値を保存し、読み込みの検査は不一致のposeを拒否する。`camera_frame`は保存値を黙って補正しない。倍率・中心の有限値と範囲、画像の外を見せない制約を保ち、検査を通すための新しい許容差は足さない。カメラを含むdraft/recipeもこの形で保存し、未リリースのため旧矩形形式の読み替えやDB移行は行わない。
 - **座標** (第 1 回レビュー #8、第 2 回レビュー #9): 補正レイヤーの型は、型ごとの決まりのまま使う。
   - `work_size` の画素の座標: `RasterVectorMask` の画素と図形 `MaskShape`、`ManualMaskOverride`、被写体・領域の画素、`*_px`。
   - 0〜1 の正規化座標: 線形・円形のグラデーションの始点・終点・中心・半径 (既存の型の決まり。`crates/local-adjust-core/src/lib.rs:5815〜5857` の評価が正規化座標で読む)。
@@ -472,8 +472,8 @@ struct SourceBasis {
 ### 7.7 寸法と縦横比 (第 1 回レビュー #11)
 
 - 書き出しの縦横比: 素材に合わせる / 16:9 / 9:16 / 1:1 / 4:5 (パラパラ再生 §22.3 と同じ選択肢)。素材に合わせる以外は、中央を切り取る固定の枠で画像を切り取る。カメラがあるときはcamera.aspectが正本で、出力設定もその値を使う。
-- **書き出しに使える寸法**: 切り取りの枠 (作業の画像の画素) を、カメラの最大の拡大率で割った寸法を `E` とする (カメラが無ければ拡大率は 1)。長辺の候補は `E` の長辺以下のものだけ出す。候補が 1 つも残らないときは、「実寸」(E の長辺) を 1 つだけ出す。
-- 丸め: 短辺 = round(長辺 × 比)。MP4 は各辺を偶数に切り下げ、最低 2。GIF は各辺を最低 1。パラパラ再生の寸法の規則 (`src/flipbook/export_model.rs:377` の `canvas_size`) と同じ考え方。
+- **書き出しに使える寸法**: 作業の寸法とcamera.aspect（カメラが無いときは出力のaspect）から画素単位の基準cropの辺長を直接計算し、`max(start.zoom, middle.zoom)`で割った寸法を `E` とする（カメラが無ければ拡大率は1）。生成した矩形のmax−minを画素へ戻す計算は使わず、centerの位置で候補寸法が変わらないようにする。長辺の候補は `E` の長辺以下のものだけ出す。候補が 1 つも残らないときは、「実寸」(E の長辺) を 1 つだけ出す。
+- 丸め: 短辺 = round(長辺 × 比)。MP4 は各辺を偶数に切り下げ、最低 2。GIF は各辺を最低 1。「書き出しの枠で見る」と書き出し画面の表示寸法も、同じEと出力の比・丸めから求める。描画用のcrop矩形を整数へ切り捨てて表示の比を作らない。パラパラ再生の寸法の規則 (`src/flipbook/export_model.rs:377` の `canvas_size`) と同じ考え方。
 - 例: 2560×1440 の素材を 9:16 で切ると、枠は 810×1440。1.3 倍のカメラなら `E` は約 623×1108 で、MP4 の候補は 720 と 1080 だけになる。
 
 ## 8. GPU の資源とメモリ
@@ -649,7 +649,7 @@ struct LoopAnimRecipe {
 1. 一覧で、索引にある出力 (MP4・GIF) を右クリック →「この構成で元の画像を開く...」(1 件のときだけ)。項目の名前のとおり、**書き出したときの構成を、元の画像の作業中の構成へ置き換えて**、元の画像の画面として開く。確認は出さない (利用者の判断、§0 の Q15)。読み込み中 (`loaded == false`) は、MP4・GIF の 1 件なら出す (押して無ければ知らせる)。
 2. 開く流れは、新しく開くときと共通 (§11.6)。候補は「この出力の構成」だけで、元の画像の作業中の構成は読まない。開いた後は、元の画像から開いたときと同じ画面で、自動保存も元の画像の作業中の構成へ入る。
 3. 出力の構成の行が無ければ「このファイルにはアニメーションの構成がありません」で閉じ、索引の読み直しを要求する。素材のファイルが無ければ「元の画像が見つかりません」で閉じる (どちらも §11.6 の 1 で判定する)。
-4. 出力の構成で開いたときの縦横比の照合と basis の扱いは、§11.6 の 3。縦横比が 1% より違うなら開かない (「元の画像の縦横比が変わったため、マスクの位置を合わせられません」。切り取りを変えた場合など)。basis が変わっていれば「元の画像か、その編集が、書き出したときから変わっています。マスクの位置を確かめてください」と知らせる。
+4. 出力の構成で開いたときの縦横比の照合と basis の扱いは、§11.6 の 3。縦横比が 1% より違うなら開かない (「元の画像の縦横比が作業したときと合わないため、マスクの位置を合わせられません。極端に細長い画像では、元の画像を変えていなくてもこうなることがあります」。切り取りを変えた場合など)。**既知の制限 (直さない、統括の判断)**: 作業の大きさは短い辺を整数に丸める (最小 1) ので、縮めた短い辺が 50px 未満になる素材 (作業の長辺 1280 でおよそ 26:1、2560 でおよそ 51:1 より細いもの) は、元の画像を変えていなくても丸めの差が 1% を超えて拒まれることがある。下書きを開くときも同じ照合で、下書きを選ぶ画面に同じ文が出る。basis が変わっていれば「元の画像か、その編集が、書き出したときから変わっています。マスクの位置を確かめてください」と知らせる。
 5. `origin = Reopen { output_key, output_path, format }`。書き出しの画面の置き換えの既定はこの出力。この画面を閉じた後に元の画像から開くと、置き換えた構成 (とその後の編集) で開く。
 
 ### 11.4 改名・削除
@@ -1409,3 +1409,39 @@ GPU契約はソース照合で変更なし。render::camera_cropは共有camera_
 その他のカメラfixtureは最初からpose/aspectで作り、テストに旧矩形形式の読み替えを設けない。GPUを使う既存テストは引き続きgpu_tests配下。PNG追加/更新・既存snapshotの期待変更は行わない。直接rustfmtとgit diff --checkのみ実施し、cargo/ビルド/テスト/製品起動/コミット/ブランチ切替は未実施。
 
 統括向けfilterは関連全体`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。追加/置換分は`test(clear_fixed) | test(camera_parameter) | test(camera_pose) | test(camera_export_crop)`。推定専用の旧テストは削除済みで、新しいfilterではパラメーターと明示aspectの回帰を対象にする。
+
+
+#### カメラを値で保存する変更・1回目のレビューへの対応
+
+統括報告ではf5a533e16の関連テスト449/449、カメラ関連23/23だった。Astraとagyは保存値の方針、aspectとcameraのUndo/Redo、リセット・プリセット・Reopen・旧形式拒否、GPUへ渡す矩形について問題なしとした。実装担当はこれらのテストや実行時の挙動を観測していない。今回の指摘はソースで原因を追い、保存値の正本と出力寸法の導出をさらに揃える。
+
+| 項目 | 原因と対応/範囲 |
+| --- | --- |
+| 1: 出力候補の寸法 | `LoopAnimExportOptions::available_size`がcamera.framesから矩形を作り、max−minにwork_sizeを掛け、候補のfloorへ渡していた。値の保存へ変えた後も矩形からの逆算が残り、中心位置の丸めで1600×900/1.25倍の1280、2559×1080/Wideの1920、2400×720/Wideの1280が落ち得た。work_sizeとaspectによる画素crop辺長を最大zoomで直接割り、保存値から候補を決める。新しい許容差は使わない |
+| 2: 保存poseの不変条件 | `camera_frame`内でconstrainedを呼ぶため、保存されたcenterが制約外でも、補正済みの枠をvalidate_cameraが見て通していた。保存値はpose==constrainedを必須とし、編集側の制約と読み込み時の拒否を分ける。camera_frameから黙った補正を取り除く。centerが0〜1内でも、枠が外へ出る値は拒否する |
+| 3: 書き出し表示 | 編集キャンバスとpaint_frozen_canvasは矩形の幅/高さを画素へ戻し、as u32で切り捨てていた。10×5/1.25倍の8×4が8×3となる例を含め、表示寸法・比は項目1と同じEと出力側の丸めから求める。GPUのcrop矩形自体の意味・uniform契約は変えない |
+| 4: 極端に細い素材のReopen | 前提はコードと一致した。source::work_sizeの式は5000×1を2560×1へ丸める一方、Loadingの候補採用は今回のprepared.basis.composed_sizeを保存doc.work_sizeと1%比較する。素材が無変更でも異なる比と判定する。修正対象は段Cの素材採用・開く/Reopenの検査であり、今回の指示「段E以外に触れるなら修正せず範囲を報告」に従って製品修正は行わない。変更案は比較の保存側をdoc.basis.composed_sizeへ替えることで、work_sizeやマスク寸法の固定は維持する。段CのReading/Loading→ChooseDraft/LoadFailed/Editing、縮小前basis更新と通知の回帰が必要な後続課題として報告する |
+| 5: テストの不足 | 初期poseの値を直接代入するだけのテストを、本番の操作行と数値欄の入力→初期値へ戻す→確認不要削除の経路へ置き換える。旧矩形JSONはdraftだけでなくrecipeの読み込み入口でも拒否を検査し、0〜1内だが枠が外へ出るcenterも追加する |
+
+§6の保存不変条件と§7.7の寸法の現仕様、architecture-overviewを更新する。項目4は未修正で、basis比較の不具合を修正済みと書かない。テスト名・最終変更ファイル一覧・filterは実装側の引き継ぎへ追記する。実装担当はcargo・ビルド・テスト・製品起動・コミット・ブランチ切替・検査スクリプト・PNG操作を行わない。
+
+
+今回の実装引き継ぎ（すべての追加/変更テストは実装担当未実行）:
+
+- 出力寸法はavailable_size_pixelsで元の画素寸法とaspectの整数比からcrop辺長を求め、両poseの最大zoomで割る。f64で計算した値を候補のfloorへ渡し、中心位置や矩形の丸めに依存させない。preview_sizeは同じ値から自然寸法を決め、canvas_sizeと同じ比・四捨五入・MP4偶数/GIF最小寸法規則を使う。編集中と凍結表示へformatを渡し、書き出し画面ではその画面の選択中formatを使う。GPUのcrop矩形とuniformには変更しない。
+- 保存poseの不変条件はvalidate_cameraのpose==pose.constrained。range/有限値を検査してから制約と照合し、外れていれば既存の検査エラーへ返す。camera_frameは補正せずdebug_assertでこの前提を示す。UIのつまみ・aspect変更は既存のconstrained適用、presetの中央pose・初ONはすでに制約内であることをソースで照合した。
+
+追加テスト:
+
+| 分類 | 名前と内容 |
+| --- | --- |
+| 非GPU | `camera_export_integer_boundary_candidates_do_not_depend_on_center`: 1600×900/Source/1.25の1280、2559×1080/Wide/1倍の1920、2400×720/Wide/1倍の1280が候補に存在し、中心を変えても寸法・recipe検査を通る |
+| 非GPU | `camera_preview_size_matches_export_rounding_without_reading_bounds`: 10×5/1.25の表示と実出力が8×4、中心の変更とMP4/GIFの両方で一致 |
+| GPU・置換 | `clear_fixed_initial_camera_parameters_survive_real_aspect_and_slider_input`: 旧`clear_fixed_initial_camera_parameters_survive_aspect_changes_and_slider_return_exactly`の直接代入の検査を削除し、両poseの実数値入力と操作行のaspect変更→初期値へ戻す→確認不要削除に置換 |
+| GPU | `clear_fixed_aspect_change_constrains_stored_camera_poses_and_history_restores_them`: 広いaspectへ変更すると中心を制約して保存し、実Undo/Redoでpose/zoomが戻り保存検査を通る |
+
+既存`camera_parameters_own_the_export_aspect_and_reject_old_rectangles`はfrom_draft_jsonとLoopAnimRecipe::from_jsonの両入口へ旧矩形/不正poseを送り、center=[0,0]（0〜1内だが枠が外へ出る）も拒否する検査を追加した。既存GPUのSpace/Enter/配置/履歴回帰は維持する。テスト用canvas呼び出し3ファイルはformat引数への型追従のみで、期待値は変更しない。
+
+変更ファイル: `src/loop_anim/model.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/{exporting,clear_fixed_tests,canvas_tests,mask_tests,stage_d_mask_tests}.rs`、`docs/architecture-overview.md`、本正本。項目4のLoading/basis比較・opening.rs・source.rsは変更していない。保存basisと現素材basisを比べる段C修正が後続で必要。PNG作成/更新や既存snapshot期待の変更は行わない。
+
+直接rustfmtとgit diff --checkのみ実施。統括向けfilterは`test(clear_fixed) | test(camera_export) | test(camera_preview) | test(camera_parameter)`、関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。UIのプレビュー枠の丸め差は意図した製品修正で、見た目の比較は統括の検査に委ねる。

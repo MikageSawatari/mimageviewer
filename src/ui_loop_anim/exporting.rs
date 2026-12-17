@@ -433,6 +433,7 @@ pub(super) fn paint_frozen_canvas(
     edit: &Editing,
     state: &LoopAnimUiState,
     now: Instant,
+    format: ExportFormat,
 ) {
     let rect = ui
         .allocate_exact_size(ui.available_size(), egui::Sense::hover())
@@ -443,10 +444,12 @@ pub(super) fn paint_frozen_canvas(
         phase,
         rect_array(state.aspect.crop(edit.doc.work_size)),
     );
-    let size = [
-        ((crop[2] - crop[0]) * edit.doc.work_size[0] as f32).max(1.) as u32,
-        ((crop[3] - crop[1]) * edit.doc.work_size[1] as f32).max(1.) as u32,
-    ];
+    let size = LoopAnimExportOptions {
+        aspect: state.aspect,
+        format,
+        ..Default::default()
+    }
+    .preview_size(&edit.doc);
     let paint = CanvasTransform::fit(rect.shrink(8.), size, 1., egui::Vec2::ZERO).rect();
     ui.painter()
         .with_clip_rect(rect)

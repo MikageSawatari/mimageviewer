@@ -255,7 +255,16 @@ pub(super) mod gpu_tests {
                 panic!("editing")
             };
             ui.scope_builder(egui::UiBuilder::new().max_rect(area()), |ui| {
-                canvas(ui, edit, &mut session.ui, 0., keymap, render).unwrap();
+                canvas(
+                    ui,
+                    edit,
+                    &mut session.ui,
+                    0.,
+                    keymap,
+                    render,
+                    ExportFormat::Mp4,
+                )
+                .unwrap();
             });
         })
         .drop_without_applying_deltas();
@@ -366,6 +375,7 @@ pub(super) mod gpu_tests {
                 0.,
                 &crate::keymap::Keymap::default(),
                 render,
+                ExportFormat::Mp4,
             )
             .unwrap();
         });

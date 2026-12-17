@@ -140,34 +140,6 @@ fn clear_fixed_empty_pixels_with_other_mask_content_still_require_confirmation()
 }
 
 #[test]
-fn clear_fixed_initial_camera_parameters_survive_aspect_changes_and_slider_return_exactly() {
-    for (size, aspect) in [
-        ([1200, 800], AspectRatio::Square),
-        ([1000, 1000], AspectRatio::FourFive),
-    ] {
-        let mut initial = CameraMotion::new(AspectRatio::Source);
-        initial.aspect = aspect;
-        assert_eq!(initial.start, CameraPose::default());
-        assert_eq!(initial.middle, CameraPose::default());
-        let mut returned = CameraPose::new(1.1, [0.4, 0.4]);
-        returned.zoom = 1.;
-        returned.center = [0.5, 0.5];
-        assert_eq!(returned, initial.start);
-        assert_eq!(
-            camera_frame(size, aspect, returned),
-            camera_frame(size, aspect, initial.start)
-        );
-        let mut doc = fixture(false);
-        doc.work_size = size;
-        doc.freeze = None;
-        doc.camera = Some(initial);
-        let state = uncheck_at_aspect(doc, FixedTarget::Camera, aspect);
-        assert_eq!(state.request, None);
-        assert!(state.doc.camera.is_none());
-    }
-}
-
-#[test]
 fn clear_fixed_extreme_camera_parameters_save_at_noncentral_positions() {
     for (size, aspect) in [
         ([2560, 1], AspectRatio::Portrait),
@@ -626,6 +598,110 @@ mod gpu_tests {
         click(h, "縦横比");
         click(h, ratio.label());
     }
+    fn camera_number(h: &mut Harness, index: usize, text: &str) {
+        // The two camera poses precede every other numeric control in the
+        // production panel: zoom/X/Y for start, then zoom/X/Y for middle.
+        h.get_all_by_role(egui::accesskit::Role::SpinButton)
+            .nth(index)
+            .expect("camera numeric editor")
+            .click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(text.into()));
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn clear_fixed_initial_camera_parameters_survive_real_aspect_and_slider_input() {
+        let render = render_state();
+        for (size, target) in [
+            ([1200, 800], AspectRatio::Square),
+            ([1000, 1000], AspectRatio::FourFive),
+        ] {
+            let mut doc = fixture(false);
+            doc.work_size = size;
+            doc.basis.composed_size = size;
+            doc.freeze = None;
+            doc.camera = None;
+            let mut h = harness(&render, doc);
+            h.run_steps(3);
+            click(&mut h, "カメラ");
+            aspect(&mut h, target);
+            aspect(&mut h, AspectRatio::Source);
+            aspect(&mut h, target);
+            assert_eq!(edit(h.state()).doc.camera, Some(CameraMotion::new(target)));
+            for base in [0, 3] {
+                camera_number(&mut h, base, "1.2");
+                camera_number(&mut h, base + 1, "0.4");
+                camera_number(&mut h, base + 2, "0.45");
+                let camera = edit(h.state()).doc.camera.unwrap();
+                let pose = if base == 0 {
+                    camera.start
+                } else {
+                    camera.middle
+                };
+                assert_eq!(pose.zoom, 1.2);
+                assert_eq!(pose.center, [0.4, 0.45]);
+                validate_camera_ui(h.state());
+                camera_number(&mut h, base, "1.0");
+                camera_number(&mut h, base + 1, "0.5");
+                camera_number(&mut h, base + 2, "0.5");
+            }
+            assert_eq!(edit(h.state()).doc.camera, Some(CameraMotion::new(target)));
+            validate_camera_ui(h.state());
+            click(&mut h, "カメラ");
+            assert!(matches!(
+                session(h.state()).phase,
+                LoopAnimPhase::Editing(_)
+            ));
+            assert!(
+                edit(h.state()).doc.camera.is_none(),
+                "returning real inputs to the initial values must not ask for deletion confirmation"
+            );
+        }
+    }
+
+    #[test]
+    fn clear_fixed_aspect_change_constrains_stored_camera_poses_and_history_restores_them() {
+        let render = render_state();
+        let mut doc = fixture(false);
+        doc.work_size = [16, 9];
+        doc.basis.composed_size = doc.work_size;
+        doc.freeze = None;
+        doc.camera = None;
+        let mut h = harness(&render, doc);
+        h.run_steps(3);
+        aspect(&mut h, AspectRatio::Portrait);
+        click(&mut h, "カメラ");
+        camera_number(&mut h, 0, "1.2");
+        camera_number(&mut h, 1, "0.2");
+        camera_number(&mut h, 3, "1.1");
+        camera_number(&mut h, 4, "0.25");
+        let before = edit(h.state()).doc.camera.unwrap();
+        assert_eq!(before.start.center[0], 0.2);
+        assert_eq!(before.middle.center[0], 0.25);
+        validate_camera_ui(h.state());
+        aspect(&mut h, AspectRatio::Source);
+        let after = edit(h.state()).doc.camera.unwrap();
+        assert_eq!(after.aspect, AspectRatio::Source);
+        for (old, new) in [(before.start, after.start), (before.middle, after.middle)] {
+            assert_eq!(new.zoom, old.zoom);
+            assert!(
+                new.center[0] > old.center[0],
+                "the old center no longer fits the wider frame"
+            );
+            assert_eq!(new, new.constrained([16, 9], AspectRatio::Source));
+        }
+        validate_camera_ui(h.state());
+        history(&mut h, false);
+        assert_eq!(edit(h.state()).doc.camera, Some(before));
+        validate_camera_ui(h.state());
+        history(&mut h, true);
+        assert_eq!(edit(h.state()).doc.camera, Some(after));
+        validate_camera_ui(h.state());
+    }
+
     fn preset(h: &mut Harness) {
         click(h, "プリセット");
         click(h, "ゆっくり寄る");
