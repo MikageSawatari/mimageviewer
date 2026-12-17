@@ -187,7 +187,7 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
 | 形 | 理由 |
 | --- | --- |
 | 押下で focus が別の欄・別の widget へ移る pass (D を含む) | 押下の後の入力の持ち主を決めるには、TextEdit ごとの `has_focus()` ではなく、pass の中の入力の持ち主を 1 か所で決める仕組みが要る (r1 P1-1)。本件の範囲を超えるので、症状のパッチは入れず §1.1116 にする (§4.4) |
-| IME の変換中・`Ime` を含む pass | 未確定文字はバッファの中の選択範囲で表され、押下で範囲が移ると確定・取消の位置が食い違う (r1 P1-2)。今の「新しい押下で中断」の規則のまま |
+| IME の変換中・`Ime` を含む pass | 未確定文字はバッファの中の選択範囲で表され、押下で範囲が移ると確定・取消の位置が食い違う (r1 P1-2)。今の「新しい押下で中断」の規則のまま。**2026-12-17 の再開で、押下の後に始まる変換は範囲に入れる (§9)** |
 | 1 pass に押下が 2 回以上、二重・三重クリック、Shift クリック、右クリック | 集約された `Response` と押下の対応、単語・行の選択の単位、§1.691 の選択の保持 (r1 P2-1・P3-1) |
 | 複数行の欄 | 配置の確保の後の挿入でスクロールの追従が崩れ得る (r1 P2-4)。複数行の自動 focus の欄は動画のしおりの一括貼り付けだけ |
 | 押下の後に Shift を押す、押下より前に Enter、pass の中で得た focus、前の pass からのボタンの capture、drag | 条件 2・4〜7 (r2 P1-1・P1-2・P2-2・P2-3)。並べ直すと、選択の置換・確定する文字列・持ち主が変わり得る |
@@ -326,6 +326,146 @@ CLAUDE.md の「設計の簡素化」に従い、組み合わせを扱い切る�
 - 実装の 3 回目の独立レビュー (同じ会話の続き、対象 62d50e74c): **ACCEPT**。P1・P2・P3 なし。前回の 4 件はすべて解消。
 - 2026-12-17、ブランチでの本体 lib 全件 (run-heavy の `-FullTest`、`.\scripts\test-lib-full.ps1`): 62d50e74c では 26414 件中 1 件失敗。`ime_focus::tests::raw_text_edits_are_ime_aware_or_explicitly_exempt` が、このテストの低レベル fixture の素の TextEdit 3 か所を数えた。理由付きの除外を足して (3dd36545f) 流し直し、26414 件すべて成功 (151 件はスキップ)。IME 関連と `click_then_type` (`test(/ime/) | test(/click_then_type/)`) は 1186 件すべて成功、UI スナップショット (`cargo test -p mimageviewer --test integration ui_snapshot::`) は 317 件成功 (1 件 ignore)。
 - 実行時の挙動は未確認 (開発側は製品を起動していない)。直した後の確認は、サブ PC で同じ「クリックしてすぐ入力」を頼む。
+
+## 9. IME オンのとき (再開、2026-12-17)
+
+### 9.1 観測と出どころ
+
+サブ PC の Claude (DESKTOP-4060TI、2026-12-17 09:04〜09:13、master e3848401a の dev-runtime、隔離 data-dir)。
+報告は `results-subpc\r1115\report-1115.md`。
+
+- IME オフは直っていた。空欄で 8 件中 8 件が打ったとおり、文字のある欄の途中を押して 3 回とも `abcZdef`。
+- IME オン (記録のみ、§4.3 の範囲外): タグの欄をクリックし、すぐ `t a g u` などを 1 キーずつ押して Enter で確定した。
+  3 回とも先頭がずれた。tags.db の中身は次のとおり (期待は `たぐ`・`たぎ`・`たご`)。
+  - `tagu` → `ぐた`
+  - `tagi` → `あぎt` (`t` は半角)
+  - `tago` → `あごt`
+- 変換中の写真では、変換中の文字が半角の `t` より**前**にある (c-preedit-2)。
+
+利用者から見て同じ不具合なので、§1.1115 のまま扱う (統括の決定、2026-12-17)。§1.1116 とは契機が違うので一緒にしない。
+
+### 9.2 Windows で IME オンの 1 打鍵目に届く順 (コードの参照)
+
+winit 0.30.13 (`src/platform_impl/windows/event_loop.rs`) と mIV の vendor の egui-winit (`vendor/egui-winit/src/lib.rs`):
+
+- キーの押下は `WM_KEYDOWN` (`VK_PROCESSKEY`) で、winit の `KeyboardInput` の論理キーは `NamedKey::Process` になる。
+  egui-winit の `try_on_ime_processed_keyboard_input` がこれを隠す (`KeyHold::Hidden`)。離しも隠す。
+  なので egui には `Event::Key` も `Event::Text` も届かない。
+- `WM_IME_STARTCOMPOSITION` は `Ime::Enabled` になり、egui の `ImeEvent::Enabled` になる (Windows では落とさない)。
+- `WM_IME_COMPOSITION` (`GCS_COMPSTR`) は `Ime::Preedit(text, range)` になる。1 打鍵目の `t` は、変換中の文字 `t` になる
+  (Google 日本語入力。母音の前は半角の英字で示す)。
+- 確定 (`GCS_RESULTSTR`) は `Preedit("")` と `Commit(text)`、`WM_IME_ENDCOMPOSITION` は `Ime::Disabled`。
+- mIV の `crates/egui-ime` の `normalize_ime_input` は、文字なしで終わる変換の `Disabled` の前に `Preedit("")` を足す。
+  順序は変えない。
+
+クリックした pass の入力 (届いた順) は次のとおり。`tagu` では、同じ pass に `Preedit("た")` まで入ることがある。
+
+```
+PointerButton{pressed} → PointerButton{released} → Ime(Enabled) → Ime(Preedit "t")
+```
+
+### 9.3 原因
+
+§1.1115 の修正の条件 8 は `Event::Ime` を含む pass を外すので、この pass は今の 1 回の処理を通る。
+
+1. `events()` (Whole) が先に `Preedit "t"` を入れる。空欄なので入力位置 0 に `t` が入り、`cursor_purpose` が
+   `ImeComposition` (範囲 0..1) になる。
+2. その後に押下を処理する (`builder.rs` の `pointer_interaction`)。
+   - 位置決めには、文字を入れる前の空の配置を使う (hint の経路。`press_order` が無いので部分 1 も効かない)。入力位置は 0 になる。
+   - 押下の処理が `cursor_purpose = Selection` にするので、バッファの中の `t` は変換中の文字ではなく、ふつうの文字として残る。
+   - 新しい押下なので `interrupt_ime()` を頼む。egui-winit は pass の終わりに `set_ime_allowed(false)` → `set_ime_allowed(true)`
+     を呼び、`ImmAssociateContextEx` で IME の入力コンテキストを外して付け直す。
+3. OS の IME の変換中の `t` は、これで取り消される。結果を見ると、確定して `Commit("t")` が届いたのではない。届けば
+   `tt` になる。取り消しの `Disabled` は、mIV の正規化で `Preedit("")` が前に足されても、TextEdit は変換中でないので無視する。
+4. 次の打鍵からは新しい変換になり、入力位置 0 に `あ`・`あぎ` が入る。確定すると `あぎ` + 残った `t` = `あぎt` になる。
+   `tagu` で `た` まで同じ pass に入った場合は、`た` が残り、`ぐ` が先頭に入って `ぐた` になる。
+
+観測した 3 件は、どれもこの順で説明できる。3 の OS 側の取り消しは、結果からの推論で、OS のメッセージは見ていない。
+
+崩れているものは 2 つある。
+
+- **押下の処理の位置**: IME オフと同じく、押下の後に届いた変換を、押下の前に処理している。
+- **変換の打ち切り**: 押下の後に始まった変換を、押下の打ち切りの要求が取り消している。押下で変換を打ち切る
+  (上流の「新しい押下は入力位置を動かすので、進行中の変換を終える」) のは、**押下の時点で進行中の変換**のためにある。
+  届いた順では、押下の時点にまだ変換は無い。
+
+### 9.4 直し方 (r1 案)
+
+§4 の `press_order_plan` の範囲を、**押下の後に始まった変換**へ広げる。前の pass から続く変換や、押下の前に始まった
+変換は、今のまま範囲外にする。
+
+条件の変更 (§4.1):
+
+- **条件 8 を改める**: 次の 4 つが全部そろうこと。
+  - 8a: この欄が変換中でない (`cursor_purpose` が `ImeComposition` でない。今と同じ)。
+  - 8b: 押下の境目 (条件 3 のフィルタ前の押下) **より前**に `Event::Ime` が 1 つも無い。
+  - 8c: `Event::MiddleClickPaste` が pass のどこにも無い (今と同じ)。
+  - 8d: 押下より後に `Event::Ime` があるときは、この欄が IME のイベントの持ち主 (`owns_ime_events`) であること。
+    持ち主でなければ、今と同じく範囲外にする。
+- **条件 9 に `Event::Ime(_)` を足す**: 押下より後に `Ime` があれば、後半を押下の後に適用する。`Enabled` だけの場合も含める
+  (打ち切りの判断に使うため)。`events()` の中で `Enabled` は何もしない。
+
+手順の変更 (§4.2 の 4):
+
+- 押下の処理の `if new_press { mem.interrupt_ime() }` を、`plan` の後半に `Event::Ime` があるときだけ頼まないようにする。
+  理由: 8a・8b で、押下の時点にこの欄の変換は無い。この pass の変換は押下の後に始まったものなので、打ち切る対象が無い。
+  後半に `Ime` が無い pass (IME オフの範囲内) では、今と同じく頼む (上流と同じ挙動のまま、変える範囲を最小にする)。
+- 後半の `Preedit` は、押下で決まった入力位置 (空欄 + hint text では §4.2 の部分 1 の配置で決めた位置) に入り、
+  `cursor_purpose` が `ImeComposition` になる。IME の候補窓の位置 (`ime.cursor_rect`) は、今と同じく後半の後の状態から決まる。
+
+結果: クリックの pass の `Preedit "t"` は押下で決まった位置に変換中の文字として入り、OS の変換も続く。次の打鍵からは
+同じ変換の中で `た` → `たぎ` になり、確定で `たぎ` になる。
+
+範囲外 (今のまま):
+
+- 押下より前に `Ime` がある pass。前の pass から変換中の欄の押下。
+- `owns_ime_events` でない欄。
+- §4.3 のほかの形 (focus を得る押下、二重クリック、Shift、複数行など)。
+
+前の pass で `Enabled` だけ届き、`Preedit` はまだという変換が押下をまたぐ場合 (`STARTCOMPOSITION` と `COMPOSITION` は
+同じキーの処理で続けて届くので、通常は分かれない) は、打ち切らずに押下した位置で変換を続ける。これも届いた順として
+正しいので、特別に扱わない。
+
+### 9.5 採らない案
+
+- **mIV の側で、クリックの直後の IME の入力を遅らせる・後から位置を直す**: 症状のパッチになる。
+- **egui-winit の打ち切り (`set_ime_allowed` の付け外し) を `ImmNotifyIME(CPS_CANCEL)` などに替える**:
+  打ち切りの方法を変えても、押下の後に始まった変換を打ち切る誤りは残る。
+- **IME の pass でも押下を常に先に処理する** (条件 8b を外す): 押下の前の変換の確定・取り消しの位置が、押下で移った
+  範囲と食い違う (r1 P1-2 の理由のまま)。
+
+### 9.6 状態の組み合わせを減らす検討
+
+新しい状態・pass をまたぐ持ち越しは足さない。判定は今と同じく pass ごとに 1 回で、条件 8 の「IME が関わる」を
+「押下より前に IME がある」に狭めるだけ。打ち切りを頼むかどうかも、同じ `plan` から決まる。変換中の押下
+(押下より前に変換がある組み合わせ) は扱わない。
+
+### 9.7 実装で足すテスト (handler-level、IME オンの届く順を与える)
+
+`src/app/tests/typing/click_then_type.rs` に足す。どのテストでも、文字列・入力位置・`cursor_purpose` に加えて、
+押下の pass の `platform_output.ime` の `should_interrupt_composition` を確かめる。
+
+- 空欄 + hint text、前の pass から focus。押下 (中央) → 離し → `Ime(Enabled)` → `Ime(Preedit "t")` を 1 pass で与える。
+  その pass で打ち切りを頼まないこと。続く pass で `Preedit "た"` → `Preedit "たg"` → `Preedit "たぎ"` →
+  `Preedit("")` + `Commit("たぎ")` → `Disabled` を与え、`たぎ` になること。変更前の版では、打ち切りを頼み、`たぎt` になる
+  (テストは OS の取り消しを再現しないので、`あぎt` ではなく `たぎt`)。
+- 同じ pass に `Preedit "t"` → `Preedit "た"` まで入る形 (`tagu` → `たぐ`)。
+- 文字のある欄 `abcdef` の c と d の間を押して、同じ pass で `Enabled` → `Preedit "z"`。その後 `Commit("ず")` で `abcずdef`。
+- `Enabled` だけが押下の後にある pass (`Preedit` は次の pass)。打ち切りを頼まず、次の pass の変換が押下した位置に入ること。
+- 範囲外の固定 (今と同じ結果と打ち切りの要求):
+  - 押下より前に `Enabled`・`Preedit` がある pass。
+  - 前の pass から変換中の欄の押下 (§4.7 の既存の固定と重なるなら、打ち切りの要求の確認を足す)。
+  - `owns_ime_events` でない欄。
+- IME オフの範囲内の pass で、今と同じく打ち切りを頼むこと。
+- mIV の正規化を通した経路: `crates/egui-ime` の入力の policy を入れた Context で、上の 1 本目と同じ列を与え、`Disabled`
+  の前に足される `Preedit("")` が確定の結果を変えないこと。
+- App のフレーム: タグのダイアログ (§3 の `typing_tag_apply_click_then_type_same_pass` と同じ準備) で、押下 → 離し →
+  `Enabled` → `Preedit "t"` を 1 フレームで与え、続くフレームで変換と確定を与える。下書きが `たぎ` になり、ショートカットに
+  ならないこと。
+
+### 9.8 記録
+
+- 2026-12-17、原因をコードで特定 (§9.3)。設計 r1 (§9.4) の独立レビュー待ち。
 
 ## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
 
