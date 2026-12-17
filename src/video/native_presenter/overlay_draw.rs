@@ -8223,6 +8223,7 @@ pub(crate) fn draw_ab_repeat_range(
     bar: egui::Rect,
     duration: f64,
     state: crate::video::AbRepeatState,
+    disabled: bool,
 ) {
     if !duration.is_finite() || duration <= 0.0 {
         return;
@@ -8232,12 +8233,23 @@ pub(crate) fn draw_ab_repeat_range(
         crate::video::AbRepeatState::APending { a } => (a, None),
         crate::video::AbRepeatState::Active { a, b } => (a, Some(b)),
     };
+    let (line_color, band_color) = if disabled {
+        (
+            egui::Color32::from_gray(120),
+            egui::Color32::from_rgba_unmultiplied(120, 120, 120, 96),
+        )
+    } else {
+        (
+            egui::Color32::from_rgb(255, 158, 64),
+            egui::Color32::from_rgba_unmultiplied(255, 158, 64, 96),
+        )
+    };
     let x = |secs: f64| bar.left() + bar.width() * (secs / duration).clamp(0.0, 1.0) as f32;
     if let Some(b) = b {
         painter.rect_filled(
             egui::Rect::from_min_max(egui::pos2(x(a), bar.top()), egui::pos2(x(b), bar.bottom())),
             0.0,
-            egui::Color32::from_rgba_unmultiplied(255, 158, 64, 96),
+            band_color,
         );
     }
     for secs in std::iter::once(a).chain(b) {
@@ -8246,7 +8258,7 @@ pub(crate) fn draw_ab_repeat_range(
                 egui::pos2(x(secs), bar.top() - 7.0),
                 egui::pos2(x(secs), bar.bottom() + 7.0),
             ],
-            egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 158, 64)),
+            egui::Stroke::new(2.0, line_color),
         );
     }
 }
@@ -8254,6 +8266,50 @@ pub(crate) fn draw_ab_repeat_range(
 #[cfg(test)]
 mod ab_repeat_overlap_tests {
     use super::*;
+
+    #[test]
+    fn continuous_ab_range_keeps_endpoints_and_uses_gray_for_pending_and_active() {
+        let ctx = egui::Context::default();
+        let bar = egui::Rect::from_min_max(egui::pos2(10.0, 30.0), egui::pos2(110.0, 38.0));
+        for state in [
+            crate::video::AbRepeatState::APending { a: 2.0 },
+            crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+        ] {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                draw_ab_repeat_range(ui.painter(), bar, 10.0, state, true);
+            });
+            let lines = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == egui::Color32::from_gray(120) =>
+                    {
+                        Some(points[0].x)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                lines,
+                if matches!(state, crate::video::AbRepeatState::Active { .. }) {
+                    vec![30.0, 90.0]
+                } else {
+                    vec![30.0]
+                }
+            );
+            if matches!(state, crate::video::AbRepeatState::Active { .. }) {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(120, 120, 120, 96)))
+                );
+            }
+            crate::egui_output::discard_headless_output(output);
+        }
+    }
 
     #[test]
     fn ab_pending_line_extends_beyond_coincident_bookmark_drawn_after_it() {
@@ -8265,6 +8321,7 @@ mod ab_repeat_overlap_tests {
                 bar,
                 10.0,
                 crate::video::AbRepeatState::APending { a: 5.0 },
+                false,
             );
             // Same order and geometry as the music seek row: bookmark on top.
             ui.painter().line_segment(

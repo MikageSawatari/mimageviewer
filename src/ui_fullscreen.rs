@@ -25405,9 +25405,7 @@ impl App {
             volume,
             muted,
             loop_mode: self.settings.video_loop_mode,
-            ab_repeat: self
-                .player_ab_repeat(fs_idx)
-                .for_display(self.video_continuous_mode.is_enabled()),
+            ab_repeat: self.player_ab_repeat(fs_idx),
             continuous_mode: self.video_continuous_mode,
             row_secs: self.music_timeline_row_secs,
             normalize_ui_state,
@@ -25436,9 +25434,7 @@ impl App {
             volume: info.volume,
             muted: info.muted,
             loop_mode: info.loop_mode,
-            ab_repeat: info
-                .ab_repeat
-                .for_display(info.continuous_mode.is_enabled()),
+            ab_repeat: info.ab_repeat,
             continuous_mode: info.continuous_mode,
             row_secs: info.row_secs,
             normalize_ui_state: info.normalize_ui_state,
@@ -25587,9 +25583,6 @@ impl App {
         };
         let mut chrome = Self::parked_live_music_chrome_view_state(info);
         chrome.continuous_mode = self.video_continuous_mode;
-        chrome.ab_repeat = chrome
-            .ab_repeat
-            .for_display(self.video_continuous_mode.is_enabled());
         let chrome_response = self.draw_music_top_chrome(
             ui,
             layout.top_rect,
@@ -89560,7 +89553,7 @@ mod tests {
         assert_eq!(chrome.playback_speed, 1.25);
         assert_eq!(chrome.volume, 0.75);
         assert_eq!(chrome.loop_mode, crate::settings::VideoLoopMode::Bookmark);
-        assert_eq!(chrome.ab_repeat, crate::video::AbRepeatState::Off);
+        assert_eq!(chrome.ab_repeat, info.ab_repeat);
         assert_eq!(
             chrome.continuous_mode,
             crate::video::VideoContinuousMode::Continuous

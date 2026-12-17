@@ -81,24 +81,6 @@ impl App {
         true
     }
 
-    /// Continuous playback setters (including the gamepad's video entry in music view)
-    /// share the same owner transition and select the currently visible feedback surface.
-    pub(crate) fn reconcile_continuous_ab_repeat(&mut self, fs_idx: usize) -> bool {
-        let clear =
-            self.video_continuous_mode.is_enabled() && !self.player_ab_repeat(fs_idx).is_off();
-        if clear {
-            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                player.clear_ab_repeat();
-            }
-        }
-        self.apply_current_media_loop_mode(fs_idx);
-        #[cfg(windows)]
-        if clear {
-            self.ab_repeat_feedback(fs_idx, "A-B リピートを解除".into());
-        }
-        clear
-    }
-
     pub(crate) fn apply_current_media_loop_mode(&mut self, fs_idx: usize) {
         #[cfg(windows)]
         if !self.fs_music_view_active(fs_idx) {

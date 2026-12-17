@@ -2044,9 +2044,8 @@ impl App {
             &painter,
             bar_rect,
             dur,
-            chrome
-                .ab_repeat
-                .for_display(chrome.continuous_mode.is_enabled()),
+            chrome.ab_repeat,
+            chrome.continuous_mode.is_enabled(),
         );
         if dur > 0.0 {
             let marker_color = egui::Color32::from_rgb(255, 220, 82);
@@ -2355,7 +2354,7 @@ fn draw_music_playback_row(
     let muted = chrome.muted;
     let speed = chrome.playback_speed;
     let continuous_mode = chrome.continuous_mode;
-    let ab_repeat = chrome.ab_repeat.for_display(continuous_mode.is_enabled());
+    let ab_repeat = chrome.ab_repeat;
     let marker_secs = &chrome.bookmark_secs;
     let loop_eff = crate::settings::effective_loop_mode(
         chrome.loop_mode,
@@ -3063,17 +3062,32 @@ fn music_hud_snapshot_chrome() -> MusicChromeViewState {
 
 #[cfg(windows)]
 pub fn draw_music_playback_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_music_playback_snapshot(ui, false, crate::video::AbRepeatState::Off);
+    draw_music_playback_snapshot(ui, false, crate::video::AbRepeatState::Off, false);
 }
 
 #[cfg(windows)]
 pub fn draw_music_multitrack_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_music_playback_snapshot(ui, true, crate::video::AbRepeatState::Off);
+    draw_music_playback_snapshot(ui, true, crate::video::AbRepeatState::Off, false);
 }
 
 #[cfg(windows)]
 pub fn draw_music_ab_repeat_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_music_playback_snapshot(ui, false, crate::video::AbRepeatState::APending { a: 35.0 });
+    draw_music_playback_snapshot(
+        ui,
+        false,
+        crate::video::AbRepeatState::APending { a: 35.0 },
+        false,
+    );
+}
+
+#[cfg(windows)]
+pub fn draw_music_ab_repeat_continuous_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_playback_snapshot(
+        ui,
+        false,
+        crate::video::AbRepeatState::Active { a: 35.0, b: 80.0 },
+        true,
+    );
 }
 
 #[cfg(windows)]
@@ -3081,6 +3095,7 @@ fn draw_music_playback_snapshot(
     ui: &mut egui::Ui,
     multitrack: bool,
     ab_repeat: crate::video::AbRepeatState,
+    continuous: bool,
 ) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
@@ -3094,6 +3109,9 @@ fn draw_music_playback_snapshot(
         .rect_filled(hud, 0.0, egui::Color32::from_black_alpha(150));
     let mut chrome = music_hud_snapshot_chrome();
     chrome.ab_repeat = ab_repeat;
+    if continuous {
+        chrome.continuous_mode = crate::video::VideoContinuousMode::Continuous;
+    }
     chrome.position_secs = 15.0;
     chrome.duration_secs = 156.0;
     chrome.playing = true;
@@ -3108,6 +3126,7 @@ fn draw_music_playback_snapshot(
         bar,
         chrome.duration_secs,
         chrome.ab_repeat,
+        chrome.continuous_mode.is_enabled(),
     );
     let rows = if multitrack {
         music_hud_multitrack_fixture_rows().to_vec()

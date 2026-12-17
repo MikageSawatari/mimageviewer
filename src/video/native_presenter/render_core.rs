@@ -15751,9 +15751,7 @@ impl NativeEguiOverlayState {
         let playback_speed = self.video_playback_speed;
         let checked = self.video_checked;
         let loop_mode = self.video_loop_mode;
-        let ab_repeat = self
-            .ab_repeat
-            .for_display(self.video_continuous_mode.is_enabled());
+        let ab_repeat = self.ab_repeat;
         let continuous_mode = self.video_continuous_mode;
         let first_frame_presented = self.first_frame_presented;
         let video_error = self.video_error.clone();
@@ -16770,7 +16768,10 @@ impl NativeEguiOverlayState {
                                 );
                             }
                             if position_controls_available {
-                                draw_ab_repeat_range(painter, bar_rect, duration_secs, ab_repeat);
+                                draw_ab_repeat_range(
+                                    painter, bar_rect, duration_secs, ab_repeat,
+                                    continuous_mode.is_enabled(),
+                                );
                                 for marker in &timeline_markers {
                                     draw_timeline_marker(painter, bar_rect, duration_secs, *marker);
                                 }
@@ -18459,7 +18460,6 @@ fn draw_native_bottom_controls(
     let base_painter = painter;
     let btn_size = layout.get(HudItem::Play).unwrap().height();
     let continuous_active = continuous_mode.is_enabled();
-    let ab_repeat = ab_repeat.for_display(continuous_active);
     let volume = finite_video_volume(volume);
     let center_y = layout.navigation()[0].center().y;
     let text_center_y = center_y + 4.0;
@@ -19132,11 +19132,11 @@ fn native_hud_multitrack_fixture_metadata() -> NativeOverlayMetadata {
 }
 
 pub fn draw_native_multitrack_bottom_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_native_bottom_snapshot(ui, false, crate::video::AbRepeatState::Off);
+    draw_native_bottom_snapshot(ui, false, crate::video::AbRepeatState::Off, false);
 }
 
 pub fn draw_native_normalize_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_native_bottom_snapshot(ui, true, crate::video::AbRepeatState::Off);
+    draw_native_bottom_snapshot(ui, true, crate::video::AbRepeatState::Off, false);
 }
 
 pub fn draw_native_ab_repeat_snapshot_fixture(ui: &mut egui::Ui) {
@@ -19144,6 +19144,16 @@ pub fn draw_native_ab_repeat_snapshot_fixture(ui: &mut egui::Ui) {
         ui,
         false,
         crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+        false,
+    );
+}
+
+pub fn draw_native_ab_repeat_continuous_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot(
+        ui,
+        false,
+        crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+        true,
     );
 }
 
@@ -19151,6 +19161,7 @@ fn draw_native_bottom_snapshot(
     ui: &mut egui::Ui,
     scan: bool,
     ab_repeat: crate::video::AbRepeatState,
+    continuous: bool,
 ) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
@@ -19194,7 +19205,7 @@ fn draw_native_bottom_snapshot(
         2.0,
         egui::Color32::from_gray(228),
     );
-    super::overlay_draw::draw_ab_repeat_range(ui.painter(), bar, 30.0, ab_repeat);
+    super::overlay_draw::draw_ab_repeat_range(ui.painter(), bar, 30.0, ab_repeat, continuous);
     let mut commands = Vec::new();
     let mut frame_hold = None;
     let mut volume_target = None;
@@ -19214,7 +19225,11 @@ fn draw_native_bottom_snapshot(
             is_playing: false,
             loop_mode: crate::settings::VideoLoopMode::Off,
             ab_repeat,
-            continuous_mode: crate::video::VideoContinuousMode::Off,
+            continuous_mode: if continuous {
+                crate::video::VideoContinuousMode::Continuous
+            } else {
+                crate::video::VideoContinuousMode::Off
+            },
             markers_present: false,
             volume: 1.0,
             playback_speed: 1.0,

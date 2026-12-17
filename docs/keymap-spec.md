@@ -2106,7 +2106,7 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> | 右 / 左に90度回転 | Action: `VideoRotateCw` / `VideoRotateCcw`。向きをファイルごとに保存。通常動画の拡大表示はリセットする。シークプレビュー・タイルには反映しない |
 | <kbd>B</kbd> | ブックマーク追加 (現在位置 🔖) | |
 | <kbd>S</kbd> | タイルモード ON/OFF | |
-| HUD 連続再生ボタン | オフ → 連続再生 → 連続再生 + ループを循環 | ループ再生とは排他。有効化時は A-B リピートを解除（A だけの状態を含む）。アプリ再起動時は OFF |
+| HUD 連続再生ボタン | オフ → 連続再生 → 連続再生 + ループを循環 | 連続再生中は通常ループと A-B を無効として扱う。A/B は保持して灰色で表示し、連続再生を切ると再び有効になる。アプリ再起動時は OFF |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | 現在フレームをキャプチャ保存フォルダへ保存 | v0.10 MVP。egui / native presenter 両経路で有効 |
 | <kbd>X</kbd> / <kbd>C</kbd> / <kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>Alt</kbd>+<kbd>C</kbd> | 比較ビュー対象外のため silent no-op | native presenter 経路でも passthrough しない |
 | <kbd>P</kbd> | 現在再生位置をピン留め (= HUD 📌 ボタンと同等)。タイル中はタイルカーソル位置をピン留め | v0.9.x、グリッドの P (folder_thumb_pin toggle) と統一した「P = Pin」 |

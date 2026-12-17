@@ -68,6 +68,23 @@ fn install_boundaries(app: &mut App, idx: usize, music: bool) {
     }
 }
 
+fn assert_active_boundary(app: &mut App, idx: usize, music: bool) {
+    if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+        player.configure_native_timing_for_test(8.01, 30.0, true, false);
+    }
+    let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+    app.last_loop_pos.insert(idx, (7.9, serial));
+    if music {
+        app.tick_music_loop_boundary(idx);
+    } else {
+        app.tick_native_video_loop_boundary(idx);
+    }
+    let player = app.fs_video_player(idx).unwrap();
+    assert!(player.current_seek_serial() > serial);
+    assert_eq!(player.user_seek_base_secs(), 2.0);
+    assert_eq!(player.loop_target_secs(), 2.0);
+}
+
 #[test]
 fn ab_pending_and_cancel_preserve_chapter_and_music_bookmark_crossing() {
     for music in [false, true] {
@@ -97,11 +114,12 @@ fn ab_pending_and_cancel_preserve_chapter_and_music_bookmark_crossing() {
 }
 
 #[test]
-fn ab_repeat_global_continuous_clears_other_registry_context_without_revival() {
+fn ab_repeat_global_continuous_suspends_and_resumes_both_registry_contexts() {
     let (mut app, idx) = setup(false, 3.0, false);
     let ctx = egui::Context::default();
     let active = AbRepeatState::Active { a: 2.0, b: 8.0 };
     app.fs_video_player(idx).unwrap().set_ab_repeat(active);
+    app.apply_current_media_loop_mode(idx);
     let other = app.push_window_context_for_test(&ctx, 1143, |owner| {
         let path = PathBuf::from("other.mp4");
         owner.items = (0..=idx).map(|_| GridItem::Video(path.clone())).collect();
@@ -118,19 +136,27 @@ fn ab_repeat_global_continuous_clears_other_registry_context_without_revival() {
         );
     });
     app.set_video_continuous_mode_common(&ctx, idx, VideoContinuousMode::Continuous);
-    assert_eq!(app.player_ab_repeat(idx), AbRepeatState::Off);
+    assert_eq!(app.player_ab_repeat(idx), active);
+    assert!(!app.fs_video_player(idx).unwrap().loop_enabled_for_test());
+    assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), 2.0);
     app.with_viewer_context(other, |owner| {
         assert_eq!(owner.player_ab_repeat(idx), active);
         owner.poll_video(&ctx);
         let player = owner.fs_video_player(idx).unwrap();
-        assert_eq!(player.ab_repeat(), AbRepeatState::Off);
-        assert_eq!(player.loop_target_secs(), 0.0);
+        assert_eq!(player.ab_repeat(), active);
+        assert!(!player.loop_enabled_for_test());
+        assert_eq!(player.loop_target_secs(), 2.0);
         owner.set_video_continuous_mode_common(&ctx, idx, VideoContinuousMode::Off);
         owner.poll_video(&ctx);
-        assert_eq!(owner.player_ab_repeat(idx), AbRepeatState::Off);
+        assert_eq!(owner.player_ab_repeat(idx), active);
+        assert!(owner.fs_video_player(idx).unwrap().loop_enabled_for_test());
+        assert_active_boundary(owner, idx, false);
     })
     .unwrap();
-    assert_eq!(app.player_ab_repeat(idx), AbRepeatState::Off);
+    app.poll_video(&ctx);
+    assert_eq!(app.player_ab_repeat(idx), active);
+    assert!(app.fs_video_player(idx).unwrap().loop_enabled_for_test());
+    assert_active_boundary(&mut app, idx, false);
 }
 
 #[test]
@@ -349,7 +375,7 @@ fn ab_repeat_actions_preserve_pause_and_restore_latest_loop_setting() {
 }
 
 #[test]
-fn ab_repeat_continuous_setters_clear_pending_and_active_and_reject_advance() {
+fn ab_repeat_continuous_setters_preserve_pending_and_active_and_reject_advance() {
     for music in [false, true] {
         for video_setter in [false, true] {
             for ab in [
@@ -360,6 +386,7 @@ fn ab_repeat_continuous_setters_clear_pending_and_active_and_reject_advance() {
                 app.settings.video_loop_mode = crate::settings::VideoLoopMode::Full;
                 app.fs_video_player(idx).unwrap().set_ab_repeat(ab);
                 app.apply_current_media_loop_mode(idx);
+                let target = app.fs_video_player(idx).unwrap().loop_target_secs();
                 let ctx = egui::Context::default();
                 if video_setter {
                     app.set_video_continuous_mode_common(
@@ -370,18 +397,23 @@ fn ab_repeat_continuous_setters_clear_pending_and_active_and_reject_advance() {
                 } else {
                     app.set_music_continuous_mode(&ctx, idx, VideoContinuousMode::Continuous);
                 }
-                assert_eq!(app.player_ab_repeat(idx), AbRepeatState::Off);
+                assert_eq!(app.player_ab_repeat(idx), ab);
                 assert!(!app.fs_video_player(idx).unwrap().loop_enabled_for_test());
+                app.poll_video(&ctx);
+                assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), target);
                 assert!(!app.advance_ab_repeat(&ctx, idx, surface(music)));
                 assert!(!app.native_video_script_action_admitted(idx, KeyAction::VideoAbRepeat));
-                assert_eq!(app.player_ab_repeat(idx), AbRepeatState::Off);
+                assert_eq!(app.player_ab_repeat(idx), ab);
                 if video_setter {
                     app.set_video_continuous_mode_common(&ctx, idx, VideoContinuousMode::Off);
                 } else {
                     app.set_music_continuous_mode(&ctx, idx, VideoContinuousMode::Off);
                 }
                 assert!(app.fs_video_player(idx).unwrap().loop_enabled_for_test());
-                assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), 0.0);
+                assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), target);
+                if matches!(ab, AbRepeatState::Active { .. }) {
+                    assert_active_boundary(&mut app, idx, music);
+                }
             }
         }
     }

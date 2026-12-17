@@ -839,14 +839,15 @@ fn operation_script_media_ab_repeat_exclusion_matches_video_and_music() {
                 assert_eq!(app.settings.video_loop_mode, before);
                 assert_eq!(app.player_ab_repeat(0), ab);
             }
-            app.fs_video_player(0).unwrap().clear_ab_repeat();
+            let saved = crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 };
+            app.fs_video_player(0).unwrap().set_ab_repeat(saved);
             app.video_continuous_mode = crate::video::VideoContinuousMode::Continuous;
             assert!(!app.native_video_script_action_admitted(0, KeyAction::VideoAbRepeat));
             assert!(
                 app.execute_fullscreen_script_action(ctx, KeyAction::VideoAbRepeat)
                     .1
             );
-            assert_eq!(app.player_ab_repeat(0), crate::video::AbRepeatState::Off);
+            assert_eq!(app.player_ab_repeat(0), saved);
         })
         .drop_without_applying_deltas();
         crate::key_input::clear_test_frame();

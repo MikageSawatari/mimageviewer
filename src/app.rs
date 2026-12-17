@@ -72899,8 +72899,7 @@ impl App {
             ab_repeat: match context.fs_cache().get(&idx) {
                 Some(FsCacheEntry::Video { player, .. }) => player.ab_repeat(),
                 _ => crate::video::AbRepeatState::Off,
-            }
-            .for_display(self.video_continuous_mode.is_enabled()),
+            },
             continuous_mode: self.video_continuous_mode,
             row_secs: self.music_timeline_row_secs,
             normalize_ui_state: context.normalize_ui_state(idx).unwrap_or_default(),
@@ -108932,7 +108931,7 @@ impl App {
             self.settings.video_continuous_mode = mode;
             self.settings.save();
         }
-        let cleared_ab = self.reconcile_continuous_ab_repeat(fs_idx);
+        self.apply_current_media_loop_mode(fs_idx);
         #[cfg(windows)]
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             player.set_native_continuous_mode(mode);
@@ -108940,12 +108939,10 @@ impl App {
         let toast = mode.label().to_string();
         #[cfg(windows)]
         {
-            if !cleared_ab {
-                if self.fs_music_view_active(fs_idx) {
-                    self.show_feedback_toast(toast);
-                } else {
-                    self.show_native_video_overlay_toast(toast, false);
-                }
+            if self.fs_music_view_active(fs_idx) {
+                self.show_feedback_toast(toast);
+            } else {
+                self.show_native_video_overlay_toast(toast, false);
             }
             self.mark_native_video_hud_activity(ctx);
         }
@@ -109443,10 +109440,8 @@ impl App {
             self.settings.video_continuous_mode = mode;
             self.settings.save();
         }
-        let cleared_ab = self.reconcile_continuous_ab_repeat(fs_idx);
-        if !cleared_ab {
-            self.show_feedback_toast(mode.label().to_string());
-        }
+        self.apply_current_media_loop_mode(fs_idx);
+        self.show_feedback_toast(mode.label().to_string());
     }
 
     /// 音声の連続再生 EOF ハンドラ (映像 `handle_video_continuous_eof` の音声版)。
@@ -109820,9 +109815,6 @@ impl App {
                         .map(|c| !c.bookmarks.is_empty())
                         .unwrap_or(false)
                 };
-                if continuous_enabled && !player.ab_repeat().is_off() {
-                    player.clear_ab_repeat();
-                }
                 let enabled = crate::video::ab_repeat::effective_loop_playback(
                     continuous_enabled,
                     player.ab_repeat(),
