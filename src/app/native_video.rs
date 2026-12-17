@@ -9341,7 +9341,7 @@ impl App {
             mute: self.keymap.first_chord_label(KeyAction::VideoMute),
             audio_effects: self
                 .keymap
-                .first_chord_label(KeyAction::VideoAudioEffectsToggle),
+                .ui_chord_label(KeyAction::VideoAudioEffectsToggle),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
             ab_repeat: self.keymap.first_chord_label(KeyAction::VideoAbRepeat),
             marker_prev: self.keymap.first_chord_label(KeyAction::VideoMarkerPrev),

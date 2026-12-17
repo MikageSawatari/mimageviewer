@@ -2923,6 +2923,20 @@ mod tests {
         assert!(app.effetune_toolbar_tooltip().contains("一時的にオフ"));
         app.toggle_audio_effects_bypass(&ctx);
         assert!(!app.effetune_toolbar_tooltip().contains("一時的にオフ"));
+        // Key hints follow the current binding with the UI arrow notation (§1.1145).
+        app.toggle_audio_effects_bypass(&ctx);
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoAudioEffectsToggle = Ctrl+Alt+Left\n",
+        );
+        let tooltip = app.effetune_toolbar_tooltip();
+        assert!(
+            tooltip.contains("[Ctrl+Alt+←] または操作バーの FX"),
+            "{tooltip}"
+        );
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAudioEffectsToggle = none\n");
+        let tooltip = app.effetune_toolbar_tooltip();
+        assert!(tooltip.contains("(操作バーの FX で戻します)"), "{tooltip}");
     }
 
     #[test]

@@ -2751,7 +2751,7 @@ fn draw_music_playback_row(
 
     if let Some(rect) = layout.rects[MusicHudItem::Fx as usize] {
         let state = chrome.audio_effects;
-        let shortcut = keymap.first_chord_label(crate::keymap::KeyAction::VideoAudioEffectsToggle);
+        let shortcut = keymap.ui_chord_label(crate::keymap::KeyAction::VideoAudioEffectsToggle);
         let response = ui
             .interact(
                 rect,

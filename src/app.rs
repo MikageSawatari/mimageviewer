@@ -36919,7 +36919,7 @@ impl App {
         }
         let shortcut = self
             .keymap
-            .first_chord_label(crate::keymap::KeyAction::VideoAudioEffectsToggle);
+            .ui_chord_label(crate::keymap::KeyAction::VideoAudioEffectsToggle);
         let restore = shortcut.map_or_else(
             || "操作バーの FX".to_string(),
             |key| format!("[{key}] または操作バーの FX"),
