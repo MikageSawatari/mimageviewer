@@ -853,9 +853,12 @@ impl Session {
                 Ok((autosave, edit)) => {
                     self.autosave = Some(autosave);
                     self.origin = plan.origin.clone();
-                    self.export_options = plan.export_options.clone().unwrap_or_else(|| {
-                        exporting::fit_options(&edit.doc, self.export_options.clone())
-                    });
+                    self.export_options = exporting::fit_options(
+                        &edit.doc,
+                        plan.export_options
+                            .clone()
+                            .unwrap_or_else(|| self.export_options.clone()),
+                    );
                     self.ui.aspect = self.export_options.aspect;
                     LoopAnimPhase::Editing(edit)
                 }
@@ -952,7 +955,7 @@ impl Editing {
             state.mask.target = mask::effective_target(mask, state.mask.target)
                 .unwrap_or(crate::app::LocalAdjustMaskEditTarget::None);
         }
-        if let Some(aspect) = self.doc.camera_aspect() {
+        if let Some(aspect) = self.doc.camera_aspect(state.aspect) {
             state.aspect = aspect;
         }
         state.path.clear();
@@ -1688,12 +1691,10 @@ fn camera_frame_at(crop: NormalizedRect, zoom: f32, center: [f32; 2]) -> Normali
     for axis in 0..2 {
         let half = size[axis] * 0.5;
         let center = center[axis].clamp(half, 1.0 - half);
-        // Construct relative to the base crop. At 1x and centered the
-        // shrink/translation are exactly zero, preserving its original bits.
-        let inset = (crop.size()[axis] - size[axis]) * 0.5;
-        let shift = center - 0.5;
-        frame.min[axis] = (crop.min[axis] + inset + shift).clamp(0., 1.);
-        frame.max[axis] = (crop.max[axis] - inset + shift).clamp(0., 1.);
+        // Work at the actual center, not by cancellation of coordinates near
+        // 0.5 and a large translation. Thin off-center frames retain precision.
+        frame.min[axis] = center - half;
+        frame.max[axis] = center + half;
     }
     frame
 }

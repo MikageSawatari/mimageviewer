@@ -1178,7 +1178,7 @@ Appの`Option<LoopAnimSession>`がROOT内のモーダルを1つ所有し、未�
 
 phaseはReading→必要時ChooseDraft→Loading→Editingを基本に、MaskJobPending・ConfirmReset・ConfirmClearFixed・ExportDialog・Exporting・ExportDoneを同じセッションへ含める。閉じる入口は`close_loop_anim`で、stroke確定→job取消→最終自動保存enqueue→閉鎖。トレイ格納では窓とstrokeを維持し、通常終了を止めない。Remote取得では未完了job・GPUのArc・lease・VRAM会計をtailへ移し、App-global pollが全終端を回収する。
 
-固定のfreeze/cameraはOption<AnimMask>/Option<CameraMotion>で、有効な設定か未設定だけを持つ。 cameraがある文書をUndo/Redoで採用した後は、その枠から編集用のaspectを導いてUIを合わせる。cameraが無いときだけUIの選択値を使い、履歴用にaspectを別保存しない。チェックOFFは削除で、初期値から変更がある場合だけConfirmClearFixed { edit, target }で確認する。取消は文書・履歴を変えず、削除確定はedit.adoptで1 Undoにする。無効な保持値という状態は持たない。リセットはNone/Noneへ戻し、SlowZoomはcameraを置換する。
+固定のfreeze/cameraはOption<AnimMask>/Option<CameraMotion>で、有効な設定か未設定だけを持つ。 cameraがある文書をUndo/Redoで採用した後は、その枠から編集用のaspectを導いてUIを合わせる。保存検査の許容幅と候補選択を分離し、両枠の形状への誤差が最小の候補を選ぶ。同点なら現在の選択を維持する。同じ規則を出力設定の復元とReopenにも使う。cameraが無いときだけUIの選択値を使い、履歴用にaspectを別保存しない。チェックOFFは削除で、初期値から変更がある場合だけConfirmClearFixed { edit, target }で確認する。取消は文書・履歴を変えず、削除確定はedit.adoptで1 Undoにする。無効な保持値という状態は持たない。リセットはNone/Noneへ戻し、SlowZoomはcameraを置換する。
 
 確定doc、編集中stroke、採用済みGPUを分離する。筆はbefore/work/layer/stroke_previewを持ち、dirty矩形だけ評価・uploadする。保留previewは層別mapで保持し、その層の派生適用または非stroke編集で外す。履歴・削除・取消・closeはdraw側参照も外し、VRAM計上は重複を除く。ベクター/gradientのドラッグは輪郭を更新し、確定時に派生要求を出す。バケツ・囲み/多角形・1px処理は補正レイヤーと同じ同期処理である。
 

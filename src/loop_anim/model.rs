@@ -925,13 +925,35 @@ fn validate_size(size: [u32; 2]) -> Result<()> {
 }
 
 impl LoopAnimDoc {
-    /// The camera frames own their aspect; UI/history never store a second
-    /// authoring aspect alongside them. Without a camera the UI is free to pick.
-    pub(crate) fn camera_aspect(&self) -> Option<AspectRatio> {
+    /// Rank frame geometry independently of the saveability tolerance. Preserve
+    /// the preferred label when its geometry is equally good (e.g. Source/Wide
+    /// on an exact 16:9 source); otherwise use the nearest candidate, with ALL
+    /// order breaking remaining exact ties. No authoring aspect is stored twice.
+    pub(crate) fn camera_aspect(&self, preferred: AspectRatio) -> Option<AspectRatio> {
         let camera = self.camera?;
-        AspectRatio::ALL
-            .into_iter()
-            .find(|&aspect| validate_camera(camera, self.work_size, Some(aspect)).is_ok())
+        let score = |aspect: AspectRatio| {
+            let crop = aspect.crop(self.work_size);
+            let width = f64::from(crop.max[0]) - f64::from(crop.min[0]);
+            let height = f64::from(crop.max[1]) - f64::from(crop.min[1]);
+            [camera.start, camera.middle]
+                .into_iter()
+                .map(|frame| {
+                    let w = f64::from(frame.max[0]) - f64::from(frame.min[0]);
+                    let h = f64::from(frame.max[1]) - f64::from(frame.min[1]);
+                    ((w * height) / (h * width) - 1.).abs()
+                })
+                .sum::<f64>()
+        };
+        let mut best: Option<(AspectRatio, f64)> = None;
+        for aspect in std::iter::once(preferred)
+            .chain(AspectRatio::ALL.into_iter().filter(|a| *a != preferred))
+        {
+            let error = score(aspect);
+            if error.is_finite() && best.is_none_or(|(_, previous)| error < previous) {
+                best = Some((aspect, error));
+            }
+        }
+        best.map(|(aspect, _)| aspect)
     }
     pub fn new(
         source: LoopAnimSource,
@@ -1412,6 +1434,45 @@ fn validate_camera(
 mod tests {
     use super::*;
     use local_adjust_core::{MaskAlpha, RasterMask, SubjectMask};
+
+    #[test]
+    fn camera_aspect_ranks_near_candidates_separately_from_save_validation() {
+        for size in [[1127, 634], [1600, 900]] {
+            let mut doc = doc();
+            doc.work_size = size;
+            let frame = AspectRatio::Wide.crop(size);
+            doc.camera = Some(CameraMotion {
+                start: frame,
+                middle: frame,
+            });
+            // Both candidates are saveable, but that does not make them equal
+            // candidates for restoring an explicit Wide choice.
+            assert!(validate_camera(doc.camera.unwrap(), size, Some(AspectRatio::Source)).is_ok());
+            assert!(validate_camera(doc.camera.unwrap(), size, Some(AspectRatio::Wide)).is_ok());
+            assert_eq!(
+                doc.camera_aspect(AspectRatio::Wide),
+                Some(AspectRatio::Wide)
+            );
+            if size == [1127, 634] {
+                assert_eq!(
+                    doc.camera_aspect(AspectRatio::Source),
+                    Some(AspectRatio::Wide)
+                );
+            }
+            assert_eq!(
+                doc.camera_aspect(AspectRatio::Square),
+                Some(if size == [1600, 900] {
+                    AspectRatio::Source
+                } else {
+                    AspectRatio::Wide
+                })
+            );
+            let requested = doc.camera_aspect(AspectRatio::Wide);
+            for _ in 0..3 {
+                assert_eq!(doc.camera_aspect(AspectRatio::Wide), requested);
+            }
+        }
+    }
 
     fn source() -> LoopAnimSource {
         LoopAnimSource {

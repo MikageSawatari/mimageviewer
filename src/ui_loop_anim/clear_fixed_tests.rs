@@ -173,6 +173,61 @@ fn clear_fixed_initial_camera_generation_recrop_and_slider_return_are_exact() {
     }
 }
 
+#[test]
+fn clear_fixed_extreme_camera_frames_save_at_noncentral_positions() {
+    for (size, aspect) in [
+        ([2560, 1], AspectRatio::Portrait),
+        ([1, 2560], AspectRatio::Wide),
+        ([1200, 800], AspectRatio::Square),
+    ] {
+        let crop = aspect.crop(size);
+        for center in [[0., 0.5], [1., 0.5], [0.5, 0.], [0.5, 1.], [0.2, 0.8]] {
+            let mut doc = fixture(false);
+            doc.work_size = size;
+            doc.basis.composed_size = size;
+            doc.freeze = None;
+            doc.camera = Some(CameraMotion {
+                start: camera_frame_at(crop, 1., center),
+                middle: camera_frame_at(crop, 1.1, center),
+            });
+            doc.validate().unwrap();
+            let json = doc.to_draft_json().unwrap();
+            assert_eq!(
+                LoopAnimDoc::from_draft_json(&json, doc.source.clone()).unwrap(),
+                doc
+            );
+        }
+    }
+}
+
+#[test]
+fn clear_fixed_recipe_and_draft_export_restore_share_camera_candidate_selection() {
+    let mut doc = fixture(false);
+    doc.work_size = [1127, 634];
+    doc.basis.composed_size = doc.work_size;
+    doc.freeze = None;
+    doc.camera = Some(initial_camera(doc.work_size, AspectRatio::Wide));
+    let draft =
+        LoopAnimDoc::from_draft_json(&doc.to_draft_json().unwrap(), doc.source.clone()).unwrap();
+    let export = LoopAnimExportOptions::for_document(&doc, ExportFormat::Mp4, AspectRatio::Wide);
+    let recipe = LoopAnimRecipe {
+        v: 1,
+        doc,
+        export: export.clone(),
+    };
+    let reopened = LoopAnimRecipe::from_json(&recipe.to_json().unwrap()).unwrap();
+    // Adoption uses this same fitting function both with draft defaults and
+    // with the output recipe's recorded preferences.
+    assert_eq!(
+        exporting::fit_options(&draft, export).aspect,
+        AspectRatio::Wide
+    );
+    assert_eq!(
+        exporting::fit_options(&reopened.doc, reopened.export).aspect,
+        AspectRatio::Wide
+    );
+}
+
 mod gpu_tests {
     use super::super::canvas_tests::gpu_tests::{editing, render_state};
     use super::*;
@@ -185,6 +240,7 @@ mod gpu_tests {
         close: bool,
         consumed_space: bool,
         now: Instant,
+        poll_jobs: bool,
     }
     type Harness = egui_kittest::Harness<'static, Driver>;
     fn harness(render: &egui_wgpu::RenderState, doc: LoopAnimDoc) -> Harness {
@@ -231,6 +287,11 @@ mod gpu_tests {
                     });
                     d.now += std::time::Duration::from_secs_f64(1.0 / 60.0);
                     let mut s = d.app.loop_anim.take().unwrap();
+                    if d.poll_jobs {
+                        if let LoopAnimPhase::Editing(e) = &mut s.0.phase {
+                            e.poll(ui.ctx(), &render, &mut s.0.uploaded_frame).unwrap();
+                        }
+                    }
                     let (close, job, action) = draw_session_with_input(
                         ui.ctx(),
                         &mut s.0,
@@ -256,6 +317,9 @@ mod gpu_tests {
                         });
                     d.app
                         .apply_loop_anim_modal_action(&mut s.0, action, ui.ctx());
+                    if d.poll_jobs {
+                        d.app.handle_loop_anim_export_dialog(&mut s.0, ui.ctx());
+                    }
                     d.app.loop_anim = Some(s);
                 },
                 Driver {
@@ -263,6 +327,7 @@ mod gpu_tests {
                     close: false,
                     consumed_space: false,
                     now: Instant::now(),
+                    poll_jobs: false,
                 },
             )
     }
@@ -411,15 +476,23 @@ mod gpu_tests {
                 let mut h = harness(&render, before.clone());
                 h.run_steps(3);
                 ask(&mut h, target);
-                h.set_size(egui::vec2(546.5, 307.));
-                h.run_steps(3);
-                let bounds = h.ctx.content_rect();
-                for label in ["消す", "やめる", "×"] {
-                    assert!(
-                        bounds
-                            .expand(1.)
-                            .contains_rect(h.get_by_label(label).rect())
-                    );
+                for size in [egui::vec2(1093., 614.), egui::vec2(546.5, 307.)] {
+                    h.set_size(size);
+                    h.run_steps(3);
+                    let bounds = h.ctx.content_rect();
+                    for label in [
+                        "この設定を消します。よろしいですか？",
+                        "消す",
+                        "やめる",
+                        "×",
+                    ] {
+                        assert!(
+                            bounds
+                                .expand(1.)
+                                .contains_rect(h.get_by_label(label).rect()),
+                            "{label} clipped at {size:?}"
+                        );
+                    }
                 }
                 if button == "Esc" {
                     edge(&mut h, egui::Key::Escape, true, egui::Modifiers::NONE);
@@ -439,6 +512,26 @@ mod gpu_tests {
             }
         }
     }
+    #[test]
+    fn clear_fixed_enter_does_not_confirm_or_close_the_child() {
+        let render = render_state();
+        for target in [FixedTarget::Freeze, FixedTarget::Camera] {
+            let before = fixture(true);
+            let mut h = harness(&render, before.clone());
+            h.run_steps(3);
+            ask(&mut h, target);
+            edge(&mut h, egui::Key::Enter, true, egui::Modifiers::NONE);
+            edge(&mut h, egui::Key::Enter, false, egui::Modifiers::NONE);
+            assert!(matches!(
+                session(h.state()).phase,
+                LoopAnimPhase::ConfirmClearFixed { .. }
+            ));
+            assert_eq!(*edit(h.state()).doc, before);
+            assert_eq!(edit(h.state()).revision, 0);
+            assert!(!h.state().close);
+        }
+    }
+
     #[test]
     fn clear_fixed_space_press_cannot_cross_clear_or_reset_child_into_playback() {
         let render = render_state();
@@ -534,6 +627,98 @@ mod gpu_tests {
         click(h, "プリセット");
         click(h, "ゆっくり寄る");
     }
+    #[test]
+    fn clear_fixed_unrelated_undo_preserves_explicit_near_and_equal_wide_aspect() {
+        let render = render_state();
+        for size in [[1127, 634], [16, 9]] {
+            let mut doc = fixture(false);
+            doc.work_size = size;
+            doc.basis.composed_size = size;
+            doc.freeze = None;
+            doc.camera = None;
+            let mut h = harness(&render, doc);
+            h.run_steps(3);
+            aspect(&mut h, AspectRatio::Wide);
+            click(&mut h, "カメラ");
+            // The footer's period is the final numeric editor; changing it
+            // creates an unrelated history entry through the real widgets.
+            let period = h
+                .get_all_by_role(egui::accesskit::Role::SpinButton)
+                .last()
+                .unwrap();
+            period.click();
+            h.run_steps(2);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text("4.0".into()));
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert_eq!(edit(h.state()).doc.period_s, 4.);
+            history(&mut h, false);
+            assert_eq!(edit(h.state()).doc.period_s, 3.);
+            assert_eq!(session(h.state()).ui.aspect, AspectRatio::Wide);
+            click(&mut h, "カメラ");
+            assert!(matches!(
+                session(h.state()).phase,
+                LoopAnimPhase::Editing(_)
+            ));
+            assert!(
+                edit(h.state()).doc.camera.is_none(),
+                "unchanged camera needs no confirmation"
+            );
+        }
+    }
+
+    #[test]
+    fn clear_fixed_explicit_wide_export_cancel_keeps_next_source_preference() {
+        let render = render_state();
+        let mut doc = fixture(false);
+        doc.work_size = [16, 9];
+        doc.basis.composed_size = doc.work_size;
+        doc.freeze = None;
+        doc.camera = None;
+        let mut h = harness(&render, doc);
+        h.state_mut().poll_jobs = true;
+        h.state_mut().app.wgpu_render_state = Some(render.clone());
+        h.run_steps(3);
+        aspect(&mut h, AspectRatio::Wide);
+        click(&mut h, "カメラ");
+        // Use actual shortcut edges without the history helper, because this
+        // driver polls and uploads the requested result as App normally does.
+        click(&mut h, "カメラ");
+        edge(&mut h, egui::Key::Z, true, egui::Modifiers::CTRL);
+        edge(&mut h, egui::Key::Z, false, egui::Modifiers::NONE);
+        assert_eq!(session(h.state()).ui.aspect, AspectRatio::Wide);
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        while !edit(h.state()).can_export() {
+            h.run_steps(1);
+            assert!(Instant::now() < deadline);
+        }
+        click(&mut h, "書き出し...");
+        assert!(matches!(
+            session(h.state()).phase,
+            LoopAnimPhase::ExportDialog { .. }
+        ));
+        click(&mut h, "キャンセル");
+        assert_eq!(
+            h.state()
+                .app
+                .loop_anim_last_export_options
+                .as_ref()
+                .unwrap()
+                .aspect,
+            AspectRatio::Wide
+        );
+        let mut next = fixture(false);
+        next.camera = None;
+        next.freeze = None;
+        next.work_size = [8, 8];
+        let options = exporting::fit_options(
+            &next,
+            h.state().app.loop_anim_last_export_options.clone().unwrap(),
+        );
+        assert_eq!(options.aspect, AspectRatio::Wide);
+    }
+
     fn validate_camera_ui(d: &Driver) {
         let s = session(d);
         let doc = &edit(d).doc;

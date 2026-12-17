@@ -301,7 +301,7 @@ struct AnimMask {                      // 補正レイヤーのマスクの部�
 ```
 
 - **固定の行の削除**: freeze/cameraは有無だけを持つ。初ONは空の手動マスク（overrideなし、他のマスク設定は初期値）／現在の縦横比のcropを両枠に持つカメラを作る。チェックOFF時にその初期値と異なる場合だけConfirmClearFixedで確認し、削除確定でNoneにする。初期値そのものなら確認なしで削除。無効な保持値は持たない。未リリースのためDB移行・旧JSONの読み替えは加えない。
-- **カメラと編集の縦横比**: カメラの枠があるとき、Undo/Redoで採用した文書の両枠から編集用aspectを導き、つまみ・出力の基準を合わせる。camera無しのUI選択は残すが、同じ意味のaspectを履歴の別欄に保存しない。初期の枠、縦横比変更、つまみ入力は同じcamera_frame_atを使う。cropを基準にinset/shiftを計算し、拡大率1/中心0.5では両者が厳密に0となるのでcropと完全一致する。初期値の判定は許容差を持たない。
+- **カメラと編集の縦横比**: カメラの枠があるとき、Undo/Redoで採用した文書の両枠から編集用aspectを導き、つまみ・出力の基準を合わせる。保存検査の許容幅を候補の識別へ使わず、両枠の形状との誤差が最小の候補を使う。同点なら現在の選択、それ以外の同点はAspectRatio::ALL順を優先する。camera無しのUI選択は残すが、同じ意味のaspectを履歴の別欄に保存しない。初期の枠、縦横比変更、つまみ入力は同じcamera_frame_atを使う。枠は中心から半径を引く/足す計算で作り、初期値も拡大率1/中心0.5を同じ関数へ渡すので、その初期枠と完全一致する。crop座標と大きな移動量の打消しを避け、細い枠の幅の精度を保つ。初期値の判定は許容差を持たない。
 - **座標** (第 1 回レビュー #8、第 2 回レビュー #9): 補正レイヤーの型は、型ごとの決まりのまま使う。
   - `work_size` の画素の座標: `RasterVectorMask` の画素と図形 `MaskShape`、`ManualMaskOverride`、被写体・領域の画素、`*_px`。
   - 0〜1 の正規化座標: 線形・円形のグラデーションの始点・終点・中心・半径 (既存の型の決まり。`crates/local-adjust-core/src/lib.rs:5815〜5857` の評価が正規化座標で読む)。
@@ -1334,3 +1334,28 @@ manual/loop-animation.htmlは固定行の保持の説明を、内容があると
 aspectの全書き手も照合した。cameraが無いときの操作行の選択は自由な表示設定、cameraがあるときの操作行は両枠を同時にrecropする。新規/開き直しはfit_optionsで保存枠のaspectを復元し、履歴のUndo/Redoはhistory_ui_boundaryで同じdoc.camera_aspectを使う。書き出し画面のaspectは表示だけでそこで変更できないため、取消/開始による設定の受け戻しは新たな不一致を作らない。SourceとWide等が同じ比になる場合はcamera_aspectの既存候補順（Source優先）で導く。同じ意味を別の履歴欄へ保存しない。
 
 今回の変更ファイルは`src/loop_anim/model.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/{opening,exporting,clear_fixed_tests}.rs`、`htdocs/mimageviewer/manual/loop-animation.html`、`docs/{architecture-overview,keymap-spec,sns-animation-tool-plan}.md`。指摘の前提にコードと合わない点は見つからなかった。直接rustfmtとgit diff --checkだけを実施。PNG追加/更新・既存snapshot期待変更はない。追加/変更分のfilterは`test(clear_fixed)`、関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。
+
+
+#### plan C・再レビュー2回目の対応
+
+統括報告: d60945f5bの関連テスト443/443、clear_fixed 13/13。統括がテストへ不足していたNodeT importを追加した。実装担当はこれらを実行していない。再レビューで前回5件は修正と判定されたが、カメラ変更による新しい2件とテストの不足が指摘された。以下はソースからの追跡であり実行観測ではない。
+
+1. `model::camera_aspect`は保存検査validate_cameraの1e-4の許容幅で最初の候補を選んでいた。1127×634のSourceとWideはこの幅で両方通り、既存候補順でSourceに寄る。候補選択を検査から分離し、f64で両枠の幅/高さと候補cropの幅/高さの相対的な比の誤差を足して最小の候補を選ぶ。現在の選択を先に調べ、厳密な同点では維持する。残る同点はALLの順序で決める。同じ入力なら同じ候補となり、新しい許容差は使わない。保存検査は変更しない。history_ui_boundaryは現在state.aspect、fit_optionsは現在options.aspectを同じ関数へ渡す。素材の採用時はrecipeのexport optionsがあるReopenもfit_optionsを通し、入口ごとの選択規則を分けない。
+2. crop相対inset/shiftは細い枠を0.5付近の座標から大きく平行移動して幅を失っていた。camera_frame_atを中心±半径へ戻す。initial_cameraも同じ関数へ1倍/中央を渡す作りは維持し、初期枠・つまみを戻した枠・recropした枠の完全一致を保つ。前回の履歴にあるcrop相対inset/shiftとSource優先は当時の実装で、現在は本節の規則へ置換する。§6の現仕様も更新した。
+3. 新Driverへの移行でEnterとレイアウト検査が減っていた。Enterで削除を確定しない検査、および1093×614と546.5×307で確認の本文と全ボタンが画面内にある検査を同じ本番Driverに戻す。
+
+前提にコードと食い違う点は見つからなかった。旧テストの1回目のレビュー回帰は維持し、追加/変更テストは下記に記録する。cargo/ビルド/テスト/製品起動/コミット/ブランチ切替・PNG操作は行わない。
+
+
+再レビュー2回目の追加テスト（すべて未実行）:
+
+- 非GPU `loop_anim::model::tests::camera_aspect_ranks_near_candidates_separately_from_save_validation`: Source/Wideがともに保存検査を通る1127×634と完全16:9で、選択維持・最良候補・同点順・同じ入力の再現性を照合する。
+- 非GPU `clear_fixed_extreme_camera_frames_save_at_noncentral_positions`: 2560×1/Portrait、1×2560/Wide、1200×800/Squareで、両枠を左右上下・非中央へ動かし、start=1倍/middle=1.1倍のdoc.validate→draft JSON→読戻しを検査する。
+- 非GPU `clear_fixed_recipe_and_draft_export_restore_share_camera_candidate_selection`: 検査付きrecipe/draft JSON読戻しの後、素材採用と同じfit_optionsを使い、明示Wideを保つ。
+- GPU `clear_fixed_unrelated_undo_preserves_explicit_near_and_equal_wide_aspect`: 本番UIでWide/カメラ/秒数の編集と実Undoを通し、表示がWideのままで、初期カメラのOFFが確認不要であることを検査する。
+- GPU `clear_fixed_explicit_wide_export_cancel_keeps_next_source_preference`: 実Undoと実書き出し画面の取消を通し、起動中の記憶値と次素材へ適用するfit_optionsのWideが保たれることを検査する。次素材のmaterial loading自体はこのテストには含めない。
+- GPU `clear_fixed_enter_does_not_confirm_or_close_the_child`: 両対象の確認画面でEnterを配送し、削除も外側のcloseも行わないことを検査する。
+
+既存の取消テストへ、1093×614/546.5×307の両方で確認本文・消す・やめる・×が画面内に収まる検査を戻した。NodeT importは保持。GPU分類はEditingの資源と本番の描画配線を使うためで、3件ともgpu_tests配下。PNGの追加/更新・既存snapshotの期待変更はない。
+
+変更ファイル: `src/loop_anim/model.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/exporting.rs`、`src/ui_loop_anim/clear_fixed_tests.rs`、`docs/architecture-overview.md`、本正本。直接rustfmtとgit diff --checkのみ実施。統括向け追加/変更分filterは`test(clear_fixed) | test(camera_aspect)`、関連全体は従前の`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。
