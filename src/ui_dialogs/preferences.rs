@@ -505,6 +505,219 @@ fn draw_folder_background_confirm(
     }
 }
 
+#[cfg(test)]
+mod child_backdrop_tests {
+    use super::*;
+    use crate::ui_dialogs::modal_backdrop::test_support::{
+        assert_opaque, check_child, click_at, painted_rects, window_layer,
+    };
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn transfer_child_request_discards_held_parent_ok_release() {
+        for action in [
+            transfer::PreferencesTransferAction::Export,
+            transfer::PreferencesTransferAction::Import,
+        ] {
+            crate::ui_dialogs::modal_backdrop::test_support::check_held_parent_ok_release_after_child_request(
+                move |app| {
+                    app.show_settings_restore = true;
+                    app.start_preferences_transfer(action);
+                },
+                |app, ctx| app.show_preferences_transfer_dialog(ctx),
+                |app| app.preferences_transfer_dialog_open(),
+            );
+        }
+    }
+
+    fn check_backdrop_cancels_only_child(
+        page: PreferencesPage,
+        modal_id: &str,
+        open_child: impl Fn(&mut PreferencesState),
+        child_open: impl Fn(&PreferencesState) -> bool,
+    ) {
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            // A backdrop click dismisses these children. Use a fresh fixture
+            // for each target, so every click starts with the modal open.
+            for label in ["  OK  ", "キャンセル", "全体設定"] {
+                let mut app = crate::app::setup_app_for_test();
+                app.open_preferences_request(PreferencesOpenRequest { page, anchor: None });
+                // Opening only queues the page request. Build the same draft
+                // as the first draw before injecting a child into that draft.
+                app.ensure_preferences_state_for_test();
+                let live = app.settings.preferences_snapshot();
+                let draft = {
+                    let state = app.pref_state.as_mut().unwrap();
+                    // A leaked parent OK would publish this unrelated edit.
+                    state.settings.thumb_show_type_icon = !live.thumb_show_type_icon;
+                    open_child(state);
+                    state.settings.preferences_snapshot()
+                };
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(move |ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::ime_focus::install_ime_input_policy(ctx);
+                        crate::os_theme::apply_resolved(ctx, theme);
+                    })
+                    .with_size(egui::vec2(2400.0, 1600.0))
+                    .build_ui_state(
+                        |ui, app| {
+                            app.update_ime_state(ui.ctx());
+                            app.show_preferences_dialog(ui.ctx());
+                        },
+                        app,
+                    );
+                harness.run_steps(20);
+                let parent = window_layer("環境設定");
+                let modal = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(modal_id));
+                assert!(child_open(harness.state().pref_state.as_ref().unwrap()));
+                assert_eq!(harness.ctx.memory(|m| m.top_modal_layer()), Some(modal));
+                assert!(!harness.ctx.memory(|m| m.allows_interaction(parent)));
+                assert_opaque(&harness, parent);
+                let color = egui::Modal::new(modal.id).backdrop_color;
+                assert!(
+                    painted_rects(harness.output())
+                        .iter()
+                        .any(|r| r.rect == harness.ctx.content_rect() && r.fill == color)
+                );
+                let target = harness.get_by_label(label).rect().center();
+                let child_rect = harness.ctx.memory(|m| m.area_rect(modal.id)).unwrap();
+                assert!(
+                    !child_rect.contains(target),
+                    "parent target must be exposed: {label}"
+                );
+
+                click_at(&mut harness, target);
+                harness.run_steps(4);
+                assert!(
+                    harness.state().show_preferences,
+                    "parent close leaked: {label}"
+                );
+                assert!(
+                    !harness.state().show_preferences_discard_confirm,
+                    "parent cancel leaked: {label}"
+                );
+                assert!(
+                    settings_equal_for_close_prompt(&harness.state().settings, &live),
+                    "parent apply leaked: {label}"
+                );
+                let state = harness.state().pref_state.as_ref().unwrap();
+                assert!(
+                    !child_open(state),
+                    "backdrop must cancel the child: {label}"
+                );
+                // Folder-background cancellation returns to Thumbnail. Starting
+                // there distinguishes that existing transition from a leaked
+                // click on the General tree entry.
+                assert_eq!(state.selected, page, "parent tree click leaked: {label}");
+                assert!(
+                    settings_equal_for_close_prompt(&state.settings, &draft),
+                    "draft changed: {label}"
+                );
+                assert!(harness.ctx.memory(|m| m.top_modal_layer()).is_none());
+                assert!(harness.ctx.memory(|m| m.allows_interaction(parent)));
+                assert_opaque(&harness, parent);
+
+                // Positive control: the same parent tree target now works.
+                let tree = harness.get_by_label("全体設定").rect().center();
+                click_at(&mut harness, tree);
+                assert_eq!(
+                    harness.state().pref_state.as_ref().unwrap().selected,
+                    PreferencesPage::General
+                );
+                // The dirty draft must still cause the normal parent Cancel
+                // confirmation, rather than having been closed by the child click.
+                let cancel = harness.get_by_label("キャンセル").rect().center();
+                click_at(&mut harness, cancel);
+                harness.run_steps(4);
+                assert!(harness.state().show_preferences_discard_confirm);
+                assert!(settings_equal_for_close_prompt(
+                    &harness.state().settings,
+                    &live
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn script_backdrop_cancels_child_without_applying_closing_or_editing_preferences() {
+        for confirmation in [
+            operation_script::Confirmation::Enable,
+            operation_script::Confirmation::Reset,
+        ] {
+            check_backdrop_cancels_only_child(
+                PreferencesPage::Startup,
+                "operation_script_confirmation",
+                |state| state.operation_script_confirmation = Some(confirmation),
+                |state| state.operation_script_confirmation.is_some(),
+            );
+        }
+    }
+
+    #[test]
+    fn folder_background_backdrop_cancels_child_without_applying_closing_or_editing_preferences() {
+        check_backdrop_cancels_only_child(
+            PreferencesPage::Thumbnail,
+            "folder_background_confirm",
+            |state| {
+                state.settings.folder_cell_background.enabled = true;
+                state.settings.folder_cell_background.light = [255, 230, 140];
+                state.folder_background_confirmation = Some(vec![false]);
+            },
+            |state| state.folder_background_confirmation.is_some(),
+        );
+    }
+
+    #[test]
+    fn transfer_modal_keeps_both_parents_opaque_and_blocks_pointer_until_cancel() {
+        for action in [
+            transfer::PreferencesTransferAction::Export,
+            transfer::PreferencesTransferAction::Import,
+        ] {
+            check_child(
+                move |app| {
+                    app.show_settings_restore = true;
+                    app.start_preferences_transfer(action);
+                },
+                |app, ctx| app.show_settings_restore_dialog(ctx),
+                |app| app.preferences_transfer_dialog_open(),
+                egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("preferences_transfer_dialog"),
+                ),
+                egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("preferences_transfer_dialog"),
+                ),
+                "キャンセル",
+                true,
+            );
+        }
+    }
+
+    #[test]
+    fn modal_parents_must_not_disable_the_window_frame() {
+        // Restrict inspection to the two production Window builder chains.
+        for (source, title) in [
+            (include_str!("preferences.rs"), "環境設定"),
+            (include_str!("settings_restore.rs"), "設定の復元"),
+        ] {
+            let start = source
+                .find(&format!("egui::Window::new(\"{title}\")"))
+                .unwrap();
+            let builder = &source[start..];
+            let end = builder.find(".show(ctx,").unwrap();
+            assert!(
+                !builder[..end].contains(".enabled("),
+                "{title} must keep an opaque frame"
+            );
+        }
+    }
+}
+
 #[cfg(windows)]
 pub enum Vst3ScanMessage {
     Progress {
@@ -3894,7 +4107,6 @@ impl App {
         }
 
         let registration_dialog_open = self.agent_registration_dialog_open();
-        let user_models_dialog_open = self.user_upscale_modal_open();
         let user_models_block_keys = self.user_upscale_blocks_preferences_keys(ctx);
         let vlm_dialog_open = self.vlm_setup.modal_open();
         let tagger_dialog_open = self.tagger_setup.modal_open();
@@ -3913,16 +4125,16 @@ impl App {
             .pref_state
             .as_ref()
             .is_some_and(|state| state.operation_script_confirmation.is_some());
-        if user_models_dialog_open
+        let child_blocks_parent = user_models_block_keys
             || transfer_dialog_open
             || registration_dialog_open
             || vlm_dialog_open
             || tagger_dialog_open
             || folder_background_confirm_open
-            || operation_script_confirm_open
-        {
-            // Popups use independent UI layers and do not inherit a disabled
-            // parent. Remove that combination while the transfer modal is shown.
+            || operation_script_confirm_open;
+        if child_blocks_parent {
+            // Popups use independent UI layers. Close existing parent popups
+            // before the child modal establishes its input boundary.
             egui::Popup::close_all(ctx);
         }
 
@@ -3950,14 +4162,7 @@ impl App {
         let mut dialog_page = None;
         egui::Window::new("環境設定")
             .drag_area(egui::WindowDrag::Anywhere)
-            .enabled(
-                !transfer_dialog_open
-                    && !operation_script_confirm_open
-                    && !registration_dialog_open
-                    && !vlm_dialog_open
-                    && !tagger_dialog_open
-                    && !folder_background_confirm_open,
-            )
+            .close_button_enabled(!child_blocks_parent)
             .open(&mut open)
             .resizable(true)
             .collapsible(false)
@@ -3967,6 +4172,9 @@ impl App {
             .max_size(safe_size)
             .constrain_to(safe_rect)
             .show(ctx, |ui| {
+                if child_blocks_parent {
+                    super::modal_backdrop::disable_without_fade(ui);
+                }
                 let state = self.pref_state.as_mut().unwrap();
                 #[cfg(windows)]
                 {
@@ -4195,6 +4403,15 @@ impl App {
                     }
                 });
             });
+
+        // A child can be requested after its renderer ran on the previous
+        // pass. Discard parent click/close results even before egui's retained
+        // modal layer can block an already-held pointer's release.
+        if child_blocks_parent {
+            apply = false;
+            cancel = false;
+            open = true;
+        }
 
         if let Some(started) = dialog_started {
             let dialog_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -7350,7 +7567,7 @@ mod tests {
 
     #[test]
     fn folder_cell_background_preferences_reselect_escape_and_backdrop_keep_draft() {
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         for dismiss in ["button", "escape", "backdrop"] {
             let mut harness = preferences_view_harness(PreferencesPage::General);
             let live = harness.state().settings.preferences_snapshot();
@@ -7371,12 +7588,9 @@ mod tests {
                 "Light の色は文字とのコントラスト比が {ratio} (4.5:1 未満) です。検索結果のフォルダの場所や件数が読みにくくなることがあります。"
             );
             assert!(harness.get_by_label(&message).rect().is_positive());
-            assert!(
-                harness
-                    .get_by_label("  OK  ")
-                    .accesskit_node()
-                    .is_disabled()
-            );
+            assert!(!harness.ctx.memory(|memory| memory.allows_interaction(
+                crate::ui_dialogs::modal_backdrop::test_support::window_layer("環境設定")
+            )));
             assert!(settings_equal_for_close_prompt(
                 &harness.state().settings,
                 &live

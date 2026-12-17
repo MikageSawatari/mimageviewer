@@ -162,9 +162,19 @@
 
 ### 1.1120 環境設定から開くダイアログの間、後ろの環境設定が半透明になりメインが透ける (v6.4) — 利用者の報告から (2026-12-16)
 
-- 状態: 起票。v6.4 で直す。v6.3 ではユーザーモデルのダイアログ (§1.1073、未出荷) だけを先に直す (利用者の報告 12-16、「モデルを追加」で起きた)。
+- 状態: 修正済み (ブランチ `claude/cool-rosalind-ffd6b6`、2026-12-17)。独立実装レビューの結果は下の記録。v6.3 ではユーザーモデルのダイアログ (§1.1073、未出荷) だけを先に直した (利用者の報告 12-16、「モデルを追加」で起きた)。
 - 原因 (コードから): `src/ui_dialogs/preferences.rs` の「環境設定」の Window を `.enabled(false)` で止めていて、egui は枠ごと不透明度を下げる。設定の書き出し (transfer)・操作スクリプトの確認・登録 (registration)・VLM・タグ付け・フォルダ背景の確認の 6 つは v6.2.0 から同じ作り。`settings_restore.rs` の `.enabled(!preferences_transfer_open)` も同型。
 - 直し方: AI 連携の登録確認 (9a762799b) と同じく、背面を disabled にせず `egui::Modal` の backdrop の上にダイアログを `set_sublayer` で載せる。v6.3 のユーザーモデルのダイアログの直しと同じ形にそろえる。
+- 実装: 大きさを変えられる子の Window は `ui_dialogs/modal_backdrop.rs` の `ModalWindow` (Window の ID・層と backdrop をまとめる) を使う。AI 連携の登録確認・ユーザーモデル・VLM・タグ付けの 4 つ。「環境設定」と「設定の復元」の Window の `.enabled(...)` は使わず、中身の Window 専用 Ui だけを見た目を保って無効化する。すでに `egui::Modal` の子 (書き出し/取り込み・操作スクリプトの確認・フォルダの背景色の確認) は自前の backdrop で背面を止める。書き出し/取り込みの入口は「設定の復元」で、開いている環境設定もその背面になる。
+- VLM・タグ付けの backdrop は、環境設定が開いていて、かつ `modal_open()` の状態 (確認・確かめ中・削除の確認など) のときだけ出す (判定は `modal_backdrop::preferences_model_backdrop`)。環境設定が閉じていれば今までどおり backdrop なしで、別の進捗窓 (説明文の作成・自動タグ付け) の「中止」も押せる。取得中・完了・エラーはモデルレスのまま。環境設定・進捗窓・モデルの確認が同時に開いている間だけは進捗窓も止まる (統括へ報告、設計担当の判断 2026-12-17)。
+- 層の順 (独立レビュー r2 対応): 出荷済みの 9a762799b・f918dde85 と同じく、`ModalWindow` は毎 pass 自分の backdrop を `move_to_top` し、後から表示されたモデルレスの窓を背面に保つ。後の modal が下に残る場合や、ModalWindow 同士では既存の相対順によって上になる窓が変わることを既知の制約とする。テスト `top_modal_remains_operable_and_closing_it_reveals_remaining_modal` は上になる窓を決め打ちせず、実際の最上位のボタンで閉じると残った modal が最上位で操作できることを検査し、モデルレス窓の遮断テストも維持する。
+- 初回 pass の親の決定 (独立レビュー r3/r4 対応): 親の中身は Window 専用 Ui の先頭で `disable_without_fade` を呼び、`disabled_alpha = 1.0` にして `ui.disable()` する。環境設定は Enter/Escape と同じ子の集合、設定の復元は `preferences_transfer_open` の描画前 bool を使い、modal の登録の遅れに依存せず同じ pass からボタンのクリック・即時の操作・OK/キャンセル/× を止める。Window の枠・中身の文字や塗りは半透明にせず、Context の style も変更しない。タイトルバーの × には同じ条件の `close_button_enabled` を適用し、AccessKit でも disabled として出す。描画後の apply/cancel/open ガードと操作スクリプト・フォルダ背景色の開閉 frame の扱いは維持する。VLM の Error→Checking と tagger の削除確認について、閲覧履歴クリアを押したまま子を要求し、次の pass で離しても要求や DB の消去が起きない明暗のテストを追加した (VLM は再試行後と同じ状態遷移を直接設定)。
+- 既知の制約 (独立レビュー r4、設計担当の判断): 子が開いている間は、親の中のもともと無効な部品も通常の濃さに見える (egui は親が無効だと中の `add_enabled(false)` をさらに薄くしない。背面は backdrop で暗くなる。master では窓全体が薄くなっていた)。子が要求された次の pass でも、押したまま動かしているスライダーや AccessKit の値の変更 (DragValue の SetValue など) は止まらないことがある。これは下書きの値の変更にとどまり、子が開いている間は適用されない。
+- 生の確定キーは最上位の modal だけが受け取り、登録確認は `ModalWindow::is_top_modal` で前の pass の backdrop を照合する。残るユーザーモデル・VLM・tagger は生の Enter/Escape を直接処理せず、部品のキー入力を egui の層判定へ任せている。登録確認を別の modal の下に隠し、Enter/Escape で mock の書き込み・取消が起きず、前面へ戻った後の Enter で書き込めるテストを追加した。
+- 操作スクリプトの確認とフォルダの背景色の確認は、egui::Modal の既定どおり背面のクリックで子をキャンセルする今の挙動を保つ (設計担当の判断、2026-12-17)。親の OK・キャンセル・ツリーには届かない。
+- 親の入力: 親のボタン・ツリー・TextEdit/IME・ScrollArea は、modal の層の入力の止め方 (`allows_interaction`、vendor の egui の 9a762799b の変更) で止まる。親が直接拾う Enter/Escape の今の gate と、子を開くときの `Popup::close_all` はそのまま。
+- テスト: 6 つの子 (+ 設定の復元から開く書き出し/取り込み) について、Light/Dark で、親の枠が不透明・全画面の backdrop・modal の層・生の pointer で押した親の OK/キャンセル/ツリーが効かない・子を閉じた後は効く、を確かめる。VLM・タグ付けは modal ↔ モデルレスの移り変わりも。「環境設定」「設定の復元」の Window に `.enabled(` を戻さない source の検査 (`modal_parents_must_not_disable_the_window_frame`)。 環境設定が閉じているときの VLM・タグ付けの確認は、別の窓のボタンを止めない (`*_confirmation_without_preferences_keeps_progress_peer_clickable`)。
+- 同じ形の残り (範囲外): `src/ui_composition_editor.rs` の本の構成の編集の Window の `.enabled(...)`。
 
 ### 1.1119 最小化していたメインの窓を、外部から開いた閲覧の窓 (`--view`・ブラウザ連携) の間も最小化のまま保つ — 利用者の要望 (2026-12-16)
 

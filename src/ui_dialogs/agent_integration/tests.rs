@@ -849,6 +849,18 @@ fn app_harness_at_size(
                 }
                 app.update_ime_state(root.ctx());
                 app.show_agent_integration_dialog(&root.ctx().clone());
+                // Test-only overlay: keep a separate modal above registration.
+                let overlay = egui::Id::unique("registration_test_overlay");
+                if root
+                    .ctx()
+                    .data_mut(|data| data.get_temp::<bool>(overlay).unwrap_or(false))
+                {
+                    egui::Modal::new(overlay).show(root.ctx(), |ui| {
+                        ui.label("other modal");
+                    });
+                    root.ctx()
+                        .move_to_top(egui::LayerId::new(egui::Order::Foreground, overlay));
+                }
             },
             app,
         )
@@ -1125,6 +1137,48 @@ fn agent_registration_pointer_and_unfocused_dialog_enter_write() {
                 .is_ok()
         );
     }
+}
+
+#[test]
+fn hidden_registration_ignores_raw_enter_escape_until_top_modal_again() {
+    let mut harness = open_confirmation_with_enter("登録する");
+    let overlay = egui::Id::unique("registration_test_overlay");
+    harness.ctx.data_mut(|data| data.insert_temp(overlay, true));
+    harness.run_steps(12);
+    assert_eq!(
+        harness.ctx.memory(|m| m.top_modal_layer()),
+        Some(egui::LayerId::new(egui::Order::Foreground, overlay))
+    );
+    harness.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        harness.key_press(key);
+        harness.run_steps(3);
+        assert_eq!(mock_writes(&harness), 0);
+        assert_confirming(&harness);
+    }
+    harness
+        .ctx
+        .data_mut(|data| data.insert_temp(overlay, false));
+    harness.run_steps(12);
+    assert_eq!(
+        harness.ctx.memory(|m| m.top_modal_layer()),
+        Some(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("agent_registration_backdrop")
+        ))
+    );
+    harness.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(mock_writes(&harness), 1);
 }
 
 #[test]

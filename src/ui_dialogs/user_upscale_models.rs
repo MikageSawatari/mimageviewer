@@ -513,15 +513,8 @@ fn draw_dialog(
     memo: &mut String,
     error: Option<&str>,
 ) -> DialogAction {
-    let backdrop_layer = user_upscale_backdrop_layer();
-    let backdrop = egui::Modal::new(backdrop_layer.id).frame(egui::Frame::NONE);
-    let dialog_id = egui::Id::unique("user-upscale-dialog");
-    let dialog_layer = egui::LayerId::new(egui::Order::Foreground, dialog_id);
-    // Keep the resizable Window directly above the native modal input boundary,
-    // including when reopening its existing Area. The parent keeps its opacity.
-    ctx.set_sublayer(backdrop_layer, dialog_layer);
-    ctx.move_to_top(backdrop_layer);
-    backdrop.show(ctx, |_| {});
+    let modal = super::modal_backdrop::ModalWindow::new(egui::Id::unique("user-upscale-dialog"));
+    modal.show_backdrop(ctx, user_upscale_backdrop_layer().id);
     let mut action = DialogAction::None;
     let mut open = true;
     let busy = matches!(
@@ -531,8 +524,7 @@ fn draw_dialog(
     let saving = matches!(snapshot.operation, RegistryOperation::Saving);
     let review = matches!(snapshot.operation, RegistryOperation::Review(_));
     let screen = ctx.content_rect().shrink(12.0);
-    egui::Window::new(match dialog { Dialog::Add(_) => "モデルを追加", Dialog::Rename(..) => "モデルの名前を変える", Dialog::Delete(_) => "モデルを削除" })
-        .id(dialog_id).order(egui::Order::Foreground)
+    modal.window(match dialog { Dialog::Add(_) => "モデルを追加", Dialog::Rename(..) => "モデルの名前を変える", Dialog::Delete(_) => "モデルを削除" })
         .open(&mut open).collapsible(false).resizable(true)
         .default_pos(screen.min).default_size(egui::vec2(520.0, 420.0).min(screen.size()))
         .max_size(screen.size()).constrain_to(screen)
@@ -881,40 +873,7 @@ mod tests {
         use super::super::preferences::{PreferencesOpenRequest, PreferencesPage};
         use egui_kittest::kittest::NodeT;
 
-        fn painted_rects(output: &egui::FullOutput) -> Vec<&egui::epaint::RectShape> {
-            fn collect<'a>(shape: &'a egui::Shape, rects: &mut Vec<&'a egui::epaint::RectShape>) {
-                match shape {
-                    egui::Shape::Vec(shapes) => {
-                        for shape in shapes {
-                            collect(shape, rects);
-                        }
-                    }
-                    egui::Shape::Rect(rect) => rects.push(rect),
-                    _ => {}
-                }
-            }
-            let mut rects = Vec::new();
-            for shape in &output.shapes {
-                collect(&shape.shape, &mut rects);
-            }
-            rects
-        }
-
-        fn click_at(
-            harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
-            pos: egui::Pos2,
-        ) {
-            harness.event(egui::Event::PointerMoved(pos));
-            for pressed in [true, false] {
-                harness.event(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                harness.run_steps(1);
-            }
-        }
+        use super::super::modal_backdrop::test_support::{click_at, painted_rects};
 
         for theme in [
             crate::os_theme::ResolvedTheme::Light,
