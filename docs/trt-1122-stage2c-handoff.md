@@ -227,6 +227,54 @@ snapshotの更新対象は **`trt_stage2c_install_confirm_light` と `trt_stage2
 削除中の保持は同じ環境設定にある新規取得要求だけ。更新/重複削除の拒否と取得画面所有中の即時破棄は維持する。
 修正後のdiff空白検査は成功、カード検査は61件・違反0。Rustの型検査/テスト・グリフ・PNGは未実行。
 
+## 段2c 修正3 (2026-12-18、runner待ち)
+
+再レビュー `trt-1122-stage2c-review-r2.md` を全文読了。P2-1・P3-1を採用した。
+
+| ファイル | 修正 |
+| --- | --- |
+| `src/ui_dialogs/trt_install.rs` | 同じ環境設定に新規取得要求が残る間だけ100 ms後のrepaintを予約する。poll入口も再パスでは何も回収せず戻る |
+| `src/app/logic_service.rs` | 既存の先例と同じ `ctx.current_pass_index() == 0` でpollの呼出しを限定する。poll自身の入口でも境界を守り、直接の呼出しで再パス時に回収されないようにした |
+| `src/app/tests.rs` | wake・再パス・LogicOnlyの3件を追加。既存の要求消費テストはそのまま残し、再描画予約の検査とは分ける |
+| 本書 | 修正3の判断・テストと検証の引継ぎ |
+
+**P2の選択理由**: 既存の `trt_install_requested` の存在を予約の寿命に使う方法を選んだ。
+削除workerへContextを渡すための引数・捕捉や、完了通知用の状態を追加せずに済む。
+削除完了前に最後のフレームが終わっても、遅くとも予約した次のフレームで状態を再確認できる。
+要求を消費/破棄した後や環境設定を閉じた後は予約を継続しない。削除失敗の回復処理は追加しない。
+要求保持中だけ最大毎秒10回の再確認となる点を、背景完了通知の配線を足さないための費用として選んだ。
+既存の要求消費は環境設定の入口に残し、このpollは確認画面を直接開かない。
+
+**LogicOnlyの照合**: `vendor/eframe/src/native/epi_integration.rs::update_logic_only` は
+`Context::run_logic` 内で `App::logic` を呼び、Appは可視性で共通logicを除外していない。
+描画済みフレームのPlatformOutputは回収済みで、`current_pass_index()` は0になる。
+新しいテストは2パスのFull相当処理の直後に、非表示App・minimized入力で `run_logic` を2回呼ぶ。
+各回のpass index 0、結果の回収・owner解放・cache更新、描画フレーム番号が進まないことを検査する。
+フレーム番号の保存フィールドによる重複抑止は使わないので、LogicOnlyが連続しても回収を止めない。
+これはソース照合と未実行のheadless回帰であり、製品UIやOSの非表示窓を実行確認したという意味ではない。
+
+追加テスト (すべて `app::tests::still_window_mode_key_tests::`):
+
+- `trt_stage2c_pending_install_reserves_repaint_without_request_handler`
+  - egui自身の起動時repaintを先に消化し、要求なしでは予約なしを確認。
+    削除中/完了後の要求保持中に0より大きく100 ms以下の予約が出ることと、要求を消すと予約がなくなることを検査。
+    テストから `apply_trt_pack_requests()` は呼ばない。
+- `trt_stage2c_second_pass_defers_newly_finished_install_until_next_frame`
+  - `request_discard` で実際に2パスを起こす。最初のpoll後に完了結果を注入し、
+    2パス目では未回収、次のフレームで回収されることを検査。
+- `trt_stage2c_logic_only_collects_results_after_multipass_without_advancing_frame`
+  - 上記のLogicOnly経路を、異なるエンジン集合の終了結果2回で検査する。
+
+runnerは前回のheadless filterと同じで、上の3件も含む:
+
+```powershell
+cargo nextest run -p mimageviewer --features dev-tools --lib -E '(test(trt_stage2c) & not test(::gpu_tests::)) | test(trt_pack_uninstall_does_not_race_an_existing_install_operation) | test(install_handle_takes_success_once_even_after_cancel_with_unread_progress)'
+```
+
+UI・htdocsの固定文言や描画は変更していない。PNGの更新は不要。
+型検査・テスト・整形はrunner待ち。今回もcargo・コミット・補助レビュー・exe/GPU/ネットワークを実行していない。
+`git diff --check` は成功。公開文書・UI文言の変更はないため、今回カード/グリフ検査は実行していない。
+
 ## Q3で高速汎用を外す場合の文言・文書の照合一覧
 
 **今は7種のまま。下表は将来の変更箇所の一覧で、Q3の判断や変更を先取りしない。**
