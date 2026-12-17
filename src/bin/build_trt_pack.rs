@@ -347,18 +347,95 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
     Ok(args)
 }
 
-fn prepare_empty_output(path: &Path) -> Result<(), String> {
+/// Check without creating anything, so invalid output cannot reach the PE gate.
+fn check_empty_output(path: &Path) -> Result<(), String> {
     match fs::read_dir(path) {
         Ok(mut entries) => match entries.next() {
             None => Ok(()),
             Some(Ok(_)) => Err("--out must be nonexistent or empty".into()),
             Some(Err(e)) => Err(e.to_string()),
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(path).map_err(|e| e.to_string())
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Resolve existing ancestors (including directory aliases) for nonexistent outputs.
+fn resolved_candidate(path: &Path) -> Result<PathBuf, String> {
+    fn resolve(path: &Path) -> Result<PathBuf, String> {
+        match fs::canonicalize(path) {
+            Ok(path) => Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let parent = path.parent().ok_or_else(|| e.to_string())?;
+                let name = path.file_name().ok_or_else(|| e.to_string())?;
+                Ok(resolve(parent)?.join(name))
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    resolve(&normalized)
+}
+
+fn validate_output(path: &Path, report: &Path) -> Result<(), String> {
+    let key = |path: &Path| -> Result<String, String> {
+        let path = resolved_candidate(path)?;
+        let key = path
+            .to_str()
+            .ok_or("Non-UTF8 output/report path")?
+            .replace('\\', "/");
+        #[cfg(windows)]
+        let key = key.to_lowercase();
+        Ok(key.trim_end_matches('/').to_owned())
+    };
+    let output = key(path)?;
+    let report = key(report)?;
+    if report == output || report.starts_with(&format!("{output}/")) {
+        return Err("--out must not contain the PE report path".into());
+    }
+    check_empty_output(path)
+}
+
+fn prepare_empty_output(path: &Path) -> Result<(), String> {
+    // Recheck after preflight, before any asset writes.
+    check_empty_output(path)?;
+    fs::create_dir_all(path).map_err(|e| e.to_string())
+}
+
+const PE_REPORT_PATH: &str = "target/vcrt-pe-reports/trt-pack-v3.json";
+#[cfg(any(windows, test))]
+const PE_INPUT_PATHS_ENV: &str = "MIV_TRT_PE_INPUT_PATHS_JSON";
+#[cfg(any(windows, test))]
+const PE_REPORT_PATH_ENV: &str = "MIV_TRT_PE_REPORT_PATH";
+#[cfg(any(windows, test))]
+const PE_GATE_CODE: &str = "$ErrorActionPreference = 'Stop'; $inputPaths = @(ConvertFrom-Json -InputObject $env:MIV_TRT_PE_INPUT_PATHS_JSON); & 'scripts/check-vcrt-pe-dependencies.ps1' -InputPaths $inputPaths -ReportPath $env:MIV_TRT_PE_REPORT_PATH; if (-not $?) { exit 1 }";
+
+/// Paths are data in child-only environment variables, never PowerShell source.
+#[cfg(any(windows, test))]
+fn pe_gate_command(paths: &[PathBuf]) -> Result<std::process::Command, String> {
+    let json = serde_json::to_string(paths).map_err(|e| e.to_string())?;
+    let mut command = std::process::Command::new("powershell");
+    command
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            PE_GATE_CODE,
+        ])
+        .env(PE_INPUT_PATHS_ENV, json)
+        .env(PE_REPORT_PATH_ENV, PE_REPORT_PATH);
+    Ok(command)
 }
 
 const NOTICES: &[(&str, &str)] = &[
@@ -428,6 +505,7 @@ fn validate_inputs(
     table: &[EngineEntry],
     pe_gate: impl FnOnce(&[PathBuf]) -> Result<(), String>,
 ) -> Result<ValidatedPack, String> {
+    validate_output(&args.out, Path::new(PE_REPORT_PATH))?;
     let reference_path = args
         .same_runtime_as
         .as_ref()
@@ -484,23 +562,7 @@ fn validate_inputs(
 fn check_pe_inputs(paths: &[PathBuf]) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-        let inputs = paths
-            .iter()
-            .map(|p| quote(&p.to_string_lossy()))
-            .collect::<Vec<_>>()
-            .join(",");
-        let command = format!(
-            "& 'scripts/check-vcrt-pe-dependencies.ps1' -InputPaths @({inputs}) -ReportPath 'target/vcrt-pe-reports/trt-pack-v{PACK_VERSION}.json'"
-        );
-        let status = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                &command,
-            ])
+        let status = pe_gate_command(paths)?
             .status()
             .map_err(|e| e.to_string())?;
         if !status.success() {
@@ -1012,6 +1074,159 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pack_pe_command_preserves_seventeen_paths_as_json_data() {
+        let paths: Vec<PathBuf> = (0..17)
+            .map(|index| {
+                PathBuf::from(format!(
+                    r"C:\日本語 folder\O'Brien‘左’右\runtime {index}.dll"
+                ))
+            })
+            .collect();
+        let parent_env = std::env::var_os(PE_INPUT_PATHS_ENV);
+        let command = pe_gate_command(&paths).unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                PE_GATE_CODE
+            ]
+        );
+        let env: BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_str().unwrap(), value.unwrap().to_str().unwrap()))
+            .collect();
+        assert_eq!(env.len(), 2);
+        let decoded: Vec<PathBuf> = serde_json::from_str(env[PE_INPUT_PATHS_ENV]).unwrap();
+        assert_eq!(decoded.len(), 17);
+        assert_eq!(decoded, paths);
+        assert_eq!(env[PE_REPORT_PATH_ENV], PE_REPORT_PATH);
+        assert_eq!(std::env::var_os(PE_INPUT_PATHS_ENV), parent_env);
+        for path in &paths {
+            assert!(!PE_GATE_CODE.contains(path.to_str().unwrap()));
+        }
+        let other = pe_gate_command(&[PathBuf::from("other.dll")]).unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            other.get_args().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn pack_output_validation_is_read_only_and_rejects_report_overlap() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("output");
+        let outside_report = temp.path().join("reports/pe.json");
+        validate_output(&output, &outside_report).unwrap();
+        assert!(!output.exists());
+        assert!(!outside_report.parent().unwrap().exists());
+        for existing in [false, true] {
+            if existing {
+                fs::create_dir(&output).unwrap();
+            }
+            for candidate in [output.clone(), output.join("nested/..")] {
+                let error =
+                    validate_output(&candidate, &output.join("reports/pe.json")).unwrap_err();
+                assert!(error.contains("PE report"));
+            }
+            assert!(validate_output(&output, &output).is_err());
+            if existing {
+                assert!(fs::read_dir(&output).unwrap().next().is_none());
+            } else {
+                assert!(!output.exists());
+            }
+        }
+        // Component boundaries matter: output-other is outside output.
+        validate_output(&output, &temp.path().join("output-other/pe.json")).unwrap();
+        #[cfg(windows)]
+        assert!(
+            validate_output(
+                &PathBuf::from(output.to_string_lossy().to_uppercase()),
+                &output.join("reports/pe.json")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn pack_invalid_output_is_rejected_before_inputs_and_pe_gate() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("keep.txt"), b"keep").unwrap();
+        let mut args = Args {
+            pack_dir: temp.path().join("missing-pack"),
+            engines_dir: temp.path().join("missing-engines"),
+            out: out.clone(),
+            same_runtime_as: Some(temp.path().join("missing-reference.json")),
+            build_summaries: Vec::new(),
+        };
+        let error = build_pack(&args, ENGINES, |_| panic!("PE gate must not run")).unwrap_err();
+        assert!(error.contains("nonexistent or empty"), "{error}");
+        assert_eq!(fs::read(out.join("keep.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+        // These checks use the actual fixed report location without writing it.
+        for output in ["target", "target/vcrt-pe-reports", PE_REPORT_PATH] {
+            args.out = PathBuf::from(output);
+            let error = build_pack(&args, ENGINES, |_| panic!("PE gate must not run")).unwrap_err();
+            assert!(error.contains("PE report"), "{error}");
+        }
+    }
+
+    #[cfg(feature = "portable")]
+    #[test]
+    fn pack_portable_rejects_embedded_onnx_identity_without_panicking() {
+        use mimageviewer::ai::{AiBackend, ModelKind, upscale};
+        let temp = tempfile::tempdir().unwrap();
+        for kind in [
+            ModelKind::UpscaleRealCugan4x,
+            ModelKind::UpscaleRealEsrGeneralV3,
+        ] {
+            assert!(catalog_onnx(kind).unwrap_err().contains("non-portable"));
+            let entry = ENGINES.iter().find(|entry| entry.kind == kind).unwrap();
+            let model = SummaryModel {
+                kind: kind.as_str().into(),
+                tile: upscale::model_tile_size(kind, AiBackend::TensorRt),
+                onnx: SummaryFile {
+                    filename: "unverifiable.onnx".into(),
+                    bytes: 0,
+                    sha256: "0".repeat(64),
+                },
+                elapsed_ms: 0,
+                engine: SummaryFile {
+                    filename: entry.engine_filename.into(),
+                    bytes: 1,
+                    sha256: "0".repeat(64),
+                },
+                profile: None,
+            };
+            assert!(
+                check_summary_model(entry, &model)
+                    .unwrap_err()
+                    .contains("non-portable")
+            );
+            let summary = temp.path().join("summary.json");
+            fs::write(
+                &summary,
+                serde_json::to_vec(&full_summary(vec![model])).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                read_build_summaries(&[summary])
+                    .unwrap_err()
+                    .contains("non-portable")
+            );
+        }
+        assert!(catalog_onnx(ModelKind::UpscaleNomosUni2x).is_ok());
+    }
+
+    #[test]
     fn pack_table_matches_all_worker_capabilities() {
         let expected: std::collections::HashSet<_> =
             mimageviewer::ai::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS
@@ -1061,6 +1276,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "portable"))]
     fn fake_inputs(root: &Path) -> (Vec<EngineEntry>, Summaries) {
         let mut table = ENGINES.to_vec();
         let mut summaries = Summaries::new();
@@ -1154,6 +1370,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_zip_contains_exact_thirteen_table_paths() {
         let temp = tempfile::tempdir().unwrap();
         let src = temp.path().join("engines");
@@ -1182,6 +1399,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_rejects_missing_engine_profile_and_unlisted_artifacts() {
         for index in 0..ENGINES.len() {
             for profile in [false, true] {
@@ -1216,6 +1434,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_published_identity_checks_bytes_and_sha256() {
         for index in 0..5 {
             for profile in [false, true] {
@@ -1244,6 +1463,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_new_models_require_matching_summary_names_bytes_hashes_profiles() {
         for index in [5, 6] {
             for mutation in 0..7 {
@@ -1271,6 +1491,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_reads_multiple_builder_summaries_and_rejects_duplicates_bad_options() {
         let temp = tempfile::tempdir().unwrap();
         let (_, summaries) = fake_inputs(&temp.path().join("engines"));
@@ -1370,6 +1591,7 @@ mod tests {
         })
     }
 
+    #[cfg(not(feature = "portable"))]
     fn pack_fixture(root: &Path) -> (Args, Vec<EngineEntry>) {
         let pack = root.join("dlls");
         fs::create_dir_all(&pack).unwrap();
@@ -1432,6 +1654,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_requires_reference_even_with_valid_summary_before_output() {
         let temp = tempfile::tempdir().unwrap();
         let (mut args, table) = pack_fixture(temp.path());
@@ -1449,6 +1672,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_preflight_failures_leave_output_absent_or_empty() {
         for existing in [false, true] {
             for mutation in 0..9 {
@@ -1529,6 +1753,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_validated_output_uses_production_manifest_assembly() {
         let temp = tempfile::tempdir().unwrap();
         let (args, table) = pack_fixture(temp.path());
@@ -1547,6 +1772,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_summary_full_schema_and_tile_onnx_identity() {
         let temp = tempfile::tempdir().unwrap();
         let (_, summaries) = fake_inputs(&temp.path().join("engines"));
@@ -1598,6 +1824,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "portable"))]
     fn pack_distinct_artifacts_reject_swapped_engine_and_profile_payloads() {
         let temp = tempfile::tempdir().unwrap();
         let (table, summaries) = fake_inputs(temp.path());
