@@ -391,7 +391,8 @@ PointerButton{pressed} → PointerButton{released} → Ime(Enabled) → Ime(Pree
 
 ### 9.4 直し方 (r2 案)
 
-§4 の `press_order_plan` の範囲を、**押下と離しが同じ pass にそろい、その後に新しい変換が始まった pass** へ広げる。
+§4 の `press_order_plan` の範囲を、**押下と離しが同じ pass にそろい、押下の後に新しい変換が始まった pass**
+(押下より後は IME とポインタの入力だけ) へ広げる。
 前の pass から続く変換、押下の前に始まった変換、離しが次の pass になる押下は、今のまま範囲外にする。
 
 r1 からの変更 (Astra ime-r1、REVISE):
@@ -416,7 +417,14 @@ r1 からの変更 (Astra ime-r1、REVISE):
     始まる列は、新しい変換の始まりの証拠にならないので外す。Linux の egui-winit は `Enabled` を落とすので、この経路は
     Windows だけで効く (mIV は Windows 専用)。
   - 9c: 条件 4・5 の離しが同じ pass にある (§4.1 の `release == true`)。離しの側の `click` が `Some((_, 1))` であることは
-    条件 5 のまま。
+    条件 5 のまま。離しと `Enabled`・`Preedit` の前後は問わない (`押下 → Enabled → Preedit → 離し` も対象。どちらでも離しは
+    この pass で処理済みになり、ime-r1 P1 の経路は起きない)。
+  - 9d: 押下より後のフィルタ後の入力が、`Event::Ime`・ポインタの移動 (`PointerMoved`・`MouseMoved`・`PointerGone`)・この押下の離し
+    (条件 4 の辺)・キーの離し (`Event::Key { pressed: false }`) だけでできている (許す種類を列挙し、ほかは全部外す。外れた
+    pass は今の挙動に戻るだけなので、迷う種類は外す側に置く)。`Text`・`Paste`・`Cut`・`Copy`・押された
+    `Key` (Ctrl+A などの選択の変更)・AccessKit の要求 (`SetTextSelection` など) が 1 つでも混ざれば外す (ime-r2 P2)。
+    変換が始まった後に変換の範囲をふつうの選択で置き換える入力を、新しい経路に持ち込まないため。押下より後の
+    `cursor_range.on_event()` の選択の変更は `cursor_purpose` を更新しないので、混ざると次の取り消しが元の文字を消す。
 - **条件 9 に `Event::Ime(_)` を足す**: IME の経路では、後半を押下の後に適用する。`Enabled` だけの場合も含める
   (打ち切りの判断に使うため)。`events()` の中で `Enabled` は何もしない。
 
@@ -439,6 +447,7 @@ r1 からの変更 (Astra ime-r1、REVISE):
 - 押下より前に `Ime` がある pass。前の pass から変換中の欄の押下。
 - 押下より後の最初の `Ime` が `Enabled` でない pass (変換の終わりや確定だけが押下の後に届く列を含む)。
 - 離しが次の pass になる押下 (保持中・drag へ移る押下) で、押下の後に `Ime` がある pass。
+- 押下の後に `Ime` と、ふつうの編集・選択の入力 (`Text`・`Paste`・`Cut`・`Copy`・押されたキー・AccessKit の要求) が混ざる pass (9d)。
 - `owns_ime_events` でない欄。
 - §4.3 のほかの形 (focus を得る押下、二重クリック、Shift、複数行など)。
 - 前の pass で `Enabled` だけが届き、`Preedit` が押下の後に来る列。9b で外れる。Windows では `STARTCOMPOSITION` と
@@ -455,10 +464,10 @@ r1 からの変更 (Astra ime-r1、REVISE):
 ### 9.6 状態の組み合わせを減らす検討
 
 新しい状態・pass をまたぐ持ち越しは足さない。判定は今と同じく pass ごとに 1 回で、条件 8 の「IME が関わる」を
-「押下より前に IME がある」に狭め、IME の経路には 9a〜9c を足すだけ。打ち切りを頼むかどうかも、同じ `plan` から決まる。
+「押下より前に IME がある」に狭め、IME の経路には 9a〜9d を足すだけ。打ち切りを頼むかどうかも、同じ `plan` から決まる。
 変換中の押下 (押下より前に変換がある組み合わせ)、保持中・drag の押下と変換の持ち主 (ime-r1 P1)、OS の変換の状態を
-egui の外から推し量ること (ime-r1 P2) は扱わない。9b・9c は、扱う組み合わせを「1 回の pass で完結したクリックの後に
-新しい変換が始まる」形 1 つに絞るための条件。
+egui の外から推し量ること (ime-r1 P2)、同じ pass で変換とふつうの編集・選択の入力が混ざる形 (ime-r2 P2) は扱わない。
+9b〜9d は、扱う組み合わせを「1 回の pass で完結したクリックと、押下の後に始まる新しい変換だけ」の形 1 つに絞るための条件。
 
 ### 9.7 実装で足すテスト (handler-level、IME オンの届く順を与える)
 
@@ -483,12 +492,21 @@ vendor テストがあればそこ)。
 - ime-r1 P1 の固定 (範囲外になり、今と同じ結果と打ち切りの要求):
   - 押下 → `Enabled` → `Preedit "t"` の pass (離しは無し) → 次の pass で離し → その後 `Disabled` だけ (取り消し)。
   - 文字のある欄 `abcdef` で押下 → `Enabled` → `Preedit "z"` (離し無し) → 次の pass で末尾まで drag → 次の `Preedit "zu"`。
-    元の `def` が消えないこと (今の版と同じ結果であることを、実装の前の版で記録した値と比べて固定する)。
+    範囲外なので、実装の前の版で記録した文字列・選択範囲・打ち切りの要求を正本にして固定する (テストは OS の取り消しを
+    再現しないので、今の版でも drag で選んだ文字が置き換わり得る。「元の文字が消えない」は期待にしない。ime-r2 P3)。
 - ime-r1 P2 の固定: 前の押下の離しと `Enabled` → `Preedit "t"` が同じ pass に届いて `t` が選択されたまま残った欄で、別の位置へ
   押下 → 離し → `Preedit("")` → `Commit("た")`。最初の `Ime` が `Enabled` でないので範囲外になり、今と同じく Commit が元の
   選択を置き換えること。
-- ほかの打ち切りの要求が残ること: IME の経路が成立した pass で、別の経路 (テストの中で `memory_mut(|m| m.interrupt_ime())`)
-  が打ち切りを頼むと、`should_interrupt_composition` が true のまま出ること。
+- ime-r2 P2 の固定 (9d で範囲外): 前の pass から focus のある `abcdef` で、`abc|def` を押下 → 離し → `Enabled` → `Preedit "z"` →
+  同じ pass の後半に、この欄への AccessKit の `SetTextSelection(1..2)`。次の pass で取り消しの `Preedit("")`。`b` が消えず、
+  今の版と同じ結果になること。押された `Ctrl+A` を後半に混ぜた形も同じ。
+- 離しが変換の後に来る形 (9c で対象): 押下 → `Enabled` → `Preedit "t"` → 離しを 1 pass で与えても、1 本目と同じく打ち切りを
+  頼まず、確定で `たぎ` になること。
+- ほかの打ち切りの要求が残ること: IME の経路が成立した pass で、別の経路が打ち切りを頼むと、`should_interrupt_composition`
+  が true のまま出ること。`Memory::begin_pass` が要求を初期化するので、要求は UI の closure の中で TextEdit より前に出す
+  (`ui.memory_mut(|m| m.interrupt_ime())`)。
+- 正規化の補いそのものを確かめるテストでは、TextEdit の結果に加えて、正規化の後のイベント列 (`Disabled` の前に
+  `Preedit("")` が入ること) も検査する。空の `Commit("")` は TextEdit だけでも取り消しとして扱えるため。
 - mIV の正規化を通した経路 (`crates/egui-ime` の入力の policy を入れた Context):
   - 上の 1 本目と同じ列で、確定の結果が `たぎ` になること (非空の `Commit` があるので `Preedit("")` は補われない)。
   - 取り消し: 上の 1 本目のクリックの pass の後、非空の `Preedit "た"` の次に `Disabled` だけを与えると、正規化が `Preedit("")`
@@ -507,6 +525,9 @@ vendor テストがあればそこ)。
   保証できない)、との確認。P1 1 件 (押下と離しが別の pass だと変換の印を失い、drag では元の文字を消し得る)、P2 1 件
   (8a・8b では押下の後に始まった変換を見分けられない)、P3 1 件 (正規化のテストが補う経路を通らない、`cursor_purpose` は
   App から読めない)。r2 で 9a〜9c を足し、§9.7 にテストを足した。
+- 設計 r2 の独立レビュー (同じ会話の続き、対象 5908c5b02): REVISE。ime-r1 の 3 件は解消。P2 1 件 (変換の始まりの後、同じ
+  pass で AccessKit の `SetTextSelection` や Ctrl+A がふつうの選択に置き換えると、次の取り消しが元の文字を消す)、P3 2 件
+  (範囲外の drag のテストの期待値、離しと `Enabled` の前後)。r3 で 9d を足し、9c に前後を問わないと書き、§9.7 を直した。
 
 ## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
 
