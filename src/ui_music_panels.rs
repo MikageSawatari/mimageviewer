@@ -3723,7 +3723,9 @@ mod tests {
     #[cfg(windows)]
     fn music_hud_layout_wide_playback_keeps_released_pixel_positions() {
         use MusicHudItem::*;
-        for width in [860.0, 1200.0, 2000.0] {
+        // With both A-B (left cluster) and FX (right cluster) the released row needs
+        // about 885.4pt (left end 342 + 8 + right cluster 535.4); narrower rows use the resolver.
+        for width in [900.0, 1200.0, 2000.0] {
             let hud =
                 egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, MUSIC_HUD_HEIGHT));
             let layout = music_hud_row_layout(

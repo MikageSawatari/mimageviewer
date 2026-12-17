@@ -810,6 +810,7 @@ mod tests {
                 KeyAction::FsDepthParallax,
                 KeyAction::FsSlideshow,
                 KeyAction::VideoPlayPause,
+                KeyAction::VideoAudioEffectsToggle,
                 KeyAction::VideoLoop,
                 KeyAction::VideoAbRepeat,
                 KeyAction::VideoSeekStart,
