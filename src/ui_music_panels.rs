@@ -3298,7 +3298,13 @@ fn draw_music_falling_control(
     remainder: &mut f32,
 ) -> MusicHudRowActions {
     let interactive = presentation == MusicHudPresentation::Interactive;
-    let painter = base_painter.with_clip_rect(base_painter.clip_rect().intersect(rect));
+    // Volume endpoint ticks are centered on the slot edges; retain their stroke.
+    let clip_rect = if matches!(item, MusicHudItem::Volume) {
+        rect.expand2(egui::vec2(1.0, 0.0))
+    } else {
+        rect
+    };
+    let painter = base_painter.with_clip_rect(base_painter.clip_rect().intersect(clip_rect));
     let controls_cy = rect.center().y;
     let text_center_y = controls_cy + 4.0;
     let bsz = 28.0;

@@ -19362,7 +19362,13 @@ fn draw_native_falling_control(
 ) -> bool {
     use super::bottom_hud::Item as HudItem;
     let ctx = ui.ctx().clone();
-    let painter = &base_painter.with_clip_rect(base_painter.clip_rect().intersect(rect));
+    // Volume endpoint ticks are centered on the slot edges; retain their stroke.
+    let clip_rect = if matches!(item, HudItem::Volume) {
+        rect.expand2(egui::vec2(1.0, 0.0))
+    } else {
+        rect
+    };
+    let painter = &base_painter.with_clip_rect(base_painter.clip_rect().intersect(clip_rect));
     let hud_rect = view.hud_rect;
     let overlay_width_points = hud_rect.width();
     let shortcut_labels = view.video_metadata.map(|m| &m.shortcuts);
