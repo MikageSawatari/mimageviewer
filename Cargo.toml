@@ -320,12 +320,15 @@ path = "src/bin/probe_trt_pack.rs"
 bench = false
 required-features = ["dev-tools"]
 
+# Keep the installer-named legacy binary behind manual-e2e: Windows UAC
+# installer detection can require elevation. test=false alone does not exclude
+# explicit --all-targets selection. Prefer probe_trt_pack for dev-tools runs.
 [[bin]]
 name = "test_trt_install"
 path = "src/bin/test_trt_install.rs"
 test = false
 bench = false
-required-features = ["dev-tools"]
+required-features = ["manual-e2e"]
 
 [target.'cfg(windows)'.dependencies]
 egui-winit = { version = "0.38.0", default-features = false }

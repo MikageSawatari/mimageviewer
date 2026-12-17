@@ -700,3 +700,90 @@ fn install_handle_takes_success_once_even_after_cancel_with_unread_progress() {
     ));
     assert_eq!(handle.take_result(), None);
 }
+
+#[test]
+fn install_set_two_rejects_legacy_missing_extra_and_duplicate_zip_entries() {
+    for case in ["legacy", "extra", "duplicate"] {
+        let mut f = Fixture::new(false);
+        let bodies = engine_bodies();
+        let files: Vec<_> = bodies.iter().collect();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let selected: Vec<_> = if case == "legacy" {
+            files
+                .iter()
+                .copied()
+                .filter(|(name, _)| {
+                    trt_engine_table::engines_for_set(None)
+                        .any(|e| name.starts_with(&format!("{}/", e.kind.as_str())))
+                })
+                .collect()
+        } else {
+            files.clone()
+        };
+        let duplicate_alias = format!("X{}", &selected[0].0[1..]);
+        for (index, (name, body)) in selected.iter().enumerate() {
+            let name = if case == "duplicate" && index == 1 {
+                duplicate_alias.as_str()
+            } else {
+                name.as_str()
+            };
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(body).unwrap();
+        }
+        if case == "extra" {
+            zip.start_file(
+                "extra/file.engine",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(b"extra").unwrap();
+        }
+        let mut body = zip.finish().unwrap().into_inner();
+        if case == "duplicate" {
+            // ZipWriter rejects duplicate names. Patch equal-length local/central
+            // filename bytes to construct the malformed archive without changing offsets.
+            let alias = duplicate_alias.as_bytes();
+            let replacement = selected[0].0.as_bytes();
+            let positions: Vec<_> = body
+                .windows(alias.len())
+                .enumerate()
+                .filter_map(|(i, bytes)| (bytes == alias).then_some(i))
+                .collect();
+            assert_eq!(positions.len(), 2);
+            for i in positions {
+                body[i..i + alias.len()].copy_from_slice(replacement);
+            }
+        }
+        let name = "engines-ampere_plus.zip";
+        f.source.manifest["engines"][0]["files"][0] = asset(name, &body);
+        f.source.bodies.insert(name.into(), body);
+        assert!(
+            matches!(f.run(InstallOperation::Install), InstallOutcome::Failed(_)),
+            "{case}"
+        );
+        assert!(!f.paths.pack.join("INSTALL_OK").exists(), "{case}");
+    }
+}
+
+#[test]
+fn acquisition_rejects_redirect_response_statuses_without_network() {
+    for status in [301, 302, 303, 307, 308] {
+        assert!(require_success_status(status).is_err());
+    }
+    for status in [200, 206] {
+        assert!(require_success_status(status).is_ok());
+    }
+}
+
+#[test]
+fn upload_script_preserves_prerelease_and_lookup_safety_contract() {
+    let script = include_str!("../../../scripts/upload-trt-pack.ps1");
+    assert!(script.is_ascii());
+    let create = script.split("& gh release create $Tag").nth(1).unwrap();
+    assert!(create.contains("--prerelease"));
+    assert!(create.contains("--latest=false"));
+    assert!(script.contains("if ($status -ne 404)"));
+    assert!(script.contains("if ($existing.draft)"));
+    assert!(script.contains("--draft=false --prerelease --latest=false"));
+}

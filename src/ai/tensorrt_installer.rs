@@ -288,7 +288,7 @@ pub fn start_install(target_sm_x10: Option<u32>, operation: InstallOperation) ->
 }
 
 /// Explicit URL entry for the isolated dev tool; release URL policy is unchanged.
-#[cfg(feature = "dev-tools")]
+#[cfg(any(feature = "dev-tools", feature = "manual-e2e"))]
 pub fn start_isolated_install(
     operation: InstallOperation,
     base_url: &str,
@@ -311,6 +311,7 @@ fn start_install_from(
         .spawn(move || {
             let paths = InstallPaths::new(&crate::data_dir::get());
             let mut source = HttpSource {
+                follow_redirects: base_url.is_none(),
                 base_url: base_url.unwrap_or_else(pack_base_url),
             };
             let outcome = run_install_at(
@@ -396,10 +397,11 @@ trait InstallSource {
 }
 struct HttpSource {
     base_url: String,
+    follow_redirects: bool,
 }
 impl InstallSource for HttpSource {
     fn manifest(&mut self, cancel: &Arc<AtomicBool>) -> Result<Manifest, String> {
-        fetch_manifest(&self.base_url, cancel)
+        fetch_manifest(&self.base_url, self.follow_redirects, cancel)
     }
     fn download(
         &mut self,
@@ -408,7 +410,14 @@ impl InstallSource for HttpSource {
         cancel: &Arc<AtomicBool>,
         tx: &mpsc::Sender<InstallProgress>,
     ) -> Result<(), String> {
-        download_http(&self.base_url, asset, partial, cancel, tx)
+        download_http(
+            &self.base_url,
+            self.follow_redirects,
+            asset,
+            partial,
+            cancel,
+            tx,
+        )
     }
 }
 
@@ -551,6 +560,7 @@ fn run_new_install(
     extract_engine_zip(
         &paths.pack.join(&engine.files[0].name),
         &paths.engines,
+        engine.engine_set == Some(super::trt_engine_table::ENGINE_SET_ALL_STANDARD),
         cancel,
         tx,
     )?;
@@ -596,18 +606,42 @@ fn validate_safe_filename(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn http_agent(follow_redirects: bool) -> ureq::Agent {
+    let builder = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
+        .timeout_read(std::time::Duration::from_secs(HTTP_READ_TIMEOUT_SECS));
+    // Keep ureq's existing redirect policy for GitHub Releases/CDN requests.
+    if follow_redirects {
+        builder.build()
+    } else {
+        builder.redirects(0).build()
+    }
+}
+
+fn require_success_status(status: u16) -> Result<(), String> {
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(format!(
+            "HTTP status {status} is not an acquisition response"
+        ))
+    }
+}
+
 /// `<base_url>/manifest.json` を fetch & parse する。
-fn fetch_manifest(base_url: &str, cancel: &Arc<AtomicBool>) -> Result<Manifest, String> {
+fn fetch_manifest(
+    base_url: &str,
+    follow_redirects: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Manifest, String> {
     check_cancel(cancel)?;
     let url = format!("{base_url}/manifest.json");
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
-        .timeout_read(std::time::Duration::from_secs(HTTP_READ_TIMEOUT_SECS))
-        .build();
+    let agent = http_agent(follow_redirects);
     let resp = agent
         .get(&url)
         .call()
         .map_err(|e| format!("fetch manifest: {e}"))?;
+    require_success_status(resp.status()).map_err(|e| format!("fetch manifest: {e}"))?;
     let json = resp
         .into_string()
         .map_err(|e| format!("read manifest body: {e}"))?;
@@ -657,6 +691,7 @@ fn pick_engine_pack<'a>(
 
 fn download_http(
     base_url: &str,
+    follow_redirects: bool,
     asset: &AssetEntry,
     partial: &Path,
     cancel: &Arc<AtomicBool>,
@@ -664,10 +699,7 @@ fn download_http(
 ) -> Result<(), String> {
     // (3) HTTP DL with optional Range header (一過性エラー時はリトライ)。
     let url = format!("{}/{}", base_url, asset.name);
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
-        .timeout_read(std::time::Duration::from_secs(HTTP_READ_TIMEOUT_SECS))
-        .build();
+    let agent = http_agent(follow_redirects);
 
     // ───── HTTP リトライループ ─────
     // GitHub Releases CDN の 5xx / transport error を自動吸収するため、
@@ -780,6 +812,8 @@ fn try_download_one(
         }
     };
 
+    require_success_status(resp.status()).map_err(DownloadAttemptError::Permanent)?;
+
     // 206 (Partial Content) でも 200 (Full) でも body をそのまま append/truncate-write。
     // 200 が返ってきたのに resume_from > 0 だと既存 partial の前半が古い内容のままなので
     // truncate して 0 から書き直す。
@@ -863,6 +897,7 @@ fn try_download_one(
 fn extract_engine_zip(
     zip_path: &Path,
     engine_root: &Path,
+    all_standard: bool,
     cancel: &Arc<AtomicBool>,
     tx: &mpsc::Sender<InstallProgress>,
 ) -> Result<(), String> {
@@ -870,6 +905,13 @@ fn extract_engine_zip(
 
     let file = fs::File::open(zip_path).map_err(|e| format!("open engine zip: {e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?;
+    let mut expected = all_standard.then(update::expected_engine_files);
+    if expected
+        .as_ref()
+        .is_some_and(|files| files.len() != archive.len())
+    {
+        return Err("engine zip の 13 ファイルが揃っていません".into());
+    }
     let total = archive.len();
     // T49: 中途半端な .part-engine をロールバックするための累積リスト
     let mut staged_parts: Vec<PathBuf> = Vec::new();
@@ -894,6 +936,12 @@ fn extract_engine_zip(
                 return Err(format!("zip entry {i}: {e}"));
             }
         };
+        if let Some(expected) = &mut expected {
+            if entry.is_dir() || expected.remove(entry.name()).is_none() {
+                cleanup_staged(&staged_parts);
+                return Err("engine zip に不正または重複した名前があります".into());
+            }
+        }
         // zip-slip 対策: enclosed_name で `..` 含むパスを reject。
         let rel_path = match entry.enclosed_name() {
             Some(p) => p.to_owned(),

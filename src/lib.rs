@@ -3188,5 +3188,5 @@ pub use ui_dialogs::image_combine::draw_image_combine_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::image_combine::draw_image_combine_transparent_snapshot_fixture;
 
-#[cfg(feature = "dev-tools")]
+#[cfg(any(feature = "dev-tools", feature = "manual-e2e"))]
 pub mod dev_tool_paths;

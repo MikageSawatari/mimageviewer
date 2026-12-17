@@ -234,18 +234,23 @@ fn hash_reader(reader: &mut impl Read, cancel: &Arc<AtomicBool>) -> Result<Strin
     Ok(hex_encode(&hash.finalize()))
 }
 
-fn inspect_engine_zip(
-    zip: &Path,
-    paths: &InstallPaths,
-    usable: &tensorrt_pack::BuiltinEngineSet,
-    cancel: &Arc<AtomicBool>,
-) -> Result<Vec<VerifiedEngine>, String> {
+pub(super) fn expected_engine_files() -> BTreeMap<String, super::super::ModelKind> {
     let mut expected = BTreeMap::new();
     for entry in trt_engine_table::ENGINES {
         for name in std::iter::once(entry.engine_filename).chain(entry.profile_filename) {
             expected.insert(format!("{}/{}", entry.kind.as_str(), name), entry.kind);
         }
     }
+    expected
+}
+
+fn inspect_engine_zip(
+    zip: &Path,
+    paths: &InstallPaths,
+    usable: &tensorrt_pack::BuiltinEngineSet,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<VerifiedEngine>, String> {
+    let mut expected = expected_engine_files();
     let file = fs::File::open(zip).map_err(|e| format!("open verified zip: {e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("read engine zip: {e}"))?;
     if archive.len() != expected.len() {
@@ -257,6 +262,9 @@ fn inspect_engine_zip(
         let mut entry = archive
             .by_index(index)
             .map_err(|e| format!("zip entry: {e}"))?;
+        if entry.is_dir() {
+            return Err("engine zip にディレクトリ項目があります".into());
+        }
         let kind = expected
             .remove(entry.name())
             .ok_or("engine zip に不正または重複した名前があります")?;

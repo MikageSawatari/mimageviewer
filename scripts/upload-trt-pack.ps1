@@ -12,7 +12,7 @@
 #
 # This script creates a DRAFT release. Nothing is published until you flip the
 # draft flag. Inspect the contents in the Web UI first, then publish via:
-#   gh release edit trt-pack-v3-r2 --repo MikageSawatari/mimageviewer --draft=false --prerelease
+#   gh release edit trt-pack-v3-r2 --repo MikageSawatari/mimageviewer --draft=false --prerelease --latest=false
 #
 # To roll back (safe while still draft):
 #   gh release delete trt-pack-v3-r2 --repo MikageSawatari/mimageviewer --yes --cleanup-tag
@@ -109,25 +109,50 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # --- Pre-flight: tag must not already exist ---------------------------------
-# `gh release view` exits 1 and writes "release not found" to stderr when the
-# release does not exist. In Windows PowerShell 5.1, redirecting a native
-# command's stderr (`2>$null`) wraps each line as a NativeCommandError, which
-# under `$ErrorActionPreference = 'Stop'` becomes a terminating error and
-# aborts the script. Wrap the call in try/catch so "not found" is treated as
-# the expected happy path for a fresh upload.
-$existing = $null
+# Capture both streams without PowerShell 5.1 NativeCommandError wrapping.
+# Only an explicit HTTP 404 permits creation; ambiguous failures abort.
+$probeInfo = New-Object System.Diagnostics.ProcessStartInfo
+$probeInfo.FileName = (Get-Command gh -ErrorAction Stop).Source
+$probeInfo.Arguments = "api --include repos/$Repo/releases/tags/$Tag"
+$probeInfo.UseShellExecute = $false
+$probeInfo.CreateNoWindow = $true
+$probeInfo.RedirectStandardOutput = $true
+$probeInfo.RedirectStandardError = $true
+$probe = New-Object System.Diagnostics.Process
+$probe.StartInfo = $probeInfo
 try {
-    $existing = gh release view $Tag --repo $Repo --json tagName 2>$null
+    [void]$probe.Start()
+    $stdoutTask = $probe.StandardOutput.ReadToEndAsync()
+    $stderrTask = $probe.StandardError.ReadToEndAsync()
+    $probe.WaitForExit()
+    $probeText = $stdoutTask.GetAwaiter().GetResult()
+    $probeError = $stderrTask.GetAwaiter().GetResult()
+    $probeExit = $probe.ExitCode
 }
-catch {
-    $existing = $null
+finally {
+    $probe.Dispose()
 }
-if ($LASTEXITCODE -eq 0 -and $existing) {
-    Write-Host ''
-    Write-Warning "$Tag already exists. Aborting (would conflict)."
-    Write-Warning "If this is a stale draft from a previous attempt, remove it:"
-    Write-Warning "  gh release delete $Tag --repo $Repo --yes --cleanup-tag"
+$statusMatch = [regex]::Match($probeText, '(?m)^HTTP/\S+\s+(\d{3})')
+if (-not $statusMatch.Success) {
+    throw "Cannot determine existing release status. Aborting. $probeError"
+}
+$status = [int]$statusMatch.Groups[1].Value
+if ($status -eq 200 -and $probeExit -eq 0) {
+    $body = ([regex]::new('\r?\n\r?\n')).Split($probeText, 2)[1]
+    $existing = $body | ConvertFrom-Json
+    if ($existing.draft -isnot [bool]) { throw 'Missing release draft status. Aborting.' }
+    if ($existing.draft) {
+        Write-Warning "$Tag already exists as a draft. Aborting."
+        Write-Warning 'Only if this draft is stale, remove it with:'
+        Write-Warning "  gh release delete $Tag --repo $Repo --yes --cleanup-tag"
+    }
+    else {
+        Write-Warning "$Tag is already published. Aborting without changing it."
+    }
     exit 1
+}
+if ($status -ne 404) {
+    throw "Release lookup failed (HTTP $status, exit $probeExit). Aborting. $probeError"
 }
 
 # --- Upload -----------------------------------------------------------------
@@ -146,6 +171,8 @@ $AssetPaths = $Assets | ForEach-Object { Join-Path $DistDir $_ }
     --title $Title `
     --notes-file $NotesFile `
     --draft `
+    --prerelease `
+    --latest=false `
     @AssetPaths
 
 if ($LASTEXITCODE -ne 0) {
@@ -165,7 +192,7 @@ Write-Host 'Inspect the draft in the Web UI:'
 Write-Host "  https://github.com/$Repo/releases"
 Write-Host ''
 Write-Host 'Publish (CLI):'
-Write-Host "  gh release edit $Tag --repo $Repo --draft=false --prerelease"
+Write-Host "  gh release edit $Tag --repo $Repo --draft=false --prerelease --latest=false"
 Write-Host ''
 Write-Host 'Roll back / start over:'
 Write-Host "  gh release delete $Tag --repo $Repo --yes --cleanup-tag"

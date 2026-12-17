@@ -2,7 +2,7 @@
 use mimageviewer::ai::{
     AiBackend, AiError, ModelKind, model_catalog, runtime, trt_engine_table, upscale,
 };
-use mimageviewer::dev_tool_paths::{forbidden_data_dirs, isolated_data_dir};
+use mimageviewer::dev_tool_paths::{forbidden_data_dirs, isolated_data_dir, isolated_output_dir};
 use mimageviewer::mangajanai_addon::MODELS;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -408,6 +408,7 @@ fn utc_timestamp(seconds: u64) -> String {
 fn run(mut args: Args) -> Result<(), String> {
     let forbidden = forbidden_data_dirs()?;
     args.data_dir = isolated_data_dir(&args.data_dir, &forbidden)?;
+    args.out = isolated_output_dir(&args.out, &forbidden)?;
     // Validate all source filenames before loading any DLL or compiling any model.
     for entry in &args.models {
         if !args.onnx_dir.join(entry.filename).is_file() {

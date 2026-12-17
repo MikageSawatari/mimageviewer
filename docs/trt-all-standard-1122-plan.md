@@ -604,6 +604,50 @@ cargo nextest run -p mimageviewer --features dev-tools --bin build_trt_pack --bi
 承認文面の一致 (末尾 LF を含む)、ORT ライセンスの HEAD との同一性、アップロード一覧の
 23 個・重複なし・DLL 17 個・ASCII だけは文字列の静的照合で確認済み。型検査・整形・Rust テストは未実行。
 
+#### 段 2b 修正 1 (2026-12-18、独立レビュー r1 対応。runner 検証待ち)
+
+- レビュー `trt-1122-stage2b-review-r1.md` を全文読了。P1-1・P2-1・P2-2・P3-1・P3-2 を採用。
+- P1-1: 開発ツールの隔離判定で、存在する禁止先は実体も比較する。文字列で禁止される指定は先に拒否し、
+  存在しない禁止先は実体化せず、既定 profile の内容は列挙しない。`tensorrt` / `tensorrt-engines` の既存配下は
+  ファイルも含めて実体が隔離先内にあることを確認する。内部リンクは許容し、訪問済み集合で循環を避ける。
+  `build_mangajanai_trt` の明示的な出力先も禁止先との比較と配下の逸脱検査を通す。製品の通常経路は変更しない。
+  junction テストは一時フォルダだけを使用し、`cmd /D /C mklink /J` の失敗を assert する (黙って skip しない)。
+  後始末は junction 自体だけを `remove_dir` し、再帰削除しない。
+- P2-1: 新規の `engine_set: 2` も、更新と共有した固定表のファイル一覧を照合する。
+  13 件の不足・余分・重複・ディレクトリ項目は失敗し、INSTALL_OK を書かない。
+  新規では展開ループで各名前を一度検査し、二重の展開をしない。
+- P2-2 / agy 補足: 下書き作成と公開案内の双方に `--prerelease --latest=false`。
+  Release の照会は `gh api --include` の HTTP status と JSON の `draft` (isDraft 相当) を使う。
+  明示的な 404 だけを不存在と扱い、その他の失敗・不明な結果は中止する。公開済みなら削除案内を表示しない。
+  ASCII のみ、Windows PowerShell 5.1 のパーサーでエラーなし (通信やスクリプト本体は実行していない)。
+- P3-1: 開発ツールの明示的なローカル取得だけ `ureq` の redirects を 0 にし、manifest / 資産の 3xx を拒否する。
+  製品の GitHub Releases 向けは従来の追従設定を維持する。
+- P3-2: `test_trt_install` を `manual-e2e` に戻し、UAC installer detection の旧趣旨のコメントを復元した。
+  共有モジュールと隔離入口は `dev-tools` / `manual-e2e` のどちらからも利用可能にし、旧名単独 feature でも成立させる。
+  `probe_trt_pack` は引き続き `dev-tools`。
+- レビュー補足: §3.2 の「失敗時も 5 種のまま」は旧パックからの更新についての記述。
+  既に `engine_set: 2` の欠損修復では、停止までに修復されたファイルに応じて利用可能な種類が変わる。
+  まれな失敗について回復機構は追加しない。
+
+追加テスト (未実行):
+
+- `dev_tool_paths::junction_tests::isolation_rejects_pack_and_nested_engine_junction_escapes`
+- `dev_tool_paths::junction_tests::isolation_rejects_physical_target_of_forbidden_profile_junction`
+- `dev_tool_paths::junction_tests::isolation_allows_internal_junction_but_rejects_builder_output_escape`
+- `ai::tensorrt_installer::update_tests::install_set_two_rejects_legacy_missing_extra_and_duplicate_zip_entries`
+- `ai::tensorrt_installer::update_tests::acquisition_rejects_redirect_response_statuses_without_network`
+- `ai::tensorrt_installer::update_tests::upload_script_preserves_prerelease_and_lookup_safety_contract`
+
+runner の指定 (Windows、features `dev-tools`。junction は各テストの一時領域だけに作成):
+
+```powershell
+cargo nextest run -p mimageviewer --features dev-tools --lib -E 'test(dev_tool_paths::) | test(ai::tensorrt_installer::)'
+cargo nextest run -p mimageviewer --features dev-tools --bin probe_trt_pack --bin build_mangajanai_trt -E 'test(probe_trt_pack_requires_isolated_explicit_arguments) | test(builder_rejects_default_data_dir_spellings_and_descendants)'
+```
+
+旧名の feature 単独での型確認は runner 側で `cargo check -p mimageviewer --features manual-e2e --bin test_trt_install`。
+この修正では cargo / exe / GPU / ネットワーク / 補助レビュー / コミットは実施していない。
+
 ### 段 1・段 2a のレビュー記録 (2026-12-18)
 
 - 段 1 (`d8d1086b5` と修正 `5453f796d`・`0809f26f4`・`88bfb46e8`): 独立レビュー (Astra) の 4 回目で ACCEPT。途中で直したもの: `--same-runtime-as` の必須化、
