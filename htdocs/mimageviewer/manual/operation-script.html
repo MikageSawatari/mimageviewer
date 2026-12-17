@@ -78,6 +78,48 @@
     <h1 class="page-title">操作のスクリプト</h1>
     <p class="page-desc">画面の状態に応じて、ページ送り・表示切り替えなどの操作を組み合わせられます。</p>
 
+    <nav class="page-toc">
+      <div class="page-toc-title">目次</div>
+      <ul>
+        <li><a href="#overview">できること・できないこと</a></li>
+        <li><a href="#setup">有効にする・ファイルを編集する</a></li>
+        <li><a href="#slots">スロットと呼び出し方</a></li>
+        <li><a href="#state">渡される状態 s</a></li>
+        <li><a href="#operations">返せる操作と組み合わせの制約</a></li>
+        <li><a href="#events">本を開いたときなどの自動実行（on_event）</a>
+          <ul>
+            <li><a href="#event-operations">イベントから実行できる操作</a></li>
+          </ul>
+        </li>
+        <li><a href="#limits">言語と上限</a></li>
+        <li><a href="#example">雛形の例</a></li>
+        <li><a href="#examples">スクリプトの利用例</a>
+          <ul>
+            <li><a href="#example-next-book">1. 最後のページなら次の本へ</a></li>
+            <li><a href="#example-rate-next">2. ★3 を付けて次へ</a></li>
+            <li><a href="#example-named-spread">3. 名前で見開きの形を選び分ける</a></li>
+            <li><a href="#example-manga-direction">4. 本を開いたら読む向きを合わせる</a></li>
+            <li><a href="#example-checker-background">5. 透過画像の背景を市松模様にそろえる</a></li>
+            <li><a href="#example-wide-fit">6. 横長の画像で合わせ方を切り替える</a></li>
+            <li><a href="#example-video-remaining">7. 動画の残り時間で送り方を選ぶ</a></li>
+            <li><a href="#example-volume-three">8. 音量を 3 段まとめて変える</a></li>
+            <li><a href="#example-fixed-columns">9. 一覧を 4 列・8 列にする</a></li>
+            <li><a href="#example-copy-next">10. パスをコピーして次へ</a></li>
+            <li><a href="#example-rate-back">11. 本を評価して一覧へ戻る</a></li>
+            <li><a href="#example-unrated">12. 未評価なら ★3、評価済みなら次へ</a></li>
+            <li><a href="#example-container-unrated">13. 入れ物が未評価なら★3、それ以外なら 1 段上げる</a></li>
+            <li><a href="#example-depth-slideshow">14. 3D 写真とスライドショーを一緒に始める・止める</a></li>
+            <li><a href="#example-stop-rate">15. スライドショーを止めて ★ を付ける</a></li>
+            <li><a href="#example-unmute-up">16. ミュートを解除して音量を上げる</a></li>
+            <li><a href="#example-volume-zero">17. 0 dB を超えた音量を下げる</a></li>
+            <li><a href="#example-toggle-columns">18. 一覧の列数を 4 ⇔ 8 で切り替える</a></li>
+            <li><a href="#example-previous-book-last">19. 最初のページなら前の本の末尾へ</a></li>
+          </ul>
+        </li>
+        <li><a href="#ai-template">AI に書いてもらうときのテンプレート</a></li>
+      </ul>
+    </nav>
+
     <h2 id="overview">できること・できないこと</h2>
     <p>Rhai 言語で書いたスクリプトが現在の画面の状態を読み、許可された mIV の操作を返します。
     「★3 を付けて次へ」「最後のページなら次の本へ」のような組み合わせを、キーやリングから呼び出せます。
@@ -237,7 +279,7 @@ fn rate3_next(s) {
     <p>変化は画面の更新に合わせて検出するため、短い間の複数の変化や往復は 1 回にまとまることがあります。
     初回の検出も対象です。同じ項目が選ばれたままの再読み込みでは <code>select</code> は発生しません。
     全画面の項目・表示の設定・本のページ構成が同じまま、一覧の並べ替えや絞り込みだけで見開きの組が変わった場合は <code>page</code> を出しません。</p>
-    <h3>イベントから実行できる操作</h3>
+    <h3 id="event-operations">イベントから実行できる操作</h3>
     <p>A のうち次の 32 操作だけを使えます。ほかの入力が無ければ、その操作をきっかけに新たなイベントを繰り返し起こしません。</p>
     <ul>
       <li>画像の 7 操作：<code>FsBgCycle</code>、<code>FsPixelGrid</code>、<code>FsPageTurnAnimationToggle</code>、<code>FsZoomIn</code>、<code>FsZoomOut</code>、<code>FsToggleMetadata</code>、<code>FsNavigatorToggle</code></li>

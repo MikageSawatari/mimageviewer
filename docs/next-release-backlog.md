@@ -111,7 +111,11 @@
 
 ### 1.1121 マニュアルが長くなったページを分けるか、ページ内の目次 (見出しへのリンク) を付ける (v6.4 以降) — 利用者の要望 (2026-12-16)
 
-- 状態: 起票。
+- 状態: (b) の目次で実装済み (2026-12-17、ブランチ `claude/reverent-shannon-088200`、master 未取り込み・サイト未反映)。利用者の決定 (12-17、「おすすめで進めてください」): 目次だけを付け、分割と settings.html の節の並べ替えはしない。
+- 実装: 600 行を超える 8 ページ (settings・fullscreen・grid・shortcuts・search・video・adjustment・operation-script) の先頭に `page-toc` を置いた。settings・fullscreen・grid は h2 だけの 2 段組 (`page-toc-columns`、style.css)、ほかは h3 を入れ子。id の無かった h2 と目次に載せる h3 に id を足し (125 個)、既存の id は変えていない。検査は `scripts/check_manual_toc.py` (release-checklist Phase 1 の 6 に追加)。
+- 影響: 新たに id を付けた h2 は、MCP の get_help の節 id が番号から名前に変わる (例 `settings.html#28` → `settings.html#slideshow`)。版ごとに同梱するので本体の動作は変わらない。§1.1124 の評価データ (`scripts/help-llm-eval/questions.json`) の番号の id 7 件は、local-llm-1124 の担当に対応表を送った (書き換えはそちら)。
+- 分割しなかった理由: `#` 以降はサーバに届かないので、旧アンカーを新しいページへ送るには JS の対応表を恒久に置く必要がある (出荷済みのアプリが旧 URL を持ち続ける)。ほかにページ間リンク 95 本・サイドバー 39 ページの張り替えが要り、ページ内の Ctrl+F で設定全体を探せなくなる。
+- 残り (任意): settings.html の節を環境設定の分類順に並べ替える。1562 行目からの節 (60 行の表 1 つ) を分類ごとの h3 に分ける。
 - 観測 (利用者): マニュアルが長くなってきて、目的の説明を探しにくい。例: 環境設定のページ (`htdocs/mimageviewer/manual/settings.html`) の「アップスケールのモデル」は 826 行目から。
 - 案: (a) 長いページを話題ごとに分ける (環境設定・補正など)、(b) ページの先頭か横に、見出し (h2/h3) へのリンクの目次を付ける。分けるときは、今のリンク (`settings.html#user-upscale` など、アプリ内のヘルプや MCP の get_help・外部からのリンク) が切れないようにする。サイドバーのリンク数の検査 (release-checklist の Phase 1 の 6) とサイトマップも合わせる。
 
