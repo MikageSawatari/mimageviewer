@@ -309,12 +309,13 @@ struct AnimMask {                      // 補正レイヤーのマスクの部�
 }
 ```
 
-- **固定の行の削除**: freeze/cameraは有無だけを持つ。初ONは空の手動マスク（overrideなし、他のマスク設定は初期値）／現在の縦横比をaspectに、両poseをzoom=1.0・crop中心にしたカメラを作る。チェックOFF時にその初期値と異なる場合だけConfirmClearFixedで確認し、削除確定でNoneにする。初期値そのものなら確認なしで削除。無効な保持値は持たない。未リリースのためDB移行・旧JSONの読み替えは加えない。
+- **固定の行の削除**: freeze/cameraは有無だけを持つ。初ONは空の手動マスク（overrideなし、他のマスク設定は初期値）／現在の縦横比をaspectに、両poseをzoom=1.0・crop中心にしたカメラを作る。チェックOFF時はfreezeに塗った画素/図形がある、種類が空の手動マスクと異なる、override・反転・拡張・ぼかしが初期値と異なる場合にConfirmClearFixedで確認する。cameraは現在のcamera.aspectで作るCameraMotion::newとの比較、すなわち始まり/途中のzoom・centerが初期値と異なる場合だけ確認する。aspectだけの変更では確認しない。削除確定でNoneにし、初期値そのものなら確認なしで削除。無効な保持値は持たない。未リリースのためDB移行・旧JSONの読み替えは加えない。
 - **カメラと編集の縦横比・姿勢**: カメラがある間は`camera.aspect`が縦横比の正本で、UIの`state.aspect`はそこから読む。縦横比の変更はcameraの文書編集なので、Undo/Redoでaspectと両poseが一緒に戻る。cameraが無い間だけstate.aspectをUI/出力設定として使う。初期値は両poseのzoom=1.0・center=crop中心との完全一致で判定し、許容差は持たない。つまみはposeを直接編集する。保存する矩形や矩形からのzoom/位置/aspectの逆算は無い。パラメーターから矩形へは共通`camera_frame(size, aspect, pose)`だけで変換し、中心±半径で作る。プレビュー・書き出し・枠線・検査はこの関数を使う。保存するposeは常に`pose == pose.constrained(work_size, camera.aspect)`であることを不変条件とする。つまみ・縦横比変更・プリセットは編集側で制約済みの値を保存し、読み込みの検査は不一致のposeを拒否する。`camera_frame`は保存値を黙って補正しない。倍率・中心の有限値と範囲、画像の外を見せない制約を保ち、検査を通すための新しい許容差は足さない。カメラを含むdraft/recipeもこの形で保存し、未リリースのため旧矩形形式の読み替えやDB移行は行わない。
 - **座標** (第 1 回レビュー #8、第 2 回レビュー #9): 補正レイヤーの型は、型ごとの決まりのまま使う。
   - `work_size` の画素の座標: `RasterVectorMask` の画素と図形 `MaskShape`、`ManualMaskOverride`、被写体・領域の画素、`*_px`。
   - 0〜1 の正規化座標: 線形・円形のグラデーションの始点・終点・中心・半径 (既存の型の決まり。`crates/local-adjust-core/src/lib.rs:5815〜5857` の評価が正規化座標で読む)。
-  - このツールで新しく足す座標 (流れの線・揺れの根元の線・波紋の中心・カメラposeの中心・光の走りの向き) も、作業の画像に対する 0〜1 の正規化座標で持つ。
+  - このツールで新しく足す座標 (流れの線・揺れの根元の線・波紋の中心・カメラposeの中心) も、作業の画像に対する 0〜1 の正規化座標で持つ。
+  - 光の走りの向きは座標ではなく角度で、保存値は−π〜πのラジアン。画面では0〜360度で表示・入力する。
 - `work_size` は作った時点で 1 回だけ決め、開き直しでも変えない (§11.3)。このため、マスクの寸法を変える処理は無い。
 - **マスクの評価**: 補正レイヤーの `evaluate_layer_mask` (`crates/local-adjust-core/src/lib.rs:4649`) は `LocalAdjustmentLayer` を受ける。マスクの部分 (`mask`・`manual_override`・`mask_inverted`・`mask_expand_px`・`mask_feather_px`) だけを受ける関数 `evaluate_mask(image, &MaskSpec)` を `local-adjust-core` に切り出し、`evaluate_layer_mask` はそれを呼ぶ形にする。不透明度は今の wrapper に残す。補正レイヤーの結果は変えない (既存のテストで確かめる)。`AnimMask` は `MaskSpec` へ借用で渡す。**同じ評価を 2 か所に書かない**。第 1 回レビューは、この切り出し方が成り立つとした。
 - 不透明度 (`opacity`) は持たない。効果の強さはつまみで決める。
@@ -714,7 +715,7 @@ CREATE TABLE loop_anim_drafts (
 - 左: キャンバス (§9.3)。
 - 右: 固定パネル (coding-conventions の「固定パネル」と `tests/support/scroll_layout.rs` の検査に従う)。見出しの行 (「ループアニメーション」・閉じる ×) と、その下の1行の状態/通知帯は ScrollArea の外。帯は状態の有無によらず同じ高さとし、noticeを優先して表示する。長い通知は折り返さず省略し、全文はホバーで表示する。見出し・帯・本文・操作行の高さには行間と外側8ptを含める。中身:
   1. 「プリセット」のメニュー (§7.6) と「効果を追加」のメニュー (§2.1 の効果)。
-  2. 効果の一覧 (名前・表示の ON/OFF・並べ替え・削除)。「動かさない範囲」と「カメラ」は一覧の固定の行。チェックOFFは設定の削除。初ON時の値と異なる設定は「この設定を消します。よろしいですか？」→「消す」「やめる」で確認する。初期値そのものなら確認なしで削除する。「消す」はNoneへの変更を1 Undoで採用し、「やめる」/×/Escは値・履歴を変えずチェックもONのまま。再ONは初期値から作る。筆の途中はこの操作を受け付けない。作業のリセットは両設定も消し、「ゆっくり寄る」はカメラを置き換える。
+  2. 効果の一覧 (名前・表示の ON/OFF・並べ替え・削除)。「動かさない範囲」と「カメラ」は一覧の固定の行。チェックOFFは設定の削除。freezeは塗った画素/図形、マスクの種類、override・反転・拡張・ぼかしが初期状態と異なる場合、cameraは始まり/途中の拡大率・位置が現在のaspectで作る初期状態と異なる場合に「この設定を消します。よろしいですか？」→「消す」「やめる」で確認する。カメラのaspectだけを変更しても確認は出さない。初期値そのものなら確認なしで削除する。「消す」はNoneへの変更を1 Undoで採用し、「やめる」/×/Escは値・履歴を変えずチェックもONのまま。再ONは初期値から作る。筆の途中はこの操作を受け付けない。作業のリセットは両設定も消し、「ゆっくり寄る」はカメラを置き換える。
   3. 選択中の効果のつまみ (§7.3)。折り返しの注意の文 (§7.2)。
   4. 選択中の効果のマスク (種類・道具・反転・拡張・ぼかし・被写体を選ぶ・領域)。道具の並びは補正レイヤーと同じ (§9.2)。
 - 下: 固定の操作行 (ScrollArea の外): 再生 / 停止・位置のスライダー・1 ループの秒数・「書き出しの枠で見る」・「書き出し…」・「作業をリセット」・結果の 1 行 (「2560×1440・3.0 秒」)。
@@ -1510,3 +1511,16 @@ fixC7は統括により0e7b66fcaでコミットされた。Astraの再レビュ�
 | 追加: `camera_zoom_one_and_no_camera_preserve_integer_size_consumers` | 1584×891と2560×1、全aspect、MP4/GIFで明示した従前の整数寸法を照合。カメラ無しと初期カメラ（zoom=1）で候補・previewが一致し、設定の検査を通ることを検査 |
 
 変更ファイル: `src/loop_anim/model.rs`、本正本。直接rustfmtとgit diff --checkのみ実施し、cargo（fmt/checkを含む）・ビルド・テスト・製品起動・コミット・ブランチ切替は実行しない。統括向けfilterは`test(camera_zoom)`、関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。
+
+
+### 段 E の文書・再レビュー2回目への対応
+
+カメラの値保持は統括報告でb5930b5e3に確定し、独立レビューACCEPT。今回の5指摘はソースと照合していずれも記述の不足/誤りと判断し、文書だけを修正した。実行時の挙動を実装担当が観測したものではない。
+
+1. manual/loop-animation.htmlの改名・移動先の構成優先の注意を、元画像の作業中の構成と出力の構成の両方へ適用する説明にした。STORESはどちらもuniqueで、移行のDestinationWinsとUPDATE OR IGNORE後の旧行DELETEを共有する。
+2. 同頁と§6/§12.2の固定行の確認条件を明確化した。fixed_setting_has_contentはcameraをCameraMotion::new(c.aspect)と比較するため、aspectだけの変更では確認しない。freezeは空の手動マスク、図形なし、override・反転・拡張・ぼかしの初期値と比較する。
+3. 同頁の書き出しの説明に、縦横比と開始/途中の最大zoomで候補が絞られることを追加した。modelのbase_size_pixels/available_size/long_edge_candidatesとcamera_export_crop_and_tiny_dimensions_are_checkedの既存assert（2560×1440/Portrait/1.3、MP4候補720/1080）から数値を照合した。テストは実行していない。
+4. 同頁の作業再開の節へ、縮小後の短辺がおよそ50px未満の極端比では無変更でも作業再開/Reopenができない場合がある、という既知の制限を1文追加した。§11.3の4およびLoadingでの通知文に揃えた。
+5. §6の正規化座標の列挙から光の走りの向きを外し、保存はラジアン−π〜π、表示/入力は度と明記した。modelのANGLE範囲とstage_dのangle_knob/AngleControlを参照した。
+
+変更ファイルはmanual/loop-animation.htmlと本正本だけ。src/・crates/・テスト・PNGは変更しない。cargo・ビルド・テスト・製品起動・コミット・ブランチ切替は未実行。差分の静的確認のみ行う。
