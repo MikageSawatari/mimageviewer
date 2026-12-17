@@ -212,27 +212,34 @@ pub(in crate::video) fn device_info(id: &str) -> Result<(Option<u32>, Vec<u32>),
     let device = endpoint(id).map_err(|e| e.to_string())?;
     require_active(&device).map_err(|e| e.to_string())?;
     let rate = default_rate(&device).map_err(|e| e.to_string()).ok();
-    let client = client(&device).map_err(|e| e.to_string())?;
-    let mut rates = Vec::new();
-    for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
-        if negotiate(&client, rate)
-            .map_err(|e| e.to_string())?
-            .is_some()
-        {
-            rates.push(rate);
+    Ok(device_info_with_rates(rate, || {
+        let client = client(&device).map_err(|e| e.to_string())?;
+        let mut rates = Vec::new();
+        for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+            if negotiate(&client, rate)
+                .map_err(|e| e.to_string())?
+                .is_some()
+            {
+                rates.push(rate);
+            }
         }
-    }
-    Ok((rate, rates))
+        Ok(rates)
+    }))
 }
-// The production caller (running_rate) is `cfg(not(test))`.
-#[cfg_attr(test, allow(dead_code))]
-pub(in crate::video) fn default_device_rate(id: &str) -> Option<u32> {
-    let _com = Com::new(COINIT_APARTMENTTHREADED)
-        .map_err(|e| e.to_string())
-        .ok()?;
-    let device = endpoint(id).map_err(|e| e.to_string()).ok()?;
-    require_active(&device).map_err(|e| e.to_string()).ok()?;
-    default_rate(&device).map_err(|e| e.to_string()).ok()
+fn device_info_with_rates(
+    default_rate: Option<u32>,
+    query: impl FnOnce() -> Result<Vec<u32>, String>,
+) -> (Option<u32>, Vec<u32>) {
+    let rates = match query() {
+        Ok(rates) => rates,
+        Err(error) => {
+            crate::logger::log(format!(
+                "audio exclusive rate capabilities query failed: {error}"
+            ));
+            Vec::new()
+        }
+    };
+    (default_rate, rates)
 }
 pub(in crate::video) fn open(
     request_id: u64,
@@ -388,6 +395,26 @@ pub(in crate::video) fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_info_preserves_default_when_capability_query_fails() {
+        for reason in ["client failed", "negotiate failed"] {
+            let (info, logs) = crate::logger::capture_for_test(|| {
+                super::device_info_with_rates(Some(44_100), || Err(reason.into()))
+            });
+            assert_eq!(info, (Some(44_100), Vec::new()));
+            assert_eq!(
+                logs,
+                vec![format!(
+                    "audio exclusive rate capabilities query failed: {reason}"
+                )]
+            );
+        }
+        assert_eq!(
+            super::device_info_with_rates(Some(44_100), || Ok(vec![44_100, 48_000])),
+            (Some(44_100), vec![44_100, 48_000])
+        );
+    }
     #[test]
     fn wave_formats_are_stereo_at_requested_rate_with_correct_valid_bits() {
         let chosen = choose_format(|candidate| {

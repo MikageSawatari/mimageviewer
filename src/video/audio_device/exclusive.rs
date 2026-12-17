@@ -73,9 +73,9 @@ fn optional_mmcss<T, E>(result: Result<T, E>, failed: impl FnOnce(E)) -> Option<
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
-// The production callers of the two queries are `cfg(not(test))`; tests use fakes.
+// The production callers of the query are `cfg(not(test))`; tests use fakes.
 #[cfg_attr(test, allow(unused_imports))]
-pub(in crate::video) use native::{default_device_rate, device_info, open};
+pub(in crate::video) use native::{device_info, open};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {

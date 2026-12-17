@@ -1518,7 +1518,7 @@ pub(crate) struct PreferencesState {
     // ── 動画ページ用の一時状態 ─────────────────────────────────
     /// `audio_normalize.db` を開けているか。開けていない場合は削除ボタンを出さない。
     pub audio_normalize_db_available: bool,
-    audio_output_devices: audio_output::DeviceList,
+    audio_output_devices: audio_output::DeviceState,
     /// 環境設定を開いた時点 / 削除後の音量ノーマライズ測定値件数。
     pub audio_normalize_entry_count: usize,
     /// 音量ノーマライズ測定値削除の確認ダイアログ表示中フラグ。
@@ -10347,6 +10347,101 @@ mod tests {
     fn exclusive_selection_ok_save_reload_keeps_running_rate_for_next_open() {
         audio_output_selection_ok_save_reload(true);
     }
+    #[test]
+    fn exclusive_rate_auto_reset_ok_persists_and_cancel_preserves_saved_selection() {
+        use crate::video::audio_device::{OutputDeviceInfo, RunningOutput};
+        use egui_kittest::kittest::Queryable;
+        for save in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.audio_output_mode = crate::settings::AudioOutputMode::WasapiExclusive;
+            app.settings.audio_output_device_id = Some("wide".into());
+            app.settings.audio_output_device_label = "wide".into();
+            app.settings.audio_output_sample_rate = Some(48_000);
+            let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+            db.save_full(&app.settings).unwrap();
+            let devices = vec![
+                OutputDeviceInfo {
+                    id: "wide".into(),
+                    label: "wide".into(),
+                    mix_rate: Some(48_000),
+                    exclusive_default_rate: Some(48_000),
+                    exclusive_rates: vec![48_000],
+                    is_default: true,
+                },
+                OutputDeviceInfo {
+                    id: "narrow".into(),
+                    label: "narrow".into(),
+                    mix_rate: Some(44_100),
+                    exclusive_default_rate: Some(44_100),
+                    exclusive_rates: vec![44_100],
+                    is_default: false,
+                },
+            ];
+            let notice = "48 kHz を排他で使えない機器が選ばれたため、「機器の既定」に戻しました。";
+            let mut state = preferences_state_for_test(&app.settings);
+            state.audio_output_devices.list = audio_output::DeviceList::Ready(devices.clone());
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(700.0, 700.0))
+                .build_ui(|ui| {
+                    audio_output::draw_with_rate(
+                        ui,
+                        &mut state.settings,
+                        &mut state.audio_output_devices,
+                        Some(RunningOutput::default()),
+                    );
+                });
+            harness.run();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+                .click();
+            harness.run();
+            harness.get_by_label("narrow").click();
+            harness.run();
+            assert!(harness.query_by_label(notice).is_some());
+            drop(harness);
+            assert_eq!(state.settings.audio_output_sample_rate, None);
+            app.pref_state = Some(Box::new(state));
+            if save {
+                app.commit_preferences_dialog(&egui::Context::default());
+            } else {
+                app.discard_preferences_dialog();
+            }
+            let restored = db.load_into_settings().unwrap();
+            assert_eq!(
+                restored.audio_output_sample_rate,
+                if save { None } else { Some(48_000) }
+            );
+            assert_eq!(
+                restored.audio_output_device_id.as_deref(),
+                Some(if save { "narrow" } else { "wide" })
+            );
+            assert_eq!(
+                app.settings.audio_output_sample_rate,
+                restored.audio_output_sample_rate
+            );
+            assert_eq!(
+                app.settings.audio_output_device_id,
+                restored.audio_output_device_id
+            );
+            let mut reopened = preferences_state_for_test(&restored);
+            reopened.audio_output_devices.list = audio_output::DeviceList::Ready(devices);
+            let mut display = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(700.0, 700.0))
+                .build_ui(|ui| {
+                    audio_output::draw_with_rate(
+                        ui,
+                        &mut reopened.settings,
+                        &mut reopened.audio_output_devices,
+                        Some(RunningOutput::default()),
+                    );
+                });
+            display.run();
+            assert!(display.query_by_label(notice).is_none());
+        }
+    }
+
     fn audio_output_selection_ok_save_reload(exclusive: bool) {
         use crate::video::audio_device::*;
         use egui_kittest::kittest::Queryable;
@@ -10354,7 +10449,7 @@ mod tests {
         let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
         let mut state = preferences_state_for_test(&app.settings);
         state.settings.audio_output_sample_rate = Some(192_000);
-        state.audio_output_devices = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+        state.audio_output_devices.list = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
             exclusive_rates: vec![44_100, 48_000, 96_000],
             exclusive_default_rate: Some(44_100),
             id: "fake-device".into(),
@@ -10417,14 +10512,15 @@ mod tests {
             }
         );
         let mut reopened = preferences_state_for_test(&restored);
-        reopened.audio_output_devices = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
-            exclusive_rates: vec![44_100, 48_000, 96_000],
-            exclusive_default_rate: Some(44_100),
-            id: "fake-device".into(),
-            label: "Fake output".into(),
-            mix_rate: Some(44_100),
-            is_default: false,
-        }]);
+        reopened.audio_output_devices.list =
+            audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+                exclusive_rates: vec![44_100, 48_000, 96_000],
+                exclusive_default_rate: Some(44_100),
+                id: "fake-device".into(),
+                label: "Fake output".into(),
+                mix_rate: Some(44_100),
+                is_default: false,
+            }]);
         let mut display = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(620.0, 600.0))

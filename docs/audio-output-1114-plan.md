@@ -337,6 +337,13 @@ Closed               : player が閉じた
   「(見つかりません) <最後の名前>」を選択中として残す。
 - サンプルレート: 排他は「機器の既定」と、機器が排他で受けるレート (§7.2。機器を握らずに調べる)。ASIO は
   44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz の固定の一覧 (ドライバを読み込んで調べない。§7.4)。
+  排他では描画のたびに、取得済みの一覧で選択中の機器 (保存した ID、または既定の機器) を見つけ、保存したレートを
+  §8.1 と共通の `offered_exclusive_rate` で判定する。受けないレートは `None` (「機器の既定」) に戻し、欄の近くに
+  「<n> kHz を排他で使えない機器が選ばれたため、「機器の既定」に戻しました。」と 1 行で知らせる。排他のときだけレートの欄の近くに表示する。
+  通知はダイアログの状態に持ち、共有へ切り替えると隠し、同じ画面で排他へ戻すと再び表示する。
+  画面を閉じるまで残す (レートの一覧から選び直したら消す)。機器の選び直し・排他への切り替え・開いたとき・更新後も同じ判定を通る。
+  機器が見つからない、一覧が取得中・失敗、受けるレートの一覧が空の場合は保存した指定を保持する。共有・非表示の ASIO は変えない。
+  OK では戻した `None` を保存し、キャンセルでは元の保存値を保つ (その場合も次の起動は §8.1 の規則で決まる)。
 - 動作中のレートの表示 (常に 1 行): 「いま動いているレート: <R> kHz (mIV の起動のときに決まります)」。保存済みの設定から次の起動で
   決まるレートが R と違うとき (レートの設定を変えた、ASIO へ切り替えて ASIO のレートが R と違う、機器の既定のレートが R と違う機器を
   選んだ等。機器の既定のレートは `Enumerate` の結果から取る) は、続けて「サンプルレートは、mIV を再起動すると反映されます」と、
@@ -392,7 +399,7 @@ Closed               : player が閉じた
 - 機器の既定のレート (`None`。起動時の R の決め方 §8.1 と環境設定の表示で使う) は、機器の既定形式 (`PKEY_AudioEngine_DeviceFormat`、取れなければ `GetMixFormat`) のレート。
   機器を握らずに取れる。
 - 環境設定の「受けるレート」: 44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz のうち、上の形式のどれかで
-  `IsFormatSupported(EXCLUSIVE)` が通るもの (握らずに問い合わせられる。`Enumerate` の中で行う)。
+  `IsFormatSupported(EXCLUSIVE)` が通るもの (握らずに問い合わせられる。`Enumerate` と起動時の `ResolveRunningRate` の中で行う)。
 - 音量: 排他では Windows の音量ミキサーは効かない。機器に hardware volume があれば endpoint の音量は効く
   (Microsoft の EndpointVolume API)。mIV は endpoint の音量を触らない。
 - 他のアプリとの関係: 他のアプリが共有で鳴らしている機器を排他で開けるかは、機器のプロパティ「アプリケーションによりこの
@@ -457,13 +464,23 @@ r5 (利用者の決定、2026-12-16、§13 Q8): **出力のレートは mIV の�
 
 - service が起動時に 1 回 `ResolveRunningRate { settings }` で R を決め、memory の値 (`OnceLock<u32>` 相当) で公開する。決め方:
   - 共有: 選んだ機器 (既定なら起動時の既定 endpoint) の既定形式のレート。**設定を変えない利用者は、今の最初の stream と同じレート**。
-  - 排他: `audio_output_sample_rate`、`None` なら機器の既定形式のレート (§7.2)。保存した機器が未接続・無効 (`IMMDevice::GetState` が
-    `DEVICE_STATE_ACTIVE` でない) なら、共有と同じく「見つからない」(下の 48 kHz) として扱う (`GetDevice` は未接続の機器でも成功し、
+  - 排他: `audio_output_sample_rate`、`None` なら機器の既定形式のレート (§7.2)。指定がある場合も、選んだ機器 (既定なら起動時の既定 endpoint) の
+    `exclusive::device_info` で既定のレートと受けるレートの一覧を調べる (audio-device スレッドで起動時に 1 回、UI は待たない)。
+    保存したレートのうち機器が受けるものだけを残す判断は、純関数 `offered_exclusive_rate` に集約し、環境設定と起動時の両方が使う。
+    正の指定が一覧に無ければ `None` と同じく機器の既定にする。一覧が空なら判断せず指定を保つ。
+    `resolve_with` (環境設定の `next_rate` も使う) はログを出さない純粋な計算とし、決定理由のログは起動時の `resolve` だけで 1 回出す。
+    指定を機器が受けず、既定のレートを取れた場合は `exclusive rate <S> Hz is not offered by the device; using the device default <D> Hz`、
+    取れず内部の 48 kHz にした場合は `exclusive rate <S> Hz is not offered by the device and its default rate is unknown; using 48000 Hz`。
+    指定なしで機器は見つかったが既定のレートが取れない場合も `audio endpoint rate query failed; using 48000 Hz` を出す。
+    `device_info` は機器が見つからない・無効・COM の失敗は `Err` とする。既定のレートを取った後の `client()` や `negotiate()` の失敗は
+    ログに 1 行出し、既定のレートを保持して空の一覧 (受けるレートは不明) を返す。列挙でも同じ結果を使う。
+    `Some(0)` は指定なしとして扱う。保存した機器が未接続・無効 (`IMMDevice::GetState` が
+    `DEVICE_STATE_ACTIVE` でない) なら「見つからない」(下の問い合わせ失敗時の規則) として扱う (`GetDevice` は未接続の機器でも成功し、
     前回の既定形式を返すため。実装レビュー d1 の agy P3)。
   - ASIO: `audio_output_sample_rate` (必須)。ドライバを読み込まずに決まる。
-  - 機器が見つからない・問い合わせに失敗: 48 kHz (今の `unwrap_or(48_000)` と同じ)。
+  - 機器が見つからない・問い合わせに失敗: 排他の正の指定があればそのレートを保ち、指定が無ければ 48 kHz。共有は 48 kHz (今の `unwrap_or(48_000)` と同じ)。
 - **公開の条件に、UI・プラグインの読み込み完了・最初のメディアの Open を含めない** (r2 P2-2。循環させない)。問い合わせに失敗しても
-  48 kHz で一度だけ確定する。読む側 (VST3 の起動時読み込み・chain rebuild・EffeTune の読み込み、いずれも worker) は確定を待つ。UI は待たない。
+  上の問い合わせ失敗時の規則で一度だけ確定する。読む側 (VST3 の起動時読み込み・chain rebuild・EffeTune の読み込み、いずれも worker) は確定を待つ。UI は待たない。
 - 今の `default_output_sample_rate()` の呼び出し 3 か所 (VST3 起動時・chain rebuild・EffeTune の読み込み) は、機器へ問い合わせず R を読む。
   **だから bridge のレートはプロセスの中で常に R** (環境設定で VST3 の構成を変える chain rebuild、EffeTune の読み込み直しも R)。
 - **どの `Open` も R を求める** (§7)。共有は R で開き、Windows 側のレートと違えば Windows が変換する (§8.4)。排他は R の形式だけを試し、
@@ -1035,6 +1052,7 @@ Steinberg との契約 (ASIO SDK Licensing Agreement) を各自で結ぶ必要�
   int16 の意図した無音にディザが乗る、偽の backend のテストが本番の調停を通らない)・P3 3 件、agy は同じ所の P2 1 件と P3 4 件 (喪失の通知の分岐の重複、
   `S_FALSE` の誤認、未接続の保存機器から排他の既定レートを取る、など)。本番とテストが同じ調停を通るよう `connection.rs` に切り出した (0ef38ce20)。
   d2 (b5d2e5fd7) で ACCEPT (d1 の 11 件すべて解消)。残りの P3 1 件 (切り出しで `GetBuffer` が render より前に移った) は続けて直す。
+- 2026-12-17: 利用者の実機確認 (master 079a69cd4) で、機器を選び直しても、その機器が排他で受けないサンプルレートが残る不具合が見つかった。別の機器で 48 kHz を選んで OK を押し、44.1 kHz だけを受ける機器へ戻しても 48 kHz のまま保存され、起動時はそれを機器に問い合わせずに R にしていた (再生は同じ機器の共有へ戻る)。判断を `offered_exclusive_rate` 1 つにまとめ、環境設定 (描画のたびに 1 か所で戻して 1 行で知らせる) と起動時の R の決定の両方が使う形に直した (ブランチ `claude/fix-1114-exclusive-rate`、c368ae7e3・edf9c030c)。独立実装レビュー f1 は Astra / high と agy が REVISE (知らせの文言が機器を戻すと誤り・共有でも残る、`resolve_with` のログの副作用、受けるレートの問い合わせの失敗で既定のレートも失う、マニュアルの文、OK・キャンセルのテスト)、f2 (Astra / high) で ACCEPT。関連テスト 218 件が成功。
 
 ## 19. r1 のレビューで確かめた、同じ viewer context の経路 (記録)
 

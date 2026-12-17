@@ -81,44 +81,81 @@ impl RatePublication {
     }
 }
 
+/// Keep only a positive saved rate offered by the selected exclusive device.
+/// An empty list means capabilities are unknown, so preserve the saved rate.
+pub(crate) fn offered_exclusive_rate(stored: Option<u32>, rates: &[u32]) -> Option<u32> {
+    stored.filter(|rate| *rate > 0 && (rates.is_empty() || rates.contains(rate)))
+}
+
 pub(crate) fn resolve_with(
     settings: &RunningRateSettings,
-    probe: impl FnOnce(Option<&str>) -> Option<(String, u32)>,
+    probe: impl FnOnce(Option<&str>) -> Option<(String, Option<u32>, Vec<u32>)>,
 ) -> RunningOutput {
-    // An explicit exclusive rate needs no endpoint query; ASIO must never load a driver here.
-    if settings.mode == AudioOutputMode::WasapiExclusive
-        && let Some(sample_rate) = settings.sample_rate.filter(|r| *r > 0)
-    {
-        return RunningOutput {
-            sample_rate,
-            endpoint: None,
-        };
-    }
+    resolve_details_with(settings, probe).0
+}
+
+fn resolve_details_with(
+    settings: &RunningRateSettings,
+    probe: impl FnOnce(Option<&str>) -> Option<(String, Option<u32>, Vec<u32>)>,
+) -> (RunningOutput, Option<String>) {
+    // ASIO must never load a driver here.
     if settings.mode == AudioOutputMode::Asio {
-        return RunningOutput {
-            sample_rate: settings.sample_rate.filter(|r| *r > 0).unwrap_or(48_000),
-            endpoint: None,
-        };
+        return (
+            RunningOutput {
+                sample_rate: settings.sample_rate.filter(|r| *r > 0).unwrap_or(48_000),
+                endpoint: None,
+            },
+            None,
+        );
     }
     let found = probe(settings.endpoint.as_deref());
-    let sample_rate = if settings.mode == AudioOutputMode::WasapiExclusive {
-        settings
-            .sample_rate
-            .filter(|r| *r > 0)
-            .or_else(|| found.as_ref().map(|(_, rate)| *rate))
+    let default_rate = found
+        .as_ref()
+        .and_then(|(_, rate, _)| *rate)
+        .filter(|r| *r > 0);
+    let exclusive_rate = if settings.mode == AudioOutputMode::WasapiExclusive {
+        let rates = found
+            .as_ref()
+            .map_or(&[][..], |(_, _, rates)| rates.as_slice());
+        offered_exclusive_rate(settings.sample_rate, rates)
     } else {
-        found.as_ref().map(|(_, rate)| *rate)
-    }
-    .filter(|r| *r > 0)
-    .unwrap_or(48_000);
-    RunningOutput {
-        sample_rate,
-        endpoint: found.map(|(id, _)| id),
-    }
+        None
+    };
+    let sample_rate = exclusive_rate
+        .or(default_rate)
+        .filter(|r| *r > 0)
+        .unwrap_or(48_000);
+    let notice = if settings.mode == AudioOutputMode::WasapiExclusive
+        && let Some(stored) = settings.sample_rate.filter(|r| *r > 0)
+        && exclusive_rate.is_none()
+    {
+        Some(if let Some(rate) = default_rate {
+            format!(
+                "exclusive rate {stored} Hz is not offered by the device; using the device default {rate} Hz"
+            )
+        } else {
+            format!(
+                "exclusive rate {stored} Hz is not offered by the device and its default rate is unknown; using 48000 Hz"
+            )
+        })
+    } else if exclusive_rate.is_none() && default_rate.is_none() {
+        Some(format!(
+            "audio endpoint rate query failed; using {sample_rate} Hz"
+        ))
+    } else {
+        None
+    };
+    (
+        RunningOutput {
+            sample_rate,
+            endpoint: found.map(|(id, _, _)| id),
+        },
+        notice,
+    )
 }
 
 pub(super) fn resolve(settings: &RunningRateSettings) -> RunningOutput {
-    let output = resolve_with(settings, |endpoint| {
+    let (output, notice) = resolve_details_with(settings, |endpoint| {
         #[cfg(all(windows, not(test)))]
         if settings.mode == AudioOutputMode::WasapiExclusive {
             use cpal::traits::{DeviceTrait, HostTrait};
@@ -127,19 +164,14 @@ pub(super) fn resolve(settings: &RunningRateSettings) -> RunningOutput {
                 Some(id) => id.to_owned(),
                 None => host.default_output_device()?.id().ok()?.to_string(),
             };
-            return super::exclusive::default_device_rate(&id).map(|rate| (id, rate));
+            return super::exclusive::device_info(&id)
+                .ok()
+                .map(|(rate, rates)| (id, rate, rates));
         }
-        probe_endpoint(endpoint)
+        probe_endpoint(endpoint).map(|(id, rate)| (id, Some(rate), Vec::new()))
     });
-    if (settings.mode == AudioOutputMode::Shared
-        || (settings.mode == AudioOutputMode::WasapiExclusive
-            && settings.sample_rate.filter(|r| *r > 0).is_none()))
-        && output.endpoint.is_none()
-    {
-        crate::logger::log(format!(
-            "audio endpoint rate query failed; using {} Hz",
-            output.sample_rate
-        ));
+    if let Some(notice) = notice {
+        crate::logger::log(notice);
     }
     output
 }
@@ -227,6 +259,99 @@ pub fn running_sample_rate() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rate_resolution_reports_default_or_internal_fallback_without_logging() {
+        for (stored, default, expected, message) in [
+            (
+                Some(96_000),
+                Some(44_100),
+                44_100,
+                "exclusive rate 96000 Hz is not offered by the device; using the device default 44100 Hz",
+            ),
+            (
+                Some(96_000),
+                None,
+                48_000,
+                "exclusive rate 96000 Hz is not offered by the device and its default rate is unknown; using 48000 Hz",
+            ),
+            (
+                None,
+                None,
+                48_000,
+                "audio endpoint rate query failed; using 48000 Hz",
+            ),
+        ] {
+            let settings = RunningRateSettings {
+                mode: AudioOutputMode::WasapiExclusive,
+                sample_rate: stored,
+                ..Default::default()
+            };
+            let probe = |_: Option<&str>| Some(("found".into(), default, vec![44_100]));
+            let (output, notice) = resolve_details_with(&settings, probe);
+            assert_eq!(output.sample_rate, expected);
+            assert_eq!(output.endpoint.as_deref(), Some("found"));
+            assert_eq!(notice.as_deref(), Some(message));
+            #[cfg(windows)]
+            {
+                let (output, logs) =
+                    crate::logger::capture_for_test(|| resolve_with(&settings, probe));
+                assert_eq!(output.sample_rate, expected);
+                assert!(logs.is_empty());
+            }
+        }
+    }
+    #[test]
+    fn offered_exclusive_rate_keeps_only_positive_offered_or_unknown_rates() {
+        for (stored, rates, expected) in [
+            (Some(48_000), &[44_100, 48_000][..], Some(48_000)),
+            (Some(48_000), &[44_100][..], None),
+            (Some(48_000), &[][..], Some(48_000)),
+            (None, &[44_100][..], None),
+            (Some(0), &[44_100][..], None),
+            (Some(0), &[][..], None),
+        ] {
+            assert_eq!(offered_exclusive_rate(stored, rates), expected);
+        }
+    }
+
+    #[test]
+    fn exclusive_running_rate_checks_selected_and_default_endpoint_capabilities() {
+        for endpoint in [Some("selected"), None] {
+            for (stored, found, default, rates, expected) in [
+                (
+                    Some(48_000),
+                    true,
+                    Some(44_100),
+                    &[44_100, 48_000][..],
+                    48_000,
+                ),
+                (Some(48_000), true, Some(44_100), &[44_100][..], 44_100),
+                (Some(48_000), false, None, &[][..], 48_000),
+                (Some(96_000), false, None, &[][..], 96_000),
+                (Some(48_000), true, Some(44_100), &[][..], 48_000),
+                (None, true, Some(44_100), &[][..], 44_100),
+                (None, true, Some(44_100), &[44_100][..], 44_100),
+                (Some(0), true, Some(44_100), &[44_100][..], 44_100),
+                (None, false, None, &[][..], 48_000),
+                // Capabilities may be available even if the default format query failed.
+                (Some(96_000), true, None, &[44_100, 96_000][..], 96_000),
+                (Some(96_000), true, None, &[44_100][..], 48_000),
+            ] {
+                let settings = RunningRateSettings {
+                    mode: AudioOutputMode::WasapiExclusive,
+                    endpoint: endpoint.map(str::to_owned),
+                    sample_rate: stored,
+                };
+                let output = resolve_with(&settings, |id| {
+                    assert_eq!(id, endpoint);
+                    found.then(|| ("resolved".into(), default, rates.to_vec()))
+                });
+                assert_eq!(output.sample_rate, expected);
+                assert_eq!(output.endpoint.as_deref(), found.then_some("resolved"));
+            }
+        }
+    }
+
     struct Stream;
     impl PhysicalOutput for Stream {
         fn pause(&self) {}
@@ -284,15 +409,14 @@ mod tests {
             };
             let output = resolve_with(&settings, |id| {
                 assert_ne!(mode, AudioOutputMode::Asio);
-                assert!(!(mode == AudioOutputMode::WasapiExclusive && requested.is_some()));
                 assert_eq!(id, Some("selected"));
-                mix.map(|rate| ("resolved".into(), rate))
+                mix.map(|rate| ("resolved".into(), Some(rate), vec![44_100, 96_000]))
             });
             assert_eq!(output.sample_rate, expected);
         }
         let output = resolve_with(&RunningRateSettings::default(), |id| {
             assert_eq!(id, None);
-            Some(("startup-default".into(), 44_100))
+            Some(("startup-default".into(), Some(44_100), Vec::new()))
         });
         assert_eq!(output.endpoint.as_deref(), Some("startup-default"));
     }
