@@ -289,6 +289,15 @@ pub fn draw_video_bar_visibility_snapshot_fixture(ui: &mut egui::Ui) {
 }
 
 #[doc(hidden)]
+pub fn draw_video_click_play_pause_snapshot_fixture(ui: &mut egui::Ui) {
+    let mut settings = Settings {
+        video_click_toggles_playback: true,
+        ..Settings::default()
+    };
+    pages::draw_video_click_play_pause_setting(ui, &mut settings);
+}
+
+#[doc(hidden)]
 pub fn draw_book_resume_meter_settings_snapshot_fixture(ui: &mut egui::Ui) {
     pages::draw_book_resume_meter_settings(ui, &mut Settings::default());
 }

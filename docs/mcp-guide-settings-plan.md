@@ -1416,6 +1416,7 @@ instructions のガイド追加は 257 字、全体は 1,109 UTF-16 単位。
 | `video_seek_bar_locked` | `video/bar-visibility` |
 | `reading_history_limit` | `resume/history-limit` |
 | `video_hw_decode` | `video/hardware-decode` |
+| `video_click_toggles_playback` | `video/click-play-pause` |
 | `video_deinterlace` | `video/deinterlace` |
 | `vst3_enabled` | `vst3/enabled` |
 | `vst3_plugins` | `vst3/enabled` |

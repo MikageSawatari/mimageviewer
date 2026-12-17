@@ -288,6 +288,7 @@
 | [auto-tag-wait-979-plan.md](auto-tag-wait-979-plan.md) | §1.979 実装済み。AI タグ付け・AI 説明文で、App がキューの持ち主のまま最大 32 件を先に worker へ送る窓 (1 件ごとに UI のフレームを待たない)。worker の 1 件ごとの処理と待ちの計測 (通常ログの timing の行)。設計・実装とも独立レビュー ACCEPT、サブ PC の計測は直す前 §2.4・直した後 §2.5 (作る件の待ち ほぼ 0、流し直し 約 25〜40 倍速) |
 | [sidecar-metadata-ingest.md](sidecar-metadata-ingest.md) | サイドカー経由のメタデータ取り込み。**`tags.db` 移行前の記述が残っており内容更新待ち**。現行のタグ正本は上の tag-catalog-redesign-plan.md |
 | [video-architecture.md](video-architecture.md) | 動画サブシステムの恒久正本。D3D11VA + native presenter、channel/pacing、current module responsibility、ownership 負債を記載。行数 snapshot は監査記録へ分離 |
+| [video-click-play-pause-1147-plan.md](video-click-play-pause-1147-plan.md) | 動画の画面のクリックで再生 / 一時停止する設定 (§1.1147)。窓の中の動画で前面に出すクリックが再生・停止になる件 (前面の判定がプロセス単位) の検討と、別の項目に分けた理由 |
 | [video-secondary-monitor-flicker-investigation.md](video-secondary-monitor-flicker-investigation.md) | 5ch >>557〜567のサブモニター点滅調査。回答済み条件、表示面サイズと配置、非表示Win32 probeで確認したHUD前面化の自己通知、次版向け限定修正・診断の対策案と受け入れ条件 |
 | [video-zoom-pan-plan.md](video-zoom-pan-plan.md) | **実装済み・Windows 実機確認待ち**。通常動画を V で拡大・パンするモード。純粋な source 矩形、入力所有、native presenter の表示領域 surface と各 resample shader の契約 |
 | [brief-seek-thumbnail-measurement.md](brief-seek-thumbnail-measurement.md) | シークバーのプレビュー待ち時間の実測。4K AV1 での seek / decode / scale 内訳と、「シーク時のズレ許容 (秒)」の既定値・効果を決めた根拠 |

@@ -608,6 +608,7 @@ preferences_policy! {
         ref_board_border_enabled: bool => ("付箋に枠を表示する", |_, _| true, plain, plain);
     }
     prefs_export {
+        video_click_toggles_playback: bool => @prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_character: f32 => @prefs("キャラクターのしきい値", "ai-tagging/threshold-character", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_copyright: f32 => @prefs("作品名のしきい値", "ai-tagging/threshold-copyright", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -1559,6 +1560,39 @@ mod tests {
     }
 
     #[test]
+    fn video_click_1147_transfer_roundtrip_missing_and_stage1() {
+        let source = Settings {
+            video_click_toggles_playback: false,
+            ..Settings::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        let raw: Value = serde_json::from_str(&exported.json).unwrap();
+        assert_eq!(raw["preferences"]["video_click_toggles_playback"], false);
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert!(!destination.video_click_toggles_playback);
+
+        for enabled in [false, true] {
+            destination.video_click_toggles_playback = enabled;
+            parse_preferences(INITIAL_V1)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.video_click_toggles_playback, enabled);
+            let values = json!({"video_click_toggles_playback": !enabled});
+            let candidate = stage1_validate(&destination, values.as_object().unwrap()).unwrap();
+            assert_eq!(candidate.video_click_toggles_playback, !enabled);
+            let row = capture_stage1(&candidate, false, false)
+                .into_iter()
+                .find(|row| row.key == "video_click_toggles_playback")
+                .unwrap();
+            assert_eq!(row.value, json!(!enabled));
+        }
+    }
+
+    #[test]
     fn board_border_exports_imports_and_is_validated_for_mcp() {
         let source = Settings {
             ref_board_border_enabled: false,
@@ -2461,6 +2495,7 @@ mod tests {
             &settings.still_seek_bar_with_strip,
             &[StillSeekBarWithStrip::Show, StillSeekBarWithStrip::Hide],
         );
+        settings.video_click_toggles_playback = false;
         settings.video_volume = if settings.video_volume == VIDEO_VOLUME_MAX {
             0.0
         } else {
@@ -3473,13 +3508,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 566); // §1.1132 adds fullscreen_progress_style.
+        assert_eq!(entries.len(), 567); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            197 // Includes fullscreen_progress_style (§1.1132).
+            198 // Includes fullscreen_progress_style (§1.1132) and the §1.1147 video preference.
         );
         assert_eq!(
             entries
@@ -3565,7 +3600,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 195); // §1.1132 adds fullscreen_progress_style.
+        assert_eq!(wire.len(), 196); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

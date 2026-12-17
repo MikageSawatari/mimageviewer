@@ -17239,7 +17239,10 @@ impl App {
         let started_at = context_menu_tests::PressTimeForTest(started_at);
         let click_like =
             moved_sq <= 36 && started_at.elapsed() <= std::time::Duration::from_millis(500);
-        if !click_like || self.dsp_bridge.has_visible_editor() {
+        if !click_like
+            || !self.settings.video_click_toggles_playback
+            || self.dsp_bridge.has_visible_editor()
+        {
             return None;
         }
         self.handle_native_video_toggle_play_command(ctx, fs_idx);

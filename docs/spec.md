@@ -3162,6 +3162,7 @@ typed event の送信だけを行い、前面化しない。受付できない�
 | `video_start_muted` | bool | false | 起動時にセッション初期ミュートを true にする安全スイッチ。起動後の動画切替では `video_muted` / HUD の現在状態を優先する |
 | `video_muted` | bool | false | HUD のミュートボタン / M キーで最後に選んだミュート状態。動画切替と次回起動へ引き継ぐ |
 | `video_hw_decode` | bool | true | Windows D3D11VA ハードウェアデコードを試みる。D3D11VA 非対応 codec は CPU デコード、D3D11VA 対応 codec の HW 経路失敗は再生エラー |
+| `video_click_toggles_playback` | bool | true | 動画の画面の左クリック (egui の動画・動画→音声モードではタップも) で再生 / 一時停止する。OFF でも操作バー・キー・リング・ゲームパッドの明示操作は有効。環境設定 → 動画 (`video/click-play-pause`) |
 | `video_deinterlace` | VideoDeinterlaceMode | Auto | 動画再生時のデインターレース（Off / Auto / On）。Auto は frame interlaced flag と stream field_order を参照し、Auto/On は FFmpeg bwdif を表示前に適用 |
 | `video_scale_filter` | VideoScaleFilter | Standard | 動画の拡大方法。OsDefault / Standard / Sharp / Nearest / Anime |
 | `video_downscale_smoothing_percent` | u32 | 0 | 動画専用の「縮小時のなめらかさ」。0〜100・10刻みに正規化し、Lanczos3 の blur 1.00〜1.30 へ対応させる。静止画側の同名設定とは共有しない |

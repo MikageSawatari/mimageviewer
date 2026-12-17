@@ -4363,6 +4363,18 @@ fn preferences_video_bar_visibility_dark() {
 }
 
 #[test]
+fn preferences_video_click_play_pause_dark() {
+    snapshot_with_theme(
+        "preferences_video_click_play_pause_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        |ui| {
+            ui.set_width(440.0);
+            mimageviewer::draw_video_click_play_pause_snapshot_fixture(ui);
+        },
+    );
+}
+
+#[test]
 fn preferences_effetune_input_limit_dark() {
     snapshot_with_theme(
         "preferences_effetune_input_limit_dark",

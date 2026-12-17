@@ -264,6 +264,63 @@ fn assert_next_left_click_toggles_playback(app: &mut App, ctx: &egui::Context) {
 }
 
 #[test]
+fn video_click_1147_native_release_obeys_setting_and_retires_press() {
+    let _input = crate::key_input::lock_test_input();
+    for enabled in [false, true] {
+        for playing in [false, true] {
+            let (mut app, ctx, _probe) = mirror_fixture(playing);
+            app.settings.video_click_toggles_playback = enabled;
+            app.handle_native_video_mouse_button(
+                &ctx,
+                0,
+                button(NativeVideoMouseButton::Left, true),
+            );
+            assert!(matches!(
+                app.native_video_pointer_down,
+                Some(NativeVideoPointerDown::PlaybackClick { .. })
+            ));
+            let _clock = freeze_press_elapsed(
+                &app,
+                NativeVideoMouseButton::Left,
+                Duration::from_millis(10),
+            );
+            app.handle_native_video_mouse_button(
+                &ctx,
+                0,
+                button(NativeVideoMouseButton::Left, false),
+            );
+            assert!(app.native_video_pointer_down.is_none());
+            assert_eq!(
+                app.fs_video_player(0).unwrap().intent_playing(),
+                playing ^ enabled
+            );
+            assert_eq!(app.fullscreen_idx, Some(0));
+        }
+    }
+}
+
+#[test]
+fn video_click_1147_native_explicit_play_command_works_when_disabled() {
+    let _input = crate::key_input::lock_test_input();
+    for playing in [false, true] {
+        let (mut app, ctx, _probe) = mirror_fixture(playing);
+        app.settings.video_click_toggles_playback = false;
+        let source_epoch = app
+            .fs_video_player(0)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        app.handle_native_video_output_event(
+            &ctx,
+            0,
+            source_epoch,
+            crate::video::NativeVideoOutputEvent::TogglePlay,
+        );
+        assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), !playing);
+    }
+}
+
+#[test]
 fn native_video_menu_896_long_press_release_is_presented_once_and_retires_request() {
     let _input = crate::key_input::lock_test_input();
     let (mut app, ctx) = fixture();
