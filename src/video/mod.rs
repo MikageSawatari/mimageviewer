@@ -22045,12 +22045,12 @@ mod tests {
         for native in [true, false] {
             for exclusive in [false, true] {
                 let mut player = super::VideoPlayer::disconnected_for_test("eof.mp4".into(), 30.0);
-        player.configure_native_timing_for_test(30.0, 30.0, true, false);
+                player.configure_native_timing_for_test(30.0, 30.0, true, false);
                 if !native {
                     player.native_output = None;
                 }
-        player.set_loop_enabled(true);
-        player.notify_demux_exhausted_for_test();
+                player.set_loop_enabled(true);
+                player.notify_demux_exhausted_for_test();
                 let request = super::audio_device::AudioOutputRequest::isolated_for_test(
                     player.engine_event_tx.clone(),
                 );
@@ -22070,10 +22070,10 @@ mod tests {
                 );
                 let duration = super::eof_drain_quiet_duration(&player.clock);
                 assert_eq!(duration.as_millis(), if exclusive { 88 } else { 48 });
-        let first_due = player.tick(&egui::Context::default()).unwrap();
+                let first_due = player.tick(&egui::Context::default()).unwrap();
                 assert!(first_due <= duration);
                 let serial = player.current_seek_serial();
-        player.backdate_eof_quiet_for_test(std::time::Duration::from_millis(49));
+                player.backdate_eof_quiet_for_test(std::time::Duration::from_millis(49));
                 let due = player.tick(&egui::Context::default());
                 if exclusive {
                     assert_eq!(player.current_seek_serial(), serial);
