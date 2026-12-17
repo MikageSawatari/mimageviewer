@@ -8057,6 +8057,7 @@ pub(crate) fn draw_overlay_speed_control(
     container_width: f32,
     hud_top: f32,
     popup_top: f32,
+    tooltip: Option<String>,
     popup_open: &mut bool,
     popup_rect_out: &mut Option<egui::Rect>,
 ) -> Option<f64> {
@@ -8087,7 +8088,9 @@ pub(crate) fn draw_overlay_speed_control(
         *popup_open = !*popup_open;
     }
     if !*popup_open {
-        speed_resp = speed_resp.hover_tip_dark("再生速度 (ホイールで変更、ダブルクリックで x1)");
+        speed_resp = speed_resp.hover_tip_dark(
+            tooltip.unwrap_or_else(|| "再生速度 (ホイールで変更、ダブルクリックで x1)".into()),
+        );
     }
     if *popup_open {
         let frame = egui::Frame::new()

@@ -2170,6 +2170,8 @@ mod tests {
                 .map(|choice| choice.value)
                 .collect::<Vec<_>>();
             match row.key.as_str() {
+                "video_speed_cycle" => alternatives.push(json!([0.5, 3.0])),
+
                 "ref_board_hotkeys" => {
                     let mut hotkeys = settings.ref_board_hotkeys.clone();
                     hotkeys.menu.set(crate::ref_board::hotkey::Hotkey::None);

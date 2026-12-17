@@ -1924,6 +1924,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "volume"
         ]
     ),
+    entry!(
+        "video/speed-cycle",
+        Video,
+        "速度の順送り",
+        ["再生速度", "倍速", "speed", "cycle"]
+    ),
     entry!("video/loop", Video, "ループ再生:", ["繰り返し", "loop"]),
     entry!(
         "video/start-muted",

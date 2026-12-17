@@ -2036,6 +2036,11 @@ pub enum KeyAction {
     VideoMute,
     VideoLoop,
     VideoAbRepeat,
+    VideoSpeedUp,
+    VideoSpeedDown,
+    VideoSpeedReset,
+    VideoSpeedCycle,
+
     VideoRotateCw,
     VideoRotateCcw,
     VideoMarkerPrev,
@@ -2767,6 +2772,10 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoMute,
     KeyAction::VideoLoop,
     KeyAction::VideoAbRepeat,
+    KeyAction::VideoSpeedUp,
+    KeyAction::VideoSpeedDown,
+    KeyAction::VideoSpeedReset,
+    KeyAction::VideoSpeedCycle,
     KeyAction::VideoRotateCw,
     KeyAction::VideoRotateCcw,
     KeyAction::VideoMarkerPrev,
@@ -5222,6 +5231,11 @@ impl KeyAction {
             VideoMute => "VideoMute",
             VideoLoop => "VideoLoop",
             VideoAbRepeat => "VideoAbRepeat",
+            VideoSpeedUp => "VideoSpeedUp",
+            VideoSpeedDown => "VideoSpeedDown",
+            VideoSpeedReset => "VideoSpeedReset",
+            VideoSpeedCycle => "VideoSpeedCycle",
+
             VideoRotateCw => "VideoRotateCw",
             VideoRotateCcw => "VideoRotateCcw",
             VideoMarkerPrev => "VideoMarkerPrev",
@@ -6116,6 +6130,11 @@ impl KeyAction {
             VideoMute => "動画のミュートを切り替える",
             VideoLoop => "動画のループ方式を順に切り替える",
             VideoAbRepeat => "A-B リピートの A・B を決める / 解除する",
+            VideoSpeedUp => "再生速度を上げる",
+            VideoSpeedDown => "再生速度を下げる",
+            VideoSpeedReset => "再生速度を x1 に戻す",
+            VideoSpeedCycle => "決めた再生速度を順に切り替える",
+
             VideoRotateCw => "現在の動画を右に90度回転する",
             VideoRotateCcw => "現在の動画を左に90度回転する",
             VideoMarkerPrev => "前のチャプター/ブックマーク/ピンへ移動する",
@@ -6798,6 +6817,10 @@ impl KeyAction {
             | VideoMute
             | VideoLoop
             | VideoAbRepeat
+            | VideoSpeedUp
+            | VideoSpeedDown
+            | VideoSpeedReset
+            | VideoSpeedCycle
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -7476,6 +7499,10 @@ impl KeyAction {
             | VideoMute
             | VideoLoop
             | VideoAbRepeat
+            | VideoSpeedUp
+            | VideoSpeedDown
+            | VideoSpeedReset
+            | VideoSpeedCycle
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -8169,6 +8196,9 @@ impl KeyAction {
             VideoMute => ChordList::one(Chord::key(M)),
             VideoLoop => ChordList::one(Chord::key(L)),
             VideoAbRepeat => ChordList::one(Chord::shift(L)),
+            VideoSpeedUp => ChordList::one(Chord::key(CloseBracket)),
+            VideoSpeedDown => ChordList::one(Chord::key(OpenBracket)),
+            VideoSpeedReset | VideoSpeedCycle => ChordList::EMPTY,
             VideoRotateCw => ChordList::one(Chord::key(R)),
             VideoRotateCcw => ChordList::one(Chord::shift(R)),
             VideoMarkerPrev => ChordList::one(Chord::key(J)),

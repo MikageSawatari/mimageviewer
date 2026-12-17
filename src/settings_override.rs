@@ -126,6 +126,8 @@ pub(crate) fn apply(
     merge(&mut current, &overlay, "", &mut changed)?;
     *settings = serde_json::from_value(current).map_err(OverrideError::Rejected)?;
     settings.fullscreen_progress_style = settings.fullscreen_progress_style.normalized();
+    settings.video_speed_cycle =
+        crate::settings::sanitized_video_speed_cycle(&settings.video_speed_cycle);
     Ok(changed)
 }
 

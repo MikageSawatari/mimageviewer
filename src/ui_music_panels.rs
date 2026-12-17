@@ -3681,6 +3681,22 @@ fn draw_music_falling_control(
                         hud_rect.width(),
                         hud_rect.top(),
                         popup_top,
+                        Some(label_with_shortcut(
+                            "再生速度 (ホイールで変更、ダブルクリックで x1)",
+                            {
+                                let up = keymap
+                                    .first_chord_label(crate::keymap::KeyAction::VideoSpeedUp);
+                                let down = keymap
+                                    .first_chord_label(crate::keymap::KeyAction::VideoSpeedDown);
+                                let text = [up, down]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect::<Vec<_>>()
+                                    .join(" / ");
+                                (!text.is_empty()).then_some(text)
+                            }
+                            .as_deref(),
+                        )),
                         speed_popup_open,
                         &mut speed_popup_rect,
                     )

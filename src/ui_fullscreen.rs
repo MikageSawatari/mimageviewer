@@ -39820,6 +39820,33 @@ impl App {
             let _ = (ctx, fs_idx);
         }
 
+        #[cfg(windows)]
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+            && !self.music_normalize_modal_active(fs_idx)
+            && self.music_vst_shell.is_none()
+            && !self.video_audio_vst_active_for(fs_idx)
+        {
+            for action in [
+                KeyAction::VideoSpeedUp,
+                KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedReset,
+                KeyAction::VideoSpeedCycle,
+            ] {
+                if self.keymap.consume_action_no_repeat(ctx, action) {
+                    self.execute_egui_media_key_action(
+                        ctx,
+                        fs_idx,
+                        action,
+                        VideoKeyActionSurface::EguiMusic,
+                    );
+                }
+            }
+        }
+
         // 音楽ビュー: W キーで頭出し (先頭へ seek + 即再生、動画の VideoSeekStart を共有)。
         // 下 HUD の 頭出しボタンと実体 (`music_seek_start`) を共有。モーダル / IME / TextEdit
         // フォーカス中は消費しない。
@@ -66092,9 +66119,16 @@ impl App {
             && !self.any_modal_dialog_open_for_fullscreen_keys()
             && !self.normalize_scan_is_modal_for_current_player(fs_idx)
             && !self.video_audio_mode_hides_native_presenter_for(fs_idx)
-            && let Some(action) = [KeyAction::VideoRotateCw, KeyAction::VideoRotateCcw]
-                .into_iter()
-                .find(|action| self.keymap.consume_action_no_repeat(ctx, *action))
+            && let Some(action) = [
+                KeyAction::VideoRotateCw,
+                KeyAction::VideoRotateCcw,
+                KeyAction::VideoSpeedUp,
+                KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedReset,
+                KeyAction::VideoSpeedCycle,
+            ]
+            .into_iter()
+            .find(|action| self.keymap.consume_action_no_repeat(ctx, *action))
         {
             key_action = self.execute_egui_media_key_action(
                 ctx,

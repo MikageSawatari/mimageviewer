@@ -9351,6 +9351,8 @@ impl App {
             mute: self.keymap.first_chord_label(KeyAction::VideoMute),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
             ab_repeat: self.keymap.first_chord_label(KeyAction::VideoAbRepeat),
+            speed_up: self.keymap.first_chord_label(KeyAction::VideoSpeedUp),
+            speed_down: self.keymap.first_chord_label(KeyAction::VideoSpeedDown),
             marker_prev: self.keymap.first_chord_label(KeyAction::VideoMarkerPrev),
             marker_next: self.keymap.first_chord_label(KeyAction::VideoMarkerNext),
             pin: self.keymap.first_chord_label(KeyAction::VideoPin),
@@ -13094,6 +13096,10 @@ impl App {
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoLoop
                     | KeyAction::VideoAbRepeat
+                    | KeyAction::VideoSpeedUp
+                    | KeyAction::VideoSpeedDown
+                    | KeyAction::VideoSpeedReset
+                    | KeyAction::VideoSpeedCycle
                     | KeyAction::VideoSeekStart
                     | KeyAction::VideoSeekBackSmall
                     | KeyAction::VideoSeekForwardSmall
@@ -13246,6 +13252,61 @@ impl App {
         }
         if surface == EguiMusic && action == KeyAction::VideoLoop {
             self.cycle_music_loop_mode(ctx, fs_idx);
+            return accepted(FsKeyAction::default());
+        }
+        if matches!(
+            action,
+            KeyAction::VideoSpeedUp
+                | KeyAction::VideoSpeedDown
+                | KeyAction::VideoSpeedReset
+                | KeyAction::VideoSpeedCycle
+        ) {
+            let before = self
+                .fs_cache
+                .get(&fs_idx)
+                .and_then(|entry| match entry {
+                    FsCacheEntry::Video { player, .. } => Some(player.playback_speed()),
+                    _ => None,
+                })
+                .unwrap_or(self.video_playback_speed);
+            match action {
+                KeyAction::VideoSpeedUp => self.step_video_playback_speed(ctx, fs_idx, 1),
+                KeyAction::VideoSpeedDown => self.step_video_playback_speed(ctx, fs_idx, -1),
+                _ => {
+                    let next = if action == KeyAction::VideoSpeedReset {
+                        Some(1.0)
+                    } else {
+                        crate::video::clock::cycle_playback_speed(
+                            before,
+                            &self.settings.video_speed_cycle,
+                        )
+                    };
+                    if let Some(next) = next
+                        && next != before
+                    {
+                        self.handle_video_playback_speed_command(ctx, fs_idx, next);
+                    }
+                }
+            }
+            let after = self
+                .fs_cache
+                .get(&fs_idx)
+                .and_then(|entry| match entry {
+                    FsCacheEntry::Video { player, .. } => Some(player.playback_speed()),
+                    _ => None,
+                })
+                .unwrap_or(self.video_playback_speed);
+            if after != before {
+                let text = format!(
+                    "再生速度 {}",
+                    crate::video::clock::format_playback_speed(after)
+                );
+                if surface == Native {
+                    self.show_native_video_overlay_toast(text, false);
+                } else {
+                    self.show_feedback_toast(text);
+                }
+            }
             return accepted(FsKeyAction::default());
         }
         if !matches!(self.fs_cache.get(&fs_idx), Some(FsCacheEntry::Video { .. })) {
@@ -14123,6 +14184,58 @@ impl App {
                 NativeVideoKeyOutcome::Action(KeyAction::VideoMute)
             }
             // L: loop (4 段階サイクル: Off → Full → Chapter → Bookmark)
+            _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoSpeedUp, &key) => {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedUp,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedUp)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedDown, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedDown,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedDown)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedReset, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedReset,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedReset)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedCycle, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedCycle,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedCycle)
+            }
             _ if !key.repeat
                 && self
                     .keymap

@@ -81,6 +81,15 @@ pub(crate) fn step_playback_speed(current: f64, direction: i32) -> Option<f64> {
     }
 }
 
+/// Ascending configured cycle: advance strictly above current, wrapping to the first.
+pub(crate) fn cycle_playback_speed(current: f64, cycle: &[f64]) -> Option<f64> {
+    cycle
+        .iter()
+        .copied()
+        .find(|speed| *speed > current)
+        .or_else(|| cycle.first().copied())
+}
+
 pub(crate) fn format_playback_speed(speed: f64) -> String {
     let speed = clamp_playback_speed(speed);
     if (speed.fract()).abs() < 1.0e-6 {

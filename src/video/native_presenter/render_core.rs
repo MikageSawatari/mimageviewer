@@ -5391,6 +5391,8 @@ pub struct NativeOverlayShortcutLabels {
     pub mute: Option<String>,
     pub loop_mode: Option<String>,
     pub ab_repeat: Option<String>,
+    pub speed_up: Option<String>,
+    pub speed_down: Option<String>,
     pub marker_prev: Option<String>,
     pub marker_next: Option<String>,
     pub pin: Option<String>,
@@ -19591,6 +19593,14 @@ fn draw_native_falling_control(
                 overlay_width_points,
                 view.hud_rect.top(),
                 popup_top,
+                Some(native_label_with_shortcut(
+                    "再生速度 (ホイールで変更、ダブルクリックで x1)",
+                    native_joined_shortcuts(&[
+                        shortcut_labels.and_then(|s| s.speed_up.as_deref()),
+                        shortcut_labels.and_then(|s| s.speed_down.as_deref()),
+                    ])
+                    .as_deref(),
+                )),
                 &mut speed_open,
                 last_drawn_speed_popup_rect,
             ) {
