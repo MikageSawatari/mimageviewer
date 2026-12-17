@@ -85,11 +85,7 @@ fn c3_draft_camera_restores_its_authoring_aspect_before_runtime_export_defaults(
     let mut doc = crate::loop_anim::store::test_doc(&tmp.path().join("source.png"));
     doc.work_size = [640, 480];
     doc.basis.composed_size = doc.work_size;
-    let crop = AspectRatio::Square.crop(doc.work_size);
-    doc.camera = Some(CameraMotion {
-        start: crop,
-        middle: crop,
-    });
+    doc.camera = Some(CameraMotion::new(AspectRatio::Square));
     doc.validate().unwrap();
     let options = exporting::fit_options(&doc, LoopAnimExportOptions::default());
     assert_eq!(options.aspect, AspectRatio::Square);

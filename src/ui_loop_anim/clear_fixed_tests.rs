@@ -14,16 +14,12 @@ fn fixture(content: bool) -> LoopAnimDoc {
         source: local_adjust_core::LocalMask::RasterVector(raster),
         ..Default::default()
     });
-    let crop = AspectRatio::Source.crop(doc.work_size);
     doc.camera = Some(CameraMotion {
-        start: crop,
-        middle: if content {
-            NormalizedRect {
-                min: [0.05, 0.05],
-                max: [0.95, 0.95],
-            }
-        } else {
-            crop
+        aspect: AspectRatio::Source,
+        start: CameraPose::default(),
+        middle: CameraPose {
+            zoom: if content { 1. / 0.9 } else { 1. },
+            center: [0.5, 0.5],
         },
     });
     doc
@@ -76,12 +72,7 @@ fn clear_fixed_camera_initial_value_uses_the_current_non_source_aspect() {
     let mut doc = fixture(false);
     doc.work_size = [8, 4];
     doc.freeze = None;
-    let crop = AspectRatio::Square.crop(doc.work_size);
-    assert_ne!(crop, NormalizedRect::FULL);
-    doc.camera = Some(CameraMotion {
-        start: crop,
-        middle: crop,
-    });
+    doc.camera = Some(CameraMotion::new(AspectRatio::Square));
     let state = uncheck_at_aspect(doc, FixedTarget::Camera, AspectRatio::Square);
     assert!(state.changed);
     assert!(state.request.is_none());
@@ -149,47 +140,55 @@ fn clear_fixed_empty_pixels_with_other_mask_content_still_require_confirmation()
 }
 
 #[test]
-fn clear_fixed_initial_camera_generation_recrop_and_slider_return_are_exact() {
+fn clear_fixed_initial_camera_parameters_survive_aspect_changes_and_slider_return_exactly() {
     for (size, aspect) in [
         ([1200, 800], AspectRatio::Square),
         ([1000, 1000], AspectRatio::FourFive),
     ] {
-        let crop = aspect.crop(size);
-        let initial = initial_camera(size, aspect);
-        assert_eq!(initial.start, camera_frame_at(crop, 1., [0.5, 0.5]));
-        let mut recropped = initial_camera(size, AspectRatio::Source).start;
-        recrop_camera_frame(&mut recropped, AspectRatio::Source.crop(size), crop);
-        assert_eq!(recropped, initial.start);
+        let mut initial = CameraMotion::new(AspectRatio::Source);
+        initial.aspect = aspect;
+        assert_eq!(initial.start, CameraPose::default());
+        assert_eq!(initial.middle, CameraPose::default());
+        let mut returned = CameraPose::new(1.1, [0.4, 0.4]);
+        returned.zoom = 1.;
+        returned.center = [0.5, 0.5];
+        assert_eq!(returned, initial.start);
+        assert_eq!(
+            camera_frame(size, aspect, returned),
+            camera_frame(size, aspect, initial.start)
+        );
         let mut doc = fixture(false);
         doc.work_size = size;
         doc.freeze = None;
-        doc.camera = Some(CameraMotion {
-            start: recropped,
-            middle: camera_frame_at(crop, 1., [0.5, 0.5]),
-        });
+        doc.camera = Some(initial);
         let state = uncheck_at_aspect(doc, FixedTarget::Camera, aspect);
-        assert!(state.request.is_none());
+        assert_eq!(state.request, None);
         assert!(state.doc.camera.is_none());
     }
 }
 
 #[test]
-fn clear_fixed_extreme_camera_frames_save_at_noncentral_positions() {
+fn clear_fixed_extreme_camera_parameters_save_at_noncentral_positions() {
     for (size, aspect) in [
         ([2560, 1], AspectRatio::Portrait),
         ([1, 2560], AspectRatio::Wide),
         ([1200, 800], AspectRatio::Square),
     ] {
-        let crop = aspect.crop(size);
         for center in [[0., 0.5], [1., 0.5], [0.5, 0.], [0.5, 1.], [0.2, 0.8]] {
             let mut doc = fixture(false);
             doc.work_size = size;
             doc.basis.composed_size = size;
             doc.freeze = None;
             doc.camera = Some(CameraMotion {
-                start: camera_frame_at(crop, 1., center),
-                middle: camera_frame_at(crop, 1.1, center),
+                aspect,
+                start: CameraPose::new(1., center).constrained(size, aspect),
+                middle: CameraPose::new(1.1, center).constrained(size, aspect),
             });
+            for pose in [doc.camera.unwrap().start, doc.camera.unwrap().middle] {
+                let rect = camera_frame(size, aspect, pose);
+                assert!(rect.min.into_iter().all(|v| v >= 0.));
+                assert!(rect.max.into_iter().all(|v| v <= 1.));
+            }
             doc.validate().unwrap();
             let json = doc.to_draft_json().unwrap();
             assert_eq!(
@@ -201,12 +200,14 @@ fn clear_fixed_extreme_camera_frames_save_at_noncentral_positions() {
 }
 
 #[test]
-fn clear_fixed_recipe_and_draft_export_restore_share_camera_candidate_selection() {
+fn clear_fixed_recipe_and_draft_restore_camera_owned_aspect_over_runtime_preference() {
     let mut doc = fixture(false);
-    doc.work_size = [1127, 634];
+    // Source and Wide are geometrically indistinguishable here. Only the
+    // explicitly persisted aspect can recover the author's Wide selection.
+    doc.work_size = [1600, 900];
     doc.basis.composed_size = doc.work_size;
     doc.freeze = None;
-    doc.camera = Some(initial_camera(doc.work_size, AspectRatio::Wide));
+    doc.camera = Some(CameraMotion::new(AspectRatio::Wide));
     let draft =
         LoopAnimDoc::from_draft_json(&doc.to_draft_json().unwrap(), doc.source.clone()).unwrap();
     let export = LoopAnimExportOptions::for_document(&doc, ExportFormat::Mp4, AspectRatio::Wide);
@@ -216,16 +217,18 @@ fn clear_fixed_recipe_and_draft_export_restore_share_camera_candidate_selection(
         export: export.clone(),
     };
     let reopened = LoopAnimRecipe::from_json(&recipe.to_json().unwrap()).unwrap();
-    // Adoption uses this same fitting function both with draft defaults and
-    // with the output recipe's recorded preferences.
+    let mut conflicting = export;
+    conflicting.aspect = AspectRatio::Source;
     assert_eq!(
-        exporting::fit_options(&draft, export).aspect,
+        exporting::fit_options(&draft, conflicting.clone()).aspect,
         AspectRatio::Wide
     );
     assert_eq!(
-        exporting::fit_options(&reopened.doc, reopened.export).aspect,
+        exporting::fit_options(&reopened.doc, conflicting).aspect,
         AspectRatio::Wide
     );
+    assert_eq!(reopened.doc.camera.unwrap().aspect, AspectRatio::Wide);
+    assert_eq!(reopened.doc.camera.unwrap().start, CameraPose::default());
 }
 
 mod gpu_tests {
@@ -628,6 +631,46 @@ mod gpu_tests {
         click(h, "ゆっくり寄る");
     }
     #[test]
+    fn clear_fixed_camera_aspect_roundtrip_preserves_initial_parameters_and_1280_candidate() {
+        let render = render_state();
+        let mut doc = fixture(false);
+        doc.work_size = [1280, 416];
+        doc.basis.composed_size = doc.work_size;
+        doc.freeze = None;
+        doc.camera = None;
+        let mut h = harness(&render, doc);
+        h.run_steps(3);
+        aspect(&mut h, AspectRatio::Portrait);
+        click(&mut h, "カメラ");
+        let initial = edit(h.state()).doc.camera.unwrap();
+        assert_eq!(initial, CameraMotion::new(AspectRatio::Portrait));
+        aspect(&mut h, AspectRatio::Source);
+        let source = edit(h.state()).doc.clone();
+        assert_eq!(source.camera, Some(CameraMotion::new(AspectRatio::Source)));
+        let options =
+            LoopAnimExportOptions::for_document(&source, ExportFormat::Mp4, AspectRatio::Source);
+        assert!(options.long_edge_candidates(&source).contains(&1280));
+        validate_camera_ui(h.state());
+        history(&mut h, false);
+        assert_eq!(session(h.state()).ui.aspect, AspectRatio::Portrait);
+        assert_eq!(edit(h.state()).doc.camera, Some(initial));
+        validate_camera_ui(h.state());
+        history(&mut h, true);
+        assert_eq!(session(h.state()).ui.aspect, AspectRatio::Source);
+        assert_eq!(edit(h.state()).doc, source);
+        validate_camera_ui(h.state());
+        click(&mut h, "カメラ");
+        assert!(matches!(
+            session(h.state()).phase,
+            LoopAnimPhase::Editing(_)
+        ));
+        assert!(
+            edit(h.state()).doc.camera.is_none(),
+            "initial parameters delete without confirmation"
+        );
+    }
+
+    #[test]
     fn clear_fixed_unrelated_undo_preserves_explicit_near_and_equal_wide_aspect() {
         let render = render_state();
         for size in [[1127, 634], [16, 9]] {
@@ -722,6 +765,12 @@ mod gpu_tests {
     fn validate_camera_ui(d: &Driver) {
         let s = session(d);
         let doc = &edit(d).doc;
+        if let Some(camera) = doc.camera {
+            assert_eq!(
+                s.ui.aspect, camera.aspect,
+                "the document owns the authoring aspect"
+            );
+        }
         doc.validate().unwrap();
         doc.to_draft_json().unwrap();
         let options = LoopAnimExportOptions::for_document(doc, ExportFormat::Mp4, s.ui.aspect);

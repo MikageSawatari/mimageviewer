@@ -5,8 +5,8 @@ use std::fmt;
 use local_adjust_core::{LocalMask, RadialGradientMask, RangeMask, RasterVectorMask};
 
 use super::model::{
-    AnimMask, AspectRatio, CameraMotion, EffectKind, JiggleKind, JiggleParams, LoopAnimDoc,
-    LoopAnimEffect, LoopAnimLayer, NormalizedRect, ParticleKind, limits,
+    AnimMask, AspectRatio, CameraMotion, CameraPose, EffectKind, JiggleKind, JiggleParams,
+    LoopAnimDoc, LoopAnimEffect, LoopAnimLayer, ParticleKind, limits,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,18 +105,10 @@ pub fn apply_preset(
         follow_up: PresetFollowUp::None,
     };
     if kind == PresetKind::SlowZoom {
-        let start = aspect.crop(doc.work_size);
-        let center = [
-            (start.min[0] + start.max[0]) * 0.5,
-            (start.min[1] + start.max[1]) * 0.5,
-        ];
-        let half = start.size().map(|v| v * 0.5 / 1.15);
         result.doc.camera = Some(CameraMotion {
-            start,
-            middle: NormalizedRect {
-                min: [center[0] - half[0], center[1] - half[1]],
-                max: [center[0] + half[0], center[1] + half[1]],
-            },
+            aspect,
+            start: CameraPose::default(),
+            middle: CameraPose::new(1.15, [0.5, 0.5]),
         });
         return Ok(result);
     }
@@ -342,11 +334,11 @@ mod tests {
             export.long_edge = export.long_edge_candidates(&second.doc)[0];
             export.validate(&second.doc).unwrap();
             let camera = second.doc.camera.unwrap();
-            assert_eq!(camera.start, aspect.crop(doc.work_size));
+            assert_eq!(camera.start, CameraPose::default());
+            assert_eq!(camera.aspect, aspect);
+            let [start, middle] = camera.frames(doc.work_size);
             for axis in 0..2 {
-                assert!(
-                    (camera.start.size()[axis] / camera.middle.size()[axis] - 1.15).abs() < 1.0e-5
-                );
+                assert!((start.size()[axis] / middle.size()[axis] - 1.15).abs() < 1.0e-5);
             }
         }
     }

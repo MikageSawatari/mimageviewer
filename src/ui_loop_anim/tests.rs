@@ -367,38 +367,25 @@ fn flow_and_sway_handlers_discard_single_point_and_zero_length_paths() {
 }
 
 #[test]
-fn camera_frame_edits_and_aspect_changes_bound_roundoff_before_center_clamp() {
+fn camera_pose_edits_and_aspect_changes_keep_frames_inside_without_inverse_zoom() {
     let below_one = f32::from_bits(1.0_f32.to_bits() - 1);
     let above_one = f32::from_bits(1.0_f32.to_bits() + 1);
-    let assert_inside = |frame: NormalizedRect| {
-        for axis in 0..2 {
-            assert!(frame.min[axis].is_finite() && frame.max[axis].is_finite());
-            assert!(
-                frame.min[axis] >= 0.0 && frame.max[axis] <= 1.0,
-                "{frame:?}"
-            );
-            assert!(frame.min[axis] <= frame.max[axis]);
-        }
-    };
     for size in [[2560, 1440], [1, 2560], [2560, 1]] {
         for aspect in AspectRatio::ALL {
-            let old_crop = aspect.crop(size);
             for target in AspectRatio::ALL {
-                let crop = target.crop(size);
-                for zoom in [below_one, 1.0, above_one, limits::CAMERA_ZOOM.max] {
-                    for center in [[0.0, 1.0], [0.5, 0.5], [1.0, 0.0]] {
-                        assert_inside(camera_frame_at(crop, zoom, center));
+                for zoom in [below_one, 1., above_one, limits::CAMERA_ZOOM.max] {
+                    for center in [[0., 1.], [0.5, 0.5], [1., 0.]] {
+                        let pose = CameraPose::new(zoom, center).constrained(size, aspect);
+                        let changed = pose.constrained(size, target);
+                        assert_eq!(changed.zoom, pose.zoom);
+                        let frame = camera_frame(size, target, changed);
+                        for axis in 0..2 {
+                            assert!(frame.min[axis].is_finite() && frame.max[axis].is_finite());
+                            assert!(frame.min[axis] >= 0. && frame.max[axis] <= 1.);
+                            assert!(frame.min[axis] <= frame.max[axis]);
+                        }
                     }
                 }
-                let mut frame = old_crop;
-                // A valid frame one ULP wider than its reference crop makes the
-                // inferred zoom slightly less than 1 (the original panic route).
-                if frame.max[0] < 1.0 {
-                    frame.max[0] = f32::from_bits(frame.max[0].to_bits() + 1);
-                    assert!(old_crop.size()[0] / frame.size()[0] < 1.0);
-                }
-                recrop_camera_frame(&mut frame, old_crop, crop);
-                assert_inside(frame);
             }
         }
     }

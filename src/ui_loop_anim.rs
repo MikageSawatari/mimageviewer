@@ -193,14 +193,11 @@ fn initial_freeze(size: [u32; 2]) -> AnimMask {
         ..Default::default()
     }
 }
-fn initial_camera(size: [u32; 2], aspect: AspectRatio) -> CameraMotion {
-    let crop = camera_frame_at(aspect.crop(size), 1., [0.5, 0.5]);
-    CameraMotion {
-        start: crop,
-        middle: crop,
-    }
+fn initial_camera(_size: [u32; 2], aspect: AspectRatio) -> CameraMotion {
+    CameraMotion::new(aspect)
 }
-fn fixed_setting_has_content(doc: &LoopAnimDoc, aspect: AspectRatio, target: FixedTarget) -> bool {
+
+fn fixed_setting_has_content(doc: &LoopAnimDoc, _aspect: AspectRatio, target: FixedTarget) -> bool {
     match target {
         FixedTarget::Freeze => doc.freeze.as_ref().is_some_and(|m| {
             let defaults = AnimMask::default();
@@ -216,9 +213,7 @@ fn fixed_setting_has_content(doc: &LoopAnimDoc, aspect: AspectRatio, target: Fix
                 || m.expand_px != defaults.expand_px
                 || m.feather_px != defaults.feather_px
         }),
-        FixedTarget::Camera => doc
-            .camera
-            .is_some_and(|c| c != initial_camera(doc.work_size, aspect)),
+        FixedTarget::Camera => doc.camera.is_some_and(|c| c != CameraMotion::new(c.aspect)),
     }
 }
 
@@ -955,8 +950,8 @@ impl Editing {
             state.mask.target = mask::effective_target(mask, state.mask.target)
                 .unwrap_or(crate::app::LocalAdjustMaskEditTarget::None);
         }
-        if let Some(aspect) = self.doc.camera_aspect(state.aspect) {
-            state.aspect = aspect;
+        if let Some(camera) = self.doc.camera {
+            state.aspect = camera.aspect;
         }
         state.path.clear();
         state.ripple_drag = None;
@@ -1663,50 +1658,18 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool
 
 fn camera_frame_controls(
     ui: &mut egui::Ui,
-    frame: &mut NormalizedRect,
-    crop: NormalizedRect,
+    pose: &mut CameraPose,
+    size: [u32; 2],
+    aspect: AspectRatio,
 ) -> bool {
-    let base = crop.size();
-    let extent = frame.size();
-    let mut zoom = (base[0] / extent[0]).clamp(limits::CAMERA_ZOOM.min, limits::CAMERA_ZOOM.max);
-    let mut center = [
-        (frame.min[0] + frame.max[0]) * 0.5,
-        (frame.min[1] + frame.max[1]) * 0.5,
-    ];
-    let mut changed = knob(ui, "拡大率", &mut zoom, limits::CAMERA_ZOOM);
-    changed |= knob(ui, "位置 X", &mut center[0], limits::UNIT);
-    changed |= knob(ui, "位置 Y", &mut center[1], limits::UNIT);
+    let mut next = *pose;
+    let mut changed = knob(ui, "拡大率", &mut next.zoom, limits::CAMERA_ZOOM);
+    changed |= knob(ui, "位置 X", &mut next.center[0], limits::UNIT);
+    changed |= knob(ui, "位置 Y", &mut next.center[1], limits::UNIT);
     if changed {
-        *frame = camera_frame_at(crop, zoom, center);
+        *pose = next.constrained(size, aspect);
     }
     changed
-}
-
-fn camera_frame_at(crop: NormalizedRect, zoom: f32, center: [f32; 2]) -> NormalizedRect {
-    let zoom = zoom.clamp(limits::CAMERA_ZOOM.min, limits::CAMERA_ZOOM.max);
-    // Roundoff must never make an extent exceed the image, which would invert
-    // the center's clamp bounds. Both camera editing and aspect changes use this.
-    let size = crop.size().map(|edge| (edge / zoom).clamp(0.0, 1.0));
-    let mut frame = crop;
-    for axis in 0..2 {
-        let half = size[axis] * 0.5;
-        let center = center[axis].clamp(half, 1.0 - half);
-        // Work at the actual center, not by cancellation of coordinates near
-        // 0.5 and a large translation. Thin off-center frames retain precision.
-        frame.min[axis] = center - half;
-        frame.max[axis] = center + half;
-    }
-    frame
-}
-
-fn recrop_camera_frame(frame: &mut NormalizedRect, old_crop: NormalizedRect, crop: NormalizedRect) {
-    let zoom = (old_crop.size()[0] / frame.size()[0])
-        .clamp(limits::CAMERA_ZOOM.min, limits::CAMERA_ZOOM.max);
-    let center = [
-        (frame.min[0] + frame.max[0]) * 0.5,
-        (frame.min[1] + frame.max[1]) * 0.5,
-    ];
-    *frame = camera_frame_at(crop, zoom, center);
 }
 
 fn finish_path(ui_state: &mut LoopAnimUiState, doc: &mut LoopAnimDoc) -> bool {
@@ -1746,6 +1709,9 @@ fn panel_body(
     state: &mut LoopAnimUiState,
     warnings: Option<&DeriveWarnings>,
 ) -> (bool, Option<FixedTarget>) {
+    if let Some(camera) = doc.camera {
+        state.aspect = camera.aspect;
+    }
     let before_slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     let before_source_kind =
         mask::mask_ref(doc, before_slot).map(|m| std::mem::discriminant(&m.source));
@@ -1870,14 +1836,14 @@ fn panel_body(
         }
     }
     if let Some(camera) = &mut doc.camera {
-        let crop = state.aspect.crop(doc.work_size);
+        let aspect = camera.aspect;
         ui.push_id("camera_start", |ui| {
             ui.label("始まりの枠");
-            changed |= camera_frame_controls(ui, &mut camera.start, crop);
+            changed |= camera_frame_controls(ui, &mut camera.start, doc.work_size, aspect);
         });
         ui.push_id("camera_middle", |ui| {
             ui.label("途中の枠");
-            changed |= camera_frame_controls(ui, &mut camera.middle, crop);
+            changed |= camera_frame_controls(ui, &mut camera.middle, doc.work_size, aspect);
         });
     }
     ui.separator();
@@ -2605,7 +2571,9 @@ fn footer(
     });
     ui.horizontal(|ui| {
         ui.checkbox(&mut state.export_view, "書き出しの枠で見る");
-        let old_crop = state.aspect.crop(doc.work_size);
+        if let Some(camera) = doc.camera {
+            state.aspect = camera.aspect;
+        }
         if choice(
             ui,
             "縦横比",
@@ -2613,10 +2581,9 @@ fn footer(
             &AspectRatio::ALL.map(|a| (a, a.label())),
         ) {
             if let Some(camera) = &mut doc.camera {
-                let crop = state.aspect.crop(doc.work_size);
-                for frame in [&mut camera.start, &mut camera.middle] {
-                    recrop_camera_frame(frame, old_crop, crop);
-                }
+                camera.aspect = state.aspect;
+                camera.start = camera.start.constrained(doc.work_size, camera.aspect);
+                camera.middle = camera.middle.constrained(doc.work_size, camera.aspect);
                 changed = true;
             }
         }

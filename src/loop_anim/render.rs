@@ -46,18 +46,14 @@ pub(crate) fn camera_crop(doc: &LoopAnimDoc, phase: f32, fixed: [f32; 4]) -> [f3
     let Some(camera) = &doc.camera else {
         return fixed;
     };
+    let [first, halfway] = camera.frames(doc.work_size);
     let weight = timing::camera_weight(phase);
-    let start = [
-        camera.start.min[0],
-        camera.start.min[1],
-        camera.start.max[0],
-        camera.start.max[1],
-    ];
+    let start = [first.min[0], first.min[1], first.max[0], first.max[1]];
     let middle = [
-        camera.middle.min[0],
-        camera.middle.min[1],
-        camera.middle.max[0],
-        camera.middle.max[1],
+        halfway.min[0],
+        halfway.min[1],
+        halfway.max[0],
+        halfway.max[1],
     ];
     std::array::from_fn(|i| start[i] + (middle[i] - start[i]) * weight)
 }
@@ -1992,11 +1988,9 @@ mod gpu_tests {
         }
         let mut doc = make_doc(effects);
         doc.camera = Some(CameraMotion {
-            start: NormalizedRect::FULL,
-            middle: NormalizedRect {
-                min: [0.1, 0.1],
-                max: [0.9, 0.9],
-            },
+            aspect: AspectRatio::Source,
+            start: CameraPose::default(),
+            middle: CameraPose::new(1.25, [0.5, 0.5]),
         });
         let renderer = export(&gpu, install(&gpu, &source, &doc, 1.));
         let first = renderer

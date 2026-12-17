@@ -344,10 +344,10 @@ pub(super) fn fit_options(
     doc: &LoopAnimDoc,
     mut options: LoopAnimExportOptions,
 ) -> LoopAnimExportOptions {
-    // A draft stores the camera frames but not export options. Recover their
-    // aspect before fitting the process-local defaults to this document.
-    if let Some(aspect) = doc.camera_aspect(options.aspect) {
-        options.aspect = aspect;
+    // A configured camera owns its aspect, including after history and reopen.
+    // Without a camera, the process-local export preference remains authoritative.
+    if let Some(camera) = doc.camera {
+        options.aspect = camera.aspect;
     }
     let candidates = options.long_edge_candidates(doc);
     if !candidates.contains(&options.long_edge) {

@@ -402,7 +402,7 @@ mod gpu_tests {
     use super::*;
     use crate::anim_export_ui::{Destination, Naming, SourceNaming};
     use crate::egui037_stage4_gpu_tests::OffscreenGpu;
-    use crate::loop_anim::model::{CameraMotion, NormalizedRect};
+    use crate::loop_anim::model::{CameraMotion, CameraPose};
 
     fn fixture(
         source: &Path,
@@ -415,14 +415,9 @@ mod gpu_tests {
         pixels.save(source).unwrap();
         let mut recipe = recipe(source, format);
         recipe.doc.camera = Some(CameraMotion {
-            start: NormalizedRect {
-                min: [0., 0.],
-                max: [0.8, 0.8],
-            },
-            middle: NormalizedRect {
-                min: [0.2, 0.2],
-                max: [1., 1.],
-            },
+            aspect: AspectRatio::Source,
+            start: CameraPose::new(1.25, [0.4, 0.4]),
+            middle: CameraPose::new(1.25, [0.6, 0.6]),
         });
         recipe.export =
             LoopAnimExportOptions::for_document(&recipe.doc, format, AspectRatio::Source);

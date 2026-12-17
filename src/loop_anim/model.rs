@@ -321,9 +321,66 @@ impl NormalizedRect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraPose {
+    pub zoom: f32,
+    pub center: [f32; 2],
+}
+impl Default for CameraPose {
+    fn default() -> Self {
+        Self {
+            zoom: 1.,
+            center: [0.5, 0.5],
+        }
+    }
+}
+impl CameraPose {
+    pub fn new(zoom: f32, center: [f32; 2]) -> Self {
+        Self { zoom, center }
+    }
+    fn half_size(self, size: [u32; 2], aspect: AspectRatio) -> [f32; 2] {
+        aspect
+            .crop(size)
+            .size()
+            .map(|edge| (edge / self.zoom).clamp(0., 1.) * 0.5)
+    }
+    pub fn constrained(mut self, size: [u32; 2], aspect: AspectRatio) -> Self {
+        self.zoom = self
+            .zoom
+            .clamp(limits::CAMERA_ZOOM.min, limits::CAMERA_ZOOM.max);
+        let half = self.half_size(size, aspect);
+        self.center = std::array::from_fn(|i| self.center[i].clamp(half[i], 1. - half[i]));
+        self
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CameraMotion {
-    pub start: NormalizedRect,
-    pub middle: NormalizedRect,
+    pub aspect: AspectRatio,
+    pub start: CameraPose,
+    pub middle: CameraPose,
+}
+impl CameraMotion {
+    pub fn new(aspect: AspectRatio) -> Self {
+        Self {
+            aspect,
+            start: CameraPose::default(),
+            middle: CameraPose::default(),
+        }
+    }
+    pub fn frames(self, size: [u32; 2]) -> [NormalizedRect; 2] {
+        [self.start, self.middle].map(|pose| camera_frame(size, self.aspect, pose))
+    }
+}
+/// The only pose-to-rectangle conversion. The stored parameters are never
+/// reconstructed from these rounded bounds, including after aspect changes.
+pub fn camera_frame(size: [u32; 2], aspect: AspectRatio, pose: CameraPose) -> NormalizedRect {
+    let pose = pose.constrained(size, aspect);
+    let half = pose.half_size(size, aspect);
+    NormalizedRect {
+        min: std::array::from_fn(|i| pose.center[i] - half[i]),
+        max: std::array::from_fn(|i| pose.center[i] + half[i]),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -925,36 +982,6 @@ fn validate_size(size: [u32; 2]) -> Result<()> {
 }
 
 impl LoopAnimDoc {
-    /// Rank frame geometry independently of the saveability tolerance. Preserve
-    /// the preferred label when its geometry is equally good (e.g. Source/Wide
-    /// on an exact 16:9 source); otherwise use the nearest candidate, with ALL
-    /// order breaking remaining exact ties. No authoring aspect is stored twice.
-    pub(crate) fn camera_aspect(&self, preferred: AspectRatio) -> Option<AspectRatio> {
-        let camera = self.camera?;
-        let score = |aspect: AspectRatio| {
-            let crop = aspect.crop(self.work_size);
-            let width = f64::from(crop.max[0]) - f64::from(crop.min[0]);
-            let height = f64::from(crop.max[1]) - f64::from(crop.min[1]);
-            [camera.start, camera.middle]
-                .into_iter()
-                .map(|frame| {
-                    let w = f64::from(frame.max[0]) - f64::from(frame.min[0]);
-                    let h = f64::from(frame.max[1]) - f64::from(frame.min[1]);
-                    ((w * height) / (h * width) - 1.).abs()
-                })
-                .sum::<f64>()
-        };
-        let mut best: Option<(AspectRatio, f64)> = None;
-        for aspect in std::iter::once(preferred)
-            .chain(AspectRatio::ALL.into_iter().filter(|a| *a != preferred))
-        {
-            let error = score(aspect);
-            if error.is_finite() && best.is_none_or(|(_, previous)| error < previous) {
-                best = Some((aspect, error));
-            }
-        }
-        best.map(|(aspect, _)| aspect)
-    }
     pub fn new(
         source: LoopAnimSource,
         basis: SourceBasis,
@@ -1381,50 +1408,17 @@ fn validate_camera(
     size: [u32; 2],
     aspect: Option<AspectRatio>,
 ) -> Result<()> {
-    const RELATIVE_TOLERANCE: f64 = 1e-4;
-    // Stored bounds are f32. Measure in f64 and account for the rounding of
-    // each bound, which matters for a narrow crop centered around 0.5.
-    let measure = |frame: NormalizedRect| {
-        let extent: [f64; 2] =
-            std::array::from_fn(|axis| f64::from(frame.max[axis]) - f64::from(frame.min[axis]));
-        let error: [f64; 2] = std::array::from_fn(|axis| {
-            [frame.min[axis], frame.max[axis]]
-                .iter()
-                .map(|v| f64::from(v.abs().max(f32::MIN_POSITIVE)))
-                .sum::<f64>()
-                * f64::from(f32::EPSILON)
-                * 0.5
-        });
-        (extent, error)
-    };
-    let mut reference = aspect.map(|a| measure(a.crop(size)));
-    for frame in [camera.start, camera.middle] {
+    if aspect.is_some_and(|aspect| aspect != camera.aspect) {
+        return Err(invalid("カメラの枠の縦横比が一致しません"));
+    }
+    for pose in [camera.start, camera.middle] {
+        range(pose.zoom, limits::CAMERA_ZOOM, "カメラの拡大率")?;
+        point(pose.center)?;
+        let frame = camera_frame(size, camera.aspect, pose);
         point(frame.min)?;
         point(frame.max)?;
-        let (extent, error) = measure(frame);
-        if extent.iter().any(|&v| v <= 0.0) {
+        if frame.size().iter().any(|&v| v <= 0.) {
             return Err(invalid("カメラの枠の面積が0です"));
-        }
-        // Without export options (a draft), infer one maximal 1x crop from
-        // the start frame. Both frames must then use that same aspect ratio.
-        let (reference, reference_error) = *reference.get_or_insert_with(|| {
-            let long = extent[0].max(extent[1]);
-            (extent.map(|v| v / long), error.map(|v| v / long))
-        });
-        let zoom: [f64; 2] = std::array::from_fn(|axis| reference[axis] / extent[axis]);
-        let rounding: [f64; 2] = std::array::from_fn(|axis| {
-            reference_error[axis] / reference[axis] + error[axis] / extent[axis]
-        });
-        if (zoom[0] / zoom[1] - 1.0).abs() > RELATIVE_TOLERANCE + rounding[0] + rounding[1] {
-            return Err(invalid("カメラの枠の縦横比が一致しません"));
-        }
-        for axis in 0..2 {
-            let tolerance = RELATIVE_TOLERANCE + rounding[axis];
-            if zoom[axis] < f64::from(limits::CAMERA_ZOOM.min) * (1.0 - tolerance)
-                || zoom[axis] > f64::from(limits::CAMERA_ZOOM.max) * (1.0 + tolerance)
-            {
-                return Err(invalid("カメラの拡大率が範囲外です"));
-            }
         }
     }
     Ok(())
@@ -1434,45 +1428,6 @@ fn validate_camera(
 mod tests {
     use super::*;
     use local_adjust_core::{MaskAlpha, RasterMask, SubjectMask};
-
-    #[test]
-    fn camera_aspect_ranks_near_candidates_separately_from_save_validation() {
-        for size in [[1127, 634], [1600, 900]] {
-            let mut doc = doc();
-            doc.work_size = size;
-            let frame = AspectRatio::Wide.crop(size);
-            doc.camera = Some(CameraMotion {
-                start: frame,
-                middle: frame,
-            });
-            // Both candidates are saveable, but that does not make them equal
-            // candidates for restoring an explicit Wide choice.
-            assert!(validate_camera(doc.camera.unwrap(), size, Some(AspectRatio::Source)).is_ok());
-            assert!(validate_camera(doc.camera.unwrap(), size, Some(AspectRatio::Wide)).is_ok());
-            assert_eq!(
-                doc.camera_aspect(AspectRatio::Wide),
-                Some(AspectRatio::Wide)
-            );
-            if size == [1127, 634] {
-                assert_eq!(
-                    doc.camera_aspect(AspectRatio::Source),
-                    Some(AspectRatio::Wide)
-                );
-            }
-            assert_eq!(
-                doc.camera_aspect(AspectRatio::Square),
-                Some(if size == [1600, 900] {
-                    AspectRatio::Source
-                } else {
-                    AspectRatio::Wide
-                })
-            );
-            let requested = doc.camera_aspect(AspectRatio::Wide);
-            for _ in 0..3 {
-                assert_eq!(doc.camera_aspect(AspectRatio::Wide), requested);
-            }
-        }
-    }
 
     fn source() -> LoopAnimSource {
         LoopAnimSource {
@@ -1940,83 +1895,49 @@ mod tests {
     }
 
     #[test]
-    fn camera_requires_uniform_zoom_for_the_export_aspect() {
-        let frame = NormalizedRect {
-            min: [0.0, 0.1],
-            max: [1.0, 0.9],
-        };
-        let camera = CameraMotion {
-            start: frame,
-            middle: frame,
-        };
-        // Both axes are individually in 1..1.3 and the two frames match,
-        // but X=1 and Y=1.25 must not stretch a square export.
-        assert!(validate_camera(camera, [8, 8], None).is_ok());
-        assert!(validate_camera(camera, [8, 8], Some(AspectRatio::Square)).is_err());
+    fn camera_parameters_own_the_export_aspect_and_reject_old_rectangles() {
         let mut document = doc();
-        document.camera = Some(camera);
-        let mut recipe = recipe(document);
-        recipe.export.aspect = AspectRatio::Square;
-        assert!(recipe.to_json().is_err());
-        assert!(LoopAnimRecipe::from_json(&raw_recipe(&recipe)).is_err());
-
-        let almost_square = NormalizedRect {
-            min: [0.0, 0.0005],
-            max: [1.0, 0.9995],
-        };
-        assert!(
-            validate_camera(
-                CameraMotion {
-                    start: almost_square,
-                    middle: almost_square
-                },
-                [8, 8],
-                Some(AspectRatio::Square),
-            )
-            .is_err()
-        );
+        document.camera = Some(CameraMotion::new(AspectRatio::Wide));
+        let mut saved = recipe(document.clone());
+        saved.export.aspect = AspectRatio::Square;
+        assert!(saved.to_json().is_err());
+        assert!(LoopAnimRecipe::from_json(&raw_recipe(&saved)).is_err());
+        let baseline: serde_json::Value =
+            serde_json::from_str(&document.to_draft_json().unwrap()).unwrap();
+        for pose in [
+            serde_json::json!({"zoom": 1.31, "center": [0.5,0.5]}),
+            serde_json::json!({"zoom":1.,"center":[-0.1,0.5]}),
+            serde_json::json!({"zoom":null,"center":[0.5,0.5]}),
+            serde_json::json!({"min":[0.,0.],"max":[1.,1.]}),
+        ] {
+            let mut bad = baseline.clone();
+            bad["camera"]["start"] = pose;
+            assert!(
+                LoopAnimDoc::from_draft_json(&bad.to_string(), document.source.clone()).is_err()
+            );
+        }
+        let mut old = baseline.clone();
+        old["camera"] = serde_json::json!({"start":{"min":[0.,0.],"max":[1.,1.]},"middle":{"min":[0.,0.],"max":[1.,1.]}});
+        assert!(LoopAnimDoc::from_draft_json(&old.to_string(), document.source.clone()).is_err());
+        let mut unknown = baseline;
+        unknown["camera"]["aspect"] = serde_json::json!("Unknown");
+        assert!(LoopAnimDoc::from_draft_json(&unknown.to_string(), document.source).is_err());
     }
-
     #[test]
-    fn camera_relative_comparison_accepts_uniform_extreme_crops() {
+    fn camera_parameter_validation_accepts_uniform_extreme_crops() {
         for size in [[1, 2560], [2560, 1], [2560, 1440]] {
             for aspect in AspectRatio::ALL {
-                let base = aspect.crop(size);
-                let extent = base.size();
-                for zoom in [1.0, 1.1, 1.25, 1.3] {
-                    let frame = NormalizedRect {
-                        min: extent.map(|v| 0.5 - v / (2.0 * zoom)),
-                        max: extent.map(|v| 0.5 + v / (2.0 * zoom)),
-                    };
-                    let camera = CameraMotion {
-                        start: base,
-                        middle: frame,
-                    };
-                    assert!(
-                        validate_camera(camera, size, Some(aspect)).is_ok(),
-                        "{size:?} {aspect:?} zoom={zoom}"
-                    );
-                    assert!(
-                        validate_camera(camera, size, None).is_ok(),
-                        "draft {size:?} {aspect:?} zoom={zoom}"
-                    );
+                for zoom in [1., 1.1, 1.25, 1.3] {
+                    for center in [[0., 0.5], [1., 0.5], [0.5, 0.], [0.5, 1.], [0.2, 0.8]] {
+                        let camera = CameraMotion {
+                            aspect,
+                            start: CameraPose::default(),
+                            middle: CameraPose::new(zoom, center).constrained(size, aspect),
+                        };
+                        assert!(validate_camera(camera, size, Some(aspect)).is_ok());
+                        assert!(validate_camera(camera, size, None).is_ok());
+                    }
                 }
-                let stretched = NormalizedRect {
-                    min: [0.5 - extent[0] * 0.5, 0.5 - extent[1] * 0.4],
-                    max: [0.5 + extent[0] * 0.5, 0.5 + extent[1] * 0.4],
-                };
-                assert!(
-                    validate_camera(
-                        CameraMotion {
-                            start: stretched,
-                            middle: stretched
-                        },
-                        size,
-                        Some(aspect),
-                    )
-                    .is_err(),
-                    "{size:?} {aspect:?} anisotropic crop"
-                );
             }
         }
     }
@@ -2029,21 +1950,16 @@ mod tests {
             aspect: AspectRatio::Portrait,
             ..LoopAnimExportOptions::default()
         };
-        let base = export.aspect.crop(doc.work_size);
-        let extent = base.size();
-        let middle = NormalizedRect {
-            min: [0.5 - extent[0] / 2.6, 0.5 - extent[1] / 2.6],
-            max: [0.5 + extent[0] / 2.6, 0.5 + extent[1] / 2.6],
-        };
         doc.camera = Some(CameraMotion {
-            start: base,
-            middle,
+            aspect: export.aspect,
+            start: CameraPose::default(),
+            middle: CameraPose::new(1.3, [0.5, 0.5]),
         });
         assert_eq!(export.long_edge_candidates(&doc), vec![720, 1080]);
         export.long_edge = 1080;
         assert!(export.validate(&doc).is_ok());
         assert_eq!(export.canvas_size(&doc), [608, 1080]);
-        doc.camera.as_mut().unwrap().start.min[0] = -0.1;
+        doc.camera.as_mut().unwrap().start.center[0] = -0.1;
         assert!(doc.validate().is_err());
         doc.camera = None;
         doc.work_size = [1, 2560];
@@ -2116,8 +2032,9 @@ impl LoopAnimExportOptions {
     }
     pub fn available_size(&self, doc: &LoopAnimDoc) -> [f32; 2] {
         let extent = if let Some(c) = doc.camera {
-            let a = c.start.size();
-            let b = c.middle.size();
+            let [a, b] = c.frames(doc.work_size);
+            let a = a.size();
+            let b = b.size();
             [a[0].min(b[0]), a[1].min(b[1])]
         } else {
             self.aspect.crop(doc.work_size).size()

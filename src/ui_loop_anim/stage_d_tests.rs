@@ -676,11 +676,7 @@ pub(super) mod gpu_tests {
         let mut doc = super::super::tests::document();
         doc.work_size = [64, 64];
         doc.basis.composed_size = doc.work_size;
-        let crop = AspectRatio::Source.crop(doc.work_size);
-        doc.camera = Some(CameraMotion {
-            start: crop,
-            middle: crop,
-        });
+        doc.camera = Some(CameraMotion::new(AspectRatio::Source));
         edit.doc = Arc::new(doc);
         let original = edit.doc.clone();
         let mut parameter = (*edit.doc).clone();
