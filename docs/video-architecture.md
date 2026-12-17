@@ -3776,7 +3776,7 @@ UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` dead
 
 ブックマークを作らずに、A と B の位置を決めてその区間をくり返す。動画 (native presenter) と
 音楽ビュー (音声ファイル・動画→音声モード) の両方。**保存しない** (その再生の間だけ)。
-設計レビュー 1 回目 (Astra、2026-12-18) の P1 4 件・P2 4 件・P3 2 件を反映済み。
+設計レビュー 1 回目 (Astra、2026-12-18) の P1 4 件・P2 4 件・P3 2 件と、2 回目の P1 2 件・P2 2 件を反映済み。
 
 #### 操作
 
@@ -3790,11 +3790,15 @@ UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` dead
   (`Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, ...`)。§1.1140 の「…」メニューを入れるときは、
   同じ A-B の操作と表示状態を参照させる (独自の縮小表示や別メニューは作らない)。
 - 位置は `player.user_seek_base_secs()` (送信済みで未反映のシークも含む位置、ブックマーク追加と同じ)。
+- `player.info()` (`VideoInfo`) がまだ届いていない間は受けない (「再生の準備中です」)。届く前は長さが
+  分からず seek 先の上限も無いので、末尾の条件を確かめられないため。情報が届いて長さそのものが不明な
+  (0 以下の) 媒体では末尾の条件を省いて受ける。
 - A を決めるとき: 長さが分かっていて、末尾まで `SAFE_LOOP_MIN_REMAINING_SECS` (1.0 秒、EOF の
   ループ先の安全弁 `clamp_loop_seek_target` と同じ値を共有する) 未満なら受けず「末尾に近すぎます」を出す
   (A が末尾 1 秒以内だと EOF のループ先が 0 秒に置き換わり、区間でなく先頭へ戻るため)。
 - B を決めるとき:
-  - B < A なら入れ替える (区間は常に小さい方が A。入れ替え後の A は元の A より前なので上の条件を満たす)。
+  - B < A なら入れ替える (区間は常に小さい方が A)。入れ替えた後の区間も、末尾の条件をもう一度確かめる
+    (満たさなければ「末尾に近すぎます」で A だけの状態のまま)。
   - |B − A| < `AB_REPEAT_MIN_SPAN_SECS` (0.25 秒) なら **解除する** (「A-B リピートを解除」)。同じ位置で
     2 度押した = 取り消し、として扱う。A だけの状態を取り消す操作を別に作らない。
   - 受けたら直ちに A へ seek する。seek は利用者の seek と同じ helper (動画はマーカー移動と同じ経路、
@@ -3820,15 +3824,21 @@ pub enum AbRepeatState { Off, APending { a: f64 }, Active { a: f64, b: f64 } }  
   2. **別の項目への open が受理された共通の境界** (`src/app.rs` の fullscreen open の受理、
      `previous_idx != idx` で normalize の後始末をしている所と同じ場所)。混在フォルダで
      動画 → 静止画 → 元の動画と動くと、先読みや連結読みの整理で旧 player が cache に残り再利用される
-     ことがあるため、寿命だけに頼らない。ここでは旧 item の player の A-B を Off にするだけで、
-     loop enabled / target は戻ってきたときの通常の apply が作り直す。同じ item の refresh・別 context の
-     open・移動候補の解決の開始では消さない。
+     ことがあるため、寿命だけに頼らない。同じ item の refresh・別 context の open・移動候補の解決の
+     開始では消さない。
+- **`player.clear_ab_repeat()` は、Active だったときは loop target を 0.0 に戻す** (player が loop target も
+  持つので、解除と target の復元を同じ所有者の 1 つの操作にする)。cache から戻る経路は apply を通らず、
+  Phase 1 は target を書かないため、こうしないと A がループ先として残る (Full のまま往復すると EOF で A へ
+  戻る)。0.0 は Off / Full の正しい値で、Chapter / Bookmark は再生中の境界 tick の Continue が区間の開始へ
+  書き直す。利用者の解除・連続再生による解除ではこの後に apply も呼ぶ。
 - 同じ player を使い続ける切り替え (動画↔音声モード、in-window ↔ フルスクリーン、F11 の placement 変更、
   音声モード終了時の output 再 attach、viewer context の退避と復帰) では保つ。
 - HUD への同期: 動画 HUD へは `poll_video` Phase 1 が **毎 tick** `player.set_native_ab_repeat(state)` で
-  押す (今の `set_native_loop_mode` と同じ所・同じやり方。output 側は前回値と同じなら command を送らない)。
-  これで presenter の作り直し・再 attach の後も今の値に戻り、再利用 presenter の `SwitchSource` で
-  新しい player に替わったときは新しい player の Off が送られて旧表示が消える。音楽 HUD は player から
+  押す (今の `set_native_loop_mode` と同じ所・同じやり方)。同値の判定は output 側でなく **render core 側**
+  で行い (`set_loop_mode` と同じ)、output thread は `cur_loop_mode` と同じく最新値 `cur_ab_repeat` を持って
+  placement の作り直し (F11 で同じ output の中の presenter だけが替わる場合) に適用し直す。再利用
+  presenter の `SwitchSource` で新しい player に替わったときは、新しい player の Off が次の tick で送られて
+  旧表示が消える。音楽 HUD は player から
   直接読む。音楽の非操作表示 (chrome snapshot、`MusicChromeViewState` ほか) にも状態を載せる。
 - 複数ウィンドウ: player は viewer context ごとの `fs_cache` にあるので、状態も context ごとに分かれる。
   detached の述語・viewport 経路には触れない。
@@ -3873,7 +3883,10 @@ L の循環に A/B を決める操作を混ぜることもできない。
   - 連続再生: A-B の 1 段送りの関数で、連続再生中は受けない (「連続再生中は A-B リピート無効」、
     A-B ボタンは灰色、スクリプトの受付も同じ)。連続再生を入れる 2 つの setter (動画
     `set_video_continuous_mode_common`、音楽 `set_music_continuous_mode`) で、A-B を (APending も) 消す
-    (「A-B リピートを解除」)。ゲームパッドのプレビュー・確定はこの setter を通るので追加の入口は要らない。
+    (「A-B リピートを解除」)。ゲームパッドのリングは音楽ビューでも動画用の setter を呼ぶので、解除は 2 つの
+    setter の共通の helper にまとめ、案内の出し先 (右上のトースト / `show_feedback_toast`) と通常ループの
+    再適用 (`apply_loop_mode_to_player` / `apply_music_loop_mode`) は、そのときの音楽ビューの判定
+    (`fs_music_view_active` と同じ判定) で振り分ける。
     連続再生中は境界の tick 自体が走らないので、これで「連続再生 + A-B」の組み合わせは存在しない。
 - 解除したら `apply_loop_mode_to_player` / `apply_music_loop_mode` を呼び直し、ループ設定の loop enabled /
   target に戻す。
