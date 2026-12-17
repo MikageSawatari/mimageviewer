@@ -4392,6 +4392,9 @@ impl App {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&target_idx) {
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
             }
+            if !self.video_tile_mode_active {
+                self.close_music_playback_controls();
+            }
             self.video_tile_mode_active = true;
             self.video_tile_swap_pending = Some(VideoTileSwapPending {
                 target_idx,
@@ -10377,6 +10380,9 @@ impl App {
         match status {
             SwapStatus::Ready => {
                 let screen = self.video_tile_layout_size(target_idx, ctx);
+                if !self.video_tile_mode_active {
+                    self.close_music_playback_controls();
+                }
                 self.video_tile_mode_active = true;
                 self.video_tile_state = self.build_video_tile_state_for(target_idx, screen);
                 self.video_tile_swap_pending = None;
@@ -10396,6 +10402,9 @@ impl App {
             SwapStatus::Timeout => {
                 self.video_tile_swap_pending = None;
                 self.video_tile_state = None;
+                if !self.video_tile_mode_active {
+                    self.close_music_playback_controls();
+                }
                 self.video_tile_mode_active = true;
                 self.video_tile_reopen_pending = true;
                 self.video_tile_reopen_deadline = Some(now + std::time::Duration::from_secs(3));
@@ -10427,6 +10436,9 @@ impl App {
                 // During rapid wheel navigation the target can fail to produce metadata for a few
                 // frames (or be an unsupported video), but the next wheel tick should still use the
                 // tile fast-swap path instead of falling back to normal fullscreen navigation.
+                if !self.video_tile_mode_active {
+                    self.close_music_playback_controls();
+                }
                 self.video_tile_mode_active = true;
                 self.video_tile_reopen_pending = true;
                 self.video_tile_reopen_deadline = Some(now + std::time::Duration::from_secs(3));
@@ -12193,6 +12205,9 @@ impl App {
                 let screen = self.video_tile_layout_size(fs_idx, ctx);
                 self.video_tile_state = self.build_video_tile_state_for(fs_idx, screen);
                 if self.video_tile_state.is_some() {
+                    if !self.video_tile_mode_active {
+                        self.close_music_playback_controls();
+                    }
                     self.video_tile_mode_active = true;
                     self.video_tile_reopen_pending = false;
                     self.video_tile_reopen_deadline = None;
@@ -14779,6 +14794,7 @@ impl App {
         match attach {
             Ok(()) => {
                 self.video_zoom_state = None;
+                self.close_music_playback_controls();
                 self.music_vst_shell = Some(super::MusicVstShell {
                     fs_idx,
                     activated: false,
@@ -14948,6 +14964,7 @@ impl App {
     /// (`NativeVideoOutputEvent::ToggleAudioMode`)、音声モード維持 source-swap の deferred completion。
     #[cfg(windows)]
     pub(crate) fn reset_video_audio_side_panel_sessions(&mut self, fs_idx: usize) {
+        self.close_music_playback_controls();
         self.music_transcript_panel.reset();
         self.music_left_panel_active = false;
         self.music_right_panel_active = false;
@@ -15751,6 +15768,7 @@ impl App {
         if let Some(runtime) = self.video_audio_mode_runtime.as_mut() {
             runtime.presenter_phase = super::VideoAudioPresenterPhase::HandoffCancelled;
         }
+        self.close_music_playback_controls();
         self.video_audio_vst = Some(super::VideoAudioVstState {
             fs_idx,
             phase: super::VideoAudioVstPhase::Opening,
@@ -16637,6 +16655,9 @@ impl App {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&target_idx) {
             player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
         }
+        if !self.video_tile_mode_active {
+            self.close_music_playback_controls();
+        }
         self.video_tile_mode_active = true;
         self.video_tile_swap_pending = Some(VideoTileSwapPending {
             target_idx: started.target_idx,
@@ -16906,6 +16927,9 @@ impl App {
                 self.set_native_video_tile_preparing_overlay(current_idx);
             }
             if restore_target_is_video {
+                if !self.video_tile_mode_active {
+                    self.close_music_playback_controls();
+                }
                 self.video_tile_mode_active = true;
                 self.video_tile_reopen_pending = true;
                 self.video_tile_reopen_deadline =

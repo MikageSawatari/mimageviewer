@@ -25514,7 +25514,7 @@ impl App {
 
     // draw_fs_music_view (プラットフォーム非依存) から呼ばれるため cfg(windows) を
     // 付けない (review-v2.3.0 P3)。Windows 専用要素 (VST) は内部で cfg フォールバック。
-    fn active_music_chrome_view_state(
+    pub(crate) fn active_music_chrome_view_state(
         &self,
         fs_idx: usize,
         title: String,
@@ -45578,6 +45578,11 @@ impl App {
             primary_suppression.suppresses_current_frame(),
             &overflow_pointer_input,
         );
+        #[cfg(windows)]
+        if music_view_active && let Some(fs_idx) = panel_fs_idx {
+            let hud = music_hud_rects(full_rect)[1];
+            self.prepare_music_hud_for_wheel(ui, full_rect, hud, fs_idx);
+        }
         let wheel_options = ctx.options(|o| o.input_options);
         let wheel_segments =
             ctx.input(|input| crate::wheel_input::remaining_wheel_segments(input, wheel_options));
@@ -45623,6 +45628,11 @@ impl App {
                         ))
                     })
                     .unwrap_or(false);
+            #[cfg(windows)]
+            let music_speed_wheel_owned =
+                music_view_active && self.music_speed_owns_wheel(ctx, modifiers);
+            #[cfg(not(windows))]
+            let music_speed_wheel_owned = false;
             let handle_wheel_here = should_handle_fullscreen_wheel(
                 cursor_in_panel_for_wheel,
                 cursor_in_depth_panel,
@@ -45635,7 +45645,9 @@ impl App {
                     || fs_rotation_popup_open(ctx)
                     || fs_still_seek_strip_popup_open(ctx)
                     || (music_view_active
-                        && (music_audio_popup_open || self.music_speed_popup_open)),
+                        && (music_audio_popup_open
+                            || self.music_playback_popup.is_open()
+                            || music_speed_wheel_owned)),
             );
             #[cfg(windows)]
             if self.viewer_session_is_detached_or_switching()
@@ -67091,6 +67103,9 @@ impl App {
         // 上下バーが Light 基調で中央のダーク波形と食い違っていた)。
         let dark = true;
         let [top_rect, hud_rect] = music_hud_rects(full_rect);
+        #[cfg(windows)]
+        self.prepare_music_hud_for_wheel(ui, full_rect, hud_rect, fs_idx);
+
         let painter = ui.painter_at(content_rect);
         // 背景色はタイムラインのラベル列 / 左右隙間と共有 (実機 FB 2026-07、色の不揃い解消)。
         let bg = crate::ui_music_timeline::MUSIC_VIEW_BG;
@@ -67150,6 +67165,7 @@ impl App {
 
         // デコード失敗などのエラーは中央に出して終了。
         if let Some(e) = err {
+            self.close_music_playback_controls();
             // スキャンモーダル中にデコードエラーが出ると、モーダルは (この early-return で)
             // 描かれないのに `music_normalize_modal_active` が入力抑止だけ残し、ESC / 閉じるが
             // 効かなくなる。壊れたファイルのスキャンは無意味なのでここでキャンセルして入力
@@ -67373,7 +67389,7 @@ impl App {
             || right_hover
             || music_modal_open
             || audio_track_popup_open
-            || self.music_speed_popup_open;
+            || self.music_playback_popup.is_open();
 
         let show_timeline = !music_shell_active
             && self
@@ -67390,7 +67406,11 @@ impl App {
         );
         // 左右パネルと HUD popup は中央タイムラインに重なる。ホイールを一度退避し、
         // 後段のパネル・popup 描画前に戻して背面の ScrollArea に渡さない。
-        let mut panel_scroll_input = pointer_over_panel
+        #[cfg(windows)]
+        let speed_wheel_pointer = self.music_speed_owns_wheel(ctx, egui::Modifiers::NONE);
+        #[cfg(not(windows))]
+        let speed_wheel_pointer = false;
+        let mut panel_scroll_input = (pointer_over_panel || speed_wheel_pointer)
             .then(|| FsHudPopupWheelInput::take(ctx, FsHudPopupWheelTarget::TopBar));
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             let status_rect = egui::Rect::from_min_max(
@@ -68045,7 +68065,7 @@ mod music_full_width_hud_tests {
                 assert_eq!(app.settings.video_volume, volume);
                 assert_eq!(app.video_playback_speed, speed);
                 assert!(app.music_hud_last_volume_target.is_none());
-                assert!(!app.music_speed_popup_open);
+                assert!(!app.music_playback_popup.is_open());
             }
             // Shown volume, or its old area when dropped, stays modal including drag.
             let probe = frame(&mut app, &ctx, size, vec![]);
@@ -87827,7 +87847,8 @@ mod tests {
             for popup in [false, true] {
                 let (mut app, ctx) = media_wheel_seek_fixture(false, 50.0, false);
                 let pointer = if popup {
-                    app.music_speed_popup_open = true;
+                    app.music_playback_popup =
+                        crate::video::playback_controls::PlaybackPopup::BarSpeed;
                     egui::pos2(400.0, 300.0)
                 } else {
                     app.music_left_panel_active = true;

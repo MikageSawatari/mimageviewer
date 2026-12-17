@@ -12,6 +12,9 @@
 //!
 //! フルスクリーン内は黒背景ベース統一なので、両パネルとも常にダーク配色で描く。
 
+use crate::video::playback_controls::PlaybackPopup;
+#[cfg(windows)]
+use crate::video::playback_controls::{finish_moved_control, overflow_panel_layout};
 use std::path::Path;
 
 use crate::app::App;
@@ -762,6 +765,7 @@ const MUSIC_HUD_ITEMS: [MusicHudItem; 18] = [
 ];
 
 #[cfg(windows)]
+#[derive(Clone)]
 struct MusicHudRowLayout {
     rects: [Option<egui::Rect>; 18],
     time_text: String,
@@ -2135,10 +2139,50 @@ impl App {
             }
         }
 
-        let layout = music_hud_row_layout(
-            hud_rect,
-            measure_music_hud_row(ui, chrome, &audio_track_rows),
-        );
+        if presentation == MusicHudPresentation::Disabled
+            && self
+                .music_hud_runtime
+                .scope
+                .as_ref()
+                .is_none_or(|(ctx, _, owner)| {
+                    ctx.viewport_id() != ui.ctx().viewport_id() || *owner != fs_idx
+                })
+        {
+            let layout = music_hud_row_layout(
+                hud_rect,
+                measure_music_hud_row(ui, chrome, &audio_track_rows),
+            );
+            let navigation = layout.navigation();
+            let _ = draw_music_playback_row(
+                ui,
+                hud_rect,
+                fs_idx,
+                chrome,
+                &layout,
+                &audio_track_rows,
+                audio_track_selector_id,
+                limiter_visible,
+                presentation,
+                &self.keymap,
+                &mut None,
+                &mut false,
+            );
+            painter.rect_filled(hud_rect, 0.0, egui::Color32::from_black_alpha(84));
+            return navigation;
+        }
+        if !interactive {
+            let frame = self.music_hud_runtime.frame.take();
+            self.close_music_playback_controls();
+            self.music_hud_runtime.frame = frame;
+        }
+        self.prepare_music_hud_for_wheel(ui, ui.max_rect(), hud_rect, fs_idx);
+        let frame = self
+            .music_hud_runtime
+            .frame
+            .take()
+            .expect("current music HUD geometry");
+        let layout = frame.layout;
+        let panel = frame.panel;
         if presentation == MusicHudPresentation::NormalizeScan {
             // Preserve the existing disabled selector's popup-close behavior even
             // when its slot is omitted by narrow compaction.
@@ -2173,7 +2217,7 @@ impl App {
             selected_audio_track,
             nav_file,
             toggle_normalize,
-        } = draw_music_playback_row(
+        } = draw_music_playback_row_with_popup(
             ui,
             hud_rect,
             fs_idx,
@@ -2185,7 +2229,10 @@ impl App {
             presentation,
             &self.keymap,
             &mut self.music_hud_last_volume_target,
-            &mut self.music_speed_popup_open,
+            &mut self.music_playback_popup,
+            &mut self.music_hud_runtime,
+            &mut self.music_speed_wheel_remainder,
+            panel.as_ref(),
         );
         let seek_to = row_seek_to.or(seek_to);
 
@@ -2271,6 +2318,9 @@ impl App {
             } else {
                 self.handle_toggle_normalize(&ctx, fs_idx);
             }
+        }
+        if self.music_normalize_modal_active(fs_idx) {
+            self.close_music_playback_controls();
         }
 
         // 前/次ファイル移動 (動画 HUD の ↑↓ = VideoPrevFile/NextFile と同じ経路)。表示順の
@@ -2368,6 +2418,562 @@ struct MusicHudRowActions {
     toggle_normalize: bool,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct MusicHudRuntime {
+    #[cfg(windows)]
+    source: Option<std::path::PathBuf>,
+    #[cfg(windows)]
+    frame: Option<MusicHudFrame>,
+    #[cfg(windows)]
+    places: [Option<MusicControlPlace>; 18],
+    #[cfg(windows)]
+    scope: Option<(egui::Context, egui::Id, usize)>,
+    #[cfg(windows)]
+    popup_rect: Option<egui::Rect>,
+    #[cfg(windows)]
+    panel_rect: Option<egui::Rect>,
+    #[cfg(windows)]
+    speed_rect: Option<egui::Rect>,
+}
+
+#[cfg(windows)]
+#[derive(Clone)]
+struct MusicHudFrame {
+    pass: u64,
+    viewport: egui::ViewportId,
+    fs_idx: usize,
+    hud: egui::Rect,
+    layout: MusicHudRowLayout,
+    panel: Option<crate::video::playback_controls::OverflowPanelLayout>,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MusicControlPlace {
+    Bar,
+    Panel,
+}
+
+#[cfg(windows)]
+const MUSIC_FALLING: [MusicHudItem; 12] = {
+    use MusicHudItem::*;
+    [
+        Start, Loop, AbRepeat, Continuous, PrevMarker, NextMarker, Time, Speed, Norm, Volume, Db,
+        Limiter,
+    ]
+};
+
+#[cfg(windows)]
+fn music_placed_id(id: egui::Id, place: MusicControlPlace) -> egui::Id {
+    if place == MusicControlPlace::Panel {
+        id.with("overflow_panel")
+    } else {
+        id
+    }
+}
+
+#[cfg(windows)]
+fn music_control_id(
+    scope: egui::Id,
+    fs_idx: usize,
+    item: MusicHudItem,
+    place: MusicControlPlace,
+) -> egui::Id {
+    use MusicHudItem::*;
+    let name = match item {
+        Start => "music_hud_start",
+        Loop => "music_hud_loop",
+        AbRepeat => "music_hud_ab_repeat",
+        Continuous => "music_hud_continuous",
+        PrevMarker => "music_hud_prevbm",
+        NextMarker => "music_hud_nextbm",
+        Speed => "music_hud_speed",
+        Norm => "music_hud_normalize",
+        Volume => "music_hud_vol",
+        Db => "music_hud_db",
+        Limiter => "music_hud_limiter",
+        Time => "music_hud_time",
+        _ => unreachable!("bar-only music control"),
+    };
+    music_placed_id(scope.with((name, fs_idx)), place)
+}
+
+#[cfg(windows)]
+fn music_overflow_layout(
+    layout: &MusicHudRowLayout,
+    hud: egui::Rect,
+    container: egui::Rect,
+) -> Option<crate::video::playback_controls::OverflowPanelLayout> {
+    let more = layout.rects[MusicHudItem::More as usize]?;
+    let groups = layout
+        .hidden
+        .iter()
+        .map(|item| {
+            vec![(
+                *item as usize,
+                layout.nominal_widths[*item as usize].unwrap(),
+            )]
+        })
+        .collect::<Vec<_>>();
+    Some(overflow_panel_layout(&groups, more, container, hud.top()))
+}
+
+#[cfg(windows)]
+fn music_speed_wheel(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    current: f64,
+    remainder: &mut f32,
+) -> Option<f64> {
+    let visible = rect.intersect(ui.clip_rect());
+    if !ui.is_enabled()
+        || !ui.ctx().input(|i| {
+            i.pointer
+                .hover_pos()
+                .is_some_and(|pos| visible.contains(pos))
+        })
+    {
+        *remainder = 0.0;
+        return None;
+    }
+    let options = ui.ctx().options(|o| o.input_options);
+    let line_points = options.line_scroll_speed.max(f32::MIN_POSITIVE);
+    let page_height = ui.ctx().content_rect().height();
+    let mut speed = current;
+    let mut stepped = false;
+    ui.ctx().input_mut(|input| {
+        let before = input.events.len();
+        input.events.retain(|event| {
+            let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if modifiers.alt
+                || modifiers.ctrl
+                || modifiers.shift
+                || modifiers.command
+                || modifiers.mac_cmd
+            {
+                return true;
+            }
+            let lines = match unit {
+                egui::MouseWheelUnit::Line => delta.y,
+                egui::MouseWheelUnit::Point => delta.y / line_points,
+                egui::MouseWheelUnit::Page => delta.y * page_height / line_points,
+            };
+            if !lines.is_finite() {
+                return false;
+            }
+            if lines != 0.0 {
+                if remainder.signum() != lines.signum() {
+                    *remainder = 0.0;
+                }
+                *remainder += lines;
+                while remainder.abs() >= 1.0 {
+                    let direction = remainder.signum();
+                    *remainder -= direction;
+                    if let Some(next) =
+                        crate::video::clock::step_playback_speed(speed, direction as i32)
+                    {
+                        speed = next;
+                        stepped = true;
+                    }
+                }
+            }
+            false
+        });
+        if before != input.events.len() {
+            crate::wheel_input::finish_raw_wheel_consumption(input);
+        }
+    });
+    stepped.then_some(speed)
+}
+
+#[cfg(windows)]
+impl MusicHudRowActions {
+    fn merge(&mut self, other: Self) {
+        self.seek_to = other.seek_to.or(self.seek_to);
+        self.set_vol = other.set_vol.or(self.set_vol);
+        self.set_speed = other.set_speed.or(self.set_speed);
+        self.selected_audio_track = other.selected_audio_track.or(self.selected_audio_track);
+        self.nav_file = other.nav_file.or(self.nav_file);
+        self.seek_start |= other.seek_start;
+        self.toggle_play |= other.toggle_play;
+        self.cycle_loop |= other.cycle_loop;
+        self.advance_ab_repeat |= other.advance_ab_repeat;
+        self.cycle_continuous |= other.cycle_continuous;
+        self.toggle_mute |= other.toggle_mute;
+        self.vol_persist |= other.vol_persist;
+        self.toggle_normalize |= other.toggle_normalize;
+    }
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn draw_music_overflow_controls(
+    ui: &mut egui::Ui,
+    hud: egui::Rect,
+    fs_idx: usize,
+    chrome: &MusicChromeViewState,
+    layout: &MusicHudRowLayout,
+    limiter_visible: bool,
+    presentation: MusicHudPresentation,
+    keymap: &crate::keymap::Keymap,
+    volume: &mut Option<f64>,
+    popup: &mut PlaybackPopup,
+    runtime: &mut MusicHudRuntime,
+    remainder: &mut f32,
+    prepared_panel: Option<&crate::video::playback_controls::OverflowPanelLayout>,
+    actions: &mut MusicHudRowActions,
+) {
+    use MusicHudItem::*;
+    let ctx = ui.ctx().clone();
+    let scope = ui.scope_id();
+    let owned_popup_wheel = popup.is_open();
+    let interactive = presentation == MusicHudPresentation::Interactive;
+    let more = layout.rects[More as usize];
+    if !interactive || more.is_none() && popup.overflow_open() {
+        *popup = PlaybackPopup::Closed;
+    }
+    if popup.is_open()
+        && let Some(pos) = ctx.input(crate::ui_helpers::any_button_press_origin)
+    {
+        let inside = more.is_some_and(|r| r.contains(pos))
+            || layout.rects[Speed as usize].is_some_and(|r| r.contains(pos))
+            || runtime.speed_rect.is_some_and(|r| r.contains(pos))
+            || popup.overflow_open() && runtime.panel_rect.is_some_and(|r| r.contains(pos))
+            || popup.speed_open() && runtime.popup_rect.is_some_and(|r| r.contains(pos));
+        if !inside {
+            *popup = PlaybackPopup::Closed;
+        }
+    }
+    if let Some(rect) = more {
+        ui.add_enabled_ui(interactive, |ui| {
+            let response = ui.interact(
+                rect,
+                scope.with(("music_hud_more", fs_idx)),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(
+                ui.painter(),
+                rect,
+                response.hovered(),
+                popup.overflow_open(),
+            );
+            crate::ui_fullscreen::draw_icons::draw_more_icon(
+                ui.painter(),
+                rect.center(),
+                28.0 * 0.28,
+            );
+            if response.hover_tip_dark("その他の機能").clicked() {
+                popup.toggle_more();
+            }
+        });
+    }
+    let mut places = [None; 18];
+    for item in MUSIC_FALLING {
+        let index = item as usize;
+        places[index] = if layout.rects[index].is_some() {
+            Some(MusicControlPlace::Bar)
+        } else if popup.overflow_open() {
+            Some(MusicControlPlace::Panel)
+        } else {
+            None
+        };
+        if places[index] != runtime.places[index] || !interactive {
+            if let Some(old) = runtime.places[index] {
+                let (old_ctx, old_scope, old_idx) = runtime
+                    .scope
+                    .as_ref()
+                    .map(|(ctx, scope, idx)| (ctx, *scope, *idx))
+                    .unwrap_or((&ctx, scope, fs_idx));
+                finish_moved_control(old_ctx, music_control_id(old_scope, old_idx, item, old));
+            }
+            if matches!(item, Volume)
+                && let Some(v) = volume.take()
+            {
+                actions.set_vol = Some(v);
+                actions.vol_persist = true;
+            }
+            if matches!(item, Speed) {
+                popup.speed_moved(more.is_some());
+                *remainder = 0.0;
+            }
+        }
+    }
+    runtime.places = places;
+    runtime.scope = Some((ctx.clone(), scope, fs_idx));
+    runtime.speed_rect = layout.rects[Speed as usize];
+    let painter = ui.painter_at(hud);
+    for item in MUSIC_FALLING {
+        if let Some(rect) = layout.rects[item as usize] {
+            actions.merge(draw_music_falling_control(
+                ui,
+                &painter,
+                item,
+                rect,
+                MusicControlPlace::Bar,
+                scope,
+                hud,
+                hud.top(),
+                fs_idx,
+                chrome,
+                layout,
+                limiter_visible,
+                presentation,
+                keymap,
+                volume,
+                popup,
+                runtime,
+                remainder,
+            ));
+        }
+    }
+    if popup.overflow_open() {
+        // A newly opened panel has no wheel admitted in the early input pass.
+        let opening_panel = prepared_panel
+            .is_none()
+            .then(|| music_overflow_layout(layout, hud, ctx.content_rect()))
+            .flatten();
+        if let Some(panel) = prepared_panel.or(opening_panel.as_ref()) {
+            let drawn = egui::Area::new(scope.with(("music_hud_overflow", fs_idx)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(panel.frame.min)
+                .show(&ctx, |ui| {
+                    crate::os_theme::apply_dark_ui(ui);
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
+                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
+                        .corner_radius(egui::CornerRadius::same(4))
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            let size =
+                                (panel.frame.size() - egui::vec2(12.0, 12.0)).max(egui::Vec2::ZERO);
+                            ui.allocate_ui_with_layout(
+                                size,
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("music_overflow_scroll", fs_idx))
+                                        .max_height(size.y)
+                                        .min_scrolled_height(0.0)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            let origin = ui.cursor().min;
+                                            ui.set_min_size(panel.content_size);
+                                            for &(index, local) in &panel.items {
+                                                let item = *MUSIC_FALLING
+                                                    .iter()
+                                                    .find(|item| **item as usize == index)
+                                                    .unwrap();
+                                                let rect = local.translate(origin.to_vec2());
+                                                let visible = rect.intersect(ui.clip_rect());
+                                                if matches!(item, Speed) {
+                                                    runtime.speed_rect =
+                                                        visible.is_positive().then_some(visible);
+                                                }
+                                                if !visible.is_positive() && matches!(item, Volume)
+                                                {
+                                                    finish_moved_control(
+                                                        &ctx,
+                                                        music_control_id(
+                                                            scope,
+                                                            fs_idx,
+                                                            item,
+                                                            MusicControlPlace::Panel,
+                                                        ),
+                                                    );
+                                                    if let Some(v) = volume.take() {
+                                                        actions.set_vol = Some(v);
+                                                        actions.vol_persist = true;
+                                                    }
+                                                    runtime.places[index] = None;
+                                                }
+                                                if visible.is_positive() {
+                                                    let painter = ui.painter().clone();
+                                                    actions.merge(draw_music_falling_control(
+                                                        ui,
+                                                        &painter,
+                                                        item,
+                                                        rect,
+                                                        MusicControlPlace::Panel,
+                                                        scope,
+                                                        hud,
+                                                        panel.frame.top(),
+                                                        fs_idx,
+                                                        chrome,
+                                                        layout,
+                                                        limiter_visible,
+                                                        presentation,
+                                                        keymap,
+                                                        volume,
+                                                        popup,
+                                                        runtime,
+                                                        remainder,
+                                                    ));
+                                                }
+                                            }
+                                        });
+                                },
+                            );
+                        });
+                });
+            runtime.panel_rect = Some(drawn.response.rect);
+            crate::cvd_sim::add_indicator_obstacle(&ctx, drawn.response.rect);
+        }
+    } else {
+        runtime.panel_rect = None;
+    }
+    if !runtime
+        .speed_rect
+        .is_some_and(|r| ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p))))
+    {
+        *remainder = 0.0;
+    }
+    if !interactive || runtime.places[Volume as usize].is_none() {
+        if let Some(v) = volume.take() {
+            actions.set_vol = Some(v);
+            actions.vol_persist = true;
+        }
+    }
+    if runtime.places[Speed as usize].is_none() || runtime.speed_rect.is_none() {
+        popup.speed_moved(more.is_some());
+    }
+    if !popup.speed_open() {
+        runtime.popup_rect = None;
+    }
+    if owned_popup_wheel || popup.is_open() {
+        consume_music_popup_wheel(&ctx);
+    }
+}
+
+impl App {
+    pub(crate) fn close_music_playback_controls(&mut self) {
+        self.music_playback_popup = PlaybackPopup::Closed;
+        self.music_speed_wheel_remainder = 0.0;
+        #[cfg(windows)]
+        if let Some((ctx, scope, fs_idx)) = &self.music_hud_runtime.scope {
+            for item in MUSIC_FALLING {
+                if let Some(place) = self.music_hud_runtime.places[item as usize] {
+                    finish_moved_control(ctx, music_control_id(*scope, *fs_idx, item, place));
+                }
+            }
+        }
+        if self.music_hud_last_volume_target.take().is_some() {
+            self.settings.save();
+        }
+        *self.music_hud_runtime = MusicHudRuntime::default();
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn prepare_music_hud_for_wheel(
+        &mut self,
+        ui: &egui::Ui,
+        container: egui::Rect,
+        hud: egui::Rect,
+        fs_idx: usize,
+    ) {
+        let source = self.fs_music_source_for_idx(fs_idx);
+        if self.music_hud_runtime.source.is_some() && self.music_hud_runtime.source != source {
+            self.close_music_playback_controls();
+        }
+        self.music_hud_runtime.source = source;
+        let pass = ui.ctx().cumulative_pass_nr();
+        let viewport = ui.ctx().viewport_id();
+        if self.music_hud_runtime.frame.as_ref().is_some_and(|f| {
+            f.pass == pass && f.viewport == viewport && f.fs_idx == fs_idx && f.hud == hud
+        }) {
+            return;
+        }
+        let (pos, dur, playing, rows) = match self.fs_cache.get(&fs_idx) {
+            Some(FsCacheEntry::Video { player, .. }) => (
+                player.position().max(0.0),
+                player.duration().max(0.0),
+                player.is_playing(),
+                player
+                    .info()
+                    .map(|info| {
+                        crate::video::audio_track_ui::audio_track_rows(
+                            info,
+                            player.audio_track_selection(),
+                            matches!(
+                                player.audio_track_display_state(),
+                                Some(crate::video::AudioTrackSelectionDisplayState::Deferred)
+                            ),
+                        )
+                    })
+                    .unwrap_or_default(),
+            ),
+            _ => (0.0, 0.0, false, Vec::new()),
+        };
+        let chrome =
+            self.active_music_chrome_view_state(fs_idx, String::new(), pos, dur, playing, false);
+        let layout = music_hud_row_layout(hud, measure_music_hud_row(ui, &chrome, &rows));
+        if matches!(
+            chrome.normalize_ui_state,
+            crate::video::normalize_types::NormalizeUiState::Scanning
+        ) {
+            self.close_music_playback_controls();
+        }
+        if layout.rects[MusicHudItem::More as usize].is_none()
+            && self.music_playback_popup.overflow_open()
+        {
+            self.music_playback_popup = PlaybackPopup::Closed;
+        }
+        let panel = music_overflow_layout(&layout, hud, container);
+        self.music_hud_runtime.frame = Some(MusicHudFrame {
+            pass,
+            viewport,
+            fs_idx,
+            hud,
+            layout,
+            panel,
+        });
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn music_speed_owns_wheel(
+        &self,
+        ctx: &egui::Context,
+        modifiers: egui::Modifiers,
+    ) -> bool {
+        if modifiers.alt
+            || modifiers.ctrl
+            || modifiers.shift
+            || modifiers.command
+            || modifiers.mac_cmd
+        {
+            return false;
+        }
+        if self.music_bookmark_modal_open()
+            || self
+                .fullscreen_idx
+                .is_some_and(|idx| self.music_normalize_modal_active(idx))
+        {
+            return false;
+        }
+        let Some(frame) = self.music_hud_runtime.frame.as_ref() else {
+            return false;
+        };
+        if self.music_vst_shell.is_some() || self.video_audio_vst_active_for(frame.fs_idx) {
+            return false;
+        }
+        frame.pass == ctx.cumulative_pass_nr()
+            && frame.viewport == ctx.viewport_id()
+            && ctx.input(|i| {
+                i.pointer.hover_pos().is_some_and(|pos| {
+                    frame.layout.rects[MusicHudItem::Speed as usize]
+                        .is_some_and(|r| r.contains(pos))
+                })
+            })
+    }
+}
+
 /// Actual playback widgets, shared with snapshots. App applies the returned
 /// intents through the existing owners after the seek row and HUD have drawn.
 #[cfg(windows)]
@@ -2386,47 +2992,99 @@ fn draw_music_playback_row(
     last_volume_target: &mut Option<f64>,
     speed_popup_state: &mut bool,
 ) -> MusicHudRowActions {
+    // Compatibility entry for the existing pure scan/snapshot fixtures. The App
+    // uses its own typed owner through draw_music_playback_row_with_popup.
+    let state_id = ui.scope_id().with(("music_hud_fixture_owner", fs_idx));
+    let (cached_popup, mut runtime, mut remainder) = ui
+        .ctx()
+        .data(|data| data.get_temp::<(PlaybackPopup, MusicHudRuntime, f32)>(state_id))
+        .unwrap_or_default();
+    let mut popup = if cached_popup.overflow_open() {
+        cached_popup
+    } else if *speed_popup_state {
+        PlaybackPopup::BarSpeed
+    } else {
+        PlaybackPopup::Closed
+    };
+    let mut passive_volume = None;
+    let volume = if presentation == MusicHudPresentation::Interactive {
+        last_volume_target
+    } else {
+        &mut passive_volume
+    };
+    let result = draw_music_playback_row_with_popup(
+        ui,
+        hud_rect,
+        fs_idx,
+        chrome,
+        layout,
+        audio_track_rows,
+        audio_track_selector_id,
+        limiter_visible,
+        presentation,
+        keymap,
+        volume,
+        &mut popup,
+        &mut runtime,
+        &mut remainder,
+        None,
+    );
+    *speed_popup_state = popup.speed_open();
+    // Do not store a Context clone inside that same Context's temporary data.
+    runtime.scope = None;
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(state_id, (popup, runtime, remainder)));
+    result
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn draw_music_playback_row_with_popup(
+    ui: &mut egui::Ui,
+    hud_rect: egui::Rect,
+    fs_idx: usize,
+    chrome: &MusicChromeViewState,
+    layout: &MusicHudRowLayout,
+    audio_track_rows: &[crate::video::audio_track_ui::AudioTrackRow],
+    audio_track_selector_id: egui::Id,
+    limiter_visible: bool,
+    presentation: MusicHudPresentation,
+    keymap: &crate::keymap::Keymap,
+    last_volume_target: &mut Option<f64>,
+    popup: &mut PlaybackPopup,
+    runtime: &mut MusicHudRuntime,
+    remainder: &mut f32,
+    panel: Option<&crate::video::playback_controls::OverflowPanelLayout>,
+) -> MusicHudRowActions {
+    let owned_popup_wheel = popup.is_open();
+    let audio_before = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(audio_track_selector_id))
+        .unwrap_or(false);
     let interactive = presentation == MusicHudPresentation::Interactive;
     let painter = ui.painter_at(hud_rect);
-    let controls_cy = (hud_rect.top() + 22.0 + hud_rect.bottom()) * 0.5;
-    let text_center_y = controls_cy + 4.0;
     let bsz = 28.0;
-    let pos = chrome.position_secs;
     let playing = chrome.playing;
-    let cur_vol = chrome.volume;
     let muted = chrome.muted;
-    let speed = chrome.playback_speed;
-    let continuous_mode = chrome.continuous_mode;
-    let ab_repeat = chrome.ab_repeat;
-    let marker_secs = &chrome.bookmark_secs;
-    let loop_eff = crate::settings::effective_loop_mode(
-        chrome.loop_mode,
-        false,
-        chrome.bookmarks_loaded && !marker_secs.is_empty(),
-    );
     let button_sense = if interactive {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let mut seek_to = None;
-    let mut seek_start = false;
+    let seek_to = None;
+    let seek_start = false;
     let mut toggle_play = false;
-    let mut cycle_loop = false;
-    let mut advance_ab_repeat = false;
-    let mut cycle_continuous = false;
+    let cycle_loop = false;
+    let advance_ab_repeat = false;
+    let cycle_continuous = false;
     let mut toggle_mute = false;
-    let mut set_vol = None;
-    let mut vol_persist = false;
-    let mut set_speed = None;
+    let set_vol = None;
+    let vol_persist = false;
+    let set_speed = None;
     let mut selected_audio_track = None;
-    let mut toggle_normalize = false;
+    let toggle_normalize = false;
     let nav_file;
-    let sc_seek_start = keymap.first_chord_label(crate::keymap::KeyAction::VideoSeekStart);
     let sc_play = keymap.first_chord_label(crate::keymap::KeyAction::VideoPlayPause);
-    let sc_marker_prev = keymap.first_chord_label(crate::keymap::KeyAction::VideoMarkerPrev);
-    let sc_marker_next = keymap.first_chord_label(crate::keymap::KeyAction::VideoMarkerNext);
-    let sc_loop = keymap.first_chord_label(crate::keymap::KeyAction::VideoLoop);
     let sc_mute = keymap.first_chord_label(crate::keymap::KeyAction::VideoMute);
     let sc_prev_file = keymap.first_chord_label(crate::keymap::KeyAction::VideoPrevFile);
     let sc_next_file = keymap.first_chord_label(crate::keymap::KeyAction::VideoNextFile);
@@ -2440,29 +3098,6 @@ fn draw_music_playback_row(
     // 背景 = `draw_overlay_button_bg` (hover / active blue)、アイコン = 各
     // `draw_overlay_*_icon`。これで頭出し / 再生 / 前後マーカー / ループの見た目が
     // 動画 HUD と揃う (頭出し = 動画 replay ↺、前後 = |◀ / ▶| skip-to-marker)。
-    let markers_present = !marker_secs.is_empty();
-
-    if let Some(r) = layout.rects[MusicHudItem::Start as usize] {
-        let painter = if r.width() < 28.0 {
-            painter.with_clip_rect(r)
-        } else {
-            painter.clone()
-        };
-        // 頭出し (動画 replay = 頭出し + 即再生と同義)
-
-        let resp = ui
-            .interact(
-                r,
-                ui.scope_id().with(("music_hud_start", fs_idx)),
-                button_sense,
-            )
-            .hover_tip_dark(label_with_shortcut("頭出し", sc_seek_start.as_deref()));
-        draw_overlay_button_bg(&painter, r, resp.hovered(), false);
-        draw_overlay_replay_icon(&painter, r.center(), bsz * 0.36);
-        if resp.clicked() {
-            seek_start = true;
-        }
-    }
 
     if let Some(r) = layout.rects[MusicHudItem::Play as usize] {
         let painter = if r.width() < 28.0 {
@@ -2495,127 +3130,6 @@ fn draw_music_playback_row(
 
     // グループ境界: [頭出し][再生] | [ループ][連続]
 
-    if let Some(r) = layout.rects[MusicHudItem::Loop as usize] {
-        // ループ (Off → 全体 → ブックマーク間 → Off で循環、動画 L キーと共有)。アイコン描画・
-        // 配色は動画 HUD (native_presenter) と揃える: 連続再生中は淡色 + no-op、mode_active は
-        // 水色、ブックマークモードは「ブックマークアイコン + 小さめループアイコン」の合成表示。
-        use crate::settings::VideoLoopMode;
-        let continuous_active = continuous_mode.is_enabled() || !ab_repeat.is_off();
-        let mode_active = !continuous_active && !matches!(loop_eff, VideoLoopMode::Off);
-        let loop_icon_color = if continuous_active {
-            egui::Color32::from_gray(120)
-        } else if mode_active {
-            egui::Color32::from_rgb(170, 230, 255)
-        } else {
-            egui::Color32::from_rgb(238, 238, 238)
-        };
-        let loop_tooltip = if continuous_mode.is_enabled() {
-            "連続再生中はループ無効"
-        } else if !ab_repeat.is_off() {
-            "A-B リピート中はループを切り替えられません"
-        } else {
-            match loop_eff {
-                VideoLoopMode::Off => "ループ再生",
-                VideoLoopMode::Full => "ループ: 全体",
-                VideoLoopMode::Bookmark => "ループ: ブックマーク",
-                VideoLoopMode::Chapter => "ループ: 全体",
-            }
-        };
-
-        let resp = ui
-            .interact(
-                r,
-                ui.scope_id().with(("music_hud_loop", fs_idx)),
-                button_sense,
-            )
-            .hover_tip_dark(label_with_shortcut(loop_tooltip, sc_loop.as_deref()));
-        draw_overlay_button_bg(
-            &painter,
-            r,
-            resp.hovered() && !continuous_active,
-            mode_active,
-        );
-        let ir = bsz * 0.36;
-        let ic = r.center();
-        match loop_eff {
-            VideoLoopMode::Bookmark => {
-                // 動画 HUD と同じ「上=ブックマーク / 下=小さめループ」の合成 (Chapter は音声に無い)。
-                draw_overlay_loop_icon(
-                    &painter,
-                    egui::pos2(ic.x, ic.y + ir * 0.18),
-                    ir * 0.65,
-                    loop_icon_color,
-                );
-                draw_overlay_bookmark_icon(
-                    &painter,
-                    egui::pos2(ic.x, ic.y - ir * 0.55),
-                    ir * 0.32,
-                    if continuous_active {
-                        loop_icon_color
-                    } else {
-                        egui::Color32::from_rgb(255, 220, 82)
-                    },
-                );
-            }
-            _ => {
-                draw_overlay_loop_icon(&painter, ic, ir, loop_icon_color);
-            }
-        }
-        if resp.clicked() {
-            cycle_loop = true;
-        }
-    }
-
-    if let Some(r) = layout.rects[MusicHudItem::AbRepeat as usize] {
-        let tooltip = if continuous_mode.is_enabled() {
-            "連続再生中は A-B リピート無効".into()
-        } else {
-            crate::video::native_presenter::overlay_draw::ab_repeat_tooltip(ab_repeat)
-        };
-        let resp = ui
-            .interact(
-                r,
-                ui.scope_id().with(("music_hud_ab_repeat", fs_idx)),
-                button_sense,
-            )
-            .hover_tip_dark(label_with_shortcut(
-                &tooltip,
-                keymap
-                    .first_chord_label(crate::keymap::KeyAction::VideoAbRepeat)
-                    .as_deref(),
-            ));
-        crate::video::native_presenter::overlay_draw::draw_ab_repeat_button(
-            &painter,
-            r,
-            ab_repeat,
-            continuous_mode.is_enabled(),
-            resp.hovered(),
-        );
-        advance_ab_repeat = resp.clicked();
-    }
-
-    if let Some(r) = layout.rects[MusicHudItem::Continuous as usize] {
-        // 連続再生 (Off → 連続 → 連続+ループ で循環、動画と共有)。
-        let cont_tooltip = match continuous_mode {
-            crate::video::VideoContinuousMode::Off => "連続再生: OFF",
-            crate::video::VideoContinuousMode::Continuous => "連続再生",
-            crate::video::VideoContinuousMode::ContinuousLoop => "連続再生 + ループ",
-        };
-
-        let resp = ui
-            .interact(
-                r,
-                ui.scope_id().with(("music_hud_continuous", fs_idx)),
-                button_sense,
-            )
-            .hover_tip_dark(cont_tooltip);
-        draw_overlay_button_bg(&painter, r, resp.hovered(), continuous_mode.is_enabled());
-        draw_overlay_continuous_icon(&painter, r, continuous_mode);
-        if resp.clicked() {
-            cycle_continuous = true;
-        }
-    }
-
     let navigation_rects = layout.navigation();
     // 前ファイル (↑ = 前の項目、動画 HUD の ↑ = VideoPrevFile と同一)。continuous と同じ
     // group B に含める (gap のみ、境界なし)。前/次フレーム (コマ送り) とキャプチャは非表示。
@@ -2634,52 +3148,6 @@ fn draw_music_playback_row(
 
     // グループ境界: [ループ][連続][前ファイル][次ファイル] | [前マーカー][次マーカー]
 
-    if let Some(r) = layout.rects[MusicHudItem::PrevMarker as usize] {
-        // 前ブックマーク (|◀)
-
-        let resp = ui
-            .interact(
-                r,
-                ui.scope_id().with(("music_hud_prevbm", fs_idx)),
-                button_sense,
-            )
-            .hover_tip_dark(label_with_shortcut(
-                "前のブックマーク",
-                sc_marker_prev.as_deref(),
-            ));
-        draw_overlay_button_bg(&painter, r, resp.hovered(), false);
-        draw_overlay_skip_to_marker_icon(&painter, r, -1, markers_present);
-        if resp.clicked() {
-            if let Some(&t) = marker_secs.iter().rev().find(|&&s| s < pos - 0.3) {
-                seek_to = Some(t);
-            } else if markers_present {
-                seek_to = Some(0.0);
-            }
-        }
-    }
-
-    if let Some(r) = layout.rects[MusicHudItem::NextMarker as usize] {
-        // 次ブックマーク (▶|)
-
-        let resp = ui
-            .interact(
-                r,
-                ui.scope_id().with(("music_hud_nextbm", fs_idx)),
-                button_sense,
-            )
-            .hover_tip_dark(label_with_shortcut(
-                "次のブックマーク",
-                sc_marker_next.as_deref(),
-            ));
-        draw_overlay_button_bg(&painter, r, resp.hovered(), false);
-        draw_overlay_skip_to_marker_icon(&painter, r, 1, markers_present);
-        if resp.clicked()
-            && let Some(&t) = marker_secs.iter().find(|&&s| s > pos + 0.3)
-        {
-            seek_to = Some(t);
-        }
-    }
-
     // ── コントロール行: 右クラスタ (右寄せ: リミッター / dB ラベル / 音量 / Norm /
     // ミュート / 速度 / 時間) ──
     if layout.rects[MusicHudItem::Track as usize].is_none() {
@@ -2690,41 +3158,12 @@ fn draw_music_playback_row(
     // スロット幅は Norm ON/OFF に関わらず常に確保し、トグルで右クラスタのボタン位置がずれない
     // ようにする。赤ドットは Norm の有無に関係なく「出力リミッターが作動したとき」に描く
     // (リミッターは VST / 音量>100% / Norm+ で作動しうるので、Norm OFF でもブースト時に点灯する)。
-    if limiter_visible && let Some(lim_rect) = layout.rects[MusicHudItem::Limiter as usize] {
-        let dot_c = lim_rect.center();
-        let lim_resp = ui.interact(
-            lim_rect,
-            ui.scope_id().with(("music_hud_limiter", fs_idx)),
-            egui::Sense::hover(),
-        );
-        painter.circle_filled(
-            dot_c,
-            if lim_resp.hovered() { 4.5 } else { 4.0 },
-            egui::Color32::from_rgb(255, 72, 72),
-        );
-        lim_resp.hover_tip_dark("出力リミッターが作動しました");
-        ui.ctx().request_repaint(); // 点灯期限まで消灯を反映するため repaint
-    }
+
     // ドット中心は rx - limiter_slot_w*0.5。スロットは常に詰めるので、dB ラベル右端が
     // ドット中心の limiter_slot_w*0.5 (=7px) 左に来て、動画 HUD の vol_label→limiter 間隔と一致する。
     // 現在音量の dB 表示ラベル (最右、動画 HUD の「スライダーの右」配置に合わせる)。
     // ミュート状態に関わらず実効音量を dB で示す。共有の
     // `format_video_volume_db_compact` を使い動画と表記を揃える (-∞dB / 0.0dB / +3.0dB)。
-    if let Some(label_rect) = layout.rects[MusicHudItem::Db as usize] {
-        let vol_db_label = crate::video::native_presenter::format_video_volume_db_compact(cur_vol);
-        let vol_label_color = if cur_vol > 1.0 {
-            egui::Color32::from_rgb(255, 210, 80)
-        } else {
-            egui::Color32::from_rgb(238, 238, 238)
-        };
-        painter.text(
-            egui::pos2(label_rect.right(), text_center_y),
-            egui::Align2::RIGHT_CENTER,
-            vol_db_label,
-            crate::ui_fonts::hud_text_font(13.0),
-            vol_label_color,
-        );
-    }
 
     // 音量 dB フェーダーは動画/音楽共有の `draw_overlay_volume_slider` を使う
     // (Inc 5c-B1)。トラック + fill (0dB 未満グレー / 0dB 超ブースト黄) + dB 目盛り +
@@ -2732,125 +3171,13 @@ fn draw_music_playback_row(
     // フェーダーマッピングは `video_volume_*_fader_pos` (-80..+18dB) を共有し、独自 dB
     // マップだと高ブースト/微小音量がつぶれる問題 (Codex P3) も解消済み。永続化は
     // ドラッグ確定 / クリック / ダブルクリック時のみ (`persist=true`、毎フレーム save 回避)。
-    if let Some(volume_slot) = layout.rects[MusicHudItem::Volume as usize] {
-        let vol_rect = egui::Rect::from_center_size(
-            volume_slot.center(),
-            egui::vec2(volume_slot.width(), 8.0),
-        );
-        // 音量ツールチップに Shift+↑↓ (`VideoVolumeUp/Down`) のショートカットを併記する
-        // (動画 HUD と揃える、実機 FB 2026-07-02)。`&mut self` を握る `vol_target` より前に
-        // owned String を作っておき、借用衝突を避ける。
-        let vol_shortcut = {
-            let up = keymap.first_chord_label(crate::keymap::KeyAction::VideoVolumeUp);
-            let down = keymap.first_chord_label(crate::keymap::KeyAction::VideoVolumeDown);
-            match (up, down) {
-                (Some(u), Some(d)) => format!(" [{u} / {d}]"),
-                (Some(s), None) | (None, Some(s)) => format!(" [{s}]"),
-                (None, None) => String::new(),
-            }
-        };
-        let vol_tooltip = format!("音量 (ダブルクリックで 0dB){vol_shortcut}");
-        // モーダル表示中 (`!interactive`) は HUD 操作を一切自 state に反映しない不変条件を
-        // 守るため、ドラッグ確定用の frame 跨ぎ state をダミーに逃がす (Codex 5c-B1 P3)。
-        // set_vol / vol_persist は末尾の early-return で捨てられるが、`last_volume_target` は
-        // 自 state なので明示的にガードしないと汚れる (5c-A の多層防御と同趣旨)。
-        let mut dummy_vol_target = None;
-        let vol_target = if interactive {
-            &mut *last_volume_target
-        } else {
-            &mut dummy_vol_target
-        };
-        let volume_id = ui.scope_id().with(("music_hud_vol", fs_idx));
-        let volume_change = ui
-            .add_enabled_ui(interactive, |ui| {
-                draw_overlay_volume_slider(
-                    ui,
-                    &painter,
-                    vol_rect,
-                    cur_vol,
-                    volume_id,
-                    Some(vol_tooltip),
-                    vol_target,
-                )
-            })
-            .inner;
-        if let Some((v, persist)) = volume_change {
-            set_vol = Some(crate::settings::clamp_video_volume(v));
-            vol_persist = persist;
-        }
-    } else if interactive && let Some(value) = last_volume_target.take() {
-        set_vol = Some(value);
-        vol_persist = true;
-    }
 
     // 音量ノーマライズボタン (Norm、音量スライダーとミュートの間)。動画 native HUD と
     // 同じ 5 状態・配色・ラベルで描く。左クリックのみ (右クリックは背後 FS と二重動作の
     // ため不使用): Off→ON / OnApplied・ProvisionalApplied→OFF / OnUnmeasured→OFF (末尾の
     // apply 参照)。測定は open 時の自動スキャンが担う。スキャン機構が windows 限定のため
     // windows でのみ描く。
-    if let Some(norm_rect) = layout.rects[MusicHudItem::Norm as usize] {
-        use crate::video::normalize_types::NormalizeUiState;
-        let norm_ui_state = chrome.normalize_ui_state;
-        // Norm ボタン幅は動画 native HUD の norm_w (= btn_size) に揃える (Inc 7 ③)。
-        let is_scanning = matches!(norm_ui_state, NormalizeUiState::Scanning);
-        let norm_active = matches!(
-            norm_ui_state,
-            NormalizeUiState::OnApplied { .. } | NormalizeUiState::ProvisionalApplied { .. }
-        );
-        let norm_unmeasured = matches!(norm_ui_state, NormalizeUiState::OnUnmeasured);
-        let norm_tooltip = match norm_ui_state {
-            NormalizeUiState::Off => "音量ノーマライズ (-14 LUFS)。クリックで ON".to_string(),
-            NormalizeUiState::OnApplied { gain_db } => {
-                format!("音量ノーマライズ ON ({gain_db:+.1}dB / -14 LUFS)。クリックで OFF")
-            }
-            NormalizeUiState::ProvisionalApplied { gain_db } => {
-                format!("音量ノーマライズ ON (仮 {gain_db:+.1}dB / 確定測定中)。クリックで OFF")
-            }
-            NormalizeUiState::OnUnmeasured => {
-                "音量ノーマライズ ON (未測定)。クリックで OFF".to_string()
-            }
-            NormalizeUiState::Scanning => "ノーマライズ中…".to_string(),
-        };
-        let norm_resp = ui
-            .interact(
-                norm_rect,
-                ui.scope_id().with(("music_hud_normalize", fs_idx)),
-                button_sense,
-            )
-            .hover_tip_dark(norm_tooltip);
-        draw_overlay_button_bg(
-            &painter,
-            norm_rect,
-            norm_resp.hovered() && !is_scanning,
-            norm_active,
-        );
-        let norm_color = if is_scanning {
-            egui::Color32::from_gray(120)
-        } else if norm_active {
-            egui::Color32::from_rgb(255, 198, 62)
-        } else if norm_unmeasured {
-            // 半透明 blink (時間ベースで alpha 変動、動画と同じ)。
-            let t = ui.ctx().input(|i| i.time);
-            let blink = (((t * 2.0).sin() + 1.0) * 0.5) as f32;
-            let alpha = (180.0 + blink * 75.0) as u8;
-            egui::Color32::from_rgba_unmultiplied(255, 150, 60, alpha)
-        } else {
-            egui::Color32::from_gray(180)
-        };
-        painter.text(
-            egui::pos2(norm_rect.center().x, text_center_y),
-            egui::Align2::CENTER_CENTER,
-            "Norm",
-            crate::ui_fonts::hud_text_font(11.0),
-            norm_color,
-        );
-        if !is_scanning && norm_resp.clicked() {
-            toggle_normalize = true;
-        }
-        if norm_unmeasured {
-            ui.ctx().request_repaint(); // blink アニメーション
-        }
-    }
+
     if let Some(mute_r) = layout.rects[MusicHudItem::Mute as usize] {
         let painter = if mute_r.width() < 28.0 {
             painter.with_clip_rect(mute_r)
@@ -2892,60 +3219,532 @@ fn draw_music_playback_row(
     // 左クリックで popup をトグル、右クリック / ダブルクリックで x1。動画と同じ 11
     // プリセット (`PLAYBACK_SPEED_CHOICES`) / ラベル形式 (`format_playback_speed`) に揃う。
     // 速度ボタン幅は動画 native HUD の speed_w (= btn_size * 1.55) に揃える (Inc 7 ③)。
-    if let Some(spd_r) = layout.rects[MusicHudItem::Speed as usize] {
-        // モーダル中 (`!interactive`) は popup 開閉 (自 state) を汚さないようダミーに逃がす
-        // (B1 の音量と同趣旨、多層防御)。描いた popup の実矩形を表示の配置にも渡す。
-        let mut dummy_speed_popup = false;
-        let speed_popup_open = if interactive {
-            &mut *speed_popup_state
-        } else {
-            &mut dummy_speed_popup
-        };
-        let mut speed_popup_rect = None;
-        let speed_id = ui.scope_id().with(("music_hud_speed", fs_idx));
-        let speed_popup_id = ui.scope_id().with(("music_hud_speed_popup", fs_idx));
-        set_speed = ui
-            .add_enabled_ui(interactive, |ui| {
-                draw_overlay_speed_control(
-                    ui.ctx(),
-                    ui,
-                    &painter,
-                    spd_r,
-                    text_center_y,
-                    speed,
-                    None,
-                    speed_id,
-                    speed_popup_id,
-                    hud_rect.left(),
-                    hud_rect.width(),
-                    hud_rect.top(),
-                    hud_rect.top(),
-                    speed_popup_open,
-                    &mut speed_popup_rect,
-                )
-            })
-            .inner;
-        if let Some(rect) = speed_popup_rect {
-            crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
-        }
-        if *speed_popup_open {
-            consume_music_popup_wheel(ui.ctx());
-        }
-    } else if interactive {
-        *speed_popup_state = false;
-    }
 
     // 時間表示は動画 native HUD に揃える (Inc 7 ③): 速度ボタンの左に time_w=132 の固定
     // スロットを取り、その左端に LEFT_CENTER・14px・白(238) で置く。旧実装は速度ボタンに
     // 右寄せで密着していて、動画 (左寄せ・スロット左端) と再生時間の x がズレていた。
-    if let Some(time_rect) = layout.rects[MusicHudItem::Time as usize] {
-        painter.text(
-            egui::pos2(time_rect.left(), text_center_y),
-            egui::Align2::LEFT_CENTER,
-            layout.time_text.clone(),
-            crate::ui_fonts::hud_text_font(14.0),
-            egui::Color32::from_rgb(238, 238, 238),
-        );
+
+    let audio_after = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(audio_track_selector_id))
+        .unwrap_or(false);
+    if !audio_before && audio_after {
+        *popup = PlaybackPopup::Closed;
+    }
+    if interactive && vol_persist {
+        *last_volume_target = None;
+    }
+    let mut actions = MusicHudRowActions {
+        seek_to,
+        seek_start,
+        toggle_play,
+        cycle_loop,
+        advance_ab_repeat,
+        cycle_continuous,
+        toggle_mute,
+        set_vol,
+        vol_persist,
+        set_speed,
+        selected_audio_track,
+        nav_file,
+        toggle_normalize,
+    };
+    draw_music_overflow_controls(
+        ui,
+        hud_rect,
+        fs_idx,
+        chrome,
+        layout,
+        limiter_visible,
+        presentation,
+        keymap,
+        last_volume_target,
+        popup,
+        runtime,
+        remainder,
+        panel,
+        &mut actions,
+    );
+    if popup.is_open() {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(audio_track_selector_id, false));
+    }
+    if owned_popup_wheel {
+        consume_music_popup_wheel(ui.ctx());
+    }
+    actions
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn draw_music_falling_control(
+    ui: &mut egui::Ui,
+    base_painter: &egui::Painter,
+    item: MusicHudItem,
+    rect: egui::Rect,
+    place: MusicControlPlace,
+    bar_scope: egui::Id,
+    hud_rect: egui::Rect,
+    popup_top: f32,
+    fs_idx: usize,
+    chrome: &MusicChromeViewState,
+    layout: &MusicHudRowLayout,
+    limiter_visible: bool,
+    presentation: MusicHudPresentation,
+    keymap: &crate::keymap::Keymap,
+    last_volume_target: &mut Option<f64>,
+    popup: &mut PlaybackPopup,
+    runtime: &mut MusicHudRuntime,
+    remainder: &mut f32,
+) -> MusicHudRowActions {
+    let interactive = presentation == MusicHudPresentation::Interactive;
+    let painter = base_painter.with_clip_rect(base_painter.clip_rect().intersect(rect));
+    let controls_cy = rect.center().y;
+    let text_center_y = controls_cy + 4.0;
+    let bsz = 28.0;
+    let pos = chrome.position_secs;
+    let cur_vol = chrome.volume;
+    let speed = chrome.playback_speed;
+    let continuous_mode = chrome.continuous_mode;
+    let ab_repeat = chrome.ab_repeat;
+    let marker_secs = &chrome.bookmark_secs;
+    let loop_eff = crate::settings::effective_loop_mode(
+        chrome.loop_mode,
+        false,
+        chrome.bookmarks_loaded && !marker_secs.is_empty(),
+    );
+    let button_sense = if interactive {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let mut seek_to = None;
+    let mut seek_start = false;
+    let toggle_play = false;
+    let mut cycle_loop = false;
+    let mut advance_ab_repeat = false;
+    let mut cycle_continuous = false;
+    let toggle_mute = false;
+    let mut set_vol = None;
+    let mut vol_persist = false;
+    let mut set_speed = None;
+    let selected_audio_track = None;
+    let mut toggle_normalize = false;
+    let nav_file = None;
+    let sc_seek_start = keymap.first_chord_label(crate::keymap::KeyAction::VideoSeekStart);
+    let sc_marker_prev = keymap.first_chord_label(crate::keymap::KeyAction::VideoMarkerPrev);
+    let sc_marker_next = keymap.first_chord_label(crate::keymap::KeyAction::VideoMarkerNext);
+    let sc_loop = keymap.first_chord_label(crate::keymap::KeyAction::VideoLoop);
+    let markers_present = !marker_secs.is_empty();
+    match item {
+        MusicHudItem::Start => {
+            let r = rect;
+
+            // 頭出し (動画 replay = 頭出し + 即再生と同義)
+
+            let resp = ui
+                .interact(
+                    r,
+                    music_control_id(bar_scope, fs_idx, item, place),
+                    button_sense,
+                )
+                .hover_tip_dark(label_with_shortcut("頭出し", sc_seek_start.as_deref()));
+            draw_overlay_button_bg(&painter, r, resp.hovered(), false);
+            draw_overlay_replay_icon(&painter, r.center(), bsz * 0.36);
+            if resp.clicked() {
+                seek_start = true;
+            }
+        }
+        MusicHudItem::Loop => {
+            let r = rect;
+            // ループ (Off → 全体 → ブックマーク間 → Off で循環、動画 L キーと共有)。アイコン描画・
+            // 配色は動画 HUD (native_presenter) と揃える: 連続再生中は淡色 + no-op、mode_active は
+            // 水色、ブックマークモードは「ブックマークアイコン + 小さめループアイコン」の合成表示。
+            use crate::settings::VideoLoopMode;
+            let continuous_active = continuous_mode.is_enabled() || !ab_repeat.is_off();
+            let mode_active = !continuous_active && !matches!(loop_eff, VideoLoopMode::Off);
+            let loop_icon_color = if continuous_active {
+                egui::Color32::from_gray(120)
+            } else if mode_active {
+                egui::Color32::from_rgb(170, 230, 255)
+            } else {
+                egui::Color32::from_rgb(238, 238, 238)
+            };
+            let loop_tooltip = if continuous_mode.is_enabled() {
+                "連続再生中はループ無効"
+            } else if !ab_repeat.is_off() {
+                "A-B リピート中はループを切り替えられません"
+            } else {
+                match loop_eff {
+                    VideoLoopMode::Off => "ループ再生",
+                    VideoLoopMode::Full => "ループ: 全体",
+                    VideoLoopMode::Bookmark => "ループ: ブックマーク",
+                    VideoLoopMode::Chapter => "ループ: 全体",
+                }
+            };
+
+            let resp = ui
+                .interact(
+                    r,
+                    music_control_id(bar_scope, fs_idx, item, place),
+                    button_sense,
+                )
+                .hover_tip_dark(label_with_shortcut(loop_tooltip, sc_loop.as_deref()));
+            draw_overlay_button_bg(
+                &painter,
+                r,
+                resp.hovered() && !continuous_active,
+                mode_active,
+            );
+            let ir = bsz * 0.36;
+            let ic = r.center();
+            match loop_eff {
+                VideoLoopMode::Bookmark => {
+                    // 動画 HUD と同じ「上=ブックマーク / 下=小さめループ」の合成 (Chapter は音声に無い)。
+                    draw_overlay_loop_icon(
+                        &painter,
+                        egui::pos2(ic.x, ic.y + ir * 0.18),
+                        ir * 0.65,
+                        loop_icon_color,
+                    );
+                    draw_overlay_bookmark_icon(
+                        &painter,
+                        egui::pos2(ic.x, ic.y - ir * 0.55),
+                        ir * 0.32,
+                        if continuous_active {
+                            loop_icon_color
+                        } else {
+                            egui::Color32::from_rgb(255, 220, 82)
+                        },
+                    );
+                }
+                _ => {
+                    draw_overlay_loop_icon(&painter, ic, ir, loop_icon_color);
+                }
+            }
+            if resp.clicked() {
+                cycle_loop = true;
+            }
+        }
+        MusicHudItem::AbRepeat => {
+            let r = rect;
+            let tooltip = if continuous_mode.is_enabled() {
+                "連続再生中は A-B リピート無効".into()
+            } else {
+                crate::video::native_presenter::overlay_draw::ab_repeat_tooltip(ab_repeat)
+            };
+            let resp = ui
+                .interact(
+                    r,
+                    music_control_id(bar_scope, fs_idx, item, place),
+                    button_sense,
+                )
+                .hover_tip_dark(label_with_shortcut(
+                    &tooltip,
+                    keymap
+                        .first_chord_label(crate::keymap::KeyAction::VideoAbRepeat)
+                        .as_deref(),
+                ));
+            crate::video::native_presenter::overlay_draw::draw_ab_repeat_button(
+                &painter,
+                r,
+                ab_repeat,
+                continuous_mode.is_enabled(),
+                resp.hovered(),
+            );
+            advance_ab_repeat = resp.clicked();
+        }
+        MusicHudItem::Continuous => {
+            let r = rect;
+            // 連続再生 (Off → 連続 → 連続+ループ で循環、動画と共有)。
+            let cont_tooltip = match continuous_mode {
+                crate::video::VideoContinuousMode::Off => "連続再生: OFF",
+                crate::video::VideoContinuousMode::Continuous => "連続再生",
+                crate::video::VideoContinuousMode::ContinuousLoop => "連続再生 + ループ",
+            };
+
+            let resp = ui
+                .interact(
+                    r,
+                    music_control_id(bar_scope, fs_idx, item, place),
+                    button_sense,
+                )
+                .hover_tip_dark(cont_tooltip);
+            draw_overlay_button_bg(&painter, r, resp.hovered(), continuous_mode.is_enabled());
+            draw_overlay_continuous_icon(&painter, r, continuous_mode);
+            if resp.clicked() {
+                cycle_continuous = true;
+            }
+        }
+        MusicHudItem::PrevMarker => {
+            let r = rect;
+            // 前ブックマーク (|◀)
+
+            let resp = ui
+                .interact(
+                    r,
+                    music_control_id(bar_scope, fs_idx, item, place),
+                    button_sense,
+                )
+                .hover_tip_dark(label_with_shortcut(
+                    "前のブックマーク",
+                    sc_marker_prev.as_deref(),
+                ));
+            draw_overlay_button_bg(&painter, r, resp.hovered(), false);
+            draw_overlay_skip_to_marker_icon(&painter, r, -1, markers_present);
+            if resp.clicked() {
+                if let Some(&t) = marker_secs.iter().rev().find(|&&s| s < pos - 0.3) {
+                    seek_to = Some(t);
+                } else if markers_present {
+                    seek_to = Some(0.0);
+                }
+            }
+        }
+        MusicHudItem::NextMarker => {
+            let r = rect;
+            // 次ブックマーク (▶|)
+
+            let resp = ui
+                .interact(
+                    r,
+                    music_control_id(bar_scope, fs_idx, item, place),
+                    button_sense,
+                )
+                .hover_tip_dark(label_with_shortcut(
+                    "次のブックマーク",
+                    sc_marker_next.as_deref(),
+                ));
+            draw_overlay_button_bg(&painter, r, resp.hovered(), false);
+            draw_overlay_skip_to_marker_icon(&painter, r, 1, markers_present);
+            if resp.clicked()
+                && let Some(&t) = marker_secs.iter().find(|&&s| s > pos + 0.3)
+            {
+                seek_to = Some(t);
+            }
+        }
+        MusicHudItem::Db => {
+            let label_rect = rect;
+            let vol_db_label =
+                crate::video::native_presenter::format_video_volume_db_compact(cur_vol);
+            let vol_label_color = if cur_vol > 1.0 {
+                egui::Color32::from_rgb(255, 210, 80)
+            } else {
+                egui::Color32::from_rgb(238, 238, 238)
+            };
+            painter.text(
+                egui::pos2(label_rect.right(), text_center_y),
+                egui::Align2::RIGHT_CENTER,
+                vol_db_label,
+                crate::ui_fonts::hud_text_font(13.0),
+                vol_label_color,
+            );
+        }
+        MusicHudItem::Volume => {
+            let volume_slot = rect;
+            let vol_rect = egui::Rect::from_center_size(
+                volume_slot.center(),
+                egui::vec2(volume_slot.width(), 8.0),
+            );
+            // 音量ツールチップに Shift+↑↓ (`VideoVolumeUp/Down`) のショートカットを併記する
+            // (動画 HUD と揃える、実機 FB 2026-07-02)。`&mut self` を握る `vol_target` より前に
+            // owned String を作っておき、借用衝突を避ける。
+            let vol_shortcut = {
+                let up = keymap.first_chord_label(crate::keymap::KeyAction::VideoVolumeUp);
+                let down = keymap.first_chord_label(crate::keymap::KeyAction::VideoVolumeDown);
+                match (up, down) {
+                    (Some(u), Some(d)) => format!(" [{u} / {d}]"),
+                    (Some(s), None) | (None, Some(s)) => format!(" [{s}]"),
+                    (None, None) => String::new(),
+                }
+            };
+            let vol_tooltip = format!("音量 (ダブルクリックで 0dB){vol_shortcut}");
+            // モーダル表示中 (`!interactive`) は HUD 操作を一切自 state に反映しない不変条件を
+            // 守るため、ドラッグ確定用の frame 跨ぎ state をダミーに逃がす (Codex 5c-B1 P3)。
+            // set_vol / vol_persist は末尾の early-return で捨てられるが、`last_volume_target` は
+            // 自 state なので明示的にガードしないと汚れる (5c-A の多層防御と同趣旨)。
+            let mut dummy_vol_target = None;
+            let vol_target = if interactive {
+                &mut *last_volume_target
+            } else {
+                &mut dummy_vol_target
+            };
+            let volume_id = music_control_id(bar_scope, fs_idx, item, place);
+            let volume_change = ui
+                .add_enabled_ui(interactive, |ui| {
+                    draw_overlay_volume_slider(
+                        ui,
+                        &painter,
+                        vol_rect,
+                        cur_vol,
+                        volume_id,
+                        Some(vol_tooltip),
+                        vol_target,
+                    )
+                })
+                .inner;
+            if let Some((v, persist)) = volume_change {
+                set_vol = Some(crate::settings::clamp_video_volume(v));
+                vol_persist = persist;
+            }
+        }
+        MusicHudItem::Norm => {
+            let norm_rect = rect;
+            use crate::video::normalize_types::NormalizeUiState;
+            let norm_ui_state = chrome.normalize_ui_state;
+            // Norm ボタン幅は動画 native HUD の norm_w (= btn_size) に揃える (Inc 7 ③)。
+            let is_scanning = matches!(norm_ui_state, NormalizeUiState::Scanning);
+            let norm_active = matches!(
+                norm_ui_state,
+                NormalizeUiState::OnApplied { .. } | NormalizeUiState::ProvisionalApplied { .. }
+            );
+            let norm_unmeasured = matches!(norm_ui_state, NormalizeUiState::OnUnmeasured);
+            let norm_tooltip = match norm_ui_state {
+                NormalizeUiState::Off => "音量ノーマライズ (-14 LUFS)。クリックで ON".to_string(),
+                NormalizeUiState::OnApplied { gain_db } => {
+                    format!("音量ノーマライズ ON ({gain_db:+.1}dB / -14 LUFS)。クリックで OFF")
+                }
+                NormalizeUiState::ProvisionalApplied { gain_db } => {
+                    format!("音量ノーマライズ ON (仮 {gain_db:+.1}dB / 確定測定中)。クリックで OFF")
+                }
+                NormalizeUiState::OnUnmeasured => {
+                    "音量ノーマライズ ON (未測定)。クリックで OFF".to_string()
+                }
+                NormalizeUiState::Scanning => "ノーマライズ中…".to_string(),
+            };
+            let norm_resp = ui
+                .interact(
+                    norm_rect,
+                    music_control_id(bar_scope, fs_idx, item, place),
+                    button_sense,
+                )
+                .hover_tip_dark(norm_tooltip);
+            draw_overlay_button_bg(
+                &painter,
+                norm_rect,
+                norm_resp.hovered() && !is_scanning,
+                norm_active,
+            );
+            let norm_color = if is_scanning {
+                egui::Color32::from_gray(120)
+            } else if norm_active {
+                egui::Color32::from_rgb(255, 198, 62)
+            } else if norm_unmeasured {
+                // 半透明 blink (時間ベースで alpha 変動、動画と同じ)。
+                let t = ui.ctx().input(|i| i.time);
+                let blink = (((t * 2.0).sin() + 1.0) * 0.5) as f32;
+                let alpha = (180.0 + blink * 75.0) as u8;
+                egui::Color32::from_rgba_unmultiplied(255, 150, 60, alpha)
+            } else {
+                egui::Color32::from_gray(180)
+            };
+            painter.text(
+                egui::pos2(norm_rect.center().x, text_center_y),
+                egui::Align2::CENTER_CENTER,
+                "Norm",
+                crate::ui_fonts::hud_text_font(11.0),
+                norm_color,
+            );
+            if !is_scanning && norm_resp.clicked() {
+                toggle_normalize = true;
+            }
+            if norm_unmeasured {
+                ui.ctx().request_repaint(); // blink アニメーション
+            }
+        }
+        MusicHudItem::Speed => {
+            let spd_r = rect;
+            let mut dummy_speed_popup = false;
+            let before = popup.speed_open();
+            let mut popup_bool = before;
+            let speed_popup_open = if interactive {
+                &mut popup_bool
+            } else {
+                &mut dummy_speed_popup
+            };
+            let mut speed_popup_rect = None;
+            let speed_id = music_control_id(bar_scope, fs_idx, item, place);
+            let speed_popup_id =
+                music_placed_id(bar_scope.with(("music_hud_speed_popup", fs_idx)), place);
+            let clicked_speed = ui
+                .add_enabled_ui(interactive, |ui| {
+                    draw_overlay_speed_control(
+                        ui.ctx(),
+                        ui,
+                        &painter,
+                        spd_r,
+                        text_center_y,
+                        speed,
+                        None,
+                        speed_id,
+                        speed_popup_id,
+                        hud_rect.left(),
+                        hud_rect.width(),
+                        hud_rect.top(),
+                        popup_top,
+                        speed_popup_open,
+                        &mut speed_popup_rect,
+                    )
+                })
+                .inner;
+            set_speed = clicked_speed;
+            if interactive {
+                let over_child = *speed_popup_open
+                    && speed_popup_rect.is_some_and(|r| {
+                        ui.ctx()
+                            .input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
+                    });
+                if over_child {
+                    *remainder = 0.0;
+                } else {
+                    let wheel_speed =
+                        music_speed_wheel(ui, rect, clicked_speed.unwrap_or(speed), remainder);
+                    if wheel_speed.is_some() {
+                        ui.ctx().request_repaint();
+                    }
+                    set_speed = wheel_speed.or(set_speed);
+                }
+            }
+            if let Some(rect) = speed_popup_rect {
+                crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+            }
+            if interactive {
+                popup.write_speed(before, *speed_popup_open, place == MusicControlPlace::Panel);
+            }
+            runtime.popup_rect = speed_popup_rect;
+        }
+        MusicHudItem::Time => {
+            let time_rect = rect;
+            painter.text(
+                egui::pos2(time_rect.left(), text_center_y),
+                egui::Align2::LEFT_CENTER,
+                if place == MusicControlPlace::Panel {
+                    layout.full_time.clone()
+                } else {
+                    layout.time_text.clone()
+                },
+                crate::ui_fonts::hud_text_font(14.0),
+                egui::Color32::from_rgb(238, 238, 238),
+            );
+        }
+        MusicHudItem::Limiter => {
+            let lim_rect = rect;
+            if limiter_visible {
+                let dot_c = lim_rect.center();
+                let lim_resp = ui.interact(
+                    lim_rect,
+                    music_control_id(bar_scope, fs_idx, item, place),
+                    egui::Sense::hover(),
+                );
+                painter.circle_filled(
+                    dot_c,
+                    if lim_resp.hovered() { 4.5 } else { 4.0 },
+                    egui::Color32::from_rgb(255, 72, 72),
+                );
+                lim_resp.hover_tip_dark("出力リミッターが作動しました");
+                ui.ctx().request_repaint(); // 点灯期限まで消灯を反映するため repaint
+            }
+        }
+        _ => unreachable!("bar-only music control"),
     }
     if interactive && vol_persist {
         *last_volume_target = None;

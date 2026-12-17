@@ -20472,10 +20472,10 @@ pub struct App {
     /// `draw_overlay_volume_slider` がドラッグ中に最後の目標値を書き、`drag_stopped`
     /// で取り出して永続化する。
     pub(crate) music_hud_last_volume_target: Option<f64>,
-    /// 音楽 HUD 速度ボタンのプリセット popup 開閉 (Inc 5c-B2)。動画 overlay の
-    /// `video_speed_popup_open` と同じ役割。共有の `draw_overlay_speed_control` が
-    /// トグルし、選択 / popup 外クリックで閉じる。
-    pub(crate) music_speed_popup_open: bool,
+    /// 音楽 HUD の速度 popup と、隠れた操作部品を置く板の排他的な開閉状態。
+    pub(crate) music_playback_popup: crate::video::playback_controls::PlaybackPopup,
+    pub(crate) music_hud_runtime: Box<crate::ui_music_panels::MusicHudRuntime>,
+    pub(crate) music_speed_wheel_remainder: f32,
     /// 音楽 HUD リミッターインジケータ用: 直近に読んだ player の
     /// `limiter_ceiling_hit_seq`。増加を検知したら `music_limiter_visible_until` を
     /// 一定時間先に延ばして赤ドットを点灯する (動画 native HUD の
@@ -23477,7 +23477,9 @@ impl App {
             music_spectrum: Box::new(crate::ui_music_spectrum::MusicSpectrumState::default()),
             music_probe: None,
             music_hud_last_volume_target: None,
-            music_speed_popup_open: false,
+            music_playback_popup: crate::video::playback_controls::PlaybackPopup::Closed,
+            music_hud_runtime: Box::default(),
+            music_speed_wheel_remainder: 0.0,
             music_limiter_last_seq: 0,
             music_limiter_visible_until: None,
             music_left_panel_active: false,
@@ -68627,6 +68629,9 @@ impl App {
             #[cfg(windows)]
             if restore_video_tile {
                 if target_is_video {
+                    if !self.video_tile_mode_active {
+                        self.close_music_playback_controls();
+                    }
                     self.video_tile_mode_active = true;
                     self.video_tile_reopen_pending = true;
                     self.video_tile_reopen_deadline =
@@ -88083,6 +88088,7 @@ impl App {
     }
 
     pub(crate) fn clear_music_view_state(&mut self) {
+        self.close_music_playback_controls();
         if self.fs_overflow_panel_state == FsOverflowPanelState::MusicNoteColor {
             self.fs_overflow_panel_state = FsOverflowPanelState::Closed;
         }

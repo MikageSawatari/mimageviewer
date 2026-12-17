@@ -627,7 +627,7 @@ fn cvd_music_popup_frame(
         let selector = crate::ui_music_panels::music_audio_track_selector_id(backing, 0, path);
         let (button_id, popup_id, open) = if speed {
             (backing.with(("music_hud_speed", 0usize)),
-                backing.with(("music_hud_speed_popup", 0usize)), app.music_speed_popup_open)
+                backing.with(("music_hud_speed_popup", 0usize)), app.music_playback_popup.speed_open())
         } else {
             (selector.with("button"), selector.with("popup"),
                 crate::ui_music_panels::music_audio_track_popup_open(ctx, backing, 0, path))
