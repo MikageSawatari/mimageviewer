@@ -313,17 +313,19 @@ test = false
 bench = false
 required-features = ["dev-tools"]
 
-# Manual TensorRT-pack E2E smoke helper.  It is intentionally runnable via
-# `cargo run --features manual-e2e --bin test_trt_install`, while the feature
-# gate keeps `cargo test --all-targets` from trying to execute an
-# installer-named binary on Windows, where UAC installer detection can require
-# elevation.
+# Isolated local-only TensorRT pack verification; the old name uses the same tool.
+[[bin]]
+name = "probe_trt_pack"
+path = "src/bin/probe_trt_pack.rs"
+bench = false
+required-features = ["dev-tools"]
+
 [[bin]]
 name = "test_trt_install"
 path = "src/bin/test_trt_install.rs"
 test = false
 bench = false
-required-features = ["manual-e2e"]
+required-features = ["dev-tools"]
 
 [target.'cfg(windows)'.dependencies]
 egui-winit = { version = "0.38.0", default-features = false }

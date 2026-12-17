@@ -1,40 +1,16 @@
-//! TensorRT 高速化パックのオンライン取得実装。
+//! TensorRT パックの新規取得と更新。I/O は取得 thread 内だけで行う。
 //!
-//! ## 役割
+//! 新規取得は INSTALL_OK を外し、notices / DLL / engine zip を取得・展開して
+//! manifest の engine_set を書く。更新は runtime と今使えるエンジンを照合し、
+//! 使えない種類だけを追加する。INSTALL_OK は適用の最後に rename で置き換える。
 //!
-//! `setup-tensorrt-pack.ps1` が NVIDIA / NuGet から直接 DL する開発用フローを
-//! 受け持っていた領域を、配布版では「mikage が事前に作って GitHub Releases に置いた
-//! pack を 1 ストロークで DL する」フローに置き換える。
+//! 途中の取得は <name>.<sha16>.partial で再開する。旧形式の途中ファイルを
+//! 引き継ぐのは common だけ。キャンセルでは途中ファイルを残す。
 //!
-//! 1. `manifest.json` を fetch & parse (~3 KB)
-//! 2. `notices/` (NOTICE-NVIDIA / LICENSE-onnxruntime) と `common/` (DLL 群) を
-//!    `%APPDATA%/mimageviewer/tensorrt/` に DL & SHA-256 検証 & 配置
-//! 3. ユーザー GPU の SM に合致する `engines/` zip 1 個を DL & 検証 & 展開
-//! 4. INSTALL_OK sentinel を atomic 書き込みして完了 (= [`tensorrt_pack::is_pack_installed`]
-//!    が true を返すようになる)
-//!
-//! ## スレッドモデル
-//!
-//! - メインスレッド (UI) が [`InstallHandle`] を保持し、毎フレーム [`InstallHandle::poll`]
-//!   を呼んで [`InstallProgress`] を取り出す
-//! - worker thread 1 個が逐次実行 (manifest → notices → DLLs → engine zip → sentinel)。
-//!   全 DLL が ~14 個なので並列 DL の効果は薄い、シンプルさ優先
-//! - キャンセルは `Arc<AtomicBool>` で worker 側に通知。チャンク間で確認するので
-//!   最大数 MB 分だけ余分に DL してから停止する
-//!
-//! ## 再開 (resume) 方針
-//!
-//! - `tensorrt/` 直下に SHA-256 一致の同名ファイルが既に存在 → スキップ
-//! - 部分 DL ファイル (`<name>.partial`) が存在 → HTTP `Range:` で続きを取得
-//! - SHA-256 不一致 → ファイル削除して最初から DL し直す
-//!
-//! ## エラー処理
-//!
-//! - 通信失敗・hash mismatch・SM 未対応・ディスク不足は全て worker thread 側で
-//!   `Result::Err` として捕捉し、`InstallProgress::Error { message }` で UI に
-//!   通知。worker thread は exit する。INSTALL_OK は書かないので半分 DL 状態でも
-//!   `is_pack_installed()` が true にならない
-//! - キャンセル後も部分 DL ファイルは残す (= 次回 `start_install` で再開可能)
+//! 終了結果の正本は JoinHandle の戻り値 InstallOutcome。is_finished() の後も
+//! 進捗が残り得る。UI は進捗を読み切り take_result() を一度受け取り、更新の成功なら
+//! Updated に入った BuiltinEngineSet を lifecycle.pack_updated に渡す (段 2c)。
+//! 更新の適用開始後はキャンセルを受け付けず、成功を取り消さない。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -51,20 +27,13 @@ use sha2::{Digest, Sha256};
 
 use super::tensorrt_pack;
 
-/// pack v1 のアセットが置かれる GitHub Releases ベース URL。
-///
-/// タグ名は `trt-pack-v<N>` (= `tensorrt_pack::EXPECTED_TRT_PACK_VERSION`)。
-/// pack バージョンを bump する際はこの URL も連動して更新する。
-///
-/// 構造:
-///   `<base>/manifest.json` ← まず fetch
-///   `<base>/<asset.name>`  ← manifest 内の各 AssetEntry を name 付きで DL
-///
-/// **テスト時の override**: 環境変数 `MIV_TRT_PACK_BASE_URL` を設定するとそちらが
-/// 優先される。ローカル HTTP サーバー (例: `python -m http.server 8000` を
-/// `dist/trt-pack-v3/` で起動 → URL=`http://127.0.0.1:8000`) で E2E 動作確認に使う。
+mod update;
+use update::{apply_update, obtain_asset, prepare_update};
+
+/// r2 の取得先。pack_version は 3 のまま、タグだけを切り替える。
+/// debug の環境変数 override と dev-tools の明示的な loopback URL を除き固定。
 const DEFAULT_PACK_BASE_URL: &str =
-    "https://github.com/MikageSawatari/mimageviewer/releases/download/trt-pack-v3";
+    "https://github.com/MikageSawatari/mimageviewer/releases/download/trt-pack-v3-r2";
 
 const PACK_BASE_URL_ENV: &str = "MIV_TRT_PACK_BASE_URL";
 
@@ -164,6 +133,8 @@ pub struct EnginePack {
     pub human_label: String,
     /// この pack を構成するファイル群 (通常 1 個の zip)。
     pub files: Vec<AssetEntry>,
+    #[serde(default)]
+    pub engine_set: Option<u32>,
 }
 
 /// インストール進捗イベント。worker → UI へ mpsc で送る。
@@ -195,9 +166,15 @@ pub enum InstallProgress {
     VerifyingFile { name: String },
     /// engine zip を展開中。
     ExtractingEngine { entry_index: usize, total: usize },
-    /// pack 全体の完了。INSTALL_OK 書き込み済み。
+    /// Legacy UI notification only; take_result() is the terminal authority.
     Done,
-    /// 致命的エラー (worker は exit、再試行はユーザーがダイアログを再オープン)。
+    /// Read-only runtime identity checks, separate from acquisition progress.
+    CheckingRuntime,
+    /// Engine verification, including the zero-download case.
+    CheckingEngines,
+    /// Uncancellable update commit boundary.
+    ApplyingUpdate,
+    /// Legacy UI notification only; take_result() is the terminal authority.
     Error { message: String },
 }
 
@@ -205,9 +182,15 @@ pub enum InstallProgress {
 pub struct InstallHandle {
     rx: mpsc::Receiver<InstallProgress>,
     cancel: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
+    worker: InstallWorker,
     /// 最後に observe した進捗。`poll` が None を返した後でも UI が最終状態を表示できるよう保持。
     last_progress: Option<InstallProgress>,
+}
+
+enum InstallWorker {
+    Running(JoinHandle<InstallOutcome>),
+    Ready(InstallOutcome),
+    Consumed,
 }
 
 impl InstallHandle {
@@ -233,45 +216,66 @@ impl InstallHandle {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    /// worker thread が終了したか。`true` なら `poll` でこれ以上 progress は来ない。
+    /// worker thread が終了したか。終了後も未読の進捗が残ることがある。
     pub fn is_finished(&mut self) -> bool {
-        if let Some(handle) = &self.join {
-            if handle.is_finished() {
-                if let Some(h) = self.join.take() {
-                    let _ = h.join();
-                }
-                return true;
-            }
-        } else {
-            return true;
+        match &self.worker {
+            InstallWorker::Running(handle) => handle.is_finished(),
+            InstallWorker::Ready(_) | InstallWorker::Consumed => true,
         }
-        false
+    }
+
+    /// Reap only a finished thread; consume the authoritative outcome exactly once.
+    /// Progress can remain queued after is_finished(). Drain it before taking the result.
+    pub fn take_result(&mut self) -> Option<InstallOutcome> {
+        if !self.is_finished() {
+            return None;
+        }
+        match std::mem::replace(&mut self.worker, InstallWorker::Consumed) {
+            InstallWorker::Running(join) => Some(join.join().unwrap_or_else(|_| {
+                let message = "TensorRT 取得 worker が想定外に終了しました".to_string();
+                crate::logger::log(format!("[TRT install] {message}"));
+                InstallOutcome::Failed(message)
+            })),
+            InstallWorker::Ready(outcome) => Some(outcome),
+            InstallWorker::Consumed => None,
+        }
     }
 }
 
 impl Drop for InstallHandle {
-    /// UI 側がハンドルを drop したらワーカも止める (孤児スレッド防止)。
-    ///
-    /// **non-blocking drop**: cancel フラグだけ立てて即時 return する。worker は
-    /// 数 100ms 以内に cancel を検知して自然終了するが、HTTP read や zip extract が
-    /// chunk 境界に達するまでは block するため、UI スレッドで join() するとダイアログ
-    /// クローズが数秒〜分単位で固まる (Codex P2.1 指摘)。
-    ///
-    /// 自然終了した worker thread は OS が回収する (孤児にはならない)。チャネルは
-    /// receiver 側 (rx) を drop すると sender 側でも send が Err になるので、
-    /// UI 側の rx drop で worker は自然な exit pathway に入る。
+    /// Nonblocking. A live JoinHandle detaches when dropped; the worker observes
+    /// cancellation before apply, or completes an update already being applied.
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
-        // 旧コード: join をここで待っていたため、ダイアログ閉じが block していた。
-        // 現在: spawn したスレッドは detach 状態 (= JoinHandle を drop) する。
-        // worker は cancel フラグを観測して自身の loop を抜け、resource を解放して
-        // 自然終了する。
-        if let Some(h) = self.join.take() {
-            // detach: thread continues running but we don't wait for it.
-            // 起動済み worker thread への参照を捨てる (= OS が後始末)。
-            std::mem::drop(h);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOperation {
+    Install,
+    Update,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallSuccess {
+    Installed,
+    Updated(tensorrt_pack::BuiltinEngineSet),
+}
+
+impl InstallSuccess {
+    pub fn operation(&self) -> InstallOperation {
+        match self {
+            Self::Installed => InstallOperation::Install,
+            Self::Updated(_) => InstallOperation::Update,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallOutcome {
+    Success(InstallSuccess),
+    Cancelled,
+    Failed(String),
 }
 
 /// インストールを開始する。worker thread が spawn される。
@@ -279,125 +283,279 @@ impl Drop for InstallHandle {
 /// `target_sm_x10`: ユーザー GPU の compute capability × 10 (例: 89 = RTX 4090)。
 /// 該当する engine pack (= `compute_capability_min <= target_sm_x10` のうち最大値) が
 /// 選ばれる。`None` の場合は最も低い `compute_capability_min` を持つ pack を使う。
-pub fn start_install(target_sm_x10: Option<u32>) -> InstallHandle {
+pub fn start_install(target_sm_x10: Option<u32>, operation: InstallOperation) -> InstallHandle {
+    start_install_from(target_sm_x10, operation, None)
+}
+
+/// Explicit URL entry for the isolated dev tool; release URL policy is unchanged.
+#[cfg(feature = "dev-tools")]
+pub fn start_isolated_install(
+    operation: InstallOperation,
+    base_url: &str,
+) -> Result<InstallHandle, String> {
+    let base_url = crate::dev_tool_paths::local_pack_base_url(base_url)?;
+    Ok(start_install_from(None, operation, Some(base_url)))
+}
+
+fn start_install_from(
+    target_sm_x10: Option<u32>,
+    operation: InstallOperation,
+    base_url: Option<String>,
+) -> InstallHandle {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_for_thread = cancel.clone();
-    let tx_for_err = tx.clone();
     let tx_for_spawn_error = tx.clone();
     let spawn_result = thread::Builder::new()
         .name("trt-installer".to_string())
         .spawn(move || {
-            if let Err(e) = run_install(target_sm_x10, cancel_for_thread, tx) {
-                let _ = tx_for_err.send(InstallProgress::Error { message: e });
+            let paths = InstallPaths::new(&crate::data_dir::get());
+            let mut source = HttpSource {
+                base_url: base_url.unwrap_or_else(pack_base_url),
+            };
+            let outcome = run_install_at(
+                &paths,
+                target_sm_x10,
+                operation,
+                &cancel_for_thread,
+                &tx,
+                &mut source,
+            );
+            // Legacy notifications for the existing UI, removed/ignored by stage 2c.
+            // The authoritative outcome always comes from this thread's return value.
+            match &outcome {
+                InstallOutcome::Success(_) => {
+                    let _ = tx.send(InstallProgress::Done);
+                }
+                InstallOutcome::Cancelled => {
+                    let _ = tx.send(InstallProgress::Error {
+                        message: CANCEL_MESSAGE.into(),
+                    });
+                }
+                InstallOutcome::Failed(message) => {
+                    crate::logger::log(format!("[TRT install] {message}"));
+                    let _ = tx.send(InstallProgress::Error {
+                        message: message.clone(),
+                    });
+                }
             }
+            outcome
         });
-    let join = match spawn_result {
-        Ok(join) => Some(join),
+    let worker = match spawn_result {
+        Ok(join) => InstallWorker::Running(join),
         Err(e) => {
-            crate::logger::log(format!(
-                "[TRT install] failed to spawn installer thread: {e}"
-            ));
+            let message = format!("TensorRT インストール worker を開始できません: {e}");
+            crate::logger::log(format!("[TRT install] {message}"));
             let _ = tx_for_spawn_error.send(InstallProgress::Error {
-                message: format!("TensorRT インストール worker を開始できません: {e}"),
+                message: message.clone(),
             });
-            None
+            InstallWorker::Ready(InstallOutcome::Failed(message))
         }
     };
-
     InstallHandle {
         rx,
         cancel,
-        join,
+        worker,
         last_progress: None,
     }
 }
 
-/// worker thread の本体。エラーは `Err(String)` で返し、呼び出し側が
-/// `InstallProgress::Error` に翻訳する。
-fn run_install(
+const CANCEL_MESSAGE: &str = "ユーザーによってキャンセルされました";
+const REINSTALL_MESSAGE: &str = "パックを削除してから入れ直してください";
+
+struct InstallPaths {
+    pack: PathBuf,
+    engines: PathBuf,
+}
+impl InstallPaths {
+    fn new(data: &Path) -> Self {
+        Self {
+            pack: data.join("tensorrt"),
+            engines: data.join("tensorrt-engines"),
+        }
+    }
+    fn engine_set(&self) -> tensorrt_pack::BuiltinEngineSet {
+        tensorrt_pack::BuiltinEngineSet::compute_at(
+            &tensorrt_pack::pack_status_at(&self.pack),
+            &self.pack.join("INSTALL_OK"),
+            &self.engines,
+        )
+    }
+}
+
+/// Tests inject bytes here without sockets or process-global data_dir overrides.
+trait InstallSource {
+    fn manifest(&mut self, cancel: &Arc<AtomicBool>) -> Result<Manifest, String>;
+    fn download(
+        &mut self,
+        asset: &AssetEntry,
+        partial: &Path,
+        cancel: &Arc<AtomicBool>,
+        tx: &mpsc::Sender<InstallProgress>,
+    ) -> Result<(), String>;
+}
+struct HttpSource {
+    base_url: String,
+}
+impl InstallSource for HttpSource {
+    fn manifest(&mut self, cancel: &Arc<AtomicBool>) -> Result<Manifest, String> {
+        fetch_manifest(&self.base_url, cancel)
+    }
+    fn download(
+        &mut self,
+        asset: &AssetEntry,
+        partial: &Path,
+        cancel: &Arc<AtomicBool>,
+        tx: &mpsc::Sender<InstallProgress>,
+    ) -> Result<(), String> {
+        download_http(&self.base_url, asset, partial, cancel, tx)
+    }
+}
+
+fn run_install_at(
+    paths: &InstallPaths,
     target_sm_x10: Option<u32>,
-    cancel: Arc<AtomicBool>,
-    tx: mpsc::Sender<InstallProgress>,
+    operation: InstallOperation,
+    cancel: &Arc<AtomicBool>,
+    tx: &mpsc::Sender<InstallProgress>,
+    source: &mut impl InstallSource,
+) -> InstallOutcome {
+    let valid = tensorrt_pack::pack_status_at(&paths.pack) == tensorrt_pack::PackStatus::Valid;
+    if valid != (operation == InstallOperation::Update) {
+        return InstallOutcome::Failed(
+            "パックの状態が変わりました。環境設定を開き直してください".into(),
+        );
+    }
+    enum PreparedOperation {
+        Installed,
+        Update(Manifest, update::PreparedUpdate),
+    }
+    let preparation: Result<PreparedOperation, String> = (|| {
+        check_cancel(cancel)?;
+        let _ = tx.send(InstallProgress::FetchingManifest);
+        let mut manifest = source.manifest(cancel)?;
+        validate_manifest(&mut manifest)?;
+        let engine = pick_engine_pack(&manifest.engines, target_sm_x10)?;
+        if engine.files.len() != 1 {
+            return Err("manifest のエンジン zip は 1 個必要です".into());
+        }
+        if operation == InstallOperation::Update {
+            if engine.engine_set != Some(super::trt_engine_table::ENGINE_SET_ALL_STANDARD) {
+                return Err("manifest の更新には engine_set: 2 が必要です".into());
+            }
+            let prepared = prepare_update(paths, &manifest, engine, cancel, tx, source)?;
+            Ok(PreparedOperation::Update(manifest, prepared))
+        } else {
+            run_new_install(paths, &manifest, engine, cancel, tx, source)?;
+            Ok(PreparedOperation::Installed)
+        }
+    })();
+    match preparation {
+        Err(message) => {
+            if cancel.load(Ordering::SeqCst) {
+                InstallOutcome::Cancelled
+            } else {
+                InstallOutcome::Failed(message)
+            }
+        }
+        Ok(PreparedOperation::Update(manifest, prepared)) => {
+            // Final cancel check is in preparation. No reads of that flag after here,
+            // including apply errors: a late cancel cannot erase successful completion.
+            let _ = tx.send(InstallProgress::ApplyingUpdate);
+            match apply_update(paths, &manifest, prepared, tx) {
+                Ok(set) => InstallOutcome::Success(InstallSuccess::Updated(set)),
+                Err(message) => InstallOutcome::Failed(message),
+            }
+        }
+        Ok(PreparedOperation::Installed) => InstallOutcome::Success(InstallSuccess::Installed),
+    }
+}
+
+fn validate_manifest(manifest: &mut Manifest) -> Result<(), String> {
+    if manifest.manifest_format < 3
+        || manifest.pack_version != tensorrt_pack::EXPECTED_TRT_PACK_VERSION
+    {
+        return Err("manifest の形式または pack_version が非対応です".into());
+    }
+    // Validate all hashes before any deletion, including unselected assets.
+    let mut names = std::collections::HashSet::new();
+    for asset in manifest
+        .common
+        .iter_mut()
+        .chain(manifest.notices.iter_mut())
+        .chain(
+            manifest
+                .engines
+                .iter_mut()
+                .flat_map(|engine| engine.files.iter_mut()),
+        )
+    {
+        validate_safe_filename(&asset.name)?;
+        if asset.sha256.len() != 64 || !asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("manifest の sha256 が不正です: {}", asset.name));
+        }
+        asset.sha256.make_ascii_lowercase();
+        if !names.insert(asset.name.to_ascii_lowercase())
+            || asset.name.eq_ignore_ascii_case("INSTALL_OK")
+            || asset.name.eq_ignore_ascii_case("INSTALL_OK.tmp")
+        {
+            return Err(format!(
+                "manifest の資産名が重複または予約されています: {}",
+                asset.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn run_new_install(
+    paths: &InstallPaths,
+    manifest: &Manifest,
+    engine: &EnginePack,
+    cancel: &Arc<AtomicBool>,
+    tx: &mpsc::Sender<InstallProgress>,
+    source: &mut impl InstallSource,
 ) -> Result<(), String> {
-    let _ = tx.send(InstallProgress::FetchingManifest);
-    let manifest = fetch_manifest(&cancel)?;
-    if manifest.manifest_format < 3 {
-        return Err(format!(
-            "manifest_format {} はこのバージョンの mIV では非対応です (3 以上を要求)。\
-             pack 配布が古い可能性があります。",
-            manifest.manifest_format
-        ));
-    }
-    if manifest.pack_version != tensorrt_pack::EXPECTED_TRT_PACK_VERSION {
-        return Err(format!(
-            "pack_version {} は本 mIV ({}) と非互換です。\
-             mIV のバージョンを更新するか、対応する pack を選んでください。",
-            manifest.pack_version,
-            tensorrt_pack::EXPECTED_TRT_PACK_VERSION
-        ));
-    }
-
-    // 対応する engine pack を選ぶ。
-    let engine_pack = pick_engine_pack(&manifest.engines, target_sm_x10)?;
-    let engine_label = engine_pack.id.clone();
-
-    // 全 DL 対象ファイルを順序付きで列挙する: notices → common → engine pack。
-    // notices を最初に置くのは、何らかの理由で中断したときに「ライセンス文書だけは
-    // 読める」状態を作りやすくするため (実用的には影響ない、好みの問題)。
-    let mut all_files: Vec<&AssetEntry> = Vec::new();
-    all_files.extend(manifest.notices.iter());
-    all_files.extend(manifest.common.iter());
-    all_files.extend(engine_pack.files.iter());
-    let total_files = all_files.len();
-    let total_bytes: u64 = all_files.iter().map(|a| a.bytes).sum();
-
+    let files: Vec<_> = manifest
+        .notices
+        .iter()
+        .chain(&manifest.common)
+        .chain(&engine.files)
+        .collect();
     let _ = tx.send(InstallProgress::ManifestFetched {
         pack_version: manifest.pack_version,
-        total_files,
-        total_bytes,
-        engine_pack_label: engine_pack.human_label.clone(),
+        total_files: files.len(),
+        total_bytes: files.iter().map(|a| a.bytes).sum(),
+        engine_pack_label: engine.human_label.clone(),
     });
-
-    let pack_dir = tensorrt_pack::pack_dir();
-    fs::create_dir_all(&pack_dir).map_err(|e| format!("create pack_dir: {e}"))?;
-
-    // INSTALL_OK が残っていたら一旦消す (= 不完全 install のままユーザーから完了に
-    // 見えてしまうのを防ぐ)。最後に書き直す。
-    let sentinel = tensorrt_pack::install_sentinel_path();
+    fs::create_dir_all(&paths.pack).map_err(|e| format!("create pack_dir: {e}"))?;
+    let sentinel = paths.pack.join("INSTALL_OK");
     if sentinel.exists() {
-        let _ = fs::remove_file(&sentinel);
+        fs::remove_file(&sentinel).map_err(|e| format!("remove INSTALL_OK: {e}"))?;
     }
-
-    // ── DL ループ ──
-    for (idx, asset) in all_files.iter().enumerate() {
-        check_cancel(&cancel)?;
-        // SECURITY: manifest 由来の name を pack_dir.join() に渡す前に検証する。
-        // path separator や `..` を含む name は path traversal の恐れがあるので
-        // 即エラー (= 信頼できない manifest を黙って受け入れない)。Codex P2 指摘。
-        validate_safe_filename(&asset.name)?;
-        let dst = pack_dir.join(&asset.name);
+    for (index, asset) in files.iter().enumerate() {
+        check_cancel(cancel)?;
         let _ = tx.send(InstallProgress::StartingFile {
             name: asset.name.clone(),
-            file_index: idx,
-            total_files,
+            file_index: index,
+            total_files: files.len(),
             bytes_total: asset.bytes,
         });
-
-        download_and_verify(asset, &dst, &cancel, &tx)?;
+        let common = manifest.common.iter().any(|a| a.name == asset.name);
+        let verified = obtain_asset(asset, &paths.pack, common, cancel, tx, source)?;
+        let dst = paths.pack.join(&asset.name);
+        if verified != dst {
+            fs::rename(verified, dst).map_err(|e| format!("rename asset: {e}"))?;
+        }
     }
-
-    // ── engine zip 展開 ──
-    // engine_pack.files[0] は zip ファイル。中身を tensorrt-engines/<model>/<file> に展開。
-    // (engine_pack.files[0].name は all_files に含まれているので validate 済み)
-    let engine_zip_path = pack_dir.join(&engine_pack.files[0].name);
-    extract_engine_zip(&engine_zip_path, &cancel, &tx)?;
-
-    // ── INSTALL_OK 書き込み (atomic) ──
-    write_install_sentinel(&manifest, &engine_label)?;
-
-    let _ = tx.send(InstallProgress::Done);
-    Ok(())
+    extract_engine_zip(
+        &paths.pack.join(&engine.files[0].name),
+        &paths.engines,
+        cancel,
+        tx,
+    )?;
+    check_cancel(cancel)?;
+    write_install_sentinel(&paths.pack, manifest, &engine.id, engine.engine_set)
 }
 
 /// `manifest.common[].name` / `manifest.notices[].name` / `engine_pack.files[].name`
@@ -439,9 +597,9 @@ fn validate_safe_filename(name: &str) -> Result<(), String> {
 }
 
 /// `<base_url>/manifest.json` を fetch & parse する。
-fn fetch_manifest(cancel: &Arc<AtomicBool>) -> Result<Manifest, String> {
+fn fetch_manifest(base_url: &str, cancel: &Arc<AtomicBool>) -> Result<Manifest, String> {
     check_cancel(cancel)?;
-    let url = format!("{}/manifest.json", pack_base_url());
+    let url = format!("{base_url}/manifest.json");
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .timeout_read(std::time::Duration::from_secs(HTTP_READ_TIMEOUT_SECS))
@@ -497,77 +655,15 @@ fn pick_engine_pack<'a>(
         .unwrap())
 }
 
-/// 単一アセットを DL → SHA-256 検証 → 配置 (atomic rename)。
-/// 既に同名で正しいハッシュのファイルがあればスキップ。
-fn download_and_verify(
+fn download_http(
+    base_url: &str,
     asset: &AssetEntry,
-    dst: &Path,
+    partial: &Path,
     cancel: &Arc<AtomicBool>,
     tx: &mpsc::Sender<InstallProgress>,
 ) -> Result<(), String> {
-    // (1) 既存ファイルが正しい hash ならスキップ。
-    if dst.exists() {
-        let _ = tx.send(InstallProgress::VerifyingFile {
-            name: asset.name.clone(),
-        });
-        if let Ok(actual) = sha256_of_file(dst, cancel) {
-            if actual.eq_ignore_ascii_case(&asset.sha256) {
-                let _ = tx.send(InstallProgress::FileProgress {
-                    name: asset.name.clone(),
-                    bytes_done: asset.bytes,
-                    bytes_total: asset.bytes,
-                });
-                return Ok(());
-            }
-            // hash 不一致 → 削除して DL し直す。
-            let _ = fs::remove_file(dst);
-        }
-        check_cancel(cancel)?;
-    }
-
-    // (2) <name>.partial で resume 可能ならそうする。
-    let partial = dst.with_extension(format!(
-        "{}.partial",
-        dst.extension().and_then(|s| s.to_str()).unwrap_or("")
-    ));
-    // (2a) partial が「すでに完全サイズ」なら HTTP を出さずに hash check して
-    // rename を試みる。Codex P2.3 指摘: 前回 DL 完了直後にクラッシュ等で
-    // rename を逃すと、次回 partial.len() == asset.bytes の状態で resume を
-    // 試みて Range: bytes=N- → 416 (server rejects Range >= file_size) になり
-    // permanent error 扱いになっていた。先に local 完全性チェックして救う。
-    if let Ok(meta) = fs::metadata(&partial) {
-        if meta.len() == asset.bytes {
-            let _ = tx.send(InstallProgress::VerifyingFile {
-                name: asset.name.clone(),
-            });
-            if let Ok(actual) = sha256_of_file(&partial, cancel) {
-                if actual.eq_ignore_ascii_case(&asset.sha256) {
-                    if dst.exists() {
-                        let _ = fs::remove_file(dst);
-                    }
-                    fs::rename(&partial, dst)
-                        .map_err(|e| format!("rename complete partial {}: {e}", asset.name))?;
-                    let _ = tx.send(InstallProgress::FileProgress {
-                        name: asset.name.clone(),
-                        bytes_done: asset.bytes,
-                        bytes_total: asset.bytes,
-                    });
-                    return Ok(());
-                }
-                // hash mismatch → 完全サイズだが壊れている。捨てて DL やり直し。
-                let _ = fs::remove_file(&partial);
-            }
-            check_cancel(cancel)?;
-        } else if meta.len() > asset.bytes {
-            // 期待サイズより partial が大きい異常状態。捨てて 0 から。
-            let _ = fs::remove_file(&partial);
-        }
-    }
-    // resume_from は HTTP リトライループ内で `fs::metadata(&partial).len()` から
-    // 都度取り直すため、ここでは初期値計算のみ。
-
     // (3) HTTP DL with optional Range header (一過性エラー時はリトライ)。
-    let url = format!("{}/{}", pack_base_url(), asset.name);
+    let url = format!("{}/{}", base_url, asset.name);
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .timeout_read(std::time::Duration::from_secs(HTTP_READ_TIMEOUT_SECS))
@@ -599,13 +695,13 @@ fn download_and_verify(
             }
         }
         // partial の現状サイズを再取得 (前回試行で部分書き込みがあれば加算される)
-        let resume_now = fs::metadata(&partial)
+        let resume_now = fs::metadata(partial)
             .ok()
             .map(|m| m.len())
             .unwrap_or(0)
             .min(asset.bytes);
 
-        match try_download_one(&agent, &url, &partial, asset, resume_now, cancel, tx) {
+        match try_download_one(&agent, &url, partial, asset, resume_now, cancel, tx) {
             Ok(()) => {
                 last_err = None;
                 break;
@@ -627,32 +723,6 @@ fn download_and_verify(
         ));
     }
 
-    // (4) hash 検証。
-    let _ = tx.send(InstallProgress::VerifyingFile {
-        name: asset.name.clone(),
-    });
-    let actual = sha256_of_file(&partial, cancel)?;
-    if !actual.eq_ignore_ascii_case(&asset.sha256) {
-        // 不正 partial を消して上位にエラー (ユーザー再試行で fresh DL)。
-        let _ = fs::remove_file(&partial);
-        return Err(format!(
-            "{} の SHA-256 が一致しません。\nexpected: {}\nactual: {}\n\
-             ネットワークエラーまたは pack の更新中の可能性があります。再試行してください。",
-            asset.name, asset.sha256, actual
-        ));
-    }
-
-    // (5) atomic rename (.partial → 最終名)。
-    if dst.exists() {
-        let _ = fs::remove_file(dst);
-    }
-    fs::rename(&partial, dst).map_err(|e| format!("rename {}: {e}", asset.name))?;
-
-    let _ = tx.send(InstallProgress::FileProgress {
-        name: asset.name.clone(),
-        bytes_done: asset.bytes,
-        bytes_total: asset.bytes,
-    });
     Ok(())
 }
 
@@ -672,7 +742,7 @@ enum DownloadAttemptError {
 /// 成功すれば `Ok(())`、失敗時はエラーが retry 可能か判定して `DownloadAttemptError`。
 /// progress イベントは tx 経由で UI に通知する。
 ///
-/// 注意: SHA-256 検証はこの関数では行わない (= 呼び出し側 `download_and_verify` で
+/// 注意: SHA-256 検証はこの関数では行わない (= 呼び出し側 `obtain_asset` で
 /// 全リトライ完了後に 1 回だけ verify する)。
 fn try_download_one(
     agent: &ureq::Agent,
@@ -792,10 +862,10 @@ fn try_download_one(
 /// ディレクトリが完成扱いされる」事故を防ぐ。
 fn extract_engine_zip(
     zip_path: &Path,
+    engine_root: &Path,
     cancel: &Arc<AtomicBool>,
     tx: &mpsc::Sender<InstallProgress>,
 ) -> Result<(), String> {
-    let engine_root = tensorrt_pack::engine_cache_dir();
     fs::create_dir_all(&engine_root).map_err(|e| format!("create engine_root: {e}"))?;
 
     let file = fs::File::open(zip_path).map_err(|e| format!("open engine zip: {e}"))?;
@@ -884,9 +954,13 @@ fn extract_engine_zip(
 
 /// INSTALL_OK sentinel を atomic 書き込み (=tmp に書いて rename)。
 /// 中身は manifest の versions マップ + engine_pack id を JSON で保存。
-fn write_install_sentinel(manifest: &Manifest, engine_pack_id: &str) -> Result<(), String> {
-    let pack_dir = tensorrt_pack::pack_dir();
-    let sentinel = tensorrt_pack::install_sentinel_path();
+fn write_install_sentinel(
+    pack_dir: &Path,
+    manifest: &Manifest,
+    engine_pack_id: &str,
+    engine_set: Option<u32>,
+) -> Result<(), String> {
+    let sentinel = pack_dir.join("INSTALL_OK");
     let tmp = pack_dir.join("INSTALL_OK.tmp");
     let body = serde_json::json!({
         "version": manifest.pack_version,
@@ -897,14 +971,12 @@ fn write_install_sentinel(manifest: &Manifest, engine_pack_id: &str) -> Result<(
         "cudnn_version": manifest.versions.get("cudnn").cloned().unwrap_or_default(),
         "trt_version": manifest.versions.get("trt").cloned().unwrap_or_default(),
         "engine_pack_id": engine_pack_id,
+        "engine_set": engine_set,
         "installed_at": utc_now_iso8601(),
     });
     let body_str =
         serde_json::to_string_pretty(&body).map_err(|e| format!("serialize INSTALL_OK: {e}"))?;
     fs::write(&tmp, body_str).map_err(|e| format!("write INSTALL_OK.tmp: {e}"))?;
-    if sentinel.exists() {
-        let _ = fs::remove_file(&sentinel);
-    }
     fs::rename(&tmp, &sentinel).map_err(|e| format!("rename INSTALL_OK: {e}"))?;
     Ok(())
 }
@@ -939,7 +1011,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 /// cancel フラグが立っていたらエラーで早期 return する小さなヘルパ。
 fn check_cancel(cancel: &Arc<AtomicBool>) -> Result<(), String> {
     if cancel.load(Ordering::SeqCst) {
-        Err("ユーザーによってキャンセルされました".to_string())
+        Err(CANCEL_MESSAGE.to_string())
     } else {
         Ok(())
     }
@@ -1017,6 +1089,7 @@ mod tests {
             compute_capability_min: sm_min,
             human_label: format!("test pack {id}"),
             files: vec![],
+            engine_set: None,
         }
     }
 
@@ -1059,6 +1132,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn pack_base_url_uses_env_when_set() {
         // 重要: テスト同士の env var 競合を避けるため SAFETY: テストプロセスは
         // シングルスレッド前提では無いが、本テスト 1 個だけが PACK_BASE_URL_ENV を
@@ -1138,3 +1212,6 @@ mod tests {
         assert!(validate_safe_filename("foo..bar.dll").is_err());
     }
 }
+
+#[cfg(test)]
+mod update_tests;

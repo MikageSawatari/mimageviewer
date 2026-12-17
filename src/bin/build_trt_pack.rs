@@ -67,7 +67,7 @@ This product includes software components from NVIDIA Corporation, redistributed
 the NVIDIA Software License Agreement for NVIDIA Software Development Kits and its
 supplements. Use of these components is subject to those agreements.
 
-Components included (mImageViewer TensorRT acceleration pack v2):
+Components included (mImageViewer TensorRT acceleration pack v3):
 
   CUDA Runtime / Math / NVRTC / nvJitLink (CUDA Toolkit 12.9)
     cudart64_12.dll
@@ -90,10 +90,10 @@ Components included (mImageViewer TensorRT acceleration pack v2):
 
   Pre-built TensorRT engines (kAMPERE_PLUS hardware-compatible mode, sm80+)
     engines-ampere_plus.zip
-      Built with TensorRT 10.16 from publicly distributed ONNX models
-      (Real-ESRGAN, Real-CUGAN, NMKD-Siax, RealPLKSR). The .engine binaries
-      are derivative artifacts of the TensorRT builder; their distribution is
-      governed by the TensorRT supplement's runtime distribution clause.
+      The engines were generated with NVIDIA TensorRT 10.16.1.11 from the ONNX
+      models listed in NOTICE-models.txt. Running them requires the NVIDIA
+      runtime libraries in this pack, which are distributed under NVIDIA's
+      license terms above.
 
 Copyright (c) NVIDIA Corporation. All rights reserved.
 
@@ -459,9 +459,166 @@ fn pe_gate_command_for_script(
     Ok(command)
 }
 
+const NOTICE_MODELS: &str = r#"mImageViewer TensorRT acceleration pack - model attributions
+
+engines-ampere_plus.zip contains NVIDIA TensorRT engines that the mImageViewer
+developer generated from the ONNX models listed below. Each engine was produced
+by ONNX Runtime 1.24.2 (TensorRT execution provider) with NVIDIA TensorRT
+10.16.1.11: FP16 precision, hardware-compatibility level AMPERE_PLUS (sm80 and
+newer), builder optimization level 3, and one fixed input shape per model
+(shown below). This is a technical conversion of each model's format. No weights
+were retrained, fine-tuned or otherwise changed by training.
+
+Real-ESRGAN x4plus - Xintao Wang / Real-ESRGAN - BSD-3-Clause
+  Copyright (c) 2021, Xintao Wang. All rights reserved.
+  Project: https://github.com/xinntao/Real-ESRGAN
+  ONNX: realesrgan_x4plus.onnx as used by mImageViewer (also distributed in
+  its high-quality additional model pack; see that pack's NOTICE for its
+  history).
+  Engine input shape: 1x3x256x256.
+
+Real-ESRGAN x4plus Anime 6B - Xintao Wang / Real-ESRGAN - BSD-3-Clause
+  Copyright (c) 2021, Xintao Wang. All rights reserved.
+  Project: https://github.com/xinntao/Real-ESRGAN
+  ONNX: realesrgan_x4plus_anime_6b.onnx as used by mImageViewer (also
+  distributed in its high-quality additional model pack; see that pack's NOTICE
+  for its history).
+  Engine input shape: 1x3x256x256.
+
+realesr-general-x4v3 - Xintao Wang / Real-ESRGAN - BSD-3-Clause
+  Copyright (c) 2021, Xintao Wang. All rights reserved.
+  Project: https://github.com/xinntao/Real-ESRGAN
+  ONNX: realesr_general_x4v3.onnx, embedded in mImageViewer. mImageViewer's
+  records name a third-party mirror as its earliest download location; the
+  original download date, upstream revision and any conversion by mImageViewer
+  are not recorded.
+  Engine input shape: 1x3x512x512.
+
+Real-CUGAN 4x conservative - bilibili / Real-CUGAN - MIT
+  Copyright (c) 2022 bilibili
+  Project: https://github.com/bilibili/ailab/tree/main/Real-CUGAN
+  ONNX: realcugan_4x_conservative.onnx, embedded in mImageViewer. The original
+  download location, upstream revision and PyTorch-to-ONNX conversion history
+  are not recorded.
+  Engine input shape: 1x3x256x256.
+
+4x-NMKD-Siax-200k - Nmkd - WTFPL
+  ONNX: 4x_NMKD-Siax_200k.onnx as used by mImageViewer (also distributed in its
+  high-quality additional model pack; see that pack's NOTICE for its history).
+  Engine input shape: 1x3x256x256.
+
+1xDeJPG_realplksr_otf - Phhofm - CC BY 4.0
+  Source: https://github.com/Phhofm/models/releases/download/1xDeJPG_realplksr_otf/1xDeJPG_realplksr_otf_fp32_fullyoptimized.onnx
+  License: https://creativecommons.org/licenses/by/4.0/
+  ONNX: dejpg_realplksr_otf.onnx as used by mImageViewer (also distributed in
+  its high-quality additional model pack; see that pack's NOTICE for its
+  history).
+  Changes: converted to a TensorRT engine as described above.
+  Engine input shape: 1x3x256x256 (the model's own fixed shape).
+
+2xNomosUni_esrgan_multijpg - Philip Hofmann (Phhofm) - CC BY 4.0
+  Author release: https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg
+  License: https://creativecommons.org/licenses/by/4.0/
+  ONNX: the author's distributed 2xNomosUni_esrgan_multijpg_fp32_opset17.onnx,
+  unchanged before conversion.
+  Changes: converted to a TensorRT engine as described above.
+  Engine input shape: 1x3x256x256.
+
+The engines run only through mImageViewer and the NVIDIA runtime libraries in
+this pack (see NOTICE-NVIDIA.txt). The license texts for the models above are
+in LICENSE-models.txt. mImageViewer itself is MIT licensed; that does not
+replace the licenses of these models.
+"#;
+
+const LICENSE_MODELS: &str = r#"Real-ESRGAN (x4plus, x4plus Anime 6B, realesr-general-x4v3) - BSD-3-Clause
+Source: https://github.com/xinntao/Real-ESRGAN
+
+BSD 3-Clause License
+
+Copyright (c) 2021, Xintao Wang
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+Real-CUGAN - MIT
+Source: https://github.com/bilibili/ailab/tree/main/Real-CUGAN
+
+MIT License
+
+Copyright (c) 2022 bilibili
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+4x-NMKD-Siax-200k - WTFPL (Nmkd)
+License: http://www.wtfpl.net/txt/copying/
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+                    Version 2, December 2004
+
+ Copyright (C) 2004 Sam Hocevar <sam@hocevar.net>
+
+ Everyone is permitted to copy and distribute verbatim or modified
+ copies of this license document, and changing it is allowed as long
+ as the name is changed.
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. You just DO WHAT THE FUCK YOU WANT TO.
+
+
+1xDeJPG_realplksr_otf - CC BY 4.0 (Phhofm)
+2xNomosUni_esrgan_multijpg - CC BY 4.0 (Philip Hofmann / Phhofm)
+License: https://creativecommons.org/licenses/by/4.0/
+Legal code: https://creativecommons.org/licenses/by/4.0/legalcode
+"#;
+
 const NOTICES: &[(&str, &str)] = &[
     ("NOTICE-NVIDIA.txt", NOTICE_NVIDIA),
     ("LICENSE-onnxruntime.txt", LICENSE_ONNXRUNTIME),
+    ("NOTICE-models.txt", NOTICE_MODELS),
+    ("LICENSE-models.txt", LICENSE_MODELS),
 ];
 
 fn notice_assets() -> Vec<AssetEntry> {
@@ -1626,6 +1783,56 @@ $json = ConvertTo-Json -InputObject $InputPaths -Compress
             trt_version: "trt".into(),
             installed_at: "date".into(),
         }
+    }
+
+    #[test]
+    fn pack_notices_match_approved_draft_code_blocks() {
+        let draft =
+            include_str!("../../docs/trt-all-standard-1122-notice-draft.md").replace("\r\n", "\n");
+        let block = |heading: &str| {
+            draft
+                .split_once(heading)
+                .unwrap()
+                .1
+                .split_once("```text\n")
+                .unwrap()
+                .1
+                .split_once("```")
+                .unwrap()
+                .0
+        };
+        assert_eq!(NOTICE_MODELS, block("## NOTICE-models.txt"));
+        assert_eq!(LICENSE_MODELS, block("## LICENSE-models.txt"));
+        let nvidia = draft
+            .split_once("案:\n")
+            .unwrap()
+            .1
+            .split_once("```text\n")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        for fragment in nvidia.split("...\n") {
+            assert!(
+                NOTICE_NVIDIA.contains(fragment),
+                "approved NVIDIA fragment missing"
+            );
+        }
+        assert_eq!(NOTICES.len(), 4);
+        assert!(NOTICES.iter().all(|(_, body)| !body.contains('\r')));
+    }
+
+    #[test]
+    fn pack_same_runtime_accepts_four_notices_against_legacy_two() {
+        let mut reference = fake_manifest();
+        reference
+            .notices
+            .retain(|a| a.name == "NOTICE-NVIDIA.txt" || a.name == "LICENSE-onnxruntime.txt");
+        assert_eq!(reference.notices.len(), 2);
+        let current = notice_assets();
+        assert_eq!(current.len(), 4);
+        assert!(check_same_runtime(&reference.common, &current, &reference).is_ok());
     }
 
     #[test]

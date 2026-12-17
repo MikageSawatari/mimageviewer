@@ -76,8 +76,12 @@ pub enum PackStatus {
 
 /// pack の現状を返す (T46)。`is_pack_installed()` はこの結果を bool 化したラッパー。
 pub fn pack_status() -> PackStatus {
-    let sentinel = install_sentinel_path();
-    let ort_dll = pack_ort_dll_path();
+    pack_status_at(&pack_dir())
+}
+
+pub(crate) fn pack_status_at(directory: &std::path::Path) -> PackStatus {
+    let sentinel = directory.join("INSTALL_OK");
+    let ort_dll = directory.join("onnxruntime.dll");
     if !sentinel.exists() || !ort_dll.exists() {
         return PackStatus::Missing;
     }

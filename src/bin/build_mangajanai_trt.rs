@@ -2,12 +2,13 @@
 use mimageviewer::ai::{
     AiBackend, AiError, ModelKind, model_catalog, runtime, trt_engine_table, upscale,
 };
+use mimageviewer::dev_tool_paths::{forbidden_data_dirs, isolated_data_dir};
 use mimageviewer::mangajanai_addon::MODELS;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
@@ -153,62 +154,6 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
         out: out.ok_or("--out is required")?,
         models,
     })
-}
-
-fn absolute_normalized(path: &Path) -> Result<PathBuf, String> {
-    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
-    let mut result = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                result.pop();
-            }
-            _ => result.push(component.as_os_str()),
-        }
-    }
-    Ok(result)
-}
-
-fn path_key(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .trim_start_matches("//?/")
-        .trim_end_matches('/')
-        .to_lowercase()
-}
-
-fn reject_default_data_dir(path: &Path, forbidden: &[PathBuf]) -> Result<(), String> {
-    let key = path_key(&absolute_normalized(path)?);
-    for default in forbidden {
-        let default_key = path_key(&absolute_normalized(default)?);
-        if key == default_key || key.starts_with(&format!("{default_key}/")) {
-            return Err("--data-dir must be outside the default mImageViewer profile".into());
-        }
-    }
-    Ok(())
-}
-
-/// Resolve existing ancestors too, so a junction/alias cannot hide the real profile.
-/// The textual default check happens first and never opens the default directory.
-fn isolated_data_dir(path: &Path, forbidden: &[PathBuf]) -> Result<PathBuf, String> {
-    let path = absolute_normalized(path)?;
-    reject_default_data_dir(&path, forbidden)?;
-    let resolved = resolve_existing_ancestor(&path)?;
-    reject_default_data_dir(&resolved, forbidden)?;
-    Ok(resolved)
-}
-
-fn resolve_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
-    match std::fs::canonicalize(path) {
-        Ok(path) => Ok(path),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let parent = path.parent().ok_or_else(|| e.to_string())?;
-            let name = path.file_name().ok_or_else(|| e.to_string())?;
-            Ok(resolve_existing_ancestor(parent)?.join(name))
-        }
-        Err(e) => Err(format!("Resolve {}: {e}", path.display())),
-    }
 }
 
 fn prepare_empty_output(path: &Path) -> Result<(), String> {
@@ -461,25 +406,7 @@ fn utc_timestamp(seconds: u64) -> String {
 }
 
 fn run(mut args: Args) -> Result<(), String> {
-    let forbidden = vec![
-        PathBuf::from(
-            std::env::var_os("APPDATA")
-                .ok_or("APPDATA is required to identify the forbidden normal profile")?,
-        )
-        .join("mimageviewer"),
-    ];
-    #[cfg(feature = "portable")]
-    let forbidden = {
-        let mut paths = forbidden;
-        paths.push(
-            std::env::current_exe()
-                .map_err(|e| e.to_string())?
-                .parent()
-                .ok_or("Missing exe parent")?
-                .join("data"),
-        );
-        paths
-    };
+    let forbidden = forbidden_data_dirs()?;
     args.data_dir = isolated_data_dir(&args.data_dir, &forbidden)?;
     // Validate all source filenames before loading any DLL or compiling any model.
     for entry in &args.models {
@@ -679,7 +606,7 @@ mod tests {
             assert!(isolated_data_dir(&path, &forbidden).is_err(), "{path:?}");
         }
         let case_variant = PathBuf::from(default.to_string_lossy().to_uppercase());
-        assert!(reject_default_data_dir(&case_variant, &forbidden).is_err());
+        assert!(isolated_data_dir(&case_variant, &forbidden).is_err());
         assert!(isolated_data_dir(&temp.path().join("isolated/data"), &forbidden).is_ok());
         assert!(
             !default.exists(),

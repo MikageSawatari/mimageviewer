@@ -20,7 +20,9 @@
 
 use eframe::egui;
 
-use crate::ai::tensorrt_installer::{InstallHandle, InstallProgress, start_install};
+use crate::ai::tensorrt_installer::{
+    InstallHandle, InstallOperation, InstallProgress, start_install,
+};
 use crate::app::App;
 
 /// インストールダイアログのフェーズ。
@@ -100,7 +102,7 @@ impl TrtInstallState {
 
     /// Confirm 画面で [開始] が押された時に呼ぶ。worker を spawn して Running へ。
     fn start(&mut self) {
-        self.handle = Some(start_install(self.target_sm_x10));
+        self.handle = Some(start_install(self.target_sm_x10, InstallOperation::Install));
         self.phase = TrtInstallPhase::Running;
     }
 
@@ -195,6 +197,11 @@ impl TrtInstallState {
                     transitioned = true;
                     break;
                 }
+                Some(
+                    InstallProgress::CheckingRuntime
+                    | InstallProgress::CheckingEngines
+                    | InstallProgress::ApplyingUpdate,
+                ) => {}
                 None => break,
             }
         }

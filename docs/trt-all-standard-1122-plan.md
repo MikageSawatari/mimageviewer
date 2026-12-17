@@ -529,6 +529,81 @@
 - 組合せ・epoch・待機中の置換・背景計算の一本化・worker の型付き失敗・Remote の経路世代の
   回帰テストを追加した。cargo / 製品 exe / bench / GPU の実行、コミットは実施していない。
 
+### 段 2b 実装記録 (2026-12-18、cargo・実行確認は設計担当の runner 待ち)
+
+- 取得は `start_install(target_sm_x10, InstallOperation::{Install, Update})`。
+  `InstallHandle::is_finished()` は join せず終了だけを観測する。終了後も進捗が残り得る。
+  段 2c は進捗を読み切り `take_result()` を一度受け取る。
+  正本は thread の戻り値 `InstallOutcome::{Success, Cancelled, Failed(String)}`。
+  成功は `InstallSuccess::Installed` / `Updated(BuiltinEngineSet)` で、`operation()` も提供する。
+  spawn 失敗・終了済み thread・消費済みを `InstallWorker` で所有し、重複消費しない。
+  旧 UI 用の `Done` / `Error` 通知は互換用に残した。これによる完了の判定は段 2c で外す。
+- 更新は `CheckingRuntime` → 必要な取得だけの `ManifestFetched` / ファイル進捗 →
+  `CheckingEngines` → `ApplyingUpdate`。0 bytes なら取得段のイベントを送らない。
+  runtime / 使用可能な engine の照合までは既存の最終ファイルと `INSTALL_OK` を変えない。
+  適用の関数は利用者のキャンセルトークンを受け取らず、使用可能な種類には書かない。
+  最後の `INSTALL_OK.tmp` → `INSTALL_OK` は先に消さず `fs::rename`。
+  まれな失敗はログ + 終了結果のエラー。回復処理や worker の停止・再起動を足していない。
+- manifest の全資産名・SHA-256 を最初に検証する。SHA は小文字に正規化し、途中の名前は
+  `<name>.<sha16>.partial`。同じ SHA の最終・途中ファイルは取得しない。
+  旧形式の引継ぎは common のみ。旧形式の notices / zip は消し、他の SHA の途中ファイルは
+  指定された厳密な名前だけを消す。更新の runtime 照合に失敗したときはこれも行わない。
+- 取得先の定数は実際には `tensorrt_installer.rs` にある (指示の `tensorrt_pack.rs` には無い)。
+  そこを `trt-pack-v3-r2` に変えた。アップロードの一覧は DLL 17 + zip 1 + manifest 1 + notices 4 = 23。
+  承認済みの 2 文書のコードブロックをそのまま定数にし、NVIDIA の承認済みの箇所だけを改訂。
+  `LICENSE_ONNXRUNTIME` は HEAD と同じ。既存 `check_same_runtime` は元から ORT ライセンスだけを
+  照らすので実装変更不要。旧 2 notices / 新 4 notices の回帰テストを足した。
+- 隔離ツールは `probe_trt_pack` (`dev-tools`)。旧 `test_trt_install` も同じ実装を include する形に
+  置き換えた (`manual-e2e` から `dev-tools` に変更)。`--data-dir` / `--base-url` / `--mode` は必須。
+  `build_mangajanai_trt` の隔離判定を `dev_tool_paths` に共有し、本物の既定 profile とその子を拒否する。
+  portable feature では exe 隣の data も拒否する。URL は `http://127.0.0.1:<port>/` だけ。
+  GPU の検出や DLL の読み込みはせず、同じ取得処理を使う。終了結果・更新後の種類・INSTALL_OK・状態を表示する。
+  キャンセルは任意の `--cancel-after-ms <n>` で確認できる。取り消し・失敗は exit 1、成功は exit 0。
+- 段 3 の手順: `dist/trt-pack-v3-r2/` で `python -m http.server 8000 --bind 127.0.0.1` を起動し、
+  開発用 bin に `--data-dir <隔離先> --base-url http://127.0.0.1:8000/ --mode install` を渡す。
+  公開済み v3 の隔離した複製は `--mode update` で同じ取得先へ向ける。
+  この作業ではサーバー、製品 exe、bench、GPU、ネットワーク、cargo、補助レビューを実行していない。
+  UI は新規取得の引数と新しい進捗 variant を受け入れる最小変更だけ。環境設定・App の接続は段 2c。
+
+検証の引継ぎ (未実行、features は `dev-tools`、portable の組合せも既存の runner 方針で確認):
+
+```powershell
+cargo nextest run -p mimageviewer --features dev-tools --lib -E 'test(ai::tensorrt_installer::) | test(ai::tensorrt_pack::) | test(dev_tool_paths::)'
+cargo nextest run -p mimageviewer --features dev-tools --bin build_trt_pack --bin build_mangajanai_trt --bin probe_trt_pack -E 'binary(build_trt_pack) | test(builder_rejects_default_data_dir_spellings_and_descendants) | test(probe_trt_pack_requires_isolated_explicit_arguments)'
+```
+
+新しいテスト名 (`ai::tensorrt_installer::update_tests`):
+
+- `update_keeps_install_ok_during_preparation_and_promotes_legacy_five_to_seven`
+- `update_runtime_hash_mismatch_changes_nothing`
+- `update_usable_engine_or_profile_mismatch_never_applies`
+- `update_cancel_preserves_valid_legacy_pack_and_staged_resume`
+- `update_apply_ignores_late_cancel_and_never_writes_usable_engines`
+- `update_repairs_set_two_missing_profile_and_skips_identical_unusable_engine`
+- `update_zip_hash_or_file_inventory_mismatch_never_applies`
+- `update_reuses_verified_zip_final_or_partial_and_zero_download_skips_fetch_phase`
+- `install_writes_manifest_engine_set_two_and_four_notices`
+- `operation_rechecks_starting_status_before_manifest_or_mutation`
+- `invalid_manifest_hash_fails_without_removing_sentinel_or_partials`
+- `sha_partials_discard_only_other_exact_hash_names_and_migrate_common_only`
+- `common_legacy_partial_never_overwrites_existing_sha_partial`
+- `acquisition_legacy_resume_is_common_only_and_never_uses_other_sha_prefix`
+- `update_requires_engine_set_two_and_accepts_uppercase_hashes`
+- `install_handle_takes_success_once_even_after_cancel_with_unread_progress`
+
+追加した残りのテスト:
+
+- `dev_tool_paths::tests::isolated_data_dir_rejects_default_spellings_and_descendants`
+- `dev_tool_paths::tests::local_pack_base_url_accepts_only_numeric_ipv4_loopback_root`
+- `probe_trt_pack_requires_isolated_explicit_arguments`
+- `pack_notices_match_approved_draft_code_blocks`
+- `pack_same_runtime_accepts_four_notices_against_legacy_two`
+
+既存の `builder_rejects_default_data_dir_spellings_and_descendants` は共有した判定へ接続。
+`pack_base_url_uses_env_when_set` は override が許される debug ビルドだけを対象にした。
+承認文面の一致 (末尾 LF を含む)、ORT ライセンスの HEAD との同一性、アップロード一覧の
+23 個・重複なし・DLL 17 個・ASCII だけは文字列の静的照合で確認済み。型検査・整形・Rust テストは未実行。
+
 ### 段 1・段 2a のレビュー記録 (2026-12-18)
 
 - 段 1 (`d8d1086b5` と修正 `5453f796d`・`0809f26f4`・`88bfb46e8`): 独立レビュー (Astra) の 4 回目で ACCEPT。途中で直したもの: `--same-runtime-as` の必須化、
