@@ -1441,6 +1441,7 @@ fn press_order_plan(
                     | Event::MouseMoved(_)
                     | Event::PointerGone
                     | Event::PointerInputProvenance(_)
+                    | Event::ModifiersChanged(_)
                     | Event::Key { pressed: false, .. } => true,
                     Event::PointerButton {
                         button: release_button,

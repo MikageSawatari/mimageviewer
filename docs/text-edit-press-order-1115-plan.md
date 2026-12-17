@@ -626,6 +626,17 @@ vendor テストがあればそこ)。
   この変更も確かめる。テストは、App のフレームのテストに加えて、Field の列の末尾に `ModifiersChanged(NONE)` を足す形と、
   `ModifiersChanged(SHIFT)` で外れる形 (条件 6) を足す。
 
+- 2026-12-17、r5 を実装 (基点 `ba77194bf`)。9d に `Event::ModifiersChanged(_)` を追加し、
+  App テストは変更せず維持。Field に `click_then_type_ime_trailing_modifiers_none_keeps_composition`
+  と `click_then_type_ime_trailing_shift_unchanged` を追加。
+  NONE の旧期待値は最初 t / C(0,0) / I=true → 最終たぎt / C(2,2)、新期待値は
+  最初 t / C(1,0) / I=false → 最終たぎ / C(2,2)。
+  SHIFT は条件6により旧・新とも最初 t / C(0,0) / I=true。Shift を離して次の変換・確定を与えると
+  最終たぎt / C(2,2)。旧期待値はいずれもソースからの導出で、実行結果ではない。
+  SHIFT の Whole は Preedit の後、Shift-click が空の hint 配置で両端を0にして Selection に戻すため、
+  次の変換は残った t の前へ入る。新しい raw TextEdit は追加していない。
+  cargo・nextest・ビルド・テスト・コミットは実行していない。r5 の実行・レビュー結果は未受領。
+
 ## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
 
 上流の egui へは報告しない (利用者の判断、2026-12-16)。要約は記録として残す。

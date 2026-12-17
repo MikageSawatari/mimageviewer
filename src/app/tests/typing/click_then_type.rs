@@ -1300,6 +1300,46 @@ fn click_then_type_ime_empty_hint_composition_continues() {
 }
 
 #[test]
+fn click_then_type_ime_trailing_modifiers_none_keeps_composition() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    let mut events = ime_click(p, "t");
+    // App's resync appends this even when the modifier value is unchanged.
+    events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    f.pass(events);
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 0);
+    f.assert_ime_interrupt(false);
+    finish_tagi(&mut f);
+}
+
+#[test]
+fn click_then_type_ime_trailing_shift_unchanged() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    let mut events = ime_click(p, "t");
+    events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    f.pass(events);
+    // Derived from pre-r5 code, not measured: condition 6 keeps this Whole.
+    // Preedit selects t, then Shift-click clamps both ends to the empty hint
+    // galley at 0 and changes its purpose to Selection, requesting interruption.
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+    f.pass(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    for text in ["た", "たg", "たぎ"] {
+        f.pass(vec![ime_preedit(text)]);
+        assert_eq!(f.text, format!("{text}t"));
+        f.assert_cursor(text.chars().count(), 0);
+    }
+    f.pass(vec![ime_preedit(""), ime_commit("たぎ"), ime_disabled()]);
+    assert_eq!(f.text, "たぎt");
+    f.assert_cursor(2, 2);
+}
+
+#[test]
 fn click_then_type_ime_two_preedits_in_press_pass() {
     let mut f = Field::new("", true, true);
     let p = f.rect.center();
