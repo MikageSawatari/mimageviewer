@@ -25,8 +25,12 @@ pub(super) fn stage(
     let pixels = Arc::new(egui::ColorImage::filled([12, 18], egui::Color32::GOLD));
     let texture = ctx.load_texture(name, pixels.clone(), DISPLAY_IMAGE_TEXTURE_OPTIONS);
     app.bind_display_texture_identity(&texture, app.item_id(idx));
-    let display_basis =
-        app.accept_current_producer_display_basis(idx, pixels.size, pixels.size, false);
+    let display_basis = app.accept_current_producer_display_basis(
+        idx,
+        pixels.resolution(),
+        pixels.resolution(),
+        false,
+    );
     match name {
         "erase" => {
             app.mask_pages.insert(idx);
@@ -178,7 +182,7 @@ fn e3_highest_complete_cumulative_stage_needs_no_lower_cache() {
         let key = app.current_edit_result_key(1);
         let (final_key, input, size, plan, _) = app.final_prepare_plan_from_resident(1).unwrap();
         assert_eq!(final_key.edit_key, key);
-        assert_eq!(size, pixels.size);
+        assert_eq!(size, pixels.resolution());
         assert!(Arc::ptr_eq(&input, &pixels));
         assert!(plan.adjust_before_effect.is_some());
         assert!(app.edit_result_cache.is_empty());
@@ -241,7 +245,7 @@ fn e3_erase_only_without_final_effect_keeps_cpu_early_return_and_stage_material(
     let resource = app.resident_final_prepare_material(&ctx, 1).unwrap();
     assert_eq!(resource.source_texture().id(), texture);
     assert!(app.edit_result_cache.is_empty());
-    assert_eq!(pixels.size, [12, 18]);
+    assert_eq!(pixels.resolution(), [12, 18]);
 }
 
 #[test]
@@ -335,7 +339,7 @@ fn e3_previous_uses_the_same_resident_plan_without_starting_edit_producers() {
     assert!(app.final_effect_pending.is_empty());
     local_layers(&mut app, 1, false);
     let (key, input, size, _, _) = app.final_prepare_plan_from_resident(1).unwrap();
-    assert_eq!(size, input.size);
+    assert_eq!(size, input.resolution());
     assert!(app.prefetch_previous_final_unit(&ctx));
     assert_eq!(wait_ready(&mut app, 1), key);
     assert_eq!(app.final_effect_pending[&key].source_size, size);

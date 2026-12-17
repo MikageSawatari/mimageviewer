@@ -58,15 +58,18 @@ pub(crate) enum SpreadPresentationPersistence {
 mod ai_colorize_draw_tests;
 #[cfg(all(test, windows))]
 mod ai_colorize_frozen_tests;
+#[cfg(test)]
+mod anim_stream_1082_tests;
 pub(crate) mod canonical_demand;
 mod compare_original;
 mod spread_step;
 #[cfg(test)]
 mod upscale_slot_input_tests;
+#[cfg(windows)]
+use crate::app::VideoKeyActionResult;
+use crate::app::VideoKeyActionSurface;
 use crate::app::operation_script_runtime::ScriptFeedback;
 use crate::app::spread_shift_owner::retire_spread_step;
-#[cfg(windows)]
-use crate::app::{VideoKeyActionResult, VideoKeyActionSurface};
 pub(crate) mod in_page_scroll;
 mod initial_placement;
 mod pan_bounds;
@@ -123,6 +126,8 @@ mod prefetch_revision_tests;
 mod prepared_edit_entry_tests;
 #[cfg(test)]
 mod retained_material_entry_tests;
+#[cfg(test)]
+mod rotation_popup_escape_tests;
 #[cfg(test)]
 pub(crate) mod side_panel_secondary_input_tests;
 #[cfg(test)]
@@ -6574,7 +6579,7 @@ fn paint_still_seek_preview(
         .iter()
         .map(|page| {
             page.as_ref()
-                .map(|page| rotated_display_size(page.texture.size_vec2(), page.rotation))
+                .map(|page| rotated_display_size(page.texture.resolution_vec2(), page.rotation))
         })
         .collect();
     let Some(layout) =
@@ -6619,7 +6624,7 @@ fn paint_still_seek_preview(
                     painter,
                     page.texture.id(),
                     fit_texture_rect(
-                        rotated_display_size(page.texture.size_vec2(), page.rotation),
+                        rotated_display_size(page.texture.resolution_vec2(), page.rotation),
                         pane_bounds,
                     ),
                     page.rotation,
@@ -8193,7 +8198,11 @@ fn set_still_touch_chrome_latch(ctx: &egui::Context, latch: StillTouchChromeLatc
 }
 
 fn fs_rotation_popup_open(ctx: &egui::Context) -> bool {
-    egui::Popup::is_id_open(ctx, egui::Id::unique("fs_rotation_btn").with("popup"))
+    egui::Popup::is_id_open(ctx, fs_rotation_popup_id())
+}
+
+fn fs_rotation_popup_id() -> egui::Id {
+    egui::Id::unique("fs_rotation_btn").with("popup")
 }
 
 const FULLSCREEN_STILL_SEEK_STRIP_BUTTON_ID: &str = "fullscreen_still_seek_strip";
@@ -12757,7 +12766,7 @@ impl App {
         texture: egui::TextureHandle,
     ) -> FullscreenPaintResource {
         let basis = crate::material_display_basis::MaterialDisplayBasis::from_sampler(
-            texture.size(),
+            texture.resolution(),
             crate::source_coverage::SourceCoverage::FullSource,
         );
         self.fs_resource_for_accepted_texture(
@@ -13905,7 +13914,9 @@ impl App {
     /// 返し、従来どおり切替を許可する (誤って無効化しないため)。
     pub(crate) fn fs_image_has_alpha(&self, idx: usize) -> bool {
         match self.fs_cache.get(&idx) {
-            Some(FsCacheEntry::Static { pixels, .. }) => pixels.pixels.iter().any(|p| p.a() < 255),
+            Some(FsCacheEntry::Static { pixels, .. }) => {
+                pixels.pixels().iter().any(|p| p.a() < 255)
+            }
             _ => true,
         }
     }
@@ -14890,6 +14901,8 @@ impl App {
                 }),
             },
         )));
+        #[cfg(test)]
+        root_key_effect_probe::record_page_sequence(target_idx);
         if let Some(trace) = self
             .fs_holdover_tex
             .as_deref()
@@ -17398,8 +17411,8 @@ fn align_compare_color_image_to_canvas(
 ) -> Result<Vec<u8>, String> {
     let rgba = crate::capture::color_image_to_rgba(pixels);
     crate::capture::align_rgba_to_canvas_lanczos(
-        pixels.size[0] as u32,
-        pixels.size[1] as u32,
+        pixels.resolution()[0] as u32,
+        pixels.resolution()[1] as u32,
         &rgba,
         target_size[0] as u32,
         target_size[1] as u32,
@@ -18153,8 +18166,8 @@ fn known_page_dims(
         ) {
             return page_dims_cache.get(items_generation, idx);
         }
-        let width = u32::try_from(tex.size()[0]).unwrap_or(u32::MAX);
-        let height = u32::try_from(tex.size()[1]).unwrap_or(u32::MAX);
+        let width = u32::try_from(tex.resolution()[0]).unwrap_or(u32::MAX);
+        let height = u32::try_from(tex.resolution()[1]).unwrap_or(u32::MAX);
         return Some((width, height));
     }
     // live texture が退去済みでも、一度判明した同世代の寸法は忘れない。
@@ -18174,10 +18187,10 @@ pub(crate) fn fs_cache_entry_page_dims(
         FsCacheEntry::RawPreview { developed_dims, .. } => from_usize(*developed_dims),
         FsCacheEntry::Static {
             tex, source_dims, ..
-        } => from_usize(source_dims.unwrap_or_else(|| tex.size())),
-        FsCacheEntry::Animated { frames, .. } => {
-            frames.first().and_then(|(tex, _)| from_usize(tex.size()))
-        }
+        } => from_usize(source_dims.unwrap_or_else(|| tex.resolution())),
+        FsCacheEntry::Animated { frames, .. } => frames
+            .first()
+            .and_then(|(tex, _)| from_usize(tex.resolution())),
         FsCacheEntry::Video { player, .. } => player.info().map(|info| {
             crate::video::display_metadata::display_pixel_dimensions(
                 info.width,
@@ -26243,7 +26256,7 @@ impl App {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(all(test, windows))]
     pub(crate) fn close_detached_image_windows_by_ids(
         &mut self,
         ctx: &egui::Context,
@@ -28271,7 +28284,7 @@ impl App {
                         .rotation_cache
                         .get(&idx)
                         .map_or(StillSeekStripThumbnail::Unavailable, |&rotation| {
-                            StillSeekStripThumbnail::Loaded(tex.size_vec2(), rotation)
+                            StillSeekStripThumbnail::Loaded(tex.resolution_vec2(), rotation)
                         }),
                     Some(ThumbnailState::Failed | ThumbnailState::NoArt) => {
                         StillSeekStripThumbnail::Failed
@@ -28435,7 +28448,7 @@ impl App {
                     egui::Color32::from_gray(30),
                 );
                 if let Some(ThumbnailState::Loaded { tex, .. }) = self.thumbnails.get(cell.idx) {
-                    let display_size = rotated_display_size(tex.size_vec2(), cell.rotation);
+                    let display_size = rotated_display_size(tex.resolution_vec2(), cell.rotation);
                     crate::app::draw_rotated_image(
                         &strip_painter,
                         tex.id(),
@@ -29690,6 +29703,7 @@ impl App {
         result.close
     }
 
+    #[cfg(test)]
     pub(crate) fn render_fullscreen_viewport(&mut self, root_ui: &mut egui::Ui) {
         self.render_fullscreen_viewport_with_outcome(root_ui);
     }
@@ -32291,7 +32305,13 @@ impl App {
                         }
 
                         // ── フルスクリーン左下ステータス表示 ──
-                        self.draw_fs_ai_status_if_needed(ui, fs_idx, display_stage);
+                        let visible_seek_overlay = fs_ai_status_seek_avoidance(
+                            state.is_video, self.fs_seek_overlay_visible,
+                            full_rect, still_seek_geometry,
+                        );
+                        self.draw_fs_ai_status_if_needed(
+                            ui, fs_idx, display_stage, visible_seek_overlay,
+                        );
 
                         self.draw_viewer_shared_overlays(ui, full_rect, ctx);
 
@@ -32669,7 +32689,7 @@ impl App {
                     fs_vp_size = [vp_rect.width(), vp_rect.height()];
                     fs_vp_max_tex = ctx.input(|i| i.max_texture_side);
                     ctx.fonts(|f| {
-                        fs_vp_atlas = f.font_image_size();
+                        fs_vp_atlas = f.font_image_resolution();
                         fs_vp_atlas_fill = f.font_atlas_fill_ratio();
                         fs_vp_galleys = f.num_galleys_in_cache();
                     });
@@ -33047,10 +33067,17 @@ impl App {
             frames,
             current_frame,
             playback: AnimationPlayback::Playing { next_frame_at },
+            stream,
             ..
         }) = self.fs_cache.get_mut(&fs_idx)
         {
+            if stream.as_ref().is_some_and(|stream| !stream.playable) {
+                return;
+            }
             if now >= *next_frame_at && !frames.is_empty() {
+                if *current_frame + 1 == frames.len() && stream.is_some() {
+                    return;
+                }
                 *current_frame = (*current_frame + 1) % frames.len();
                 let delay = frames[*current_frame].1.max(0.02);
                 *next_frame_at = now + delay;
@@ -34612,7 +34639,7 @@ impl App {
                 Some(FsCacheEntry::Static {
                     tex, source_dims, ..
                 }) => {
-                    let tex_size = tex.size_vec2();
+                    let tex_size = tex.resolution_vec2();
                     match source_dims {
                         Some([sw, sh]) => {
                             let clamped = (*sw, *sh) != (tex_size.x as usize, tex_size.y as usize);
@@ -34627,7 +34654,7 @@ impl App {
                     ..
                 }) => {
                     let dims = frames.get(*current_frame).map(|(h, _)| {
-                        let s = h.size_vec2();
+                        let s = h.resolution_vec2();
                         (s.x as u32, s.y as u32)
                     });
                     (dims, false)
@@ -35060,7 +35087,7 @@ impl App {
             Some(FsCacheEntry::Static {
                 tex, source_dims, ..
             }) => {
-                let tex_size = tex.size_vec2();
+                let tex_size = tex.resolution_vec2();
                 match source_dims {
                     Some([w, h]) => (
                         Some((*w as u32, *h as u32)),
@@ -35075,7 +35102,7 @@ impl App {
                 ..
             }) => (
                 frames.get(*current_frame).map(|(texture, _)| {
-                    let size = texture.size_vec2();
+                    let size = texture.resolution_vec2();
                     (size.x as u32, size.y as u32)
                 }),
                 false,
@@ -35099,7 +35126,7 @@ impl App {
                             ..
                         }) => Some((*w, *h)),
                         Some(ThumbnailState::Loaded { tex, .. }) => {
-                            let size = tex.size_vec2();
+                            let size = tex.resolution_vec2();
                             Some((size.x as u32, size.y as u32))
                         }
                         _ => None,
@@ -35146,13 +35173,13 @@ impl App {
         {
             return Some((self.ai_overlay_pending_label(idx, params, state), state));
         }
+        let completed_stages = self.displayed_final_ai_stages(idx, state);
         let stages = match state {
-            crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages),
             crate::app::DisplayedFinalAiState::Processing
             | crate::app::DisplayedFinalAiState::Waiting => self
                 .final_ai_prefetch_input_size(idx, params)
                 .map(|size| self.final_ai_stages_in_range(params, size)),
-            _ => None,
+            _ => completed_stages,
         };
         let denoise = self
             .effective_denoise_request(params)
@@ -35172,7 +35199,7 @@ impl App {
             _ => crate::ai::upscale_selection::UpscaleRequest::None,
         };
         let mut label = self.ai_request_label(idx, denoise, upscale, false);
-        if let crate::app::DisplayedFinalAiState::Applied { stages, .. } = state
+        if let Some(stages) = completed_stages
             && let Some(number) = stages.info.selection_slot
         {
             let slot_label = crate::adjustment::upscale_selection_label(
@@ -37286,7 +37313,7 @@ impl App {
             let limit = self.settings.ai_upscale_limit();
             for page in &pages {
                 if let Some(FsCacheEntry::Static { pixels, .. }) = self.fs_cache.get(&page.idx) {
-                    let [w, h] = [pixels.size[0] as u32, pixels.size[1] as u32];
+                    let [w, h] = [pixels.resolution()[0] as u32, pixels.resolution()[1] as u32];
                     if !crate::ai::upscale::should_process_rect(w, h, limit) {
                         let line = crate::ui_helpers::processing_size_disabled_toast_line(
                             "通常のモデルのアップスケール",
@@ -37948,6 +37975,21 @@ impl App {
             .keyboard_owner_for_pass(ctx)
             .fullscreen_raw_key_permit();
         let input_permits = crate::keyboard_input::keyboard_input_permits(ctx);
+        // The viewer's early close pass can precede Popup::show, while root
+        // forwarding can follow it. Ownership comes from the pre-input snapshot,
+        // so an already dismissed menu still owns both copies of this Escape.
+        if fullscreen_raw_key_permit.is_some()
+            && input_permits.discrete.is_some()
+            && crate::keyboard_input::popup_owned_escape_at_pass_start_for(
+                ctx,
+                self.fullscreen_popup_display_viewport(ctx),
+                fs_rotation_popup_id(),
+            )
+            && crate::keyboard_input::popup_escape_pressed(ctx)
+        {
+            self.close_fullscreen_popup_in_display_viewport(ctx, fs_rotation_popup_id());
+            crate::keyboard_input::claim_popup_escape(ctx);
+        }
         let escape_close = !fixed_escape_shared
             && fullscreen_raw_key_permit.is_some_and(|permit| {
                 crate::keyboard_input::consume_fullscreen_raw_key(
@@ -38112,6 +38154,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn begin_page_turn_viewer_frame(
         &mut self,
         ctx: &egui::Context,
@@ -38130,6 +38173,7 @@ impl App {
         embedded: bool,
         close_results: &mut crate::app::ViewerCloseResults,
     ) -> PageTurnFrameEntry {
+        self.apply_fullscreen_popup_close_request(ctx);
         self.observe_live_paged_for_final_prepare();
         if !self.page_turn_barrier_active() {
             self.page_turn_pre_draw(ctx);
@@ -45683,8 +45727,8 @@ impl App {
         if should_zoom_fullscreen_wheel(ctrl, self.is_overlay_edit_mode_active(), action.class) {
             return false;
         }
-        let unmodified = !action.input.modifiers.shift && !ctrl && !action.input.modifiers.alt;
-        !(unmodified
+        !(!action.input.modifiers.shift
+            && !ctrl
             && self.fullscreen_idx.is_some_and(|idx| {
                 matches!(
                     self.items.get(idx),
@@ -45692,11 +45736,18 @@ impl App {
                 )
             })
             && matches!(
-                self.settings
-                    .ring_shortcuts
-                    .video_normal_wheel_action
-                    .resolve(action.input.delta.y),
-                Some(crate::ring_shortcut::VideoNormalWheelResolvedAction::VolumeStep(_))
+                self.settings.ring_shortcuts.resolve_video_normal_wheel(
+                    action.input.delta.y,
+                    if action.input.modifiers.alt {
+                        crate::ring_shortcut::VideoWheelModifier::Alt
+                    } else {
+                        crate::ring_shortcut::VideoWheelModifier::None
+                    },
+                ),
+                Some(
+                    crate::ring_shortcut::VideoNormalWheelResolvedAction::VolumeStep(_)
+                        | crate::ring_shortcut::VideoNormalWheelResolvedAction::SeekSeconds(_)
+                )
             ))
     }
 
@@ -46072,19 +46123,23 @@ impl App {
                         self.maybe_rerender_pdf(self.fs_zoom);
                     }
                 } else {
-                    let unmodified = !modifiers.shift && !modifiers.ctrl && !modifiers.alt;
+                    let normal_media_modifier = !modifiers.shift && !modifiers.ctrl;
                     let normal_media_action = self
                         .fullscreen_idx
                         .filter(|idx| {
                             matches!(self.items.get(*idx), Some(GridItem::Video(_)))
                                 || self.fs_music_view_active(*idx)
                         })
-                        .filter(|_| unmodified)
+                        .filter(|_| normal_media_modifier)
                         .and_then(|_| {
-                            self.settings
-                                .ring_shortcuts
-                                .video_normal_wheel_action
-                                .resolve(wheel_y)
+                            self.settings.ring_shortcuts.resolve_video_normal_wheel(
+                                wheel_y,
+                                if modifiers.alt {
+                                    crate::ring_shortcut::VideoWheelModifier::Alt
+                                } else {
+                                    crate::ring_shortcut::VideoWheelModifier::None
+                                },
+                            )
                         });
                     match normal_media_action {
                         Some(
@@ -46110,6 +46165,40 @@ impl App {
                             if let Some(value) = new_volume {
                                 self.settings.video_volume = value;
                                 self.settings.save();
+                            }
+                        }
+                        Some(
+                            crate::ring_shortcut::VideoNormalWheelResolvedAction::SeekSeconds(
+                                delta,
+                            ),
+                        ) => {
+                            // A wheel segment belongs to the page captured at ingress.
+                            // Earlier navigation must not seek its destination, including
+                            // navigation whose completion is deferred past this frame.
+                            if wheel_navigation_produced
+                                || wheel_action.page_owner
+                                    != (
+                                        self.items_generation,
+                                        self.fullscreen_idx,
+                                        self.fullscreen_page_slice,
+                                    )
+                            {
+                                continue;
+                            }
+                            if let Some(idx) = self.fullscreen_idx {
+                                if self.music_normalize_modal_active(idx) {
+                                    continue;
+                                }
+                                let surface = if self.fs_music_view_active(idx) {
+                                    VideoKeyActionSurface::EguiMusic
+                                } else {
+                                    VideoKeyActionSurface::EguiVideo
+                                };
+                                if let Some(outcome) =
+                                    self.seek_media_relative_for_surface(surface, idx, delta)
+                                {
+                                    self.show_video_key_seek_outcome(outcome);
+                                }
                             }
                         }
                         None => {
@@ -47472,7 +47561,7 @@ impl App {
     /// フォルダ末尾に到達したら `slideshow_end_action` 設定に従って
     /// ループ / 次フォルダ / 停止する。
     pub(crate) fn advance_slideshow(&mut self, ctx: &egui::Context, cur: usize) {
-        if self.viewer_mutation_modal_active() || self.has_book_slideshow_continuation() {
+        if self.document_open_modal_admission_blocked() || self.has_book_slideshow_continuation() {
             return;
         }
         let image_indices = self.get_still_image_indices();
@@ -47567,6 +47656,12 @@ impl App {
     /// App 全体の popup 状態は変更しない。
     pub(crate) fn stop_projected_slideshow_playback(&mut self) -> bool {
         self.cancel_collection_slideshow_navigation_intent();
+        self.stop_projected_slideshow_for_presentation_close()
+    }
+
+    /// End presentation timing without cancelling an accepted collection open
+    /// that has already transferred to the archive-conversion owner.
+    pub(crate) fn stop_projected_slideshow_for_presentation_close(&mut self) -> bool {
         let was_playing = self.slideshow_playing;
         self.discard_depth_slideshow_prefetch();
         self.slideshow_playing = false;
@@ -47670,8 +47765,14 @@ impl App {
     pub(crate) fn continue_book_zip_dfs_after_hidden(
         &mut self,
         ctx: &egui::Context,
-        continuation: crate::app::book_composition_permission::BookDfsContinuation,
+        owner: crate::app::book_composition_permission::AcceptedBookDfsContinuation,
     ) {
+        use crate::app::book_composition_permission::BookDfsAdmission;
+        let continuation = owner.continuation();
+        let admission = BookDfsAdmission::Accepted(owner);
+        if !admission.allows(self) {
+            return;
+        }
         // The rejected level has no display target that can retire its folder sequence.
         // Finish that owner before entering the existing DFS/boundary routes again.
         self.finish_fs_navigation_sequence(crate::app::FsNavigationSequenceFinish::Superseded);
@@ -47680,10 +47781,12 @@ impl App {
             crate::app::book_composition_permission::BookDfsContinuation::Navigation {
                 forward,
             } => {
-                self.handle_fullscreen_ctrl_nav_context(ctx, idx, forward, false);
+                self.handle_fullscreen_ctrl_nav_context_with_admission(
+                    ctx, idx, forward, false, &admission,
+                );
             }
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow => {
-                if !self.try_start_slideshow_next_folder(ctx, idx) {
+                if !self.try_start_slideshow_next_folder_with_admission(ctx, idx, &admission) {
                     self.discard_depth_slideshow_prefetch();
                     self.slideshow_playing = false;
                     self.slideshow_anchor_idx = None;
@@ -47694,13 +47797,39 @@ impl App {
         }
     }
 
-    fn try_start_slideshow_next_folder(&mut self, ctx: &egui::Context, fs_idx: usize) -> bool {
+    pub(crate) fn try_start_slideshow_next_folder(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+    ) -> bool {
+        self.try_start_slideshow_next_folder_with_admission(
+            ctx,
+            fs_idx,
+            &crate::app::book_composition_permission::BookDfsAdmission::NewRequest,
+        )
+    }
+
+    fn try_start_slideshow_next_folder_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        admission: &crate::app::book_composition_permission::BookDfsAdmission,
+    ) -> bool {
+        // Refusal is handled, never a request to loop the old book or start an outer DFS.
+        if !admission.allows(self) {
+            return true;
+        }
         if self.fs_nav_is_locked() {
             // 既に nav 進行中: 二重発火しない (が、ループフォールバックもしない)。
             return true;
         }
         // ★固定 中は snapshot 内の次 playable image-like entry に遷移して slideshow 継続 (= §4.6)。
         if self.is_snapshot_active() {
+            // Leaving the accepted archive DFS for another pinned entry is a new
+            // Snapshot request. Admit it before acquiring any new holdover.
+            if self.document_open_modal_admission_blocked() {
+                return true;
+            }
             self.capture_fs_nav_holdover(fs_idx);
             return self.snapshot_advance_for_slideshow(ctx, /*forward=*/ true);
         }
@@ -47722,13 +47851,15 @@ impl App {
         // 抜け、次の実フォルダへ進む。holdover / 端での lock 残留対策は
         // zip_nav_dfs_fullscreen 側に集約されている。
         if self.zip_nav.is_some() {
-            if self.zip_nav_dfs_fullscreen(None, fs_idx, true) {
+            if self.zip_nav_dfs_fullscreen_with_admission(None, fs_idx, true, admission) {
                 // Qualification may still be pending. Its completion owns the timer.
                 return true;
             }
             // ツリーの端 (これ以上先の本がない): fall through して ZIP を抜けて次フォルダへ。
         }
-        if self.start_collection_outer_fullscreen_navigation(ctx, fs_idx, true, true, false) {
+        if self.start_collection_outer_fullscreen_navigation_with_admission(
+            ctx, fs_idx, true, true, false, admission,
+        ) {
             self.discard_depth_slideshow_prefetch();
             self.slideshow_playing = false;
             self.slideshow_anchor_idx = None;
@@ -47748,7 +47879,12 @@ impl App {
         self.continuous_reading_scroll_transition = None;
         self.slideshow_scroll_range_cache = None;
         self.capture_fs_nav_holdover(fs_idx);
-        self.start_folder_nav(folder, true, crate::app::FolderNavMode::SlideshowNext);
+        self.start_folder_nav_with_admission(
+            folder,
+            true,
+            crate::app::FolderNavMode::SlideshowNext,
+            admission,
+        );
         true
     }
 
@@ -48110,7 +48246,7 @@ impl App {
         };
         if !matches!(materialization, FsOpenMaterialization::Eager) {
             let defer_full_resolution_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
-            self.defer_page_turn_full_resolution_work();
+            self.defer_page_turn_full_resolution_work(idx);
             finish_fs_navigation_perf_span(
                 fs_navigation_perf,
                 FsNavigationPerfSpan::LandOpenOtherDeferPageTurnFullResolutionWork,
@@ -48654,6 +48790,10 @@ impl App {
         operation: Option<ViewerOperationId>,
         position: crate::app::BookOpenPosition,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("fullscreen_list_order_navigation");
+            return;
+        }
         if self.viewer_mutation_modal_active() {
             return;
         }
@@ -48804,11 +48944,46 @@ impl App {
         forward: bool,
         native_toast: bool,
     ) {
+        self.handle_fullscreen_ctrl_nav_context_with_admission(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            &crate::app::book_composition_permission::BookDfsAdmission::NewRequest,
+        );
+    }
+
+    fn handle_fullscreen_ctrl_nav_context_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        native_toast: bool,
+        admission: &crate::app::book_composition_permission::BookDfsAdmission,
+    ) {
+        if !admission.allows(self)
+            || (self.is_snapshot_active() && self.document_open_modal_admission_blocked())
+        {
+            if matches!(
+                admission,
+                crate::app::book_composition_permission::BookDfsAdmission::NewRequest
+            ) && self.document_open_modal_admission_blocked()
+            {
+                self.record_document_open_modal_refusal("fullscreen_ctrl_navigation");
+            }
+            // A pinned target needs its own new Snapshot admission, including
+            // when a previous archive DFS has just completed a Hidden level.
+            return;
+        }
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }
         // Compatible list-origin presses belong to the existing request, even before adoption.
-        if self.accumulate_list_origin_fullscreen_navigation(forward, false) {
+        if matches!(
+            admission,
+            crate::app::book_composition_permission::BookDfsAdmission::NewRequest
+        ) && self.accumulate_list_origin_fullscreen_navigation(forward, false)
+        {
             return;
         }
         if self.fs_navigation_sequence_blocks_new_target() {
@@ -48821,7 +48996,7 @@ impl App {
                 // generation. Keep the existing holdover handle, but do not let readiness of
                 // the intermediate page release it before this DFS result is applied.
                 self.fs_nav_locked_gen = Some(self.items_generation);
-                self.start_folder_nav(current, forward, mode);
+                self.start_folder_nav_with_admission(current, forward, mode, admission);
             }
             return;
         }
@@ -48845,17 +49020,18 @@ impl App {
         let detached_collection_origin = self.has_detached_collection_navigation_origin();
         if detached_collection_origin
             && self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen(Some(ctx), fs_idx, forward)
+            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
         {
             return;
         }
         if detached_collection_origin
-            && self.start_list_origin_fullscreen_navigation(
+            && self.start_list_origin_fullscreen_navigation_with_admission(
                 ctx,
                 fs_idx,
                 forward,
                 native_toast,
                 false,
+                admission,
             )
         {
             return;
@@ -48867,7 +49043,12 @@ impl App {
             // owned by the mounted ViewerContextBundle and follows filesystem DFS.
             if let Some(cur) = self.effective_folder() {
                 self.capture_fs_nav_holdover(fs_idx);
-                self.start_folder_nav(cur, forward, crate::app::FolderNavMode::Fullscreen);
+                self.start_folder_nav_with_admission(
+                    cur,
+                    forward,
+                    crate::app::FolderNavMode::Fullscreen,
+                    admission,
+                );
             }
             return;
         }
@@ -48876,12 +49057,13 @@ impl App {
         if matches!(
             self.navigation_scope,
             crate::app::ViewerNavigationScope::CollectionRoot
-        ) && self.start_list_origin_fullscreen_navigation(
+        ) && self.start_list_origin_fullscreen_navigation_with_admission(
             ctx,
             fs_idx,
             forward,
             native_toast,
             false,
+            admission,
         ) {
             return;
         }
@@ -48936,13 +49118,14 @@ impl App {
                 return;
             };
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav(
+            self.start_folder_nav_with_admission(
                 current,
                 forward,
                 crate::app::FolderNavMode::Favsearch {
                     root,
                     fullscreen: true,
                 },
+                admission,
             );
             return;
         }
@@ -48972,11 +49155,20 @@ impl App {
         // 返り nav は不変なので、下の current_folder 分岐に落ちて ZIP を抜けて実フォルダ
         // DFS へ続く (グリッド側 zip_nav_handle_ctrl_updown と対称)。
         // holdover は移動確定後に zip_nav_dfs_fullscreen 内で取る (端で lock が残るのを防ぐ)。
-        if self.zip_nav.is_some() && self.zip_nav_dfs_fullscreen(Some(ctx), fs_idx, forward) {
+        if self.zip_nav.is_some()
+            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
+        {
             return;
         }
 
-        if self.start_list_origin_fullscreen_navigation(ctx, fs_idx, forward, native_toast, false) {
+        if self.start_list_origin_fullscreen_navigation_with_admission(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            false,
+            admission,
+        ) {
             return;
         }
 
@@ -48985,7 +49177,12 @@ impl App {
         // ZIP ツリーの端から抜けたとき archive_cache ディレクトリを探索してしまう)。
         if let Some(cur) = self.effective_folder() {
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav(cur, forward, crate::app::FolderNavMode::Fullscreen);
+            self.start_folder_nav_with_admission(
+                cur,
+                forward,
+                crate::app::FolderNavMode::Fullscreen,
+                admission,
+            );
         }
     }
 
@@ -49013,6 +49210,10 @@ impl App {
         native_toast: bool,
         position: crate::app::BookOpenPosition,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("fullscreen_sibling_navigation");
+            return;
+        }
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }
@@ -50228,7 +50429,7 @@ impl App {
             && (!self.fs_exclusive_view.is_depth()
                 || slideshow_timer_pass.visible_viewer().is_some())
             && self.page_overview.session().is_none()
-            && !self.viewer_mutation_modal_active()
+            && !self.document_open_modal_admission_blocked()
             && !close_fs
             && !self.fs_nav_is_locked()
             && !self.top_level_grid_view.collection_navigation_pending()
@@ -50421,8 +50622,8 @@ impl App {
         crate::logger::log(format!(
             "[margin-fit diag] idx={} orig={}x{} downscaled={}x{} margin_luma={} border_frac={:.2} min_area={} tol={} 成分数={} 最終bbox={}",
             idx,
-            pixels.size[0],
-            pixels.size[1],
+            pixels.resolution()[0],
+            pixels.resolution()[1],
             diag.downscaled.0,
             diag.downscaled.1,
             diag.margin_luma,
@@ -50495,7 +50696,7 @@ impl App {
         asset: &crate::similar_preview::SimilarPreviewAsset,
         bg_style: &FsBgStyle,
     ) -> Option<SimilarPreviewFramePresentation> {
-        let texture_size = asset.texture.size_vec2();
+        let texture_size = asset.texture.resolution_vec2();
         let pixels_per_point = ui.ctx().pixels_per_point();
         let layout_source_size = Some(asset.layout_source_size.unwrap_or(asset.source_size));
         let mut zoom_pan = self.fs_zoom_pan();
@@ -51471,7 +51672,9 @@ impl App {
         fs_idx: usize,
         now: std::time::Instant,
     ) -> bool {
-        if self.viewer_mutation_modal_active() || !self.continuous_reading_active_for_idx(fs_idx) {
+        if self.document_open_modal_admission_blocked()
+            || !self.continuous_reading_active_for_idx(fs_idx)
+        {
             return false;
         }
         let cached_range = self
@@ -52743,6 +52946,42 @@ impl App {
         Some((image_units, pos))
     }
 
+    /// Animation expansion belongs to the current presentation unit, including
+    /// its spread companion. Split continuous rows still name one source only.
+    /// The explicit anchor also resolves the destination before a turn is landed.
+    pub(crate) fn animation_display_set_at(&mut self, idx: usize) -> HashSet<usize> {
+        if self.page_overview.session().is_some() {
+            return HashSet::new();
+        }
+        if self.continuous_reading_active_for_idx(idx) {
+            // The continuous builder uses one source per unit whenever splitting
+            // is active (including unsplit portrait rows). Resolve just this unit;
+            // rebuilding every row would also re-enter rotation lookup on the UI.
+            if self.split_direction_now().is_some() || !self.spread_mode.is_spread() {
+                return HashSet::from([idx]);
+            }
+            return self
+                .spread_display_composition_for_anchor(idx)
+                .pages_in_reading_order()
+                .iter()
+                .map(|page| page.idx)
+                .collect();
+        }
+        let partner = if self.fullscreen_idx == Some(idx) {
+            self.displayed_spread_partner(idx)
+        } else {
+            self.current_permitted_paged_composition(idx)
+                .and_then(|composition| {
+                    composition
+                        .pages_in_reading_order()
+                        .iter()
+                        .find(|page| page.idx != idx)
+                        .map(|page| page.idx)
+                })
+        };
+        std::iter::once(idx).chain(partner).collect()
+    }
+
     fn vertical_reading_base_size(
         &mut self,
         idx: usize,
@@ -53909,7 +54148,7 @@ impl App {
         // display-critical. Canonical prepare/keep sources remain ordinary prefetch.
         // Animation expansion retains its released current-unit lifetime, shared
         // with promotion admission and result adoption. Raw display demand is wider.
-        let animation_displayed = units[current_pos].source_indices().collect::<HashSet<_>>();
+        let animation_displayed = self.animation_display_set();
         let displayed_partner = animation_displayed
             .iter()
             .copied()
@@ -53918,18 +54157,7 @@ impl App {
             current_idx,
             displayed_partner,
         );
-        let stale_promotions = self
-            .fs_pending
-            .iter()
-            .filter_map(|(&idx, pending)| {
-                (!animation_displayed.contains(&idx)
-                    && pending.purpose.promotion_started_at_for(idx).is_some())
-                .then_some(idx)
-            })
-            .collect::<Vec<_>>();
-        for idx in stale_promotions {
-            self.cancel_fs_page_load(idx);
-        }
+        self.cancel_animation_promotions_outside(&animation_displayed);
         self.fs_upload_backlog.retain(|entry| {
             entry.purpose.promotion_started_at_for(entry.idx).is_none()
                 || animation_displayed.contains(&entry.idx)
@@ -54982,7 +55210,9 @@ impl App {
             let tex = ctx.load_texture(
                 format!(
                     "compare_pin_indicator_{}_{}x{}",
-                    slot.source_idx, slot.indicator_pixels.size[0], slot.indicator_pixels.size[1]
+                    slot.source_idx,
+                    slot.indicator_pixels.resolution()[0],
+                    slot.indicator_pixels.resolution()[1]
                 ),
                 slot.indicator_pixels.as_ref().clone(),
                 egui::TextureOptions::LINEAR,
@@ -55031,10 +55261,13 @@ impl App {
             return Ok(CapturePixelJobPreparation::WaitingForSource);
         };
         let canonical_size = self.source_dims_for_idx(idx);
-        if !compare_source_size_matches_canonical(job.source.size, canonical_size) {
+        if !compare_source_size_matches_canonical(job.source.resolution(), canonical_size) {
             crate::logger::log(format!(
                 "compare source withheld: idx={} source={}x{} canonical={:?}",
-                idx, job.source.size[0], job.source.size[1], canonical_size,
+                idx,
+                job.source.resolution()[0],
+                job.source.resolution()[1],
+                canonical_size,
             ));
             return Ok(CapturePixelJobPreparation::WaitingForSource);
         }
@@ -56246,7 +56479,7 @@ impl App {
                 // 線 / clip はフィット後の実表示画像矩形基準にして、画像の切り替え位置と一致させる。
                 let ref_rect = Self::compare_image_draw_rect(
                     image_rect,
-                    current.size(),
+                    current.resolution(),
                     zoom_pan,
                     fit_scale_limits,
                 )
@@ -56316,7 +56549,7 @@ impl App {
     ) {
         let Some(img_rect) = Self::compare_image_draw_rect(
             full_rect,
-            [tex.size()[0], tex.size()[1]],
+            [tex.resolution()[0], tex.resolution()[1]],
             zoom_pan,
             fit_scale_limits,
         ) else {
@@ -56430,7 +56663,7 @@ impl App {
             egui::Color32::from_rgba_unmultiplied(35, 35, 35, 230),
         );
         if let Some(tex) = tex.as_ref() {
-            let tex_size = tex.size_vec2();
+            let tex_size = tex.resolution_vec2();
             if tex_size.x > 0.0 && tex_size.y > 0.0 {
                 let scale = (thumb_rect.width() / tex_size.x).min(thumb_rect.height() / tex_size.y);
                 let draw_rect = egui::Rect::from_center_size(thumb_rect.center(), tex_size * scale);
@@ -56543,7 +56776,12 @@ impl App {
                 Some(fraction),
             ));
         }
-        if let Some((_, repaint)) = progress {
+        // Keep the ring and its deadline while a document modal owns new navigation.
+        // Releasing the modal wakes the viewer again; an expired timer must not
+        // keep waking the modal's sibling viewport meanwhile.
+        if let Some((_, repaint)) = progress
+            && !self.document_open_modal_admission_blocked()
+        {
             ctx.request_repaint_after(repaint);
         }
     }
@@ -60434,25 +60672,33 @@ fn fullscreen_processing_status_visible(setting_visible: bool, active: bool) -> 
     setting_visible && active
 }
 
+/// Only the still seek overlay actually painted in this frame owns an avoidance band.
+fn fs_ai_status_seek_avoidance(
+    is_video: bool,
+    seek_overlay_visible: bool,
+    full_rect: egui::Rect,
+    geometry: StillSeekGeometry,
+) -> Option<(egui::Rect, StillSeekGeometry)> {
+    (!is_video && seek_overlay_visible).then_some((full_rect, geometry))
+}
+
 /// 左下ステータス枠を画面下端からどれだけ上げるか (`Align2::LEFT_BOTTOM` のオフセット)。
 ///
 /// 画像左下の読み込みラベルは同じ条件で出るので、そのままでは後から描くこの枠が覆う。
-/// ラベルの上辺が分かっているときは、その上へ退く。ページシークバーが出ているときの
-/// 退避量とは競合させず、より高く上げるほうを採る。
+/// ラベルの上辺が分かっているときは、その上へ退く。シーク表示は同じフレームの
+/// StillSeekGeometry が決めた panel の上辺を使い、Area の基準と同じ座標空間で計算する。
+/// 両方が出ているときは、より高く上げるほうを採る。
+/// これは希望位置であり、空きが足りない極小画面では Area の画面内への位置制約を優先する。
 fn fs_ai_status_bottom_offset(
-    seek_overlay_visible: bool,
+    seek_overlay_top: Option<f32>,
     loading_label_top: Option<f32>,
     screen_bottom: f32,
 ) -> f32 {
-    const SEEK_BAR_AVOID: f32 = -58.0;
+    const SEEK_GAP: f32 = 20.0;
     const SCREEN_MARGIN: f32 = -12.0;
     const LABEL_GAP: f32 = 6.0;
 
-    let seek = if seek_overlay_visible {
-        SEEK_BAR_AVOID
-    } else {
-        SCREEN_MARGIN
-    };
+    let seek = seek_overlay_top.map_or(SCREEN_MARGIN, |top| top - SEEK_GAP - screen_bottom);
     let Some(top) = loading_label_top else {
         return seek;
     };
@@ -60801,11 +61047,7 @@ fn fs_fit_popup_axis(
         } else {
             // A genuinely narrow viewport wraps the same controls below the
             // toggle; their actual child height remains in the scroll layout.
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(16.0);
-                controls(ui)
-            })
-            .inner
+            crate::ui_helpers::indented_wrapped(ui, 16.0, controls).inner
         }
     })
     .inner
@@ -60833,10 +61075,7 @@ fn fs_fit_popup_max_scale(ui: &mut egui::Ui, max_tenths: &mut u32) {
             );
             controls(&mut child);
         } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(16.0);
-                controls(ui);
-            });
+            crate::ui_helpers::indented_wrapped(ui, 16.0, controls);
         }
     });
 }
@@ -61220,13 +61459,20 @@ impl App {
         ui: &mut egui::Ui,
         fs_idx: usize,
         display_stage: FsDisplayStage,
+        visible_seek_overlay: Option<(egui::Rect, StillSeekGeometry)>,
     ) {
         let mut display_pages = self.ai_colorize_display_unit_pages();
         if display_pages.is_empty() {
             display_pages.push(fs_idx);
         }
         if self.fs_ai_status_needed(&display_pages) {
-            self.draw_fs_ai_status(ui, fs_idx, display_stage, &display_pages);
+            self.draw_fs_ai_status(
+                ui,
+                fs_idx,
+                display_stage,
+                &display_pages,
+                visible_seek_overlay,
+            );
         }
     }
 
@@ -61237,6 +61483,7 @@ impl App {
         fs_idx: usize,
         display_stage: FsDisplayStage,
         display_pages: &[usize],
+        visible_seek_overlay: Option<(egui::Rect, StillSeekGeometry)>,
     ) {
         let dimension_ai_enabled = self.ai_upscale_enabled || self.ai_denoise_model.is_some();
         let has_ai_pending = !self.final_ai_pending.is_empty();
@@ -61304,7 +61551,7 @@ impl App {
         if content.lines.contains(&FsAiStatusLine::Processing) {
             let label = self.ai_model_label(fs_idx, true);
             lines.push((
-                if label.is_empty() && self.effective_params(fs_idx).manga_overlay().is_some() {
+                if label.is_empty() {
                     "AI 処理中".to_owned()
                 } else {
                     format!("AI 処理中 ({})", label)
@@ -61321,10 +61568,7 @@ impl App {
                 .top_bar_ai_upscale_info(fs_idx, display_stage)
                 .map_or_else(|| self.ai_model_label(fs_idx, false), |(label, _)| label);
             lines.push((
-                if label.is_empty()
-                    && self.effective_params(fs_idx).manga_overlay().is_some()
-                    && !matches!(displayed, crate::app::DisplayedFinalAiState::Applied { .. })
-                {
+                if label.is_empty() {
                     "AI 処理完了".to_owned()
                 } else {
                     format!("AI 処理完了 ({})", label)
@@ -61388,10 +61632,11 @@ impl App {
         const FONT_SIZE: f32 = 13.0;
 
         let ctx = ui.ctx().clone();
-        // `Area::anchor` が基準にするのと同じ矩形から下端を取る。読み込みラベルの位置も
-        // 同じ空間で記録しているので、退避量がずれない。
+        // CentralPanel の full_rect は Area の content_rect と下端が異なることがある。
+        // 描画済みシーク表示と同じ geometry から上辺を取り、同じ座標空間で退避する。
+        // 設定が popup で変わっていても、このフレームの geometry を再計算しない。
         let bottom_offset = fs_ai_status_bottom_offset(
-            self.fs_seek_overlay_visible,
+            visible_seek_overlay.map(|(full_rect, geometry)| geometry.panel_rect(full_rect).top()),
             self.fs_loading_label_top,
             ctx.content_rect().bottom(),
         );
@@ -61597,7 +61842,7 @@ impl App {
                 crate::app::ComicCacheEntry {
                     display_basis: Self::accept_comic_material_display_basis(
                         p.display_basis,
-                        texture.size(),
+                        texture.resolution(),
                     ),
                     pixels: composed,
                     texture,
@@ -61834,7 +62079,7 @@ impl App {
 
     /// 現ページの全フレーム展開中に、初回 decode / 先読み後の昇格を問わず出すステータス。
     fn draw_animation_expansion_progress(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         full_rect: egui::Rect,
         ctx: &egui::Context,
@@ -61843,10 +62088,13 @@ impl App {
         if drawing_surface != crate::app::ActionSurface::Viewer {
             return;
         }
-        let Some(started_at) = self.current_animation_expansion_started_at() else {
+        let now = std::time::Instant::now();
+        let Some(progress) =
+            self.current_animation_expansion_progress(now, ctx.input(|input| input.time))
+        else {
             return;
         };
-        let now = std::time::Instant::now();
+        let started_at = progress.started_at;
         // 150ms は競合を時間窓で吸収するものではなく、短い処理を提示するかだけを決める
         // UI のちらつき防止ゲート。展開の生存・完了・stale 判定は typed in-flight 状態に従う。
         if !crate::app::animation_expansion_progress_visible(Some(started_at), now) {
@@ -61854,11 +62102,17 @@ impl App {
             return;
         }
 
-        let text = "アニメーションを読み込み中…";
+        let text = match (progress.frames, progress.total_frames) {
+            (Some(frames), Some(total)) => {
+                format!("アニメーションを読み込み中… {frames} / {total}")
+            }
+            (Some(frames), None) => format!("アニメーションを読み込み中… {frames}"),
+            (None, _) => "アニメーションを読み込み中…".to_owned(),
+        };
         let font = egui::FontId::proportional(17.0);
-        let galley =
-            ui.painter()
-                .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::WHITE);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE);
         let padding = egui::vec2(14.0, 9.0);
         let indicator_h = 3.0;
         let box_size = egui::vec2(
@@ -61891,10 +62145,21 @@ impl App {
             indicator_h * 0.5,
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 45),
         );
-        let segment_w = (track.width() * 0.28).max(20.0).min(track.width());
+        let fraction = progress
+            .frames
+            .zip(progress.total_frames)
+            .filter(|(_, total)| *total > 0)
+            .map(|(frames, total)| (frames as f32 / total as f32).clamp(0.0, 1.0));
+        let segment_w = fraction
+            .map(|fraction| track.width() * fraction)
+            .unwrap_or_else(|| (track.width() * 0.28).max(20.0).min(track.width()));
         let travel = (track.width() - segment_w).max(0.0);
         let elapsed = now.duration_since(started_at);
-        let phase = (elapsed.as_secs_f32() * 0.8) % 1.0;
+        let phase = if fraction.is_some() {
+            0.0
+        } else {
+            (elapsed.as_secs_f32() * 0.8) % 1.0
+        };
         let segment = egui::Rect::from_min_size(
             egui::pos2(track.min.x + travel * phase, track.min.y),
             egui::vec2(segment_w, indicator_h),
@@ -62693,7 +62958,7 @@ impl App {
         idx: usize,
     ) -> Result<[usize; 2], String> {
         let job = self.prepare_capture_pixel_job_with_output_crop(ctx, idx, None, false)?;
-        Ok(job.source.size)
+        Ok(job.source.resolution())
     }
 
     /// 範囲コピー用に、**描いた矩形の中で**元画像座標へ写す transform を作る。
@@ -63186,7 +63451,7 @@ impl App {
                 None => return Ok(CapturePixelJobPreparation::WaitingForSource),
             },
         };
-        let size = pixels.size;
+        let size = pixels.resolution();
         let rotation = self.get_rotation(idx);
         let mut job = crate::capture::CapturePixelJob::already_adjusted(basename, pixels)
             .with_rotation(rotation);
@@ -64182,7 +64447,7 @@ impl App {
         idx: usize,
         job: crate::capture::CapturePixelJob,
     ) -> crate::capture::CapturePixelJob {
-        let [w, h] = job.source.size;
+        let [w, h] = job.source.resolution();
         let mut job = if let Some(mask) = self.conceal_composite_mask_for_export(idx, w, h) {
             job.with_conceal(Arc::new(mask), self.current_conceal_preset_from_settings())
         } else {
@@ -64569,7 +64834,7 @@ impl App {
         let display_dims = if ai_will_run {
             self.ensure_final_composite_pixels(ctx, idx)
                 .ok_or_else(|| "最終合成の完了後にエクスポートしてください".to_string())?
-                .size
+                .resolution()
         } else {
             source_dims
         };
@@ -64588,6 +64853,7 @@ impl App {
             source,
             edits,
             pdf_render_long_edge: PDF_RENDER_LONG_EDGE,
+            source_size_before_ai: source_dims,
             predicted_size,
             has_conceal_mask,
         })
@@ -66597,7 +66863,10 @@ impl App {
             hud_top.max(band_top + 1.0)
         };
         let central_rect = egui::Rect::from_min_max(
-            egui::pos2(content_rect.left() + content_gutter, band_top),
+            egui::pos2(
+                content_rect.left() + content_gutter,
+                (band_top + 20.0).min(central_bottom - 1.0),
+            ),
             egui::pos2(content_rect.right() - content_gutter, central_bottom),
         );
 
@@ -66756,6 +67025,19 @@ impl App {
         // 後段のパネル・popup 描画前に戻して背面の ScrollArea に渡さない。
         let mut panel_scroll_input = pointer_over_panel
             .then(|| FsHudPopupWheelInput::take(ctx, FsHudPopupWheelTarget::TopBar));
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            let status_rect = egui::Rect::from_min_max(
+                egui::pos2(central_rect.left(), band_top),
+                egui::pos2(central_rect.right(), central_rect.top()),
+            );
+            ui.painter().with_clip_rect(status_rect).text(
+                status_rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                player.audio_output_status(),
+                egui::FontId::proportional(12.0),
+                fg,
+            );
+        }
         if show_timeline {
             // タイムラインは複数行 (row) になり中央領域より高くなるので ScrollArea で縦スクロール。
             // 子 UI は常に DARK visuals (フルスクリーン内は黒背景ベース統一)。
@@ -67813,6 +68095,73 @@ mod music_full_width_hud_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fit_popup_1095_narrow_axis_rows_max_bounds_and_unit_popup() {
+        use egui_kittest::kittest::Queryable;
+
+        for width in [120.0, 220.0] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(width, 400.0))
+                .build_ui_state(
+                    |ui,
+                     state: &mut (
+                        crate::settings::SpecifiedScaleAxisSetting,
+                        u32,
+                        egui::Rect,
+                        Option<egui::Rect>,
+                        egui::Rect,
+                    )| {
+                        state.2 = ui.available_rect_before_wrap();
+                        state.3 = super::fs_fit_popup_axis(ui, "幅", &mut state.0);
+                        super::fs_fit_popup_max_scale(ui, &mut state.1);
+                        state.4 = ui.label("after").rect;
+                    },
+                    (
+                        crate::settings::SpecifiedScaleAxisSetting {
+                            enabled: true,
+                            ..Default::default()
+                        },
+                        crate::settings::FULLSCREEN_SPECIFIED_SCALE_MAX_DEFAULT_TENTHS,
+                        egui::Rect::NOTHING,
+                        None,
+                        egui::Rect::NOTHING,
+                    ),
+                );
+            harness.run();
+            let parent = harness.state().2;
+            let number = harness.get_by_label("幅").rect();
+            let unit = harness.get_by_label("幅 / 単位").rect();
+            let max = harness
+                .get_by_label("自動フィットの最大倍率（共通）")
+                .rect();
+            for rect in [number, unit, max] {
+                assert!(rect.left() >= parent.left() + 16.0 - 0.5, "{rect:?}");
+                assert!(rect.right() <= parent.right() + 0.5, "{rect:?}");
+            }
+            assert!((number.left() - parent.left() - 16.0).abs() <= 0.5);
+            assert!((max.left() - number.left()).abs() <= 0.5);
+            if width == 120.0 {
+                crate::ui_helpers::wrapped_layout_tests::assert_wrapped_rows(
+                    &[number, unit],
+                    parent,
+                    16.0,
+                );
+                assert!(unit.top() > number.bottom());
+            }
+            // The maximum-scale control is a single widget, so it cannot
+            // form multiple rows; check its inset and following allocation.
+            assert!(max.top() > unit.bottom());
+            assert!(harness.state().4.top() > max.bottom());
+            harness.get_by_label("幅 / 単位").click();
+            harness.run();
+            assert!(
+                harness.state().3.is_some(),
+                "axis .inner forwards the open popup rect"
+            );
+        }
+    }
+
     include!("ui_fullscreen/spread_step_tests.rs");
     include!("ui_fullscreen/cvd_indicator_tests.rs");
     include!("ui_fullscreen/compare_original_tests.rs");
@@ -72683,16 +73032,48 @@ mod tests {
     }
 
     #[test]
+    fn ai_status_seek_avoidance_is_limited_to_visible_still_overlays() {
+        use crate::settings::{BottomBarLock, StillSeekBarWithStrip};
+
+        let full = egui::Rect::from_min_size(egui::pos2(23.0, 41.0), egui::vec2(640.0, 480.0));
+        let geometry = StillSeekGeometry::resolve(
+            full,
+            true,
+            true,
+            144.0,
+            StillSeekBarWithStrip::Hide,
+            BottomBarLock::BarAndStrip,
+            16,
+        );
+        for (is_video, visible, expected) in [
+            (true, false, None),
+            (true, true, None),
+            (false, false, None),
+            (false, true, Some((full, geometry))),
+        ] {
+            assert_eq!(
+                fs_ai_status_seek_avoidance(is_video, visible, full, geometry),
+                expected,
+                "is_video={is_video}, visible={visible}"
+            );
+        }
+    }
+
+    #[test]
     fn ai_status_box_retreats_above_the_loading_label_it_would_cover() {
         // 画像左下のラベルと同じ条件で出るので、退かないと覆ってしまう。
         let screen_bottom = 1000.0;
+        assert_eq!(fs_ai_status_bottom_offset(None, None, screen_bottom), -12.0);
         assert_eq!(
-            fs_ai_status_bottom_offset(false, None, screen_bottom),
-            -12.0
+            fs_ai_status_bottom_offset(
+                Some(screen_bottom - FS_SEEK_BAR_HEIGHT),
+                None,
+                screen_bottom
+            ),
+            -58.0
         );
-        assert_eq!(fs_ai_status_bottom_offset(true, None, screen_bottom), -58.0);
         // ラベルの上辺が 970 なら、6pt 空けて 36pt 上げる。
-        let label_offset = fs_ai_status_bottom_offset(false, Some(970.0), screen_bottom);
+        let label_offset = fs_ai_status_bottom_offset(None, Some(970.0), screen_bottom);
         assert_eq!(label_offset, -36.0);
         let status_bottom = screen_bottom + label_offset;
         assert_eq!(status_bottom, 964.0);
@@ -72704,19 +73085,86 @@ mod tests {
         }
         // シークバー退避のほうが高ければそちらを採る。
         assert_eq!(
-            fs_ai_status_bottom_offset(true, Some(970.0), screen_bottom),
+            fs_ai_status_bottom_offset(
+                Some(screen_bottom - FS_SEEK_BAR_HEIGHT),
+                Some(970.0),
+                screen_bottom
+            ),
             -58.0
         );
         // レターボックスでラベルが上にあるほど、枠も高く退く。
         assert_eq!(
-            fs_ai_status_bottom_offset(false, Some(600.0), screen_bottom),
+            fs_ai_status_bottom_offset(None, Some(600.0), screen_bottom),
             -406.0
         );
         // 画面下端より下に来る位置は、既定の余白より下げない。
         assert_eq!(
-            fs_ai_status_bottom_offset(false, Some(1200.0), screen_bottom),
+            fs_ai_status_bottom_offset(None, Some(1200.0), screen_bottom),
             -12.0
         );
+    }
+
+    #[test]
+    fn ai_status_box_avoids_resolved_seek_geometry_and_loading_label() {
+        use crate::settings::{BottomBarLock, StillSeekBarWithStrip};
+
+        for viewport_height in [800.0, 120.0, 60.0] {
+            let full = egui::Rect::from_min_size(
+                egui::pos2(23.0, 41.0),
+                egui::vec2(640.0, viewport_height),
+            );
+            for strip_height in [None, Some(36.0), Some(104.0), Some(144.0)] {
+                for bar_with_strip in [StillSeekBarWithStrip::Show, StillSeekBarWithStrip::Hide] {
+                    let geometry = StillSeekGeometry::resolve(
+                        full,
+                        true,
+                        strip_height.is_some(),
+                        strip_height.unwrap_or(0.0),
+                        bar_with_strip,
+                        BottomBarLock::BarAndStrip,
+                        0,
+                    );
+                    let requested_bar = if strip_height.is_none()
+                        || bar_with_strip == StillSeekBarWithStrip::Show
+                    {
+                        FS_SEEK_BAR_HEIGHT
+                    } else {
+                        0.0
+                    };
+                    let expected_height = (requested_bar + strip_height.unwrap_or(0.0))
+                        .min(viewport_height - TOP_BAR_HEIGHT - 1.0);
+                    assert_eq!(geometry.total_height, expected_height);
+                    let panel = geometry.panel_rect(full);
+                    // Area and CentralPanel need not have the same bottom, including in a
+                    // decorated viewer. Both positions are still viewport-local points.
+                    for screen_bottom in [full.bottom(), full.bottom() + 24.0] {
+                        for visible in [false, true] {
+                            for label_top in [None, Some(full.bottom() - 30.0), Some(full.top())] {
+                                let seek_top = visible.then_some(panel.top());
+                                let offset =
+                                    fs_ai_status_bottom_offset(seek_top, label_top, screen_bottom);
+                                let expected_seek = if visible {
+                                    full.bottom() - expected_height - 20.0 - screen_bottom
+                                } else {
+                                    -12.0
+                                };
+                                let expected = label_top.map_or(expected_seek, |top| {
+                                    expected_seek.min((top - 6.0 - screen_bottom).min(-12.0))
+                                });
+                                assert_eq!(offset, expected);
+                                let bottom = screen_bottom + offset;
+                                if visible {
+                                    assert!(bottom <= panel.top() - 20.0);
+                                }
+                                if let Some(top) = label_top {
+                                    assert!(bottom <= top - 6.0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -74494,20 +74942,18 @@ mod tests {
             .find(|row| row.item == FullscreenOverflowItemId::PageTurnAnimationToggle)
             .unwrap();
         drop(app);
-        let mut fonts_ready = false;
         let mut harness = crate::test_ui::builder()
-            .with_size(size)
+            .with_size(size / ui_scale)
+            .with_pixels_per_point(ui_scale)
+            .with_theme(egui::Theme::Dark)
+            .with_context_setup(|ctx| {
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
             .build_ui(move |root_ui| {
+                crate::test_ui::assert_logical_viewport(root_ui.ctx(), size / ui_scale, ui_scale);
                 crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
                     let ctx = &root_ui.ctx().clone();
-                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
-                    if !fonts_ready {
-                        crate::settings::apply_ui_scale_factor(ctx, ui_scale);
-                        crate::ui_fonts::configure_fonts(ctx);
-                        fonts_ready = true;
-                        ctx.request_repaint();
-                        return;
-                    }
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
                         .show(root_ui, |ui| {
@@ -76170,7 +76616,7 @@ mod tests {
             fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
             fit_scale_limits: FullscreenFitScaleLimits::default(),
             occurrence: SpreadPageOccurrence::navigation(idx, idx),
-            layout_size: texture.size_vec2(),
+            layout_size: texture.resolution_vec2(),
             post_filter: crate::adjustment::PostFilter::None,
             trace_key: None,
             trace_load_seq: 0,
@@ -78382,7 +78828,7 @@ mod tests {
                 occurrence: SpreadPageOccurrence::navigation(0, 0),
                 texture: FullscreenPaintResource::direct(old.clone()),
                 rotation: crate::rotation_db::Rotation::None,
-                layout_size: old.size_vec2(),
+                layout_size: old.resolution_vec2(),
                 post_filter: crate::adjustment::PostFilter::None,
                 trace_key: None,
                 trace_load_seq: 0,
@@ -79530,7 +79976,7 @@ mod tests {
                 fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                 fit_scale_limits: FullscreenFitScaleLimits::default(),
                 occurrence: SpreadPageOccurrence::navigation(4, 4),
-                layout_size: held.size_vec2(),
+                layout_size: held.resolution_vec2(),
                 post_filter: crate::adjustment::PostFilter::None,
                 trace_key: None,
                 trace_load_seq: 0,
@@ -82527,7 +82973,7 @@ mod tests {
                                 mirror_x: false,
                                 viewport_rect: body_rect,
                                 source_size,
-                                texture_size: texture.size_vec2(),
+                                texture_size: texture.resolution_vec2(),
                                 rotation: crate::rotation_db::Rotation::None,
                                 free_rotation_rad: 0.0,
                                 content_bbox: None,
@@ -85661,6 +86107,36 @@ mod tests {
         pointer_pos: egui::Pos2,
         route_music_keyboard_first: bool,
     ) -> (FsPageNav, bool) {
+        run_normal_wheel_events_handler_test(
+            app,
+            ctx,
+            is_video,
+            vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::PointerMoved(pointer_pos),
+                normal_wheel_test_event(delta_y, modifiers),
+            ],
+            route_music_keyboard_first,
+        )
+    }
+
+    fn normal_wheel_test_event(delta_y: f32, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, delta_y),
+            modifiers,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        }
+    }
+
+    fn run_normal_wheel_events_handler_test(
+        app: &mut App,
+        ctx: &egui::Context,
+        is_video: bool,
+        events: Vec<egui::Event>,
+        route_music_keyboard_first: bool,
+    ) -> (FsPageNav, bool) {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         install_fs_navigator_input_tracking(ctx);
         let state = FsFrameState {
@@ -85684,18 +86160,7 @@ mod tests {
             .run_pass(
                 egui::RawInput {
                     screen_rect: Some(screen),
-                    events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
-                        .chain(vec![
-                            egui::Event::PointerMoved(pointer_pos),
-                            egui::Event::MouseWheel {
-                                unit: egui::MouseWheelUnit::Line,
-                                delta: egui::vec2(0.0, delta_y),
-                                modifiers,
-                                phase: egui::TouchPhase::Move,
-                                source: egui::MouseWheelSource::Unknown,
-                            },
-                        ])
-                        .collect(),
+                    events,
                     ..Default::default()
                 },
                 |ctx| {
@@ -85755,6 +86220,603 @@ mod tests {
             panic!("normal-wheel fixture is missing its player");
         };
         player.volume()
+    }
+
+    #[test]
+    fn media_wheel_seek_uses_configured_seconds_and_preserves_playback_intent() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for is_video in [false, true] {
+            for playing in [false, true] {
+                for (modifiers, step) in
+                    [(egui::Modifiers::NONE, 7.0), (egui::Modifiers::ALT, 19.0)]
+                {
+                    for (wheel, direction) in [(-1.0, 1.0), (1.0, -1.0)] {
+                        let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, playing);
+                        assert_eq!(
+                            run_normal_wheel_handler_test(
+                                &mut app,
+                                &ctx,
+                                is_video,
+                                wheel,
+                                modifiers,
+                                egui::pos2(400.0, 300.0),
+                                !is_video,
+                            ),
+                            (FsPageNav::None, false),
+                        );
+                        let player = media_wheel_seek_player(&app);
+                        assert_eq!(
+                            player.user_seek_base_secs_for_test(),
+                            50.0 + direction * step
+                        );
+                        assert_eq!(player.intent_playing(), playing);
+                        assert_eq!(app.fullscreen_idx, Some(0));
+                        assert_eq!(player.volume(), 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_clamps_at_both_ends_without_navigation() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for is_video in [false, true] {
+            for modifiers in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+                for (position, wheel, expected) in [
+                    (2.0, 1.0, 0.0),
+                    (98.0, -1.0, 99.9),
+                    (0.0, 1.0, 0.0),
+                    (100.0, -1.0, 99.9),
+                ] {
+                    let (mut app, ctx) = media_wheel_seek_fixture(is_video, position, false);
+                    assert_eq!(
+                        run_normal_wheel_handler_test(
+                            &mut app,
+                            &ctx,
+                            is_video,
+                            wheel,
+                            modifiers,
+                            egui::pos2(400.0, 300.0),
+                            !is_video,
+                        ),
+                        (FsPageNav::None, false)
+                    );
+                    let player = media_wheel_seek_player(&app);
+                    assert_eq!(player.user_seek_base_secs_for_test(), expected);
+                    assert!(!player.intent_playing());
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_preserves_shift_shift_alt_and_ctrl_routes() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for is_video in [false, true] {
+            for modifiers in [
+                egui::Modifiers::SHIFT,
+                egui::Modifiers {
+                    shift: true,
+                    alt: true,
+                    ..egui::Modifiers::NONE
+                },
+                egui::Modifiers::CTRL,
+                egui::Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    ..egui::Modifiers::NONE
+                },
+            ] {
+                let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
+                let before_row_secs = app.music_timeline_row_secs;
+                let result = run_normal_wheel_handler_test(
+                    &mut app,
+                    &ctx,
+                    is_video,
+                    -1.0,
+                    modifiers,
+                    egui::pos2(400.0, 300.0),
+                    !is_video,
+                );
+                assert_eq!(
+                    result,
+                    (
+                        if modifiers.shift && modifiers.alt {
+                            FsPageNav::Delta(1)
+                        } else {
+                            FsPageNav::None
+                        },
+                        false,
+                    )
+                );
+                assert_eq!(
+                    media_wheel_seek_player(&app).user_seek_base_secs_for_test(),
+                    50.0
+                );
+                assert!(!media_wheel_seek_player(&app).intent_playing());
+                if !is_video && modifiers.ctrl {
+                    assert_ne!(app.music_timeline_row_secs, before_row_secs);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_same_frame_segments_accumulate_and_cancel_like_volume() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for is_video in [false, true] {
+            for (inputs, expected) in [
+                (
+                    vec![(-1.0, egui::Modifiers::NONE), (-1.0, egui::Modifiers::NONE)],
+                    57.0,
+                ),
+                (
+                    vec![(-1.0, egui::Modifiers::NONE), (1.0, egui::Modifiers::NONE)],
+                    50.0,
+                ),
+                (
+                    vec![(-2.0, egui::Modifiers::ALT), (1.0, egui::Modifiers::ALT)],
+                    69.0,
+                ),
+                (
+                    vec![(-1.0, egui::Modifiers::NONE), (-1.0, egui::Modifiers::ALT)],
+                    76.0,
+                ),
+                (
+                    vec![(-1.0, egui::Modifiers::NONE), (1.0, egui::Modifiers::ALT)],
+                    38.0,
+                ),
+                (
+                    vec![
+                        (-1.0, egui::Modifiers::NONE),
+                        (-1.0, egui::Modifiers::ALT),
+                        (-1.0, egui::Modifiers::NONE),
+                    ],
+                    83.0,
+                ),
+            ] {
+                let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
+                let mut events = vec![egui::Event::PointerMoved(egui::pos2(400.0, 300.0))];
+                for (delta, modifiers) in inputs {
+                    events.push(egui::Event::ModifiersChanged(modifiers));
+                    events.push(normal_wheel_test_event(delta, modifiers));
+                }
+                assert_eq!(
+                    run_normal_wheel_events_handler_test(
+                        &mut app, &ctx, is_video, events, !is_video,
+                    ),
+                    (FsPageNav::None, false)
+                );
+                assert_eq!(
+                    media_wheel_seek_player(&app).user_seek_base_secs_for_test(),
+                    expected
+                );
+                assert!(!media_wheel_seek_player(&app).intent_playing());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn media_wheel_seek_is_blocked_during_modal_scan_and_resumes_after_provisional_gain() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        use crate::ring_shortcut::VideoNormalWheelActionId;
+        for is_video in [false, true] {
+            for modifiers in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+                for provisional_applied in [false, true] {
+                    let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
+                    let path = media_wheel_seek_player(&app).path().clone();
+                    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                        owner_context_id: app.projected_viewer_context_id_for_test(),
+                        fs_idx: 0,
+                        stream_index: 1,
+                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        progress: std::sync::Arc::new(
+                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                        ),
+                        rx: std::sync::mpsc::channel().1,
+                        was_playing: false,
+                        file_path: path,
+                        target_lufs_milli: -14_000,
+                        provisional_applied,
+                        provisional_result: None,
+                        _join: std::thread::spawn(|| {}),
+                    });
+                    assert_eq!(
+                        app.normalize_scan_is_modal_for_current_player(0),
+                        !provisional_applied
+                    );
+                    assert_eq!(
+                        run_normal_wheel_handler_test(
+                            &mut app,
+                            &ctx,
+                            is_video,
+                            -1.0,
+                            modifiers,
+                            egui::pos2(400.0, 300.0),
+                            !is_video,
+                        ),
+                        (FsPageNav::None, false)
+                    );
+                    let step = if modifiers.alt { 19.0 } else { 7.0 };
+                    assert_eq!(
+                        media_wheel_seek_player(&app).user_seek_base_secs_for_test(),
+                        if provisional_applied {
+                            50.0 + step
+                        } else {
+                            50.0
+                        }
+                    );
+                    assert!(!media_wheel_seek_player(&app).intent_playing());
+
+                    if modifiers == egui::Modifiers::NONE {
+                        app.settings.ring_shortcuts.video_normal_wheel_action =
+                            VideoNormalWheelActionId::AdjustVolume;
+                        let before = media_wheel_seek_player(&app).volume();
+                        let expected =
+                            crate::settings::step_video_volume_by_fader_key_step(before, -1);
+                        assert_eq!(
+                            run_normal_wheel_handler_test(
+                                &mut app,
+                                &ctx,
+                                is_video,
+                                -1.0,
+                                modifiers,
+                                egui::pos2(400.0, 300.0),
+                                !is_video,
+                            ),
+                            (FsPageNav::None, false)
+                        );
+                        assert_eq!(media_wheel_seek_player(&app).volume(), expected);
+                        assert_eq!(app.settings.video_volume, expected);
+                        assert_eq!(crate::settings::Settings::load().video_volume, expected);
+                    }
+
+                    app.settings.ring_shortcuts.video_normal_wheel_action =
+                        VideoNormalWheelActionId::NavigateItems;
+                    assert_eq!(
+                        run_normal_wheel_handler_test(
+                            &mut app,
+                            &ctx,
+                            is_video,
+                            -1.0,
+                            modifiers,
+                            egui::pos2(400.0, 300.0),
+                            !is_video,
+                        ),
+                        (FsPageNav::Delta(1), false),
+                        "scan still permits file navigation"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_mixed_navigation_keeps_source_and_destination_ownership() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let navigation_modifiers = egui::Modifiers {
+            shift: true,
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        for is_video in [false, true] {
+            for seek_first in [false, true] {
+                for complete_navigation in [false, true] {
+                    let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
+                    app.settings.audio_normalize_enabled = false;
+                    app.settings.page_turn_animation_enabled = false;
+                    let path = app.tmp.path().join("wheel-destination.flac");
+                    app.items.push(GridItem::Audio(path.clone()));
+                    app.thumbnails.push(ThumbnailState::Pending);
+                    app.visible_indices.push(1);
+                    let mut destination =
+                        crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+                    destination.set_duration_for_test(100.0);
+                    destination.set_has_video_for_test(false);
+                    destination.set_position_for_test(70.0);
+                    destination.seek(
+                        70.0,
+                        crate::video::SeekPlayback::PreserveIntent,
+                        crate::video::SeekOrigin::User,
+                    );
+                    let destination_identity = destination.media_identity();
+                    app.fs_cache.insert(
+                        1,
+                        FsCacheEntry::Video {
+                            player: Box::new(destination),
+                            load_seq: 0,
+                        },
+                    );
+                    let modifiers = if seek_first {
+                        [egui::Modifiers::NONE, navigation_modifiers]
+                    } else {
+                        [navigation_modifiers, egui::Modifiers::NONE]
+                    };
+                    let mut events = vec![egui::Event::PointerMoved(egui::pos2(400.0, 300.0))];
+                    for modifiers in modifiers {
+                        events.push(egui::Event::ModifiersChanged(modifiers));
+                        events.push(normal_wheel_test_event(-1.0, modifiers));
+                    }
+                    let run = |app: &mut App| {
+                        let result = run_normal_wheel_events_handler_test(
+                            app, &ctx, is_video, events, !is_video,
+                        );
+                        if seek_first {
+                            assert_eq!(app.fullscreen_idx, Some(0));
+                            assert_eq!(
+                                media_wheel_seek_player(app).user_seek_base_secs_for_test(),
+                                57.0,
+                                "the first segment seeks its source before final navigation"
+                            );
+                            assert_eq!(result, (FsPageNav::Delta(1), false));
+                            app.handle_fs_navigation(
+                                &ctx, false, false, None, None, None, result.0, None, 0,
+                            );
+                        } else {
+                            assert_eq!(result, (FsPageNav::None, false));
+                        }
+                        if complete_navigation {
+                            assert_eq!(
+                                app.fullscreen_idx,
+                                Some(1),
+                                "navigation completes through the real handler"
+                            );
+                        } else {
+                            assert_eq!(app.fullscreen_idx, Some(0));
+                            assert!(
+                                app.media_navigation_pending.is_some(),
+                                "navigation remains queued"
+                            );
+                            assert_eq!(
+                                media_wheel_seek_player(app).user_seek_base_secs_for_test(),
+                                if seek_first { 57.0 } else { 50.0 },
+                                "a prior navigation request consumes later seeks before it completes"
+                            );
+                        }
+                        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get(&1) else {
+                            panic!("cached destination missing");
+                        };
+                        assert_eq!(player.media_identity(), destination_identity);
+                        assert_eq!(
+                            player.user_seek_base_secs_for_test(),
+                            70.0,
+                            "a source-owned wheel must never seek the destination"
+                        );
+                    };
+                    let (candidates, count, _) = if complete_navigation {
+                        app.capture_manual_media_request_with_ready_target_for_test(1, run)
+                    } else {
+                        app.capture_manual_media_request_for_test(run)
+                    };
+                    assert_eq!(candidates, vec![1]);
+                    assert_eq!(count, 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_navigation_admission_uses_the_same_modifier_resolution() {
+        use crate::ring_shortcut::VideoNormalWheelActionId::{AdjustVolume, NavigateItems, Seek};
+        for is_video in [false, true] {
+            let (mut app, _) = media_wheel_seek_fixture(is_video, 50.0, false);
+            for (setting, modifiers, expected) in [
+                (Seek, egui::Modifiers::NONE, false),
+                (Seek, egui::Modifiers::ALT, false),
+                (
+                    Seek,
+                    egui::Modifiers {
+                        shift: true,
+                        alt: true,
+                        ..egui::Modifiers::NONE
+                    },
+                    true,
+                ),
+                (Seek, egui::Modifiers::CTRL, false),
+                (AdjustVolume, egui::Modifiers::NONE, false),
+                (AdjustVolume, egui::Modifiers::ALT, true),
+                (NavigateItems, egui::Modifiers::NONE, true),
+                (NavigateItems, egui::Modifiers::ALT, true),
+            ] {
+                app.settings.ring_shortcuts.video_normal_wheel_action = setting;
+                let input = crate::wheel_input::WheelInput {
+                    delta: egui::vec2(0.0, -40.0),
+                    modifiers,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                };
+                let action = FsWheelAction {
+                    input,
+                    segment: crate::wheel_input::WheelSegment {
+                        input,
+                        vertical_before_axis_mapping: -40.0,
+                        first_raw_ordinal: Some(0),
+                        last_raw_ordinal: Some(0),
+                    },
+                    operation: None,
+                    class: FsWheelInPageClass::Legacy,
+                    scroll_origin: None,
+                    page_owner: (
+                        app.items_generation,
+                        app.fullscreen_idx,
+                        app.fullscreen_page_slice,
+                    ),
+                    seek_hover: false,
+                };
+                assert_eq!(
+                    app.fs_wheel_action_requests_navigation(&action),
+                    expected,
+                    "{is_video:?} {setting:?} {modifiers:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_keeps_music_panel_and_popup_ownership() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+            for popup in [false, true] {
+                let (mut app, ctx) = media_wheel_seek_fixture(false, 50.0, false);
+                let pointer = if popup {
+                    app.music_speed_popup_open = true;
+                    egui::pos2(400.0, 300.0)
+                } else {
+                    app.music_left_panel_active = true;
+                    app.settings.fullscreen_side_panel_mode =
+                        crate::settings::FsSidePanelMode::Hover;
+                    egui::pos2(10.0, 300.0)
+                };
+                assert_eq!(
+                    run_normal_wheel_handler_test(
+                        &mut app, &ctx, false, -1.0, modifiers, pointer, true,
+                    ),
+                    (FsPageNav::None, false)
+                );
+                assert_eq!(
+                    media_wheel_seek_player(&app).user_seek_base_secs_for_test(),
+                    50.0
+                );
+                assert!(!media_wheel_seek_player(&app).intent_playing());
+            }
+        }
+    }
+
+    #[test]
+    fn media_wheel_seek_music_bookmark_loop_target_matches_the_real_key_handler() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+            let mut snapshots = Vec::new();
+            for use_wheel in [false, true] {
+                let (mut app, ctx) = media_wheel_seek_fixture(false, 18.0, false);
+                app.settings.video_seek_medium_secs = if modifiers.alt { 19 } else { 7 };
+                app.settings.video_loop_mode = crate::settings::VideoLoopMode::Bookmark;
+                app.music_bookmarks_loaded_for = Some(media_wheel_seek_player(&app).path().clone());
+                app.music_bookmarks = [0.0, 20.0, 35.0, 60.0]
+                    .into_iter()
+                    .enumerate()
+                    .map(
+                        |(index, pts_secs)| crate::video_bookmarks::VideoBookmarkMeta {
+                            id: index as i64,
+                            pts_secs,
+                            title: None,
+                        },
+                    )
+                    .collect();
+                app.apply_music_loop_mode(0);
+                assert_eq!(media_wheel_seek_player(&app).loop_target_secs(), 0.0);
+                let result = if use_wheel {
+                    run_normal_wheel_handler_test(
+                        &mut app,
+                        &ctx,
+                        false,
+                        -1.0,
+                        modifiers,
+                        egui::pos2(400.0, 300.0),
+                        true,
+                    )
+                } else {
+                    run_normal_wheel_events_handler_test(
+                        &mut app,
+                        &ctx,
+                        false,
+                        vec![
+                            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                            egui::Event::Key {
+                                key: egui::Key::ArrowRight,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        true,
+                    )
+                };
+                assert_eq!(result, (FsPageNav::None, false));
+                let player = media_wheel_seek_player(&app);
+                snapshots.push((
+                    player.user_seek_base_secs_for_test(),
+                    player.loop_target_secs(),
+                ));
+                assert!(!player.intent_playing());
+            }
+            assert_eq!(snapshots[0], snapshots[1]);
+            assert_eq!(
+                snapshots[1],
+                if modifiers.alt {
+                    (37.0, 35.0)
+                } else {
+                    (25.0, 20.0)
+                }
+            );
+        }
+    }
+
+    fn media_wheel_seek_fixture(
+        is_video: bool,
+        position: f64,
+        playing: bool,
+    ) -> (crate::app::AppTestEnvForTest, egui::Context) {
+        let mut app = crate::app::setup_app_for_test();
+        let path = PathBuf::from(if is_video {
+            "c:/test/wheel-seek.mp4"
+        } else {
+            "c:/test/wheel-seek.flac"
+        });
+        app.items = vec![if is_video {
+            GridItem::Video(path.clone())
+        } else {
+            GridItem::Audio(path.clone())
+        }];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.visible_indices = vec![0];
+        app.fullscreen_idx = Some(0);
+        app.spread_mode = crate::settings::SpreadMode::Single;
+        app.viewer_presentation = ViewerPresentation::MainWindow;
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+        app.settings.ring_shortcuts.video_normal_wheel_action =
+            crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+        app.settings.ring_shortcuts.video_normal_wheel_seek_secs = 7;
+        app.settings.ring_shortcuts.video_normal_wheel_alt_seek_secs = 19;
+        let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+        player.set_duration_for_test(100.0);
+        player.set_has_video_for_test(is_video);
+        player.set_position_for_test(position);
+        player.set_playing(playing);
+        // Pin the requested base while playing: wall-clock advancement is not
+        // the input contract under test, and the disconnected player never completes seeks.
+        player.seek(
+            position,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        (app, egui::Context::default())
+    }
+
+    fn media_wheel_seek_player(app: &App) -> &crate::video::VideoPlayer {
+        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get(&0) else {
+            panic!("media wheel seek fixture requires its player");
+        };
+        player
     }
 
     #[test]
@@ -86284,7 +87346,7 @@ mod tests {
                         fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                         fit_scale_limits: FullscreenFitScaleLimits::default(),
                         occurrence: SpreadPageOccurrence::navigation(0, 0),
-                        layout_size: texture.size_vec2(),
+                        layout_size: texture.resolution_vec2(),
                         post_filter: crate::adjustment::PostFilter::None,
                         trace_key: None,
                         trace_load_seq: 0,
@@ -86318,7 +87380,7 @@ mod tests {
                     fit_input: FullscreenFitInput::legacy(FullscreenFitMode::Page),
                     fit_scale_limits: FullscreenFitScaleLimits::default(),
                     occurrence: SpreadPageOccurrence::navigation(0, 0),
-                    layout_size: texture.size_vec2(),
+                    layout_size: texture.resolution_vec2(),
                     post_filter: crate::adjustment::PostFilter::None,
                     trace_key: None,
                     trace_load_seq: 0,
@@ -94271,6 +95333,121 @@ mod tests {
         output.drop_without_applying_deltas();
     }
 
+    #[test]
+    fn ai_status_box_rendered_area_stays_above_the_drawn_seek_strip() {
+        use crate::settings::{StillSeekBarWithStrip, StillSeekStripHeight};
+
+        for (height, bar_with_strip, viewport_height) in [
+            (
+                StillSeekStripHeight::Large,
+                StillSeekBarWithStrip::Show,
+                700.0,
+            ),
+            (
+                StillSeekStripHeight::Maximum,
+                StillSeekBarWithStrip::Hide,
+                700.0,
+            ),
+            (
+                StillSeekStripHeight::Maximum,
+                StillSeekBarWithStrip::Show,
+                90.0,
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = still_seek_edge_test_app();
+            app.ai_upscale_enabled = true;
+            app.settings.fullscreen_processing_status_visible = true;
+            app.settings.fullscreen_prefetch_status_visible = false;
+            app.settings.still_seek_strip_height = height;
+            app.settings.still_seek_bar_with_strip = bar_with_strip;
+            // A completed line keeps the actual popup visible without an AI worker.
+            app.erase_base_cache.insert(
+                3,
+                crate::app::EraseBaseSource::raster(Arc::new(egui::ColorImage::filled(
+                    [2, 2],
+                    egui::Color32::WHITE,
+                ))),
+            );
+            app.mask_pages.insert(3);
+            assert!(app.fs_erase_complete(3));
+            let screen = egui::Rect::from_min_size(
+                egui::pos2(13.0, 27.0),
+                egui::vec2(900.0, viewport_height),
+            );
+            // The first passes size the Area. Inspect a completed paint, as in the
+            // existing status-content tests, without launching a native window.
+            for pass in 0..4 {
+                let mut drawn_panel = None;
+                let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ctx.root_ui(|root_ui| {
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::NONE.inner_margin(24.0))
+                                .show(root_ui, |ui| {
+                                    let full = ui.max_rect();
+                                    assert!(full.bottom() < ctx.content_rect().bottom());
+                                    let geometry = app.still_seek_geometry_for_idx(full, 3, false);
+                                    let (front, _) = app.capture_fs_front_pointer_input(ctx, full);
+                                    app.draw_fullscreen_seek_overlay_with_geometry(
+                                        ui, ctx, full, 3, geometry, false, false, front,
+                                    );
+                                    assert!(app.fs_seek_overlay_visible);
+                                    drawn_panel = Some(geometry.panel_rect(full));
+                                    let visible_seek_overlay = fs_ai_status_seek_avoidance(
+                                        false,
+                                        app.fs_seek_overlay_visible,
+                                        full,
+                                        geometry,
+                                    );
+                                    app.draw_fs_ai_status_if_needed(
+                                        ui,
+                                        3,
+                                        FsDisplayStage::Final,
+                                        visible_seek_overlay,
+                                    );
+                                })
+                        });
+                    },
+                ));
+                if pass == 3 {
+                    let panel = drawn_panel.unwrap();
+                    assert!(output.shapes.iter().any(|shape| {
+                        matches!(&shape.shape, egui::Shape::Rect(rect) if rect.rect == panel)
+                    }));
+                    let mut lines = Vec::new();
+                    for shape in &output.shapes {
+                        ai_status_text_lines(&shape.shape, &mut lines);
+                    }
+                    assert!(lines.iter().any(|line| line == "消去補完済み"));
+                    let status = ctx
+                        .memory(|memory| memory.area_rect(egui::Id::unique("fs_ai_status_overlay")))
+                        .expect("the status Area was drawn");
+                    assert!(status.is_positive());
+                    if viewport_height == 700.0 {
+                        assert!(
+                            !status.intersects(panel),
+                            "status={status:?}, panel={panel:?}"
+                        );
+                        assert!(status.bottom() <= panel.top() - 19.0);
+                    } else {
+                        // On tiny screens, keep the information visible even when it
+                        // cannot fit above the strip. The default Area clamp owns this.
+                        assert!(
+                            screen.contains_rect(status),
+                            "screen={screen:?}, status={status:?}"
+                        );
+                    }
+                }
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+
     struct StillSeekOverlayTestFrame {
         target: Option<usize>,
         track: Option<egui::Response>,
@@ -94284,32 +95461,43 @@ mod tests {
         full: egui::Rect,
         events: Vec<egui::Event>,
     ) -> StillSeekOverlayTestFrame {
+        still_seek_edge_frame_at_native_scale(app, ctx, full, 1.0, events)
+    }
+
+    fn still_seek_edge_frame_at_native_scale(
+        app: &mut crate::app::App,
+        ctx: &egui::Context,
+        full: egui::Rect,
+        native_pixels_per_point: f32,
+        events: Vec<egui::Event>,
+    ) -> StillSeekOverlayTestFrame {
         let mut frame = StillSeekOverlayTestFrame {
             target: None,
             track: None,
             strip: None,
             shapes: Vec::new(),
         };
-        let output = crate::test_ui::headless_paint_output(ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(full),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                ctx.root_ui(|root_ui| {
-                    egui::CentralPanel::default().show(root_ui, |ui| {
-                        frame.target =
-                            app.draw_fullscreen_seek_overlay(ui, ctx, full, 3, false, false);
-                        frame.track =
-                            ctx.read_response(ui.make_persistent_id("fullscreen_seek_track"));
-                        frame.strip = ctx.read_response(
-                            ui.make_persistent_id("fullscreen_still_seek_strip_row"),
-                        );
-                    })
-                });
-            },
-        ));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(full),
+            events,
+            ..Default::default()
+        };
+        // The rectangle and pointer positions already use logical points at this
+        // monitor scale. A queued user zoom would rescale the first input again.
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(native_pixels_per_point);
+        let output = crate::test_ui::headless_paint_output(ctx.run_pass(raw, |ctx| {
+            ctx.root_ui(|root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    frame.target = app.draw_fullscreen_seek_overlay(ui, ctx, full, 3, false, false);
+                    frame.track = ctx.read_response(ui.make_persistent_id("fullscreen_seek_track"));
+                    frame.strip =
+                        ctx.read_response(ui.make_persistent_id("fullscreen_still_seek_strip_row"));
+                })
+            });
+        }));
         frame.shapes = output.shapes.clone();
         output.drop_without_applying_deltas();
         frame
@@ -94993,7 +96181,6 @@ mod tests {
                             app.settings.set_still_bottom_lock(lock);
                             app.reading_direction = direction;
                             let ctx = egui::Context::default();
-                            ctx.set_pixels_per_point(ppp);
                             let full = egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
                                 egui::vec2(1920.0, 1080.0) / ppp,
@@ -95005,23 +96192,28 @@ mod tests {
                             // Start inside the cell near its top so even Smallest permits
                             // the shared >24pt downward gesture before reaching the last pixel.
                             let origin = egui::pos2(strip.center().x, strip.top() + 6.0);
-                            still_seek_edge_frame(
+                            still_seek_edge_frame_at_native_scale(
                                 &mut app,
                                 &ctx,
                                 full,
+                                ppp,
                                 vec![egui::Event::PointerMoved(origin)],
                             );
-                            still_seek_edge_frame(
+                            assert_eq!(ctx.pixels_per_point(), ppp);
+                            assert_eq!(ctx.content_rect(), full);
+                            still_seek_edge_frame_at_native_scale(
                                 &mut app,
                                 &ctx,
                                 full,
+                                ppp,
                                 vec![still_seek_pointer_button_event(origin, true)],
                             );
                             let last_pixel = egui::pos2(origin.x, full.bottom() - 1.0 / ppp);
-                            let drag = still_seek_edge_frame(
+                            let drag = still_seek_edge_frame_at_native_scale(
                                 &mut app,
                                 &ctx,
                                 full,
+                                ppp,
                                 vec![egui::Event::PointerMoved(last_pixel)],
                             );
                             assert!(drag.strip.unwrap().dragged());
@@ -95226,7 +96418,7 @@ mod tests {
                                 let tex = texture.as_ref().unwrap();
                                 ui.painter().image(
                                     tex.id(),
-                                    fit_texture_rect(tex.size_vec2(), media),
+                                    fit_texture_rect(tex.resolution_vec2(), media),
                                     egui::Rect::from_min_max(
                                         egui::Pos2::ZERO,
                                         egui::pos2(1.0, 1.0),
@@ -101814,6 +103006,41 @@ mod tests {
     }
 
     #[test]
+    fn info_text_unselected_preserves_labels_and_omits_empty_separators() {
+        use crate::ai::upscale_slots::UnselectedReason as U;
+        use crate::app::{DisplayedFinalAiState as D, NotAppliedReason as R};
+        for label in ["選択 1「写真」 → 拡大しない", "MangaJaNai"] {
+            assert_eq!(
+                build_info_text(
+                    Some((640, 480)),
+                    None,
+                    false,
+                    Some((label, D::NotApplied(R::Unselected(U::NoUpscale)))),
+                    None
+                ),
+                format!("640 × 480 (AI 未適用: {label}、選択の条件により、拡大していません)")
+            );
+        }
+        for reason in [
+            U::NotDownloaded,
+            U::ModelUnavailable,
+            U::ModeRestricted,
+            U::NoUpscale,
+        ] {
+            assert_eq!(
+                build_info_text(
+                    Some((640, 480)),
+                    None,
+                    false,
+                    Some(("", D::NotApplied(R::Unselected(reason)))),
+                    None
+                ),
+                format!("640 × 480 (AI 未適用: {})", reason.note())
+            );
+        }
+    }
+
+    #[test]
     fn spread_top_bar_keeps_ai_model_for_both_page_rows() {
         let pages = [
             FsTopBarPageInfo {
@@ -101915,6 +103142,8 @@ mod tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Animated {
+                stream: None,
+                source_dims: None,
                 frames: Vec::new(),
                 current_frame: 0,
                 frame_pixels: Vec::new(),
@@ -102384,7 +103613,7 @@ mod tests {
                     },
                 });
                 app.final_composite_cache.insert(key, entry);
-                let (label, _) = app
+                let (label, displayed) = app
                     .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
                     .unwrap();
                 let result = model.map_or("拡大しない", |kind| kind.display_label());
@@ -102398,6 +103627,160 @@ mod tests {
                     selection_label
                 };
                 assert_eq!(label, expected);
+                if !denoise && model.is_none() {
+                    assert_eq!(
+                        build_info_text(Some((2, 2)), None, false, Some((&label, displayed)), None),
+                        "2 × 2 (AI 未適用: 選択 1「写真」 → 拡大しない、選択の条件により、拡大していません)"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unselected_upscale_hud_uses_not_applied_and_denoise_has_no_empty_parentheses() {
+        use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+        use crate::ai::upscale_slots::UnselectedReason as U;
+        use crate::app::{DisplayedFinalAiState as D, FinalAiStages, NotAppliedReason as R};
+        for reason in [U::NotDownloaded, U::ModelUnavailable, U::ModeRestricted] {
+            for denoise in [false, true] {
+                for overlay in [false, true] {
+                    let ctx = egui::Context::default();
+                    crate::ui_fonts::configure_fonts(&ctx);
+                    let mut app = setup_navigation_readiness_app(1);
+                    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+                    app.settings.global_preset = Default::default();
+                    app.settings.global_preset.upscale_model = Some("nomosuni_2x".into());
+                    app.settings.global_preset.denoise_model =
+                        denoise.then(|| ModelKind::DenoiseRealplksr.as_str().into());
+                    app.settings.global_preset.manga_upscale = overlay.then(|| "all:2x".into());
+                    app.mangajanai_addon
+                        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+                    app.ai_upscale_enabled = true;
+                    app.ai_denoise_model = denoise.then_some(ModelKind::DenoiseRealplksr);
+                    app.settings.fullscreen_processing_status_visible = true;
+                    app.settings.fullscreen_prefetch_status_visible = false;
+                    insert_navigation_original_page(&mut app, &ctx, 0);
+                    let key = app.final_composite_key_for_pixels(
+                        app.current_edit_result_key(0),
+                        [2, 2],
+                        app.effective_params(0),
+                    );
+                    let pixels = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
+                    let texture = ctx.load_texture(
+                        "unselected-hud",
+                        pixels.clone(),
+                        crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                    );
+                    app.bind_display_texture_identity(&texture, key.edit_key.item_id);
+                    let mut entry = crate::app::FinalCompositeEntry::raster(
+                        None,
+                        [2, 2],
+                        pixels,
+                        texture,
+                        crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                        true,
+                    );
+                    let stages = FinalAiStages {
+                        denoise,
+                        upscale: false,
+                        info: AiResultInfo {
+                            upscale_unselected: Some(reason),
+                            manga_unavailable: overlay.then_some(MangaUnavailable::NotInstalled),
+                            ..Default::default()
+                        },
+                    };
+                    entry.ai_applied = Some(stages);
+                    let ai_key = app
+                        .final_ai_key_for_pixels(key.edit_key, [2, 2], app.effective_params(0))
+                        .unwrap();
+                    app.final_ai_cache.insert(
+                        ai_key,
+                        crate::app::FinalAiEntry {
+                            sana_input: None,
+                            info: stages.info,
+                            diagnostic_metadata: None,
+                            canonical_dims: None,
+                            source_size: [2, 2],
+                            pixels: entry.pixels.clone(),
+                            used_upscale: false,
+                        },
+                    );
+                    app.final_composite_cache.insert(key, entry);
+                    assert_eq!(
+                        app.final_ai_job_state(0),
+                        crate::app::FinalAiJobState::Ready
+                    );
+                    let (label, displayed) = app
+                        .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
+                        .unwrap();
+                    assert_eq!(
+                        displayed,
+                        if denoise {
+                            D::Applied {
+                                width: 2,
+                                height: 2,
+                                stages,
+                            }
+                        } else {
+                            D::NotApplied(R::Unselected(reason))
+                        }
+                    );
+                    let heading =
+                        build_info_text(Some((2, 2)), None, false, Some((&label, displayed)), None);
+                    assert!(!heading.contains("()"), "{heading}");
+                    if denoise {
+                        assert_eq!(label, ModelKind::DenoiseRealplksr.display_label());
+                        assert!(heading.contains("AI 処理済み"));
+                    } else {
+                        assert!(heading.contains(reason.note()), "{heading}");
+                        assert!(!heading.contains("処理済み"), "{heading}");
+                        assert_eq!(
+                            heading,
+                            if label.is_empty() {
+                                format!("2 × 2 (AI 未適用: {})", reason.note())
+                            } else {
+                                format!("2 × 2 (AI 未適用: {label}、{})", reason.note())
+                            }
+                        );
+                        if overlay {
+                            // Preserve the overlay request-label route even for a combined no-op.
+                            assert_eq!(
+                                label,
+                                app.ai_overlay_pending_label(0, app.effective_params(0), displayed)
+                            );
+                        }
+                    }
+                    for _ in 0..3 {
+                        ctx.run_ui(egui::RawInput::default(), |ui| {
+                            app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
+                        })
+                        .drop_without_applying_deltas();
+                    }
+                    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
+                    });
+                    let mut lines = Vec::new();
+                    for shape in &output.shapes {
+                        ai_status_text_lines(&shape.shape, &mut lines);
+                    }
+                    assert!(lines.iter().all(|line| !line.contains("()")), "{lines:?}");
+                    if denoise {
+                        let expected = format!(
+                            "AI 処理完了 ({})",
+                            ModelKind::DenoiseRealplksr.display_label()
+                        );
+                        assert!(lines.contains(&expected), "{lines:?}");
+                    } else {
+                        assert!(
+                            lines.iter().all(
+                                |line| !line.contains("処理完了") && !line.contains("処理済み")
+                            ),
+                            "{lines:?}"
+                        );
+                    }
+                    output.drop_without_applying_deltas();
+                }
             }
         }
     }
@@ -102504,12 +103887,12 @@ mod tests {
             app.bind_display_texture_identity(&texture, app.item_id(idx));
             let key = app.final_composite_key_for_pixels(
                 app.current_edit_result_key(idx),
-                pixels.size,
+                pixels.resolution(),
                 app.effective_params(idx),
             );
             let mut entry = crate::app::FinalCompositeEntry::raster(
                 None,
-                pixels.size,
+                pixels.resolution(),
                 pixels.clone(),
                 texture,
                 egui::TextureOptions::LINEAR,
@@ -102546,12 +103929,12 @@ mod tests {
         let paint = |app: &mut App| {
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final, None)
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final, None)
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -102616,12 +103999,12 @@ mod tests {
         let paint = |app: &mut App| {
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+                    app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final, None)
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final)
+                app.draw_fs_ai_status_if_needed(ui, 0, FsDisplayStage::Final, None)
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -102646,12 +104029,12 @@ mod tests {
         app.bind_display_texture_identity(&texture, app.item_id(0));
         let key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(0),
-            pixels.size,
+            pixels.resolution(),
             app.effective_params(0),
         );
         let mut entry = crate::app::FinalCompositeEntry::raster(
             None,
-            pixels.size,
+            pixels.resolution(),
             pixels.clone(),
             texture,
             egui::TextureOptions::LINEAR,
@@ -102733,7 +104116,7 @@ mod tests {
         assert!(app.fs_erase_complete(0));
         for _ in 0..3 {
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0])
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None)
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -102780,7 +104163,7 @@ mod tests {
             app.settings.fullscreen_prefetch_status_visible = visible;
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 PREFETCH_UNIT_VISITS.set(0);
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
                 assert_eq!(
                     PREFETCH_UNIT_VISITS.get(),
                     if visible { one_plan_visits } else { 0 },
@@ -102892,12 +104275,12 @@ mod tests {
             // Let the anchored Area finish its initial sizing passes before reading paint.
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -103035,12 +104418,12 @@ mod tests {
             app.settings.fullscreen_prefetch_status_visible = false;
             for _ in 0..3 {
                 ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0]);
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final, &[0], None);
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
@@ -104241,7 +105624,7 @@ mod specified_scale_consumer_tests {
         app.final_composite_cache.clear();
         app.edit_result_cache.clear();
         let restored_tex = app.ensure_final_composite_texture(&ctx, 0).unwrap();
-        assert_eq!(restored_tex.size(), [160, 240]);
+        assert_eq!(restored_tex.resolution(), [160, 240]);
         assert_eq!(
             app.pre_ai_display_size_for_idx(0),
             Some(egui::vec2(40.0, 60.0))
@@ -107512,23 +108895,49 @@ pub(crate) mod page_turn_submission_tests {
         ctx: &egui::Context,
         run: impl FnMut(&mut egui::Ui, &egui::Context),
     ) -> egui::FullOutput {
+        // Existing unscaled fixtures default to native 1; subsequent passes retain
+        // explicitly supplied monitor DPI rather than queuing a user-zoom change.
+        frame_with_native_scale(ctx, ctx.native_pixels_per_point().unwrap_or(1.0), run)
+    }
+
+    pub(crate) fn frame_with_native_scale(
+        ctx: &egui::Context,
+        native_ppp: f32,
+        run: impl FnMut(&mut egui::Ui, &egui::Context),
+    ) -> egui::FullOutput {
         let mut run = run;
-        crate::test_ui::headless_paint_output(ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600.0, 400.0),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                ctx.root_ui(|root_ui| {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show(root_ui, |ui| run(ui, ctx))
-                });
-            },
-        ))
+        crate::test_ui::headless_paint_output(
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    viewports: [(
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(native_ppp),
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                },
+                |ctx| {
+                    crate::test_ui::assert_logical_viewport(
+                        ctx,
+                        egui::vec2(600.0, 400.0),
+                        native_ppp,
+                    );
+                    ctx.root_ui(|root_ui| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(root_ui, |ui| run(ui, ctx))
+                    });
+                },
+            ),
+        )
     }
 
     pub(crate) fn seed_leaf(ctx: &egui::Context, app: &mut App) {
@@ -111767,5 +113176,176 @@ mod section1463_pointer_close_tests {
             },
         );
         output.drop_without_applying_deltas();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod archive_modal_timer_1078_tests {
+    use super::*;
+    use crate::ui_dialogs::archive_convert::{
+        ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase,
+        ArchiveConvertProgressShared, ArchiveConvertState,
+    };
+    use std::sync::{atomic::AtomicBool, mpsc};
+    use std::time::{Duration, Instant};
+
+    fn visible_sibling_archive(app: &mut App) -> mpsc::Sender<ArchiveConvertMsg> {
+        let sibling = app.build_window_context_for_test(22078, |owner| {
+            owner.navigation_scope = crate::app::ViewerNavigationScope::DetachedPhysical;
+        });
+        let (tx, rx) = mpsc::channel();
+        app.archive_convert = Some(Box::new(ArchiveConvertState {
+            src_path: PathBuf::from("C:/timer-owner.rar"),
+            input_seq: 0,
+            format: crate::archive_converter::ArchiveFormat::Rar,
+            password: None,
+            password_input: String::new(),
+            phase: ArchiveConvertPhase::Converting {
+                progress: Arc::new(ArchiveConvertProgressShared::new()),
+            },
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+            pending_nav: None,
+            pending_direct_nav: None,
+            allow_direct_read: false,
+            completion: ArchiveConvertCompletionPolicy::Navigation(sibling),
+            restore_intent: crate::app::StartupListIntent::ExplicitList,
+            pending_sibling_output: None,
+            auto_fullscreen: false,
+            deferred_fullscreen: None,
+            suppress_confirm: true,
+            suppress_confirm_next_time: false,
+        }));
+        tx
+    }
+
+    fn settle(ctx: &egui::Context) {
+        for _ in 0..3 {
+            ctx.run_pass(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn section1078_sibling_modal_keeps_progress_ring_without_zero_delay_repaint() {
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        let _tx = visible_sibling_archive(&mut app);
+        let deadline = Instant::now() - Duration::from_secs(1);
+        app.slideshow_playing = true;
+        app.slideshow_anchor_idx = Some(0);
+        app.slideshow_next_at = deadline;
+        settle(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.draw_slideshow_progress_indicator(ui, ui.max_rect(), None, &ctx);
+        });
+        let output = crate::test_ui::headless_paint_output(output);
+        assert!(
+            output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Circle(_) => true,
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .any(|shape| matches!(shape, egui::Shape::Circle(_))),
+                _ => false,
+            }),
+            "the existing progress ring stays visible"
+        );
+        assert!(output.viewport_output[&egui::ViewportId::ROOT].repaint_delay > Duration::ZERO);
+        output.drop_without_applying_deltas();
+        assert!(app.slideshow_playing);
+        assert_eq!(app.slideshow_next_at, deadline);
+    }
+
+    #[test]
+    fn section1078_sibling_modal_suspends_continuous_deadlines_until_terminal_service() {
+        for phase in ["waiting", "begin", "end", "animating", "reanchor"] {
+            let ctx = egui::Context::default();
+            let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+            let tx = visible_sibling_archive(&mut app);
+            app.edit_preview_repaint_ctx = Some(ctx.clone());
+            app.settings.page_turn_animation_enabled = false;
+            app.reading_flow = ReadingFlow::Vertical;
+            app.slideshow_playing = true;
+            app.slideshow_anchor_idx = Some(0);
+            let now = Instant::now();
+            app.slideshow_next_at = if phase == "waiting" {
+                now + Duration::from_secs(30)
+            } else {
+                now - Duration::from_secs(1)
+            };
+            app.slideshow_scroll_range_cache = Some((0, 0.0, 400.0));
+            app.fs_vertical_scroll = if phase == "end" { 400.0 } else { 20.0 };
+            app.continuous_reading_scroll_transition = match phase {
+                "animating" => Some(crate::app::ContinuousReadingScrollTransition::Animating {
+                    start_at: now - Duration::from_millis(10),
+                    end_at: now + Duration::from_secs(1),
+                    start_scroll: 20.0,
+                    target_scroll: 200.0,
+                    history_trigger: slideshow_history_trigger(),
+                }),
+                "reanchor" => Some(
+                    crate::app::ContinuousReadingScrollTransition::AwaitingReanchor {
+                        history_trigger: slideshow_history_trigger(),
+                    },
+                ),
+                _ => None,
+            };
+            assert!(app.continuous_reading_active_for_idx(0));
+            let deadline = app.slideshow_next_at;
+            let scroll = app.fs_vertical_scroll;
+            let range = app.slideshow_scroll_range_cache;
+            let transition = app.continuous_reading_scroll_transition;
+            settle(&ctx);
+            for _ in 0..3 {
+                let output = ctx.run_pass(Default::default(), |ctx| {
+                    assert!(
+                        !app.advance_continuous_slideshow_scroll(ctx, 0, now),
+                        "{phase}"
+                    );
+                });
+                assert!(
+                    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay > Duration::ZERO,
+                    "{phase}"
+                );
+                output.drop_without_applying_deltas();
+                assert_eq!(app.fullscreen_idx, Some(0), "{phase}");
+                assert_eq!(app.fs_vertical_scroll, scroll, "{phase}");
+                assert_eq!(app.slideshow_next_at, deadline, "{phase}");
+                assert_eq!(app.slideshow_scroll_range_cache, range, "{phase}");
+                assert_eq!(
+                    format!("{:?}", app.continuous_reading_scroll_transition),
+                    format!("{transition:?}"),
+                    "{phase}"
+                );
+                assert!(app.slideshow_playing, "{phase}");
+            }
+            tx.send(ArchiveConvertMsg::ConvertDone(Err(
+                crate::archive_converter::ConvertError::Cancelled,
+            )))
+            .unwrap();
+            app.service_archive_convert(&ctx);
+            assert!(app.archive_convert.is_none());
+            assert!(!app.document_open_modal_admission_blocked());
+            assert_eq!(app.slideshow_next_at, deadline);
+            if phase == "end" {
+                app.handle_fs_navigation(
+                    &ctx,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    FsPageNav::None,
+                    None,
+                    0,
+                );
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(1),
+                    "the retained deadline resumes through the normal timer"
+                );
+                assert!(app.slideshow_playing);
+            }
+        }
     }
 }

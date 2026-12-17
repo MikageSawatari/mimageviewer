@@ -31,7 +31,7 @@
 
 利用者了承済みの割り切り: 旧行の追加列がNULLなら次に読むまで不表示。読んだ後に内容や並びが変わっても次の記録までは保存した比率を表示。旧版へ戻して読んだときに新列の古い値が残っても許容する。移行失敗はログとメーター非表示で扱い、従来の位置復元は維持する。proof JSON、trigger、内容版・manifest、監視、未開封本の方向解決、可視範囲worker、これらに付随する世代管理は採用しない。
 
-前提のコード上の注意: 保存済み `page` はページ番号ではなくraw `items` index。HUDには要求どおりの読めるページ列を使う計算があり (§1.5)、これを再利用できる。Remoteは既存のNULL保存を維持する (§6)。backlog §2.2 の「右上/右下未着手」は現行layoutと異なるため、現行 `ThumbnailOverlayLayout` を基準に下端の帯だけを足す (§5)。記録値の表示方式は実施可能で、通常削除の順序保証は上記の割り切りで判断済み。
+前提のコード上の注意: 保存済み `page` はページ番号ではなくraw `items` index。HUDには要求どおりの読めるページ列を使う計算があり (§1.5)、これを再利用できる。Remoteも検証済みの本の読み順からordinal/totalを保存する (§6)。backlog §2.2 の「右上/右下未着手」は現行layoutと異なるため、現行 `ThumbnailOverlayLayout` を基準に下端の帯だけを足す (§5)。記録値の表示方式は実施可能で、通常削除の順序保証は上記の割り切りで判断済み。
 
 ## 1. 現状のコード事実
 
@@ -153,7 +153,7 @@ App全体が正規化keyから保存補助値Optionへのmapを1つ持つ。map�
 | 経路 | mapの最小更新 |
 | --- | --- |
 | ローカル記録 | 同じ受付入口でkeyをinsert、補助値無しならNoneとして保持し非表示。writerへ同じpayload |
-| Remote記録 | §6のNULL記録を同じ入口へ渡し、そのkeyの値をNoneとして非表示。record_resume=falseなら変更無し |
+| Remote記録 | §6の検証済み読み順から作ったordinal/totalを同じ入口へ渡し、writerとmapに同じ値を記録。非root ZIPはArchiveLevel keyを使い、root行を変えない。record_resume=falseなら変更無し |
 | 読書位置の全件クリア | 既存writerへClear commandとして直列化し、map.clearとdedup解除を同じ受付で行う。結果で件数/メッセージを更新。UIでclear_all/countしない |
 | deleteのstore purge完了 | 成功pathのexact / 配下 / `::` scopeに対応するmap keyをremove。既存metadata cache整理の完了点に接続。失敗/一部purgeの結果が不確かな場合は下記全行再読込 |
 | rename/moveのstore移行・回復完了 | completion時に旧/新scopeの表示cacheを無効化し、writerで全行再読込。既存重複keyの扱いをUIで別実装しない |
@@ -214,13 +214,21 @@ cell_h・cell rect・並び順・画像fit・中央の再生/音楽アイコン�
 
 既存draft編集→OK→prepare/merge→ `install_preferences_settings` → `settings.save()` を使う (`src/ui_dialogs/preferences.rs:1924`, `src/ui_dialogs/preferences.rs:1957`, `src/ui_dialogs/preferences.rs:2448`, `src/ui_dialogs/preferences.rs:2592`)。OFFはバー描画と帯予約を止め、map/記録は保持する。ONは全セルに帯を予約し、保持mapに有効な比率があれば表示する。Cancelはruntimeへ適用しない。serde欠落既定値・settings.db roundtrip・default/reset・Preferences管理フィールドとしてのmergeを揃え、既存設定確定のrepaint経路へ接続する。
 
-## 6. Remoteの選択: 初版は追加2列をNULL保存
+## 6. Remoteも本の読み順でメーターを保存する
 
-Remoteの `ValidatedPageContext` はraw page_index / 1-based page_number / page_count /記録可否を持つ (`src/remote_ipc/container.rs:1985`)。Folderはmaterialize列の読めるpageだけを数え、ZIPも同様、PDFはpage_num+1/count。クライアント入力値は検証で書き換えられる (`src/remote_ipc/container.rs:2859`, `src/remote_ipc/container.rs:3468`, `src/remote_ipc/container.rs:3695`, `src/remote_ipc/container.rs:3748`, `src/remote_ipc/container.rs:7114`)。
+§1.1084で初版の「Remoteは補助2列をNULLで上書きする」選択を改めた。workerの `ValidatedPageContext` は
+検証済みの本の読み順から `ReadingMeterValue` を作り、`ValidatedRemoteResume` に載せる。
+Folder/ZIPは `still_image_display_indices` と `image_reading_position`、PDFは全行が静止画ページである
+文書の読み順に `image_reading_position` を使う。構成投影・種類除外を適用し、raw indexやブラウザ申告の
+page_number/countをメーターとして使わない。
 
-Remote producerは従来のNULL記録を維持する。今回はRemoteの検証済みtupleからHUD読み順の位置へ変換する経路を追加せず、**raw indexを従来どおり記録し、追加2列は全てNULL、mapの当該keyの値はNone**とする (`src/remote_ipc/ui.rs:2754`)。件数には行を含めるがメーターは描かない。Remoteで読んだ本のmeterはローカルで再び読むまで消える、という合意済みの見え方を採用する。非root ZIP等のrecord_resume=falseでは従来どおり保存せず、過去root行を消さない。
+一致条件は「同じ本・同じページを、PCの一時検索・フィルタ・詳細表示の並べ替えなしで記録した値」。
+PCの一時的な表示状態をRemoteへ持ち込まない。meterを作れない一覧はNULL、resume対象外は行を更新しない。
+非root ZIPは既存の `ArchiveLevel` keyを使い、rootの行やメーターを上書きしない。
+UIは検証値を `persist_book_resume_key_with_identity` に渡し、App共通メーターmapも既存入口で更新する。
 
-本体egui一覧だけの描画変更であり、IPC wire/Web DOM/CSS/HTTP thumbnailにmeterを追加しない。**protocol 63を維持** (`crates/remote-ipc/src/lib.rs:31`)。Remoteのraw復元・履歴・bookmarkは既存動作を保ち、remote-webにDB writerを作らない。NULL対応の共通record入口へ接続するcore内部変更だけ。
+Remoteに新しいDB writerを作らず、本体の `book_resume_writer` だけが既存列へ記録する。
+スキーマ変更・保存済みデータの移行・Webへのメーター表示追加はなく、IPC wire / strict v76も変えない。
 
 ## 7. 失敗の割り切り・未決事項
 
@@ -253,18 +261,18 @@ DB書込失敗・稀な再読込失敗については次を設計責任者/利�
 | 記録/HUD共有 | helperとHUDの列/位置が同じ。Image/Video/Folder/ZipImage/PdfPageの混在、filter・通常/詳細sort・stack flat・本扱いOFF・製本順。raw idxとordinalの違い、anchor無し、0/1枚・途中・最後・後戻り、RTL Single、見開き/連結/Split/補助表紙。HUDに相手pageが出てもanchorだけ記録 |
 | 記録更新 | raw/2列の同時upsert、同idxでもtotal/ordinal/NULLが変わればdedupしない。読んで一覧へ戻るとmapが即時最新、OFFでも記録維持。内容/並びが変わっても読み直し前は保存値のまま |
 | map初回/再読込 | 初回worker全行read、NULL/不正値非表示、読込中のSet/Remove/Clear/RemoveScopeを古いsnapshotが上書きしない。再読込receiver差替え、起動回復、別viewer記録で共通map更新・他context不変 |
-| 他のDB変更 | Remoteで当該keyの値をNoneへ更新、非記録Remoteは不変。delete/rename/move/copy/内容identity復元のproduction DB結果とmapの一致。prefix境界、コピー先既存行優先、Clear後の再記録、DB再接続/reset。無関係なscopeを消さない |
+| 他のDB変更 | Remoteは検証済みの読み順のordinal/totalをwriterと共通mapに記録 (非root ZIPはArchiveLevel key)、非記録Remoteは不変。delete/rename/move/copy/内容identity復元のproduction DB結果とmapの一致。prefix境界、コピー先既存行優先、Clear後の再記録、DB再接続/reset。無関係なscopeを消さない |
 | writerとpath-key操作の順序 | Recordをworkerで決定的に未処理のまま保持してrename / purge retryを開始。開始predicateが待機し、Record commit後に操作が始まり、旧行が復活せず新行が最新となること。sleepの偶然やFIFO単体だけで検証しない。通常purgeは§7の許容競合とmap除去だけを確認 |
 | 対象セル/比率 | Folder/ZipFile/PdfFileだけ。変換書庫/Stack/個別page等は無し、旧NULL/行無し/total0はtrackも無し。1/N・途中・N/N、常に左→右、読み方向/シーク方向の変更でも保存値・塗り方向は不変 |
 | layout/snapshot | meterとbadge rect非交差 (右下filter件数を含む)、極小cellは既存badge保持/meter省略、cell_h/scroll/sort/hit-test不変。Light/Dark・最小幅/普通幅・DPI・選択/check・編集/tag/pin・形式/長名/評価/filter件数、cut opacity、動画長さ回帰。純fixtureとPreferences説明をsnapshot |
 | 設定の通し | 実PreferencesStateで編集→本番OK helper→保存→DB再load→開き直し。ON/OFF・方向保持、Cancel不変、欠落field/default/resetはON、favorite/runtime列設定mergeを破壊しない |
 | 速度/Remote | 通常paintからDB/FS/列挙へ到達しない。可視key memoを別idxへ誤流用しない。scrollしても全行SELECT/worker/thread/watchが増えず、idle repaint loop無し。IPC63/wire fixture・Remote raw復元/履歴/bookmark不変 |
 
-実装時に更新する文書は `docs/spec.md` と `htdocs/mimageviewer/` の設定/読書位置説明 (過去に保存した比率、旧NULL、内容変更、Remote後の非表示。版番号・内部用語を使わない)、`docs/architecture-overview.md` のbook_resume列/メモリmap、`docs/async-architecture.md` の既存writer全行read、`docs/display-pipeline.md` の下端帯、`docs/README.md` の索引、本設計の実装記録。backlog §1.256は実装完了時に「実装済み (レビュー前)」を1行加え、§2.2は今回の帯追加と現行レーンの状況を整合させる。実装・文書更新・自動検証の結果を本書へ追記する。
+実装時に更新する文書は `docs/spec.md` と `htdocs/mimageviewer/` の設定/読書位置説明 (過去に保存した比率、旧NULL、内容変更、Remoteの検証済み読み順による記録。版番号・内部用語を使わない)、`docs/architecture-overview.md` のbook_resume列/メモリmap、`docs/async-architecture.md` の既存writer全行read、`docs/display-pipeline.md` の下端帯、`docs/README.md` の索引、本設計の実装記録。backlog §1.256は実装完了時に「実装済み (レビュー前)」を1行加え、§2.2は今回の帯追加と現行レーンの状況を整合させる。実装・文書更新・自動検証の結果を本書へ追記する。
 
 実装後は `cargo fmt`、`cargo check -p mimageviewer --bin mimageviewer-core`、関連 `cargo test -p mimageviewer --lib <filter>`、`cargo test --test ui_snapshot`、`python scripts/check_ui_glyphs.py` を実行し、snapshot更新は `docs/ui-snapshot-policy.md` に従う。共有変更の最終gateは `scripts/test-full.ps1` と `cargo fmt --check`。その後 `scripts/build-dev.ps1` で利用者用binaryを作り、通常profileの注意と具体的確認手順を渡す。アプリは起動しない。
 
-将来の利用者確認は混在Folder/PDF/ZIP・途中/最後/後戻り・左右方向/見開き・読んで戻る・ON/OFF・設定保存・内容変更後の保持・Remote後の非表示。agentによるlive確認を実施するなら、disposable portableと時間/desktop操作の範囲を提示して明示承認後だけ行う。通常profile binaryはagentが起動しない。
+将来の利用者確認は混在Folder/PDF/ZIP・途中/最後/後戻り・左右方向/見開き・読んで戻る・ON/OFF・設定保存・内容変更後の保持・Remote後のメーター更新。agentによるlive確認を実施するなら、disposable portableと時間/desktop操作の範囲を提示して明示承認後だけ行う。通常profile binaryはagentが起動しない。
 
 ## 9. 実装記録・検証証跡 (2026-10-04)
 
@@ -276,7 +284,7 @@ DB書込失敗・稀な再読込失敗については次を設計責任者/利�
 - `src/app.rs:40458` の既存待機predicateにwriterを追加した。通常削除は `:38721` のscope除去だけ、rename移行完了 `:40759` / purge retry完了 `:41009` / 明示整理 `src/ui_dialogs/metadata_cleanup.rs:64` / 内容identityの転記 `src/app/content_identity_restore.rs:416` はworker再読込へ接続した。通常file copyと設定リセット/復元はresume DBを変更しないため再読込しない。
 - `src/thumb_overlay_layout.rs:477` は右下badgeのcell基準にも予約を反映する。極小cellは既存badgeを維持してmeter無し。`os_theme` のpalette、常に左→右の塗り方向、cut opacityをpaint helperから使う。
 - `src/settings.rs:4437` と `src/ui_dialogs/preferences/pages.rs:1609` に既定ONの全体設定を追加した。実PreferencesState、本番OK helper、save、settings.db再読込、開き直し、Cancelを通すテストを追加した。
-- Remoteは共通記録へ補助値Noneを渡して2列をNULLにする。非root ZIPの非記録入口は旧root行を維持する。`crates/remote-ipc/src/lib.rs:31` のprotocol 63とwireは変更していない。
+- 初版当時はRemoteが共通記録へ補助値Noneを渡して2列をNULLにし、非root ZIPは非記録だった。現在は§6のとおり検証済みordinal/totalを記録し、非root ZIPはArchiveLevel keyを使う。record_resume=falseではresume行・メーターを変えない。当時のprotocol 63とwireを変更しなかった記録は保持する。
 
 変更ファイル (この作業の差分):
 
@@ -294,7 +302,7 @@ DB書込失敗・稀な再読込失敗については次を設計責任者/利�
 | `cargo fmt` / `cargo fmt --check` | 0 / 0 |
 | `cargo check -p mimageviewer --bin mimageviewer-core` | 0。Box化・検索索引追加後の最終通常featureで再確認済み |
 | `cargo test -p mimageviewer --lib book_resume` | 0、30 passed。移行・後方互換・HUD/RTL/anchor・map差分・記録/削除/Clear・paused Record→rename/purge retry・設定OK/save/DB再読込/Cancelを含む |
-| `cargo test -p mimageviewer --lib remote_static_page_progress_is_the_next_pc_open_position` | 0、1 passed。Remote後のNULL・map非表示・raw復元 |
+| `cargo test -p mimageviewer --lib remote_static_page_progress_is_the_next_pc_open_position` | 0、1 passed。当時の初版でRemote後のNULL・map非表示・raw復元を確認。現行の記録契約は§6 |
 | `cargo test -p mimageviewer --lib remote_nested_page_without_resume_preserves_previous_root_meter` | 0、1 passed。非記録Remoteは外側root行を維持 |
 | `cargo test -p mimageviewer --lib thumb_overlay_layout` | 0、20 passed。右下予約・全badge非交差・極小cell優先・duration回帰 |
 | `cargo test -p mimageviewer --lib preferences::search_index` | 0、11 passed。全anchor登録・実ラベル/ページとの一致 |
@@ -343,7 +351,7 @@ DB書込失敗・稀な再読込失敗については次を設計責任者/利�
 | `cargo test -p mimageviewer --lib thumb_overlay_layout` | 0、20 passed |
 | `cargo test --test ui_snapshot` | 0、71 passed。既存の他機能snapshotも通常比較で成功 |
 | `python scripts/check_ui_glyphs.py` | 0、dangerous glyphsなし |
-| `cargo test -p mimageviewer --lib remote_static_page_progress_is_the_next_pc_open_position` | 0、1 passed。2列NULL記録を確認 |
+| `cargo test -p mimageviewer --lib remote_static_page_progress_is_the_next_pc_open_position` | 0、1 passed。当時の初版の2列NULL記録を確認。現行の記録契約は§6 |
 | `cargo test -p mimageviewer --lib remote_nested_page_without_resume_preserves_previous_root_meter` | 0、1 passed。既存root位置/メーター不変 |
 
 `UPDATE_SNAPSHOTS=1` は `--lib book_resume_meter_snapshot` (exit 0、3 passed) と `--test ui_snapshot preferences_book_resume_meter` (exit 0、2 passed) にだけ指定。変更した5 PNGは目視で左→右の伸び・最後までの塗り・cut opacity・帯/badge非交差、Light/Dark/高DPIと設定の説明/折り返しを確認した。他機能だけの既存変更ファイルは作業開始時のhashと一致し、`tests/ui_snapshot.rs` も変更していない。既存差分がある `manual/grid.html` も本件ではメーター段落だけを変更し、ファイル整理先の段落は保持した。

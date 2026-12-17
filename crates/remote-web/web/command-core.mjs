@@ -2152,7 +2152,7 @@ export function createReadingProgressBatch() {
 export function readingProgressBatchTransition(
   current,
   event,
-  intervalMs = 30_000
+  intervalMs = 5_000
 ) {
   const interval = Math.max(1, Number(intervalMs) || 1);
   const state = {
@@ -2516,6 +2516,11 @@ export class GridViewportMemory {
   get size() {
     return this.entries.size;
   }
+}
+
+// Absence of memory lets the caller reveal the server's resume cursor.
+export function resolveGridInitialViewport(snapshot, geometry) {
+  return snapshot ? resolveGridReturnViewport({ ...snapshot, ...geometry }) : null;
 }
 
 /// 本体の App::apply_scroll_to_selected と同じく、対象行が画面外のときだけ

@@ -228,7 +228,8 @@ impl App {
         let mut live = (*self.settings).clone();
         crate::ui_dialogs::preferences::prepare_preferences_edited_settings_for_commit(
             &mut projected,
-            self.settings.ring_shortcuts.video_normal_wheel_action,
+            self.settings.ring_shortcuts.video_normal_wheel_settings(),
+            self.settings.fullscreen_primary_click,
             &mut live,
         );
         let projected = projected.preferences_snapshot();

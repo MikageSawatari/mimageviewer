@@ -66,6 +66,9 @@ pub(crate) use crate::mask_edit::{
     mask_detect_local_target_size,
 };
 use crate::ui_helpers::PanelSlider;
+use local_adjust_core::{
+    PairEndpoint, normalize_luma_range, normalize_radial_effect_radii, normalize_radial_mask_radii,
+};
 
 const HEADER_H: f32 = 64.0;
 const TAB_ROW_H: f32 = 24.0;
@@ -1151,7 +1154,7 @@ mod local_adjust_segmentation_tests {
             target,
         );
 
-        assert_eq!(image.size, [tex_w, tex_h]);
+        assert_eq!(image.resolution(), [tex_w, tex_h]);
         for gy in 0..tex_h {
             for gx in 0..tex_w {
                 let x = (((gx as f32 + 0.5) * width as f32 / tex_w as f32) as usize).min(width - 1);
@@ -1161,7 +1164,7 @@ mod local_adjust_segmentation_tests {
                     &layer, None, width, height, x, y, 0.0, colors, target,
                 );
                 assert_eq!(
-                    image.pixels[gy * tex_w + gx],
+                    image.pixels()[gy * tex_w + gx],
                     expected,
                     "texel ({gx}, {gy}) が直列の結果と違う"
                 );
@@ -1194,7 +1197,7 @@ mod local_adjust_segmentation_tests {
         );
         let elapsed = started.elapsed();
 
-        assert_eq!(image.size, [64, 64]);
+        assert_eq!(image.resolution(), [64, 64]);
         assert!(
             elapsed < std::time::Duration::from_millis(100),
             "Full + large subtract preview should be O(preview pixels + mask pixels), elapsed={elapsed:?}"
@@ -1234,7 +1237,7 @@ mod local_adjust_segmentation_tests {
         );
         let elapsed = started.elapsed();
 
-        assert_eq!(image.size, [2048, 1152]);
+        assert_eq!(image.resolution(), [2048, 1152]);
         if cfg!(debug_assertions) {
             assert!(
                 elapsed < std::time::Duration::from_millis(750),
@@ -5134,11 +5137,11 @@ fn draw_selected_local_adjust_layer_editor(
 
 fn local_adjust_image_dims(app: &App, fs_idx: usize) -> (usize, usize) {
     if let Some(pixels) = app.current_local_adjust_source_pixels(fs_idx) {
-        return (pixels.size[0].max(1), pixels.size[1].max(1));
+        return (pixels.resolution()[0].max(1), pixels.resolution()[1].max(1));
     }
     match app.fs_cache.get(&fs_idx) {
         Some(crate::fs_animation::FsCacheEntry::Static { pixels, .. }) => {
-            (pixels.size[0].max(1), pixels.size[1].max(1))
+            (pixels.resolution()[0].max(1), pixels.resolution()[1].max(1))
         }
         _ => (1, 1),
     }
@@ -5255,7 +5258,7 @@ fn sample_local_adjust_rgb_with_radius(
     radius_px: f32,
 ) -> Option<[u8; 3]> {
     let pixels = app.current_local_adjust_source_pixels(fs_idx)?;
-    let [w, h] = pixels.size;
+    let [w, h] = pixels.resolution();
     if w == 0 || h == 0 {
         return None;
     }
@@ -5263,7 +5266,7 @@ fn sample_local_adjust_rgb_with_radius(
     let y = (norm[1].clamp(0.0, 1.0) * (h.saturating_sub(1)) as f32).round() as usize;
     let radius = radius_px.round().clamp(0.0, 64.0) as isize;
     if radius == 0 {
-        let color = pixels.pixels[y.min(h - 1) * w + x.min(w - 1)];
+        let color = pixels.pixels()[y.min(h - 1) * w + x.min(w - 1)];
         return Some([color.r(), color.g(), color.b()]);
     }
     let mut sum = [0.0_f64; 3];
@@ -5275,7 +5278,7 @@ fn sample_local_adjust_rgb_with_radius(
             }
             let sx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
             let sy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
-            let color = pixels.pixels[sy * w + sx];
+            let color = pixels.pixels()[sy * w + sx];
             let weight = color.a() as f64 / 255.0;
             if weight <= f64::EPSILON {
                 continue;
@@ -5488,12 +5491,12 @@ fn local_adjust_subject_mask_candidate_from_layers(
 fn build_local_adjust_subject_input(
     source: &egui::ColorImage,
 ) -> Result<ndarray::Array4<f32>, String> {
-    let [width, height] = source.size;
-    if width == 0 || height == 0 || source.pixels.len() != width.saturating_mul(height) {
+    let [width, height] = source.resolution();
+    if width == 0 || height == 0 || source.pixels().len() != width.saturating_mul(height) {
         return Err("invalid source image".to_string());
     }
     let mut rgb = Vec::with_capacity(width.saturating_mul(height).saturating_mul(3));
-    for color in &source.pixels {
+    for color in source.pixels() {
         rgb.extend_from_slice(&[color.r(), color.g(), color.b()]);
     }
     let Some(rgb_image) = image::RgbImage::from_raw(width as u32, height as u32, rgb) else {
@@ -5592,9 +5595,9 @@ pub(crate) fn run_local_adjust_subject_segmentation(
             &model_path,
             cancel,
             |session| {
-                let outputs = session
-                    .run(ort::inputs![input_tensor])
-                    .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet run: {err}")))?;
+                let outputs = session.run(ort::inputs![input_tensor]).map_err(|err| {
+                    crate::ai::AiError::ort_status(&err, format!("BiRefNet run: {err}"))
+                })?;
                 let (shape, raw) = outputs[0]
                     .try_extract_tensor::<f32>()
                     .map_err(|err| crate::ai::AiError::Ort(format!("BiRefNet extract: {err}")))?;
@@ -5608,12 +5611,12 @@ pub(crate) fn run_local_adjust_subject_segmentation(
         &small_mask,
         small_w,
         small_h,
-        source.size[0],
-        source.size[1],
+        source.resolution()[0],
+        source.resolution()[1],
     );
     Ok(local_adjust_core::RasterMask {
-        width: source.size[0],
-        height: source.size[1],
+        width: source.resolution()[0],
+        height: source.resolution()[1],
         alpha: local_adjust_core::MaskAlpha::new(alpha),
     })
 }
@@ -5624,7 +5627,7 @@ fn local_adjust_region_boundary_mask(
     ink_threshold: f32,
     gap_px: usize,
 ) -> Vec<u8> {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let mut out = vec![0_u8; width.saturating_mul(height)];
     for y in 0..height {
         for x in 0..width {
@@ -5638,7 +5641,7 @@ fn local_adjust_region_boundary_mask(
 
 fn local_adjust_region_source_rgb_at_index(source: &egui::ColorImage, idx: usize) -> [u8; 3] {
     let color = source
-        .pixels
+        .pixels()
         .get(idx)
         .copied()
         .unwrap_or(egui::Color32::BLACK);
@@ -5687,7 +5690,7 @@ fn local_adjust_region_membership_allowed(
     idx: usize,
 ) -> bool {
     if source
-        .pixels
+        .pixels()
         .get(idx)
         .map(|color| color.a() < 8)
         .unwrap_or(true)
@@ -5760,9 +5763,9 @@ pub(crate) fn build_local_adjust_region_segmentation(
     ink_threshold: f32,
     gap_px: usize,
 ) -> Result<local_adjust_core::RegionMask, String> {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let len = width.saturating_mul(height);
-    if len == 0 || source.pixels.len() != len {
+    if len == 0 || source.pixels().len() != len {
         return Err("invalid source image".to_string());
     }
     if let Some(mask) = subject
@@ -5857,7 +5860,7 @@ fn build_local_adjust_edge_preview_image(
     ink_threshold: u8,
     gap_px: u8,
 ) -> egui::ColorImage {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let [preview_w, preview_h] = preview_size;
     if width == 0 || height == 0 || preview_w == 0 || preview_h == 0 {
         return egui::ColorImage::new([1, 1], vec![egui::Color32::TRANSPARENT]);
@@ -6861,6 +6864,8 @@ fn draw_local_adjust_effect_position_overlay(
         }
         local_adjust_core::LocalEffect::SpeedLines(params) => {
             let center = local_adjust_drawn_norm_to_screen(rect, params.center);
+            let (inner, outer) =
+                normalize_radial_effect_radii(params.inner_radius, params.outer_radius);
             draw_local_adjust_effect_center_marker(
                 painter,
                 center,
@@ -6875,8 +6880,8 @@ fn draw_local_adjust_effect_position_overlay(
                 local_adjust_core::SpeedLinesMode::Radial => {
                     let max_radius =
                         local_adjust_distance_to_farthest_rect_corner(center, rect).max(1.0);
-                    painter.circle_stroke(center, max_radius * params.inner_radius, stroke);
-                    painter.circle_stroke(center, max_radius * params.outer_radius, stroke);
+                    painter.circle_stroke(center, max_radius * inner, stroke);
+                    painter.circle_stroke(center, max_radius * outer, stroke);
                 }
                 local_adjust_core::SpeedLinesMode::Parallel => {
                     let angle = params.angle_degrees.to_radians();
@@ -6888,6 +6893,8 @@ fn draw_local_adjust_effect_position_overlay(
         }
         local_adjust_core::LocalEffect::RadialFlash(params) => {
             let center = local_adjust_drawn_norm_to_screen(rect, params.center);
+            let (inner, outer) =
+                normalize_radial_effect_radii(params.inner_radius, params.outer_radius);
             draw_local_adjust_effect_center_marker(
                 painter,
                 center,
@@ -6899,8 +6906,8 @@ fn draw_local_adjust_effect_position_overlay(
                 1.0,
                 egui::Color32::from_rgba_unmultiplied(255, 245, 170, 135),
             );
-            painter.circle_stroke(center, max_radius * params.inner_radius, stroke);
-            painter.circle_stroke(center, max_radius * params.outer_radius, stroke);
+            painter.circle_stroke(center, max_radius * inner, stroke);
+            painter.circle_stroke(center, max_radius * outer, stroke);
         }
         local_adjust_core::LocalEffect::Spotlight(params) => {
             let center = local_adjust_drawn_norm_to_screen(rect, params.center);
@@ -7379,7 +7386,7 @@ fn draw_local_layer_mask_thumbnail(
 
     let width = image_dims.0.max(1);
     let height = image_dims.1.max(1);
-    let source = source.filter(|source| source.size == [width, height]);
+    let source = source.filter(|source| source.resolution() == [width, height]);
     let full_subtract_has_content = local_adjust_full_subtract_mask_has_content(layer);
     let mut alphas = [0.0_f32; GRID * GRID];
     let mut min_x = GRID;
@@ -7580,7 +7587,7 @@ fn draw_local_adjust_mask_preview_overlay(
     );
     if texture_slot
         .as_ref()
-        .is_some_and(|texture| texture.size() != [tex_w, tex_h])
+        .is_some_and(|texture| texture.resolution() != [tex_w, tex_h])
     {
         *texture_slot = None;
     }
@@ -7611,7 +7618,7 @@ fn build_local_adjust_mask_preview_image(
     let width = image_dims.0.max(1);
     let height = image_dims.1.max(1);
     let [tex_w, tex_h] = [preview_size[0].max(1), preview_size[1].max(1)];
-    let source = source.filter(|source| source.size == [width, height]);
+    let source = source.filter(|source| source.resolution() == [width, height]);
     let full_subtract_has_content = local_adjust_full_subtract_mask_has_content(layer);
 
     // 塗っている間はマスクが実際に変わるので、この作り直しはキャッシュでは減らせない。
@@ -7922,10 +7929,8 @@ fn local_adjust_radial_gradient_preview_alpha(
     }
     let ux = dx / dist;
     let uy = dy / dist;
-    let inner_x = mask.inner_radius.max(0.0);
-    let inner_y = mask.inner_radius_y.max(0.0);
-    let outer_x = mask.outer_radius.max(inner_x + 0.0001);
-    let outer_y = mask.outer_radius_y.max(inner_y + 0.0001);
+    let (inner_x, outer_x) = normalize_radial_mask_radii(mask.inner_radius, mask.outer_radius);
+    let (inner_y, outer_y) = normalize_radial_mask_radii(mask.inner_radius_y, mask.outer_radius_y);
     let inner = local_adjust_ellipse_radius_for_direction(inner_x, inner_y, ux, uy);
     let outer =
         local_adjust_ellipse_radius_for_direction(outer_x, outer_y, ux, uy).max(inner + 0.0001);
@@ -7963,6 +7968,11 @@ fn local_adjust_gradient_handle_hit(
             }
         }
         local_adjust_core::LocalMask::RadialGradient(mask) if mask.initialized => {
+            let mut mask = *mask;
+            (mask.inner_radius, mask.outer_radius) =
+                normalize_radial_mask_radii(mask.inner_radius, mask.outer_radius);
+            (mask.inner_radius_y, mask.outer_radius_y) =
+                normalize_radial_mask_radii(mask.inner_radius_y, mask.outer_radius_y);
             let handles = [
                 (
                     local_adjust_norm_to_screen(
@@ -8122,12 +8132,12 @@ fn local_adjust_luma_range_preview_alpha(
     mask: local_adjust_core::RangeMask,
     idx: usize,
 ) -> f32 {
-    let Some(pixel) = source.and_then(|source| source.pixels.get(idx)) else {
+    let Some(pixel) = source.and_then(|source| source.pixels().get(idx)) else {
         return 0.0;
     };
     let [r, g, b, _] = pixel.to_srgba_unmultiplied();
     let luma = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0;
-    let (min, max) = local_adjust_ordered_pair(mask.min, mask.max);
+    let (min, max) = normalize_luma_range(mask.min, mask.max);
     local_adjust_range_alpha(luma, min, max, mask.feather)
 }
 
@@ -8139,7 +8149,7 @@ fn local_adjust_color_range_preview_alpha(
     if !mask.initialized {
         return 0.0;
     }
-    let Some(pixel) = source.and_then(|source| source.pixels.get(idx)) else {
+    let Some(pixel) = source.and_then(|source| source.pixels().get(idx)) else {
         return 0.0;
     };
     let [r, g, b, _] = pixel.to_srgba_unmultiplied();
@@ -8169,10 +8179,6 @@ fn local_adjust_range_alpha(value: f32, min: f32, max: f32, feather: f32) -> f32
     }
 }
 
-fn local_adjust_ordered_pair(a: f32, b: f32) -> (f32, f32) {
-    if a <= b { (a, b) } else { (b, a) }
-}
-
 fn local_adjust_slider(
     ui: &mut egui::Ui,
     value: &mut f32,
@@ -8182,15 +8188,33 @@ fn local_adjust_slider(
     ui.add(PanelSlider::new(value, range).text(label)).changed()
 }
 
+fn local_adjust_pair_slider(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    rail: std::ops::RangeInclusive<f32>,
+    editable: Option<std::ops::RangeInclusive<f32>>,
+    label: &'static str,
+) -> bool {
+    ui.add(
+        PanelSlider::from_get_set(*rail.start() as f64..=*rail.end() as f64, |new_value| {
+            if let (Some(new_value), Some(range)) = (new_value, editable.as_ref()) {
+                *value = (new_value as f32).clamp(*range.start(), *range.end());
+            }
+            *value as f64
+        })
+        .clamping(egui::SliderClamping::Edits)
+        .text(label),
+    )
+    .changed()
+}
+
 fn draw_range_mask_sliders(ui: &mut egui::Ui, mask: &mut local_adjust_core::RangeMask) -> bool {
     let mut changed = false;
-    changed |= local_adjust_slider(ui, &mut mask.min, 0.0..=1.0, "下限");
-    changed |= local_adjust_slider(ui, &mut mask.max, 0.0..=1.0, "上限");
+    let editable = local_adjust_core::luma_range_edit_range(mask.max, PairEndpoint::Lower);
+    changed |= local_adjust_pair_slider(ui, &mut mask.min, 0.0..=1.0, editable, "下限");
+    let editable = local_adjust_core::luma_range_edit_range(mask.min, PairEndpoint::Upper);
+    changed |= local_adjust_pair_slider(ui, &mut mask.max, 0.0..=1.0, editable, "上限");
     changed |= local_adjust_slider(ui, &mut mask.feather, 0.0..=1.0, "範囲ぼかし");
-    if mask.max < mask.min {
-        std::mem::swap(&mut mask.min, &mut mask.max);
-        changed = true;
-    }
     changed
 }
 
@@ -8272,12 +8296,50 @@ fn draw_local_mask_editor(
                 }
                 changed |= local_adjust_slider(ui, &mut mask.center[0], 0.0..=1.0, "中心 X");
                 changed |= local_adjust_slider(ui, &mut mask.center[1], 0.0..=1.0, "中心 Y");
-                changed |= local_adjust_slider(ui, &mut mask.inner_radius, 0.0..=1.5, "内側 横");
-                changed |= local_adjust_slider(ui, &mut mask.inner_radius_y, 0.0..=1.5, "内側 縦");
-                changed |= local_adjust_slider(ui, &mut mask.outer_radius, 0.0..=1.5, "外側 横");
-                changed |= local_adjust_slider(ui, &mut mask.outer_radius_y, 0.0..=1.5, "外側 縦");
-                mask.outer_radius = mask.outer_radius.max(mask.inner_radius + 0.001);
-                mask.outer_radius_y = mask.outer_radius_y.max(mask.inner_radius_y + 0.001);
+                let editable = local_adjust_core::radial_mask_edit_range(
+                    mask.outer_radius,
+                    PairEndpoint::Lower,
+                );
+                changed |= local_adjust_pair_slider(
+                    ui,
+                    &mut mask.inner_radius,
+                    0.0..=1.5,
+                    editable,
+                    "内側 横",
+                );
+                let editable = local_adjust_core::radial_mask_edit_range(
+                    mask.outer_radius_y,
+                    PairEndpoint::Lower,
+                );
+                changed |= local_adjust_pair_slider(
+                    ui,
+                    &mut mask.inner_radius_y,
+                    0.0..=1.5,
+                    editable,
+                    "内側 縦",
+                );
+                let editable = local_adjust_core::radial_mask_edit_range(
+                    mask.inner_radius,
+                    PairEndpoint::Upper,
+                );
+                changed |= local_adjust_pair_slider(
+                    ui,
+                    &mut mask.outer_radius,
+                    0.0..=1.5,
+                    editable,
+                    "外側 横",
+                );
+                let editable = local_adjust_core::radial_mask_edit_range(
+                    mask.inner_radius_y,
+                    PairEndpoint::Upper,
+                );
+                changed |= local_adjust_pair_slider(
+                    ui,
+                    &mut mask.outer_radius_y,
+                    0.0..=1.5,
+                    editable,
+                    "外側 縦",
+                );
             }
         }
         local_adjust_core::LocalMask::LumaRange(mask) => {
@@ -11157,7 +11219,7 @@ impl App {
             return;
         };
         let image_dims = local_adjust_image_dims(self, fs_idx);
-        if source.size != [image_dims.0, image_dims.1] {
+        if source.resolution() != [image_dims.0, image_dims.1] {
             self.show_feedback_warning(
                 "バケツに使う画像の準備が完了していません。もう一度クリックしてください。"
                     .to_string(),
@@ -11207,7 +11269,7 @@ impl App {
                     return LocalAdjustCanvasEdit::Untouched;
                 };
                 let LocalAdjustPreparedMask { mask, preparation } = handle;
-                if source.size != [mask.width, mask.height] {
+                if source.resolution() != [mask.width, mask.height] {
                     return LocalAdjustCanvasEdit::prepared_only(preparation, target);
                 }
                 outcome = flood_fill_local_adjust_alpha_mask(
@@ -11293,8 +11355,13 @@ impl App {
                     mask.center = drag.start;
                     let dx = norm[0] - drag.start[0];
                     let dy = norm[1] - drag.start[1];
-                    let radius = (dx * dx + dy * dy).sqrt().max(0.001);
-                    let inner = (radius * 0.45).min(radius - 0.001).max(0.0);
+                    let radius = (dx * dx + dy * dy)
+                        .sqrt()
+                        .clamp(local_adjust_core::RADIAL_MASK_GAP, 1.5);
+                    let range =
+                        local_adjust_core::radial_mask_edit_range(radius, PairEndpoint::Lower)
+                            .unwrap();
+                    let inner = (radius * 0.45).clamp(*range.start(), *range.end());
                     mask.inner_radius = inner;
                     mask.inner_radius_y = inner;
                     mask.outer_radius = radius;
@@ -11312,36 +11379,60 @@ impl App {
                     local_adjust_core::LocalMask::RadialGradient(mask),
                     crate::app::LocalAdjustCanvasDragKind::RadialGradientInnerX,
                 ) => {
+                    let Some(range) = local_adjust_core::radial_mask_edit_range(
+                        mask.outer_radius,
+                        PairEndpoint::Lower,
+                    ) else {
+                        return LocalAdjustCanvasEdit::Untouched;
+                    };
                     mask.inner_radius = (norm[0] - mask.center[0])
                         .abs()
-                        .min((mask.outer_radius - 0.001).max(0.0));
+                        .clamp(*range.start(), *range.end());
                     true
                 }
                 (
                     local_adjust_core::LocalMask::RadialGradient(mask),
                     crate::app::LocalAdjustCanvasDragKind::RadialGradientInnerY,
                 ) => {
+                    let Some(range) = local_adjust_core::radial_mask_edit_range(
+                        mask.outer_radius_y,
+                        PairEndpoint::Lower,
+                    ) else {
+                        return LocalAdjustCanvasEdit::Untouched;
+                    };
                     mask.inner_radius_y = (norm[1] - mask.center[1])
                         .abs()
-                        .min((mask.outer_radius_y - 0.001).max(0.0));
+                        .clamp(*range.start(), *range.end());
                     true
                 }
                 (
                     local_adjust_core::LocalMask::RadialGradient(mask),
                     crate::app::LocalAdjustCanvasDragKind::RadialGradientOuterX,
                 ) => {
+                    let Some(range) = local_adjust_core::radial_mask_edit_range(
+                        mask.inner_radius,
+                        PairEndpoint::Upper,
+                    ) else {
+                        return LocalAdjustCanvasEdit::Untouched;
+                    };
                     mask.outer_radius = (norm[0] - mask.center[0])
                         .abs()
-                        .max(mask.inner_radius + 0.001);
+                        .clamp(*range.start(), *range.end());
                     true
                 }
                 (
                     local_adjust_core::LocalMask::RadialGradient(mask),
                     crate::app::LocalAdjustCanvasDragKind::RadialGradientOuterY,
                 ) => {
+                    let Some(range) = local_adjust_core::radial_mask_edit_range(
+                        mask.inner_radius_y,
+                        PairEndpoint::Upper,
+                    ) else {
+                        return LocalAdjustCanvasEdit::Untouched;
+                    };
                     mask.outer_radius_y = (norm[1] - mask.center[1])
                         .abs()
-                        .max(mask.inner_radius_y + 0.001);
+                        .clamp(*range.start(), *range.end());
                     true
                 }
                 (
@@ -11499,7 +11590,7 @@ impl App {
                     return LocalAdjustCanvasEdit::Untouched;
                 };
                 let LocalAdjustPreparedMask { mask, preparation } = handle;
-                if source.size != [mask.width, mask.height] {
+                if source.resolution() != [mask.width, mask.height] {
                     return LocalAdjustCanvasEdit::prepared_only(preparation, target);
                 }
                 LocalAdjustCanvasEdit::from_edit(
@@ -13635,6 +13726,11 @@ impl App {
                 painter.circle_stroke(end, 5.0, egui::Stroke::new(1.5, egui::Color32::BLACK));
             }
             local_adjust_core::LocalMask::RadialGradient(mask) if mask.initialized => {
+                let mut mask = *mask;
+                (mask.inner_radius, mask.outer_radius) =
+                    normalize_radial_mask_radii(mask.inner_radius, mask.outer_radius);
+                (mask.inner_radius_y, mask.outer_radius_y) =
+                    normalize_radial_mask_radii(mask.inner_radius_y, mask.outer_radius_y);
                 let Some(center) = local_adjust_norm_to_screen(mask.center, transform) else {
                     return;
                 };
@@ -14415,7 +14511,8 @@ impl App {
         fs_idx: usize,
     ) -> Option<egui::TextureHandle> {
         let source = self.current_local_adjust_source_pixels(fs_idx)?;
-        let preview_size = local_adjust_edge_preview_size(source.size[0], source.size[1]);
+        let preview_size =
+            local_adjust_edge_preview_size(source.resolution()[0], source.resolution()[1]);
         let edge_threshold = self
             .local_adjust_boundary_edge_threshold
             .clamp(0.0, 255.0)
@@ -14433,7 +14530,7 @@ impl App {
                 .get(&fs_idx)
                 .copied()
                 .unwrap_or(0),
-            source_size: source.size,
+            source_size: source.resolution(),
             preview_size,
             edge_threshold,
             ink_threshold,
@@ -15646,7 +15743,7 @@ impl App {
                                     tex, ..
                                 }) = self.thumbnails.get(idx)
                             {
-                                let [tw, th] = tex.size();
+                                let [tw, th] = tex.resolution();
                                 let scale = (thumb_rect.width() / tw.max(1) as f32)
                                     .min(thumb_rect.height() / th.max(1) as f32);
                                 let paint_size = egui::vec2(tw as f32 * scale, th as f32 * scale);
@@ -16578,11 +16675,12 @@ impl App {
             &self.mangajanai_addon.snapshot().state,
             &self.mangajanai_addon.engine_snapshot().state,
         );
-        let manga_result =
-            match self.displayed_final_ai_state(fs_idx, self.fs_display_stage(fs_idx, false)) {
-                crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages.info),
-                _ => None,
-            };
+        let manga_result = self
+            .displayed_final_ai_stages(
+                fs_idx,
+                self.displayed_final_ai_state(fs_idx, self.fs_display_stage(fs_idx, false)),
+            )
+            .map(|stages| stages.info);
         let scroll_output = body_child.allocate_ui_with_layout(
             egui::vec2(body_width, body_height),
             egui::Layout::top_down(egui::Align::LEFT),
@@ -17673,3 +17771,550 @@ mod picker_corner_1728_tests;
 #[cfg(test)]
 #[path = "ui_adjustment_panel/colorize_statistics_tests.rs"]
 mod colorize_statistics_tests;
+
+#[cfg(test)]
+mod numeric_pair_1031_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use local_adjust_core::*;
+
+    #[derive(Clone, Copy)]
+    enum Case {
+        MaskX,
+        MaskY,
+        Luma,
+        Speed,
+        Flash,
+    }
+    impl Case {
+        fn layer(self, inner: f32, outer: f32) -> LocalAdjustmentLayer {
+            let mut layer =
+                LocalAdjustmentLayer::new("numeric test", LocalMask::Full, LocalEffect::None);
+            match self {
+                Self::MaskX | Self::MaskY => {
+                    layer.mask = LocalMask::RadialGradient(RadialGradientMask {
+                        initialized: true,
+                        inner_radius: inner,
+                        inner_radius_y: inner,
+                        outer_radius: outer,
+                        outer_radius_y: outer,
+                        ..Default::default()
+                    })
+                }
+                Self::Luma => {
+                    layer.mask = LocalMask::LumaRange(RangeMask {
+                        min: inner,
+                        max: outer,
+                        ..Default::default()
+                    })
+                }
+                Self::Speed => {
+                    layer.effect = LocalEffect::SpeedLines(SpeedLinesParams {
+                        inner_radius: inner,
+                        outer_radius: outer,
+                        ..Default::default()
+                    })
+                }
+                Self::Flash => {
+                    layer.effect = LocalEffect::RadialFlash(RadialFlashParams {
+                        inner_radius: inner,
+                        outer_radius: outer,
+                        ..Default::default()
+                    })
+                }
+            }
+            layer
+        }
+        fn labels(self) -> (&'static str, &'static str) {
+            match self {
+                Self::MaskX => ("\u{5185}\u{5074} \u{6a2a}", "\u{5916}\u{5074} \u{6a2a}"),
+                Self::MaskY => ("\u{5185}\u{5074} \u{7e26}", "\u{5916}\u{5074} \u{7e26}"),
+                Self::Luma => ("\u{4e0b}\u{9650}", "\u{4e0a}\u{9650}"),
+                _ => (
+                    "\u{4e2d}\u{5fc3}\u{629c}\u{304d}",
+                    "\u{5916}\u{5074}\u{7bc4}\u{56f2}",
+                ),
+            }
+        }
+        fn pair(self, layer: &LocalAdjustmentLayer) -> (f32, f32) {
+            match (&layer.mask, &layer.effect) {
+                (LocalMask::RadialGradient(m), _) => match self {
+                    Self::MaskX => (m.inner_radius, m.outer_radius),
+                    _ => (m.inner_radius_y, m.outer_radius_y),
+                },
+                (LocalMask::LumaRange(m), _) => (m.min, m.max),
+                (_, LocalEffect::SpeedLines(p)) => (p.inner_radius, p.outer_radius),
+                (_, LocalEffect::RadialFlash(p)) => (p.inner_radius, p.outer_radius),
+                _ => unreachable!(),
+            }
+        }
+        fn range(
+            self,
+            sibling: f32,
+            endpoint: PairEndpoint,
+        ) -> Option<std::ops::RangeInclusive<f32>> {
+            match self {
+                Self::MaskX | Self::MaskY => radial_mask_edit_range(sibling, endpoint),
+                Self::Luma => luma_range_edit_range(sibling, endpoint),
+                _ => radial_effect_edit_range(sibling, endpoint),
+            }
+        }
+        fn draw(self, ui: &mut egui::Ui, layer: &mut LocalAdjustmentLayer) -> bool {
+            match self {
+                Self::Speed | Self::Flash => {
+                    draw_effect_params(ui, layer, (40, 40), false, None, None, false, false).changed
+                }
+                _ => draw_local_mask_editor(
+                    ui,
+                    layer,
+                    (40, 40),
+                    false,
+                    false,
+                    false,
+                    &mut true,
+                    &mut 0.1,
+                    &mut 1,
+                    0,
+                    &mut LocalEffectPanelRequests::default(),
+                ),
+            }
+        }
+    }
+    const CASES: [Case; 5] = [
+        Case::MaskX,
+        Case::MaskY,
+        Case::Luma,
+        Case::Speed,
+        Case::Flash,
+    ];
+
+    #[test]
+    fn numeric_pair_1031_actual_editors_preserve_text_and_stop_at_sibling() {
+        for case in CASES {
+            for inner in [0.1, 0.3] {
+                for lower in [false, true] {
+                    let (initial_inner, initial_outer) =
+                        if lower { (0.1, 0.2) } else { (inner, 0.9) };
+                    let mut harness = crate::test_ui::builder()
+                        .with_context_setup(crate::ui_fonts::configure_fonts)
+                        .with_size(egui::vec2(600.0, 2200.0))
+                        .build_ui_state(
+                            move |ui, state: &mut (LocalAdjustmentLayer, bool)| {
+                                state.1 = case.draw(ui, &mut state.0);
+                                let _ = ui.button("Outside");
+                            },
+                            (case.layer(initial_inner, initial_outer), false),
+                        );
+                    harness.run_steps(3);
+                    let label = if lower {
+                        case.labels().0
+                    } else {
+                        case.labels().1
+                    };
+                    harness
+                        .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+                        .click();
+                    harness.run_steps(2);
+                    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+                    harness.run_steps(1);
+                    let mut text = String::new();
+                    for ch in "0.25".chars() {
+                        text.push(ch);
+                        harness.event(egui::Event::Text(ch.to_string()));
+                        harness.run_steps(2);
+                        let node =
+                            harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, label);
+                        assert!(node.is_focused());
+                        assert_eq!(node.accesskit_node().value(), Some(text.clone()));
+                        let pair = case.pair(&harness.state().0);
+                        let sibling = if lower { initial_outer } else { initial_inner };
+                        let range = case
+                            .range(
+                                sibling,
+                                if lower {
+                                    PairEndpoint::Lower
+                                } else {
+                                    PairEndpoint::Upper
+                                },
+                            )
+                            .unwrap();
+                        let expected = text
+                            .parse::<f32>()
+                            .unwrap()
+                            .clamp(*range.start(), *range.end());
+                        assert_eq!(
+                            pair,
+                            if lower {
+                                (expected, sibling)
+                            } else {
+                                (sibling, expected)
+                            }
+                        );
+                    }
+                    let before = case.pair(&harness.state().0);
+                    harness.get_by_label("Outside").click();
+                    harness.run_steps(3);
+                    assert_eq!(case.pair(&harness.state().0), before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_pair_1031_actual_editors_leave_imported_pairs_unchanged_when_idle() {
+        for case in CASES {
+            for (inner, outer) in [(0.8, 0.2), (2.0, -1.0)] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(600.0, 2200.0))
+                    .build_ui_state(
+                        move |ui, state: &mut (LocalAdjustmentLayer, bool)| {
+                            state.1 = case.draw(ui, &mut state.0)
+                        },
+                        (case.layer(inner, outer), false),
+                    );
+                harness.run_steps(4);
+                assert_eq!(case.pair(&harness.state().0), (inner, outer));
+                assert!(!harness.state().1);
+                if inner == 2.0 {
+                    for label in [case.labels().0, case.labels().1] {
+                        let (target_node, target_tree) = harness
+                            .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+                            .accesskit_node()
+                            .locate();
+                        harness.event(egui::Event::AccessKitActionRequest(
+                            egui::accesskit::ActionRequest {
+                                action: egui::accesskit::Action::SetValue,
+                                target_tree,
+                                target_node,
+                                data: Some(egui::accesskit::ActionData::NumericValue(0.25)),
+                            },
+                        ));
+                        harness.run_steps(2);
+                        assert_eq!(case.pair(&harness.state().0), (inner, outer));
+                        assert!(!harness.state().1);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn numeric_pair_1031_canvas_handles_stop_at_sibling() {
+        use crate::app::{LocalAdjustCanvasDrag, LocalAdjustCanvasDragKind as Kind};
+        for (kind, lower, y) in [
+            (Kind::RadialGradientInnerX, true, false),
+            (Kind::RadialGradientInnerY, true, true),
+            (Kind::RadialGradientOuterX, false, false),
+            (Kind::RadialGradientOuterY, false, true),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.items = vec![crate::grid_item::GridItem::Image(std::path::PathBuf::from(
+                "C:/pics/numeric-1031.png",
+            ))];
+            let case = if y { Case::MaskY } else { Case::MaskX };
+            app.local_adjust_page_layers
+                .insert(0, Arc::new(vec![case.layer(0.1, 0.3)]));
+            let drag = LocalAdjustCanvasDrag {
+                owner: app.capture_page_edit_owner(0).unwrap(),
+                fs_idx: 0,
+                layer_idx: 0,
+                kind,
+                start: [0.0, 0.0],
+            };
+            let LocalMask::RadialGradient(mask) = &app.local_adjust_page_layers[&0][0].mask else {
+                unreachable!();
+            };
+            let center = mask.center;
+            let mut norm = center;
+            let axis = if y { 1 } else { 0 };
+            // The handler takes an absolute normalized position, not a radius.
+            // Drag inner beyond outer, or outer all the way to the center.
+            norm[axis] += if lower { 0.5 } else { 0.0 };
+            assert_eq!(
+                (norm[axis] - center[axis]).abs(),
+                if lower { 0.5 } else { 0.0 }
+            );
+            assert!(app.apply_local_adjust_gradient_drag(&drag, norm, false));
+            let pair = case.pair(&app.local_adjust_page_layers[&0][0]);
+            let range = radial_mask_edit_range(
+                if lower { 0.3 } else { 0.1 },
+                if lower {
+                    PairEndpoint::Lower
+                } else {
+                    PairEndpoint::Upper
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                pair,
+                if lower {
+                    (*range.end(), 0.3)
+                } else {
+                    (0.1, *range.start())
+                }
+            );
+            let LocalMask::RadialGradient(mask) = &app.local_adjust_page_layers[&0][0].mask else {
+                unreachable!();
+            };
+            assert_eq!(mask.center, center);
+            let other_axis = if y { Case::MaskX } else { Case::MaskY };
+            assert_eq!(
+                other_axis.pair(&app.local_adjust_page_layers[&0][0]),
+                (0.1, 0.3)
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_pair_1031_actual_editor_actions_and_rails_stop_at_sibling() {
+        use crate::ui_helpers::panel_slider::{
+            PanelSliderRecord, begin_panel_slider_recording, take_panel_slider_records,
+        };
+        use egui::accesskit::{Action, ActionData, ActionRequest};
+        for case in CASES {
+            for lower in [true, false] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(600.0, 2200.0))
+                    .build_ui_state(
+                        move |ui, state: &mut (LocalAdjustmentLayer, Vec<PanelSliderRecord>)| {
+                            begin_panel_slider_recording();
+                            case.draw(ui, &mut state.0);
+                            state.1 = take_panel_slider_records();
+                        },
+                        (case.layer(0.1, 0.3), Vec::new()),
+                    );
+                harness.run_steps(3);
+                let label = if lower {
+                    case.labels().0
+                } else {
+                    case.labels().1
+                };
+                let record = harness
+                    .state()
+                    .1
+                    .iter()
+                    .find(|r| r.label == label)
+                    .unwrap()
+                    .clone();
+                let expected_rail = match case {
+                    Case::MaskX | Case::MaskY => 0.0..=1.5,
+                    Case::Luma => 0.0..=1.0,
+                    _ if lower => 0.0..=0.98,
+                    _ => 0.02..=1.0,
+                };
+                assert_eq!(record.range, expected_rail);
+                let sibling = if lower { 0.3 } else { 0.1 };
+                let range = case
+                    .range(
+                        sibling,
+                        if lower {
+                            PairEndpoint::Lower
+                        } else {
+                            PairEndpoint::Upper
+                        },
+                    )
+                    .unwrap();
+                for (action, data) in [
+                    (
+                        Action::SetValue,
+                        Some(ActionData::NumericValue(if lower { 2.0 } else { -1.0 })),
+                    ),
+                    (
+                        if lower {
+                            Action::Increment
+                        } else {
+                            Action::Decrement
+                        },
+                        None,
+                    ),
+                ] {
+                    let (target_node, target_tree) = harness
+                        .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+                        .accesskit_node()
+                        .locate();
+                    harness.event(egui::Event::AccessKitActionRequest(ActionRequest {
+                        action,
+                        target_tree,
+                        target_node,
+                        data,
+                    }));
+                    harness.run_steps(2);
+                    assert_eq!(
+                        case.pair(&harness.state().0),
+                        if lower {
+                            (*range.end(), sibling)
+                        } else {
+                            (sibling, *range.start())
+                        }
+                    );
+                }
+                let start = record.rail_rect.center();
+                harness.event(egui::Event::PointerMoved(start));
+                harness.event(egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(1);
+                let target = egui::pos2(
+                    if lower {
+                        record.rail_rect.right()
+                    } else {
+                        record.rail_rect.left()
+                    },
+                    start.y,
+                );
+                harness.event(egui::Event::PointerMoved(target));
+                harness.run_steps(2);
+                harness.event(egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(2);
+                assert_eq!(
+                    case.pair(&harness.state().0),
+                    if lower {
+                        (*range.end(), sibling)
+                    } else {
+                        (sibling, *range.start())
+                    }
+                );
+                assert_eq!(
+                    harness
+                        .state()
+                        .1
+                        .iter()
+                        .find(|r| r.label == label)
+                        .unwrap()
+                        .range,
+                    expected_rail
+                );
+                let numeric_start = harness
+                    .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+                    .rect()
+                    .center();
+                harness.event(egui::Event::PointerMoved(numeric_start));
+                harness.event(egui::Event::PointerButton {
+                    pos: numeric_start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(1);
+                let numeric_end =
+                    numeric_start + egui::vec2(if lower { 500.0 } else { -500.0 }, 0.0);
+                harness.event(egui::Event::PointerMoved(numeric_end));
+                harness.run_steps(2);
+                harness.event(egui::Event::PointerButton {
+                    pos: numeric_end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(2);
+                assert_eq!(
+                    case.pair(&harness.state().0),
+                    if lower {
+                        (*range.end(), sibling)
+                    } else {
+                        (sibling, *range.start())
+                    }
+                );
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+                    .click();
+                harness.run_steps(2);
+                harness.key_press(if lower {
+                    egui::Key::ArrowUp
+                } else {
+                    egui::Key::ArrowDown
+                });
+                harness.run_steps(2);
+                assert_eq!(
+                    case.pair(&harness.state().0),
+                    if lower {
+                        (*range.end(), sibling)
+                    } else {
+                        (sibling, *range.start())
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_pair_1031_adjustment_undo_then_blur_preserves_redo() {
+        for case in [Case::MaskX, Case::Luma, Case::Speed, Case::Flash] {
+            let gap = match case {
+                Case::MaskX => RADIAL_MASK_GAP,
+                Case::Luma => 0.0,
+                _ => RADIAL_EFFECT_GAP,
+            };
+            let mut app = crate::app::setup_app_for_test();
+            app.items = vec![crate::grid_item::GridItem::Image(std::path::PathBuf::from(
+                "C:/pics/numeric-undo-1031.png",
+            ))];
+            let before = Arc::new(vec![case.layer(0.5, 0.8)]);
+            let after = Arc::new(vec![case.layer(0.5, 0.5 + gap)]);
+            app.local_adjust_page_layers.insert(0, before.clone());
+            app.set_local_adjust_layers_for_idx_with_undo(0, before, after, "sibling edit".into());
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(600.0, 2200.0))
+                .build_ui_state(
+                    move |ui, app: &mut crate::app::AppTestEnvForTest| {
+                        if ui.button("Undo sibling").clicked() {
+                            app.apply_meta_undo();
+                        }
+                        let before = app.local_adjust_page_layers[&0].clone();
+                        let mut layer = before[0].clone();
+                        if case.draw(ui, &mut layer) {
+                            app.set_local_adjust_layers_for_idx_with_undo(
+                                0,
+                                before,
+                                Arc::new(vec![layer]),
+                                "numeric edit".into(),
+                            );
+                        }
+                        let _ = ui.button("Outside");
+                    },
+                    app,
+                );
+            harness.run_steps(3);
+            let label = case.labels().0;
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+                .click();
+            harness.run_steps(2);
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            harness.run_steps(1);
+            for ch in ".9".chars() {
+                harness.event(egui::Event::Text(ch.to_string()));
+                harness.run_steps(2);
+            }
+            assert_eq!(
+                case.pair(&harness.state().local_adjust_page_layers[&0][0])
+                    .0,
+                0.5
+            );
+            harness.get_by_label("Undo sibling").click();
+            harness.run_steps(4);
+            assert_eq!(
+                case.pair(&harness.state().local_adjust_page_layers[&0][0]),
+                (0.5, 0.8)
+            );
+            assert!(harness.state().meta_undo.can_redo());
+            harness.get_by_label("Outside").click();
+            harness.run_steps(3);
+            assert_eq!(
+                case.pair(&harness.state().local_adjust_page_layers[&0][0]),
+                (0.5, 0.8)
+            );
+            assert!(harness.state().meta_undo.can_redo());
+        }
+    }
+}

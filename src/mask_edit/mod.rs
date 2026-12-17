@@ -91,7 +91,7 @@ pub(crate) fn flood_fill_local_adjust_alpha_mask(
     bucket_source: crate::mask_db::BucketSource,
     shapes: &[local_adjust_core::MaskShape],
 ) -> crate::mask_db::BucketFillOutcome {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let expected_len = width.saturating_mul(height);
     if width == 0
         || height == 0
@@ -127,14 +127,14 @@ pub(crate) fn flood_fill_local_adjust_alpha_mask(
             let mut composite = bitmap.clone();
             local_adjust_core::rasterize_shapes_into_bitmap(
                 &mut composite,
-                source.size[0],
-                source.size[1],
+                source.resolution()[0],
+                source.resolution()[1],
                 shapes,
             );
             crate::mask_db::flood_fill_composite_mask(
                 &mut bitmap,
                 composite,
-                source.size,
+                source.resolution(),
                 seed_x,
                 seed_y,
                 fill,
@@ -387,9 +387,9 @@ pub(crate) fn paint_local_adjust_alpha_line(
 }
 
 fn local_adjust_luma_at(image: &egui::ColorImage, x: usize, y: usize) -> f32 {
-    let idx = y.saturating_mul(image.size[0]).saturating_add(x);
+    let idx = y.saturating_mul(image.resolution()[0]).saturating_add(x);
     let color = image
-        .pixels
+        .pixels()
         .get(idx)
         .copied()
         .unwrap_or(egui::Color32::BLACK);
@@ -405,15 +405,19 @@ fn local_adjust_luma_offset(
 ) -> Option<f32> {
     let nx = x as isize + dx;
     let ny = y as isize + dy;
-    if nx < 0 || ny < 0 || nx >= image.size[0] as isize || ny >= image.size[1] as isize {
+    if nx < 0
+        || ny < 0
+        || nx >= image.resolution()[0] as isize
+        || ny >= image.resolution()[1] as isize
+    {
         return None;
     }
     Some(local_adjust_luma_at(image, nx as usize, ny as usize))
 }
 
 fn local_adjust_edge_strength_at(image: &egui::ColorImage, x: usize, y: usize) -> f32 {
-    let width = image.size[0];
-    let height = image.size[1];
+    let width = image.resolution()[0];
+    let height = image.resolution()[1];
     let xm = x.saturating_sub(1);
     let xp = (x + 1).min(width.saturating_sub(1));
     let ym = y.saturating_sub(1);
@@ -426,7 +430,7 @@ fn local_adjust_edge_strength_at(image: &egui::ColorImage, x: usize, y: usize) -
 }
 
 fn local_adjust_line_interior_strength_at(image: &egui::ColorImage, x: usize, y: usize) -> f32 {
-    if image.size[0] == 0 || image.size[1] == 0 {
+    if image.resolution()[0] == 0 || image.resolution()[1] == 0 {
         return 0.0;
     }
     let center = local_adjust_luma_at(image, x, y);
@@ -470,7 +474,11 @@ fn local_adjust_nearest_boundary_distance(
     for step in 1..=max_distance {
         let nx = x as isize + dx * step as isize;
         let ny = y as isize + dy * step as isize;
-        if nx < 0 || ny < 0 || nx >= image.size[0] as isize || ny >= image.size[1] as isize {
+        if nx < 0
+            || ny < 0
+            || nx >= image.resolution()[0] as isize
+            || ny >= image.resolution()[1] as isize
+        {
             return None;
         }
         if local_adjust_raw_boundary_pixel_at(
@@ -566,7 +574,7 @@ pub(crate) fn local_adjust_snap_point_to_edge(
     ink_threshold: f32,
     gap_px: usize,
 ) -> [f32; 2] {
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     if width == 0 || height == 0 {
         return point;
     }
@@ -624,7 +632,7 @@ pub(crate) fn local_adjust_polygon_candidate_point(
     let Some(source) = source else {
         return (raw_point, raw_point, false);
     };
-    if !ctrl_held || source.size != [image_dims.0, image_dims.1] {
+    if !ctrl_held || source.resolution() != [image_dims.0, image_dims.1] {
         return (raw_point, raw_point, false);
     }
     let snap_radius_image = snap_radius.max(2.0) / scale.max(0.001);
@@ -649,9 +657,9 @@ fn local_adjust_edge_brush_pixel_allowed(
     ink_threshold: f32,
     gap_px: usize,
 ) -> bool {
-    let idx = y.saturating_mul(image.size[0]).saturating_add(x);
+    let idx = y.saturating_mul(image.resolution()[0]).saturating_add(x);
     let color = image
-        .pixels
+        .pixels()
         .get(idx)
         .copied()
         .unwrap_or(egui::Color32::BLACK);
@@ -686,8 +694,8 @@ fn include_local_adjust_adjacent_boundary_pixels(
     let include_radius_sq = include_radius * include_radius;
     for i in 0..initial_len {
         let src_idx = targets[i];
-        let x = src_idx % image.size[0];
-        let y = src_idx / image.size[0];
+        let x = src_idx % image.resolution()[0];
+        let y = src_idx / image.resolution()[0];
         for dy in -include_radius..=include_radius {
             for dx in -include_radius..=include_radius {
                 if dx == 0 && dy == 0 {
@@ -725,7 +733,7 @@ fn include_local_adjust_adjacent_boundary_pixels(
                     gap_px,
                 ) {
                     target_map[local_idx] = true;
-                    targets.push(ny * image.size[0] + nx);
+                    targets.push(ny * image.resolution()[0] + nx);
                 }
             }
         }
@@ -743,7 +751,7 @@ pub(crate) fn paint_local_adjust_edge_brush_stamp(
     thresholds: (f32, f32, usize),
     include_boundary: bool,
 ) -> bool {
-    let (width, height) = (image.size[0], image.size[1]);
+    let (width, height) = (image.resolution()[0], image.resolution()[1]);
     if width == 0 || height == 0 || alpha.len() < width.saturating_mul(height) {
         return false;
     }
@@ -859,7 +867,7 @@ pub(crate) fn paint_local_adjust_alpha_edge_brush_line(
     let Some(seed) = seed else {
         return false;
     };
-    let (width, height) = (image.size[0], image.size[1]);
+    let (width, height) = (image.resolution()[0], image.resolution()[1]);
     if width == 0 || height == 0 || alpha.len() < width.saturating_mul(height) {
         return false;
     }

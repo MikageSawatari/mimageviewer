@@ -83,6 +83,8 @@ const TRANSIENT_ACCENT_MIN: f32 = 0.42;
 fn main() -> eframe::Result {
     let startup_path = std::env::args_os().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         system_font_fallback: false,
         viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]),
         ..Default::default()
@@ -139,7 +141,7 @@ fn apply_dark_visuals(ctx: &egui::Context) {
     visuals.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 82, 94));
     visuals.extreme_bg_color = app_bg();
     visuals.faint_bg_color = egui::Color32::from_rgb(13, 16, 19);
-    visuals.code_bg_color = egui::Color32::from_rgb(14, 18, 22);
+    visuals.code.bg_color = egui::Color32::from_rgb(14, 18, 22);
     visuals.text_edit_bg_color = Some(egui::Color32::from_rgb(13, 16, 19));
     visuals.widgets.noninteractive.bg_fill = app_panel_bg();
     visuals.widgets.noninteractive.weak_bg_fill = app_soft_bg();
@@ -4038,6 +4040,11 @@ impl LabPlayer {
         let device = host
             .default_output_device()
             .ok_or_else(|| "no default output device".to_string())?;
+        // Keep this stream on the endpoint selected when playback opened.
+        let device_id = device.id().map_err(|e| e.to_string())?;
+        let device = host
+            .device_by_id(&device_id)
+            .ok_or_else(|| "output device is no longer available".to_owned())?;
         let config = device.default_output_config().map_err(|e| e.to_string())?;
         if config.sample_format() != cpal::SampleFormat::F32 {
             return Err(format!(
@@ -4045,7 +4052,7 @@ impl LabPlayer {
                 config.sample_format()
             ));
         }
-        let output_rate = config.sample_rate().0;
+        let output_rate = config.sample_rate();
         let shared = Arc::new(Mutex::new(PlayerShared {
             samples: Vec::new(),
             sample_rate: output_rate,
@@ -4060,7 +4067,7 @@ impl LabPlayer {
         let out_channels = stream_config.channels.max(1) as usize;
         let stream = device
             .build_output_stream(
-                &stream_config,
+                stream_config,
                 move |out: &mut [f32], _| fill_output(out, out_channels, &stream_shared),
                 move |err| eprintln!("music_lab audio stream error: {err}"),
                 None,

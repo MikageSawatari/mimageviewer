@@ -329,20 +329,26 @@ fn erase_prefetch_source_acceptance_is_purpose_independent_and_idempotent() {
         let final_pixels = Arc::clone(&app.final_composite_cache[&final_key].pixels);
         let final_texture = app.final_composite_cache[&final_key].texture.id();
         let result = if purpose.promotion_started_at_for(0).is_some() {
-            FsLoadResult::Animated(vec![(
-                egui::ColorImage::filled([4, 6], egui::Color32::BLUE),
-                0.1,
-            )])
+            FsLoadResult::from_animation_frames(
+                vec![(egui::ColorImage::filled([4, 6], egui::Color32::BLUE), 0.1)],
+                CanonicalAnimatedFormat::Gif,
+                [4, 6],
+                None,
+            )
         } else {
             let mut result = original_result();
             if let FsLoadResult::Static { ci, .. } = &mut result {
-                ci.pixels[0] = egui::Color32::TRANSPARENT;
+                ci.pixels_mut()[0] = egui::Color32::TRANSPARENT;
             }
             result
         };
         let generation = app.items_generation;
+        let mut upload = FsUploadResult::new(0, result, 99, purpose);
+        if matches!(upload.result, FsLoadResult::AnimatedStream { .. }) {
+            upload = upload.with_animation_ticket_for_test();
+        }
         app.fs_upload_backlog
-            .push_for_generation(generation, FsUploadResult::new(0, result, 99, purpose));
+            .push_for_generation(generation, upload);
         app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
         assert!(
             app.commit_pending_matches_current_erase_key(0),
@@ -386,11 +392,11 @@ fn erase_prefetch_source_acceptance_is_purpose_independent_and_idempotent() {
         let pixels = app.current_erase_result_pixels(0).unwrap();
         if !app.fs_entry_is_animated(0) {
             assert_eq!(
-                app.current_raw_source_pixels(0).unwrap().pixels[0],
+                app.current_raw_source_pixels(0).unwrap().pixels()[0],
                 egui::Color32::TRANSPARENT
             );
             assert_eq!(
-                pixels.pixels[0],
+                pixels.pixels()[0],
                 egui::Color32::BLACK,
                 "Saved worker must flatten transparency before inpaint without mutating raw"
             );
@@ -544,7 +550,7 @@ fn source_texture_sharing_survives_source_eviction_and_normal_reload_invalidates
         panic!()
     };
     assert_eq!(new_texture.id(), tex.id());
-    assert_eq!(source.pixels[0], egui::Color32::BLUE);
+    assert_eq!(source.pixels()[0], egui::Color32::BLUE);
 }
 
 #[cfg(windows)]
@@ -671,12 +677,12 @@ fn original_material_producer_captures_unclamped_basis_through_retained_and_fina
     assert_eq!(exported[(0, 0)], egui::Color32::WHITE);
     assert!(app.ensure_comic_composite_texture(&ctx, 0).is_none());
     let displayed = complete_comic(&mut app, &ctx);
-    assert_eq!(displayed.pixels, exported.pixels);
+    assert_eq!(displayed.pixels(), exported.pixels());
     let work = app.prepare_capture_pixel_work_for_test(&ctx, 0).unwrap();
     let crate::capture::CapturePixelWork::Single(job) = work else {
         panic!("single annotation capture");
     };
-    assert_eq!(job.source.pixels, exported.pixels);
+    assert_eq!(job.source.pixels(), exported.pixels());
     assert!(app.fs_pending.is_empty() && app.fs_upload_backlog.is_empty());
     assert!(app.current_raw_source_pixels(0).is_none());
 }
@@ -690,7 +696,7 @@ fn original_material_canonical_basis_survives_cpu_eviction_and_pdf_thumbnail() {
         .record(generation, 0, PagePixelDimensions::Thumbnail((160, 240)));
     assert_eq!(app.source_dims_for_idx(0), Some((1200.0, 1800.0)));
     assert_eq!(app.final_composite_cache[&key].source_size, [4, 6]);
-    assert_eq!(app.final_composite_cache[&key].pixels.size, [8, 12]);
+    assert_eq!(app.final_composite_cache[&key].pixels.resolution(), [8, 12]);
     assert_eq!(
         app.fs_page_load_state(0),
         FsPageLoadState::DisplayReady(FsPageDisplaySource::ResidentFinalComposite)

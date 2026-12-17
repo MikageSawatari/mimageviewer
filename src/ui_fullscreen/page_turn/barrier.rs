@@ -276,12 +276,23 @@ impl App {
                         && !matches!(fact.operation_id, ViewerOperationId::Key(_))
                 })
                 .copied()
-        };
+        }
+        .unwrap_or_else(|| ViewerOperationFact {
+            destination,
+            // The navigation owner has already accepted and resolved this request.
+            // Missing ingress attribution must not erase its continuation. This
+            // identity belongs only to the command, never to input observation or
+            // the animation candidate transaction.
+            operation_id: ViewerOperationId::UnattributedNavigation(next_operation_batch()),
+            source: ctx.viewport_id(),
+            phase: OperationPhase::Press,
+            cause: "unidentified_navigation",
+            diagnostic_input_seq: self.input_seq,
+        });
         // Targets are already resolved by the navigation owner. Resolve the normal
         // topology before capturing the two local witnesses, never reselect next on commit.
         self.resolve_page_turn_layout_before_lookup();
-        let command = fact.and_then(|fact| {
-            let from_idx = self.fullscreen_idx?;
+        let command = self.fullscreen_idx.and_then(|from_idx| {
             Some(ResolvedPageTurnNavigation {
                 fact,
                 from_idx,

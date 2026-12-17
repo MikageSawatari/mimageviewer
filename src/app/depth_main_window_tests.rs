@@ -7,6 +7,7 @@ pub(crate) struct RootDepthViewer {
     pub(crate) ctx: egui::Context,
     context: ViewerContextId,
     pub(crate) size: egui::Vec2,
+    native_pixels_per_point: f32,
     pub(crate) shapes: Vec<egui::epaint::ClippedShape>,
     minimized: bool,
     depth_painted: bool,
@@ -79,11 +80,20 @@ impl RootDepthViewer {
             context: app.edit_request_owner_context(),
             ctx,
             size: egui::vec2(1093.0, 614.0),
+            native_pixels_per_point: 1.0,
             shapes: vec![],
             minimized: false,
             depth_painted: false,
             child: None,
         }
+    }
+
+    pub(crate) fn at_native_scale(app: &mut App, scale: f32) -> Self {
+        let mut viewer = Self::new(app);
+        // The native backend supplies both the logical client rect and monitor
+        // DPI before the first pass; queuing user zoom is a different input.
+        viewer.native_pixels_per_point = scale;
+        viewer
     }
 
     pub(crate) fn linked(app: &mut App) -> Self {
@@ -294,6 +304,7 @@ impl RootDepthViewer {
                     egui::ViewportInfo {
                         focused: Some(true),
                         minimized: Some(self.minimized),
+                        native_pixels_per_point: Some(self.native_pixels_per_point),
                         ..Default::default()
                     },
                 )]
@@ -302,6 +313,11 @@ impl RootDepthViewer {
                 ..Default::default()
             },
             |ctx| {
+                crate::test_ui::assert_logical_viewport(
+                    ctx,
+                    self.size,
+                    self.native_pixels_per_point,
+                );
                 assert_eq!(ctx.viewport_id(), egui::ViewportId::ROOT);
                 before(app, ctx);
                 ctx.root_ui(|ui| app.render_fullscreen_viewport(ui));

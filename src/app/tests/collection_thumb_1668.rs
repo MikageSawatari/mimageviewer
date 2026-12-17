@@ -452,8 +452,8 @@ fn batch_decided(
             let pixels = msg
                 .pixels()
                 .expect("real decoded pixels, not failed/canceled");
-            assert!(!pixels.image.pixels.is_empty());
-            pixel_sizes.insert(pixels.image.size);
+            assert!(!pixels.image.pixels().is_empty());
+            pixel_sizes.insert(pixels.image.resolution());
             assert!(seen.insert(msg.idx), "one result per visible cell");
             if pixels.origin == ThumbLoadOrigin::UpgradeableCache {
                 cache += 1;

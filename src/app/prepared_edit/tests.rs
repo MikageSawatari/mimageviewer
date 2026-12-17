@@ -313,7 +313,7 @@ fn ai_colorize_prepared_final_preserves_transparency_metadata() {
         let mut app = app(&ctx);
         local(&mut app, 1, true);
         let pixels = Arc::new(egui::ColorImage::filled(
-            app.current_raw_source_pixels(1).unwrap().size,
+            app.current_raw_source_pixels(1).unwrap().resolution(),
             egui::Color32::from_rgba_unmultiplied(
                 255,
                 255,
@@ -660,7 +660,7 @@ fn mangajanai_levels_prepared_edit_adoption_compares_effective_strength() {
         // Exercise the normal preparation path after an AI failure as well as no AI.
         if let Some(key) = app.final_ai_key_for_pixels(
             app.current_edit_result_key(1),
-            app.current_raw_source_pixels(1).unwrap().size,
+            app.current_raw_source_pixels(1).unwrap().resolution(),
             app.effective_params(1),
         ) {
             app.final_ai_failed.insert(key);
@@ -780,7 +780,7 @@ fn execute_matches_ordinary_local_then_final_and_shares_identity_allocations() {
             assert_eq!(
                 output_bytes(&input),
                 Some(
-                    image_bytes(input.source.size).unwrap()
+                    image_bytes(input.source.resolution()).unwrap()
                         * (u64::from(active) + u64::from(nearest))
                 )
             );
@@ -819,7 +819,7 @@ fn completed_erase_pixels_are_the_input_and_after_ai_does_not_reapply_adjustment
         params.upscale_model = Some("realesr_general_v3".to_owned());
         let edit_key = app.current_edit_result_key(1);
         let key = app
-            .final_ai_key_for_pixels(edit_key, pixels.size, app.effective_params(1))
+            .final_ai_key_for_pixels(edit_key, pixels.resolution(), app.effective_params(1))
             .unwrap();
         app.final_ai_cache.insert(
             key,
@@ -828,7 +828,7 @@ fn completed_erase_pixels_are_the_input_and_after_ai_does_not_reapply_adjustment
                 info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
-                source_size: pixels.size,
+                source_size: pixels.resolution(),
                 pixels: pixels.clone(),
                 used_upscale,
             },
@@ -885,7 +885,7 @@ fn byte_accounting_is_checked_and_shared_unclamped_outputs_are_not_reserved_twic
     let input = app.prepared_edit_input(1).unwrap();
     assert_eq!(
         output_bytes(&input),
-        Some(image_bytes(input.source.size).unwrap() * 2)
+        Some(image_bytes(input.source.resolution()).unwrap() * 2)
     );
 }
 
@@ -899,7 +899,7 @@ fn local_conceal_final_and_comic_use_the_same_cumulative_cpu_chain() {
     let mut input = app.prepared_edit_input(1).unwrap();
     let path = app.tmp.path().join("conceal-input.db");
     let db = crate::conceal_db::ConcealDb::open_at(&path).unwrap();
-    let [w, h] = input.source.size;
+    let [w, h] = input.source.resolution();
     let mut mask = vec![false; w * h];
     mask[0] = true;
     db.set(&input.page_key, &mask, &[], w, h).unwrap();
@@ -927,7 +927,7 @@ fn local_conceal_final_and_comic_use_the_same_cumulative_cpu_chain() {
         ordinary_final.as_ref()
     );
     let comic = input.comic.as_ref().unwrap();
-    let scale = ordinary_final.size[0].max(ordinary_final.size[1]) as f32
+    let scale = ordinary_final.resolution()[0].max(ordinary_final.resolution()[1]) as f32
         / comic.canonical_size[0].max(comic.canonical_size[1]) as f32;
     let doc = comic_core::scale_scene(comic.doc.as_ref().unwrap(), scale);
     let layers = comic_core::bake_annotation_layers(
@@ -973,7 +973,7 @@ fn prepared_edit_original_source_acceptance_unblocks_all_stages_after_erase() {
     app.mask_page_keys.insert(page_key.clone());
     app.mask_db = Some(crate::mask_db::MaskDb::open().unwrap());
     let pixels = app.current_raw_source_pixels(1).unwrap();
-    let [w, h] = pixels.size;
+    let [w, h] = pixels.resolution();
     let mut mask = vec![false; w * h];
     mask[0] = true;
     app.mask_db
@@ -1532,7 +1532,7 @@ fn final_and_annotation_use_independent_triangle_clamps_after_full_size_canonica
     let output = execute(&input, &Arc::new(AtomicBool::new(false))).unwrap();
     let final_pixels = output.final_pixels.as_ref().unwrap();
     let comic = output.comic.as_ref().unwrap();
-    assert_eq!(final_pixels.size, [100_000, 8]);
+    assert_eq!(final_pixels.resolution(), [100_000, 8]);
     assert!(!Arc::ptr_eq(
         final_pixels,
         output.final_upload.as_ref().unwrap()
@@ -1560,7 +1560,7 @@ fn final_and_annotation_use_independent_triangle_clamps_after_full_size_canonica
         output_bytes(&input),
         Some(
             image_bytes([100_000, 8]).unwrap() * 3
-                + image_bytes(output.final_upload.as_ref().unwrap().size).unwrap() * 2
+                + image_bytes(output.final_upload.as_ref().unwrap().resolution()).unwrap() * 2
         )
     );
 }
@@ -1819,7 +1819,7 @@ fn first_private_texture_is_in_the_actual_vram_inventory_before_publication() {
     local(&mut app, 1, true);
     annotation(&mut app, 1);
     let input = app.prepared_edit_input(1).unwrap();
-    let size = input.source.size;
+    let size = input.source.resolution();
     let key = ready(&mut app, &ctx, input);
     let before = app.vram_accounting_snapshot().total_bytes();
     root_frame(&mut app, &ctx, key, 1003);
@@ -1907,7 +1907,7 @@ fn parked_registering_texture_is_accounted_from_the_at_rest_context_without_moun
             };
             let texture = registration.final_texture.as_ref().unwrap();
             crate::vram_budget::rgba8_texels_to_bytes(crate::vram_budget::texture_size_texels(
-                texture.size(),
+                texture.resolution(),
                 true,
             ))
         })
@@ -1997,7 +1997,7 @@ fn mangajanai_ai_result(
     app.mangajanai_addon
         .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
     let source_size = match app.fs_cache.get(&idx).unwrap() {
-        FsCacheEntry::Static { pixels, .. } => pixels.size,
+        FsCacheEntry::Static { pixels, .. } => pixels.resolution(),
         _ => panic!("still"),
     };
     let key = app

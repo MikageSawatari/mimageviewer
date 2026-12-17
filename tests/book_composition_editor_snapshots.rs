@@ -81,7 +81,7 @@ fn fixture(phase: EditorPhase) -> EditorView {
 }
 
 fn harness(
-    physical: egui::Vec2,
+    logical_size: egui::Vec2,
     scale: f32,
     theme: mimageviewer::os_theme::ResolvedTheme,
     phase: EditorPhase,
@@ -91,43 +91,46 @@ fn harness(
         selected_pages: vec![1],
         ..Default::default()
     };
-    view_harness(physical, scale, theme, view, state)
+    view_harness(logical_size, scale, theme, view, state)
 }
 
 fn view_harness(
-    physical: egui::Vec2,
+    logical_size: egui::Vec2,
     scale: f32,
     theme: mimageviewer::os_theme::ResolvedTheme,
     view: EditorView,
     mut state: EditorUiState,
 ) -> Harness<'static, Vec<EditorUiAction>> {
     let mut fonts_ready = false;
-    test_ui::builder().with_size(physical).build_ui_state(
-        move |ui, actions: &mut Vec<EditorUiAction>| {
-            let ctx = &ui.ctx().clone();
-            mimageviewer::os_theme::apply_resolved(ctx, theme);
-            // Geometry and interaction tests do not need real-time scrolling
-            // animation; the production ScrollArea still uses its normal style.
-            ctx.global_style_mut(|style| {
-                style.scroll_animation = egui::style::ScrollAnimation::none()
-            });
-            if !fonts_ready {
-                mimageviewer::ui_fonts::configure_fonts(ctx);
-                mimageviewer::settings::apply_ui_scale_factor(ctx, scale);
-                fonts_ready = true;
-                ctx.request_repaint();
-                return;
-            }
-            *actions = show_window(
-                ui,
-                egui::Id::unique("composition_snapshot"),
-                &view,
-                &mut state,
-                DialogKeys::default(),
-            );
-        },
-        Vec::new(),
-    )
+    test_ui::builder()
+        .with_size(logical_size / scale)
+        .with_pixels_per_point(scale)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<EditorUiAction>| {
+                let ctx = &ui.ctx().clone();
+                test_ui::assert_logical_viewport(ctx, logical_size / scale, scale);
+                mimageviewer::os_theme::apply_resolved(ctx, theme);
+                // Geometry and interaction tests do not need real-time scrolling
+                // animation; the production ScrollArea still uses its normal style.
+                ctx.global_style_mut(|style| {
+                    style.scroll_animation = egui::style::ScrollAnimation::none()
+                });
+                if !fonts_ready {
+                    mimageviewer::ui_fonts::configure_fonts(ctx);
+                    fonts_ready = true;
+                    ctx.request_repaint();
+                    return;
+                }
+                *actions = show_window(
+                    ui,
+                    egui::Id::unique("composition_snapshot"),
+                    &view,
+                    &mut state,
+                    DialogKeys::default(),
+                );
+            },
+            Vec::new(),
+        )
 }
 
 #[test]

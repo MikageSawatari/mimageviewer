@@ -7,6 +7,9 @@ mod ai_colorize_idle_tests;
 #[path = "priority_tests.rs"]
 mod ai_colorize_priority_tests;
 
+#[path = "ai_1126_tests.rs"]
+mod ai_1126_tests;
+
 const FIXTURE_MODEL_ROOT: &str = "ai-colorize-test-models";
 
 #[derive(Clone, Copy)]
@@ -47,7 +50,7 @@ impl SanaRunner for LoadBoundaryRunner {
         input: &SanaInput,
         _: AiColorizeTags,
         _: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<AiColorizeResult>, String> {
+    ) -> Result<Option<AiColorizeResult>, SanaInferError> {
         self.entered.send(()).unwrap();
         self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
         Ok(Some(AiColorizeResult {
@@ -189,6 +192,7 @@ fn loaded() -> Event {
 enum Command {
     Finish,
     Fail,
+    LoseDevice,
     Panic,
     Boundary(Sender<bool>),
 }
@@ -227,7 +231,7 @@ impl SanaRunner for FakeRunner {
         input: &SanaInput,
         _tags: AiColorizeTags,
         cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<AiColorizeResult>, String> {
+    ) -> Result<Option<AiColorizeResult>, SanaInferError> {
         self.events.send(Event::Started(input.luma[0])).unwrap();
         loop {
             match self.commands.recv().unwrap() {
@@ -245,7 +249,21 @@ impl SanaRunner for FakeRunner {
                         rgb: vec![input.luma[0]; input.w * input.h * 3],
                     }));
                 }
-                Command::Fail => return Err("fake inference failure".into()),
+                Command::Fail => {
+                    return Err(SanaInferError {
+                        reason: "fake inference failure".into(),
+                        device_lost: false,
+                    });
+                }
+                Command::LoseDevice => {
+                    // Cancellation can be observed at a step boundary while
+                    // the in-flight graph still returns a device-loss error.
+                    let _ = cancelled();
+                    return Err(SanaInferError {
+                        reason: "fake device lost".into(),
+                        device_lost: true,
+                    });
+                }
                 Command::Panic => panic!("injected Sana runner panic"),
             }
         }
@@ -439,8 +457,8 @@ fn ai_colorize_executor_memory_hit_and_immediate_failed_submit_are_terminal() {
     };
     assert!(Arc::ptr_eq(&actual, &result));
     assert_eq!(
-        pixels.pixels,
-        super::super::compose::compose(&base, &result, 100).pixels
+        pixels.pixels(),
+        super::super::compose::compose(&base, &result, 100).pixels()
     );
     {
         let mut state = service.shared.state.lock().unwrap();
@@ -566,8 +584,8 @@ fn ai_colorize_executor_disk_hit_applies_without_starting_inference() {
     };
     assert_eq!(*actual, result);
     assert_eq!(
-        pixels.pixels,
-        super::super::compose::compose(&base, &result, 100).pixels
+        pixels.pixels(),
+        super::super::compose::compose(&base, &result, 100).pixels()
     );
     assert!(service.lookup_memory(key).is_some());
     assert!(events.try_recv().is_err());
@@ -1166,7 +1184,7 @@ fn sana_colorize_model_load_failure_fails_key_without_closing_admission() {
             _: &SanaInput,
             _: AiColorizeTags,
             _: &mut dyn FnMut() -> bool,
-        ) -> Result<Option<AiColorizeResult>, String> {
+        ) -> Result<Option<AiColorizeResult>, SanaInferError> {
             panic!("no inference after a failed load");
         }
     }

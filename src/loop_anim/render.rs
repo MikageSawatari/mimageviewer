@@ -259,18 +259,19 @@ impl LoopAnimGpuSet {
             return Err("GPU のマスク表示に必要な texture 数を利用できません".into());
         }
         if image
-            .size
+            .resolution()
             .iter()
             .any(|edge| *edge == 0 || *edge > super::model::limits::MAX_WORK_EDGE as usize)
             || image
-                .size
+                .resolution()
                 .iter()
                 .any(|edge| *edge > device.limits().max_texture_dimension_2d as usize)
-            || image.size[0].checked_mul(image.size[1]) != Some(image.pixels.len())
+            || image.resolution()[0].checked_mul(image.resolution()[1])
+                != Some(image.pixels().len())
         {
             return Err("素材の寸法が不正です".into());
         }
-        let size = [image.size[0] as u32, image.size[1] as u32];
+        let size = [image.resolution()[0] as u32, image.resolution()[1] as u32];
         let source = texture(
             device,
             size,
@@ -279,7 +280,7 @@ impl LoopAnimGpuSet {
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         );
         // Same Color32 Pod representation used by egui-wgpu's upload path.
-        let bytes: &[u8] = bytemuck::cast_slice(&image.pixels);
+        let bytes: &[u8] = bytemuck::cast_slice(image.pixels());
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &source,
@@ -1654,8 +1655,8 @@ mod gpu_tests {
         crate::test_gpu_group::assert_gpu_test_group();
         let mut gpu = OffscreenGpu::new();
         let mut source = image(false);
-        source.pixels[1] = egui::Color32::from_rgba_premultiplied(64, 64, 64, 128);
-        source.pixels[2] = egui::Color32::from_rgba_premultiplied(0, 0, 0, 0);
+        source.pixels_mut()[1] = egui::Color32::from_rgba_premultiplied(64, 64, 64, 128);
+        source.pixels_mut()[2] = egui::Color32::from_rgba_premultiplied(0, 0, 0, 0);
         let mut doc = make_doc(vec![EffectKind::Turbulence.effect()]);
         if let LoopAnimEffect::Turbulence(p) = &mut doc.layers[0].effect {
             p.strength = 0.;
@@ -1664,7 +1665,7 @@ mod gpu_tests {
         let renderer = export(&gpu, resources.clone());
         let result = renderer.render(&doc, 0.317, FULL).unwrap();
         let shown = preview(&mut gpu, resources, &doc, 0.317, FULL);
-        for (i, expected) in source.pixels.iter().enumerate() {
+        for (i, expected) in source.pixels().iter().enumerate() {
             let c = expected.to_array();
             let expected = std::array::from_fn(|channel| {
                 if channel == 3 {
@@ -1708,7 +1709,7 @@ mod gpu_tests {
         let renderer = export(&gpu, resources);
         for phase in [0., 0.125, 0.25, 0.731, 0.99999] {
             let result = renderer.render(&doc, phase, FULL).unwrap();
-            for (i, expected) in source.pixels.iter().enumerate() {
+            for (i, expected) in source.pixels().iter().enumerate() {
                 assert_rgba(
                     result[i * 4..i * 4 + 4].try_into().unwrap(),
                     expected.to_array(),
@@ -1734,7 +1735,7 @@ mod gpu_tests {
         let result = export(&gpu, Arc::new(resources))
             .render(&doc, 0.137, FULL)
             .unwrap();
-        for (i, expected) in source.pixels.iter().enumerate() {
+        for (i, expected) in source.pixels().iter().enumerate() {
             assert_rgba(
                 result[i * 4..i * 4 + 4].try_into().unwrap(),
                 expected.to_array(),
@@ -1779,7 +1780,7 @@ mod gpu_tests {
             let result = renderer.render(&doc, phase, FULL).unwrap();
             for y in 0..64 {
                 for x in 0..64 {
-                    let expected = source.pixels[y * 64 + x].to_array();
+                    let expected = source.pixels()[y * 64 + x].to_array();
                     let actual = pixel(&result, x, y);
                     if x < 32 {
                         assert_rgba(actual, expected);
@@ -1889,7 +1890,7 @@ mod gpu_tests {
             let renderer = export(&gpu, install(&gpu, &source, &doc, mask));
             let result = renderer.render(&doc, 0.125, FULL).unwrap();
             for (x, y) in [(10, 10), (18, 22), (30, 34)] {
-                let color = |x: usize, y: usize| source.pixels[y * 64 + x].to_array();
+                let color = |x: usize, y: usize| source.pixels()[y * 64 + x].to_array();
                 let a = color(x - 4, y);
                 let b = color(x + 4, y);
                 let c = color(x, y - 4);
@@ -2026,7 +2027,7 @@ mod gpu_tests {
         let doc = make_doc(vec![]);
         let renderer = export(&gpu, install(&gpu, &source, &doc, 1.));
         let result = renderer.render(&doc, 0.5, [0., 0., 0.5, 0.5]).unwrap();
-        assert_rgba(pixel(&result, 0, 0), source.pixels[0].to_array());
+        assert_rgba(pixel(&result, 0, 0), source.pixels()[0].to_array());
         assert_rgba(pixel(&result, 63, 63), [94, 94, 128, 255]);
     }
 
@@ -2181,7 +2182,7 @@ mod gpu_tests {
             SIZE,
             [0; 4],
         );
-        for (actual, expected) in shown.iter().zip(&source.pixels) {
+        for (actual, expected) in shown.iter().zip(source.pixels()) {
             assert_rgba(*actual, expected.to_array());
         }
         assert_eq!(

@@ -227,7 +227,7 @@ fn load_textures(app: &mut crate::app::App, ctx: &egui::Context, rotations: &[Ro
                 false,
                 120,
                 crate::source_coverage::SourceCoverage::FullSource,
-                Some((tex.size()[0] as u32, tex.size()[1] as u32)),
+                Some((tex.resolution()[0] as u32, tex.resolution()[1] as u32)),
                 None,
             )
         })
@@ -861,7 +861,7 @@ fn still_seek_f6_real_overlay_rotation_snapshots() {
                                     ui.painter(),
                                     tex.id(),
                                     fit_texture_rect(
-                                        rotated_display_size(tex.size_vec2(), rotations[idx]),
+                                        rotated_display_size(tex.resolution_vec2(), rotations[idx]),
                                         bounds.shrink(8.0),
                                     ),
                                     rotations[idx],

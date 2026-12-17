@@ -18,6 +18,10 @@ pub(crate) struct SharedImmediateFrame {
 
 #[cfg(windows)]
 impl SharedImmediateFrame {
+    pub(crate) fn freeze_presentation_clock() -> impl Drop {
+        super::clock_tests::TestClock::at(Instant::now())
+    }
+
     /// Opt-in focus routing for the ROOT/child comparison. Existing fixtures
     /// retain their independent ROOT focus setting and an unfocused child.
     pub(crate) fn focus_script_input_on_root(&self, root: bool) {
@@ -50,9 +54,6 @@ impl SharedImmediateFrame {
         assert_eq!(app.thumbnails.len(), app.items.len());
         assert!(app.fullscreen_idx.is_none());
         (app, Self::install(&ctx))
-    }
-    pub(crate) fn turning() -> (crate::app::AppTestEnvForTest, Self) {
-        root_897::turning()
     }
     pub(crate) fn canonical_continuation(&self, app: &mut App) {
         root_897::canonical_continuation(app, self);
@@ -180,6 +181,22 @@ impl SharedImmediateFrame {
         self.root_observe(app, events, edges, |_, _, _| {}, |_, _| {})
     }
 
+    /// After completion, a non-embedded viewer with no ROOT keys legitimately
+    /// returns handled=false. Keep that assertion separate from barrier frames.
+    pub(crate) fn idle_root(&self, app: &mut App) -> FullscreenViewerPassOutcome {
+        assert!(app.fullscreen_idx.is_some());
+        assert!(!app.page_turn_barrier_active());
+        self.root_observe_d(
+            app,
+            Vec::new(),
+            Vec::new(),
+            false,
+            |_, _, _| {},
+            |_, _| {},
+            |_, _| {},
+        )
+    }
+
     fn root_observe(
         &self,
         app: &mut App,
@@ -188,7 +205,7 @@ impl SharedImmediateFrame {
         before_d: impl FnMut(&mut App, &egui::Context, FullscreenViewerPassOutcome),
         after_d: impl FnMut(&mut App, &egui::Context),
     ) -> FullscreenViewerPassOutcome {
-        self.root_observe_d(app, events, edges, before_d, |_, _| {}, after_d)
+        self.root_observe_d(app, events, edges, true, before_d, |_, _| {}, after_d)
     }
 
     fn root_observe_d(
@@ -196,6 +213,7 @@ impl SharedImmediateFrame {
         app: &mut App,
         events: Vec<egui::Event>,
         edges: Vec<crate::key_input::KeyEdge>,
+        expected_handled: bool,
         mut before_d: impl FnMut(&mut App, &egui::Context, FullscreenViewerPassOutcome),
         mut before_drain: impl FnMut(&mut App, &egui::Context),
         mut after_d: impl FnMut(&mut App, &egui::Context),
@@ -212,7 +230,16 @@ impl SharedImmediateFrame {
             let ctx = ui.ctx().clone();
             assert_eq!(ctx.viewport_id(), egui::ViewportId::ROOT);
             let (handled, root_turn) = app.fullscreen_root_input_for_frame(&ctx);
-            assert!(handled);
+            assert_eq!(
+                handled, expected_handled,
+                "ROOT input ownership for this test frame"
+            );
+            if !expected_handled {
+                assert!(
+                    root_turn.is_none(),
+                    "ordinary idle has no deferred ROOT input"
+                );
+            }
             outcome = app.render_fullscreen_viewport_with_outcome(ui);
             assert_eq!(ctx.viewport_id(), egui::ViewportId::ROOT);
             before_d(app, &ctx, outcome);
@@ -542,6 +569,7 @@ mod root_897 {
                             root_edge(KeyName::B),
                             edge(viewport, KeyName::F24, true, false, egui::Modifiers::NONE),
                         ],
+                        true,
                         |app, _, outcome| {
                             assert!(outcome.navigation_accepted, "{key_action:?}");
                             assert!(app.page_turn_has_continuation());
@@ -4236,4 +4264,490 @@ fn accepted_native_key_continuation_commits_once_after_its_discrete_permit_expir
     let _serial = crate::key_input::lock_test_input();
     crate::key_input::clear_test_frame();
     accepted_unfocused_nonpointer_continuation_commits_once(true);
+}
+
+#[cfg(windows)]
+mod script_navigation_1003 {
+    use super::*;
+    use crate::operation_script::{CompiledOperationScript, OperationScriptState};
+
+    fn script(app: &mut App, operations: &str) {
+        app.settings.operation_script_enabled = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[Global]\nScriptSlot1 = Y\n");
+        let source = format!(
+            "fn slots() {{ [#{{slot:1,label:\"1003\",run:\"entry\"}}] }}\nfn entry(s) {{ {operations} }}"
+        );
+        app.operation_script.state = OperationScriptState::Ready(Box::new(
+            CompiledOperationScript::compile(&source).unwrap(),
+        ));
+    }
+
+    fn y(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Y,
+            physical_key: Some(egui::Key::Y),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn native_y(viewport: egui::ViewportId) {
+        crate::key_input::set_test_frame_for_viewport(
+            viewport,
+            [true, false]
+                .into_iter()
+                .map(|pressed| crate::key_input::KeyEdge {
+                    operation_id: crate::key_input::KeyOperationId::unassigned(),
+                    source_hwnd: 0x1003,
+                    source_viewport: viewport,
+                    virtual_key: 0x59,
+                    scan_code: 0x15,
+                    extended: false,
+                    pressed,
+                    repeat: false,
+                    ctrl: false,
+                    shift: false,
+                    alt: false,
+                })
+                .collect(),
+        );
+    }
+
+    fn turning(ctx: &egui::Context) -> (crate::app::AppTestEnvForTest, egui::ViewportId) {
+        crate::key_input::clear_test_frame();
+        let (mut app, viewport) = ready_wheel_viewer(ctx, false, SpreadMode::Single);
+        viewer_frame(
+            ctx,
+            viewport,
+            vec![key_event(true), key_event(false)],
+            |ui, ctx| {
+                app.begin_page_turn_viewer_frame(ctx, false);
+                let mut operation = None;
+                let action = app.handle_fs_key_input_with_operation(ctx, 0, false, &mut operation);
+                assert!(!action.page_nav.is_none());
+                accept_key_action_on_outer_root(&mut app, ctx, 0, &action, operation);
+                assert_eq!(app.fullscreen_idx, Some(1));
+                let (_, sources) = draw_current(&mut app, ui, ctx);
+                let FsDisplayUnitSubmission::Paged(receipt) = sources.submission else {
+                    panic!("the real arrow must submit the initial curl")
+                };
+                assert!(receipt.curl);
+            },
+        );
+        assert!(matches!(
+            app.page_turn_presentation.state,
+            PresentationState::Turning { .. }
+        ));
+        (app, viewport)
+    }
+
+    fn run(app: &mut App, ctx: &egui::Context) {
+        let idx = app.fullscreen_idx.unwrap();
+        let mut operation = None;
+        let mut action = FsKeyAction::default();
+        let _ = app.run_fullscreen_script_slot_for_action(ctx, 1, &mut action, &mut operation);
+        assert!(
+            operation.is_none(),
+            "script merge must not borrow ambient input identity"
+        );
+        app.finish_fullscreen_key_action_with_operation(ctx, idx, action, operation);
+    }
+
+    fn flat(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) -> SubmittedUnitReceipt {
+        let (composition, sources) = draw_current(app, ui, ctx);
+        let FsDisplayUnitSubmission::Paged(receipt) = &sources.submission else {
+            panic!("canonical paged output")
+        };
+        assert!(!receipt.curl);
+        assert!(
+            !receipt.was_accepted(),
+            "drawing alone is not output adoption"
+        );
+        app.emit_fs_page_turn_ready_for_display_unit(
+            ctx,
+            &composition,
+            FsPageTurnDecision::normal(),
+            &sources,
+        );
+        receipt.clone()
+    }
+
+    fn command(app: &App) -> (ViewerOperationFact, usize) {
+        let PresentationState::Completing {
+            continuation: Some(command),
+            ..
+        } = &app.page_turn_presentation.state
+        else {
+            panic!("accepted script navigation must retain a command")
+        };
+        (command.fact, command.target_idx)
+    }
+
+    fn arrow_then_script(toggle_off: bool) {
+        let _clock = super::super::clock_tests::TestClock::at(Instant::now());
+        for native in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, viewport) = turning(&ctx);
+            script(
+                &mut app,
+                if toggle_off {
+                    "[\"FsPageTurnAnimationToggle\",\"FsPageNext\"]"
+                } else {
+                    "[\"FsPageNext\"]"
+                },
+            );
+            take_test_events();
+            let mut adopted = None;
+            let mut original = None;
+            let (_, effects) =
+                crate::ui_fullscreen::root_key_effect_probe::capture_with_page_sequences(|| {
+                    viewer_frame(&ctx, viewport, vec![y(true), y(false)], |ui, ctx| {
+                        if native {
+                            native_y(viewport);
+                        }
+                        app.begin_page_turn_viewer_frame(ctx, false);
+                        let mut operation = None;
+                        let mut action =
+                            app.handle_fs_key_input_with_operation(ctx, 1, false, &mut operation);
+                        let slot = action
+                            .script_slot
+                            .take()
+                            .expect("the actual y shortcut is collected");
+                        let _ = app.run_fullscreen_script_slot_for_action(
+                            ctx,
+                            slot,
+                            &mut action,
+                            &mut operation,
+                        );
+                        assert!(operation.is_none());
+                        app.finish_fullscreen_key_action_with_operation(ctx, 1, action, operation);
+                        let (fact, target) = command(&app);
+                        assert_eq!(target, 2);
+                        assert!(matches!(
+                            fact.operation_id,
+                            ViewerOperationId::UnattributedNavigation(_)
+                        ));
+                        assert_eq!(fact.destination, app.page_turn_destination());
+                        assert_eq!(fact.source, viewport);
+                        assert!(
+                            !app.page_turn_presentation
+                                .transaction
+                                .facts
+                                .iter()
+                                .any(|observed| observed.operation_id == fact.operation_id)
+                        );
+                        original = Some(fact.operation_id);
+                        assert_eq!(app.fullscreen_idx, Some(1));
+                        assert!(!app.commit_page_turn_continuation(ctx));
+                        adopted = Some(flat(&mut app, ui, ctx));
+                        assert!(!app.commit_page_turn_continuation(ctx));
+                        assert_eq!(app.fullscreen_idx, Some(1));
+                    });
+                    assert!(adopted.as_ref().unwrap().was_accepted());
+                    assert_eq!(app.settings.page_turn_animation_enabled, !toggle_off);
+                    crate::key_input::clear_test_frame();
+                    for first in [true, false] {
+                        viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
+                            let entry = app.begin_page_turn_viewer_frame(ctx, false);
+                            assert!(
+                                matches!(entry, PageTurnFrameEntry::Continue { committed, .. } if committed == first)
+                            );
+                            assert_eq!(app.fullscreen_idx, Some(2));
+                            draw_current(&mut app, ui, ctx);
+                        });
+                    }
+                });
+            assert_eq!(effects, vec!["script_slot:1", "page_sequence:2"]);
+            let events = take_test_events();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|(fact, kind, _)| Some(fact.operation_id) == original
+                        && *kind == "flat_barrier")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|(fact, kind, reason)| Some(fact.operation_id) == original
+                        && *kind == "skip"
+                        && *reason == "stage1_continuation_instant")
+                    .count(),
+                1
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|(fact, kind, _)| Some(fact.operation_id) == original
+                        && matches!(*kind, "opportunity" | "offered" | "start"))
+            );
+        }
+    }
+
+    #[test]
+    fn page_turn_script_1003_arrow_then_y_commits_after_adopted_flat_once() {
+        let _serial = crate::key_input::lock_test_input();
+        arrow_then_script(false);
+    }
+
+    #[test]
+    fn page_turn_script_1003_toggle_off_then_navigation_keeps_canonical_completion() {
+        let _serial = crate::key_input::lock_test_input();
+        arrow_then_script(true);
+    }
+
+    #[test]
+    fn page_turn_script_1003_fact_selection_keeps_synthetic_identity_command_local() {
+        let _serial = crate::key_input::lock_test_input();
+        let _clock = super::super::clock_tests::TestClock::at(Instant::now());
+        for completing in [false, true] {
+            for kind in ["empty", "key", "mixed"] {
+                let ctx = egui::Context::default();
+                let (mut app, viewport) = turning(&ctx);
+                script(&mut app, "[\"FsPageNext\"]");
+                if completing {
+                    app.page_turn_presentation.cancel("1003-test-completing");
+                }
+                viewer_frame(&ctx, viewport, Vec::new(), |_, ctx| {
+                    app.begin_page_turn_viewer_frame(ctx, false);
+                    let key = app.page_turn_presentation.transaction.facts[0];
+                    assert!(matches!(key.operation_id, ViewerOperationId::Key(_)));
+                    let pad = ViewerOperationFact {
+                        operation_id: ViewerOperationId::Pad {
+                            batch: next_operation_batch(),
+                            ordinal: 0,
+                        },
+                        cause: "pad",
+                        ..key
+                    };
+                    let facts = match kind {
+                        "empty" => vec![],
+                        "key" => vec![key],
+                        "mixed" => vec![key, pad],
+                        _ => unreachable!(),
+                    };
+                    app.page_turn_presentation.transaction.facts = facts.clone();
+                    run(&mut app, ctx);
+                    let (fact, target) = command(&app);
+                    assert_eq!(target, 2);
+                    if kind == "mixed" {
+                        assert!(same_operation(&fact, &pad));
+                    } else {
+                        assert!(matches!(
+                            fact.operation_id,
+                            ViewerOperationId::UnattributedNavigation(_)
+                        ));
+                        assert_eq!(fact.cause, "unidentified_navigation");
+                    }
+                    let observed = &app.page_turn_presentation.transaction.facts;
+                    assert_eq!(observed.len(), facts.len());
+                    assert!(
+                        observed
+                            .iter()
+                            .zip(&facts)
+                            .all(|(a, b)| same_operation(a, b))
+                    );
+                    assert_eq!(app.fullscreen_idx, Some(1));
+                });
+            }
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    #[test]
+    fn page_turn_script_1003_empty_and_occupied_slots_preserve_adopted_receipt() {
+        let _serial = crate::key_input::lock_test_input();
+        let _clock = super::super::clock_tests::TestClock::at(Instant::now());
+        for occupied in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, viewport) = turning(&ctx);
+            app.page_turn_presentation.cancel("1003-test-completing");
+            let mut receipt = None;
+            let mut first = None;
+            viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
+                if occupied {
+                    assert!(app.page_turn_defer_navigation(
+                        ctx,
+                        2,
+                        None,
+                        crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
+                        None
+                    ));
+                    first = Some(command(&app).0.operation_id);
+                }
+                receipt = Some(flat(&mut app, ui, ctx));
+            });
+            let receipt = receipt.unwrap();
+            assert!(receipt.was_accepted());
+            // Deliberately inspect admission before the next begin-frame commits:
+            // a later request/replay may not replace either the first slot or flat.
+            viewer_frame(&ctx, viewport, Vec::new(), |_, ctx| {
+                assert!(app.page_turn_defer_navigation(
+                    ctx,
+                    3,
+                    None,
+                    crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
+                    None
+                ));
+                let (fact, target) = command(&app);
+                assert_eq!(target, if occupied { 2 } else { 3 });
+                if occupied {
+                    assert_eq!(Some(fact.operation_id), first);
+                }
+                let PresentationState::Completing {
+                    completion: FlatCompletion::Submitted(current),
+                    ..
+                } = &app.page_turn_presentation.state
+                else {
+                    panic!("the adopted flat survives")
+                };
+                assert_eq!((current.frame, current.pass), (receipt.frame, receipt.pass));
+                let (AcceptanceEvidence::Deferred(current), AcceptanceEvidence::Deferred(original)) =
+                    (&current.accepted, &receipt.accepted)
+                else {
+                    panic!("ON-origin receipt")
+                };
+                assert!(Arc::ptr_eq(current, original));
+                assert!(receipt.was_accepted());
+                assert_eq!(app.fullscreen_idx, Some(1));
+            });
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    #[test]
+    fn page_turn_script_1003_off_or_no_barrier_and_multiple_moves_keep_existing_rules() {
+        let _serial = crate::key_input::lock_test_input();
+        for enabled in [false, true] {
+            for multiple in [false, true] {
+                crate::key_input::clear_test_frame();
+                let ctx = egui::Context::default();
+                let (mut app, viewport) = ready_wheel_viewer(&ctx, false, SpreadMode::Single);
+                app.settings.page_turn_animation_enabled = enabled;
+                script(
+                    &mut app,
+                    if multiple {
+                        "[\"FsNavigatorToggle\",\"FsPageNext\",\"FsPageNext\"]"
+                    } else {
+                        "[\"FsPageNext\"]"
+                    },
+                );
+                let navigator = app.settings.fullscreen_navigator_visible;
+                viewer_frame(&ctx, viewport, Vec::new(), |_, ctx| {
+                    assert!(!app.page_turn_barrier_active());
+                    run(&mut app, ctx);
+                    assert_eq!(app.fullscreen_idx, Some(if multiple { 0 } else { 1 }));
+                    assert!(!app.page_turn_has_continuation());
+                    assert_eq!(
+                        app.settings.fullscreen_navigator_visible, navigator,
+                        "invalid multi-navigation rejects the whole script, including its prefix"
+                    );
+                });
+            }
+        }
+        crate::key_input::clear_test_frame();
+    }
+
+    #[test]
+    fn page_turn_script_1003_close_wins_before_saved_navigation() {
+        let _serial = crate::key_input::lock_test_input();
+        let _clock = super::super::clock_tests::TestClock::at(Instant::now());
+        let ctx = egui::Context::default();
+        let (mut app, viewport) = turning(&ctx);
+        script(&mut app, "[\"FsPageNext\"]");
+        viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
+            run(&mut app, ctx);
+            assert_eq!(command(&app).1, 2);
+            flat(&mut app, ui, ctx);
+        });
+        app.fullscreen_open_events_for_test.clear();
+        let (_, effects) =
+            crate::ui_fullscreen::root_key_effect_probe::capture_with_page_sequences(|| {
+                let escape = egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                viewer_frame(&ctx, viewport, vec![escape], |_, ctx| {
+                    assert!(matches!(
+                        app.begin_page_turn_viewer_frame(ctx, false),
+                        PageTurnFrameEntry::ExitViewer
+                    ));
+                    assert!(app.fullscreen_idx.is_none());
+                    assert!(!app.page_turn_has_continuation());
+                    assert!(!app.commit_page_turn_continuation(ctx));
+                });
+            });
+        assert!(effects.is_empty());
+        assert!(app.fullscreen_open_events_for_test.is_empty());
+        crate::key_input::clear_test_frame();
+    }
+
+    #[test]
+    fn page_turn_script_1003_owner_navigation_does_not_change_sibling_context() {
+        let _serial = crate::key_input::lock_test_input();
+        let _clock = super::super::clock_tests::TestClock::at(Instant::now());
+        let ctx = egui::Context::default();
+        let (mut app, viewport) = turning(&ctx);
+        let sibling_items = app.items.clone();
+        let sibling = app.build_window_context_for_test(100_302, |owner| {
+            owner.items = sibling_items;
+            owner.visible_indices = vec![0, 1, 2, 3];
+            owner.fullscreen_idx = Some(3);
+            owner.items_generation = 1003;
+        });
+        let before = app.with_window_context_for_test(sibling, |owner| {
+            (
+                owner.fullscreen_idx,
+                owner.items_generation,
+                std::mem::discriminant(&owner.page_turn_presentation.state),
+                owner
+                    .page_turn_presentation
+                    .continuation_operation_for_test(),
+                owner.pending_fs_page_turn_ready.is_some(),
+                owner.fs_pending.len(),
+                owner.page_turn_presentation.transaction.facts.len(),
+            )
+        });
+        script(&mut app, "[\"FsPageNext\"]");
+        viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
+            run(&mut app, ctx);
+            let (fact, target) = command(&app);
+            assert_eq!(target, 2);
+            assert_eq!(fact.destination, app.page_turn_destination());
+            flat(&mut app, ui, ctx);
+        });
+        viewer_frame(&ctx, viewport, Vec::new(), |ui, ctx| {
+            assert!(matches!(
+                app.begin_page_turn_viewer_frame(ctx, false),
+                PageTurnFrameEntry::Continue {
+                    committed: true,
+                    ..
+                }
+            ));
+            assert_eq!(app.fullscreen_idx, Some(2));
+            draw_current(&mut app, ui, ctx);
+        });
+        app.with_window_context_for_test(sibling, |owner| {
+            assert_eq!(
+                (
+                    owner.fullscreen_idx,
+                    owner.items_generation,
+                    std::mem::discriminant(&owner.page_turn_presentation.state),
+                    owner
+                        .page_turn_presentation
+                        .continuation_operation_for_test(),
+                    owner.pending_fs_page_turn_ready.is_some(),
+                    owner.fs_pending.len(),
+                    owner.page_turn_presentation.transaction.facts.len()
+                ),
+                before
+            );
+        });
+        crate::key_input::clear_test_frame();
+    }
 }

@@ -640,8 +640,8 @@ fn direct_navigation_worker_admission_retires_dfs_and_taken_result_sequence() {
         let cancel = Arc::new(AtomicBool::new(false));
         if !result_taken {
             app.folder_nav_pending = Some(FolderNavPending {
-                cancel: cancel.clone(),
-                rx,
+                owner: app.capture_folder_nav_request_owner_with_cancel(cancel.clone()),
+                rx: rx.into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             });

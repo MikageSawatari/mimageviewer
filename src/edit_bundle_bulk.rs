@@ -633,6 +633,10 @@ impl App {
             source_label: clipboard.source_label,
         };
         if overwrite_count > 0 {
+            // Context-menu paste without an overwrite remains an immediate op.
+            if !self.dialog_entry_allowed() {
+                return;
+            }
             self.edit_bundle_bulk_pending = Some(Box::new(BulkPageEditPending {
                 phase: BulkPageEditPhase::PasteConfirm(BulkPasteConfirm {
                     owner_context_id,

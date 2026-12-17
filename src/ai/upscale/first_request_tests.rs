@@ -27,8 +27,8 @@ fn cold_trt_request_does_not_load_parent_model_or_infer_scale() {
     ));
     let (output, timings) =
         upscale_with_timings(&runtime, prepared, &input, &cancel, Some(8)).unwrap();
-    assert_eq!(output.size, [36, 28]);
-    assert!(output.pixels.iter().all(|pixel| {
+    assert_eq!(output.resolution(), [36, 28]);
+    assert!(output.pixels().iter().all(|pixel| {
         let rgba = pixel.to_array();
         rgba[3] == 255
             && rgba[..3]

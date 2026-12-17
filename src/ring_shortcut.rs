@@ -2823,24 +2823,52 @@ fn default_mouse_button_profile() -> MouseButtonProfile {
     )
 }
 
-/// Action assigned to an unmodified wheel over the video/audio viewer after
+/// Action assigned to the normal wheel over the video/audio viewer after
 /// higher-priority regions and display modes have declined the event.
+/// Alt alone also uses its seek amount when Seek is selected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoNormalWheelActionId {
     #[default]
     NavigateItems,
     AdjustVolume,
+    Seek,
 }
 
-/// Semantic action produced by an unmodified video/audio viewer wheel.
+pub const VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS: u32 = 5;
+pub const VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS: u32 = 30;
+
+fn default_video_normal_wheel_seek_secs() -> u32 {
+    VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS
+}
+
+fn default_video_normal_wheel_alt_seek_secs() -> u32 {
+    VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoWheelModifier {
+    None,
+    Alt,
+}
+
+/// The two settings dialogs commit this group as one value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoNormalWheelSettings {
+    pub action: VideoNormalWheelActionId,
+    pub seek_secs: u32,
+    pub alt_seek_secs: u32,
+}
+
+/// Semantic action produced by a normal or Alt-only video/audio viewer wheel.
 ///
 /// Both the native presenter and egui viewer route through this value so the
 /// wheel direction cannot drift between the two input owners.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum VideoNormalWheelResolvedAction {
     NavigateDelta(i32),
     VolumeStep(i32),
+    SeekSeconds(f64),
 }
 
 impl VideoNormalWheelActionId {
@@ -2848,6 +2876,7 @@ impl VideoNormalWheelActionId {
         match self {
             Self::NavigateItems => "前後のファイルへ移動",
             Self::AdjustVolume => "音量を上げる / 下げる",
+            Self::Seek => "シーク (再生位置を戻す / 進める)",
         }
     }
 
@@ -2855,11 +2884,43 @@ impl VideoNormalWheelActionId {
         const AVAILABLE: &[VideoNormalWheelActionId] = &[
             VideoNormalWheelActionId::NavigateItems,
             VideoNormalWheelActionId::AdjustVolume,
+            VideoNormalWheelActionId::Seek,
         ];
         AVAILABLE
     }
+}
 
-    pub fn resolve(self, wheel_delta: f32) -> Option<VideoNormalWheelResolvedAction> {
+impl RingShortcutSettings {
+    pub fn video_normal_wheel_settings(&self) -> VideoNormalWheelSettings {
+        VideoNormalWheelSettings {
+            action: self.video_normal_wheel_action,
+            seek_secs: self.video_normal_wheel_seek_secs,
+            alt_seek_secs: self.video_normal_wheel_alt_seek_secs,
+        }
+    }
+
+    pub fn set_video_normal_wheel_settings(&mut self, settings: VideoNormalWheelSettings) {
+        self.video_normal_wheel_action = settings.action;
+        self.video_normal_wheel_seek_secs = settings.seek_secs;
+        self.video_normal_wheel_alt_seek_secs = settings.alt_seek_secs;
+    }
+
+    pub fn video_normal_wheel_seek_seconds(&self, modifier: VideoWheelModifier) -> u32 {
+        let seconds = match modifier {
+            VideoWheelModifier::None => self.video_normal_wheel_seek_secs,
+            VideoWheelModifier::Alt => self.video_normal_wheel_alt_seek_secs,
+        };
+        seconds.clamp(
+            crate::settings::VIDEO_SEEK_SECONDS_MIN,
+            crate::settings::VIDEO_SEEK_SECONDS_MAX,
+        )
+    }
+
+    pub fn resolve_video_normal_wheel(
+        &self,
+        wheel_delta: f32,
+        modifier: VideoWheelModifier,
+    ) -> Option<VideoNormalWheelResolvedAction> {
         let direction = if !wheel_delta.is_finite() || wheel_delta == 0.0 {
             return None;
         } else if wheel_delta > 0.0 {
@@ -2867,9 +2928,16 @@ impl VideoNormalWheelActionId {
         } else {
             -1
         };
-        Some(match self {
-            Self::NavigateItems => VideoNormalWheelResolvedAction::NavigateDelta(-direction),
-            Self::AdjustVolume => VideoNormalWheelResolvedAction::VolumeStep(direction),
+        Some(match (self.video_normal_wheel_action, modifier) {
+            (VideoNormalWheelActionId::Seek, _) => VideoNormalWheelResolvedAction::SeekSeconds(
+                -f64::from(direction) * f64::from(self.video_normal_wheel_seek_seconds(modifier)),
+            ),
+            (VideoNormalWheelActionId::NavigateItems, _) | (_, VideoWheelModifier::Alt) => {
+                VideoNormalWheelResolvedAction::NavigateDelta(-direction)
+            }
+            (VideoNormalWheelActionId::AdjustVolume, VideoWheelModifier::None) => {
+                VideoNormalWheelResolvedAction::VolumeStep(direction)
+            }
         })
     }
 }
@@ -3063,6 +3131,10 @@ pub struct RingShortcutSettings {
     pub alt_wheel_pair: WheelPairActionId,
     #[serde(default)]
     pub video_normal_wheel_action: VideoNormalWheelActionId,
+    #[serde(default = "default_video_normal_wheel_seek_secs")]
+    pub video_normal_wheel_seek_secs: u32,
+    #[serde(default = "default_video_normal_wheel_alt_seek_secs")]
+    pub video_normal_wheel_alt_seek_secs: u32,
     #[serde(default)]
     pub mouse_back_forward_action: MouseBackForwardActionId,
     #[serde(default = "default_mouse_button_profile")]
@@ -3305,6 +3377,8 @@ impl Default for RingShortcutSettings {
             shift_wheel_pair: WheelPairActionId::None,
             alt_wheel_pair: WheelPairActionId::None,
             video_normal_wheel_action: VideoNormalWheelActionId::default(),
+            video_normal_wheel_seek_secs: VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS,
+            video_normal_wheel_alt_seek_secs: VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS,
             mouse_back_forward_action: MouseBackForwardActionId::None,
             mouse_buttons_grid: default_mouse_button_profile(),
             mouse_buttons_image: default_mouse_button_profile(),
@@ -5045,36 +5119,150 @@ mod tests {
     }
 
     #[test]
+    fn normal_video_wheel_seek_resolver_covers_actions_modifiers_and_invalid_deltas() {
+        use VideoNormalWheelResolvedAction::{NavigateDelta, SeekSeconds, VolumeStep};
+        for &action in VideoNormalWheelActionId::available() {
+            let settings = RingShortcutSettings {
+                video_normal_wheel_action: action,
+                video_normal_wheel_seek_secs: 7,
+                video_normal_wheel_alt_seek_secs: 41,
+                ..Default::default()
+            };
+            for modifier in [VideoWheelModifier::None, VideoWheelModifier::Alt] {
+                for delta in [0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    assert_eq!(settings.resolve_video_normal_wheel(delta, modifier), None);
+                }
+                for direction in [-1, 1] {
+                    let expected = match (action, modifier) {
+                        (VideoNormalWheelActionId::Seek, _) => SeekSeconds(
+                            -f64::from(direction)
+                                * f64::from(settings.video_normal_wheel_seek_seconds(modifier)),
+                        ),
+                        (VideoNormalWheelActionId::AdjustVolume, VideoWheelModifier::None) => {
+                            VolumeStep(direction)
+                        }
+                        _ => NavigateDelta(-direction),
+                    };
+                    assert_eq!(
+                        settings.resolve_video_normal_wheel(direction as f32 * 0.25, modifier),
+                        Some(expected),
+                        "{action:?}/{modifier:?}/{direction}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normal_video_wheel_seek_settings_round_trip_default_old_json_and_clamp_only_on_read() {
+        let mut settings = RingShortcutSettings::default();
+        let mut old = serde_json::to_value(&settings).unwrap();
+        old.as_object_mut()
+            .unwrap()
+            .remove("video_normal_wheel_seek_secs");
+        old.as_object_mut()
+            .unwrap()
+            .remove("video_normal_wheel_alt_seek_secs");
+        let restored: RingShortcutSettings = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            restored.video_normal_wheel_seek_secs,
+            VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS
+        );
+        assert_eq!(
+            restored.video_normal_wheel_alt_seek_secs,
+            VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS
+        );
+        settings.set_video_normal_wheel_settings(VideoNormalWheelSettings {
+            action: VideoNormalWheelActionId::Seek,
+            seek_secs: 0,
+            alt_seek_secs: u32::MAX,
+        });
+        let raw = settings.video_normal_wheel_settings();
+        assert_eq!(
+            settings.video_normal_wheel_seek_seconds(VideoWheelModifier::None),
+            crate::settings::VIDEO_SEEK_SECONDS_MIN
+        );
+        assert_eq!(
+            settings.video_normal_wheel_seek_seconds(VideoWheelModifier::Alt),
+            crate::settings::VIDEO_SEEK_SECONDS_MAX
+        );
+        settings.sanitize();
+        assert_eq!(settings.video_normal_wheel_settings(), raw);
+        let encoded = serde_json::to_string(&settings).unwrap();
+        let restored: RingShortcutSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.video_normal_wheel_settings(), raw);
+        assert_eq!(
+            serde_json::to_string(&VideoNormalWheelActionId::Seek).unwrap(),
+            r#""seek""#
+        );
+    }
+
+    #[test]
     fn normal_video_wheel_resolves_shared_navigation_and_volume_directions() {
         use VideoNormalWheelResolvedAction::{NavigateDelta, VolumeStep};
 
         assert_eq!(
-            VideoNormalWheelActionId::NavigateItems.resolve(120.0),
+            RingShortcutSettings {
+                video_normal_wheel_action: VideoNormalWheelActionId::NavigateItems,
+                ..Default::default()
+            }
+            .resolve_video_normal_wheel(120.0, VideoWheelModifier::None),
             Some(NavigateDelta(-1))
         );
         assert_eq!(
-            VideoNormalWheelActionId::NavigateItems.resolve(-120.0),
+            RingShortcutSettings {
+                video_normal_wheel_action: VideoNormalWheelActionId::NavigateItems,
+                ..Default::default()
+            }
+            .resolve_video_normal_wheel(-120.0, VideoWheelModifier::None),
             Some(NavigateDelta(1))
         );
         assert_eq!(
-            VideoNormalWheelActionId::AdjustVolume.resolve(0.25),
+            RingShortcutSettings {
+                video_normal_wheel_action: VideoNormalWheelActionId::AdjustVolume,
+                ..Default::default()
+            }
+            .resolve_video_normal_wheel(0.25, VideoWheelModifier::None),
             Some(VolumeStep(1))
         );
         assert_eq!(
-            VideoNormalWheelActionId::AdjustVolume.resolve(-0.25),
+            RingShortcutSettings {
+                video_normal_wheel_action: VideoNormalWheelActionId::AdjustVolume,
+                ..Default::default()
+            }
+            .resolve_video_normal_wheel(-0.25, VideoWheelModifier::None),
             Some(VolumeStep(-1))
         );
-        assert_eq!(VideoNormalWheelActionId::NavigateItems.resolve(0.0), None);
         assert_eq!(
-            VideoNormalWheelActionId::AdjustVolume.resolve(f32::NAN),
+            RingShortcutSettings {
+                video_normal_wheel_action: VideoNormalWheelActionId::NavigateItems,
+                ..Default::default()
+            }
+            .resolve_video_normal_wheel(0.0, VideoWheelModifier::None),
             None
         );
         assert_eq!(
-            VideoNormalWheelActionId::NavigateItems.resolve(f32::INFINITY),
+            RingShortcutSettings {
+                video_normal_wheel_action: VideoNormalWheelActionId::AdjustVolume,
+                ..Default::default()
+            }
+            .resolve_video_normal_wheel(f32::NAN, VideoWheelModifier::None),
             None
         );
         assert_eq!(
-            VideoNormalWheelActionId::AdjustVolume.resolve(f32::NEG_INFINITY),
+            RingShortcutSettings {
+                video_normal_wheel_action: VideoNormalWheelActionId::NavigateItems,
+                ..Default::default()
+            }
+            .resolve_video_normal_wheel(f32::INFINITY, VideoWheelModifier::None),
+            None
+        );
+        assert_eq!(
+            RingShortcutSettings {
+                video_normal_wheel_action: VideoNormalWheelActionId::AdjustVolume,
+                ..Default::default()
+            }
+            .resolve_video_normal_wheel(f32::NEG_INFINITY, VideoWheelModifier::None),
             None
         );
     }

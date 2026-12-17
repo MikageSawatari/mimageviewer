@@ -186,6 +186,7 @@ pub(crate) struct ItemRow {
     pub view: ItemView,
     pub z: i64,
     pub memo: String,
+    pub marks: Vec<super::marks::Mark>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

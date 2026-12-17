@@ -245,11 +245,13 @@ fn breadcrumb_geometry_harness(zoom: f32) -> Harness<'static, State> {
         app.recent_folders = vec![app.tmp.path().to_path_buf()];
     }
     harness.ctx.set_zoom_factor(zoom);
-    // Apply the zoom before supplying a new size: egui's zoom-change pass
-    // replaces RawInput::screen_rect with the rescaled previous viewport.
-    // kittest consumes that size once, so later steps cannot restore it.
+    // Consume the zoom transition using the preceding viewport, as egui does
+    // before the backend supplies a newly measured logical rect. The caller
+    // updates kittest's cached rect before running subsequent passes.
     harness.step();
     assert_eq!(harness.ctx.zoom_factor(), zoom);
+    assert_eq!(harness.ctx.native_pixels_per_point(), Some(1.0));
+    assert_eq!(harness.ctx.pixels_per_point(), zoom);
     harness
 }
 
@@ -263,6 +265,12 @@ fn breadcrumb_geometry_at(
     // kittest, like egui-winit, delivers screen_rect in zoomed logical points.
     harness.set_size(egui::vec2(width, 614.0 / zoom));
     harness.run_steps(3);
+    crate::test_ui::assert_zoomed_logical_viewport(
+        &harness.ctx,
+        egui::vec2(width, 614.0 / zoom),
+        1.0,
+        zoom,
+    );
     let viewport = harness.ctx.content_rect();
     assert!((viewport.width() - width).abs() < 0.5);
     assert!((viewport.height() * zoom - 614.0).abs() < 0.5);

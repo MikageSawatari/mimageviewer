@@ -42,10 +42,10 @@ pub(super) mod gpu_tests {
         let source = Arc::new(source);
         let mask_image = Arc::new(
             local_adjust_core::RgbaImageBuf::new(
-                source.size[0],
-                source.size[1],
+                source.resolution()[0],
+                source.resolution()[1],
                 source
-                    .pixels
+                    .pixels()
                     .iter()
                     .flat_map(|p| p.to_srgba_unmultiplied())
                     .collect(),

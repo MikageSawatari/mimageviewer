@@ -251,6 +251,7 @@ impl OffscreenMeasurement {
         let mut indices = 0;
         let mut meshes = 0;
         let mut callbacks = 0;
+        let mut clears = 0;
         for job in &capture.jobs {
             match &job.primitive {
                 egui::epaint::Primitive::Mesh(mesh) => {
@@ -264,6 +265,7 @@ impl OffscreenMeasurement {
                     meshes += 1;
                 }
                 egui::epaint::Primitive::Callback(_) => callbacks += 1,
+                egui::epaint::Primitive::Clear(_) => clears += 1,
             }
         }
         for _ in 0..WARMUP_ITERATIONS {
@@ -288,6 +290,7 @@ impl OffscreenMeasurement {
             "primitive_count": capture.jobs.len(),
             "mesh_count": meshes,
             "callback_count": callbacks,
+            "clear_count": clears,
             "vertices": vertices,
             "indices": indices,
             "texture_delta_count": capture.texture_sets.len(),

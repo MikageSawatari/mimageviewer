@@ -1087,7 +1087,7 @@ pub fn apply_final_smart_sharpen(src: &egui::ColorImage, strength: u8) -> egui::
     let Some(params) = smart_sharpen_params_for_strength(strength) else {
         return src.clone();
     };
-    let [w, h] = src.size;
+    let [w, h] = src.resolution();
     if w == 0 || h == 0 {
         return src.clone();
     }
@@ -1104,7 +1104,7 @@ pub fn apply_adjustments(src: &egui::ColorImage, params: &AdjustParams) -> egui:
 /// 色調補正を適用する。
 /// 可能な場合は u8→u8 LUT で f32 変換を省略し高速処理する。
 pub fn apply_adjustments_fast(src: &egui::ColorImage, params: &AdjustParams) -> egui::ColorImage {
-    let [w, h] = src.size;
+    let [w, h] = src.resolution();
     let effective = resolve_auto_mode(src, params);
 
     // 色温度ゼロなら u8 LUT 高速パス
@@ -1150,14 +1150,14 @@ fn build_u8_lut(params: &AdjustParams) -> [u8; 256] {
 
 /// u8→u8 LUT で全パイプラインを処理する高速パス。
 fn apply_pipeline_u8_lut(src: &egui::ColorImage, params: &AdjustParams) -> egui::ColorImage {
-    let [w, h] = src.size;
+    let [w, h] = src.resolution();
     let lut = build_u8_lut(params);
     let full_desat = params.saturation == -100.0;
     let has_sat = params.saturation != 0.0;
     let sat_factor = 1.0 + params.saturation / 100.0;
 
     let pixels: Vec<egui::Color32> = src
-        .pixels
+        .pixels()
         .iter()
         .map(|c| {
             // Color32 は premultiplied 格納。元のアルファを保持するため unmultiplied 経由で再構築する。
@@ -1194,7 +1194,7 @@ fn apply_pipeline_u8_lut(src: &egui::ColorImage, params: &AdjustParams) -> egui:
 }
 
 fn pixels_to_f32(src: &egui::ColorImage) -> Vec<[f32; 3]> {
-    src.pixels
+    src.pixels()
         .iter()
         .map(|c| [c.r() as f32, c.g() as f32, c.b() as f32])
         .collect()
@@ -1208,7 +1208,7 @@ fn f32_to_image(
 ) -> egui::ColorImage {
     let pixels = buf
         .iter()
-        .zip(src.pixels.iter())
+        .zip(src.pixels().iter())
         .map(|([r, g, b], c)| {
             let [_, _, _, a] = c.to_srgba_unmultiplied();
             egui::Color32::from_rgba_unmultiplied(
@@ -1312,7 +1312,7 @@ fn resolve_auto_mode(src: &egui::ColorImage, params: &AdjustParams) -> AdjustPar
 }
 
 fn compute_auto_levels(src: &egui::ColorImage, clip_ratio: f64) -> (u8, u8) {
-    let (hist, sample_count) = build_luma_histogram(&src.pixels);
+    let (hist, sample_count) = build_luma_histogram(src.pixels());
     let total = sample_count as f64;
     let low_threshold = (total * clip_ratio) as u64;
     let high_threshold = (total * (1.0 - clip_ratio)) as u64;
@@ -1339,7 +1339,7 @@ fn compute_auto_levels(src: &egui::ColorImage, clip_ratio: f64) -> (u8, u8) {
 }
 
 fn compute_manga_levels(src: &egui::ColorImage) -> (u8, u8) {
-    let (hist, _) = build_luma_histogram(&src.pixels);
+    let (hist, _) = build_luma_histogram(src.pixels());
 
     let mut max_count = 0u64;
     let mut paper_lum = 240u8;
@@ -1637,7 +1637,7 @@ mod tests {
         ];
         let src = egui::ColorImage::new([2, 2], pixels.clone());
         let result = apply_adjustments(&src, &params);
-        assert_eq!(result.pixels, pixels);
+        assert_eq!(result.pixels(), pixels);
     }
 
     #[test]
@@ -1648,7 +1648,7 @@ mod tests {
         };
         let src = egui::ColorImage::new([1, 1], vec![egui::Color32::from_rgb(100, 100, 100)]);
         let result = apply_adjustments(&src, &params);
-        assert!(result.pixels[0].r() > 100);
+        assert!(result.pixels()[0].r() > 100);
     }
 
     #[test]
@@ -1900,7 +1900,7 @@ mod tests {
         ];
         let src = egui::ColorImage::new([4, 1], pixels.clone());
         let out = apply_final_smart_sharpen(&src, 0);
-        assert_eq!(out.pixels, pixels);
+        assert_eq!(out.pixels(), pixels);
     }
 
     #[test]
@@ -1916,19 +1916,19 @@ mod tests {
         ];
         let src = egui::ColorImage::new([5, 1], pixels);
         let out = apply_final_smart_sharpen(&src, 100);
-        let t = out.pixels[0];
+        let t = out.pixels()[0];
         assert_eq!(t.a(), 0);
         assert_eq!((t.r(), t.g(), t.b()), (0, 0, 0));
         // 強エッジ (idx 2/3 間) は暗側がより暗く、明側がより明るく。
-        assert!(out.pixels[2].r() <= 40);
-        assert!(out.pixels[3].r() >= 220);
+        assert!(out.pixels()[2].r() <= 40);
+        assert!(out.pixels()[3].r() >= 220);
         assert!(
-            out.pixels[2].r() < 40 || out.pixels[3].r() > 220,
+            out.pixels()[2].r() < 40 || out.pixels()[3].r() > 220,
             "expected the strong edge to be emphasized"
         );
         // alpha は全画素で不変。
-        for (i, px) in out.pixels.iter().enumerate() {
-            assert_eq!(px.a(), src.pixels[i].a(), "alpha changed at {i}");
+        for (i, px) in out.pixels().iter().enumerate() {
+            assert_eq!(px.a(), src.pixels()[i].a(), "alpha changed at {i}");
         }
     }
 
@@ -2017,7 +2017,7 @@ mod sampling_quality_tests {
         let (bp_sampled, wp_sampled) = compute_manga_levels(&src);
         // Full scan reference
         let mut hist_full = [0u64; 256];
-        for c in &src.pixels {
+        for c in src.pixels() {
             hist_full[pixel_lum(c) as usize] += 1;
         }
         let mut mc = 0u64;

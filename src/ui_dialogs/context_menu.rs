@@ -3,6 +3,9 @@
 use eframe::egui;
 
 #[cfg(test)]
+#[path = "context_menu/dialog_entry_tests.rs"]
+mod dialog_entry_tests;
+#[cfg(test)]
 #[path = "context_menu/image_combine_eligibility_tests.rs"]
 mod image_combine_eligibility_tests;
 #[cfg(test)]
@@ -436,6 +439,71 @@ fn native_menu_command_closes_fullscreen(
         // 環境設定はメインウィンドウ側に出る。
         MenuCommand::OpenExternalToolSettings => surface == ContextMenuSurface::Fullscreen,
         _ => false,
+    }
+}
+
+/// Commands that enter a dialog/panel or its modal preparation flow.
+/// Keep this exhaustive: a new command must choose its admission category.
+/// Conditional edit-paste confirmations check admission at their creation point.
+fn context_command_opens_dialog(command: &MenuCommand) -> bool {
+    use MenuCommand::*;
+    match command {
+        SpecifyCoverCrop
+        | EditBookComposition
+        | ConvertEpubToPdf
+        | NewFolder
+        | Rename
+        | OrganizeFiles
+        | CombineSelection
+        | Flipbook
+        | CombineReopen
+        | LoopAnimation
+        | LoopAnimationReopen
+        | CreateAiCaptions
+        | DeleteAiCaptions
+        | CreateAutoTags
+        | DeleteAutoTags
+        | CreateTranscripts
+        | DeleteTranscripts
+        | ConvertImageFolderToZip
+        | ResetPageEdits
+        | ExternalTool(_)
+        | OpenExternalToolSettings
+        | MoveToRecycleBin
+        | RemoveFromCollection
+        | RemoveMissingFromCollection
+        | SearchByNameEverything
+        | SearchByNameMetadata
+        | SearchByNameLocal
+        | UseNamePart => true,
+        ToggleDisplayMirror
+        | ScriptSlot(_)
+        | Paste
+        | CutFiles
+        | CopyFiles
+        | CopyPath
+        | CopyFileName
+        | CopyPageName
+        | CopyRepresentativePath
+        | CopyImageToClipboard
+        | CopyEditedImageToClipboard
+        | RefBoardPlaceImage
+        | CopyEditBundle
+        | PasteEditBundle
+        | BulkPasteEditBundle
+        | JumpToFolder
+        | JumpToBookFolder
+        | OpenContainerAsPage
+        | OpenContainerAsList
+        | RotateLeft
+        | RotateRight
+        | ToggleRepresentativeThumb
+        | SetCurrentVideoFrameThumbnail
+        | CreateMusicVideo
+        | OpenFolderInExplorer
+        | OpenWithAssociation { .. }
+        | Deselect
+        | RemoveReadingHistory => false,
     }
 }
 
@@ -1524,7 +1592,8 @@ impl crate::app::App {
             }
             NativeContextMenuResult::MivCommand(command) => {
                 let close_fullscreen =
-                    native_menu_command_closes_fullscreen(&command, target.surface);
+                    native_menu_command_closes_fullscreen(&command, target.surface)
+                        && self.dialog_entry_allowed();
                 let script_slot =
                     self.take_fullscreen_context_script_slot(&command, target.surface);
                 let nav = if script_slot.is_some() {
@@ -2110,6 +2179,9 @@ impl crate::app::App {
         ),
         G: FnOnce(&mut Self, &egui::Context, PathBuf),
     {
+        if context_command_opens_dialog(&command) && !self.dialog_entry_allowed() {
+            return None;
+        }
         if target.surface == ContextMenuSurface::Grid
             && self.detached_viewer_editing_blocks_grid_input()
         {
@@ -2863,7 +2935,8 @@ impl crate::app::App {
         if let Some(command) = selected_command {
             // フォールバックメニューにも同じ判断が別々に書かれていた (しかも
             // OpenWithAssociation は surface を見ずに常に閉じていた)。共有の述語へ寄せる。
-            close_fullscreen = native_menu_command_closes_fullscreen(&command, target.surface);
+            close_fullscreen = native_menu_command_closes_fullscreen(&command, target.surface)
+                && self.dialog_entry_allowed();
             script_slot = self.take_fullscreen_context_script_slot(&command, target.surface);
             if script_slot.is_none() {
                 let _ = self.dispatch_grid_context_command(

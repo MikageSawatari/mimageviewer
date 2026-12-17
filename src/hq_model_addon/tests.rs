@@ -55,8 +55,42 @@ fn hq_index_rejects_every_identity_and_member_mismatch() {
     assert!(KIND.default_base_url().ends_with("/hq-model-v1"));
     assert_eq!(download_bytes(), 219_829_990);
     assert_eq!(download_size_label(), "約 210 MB");
-    assert!(mode_choice_label(AiFeatureMode::HighQuality).contains(&download_size_label()));
+    assert!(
+        mode_choice_label(AiFeatureMode::HighQuality, Admission::Missing)
+            .contains(&download_size_label())
+    );
     assert_ne!(MODEL_ID, LOCAL_EXPECTATIONS_ID);
+}
+
+#[test]
+fn hq_mode_choice_labels_offer_download_only_without_verified_models() {
+    for admission in [
+        Admission::Missing,
+        Admission::Local,
+        Admission::Downloaded,
+        Admission::Incomplete,
+    ] {
+        let verified = matches!(admission, Admission::Local | Admission::Downloaded);
+        assert_eq!(admission.has_verified_models(), verified);
+        for &mode in AiFeatureMode::all() {
+            let base = format!("{} - {}", mode.label(), mode.description());
+            let expected = if mode == AiFeatureMode::HighQuality && !verified {
+                format!("{base} (追加モデル{} を取得)", download_size_label())
+            } else {
+                base
+            };
+            assert_eq!(
+                mode_choice_label(mode, admission),
+                expected,
+                "{admission:?} {mode:?}"
+            );
+            // Display knowledge must not tighten the existing admission policy.
+            assert_eq!(
+                mode_requires_download(mode, admission.allows_high_quality()),
+                mode == AiFeatureMode::HighQuality && admission == Admission::Missing,
+            );
+        }
+    }
 }
 
 #[test]

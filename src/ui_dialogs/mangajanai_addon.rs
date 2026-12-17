@@ -123,10 +123,9 @@ impl App {
         idx: usize,
         state: crate::app::DisplayedFinalAiState,
     ) {
-        let info = match state {
-            crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages.info),
-            _ => None,
-        };
+        let info = self
+            .displayed_final_ai_stages(idx, state)
+            .map(|stages| stages.info);
         let id = egui::Id::unique(("mangajanai_display_note", self.edit_request_owner_context()));
         let current = (self.item_id(idx), info);
         let changed = ctx.data_mut(|data| {

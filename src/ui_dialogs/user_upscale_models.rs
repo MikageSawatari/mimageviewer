@@ -12,6 +12,13 @@ const TRUST: &str = "配布元を信頼できるモデルだけを追加して�
 const FORMAT: &str = "RGB・0〜1 の形式、入力と出力が各 1 つの ONNX に対応します。外部データを使わず、倍率は 2〜8 倍、入力は fp32 / fp16、可変寸法または正方形の固定寸法 (64〜1024) に限ります。";
 pub(crate) const UPSCALE_MODELS_HEADING: &str = "アップスケールのモデル";
 
+fn user_upscale_backdrop_layer() -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("user-upscale-backdrop"),
+    )
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum ManagementAction {
     Add,
@@ -116,6 +123,13 @@ impl App {
         self.user_upscale.dialog.is_some()
     }
 
+    pub(crate) fn user_upscale_blocks_preferences_keys(&self, ctx: &egui::Context) -> bool {
+        // Completion is drained before UI drawing and may have retired the dialog.
+        // Raw Enter/Escape must still respect egui's previous-pass input owner.
+        self.user_upscale_modal_open()
+            || ctx.memory(|memory| memory.top_modal_layer() == Some(user_upscale_backdrop_layer()))
+    }
+
     pub(crate) fn upscale_user_options(&self) -> Vec<(String, String, bool)> {
         self.upscale_selection
             .current_snapshot()
@@ -175,7 +189,12 @@ impl App {
                         self.user_upscale.dialog = None;
                     }
                 }
-                RegistryEvent::Error(message) | RegistryEvent::AlreadyRegistered(message) => {
+                RegistryEvent::AlreadyRegistered(name) => {
+                    let message = format!("同じモデルは「{name}」として登録済みです");
+                    self.user_upscale.error = Some(message.clone());
+                    self.show_feedback_warning(message);
+                }
+                RegistryEvent::Error(message) => {
                     self.user_upscale.error = Some(message.clone());
                     self.show_feedback_warning(message);
                 }
@@ -274,42 +293,57 @@ impl App {
             &mut self.user_upscale.memo,
             self.user_upscale.error.as_deref(),
         );
-        let dialog = *dialog;
-        let result = match action {
-            DialogAction::Pick => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("ONNX", &["onnx"])
-                    .pick_file()
-                {
-                    registry.inspect(path)
-                } else {
-                    Ok(())
+        let action = match action {
+            DialogAction::Pick => rfd::FileDialog::new()
+                .add_filter("ONNX", &["onnx"])
+                .pick_file()
+                .map(DialogAction::Inspect)
+                .unwrap_or_default(),
+            action => action,
+        };
+        if let Err(message) = self
+            .user_upscale
+            .apply_dialog_action(action, &snapshot.operation)
+        {
+            self.user_upscale.error = Some(message);
+        }
+    }
+}
+
+impl UserUpscaleUi {
+    fn apply_dialog_action(
+        &mut self,
+        action: DialogAction,
+        operation: &RegistryOperation,
+    ) -> Result<(), String> {
+        let (Some(dialog), Some(registry)) = (self.dialog, self.registry.as_ref()) else {
+            return Ok(());
+        };
+        match action {
+            DialogAction::Inspect(path) => {
+                self.error = None;
+                registry.inspect(path)
+            }
+            DialogAction::Save => {
+                self.error = None;
+                match dialog {
+                    Dialog::Add(_) => registry.register(self.name.clone(), self.memo.clone()),
+                    Dialog::Rename(id, _) => {
+                        registry.rename(id, self.name.clone(), self.memo.clone())
+                    }
+                    Dialog::Delete(id) => registry.delete(id),
                 }
             }
-            DialogAction::Save => match dialog {
-                Dialog::Add(_) => registry.register(
-                    self.user_upscale.name.clone(),
-                    self.user_upscale.memo.clone(),
-                ),
-                Dialog::Rename(id, _) => registry.rename(
-                    id,
-                    self.user_upscale.name.clone(),
-                    self.user_upscale.memo.clone(),
-                ),
-                Dialog::Delete(id) => registry.delete(id),
-            },
             DialogAction::Cancel => {
-                if matches!(snapshot.operation, RegistryOperation::Idle) {
-                    self.user_upscale.dialog = None;
+                self.error = None;
+                if matches!(operation, RegistryOperation::Idle) {
+                    self.dialog = None;
                 } else {
                     registry.cancel();
                 }
                 Ok(())
             }
-            DialogAction::None => Ok(()),
-        };
-        if let Err(message) = result {
-            self.user_upscale.error = Some(message);
+            DialogAction::None | DialogAction::Pick => Ok(()),
         }
     }
 }
@@ -422,6 +456,7 @@ enum DialogAction {
     #[default]
     None,
     Pick,
+    Inspect(std::path::PathBuf),
     Save,
     Cancel,
 }
@@ -478,6 +513,15 @@ fn draw_dialog(
     memo: &mut String,
     error: Option<&str>,
 ) -> DialogAction {
+    let backdrop_layer = user_upscale_backdrop_layer();
+    let backdrop = egui::Modal::new(backdrop_layer.id).frame(egui::Frame::NONE);
+    let dialog_id = egui::Id::unique("user-upscale-dialog");
+    let dialog_layer = egui::LayerId::new(egui::Order::Foreground, dialog_id);
+    // Keep the resizable Window directly above the native modal input boundary,
+    // including when reopening its existing Area. The parent keeps its opacity.
+    ctx.set_sublayer(backdrop_layer, dialog_layer);
+    ctx.move_to_top(backdrop_layer);
+    backdrop.show(ctx, |_| {});
     let mut action = DialogAction::None;
     let mut open = true;
     let busy = matches!(
@@ -488,7 +532,7 @@ fn draw_dialog(
     let review = matches!(snapshot.operation, RegistryOperation::Review(_));
     let screen = ctx.content_rect().shrink(12.0);
     egui::Window::new(match dialog { Dialog::Add(_) => "モデルを追加", Dialog::Rename(..) => "モデルの名前を変える", Dialog::Delete(_) => "モデルを削除" })
-        .id(egui::Id::unique("user-upscale-dialog")).order(egui::Order::Foreground)
+        .id(dialog_id).order(egui::Order::Foreground)
         .open(&mut open).collapsible(false).resizable(true)
         .default_pos(screen.min).default_size(egui::vec2(520.0, 420.0).min(screen.size()))
         .max_size(screen.size()).constrain_to(screen)
@@ -554,6 +598,505 @@ mod tests {
                 tensors: model.tensors,
             });
         snapshot
+    }
+
+    #[test]
+    fn user_upscale_duplicate_event_names_registered_model_and_keeps_add_dialog() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        app.user_upscale.dialog = Some(Dialog::Add(TextInputDialogState::Closed));
+        let snapshot = crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル");
+        app.accept_user_registry_update(
+            Arc::new(snapshot),
+            vec![RegistryEvent::AlreadyRegistered("写真用モデル".into())],
+        );
+
+        let expected = "同じモデルは「写真用モデル」として登録済みです";
+        assert_eq!(app.user_upscale.error.as_deref(), Some(expected));
+        assert!(matches!(app.user_upscale.dialog, Some(Dialog::Add(_))));
+        assert_eq!(
+            app.feedback_toasts_for_test.last(),
+            Some(&(expected.to_owned(), crate::feedback::FeedbackKind::Warning))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_new_inspection_clears_previous_error_at_submission() {
+        let mut state = UserUpscaleUi {
+            registry: Some(UserUpscaleRegistry::for_typing_test(
+                crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル"),
+            )),
+            dialog: Some(Dialog::Add(TextInputDialogState::Closed)),
+            error: Some("前のモデルの検査エラー".into()),
+            ..Default::default()
+        };
+
+        // The disposable service has a disconnected sender. Admission still
+        // reaches Inspecting before returning the new submission error.
+        let result = state.apply_dialog_action(
+            DialogAction::Inspect("next.onnx".into()),
+            &RegistryOperation::Idle,
+        );
+        assert_eq!(result.unwrap_err(), "モデルの処理を開始できません");
+        assert!(state.error.is_none(), "the previous error must be retired");
+        assert!(matches!(state.dialog, Some(Dialog::Add(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_all_save_operations_clear_previous_error_at_submission() {
+        let idle = crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル");
+        let id = idle.items[0].id;
+        for (dialog, snapshot) in [
+            (Dialog::Add(TextInputDialogState::Open), review()),
+            (Dialog::Rename(id, TextInputDialogState::Open), idle.clone()),
+            (Dialog::Delete(id), idle),
+        ] {
+            let mut state = UserUpscaleUi {
+                registry: Some(UserUpscaleRegistry::for_typing_test(snapshot)),
+                dialog: Some(dialog),
+                name: "新しい名前".into(),
+                error: Some("前の保存エラー".into()),
+                ..Default::default()
+            };
+
+            let operation = state.registry.as_ref().unwrap().snapshot();
+            let result = state.apply_dialog_action(DialogAction::Save, &operation.operation);
+            assert_eq!(result.unwrap_err(), "モデルの処理を開始できません");
+            assert!(state.error.is_none(), "the previous error must be retired");
+            assert!(state.dialog.is_some());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_cancel_clears_previous_error_while_cancelling() {
+        let mut inspecting = crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル");
+        inspecting.operation = RegistryOperation::Inspecting;
+        for snapshot in [review(), inspecting] {
+            let mut state = UserUpscaleUi {
+                registry: Some(UserUpscaleRegistry::for_typing_test(snapshot)),
+                dialog: Some(Dialog::Add(TextInputDialogState::Closed)),
+                error: Some("前の検査・保存エラー".into()),
+                ..Default::default()
+            };
+            let operation = state.registry.as_ref().unwrap().snapshot();
+            state
+                .apply_dialog_action(DialogAction::Cancel, &operation.operation)
+                .unwrap();
+            assert!(state.error.is_none());
+            assert!(state.dialog.is_some());
+            assert!(matches!(
+                state.registry.as_ref().unwrap().snapshot().operation,
+                RegistryOperation::Cancelling
+            ));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_file_picker_cancel_preserves_previous_error() {
+        let mut state = UserUpscaleUi {
+            registry: Some(UserUpscaleRegistry::for_typing_test(
+                crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル"),
+            )),
+            dialog: Some(Dialog::Add(TextInputDialogState::Closed)),
+            error: Some("前のモデルの検査エラー".into()),
+            ..Default::default()
+        };
+        let picked_path: Option<std::path::PathBuf> = None;
+        state
+            .apply_dialog_action(
+                picked_path.map(DialogAction::Inspect).unwrap_or_default(),
+                &RegistryOperation::Idle,
+            )
+            .unwrap();
+        assert_eq!(state.error.as_deref(), Some("前のモデルの検査エラー"));
+        assert!(matches!(state.dialog, Some(Dialog::Add(_))));
+        assert!(matches!(
+            state.registry.as_ref().unwrap().snapshot().operation,
+            RegistryOperation::Idle
+        ));
+    }
+
+    #[cfg(windows)]
+    fn assert_completion_keeps_preferences_key_ownership(make_event: fn() -> RegistryEvent) {
+        use super::super::preferences::PreferencesPage;
+
+        for (key, dirty, searching) in [
+            (egui::Key::Escape, false, false),
+            (egui::Key::Escape, true, false),
+            (egui::Key::Escape, true, true),
+            (egui::Key::Enter, false, true),
+            (egui::Key::Enter, true, true),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let idle = Arc::new(crate::ai::user_upscale_registry::snapshot_for_test(
+                "写真用モデル",
+            ));
+            let mut busy = (*idle).clone();
+            let event = make_event();
+            busy.operation = match &event {
+                RegistryEvent::Published { .. } => RegistryOperation::Saving,
+                RegistryEvent::Cancelled => RegistryOperation::Cancelling,
+                _ => unreachable!(),
+            };
+            app.user_upscale.registry = Some(UserUpscaleRegistry::for_typing_test(busy));
+            app.user_upscale.dialog = Some(Dialog::Delete(idle.items[0].id));
+            app.open_preferences_page(PreferencesPage::AiBackend);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::ime_focus::install_ime_input_policy(ctx);
+                })
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui_state(
+                    move |root,
+                          (app, completion): &mut (
+                        crate::app::AppTestEnvForTest,
+                        Option<RegistryEvent>,
+                    )| {
+                        let ctx = root.ctx();
+                        app.update_ime_state(ctx);
+                        if let Some(event) = completion.take() {
+                            // Use the production completion consumer before drawing, as logic_service does.
+                            assert_eq!(
+                                ctx.memory(|memory| memory.top_modal_layer()),
+                                Some(user_upscale_backdrop_layer())
+                            );
+                            app.accept_user_registry_update(idle.clone(), vec![event]);
+                            assert!(!app.user_upscale_modal_open());
+                            assert!(ctx.input(|input| input.key_pressed(key)));
+                            assert!(app.user_upscale_blocks_preferences_keys(ctx));
+                        }
+                        app.show_preferences_dialog(ctx);
+                    },
+                    (app, None),
+                );
+            harness.run_steps(12);
+            let initial_restore = harness.state().0.settings.preferences_restore_position;
+            {
+                let draft = harness.state_mut().0.pref_state.as_mut().unwrap();
+                if dirty {
+                    draft.settings.preferences_restore_position = !initial_restore;
+                }
+                if searching {
+                    draft.search_query = "アップスケール".into();
+                    draft.showing_results = true;
+                }
+            }
+            harness.ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
+            harness.state_mut().1 = Some(make_event());
+            harness.key_press(key);
+            harness.run_steps(1);
+            let app = &harness.state().0;
+            assert!(!app.user_upscale_modal_open());
+            assert!(
+                app.show_preferences,
+                "completion must not close preferences: {event:?}, {key:?}"
+            );
+            assert!(
+                !app.show_preferences_discard_confirm,
+                "completion must not ask to discard the draft"
+            );
+            let draft = app.pref_state.as_ref().unwrap();
+            assert_eq!(
+                draft.settings.preferences_restore_position,
+                initial_restore ^ dirty
+            );
+            assert_eq!(
+                draft.search_query,
+                if searching {
+                    "アップスケール"
+                } else {
+                    ""
+                }
+            );
+            assert_eq!(draft.showing_results, searching);
+
+            // The boundary expires naturally; no sticky state may swallow a later key.
+            harness.run_steps(12);
+            assert!(
+                !harness
+                    .state()
+                    .0
+                    .user_upscale_blocks_preferences_keys(&harness.ctx)
+            );
+            if key == egui::Key::Enter {
+                harness.ctx.memory_mut(|memory| {
+                    if let Some(id) = memory.focused() {
+                        memory.surrender_focus(id);
+                    }
+                });
+                harness.key_press(egui::Key::Enter);
+                harness.run_steps(1);
+                assert!(
+                    !harness
+                        .state()
+                        .0
+                        .pref_state
+                        .as_ref()
+                        .unwrap()
+                        .showing_results,
+                    "Enter must select a search result once the modal boundary is gone"
+                );
+            }
+            {
+                let draft = harness.state_mut().0.pref_state.as_mut().unwrap();
+                draft.settings.preferences_restore_position = initial_restore;
+                draft.search_query.clear();
+                draft.showing_results = false;
+            }
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(1);
+            assert!(
+                !harness.state().0.show_preferences,
+                "Escape without a child modal must still close clean preferences"
+            );
+            assert!(!harness.state().0.show_preferences_discard_confirm);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_published_completion_keeps_preferences_enter_escape_owned_by_modal() {
+        assert_completion_keeps_preferences_key_ownership(|| RegistryEvent::Published {
+            deleted: None,
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_cancelled_completion_keeps_preferences_enter_escape_owned_by_modal() {
+        assert_completion_keeps_preferences_key_ownership(|| RegistryEvent::Cancelled);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_upscale_modal_keeps_preferences_opaque_and_blocks_background_until_cancel() {
+        use super::super::preferences::{PreferencesOpenRequest, PreferencesPage};
+        use egui_kittest::kittest::NodeT;
+
+        fn painted_rects(output: &egui::FullOutput) -> Vec<&egui::epaint::RectShape> {
+            fn collect<'a>(shape: &'a egui::Shape, rects: &mut Vec<&'a egui::epaint::RectShape>) {
+                match shape {
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            collect(shape, rects);
+                        }
+                    }
+                    egui::Shape::Rect(rect) => rects.push(rect),
+                    _ => {}
+                }
+            }
+            let mut rects = Vec::new();
+            for shape in &output.shapes {
+                collect(&shape.shape, &mut rects);
+            }
+            rects
+        }
+
+        fn click_at(
+            harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
+            pos: egui::Pos2,
+        ) {
+            harness.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(1);
+            }
+        }
+
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let snapshot = crate::ai::user_upscale_registry::snapshot_for_test("写真用モデル");
+            let id = snapshot.items[0].id;
+            app.user_upscale.registry = Some(UserUpscaleRegistry::for_typing_test(snapshot));
+            app.open_preferences_request(PreferencesOpenRequest {
+                page: PreferencesPage::AiBackend,
+                anchor: Some("ai-backend/upscale-models"),
+            });
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(move |ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::ime_focus::install_ime_input_policy(ctx);
+                    crate::os_theme::apply_resolved(ctx, theme);
+                })
+                .with_size(egui::vec2(1600.0, 1600.0))
+                .build_ui_state(
+                    |root, app| {
+                        app.update_ime_state(root.ctx());
+                        app.poll_user_upscale_models(root.ctx());
+                        app.show_preferences_dialog(root.ctx());
+                    },
+                    app,
+                );
+            harness.run_steps(20);
+            // egui::Window::new(title) hashes `title.text()` (an Option<Cow<str>>), not the bare str.
+            let background = egui::LayerId::new(
+                egui::Order::Middle,
+                egui::Id::unique(Some(std::borrow::Cow::Borrowed("環境設定"))),
+            );
+            let backdrop = user_upscale_backdrop_layer();
+            let dialog = egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("user-upscale-dialog"),
+            );
+            let fill = egui::Frame::window(&harness.ctx.global_style()).fill;
+            assert_eq!(fill.a(), 255);
+            let backdrop_color = egui::Modal::new(backdrop.id).backdrop_color;
+            // The second Add also exercises the reused Window/backdrop layers.
+            for action in [
+                ManagementAction::Add,
+                ManagementAction::Rename(id),
+                ManagementAction::Delete(id),
+                ManagementAction::Add,
+            ] {
+                let ctx = harness.ctx.clone();
+                harness
+                    .state_mut()
+                    .apply_user_model_management(&ctx, action);
+                // A leaked Add would clear this draft even if the dialog kind stayed Add.
+                harness.state_mut().user_upscale.name = "保持する名前".into();
+                harness.run_steps(12);
+                // Keep parent targets exposed: clicks must reach the backdrop, not child controls.
+                let mut area = egui::AreaState::load(&harness.ctx, dialog.id).unwrap();
+                area.set_left_top_pos(egui::pos2(950.0, 40.0));
+                harness
+                    .ctx
+                    .memory_mut(|memory| memory.areas_mut().set_state(dialog, area));
+                harness.run_steps(12);
+                let layers: Vec<_> = harness.ctx.memory(|memory| memory.layer_ids().collect());
+                let at = |layer| {
+                    layers
+                        .iter()
+                        .position(|candidate| *candidate == layer)
+                        .unwrap()
+                };
+                assert!(at(background) < at(backdrop));
+                assert_eq!(at(backdrop) + 1, at(dialog));
+                assert_eq!(
+                    harness.ctx.memory(|memory| memory.top_modal_layer()),
+                    Some(backdrop)
+                );
+                assert!(
+                    !harness
+                        .ctx
+                        .memory(|memory| memory.allows_interaction(background))
+                );
+                assert!(
+                    harness
+                        .ctx
+                        .memory(|memory| memory.allows_interaction(dialog))
+                );
+                let rects = painted_rects(harness.output());
+                assert!(
+                    rects
+                        .iter()
+                        .any(|rect| rect.rect == harness.ctx.content_rect()
+                            && rect.fill == backdrop_color)
+                );
+                for layer in [background, dialog] {
+                    let window = harness
+                        .ctx
+                        .memory(|memory| memory.area_rect(layer.id))
+                        .unwrap();
+                    assert!(
+                        rects
+                            .iter()
+                            .any(|rect| (rect.rect.left() - window.left()).abs() <= 1.0
+                                && (rect.rect.width() - window.width()).abs() <= 1.0
+                                && (rect.rect.height() - window.height()).abs() <= 1.0
+                                && rect.fill == fill),
+                        "Window frame must remain fully opaque: {layer:?}"
+                    );
+                }
+                let original =
+                    std::mem::discriminant(&harness.state().user_upscale.dialog.unwrap());
+                // Raw pointer events exercise hit testing rather than AccessKit's disabled gate.
+                for label in ["追加…", "  OK  "] {
+                    let pos = harness.get_by_label(label).rect().center();
+                    let window = harness
+                        .ctx
+                        .memory(|memory| memory.area_rect(dialog.id))
+                        .unwrap();
+                    assert!(
+                        !window.contains(pos),
+                        "background target must be exposed: {label}"
+                    );
+                    click_at(&mut harness, pos);
+                    assert_eq!(harness.state().user_upscale.name, "保持する名前");
+                    assert!(harness.state().show_preferences);
+                    assert!(harness.state().pref_state.is_some());
+                    assert_eq!(
+                        std::mem::discriminant(&harness.state().user_upscale.dialog.unwrap()),
+                        original
+                    );
+                }
+                let window = harness
+                    .ctx
+                    .memory(|memory| memory.area_rect(dialog.id))
+                    .unwrap();
+                let cancel = harness
+                    .get_all_by_label("キャンセル")
+                    .find(|node| window.contains_rect(node.rect()))
+                    .unwrap();
+                assert!(!cancel.accesskit_node().is_disabled());
+                let pos = cancel.rect().center();
+                click_at(&mut harness, pos);
+                harness.run_steps(12);
+                assert!(!harness.state().user_upscale_modal_open());
+                assert!(harness.state().show_preferences);
+                assert!(
+                    harness
+                        .ctx
+                        .memory(|memory| memory.top_modal_layer())
+                        .is_none()
+                );
+                assert!(
+                    harness
+                        .ctx
+                        .memory(|memory| memory.allows_interaction(background))
+                );
+                // Positive control: the same parent button works again after cancellation.
+                let pos = harness.get_by_label("追加…").rect().center();
+                click_at(&mut harness, pos);
+                harness.run_steps(12);
+                assert!(matches!(
+                    harness.state().user_upscale.dialog,
+                    Some(Dialog::Add(_))
+                ));
+                let window = harness
+                    .ctx
+                    .memory(|memory| memory.area_rect(dialog.id))
+                    .unwrap();
+                let pos = harness
+                    .get_all_by_label("キャンセル")
+                    .find(|node| window.contains_rect(node.rect()))
+                    .unwrap()
+                    .rect()
+                    .center();
+                click_at(&mut harness, pos);
+                harness.run_steps(12);
+                assert!(!harness.state().user_upscale_modal_open());
+            }
+            // Close the clean preferences draft without writing settings.
+            let pos = harness.get_by_label("キャンセル").rect().center();
+            click_at(&mut harness, pos);
+            assert!(!harness.state().show_preferences);
+        }
     }
 
     #[test]

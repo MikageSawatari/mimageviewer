@@ -1,4 +1,4 @@
-//! §1.801: synchronous main fullscreen-return diagnostics, never a navigation owner.
+//! Open/refusal and §1.801 synchronous fullscreen-return diagnostics, never a navigation owner.
 use std::cell::Cell;
 use std::time::Instant;
 
@@ -208,12 +208,46 @@ impl Wait {
     }
 }
 
+/// Record an attempted open, never a modal query made by a timer or renderer.
+pub(crate) fn document_open_modal_refused(
+    entry: &'static str,
+    reason: &'static str,
+    context: u64,
+    seq: u64,
+) {
+    #[cfg(test)]
+    record(TestEvent::ModalRefused {
+        entry,
+        reason,
+        context,
+    });
+    crate::logger::log(format!(
+        "document open refused entry={entry} reason={reason} context={context} seq={seq}"
+    ));
+    super::event(
+        "nav",
+        "document_open_modal_refused",
+        None,
+        seq,
+        &[
+            ("entry", entry.into()),
+            ("reason", reason.into()),
+            ("context", context.into()),
+        ],
+    );
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TestEvent {
     Stage(Stage, Outcome),
     Attempt(WaitSite),
     Acquired(WaitSite),
+    ModalRefused {
+        entry: &'static str,
+        reason: &'static str,
+        context: u64,
+    },
 }
 #[cfg(test)]
 thread_local! {

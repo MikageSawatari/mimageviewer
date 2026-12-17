@@ -67,6 +67,7 @@ struct Checkpoint {
     trim_save_pending: bool,
     rescan_pending: bool,
     hydration_ids: Option<(u64, Option<u64>)>,
+    animation_frames: Vec<(usize, usize)>,
 }
 
 thread_local! {
@@ -96,6 +97,21 @@ pub(super) fn observe(name: &'static str, app: &App, ctx: &egui::Context) {
                     .sidecar_restore
                     .as_ref()
                     .map(|state| state.connection_request_ids_for_test()),
+                animation_frames: {
+                    let mut frames = app
+                        .fs_cache
+                        .iter()
+                        .filter_map(|(&idx, entry)| {
+                            if let FsCacheEntry::Animated { frames, .. } = entry {
+                                Some((idx, frames.len()))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    frames.sort_unstable();
+                    frames
+                },
             });
         }
     });
@@ -796,6 +812,108 @@ impl egui::Plugin for DiscardFirst {
             ui.ctx().request_discard("connection replay");
         }
     }
+}
+
+#[test]
+#[cfg(windows)]
+fn anim_stream_1082_real_full_discard_services_each_stream_once_per_pass() {
+    use crate::fs_animation::{AnimationPlayback, AnimationStream, AnimationStreamMessage};
+    let mut env = prepared();
+    let ctx = context();
+    for idx in 0..2 {
+        let path = env.tmp.path().join(format!("multipass-{idx}.webp"));
+        image(&mut env, &ctx, path);
+        env.record_page_dims_for_spread(idx, (200, 300));
+    }
+    env.fullscreen_idx = Some(0);
+    env.viewer_presentation = ViewerPresentation::MainWindow;
+    env.native_video_in_window_active = true;
+    env.reading_flow = crate::settings::ReadingFlow::Paged;
+    env.spread_mode = crate::settings::SpreadMode::Ltr;
+    let mut backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
+    // Settle startup/layout passes before publishing the stream messages.
+    full(&mut backend, &mut env, Vec::new());
+    assert_eq!(env.animation_display_set(), HashSet::from([0, 1]));
+    let mut senders = Vec::new();
+    let mut cancellations = Vec::new();
+    for idx in 0..2 {
+        let ticket = FsPageLoadScheduler::new().request(
+            0,
+            idx,
+            FsPageLoadPriority::High,
+            FsPageLoadContract::Sequential,
+            None,
+            1082,
+        );
+        cancellations.push(ticket.cancel_token());
+        let (tx, rx) = mpsc::channel();
+        let loaded = crate::fs_animation::load_animation_textures(
+            &ctx,
+            idx,
+            vec![(egui::ColorImage::filled([2, 3], egui::Color32::RED), 0.04)],
+        );
+        env.fs_cache.insert(
+            idx,
+            FsCacheEntry::Animated {
+                frames: loaded.textures,
+                frame_pixels: loaded.frame_pixels,
+                current_frame: 0,
+                playback: AnimationPlayback::Paused,
+                source_dims: Some([200, 300]),
+                load_seq: 1082,
+                stream: Some(AnimationStream {
+                    rx,
+                    ticket,
+                    format: CanonicalAnimatedFormat::WebP,
+                    playable: false,
+                    total_frames: Some(6),
+                    expansion_started_at: None,
+                    head_created_at: std::time::Instant::now(),
+                }),
+            },
+        );
+        for _ in 0..5 {
+            tx.send(AnimationStreamMessage::Frame(
+                egui::ColorImage::filled([2, 3], egui::Color32::BLUE),
+                0.04,
+            ))
+            .unwrap();
+        }
+        senders.push(tx);
+    }
+    ctx.add_plugin(DiscardFirst);
+    let trace = Trace::start();
+    let frame = ctx.cumulative_frame_nr();
+    // Run the real App::ui -> update_frame -> FullscreenDecode Background
+    // service, not direct calls to poll_prefetch or the service wrapper.
+    full(&mut backend, &mut env, Vec::new());
+    assert_eq!(ctx.cumulative_frame_nr(), frame + 1);
+    let checkpoints = trace.take();
+    for checkpoint in ["media_after", "materials_after"] {
+        let passes = checkpoints
+            .iter()
+            .filter(|point| point.name == checkpoint)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            passes.len(),
+            2,
+            "{checkpoint}: discard must replay the actual App update"
+        );
+        assert_eq!((passes[0].pass, passes[1].pass), (0, 1));
+        assert_eq!(passes[0].animation_frames, vec![(0, 2), (1, 2)]);
+        assert_eq!(passes[1].animation_frames, vec![(0, 3), (1, 3)]);
+    }
+    for idx in 0..2 {
+        assert!(
+            matches!(env.fs_cache.get(&idx), Some(FsCacheEntry::Animated {
+            frames, stream: Some(_), ..
+        }) if frames.len() == 3)
+        );
+        assert!(!cancellations[idx].load(Ordering::Relaxed));
+    }
+    drop(senders);
+    drop(env);
+    ctx.tex_manager().write().take_delta().clear();
 }
 
 #[test]

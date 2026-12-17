@@ -222,7 +222,7 @@ fn run_worker(
         }
         let (event, source, output) = match result {
             Ok(DecodedFrame { image, source_size }) => {
-                let size = image.size;
+                let size = image.resolution();
                 (
                     Event::FrameReady {
                         index,
@@ -470,7 +470,7 @@ pub(crate) fn finish_frame_image(
     cancel: &Arc<AtomicBool>,
     size_before_rotation: impl FnOnce([u32; 2]) -> [u32; 2],
 ) -> Result<LoadedFrame, String> {
-    let src = [image.size[0] as u32, image.size[1] as u32];
+    let src = [image.resolution()[0] as u32, image.resolution()[1] as u32];
     let dims = size_before_rotation(src);
     let rgba = image::RgbaImage::from_raw(
         src[0],
@@ -603,8 +603,8 @@ mod tests {
         let ai = fake_ai(activity.clone(), move |image, _| {
             assert_eq!(lease.load(Ordering::Acquire), 1);
             // AI sees the original source before display sizing or rotation.
-            assert_eq!(image.size, [6, 4]);
-            let index = image.pixels[0].r();
+            assert_eq!(image.resolution(), [6, 4]);
+            let index = image.pixels()[0].r();
             observed
                 .lock()
                 .unwrap()
@@ -635,7 +635,7 @@ mod tests {
                     let dims =
                         flipbook_frame_dims(expected_source, specs[index].rotation, [8, 8], 4, 128);
                     let expected = if index == 2 { [dims[1], dims[0]] } else { dims };
-                    assert_eq!(image.size, expected.map(|v| v as usize));
+                    assert_eq!(image.resolution(), expected.map(|v| v as usize));
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 _ => panic!("unexpected result"),
@@ -842,7 +842,7 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(decoded.source_size, [2, 1]);
-                assert_eq!(decoded.image.size, [1, 2]);
+                assert_eq!(decoded.image.resolution(), [1, 2]);
             },
         );
         assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -965,7 +965,7 @@ mod tests {
             panic!("ready")
         };
         assert_eq!(index, 0);
-        assert_eq!(image.size, [2, 3]);
+        assert_eq!(image.resolution(), [2, 3]);
         assert_eq!(source_size, [30, 20]);
     }
 

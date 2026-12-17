@@ -45,14 +45,6 @@ use crate::keymap::{
     VIDEO_SEEK_STRIP_ACTIONS,
 };
 
-/// Execution ownership is distinct from the HWND which happened to receive a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum VideoKeyActionSurface {
-    Native,
-    EguiVideo,
-    EguiMusic,
-}
-
 #[cfg(windows)]
 #[derive(Debug)]
 pub(crate) struct NativePresentationCloseResult {
@@ -1900,6 +1892,13 @@ impl App {
         if let Some(message) = self
             .take_audio_track_open_notice_toast(fs_idx)
             .or_else(|| self.take_audio_track_failure_toast(fs_idx))
+            .map(str::to_owned)
+            .or_else(|| {
+                self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
+                    FsCacheEntry::Video { player, .. } => player.take_audio_output_notice(),
+                    _ => None,
+                })
+            })
         {
             if self.fs_music_view_active(fs_idx) {
                 self.show_feedback_warning(message.to_string());
@@ -3139,7 +3138,7 @@ impl App {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(all(test, windows))]
     pub(crate) fn execute_video_presentation_host_effect(
         &mut self,
         ctx: &egui::Context,
@@ -3782,6 +3781,16 @@ impl App {
                 }
                 crate::video::NativeVideoOutputEvent::NavigateItem { delta, .. } => {
                     self.navigate_native_video_fullscreen(ctx, fs_idx, delta);
+                }
+                crate::video::NativeVideoOutputEvent::NormalWheel { delta, alt: true } => {
+                    if let Some(
+                        crate::ring_shortcut::VideoNormalWheelResolvedAction::NavigateDelta(delta),
+                    ) = self.settings.ring_shortcuts.resolve_video_normal_wheel(
+                        delta as f32,
+                        crate::ring_shortcut::VideoWheelModifier::Alt,
+                    ) {
+                        self.navigate_native_video_fullscreen(ctx, fs_idx, delta);
+                    }
                 }
                 crate::video::NativeVideoOutputEvent::CloseFullscreen { generation } => {
                     if !Self::accept_native_video_close_with_committed(
@@ -5062,10 +5071,30 @@ impl App {
 
     #[cfg(windows)]
     pub(super) fn native_video_fullscreen_active_for_main_backdrop(&self) -> bool {
-        if self.viewer_session_is_detached_or_switching() {
-            return false;
-        }
-        if !self.viewer_session_blocks_main_window() {
+        self.native_video_main_backdrop_for_session(
+            self.current_viewer_session_is_detached_or_switching(),
+        )
+    }
+
+    #[cfg(windows)]
+    pub(super) fn native_video_close_active_for_main_backdrop(
+        &self,
+        closing_presentation: ViewerPresentation,
+    ) -> bool {
+        self.native_video_main_backdrop_for_session(
+            closing_presentation == ViewerPresentation::DetachedWindow,
+        )
+    }
+
+    #[cfg(windows)]
+    fn native_video_main_backdrop_for_session(&self, current_detached_or_switching: bool) -> bool {
+        // Rendering supplies its projected current session; close supplies the
+        // committed display. Both resolve main blocking with the same predicate
+        // and retain the existing exclusion for at-rest detached contexts.
+        if self.active_detached_context_is_at_rest()
+            || !self
+                .viewer_session_blocks_main_window_for_detached_state(current_detached_or_switching)
+        {
             return false;
         }
         let Some(fs_idx) = self.fullscreen_idx else {
@@ -5241,6 +5270,22 @@ impl App {
 
     #[cfg(windows)]
     fn process_pending_main_foreground_reclaim(&mut self, ctx: &egui::Context) {
+        self.process_pending_main_foreground_reclaim_with(
+            ctx,
+            crate::video::native_window::is_window_alive,
+            crate::video::native_window::claim_foreground,
+        );
+    }
+
+    /// Keep the reclaim consumer identical in headless close-route tests; only
+    /// native window observations and the foreground request are substituted.
+    #[cfg(windows)]
+    fn process_pending_main_foreground_reclaim_with(
+        &mut self,
+        ctx: &egui::Context,
+        is_window_alive: impl FnOnce(u64) -> bool,
+        claim_foreground: impl FnOnce(u64) -> crate::video::native_window::ForegroundClaimReport,
+    ) {
         if !self.pending_main_foreground_reclaim {
             return;
         }
@@ -5268,9 +5313,7 @@ impl App {
         // のみ `is_window_alive` で精密に destroy 検出する。close_fullscreen 後に presenter
         // 側で SetForegroundWindow が走ってもユーザー操作で奪回できるので、これで十分。
         let presenter_destroyed = if self.pending_main_foreground_reclaim_after_hwnd != 0 {
-            !crate::video::native_window::is_window_alive(
-                self.pending_main_foreground_reclaim_after_hwnd,
-            )
+            !is_window_alive(self.pending_main_foreground_reclaim_after_hwnd)
         } else {
             false
         };
@@ -5280,7 +5323,7 @@ impl App {
             .unwrap_or(true);
         if presenter_destroyed {
             if let Some(hwnd_raw) = self.main_hwnd {
-                let report = crate::video::native_window::claim_foreground(hwnd_raw as u64);
+                let report = claim_foreground(hwnd_raw as u64);
                 crate::logger::log(format!(
                     "[native-video] reclaim main foreground hwnd=0x{:x} \
                      foreground=0x{:x} post=0x{:x} attach={} set_foreground={} \
@@ -5323,7 +5366,7 @@ impl App {
     ///
     /// `native_video_in_window_active` (= 実モード) はここでは**触らない**。presenter が
     /// candidate を publish して `PlacementCommitted` を返したとき
-    /// `apply_video_presentation_switched` で更新する。これにより再構築中も App は
+    /// `apply_video_session_switched` で更新する。これにより再構築中も App は
     /// 「実際に画面に出ているウィンドウ」の presentation を指し続け、旧 child HWND を
     /// fullscreen / VST owner と誤認しない
     /// (Codex P1)。`request_id` で遅延イベントの誤適用を防ぐ (Codex P2)。
@@ -5501,17 +5544,7 @@ impl App {
     /// toggle 時点で save してしまうと、presenter rebuild 中に crash / Alt+F4 で落ちた場合に
     /// 「ユーザーが見ていない未確定モード」が次回起動時に持ち越される。
     #[cfg(windows)]
-    pub(crate) fn apply_video_presentation_switched(&mut self, presentation: ViewerPresentation) {
-        let independent = if presentation == self.viewer_presentation {
-            self.detached_viewer_independent_active
-        } else {
-            self.explicit_presentation_is_independent(presentation)
-        };
-        self.apply_video_session_switched(presentation, independent);
-    }
-
-    #[cfg(windows)]
-    fn apply_video_session_switched(
+    pub(super) fn apply_video_session_switched(
         &mut self,
         presentation: ViewerPresentation,
         independent: bool,
@@ -6221,11 +6254,16 @@ impl App {
             }
         }
         let resolved_normal_wheel = match &event {
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta } => self
-                .settings
-                .ring_shortcuts
-                .video_normal_wheel_action
-                .resolve(*delta as f32),
+            crate::video::NativeVideoOutputEvent::NormalWheel { delta, alt } => {
+                self.settings.ring_shortcuts.resolve_video_normal_wheel(
+                    *delta as f32,
+                    if *alt {
+                        crate::ring_shortcut::VideoWheelModifier::Alt
+                    } else {
+                        crate::ring_shortcut::VideoWheelModifier::None
+                    },
+                )
+            }
             _ => None,
         };
         let current_epoch = self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
@@ -6517,6 +6555,17 @@ impl App {
                         self.settings.video_volume = volume;
                         self.settings.save();
                     }
+                }
+                Some(crate::ring_shortcut::VideoNormalWheelResolvedAction::SeekSeconds(delta)) => {
+                    if self.normalize_scan_is_modal_for_current_player(fs_idx) {
+                        return None;
+                    }
+                    let _ = self.seek_media_relative_for_surface(
+                        VideoKeyActionSurface::Native,
+                        fs_idx,
+                        delta,
+                    );
+                    self.request_native_video_hud_repaint(ctx);
                 }
                 None => {}
             },
@@ -9842,6 +9891,7 @@ impl App {
             );
             let interlace_detected = info.dynamic.interlace_detected.load(Ordering::Acquire);
             crate::video::native_presenter::NativeOverlayMetadata {
+                audio_output_status: player.audio_output_status(),
                 item_key: item_key.clone(),
                 file_name,
                 title: info.title.clone(),
@@ -9895,6 +9945,7 @@ impl App {
             }
         } else {
             crate::video::native_presenter::NativeOverlayMetadata {
+                audio_output_status: player.audio_output_status(),
                 item_key,
                 file_name,
                 title: None,
@@ -12977,21 +13028,6 @@ impl App {
         }
     }
 
-    pub(crate) fn show_video_key_seek_outcome(
-        &mut self,
-        outcome: crate::video::RelativeSeekOutcome,
-    ) {
-        match outcome {
-            crate::video::RelativeSeekOutcome::AtStart => {
-                self.show_feedback_toast("動画先頭です".to_string());
-            }
-            crate::video::RelativeSeekOutcome::AtEnd => {
-                self.show_feedback_toast("動画末尾です".to_string());
-            }
-            crate::video::RelativeSeekOutcome::Seeked => {}
-        }
-    }
-
     /// The egui video key handler batches seeks and reports only its final boundary outcome.
     /// All other callers use the wrapper above; native/music retain their own existing hints.
     pub(crate) fn execute_video_key_action_with_seek_outcome(
@@ -13180,25 +13216,10 @@ impl App {
                     _ => (VideoSeekStep::Large, 1.0),
                 };
                 let delta = direction * self.settings.video_seek_seconds(step);
-                match surface {
-                    Native => self.native_video_seek_relative_with_hint(fs_idx, delta),
-                    EguiMusic => self.music_seek_relative(fs_idx, delta),
-                    EguiVideo => {
-                        let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx)
-                        else {
-                            unreachable!()
-                        };
-                        let outcome = player.seek_relative(
-                            delta,
-                            crate::video::SeekPlayback::PreserveIntent,
-                            crate::video::SeekOrigin::User,
-                        );
-                        return (
-                            VideoKeyActionResult::Accepted(FsKeyAction::default()),
-                            Some(outcome),
-                        );
-                    }
-                }
+                return (
+                    VideoKeyActionResult::Accepted(FsKeyAction::default()),
+                    self.seek_media_relative_for_surface(surface, fs_idx, delta),
+                );
             }
             KeyAction::VideoVolumeUp | KeyAction::VideoVolumeDown => {
                 let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
@@ -13382,7 +13403,7 @@ impl App {
         None
     }
 
-    #[cfg(windows)]
+    #[cfg(all(test, windows))]
     fn dispatch_native_video_key_event(
         &mut self,
         ctx: &egui::Context,
@@ -17510,8 +17531,9 @@ mod manual_nav_wrap_native_media_tests {
         app.fullscreen_idx = Some(0);
         let (_sender, receiver) = std::sync::mpsc::channel();
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::new(AtomicBool::new(false)),
-            rx: receiver,
+            owner: app
+                .capture_folder_nav_request_owner_with_cancel(Arc::new(AtomicBool::new(false))),
+            rx: (receiver).into(),
             forward: true,
             mode: FolderNavMode::Fullscreen,
         });
@@ -20426,6 +20448,326 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn native_normal_wheel_seek_preserves_intent_bounds_and_accumulates_pending_targets() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let ctx = egui::Context::default();
+        for playing in [false, true] {
+            for alt in [false, true] {
+                for delta in [-120, 120] {
+                    let (mut app, idx) = setup_seek_app();
+                    app.settings.audio_normalize_enabled = false;
+                    app.settings.ring_shortcuts.video_normal_wheel_action =
+                        crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+                    app.settings.ring_shortcuts.video_normal_wheel_seek_secs = 7;
+                    app.settings.ring_shortcuts.video_normal_wheel_alt_seek_secs = 41;
+                    let player = app.fs_video_player(idx).unwrap();
+                    player.set_playing(playing);
+                    // Seed an exact pending target so the playing fixture does not
+                    // depend on elapsed wall time between input events.
+                    player.seek(
+                        100.0,
+                        crate::video::SeekPlayback::PreserveIntent,
+                        crate::video::SeekOrigin::User,
+                    );
+                    let epoch = player.native_source_epoch().unwrap();
+                    let step = if alt { 41.0 } else { 7.0 } * if delta < 0 { 1.0 } else { -1.0 };
+                    for count in 1..=2 {
+                        app.handle_native_video_output_event(
+                            &ctx,
+                            idx,
+                            epoch,
+                            Ev::NormalWheel { delta, alt },
+                        );
+                        assert_eq!(player_seek_base(&app, idx), 100.0 + step * f64::from(count));
+                        assert_eq!(app.fs_video_player(idx).unwrap().intent_playing(), playing);
+                        assert_eq!(app.fullscreen_idx, Some(idx));
+                        assert!(app.native_video_deferred_nav_delta.is_none());
+                    }
+                    let before = player_seek_base(&app, idx);
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        epoch.wrapping_add(1),
+                        Ev::NormalWheel { delta, alt },
+                    );
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx + 1,
+                        epoch,
+                        Ev::NormalWheel { delta, alt },
+                    );
+                    assert_eq!(player_seek_base(&app, idx), before);
+                }
+            }
+        }
+        for (position, delta, expected) in [
+            (0.0, 120, 0.0),
+            (2.0, 120, 0.0),
+            (298.0, -120, 299.9),
+            (299.9, -120, 299.9),
+        ] {
+            let (mut app, idx) = setup_seek_app();
+            app.settings.audio_normalize_enabled = false;
+            app.settings.ring_shortcuts.video_normal_wheel_action =
+                crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+            app.settings.ring_shortcuts.video_normal_wheel_seek_secs = 7;
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_position_for_test(position);
+            let epoch = app
+                .fs_video_player(idx)
+                .unwrap()
+                .native_source_epoch()
+                .unwrap();
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                epoch,
+                Ev::NormalWheel { delta, alt: false },
+            );
+            assert_eq!(player_seek_base(&app, idx), expected);
+            assert_eq!(app.fullscreen_idx, Some(idx));
+            assert!(app.native_video_deferred_nav_delta.is_none());
+        }
+    }
+
+    fn install_normal_wheel_modal_scan(app: &mut App, idx: usize) {
+        app.settings.audio_normalize_enabled = false;
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.set_opened_audio_stream_for_test(1, 0);
+        }
+        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+            owner_context_id: app.projected_viewer_context_id(),
+            fs_idx: idx,
+            stream_index: 1,
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(crate::video::normalize_scanner::NormalizeScanProgress::default()),
+            rx: std::sync::mpsc::channel().1,
+            was_playing: false,
+            file_path: path,
+            target_lufs_milli: -14_000,
+            provisional_applied: false,
+            provisional_result: None,
+            _join: std::thread::spawn(|| {}),
+        });
+        assert!(app.normalize_scan_is_modal_for_current_player(idx));
+    }
+
+    #[test]
+    fn native_normal_wheel_seek_scan_gate_and_alt_navigation_keep_source_ownership() {
+        use crate::ring_shortcut::VideoNormalWheelActionId as Action;
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let ctx = egui::Context::default();
+        for alt in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            install_normal_wheel_modal_scan(&mut app, idx);
+            app.settings.ring_shortcuts.video_normal_wheel_action = Action::Seek;
+            let epoch = app
+                .fs_video_player(idx)
+                .unwrap()
+                .native_source_epoch()
+                .unwrap();
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                epoch,
+                Ev::NormalWheel { delta: -120, alt },
+            );
+            assert_eq!(player_seek_base(&app, idx), 100.0);
+            if !alt {
+                app.settings.ring_shortcuts.video_normal_wheel_action = Action::AdjustVolume;
+                let before = player_volume(&app, idx);
+                let saved_before = app.settings.video_volume;
+                let generation = crate::settings::save_generation();
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    epoch,
+                    Ev::NormalWheel { delta: -120, alt },
+                );
+                assert_eq!(player_volume(&app, idx), before);
+                assert_eq!(app.settings.video_volume, saved_before);
+                assert_eq!(crate::settings::save_generation(), generation);
+                app.settings.ring_shortcuts.video_normal_wheel_action = Action::Seek;
+            }
+            app.normalize_state.as_mut().unwrap().provisional_applied = true;
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                epoch,
+                Ev::NormalWheel { delta: -120, alt },
+            );
+            let modifier = if alt {
+                crate::ring_shortcut::VideoWheelModifier::Alt
+            } else {
+                crate::ring_shortcut::VideoWheelModifier::None
+            };
+            assert_eq!(
+                player_seek_base(&app, idx),
+                100.0
+                    + f64::from(
+                        app.settings
+                            .ring_shortcuts
+                            .video_normal_wheel_seek_seconds(modifier)
+                    )
+            );
+        }
+        for action in [Action::NavigateItems, Action::AdjustVolume] {
+            for alt in [false, true] {
+                let (mut app, idx) = setup_seek_app();
+                install_normal_wheel_modal_scan(&mut app, idx);
+                app.settings.ring_shortcuts.video_normal_wheel_action = action;
+                let epoch = app
+                    .fs_video_player(idx)
+                    .unwrap()
+                    .native_source_epoch()
+                    .unwrap();
+                let now = std::time::Instant::now();
+                app.native_video_fast_swap_pending = Some(NativeVideoFastSwapPending {
+                    target_idx: idx,
+                    target_path: app.fs_video_player(idx).unwrap().path().clone(),
+                    source_epoch: epoch,
+                    started_at: now,
+                    deadline: now + std::time::Duration::from_secs(2),
+                    parked_live_window_id: None,
+                });
+                let volume = player_volume(&app, idx);
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    epoch.wrapping_add(1),
+                    Ev::NormalWheel { delta: -120, alt },
+                );
+                assert_eq!(
+                    app.native_video_deferred_nav_delta,
+                    (alt || action == Action::NavigateItems).then_some(1)
+                );
+                assert_eq!(player_seek_base(&app, idx), 100.0);
+                assert_eq!(player_volume(&app, idx), volume);
+            }
+        }
+    }
+
+    #[test]
+    fn native_normal_wheel_seek_respects_parked_remote_and_distinct_vst_owners() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let ctx = egui::Context::default();
+        for owner in ["parked", "remote", "music-vst", "video-audio-vst"] {
+            for alt in [false, true] {
+                let (mut app, idx) = setup_seek_app();
+                app.settings.audio_normalize_enabled = false;
+                app.settings.ring_shortcuts.video_normal_wheel_action =
+                    crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+                let epoch = app
+                    .fs_video_player(idx)
+                    .unwrap()
+                    .native_source_epoch()
+                    .unwrap();
+                match owner {
+                    "parked" => app.native_video_parked_live_input_window_id = Some(77),
+                    "remote" => {
+                        let handle = crate::remote_ipc::session::SessionHandle::new();
+                        app.set_remote_session_handle(handle.clone());
+                        handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+                            client_id: "wheel-seek-test".to_owned(),
+                            peer: mimageviewer_ipc::SessionPeerInfo {
+                                connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                                device_name: None,
+                            },
+                        });
+                        assert!(handle.finish_acquire(handle.snapshot().generation));
+                        assert!(app.remote_session_blocks_local_control());
+                    }
+                    "music-vst" => {
+                        app.music_vst_shell = Some(super::super::MusicVstShell {
+                            fs_idx: idx,
+                            activated: true,
+                        })
+                    }
+                    _ => {
+                        app.video_audio_vst = Some(super::super::VideoAudioVstState {
+                            fs_idx: idx,
+                            phase: super::super::VideoAudioVstPhase::Opening,
+                        })
+                    }
+                }
+                let event = Ev::NormalWheel { delta: -120, alt };
+                assert!(
+                    !App::native_video_output_event_is_parked_live_hud_click_activation(&event)
+                );
+                assert!(!App::native_event_allowed_in_music_shell(&event));
+                app.handle_native_video_output_event(&ctx, idx, epoch, event);
+                let expected = if owner == "video-audio-vst" {
+                    100.0
+                        + f64::from(app.settings.ring_shortcuts.video_normal_wheel_seek_seconds(
+                            if alt {
+                                crate::ring_shortcut::VideoWheelModifier::Alt
+                            } else {
+                                crate::ring_shortcut::VideoWheelModifier::None
+                            },
+                        ))
+                } else {
+                    100.0
+                };
+                assert_eq!(player_seek_base(&app, idx), expected, "{owner}/{alt}");
+                assert_eq!(app.fullscreen_idx, Some(idx));
+                assert!(app.native_video_parked_live_activation_requests.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn native_normal_wheel_seek_leaves_tile_cursor_for_space_and_enter() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let ctx = egui::Context::default();
+        for virtual_key in [0x20, 0x0D] {
+            let (mut app, idx) = setup_seek_app();
+            app.settings.audio_normalize_enabled = false;
+            app.settings.ring_shortcuts.video_normal_wheel_action =
+                crate::ring_shortcut::VideoNormalWheelActionId::Seek;
+            app.video_tile_mode_active = true;
+            let path = app.fs_video_player(idx).unwrap().path().clone();
+            app.video_tile_state = Some(crate::ui_video_tile::VideoTileState {
+                video_path: path.clone(),
+                interval_secs: 20.0,
+                worker: crate::video::tile_thumbnails::TileThumbnailWorker::spawn(
+                    path,
+                    vec![],
+                    1,
+                    1,
+                    false,
+                    None,
+                    0,
+                ),
+                timestamps: vec![0.0, 20.0, 40.0, 60.0],
+                tile_w: 160,
+                tile_h: 90,
+                columns: 4,
+                selected_idx: 2,
+            });
+            let epoch = app
+                .fs_video_player(idx)
+                .unwrap()
+                .native_source_epoch()
+                .unwrap();
+            for alt in [false, true] {
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    epoch,
+                    Ev::NormalWheel { delta: -120, alt },
+                );
+                assert_eq!(app.video_tile_state.as_ref().unwrap().selected_idx, 2);
+            }
+            assert!(player_seek_base(&app, idx) > 100.0);
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(virtual_key, false, false));
+            assert_eq!(player_seek_base(&app, idx), 40.0);
+            assert!(app.fs_video_player(idx).unwrap().intent_playing());
+        }
+    }
+
+    #[test]
     fn native_normal_wheel_resolves_current_settings_and_preserves_epoch_ownership() {
         let ctx = egui::Context::default();
         let (mut app, idx) = setup_seek_app();
@@ -20446,7 +20788,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx,
             source_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: -120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: -120,
+                alt: false,
+            },
         );
         assert_eq!(player_volume(&app, idx), expected_down);
         assert_eq!(app.settings.video_volume, expected_down);
@@ -20455,7 +20800,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx,
             stale_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: -120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: -120,
+                alt: false,
+            },
         );
         assert_eq!(player_volume(&app, idx), expected_down);
         assert_eq!(app.settings.video_volume, expected_down);
@@ -20475,7 +20823,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx,
             stale_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: 120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: 120,
+                alt: false,
+            },
         );
         assert_eq!(app.native_video_deferred_nav_delta, Some(-1));
         assert_eq!(player_volume(&app, idx), expected_down);
@@ -20485,7 +20836,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx + 1,
             source_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: 120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: 120,
+                alt: false,
+            },
         );
         assert!(app.native_video_deferred_nav_delta.is_none());
         assert_eq!(player_volume(&app, idx), expected_down);
@@ -20498,7 +20852,10 @@ mod configurable_video_seek_dispatch_tests {
             &ctx,
             idx,
             source_epoch,
-            crate::video::NativeVideoOutputEvent::NormalWheel { delta: 120 },
+            crate::video::NativeVideoOutputEvent::NormalWheel {
+                delta: 120,
+                alt: false,
+            },
         );
         assert_eq!(player_volume(&app, idx), expected_up);
         assert_eq!(app.settings.video_volume, expected_up);
@@ -22496,6 +22853,688 @@ mod section1463_close_route_tests {
         probe
     }
 
+    const RECLAIM_MAIN: u64 = 1_463_902;
+    const RECLAIM_PRESENTER: u64 = 1_463_903;
+
+    fn main_reclaim_fixture(presentation: ViewerPresentation) -> AppTestEnv {
+        let mut app = setup_app();
+        app.items = vec![GridItem::Video(app.tmp.path().join("main.mp4"))];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.visible_indices = vec![0];
+        app.selected = Some(0);
+        app.fullscreen_idx = Some(0);
+        app.settings.auto_fullscreen_zip_pdf = false;
+        app.settings.video_in_window_mode = presentation == ViewerPresentation::MainWindow;
+        app.native_video_in_window_active = presentation == ViewerPresentation::MainWindow;
+        app.viewer_presentation = presentation;
+        app.fs_viewport_presentation = Some(presentation);
+        app.main_hwnd = Some(RECLAIM_MAIN as isize);
+        app.video_presentation_transition.reset_stable(presentation);
+        app
+    }
+
+    fn install_reclaim_presenter(app: &mut App) -> NativeUiProbeForTest {
+        let path = app.items[0].file_operation_path().unwrap().to_path_buf();
+        if !matches!(app.fs_cache.get(&0), Some(FsCacheEntry::Video { .. })) {
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(VideoPlayer::stream_ready_disconnected_for_test(path)),
+                    load_seq: 0,
+                },
+            );
+        }
+        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+            unreachable!();
+        };
+        let probe = player.install_native_ui_probe_for_test();
+        player.set_native_presenter_hwnd_for_test(RECLAIM_PRESENTER);
+        assert_eq!(player.native_source_epoch(), Some(0));
+        assert_eq!(app.native_video_presenter_hwnd(), Some(RECLAIM_PRESENTER));
+        probe
+    }
+
+    /// Prepare the real reducer through native prepare/commit admission. The
+    /// fixture supplies replies instead of creating a presenter or a host HWND.
+    fn prepare_reclaim_transition(app: &mut App, target: ViewerPresentation) -> u64 {
+        let from_detached = app.viewer_presentation == ViewerPresentation::DetachedWindow;
+        if target == ViewerPresentation::DetachedWindow {
+            app.detached_window_manager
+                .create_with_purpose(
+                    WINDOW,
+                    true,
+                    DetachedWindowPurpose::Normal,
+                    MainReturn::Keep,
+                )
+                .unwrap();
+            app.bind_mounted_context_for_test(WINDOW);
+        }
+        let lease = DetachedHostLease {
+            session: App::detached_session_lease(WINDOW),
+            host: Some(DetachedHostClaim {
+                lease: App::detached_session_lease(WINDOW),
+                incarnation: 1,
+                hwnd: WINDOW,
+            }),
+        };
+        let request_id = app.video_presentation_transition.request_transition(
+            target,
+            false,
+            false,
+            RECLAIM_PRESENTER,
+            from_detached.then_some(lease),
+            (target == ViewerPresentation::DetachedWindow).then_some(lease),
+        );
+        app.video_presentation_transition.take_effects();
+        app.video_presentation_transition.drive();
+        assert!(matches!(
+            app.video_presentation_transition.take_effects().as_slice(),
+            [PresentationTransitionEffect::PrepareNative { .. }]
+        ));
+        app.video_presentation_transition
+            .dispatch(PresentationTransitionEvent::NativeReady {
+                request_id,
+                candidate: PresentationCandidate {
+                    presenter_hwnd: RECLAIM_PRESENTER,
+                    native_generation: 7,
+                    host_hwnd: if target == ViewerPresentation::DetachedWindow {
+                        WINDOW
+                    } else {
+                        0
+                    },
+                    requires_retire: true,
+                },
+            });
+        app.video_presentation_transition.drive();
+        assert!(matches!(
+            app.video_presentation_transition.take_effects().as_slice(),
+            [PresentationTransitionEffect::PublishNative { .. }]
+        ));
+        request_id
+    }
+
+    fn drain_reclaim_without_desktop(app: &mut App, ctx: &egui::Context) {
+        app.process_pending_main_foreground_reclaim_with(
+            ctx,
+            |_| false,
+            |target| {
+                let (before, after) = crate::test_native_focus::claim_foreground(target);
+                crate::video::native_window::ForegroundClaimReport {
+                    target_hwnd: target,
+                    foreground_hwnd: before,
+                    post_foreground_hwnd: after,
+                    ..Default::default()
+                }
+            },
+        );
+    }
+
+    fn assert_no_main_reclaim(app: &mut App, ctx: &egui::Context) {
+        assert!(!app.pending_main_foreground_reclaim);
+        assert_eq!(app.pending_main_foreground_reclaim_after_hwnd, 0);
+        assert!(app.pending_main_foreground_reclaim_force_at.is_none());
+        drain_reclaim_without_desktop(app, ctx);
+        assert!(crate::test_native_focus::requests().is_empty());
+    }
+
+    fn close_reclaim_fixture(
+        app: &mut App,
+        ctx: &egui::Context,
+        route: &str,
+    ) -> DetachedCloseOwner {
+        match route {
+            "close" => {
+                let result = app.handle_fullscreen_close_request_owned();
+                assert_eq!(result.outcome, FullscreenCloseRequestOutcome::ClosedNow);
+                result.detached_close_owner.unwrap()
+            }
+            "native-x" => app
+                .handle_native_video_output_event(
+                    ctx,
+                    0,
+                    0,
+                    NativeVideoOutputEvent::Window(NativeVideoWindowEvent::CloseRequested {
+                        generation: 0,
+                    }),
+                )
+                .unwrap(),
+            "detached-x" => {
+                let (accepted, owner) = app
+                    .accept_active_detached_window_close(ctx, WINDOW, "section1463_reclaim_x")
+                    .unwrap();
+                assert!(accepted);
+                owner.unwrap()
+            }
+            "egui-video" => {
+                let VideoKeyActionResult::Accepted(action) = app.execute_video_key_action(
+                    ctx,
+                    0,
+                    KeyAction::VideoCloseFullscreen,
+                    VideoKeyActionSurface::EguiVideo,
+                ) else {
+                    panic!("video close rejected");
+                };
+                action.detached_close_owner.unwrap()
+            }
+            "source-swap" => {
+                let probe = install_swap(app, false);
+                probe.send_event(NativeVideoOutputEvent::CloseFullscreen { generation: 0 });
+                app.drain_native_video_source_swap_pending_events(ctx)
+                    .unwrap()
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn section1463_external_video_close_never_schedules_or_claims_main_foreground() {
+        for main_return in [
+            MainReturn::Minimize,
+            MainReturn::Tray,
+            MainReturn::NotRunning,
+        ] {
+            for route in [
+                "close",
+                "native-x",
+                "detached-x",
+                "egui-video",
+                "source-swap",
+            ] {
+                let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+                let mut app = fixture_for(DetachedWindowPurpose::BrowserView, main_return);
+                app.main_hwnd = Some(RECLAIM_MAIN as isize);
+                let ctx = egui::Context::default();
+                let owner = expected_owner(&app);
+                assert!(!app.native_video_fullscreen_active_for_main_backdrop());
+                assert_eq!(close_reclaim_fixture(&mut app, &ctx, route), owner);
+                assert!(app.fullscreen_idx.is_none());
+                assert!(app.active_detached_session.is_none());
+                assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+                assert_no_main_reclaim(&mut app, &ctx);
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_normal_detached_video_close_never_schedules_or_claims_main_foreground() {
+        for media_window in [false, true] {
+            for route in ["close", "native-x", "detached-x"] {
+                let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+                let mut app = fixture_for(DetachedWindowPurpose::Normal, MainReturn::Keep);
+                app.settings.detached_viewer_enabled = !media_window;
+                app.settings.fullfeature_media_window = media_window;
+                app.main_hwnd = Some(RECLAIM_MAIN as isize);
+                let ctx = egui::Context::default();
+                let owner = expected_owner(&app);
+                assert_eq!(close_reclaim_fixture(&mut app, &ctx, route), owner);
+                assert!(app.fullscreen_idx.is_none());
+                assert_no_main_reclaim(&mut app, &ctx);
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_at_rest_detached_video_x_does_not_reclaim_main_foreground() {
+        for purpose in [
+            DetachedWindowPurpose::Normal,
+            DetachedWindowPurpose::BrowserView,
+        ] {
+            let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+            let mut app = setup_app();
+            let ctx = egui::Context::default();
+            app.main_hwnd = Some(RECLAIM_MAIN as isize);
+            app.detached_window_manager
+                .create_with_purpose(WINDOW, false, purpose, MainReturn::Keep)
+                .unwrap();
+            let path = app.tmp.path().join("at-rest.mp4");
+            let context =
+                app.build_active_context_for_test(Some(WINDOW), DetachedSource::Video, |owner| {
+                    owner.items = vec![GridItem::Video(path)];
+                    owner.thumbnails = vec![ThumbnailState::Pending];
+                    owner.image_metas = vec![None];
+                    owner.visible_indices = vec![0];
+                    owner.fullscreen_idx = Some(0);
+                    owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+                    owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+                    owner
+                        .video_presentation_transition
+                        .reset_stable(ViewerPresentation::DetachedWindow);
+                });
+            assert!(app.active_detached_context_is_at_rest());
+            let owner = app
+                .capture_detached_close_owner(
+                    App::detached_session_lease(WINDOW),
+                    ViewerCloseCause::User,
+                )
+                .unwrap();
+            assert_eq!(close_reclaim_fixture(&mut app, &ctx, "detached-x"), owner);
+            assert_eq!(
+                app.viewer_context_residence(context),
+                ContextResidence::Retired
+            );
+            assert!(app.active_detached_session.is_none());
+            assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+            assert_no_main_reclaim(&mut app, &ctx);
+        }
+    }
+
+    #[test]
+    fn section1463_main_video_close_preserves_fullscreen_and_foreground_reclaim_conditions() {
+        for presentation in [
+            ViewerPresentation::Fullscreen,
+            ViewerPresentation::MainWindow,
+        ] {
+            for (foreground, owned) in [(RECLAIM_PRESENTER, true), (99, false), (0, false)] {
+                let _focus = crate::test_native_focus::scoped(foreground, 0, owned);
+                let mut app = main_reclaim_fixture(presentation);
+                let _probe = install_reclaim_presenter(&mut app);
+                let ctx = egui::Context::default();
+                let result = app.handle_fullscreen_close_request_owned();
+                assert_eq!(result.outcome, FullscreenCloseRequestOutcome::ClosedNow);
+                assert!(result.detached_close_owner.is_none());
+                assert!(app.fullscreen_idx.is_none());
+                let reclaim = presentation == ViewerPresentation::Fullscreen && owned;
+                assert_eq!(app.pending_main_foreground_reclaim, reclaim);
+                if reclaim {
+                    assert!(app.pending_main_foreground_reclaim_force_at.is_some());
+                    assert_eq!(
+                        app.pending_main_foreground_reclaim_after_hwnd,
+                        RECLAIM_PRESENTER
+                    );
+                    drain_reclaim_without_desktop(&mut app, &ctx);
+                    assert_eq!(crate::test_native_focus::requests(), [RECLAIM_MAIN]);
+                    assert!(!app.pending_main_foreground_reclaim);
+                } else {
+                    assert_no_main_reclaim(&mut app, &ctx);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_audio_mode_close_captures_display_before_music_state_is_cleared() {
+        let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+        let mut app = main_reclaim_fixture(ViewerPresentation::Fullscreen);
+        app.video_audio_mode = Some(0);
+        assert!(!app.native_video_fullscreen_active_for_main_backdrop());
+        let ctx = egui::Context::default();
+        assert_eq!(
+            app.handle_fullscreen_close_request_owned().outcome,
+            FullscreenCloseRequestOutcome::ClosedNow
+        );
+        assert!(app.video_audio_mode.is_none());
+        assert_no_main_reclaim(&mut app, &ctx);
+    }
+
+    #[test]
+    fn section1463_external_video_deferred_terminal_close_does_not_reclaim_main() {
+        for main_return in [
+            MainReturn::Minimize,
+            MainReturn::Tray,
+            MainReturn::NotRunning,
+        ] {
+            let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+            let mut app = fixture_for(DetachedWindowPurpose::BrowserView, main_return);
+            app.main_hwnd = Some(RECLAIM_MAIN as isize);
+            let ctx = egui::Context::default();
+            let owner = expected_owner(&app);
+            app.video_presentation_transition.request_transition(
+                ViewerPresentation::Fullscreen,
+                false,
+                false,
+                0,
+                None,
+                None,
+            );
+            let result = app.handle_fullscreen_close_request_owned();
+            assert_eq!(
+                result.outcome,
+                FullscreenCloseRequestOutcome::DeferredTerminalClose
+            );
+            assert!(result.detached_close_owner.is_none());
+            assert!(app.fullscreen_idx.is_some());
+            assert_no_main_reclaim(&mut app, &ctx);
+            let terminal = app.execute_video_presentation_transition_effects_owned(&ctx);
+            assert_eq!(
+                terminal.outcome,
+                PresentationEffectsOutcome::ClosedFullscreen
+            );
+            assert_eq!(terminal.detached_close_owner, Some(owner));
+            assert!(app.fullscreen_idx.is_none());
+            assert_no_main_reclaim(&mut app, &ctx);
+        }
+    }
+
+    #[test]
+    fn section1463_transition_terminal_close_reclaim_follows_last_committed_display() {
+        use crate::app::presentation_transition::DetachedHostLease;
+
+        for apply_commit in [false, true] {
+            for from_detached in [false, true] {
+                // Before prepare, awaiting native, awaiting commit, awaiting retire.
+                for stage in 0..4 {
+                    let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+                    let mut app = if from_detached {
+                        fixture_for(DetachedWindowPurpose::Normal, MainReturn::Keep)
+                    } else {
+                        main_reclaim_fixture(ViewerPresentation::Fullscreen)
+                    };
+                    app.main_hwnd = Some(RECLAIM_MAIN as isize);
+                    let ctx = egui::Context::default();
+                    let target = if from_detached {
+                        ViewerPresentation::Fullscreen
+                    } else {
+                        app.detached_window_manager
+                            .create_with_purpose(
+                                WINDOW,
+                                true,
+                                DetachedWindowPurpose::Normal,
+                                MainReturn::Keep,
+                            )
+                            .unwrap();
+                        app.bind_mounted_context_for_test(WINDOW);
+                        ViewerPresentation::DetachedWindow
+                    };
+                    let lease = DetachedHostLease {
+                        session: App::detached_session_lease(WINDOW),
+                        host: Some(DetachedHostClaim {
+                            lease: App::detached_session_lease(WINDOW),
+                            incarnation: 1,
+                            hwnd: WINDOW,
+                        }),
+                    };
+                    let request_id = app.video_presentation_transition.request_transition(
+                        target,
+                        false,
+                        false,
+                        0,
+                        from_detached.then_some(lease),
+                        (!from_detached).then_some(lease),
+                    );
+                    app.video_presentation_transition.take_effects();
+                    if stage >= 1 {
+                        app.video_presentation_transition.drive();
+                        assert!(matches!(
+                            app.video_presentation_transition.take_effects().as_slice(),
+                            [PresentationTransitionEffect::PrepareNative { .. }]
+                        ));
+                    }
+                    if stage >= 2 {
+                        app.video_presentation_transition.dispatch(
+                            PresentationTransitionEvent::NativeReady {
+                                request_id,
+                                candidate: PresentationCandidate {
+                                    presenter_hwnd: RECLAIM_PRESENTER,
+                                    native_generation: 7,
+                                    host_hwnd: if from_detached { 0 } else { WINDOW },
+                                    requires_retire: true,
+                                },
+                            },
+                        );
+                        app.video_presentation_transition.drive();
+                        assert!(matches!(
+                            app.video_presentation_transition.take_effects().as_slice(),
+                            [PresentationTransitionEffect::PublishNative { .. }]
+                        ));
+                    }
+                    if stage >= 3 {
+                        app.video_presentation_transition.dispatch(
+                            PresentationTransitionEvent::NativeCommitted {
+                                request_id,
+                                candidate_generation: 7,
+                            },
+                        );
+                        // Keep both the previously tested applied commit and the
+                        // same-batch order where close discards its publication.
+                        if apply_commit {
+                            for effect in app.video_presentation_transition.take_effects() {
+                                if matches!(
+                                    effect,
+                                    PresentationTransitionEffect::ApplyPresentation { .. }
+                                ) {
+                                    app.execute_video_presentation_host_effect(&ctx, effect);
+                                }
+                            }
+                        }
+                    }
+                    let committed_display = if stage >= 3 {
+                        target
+                    } else if from_detached {
+                        ViewerPresentation::DetachedWindow
+                    } else {
+                        ViewerPresentation::Fullscreen
+                    };
+                    let projected_display = if stage >= 3 && apply_commit {
+                        target
+                    } else if from_detached {
+                        ViewerPresentation::DetachedWindow
+                    } else {
+                        ViewerPresentation::Fullscreen
+                    };
+                    assert_eq!(app.viewer_presentation, projected_display);
+                    assert!(app.video_presentation_transition.is_transitioning());
+                    assert_eq!(
+                        app.handle_fullscreen_close_request_owned().outcome,
+                        FullscreenCloseRequestOutcome::DeferredTerminalClose
+                    );
+                    assert!(!app.pending_main_foreground_reclaim);
+                    assert_eq!(
+                        app.video_presentation_transition.current(),
+                        committed_display
+                    );
+                    assert_eq!(
+                        app.execute_video_presentation_transition_effects_owned(&ctx)
+                            .outcome,
+                        PresentationEffectsOutcome::ClosedFullscreen
+                    );
+                    assert!(app.fullscreen_idx.is_none());
+                    let reclaim = committed_display == ViewerPresentation::Fullscreen;
+                    assert_eq!(
+                        app.pending_main_foreground_reclaim, reclaim,
+                        "from_detached={from_detached} stage={stage} apply_commit={apply_commit}"
+                    );
+                    if !reclaim {
+                        assert_no_main_reclaim(&mut app, &ctx);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_committed_and_close_same_native_batch_use_owner_display() {
+        for (from, target) in [
+            (
+                ViewerPresentation::DetachedWindow,
+                ViewerPresentation::Fullscreen,
+            ),
+            (
+                ViewerPresentation::Fullscreen,
+                ViewerPresentation::DetachedWindow,
+            ),
+            (
+                ViewerPresentation::MainWindow,
+                ViewerPresentation::Fullscreen,
+            ),
+            (
+                ViewerPresentation::Fullscreen,
+                ViewerPresentation::MainWindow,
+            ),
+        ] {
+            let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+            let mut app = if from == ViewerPresentation::DetachedWindow {
+                fixture_for(DetachedWindowPurpose::Normal, MainReturn::Keep)
+            } else {
+                main_reclaim_fixture(from)
+            };
+            app.main_hwnd = Some(RECLAIM_MAIN as isize);
+            let probe = install_reclaim_presenter(&mut app);
+            let request_id = prepare_reclaim_transition(&mut app, target);
+            assert_eq!(app.viewer_presentation, from);
+            probe.send_event(NativeVideoOutputEvent::PlacementCommitted {
+                request_id,
+                placement: App::viewer_presentation_to_native_video_placement(target),
+                generation: 7,
+            });
+            probe.send_event(NativeVideoOutputEvent::Window(
+                NativeVideoWindowEvent::CloseRequested { generation: 7 },
+            ));
+            let ctx = egui::Context::default();
+            // One drain, through poll_video's production native-event batch.
+            // No ApplyPresentation is executed between these two events.
+            let closes = app.poll_video(&ctx);
+            assert!(app.fullscreen_idx.is_none(), "{from:?}->{target:?}");
+            assert!(!app.video_presentation_transition.has_pending_effects());
+            if from == ViewerPresentation::DetachedWindow {
+                assert_eq!(closes.detached.len(), 1);
+            }
+            let reclaim = target == ViewerPresentation::Fullscreen;
+            assert_eq!(
+                app.pending_main_foreground_reclaim, reclaim,
+                "{from:?}->{target:?}"
+            );
+            if reclaim {
+                assert_eq!(
+                    app.pending_main_foreground_reclaim_after_hwnd,
+                    RECLAIM_PRESENTER
+                );
+                drain_reclaim_without_desktop(&mut app, &ctx);
+                assert_eq!(crate::test_native_focus::requests(), [RECLAIM_MAIN]);
+            } else {
+                assert_no_main_reclaim(&mut app, &ctx);
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_direct_close_uses_unapplied_committed_display_and_retiring_predecessor() {
+        use crate::app::presentation_transition::CommittingProgress;
+
+        for from_detached in [false, true] {
+            for successor in [false, true] {
+                for route in ["now", "archive-dialog", "book-append", "rating-boundary"] {
+                    let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+                    let mut app = if from_detached {
+                        fixture_for(DetachedWindowPurpose::Normal, MainReturn::Keep)
+                    } else {
+                        main_reclaim_fixture(ViewerPresentation::Fullscreen)
+                    };
+                    app.main_hwnd = Some(RECLAIM_MAIN as isize);
+                    // The production event handler accepts commit only for an
+                    // existing native output with the matching source epoch.
+                    let _probe = install_reclaim_presenter(&mut app);
+                    let from = app.viewer_presentation;
+                    let target = if from_detached {
+                        ViewerPresentation::Fullscreen
+                    } else {
+                        ViewerPresentation::DetachedWindow
+                    };
+                    let request_id = prepare_reclaim_transition(&mut app, target);
+                    let ctx = egui::Context::default();
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        0,
+                        0,
+                        NativeVideoOutputEvent::PlacementCommitted {
+                            request_id,
+                            placement: App::viewer_presentation_to_native_video_placement(target),
+                            generation: 7,
+                        },
+                    );
+                    if successor {
+                        app.video_presentation_transition
+                            .request_transition(from, false, false, 0, None, None);
+                        assert!(matches!(
+                            app.video_presentation_transition.state(),
+                            PresentationTransitionState::Preparing {
+                                progress: PreparingProgress::RetiringCommitted { .. },
+                                ..
+                            }
+                        ));
+                    } else {
+                        assert!(matches!(
+                            app.video_presentation_transition.state(),
+                            PresentationTransitionState::Committing {
+                                progress: CommittingProgress::AwaitingRetire,
+                                ..
+                            }
+                        ));
+                    }
+                    assert_eq!(app.viewer_presentation, from);
+                    assert_eq!(
+                        app.video_presentation_transition
+                            .last_committed_presentation(),
+                        target
+                    );
+                    assert!(
+                        !app.video_presentation_transition
+                            .has_pending_terminal_close()
+                    );
+                    match route {
+                        "now" => app.close_fullscreen_now(),
+                        "archive-dialog" => app.close_native_presentation_for_archive_dialog(),
+                        "book-append" => {
+                            let operation = crate::book_append_undo::AppendOperation {
+                                operation_id: 1,
+                                source_context: app.projected_viewer_context_id(),
+                                accepted_revision: 0,
+                            };
+                            app.close_fullscreen_now_for_destination(
+                                FsMetadataBoundary::BookAppend(operation),
+                                FullscreenCloseDestination::CurrentList,
+                            );
+                        }
+                        "rating-boundary" => app.close_fullscreen_now_with_metadata_boundary(
+                            FsMetadataBoundary::RatingMembership,
+                        ),
+                        _ => unreachable!(),
+                    }
+                    assert!(app.fullscreen_idx.is_none());
+                    assert!(
+                        !app.video_presentation_transition
+                            .has_pending_terminal_close()
+                    );
+                    assert_eq!(
+                        app.pending_main_foreground_reclaim, from_detached,
+                        "from_detached={from_detached} successor={successor} route={route}"
+                    );
+                    if !from_detached {
+                        assert_no_main_reclaim(&mut app, &ctx);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1463_audio_folder_navigation_preserves_egui_viewport_from_closing_display() {
+        for audio_mode in [false, true] {
+            let _focus = crate::test_native_focus::scoped(RECLAIM_PRESENTER, 0, true);
+            let mut app = main_reclaim_fixture(ViewerPresentation::Fullscreen);
+            let ctx = egui::Context::default();
+            app.video_audio_mode = audio_mode.then_some(0);
+            app.fs_viewport_shown = true;
+            app.fs_viewport_generation = 17;
+            app.begin_fs_folder_navigation_sequence(&ctx, 0);
+            assert!(app.fs_navigation_continues_viewer_during_content_teardown());
+            app.close_fullscreen_content();
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.video_audio_mode.is_none());
+            assert_eq!(app.fs_viewport_recreate_after_hide, !audio_mode);
+            assert!(app.fs_viewport_shown);
+            assert_eq!(app.fs_viewport_generation, 17);
+            assert_eq!(
+                app.fs_viewport_presentation,
+                Some(ViewerPresentation::Fullscreen)
+            );
+            assert!(app.fs_navigation_continues_viewer_during_content_teardown());
+            if audio_mode {
+                assert_no_main_reclaim(&mut app, &ctx);
+            }
+        }
+    }
+
     #[test]
     fn section1463_native_window_and_hud_close_return_the_captured_owner() {
         for window_event in [false, true] {
@@ -22604,6 +23643,40 @@ mod section1463_close_route_tests {
                 .detached_close_owner
                 .is_none()
         );
+    }
+
+    #[test]
+    fn native_normal_wheel_source_swap_only_preserves_alt_navigation() {
+        use crate::ring_shortcut::VideoNormalWheelActionId as Action;
+        for action in [Action::NavigateItems, Action::AdjustVolume, Action::Seek] {
+            for alt in [false, true] {
+                let mut app = fixture();
+                let ctx = egui::Context::default();
+                let probe = install_swap(&mut app, false);
+                app.settings.ring_shortcuts.video_normal_wheel_action = action;
+                probe.send_event(NativeVideoOutputEvent::NormalWheel { delta: 120, alt });
+                if alt && action != Action::Seek {
+                    let (candidates, count, source) =
+                        app.capture_manual_media_request_for_test(|app| {
+                            assert!(
+                                app.drain_native_video_source_swap_pending_events(&ctx)
+                                    .is_none()
+                            );
+                        });
+                    assert_eq!(candidates, vec![0]);
+                    assert_eq!(count, 1);
+                    assert_eq!(source, "native_media_window_manual");
+                } else {
+                    assert!(
+                        app.drain_native_video_source_swap_pending_events(&ctx)
+                            .is_none()
+                    );
+                    assert!(app.media_navigation_pending.is_none());
+                }
+                assert_eq!(app.fullscreen_idx, Some(1));
+                assert!(app.native_video_source_swap_pending.is_some());
+            }
+        }
     }
 
     #[test]

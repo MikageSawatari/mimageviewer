@@ -471,7 +471,7 @@ fn run_batch_export_with_decoder(
             let info = pixels.info;
             let pixels = pixels.image;
             timings.compose = start.elapsed().as_secs_f64() * 1000.0;
-            let target_size = options.resize.scaled_size(pixels.size);
+            let target_size = options.resize.scaled_size(pixels.resolution());
             timings.dimensions = target_size;
             validate_dimensions(&format, target_size)?;
             let start = Instant::now();

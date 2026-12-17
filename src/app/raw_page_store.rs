@@ -1095,13 +1095,13 @@ pub(crate) mod tests {
         let Some(FsCacheEntry::Static { pixels: source, .. }) = app.fs_cache.get(&0) else {
             unreachable!()
         };
-        let source_size = source.size;
+        let source_size = source.resolution();
         let key =
             app.final_composite_key_for_pixels(edit_key, source_size, app.effective_params(0));
         // This fixture installs a RAW producer result. Its developed canvas is
         // independent of both the clamped source sampler and final output size.
         let display_basis =
-            app.accept_current_producer_display_basis(0, texture.size(), source_size, true);
+            app.accept_current_producer_display_basis(0, texture.resolution(), source_size, true);
         let canonical_dims = app.canonical_source_dimensions(0);
         app.final_composite_cache.insert(
             key,
@@ -1230,7 +1230,8 @@ pub(crate) mod tests {
                     FsLoadPurpose::Display,
                 ),
             );
-            app.defer_page_turn_full_resolution_work();
+            let target_idx = app.fullscreen_idx.unwrap_or(0);
+            app.defer_page_turn_full_resolution_work(target_idx);
             assert!(app.fs_pending.is_empty());
             assert_eq!(
                 app.raw_pages.classify(0),
@@ -1335,8 +1336,8 @@ pub(crate) mod tests {
             let Some(FsCacheEntry::Static { pixels, .. }) = app.fs_cache.get(&0) else {
                 panic!("late preview replaced Full")
             };
-            assert_eq!(pixels.size, [6, 4]);
-            assert!(pixels.pixels.iter().all(|p| *p == egui::Color32::WHITE));
+            assert_eq!(pixels.resolution(), [6, 4]);
+            assert!(pixels.pixels().iter().all(|p| *p == egui::Color32::WHITE));
         }
     }
 
@@ -2016,7 +2017,7 @@ pub(crate) mod tests {
         let pixels = app.thumb_pixels.get(&0).unwrap().clone();
         let key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(0),
-            pixels.size,
+            pixels.resolution(),
             app.effective_params(0),
         );
         app.passthrough_rendition_cache.insert(

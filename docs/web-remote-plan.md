@@ -1,5 +1,26 @@
 # リモート閲覧 (Web) 機能 計画書
 
+## ZIP 階層の行配置（§1.246、2026-12-16）
+
+Remote の ZIP 一覧は、ページ文脈の検証・移動先 index の解決と同じ本体の
+`app::book_materialization::materialize_archive_level` を使い、`BOOK_READING_PAGE_ORDER` と
+`settings.grid_display_order` を適用する。構成の `raw_index` と番号だけの旧読書位置は、
+本体と同じ行配置後・構成投影前の番号で解く。識別子付きの位置は引き続き識別子で解く。
+ZIP の並びは生きている listing settings の `grid_display_order` を使う。
+同一要求の一覧・ページ検証・ブックマーク移動先は、読み取った listing settings を共有する。
+要求入口で一度読み、正規化・可視性判定・列挙・構成の書込み資格確認まで渡す。自動表示と `book_open_resume` も同じ射影から決める（既存キーの読取追加でありスキーマ変更なし）。
+ページ合成の本ルート判定は File のみで行い、描画側の取得値を共有する。独立した合成の読取失敗は補正設定と同じ分類とし、復旧中は SettingsRecoveryInProgress を保持する。
+ページ要求はアドレス・表示トリム文脈・見開き相手の解決からデコード／合成まで同じ listing settings を渡す。サムネイルも handle が共有キーに使った設定をコンテナへの委譲先で使う。
+`RemoteSourceDecodeIdentity` への books_root 追加は見送る。通常 File 画像では cover は画素・回転に使われず、既存 handoff の Legacy 判定だけに関わり、ZIP/PDF の表紙 identity は本ルートで変わらない。
+`smart_folders` の起動後変更に対するソート要求の資格判定は別件として残す。
+サムネイルの寸法・品質・キャッシュ設定の同期は、生成・再利用・同時要求共有を含む別件として残す。
+RAW 先読みの listing settings の重複取得は別件として残す。
+EPUB の直接参照資格確認の重複取得は既存の別件として残す。
+AI 完了時の再検証は処理中の設定変更を検出するため、開始時の値を再利用せず読み直す。
+Remote の読書位置書込は従来から行配置後の番号を再検証し、識別子とともに本体 writer へ渡すため、
+保存形式・保存値の意味・IPC は変えず、移行は加えない。混在階層の既定／子階層を後ろに置く配置、
+書込番号、構成投影後の識別子／旧番号の再開に回帰テストを追加した。実機での確認は未実施。
+
 ## 本の構成（§1.242 B2、2026-10-13）
 
 strict IPCはv71。ContainerPayloadにaccepted `composition_revision`を持ち、実効address/generationと一緒に使う。
@@ -116,6 +137,15 @@ snapshot/FIFO読取を使う。Remote専用の`spread_shift.db`接続やPC viewe
 §1.364 D3の取得continuationは、閉鎖前に受理済みのshift/resume writeの完了とread snapshot公開も
 FinishAcquireの前提に含める。viewer close自体はshift保存を発生させない。完了readinessをpollし、
 UI threadのDB待機やjoinを追加しない。Remote返却後は既存一覧reloadと次のBook openで保存値を解く。
+
+§1.1084: Remote が writer に渡して受理された各本の最終位置を App の `remote_session_ui` が保持し、
+実際の Local 返却を `continue_remote_local_display` で消費するときだけ使い切る。
+該当する LegacyPath の `folder_history` を除去し、現在のメイン物理一覧が該当する本なら、
+保持した位置を現在の items 上で `resolve_captured_book_resume` により解く。解けたページの名前を
+既存 `RefreshList` のカーソルへ渡し、対象・ZIP 階層・検索状態を保って既存 reload を行う。
+返却時の DB 読取は行わず、writer の未書込位置も使える。解けない位置は現在の選択を保つ。
+再取得で返却が失効したときは位置を保持し、次の実際の返却で消費する。固定 snapshot・起動時の
+`RestoreList`・ZIP 内の軽量階層移動は既存の位置所有を保つ。詳細は [設計 §3.2](remote-resume-1084-plan.md#32-操作権が戻る時点で使い切る)。
 
 §1.242 G4のPC構成editor開始/保存は、`SessionHandle::with_local_composition_admission`で
 既存BeginAcquireと同じ`session.inner` mutexへ入り、Local確認とApp共通owner/ticketの採用を
@@ -915,7 +945,9 @@ rootのFile要求をこの表示住所へ置換しない。表示ページ自体
 progress はサーバーが検証したキー・既存 PageIdentity・canonical raw index を通常writeと
 区別する内部 payload に保持して UI へ渡す。UI は scope を再列挙せず、その検証結果を保存する。
 内部 resume の保存と外側履歴の位置資格を分け、履歴touchの資格・抑制は維持するが内部の
-ordinal / count を外側履歴に付けない。Remote の resume meter は従来どおり NULL とする。
+ordinal / count を外側履歴に付けない。Remote の resume meter は検証済み読み順の ordinal / total を
+記録する。非root ZIP はその内部本の ArchiveLevel key を使い、root 行を変えない。
+record_resume=false の要求では resume 行・メーターを変更しない (§1.1084、メーター計画 §6)。
 
 復元拒否は root では引き続き `open_mode=grid` と一覧選択の通知にする。内部本でページ表示が
 有効なら `open_mode=first_page` と拒否理由を返し、Web は最終構成後の先頭の表示可能ページを
@@ -1398,18 +1430,29 @@ queue、種別別 pending field は作らず、全要求が同じ bounded FIFO w
 `RecordReadingProgress` の page index / page number / page count と、履歴・resume の適用可否は
 browser の申告を信用せず、本体 worker がローカル一覧と同じ走査、sort、カテゴリ配置、重複除外で
 再計算する。通常フォルダの resume は `App::record_book_resume` と同じ全 items 上の 0-origin index、
-ZIP / PDF も materialize 後の 0-origin index を `book_resume_writer` へ渡す。ネスト ZIP 内はローカルと
-同じく resume を書かない。読書履歴は `App::record_reading_history` と同じく、表示順の全要素が
+ZIP / PDF も materialize 後の 0-origin index を `book_resume_writer` へ渡す。非root ZIP の内部本は
+ArchiveLevel key (logical source と raw prefix) で resume を記録し、root 行を変えない。読書履歴は
+`App::record_reading_history` と同じく、表示順の全要素が
 page data の場合だけ 1-origin position / count を持ち、ネスト ZIP では本自体の履歴だけを progress
-無しで残す。履歴 key は `path_key::normalize_keep_drive`、resume key は既存 writer / DB 内の
-`path_key::normalize` 規則をそのまま使い、`last_reading_history_touch` の同一本30秒間引きも共有する。
+無しで残す。履歴 key は `path_key::normalize_keep_drive`。resume の root は既存 writer / DB の
+LegacyPath (`path_key::normalize`)、内部本は ArchiveLevel key を使い、
+`last_reading_history_touch` の同一本30秒間引きも共有する。record_resume=false では resume 行とメーターを変えない。
 App の `reading_history_db` / `reading_history_writer` / `book_resume_db` / `book_resume_writer` 以外の
 接続は開かない。
 
-Web は画像の decode・表示完了を観測点にし、先頭位置を即時送信した後は30秒窓で最新位置だけを
+Web は画像の decode・表示完了を観測点にし、先頭位置を即時送信した後は5秒窓で最新位置だけを
 保持する。窓満了時に最新1件を送り、ページ送りごとの request は作らない。送信は直列化し、一覧へ
 戻る前には pure reducer の `flush` で未送信の最終位置を必ず1回生成し、その request の完了を待って
 から route を変える。browser history で同じ本のページ間を移動するだけなら flush しない。
+
+hidden の `visibilitychange` と `pagehide` でも最新未送信位置を同じ `readingProgressWriteTail` に
+入れ、先行送信を追い越さない。進捗 fetch は keepalive を使うが、列の待機中にページが終われば
+届かないため最善努力である。各観測値と batch 文脈を session ID に束縛し、session 変更時は未送信値を
+破棄して新 session の初回値を同じページでも送る。列に入れた値も送信直前に session を確認し、不一致・
+session なしでは送らず記録する。進捗は共通 fetch の回復・再送を通らず、409・expired 等でも
+acquire しない。通常通信中でも突然切断したときは最後の報告以後の最大5秒分が残らないことがある。
+Remote の meter は本体 worker が構成投影・種類除外後の読み順から計算し、既存 writer へ渡す
+([メーター計画 §6](book-resume-meter-plan.md#6-remoteも本の読み順でメーターを保存する))。IPC wire / strict v76 は変更しない。
 
 ページレーティング key / metadata はローカル `page_path_key` / `rating_meta_for_idx` と同じで、通常
 画像は `adjustment_db::normalize_path`、ZIP entry と PDF page は
@@ -1472,13 +1515,16 @@ materializer とし、`ContainerEngine::recompute_folder_listing` をその薄�
 欠落・追加した場合や sidecar 出所を失った場合も失敗する。各画像の raw item index、page position、
 page count の検証も維持する。
 
-一覧へ戻る前の読書位置 flush は上限を短縮しない。現行は 30 秒 batch の最終値を生成して直列 write
+一覧へ戻る前の読書位置 flush は上限を短縮しない。現行は 5 秒 batch の最終値を生成して直列 write
 tail の完了を待つため、遷移後も書き込みを継続する方式へ変えると session ownership の返却や
 ページ context の切替と競合し、最終位置を失う可能性がある。UI claim 前の異常系には既存 2 秒
 `UiTimeout` があり、通常は App 所有 writer への短い enqueue で完了するので、最大待ちより位置保存を
 優先する判断を維持する。
 
 ### 12.12 PWA / standalone 起動 (2026-08-01)
+
+§1.311: `boot()` の最初の描画も try 内へ含め、描画成功後だけ `__mivRemoteAppStarted` を立てる。空画面の 8 秒後の受け皿は維持する。
+起動失敗 (`error/boot_error`) と受け皿表示 (`error/boot_fallback`) は固定分類だけを既存 `/api/telemetry` へ各 1 件送る。PIN cookie が無効なら記録されず、送信失敗は捨てる ([詳細](remote-debugging.md))。
 
 `manifest.webmanifest` は配信位置からの相対 `start_url: "./"` / `scope: "./"`、
 `display: "standalone"`、暗色 shell と同じ `#111318` の background / theme color を持つ。

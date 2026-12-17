@@ -91,19 +91,19 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), DetectError> {
 
 /// RGB 抽出は既存の被写体マスク入力と同じ color.r()/g()/b()。
 fn source_rgb(image: &egui::ColorImage) -> Result<image::RgbImage, DetectError> {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     if w == 0
         || h == 0
         || w > u32::MAX as usize
         || h > u32::MAX as usize
-        || w.checked_mul(h) != Some(image.pixels.len())
+        || w.checked_mul(h) != Some(image.pixels().len())
     {
         return Err(DetectError::InvalidInput(
             "invalid source dimensions/pixels".into(),
         ));
     }
     let pixels = image
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|c| [c.r(), c.g(), c.b()])
         .collect();
@@ -147,7 +147,7 @@ pub fn detect_faces_with_trace(
     cancel: &AtomicBool,
     trace_label: &'static str,
 ) -> Result<Vec<Detection>, DetectError> {
-    let total = DetectPerf::new("detect_faces_total", image.size, trace_label);
+    let total = DetectPerf::new("detect_faces_total", image.resolution(), trace_label);
     let result = (|| -> Result<Vec<Detection>, DetectError> {
         check_cancel(cancel)?;
         if !params.score_threshold.is_finite()
@@ -162,10 +162,10 @@ pub fn detect_faces_with_trace(
         let mut rgb = None;
         let mut combined = Vec::new();
         // Validate the source even when no valid stage could be constructed.
-        if image.size.contains(&0) {
+        if image.resolution().contains(&0) {
             return Err(DetectError::InvalidInput("empty image".into()));
         }
-        for size in face_detect_stages(image.size) {
+        for size in face_detect_stages(image.resolution()) {
             check_cancel(cancel)?;
             let preprocess = DetectPerf::new("detect_faces_preprocess", size, trace_label);
             if rgb.is_none() {
@@ -174,7 +174,7 @@ pub fn detect_faces_with_trace(
             let source = rgb.as_ref().unwrap();
             // image::thumbnail averages source areas when reducing, like INTER_AREA.
             let reduced;
-            let stage_rgb = if size == image.size {
+            let stage_rgb = if size == image.resolution() {
                 source
             } else {
                 reduced = image::imageops::thumbnail(source, size[0] as u32, size[1] as u32);
@@ -186,7 +186,7 @@ pub fn detect_faces_with_trace(
             let stage = runtime
                 .with_external_session_traced(model_path, trace_label, |session| {
                     // Keep typed detection errors separate from session creation errors.
-                    Ok((|| -> Result<Vec<Detection>, DetectError> {
+                    let result = (|| -> Result<Vec<Detection>, DetectError> {
                         check_cancel(cancel)?;
                         let inference =
                             DetectPerf::new("detect_faces_inference", size, trace_label);
@@ -219,8 +219,9 @@ pub fn detect_faces_with_trace(
                                 data,
                             })
                         })?;
-                        Ok(restore_face_coordinates(boxes, size, image.size))
-                    })())
+                        Ok(restore_face_coordinates(boxes, size, image.resolution()))
+                    })();
+                    Ok(observe_inference_result(runtime, result))
                 })
                 .map_err(|error| match error {
                     AiError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound => {
@@ -233,7 +234,7 @@ pub fn detect_faces_with_trace(
         check_cancel(cancel)?;
         let postprocess = DetectPerf::new(
             "detect_faces_postprocess_merge_nms",
-            image.size,
+            image.resolution(),
             trace_label,
         );
         let result = detect_nms(combined, params.nms_iou);
@@ -242,6 +243,17 @@ pub fn detect_faces_with_trace(
         Ok(result)
     })();
     drop(total);
+    result
+}
+
+/// Must run inside the external-session callback, before its lock is released.
+pub(crate) fn observe_inference_result<T>(
+    runtime: &AiRuntime,
+    result: Result<T, DetectError>,
+) -> Result<T, DetectError> {
+    if let Err(DetectError::InferenceFailed(error)) = &result {
+        runtime.note_inference_failure(error);
+    }
     result
 }
 

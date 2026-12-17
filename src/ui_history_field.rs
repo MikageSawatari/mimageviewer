@@ -413,6 +413,52 @@ mod breadcrumb_button_tests {
     }
 
     #[test]
+    fn breadcrumb_history_boundary_move_in_press_pass_preserves_owner_until_release() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for press_delete in [false, true] {
+            let mut h = menu_harness();
+            let rect = delete_rect_for_test(&h.ctx, menu_owner(), 0).unwrap();
+            let row = egui::pos2(rect.left() - 1.0, rect.center().y);
+            let delete = egui::pos2(rect.left() + 1.0, rect.center().y);
+            let (press, release) = if press_delete {
+                (delete, row)
+            } else {
+                (row, delete)
+            };
+            // The first pass ends across the boundary, but ownership must
+            // survive from the press position to the next pass's release.
+            menu_pointer(&mut h, press, true);
+            h.input_mut()
+                .events
+                .push(egui::Event::PointerMoved(release));
+            h.step();
+            assert!(h.state().actions.is_empty());
+            assert_eq!(h.state().entries, ["first", "second", "third"]);
+            assert!(egui::Popup::is_id_open(
+                &h.ctx,
+                breadcrumb_popup_id(menu_owner())
+            ));
+            menu_pointer(&mut h, release, false);
+            h.step();
+            h.run_steps(2);
+            assert_eq!(
+                h.state().actions,
+                [if press_delete {
+                    HistoryFieldAction::Delete(0)
+                } else {
+                    HistoryFieldAction::Pick(0)
+                }]
+            );
+            assert_eq!(h.state().entries.len(), if press_delete { 2 } else { 3 });
+            assert_eq!(
+                egui::Popup::is_id_open(&h.ctx, breadcrumb_popup_id(menu_owner())),
+                press_delete
+            );
+        }
+    }
+
+    #[test]
     fn breadcrumb_history_disabled_delete_does_not_pick_or_close_menu() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
@@ -2029,6 +2075,55 @@ mod tests {
     }
 
     #[test]
+    fn history_row_boundary_move_in_press_pass_preserves_owner_until_release() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for press_delete in [false, true] {
+            let mut h = harness(true);
+            h.run_steps(3);
+            key(&mut h, Key::ArrowDown);
+            let rect = delete_rect_for_test(&h.ctx, field_id(), 0).unwrap();
+            let row = egui::pos2(rect.left() - 1.0, rect.center().y);
+            let delete = egui::pos2(rect.left() + 1.0, rect.center().y);
+            let (press, release) = if press_delete {
+                (delete, row)
+            } else {
+                (row, delete)
+            };
+            // Queue the boundary crossing before stepping: stepping just
+            // after the press would not exercise the carried-owner defect.
+            h.input_mut().events.extend([
+                egui::Event::PointerMoved(press),
+                egui::Event::PointerButton {
+                    pos: press,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(release),
+            ]);
+            h.step();
+            assert!(h.state().deleted.is_empty());
+            assert!(h.state().picked.is_empty());
+            assert_eq!(h.state().entries, ["first", "second", "third"]);
+            assert!(popup(&h).is_some());
+            pointer(&mut h, release, false);
+            h.run_steps(2);
+            if press_delete {
+                assert_eq!(h.state().deleted, ["first"]);
+                assert!(h.state().picked.is_empty());
+                assert_eq!(h.state().entries, ["second", "third"]);
+            } else {
+                assert!(h.state().deleted.is_empty());
+                assert_eq!(h.state().picked, [0]);
+                assert_eq!(h.state().entries, ["first", "second", "third"]);
+            }
+            assert_eq!(h.state().submitted, 0);
+            assert_eq!(popup(&h).is_some(), press_delete);
+        }
+    }
+
+    #[test]
     fn history_row_cancelled_release_does_not_delete_or_pick() {
         #[cfg(windows)]
         let _input = crate::key_input::lock_test_input();
@@ -3277,6 +3372,57 @@ mod tests {
             )
             .drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn click_then_type_history_reserved_focus_same_pass_unchanged() {
+        // out of scope: pinned to the pre-change result
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(false);
+        h.state_mut().text.clear();
+        h.run_steps(3);
+        assert!(!h.ctx.memory(|m| m.has_focus(field_id())));
+        let p = h.state().rect.center();
+        h.event(egui::Event::PointerMoved(p));
+        h.step();
+        assert!(!h.ctx.memory(|m| m.had_focus_last_frame(field_id())));
+        h.state_mut().options.focus_pending = true;
+        h.input_mut().events.extend([
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("t".into()),
+        ]);
+        h.step();
+        assert!(h.state().focused);
+        assert_eq!(h.state().text, "t");
+        let range = egui::TextEdit::load_state(&h.ctx, field_id())
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        // Old events inserts t first; the same-pass press then maps to 0 in the empty hint galley.
+        assert_eq!((range.primary.index.0, range.secondary.index.0), (0, 0));
+        h.state_mut().options.focus_pending = false;
+        h.event(egui::Event::Text("ag".into()));
+        h.step();
+        assert_eq!(h.state().text, "agt");
+        let range = egui::TextEdit::load_state(&h.ctx, field_id())
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        assert_eq!((range.primary.index.0, range.secondary.index.0), (2, 2));
     }
 
     #[test]

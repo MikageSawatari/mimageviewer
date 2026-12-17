@@ -1911,7 +1911,6 @@ mod row_tests {
                 for confirmation in [EditorConfirmation::Remove, EditorConfirmation::Reload] {
                     let ctx = egui::Context::default();
                     crate::ui_fonts::configure_fonts(&ctx);
-                    crate::settings::apply_ui_scale_factor(&ctx, scale);
                     let mut view = fixture(8);
                     view.error = Some("長いエラーの説明と変更された書庫のパス。".repeat(200));
                     let mut state = EditorUiState {
@@ -1925,9 +1924,23 @@ mod row_tests {
                             .run_pass(
                                 egui::RawInput {
                                     screen_rect: Some(screen),
+                                    viewports: [(
+                                        egui::ViewportId::ROOT,
+                                        egui::ViewportInfo {
+                                            native_pixels_per_point: Some(scale),
+                                            ..Default::default()
+                                        },
+                                    )]
+                                    .into_iter()
+                                    .collect(),
                                     ..Default::default()
                                 },
                                 |ctx| {
+                                    crate::test_ui::assert_logical_viewport(
+                                        ctx,
+                                        physical / scale,
+                                        scale,
+                                    );
                                     show_window(ctx, id, &view, &mut state, DialogKeys::default());
                                 },
                             )
@@ -1973,7 +1986,6 @@ mod row_tests {
                 ] {
                     for confirmation in [EditorConfirmation::None, EditorConfirmation::Remove] {
                         let ctx = egui::Context::default();
-                        ctx.set_pixels_per_point(scale);
                         crate::ui_fonts::configure_fonts(&ctx);
                         let mut view = fixture(600);
                         view.phase = phase;
@@ -1995,9 +2007,23 @@ mod row_tests {
                                 .run_pass(
                                     egui::RawInput {
                                         screen_rect: Some(screen),
+                                        viewports: [(
+                                            egui::ViewportId::ROOT,
+                                            egui::ViewportInfo {
+                                                native_pixels_per_point: Some(scale),
+                                                ..Default::default()
+                                            },
+                                        )]
+                                        .into_iter()
+                                        .collect(),
                                         ..Default::default()
                                     },
                                     |ctx| {
+                                        crate::test_ui::assert_logical_viewport(
+                                            ctx,
+                                            egui::vec2(width / scale, height / scale),
+                                            scale,
+                                        );
                                         show_window(
                                             ctx,
                                             egui::Id::unique("footer_geometry_window"),
@@ -2052,7 +2078,6 @@ mod row_tests {
                     ] {
                         let ctx = egui::Context::default();
                         crate::ui_fonts::configure_fonts(&ctx);
-                        ctx.set_pixels_per_point(scale);
                         let mut view = fixture(2);
                         view.direction = direction;
                         view.units = vec![EditorUnitView::Single {
@@ -2068,9 +2093,22 @@ mod row_tests {
                                         egui::Pos2::ZERO,
                                         egui::vec2(620.0, 480.0),
                                     )),
+                                    viewports: [(
+                                        egui::ViewportId::ROOT,
+                                        egui::ViewportInfo {
+                                            native_pixels_per_point: Some(scale),
+                                            ..Default::default()
+                                        },
+                                    )]
+                                    .into_iter().collect(),
                                     ..Default::default()
                                 },
                                 |ui| {
+                                    crate::test_ui::assert_logical_viewport(
+                                        ui.ctx(),
+                                        egui::vec2(620.0, 480.0),
+                                        scale,
+                                    );
                                     egui::CentralPanel::default().show(ui, |ui| {
                                         let layout = result_row_layout(ui, height);
                                         if height == 160.0 {
@@ -2154,7 +2192,6 @@ mod row_tests {
     fn result_rows_have_one_allocation_and_do_not_overlap_across_virtual_transitions() {
         for scale in [1.0, 2.0] {
             let ctx = egui::Context::default();
-            ctx.set_pixels_per_point(scale);
             ctx.global_style_mut(|style| {
                 style.scroll_animation = egui::style::ScrollAnimation::none()
             });
@@ -2170,6 +2207,14 @@ mod row_tests {
                             egui::Pos2::ZERO,
                             egui::vec2(620.0, 420.0),
                         )),
+                        viewports: [(
+                            egui::ViewportId::ROOT,
+                            egui::ViewportInfo {
+                                native_pixels_per_point: Some(scale),
+                                ..Default::default()
+                            },
+                        )]
+                        .into_iter().collect(),
                         events: if frame >= 4 {
                             vec![
                                 egui::Event::PointerMoved(egui::pos2(300.0, 250.0)),
@@ -2185,6 +2230,11 @@ mod row_tests {
                         ..Default::default()
                     },
                     |ctx| {
+                        crate::test_ui::assert_logical_viewport(
+                            ctx,
+                            egui::vec2(620.0, 420.0),
+                            scale,
+                        );
                         ctx.root_ui(|root_ui| egui::CentralPanel::default().show(root_ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 13.0;
                             let pitch = result_row_layout(ui, 360.0).row_height + ui.spacing().item_spacing.y;

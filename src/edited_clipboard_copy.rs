@@ -126,7 +126,7 @@ fn render_pages(
 
 fn flattened_rgba(image: &egui::ColorImage, matte: crate::capture::JpegMatte) -> Vec<u8> {
     let rgba = crate::capture::color_image_to_rgba(image);
-    let rgb = crate::capture::flatten_rgba_to_rgb(&rgba, image.size[0] as u32, matte);
+    let rgb = crate::capture::flatten_rgba_to_rgb(&rgba, image.resolution()[0] as u32, matte);
     rgb.as_chunks::<3>()
         .0
         .iter()
@@ -147,7 +147,7 @@ fn run_copy(
         Ok(image) => {
             ai_results = image.ai_results;
             let image = image.image;
-            size = Some(image.size);
+            size = Some(image.resolution());
             if cancel.load(Ordering::Acquire) {
                 ClipboardImageWriteResult::Superseded
             } else {
@@ -156,8 +156,8 @@ fn run_copy(
                     ClipboardImageWriteResult::Superseded
                 } else {
                     write_edited_rgba_to_clipboard(
-                        image.size[0] as u32,
-                        image.size[1] as u32,
+                        image.resolution()[0] as u32,
+                        image.resolution()[1] as u32,
                         &rgba,
                         request,
                     )
@@ -420,14 +420,14 @@ mod worker_tests {
                 creative_lut: None,
                 ai: Some(crate::books::BookAiSnapshot {
                     run: Box::new(|image, _| {
-                        let [w, h] = image.size;
+                        let [w, h] = image.resolution();
                         Ok(crate::books::BookAiResult {
                             info: Default::default(),
                             image: egui::ColorImage::new(
                                 [w * 2, h * 2],
                                 (0..h * 2)
                                     .flat_map(|y| {
-                                        (0..w * 2).map(move |x| image.pixels[(y / 2) * w + x / 2])
+                                        (0..w * 2).map(move |x| image.pixels()[(y / 2) * w + x / 2])
                                     })
                                     .collect(),
                             ),
@@ -445,6 +445,7 @@ mod worker_tests {
             edits: page.edits,
             pdf_render_long_edge: 4096,
             predicted_size: [8, 4],
+            source_size_before_ai: [8, 4],
             has_conceal_mask: false,
         }
     }

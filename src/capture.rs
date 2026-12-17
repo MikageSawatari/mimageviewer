@@ -138,8 +138,8 @@ impl CapturePixelJob {
     /// 比較準備ではこの寸法を request 側に保持し、worker の完了結果が元の
     /// source / crop / rotation / spread と整合する場合だけ Ready として公開する。
     pub(crate) fn output_size(&self) -> Result<[usize; 2], String> {
-        let [width, height] = self.source.size;
-        if width == 0 || height == 0 || self.source.pixels.len() != width.saturating_mul(height) {
+        let [width, height] = self.source.resolution();
+        if width == 0 || height == 0 || self.source.pixels().len() != width.saturating_mul(height) {
             return Err("キャプチャ元画像のサイズが不正です".to_string());
         }
         let cropped = self.crop.map_or([width, height], |crop| {
@@ -533,8 +533,8 @@ pub(crate) fn write_rgba_with_matte<W: Write>(
 pub fn run_pixel_job(job: CapturePixelJob) -> Result<(String, u32, u32, Vec<u8>), String> {
     let mut image = job.source.as_ref().clone();
     if let Some(conceal) = job.conceal {
-        let expected = image.size[0]
-            .checked_mul(image.size[1])
+        let expected = image.resolution()[0]
+            .checked_mul(image.resolution()[1])
             .ok_or_else(|| "隠蔽加工マスクのサイズが大きすぎます".to_string())?;
         if conceal.mask.len() != expected {
             return Err(format!(
@@ -555,8 +555,8 @@ pub fn run_pixel_job(job: CapturePixelJob) -> Result<(String, u32, u32, Vec<u8>)
     if !job.rotation.is_none() {
         image = rotate_color_image(&image, job.rotation);
     }
-    let width = image.size[0] as u32;
-    let height = image.size[1] as u32;
+    let width = image.resolution()[0] as u32;
+    let height = image.resolution()[1] as u32;
     Ok((job.basename, width, height, color_image_to_rgba(&image)))
 }
 
@@ -585,16 +585,16 @@ pub fn rotate_color_image(
     image: &egui::ColorImage,
     rotation: crate::rotation_db::Rotation,
 ) -> egui::ColorImage {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     if rotation.is_none() || w == 0 || h == 0 {
         return image.clone();
     }
-    if image.pixels.len() != w.saturating_mul(h) {
+    if image.pixels().len() != w.saturating_mul(h) {
         return image.clone();
     }
 
-    let out_size = rotated_size(image.size, rotation);
-    let mut out = vec![egui::Color32::TRANSPARENT; image.pixels.len()];
+    let out_size = rotated_size(image.resolution(), rotation);
+    let mut out = vec![egui::Color32::TRANSPARENT; image.pixels().len()];
     let out_w = out_size[0];
     for y in 0..h {
         for x in 0..w {
@@ -605,7 +605,7 @@ pub fn rotate_color_image(
                 crate::rotation_db::Rotation::Cw180 => (w - 1 - x, h - 1 - y),
                 crate::rotation_db::Rotation::Cw270 => (y, w - 1 - x),
             };
-            out[dy * out_w + dx] = image.pixels[src];
+            out[dy * out_w + dx] = image.pixels()[src];
         }
     }
     egui::ColorImage::new(out_size, out)
@@ -700,12 +700,12 @@ pub fn combine_spread_color_images(
     left: &egui::ColorImage,
     right: &egui::ColorImage,
 ) -> Result<egui::ColorImage, String> {
-    let [left_w, left_h] = left.size;
-    let [right_w, right_h] = right.size;
+    let [left_w, left_h] = left.resolution();
+    let [right_w, right_h] = right.resolution();
     if left_w == 0 || left_h == 0 || right_w == 0 || right_h == 0 {
         return Err("見開きキャプチャのサイズが 0 です".to_string());
     }
-    if left.pixels.len() != left_w * left_h || right.pixels.len() != right_w * right_h {
+    if left.pixels().len() != left_w * left_h || right.pixels().len() != right_w * right_h {
         return Err("見開きキャプチャの ColorImage サイズが不正です".to_string());
     }
 
@@ -717,7 +717,7 @@ pub fn combine_spread_color_images(
         .checked_mul(height)
         .ok_or_else(|| "見開きキャプチャの画像が大きすぎます".to_string())?;
     let mut out = vec![egui::Color32::TRANSPARENT; len];
-    blit_centered_color(&mut out, width, height, 0, left_w, left_h, &left.pixels);
+    blit_centered_color(&mut out, width, height, 0, left_w, left_h, left.pixels());
     blit_centered_color(
         &mut out,
         width,
@@ -725,7 +725,7 @@ pub fn combine_spread_color_images(
         left_w,
         right_w,
         right_h,
-        &right.pixels,
+        right.pixels(),
     );
     Ok(egui::ColorImage::new([width, height], out))
 }
@@ -768,8 +768,8 @@ fn blit_centered(
 }
 
 pub fn color_image_to_rgba(image: &egui::ColorImage) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(image.pixels.len() * 4);
-    for pixel in &image.pixels {
+    let mut rgba = Vec::with_capacity(image.pixels().len() * 4);
+    for pixel in image.pixels() {
         rgba.extend_from_slice(&pixel.to_srgba_unmultiplied());
     }
     rgba
@@ -1128,16 +1128,25 @@ mod tests {
         let src = egui::ColorImage::new([2, 3], vec![px(1), px(2), px(3), px(4), px(5), px(6)]);
 
         let cw90 = rotate_color_image(&src, Rotation::Cw90);
-        assert_eq!(cw90.size, [3, 2]);
-        assert_eq!(cw90.pixels, vec![px(5), px(3), px(1), px(6), px(4), px(2)]);
+        assert_eq!(cw90.resolution(), [3, 2]);
+        assert_eq!(
+            cw90.pixels(),
+            vec![px(5), px(3), px(1), px(6), px(4), px(2)]
+        );
 
         let cw180 = rotate_color_image(&src, Rotation::Cw180);
-        assert_eq!(cw180.size, [2, 3]);
-        assert_eq!(cw180.pixels, vec![px(6), px(5), px(4), px(3), px(2), px(1)]);
+        assert_eq!(cw180.resolution(), [2, 3]);
+        assert_eq!(
+            cw180.pixels(),
+            vec![px(6), px(5), px(4), px(3), px(2), px(1)]
+        );
 
         let cw270 = rotate_color_image(&src, Rotation::Cw270);
-        assert_eq!(cw270.size, [3, 2]);
-        assert_eq!(cw270.pixels, vec![px(2), px(4), px(6), px(1), px(3), px(5)]);
+        assert_eq!(cw270.resolution(), [3, 2]);
+        assert_eq!(
+            cw270.pixels(),
+            vec![px(2), px(4), px(6), px(1), px(3), px(5)]
+        );
     }
 
     #[test]

@@ -32,6 +32,68 @@ pub const GRID_CLICK_SELECTION_EXPLORER_VERSION: &str = "2.9.0";
 /// テーブルと移行判定が別々の版文字列を持たないための単一の定義元。
 pub const AI_PREFETCH_SPREAD_DEFAULT_VERSION: &str = "3.7.0";
 
+/// 書庫のキャッシュを確認せず作成する既定へ切り替える告知エントリの版。
+pub const ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION: &str = "6.3.0";
+
+/// 起動元を含めた更新の来歴。版の無い保存済み設定を新規と混同しない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradeOrigin<'a> {
+    CleanInstall,
+    UnknownSaved,
+    Version(&'a str),
+}
+
+impl<'a> UpgradeOrigin<'a> {
+    pub fn from_boot_source(
+        source: crate::settings_db::BootSource,
+        previous_version: Option<&'a str>,
+    ) -> Self {
+        use crate::settings_db::BootSource;
+        match source {
+            BootSource::LoadedExistingDb
+            | BootSource::MigratedFromJson
+            | BootSource::RestoredFromDbBackup => {
+                previous_version.map_or(Self::UnknownSaved, Self::Version)
+            }
+            // 保存を止めた既定値での起動も、移行・累積告知の対象にはしない。
+            BootSource::CleanInstall
+            | BootSource::FailedFallbackDefault
+            | BootSource::IncompatibleSettings => Self::CleanInstall,
+        }
+    }
+
+    /// 比較は highlights_to_show に集約し、未知の保存済み設定は最古として渡す。
+    pub fn previous_version(self) -> Option<&'a str> {
+        match self {
+            Self::CleanInstall => None,
+            Self::UnknownSaved => Some("0.0.0"),
+            Self::Version(version) => Some(version),
+        }
+    }
+
+    /// 既読版が未保存の場合に bootstrap save へ書く、告知の開始境界。
+    /// 版不明の設定も3つの移行は最古から適用するが、告知は書庫の変更以降に絞る。
+    /// 現行版が上がっても書庫の告知を落とさないよう、現行版ではなく告知定数から導く。
+    pub fn notice_acknowledgement_baseline(self, current: &'a str) -> &'a str {
+        match self {
+            Self::CleanInstall => current,
+            Self::Version(version) => version,
+            Self::UnknownSaved => {
+                // 昇順の結果の末尾が書庫の告知なので、その直前を既読の境界にする。
+                highlights_to_show(
+                    self.previous_version(),
+                    ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION,
+                    table(),
+                )
+                .into_iter()
+                .rev()
+                .nth(1)
+                .map_or("0.0.0", |entry| entry.version)
+            }
+        }
+    }
+}
+
 /// バージョン文字列を `(major, minor, patch)` に緩くパースする。
 /// `v` 接頭辞と `-pre` / `+meta` 接尾辞は無視する。パースできなければ `None`
 /// (= 呼び出し側は fail-safe にスキップする)。
@@ -92,20 +154,33 @@ pub fn highlights_to_show<'a>(
     out
 }
 
-/// v2.9.0 の告知と同じ更新範囲に入った初回起動かを返す。
-/// 独自の版比較は持たず、実際に表示対象となるエントリ集合から直接導出する。
-pub fn grid_click_selection_explorer_upgrade_required(prev: Option<&str>, current: &str) -> bool {
-    highlights_to_show(prev, current, table())
+/// 移行用の来歴から見て v2.9.0 の告知の境界をまたぐ初回起動かを返す。
+/// 独自の版比較は持たず、移行用の前版で選択したエントリ集合から導出する。
+pub fn grid_click_selection_explorer_upgrade_required(
+    prev: UpgradeOrigin<'_>,
+    current: &str,
+) -> bool {
+    highlights_to_show(prev.previous_version(), current, table())
         .iter()
         .any(|entry| entry.version == GRID_CLICK_SELECTION_EXPLORER_VERSION)
 }
 
-/// v3.7.0 の告知と同じ更新範囲に入った初回起動かを返す。
-/// 独自の版比較は持たず、実際に表示対象となるエントリ集合から直接導出する。
-pub fn ai_prefetch_spread_default_upgrade_required(prev: Option<&str>, current: &str) -> bool {
-    highlights_to_show(prev, current, table())
+/// 移行用の来歴から見て v3.7.0 の告知の境界をまたぐ初回起動かを返す。
+/// 独自の版比較は持たず、移行用の前版で選択したエントリ集合から導出する。
+pub fn ai_prefetch_spread_default_upgrade_required(prev: UpgradeOrigin<'_>, current: &str) -> bool {
+    highlights_to_show(prev.previous_version(), current, table())
         .iter()
         .any(|entry| entry.version == AI_PREFETCH_SPREAD_DEFAULT_VERSION)
+}
+
+/// v6.3.0 の告知と同じ更新範囲で、書庫の既定を一度だけ移行する。
+pub fn archive_auto_convert_default_upgrade_required(
+    prev: UpgradeOrigin<'_>,
+    current: &str,
+) -> bool {
+    highlights_to_show(prev.previous_version(), current, table())
+        .iter()
+        .any(|entry| entry.version == ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION)
 }
 
 /// 指定バージョン (= 通常は現行版) のエントリを返す。ヘルプメニューからの再表示用。
@@ -1609,10 +1684,171 @@ const TABLE: &[VersionHighlights] = &[
             },
         ],
     },
+    VersionHighlights {
+        version: ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION,
+        must_read: &[HighlightItem {
+            title: "書庫のキャッシュを確認せずに作るのを既定にしました",
+            body: "7z・LZH と、ソリッド圧縮などで直接読めない RAR を開くときの既定を「確認せずキャッシュを作成する」に変えました。\
+                   作り終わるまで進み具合を表示し、その間は他の本を開けません。\
+                   これまで「確認してからキャッシュを作成する」にしていた場合も切り替えました\
+                   (「無視する」にしていた場合は変わりません)。\
+                   確認に戻すには、環境設定 → パフォーマンス → キャッシュの\
+                   「RAR / 7z / LZH の処理」で選び直してください。",
+        }],
+        highlights: &[],
+    },
 ];
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn archive_auto_1078_unknown_saved_notices_start_at_archive_change_even_on_future_versions() {
+        let origin = UpgradeOrigin::UnknownSaved;
+        assert_eq!(origin.previous_version(), Some("0.0.0"));
+        assert!(grid_click_selection_explorer_upgrade_required(
+            origin,
+            ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
+        ));
+        assert!(ai_prefetch_spread_default_upgrade_required(
+            origin,
+            ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
+        ));
+        assert!(archive_auto_convert_default_upgrade_required(
+            origin,
+            ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
+        ));
+
+        let baseline = origin.notice_acknowledgement_baseline(ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION);
+        assert_eq!(
+            versions(&highlights_to_show(
+                Some(baseline),
+                ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION,
+                table()
+            )),
+            [ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION],
+        );
+        assert_eq!(origin.notice_acknowledgement_baseline("6.4.0"), baseline);
+        // An entry added after the archive release is also selected by the unchanged selector.
+        let mut future_table = table().to_vec();
+        future_table.push(VersionHighlights {
+            version: "6.4.0",
+            must_read: &[],
+            highlights: &[],
+        });
+        assert_eq!(
+            versions(&highlights_to_show(Some(baseline), "6.4.0", &future_table)),
+            [ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION, "6.4.0"],
+        );
+    }
+
+    #[test]
+    fn archive_auto_1078_origin_uses_boot_source_and_shares_all_notice_boundaries() {
+        use crate::settings_db::BootSource;
+        for source in [
+            BootSource::CleanInstall,
+            BootSource::LoadedExistingDb,
+            BootSource::MigratedFromJson,
+            BootSource::RestoredFromDbBackup,
+            BootSource::FailedFallbackDefault,
+            BootSource::IncompatibleSettings,
+        ] {
+            for previous in [
+                None,
+                Some("0.8.2"),
+                Some("6.2.9"),
+                Some("6.3.0"),
+                Some("invalid"),
+            ] {
+                let origin = UpgradeOrigin::from_boot_source(source, previous);
+                let saved = matches!(
+                    source,
+                    BootSource::LoadedExistingDb
+                        | BootSource::MigratedFromJson
+                        | BootSource::RestoredFromDbBackup
+                );
+                assert_eq!(
+                    origin,
+                    if saved {
+                        previous.map_or(UpgradeOrigin::UnknownSaved, UpgradeOrigin::Version)
+                    } else {
+                        UpgradeOrigin::CleanInstall
+                    }
+                );
+                assert_eq!(
+                    origin.notice_acknowledgement_baseline(ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION),
+                    if saved {
+                        previous.unwrap_or_else(|| {
+                            UpgradeOrigin::UnknownSaved.notice_acknowledgement_baseline(
+                                ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION,
+                            )
+                        })
+                    } else {
+                        ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
+                    }
+                );
+                for current in [
+                    "2.8.0", "2.9.0", "3.7.0", "6.2.9", "6.3.0", "6.4.0", "invalid",
+                ] {
+                    let entries = highlights_to_show(origin.previous_version(), current, table());
+                    for (version, required) in [
+                        (
+                            GRID_CLICK_SELECTION_EXPLORER_VERSION,
+                            grid_click_selection_explorer_upgrade_required(origin, current),
+                        ),
+                        (
+                            AI_PREFETCH_SPREAD_DEFAULT_VERSION,
+                            ai_prefetch_spread_default_upgrade_required(origin, current),
+                        ),
+                        (
+                            ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION,
+                            archive_auto_convert_default_upgrade_required(origin, current),
+                        ),
+                    ] {
+                        assert_eq!(
+                            required,
+                            entries.iter().any(|entry| entry.version == version),
+                            "source={source:?}, previous={previous:?}, current={current}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(archive_auto_convert_default_upgrade_required(
+            UpgradeOrigin::UnknownSaved,
+            ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
+        ));
+        assert!(archive_auto_convert_default_upgrade_required(
+            UpgradeOrigin::Version("6.2.9"),
+            ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION
+        ));
+        assert!(!archive_auto_convert_default_upgrade_required(
+            UpgradeOrigin::Version(ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION),
+            "6.4.0"
+        ));
+    }
+
+    #[test]
+    fn archive_auto_1078_notice_uses_migration_version_and_explains_how_to_restore_confirmation() {
+        let entries = for_version(ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION, table());
+        assert_eq!(entries.len(), 1);
+        let notice = entries[0]
+            .must_read
+            .iter()
+            .find(|item| item.title.contains("書庫のキャッシュ"))
+            .unwrap();
+        for text in [
+            "7z・LZH と、ソリッド圧縮などで直接読めない RAR",
+            "確認せずキャッシュを作成する",
+            "進み具合",
+            "他の本を開けません",
+            "無視する",
+            "環境設定 → パフォーマンス → キャッシュ",
+            "RAR / 7z / LZH の処理",
+        ] {
+            assert!(notice.body.contains(text), "missing notice text: {text}");
+        }
+    }
+
     use super::*;
 
     const T: &[VersionHighlights] = &[
@@ -1745,7 +1981,10 @@ mod tests {
                 .iter()
                 .any(|entry| entry.version == GRID_CLICK_SELECTION_EXPLORER_VERSION);
             assert_eq!(
-                grid_click_selection_explorer_upgrade_required(prev, current),
+                grid_click_selection_explorer_upgrade_required(
+                    prev.map_or(UpgradeOrigin::CleanInstall, UpgradeOrigin::Version),
+                    current,
+                ),
                 highlight_selected,
                 "prev={prev:?}, current={current}"
             );
@@ -1767,7 +2006,10 @@ mod tests {
                 .iter()
                 .any(|entry| entry.version == AI_PREFETCH_SPREAD_DEFAULT_VERSION);
             assert_eq!(
-                ai_prefetch_spread_default_upgrade_required(prev, current),
+                ai_prefetch_spread_default_upgrade_required(
+                    prev.map_or(UpgradeOrigin::CleanInstall, UpgradeOrigin::Version),
+                    current,
+                ),
                 highlight_selected,
                 "prev={prev:?}, current={current}"
             );

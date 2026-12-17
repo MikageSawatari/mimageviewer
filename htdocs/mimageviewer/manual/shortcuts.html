@@ -90,6 +90,61 @@
     <h1 class="page-title">キーボードショートカット</h1>
     <p class="page-desc">グリッド表示・フルスクリーン表示で使用できるキーボードショートカットの一覧です。</p>
 
+    <nav class="page-toc">
+      <div class="page-toc-title">目次</div>
+      <ul>
+        <li><a href="#copy-actions">コピー操作を割り当てる</a></li>
+        <li><a href="#explorer-style-keys">エクスプローラーに近い F2 / F3 / F5 にする</a></li>
+        <li><a href="#grid">グリッド表示</a>
+          <ul>
+            <li><a href="#grid-navigation">ナビゲーション</a></li>
+            <li><a href="#fixed-snapshot">★固定 (絞り込み結果の凍結)</a></li>
+            <li><a href="#grid-selection">選択・チェック</a></li>
+            <li><a href="#grid-file-ops">ファイル操作</a></li>
+            <li><a href="#reload-current-list">現在の一覧を更新したときの動作</a></li>
+            <li><a href="#grid-rating">レーティング</a></li>
+            <li><a href="#grid-undo">Undo / Redo</a></li>
+            <li><a href="#grid-adjust">画像補正</a></li>
+            <li><a href="#grid-mask">マスク</a></li>
+            <li><a href="#grid-other">その他</a></li>
+            <li><a href="#grid-history">検索欄・アドレス欄の履歴</a></li>
+          </ul>
+        </li>
+        <li><a href="#fullscreen">フルスクリーン表示</a>
+          <ul>
+            <li><a href="#fs-page-list">本のページ一覧</a></li>
+            <li><a href="#fs-navigation">画像の移動・終了</a></li>
+            <li><a href="#fs-display-mode">表示モード</a></li>
+            <li><a href="#fs-rotate">回転・操作</a></li>
+            <li><a href="#fs-adjust">画像補正</a></li>
+            <li><a href="#fs-layers">補正レイヤー</a></li>
+            <li><a href="#fs-mouse">マウス操作</a></li>
+          </ul>
+        </li>
+        <li><a href="#analysis">画像分析モード</a>
+          <ul>
+            <li><a href="#analysis-toggle">分析モード — 切り替え</a></li>
+            <li><a href="#analysis-zoom">分析モード — ズーム / パン</a></li>
+            <li><a href="#analysis-color">分析モード — カラー / フィルター</a></li>
+            <li><a href="#analysis-scale-grid">分析モード — スケールグリッド（等身計測）</a></li>
+            <li><a href="#analysis-color-diff">分析モード — 色差強調フィルター</a></li>
+          </ul>
+        </li>
+        <li><a href="#erase">消しゴムモード</a>
+          <ul>
+            <li><a href="#erase-tools">モード操作・ツール切替</a></li>
+            <li><a href="#erase-mask-slots">マスクスロット</a></li>
+            <li><a href="#erase-mouse">マウス操作</a></li>
+          </ul>
+        </li>
+        <li><a href="#conceal">隠蔽加工</a></li>
+        <li><a href="#crop">切り取りモード</a></li>
+        <li><a href="#flipbook">パラパラ再生</a></li>
+        <li><a href="#sns-split">SNS 分割モード</a></li>
+        <li><a href="#ref-board">付箋ボード</a></li>
+      </ul>
+    </nav>
+
     <div class="box info">
       <span class="box-icon">ℹ️</span>
       <div class="box-body">
@@ -152,9 +207,9 @@
       <li>同じキーを使うレーティング ★2 / ★3 / ★5 の割り当てから <kbd>F2</kbd> / <kbd>F3</kbd> / <kbd>F5</kbd> を解除すると、競合警告なしで使えます。レーティングを別キーへ移すこともできます。</li>
     </ol>
 
-    <h2>グリッド表示</h2>
+    <h2 id="grid">グリッド表示</h2>
 
-    <h3>ナビゲーション</h3>
+    <h3 id="grid-navigation">ナビゲーション</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -211,7 +266,7 @@
       <li><strong>制限</strong>: 固定中は範囲外のフォルダへ移動できません (<kbd>BS</kbd>・<kbd>Alt</kbd>+<kbd>↑</kbd>・フォルダツリー・お気に入りなど)。アプリ再起動で固定は消えます (永続化しません)。</li>
     </ul>
 
-    <h3>選択・チェック</h3>
+    <h3 id="grid-selection">選択・チェック</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -225,7 +280,7 @@
       </table>
     </div>
 
-    <h3>ファイル操作</h3>
+    <h3 id="grid-file-ops">ファイル操作</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -271,7 +326,7 @@
     </div>
     <p>左側のフォルダツリーペインを表示している場合は、一覧と同時にツリーも読み直します。</p>
 
-    <h3>レーティング</h3>
+    <h3 id="grid-rating">レーティング</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -290,7 +345,7 @@
       </table>
     </div>
 
-    <h3>Undo / Redo</h3>
+    <h3 id="grid-undo">Undo / Redo</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -324,7 +379,7 @@
       </div>
     </div>
 
-    <h3>画像補正</h3>
+    <h3 id="grid-adjust">画像補正</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -336,7 +391,7 @@
       </table>
     </div>
 
-    <h3>マスク</h3>
+    <h3 id="grid-mask">マスク</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -351,7 +406,7 @@
       </table>
     </div>
 
-    <h3>その他</h3>
+    <h3 id="grid-other">その他</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -390,7 +445,7 @@
 
     <p>ファイルのドラッグ＆ドロップ操作は、操作カスタマイズでは変更できません。検索結果・タグ・コレクションなどに並ぶフォルダは、落とし先にはできません。mImageViewer で再生中の動画・音声を含むフォルダの移動・名前の変更で Windows の「使用中」の画面が出た場合は、再生を閉じてから再試行してください。</p>
 
-    <h3>検索欄・アドレス欄の履歴</h3>
+    <h3 id="grid-history">検索欄・アドレス欄の履歴</h3>
     <p>入力欄に入力位置があるときの固定操作です。操作カスタマイズでは変更しません。検索欄では<a href="settings.html#search-input-history">入力履歴の保存</a>がオンのとき、アドレス欄ではフォルダ履歴を表示する設定のときに使えます。日本語の変換中は変換操作を優先します。</p>
     <div class="table-wrap">
       <table>
@@ -415,9 +470,9 @@
     </tbody></table></div>
     <p>ドラッグ中と「書き出しの枠で見る」の間は、構成の元に戻す・やり直しを受け付けません。キャンバスでSpaceやEscをマスクの操作に割り当てた場合、その操作が優先されます。文字や数値の入力中は画面の再生・道具のキーを受け付けません。</p>
 
-    <h2>フルスクリーン表示</h2>
+    <h2 id="fullscreen">フルスクリーン表示</h2>
 
-    <h3>本のページ一覧</h3>
+    <h3 id="fs-page-list">本のページ一覧</h3>
     <p>画像閲覧中に、その本のページを同じ表示領域に並べて選択できます。<a href="fullscreen.html#page-overview">本のページ一覧</a>を参照してください。
     「ページ一覧の表示切替」の標準キーは <kbd>O</kbd> で、操作カスタマイズで変更できます。リング／ジェスチャ／マウスボタン／パッドにも同じ名前で割り当てられ、もう一度実行すると一覧を閉じます。<kbd>S</kbd> のスライドショー、動画のタイル表示、<kbd>Ctrl</kbd>+<kbd>O</kbd> のフォルダを開く操作は変更しません。</p>
     <div class="table-wrap">
@@ -438,7 +493,7 @@
     <p>一覧中の画像編集・評価・スライドショーなどの割り当ては実行しません。リング／ジェスチャの保存済み割り当ても、その操作が一覧で使えなければ無効になります。
     一覧を取消すと元の割り当てに戻ります。<kbd>F11</kbd> や本の移動は、そのウィンドウで使える従来の条件に従います。</p>
 
-    <h3>画像の移動・終了</h3>
+    <h3 id="fs-navigation">画像の移動・終了</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -470,7 +525,7 @@
       </table>
     </div>
 
-    <h3>表示モード</h3>
+    <h3 id="fs-display-mode">表示モード</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -501,7 +556,7 @@
       </div>
     </div>
 
-    <h3>回転・操作</h3>
+    <h3 id="fs-rotate">回転・操作</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -562,6 +617,8 @@
           <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>動画フルスクリーン中：前 / 次の 1 フレームへ移動して一時停止</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>1</kbd>〜<kbd>9</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>動画フルスクリーン中：動画補正の保存スロット 1〜10 を読み込み。音声モード中は動作しません</td></tr>
           <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>動画フルスクリーン中：前 / 次のファイル（画像と同じ動作）</td></tr>
+          <tr><td>通常のマウスホイール（動画・音声）</td><td>既定は前 / 次のファイルへ移動。設定で音量調整またはシークへ変更できます。シーク選択時は下で進み、上で戻ります（<a href="video.html#controls">設定と操作</a>）</td></tr>
+          <tr><td><kbd>Alt</kbd>+ホイール（動画・音声）</td><td>シークを選んでいるときだけ、通常ホイールとは別の秒数でシーク。それ以外は前 / 次のファイルへ移動。Shift・Ctrl を押したホイールの操作は変わりません</td></tr>
           <tr><td><kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></td><td>動画フルスクリーン中：音量を dB 目盛りの 1/4 幅で上下（-∞dB〜+18dB）</td></tr>
           <tr><td>標準キーなし</td><td>動画・音声モード中：次の音声トラックへ切り替える。操作カスタマイズで割り当てできます</td></tr>
           <tr><td><kbd>Z</kbd>（動画）</td><td>動画フルスクリーン中：音声モードへ切り替え（映像を消して音楽ビューで聴く。HUD の ♪ ボタンと同じ）。音楽ビュー中にもう一度 <kbd>Z</kbd> で動画表示へ戻る（<a href="music.html">詳細</a>）</td></tr>
@@ -580,7 +637,7 @@
 
     <p class="note">消しゴム・補正レイヤー・隠蔽加工・テキスト注釈・エクスポート・画像分析・360 度パノラマ・3D 写真・比較表示・部分拡大ズームは、ページ単位表示でのみ利用できます。縦連結・横連結の連結表示中にこれらのキーを押すと、使えない理由が画面に表示されます。画像補正・表示トリム・ブックマークは連結表示でもそのまま使えます。</p>
 
-    <h3>画像補正</h3>
+    <h3 id="fs-adjust">画像補正</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -607,7 +664,7 @@
       </div>
     </div>
 
-    <h3>補正レイヤー</h3>
+    <h3 id="fs-layers">補正レイヤー</h3>
     <p>補正レイヤーパネル中は通常のフルスクリーンショートカットより、レイヤー編集とマスク編集のキーが優先されます。
     詳細は <a href="local-adjustment.html">補正レイヤー</a> ページを参照してください。</p>
     <div class="table-wrap">
@@ -632,7 +689,7 @@
       </table>
     </div>
 
-    <h3>マウス操作</h3>
+    <h3 id="fs-mouse">マウス操作</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -665,10 +722,10 @@
       </table>
     </div>
 
-    <h2>画像分析モード</h2>
+    <h2 id="analysis">画像分析モード</h2>
     <p><kbd>Shift</kbd>+<kbd>Z</kbd> キーまたはホバーバーの 🔬 ボタンで分析モードに入ります。詳しい用途は<a href="fullscreen.html#analysis">フルスクリーン表示 &gt; 画像分析モード</a>をご覧ください。<kbd>Z</kbd> キー単体は<a href="fullscreen.html#zoom">部分拡大ズーム</a>です。</p>
 
-    <h3>分析モード — 切り替え</h3>
+    <h3 id="analysis-toggle">分析モード — 切り替え</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -682,7 +739,7 @@
       </table>
     </div>
 
-    <h3>分析モード — ズーム / パン</h3>
+    <h3 id="analysis-zoom">分析モード — ズーム / パン</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -696,7 +753,7 @@
       </table>
     </div>
 
-    <h3>分析モード — カラー / フィルター</h3>
+    <h3 id="analysis-color">分析モード — カラー / フィルター</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -711,7 +768,7 @@
       </table>
     </div>
 
-    <h3>分析モード — スケールグリッド（等身計測）</h3>
+    <h3 id="analysis-scale-grid">分析モード — スケールグリッド（等身計測）</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -726,7 +783,7 @@
       </table>
     </div>
 
-    <h3>分析モード — 色差強調フィルター</h3>
+    <h3 id="analysis-color-diff">分析モード — 色差強調フィルター</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -742,11 +799,11 @@
       </table>
     </div>
 
-    <h2>消しゴムモード</h2>
+    <h2 id="erase">消しゴムモード</h2>
     <p><kbd>E</kbd> キーで開始。モード中は通常のフルスクリーンショートカットは無効化され、以下の専用キーのみ有効です。
     詳細は <a href="erase.html">消しゴムモード</a> ページを参照してください。</p>
 
-    <h3>モード操作・ツール切替</h3>
+    <h3 id="erase-tools">モード操作・ツール切替</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -774,7 +831,7 @@
       </table>
     </div>
 
-    <h3>マスクスロット</h3>
+    <h3 id="erase-mask-slots">マスクスロット</h3>
     <p>保存・ロードは消しゴムモードの左パネルのボタンから行います。
     フルスクリーン表示のまま 1 キーで適用したい場合は以下を使います (消しゴムモードに入る必要なし)。</p>
     <div class="table-wrap">
@@ -790,7 +847,7 @@
       </table>
     </div>
 
-    <h3>マウス操作</h3>
+    <h3 id="erase-mouse">マウス操作</h3>
     <p>筆ツールの太さは左パネルのサイズスライダー、直線ツールの線幅は左パネルの幅スライダーで指定します。
     直線・縦線・横線などのベクタオブジェクトは、作成後に本体やハンドルをドラッグして調整します。</p>
     <div class="table-wrap">
@@ -813,7 +870,7 @@
       </table>
     </div>
 
-    <h2>隠蔽加工</h2>
+    <h2 id="conceal">隠蔽加工</h2>
     <p><kbd>Ctrl</kbd>+<kbd>M</kbd> で開始します。基本のマスク編集は消しゴムモードと同じで、
     加工タイプやプリセットの切り替えが追加されます。詳細は <a href="conceal.html">隠蔽加工</a> ページを参照してください。</p>
     <div class="table-wrap">
@@ -837,7 +894,7 @@
       </table>
     </div>
 
-    <h2>切り取りモード</h2>
+    <h2 id="crop">切り取りモード</h2>
     <p>画像補正パネルの切り取りアイコンから開始します。切り取り範囲はコピー / 保存 / エクスポート時の出力に反映されます。</p>
     <div class="table-wrap">
       <table>
@@ -875,7 +932,7 @@
       </table>
     </div>
 
-    <h2>SNS 分割モード</h2>
+    <h2 id="sns-split">SNS 分割モード</h2>
     <p>画像補正パネルのいちばん右のアイコンから開始します。1 枚の絵を 2〜20 枚に切り分けて書き出します。
     回転しているページでは使えません。</p>
     <div class="table-wrap">

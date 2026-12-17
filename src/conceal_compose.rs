@@ -61,7 +61,7 @@ fn compose_mosaic_impl(
     boundary: MosaicBoundary,
     cancel: Option<&AtomicBool>,
 ) -> Option<egui::ColorImage> {
-    let [w, h] = base.size;
+    let [w, h] = base.resolution();
     if w == 0 || h == 0 {
         return Some(base.clone());
     }
@@ -89,7 +89,7 @@ fn compose_mosaic_impl(
         for x in 0..w {
             let tx = x / tile;
             let pi = y * w + x;
-            let p = base.pixels[pi];
+            let p = base.pixels()[pi];
             let entry = &mut tile_stats[ty * tw + tx];
             entry.0 += p.r() as u64;
             entry.1 += p.g() as u64;
@@ -102,7 +102,7 @@ fn compose_mosaic_impl(
     }
 
     // Pass 2: 出力画素を決定
-    let mut out_pixels = base.pixels.clone();
+    let mut out_pixels = base.pixels().to_vec();
     for y in 0..h {
         if y % 16 == 0 && cancelled(cancel) {
             return None;
@@ -119,7 +119,7 @@ fn compose_mosaic_impl(
             let avg_r = (sr / tc_u64) as u8;
             let avg_g = (sg / tc_u64) as u8;
             let avg_b = (sb / tc_u64) as u8;
-            let base_px = base.pixels[pi];
+            let base_px = base.pixels()[pi];
             let avg = Color32::from_rgba_unmultiplied(avg_r, avg_g, avg_b, base_px.a());
             out_pixels[pi] = match boundary {
                 MosaicBoundary::Opaque => avg,
@@ -148,7 +148,7 @@ pub fn compose_mosaic_auto(
     tile_mode: TileSizeMode,
     boundary: MosaicBoundary,
 ) -> egui::ColorImage {
-    let [w, h] = base.size;
+    let [w, h] = base.resolution();
     let long_edge = w.max(h) as u32;
     let tile_size = compute_tile_size(long_edge, tile_mode);
     compose_mosaic(base, mask, tile_size, boundary)
@@ -186,7 +186,7 @@ fn compose_with_preset_impl(
 ) -> Option<egui::ColorImage> {
     match params.conceal_type {
         ConcealType::Mosaic => {
-            let long_edge = base.size[0].max(base.size[1]) as u32;
+            let long_edge = base.resolution()[0].max(base.resolution()[1]) as u32;
             let tile = compute_tile_size(long_edge, params.mosaic_tile_mode);
             compose_mosaic_impl(base, mask, tile, params.mosaic_boundary, cancel)
         }
@@ -280,7 +280,7 @@ fn compose_solid_fill_impl(
     edge: FillEdge,
     cancel: Option<&AtomicBool>,
 ) -> Option<egui::ColorImage> {
-    let [w, h] = base.size;
+    let [w, h] = base.resolution();
     if w == 0 || h == 0 {
         return Some(base.clone());
     }
@@ -307,7 +307,7 @@ fn compose_solid_fill_impl(
         )?),
     };
 
-    let mut out_pixels = base.pixels.clone();
+    let mut out_pixels = base.pixels().to_vec();
     for y in 0..h {
         if y % 16 == 0 && cancelled(cancel) {
             return None;
@@ -372,7 +372,7 @@ fn compose_blur_impl(
     feather_boundary: bool,
     cancel: Option<&AtomicBool>,
 ) -> Option<egui::ColorImage> {
-    let [w, h] = base.size;
+    let [w, h] = base.resolution();
     if w == 0 || h == 0 {
         return Some(base.clone());
     }
@@ -407,7 +407,7 @@ fn compose_blur_impl(
     let masked_only = matches!(mode, BlurMode::InsideOnly);
     // Pass 1 + 2: separable blur を bbox 内だけで実行。
     let blurred_bbox = gaussian_blur_separable_bbox(
-        &base.pixels,
+        base.pixels(),
         w,
         h,
         bbox,
@@ -434,7 +434,7 @@ fn compose_blur_impl(
         None
     };
 
-    let mut out_pixels = base.pixels.clone();
+    let mut out_pixels = base.pixels().to_vec();
     for y in bbox.y0..bbox.y1 {
         if y % 16 == 0 && cancelled(cancel) {
             return None;
@@ -826,7 +826,7 @@ mod tests {
         let img = split_image(16, 16);
         let mask = vec![false; 16 * 16];
         let out = compose_mosaic(&img, &mask, 4, MosaicBoundary::Opaque);
-        assert_eq!(out.pixels, img.pixels);
+        assert_eq!(out.pixels(), img.pixels());
     }
 
     #[test]
@@ -837,15 +837,15 @@ mod tests {
         mask[0] = true; // (0,0) のマスク
         let out = compose_mosaic(&img, &mask, 4, MosaicBoundary::Opaque);
         // 同色画像なので avg は元の色と同じ → 結果も同じ
-        assert_eq!(out.pixels[0], Color32::from_rgb(100, 200, 50));
+        assert_eq!(out.pixels()[0], Color32::from_rgb(100, 200, 50));
         // タイル全体 (0..4, 0..4) が同じ色
         for y in 0..4 {
             for x in 0..4 {
-                assert_eq!(out.pixels[y * 8 + x], Color32::from_rgb(100, 200, 50));
+                assert_eq!(out.pixels()[y * 8 + x], Color32::from_rgb(100, 200, 50));
             }
         }
         // タイル外 (5..8, 5..8) も同色 (全体同色画像)
-        assert_eq!(out.pixels[5 * 8 + 5], Color32::from_rgb(100, 200, 50));
+        assert_eq!(out.pixels()[5 * 8 + 5], Color32::from_rgb(100, 200, 50));
     }
 
     #[test]
@@ -856,11 +856,11 @@ mod tests {
         mask[0] = true;
         let out = compose_mosaic(&img, &mask, 8, MosaicBoundary::Opaque);
         // 平均: r = (200*4 + 0*4) / 8 = 100, b = 100
-        let avg = out.pixels[0];
+        let avg = out.pixels()[0];
         assert!((avg.r() as i32 - 100).abs() <= 1);
         assert!((avg.b() as i32 - 100).abs() <= 1);
         // 同タイル内全画素が同じ色
-        for &p in &out.pixels {
+        for &p in out.pixels() {
             assert_eq!(p, avg);
         }
     }
@@ -880,8 +880,8 @@ mod tests {
         let mask = vec![true; w * h];
         let out = compose_mosaic(&img, &mask, (w.max(h)) as u32, MosaicBoundary::Opaque);
         // 全白なので平均も白 (255)。u32 wrap があると黒付近に化ける。
-        assert_eq!(out.pixels[0], Color32::from_rgb(255, 255, 255));
-        assert_eq!(out.pixels[w * h - 1], Color32::from_rgb(255, 255, 255));
+        assert_eq!(out.pixels()[0], Color32::from_rgb(255, 255, 255));
+        assert_eq!(out.pixels()[w * h - 1], Color32::from_rgb(255, 255, 255));
     }
 
     #[test]
@@ -895,7 +895,7 @@ mod tests {
         }
         let out = compose_mosaic(&img, &mask, 4, MosaicBoundary::Translucent);
         // 全画素同色なので avg = (50,50,50) と同じ。blend 後も (50,50,50)
-        for &p in &out.pixels {
+        for &p in out.pixels() {
             assert_eq!(p, Color32::from_rgb(50, 50, 50));
         }
     }
@@ -917,11 +917,11 @@ mod tests {
         }
         let out = compose_mosaic(&img, &mask, 4, MosaicBoundary::Translucent);
         // 左画素
-        let p_left = out.pixels[0];
+        let p_left = out.pixels()[0];
         assert!((p_left.r() as i32 - 150).abs() <= 2);
         assert!((p_left.b() as i32 - 50).abs() <= 2);
         // 右画素
-        let p_right = out.pixels[3];
+        let p_right = out.pixels()[3];
         assert!((p_right.r() as i32 - 50).abs() <= 2);
         assert!((p_right.b() as i32 - 150).abs() <= 2);
     }
@@ -933,10 +933,10 @@ mod tests {
         mask[0] = true; // (0,0) だけマスク
         let out = compose_mosaic(&img, &mask, 4, MosaicBoundary::MaskShape);
         // (0,0) は平均色 (100, 0, 100)
-        assert!((out.pixels[0].r() as i32 - 100).abs() <= 2);
-        assert!((out.pixels[0].b() as i32 - 100).abs() <= 2);
+        assert!((out.pixels()[0].r() as i32 - 100).abs() <= 2);
+        assert!((out.pixels()[0].b() as i32 - 100).abs() <= 2);
         // (1,0) はマスクなし → base のまま (200, 0, 0)
-        assert_eq!(out.pixels[1], Color32::from_rgb(200, 0, 0));
+        assert_eq!(out.pixels()[1], Color32::from_rgb(200, 0, 0));
     }
 
     #[test]
@@ -946,7 +946,7 @@ mod tests {
         // tile_size=2 はクランプされて 4 になる
         let out_t2 = compose_mosaic(&img, &mask, 2, MosaicBoundary::Opaque);
         let out_t4 = compose_mosaic(&img, &mask, 4, MosaicBoundary::Opaque);
-        assert_eq!(out_t2.pixels, out_t4.pixels);
+        assert_eq!(out_t2.pixels(), out_t4.pixels());
     }
 
     #[test]
@@ -961,7 +961,7 @@ mod tests {
             MosaicBoundary::Opaque,
         );
         // 全画素同色なので元と同じ
-        for &p in &out.pixels {
+        for &p in out.pixels() {
             assert_eq!(p, Color32::from_rgb(150, 150, 150));
         }
     }
@@ -975,7 +975,7 @@ mod tests {
         mask[4 * 5 + 4] = true;
         let out = compose_mosaic(&img, &mask, 4, MosaicBoundary::Opaque);
         // (4,4) の所属タイル (tx=1, ty=1) は 1 画素 (5/4 端) → 平均 = 元色
-        assert_eq!(out.pixels[4 * 5 + 4], Color32::from_rgb(80, 80, 80));
+        assert_eq!(out.pixels()[4 * 5 + 4], Color32::from_rgb(80, 80, 80));
     }
 
     #[test]
@@ -1008,14 +1008,14 @@ mod tests {
         let out = compose_solid_fill(&img, &mask, Color32::WHITE, 100, FillEdge::Sharp);
         // マスク内: 白 (255,255,255), マスク外: 元色
         assert_eq!(
-            out.pixels[0],
+            out.pixels()[0],
             Color32::from_rgba_unmultiplied(255, 255, 255, 255)
         );
         assert_eq!(
-            out.pixels[1],
+            out.pixels()[1],
             Color32::from_rgba_unmultiplied(255, 255, 255, 255)
         );
-        assert_eq!(out.pixels[2], Color32::from_rgb(50, 50, 50));
+        assert_eq!(out.pixels()[2], Color32::from_rgb(50, 50, 50));
     }
 
     #[test]
@@ -1024,9 +1024,12 @@ mod tests {
         let mut mask = vec![false; 16];
         mask[5] = true;
         let out = compose_solid_fill(&img, &mask, Color32::BLACK, 100, FillEdge::Sharp);
-        assert_eq!(out.pixels[5], Color32::from_rgba_unmultiplied(0, 0, 0, 255));
+        assert_eq!(
+            out.pixels()[5],
+            Color32::from_rgba_unmultiplied(0, 0, 0, 255)
+        );
         // 他は元色保持
-        assert_eq!(out.pixels[0], Color32::from_rgb(200, 200, 200));
+        assert_eq!(out.pixels()[0], Color32::from_rgb(200, 200, 200));
     }
 
     #[test]
@@ -1036,7 +1039,7 @@ mod tests {
         let mask = vec![true; 4];
         let out = compose_solid_fill(&img, &mask, Color32::WHITE, 50, FillEdge::Sharp);
         // base_alpha = round(50 * 2.55) = 128, alpha=0.502 → 結果 ~152
-        let r = out.pixels[0].r();
+        let r = out.pixels()[0].r();
         assert!((r as i32 - 152).abs() <= 3, "expected ~152, got {}", r);
     }
 
@@ -1047,7 +1050,7 @@ mod tests {
         let mask = vec![true; 4];
         let out = compose_solid_fill(&img, &mask, Color32::WHITE, 0, FillEdge::Sharp);
         // 1% で alpha ~3、結果は base に近い色
-        let r = out.pixels[0].r();
+        let r = out.pixels()[0].r();
         assert!(r as i32 - 50 < 5, "expected near 50, got {}", r);
     }
 
@@ -1066,7 +1069,7 @@ mod tests {
         let out = compose_solid_fill(&img, &mask, Color32::WHITE, 100, FillEdge::Feathered);
         // 「境界画素」(マスク 1 px 内側、(8,8)) は距離 1 / FEATHER_RADIUS_PX (=8)
         // → alpha ≈ 31。結果 ~75 (base 50 と white 255 の線形補間)。
-        let boundary = out.pixels[8 * 24 + 8];
+        let boundary = out.pixels()[8 * 24 + 8];
         assert!(
             boundary.r() > 50 && boundary.r() < 100,
             "near-boundary pixel should be lightly tinted (50..100), got {}",
@@ -1074,14 +1077,14 @@ mod tests {
         );
         // 中央 (14,14) は内側 6 px → distance ≥ 6、radius 8 なので alpha ≈ 191 + 中央寄りで 255
         // ここでは「白に十分近い」(r ≥ 180) を要求 (内側ほど完全白に近づく)。
-        let interior = out.pixels[14 * 24 + 14];
+        let interior = out.pixels()[14 * 24 + 14];
         assert!(
             interior.r() >= 180,
             "interior pixel should be near white (>=180), got {}",
             interior.r()
         );
         // 「中間」(10,10) は距離 2-3 → 中央より明らかに暗いが、境界よりは明るい
-        let mid = out.pixels[10 * 24 + 10];
+        let mid = out.pixels()[10 * 24 + 10];
         assert!(
             mid.r() > boundary.r(),
             "mid should be brighter than boundary"
@@ -1094,7 +1097,7 @@ mod tests {
         let img = split_image(8, 8);
         let mask = vec![false; 64];
         let out = compose_solid_fill(&img, &mask, Color32::WHITE, 100, FillEdge::Sharp);
-        assert_eq!(out.pixels, img.pixels);
+        assert_eq!(out.pixels(), img.pixels());
     }
 
     #[test]
@@ -1135,7 +1138,7 @@ mod tests {
         let img = split_image(16, 16);
         let mask = vec![false; 16 * 16];
         let out = compose_blur(&img, &mask, 5.0, BlurMode::AsMask, false);
-        assert_eq!(out.pixels, img.pixels);
+        assert_eq!(out.pixels(), img.pixels());
     }
 
     #[test]
@@ -1154,7 +1157,7 @@ mod tests {
             BlurMode::InsideOnly,
         ] {
             let out = compose_blur(&img, &mask, 5.0, mode, false);
-            for &p in &out.pixels {
+            for &p in out.pixels() {
                 let dr = (p.r() as i32 - 120).abs();
                 assert!(dr <= 1, "expected ~120, got {} in mode {:?}", p.r(), mode);
             }
@@ -1174,14 +1177,14 @@ mod tests {
         }
         let out = compose_blur(&img, &mask, 5.0, BlurMode::AsMask, false);
         // 右半分の境界 (x=16) は赤 + 青の混合 → r が 0 より明らかに大きい
-        let boundary = out.pixels[16 * 32 + 16];
+        let boundary = out.pixels()[16 * 32 + 16];
         assert!(
             boundary.r() > 30,
             "AsMask boundary should mix red, got r={}",
             boundary.r()
         );
         // 右端 (x=31) はマスク内だが kernel が右端で 0 寄与の領域あり → 元の青に近い
-        let far = out.pixels[16 * 32 + 31];
+        let far = out.pixels()[16 * 32 + 31];
         assert!(
             far.r() < 30,
             "right edge should stay blue-ish, got r={}",
@@ -1201,7 +1204,7 @@ mod tests {
             }
         }
         let out = compose_blur(&img, &mask, 5.0, BlurMode::InsideOnly, false);
-        let boundary = out.pixels[16 * 32 + 16];
+        let boundary = out.pixels()[16 * 32 + 16];
         // 赤の混入が抑制されていることを確認 (AsMask の 30 と比べ明らかに小さい)
         assert!(
             boundary.r() < 10,
@@ -1238,7 +1241,7 @@ mod tests {
         let out = compose_blur(&img, &mask, 5.0, BlurMode::InsideOnly, false);
         // 青マスク上端 (row=16) の縦 kernel は上の赤 (rows ~11..15) に届く。
         // 修正前は赤が混ざって r が上昇していた。修正後は赤を skip → r ≈ 0。
-        let boundary = out.pixels[(h / 2) * w + w / 2];
+        let boundary = out.pixels()[(h / 2) * w + w / 2];
         assert!(
             boundary.r() < 10,
             "InsideOnly vertical blur should NOT mix red from above, got r={}",

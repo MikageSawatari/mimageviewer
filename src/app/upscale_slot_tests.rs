@@ -296,7 +296,7 @@ fn upscale_slot_preparing_composite_stays_provisional_then_rebuilds_from_noop() 
             info: models.info,
             diagnostic_metadata: None,
             canonical_dims: None,
-            source_size: pixels.size,
+            source_size: pixels.resolution(),
             pixels,
             used_upscale: false,
         },
@@ -308,5 +308,11 @@ fn upscale_slot_preparing_composite_stays_provisional_then_rebuilds_from_noop() 
     assert_eq!(
         entry.ai_applied.unwrap().info.upscale_unselected,
         Some(crate::ai::upscale_slots::UnselectedReason::NoUpscale)
+    );
+    assert_eq!(
+        app.displayed_final_ai_state(0, crate::ui_fullscreen::FsDisplayStage::Final),
+        DisplayedFinalAiState::NotApplied(NotAppliedReason::Unselected(
+            crate::ai::upscale_slots::UnselectedReason::NoUpscale,
+        ))
     );
 }

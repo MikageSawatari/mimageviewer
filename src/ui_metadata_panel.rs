@@ -1631,7 +1631,7 @@ fn draw_similar_card(
                     .rect_filled(rect, 2.0, egui::Color32::from_rgb(25, 26, 31));
                 match thumb {
                     Some(SimilarThumbState::Ready(texture)) => {
-                        let image_size = texture.size_vec2();
+                        let image_size = texture.resolution_vec2();
                         let scale = (rect.width() / image_size.x).min(rect.height() / image_size.y);
                         let image_rect =
                             egui::Rect::from_center_size(rect.center(), image_size * scale);
@@ -5613,7 +5613,7 @@ fn draw_page_strip(
         ui.label(egui::RichText::new(caption).size(11.0));
         match thumb {
             Some(SimilarThumbState::Ready(texture)) => {
-                let size = texture.size_vec2();
+                let size = texture.resolution_vec2();
                 let scale = (STRIP_PREVIEW_SIZE / size.x.max(size.y)).min(1.0);
                 ui.add(egui::Image::new(&texture).fit_to_exact_size(size * scale));
             }

@@ -158,6 +158,163 @@ pub(crate) enum CropOverlayOp {
     },
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MarkOp {
+    Ellipse {
+        index: Option<usize>,
+        rect: Rect,
+    },
+    Box {
+        index: Option<usize>,
+        rect: Rect,
+    },
+    Text {
+        index: Option<usize>,
+        at: Point,
+        size: f32,
+        text: String,
+    },
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ToolbarOp {
+    Background(Rect),
+    Selected(Rect),
+    Ellipse(Rect),
+    Box(Rect),
+    Line(Point, Point),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DecorationOp {
+    Mark(MarkOp),
+    Overlay(CropOverlayOp),
+    Toolbar(ToolbarOp),
+}
+
+impl RenderPlan {
+    pub fn mark_ops(
+        &self,
+        marks: &[super::marks::Mark],
+        preview: Option<&super::marks::Mark>,
+        size: ImageSize,
+    ) -> Vec<MarkOp> {
+        use super::marks::{self, Mark};
+        marks
+            .iter()
+            .enumerate()
+            .map(|(i, mark)| (Some(i), mark))
+            .chain(preview.map(|mark| (None, mark)))
+            .map(|(index, mark)| match mark {
+                Mark::Ellipse { rect } => MarkOp::Ellipse {
+                    index,
+                    rect: marks::client_rect(self, *rect),
+                },
+                Mark::Box { rect } => MarkOp::Box {
+                    index,
+                    rect: marks::client_rect(self, *rect),
+                },
+                Mark::Text {
+                    at,
+                    size: height,
+                    text,
+                } => MarkOp::Text {
+                    index,
+                    at: marks::to_client(self, *at),
+                    size: (f64::from(*height) * marks::image_scale(self, size)).max(8.0) as f32,
+                    text: text.clone(),
+                },
+            })
+            .collect()
+    }
+    pub fn decorations(
+        &self,
+        marks: &[super::marks::Mark],
+        preview: Option<&super::marks::Mark>,
+        size: ImageSize,
+        toolbar: Option<super::marks::ToolbarView>,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        grips: super::geometry::GripMetrics,
+        permanent: bool,
+        hover: bool,
+        ready: bool,
+    ) -> Vec<DecorationOp> {
+        let mut ops = Vec::new();
+        if ready {
+            ops.extend(
+                self.mark_ops(marks, preview, size)
+                    .into_iter()
+                    .map(DecorationOp::Mark),
+            );
+        }
+        ops.extend(
+            self.overlays(width, height, dpi, grips, permanent, hover)
+                .into_iter()
+                .map(DecorationOp::Overlay),
+        );
+        ops.extend(
+            toolbar_ops(toolbar, width, height, dpi, grips)
+                .into_iter()
+                .map(DecorationOp::Toolbar),
+        );
+        ops
+    }
+}
+
+pub(crate) fn toolbar_ops(
+    toolbar: Option<super::marks::ToolbarView>,
+    width: u32,
+    height: u32,
+    dpi: u32,
+    grips: super::geometry::GripMetrics,
+) -> Vec<ToolbarOp> {
+    use super::marks::{self, Tool};
+    let Some(toolbar) = toolbar else {
+        return Vec::new();
+    };
+    let Some(layout) = marks::toolbar_layout(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(width),
+            height: f64::from(height),
+        },
+        dpi,
+        grips,
+    ) else {
+        return Vec::new();
+    };
+    let mut ops = vec![ToolbarOp::Background(layout.bounds)];
+    let u = f64::from(dpi.max(1)) / 96.0;
+    for (tool, button) in marks::TOOLS.into_iter().zip(layout.buttons) {
+        if toolbar.selected == Some(tool) {
+            ops.push(ToolbarOp::Selected(button));
+        }
+        let r = inset(button, 5.0 * u);
+        let p = |x, y| Point {
+            x: r.x + x * r.width,
+            y: r.y + y * r.height,
+        };
+        match tool {
+            Tool::Ellipse => ops.push(ToolbarOp::Ellipse(r)),
+            Tool::Box => ops.push(ToolbarOp::Box(r)),
+            Tool::Text => ops.extend([
+                ToolbarOp::Line(p(0.0, 1.0), p(0.5, 0.0)),
+                ToolbarOp::Line(p(0.5, 0.0), p(1.0, 1.0)),
+                ToolbarOp::Line(p(0.2, 0.65), p(0.8, 0.65)),
+            ]),
+            Tool::Eraser => ops.extend([
+                ToolbarOp::Line(p(0.0, 0.6), p(0.6, 0.0)),
+                ToolbarOp::Line(p(0.6, 0.0), p(1.0, 0.4)),
+                ToolbarOp::Line(p(1.0, 0.4), p(0.4, 1.0)),
+                ToolbarOp::Line(p(0.4, 1.0), p(0.0, 0.6)),
+                ToolbarOp::Line(p(0.25, 0.35), p(0.65, 0.75)),
+            ]),
+        }
+    }
+    ops
+}
+
 impl RenderPlan {
     /// Native and recording renderers share the complete overlay order.
     /// The flash remains a DComp child above this surface, unchanged.
@@ -440,6 +597,124 @@ pub(crate) fn render_plan(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn marks_follow_cropped_source_and_draw_before_overlays_then_toolbar() {
+        use crate::ref_board::marks::{Mark, Tool, ToolbarView};
+        let crop = NormRect {
+            left: 0.25,
+            top: 0.25,
+            right: 0.75,
+            bottom: 0.75,
+        };
+        let plan = render_plan(
+            &ItemView {
+                crop,
+                ..ItemView::default()
+            },
+            None,
+            200,
+            100,
+        )
+        .unwrap();
+        let marks = vec![
+            Mark::Box { rect: crop },
+            Mark::Text {
+                at: Point { x: 0.5, y: 0.5 },
+                size: 1.0,
+                text: "地点".into(),
+            },
+        ];
+        let ops = plan.decorations(
+            &marks,
+            None,
+            ImageSize {
+                width: 1000,
+                height: 500,
+            },
+            Some(ToolbarView {
+                selected: Some(Tool::Box),
+            }),
+            200,
+            100,
+            96,
+            crate::ref_board::geometry::GripMetrics::assumed(96),
+            true,
+            true,
+            true,
+        );
+        assert_eq!(
+            ops[0],
+            DecorationOp::Mark(MarkOp::Box {
+                index: Some(0),
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 200.0,
+                    height: 100.0
+                }
+            })
+        );
+        assert_eq!(
+            ops[1],
+            DecorationOp::Mark(MarkOp::Text {
+                index: Some(1),
+                at: Point { x: 100.0, y: 50.0 },
+                size: 8.0,
+                text: "地点".into()
+            })
+        );
+        let overlay = ops
+            .iter()
+            .position(|op| matches!(op, DecorationOp::Overlay(_)))
+            .unwrap();
+        let toolbar = ops
+            .iter()
+            .position(|op| matches!(op, DecorationOp::Toolbar(_)))
+            .unwrap();
+        assert_eq!(overlay, 2);
+        assert!(
+            toolbar > overlay
+                && ops[toolbar..]
+                    .iter()
+                    .all(|op| matches!(op, DecorationOp::Toolbar(_)))
+        );
+        let normal = plan.mark_ops(
+            &[Mark::Text {
+                at: Point { x: 0.5, y: 0.5 },
+                size: 32.0,
+                text: "x".into(),
+            }],
+            None,
+            ImageSize {
+                width: 1000,
+                height: 500,
+            },
+        );
+        assert!(matches!(normal[0], MarkOp::Text { size, .. } if (size-12.8).abs()<1e-5));
+        // Existing marks outside crop remain whole; client clipping owns visibility.
+        let outside = plan.mark_ops(
+            &[Mark::Ellipse {
+                rect: NormRect::default(),
+            }],
+            None,
+            ImageSize {
+                width: 1000,
+                height: 500,
+            },
+        );
+        assert_eq!(
+            outside[0],
+            MarkOp::Ellipse {
+                index: Some(0),
+                rect: Rect {
+                    x: -100.0,
+                    y: -50.0,
+                    width: 400.0,
+                    height: 200.0
+                }
+            }
+        );
+    }
     #[test]
     fn permanent_border_is_two_inside_lines_scaled_for_dpi_and_tiny_clients() {
         for dpi in [96, 144, 192] {

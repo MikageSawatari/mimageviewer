@@ -2484,12 +2484,12 @@ mod tests {
             0.0
         );
         assert_eq!(
-            partial_image.pixels[25 * 200 + 190],
-            uncomputed.pixels[25 * 200 + 190]
+            partial_image.pixels()[25 * 200 + 190],
+            uncomputed.pixels()[25 * 200 + 190]
         );
         assert_ne!(
-            partial_image.pixels[25 * 200 + 10],
-            uncomputed.pixels[25 * 200 + 10]
+            partial_image.pixels()[25 * 200 + 10],
+            uncomputed.pixels()[25 * 200 + 10]
         );
         // Completion fills the same rhythm segment and gives its formerly empty
         // bins the shared vote. It does not select their instantaneous pitch.
@@ -2498,8 +2498,8 @@ mod tests {
         let (full_image, _, full_hints) = bass_boundary_raster(Some(&partial));
         assert!(full_hints.iter().all(|bin| bin.hint.is_some()));
         assert_ne!(
-            full_image.pixels[25 * 200 + 190],
-            uncomputed.pixels[25 * 200 + 190]
+            full_image.pixels()[25 * 200 + 190],
+            uncomputed.pixels()[25 * 200 + 190]
         );
         let voted = bass_display_hint_at_time(&full_hints, 20.02);
         assert_eq!(partial.at_secs(20.02).unwrap().midi, 48);
@@ -2522,7 +2522,7 @@ mod tests {
         }
         let (absent, _, _) = bass_boundary_raster(None);
         let (computed, _, hints) = bass_boundary_raster(Some(&silent));
-        assert_eq!(absent.pixels, computed.pixels);
+        assert_eq!(absent.pixels(), computed.pixels());
         assert!(
             hints
                 .iter()
@@ -2743,7 +2743,7 @@ mod tests {
                 .iter()
                 .all(|bin| bin.key_hint.is_some_and(|hint| hint.confidence > 0.0))
         );
-        assert_ne!(pending.pixels, computed.pixels);
+        assert_ne!(pending.pixels(), computed.pixels());
         let mut silent = TimelineBassTrack::new(40 * 48_000, 48_000);
         for index in 0..silent.segment_count() {
             assert!(silent.merge_segment(bass_segment(&silent, index, 0)));
@@ -2774,7 +2774,7 @@ mod tests {
             )
         );
         let absent = bass_boundary_raster(None).0;
-        assert_eq!(silent_image.pixels, absent.pixels);
+        assert_eq!(silent_image.pixels(), absent.pixels());
         let mut old = *bin;
         old.key_confidence = 1.0;
         old.chroma = [100.0; 12];
@@ -2825,6 +2825,10 @@ mod tests {
         let mut fonts_ready = false;
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(660.0, 80.0))
+            .with_context_setup(|ctx| {
+                // Keep the label-to-texture gap consistent with the product Style.
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+            })
             .build_ui(move |root_ui| {
                 crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
                     let ctx = &root_ui.ctx().clone();
@@ -2997,8 +3001,8 @@ mod tests {
         cache.row_texture(&analysis, &bass, 0, 30.0, key, MusicNoteColorScheme::Fifths);
         let (_, first_image) = ready_rx.recv_timeout(timeout).unwrap();
         assert_eq!(
-            first_image.pixels,
-            expected_image(MusicNoteColorScheme::Fifths).pixels
+            first_image.pixels(),
+            expected_image(MusicNoteColorScheme::Fifths).pixels()
         );
         adopt_next(&mut cache);
         let first_texture_id = cache.rows[0].as_ref().unwrap().texture.id();
@@ -3008,7 +3012,7 @@ mod tests {
         cache.note_analysis_identity(2);
         cache.row_texture(&analysis, &bass, 0, 30.0, key, MusicNoteColorScheme::Fifths);
         let (_, old_image) = ready_rx.recv_timeout(timeout).unwrap();
-        assert_eq!(old_image.pixels, first_image.pixels);
+        assert_eq!(old_image.pixels(), first_image.pixels());
         for (index, &scheme) in schemes.iter().enumerate() {
             cache.note_analysis_identity(index as u64 + 3);
             let (shown, sent) = cache.row_texture(&analysis, &bass, 0, 30.0, key, scheme);
@@ -3024,7 +3028,7 @@ mod tests {
         for (index, &scheme) in schemes.iter().enumerate() {
             let (row_version, image) = ready_rx.recv_timeout(timeout).unwrap();
             assert_eq!(row_version, index as u64 + 3);
-            assert_eq!(image.pixels, expected_image(scheme).pixels);
+            assert_eq!(image.pixels(), expected_image(scheme).pixels());
             assert!(cache.rows[0].is_some());
             adopt_next(&mut cache);
         }
@@ -3699,7 +3703,7 @@ mod tests {
     #[test]
     fn unanalyzed_waveform_columns_are_dark_and_have_no_center_line() {
         let image = strip_probe();
-        let pixel = |x: usize, y: usize| image.pixels[y * 10 + x];
+        let pixel = |x: usize, y: usize| image.pixels()[y * 10 + x];
         // 素材の中 (解析済み) は僅かに明るい背景 + 中心線。
         assert_eq!(pixel(4, 1), egui::Color32::from_rgb(6, 8, 10));
         assert!(
@@ -3719,14 +3723,14 @@ mod tests {
     fn seek_strip_center_line_is_far_brighter_than_the_music_view_one() {
         let strip = strip_probe();
         let music = render_timeline_row_image(-2.0, 10.0, &[], None, None, 10, 6, 0, 0, true).0;
-        let strip_line = strip.pixels[3 * 10 + 4];
-        let music_line = music.pixels[3 * 10 + 4];
+        let strip_line = strip.pixels()[3 * 10 + 4];
+        let music_line = music.pixels()[3 * 10 + 4];
         assert!(
             u32::from(strip_line.r()) >= u32::from(music_line.r()) * 8,
             "strip center line {strip_line:?} must clearly outshine the music view one {music_line:?}"
         );
         // 音楽ビューは 2 行に分かれたまま。ここが変わるとスナップショットが動く。
-        assert_eq!(music.pixels[2 * 10 + 4], music_line);
+        assert_eq!(music.pixels()[2 * 10 + 4], music_line);
     }
 
     /// 帯は中心固定なので、端へ寄ると窓が素材の外へはみ出す。境界が分からないと、
@@ -3734,7 +3738,7 @@ mod tests {
     #[test]
     fn seek_strip_marks_the_start_and_end_of_the_material() {
         let image = strip_probe();
-        let pixel = |x: usize, y: usize| image.pixels[y * 10 + x];
+        let pixel = |x: usize, y: usize| image.pixels()[y * 10 + x];
         let center = pixel(4, 3);
         for y in 1..5 {
             for x in [2usize, 7] {
@@ -3754,7 +3758,7 @@ mod tests {
     fn music_view_rows_have_no_material_boundary() {
         let image = render_timeline_row_image(-2.0, 10.0, &[], None, None, 10, 6, 0, 0, true).0;
         for x in 1..9 {
-            let p = image.pixels[1 * 10 + x];
+            let p = image.pixels()[1 * 10 + x];
             assert_eq!(p, egui::Color32::BLACK, "music view x={x} must stay plain");
         }
     }

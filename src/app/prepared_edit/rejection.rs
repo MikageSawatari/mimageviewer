@@ -222,9 +222,9 @@ impl App {
             let current = self.current_prepared_edit_source(input);
             Some(serde_json::json!({
                 "expected_allocation": Arc::as_ptr(&input.source) as usize,
-                "expected_size": input.source.size,
+                "expected_size": input.source.resolution(),
                 "current_allocation": current.as_ref().map(|p| Arc::as_ptr(p) as usize),
-                "current_size": current.as_ref().map(|p| p.size),
+                "current_size": current.as_ref().map(|p| p.resolution()),
                 "memory_layers_equal": match &input.local {
                     Some(LocalMaterializeLayers::Memory(layers)) => Some(self.local_adjust_page_layers.get(&key.edit_key.idx) == Some(layers)),
                     _ => None,

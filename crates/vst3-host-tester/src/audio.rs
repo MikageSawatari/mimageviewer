@@ -79,10 +79,15 @@ impl AudioEngine {
         let device = host
             .default_output_device()
             .ok_or_else(|| "no default output device".to_string())?;
+        // Keep this stream on the endpoint selected when playback opened.
+        let device_id = device.id().map_err(|e| e.to_string())?;
+        let device = host
+            .device_by_id(&device_id)
+            .ok_or_else(|| "output device is no longer available".to_owned())?;
         let config = device
             .default_output_config()
             .map_err(|e| format!("default_output_config: {e}"))?;
-        let sample_rate = config.sample_rate().0;
+        let sample_rate = config.sample_rate();
         let channels = config.channels() as u32;
         if channels < 2 {
             return Err(format!(
@@ -121,7 +126,7 @@ impl AudioEngine {
                 // バッファサイズ固定を試みる (失敗時は default のままで継続)
                 stream_config.buffer_size = cpal::BufferSize::Fixed(block_size);
                 device.build_output_stream(
-                    &stream_config,
+                    stream_config,
                     move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                         let n_frames = data.len() / channels as usize;
                         // 毎回上書き (UI 側で polling)

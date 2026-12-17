@@ -691,8 +691,8 @@ fn encode_remote_page_jpeg_timed(
 ) -> Option<(Vec<u8>, u32, u32)> {
     let page_perf = timing.as_ref().map(|timing| timing.perf.clone());
     let mut trim_stage = timing.map(|timing| timing.trim);
-    let image_width = image.size[0];
-    let image_height = image.size[1];
+    let image_width = image.resolution()[0];
+    let image_height = image.resolution()[1];
     let (x, y, width, height) = if let Some(bbox) = view_trim_bbox {
         let rect = crate::export_crop::CropRect {
             min_x: bbox.min.x * image_width as f32,
@@ -716,7 +716,7 @@ fn encode_remote_page_jpeg_timed(
     let needs_resize = (output_width, output_height) != (width_u32, height_u32);
     let use_zero_copy = !needs_resize && {
         let started = Instant::now();
-        let is_opaque = image.pixels.iter().all(|pixel| pixel.a() == 255);
+        let is_opaque = image.pixels().iter().all(|pixel| pixel.a() == 255);
         // 走査はこの段の中で起きているので、この段の区間として記録する。
         // 段をまたいで時間を付け替えると、段の ms が「その段にかかった時間」でなくなる。
         if let Some(stage) = trim_stage.as_mut() {
@@ -886,7 +886,14 @@ enum AdjustmentSettingsSource {
 enum RemoteListingSettingsSource {
     Live,
     #[cfg(test)]
+    Quiescing(Arc<AtomicUsize>),
+    #[cfg(test)]
     Snapshot(crate::settings_db::RemoteListingSettings),
+    #[cfg(test)]
+    Mutable(
+        Arc<Mutex<crate::settings_db::RemoteListingSettings>>,
+        Arc<AtomicUsize>,
+    ),
 }
 
 enum RemoteReadingSettingsSource {
@@ -925,11 +932,22 @@ impl RemoteListingSettingsSource {
     ) -> Result<crate::settings_db::RemoteListingSettings, crate::settings_db::SettingsDbError>
     {
         match self {
+            #[cfg(test)]
+            Self::Quiescing(reads) => {
+                reads.fetch_add(1, Ordering::Relaxed);
+                Err(crate::settings_db::SettingsDbError::SettingsFamilyQuiescing)
+            }
+
             Self::Live => {
                 crate::settings_db::with_db_result(|db| db.load_remote_listing_settings(fallback))
             }
             #[cfg(test)]
             Self::Snapshot(settings) => Ok(settings.clone()),
+            #[cfg(test)]
+            Self::Mutable(settings, reads) => {
+                reads.fetch_add(1, Ordering::Relaxed);
+                Ok(settings.lock().unwrap().clone())
+            }
         }
     }
 }
@@ -1085,7 +1103,7 @@ fn crop_with_stored_edit_space(
         // saved rectangle in the current request raster. Return the full page unchanged.
         return Ok(pixels);
     };
-    let rect = stored_edit_space.crop_rect(crop, pixels.size);
+    let rect = stored_edit_space.crop_rect(crop, pixels.resolution());
     crate::export_crop::crop_color_image(&pixels, rect).map(Arc::new)
 }
 
@@ -2039,7 +2057,7 @@ impl RemoteCompositeCache {
 
     fn insert(&mut self, key: RemoteCompositeCacheKey, pixels: Arc<egui::ColorImage>) {
         let bytes = pixels
-            .pixels
+            .pixels()
             .len()
             .saturating_mul(std::mem::size_of::<egui::Color32>());
         if bytes > REMOTE_COMPOSITE_CACHE_BYTES {
@@ -2440,6 +2458,7 @@ struct ValidatedPageContext {
     bookmark_supported: bool,
     resume_key: Option<crate::book_resume_key::BookResumeKey>,
     history_has_position: bool,
+    meter: Option<crate::book_resume_db::ReadingMeterValue>,
 }
 
 #[derive(Clone, Copy)]
@@ -3222,14 +3241,33 @@ impl ContainerEngine {
         fallback: Option<&mut RemotePageStageGuard>,
         settings_override: Option<&crate::settings_db::AdjustmentRenderSettings>,
         raw_brightness: Option<crate::raw::RawBrightness>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<Option<RemotePreparedComposite>, RemoteCompositePrepareError> {
         let Some(mut identity) = remote_adjustment_identity(address, logical_path) else {
             return Ok(None);
         };
-        identity.compiled_book = matches!(address.subresource, RemoteSubresource::File)
-            && logical_path.parent().is_some_and(|parent| {
-                crate::books::is_direct_book_folder(&self.settings.books_root_path(), parent)
-            });
+        identity.compiled_book = if matches!(address.subresource, RemoteSubresource::File) {
+            let loaded_settings;
+            let settings = if let Some(settings) = listing {
+                settings
+            } else {
+                let live = self
+                    .listing_settings
+                    .load(&self.settings)
+                    .map_err(remote_adjustment_settings_error)?;
+                loaded_settings = {
+                    let mut settings = (*self.settings).clone();
+                    live.apply_to(&mut settings);
+                    settings
+                };
+                &loaded_settings
+            };
+            logical_path.parent().is_some_and(|parent| {
+                crate::books::is_direct_book_folder(&settings.books_root_path(), parent)
+            })
+        } else {
+            false
+        };
         let measure_lock_wait = primary.is_some() || fallback.is_some();
         let (settings, settings_lock_wait_ms) = if let Some(settings) = settings_override {
             (settings.clone(), 0.0)
@@ -3345,17 +3383,22 @@ impl ContainerEngine {
     }
 
     pub(super) fn container(&self, request: ContainerRequest) -> ContainerResponse {
+        let settings = match self.settings_for_listing() {
+            Ok(settings) => settings,
+            Err(error) => return ContainerResponse::Error(media_error_from_remote_write(error)),
+        };
         let catalog_admission = current_catalog_admission();
         let started = Instant::now();
         let source_kind = media_source_kind(&request.address);
-        let resolved = match self.resolve(&request.address) {
+        let resolved = match self.resolve_with_listing(&request.address, Some(&settings)) {
             Ok(resolved) => resolved,
             Err(error) => return ContainerResponse::Error(error),
         };
-        let response = match self.enumerate(&request, &resolved, catalog_admission) {
-            Ok(payload) => ContainerResponse::Success(payload),
-            Err(error) => ContainerResponse::Error(error),
-        };
+        let response =
+            match self.enumerate_with_listing(&request, &resolved, catalog_admission, &settings) {
+                Ok(payload) => ContainerResponse::Success(payload),
+                Err(error) => ContainerResponse::Error(error),
+            };
         let (outcome, entry_count, group_count, configured, effective, direction) = match &response
         {
             ContainerResponse::Success(payload) => (
@@ -3385,10 +3428,16 @@ impl ContainerEngine {
         read_rating: impl FnOnce(&[String]) -> Result<crate::rating_db::CompleteRatingFacts, String>,
     ) -> FolderListResponse {
         let started = Instant::now();
-        let resolved = match self.resolve(&request.address) {
-            Ok(resolved) => resolved,
-            Err(error) => return FolderListResponse::Error(error),
+        let presentation_settings = match self.settings_for_listing() {
+            Ok(settings) => settings,
+            Err(error) => return FolderListResponse::Error(media_error_from_remote_write(error)),
         };
+
+        let resolved =
+            match self.resolve_with_listing(&request.address, Some(&presentation_settings)) {
+                Ok(resolved) => resolved,
+                Err(error) => return FolderListResponse::Error(error),
+            };
         if !matches!(request.address.subresource, RemoteSubresource::File)
             || !std::fs::metadata(&resolved.canonical).is_ok_and(|metadata| metadata.is_dir())
         {
@@ -3397,16 +3446,15 @@ impl ContainerEngine {
                 "フォルダ一覧のアドレスが不正です",
             ));
         }
-        let listing =
-            match self.recompute_folder_listing_with_rating_read(&resolved.logical, read_rating) {
-                Ok(listing) => listing,
-                Err(error) => {
-                    return FolderListResponse::Error(media_error_from_remote_write(error));
-                }
-            };
-        let presentation_settings = match self.settings_for_listing() {
-            Ok(settings) => settings,
-            Err(error) => return FolderListResponse::Error(media_error_from_remote_write(error)),
+        let listing = match self.recompute_folder_listing_with_settings(
+            &resolved.logical,
+            &presentation_settings,
+            read_rating,
+        ) {
+            Ok(listing) => listing,
+            Err(error) => {
+                return FolderListResponse::Error(media_error_from_remote_write(error));
+            }
         };
         let thumbnail_sources =
             super::RemoteThumbnailSources::from_pairs(&listing.video_thumb_overrides);
@@ -3452,9 +3500,36 @@ impl ContainerEngine {
 
     /// Only the worker can construct a progress payload. The UI receives the
     /// validated scope/index/identity, never a client-supplied persistence key.
+    pub(super) fn qualified_write_with_admission(
+        &self,
+        request: RemoteWriteRequest,
+    ) -> Result<
+        (
+            super::session::RemoteWritePayload,
+            crate::book_composition::CompositionWriteAdmission,
+        ),
+        RemoteWriteError,
+    > {
+        let settings = self.settings_for_listing()?;
+        let payload = self.qualified_write_payload_with_listing(request, &settings)?;
+        let admission =
+            self.composition_write_admission_with_listing(payload.request(), &settings)?;
+        Ok((payload, admission))
+    }
+
+    #[cfg(test)]
     pub(super) fn qualified_write_payload(
         &self,
+        request: RemoteWriteRequest,
+    ) -> Result<super::session::RemoteWritePayload, RemoteWriteError> {
+        let settings = self.settings_for_listing()?;
+        self.qualified_write_payload_with_listing(request, &settings)
+    }
+
+    pub(super) fn qualified_write_payload_with_listing(
+        &self,
         mut request: RemoteWriteRequest,
+        listing: &crate::settings::Settings,
     ) -> Result<super::session::RemoteWritePayload, RemoteWriteError> {
         if let RemoteWriteRequest::RecordReadingProgress {
             address,
@@ -3466,10 +3541,14 @@ impl ContainerEngine {
             record_history,
         } = &mut request
         {
-            self.canonicalize_write_address(address)?;
-            self.canonicalize_write_address(context_address)?;
-            let validated =
-                self.validate_page_context(address, context_address, current_catalog_admission())?;
+            self.canonicalize_write_address_with_listing(address, listing)?;
+            self.canonicalize_write_address_with_listing(context_address, listing)?;
+            let validated = self.validate_page_context_with_listing(
+                address,
+                context_address,
+                current_catalog_admission(),
+                listing,
+            )?;
             if !validated.record_resume && !validated.record_history {
                 return Err(RemoteWriteError::new(
                     RemoteWriteErrorCode::Unsupported,
@@ -3509,6 +3588,7 @@ impl ContainerEngine {
                     }),
                     identity,
                     raw_index: validated.page_index as usize,
+                    meter: validated.meter,
                 })
             } else {
                 None
@@ -3521,9 +3601,10 @@ impl ContainerEngine {
                 },
             })
         } else {
-            let is_directory = self.validate_write_request_target_admitted(
+            let is_directory = self.validate_write_request_target_admitted_with_listing(
                 &mut request,
                 current_catalog_admission(),
+                listing,
             )?;
             let spread_defaults = if let RemoteWriteRequest::SetSpread { address, .. } = &request {
                 if is_directory == Some(false) {
@@ -3566,9 +3647,19 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn composition_write_admission(
         &self,
         request: &RemoteWriteRequest,
+    ) -> Result<crate::book_composition::CompositionWriteAdmission, RemoteWriteError> {
+        let settings = self.settings_for_listing()?;
+        self.composition_write_admission_with_listing(request, &settings)
+    }
+
+    pub(super) fn composition_write_admission_with_listing(
+        &self,
+        request: &RemoteWriteRequest,
+        listing: &crate::settings::Settings,
     ) -> Result<crate::book_composition::CompositionWriteAdmission, RemoteWriteError> {
         use crate::book_composition::{
             CandidatePermissionError, CompositionTarget, CompositionWriteAdmission,
@@ -3601,7 +3692,7 @@ impl ContainerEngine {
         }
         if let Some(address) = request.address() {
             let resolved = self
-                .resolve(address)
+                .resolve_with_listing(address, Some(listing))
                 .map_err(remote_write_error_from_media)?;
             if binding && is_composition_container(&resolved) {
                 let prefix = match &address.subresource {
@@ -3748,30 +3839,46 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     fn validate_write_request_admitted(
         &self,
         request: &mut RemoteWriteRequest,
         catalog_admission: crate::catalog::CatalogAdmission,
     ) -> Result<(), RemoteWriteError> {
-        self.validate_write_request_target_admitted(request, catalog_admission)
-            .map(|_| ())
+        let settings = self.settings_for_listing()?;
+        self.validate_write_request_admitted_with_listing(request, catalog_admission, &settings)
     }
 
-    /// Preserve the worker-validated physical kind through the UI write queue.
-    fn validate_write_request_target_admitted(
+    fn validate_write_request_admitted_with_listing(
         &self,
         request: &mut RemoteWriteRequest,
         catalog_admission: crate::catalog::CatalogAdmission,
+        listing: &crate::settings::Settings,
+    ) -> Result<(), RemoteWriteError> {
+        self.validate_write_request_target_admitted_with_listing(
+            request,
+            catalog_admission,
+            listing,
+        )
+        .map(|_| ())
+    }
+
+    /// Preserve the worker-validated physical kind through the UI write queue.
+    fn validate_write_request_target_admitted_with_listing(
+        &self,
+        request: &mut RemoteWriteRequest,
+        catalog_admission: crate::catalog::CatalogAdmission,
+        listing: &crate::settings::Settings,
     ) -> Result<Option<bool>, RemoteWriteError> {
         // Video progress resolves its path in the media-specific validation below and writes
         // that exact logical result back; avoid a second filesystem resolution here.
         if !matches!(request, RemoteWriteRequest::RecordVideoProgress { .. })
             && let Some(address) = request.address_mut()
         {
-            self.canonicalize_write_address(address)?;
+            self.canonicalize_write_address_with_listing(address, listing)?;
         }
         if let Some(context_address) = request.context_address_mut() {
-            self.canonicalize_write_address(context_address)?;
+            self.canonicalize_write_address_with_listing(context_address, listing)?;
         }
         let mut reading_target_is_directory = None;
         match request {
@@ -3782,7 +3889,7 @@ impl ContainerEngine {
             | RemoteWriteRequest::SetSingletonSpreadEndpointPreference { address, .. }
             | RemoteWriteRequest::SetPageAlonePreference { address, .. } => {
                 let resolved = self
-                    .resolve(address)
+                    .resolve_with_listing(address, Some(listing))
                     .map_err(remote_write_error_from_media)?;
                 let metadata = std::fs::metadata(&resolved.canonical).ok();
                 let is_file = metadata.as_ref().is_some_and(|value| value.is_file());
@@ -3813,8 +3920,12 @@ impl ContainerEngine {
                 record_resume,
                 record_history,
             } => {
-                let validated =
-                    self.validate_page_context(address, context_address, catalog_admission)?;
+                let validated = self.validate_page_context_with_listing(
+                    address,
+                    context_address,
+                    catalog_admission,
+                    listing,
+                )?;
                 if !validated.record_resume && !validated.record_history {
                     return Err(RemoteWriteError::new(
                         RemoteWriteErrorCode::Unsupported,
@@ -3852,7 +3963,7 @@ impl ContainerEngine {
                     ));
                 }
                 let resolved = self
-                    .resolve(address)
+                    .resolve_with_listing(address, Some(listing))
                     .map_err(remote_write_error_from_media)?;
                 let supported = resolved
                     .logical
@@ -3883,7 +3994,7 @@ impl ContainerEngine {
                         "レーティングは 0〜5 で指定してください",
                     ));
                 }
-                self.validate_rating_page(address, catalog_admission)
+                self.validate_rating_page_with_listing(address, catalog_admission, listing)
             }
             RemoteWriteRequest::SetBookmark {
                 address,
@@ -3903,8 +4014,12 @@ impl ContainerEngine {
                 page_index,
                 ..
             } => {
-                let validated =
-                    self.validate_page_context(address, context_address, catalog_admission)?;
+                let validated = self.validate_page_context_with_listing(
+                    address,
+                    context_address,
+                    catalog_admission,
+                    listing,
+                )?;
                 if !validated.bookmark_supported {
                     return Err(RemoteWriteError::new(
                         RemoteWriteErrorCode::Unsupported,
@@ -3920,9 +4035,13 @@ impl ContainerEngine {
                 page_index,
                 bookmark_supported,
             } => {
-                self.validate_rating_page(address, catalog_admission)?;
-                let validated =
-                    self.validate_page_context(address, context_address, catalog_admission)?;
+                self.validate_rating_page_with_listing(address, catalog_admission, listing)?;
+                let validated = self.validate_page_context_with_listing(
+                    address,
+                    context_address,
+                    catalog_admission,
+                    listing,
+                )?;
                 *page_index = validated.page_number.saturating_sub(1);
                 *bookmark_supported = validated.bookmark_supported;
                 Ok(())
@@ -3933,11 +4052,12 @@ impl ContainerEngine {
                 page_index,
                 bookmark_supported,
             } => {
-                let validated = self.validate_page_context_with_order(
+                let validated = self.validate_page_context_with_order_and_listing(
                     address,
                     context_address,
                     catalog_admission,
                     PageContextOrder::Canonical,
+                    listing,
                 )?;
                 *page_index = validated.page_number.saturating_sub(1);
                 *bookmark_supported = validated.bookmark_supported;
@@ -3946,7 +4066,7 @@ impl ContainerEngine {
             RemoteWriteRequest::SetAdjustment {
                 address, values, ..
             } => {
-                self.validate_rating_page(address, catalog_admission)?;
+                self.validate_rating_page_with_listing(address, catalog_admission, listing)?;
                 let mode = if remote_values_request_user_upscale(values) {
                     Some(
                         self.adjustment_render_settings()
@@ -3971,14 +4091,19 @@ impl ContainerEngine {
                 .map_err(|message| RemoteWriteError::new(RemoteWriteErrorCode::BadRequest, message))
             }
             RemoteWriteRequest::GetAdjustmentState { address } => {
-                self.validate_rating_page(address, catalog_admission)
+                self.validate_rating_page_with_listing(address, catalog_admission, listing)
             }
             RemoteWriteRequest::SetViewTrim {
                 address,
                 context_address,
                 state,
             } => {
-                self.validate_page_context(address, context_address, catalog_admission)?;
+                self.validate_page_context_with_listing(
+                    address,
+                    context_address,
+                    catalog_admission,
+                    listing,
+                )?;
                 super::normalize_remote_view_trim_state(state)
                     .map(|_| ())
                     .map_err(|message| {
@@ -3989,7 +4114,12 @@ impl ContainerEngine {
                 address,
                 context_address,
             } => self
-                .validate_page_context(address, context_address, catalog_admission)
+                .validate_page_context_with_listing(
+                    address,
+                    context_address,
+                    catalog_admission,
+                    listing,
+                )
                 .map(|_| ()),
             RemoteWriteRequest::SetSortOrder { scope, sort_order } => {
                 super::parse_sort_order_wire(sort_order).map_err(|message| {
@@ -3998,7 +4128,7 @@ impl ContainerEngine {
                 match scope {
                     mimageviewer_ipc::RemoteGridScope::Address { address } => {
                         let resolved = self
-                            .resolve(address)
+                            .resolve_with_listing(address, Some(listing))
                             .map_err(remote_write_error_from_media)?;
                         if !std::fs::metadata(&resolved.canonical)
                             .is_ok_and(|metadata| metadata.is_dir())
@@ -4008,7 +4138,11 @@ impl ContainerEngine {
                                 super::BOOK_SORT_LOCK_REASON,
                             ));
                         }
-                        let listing = self.recompute_folder_listing(&resolved.logical)?;
+                        let listing = self.recompute_folder_listing_with_settings(
+                            &resolved.logical,
+                            listing,
+                            read_complete_folder_ratings,
+                        )?;
                         if let Some(reason) = listing.sort_lock.reason() {
                             return Err(RemoteWriteError::new(
                                 RemoteWriteErrorCode::Unsupported,
@@ -4050,12 +4184,13 @@ impl ContainerEngine {
         Ok(reading_target_is_directory)
     }
 
-    fn canonicalize_write_address(
+    fn canonicalize_write_address_with_listing(
         &self,
         address: &mut RemoteAddress,
+        listing: &crate::settings::Settings,
     ) -> Result<(), RemoteWriteError> {
         let resolved = self
-            .resolve(address)
+            .resolve_with_listing(address, Some(listing))
             .map_err(remote_write_error_from_media)?;
         address.path = resolved.logical.to_string_lossy().into_owned();
         Ok(())
@@ -4064,8 +4199,16 @@ impl ContainerEngine {
     /// 現在の本の一覧を write worker 上で組み立てる。DB 読み出しとコンテナ列挙は
     /// UI thread に渡さず、同じ write FIFO 内で先行する mutation の完了後に行う。
     pub(super) fn book_bookmarks(&self, request: &mut RemoteWriteRequest) -> RemoteWriteResponse {
+        let listing = match self.settings_for_listing() {
+            Ok(settings) => settings,
+            Err(error) => return RemoteWriteResponse::Error(error),
+        };
         let catalog_admission = current_catalog_admission();
-        let prepared_zip = match self.prepare_book_bookmark_list(request, catalog_admission) {
+        let prepared_zip = match self.prepare_book_bookmark_list_with_listing(
+            request,
+            catalog_admission,
+            &listing,
+        ) {
             Ok(prepared) => prepared,
             Err(error) => return RemoteWriteResponse::Error(error),
         };
@@ -4094,7 +4237,7 @@ impl ContainerEngine {
         let resolved = if let Some(prepared) = prepared_zip.as_ref() {
             &prepared.resolved
         } else {
-            fallback_resolved = match self.resolve(context_address) {
+            fallback_resolved = match self.resolve_with_listing(context_address, Some(&listing)) {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     return RemoteWriteResponse::Error(remote_write_error_from_media(error));
@@ -4115,10 +4258,7 @@ impl ContainerEngine {
                     ));
                 }
             };
-        let settings = match self.settings_for_listing() {
-            Ok(settings) => settings,
-            Err(error) => return RemoteWriteResponse::Error(error),
-        };
+        let settings = &listing;
         let projection = crate::bookmark_browser::project_book_bookmarks(
             bookmarks,
             &settings.file_type_visibility,
@@ -4130,7 +4270,11 @@ impl ContainerEngine {
 
         let rows = if std::fs::metadata(&resolved.canonical).is_ok_and(|metadata| metadata.is_dir())
         {
-            let listing = match self.recompute_folder_listing(&resolved.logical) {
+            let listing = match self.recompute_folder_listing_with_settings(
+                &resolved.logical,
+                settings,
+                read_complete_folder_ratings,
+            ) {
                 Ok(listing) => listing,
                 Err(error) => return RemoteWriteResponse::Error(error),
             };
@@ -4181,7 +4325,7 @@ impl ContainerEngine {
                                 entry_name,
                             )
                             .and_then(|target| {
-                                let item_index = crate::app::book_materialization::resolve_archive_target_index(tree, &target, &self.settings.grid_display_order)?;
+                                let item_index = crate::app::book_materialization::resolve_archive_target_index(tree, &target, &settings.grid_display_order)?;
                                 let address =
                                     zip_entry_address(&container_address, &target.entry_name);
                                 address.validate_syntax().ok()?;
@@ -4260,10 +4404,11 @@ impl ContainerEngine {
         }))
     }
 
-    fn prepare_book_bookmark_list(
+    fn prepare_book_bookmark_list_with_listing(
         &self,
         request: &mut RemoteWriteRequest,
         catalog_admission: crate::catalog::CatalogAdmission,
+        listing: &crate::settings::Settings,
     ) -> Result<Option<PreparedZipBookmarkList>, RemoteWriteError> {
         let is_zip_page = matches!(
             request,
@@ -4276,7 +4421,7 @@ impl ContainerEngine {
             }
         );
         if !is_zip_page {
-            self.validate_write_request_admitted(request, catalog_admission)?;
+            self.validate_write_request_admitted_with_listing(request, catalog_admission, listing)?;
             return Ok(None);
         }
 
@@ -4295,13 +4440,14 @@ impl ContainerEngine {
         let RemoteSubresource::ZipEntry { entry_name } = &address.subresource else {
             unreachable!("ZIP bookmark list was checked above");
         };
+        let settings = listing;
         let (resolved, requested_prefix, enumeration) =
-            self.enumerate_zip_page_context(address, context_address)?;
+            self.enumerate_zip_page_context(address, context_address, &settings)?;
 
         // 現行のページ検証は archive 内の全 entry を見る。一方、一覧の移動先は
         // RemoteAddress として安全な entry だけを公開する。この差を保ったまま、重い
         // archive 列挙だけを共有し、tree の構築はメモリ上でそれぞれ行う。
-        let policy = self.settings_for_listing()?.file_type_visibility;
+        let policy = &settings.file_type_visibility;
         let validation_tree =
             crate::zip_tree::ZipTree::build(resolved.logical.clone(), enumeration.entries.clone())
                 .project(&policy);
@@ -4311,6 +4457,7 @@ impl ContainerEngine {
             &requested_prefix,
             entry_name,
             PageContextOrder::Canonical,
+            &settings,
         )?;
         *page_index = validated.page_index;
         *bookmark_supported = validated.bookmark_supported;
@@ -4327,18 +4474,19 @@ impl ContainerEngine {
             .collect();
         Ok(Some(PreparedZipBookmarkList {
             tree: crate::zip_tree::ZipTree::build(resolved.logical.clone(), safe_entries)
-                .project(&policy),
+                .project(policy),
             resolved,
         }))
     }
 
-    fn validate_rating_page(
+    fn validate_rating_page_with_listing(
         &self,
         address: &RemoteAddress,
         catalog_admission: crate::catalog::CatalogAdmission,
+        listing: &crate::settings::Settings,
     ) -> Result<(), RemoteWriteError> {
         let resolved = self
-            .resolve(address)
+            .resolve_with_listing(address, Some(listing))
             .map_err(remote_write_error_from_media)?;
         let metadata = std::fs::metadata(&resolved.canonical).map_err(|_| {
             RemoteWriteError::new(RemoteWriteErrorCode::NotFound, "ページが見つかりません")
@@ -4395,38 +4543,48 @@ impl ContainerEngine {
         }
     }
 
-    fn validate_page_context(
+    fn validate_page_context_with_listing(
         &self,
         address: &RemoteAddress,
         context_address: &RemoteAddress,
         catalog_admission: crate::catalog::CatalogAdmission,
+        listing: &crate::settings::Settings,
     ) -> Result<ValidatedPageContext, RemoteWriteError> {
-        self.validate_page_context_with_order(
+        self.validate_page_context_with_order_and_listing(
             address,
             context_address,
             catalog_admission,
             PageContextOrder::VisibleReading,
+            listing,
         )
     }
 
-    fn validate_page_context_with_order(
+    fn validate_page_context_with_order_and_listing(
         &self,
         address: &RemoteAddress,
         context_address: &RemoteAddress,
         catalog_admission: crate::catalog::CatalogAdmission,
         order: PageContextOrder,
+        listing: &crate::settings::Settings,
     ) -> Result<ValidatedPageContext, RemoteWriteError> {
         match &address.subresource {
-            RemoteSubresource::File => self.validate_folder_page(address, context_address),
-            RemoteSubresource::ZipEntry { entry_name } => {
-                self.validate_zip_page(address, context_address, entry_name, order)
+            RemoteSubresource::File => {
+                self.validate_folder_page_with_listing(address, context_address, listing)
             }
-            RemoteSubresource::PdfPage { page_number } => self.validate_pdf_page(
+            RemoteSubresource::ZipEntry { entry_name } => self.validate_zip_page_with_listing(
+                address,
+                context_address,
+                entry_name,
+                order,
+                listing,
+            ),
+            RemoteSubresource::PdfPage { page_number } => self.validate_pdf_page_with_listing(
                 address,
                 context_address,
                 *page_number,
                 catalog_admission,
                 order,
+                listing,
             ),
             RemoteSubresource::ZipDirectory { .. } => Err(RemoteWriteError::new(
                 RemoteWriteErrorCode::Unsupported,
@@ -4435,10 +4593,21 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     fn validate_folder_page(
         &self,
         address: &RemoteAddress,
         context_address: &RemoteAddress,
+    ) -> Result<ValidatedPageContext, RemoteWriteError> {
+        let settings = self.settings_for_listing()?;
+        self.validate_folder_page_with_listing(address, context_address, &settings)
+    }
+
+    fn validate_folder_page_with_listing(
+        &self,
+        address: &RemoteAddress,
+        context_address: &RemoteAddress,
+        listing: &crate::settings::Settings,
     ) -> Result<ValidatedPageContext, RemoteWriteError> {
         if !matches!(context_address.subresource, RemoteSubresource::File) {
             return Err(RemoteWriteError::new(
@@ -4447,10 +4616,10 @@ impl ContainerEngine {
             ));
         }
         let page = self
-            .resolve(address)
+            .resolve_with_listing(address, Some(listing))
             .map_err(remote_write_error_from_media)?;
         let context = self
-            .resolve(context_address)
+            .resolve_with_listing(context_address, Some(listing))
             .map_err(remote_write_error_from_media)?;
         if !std::fs::metadata(&page.canonical).is_ok_and(|metadata| metadata.is_file())
             || !std::fs::metadata(&context.canonical).is_ok_and(|metadata| metadata.is_dir())
@@ -4461,7 +4630,11 @@ impl ContainerEngine {
                 "画像が閲覧フォルダの直下にありません",
             ));
         }
-        let listing = self.recompute_folder_listing(&context.logical)?;
+        let listing = self.recompute_folder_listing_with_settings(
+            &context.logical,
+            listing,
+            read_complete_folder_ratings,
+        )?;
         let items = listing.items;
         let image_only = listing.image_only;
         let compiled = listing.compiled;
@@ -4495,10 +4668,13 @@ impl ContainerEngine {
         )
         .map(|mut context| {
             context.page_number = u32::try_from(page_number).unwrap_or(u32::MAX);
+            context.meter =
+                crate::book_resume_db::ReadingMeterValue::new(page_number, image_indices.len());
             context
         })
     }
 
+    #[cfg(test)]
     fn recompute_folder_listing(
         &self,
         folder: &Path,
@@ -4516,12 +4692,22 @@ impl ContainerEngine {
         crate::folder_order::FolderOrderListingInput::read_worker(handle.as_ref(), folder)
     }
 
+    #[cfg(test)]
     fn recompute_folder_listing_with_rating_read(
         &self,
         folder: &Path,
         read_rating: impl FnOnce(&[String]) -> Result<crate::rating_db::CompleteRatingFacts, String>,
     ) -> Result<RecomputedFolderListing, RemoteWriteError> {
         let settings = self.settings_for_listing()?;
+        self.recompute_folder_listing_with_settings(folder, &settings, read_rating)
+    }
+
+    fn recompute_folder_listing_with_settings(
+        &self,
+        folder: &Path,
+        settings: &crate::settings::Settings,
+        read_rating: impl FnOnce(&[String]) -> Result<crate::rating_db::CompleteRatingFacts, String>,
+    ) -> Result<RecomputedFolderListing, RemoteWriteError> {
         let scan_started = Instant::now();
         let scan = crate::app::folder_scan::scan_directory_with_settings(folder, &settings)
             .map_err(|_| {
@@ -4652,31 +4838,40 @@ impl ContainerEngine {
         })
     }
 
-    fn validate_zip_page(
+    fn validate_zip_page_with_listing(
         &self,
         address: &RemoteAddress,
         context_address: &RemoteAddress,
         entry_name: &str,
         order: PageContextOrder,
+        listing: &crate::settings::Settings,
     ) -> Result<ValidatedPageContext, RemoteWriteError> {
+        let settings = listing;
         let (resolved, requested_prefix, enumeration) =
-            self.enumerate_zip_page_context(address, context_address)?;
-        let policy = self.settings_for_listing()?.file_type_visibility;
+            self.enumerate_zip_page_context(address, context_address, &settings)?;
         let tree = crate::zip_tree::ZipTree::build(resolved.logical.clone(), enumeration.entries)
-            .project(&policy);
-        self.validate_zip_page_in_tree(&resolved, &tree, &requested_prefix, entry_name, order)
+            .project(&settings.file_type_visibility);
+        self.validate_zip_page_in_tree(
+            &resolved,
+            &tree,
+            &requested_prefix,
+            entry_name,
+            order,
+            &settings,
+        )
     }
 
     fn enumerate_zip_page_context(
         &self,
         address: &RemoteAddress,
         context_address: &RemoteAddress,
+        settings: &crate::settings::Settings,
     ) -> Result<(ResolvedPath, String, crate::zip_loader::ZipEnumeration), RemoteWriteError> {
         let context = self
-            .resolve(context_address)
+            .resolve_with_listing(context_address, Some(settings))
             .map_err(remote_write_error_from_media)?;
         let resolved = self
-            .resolve(address)
+            .resolve_with_listing(address, Some(settings))
             .map_err(remote_write_error_from_media)?;
         if resolved.canonical != context.canonical {
             return Err(RemoteWriteError::new(
@@ -4718,6 +4913,7 @@ impl ContainerEngine {
         requested_prefix: &str,
         entry_name: &str,
         order: PageContextOrder,
+        settings: &crate::settings::Settings,
     ) -> Result<ValidatedPageContext, RemoteWriteError> {
         let requested_segments = zip_prefix_segments(&requested_prefix);
         if tree.node_at(&requested_segments).is_none() {
@@ -4747,7 +4943,7 @@ impl ContainerEngine {
             tree,
             &effective_segments,
             crate::app::BOOK_READING_PAGE_ORDER,
-            Some(&self.settings.grid_display_order),
+            Some(&settings.grid_display_order),
         );
         let index = items
             .iter()
@@ -4829,18 +5025,23 @@ impl ContainerEngine {
             context.page_number =
                 u32::try_from(image_position.saturating_add(1)).unwrap_or(u32::MAX);
             context.resume_key = Some(resume_key);
+            context.meter = crate::book_resume_db::ReadingMeterValue::new(
+                image_position + 1,
+                image_indices.len(),
+            );
             context.history_has_position = resume_nav.at_root();
             context
         })
     }
 
-    fn validate_pdf_page(
+    fn validate_pdf_page_with_listing(
         &self,
         address: &RemoteAddress,
         context_address: &RemoteAddress,
         page_number: u32,
         catalog_admission: crate::catalog::CatalogAdmission,
         order: PageContextOrder,
+        listing: &crate::settings::Settings,
     ) -> Result<ValidatedPageContext, RemoteWriteError> {
         if !matches!(context_address.subresource, RemoteSubresource::File) {
             return Err(RemoteWriteError::new(
@@ -4849,10 +5050,10 @@ impl ContainerEngine {
             ));
         }
         let resolved = self
-            .resolve(address)
+            .resolve_with_listing(address, Some(listing))
             .map_err(remote_write_error_from_media)?;
         let context = self
-            .resolve(context_address)
+            .resolve_with_listing(context_address, Some(listing))
             .map_err(remote_write_error_from_media)?;
         if resolved.canonical != context.canonical {
             return Err(RemoteWriteError::new(
@@ -4889,30 +5090,30 @@ impl ContainerEngine {
                 None,
             )
             .map_err(remote_write_error_from_media)?;
-        let Some(projection) = projection else {
-            return validated_context(page_number as usize, page_count as usize, true, true, true);
-        };
-        let reading_position = crate::ui_helpers::image_reading_position(
-            &projection.output_to_input,
-            page_number as usize,
+        // Every document row is a still-image page. This is the same page-only
+        // order that still_image_display_indices retains on the local side.
+        let reader_order = projection.map_or_else(
+            || (0..page_count as usize).collect::<Vec<_>>(),
+            |projection| projection.output_to_input,
+        );
+        let reading_position =
+            crate::ui_helpers::image_reading_position(&reader_order, page_number as usize)
+                .ok_or_else(|| {
+                    RemoteWriteError::new(
+                        RemoteWriteErrorCode::Unsupported,
+                        "本の構成で非表示に設定されています",
+                    )
+                })?;
+        validated_context(page_number as usize, reader_order.len(), true, true, true).map(
+            |mut context| {
+                context.page_number = u32::try_from(reading_position).unwrap_or(u32::MAX);
+                context.meter = crate::book_resume_db::ReadingMeterValue::new(
+                    reading_position,
+                    reader_order.len(),
+                );
+                context
+            },
         )
-        .ok_or_else(|| {
-            RemoteWriteError::new(
-                RemoteWriteErrorCode::Unsupported,
-                "本の構成で非表示に設定されています",
-            )
-        })?;
-        validated_context(
-            page_number as usize,
-            projection.output_to_input.len(),
-            true,
-            true,
-            true,
-        )
-        .map(|mut context| {
-            context.page_number = u32::try_from(reading_position).unwrap_or(u32::MAX);
-            context
-        })
     }
 
     #[cfg(test)]
@@ -4980,6 +5181,7 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn thumbnail_admitted(
         &self,
         request: &mimageviewer_ipc::ThumbnailRequest,
@@ -4987,9 +5189,24 @@ impl ContainerEngine {
         catalog_admission: crate::catalog::CatalogAdmission,
         cancel: &Arc<AtomicBool>,
     ) -> ThumbnailResponse {
+        let settings = match self.settings_for_listing() {
+            Ok(settings) => settings,
+            Err(error) => return thumbnail_error_from_media(media_error_from_remote_write(error)),
+        };
+        self.thumbnail_admitted_with_listing(request, context, catalog_admission, cancel, &settings)
+    }
+
+    pub(super) fn thumbnail_admitted_with_listing(
+        &self,
+        request: &mimageviewer_ipc::ThumbnailRequest,
+        context: &WorkerContext,
+        catalog_admission: crate::catalog::CatalogAdmission,
+        cancel: &Arc<AtomicBool>,
+        listing: &crate::settings::Settings,
+    ) -> ThumbnailResponse {
         let started = Instant::now();
         let source_kind = media_source_kind(&request.address);
-        let resolved = match self.resolve(&request.address) {
+        let resolved = match self.resolve_with_listing(&request.address, Some(listing)) {
             Ok(resolved) => resolved,
             Err(error) => return thumbnail_error_from_media(error),
         };
@@ -5006,7 +5223,7 @@ impl ContainerEngine {
                     &resolved,
                     &metadata,
                     crate::raw::RawBrightness::default(),
-                    &self.current_file_type_visibility().ok()?,
+                    &listing.file_type_visibility,
                 )
                 .ok()
                 .flatten()
@@ -5022,6 +5239,7 @@ impl ContainerEngine {
             context,
             Some(cancel),
             None,
+            Some(listing),
         ) {
             Ok(loaded) => color_image_to_dynamic_image(&loaded.pixels)
                 .and_then(|image| {
@@ -5144,7 +5362,11 @@ impl ContainerEngine {
                 return PageResponse::Error(media_error(MediaErrorCode::BadRequest, message));
             }
         }
-        let resolved = match self.resolve(&request.address) {
+        let listing = match self.settings_for_listing() {
+            Ok(settings) => settings,
+            Err(error) => return PageResponse::Error(media_error_from_remote_write(error)),
+        };
+        let resolved = match self.resolve_with_listing(&request.address, Some(&listing)) {
             Ok(resolved) => resolved,
             Err(error) => return PageResponse::Error(error),
         };
@@ -5159,6 +5381,7 @@ impl ContainerEngine {
             request.render_context.as_ref(),
             rotation,
             resolve_stage.as_mut(),
+            Some(&listing),
         ) {
             Ok(plan) => plan,
             Err(error) => return PageResponse::Error(error),
@@ -5172,7 +5395,10 @@ impl ContainerEngine {
             || view_trim_plan.spread_partner().is_some()
         {
             match self.adjustment_render_settings() {
-                Ok(settings) => Some(settings),
+                Ok(mut settings) => {
+                    settings.file_type_visibility = listing.file_type_visibility.clone();
+                    Some(settings)
+                }
                 Err(error) => return PageResponse::Error(error.into_media_error()),
             }
         } else {
@@ -5186,6 +5412,7 @@ impl ContainerEngine {
             raw_settings
                 .as_ref()
                 .map(|settings| settings.raw_brightness),
+            Some(&listing),
         ) {
             Ok(start) => start,
             Err(error) => return PageResponse::Error(error),
@@ -5331,6 +5558,7 @@ impl ContainerEngine {
                     None,
                     raw_pins.as_ref(),
                     catalog_admission,
+                    Some(&listing),
                 )
             },
             || {
@@ -5347,6 +5575,7 @@ impl ContainerEngine {
                     load_timing,
                     None,
                     raw_pins.as_ref(),
+                    Some(&listing),
                 )?;
                 if cancel.load(Ordering::Acquire) {
                     return Err(media_error(
@@ -5428,11 +5657,22 @@ impl ContainerEngine {
     }
 
     fn resolve(&self, address: &RemoteAddress) -> Result<ResolvedPath, MediaError> {
-        let resolved = self.resolve_source(address)?;
+        self.resolve_with_listing(address, None)
+    }
+
+    fn resolve_with_listing(
+        &self,
+        address: &RemoteAddress,
+        settings: Option<&crate::settings::Settings>,
+    ) -> Result<ResolvedPath, MediaError> {
+        let resolved = self.resolve_source_with_listing(address, settings)?;
         if let RemoteSubresource::ZipEntry { entry_name } = &address.subresource {
-            let policy = self
-                .current_file_type_visibility()
-                .map_err(|error| media_error(MediaErrorCode::RenderFailed, error.to_string()))?;
+            let policy = if let Some(settings) = settings {
+                settings.file_type_visibility.clone()
+            } else {
+                self.current_file_type_visibility()
+                    .map_err(|error| media_error(MediaErrorCode::RenderFailed, error.to_string()))?
+            };
             let visible = crate::zip_loader::visible_image_entry(
                 resolved.readable_logical(),
                 entry_name,
@@ -5453,6 +5693,14 @@ impl ContainerEngine {
         &self,
         address: &RemoteAddress,
     ) -> Result<ResolvedPath, MediaError> {
+        self.resolve_source_with_listing(address, None)
+    }
+
+    fn resolve_source_with_listing(
+        &self,
+        address: &RemoteAddress,
+        settings: Option<&crate::settings::Settings>,
+    ) -> Result<ResolvedPath, MediaError> {
         address.validate_syntax().map_err(|error| {
             media_error(
                 MediaErrorCode::BadRequest,
@@ -5470,8 +5718,7 @@ impl ContainerEngine {
         {
             match registry.active_resolved_path(&address.path) {
                 Ok(Some(resolved)) => {
-                    self.ensure_epub_allowed(&resolved)?;
-                    self.ensure_source_visibility(&resolved)?;
+                    self.ensure_source_allowed_with_listing(&resolved, settings)?;
                     return Ok(self.retain_epub_request_read(resolved));
                 }
                 Ok(None) => {}
@@ -5479,8 +5726,7 @@ impl ContainerEngine {
             }
         }
         let resolved = resolve_existing(&address.path).map_err(resolve_media_error)?;
-        self.ensure_epub_allowed(&resolved)?;
-        self.ensure_source_visibility(&resolved)?;
+        self.ensure_source_allowed_with_listing(&resolved, settings)?;
         Ok(self.retain_epub_request_read(resolved))
     }
 
@@ -5501,10 +5747,32 @@ impl ContainerEngine {
         }
     }
 
+    fn ensure_source_allowed_with_listing(
+        &self,
+        resolved: &ResolvedPath,
+        settings: Option<&crate::settings::Settings>,
+    ) -> Result<(), MediaError> {
+        if let Some(settings) = settings {
+            self.ensure_epub_allowed_with_settings(resolved, settings)?;
+            self.ensure_source_visibility_with_policy(resolved, &settings.file_type_visibility)
+        } else {
+            self.ensure_epub_allowed(resolved)?;
+            self.ensure_source_visibility(resolved)
+        }
+    }
+
     fn ensure_source_visibility(&self, resolved: &ResolvedPath) -> Result<(), MediaError> {
         let policy = self
             .current_file_type_visibility()
             .map_err(|error| media_error(MediaErrorCode::RenderFailed, error.to_string()))?;
+        self.ensure_source_visibility_with_policy(resolved, &policy)
+    }
+
+    fn ensure_source_visibility_with_policy(
+        &self,
+        resolved: &ResolvedPath,
+        policy: &crate::file_type_visibility::FileTypeVisibility,
+    ) -> Result<(), MediaError> {
         let is_directory = std::fs::metadata(&resolved.canonical).is_ok_and(|meta| meta.is_dir());
         if !is_directory && !policy.allows_physical_file(&resolved.logical) {
             return Err(media_error(
@@ -5534,7 +5802,15 @@ impl ContainerEngine {
         let settings = self
             .settings_for_listing()
             .map_err(media_error_from_remote_write)?;
-        if settings.epub_file_handling_ignores_epub() {
+        self.ensure_epub_allowed_with_settings(resolved, &settings)
+    }
+
+    fn ensure_epub_allowed_with_settings(
+        &self,
+        resolved: &ResolvedPath,
+        settings: &crate::settings::Settings,
+    ) -> Result<(), MediaError> {
+        if is_epub_path(&resolved.logical) && settings.epub_file_handling_ignores_epub() {
             return Err(media_error(
                 MediaErrorCode::RenderFailed,
                 "この PC では EPUB を開けません。PC の mImageViewer で EPUB の設定を確認してください",
@@ -5743,6 +6019,7 @@ impl ContainerEngine {
                     None,
                     Some(settings),
                     raw_brightness,
+                    None,
                 )
             },
             &|engine,
@@ -5924,7 +6201,7 @@ impl ContainerEngine {
             .then_some(decoded_source_dims);
             let stored_edit_space = StoredEditSpace::for_remote_source(
                 &page.address.subresource,
-                source.size,
+                source.resolution(),
                 Some(decoded_source_dims),
                 pdf_canonical_raster_dims,
             );
@@ -5976,7 +6253,7 @@ impl ContainerEngine {
             let admitted = crate::ai::final_pipeline::final_ai_stages_in_range(
                 ai_selection.mode,
                 &ai_selection.params,
-                materialized.pixels.size,
+                materialized.pixels.resolution(),
                 ai_selection.upscale_limit,
                 ai_selection.manga_upscale_limit,
                 ai_selection.denoise_limit,
@@ -6007,7 +6284,7 @@ impl ContainerEngine {
                 mtime,
                 file_size,
                 raw_brightness: prepared.key.raw_brightness,
-                source_size: materialized.pixels.size,
+                source_size: materialized.pixels.resolution(),
                 pre_ai_params: remote_ai_pre_params(&prepared.params),
                 pre_ai_edit_fingerprint,
                 ai_feature_mode: prepared.settings.ai_feature_mode,
@@ -6061,7 +6338,7 @@ impl ContainerEngine {
                             RemoteAiRunError::Failed(error.to_string())
                         }
                     })? } else {
-                        crate::ai::final_pipeline::FinalAiExecutionOutput { source_size: adjusted.size, image: (*adjusted).clone(), used_upscale: false, info: selected.info, routes: Default::default() }
+                        crate::ai::final_pipeline::FinalAiExecutionOutput { source_size: adjusted.resolution(), image: (*adjusted).clone(), used_upscale: false, info: selected.info, routes: Default::default() }
                     };
                     let storage_key = RemoteAiNativeCacheKey {
                         model_epoch: native_key.model_epoch.with_routes(output.routes),
@@ -6181,6 +6458,7 @@ impl ContainerEngine {
                     None,
                     Some(&raw_pins),
                     catalog_admission,
+                    None,
                 )
                 .map_err(remote_ai_media_error)?
             } else {
@@ -6197,6 +6475,7 @@ impl ContainerEngine {
                     None,
                     Some(&raw_pins),
                     catalog_admission,
+                    None,
                 )
                 .map_err(remote_ai_media_error)?;
             let (bytes, width, height) =
@@ -6283,6 +6562,7 @@ impl ContainerEngine {
                     current_raw
                         .as_ref()
                         .map(|_| current_settings.raw_brightness),
+                    None,
                 )
                 .map_err(|error| match error {
                     RemoteCompositePrepareError::SettingsRecoveryInProgress => {
@@ -6414,16 +6694,30 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     fn enumerate(
         &self,
         request: &ContainerRequest,
         resolved: &ResolvedPath,
         catalog_admission: crate::catalog::CatalogAdmission,
     ) -> Result<ContainerPayload, MediaError> {
+        let settings = self
+            .settings_for_listing()
+            .map_err(media_error_from_remote_write)?;
+        self.enumerate_with_listing(request, resolved, catalog_admission, &settings)
+    }
+
+    fn enumerate_with_listing(
+        &self,
+        request: &ContainerRequest,
+        resolved: &ResolvedPath,
+        catalog_admission: crate::catalog::CatalogAdmission,
+        listing: &crate::settings::Settings,
+    ) -> Result<ContainerPayload, MediaError> {
         let metadata = std::fs::metadata(&resolved.canonical)
             .map_err(|_| media_error(MediaErrorCode::NotFound, "コンテナが見つかりません"))?;
         if metadata.is_dir() {
-            return self.enumerate_folder(request, resolved);
+            return self.enumerate_folder_with_listing(request, resolved, listing);
         }
         if !metadata.is_file() {
             return Err(media_error(
@@ -6432,9 +6726,15 @@ impl ContainerEngine {
             ));
         }
         if is_archive_container(resolved) {
-            self.enumerate_zip(request, resolved)
+            self.enumerate_zip_with_listing(request, resolved, listing)
         } else if crate::folder_tree::is_paged_document_path(&resolved.logical) {
-            self.enumerate_pdf(request, resolved, &metadata, catalog_admission)
+            self.enumerate_pdf_with_listing(
+                request,
+                resolved,
+                &metadata,
+                catalog_admission,
+                listing,
+            )
         } else {
             Err(media_error(
                 MediaErrorCode::Unsupported,
@@ -6536,6 +6836,7 @@ impl ContainerEngine {
         resolved
     }
 
+    #[cfg(test)]
     fn container_resume_fields(
         &self,
         auto_open: bool,
@@ -6545,25 +6846,41 @@ impl ContainerEngine {
         Option<ContainerResumeRefusal>,
         ContainerOpenMode,
     ) {
-        self.container_resume_fields_for_scope(auto_open, resume, false)
+        self.container_resume_fields_with_listing(auto_open, resume, &self.settings)
     }
 
-    fn container_resume_fields_for_scope(
+    fn container_resume_fields_with_listing(
+        &self,
+        auto_open: bool,
+        resume: ResumePageResolution,
+        listing: &crate::settings::Settings,
+    ) -> (
+        Option<RemoteAddress>,
+        Option<ContainerResumeRefusal>,
+        ContainerOpenMode,
+    ) {
+        self.container_resume_fields_for_scope_with_listing(auto_open, resume, false, listing)
+    }
+
+    fn container_resume_fields_for_scope_with_listing(
         &self,
         auto_open: bool,
         resume: ResumePageResolution,
         inner: bool,
+        listing: &crate::settings::Settings,
     ) -> (
         Option<RemoteAddress>,
         Option<ContainerResumeRefusal>,
         ContainerOpenMode,
     ) {
         match resume {
-            ResumePageResolution::Page(page) => {
-                (Some(page), None, self.container_open_mode(auto_open))
-            }
+            ResumePageResolution::Page(page) => (
+                Some(page),
+                None,
+                self.container_open_mode_with_listing(auto_open, listing),
+            ),
             ResumePageResolution::VisibilityRefused(reason)
-                if self.settings.book_open_resume.resumes() =>
+                if listing.book_open_resume.resumes() =>
             {
                 (
                     None,
@@ -6575,24 +6892,50 @@ impl ContainerEngine {
                     },
                 )
             }
-            _ => (None, None, self.container_open_mode(auto_open)),
+            _ => (
+                None,
+                None,
+                self.container_open_mode_with_listing(auto_open, listing),
+            ),
         }
     }
 
+    #[cfg(test)]
     fn container_open_mode(&self, auto_open: bool) -> ContainerOpenMode {
+        self.container_open_mode_with_listing(auto_open, &self.settings)
+    }
+
+    fn container_open_mode_with_listing(
+        &self,
+        auto_open: bool,
+        listing: &crate::settings::Settings,
+    ) -> ContainerOpenMode {
         if !auto_open {
             ContainerOpenMode::Grid
-        } else if self.settings.book_open_resume.resumes() {
+        } else if listing.book_open_resume.resumes() {
             ContainerOpenMode::ResumePage
         } else {
             ContainerOpenMode::FirstPage
         }
     }
 
+    #[cfg(test)]
     fn enumerate_folder(
         &self,
         request: &ContainerRequest,
         resolved: &ResolvedPath,
+    ) -> Result<ContainerPayload, MediaError> {
+        let settings = self
+            .settings_for_listing()
+            .map_err(media_error_from_remote_write)?;
+        self.enumerate_folder_with_listing(request, resolved, &settings)
+    }
+
+    fn enumerate_folder_with_listing(
+        &self,
+        request: &ContainerRequest,
+        resolved: &ResolvedPath,
+        listing: &crate::settings::Settings,
     ) -> Result<ContainerPayload, MediaError> {
         if !matches!(request.address.subresource, RemoteSubresource::File) {
             return Err(media_error(
@@ -6601,8 +6944,13 @@ impl ContainerEngine {
             ));
         }
         let address = page_identity_from_resolved(resolved, &request.address.subresource);
+        let settings = listing;
         let listing = self
-            .recompute_folder_listing(&resolved.logical)
+            .recompute_folder_listing_with_settings(
+                &resolved.logical,
+                &settings,
+                read_complete_folder_ratings,
+            )
             .map_err(media_error_from_remote_write)?;
         let resume = self.resume_page_for_items(
             &address,
@@ -6620,7 +6968,7 @@ impl ContainerEngine {
             .count();
         let auto_open = listing.image_only && listing.auto_fullscreen_image_folders_enabled;
         let (resume_page, resume_refusal, open_mode) =
-            self.container_resume_fields(auto_open, resume);
+            self.container_resume_fields_with_listing(auto_open, resume, settings);
         let mut budget = ContainerEntryBudget::new(super::REMOTE_LIST_RESPONSE_BUDGET_BYTES);
         let mut items = Vec::new();
         let mut entries = Vec::new();
@@ -6676,18 +7024,14 @@ impl ContainerEngine {
         let (entry_limit, truncated) =
             container_limit_metadata(total, entries.len(), byte_truncated);
         Ok(ContainerPayload {
-            thumbnail_presentation: super::thumbnail_presentation(
-                &self
-                    .settings_for_listing()
-                    .map_err(media_error_from_remote_write)?,
-            ),
+            thumbnail_presentation: super::thumbnail_presentation(&settings),
             title: container_title(&resolved.logical),
             root_name: absolute_root_name(&resolved.logical),
             kind: ContainerKind::Folder,
             effective_address: address,
             entries,
             thumb_aspect_height_ratio: super::collections::aggregate_thumb_aspect_height_ratio(
-                &self.settings,
+                &settings,
             ),
             sort_state: super::remote_grid_sort_state(
                 crate::app::BOOK_READING_PAGE_ORDER,
@@ -6808,10 +7152,23 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     fn enumerate_zip(
         &self,
         request: &ContainerRequest,
         resolved: &ResolvedPath,
+    ) -> Result<ContainerPayload, MediaError> {
+        let settings = self
+            .settings_for_listing()
+            .map_err(media_error_from_remote_write)?;
+        self.enumerate_zip_with_listing(request, resolved, &settings)
+    }
+
+    fn enumerate_zip_with_listing(
+        &self,
+        request: &ContainerRequest,
+        resolved: &ResolvedPath,
+        listing: &crate::settings::Settings,
     ) -> Result<ContainerPayload, MediaError> {
         let address = page_identity_from_resolved(resolved, &request.address.subresource);
         let requested_prefix = match &address.subresource {
@@ -6853,9 +7210,8 @@ impl ContainerEngine {
                 safe
             })
             .collect();
-        let policy = self
-            .current_file_type_visibility()
-            .map_err(|error| media_error(MediaErrorCode::RenderFailed, &error.to_string()))?;
+        let settings = listing;
+        let policy = settings.file_type_visibility.clone();
         let tree = crate::zip_tree::ZipTree::build(resolved.logical.clone(), safe_entries)
             .project(&policy);
         let requested_segments = zip_prefix_segments(&requested_prefix);
@@ -6878,8 +7234,12 @@ impl ContainerEngine {
         )
         .map_err(|error| media_error(MediaErrorCode::BadRequest, error))?;
         let effective_prefix = zip_prefix(&effective_segments);
-        let (items, _) =
-            tree.materialize_level(&effective_segments, crate::app::BOOK_READING_PAGE_ORDER);
+        let (items, _) = crate::app::book_materialization::materialize_archive_level(
+            &tree,
+            &effective_segments,
+            crate::app::BOOK_READING_PAGE_ORDER,
+            Some(&settings.grid_display_order),
+        );
         let scope =
             crate::book_scope::BookScopeKey::archive(&resolved.logical, resume_nav.current_raw())
                 .map_err(|_| media_error(MediaErrorCode::BadRequest, "本の場所が不正です"))?;
@@ -6947,14 +7307,16 @@ impl ContainerEngine {
                 .as_ref()
                 .map(|projection| projection.output_to_input.as_slice()),
         );
-        let (resume_page, resume_refusal, open_mode) = self.container_resume_fields_for_scope(
-            self.settings.effective_auto_fullscreen_zip_pdf()
-                && items
-                    .iter()
-                    .any(|item| matches!(item, crate::grid_item::GridItem::ZipImage { .. })),
-            resume,
-            !at_resume_root,
-        );
+        let (resume_page, resume_refusal, open_mode) = self
+            .container_resume_fields_for_scope_with_listing(
+                settings.effective_auto_fullscreen_zip_pdf()
+                    && items
+                        .iter()
+                        .any(|item| matches!(item, crate::grid_item::GridItem::ZipImage { .. })),
+                resume,
+                !at_resume_root,
+                listing,
+            );
         let mut budget = ContainerEntryBudget::new(super::REMOTE_LIST_RESPONSE_BUDGET_BYTES);
         let mut bounded_items = Vec::new();
         let mut entries = Vec::new();
@@ -7010,11 +7372,7 @@ impl ContainerEngine {
         let (entry_limit, truncated) =
             container_limit_metadata(total, entries.len(), byte_truncated);
         Ok(ContainerPayload {
-            thumbnail_presentation: super::thumbnail_presentation(
-                &self
-                    .settings_for_listing()
-                    .map_err(media_error_from_remote_write)?,
-            ),
+            thumbnail_presentation: super::thumbnail_presentation(&settings),
             title: container_title(&resolved.logical),
             root_name: absolute_root_name(&resolved.logical),
             kind: ContainerKind::Zip,
@@ -7030,7 +7388,7 @@ impl ContainerEngine {
             },
             entries,
             thumb_aspect_height_ratio: super::collections::aggregate_thumb_aspect_height_ratio(
-                &self.settings,
+                &settings,
             ),
             sort_state: super::remote_grid_sort_state(
                 crate::app::BOOK_READING_PAGE_ORDER,
@@ -7066,12 +7424,13 @@ impl ContainerEngine {
         })
     }
 
-    fn enumerate_pdf(
+    fn enumerate_pdf_with_listing(
         &self,
         request: &ContainerRequest,
         resolved: &ResolvedPath,
         metadata: &std::fs::Metadata,
         catalog_admission: crate::catalog::CatalogAdmission,
+        listing: &crate::settings::Settings,
     ) -> Result<ContainerPayload, MediaError> {
         let address = page_identity_from_resolved(resolved, &request.address.subresource);
         if !matches!(address.subresource, RemoteSubresource::File) {
@@ -7154,9 +7513,8 @@ impl ContainerEngine {
             items.push(item);
             entries.push(entry);
         }
-        let policy = self
-            .current_file_type_visibility()
-            .map_err(|error| media_error(MediaErrorCode::RenderFailed, &error.to_string()))?;
+        let settings = listing;
+        let policy = settings.file_type_visibility.clone();
         let resume = self.resume_page_for_items(
             &address,
             &resolved.logical,
@@ -7168,8 +7526,11 @@ impl ContainerEngine {
             )),
             projection.as_ref().map(|_| page_order.as_slice()),
         );
-        let (resume_page, resume_refusal, open_mode) =
-            self.container_resume_fields(self.settings.effective_auto_fullscreen_zip_pdf(), resume);
+        let (resume_page, resume_refusal, open_mode) = self.container_resume_fields_with_listing(
+            settings.effective_auto_fullscreen_zip_pdf(),
+            resume,
+            listing,
+        );
         let complete_book_eligible = entries.len() == visible_page_count && !byte_truncated;
         let spread = self.spread_payload_with_read(
             request,
@@ -7189,18 +7550,14 @@ impl ContainerEngine {
         let (entry_limit, truncated) =
             container_limit_metadata(visible_page_count, entries.len(), byte_truncated);
         Ok(ContainerPayload {
-            thumbnail_presentation: super::thumbnail_presentation(
-                &self
-                    .settings_for_listing()
-                    .map_err(media_error_from_remote_write)?,
-            ),
+            thumbnail_presentation: super::thumbnail_presentation(&settings),
             title: container_title(&resolved.logical),
             root_name: absolute_root_name(&resolved.logical),
             kind: ContainerKind::Pdf,
             effective_address: address,
             entries,
             thumb_aspect_height_ratio: super::collections::aggregate_thumb_aspect_height_ratio(
-                &self.settings,
+                &settings,
             ),
             sort_state: super::remote_grid_sort_state(
                 crate::app::BOOK_READING_PAGE_ORDER,
@@ -7701,7 +8058,14 @@ impl ContainerEngine {
         render_context: Option<&RemotePageRenderContext>,
         rotation: crate::rotation_db::Rotation,
     ) -> Result<RemoteViewTrimPlan, MediaError> {
-        self.remote_view_trim_plan_timed(page_address, resolved, render_context, rotation, None)
+        self.remote_view_trim_plan_timed(
+            page_address,
+            resolved,
+            render_context,
+            rotation,
+            None,
+            None,
+        )
     }
 
     fn remote_view_trim_plan_timed(
@@ -7711,10 +8075,11 @@ impl ContainerEngine {
         render_context: Option<&RemotePageRenderContext>,
         rotation: crate::rotation_db::Rotation,
         wait_stage: Option<&mut RemotePageStageGuard>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<RemoteViewTrimPlan, MediaError> {
         // Keep the existing page/context ownership validation even when rotation makes the trim
         // result empty. Only the DB lookup and Auto source/partner work are skipped.
-        let keys = self.remote_view_trim_keys(page_address, resolved, render_context)?;
+        let keys = self.remote_view_trim_keys(page_address, resolved, render_context, listing)?;
         // Desktop display geometry drops the effective content bbox for every saved rotation.
         // Resolve that invariant at plan creation so Auto trim cannot start source/partner work
         // whose result is forbidden from reaching the rotated page.
@@ -7787,8 +8152,8 @@ impl ContainerEngine {
                     "見開き Auto の相手ページが現在ページと同じです",
                 ));
             }
-            let partner_resolved = self.resolve(&partner)?;
-            self.remote_view_trim_keys(&partner, &partner_resolved, render_context)?;
+            let partner_resolved = self.resolve_with_listing(&partner, listing)?;
+            self.remote_view_trim_keys(&partner, &partner_resolved, render_context, listing)?;
             let partner_key = crate::edit_source::page_key_for_remote(
                 &partner_resolved.logical,
                 &partner.subresource,
@@ -7828,12 +8193,13 @@ impl ContainerEngine {
         cancel: &AtomicBool,
         wait_stage: Option<&mut RemotePageStageGuard>,
         raw_brightness: Option<crate::raw::RawBrightness>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<RemotePartnerStart<Option<egui::Rect>, RemotePartnerAutoTrimRequest>, MediaError>
     {
         let Some(partner) = plan.spread_partner() else {
             return Ok(RemotePartnerStart::NotRequired);
         };
-        let resolved = self.resolve(partner)?;
+        let resolved = self.resolve_with_listing(partner, listing)?;
         if let Some(bbox) = self.remote_auto_trim_bbox_cache_lookup_timed(
             partner,
             &resolved,
@@ -7872,6 +8238,7 @@ impl ContainerEngine {
             None,
             None,
             current_catalog_admission(),
+            None,
         )
     }
 
@@ -7887,12 +8254,13 @@ impl ContainerEngine {
         mut wait_stage: Option<&mut RemotePageStageGuard>,
         raw_pins: Option<&RawDepPins>,
         catalog_admission: crate::catalog::CatalogAdmission,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<Option<egui::Rect>, MediaError> {
         let partner = match plan {
             RemoteViewTrimPlan::AutoSpread { partner, .. } => {
                 // 相手 request を待たない。heavy worker が 1 本でも進められるよう、cache miss
                 // なら現在の worker が同じ cancel token で相手 raw raster を解決する。
-                let partner_resolved = self.resolve(partner)?;
+                let partner_resolved = self.resolve_with_listing(partner, listing)?;
                 let partner_auto_trim_bbox = self.remote_auto_trim_bbox_timed(
                     partner,
                     &partner_resolved,
@@ -7903,6 +8271,7 @@ impl ContainerEngine {
                     wait_stage.as_deref_mut(),
                     raw_pins,
                     catalog_admission,
+                    listing,
                 )?;
                 RemotePartnerResult::Resolved(partner_auto_trim_bbox)
             }
@@ -7937,6 +8306,7 @@ impl ContainerEngine {
             None,
             None,
             current_catalog_admission(),
+            None,
         )
     }
 
@@ -8016,6 +8386,7 @@ impl ContainerEngine {
         mut wait_stage: Option<&mut RemotePageStageGuard>,
         raw_pins: Option<&RawDepPins>,
         catalog_admission: crate::catalog::CatalogAdmission,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<Option<egui::Rect>, MediaError> {
         if let Some(bbox) = self.remote_auto_trim_bbox_cache_lookup_timed(
             address,
@@ -8041,6 +8412,7 @@ impl ContainerEngine {
             None,
             wait_stage,
             raw_pins,
+            listing,
         )
         .map(|loaded| loaded.auto_trim_bbox)
     }
@@ -8050,6 +8422,7 @@ impl ContainerEngine {
         page_address: &RemoteAddress,
         resolved: &ResolvedPath,
         render_context: Option<&RemotePageRenderContext>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<crate::spread_db::SpreadContainerKey, MediaError> {
         let Some(render_context) = render_context else {
             let root = match page_address.subresource {
@@ -8069,7 +8442,7 @@ impl ContainerEngine {
             return Ok(crate::spread_db::container_key_with_fallback(root, &[]));
         };
         let context_address = &render_context.context_address;
-        let context = self.resolve(context_address)?;
+        let context = self.resolve_with_listing(context_address, listing)?;
         match (&page_address.subresource, &context_address.subresource) {
             (RemoteSubresource::File, RemoteSubresource::File)
                 if std::fs::metadata(&context.canonical)
@@ -8340,6 +8713,7 @@ impl ContainerEngine {
         context: &WorkerContext,
         external_cancel: Option<&Arc<AtomicBool>>,
         adjustment_preview: Option<&mimageviewer_ipc::RemoteAdjustmentPreview>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<LoadedImage, MediaError> {
         self.load_image_timed(
             address,
@@ -8354,6 +8728,7 @@ impl ContainerEngine {
             None,
             None,
             None,
+            listing,
         )
     }
 
@@ -8372,7 +8747,17 @@ impl ContainerEngine {
         mut page_timing: Option<RemotePageLoadTiming>,
         mut ambient_wait_stage: Option<&mut RemotePageStageGuard>,
         raw_pins: Option<&RawDepPins>,
+        listing: Option<&crate::settings::Settings>,
     ) -> Result<LoadedImage, MediaError> {
+        let loaded_settings;
+        let listing_settings = if let Some(settings) = listing {
+            settings
+        } else {
+            loaded_settings = self
+                .settings_for_listing()
+                .map_err(media_error_from_remote_write)?;
+            &loaded_settings
+        };
         let catalog_work = crate::catalog::CatalogWork::with_admission(
             &crate::catalog::default_cache_dir(),
             load_kind.admission(),
@@ -8443,11 +8828,10 @@ impl ContainerEngine {
             mtime = id;
             file_size = size;
         }
+
         let mut request = crate::thumb_loader::LoadRequest {
-            books_root: self.settings.book_root.clone(),
-            file_type_visibility: self
-                .current_file_type_visibility()
-                .map_err(|error| media_error(MediaErrorCode::RenderFailed, error.to_string()))?,
+            books_root: listing_settings.book_root.clone(),
+            file_type_visibility: listing_settings.file_type_visibility.clone(),
             path: resolved.readable_logical().to_path_buf(),
             mtime,
             file_size,
@@ -8595,6 +8979,7 @@ impl ContainerEngine {
                 raw_spec
                     .as_ref()
                     .map(|_| raw_pins.expect("raw source has pins").brightness),
+                Some(&listing_settings),
             )
             .map_err(RemoteCompositePrepareError::into_media_error)?
         } else {
@@ -8646,7 +9031,11 @@ impl ContainerEngine {
                     timing.resolve.finish(remote_page_file_metrics(file_size));
                 }
                 if let Some(perf) = page_perf.as_ref() {
-                    let metrics = RemotePageStageMetrics::buffer(pixels.size[0], pixels.size[1], 4);
+                    let metrics = RemotePageStageMetrics::buffer(
+                        pixels.resolution()[0],
+                        pixels.resolution()[1],
+                        4,
+                    );
                     perf.record_skipped(RemotePageStage::Source, metrics, "composite_cache_hit");
                 }
                 let mut compose_stage = page_perf
@@ -8659,7 +9048,11 @@ impl ContainerEngine {
                 );
                 if let Some(stage) = compose_stage.as_mut() {
                     stage.finish_with_outcome(
-                        RemotePageStageMetrics::buffer(pixels.size[0], pixels.size[1], 4),
+                        RemotePageStageMetrics::buffer(
+                            pixels.resolution()[0],
+                            pixels.resolution()[1],
+                            4,
+                        ),
                         "composite_cache_hit",
                     );
                 }
@@ -8849,7 +9242,11 @@ impl ContainerEngine {
         };
         if let Some(stage) = source_stage.as_mut() {
             stage.finish_with_outcome(
-                RemotePageStageMetrics::buffer(color_image.size[0], color_image.size[1], 4),
+                RemotePageStageMetrics::buffer(
+                    color_image.resolution()[0],
+                    color_image.resolution()[1],
+                    4,
+                ),
                 source_outcome.as_str(),
             );
         }
@@ -8901,7 +9298,7 @@ impl ContainerEngine {
             };
         let stored_edit_space = StoredEditSpace::for_remote_source(
             &address.subresource,
-            color_image.size,
+            color_image.resolution(),
             decoded_source_dims.map(|(width, height)| [width as usize, height as usize]),
             pdf_canonical_raster_dims,
         );
@@ -8947,8 +9344,8 @@ impl ContainerEngine {
             let result = loaded_image_from_color_image(&pixels, auto_trim_bbox, identity);
             if let Some(stage) = compose_stage.as_mut() {
                 stage.finish(RemotePageStageMetrics::buffer(
-                    pixels.size[0],
-                    pixels.size[1],
+                    pixels.resolution()[0],
+                    pixels.resolution()[1],
                     4,
                 ));
             }
@@ -9064,8 +9461,8 @@ impl ContainerEngine {
             && let Some(stage) = compose_stage.as_mut()
         {
             stage.finish(RemotePageStageMetrics::buffer(
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 4,
             ));
         }
@@ -9835,8 +10232,8 @@ fn loaded_image_from_color_image(
 }
 
 fn color_image_to_dynamic_image(pixels: &egui::ColorImage) -> Option<image::DynamicImage> {
-    let width = u32::try_from(pixels.size[0]).ok()?;
-    let height = u32::try_from(pixels.size[1]).ok()?;
+    let width = u32::try_from(pixels.resolution()[0]).ok()?;
+    let height = u32::try_from(pixels.resolution()[1]).ok()?;
     let rgba = crate::capture::color_image_to_rgba(pixels);
     let image =
         image::RgbaImage::from_raw(width, height, rgba).map(image::DynamicImage::ImageRgba8)?;
@@ -9942,6 +10339,7 @@ fn validated_context(
         bookmark_supported,
         resume_key: None,
         history_has_position: record_resume,
+        meter: None,
     })
 }
 
@@ -10693,6 +11091,7 @@ mod route_generation_tests;
 #[cfg(test)]
 pub(super) mod tests {
     include!("browser870_container_tests.rs");
+    include!("resume1084_container_tests.rs");
 
     #[test]
     fn ai_colorize_remote_composite_skips_ai_without_using_saved_lut() {
@@ -10710,7 +11109,7 @@ pub(super) mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        assert_eq!(result.pixels, source.pixels);
+        assert_eq!(result.pixels(), source.pixels());
         match super::remote_ai_colorize_stage() {
             crate::final_composite::AiColorizeStage::Skipped(availability) => {
                 assert_eq!(
@@ -12156,6 +12555,7 @@ pub(super) mod tests {
                 None,
                 Some(settings),
                 brightness,
+                None,
             )
         };
         let decode = |engine: &ContainerEngine,
@@ -13435,6 +13835,7 @@ pub(super) mod tests {
                 None,
                 None,
                 Some(&pins),
+                None,
             );
             assert!(loaded.is_ok(), "pinned RAW {index}: {:?}", loaded.err());
         }
@@ -15751,7 +16152,7 @@ pub(super) mod tests {
             first.raster.cover,
             crate::cover_identity::CoverIdentity::Legacy
         );
-        assert_eq!(second.raster.pixels.pixels[0], egui::Color32::BLUE);
+        assert_eq!(second.raster.pixels.pixels()[0], egui::Color32::BLUE);
         assert_eq!(
             second.raster.cover,
             crate::cover_identity::CoverIdentity::Page("test-page.png".into())
@@ -16133,7 +16534,7 @@ pub(super) mod tests {
         let page = Arc::new(stored_edit_test_raster([70, 110]));
         let stored_edit_space = StoredEditSpace::for_remote_source(
             &RemoteSubresource::PdfPage { page_number: 4 },
-            page.size,
+            page.resolution(),
             Some([468_600, 714_360]),
             None,
         );
@@ -16149,7 +16550,7 @@ pub(super) mod tests {
         )
         .expect("missing canonical space skips the crop instead of failing the page");
         assert!(Arc::ptr_eq(&output, &page));
-        assert_eq!(output.size, [70, 110]);
+        assert_eq!(output.resolution(), [70, 110]);
         assert!(
             stored_edit_space.is_none(),
             "the same unavailable space also prevents comic composition"
@@ -16178,16 +16579,16 @@ pub(super) mod tests {
         let raster = stored_edit_test_raster([70, 110]);
         let stored_edit_space = StoredEditSpace::for_remote_source(
             &RemoteSubresource::File,
-            raster.size,
+            raster.resolution(),
             Some([140, 220]),
             None,
         )
         .unwrap();
 
         assert_eq!(stored_edit_space.canonical_dims, [140, 220]);
-        let crop = stored_edit_space.crop_rect(stored_edit_test_crop(), raster.size);
+        let crop = stored_edit_space.crop_rect(stored_edit_test_crop(), raster.resolution());
         let output = crate::export_crop::crop_color_image(&raster, crop).unwrap();
-        assert_eq!(output.size, [56, 88]);
+        assert_eq!(output.resolution(), [56, 88]);
     }
 
     #[test]
@@ -16789,9 +17190,10 @@ pub(super) mod tests {
                         &WorkerContext::without_databases(),
                         None,
                         None,
+                        None,
                     )
                     .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
-                assert!(!loaded.pixels.pixels.is_empty());
+                assert!(!loaded.pixels.pixels().is_empty());
                 let catalog =
                     crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), path)
                         .unwrap();
@@ -17087,6 +17489,7 @@ pub(super) mod tests {
             &WorkerContext::without_databases(),
             None,
             None,
+            None,
         );
         assert!(loaded.is_ok(), "stale SourceOnly PDF: {:?}", loaded.err());
         assert!(!crate::catalog::db_path_for(&cache_dir, &pdf_path).exists());
@@ -17159,6 +17562,7 @@ pub(super) mod tests {
             &WorkerContext::without_databases(),
             None,
             None,
+            None,
         );
         assert!(
             loaded.is_ok(),
@@ -17182,6 +17586,7 @@ pub(super) mod tests {
             crate::rotation_db::Rotation::None,
             true,
             &WorkerContext::without_databases(),
+            None,
             None,
             None,
         );
@@ -17287,8 +17692,8 @@ pub(super) mod tests {
         long_side: u32,
         view_trim_bbox: Option<egui::Rect>,
     ) -> Option<(Vec<u8>, u32, u32)> {
-        let width = u32::try_from(image.size[0]).ok()?;
-        let height = u32::try_from(image.size[1]).ok()?;
+        let width = u32::try_from(image.resolution()[0]).ok()?;
+        let height = u32::try_from(image.resolution()[1]).ok()?;
         let rgba = crate::capture::color_image_to_rgba(image);
         let source =
             image::RgbaImage::from_raw(width, height, rgba).map(image::DynamicImage::ImageRgba8)?;
@@ -17336,9 +17741,9 @@ pub(super) mod tests {
     #[test]
     fn remote_page_jpeg_translucent_pixel_falls_back_byte_identical_to_legacy() {
         let mut image = remote_page_test_image(40, 20);
-        image.pixels[17] = egui::Color32::from_rgba_unmultiplied(220, 140, 60, 64);
+        image.pixels_mut()[17] = egui::Color32::from_rgba_unmultiplied(220, 140, 60, 64);
         let raw = &image.as_raw()[17 * 4..17 * 4 + 4];
-        assert_ne!(raw, image.pixels[17].to_srgba_unmultiplied());
+        assert_ne!(raw, image.pixels()[17].to_srgba_unmultiplied());
 
         let actual = encode_remote_page_jpeg(&image, 8192, None).expect("JPEG encode");
         let legacy = encode_remote_page_jpeg_legacy(&image, 8192, None).expect("legacy encode");
@@ -17352,12 +17757,13 @@ pub(super) mod tests {
         let image = remote_page_test_image(13, 9);
         let bbox = egui::Rect::from_min_max(egui::pos2(0.2, 0.2), egui::pos2(0.5, 0.8));
         let rect = crate::export_crop::CropRect {
-            min_x: bbox.min.x * image.size[0] as f32,
-            min_y: bbox.min.y * image.size[1] as f32,
-            max_x: bbox.max.x * image.size[0] as f32,
-            max_y: bbox.max.y * image.size[1] as f32,
+            min_x: bbox.min.x * image.resolution()[0] as f32,
+            min_y: bbox.min.y * image.resolution()[1] as f32,
+            max_x: bbox.max.x * image.resolution()[0] as f32,
+            max_y: bbox.max.y * image.resolution()[1] as f32,
         };
-        let (_, _, crop_width, crop_height) = rect.pixel_bounds(image.size[0], image.size[1]);
+        let (_, _, crop_width, crop_height) =
+            rect.pixel_bounds(image.resolution()[0], image.resolution()[1]);
         assert_eq!((crop_width, crop_height), (5, 7));
 
         let actual = encode_remote_page_jpeg(&image, 8192, Some(bbox)).expect("JPEG encode");
@@ -17386,7 +17792,7 @@ pub(super) mod tests {
     #[test]
     fn remote_page_rotation_matches_all_saved_quarter_turns() {
         let source = Arc::new(remote_page_test_image(3, 2));
-        let original = source.pixels.clone();
+        let original = source.pixels().to_vec();
 
         let cases = [
             (
@@ -17413,9 +17819,9 @@ pub(super) mod tests {
 
         for (rotation, expected_size, expected_indices) in cases {
             let actual = apply_remote_page_rotation(Arc::clone(&source), rotation);
-            assert_eq!(actual.size, expected_size);
+            assert_eq!(actual.resolution(), expected_size);
             assert_eq!(
-                actual.pixels,
+                actual.pixels(),
                 expected_indices
                     .into_iter()
                     .map(|index| original[index])
@@ -17543,7 +17949,7 @@ pub(super) mod tests {
         let mut image = egui::ColorImage::new([200, 200], vec![egui::Color32::WHITE; 200 * 200]);
         for y in top..(200 - bottom) {
             for x in 20..180 {
-                image.pixels[y * 200 + x] = egui::Color32::BLACK;
+                image.pixels_mut()[y * 200 + x] = egui::Color32::BLACK;
             }
         }
         image
@@ -17652,7 +18058,7 @@ pub(super) mod tests {
         assert!(
             matches!(
                 engine
-                    .prepare_remote_auto_trim_partner_timed(&plan, 1024, &cancel, None, None)
+                    .prepare_remote_auto_trim_partner_timed(&plan, 1024, &cancel, None, None, None)
                     .unwrap(),
                 RemotePartnerStart::Resolve(_)
             ),
@@ -17668,7 +18074,7 @@ pub(super) mod tests {
             .unwrap();
 
         match engine
-            .prepare_remote_auto_trim_partner_timed(&plan, 1024, &cancel, None, None)
+            .prepare_remote_auto_trim_partner_timed(&plan, 1024, &cancel, None, None, None)
             .unwrap()
         {
             RemotePartnerStart::Cached(bbox) => assert_eq!(bbox, expected),
@@ -17678,7 +18084,7 @@ pub(super) mod tests {
         assert!(
             matches!(
                 engine
-                    .prepare_remote_auto_trim_partner_timed(&plan, 2048, &cancel, None, None)
+                    .prepare_remote_auto_trim_partner_timed(&plan, 2048, &cancel, None, None, None)
                     .unwrap(),
                 RemotePartnerStart::Resolve(_)
             ),
@@ -18075,6 +18481,7 @@ pub(super) mod tests {
                     &worker,
                     Some(&cancel),
                     None,
+                    None,
                 )
                 .unwrap();
             let bbox = engine
@@ -18352,6 +18759,7 @@ pub(super) mod tests {
                         None,
                         Some(settings),
                         brightness,
+                        None,
                     )
                 },
                 &|engine,
@@ -18709,6 +19117,7 @@ pub(super) mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -18747,6 +19156,7 @@ pub(super) mod tests {
                     crate::rotation_db::Rotation::None,
                     request.adjustment_preview.as_ref(),
                     &context,
+                    None,
                     None,
                     None,
                     None,
@@ -19407,6 +19817,7 @@ pub(super) mod tests {
                 None,
                 Some(&render_settings),
                 None,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -19434,7 +19845,7 @@ pub(super) mod tests {
             mtime: prepared.key.mtime,
             file_size: prepared.key.file_size,
             raw_brightness: prepared.key.raw_brightness,
-            source_size: source.size,
+            source_size: source.resolution(),
             pre_ai_params: remote_ai_pre_params(&prepared.params),
             pre_ai_edit_fingerprint: prepared.edits.pre_ai_fingerprint,
             ai_feature_mode: prepared.settings.ai_feature_mode,
@@ -19678,8 +20089,8 @@ pub(super) mod tests {
 
         assert_eq!(actual_dims, [4, 3]);
         assert_eq!(actual_dims, expected_dims);
-        assert_eq!(actual.size, expected.size);
-        assert_eq!(actual.pixels, expected.pixels);
+        assert_eq!(actual.resolution(), expected.resolution());
+        assert_eq!(actual.pixels(), expected.pixels());
     }
 
     #[test]
@@ -19704,7 +20115,7 @@ pub(super) mod tests {
         .unwrap();
 
         assert!(Arc::ptr_eq(&result, &source));
-        assert_eq!(result.pixels, source.pixels);
+        assert_eq!(result.pixels(), source.pixels());
     }
 
     #[test]
@@ -19891,8 +20302,8 @@ pub(super) mod tests {
                 &Arc::new(AtomicBool::new(false)),
             )
             .unwrap();
-        assert_eq!(result.pixels.pixels[0], egui::Color32::BLACK);
-        assert_eq!(result.pixels.pixels[1], egui::Color32::GREEN);
+        assert_eq!(result.pixels.pixels()[0], egui::Color32::BLACK);
+        assert_eq!(result.pixels.pixels()[1], egui::Color32::GREEN);
     }
 
     #[test]
@@ -21416,6 +21827,785 @@ pub(super) mod tests {
                 owner.shutdown_and_join();
             }
         }
+    }
+
+    // Keep the startup Settings unchanged: only the source is edited after construction.
+    fn mutable_listing_engine(
+        startup: crate::settings::Settings,
+    ) -> (
+        ContainerEngine,
+        Arc<Mutex<crate::settings_db::RemoteListingSettings>>,
+        Arc<AtomicUsize>,
+    ) {
+        let live = Arc::new(Mutex::new(
+            crate::settings_db::RemoteListingSettings::from_settings(&startup),
+        ));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut engine = ContainerEngine::new(startup);
+        engine.listing_settings = RemoteListingSettingsSource::Mutable(live.clone(), reads.clone());
+        (engine, live, reads)
+    }
+
+    #[test]
+    fn remote_listing_entry_points_share_one_snapshot_including_epub() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        for extension in ["zip", "pdf", "epub"] {
+            let path = temp.path().join(format!("book.{extension}"));
+            if extension == "zip" {
+                write_remote_ai_test_zip(&path, &[("01.jpg", b"one")]);
+            } else {
+                std::fs::write(&path, minimal_remote_pdf_pages(72, 144, 1)).unwrap();
+            }
+            let _backend = (extension == "pdf")
+                .then(|| crate::pdf_loader::RemotePdfTestBackend::for_path(&path));
+            let _pin = (extension == "epub").then(|| {
+                open_parent_catalog(&path)
+                    .unwrap()
+                    .set_pdf_meta_safe("book.epub", 707, 400, 1)
+                    .unwrap();
+                crate::pdf_loader::pin_epub_with_direction_for_test(
+                    &path,
+                    707,
+                    400,
+                    crate::pdf_loader::PdfReadingDirection::R2L,
+                )
+            });
+            let (engine, _, reads) = mutable_listing_engine(Default::default());
+            let context = RemoteAddress::file(path.to_string_lossy().into_owned());
+            assert!(
+                matches!(
+                    engine.container(ContainerRequest {
+                        address: context.clone(),
+                        spread_mode: None,
+                        reading_direction: None,
+                        force_single_page: true,
+                    }),
+                    ContainerResponse::Success(_)
+                ),
+                "{extension}"
+            );
+            assert_eq!(reads.swap(0, Ordering::Relaxed), 1, "{extension} container");
+            let page = if extension == "zip" {
+                zip_entry_address(&context, "01.jpg")
+            } else {
+                RemoteAddress {
+                    path: context.path.clone(),
+                    subresource: RemoteSubresource::PdfPage { page_number: 0 },
+                }
+            };
+            let session = super::super::session::SessionHandle::new();
+            let composition_dir = temp.path().join(format!("composition-{extension}"));
+            std::fs::create_dir_all(&composition_dir).unwrap();
+            let (service, owner) =
+                crate::book_composition::BookCompositionService::spawn_at(composition_dir, None)
+                    .unwrap();
+            // spawn_at returns before the initial snapshot is published. Establish
+            // this fixture's ready, empty store through the worker FIFO before
+            // installing it in a session whose reads consume snapshots directly.
+            let (scope, domain) = if extension == "zip" {
+                (
+                    crate::book_scope::BookScopeKey::archive(&path, &[]).unwrap(),
+                    crate::book_composition::PageDomain::ArchiveLevel {
+                        prefix: String::new(),
+                    },
+                )
+            } else {
+                (
+                    crate::book_scope::BookScopeKey::document(&path).unwrap(),
+                    crate::book_composition::PageDomain::Document,
+                )
+            };
+            assert!(
+                service
+                    .prepare(scope, domain)
+                    .recv()
+                    .unwrap()
+                    .status
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(service.snapshot().status.is_ok());
+            session.install_book_composition_service(Some(service));
+            let mut engine = engine;
+            engine.session = Some(session);
+            let request = RemoteWriteRequest::RecordReadingProgress {
+                address: page,
+                context_address: context,
+                page_index: 999,
+                page_number: 999,
+                page_count: 999,
+                record_resume: false,
+                record_history: false,
+            };
+            engine.qualified_write_payload(request.clone()).unwrap();
+            assert_eq!(reads.swap(0, Ordering::Relaxed), 1, "{extension} qualified");
+            engine.qualified_write_with_admission(request).unwrap();
+            assert_eq!(reads.swap(0, Ordering::Relaxed), 1, "{extension} admission");
+            owner.shutdown_and_join();
+        }
+    }
+
+    #[test]
+    fn remote_container_live_aspect_auto_open_and_resume_change_together() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("live.zip");
+        write_remote_ai_test_zip(&path, &[("01.jpg", b"one"), ("02.jpg", b"two")]);
+        let startup = crate::settings::Settings {
+            auto_fullscreen_zip_pdf: false,
+            detached_viewer_open_images_in_window: false,
+            book_open_resume: crate::settings::ResumeMode::Resume,
+            ..Default::default()
+        };
+        let (mut engine, live, reads) = mutable_listing_engine(startup.clone());
+        engine.resume_reader = Some(ResumeReader::Saved(
+            crate::book_resume_db::ReadingPosition {
+                page: 1,
+                identity: None,
+            },
+        ));
+        for mode in [0, 1, 2] {
+            let mut current = startup.clone();
+            current.auto_fullscreen_zip_pdf = mode != 0;
+            current.book_open_resume = if mode == 1 {
+                crate::settings::ResumeMode::FromStart
+            } else {
+                crate::settings::ResumeMode::Resume
+            };
+            current.thumb_aspect_auto = false;
+            current.thumb_aspect = if mode == 0 {
+                crate::settings::ThumbAspect::Square
+            } else {
+                crate::settings::ThumbAspect::Portrait3x4
+            };
+            *live.lock().unwrap() =
+                crate::settings_db::RemoteListingSettings::from_settings(&current);
+            let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                address: RemoteAddress::file(path.to_string_lossy().into_owned()),
+                spread_mode: None,
+                reading_direction: None,
+                force_single_page: true,
+            }) else {
+                panic!("live open failed")
+            };
+            assert_eq!(
+                payload.open_mode,
+                match mode {
+                    0 => ContainerOpenMode::Grid,
+                    1 => ContainerOpenMode::FirstPage,
+                    _ => ContainerOpenMode::ResumePage,
+                }
+            );
+            assert_eq!(
+                payload.thumb_aspect_height_ratio,
+                super::super::collections::aggregate_thumb_aspect_height_ratio(&current)
+            );
+            assert_eq!(reads.swap(0, Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn remote_composite_book_root_changes_after_engine_creation() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        initialize_remote_page_edit_databases();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("books");
+        let book = root.join("book");
+        std::fs::create_dir_all(&book).unwrap();
+        let page = book.join("01.jpg");
+        let startup = crate::settings::Settings {
+            book_root: Some(temp.path().join("other")),
+            ..Default::default()
+        };
+        let (engine, live, reads) = mutable_listing_engine(startup.clone());
+        let mut render = crate::settings_db::AdjustmentRenderSettings::from_settings(&startup);
+        render.global_preset.brightness = 10.0;
+        let context = WorkerContext::open();
+        for compiled in [false, true, false] {
+            let mut current = startup.clone();
+            if compiled {
+                current.book_root = Some(root.clone());
+            }
+            *live.lock().unwrap() =
+                crate::settings_db::RemoteListingSettings::from_settings(&current);
+            let prepared = engine
+                .prepare_remote_composite_timed(
+                    &RemoteAddress::file(page.to_string_lossy().into_owned()),
+                    &page,
+                    0,
+                    0,
+                    64,
+                    crate::rotation_db::Rotation::None,
+                    None,
+                    &context,
+                    None,
+                    None,
+                    Some(&render),
+                    None,
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                prepared.params.brightness,
+                if compiled { 0.0 } else { 10.0 }
+            );
+            assert_eq!(reads.swap(0, Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn remote_page_entry_reads_listing_once_for_decode_and_composite() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        initialize_remote_page_edit_databases();
+        let temp = tempfile::tempdir().unwrap();
+        let page = temp.path().join("01.png");
+        let partner = temp.path().join("02.png");
+        write_auto_trim_test_page(&page, 40, 20);
+        write_auto_trim_test_page(&partner, 20, 40);
+        let archive = temp.path().join("pages.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("01.png", &std::fs::read(&page).unwrap()),
+                ("02.png", &std::fs::read(&partner).unwrap()),
+            ],
+        );
+        for zipped in [false, true] {
+            for spread in [false, true] {
+                let (mut engine, _, reads) = mutable_listing_engine(crate::settings::Settings {
+                    auto_view_trim_default_enabled: true,
+                    ..Default::default()
+                });
+                engine.view_trim_db = LateCreatedReadOnlyDb::missing_fixture();
+                let container = RemoteAddress::file(
+                    if zipped { &archive } else { temp.path() }
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                let address = if zipped {
+                    zip_entry_address(&container, "01.png")
+                } else {
+                    RemoteAddress::file(page.to_string_lossy().into_owned())
+                };
+                let partner = if zipped {
+                    zip_entry_address(&container, "02.png")
+                } else {
+                    RemoteAddress::file(partner.to_string_lossy().into_owned())
+                };
+                let response = engine.page_with_job_cancel_and_priority(
+                    PageRequest {
+                        job_id: format!("listing-{zipped}-{spread}"),
+                        display_request_id: None,
+                        address,
+                        target_px: 128,
+                        priority: PagePriority::Foreground,
+                        render_context: Some(RemotePageRenderContext {
+                            context_address: container,
+                            display_slot: if spread {
+                                RemotePageDisplaySlot::SpreadLeft
+                            } else {
+                                RemotePageDisplaySlot::Single
+                            },
+                            spread_partner: spread.then_some(partner),
+                        }),
+                        adjustment_preview: None,
+                    },
+                    &WorkerContext::open(),
+                    Arc::new(AtomicBool::new(false)),
+                    &|| PagePriority::Foreground,
+                );
+                assert!(matches!(response, PageResponse::Success(_)), "{response:?}");
+                assert_eq!(
+                    reads.load(Ordering::Relaxed),
+                    1,
+                    "zip={zipped} spread={spread}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remote_thumbnail_handle_shares_listing_with_container_generation() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        let page = temp.path().join("01.png");
+        write_auto_trim_test_page(&page, 40, 20);
+        let archive = temp.path().join("pages.zip");
+        write_remote_ai_test_zip(&archive, &[("01.png", &std::fs::read(&page).unwrap())]);
+        for zipped in [false, true] {
+            let (engine, _, reads) = mutable_listing_engine(Default::default());
+            let thumbnails = super::super::thumbnail::ThumbnailEngine::new(Default::default());
+            let address = if zipped {
+                zip_entry_address(
+                    &RemoteAddress::file(archive.to_string_lossy().into_owned()),
+                    "01.png",
+                )
+            } else {
+                RemoteAddress::file(page.to_string_lossy().into_owned())
+            };
+            let (cancel, _wake) = super::super::session::RemoteOperationCancellation::for_test();
+            let response = thumbnails.handle(
+                mimageviewer_ipc::ThumbnailRequest {
+                    address,
+                    source_address: None,
+                    target_px: 64,
+                },
+                &WorkerContext::open(),
+                &engine,
+                &mimageviewer_ipc::RemoteSessionIdentity {
+                    client_id: "listing-test".into(),
+                    session_id: "0123456789abcdef0123456789abcdef".into(),
+                },
+                &cancel,
+            );
+            assert!(
+                matches!(response, ThumbnailResponse::Success { .. }),
+                "{response:?}"
+            );
+            assert_eq!(reads.load(Ordering::Relaxed), 1, "zip={zipped}");
+        }
+    }
+
+    #[test]
+    fn remote_composite_reuses_caller_listing_without_another_read() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        initialize_remote_page_edit_databases();
+        let mut engine = ContainerEngine::new(Default::default());
+        let reads = Arc::new(AtomicUsize::new(0));
+        engine.listing_settings = RemoteListingSettingsSource::Quiescing(reads.clone());
+        let listing = crate::settings::Settings::default();
+        let render = crate::settings_db::AdjustmentRenderSettings::from_settings(&listing);
+        let result = engine.prepare_remote_composite_timed(
+            &RemoteAddress::file("C:/fixture.jpg"),
+            Path::new("C:/fixture.jpg"),
+            0,
+            0,
+            64,
+            crate::rotation_db::Rotation::None,
+            None,
+            &WorkerContext::open(),
+            None,
+            None,
+            Some(&render),
+            None,
+            Some(&listing),
+        );
+        assert!(result.is_ok());
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn remote_composite_listing_quiesce_keeps_recovery_class_and_skips_paged_reads() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let mut engine = ContainerEngine::new(Default::default());
+        let reads = Arc::new(AtomicUsize::new(0));
+        engine.listing_settings = RemoteListingSettingsSource::Quiescing(reads.clone());
+        let settings =
+            crate::settings_db::AdjustmentRenderSettings::from_settings(&engine.settings);
+        let context = WorkerContext::without_databases();
+        for subresource in [
+            RemoteSubresource::File,
+            RemoteSubresource::ZipEntry {
+                entry_name: "01.jpg".into(),
+            },
+            RemoteSubresource::PdfPage { page_number: 0 },
+        ] {
+            let file = matches!(subresource, RemoteSubresource::File);
+            let address = RemoteAddress {
+                path: "C:/fixture.jpg".into(),
+                subresource,
+            };
+            let result = engine.prepare_remote_composite_timed(
+                &address,
+                Path::new(&address.path),
+                0,
+                0,
+                64,
+                crate::rotation_db::Rotation::None,
+                None,
+                &context,
+                None,
+                None,
+                Some(&settings),
+                None,
+                None,
+            );
+            if file {
+                assert!(matches!(
+                    result,
+                    Err(RemoteCompositePrepareError::SettingsRecoveryInProgress)
+                ));
+            } else {
+                assert!(!matches!(
+                    result,
+                    Err(RemoteCompositePrepareError::SettingsRecoveryInProgress)
+                ));
+            }
+            assert_eq!(reads.swap(0, Ordering::Relaxed), usize::from(file));
+        }
+    }
+
+    fn check_remote_zip_live_placement(route: &str) {
+        use crate::book_bookmarks::{
+            BookBookmarkEvent, BookBookmarkService, BookContainerKind, NewBookBookmark,
+            PageIdentity,
+        };
+        use crate::settings::{GridDisplayOrder, GridItemDisplayKind};
+        let _data_dir = crate::data_dir::TestDataDirGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("live-placement.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("01.jpg", b"one"),
+                ("02.jpg", b"two"),
+                ("child/01.jpg", b"child"),
+            ],
+        );
+        let startup = crate::settings::Settings::default();
+        let live = Arc::new(Mutex::new(
+            crate::settings_db::RemoteListingSettings::from_settings(&startup),
+        ));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut engine = ContainerEngine::new(startup.clone());
+        engine.listing_settings = RemoteListingSettingsSource::Mutable(live.clone(), reads.clone());
+        let context = RemoteAddress::file(archive.to_string_lossy().into_owned());
+        let page = zip_entry_address(&context, "01.jpg");
+        let bookmarks = BookBookmarkService::spawn().unwrap();
+        if route == "bookmarks" {
+            bookmarks.add(
+                1,
+                NewBookBookmark {
+                    container_path: archive.clone(),
+                    container_kind: BookContainerKind::Zip,
+                    page_identity: PageIdentity::ArchiveEntry("01.jpg".into()),
+                    page_index_hint: 99,
+                },
+            );
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                match bookmarks.try_recv() {
+                    Ok(BookBookmarkEvent::Added { result: Ok(_), .. }) => break,
+                    Ok(event) => panic!("unexpected bookmark event: {event:?}"),
+                    Err(mpsc::TryRecvError::Empty) if Instant::now() < deadline => {
+                        std::thread::yield_now()
+                    }
+                    Err(error) => panic!("bookmark fixture was not saved: {error}"),
+                }
+            }
+        }
+        // Also cover restoring defaults on the same engine.
+        for children_last in [false, true, false] {
+            let mut current = startup.clone();
+            if children_last {
+                current
+                    .grid_display_order
+                    .assign(GridItemDisplayKind::Archive, 2);
+            }
+            *live.lock().unwrap() =
+                crate::settings_db::RemoteListingSettings::from_settings(&current);
+            assert_eq!(
+                engine.settings.grid_display_order,
+                GridDisplayOrder::default()
+            );
+            let expected_index = if children_last { 0 } else { 1 };
+            match route {
+                "listing" => {
+                    let before = reads.load(Ordering::Relaxed);
+                    let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                        address: context.clone(),
+                        spread_mode: None,
+                        reading_direction: None,
+                        force_single_page: true,
+                    }) else {
+                        panic!("live ZIP listing failed")
+                    };
+                    assert_eq!(
+                        payload
+                            .entries
+                            .iter()
+                            .map(|e| e.name.as_str())
+                            .collect::<Vec<_>>(),
+                        if children_last {
+                            vec!["01.jpg", "02.jpg", "child"]
+                        } else {
+                            vec!["child", "01.jpg", "02.jpg"]
+                        }
+                    );
+                    assert_eq!(reads.load(Ordering::Relaxed) - before, 1);
+                }
+                "page_context" => {
+                    let before = reads.load(Ordering::Relaxed);
+                    let payload = engine
+                        .qualified_write_payload(RemoteWriteRequest::RecordReadingProgress {
+                            address: page.clone(),
+                            context_address: context.clone(),
+                            page_index: 999,
+                            page_number: 999,
+                            page_count: 999,
+                            record_resume: false,
+                            record_history: false,
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        payload
+                            .reading_progress()
+                            .unwrap()
+                            .resume
+                            .as_ref()
+                            .unwrap()
+                            .raw_index,
+                        expected_index as usize
+                    );
+                    assert_eq!(reads.load(Ordering::Relaxed) - before, 1);
+                }
+                "bookmarks" => {
+                    let before = reads.load(Ordering::Relaxed);
+                    let mut request = RemoteWriteRequest::ListBookBookmarks {
+                        address: page.clone(),
+                        context_address: context.clone(),
+                        page_index: 999,
+                        bookmark_supported: false,
+                    };
+                    let RemoteWriteResponse::Success(result) = engine.book_bookmarks(&mut request)
+                    else {
+                        panic!("live ZIP bookmark listing failed")
+                    };
+                    let list = result.book_bookmarks.unwrap();
+                    assert_eq!(list.rows.len(), 1);
+                    assert_eq!(
+                        list.rows[0].target.as_ref().unwrap().item_index,
+                        expected_index
+                    );
+                    assert!(matches!(request, RemoteWriteRequest::ListBookBookmarks {
+                        page_index, bookmark_supported: true, ..
+                    } if page_index == expected_index));
+                    assert_eq!(reads.load(Ordering::Relaxed) - before, 1);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn remote_zip_listing_follows_listing_settings_changed_after_startup() {
+        check_remote_zip_live_placement("listing");
+    }
+
+    #[test]
+    fn remote_zip_page_context_follows_listing_settings_changed_after_startup() {
+        check_remote_zip_live_placement("page_context");
+    }
+
+    #[test]
+    fn remote_zip_bookmark_targets_follow_listing_settings_changed_after_startup() {
+        check_remote_zip_live_placement("bookmarks");
+    }
+
+    #[test]
+    fn remote_zip_listing_matches_local_placement_and_progress_raw_indices() {
+        use crate::settings::{GridDisplayOrder, GridItemDisplayKind};
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("placement.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("10.jpg", b"ten"),
+                ("2.jpg", b"two"),
+                ("child/01.jpg", b"child"),
+                ("Level/10.jpg", b"inner ten"),
+                ("Level/2.jpg", b"inner two"),
+                ("Level/child/01.jpg", b"inner child"),
+            ],
+        );
+        let tree = crate::zip_tree::ZipTree::build(
+            archive.clone(),
+            crate::zip_loader::enumerate_image_entries_detailed(&archive)
+                .unwrap()
+                .entries,
+        );
+        let mut children_last = GridDisplayOrder::default();
+        children_last.assign(GridItemDisplayKind::Archive, 2);
+        for placement in [GridDisplayOrder::default(), children_last] {
+            let settings = crate::settings::Settings {
+                grid_display_order: placement.clone(),
+                ..Default::default()
+            };
+            let engine = ContainerEngine::new(settings);
+            for prefix in ["", "Level/"] {
+                let context = RemoteAddress {
+                    path: archive.to_string_lossy().into_owned(),
+                    subresource: if prefix.is_empty() {
+                        RemoteSubresource::File
+                    } else {
+                        RemoteSubresource::ZipDirectory {
+                            prefix: prefix.into(),
+                        }
+                    },
+                };
+                let (local, _) = crate::app::book_materialization::materialize_archive_level(
+                    &tree,
+                    &zip_prefix_segments(prefix),
+                    crate::app::BOOK_READING_PAGE_ORDER,
+                    Some(&placement),
+                );
+                let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                    address: context.clone(),
+                    spread_mode: None,
+                    reading_direction: None,
+                    force_single_page: true,
+                }) else {
+                    panic!("ZIP placement enumeration failed: {prefix}");
+                };
+                assert_eq!(
+                    payload
+                        .entries
+                        .iter()
+                        .map(|entry| entry.name.as_str())
+                        .collect::<Vec<_>>(),
+                    local
+                        .iter()
+                        .map(|item| item.name().into_owned())
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    matches!(local[0], crate::grid_item::GridItem::ZipDir { .. }),
+                    placement.row_for(GridItemDisplayKind::Archive)
+                        < placement.row_for(GridItemDisplayKind::Image)
+                );
+                for (raw_index, item) in local.iter().enumerate() {
+                    let crate::grid_item::GridItem::ZipImage { entry_name, .. } = item else {
+                        continue;
+                    };
+                    let progress = engine
+                        .qualified_write_payload(RemoteWriteRequest::RecordReadingProgress {
+                            address: zip_entry_address(&context, entry_name),
+                            context_address: context.clone(),
+                            page_index: 999,
+                            page_number: 999,
+                            page_count: 999,
+                            record_resume: false,
+                            record_history: false,
+                        })
+                        .unwrap();
+                    let resume = progress
+                        .reading_progress()
+                        .unwrap()
+                        .resume
+                        .as_ref()
+                        .unwrap();
+                    assert_eq!(resume.raw_index, raw_index);
+                    assert_eq!(
+                        Some(&resume.identity),
+                        crate::book_resume_db::PageIdentity::for_item(item, Some(&archive))
+                            .as_ref()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn remote_zip_placement_preserves_identity_and_local_legacy_composed_resume() {
+        use crate::book_composition::*;
+        use crate::book_resume_db::{PageIdentity, ReadingPosition};
+        use crate::settings::{GridDisplayOrder, GridItemDisplayKind};
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("composed-placement.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("10.jpg", b"ten"),
+                ("2.jpg", b"two"),
+                ("20.jpg", b"twenty"),
+                ("child/01.jpg", b"child"),
+            ],
+        );
+        let tree = crate::zip_tree::ZipTree::build(
+            archive.clone(),
+            crate::zip_loader::enumerate_image_entries_detailed(&archive)
+                .unwrap()
+                .entries,
+        );
+        let page = |name: &str| CompositionPageRef::ArchiveEntry {
+            entry_name: name.into(),
+        };
+        let mut record = BookComposition::new(
+            crate::book_composition::ReadingDirection::Ltr,
+            ["10.jpg", "2.jpg", "20.jpg"].map(page).to_vec(),
+        );
+        record.hidden_pages.push(page("20.jpg"));
+        let scope = crate::book_scope::BookScopeKey::archive(&archive, &[]).unwrap();
+        let domain = PageDomain::ArchiveLevel {
+            prefix: String::new(),
+        };
+        let (service, owner) =
+            BookCompositionService::spawn_at(temp.path().join("data"), None).unwrap();
+        service
+            .save(scope.clone(), domain, record.clone())
+            .recv()
+            .unwrap()
+            .status
+            .unwrap();
+        let session = super::super::session::SessionHandle::new();
+        session.install_book_composition_service(Some(service));
+        let context = RemoteAddress::file(archive.to_string_lossy().into_owned());
+        let identity = PageIdentity::Archive {
+            container: crate::path_key::normalize_keep_drive(&archive),
+            entry_name: "10.jpg".into(),
+        };
+        let mut children_last = GridDisplayOrder::default();
+        children_last.assign(GridItemDisplayKind::Archive, 2);
+        for placement in [GridDisplayOrder::default(), children_last] {
+            let (local, _) = crate::app::book_materialization::materialize_archive_level(
+                &tree,
+                &[],
+                crate::app::BOOK_READING_PAGE_ORDER,
+                Some(&placement),
+            );
+            let raw_index = local.iter().position(|item| {
+                matches!(item, crate::grid_item::GridItem::ZipImage { entry_name, .. } if entry_name == "10.jpg")
+            }).unwrap();
+            let settings = crate::settings::Settings {
+                grid_display_order: placement,
+                auto_fullscreen_zip_pdf: true,
+                book_open_resume: crate::settings::ResumeMode::Resume,
+                ..Default::default()
+            };
+            let mut engine = ContainerEngine::new(settings);
+            engine.session = Some(session.clone());
+            for saved in [
+                // Identity still wins when its old index no longer matches the placement.
+                ReadingPosition {
+                    page: 999,
+                    identity: Some(identity.clone()),
+                },
+                ReadingPosition {
+                    page: raw_index,
+                    identity: None,
+                },
+            ] {
+                engine.resume_reader = Some(ResumeReader::Saved(saved));
+                let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                    address: context.clone(),
+                    spread_mode: None,
+                    reading_direction: None,
+                    force_single_page: true,
+                }) else {
+                    panic!("composed ZIP placement enumeration failed");
+                };
+                assert!(payload.composition_managed);
+                assert_eq!(payload.open_mode, ContainerOpenMode::ResumePage);
+                assert_eq!(
+                    payload.resume_page,
+                    Some(zip_entry_address(&context, "10.jpg"))
+                );
+                assert_eq!(payload.resume_refusal, None);
+            }
+        }
+        owner.shutdown_and_join();
     }
 
     #[test]

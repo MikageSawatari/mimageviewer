@@ -61,7 +61,7 @@ fn composite_pixels_revision_final_pair_navigation_capture_survives_retained_cpu
                 .ensure_final_composite_pixels_with_key(&ctx, idx)
                 .unwrap();
             assert!(Arc::ptr_eq(&job.source, &expected));
-            assert_eq!(job.source.size, [8, 12]);
+            assert_eq!(job.source.resolution(), [8, 12]);
             let (_, width, height, rgba) = crate::capture::run_pixel_work(work).unwrap();
             assert_eq!((width, height), (8, 12));
             assert!(
@@ -155,14 +155,14 @@ fn composite_pixels_revision_annotation_display_and_export_preserve_canonical_ba
         let before_export = app.comic_composited_pixels_for_export(&ctx, 0).unwrap();
         assert!(app.ensure_comic_composite_texture(&ctx, 0).is_none());
         let before_display = complete_comic(&mut app, &ctx);
-        assert_eq!(before_display.pixels, before_export.pixels);
+        assert_eq!(before_display.pixels(), before_export.pixels());
         assert_eq!(before_export[(4, 6)], egui::Color32::RED);
         assert_eq!(before_export[(0, 0)], egui::Color32::WHITE);
         let before_capture = app.prepare_capture_pixel_work_for_test(&ctx, 0).unwrap();
         let crate::capture::CapturePixelWork::Single(job) = &before_capture else {
             panic!("cover capture must use its single navigation page");
         };
-        assert_eq!(job.source.pixels, before_export.pixels);
+        assert_eq!(job.source.pixels(), before_export.pixels());
         let (_, before_width, before_height, before_rgba) =
             crate::capture::run_pixel_work(before_capture).unwrap();
 
@@ -174,15 +174,15 @@ fn composite_pixels_revision_annotation_display_and_export_preserve_canonical_ba
             [4, 6]
         );
         let after_export = app.comic_composited_pixels_for_export(&ctx, 0).unwrap();
-        assert_eq!(after_export.pixels, before_export.pixels);
+        assert_eq!(after_export.pixels(), before_export.pixels());
         assert!(app.ensure_comic_composite_texture(&ctx, 0).is_none());
         let after_display = complete_comic(&mut app, &ctx);
-        assert_eq!(after_display.pixels, before_display.pixels);
+        assert_eq!(after_display.pixels(), before_display.pixels());
         let work = app.prepare_capture_pixel_work_for_test(&ctx, 0).unwrap();
         let crate::capture::CapturePixelWork::Single(job) = &work else {
             panic!("cover capture must preserve its single navigation page");
         };
-        assert_eq!(job.source.pixels, after_export.pixels);
+        assert_eq!(job.source.pixels(), after_export.pixels());
         let (_, after_width, after_height, after_rgba) =
             crate::capture::run_pixel_work(work).unwrap();
         assert_eq!((after_width, after_height), (before_width, before_height));
@@ -336,7 +336,7 @@ fn composite_pixels_revision_readers_consume_only_their_own_live_pixels() {
             .unwrap();
         assert!(
             pixels
-                .pixels
+                .pixels()
                 .iter()
                 .all(|pixel| *pixel == egui::Color32::BLUE)
         );

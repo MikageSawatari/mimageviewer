@@ -8,6 +8,15 @@ use super::App;
 pub(super) struct ViewportCommandBinding {
     context: egui::Context,
     registration: egui::ViewportRegistration,
+    popup_close: Option<ViewportPopupCloseRequest>,
+}
+
+/// One command owned by this exact viewport lifetime, dropped with its binding.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy)]
+struct ViewportPopupCloseRequest {
+    registration: egui::ViewportRegistration,
+    popup_id: egui::Id,
 }
 
 #[cfg(windows)]
@@ -16,6 +25,7 @@ impl ViewportCommandBinding {
         context.viewport_registration(id).map(|registration| Self {
             context: context.clone(),
             registration,
+            popup_close: None,
         })
     }
     pub(super) fn viewport_id(&self) -> egui::ViewportId {
@@ -30,6 +40,57 @@ impl ViewportCommandBinding {
 }
 
 impl App {
+    /// The existing rendered binding is authoritative for ROOT forwarding.
+    /// Embedded input and direct handler calls use their current viewport.
+    pub(crate) fn fullscreen_popup_display_viewport(
+        &self,
+        ctx: &egui::Context,
+    ) -> egui::ViewportId {
+        #[cfg(windows)]
+        if ctx.viewport_id() == egui::ViewportId::ROOT
+            && !self.fullscreen_embedded_still_active()
+            && let Some(binding) = &self.fullscreen_viewport_binding
+        {
+            return binding.viewport_id();
+        }
+        ctx.viewport_id()
+    }
+
+    pub(crate) fn close_fullscreen_popup_in_display_viewport(
+        &mut self,
+        ctx: &egui::Context,
+        popup_id: egui::Id,
+    ) {
+        let display = self.fullscreen_popup_display_viewport(ctx);
+        if display == ctx.viewport_id() {
+            egui::Popup::close_id(ctx, popup_id);
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(binding) = &mut self.fullscreen_viewport_binding {
+            binding.popup_close = Some(ViewportPopupCloseRequest {
+                registration: binding.registration,
+                popup_id,
+            });
+            ctx.request_repaint_of(display);
+        }
+    }
+
+    /// Apply before this display pass's early close/key handlers. Its input
+    /// snapshot still retains the popup, so a child Escape twin is owned too.
+    pub(crate) fn apply_fullscreen_popup_close_request(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if let Some(binding) = &mut self.fullscreen_viewport_binding
+            && binding.viewport_id() == ctx.viewport_id()
+            && let Some(request) = binding.popup_close.take()
+            && ctx.viewport_registration(ctx.viewport_id()) == Some(request.registration)
+        {
+            egui::Popup::close_id(ctx, request.popup_id);
+        }
+        #[cfg(not(windows))]
+        let _ = ctx;
+    }
+
     #[cfg(windows)]
     pub(crate) fn accept_active_detached_window_close(
         &mut self,

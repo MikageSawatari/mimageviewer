@@ -37,6 +37,7 @@ pub(super) enum Kind {
     Commit,
     NoticePaint,
     MemoPaint,
+    MarksPaint,
     HintMeasure,
     HintPaint,
 }
@@ -64,6 +65,7 @@ impl Kind {
             Self::Commit => "commit",
             Self::NoticePaint => "notice_paint",
             Self::MemoPaint => "memo_paint",
+            Self::MarksPaint => "marks_paint",
             Self::HintMeasure => "hint_measure",
             Self::HintPaint => "hint_paint",
         }
@@ -77,6 +79,7 @@ impl Kind {
                 | Self::DcompEndDraw
                 | Self::Commit
                 | Self::MemoPaint
+                | Self::MarksPaint
                 | Self::NoticePaint
                 | Self::HintMeasure
                 | Self::HintPaint

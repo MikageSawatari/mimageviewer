@@ -2597,17 +2597,38 @@ fn draw_focus_motion_effect_params(
             let length = ui.add(PanelSlider::new(&mut params.length, 0.05..=1.0).text("線長"));
             changed |= length.changed();
             length.lab_hover_tip("線をどれだけ長く伸ばすかです。");
-            let inner =
-                ui.add(PanelSlider::new(&mut params.inner_radius, 0.0..=0.98).text("中心抜き"));
+            let inner = ui.add(
+                PanelSlider::from_get_set(0.0..=0.98, |new_value| {
+                    if let (Some(new_value), Some(range)) = (
+                        new_value,
+                        radial_effect_edit_range(params.outer_radius, PairEndpoint::Lower),
+                    ) {
+                        params.inner_radius =
+                            (new_value as f32).clamp(*range.start(), *range.end());
+                    }
+                    params.inner_radius as f64
+                })
+                .clamping(egui::SliderClamping::Edits)
+                .text("中心抜き"),
+            );
             changed |= inner.changed();
             inner.lab_hover_tip("放射では中央の空白、平行では中央付近の弱まりを調整します。");
-            let outer =
-                ui.add(PanelSlider::new(&mut params.outer_radius, 0.02..=1.0).text("外側範囲"));
+            let outer = ui.add(
+                PanelSlider::from_get_set(0.02..=1.0, |new_value| {
+                    if let (Some(new_value), Some(range)) = (
+                        new_value,
+                        radial_effect_edit_range(params.inner_radius, PairEndpoint::Upper),
+                    ) {
+                        params.outer_radius =
+                            (new_value as f32).clamp(*range.start(), *range.end());
+                    }
+                    params.outer_radius as f64
+                })
+                .clamping(egui::SliderClamping::Edits)
+                .text("外側範囲"),
+            );
             changed |= outer.changed();
             outer.lab_hover_tip("線が出る外側の範囲です。");
-            if params.outer_radius < params.inner_radius {
-                params.outer_radius = (params.inner_radius + 0.02).min(1.0);
-            }
             let softness =
                 ui.add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
             changed |= softness.changed();
@@ -2727,17 +2748,38 @@ fn draw_focus_motion_effect_params(
             );
             changed |= rotation.changed();
             rotation.lab_hover_tip("白黒フラッシュの角度を回します。");
-            let inner =
-                ui.add(PanelSlider::new(&mut params.inner_radius, 0.0..=0.98).text("中心抜き"));
+            let inner = ui.add(
+                PanelSlider::from_get_set(0.0..=0.98, |new_value| {
+                    if let (Some(new_value), Some(range)) = (
+                        new_value,
+                        radial_effect_edit_range(params.outer_radius, PairEndpoint::Lower),
+                    ) {
+                        params.inner_radius =
+                            (new_value as f32).clamp(*range.start(), *range.end());
+                    }
+                    params.inner_radius as f64
+                })
+                .clamping(egui::SliderClamping::Edits)
+                .text("中心抜き"),
+            );
             changed |= inner.changed();
             inner.lab_hover_tip("中心付近を効果なしで残す範囲です。");
-            let outer =
-                ui.add(PanelSlider::new(&mut params.outer_radius, 0.02..=1.0).text("外側範囲"));
+            let outer = ui.add(
+                PanelSlider::from_get_set(0.02..=1.0, |new_value| {
+                    if let (Some(new_value), Some(range)) = (
+                        new_value,
+                        radial_effect_edit_range(params.inner_radius, PairEndpoint::Upper),
+                    ) {
+                        params.outer_radius =
+                            (new_value as f32).clamp(*range.start(), *range.end());
+                    }
+                    params.outer_radius as f64
+                })
+                .clamping(egui::SliderClamping::Edits)
+                .text("外側範囲"),
+            );
             changed |= outer.changed();
             outer.lab_hover_tip("フラッシュを出す外側の範囲です。");
-            if params.outer_radius < params.inner_radius {
-                params.outer_radius = (params.inner_radius + 0.02).min(1.0);
-            }
             let softness =
                 ui.add(PanelSlider::new(&mut params.softness, 0.0..=1.0).text("柔らかさ"));
             changed |= softness.changed();

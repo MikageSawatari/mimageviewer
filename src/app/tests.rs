@@ -4942,7 +4942,6 @@ fn epub_published_stale_smart_owner_does_not_reopen_current_view() {
         smart_folder_owner: SmartGridArchiveOwner::UnclaimedSmart,
         collection_grid_owner: None,
         rating_grid_owner: None,
-        collection_navigation_continuation: None,
     });
     app.epub_convert = Some(
         crate::ui_dialogs::epub_convert::EpubConvertState::completed_for_test(
@@ -5787,8 +5786,8 @@ fn accepted_epub_retires_pending_dfs_after_classification_but_ignore_keeps_it() 
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     app.folder_nav_pending = Some(FolderNavPending {
-        cancel: std::sync::Arc::clone(&cancel),
-        rx,
+        owner: app.capture_folder_nav_request_owner_with_cancel(std::sync::Arc::clone(&cancel)),
+        rx: rx.into(),
         forward: true,
         mode: FolderNavMode::Grid,
     });
@@ -9714,7 +9713,7 @@ fn single_folder_navigation_holdover(page_idx: usize, texture: egui::TextureHand
                 occurrence: crate::ui_fullscreen::SpreadPageOccurrence::navigation(
                     page_idx, page_idx,
                 ),
-                layout_size: texture.size_vec2(),
+                layout_size: texture.resolution_vec2(),
                 post_filter: crate::adjustment::PostFilter::None,
                 trace_key: None,
                 trace_load_seq: 0,
@@ -13336,8 +13335,15 @@ impl App {
         }
         // settings.json をあらかじめ書いておく (App::default 内の Settings::load が拾う)
         if let Some(settings) = &config.settings {
+            let mut settings = settings.clone();
+            // この土台は今の版で保存された利用者の設定を表す。版が無いまま読むと
+            // UnknownSaved の告知モーダル（と版の境界の移行）が入力試験へ割り込むため、
+            // 未指定の版だけを補う。告知・移行の試験は専用の保存・load 経路を使う。
+            settings
+                .last_seen_version
+                .get_or_insert_with(|| env!("CARGO_PKG_VERSION").to_owned());
             std::fs::create_dir_all(&config.data_dir).ok();
-            let json = serde_json::to_string_pretty(settings).expect("serialize settings");
+            let json = serde_json::to_string_pretty(&settings).expect("serialize settings");
             std::fs::write(config.data_dir.join("settings.json"), json)
                 .expect("write settings.json");
         }
@@ -13468,7 +13474,7 @@ fn comic_export_composition_applies_multiply_marker() {
     );
 
     assert_eq!(
-        result.pixels[4 * 8 + 4].to_srgba_unmultiplied(),
+        result.pixels()[4 * 8 + 4].to_srgba_unmultiplied(),
         [255, 235, 59, 255]
     );
 }
@@ -15876,8 +15882,8 @@ fn clamp_dynamic_for_gpu_scales_landscape_oversize() {
 fn clamp_color_image_for_gpu_noop_within_limit() {
     let ci = egui::ColorImage::filled([8192, 16], egui::Color32::from_rgb(10, 20, 30));
     let out = clamp_color_image_for_gpu(ci);
-    assert_eq!(out.size, [8192, 16]);
-    assert_eq!(out.pixels[0], egui::Color32::from_rgb(10, 20, 30));
+    assert_eq!(out.resolution(), [8192, 16]);
+    assert_eq!(out.pixels()[0], egui::Color32::from_rgb(10, 20, 30));
 }
 
 #[test]
@@ -15886,13 +15892,13 @@ fn clamp_color_image_for_gpu_scales_oversize() {
     // ピクセル数を抑えるため細長い 16384x64 で長辺超過だけ検証する → 8192x32。
     let ci = egui::ColorImage::filled([16384, 64], egui::Color32::from_rgb(100, 50, 25));
     let out = clamp_color_image_for_gpu(ci);
-    assert_eq!(out.size, [8192, 32], "長辺 8192 + アスペクト比保持");
+    assert_eq!(out.resolution(), [8192, 32], "長辺 8192 + アスペクト比保持");
     assert!(
-        out.size[0] <= MAX_TEXTURE_DIM && out.size[1] <= MAX_TEXTURE_DIM,
+        out.resolution()[0] <= MAX_TEXTURE_DIM && out.resolution()[1] <= MAX_TEXTURE_DIM,
         "final AI 結果は幅・高さとも MAX_TEXTURE_DIM 以下"
     );
     // 均一色入力は縮小後も均一色 (premultiplied roundtrip の検証)
-    assert_eq!(out.pixels[0], egui::Color32::from_rgb(100, 50, 25));
+    assert_eq!(out.pixels()[0], egui::Color32::from_rgb(100, 50, 25));
 }
 
 /// 半透明ピクセル (premultiplied 格納) も縮小後に値が保持される (Codex P3)。
@@ -15903,12 +15909,13 @@ fn clamp_color_image_for_gpu_preserves_premultiplied_alpha() {
     let c = egui::Color32::from_rgba_unmultiplied(200, 100, 40, 128);
     let ci = egui::ColorImage::filled([16384, 64], c);
     let out = clamp_color_image_for_gpu(ci);
-    assert_eq!(out.size, [8192, 32]);
+    assert_eq!(out.resolution(), [8192, 32]);
     assert_eq!(
-        out.pixels[0], c,
+        out.pixels()[0],
+        c,
         "uniform semi-transparent color must roundtrip premultiplied"
     );
-    assert_eq!(out.pixels[out.pixels.len() / 2], c);
+    assert_eq!(out.pixels()[out.pixels().len() / 2], c);
 }
 
 // =======================================================================
@@ -16233,6 +16240,72 @@ pub(crate) mod phase_c_support {
         })
         .join()
         .expect("the scenario thread constructs and owns its App input scope");
+    }
+
+    #[test]
+    fn section1078_app_fixture_missing_version_models_current_saved_settings() {
+        use crate::settings::{ArchiveFileHandling, GridClickSelectionMode, Settings};
+        let mut settings = Settings::default();
+        settings.set_archive_file_handling(ArchiveFileHandling::Ask);
+        settings.grid_click_selection_mode = GridClickSelectionMode::Check;
+        settings.ai_upscale_prefetch_forward = 2;
+        assert_eq!(settings.last_seen_version, None);
+        assert_eq!(settings.whats_new_acknowledged_version, None);
+        let env = setup_paused_similar_app_with_fixture(settings, |_| {});
+        assert_eq!(
+            env.app.settings.last_seen_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            env.app.settings.whats_new_acknowledged_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            env.app.settings.archive_file_handling,
+            ArchiveFileHandling::Ask
+        );
+        assert_eq!(
+            env.app.settings.grid_click_selection_mode,
+            GridClickSelectionMode::Check
+        );
+        assert_eq!(env.app.settings.ai_upscale_prefetch_forward, 2);
+        assert!(!env.app.show_whats_new);
+        assert_ne!(env.app.modal_dialog_block_reason(), Some("whats_new"));
+        let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+        assert_eq!(
+            stored.last_seen_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            stored.whats_new_acknowledged_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            stored.grid_click_selection_mode,
+            GridClickSelectionMode::Check
+        );
+        assert_eq!(stored.ai_upscale_prefetch_forward, 2);
+    }
+
+    #[test]
+    fn section1078_app_fixture_preserves_explicit_previous_version() {
+        use crate::settings::{GridClickSelectionMode, Settings};
+        let mut settings = Settings::default();
+        settings.last_seen_version = Some("0.8.2".to_owned());
+        settings.grid_click_selection_mode = GridClickSelectionMode::Check;
+        settings.ai_upscale_prefetch_forward = 2;
+        let env = setup_paused_similar_app_with_fixture(settings, |_| {});
+        // Explicit old versions remain available to tests that opt into a real upgrade.
+        assert_eq!(
+            env.app.settings.whats_new_acknowledged_version.as_deref(),
+            Some("0.8.2")
+        );
+        assert_eq!(
+            env.app.settings.grid_click_selection_mode,
+            GridClickSelectionMode::Explorer
+        );
+        assert_eq!(env.app.settings.ai_upscale_prefetch_forward, 3);
+        assert!(env.app.show_whats_new);
     }
 
     pub(crate) fn setup_paused_similar_app_with_fixture(
@@ -18443,6 +18516,12 @@ mod startup_open_path_resolve_tests {
         mpsc::Sender<crate::ui_dialogs::archive_convert::ArchiveConvertMsg>,
         Arc<AtomicBool>,
     ) {
+        // Replacement tests use the existing Convert-mode hidden scan. Visible Ask phases
+        // are covered separately by the modal admission regressions.
+        let suppress_confirm = matches!(
+            phase,
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning
+        );
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.archive_convert = Some(Box::new(
@@ -18462,12 +18541,13 @@ mod startup_open_path_resolve_tests {
                 allow_direct_read: false,
                 completion:
                     crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(
+                        crate::app::ViewerContextId::for_test(0),
                         owner,
                     ),
                 pending_sibling_output: None,
                 auto_fullscreen: true,
                 deferred_fullscreen: None,
-                suppress_confirm: false,
+                suppress_confirm,
                 suppress_confirm_next_time: false,
             },
         ));
@@ -18529,7 +18609,7 @@ mod startup_open_path_resolve_tests {
         assert_eq!(state.format, format);
         assert_eq!(state.src_path, source);
         assert!(matches!(state.completion,
-            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id)
+            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id)
                 if id == physical_id));
         state.cancel.store(true, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
@@ -18538,6 +18618,93 @@ mod startup_open_path_resolve_tests {
         state.rx = rx;
         state.phase = phase;
         (tx, cancel)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn section1078_sibling_stale_history_check_preserves_archive_until_its_owner_is_stale() {
+        use crate::ui_dialogs::archive_convert::{
+            ArchiveConvertPhase, ArchiveConvertProgressShared, ArchivePasswordResume,
+        };
+        for phase in [
+            ArchiveConvertPhase::Scanning,
+            ArchiveConvertPhase::WaitingForModal(Box::new(ArchiveConvertPhase::Confirm {
+                summary: crate::archive_converter::ArchiveImageSummary {
+                    image_count: 1,
+                    total_uncompressed_bytes: 1,
+                    nested_archive_count: 0,
+                },
+            })),
+            ArchiveConvertPhase::Confirm {
+                summary: crate::archive_converter::ArchiveImageSummary {
+                    image_count: 1,
+                    total_uncompressed_bytes: 1,
+                    nested_archive_count: 0,
+                },
+            },
+            ArchiveConvertPhase::PasswordRequired {
+                message: None,
+                resume: ArchivePasswordResume::Scan,
+            },
+            ArchiveConvertPhase::Converting {
+                progress: Arc::new(ArchiveConvertProgressShared::new()),
+            },
+            ArchiveConvertPhase::Error {
+                message: "controlled failure".into(),
+            },
+        ] {
+            let mut app = setup_app();
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.settings
+                .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
+            let source = app.tmp.path().join("owned-staged.7z");
+            std::fs::write(&source, b"controlled archive").unwrap();
+            let request_id = crate::bookmark_browser::BookmarkOpenRequestId(10785);
+            let owner = arm_archive_bookmark(
+                &mut app,
+                request_id,
+                source.clone(),
+                std::time::Instant::now(),
+            );
+            let (_tx, cancel) = install_main_bookmark_archive_transition(
+                &mut app,
+                source.clone(),
+                ArchiveFormat::SevenZ,
+                owner,
+                phase,
+            );
+            let owner_context = app.archive_convert_context_id();
+            assert!(!app.discard_stale_staged_history_archive_conversion());
+            let sibling = app.build_window_context_for_test(10785, |_| {});
+            app.with_window_context_for_test(sibling, |other| {
+                assert!(
+                    other
+                        .top_level_grid_view
+                        .history_navigation_transition()
+                        .is_none()
+                );
+                assert!(!other.discard_stale_staged_history_archive_conversion());
+                let state = other
+                    .archive_convert
+                    .as_ref()
+                    .expect("sibling cannot retire A");
+                assert_eq!(state.completion.context(), owner_context);
+                assert_eq!(state.src_path, source);
+                assert!(Arc::ptr_eq(&state.cancel, &cancel));
+                assert!(!cancel.load(Ordering::Relaxed));
+            });
+            assert!(!app.discard_stale_staged_history_archive_conversion());
+            // The same query must still terminate a genuinely stale owner. Keep
+            // the request/source checks, rather than relaxing stale detection.
+            assert!(
+                app.top_level_grid_view
+                    .take_history_navigation_transition()
+                    .is_some()
+            );
+            assert!(app.discard_stale_staged_history_archive_conversion());
+            assert!(app.archive_convert.is_none());
+            assert!(cancel.load(Ordering::Relaxed));
+        }
     }
 
     fn install_normal_archive_scan_transition(
@@ -18565,11 +18732,13 @@ mod startup_open_path_resolve_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
-                suppress_confirm: false,
+                suppress_confirm: true,
                 suppress_confirm_next_time: false,
             },
         ));
@@ -18953,11 +19122,7 @@ mod startup_open_path_resolve_tests {
             source,
             ArchiveFormat::SevenZ,
             owner,
-            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting {
-                progress: Arc::new(
-                    crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
-                ),
-            },
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
         );
         let ctx = egui::Context::default();
 
@@ -19017,6 +19182,13 @@ mod startup_open_path_resolve_tests {
     fn refused_snapshot_activation_releases_held_archive_bookmark_completion() {
         let mut app = setup_app();
         app.settings.detached_viewer_open_images_in_window = false;
+        // This exercises provisional activation during an invisible scan. Ask's
+        // visible scan now defers activation at the common modal admission gate.
+        // 統括の判断 2026-12-15, Q5: startup/activation keeps only the latest
+        // request until release. Outside-snapshot refusal must still preserve
+        // the archive and bookmark during this invisible scan.
+        app.settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
         let source = app.tmp.path().join("activation-refused-book.7z");
         let cached = app.tmp.path().join("activation-refused-book.zip");
         let outside = app.tmp.path().join("activation-refused-outside");
@@ -19037,16 +19209,16 @@ mod startup_open_path_resolve_tests {
             source.clone(),
             ArchiveFormat::SevenZ,
             owner,
-            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting {
-                progress: Arc::new(
-                    crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
-                ),
-            },
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
         );
         app.pending_auto_fs_open = true;
         let ctx = egui::Context::default();
 
-        app.start_startup_open_path_resolve(outside, StartupOpenPathSource::Activation, &ctx);
+        assert!(!app.archive_convert_dialog_visible());
+        assert_eq!(
+            app.start_startup_open_path_resolve(outside, StartupOpenPathSource::Activation, &ctx),
+            crate::app::startup_ops::StartupOpenAdmission::Admitted
+        );
         tx.send(
             crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ConvertDone(Ok((
                 crate::archive_converter::ArchiveImageSummary {
@@ -19105,6 +19277,69 @@ mod startup_open_path_resolve_tests {
         assert!(app.bookmark_view_state.is_some());
         // Mutation: change the defer predicate to false. Activation immediately drops both
         // owners, so the send or the pre-refusal alive assertions fail.
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn section1078_visible_ask_scan_defers_snapshot_activation_and_keeps_bookmark_owner() {
+        let mut app = setup_app();
+        app.settings.detached_viewer_open_images_in_window = false;
+        app.settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
+        let source = app.tmp.path().join("visible-ask-book.7z");
+        let outside = app.tmp.path().join("visible-ask-outside");
+        std::fs::write(&source, b"7z").unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        activate_single_archive_snapshot(&mut app, &source);
+        let request_id = crate::bookmark_browser::BookmarkOpenRequestId(713);
+        let owner = arm_archive_bookmark(
+            &mut app,
+            request_id,
+            source.clone(),
+            std::time::Instant::now(),
+        );
+        let (_tx, cancel) = install_main_bookmark_archive_transition(
+            &mut app,
+            source.clone(),
+            ArchiveFormat::SevenZ,
+            owner,
+            crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
+        );
+        let before = (
+            app.current_folder.clone(),
+            app.items.clone(),
+            app.items_generation,
+        );
+        let ctx = egui::Context::default();
+        assert!(app.archive_convert_dialog_visible());
+        assert_eq!(
+            app.start_startup_open_path_resolve(
+                outside.clone(),
+                StartupOpenPathSource::Activation,
+                &ctx
+            ),
+            crate::app::startup_ops::StartupOpenAdmission::Requeued
+        );
+        assert!(app.startup_open_path_resolve_pending.is_none());
+        assert_eq!(
+            (
+                app.current_folder.clone(),
+                app.items.clone(),
+                app.items_generation
+            ),
+            before
+        );
+        assert_eq!(app.archive_convert.as_ref().unwrap().src_path, source);
+        assert!(app.archive_convert_dialog_visible());
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert_eq!(
+            app.bookmark_open_pending.as_deref().unwrap().request_id(),
+            request_id
+        );
+        assert_eq!(
+            app.activation_open_path_rx.try_recv().unwrap().path,
+            outside
+        );
     }
 
     #[test]
@@ -19290,6 +19525,10 @@ mod startup_open_path_resolve_tests {
         let mut app = setup_app();
         let source = app.tmp.path().join("escape-normal-scan.7z");
         let (tx, cancel) = install_normal_archive_scan_transition(&mut app, source);
+        // Restore the original visible Ask scan; the shared replacement fixture
+        // now uses invisible scanning, which deliberately has no dialog controls.
+        app.archive_convert.as_mut().unwrap().suppress_confirm = false;
+        assert!(app.archive_convert_dialog_visible());
         let ctx = egui::Context::default();
         ctx.run_pass(
             egui::RawInput {
@@ -19335,6 +19574,12 @@ mod startup_open_path_resolve_tests {
         let app = Rc::new(RefCell::new(setup_app()));
         let source = app.borrow().tmp.path().join("button-normal-scan.7z");
         let (tx, cancel) = install_normal_archive_scan_transition(&mut app.borrow_mut(), source);
+        app.borrow_mut()
+            .archive_convert
+            .as_mut()
+            .unwrap()
+            .suppress_confirm = false;
+        assert!(app.borrow().archive_convert_dialog_visible());
         let app_for_ui = Rc::clone(&app);
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(640.0, 360.0))
@@ -20121,6 +20366,8 @@ mod animated_playback_only_pipeline_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Animated {
+                stream: None,
+                source_dims: None,
                 frames: vec![(tex0, 0.1), (tex1, 0.1)],
                 frame_pixels: vec![Arc::new(frame0), Arc::new(frame1)],
                 current_frame: 0,
@@ -20172,6 +20419,8 @@ mod animated_playback_only_pipeline_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Animated {
+                stream: None,
+                source_dims: None,
                 frames: vec![(tex0, 0.1), (tex1, 0.1)],
                 frame_pixels: vec![Arc::new(frame0), Arc::new(frame1)],
                 current_frame: 1,
@@ -21403,7 +21652,7 @@ mod phase_c_key_tests {
             None,
         );
         assert_eq!(
-            rx.try_recv().unwrap().into_pixels().unwrap().image.pixels[0].r(),
+            rx.try_recv().unwrap().into_pixels().unwrap().image.pixels()[0].r(),
             32
         );
     }
@@ -21768,7 +22017,7 @@ mod phase_c_key_tests {
                 let red = msg
                     .pixels()
                     .map(|pixels| &pixels.image)
-                    .map(|image| image.pixels[0].r());
+                    .map(|image| image.pixels()[0].r());
                 if msg.pixels().is_some_and(|pixels| {
                     pixels.origin == crate::thumb_loader::ThumbLoadOrigin::DriveListChildSeed
                 }) {
@@ -22281,7 +22530,7 @@ mod phase_c_key_tests {
             None,
         );
         assert_eq!(
-            rx.try_recv().unwrap().into_pixels().unwrap().image.pixels[0].r(),
+            rx.try_recv().unwrap().into_pixels().unwrap().image.pixels()[0].r(),
             40
         );
     }
@@ -22719,8 +22968,8 @@ mod folder_pane_open_nav_tests {
         let (nav_tx, nav_rx) = mpsc::channel();
         let nav_cancel = Arc::new(AtomicBool::new(false));
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::clone(&nav_cancel),
-            rx: nav_rx,
+            owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&nav_cancel)),
+            rx: (nav_rx).into(),
             forward: true,
             mode: FolderNavMode::Grid,
         });
@@ -24527,6 +24776,7 @@ mod phase_c_folder_nav_history_tests {
         match app.archive_convert.as_ref().map(|state| &state.completion) {
             Some(
                 crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                    _,
                     id,
                 ),
             ) => *id,
@@ -25293,9 +25543,11 @@ mod phase_c_folder_nav_history_tests {
                 super::FsNavigationPurpose::Ordinary,
             ));
             // The production Ctrl+Down result/adoption route, with only the DFS worker elided.
+            let owner = app.capture_folder_nav_request_owner();
             app.apply_folder_nav_result(
                 ctx,
                 super::FolderNavResult {
+                    resolution: super::FolderNavResolution::Resolved(owner),
                     target: Some(super::FolderNavTarget {
                         route: super::FolderNavRoute::FullFeature(path.clone()),
                         smart_kind: None,
@@ -25798,7 +26050,7 @@ mod phase_c_folder_nav_history_tests {
             pending_direct_nav: None,
             allow_direct_read: false,
             completion:
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(crate::app::ViewerContextId::for_test(0),
                     request_id,
                 ),
             pending_sibling_output: None,
@@ -25873,7 +26125,9 @@ mod phase_c_folder_nav_history_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -25917,7 +26171,9 @@ mod phase_c_folder_nav_history_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -25960,7 +26216,9 @@ mod phase_c_folder_nav_history_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -37707,10 +37965,38 @@ fn begin_detached_bookmark_media_test(
     (media_dir, target, other)
 }
 
+// A refused new operation must not prepare navigation state in the requesting context.
+#[cfg(windows)]
+fn assert_archive_modal_rejection_has_no_navigation_effects(app: &App) {
+    assert!(app.fs_nav_locked_gen.is_none());
+    assert!(app.fs_holdover_tex.is_none());
+    assert!(app.fs_nav_after_pdf_enumerate.is_none());
+    assert!(app.conversion_deferred_fullscreen_reopen().is_none());
+    assert!(!app.pending_auto_fs_open);
+    assert!(!app.slideshow_playing);
+}
+
 #[cfg(windows)]
 #[test]
 fn section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner() {
+    // 統括の判断 2026-12-15: only the invisible conversion scan permits replacement.
+    // CLAUDE.md's long-modal rule and archive-auto-cache-1078-plan.md §4.2 Q5
+    // exclude new opens/navigation/history/window switches, including sibling windows.
+    section1419_bookmark_click_archive_owner_cases(false);
+}
+
+#[cfg(windows)]
+#[test]
+fn section1078_visible_archive_conversion_refuses_bookmark_click_and_preserves_owner() {
+    section1419_bookmark_click_archive_owner_cases(true);
+}
+
+#[cfg(windows)]
+fn section1419_bookmark_click_archive_owner_cases(visible_conversion: bool) {
     for conversion in [false, true] {
+        if visible_conversion && !conversion {
+            continue;
+        }
         for classified in [false, true] {
             let mut app = phase_c_support::setup_app();
             app.active_quick_folder_slot = None;
@@ -37753,15 +38039,15 @@ fn section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner(
                 let (tx, rx) = mpsc::channel();
                 conversion_tx = Some(tx);
                 app.archive_convert = Some(Box::new(crate::ui_dialogs::archive_convert::ArchiveConvertState {
-                src_path: source, input_seq: 0, format: ArchiveFormat::Rar,
+                src_path: source.clone(), input_seq: 0, format: ArchiveFormat::Rar,
                 password: None, password_input: String::new(),
                 phase: crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Scanning,
                 cancel: conversion_cancel.clone(), rx, pending_nav: None, pending_direct_nav: None,
                 allow_direct_read: false,
-                completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(owner),
+                completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(context, owner),
                 pending_sibling_output: None, restore_intent: StartupListIntent::ExplicitList,
                 auto_fullscreen: false, deferred_fullscreen: None,
-                suppress_confirm: false, suppress_confirm_next_time: false,
+                suppress_confirm: !visible_conversion, suppress_confirm_next_time: false,
             }));
             }
             let b = app
@@ -37802,6 +38088,87 @@ fn section1419_bookmark_click_terminates_detached_resolver_and_conversion_owner(
                 missing: false,
             };
             app.settings.detached_viewer_open_images_in_window = false;
+            if visible_conversion {
+                assert!(app.archive_convert_dialog_visible());
+                app.with_window_context_for_test(context, |old| {
+                    old.fs_nav_locked_gen = Some(old.items_generation);
+                });
+                let sibling = app.build_window_context_for_test(10786, |other| {
+                    other.items_generation = 10786;
+                    other.fs_nav_locked_gen = Some(10786);
+                    other.slideshow_playing = true;
+                });
+                let main_before = (
+                    app.current_folder.clone(),
+                    app.address.clone(),
+                    app.items_generation,
+                );
+                let request_before = app.bookmark_open_request_seq;
+                let window_before = app.detached_window_state(window_id);
+                assert_archive_modal_rejection_has_no_navigation_effects(&app);
+                let rejecting_context = app.projected_viewer_context_id().serial();
+                let lock_capture = crate::perf::close_nav::TestCapture::begin(None);
+                app.open_bookmark_browser_row(&ctx, &row);
+                assert!(lock_capture.events().contains(
+                    &crate::perf::close_nav::TestEvent::ModalRefused {
+                        entry: "bookmark_row",
+                        reason: "archive_convert",
+                        context: rejecting_context,
+                    }
+                ));
+                assert!(
+                    !lock_capture.events().iter().any(|event| matches!(
+                        event,
+                        crate::perf::close_nav::TestEvent::Acquired(_)
+                    ))
+                );
+                assert_archive_modal_rejection_has_no_navigation_effects(&app);
+                assert_eq!(
+                    (
+                        app.current_folder.clone(),
+                        app.address.clone(),
+                        app.items_generation
+                    ),
+                    main_before
+                );
+                assert_eq!(app.bookmark_open_request_seq, request_before);
+                assert_eq!(app.active_viewer_context_id(), Some(context));
+                assert_eq!(app.active_detached_window_id(), Some(window_id));
+                assert_eq!(app.detached_window_state(window_id), window_before);
+                let state = app
+                    .archive_convert
+                    .as_ref()
+                    .expect("visible A remains owned");
+                assert_eq!(state.src_path, source);
+                assert!(Arc::ptr_eq(&state.cancel, &conversion_cancel));
+                assert!(!conversion_cancel.load(Ordering::Relaxed));
+                assert!(matches!(&state.completion,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Bookmark(id, owner)
+                        if *id == context && owner.request_id.0 == 1));
+                app.with_window_context_for_test(context, |old| {
+                    assert!(old.bookmark_open_pending.is_some());
+                    assert_eq!(old.fs_nav_locked_gen, Some(old.items_generation));
+                });
+                app.with_window_context_for_test(sibling, |other| {
+                    assert_eq!(other.items_generation, 10786);
+                    assert_eq!(other.fs_nav_locked_gen, Some(10786));
+                    assert!(other.slideshow_playing);
+                });
+                conversion_tx
+                    .unwrap()
+                    .send(
+                        crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Ok(
+                            crate::ui_dialogs::archive_convert::ArchiveScanOutcome::Rejected {
+                                message: "A still owns its receiver".into(),
+                            },
+                        )),
+                    )
+                    .unwrap();
+                continue;
+            }
+            if conversion {
+                assert!(!app.archive_convert_dialog_visible());
+            }
             app.open_bookmark_browser_row(&ctx, &row);
             assert!(cancel.load(Ordering::Relaxed));
             assert_eq!(
@@ -52649,6 +53016,7 @@ mod favorite_adjustment_defaults_tests {
                         edits,
                         pdf_render_long_edge: 4096,
                         predicted_size: [2, 1],
+                        source_size_before_ai: [2, 1],
                         has_conceal_mask: false,
                     },
                 ),
@@ -52803,7 +53171,7 @@ mod favorite_adjustment_defaults_tests {
         app.fullscreen_idx = Some(idx);
         app.fs_zoom = 1.0;
 
-        // FsCacheEntry の tex は判定に使われない (pixels.size を読む) ので、テスト
+        // FsCacheEntry の tex は判定に使われない (pixels.resolution() を読む) ので、テスト
         // Context のテクスチャ上限 (2048) を超える pixels でも 1x1 ダミーテクスチャで足りる。
         let dummy_tex = ctx.load_texture(
             "pdf_ai_dummy",
@@ -53736,19 +54104,23 @@ mod favorite_adjustment_defaults_tests {
         ];
         let img = egui::ColorImage::new([3, 1], pixels);
         let flat = crate::app::App::black_flatten_if_transparent(&img).expect("has transparency");
-        assert!(flat.pixels.iter().all(|p| p.a() == 255), "all opaque");
+        assert!(flat.pixels().iter().all(|p| p.a() == 255), "all opaque");
         assert_eq!(
-            flat.pixels[0],
+            flat.pixels()[0],
             Color32::from_rgb(0, 0, 0),
             "transparent → black"
         );
         assert_eq!(
-            (flat.pixels[1].r(), flat.pixels[1].g(), flat.pixels[1].b()),
+            (
+                flat.pixels()[1].r(),
+                flat.pixels()[1].g(),
+                flat.pixels()[1].b()
+            ),
             (100, 0, 0),
             "semi-transparent keeps premultiplied (= composited over black)"
         );
         assert_eq!(
-            flat.pixels[2],
+            flat.pixels()[2],
             Color32::from_rgb(10, 20, 30),
             "opaque unchanged"
         );
@@ -53856,7 +54228,7 @@ mod favorite_adjustment_defaults_tests {
         let committed = app
             .current_erase_result_pixels(idx)
             .expect("preview should be promoted into erase_result_cache");
-        assert_eq!(committed.pixels, preview_pixels.pixels);
+        assert_eq!(committed.pixels(), preview_pixels.pixels());
         assert!(
             app.erase_inpaint_pending.is_empty(),
             "no extra MI-GAN job should be queued when preview is available"
@@ -53995,12 +54367,13 @@ mod favorite_adjustment_defaults_tests {
         let inpaint_input = app.apply_erase_adjustments_to_source(idx, source, true);
 
         assert_eq!(
-            edit_base.pixels[0],
+            edit_base.pixels()[0],
             egui::Color32::from_rgb(20, 80, 200),
             "edit base display bypasses post-filter"
         );
         assert_ne!(
-            inpaint_input.pixels[0], edit_base.pixels[0],
+            inpaint_input.pixels()[0],
+            edit_base.pixels()[0],
             "inpaint input keeps display-pipeline order: post-filter before erase"
         );
     }
@@ -54036,12 +54409,12 @@ mod favorite_adjustment_defaults_tests {
         let current = app
             .current_erase_result_pixels(idx)
             .expect("conceal entry must not invalidate the erase result");
-        assert_eq!(current.pixels, erase_pixels.pixels);
+        assert_eq!(current.pixels(), erase_pixels.pixels());
         let base = app
             .conceal_base_cache
             .get(&idx)
             .expect("conceal should capture the erase result as edit base");
-        assert_eq!(base.pixels, erase_pixels.pixels);
+        assert_eq!(base.pixels(), erase_pixels.pixels());
     }
 
     #[test]
@@ -54070,7 +54443,7 @@ mod favorite_adjustment_defaults_tests {
         let current = app
             .current_erase_result_pixels(idx)
             .expect("conceal reset must not invalidate the erase result");
-        assert_eq!(current.pixels, erase_pixels.pixels);
+        assert_eq!(current.pixels(), erase_pixels.pixels());
     }
 
     #[test]
@@ -54097,7 +54470,7 @@ mod favorite_adjustment_defaults_tests {
         let current = app
             .current_erase_result_pixels(idx)
             .expect("analysis bypass must not invalidate the erase result");
-        assert_eq!(current.pixels, erase_pixels.pixels);
+        assert_eq!(current.pixels(), erase_pixels.pixels());
     }
 
     /// Cache 復元した Auto 比率は、前回の根拠 sample 数に追いつくまで
@@ -54955,7 +55328,7 @@ mod favorite_adjustment_defaults_tests {
                 .try_iter()
                 .find_map(|message| message.into_pixels().map(|pixels| pixels.image))
                 .unwrap_or_else(|| panic!("{name} did not resolve archive WebP"));
-            let pixel = image.pixels[0].to_srgba_unmultiplied();
+            let pixel = image.pixels()[0].to_srgba_unmultiplied();
             assert!(pixel[2] > pixel[0], "{name} should use the cached archive");
             let key = request.cache_key_override.as_deref().unwrap();
             let row = catalog.load_one(key).unwrap().unwrap();
@@ -55366,7 +55739,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55410,7 +55785,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55446,7 +55823,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: true,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55510,7 +55889,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -55578,7 +55959,9 @@ mod favorite_adjustment_defaults_tests {
                 pending_direct_nav: None,
                 allow_direct_read: false,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                 pending_sibling_output: None,
                 auto_fullscreen: false,
                 deferred_fullscreen: None,
@@ -56717,7 +57100,7 @@ mod favorite_adjustment_defaults_tests {
             .get(&idx)
             .expect("erase base should be recreated");
         assert_eq!(
-            base.pixels.pixels[0],
+            base.pixels.pixels()[0],
             egui::Color32::from_rgb(10, 20, 30),
             "stale adjusted erase_base_cache must be overwritten by raw fs_cache"
         );
@@ -56786,7 +57169,7 @@ mod favorite_adjustment_defaults_tests {
             "new empty mask should be allocated at the source-resolution work size"
         );
         assert_eq!(
-            app.erase_base_cache.get(&idx).map(|p| p.size),
+            app.erase_base_cache.get(&idx).map(|p| p.resolution()),
             Some([1, 1]),
             "raw erase_base_cache is rebuilt from fs_cache"
         );
@@ -57706,7 +58089,7 @@ mod pipeline_cache_refactor_tests {
                 let edit = &app.edit_result_cache[&edit_key];
                 let params = app.effective_params(idx);
                 let final_key =
-                    app.final_composite_key_for_pixels(edit_key, edit.pixels.size, params);
+                    app.final_composite_key_for_pixels(edit_key, edit.pixels.resolution(), params);
                 let final_entry = &app.final_composite_cache[&final_key];
                 assert_eq!(edit.texture.as_ref().unwrap().id(), ids[idx]);
                 assert_eq!(final_tex.id(), ids[idx]);
@@ -57813,7 +58196,11 @@ mod pipeline_cache_refactor_tests {
                     let texture = ctx.load_texture(
                         "incompatible",
                         egui::ColorImage::filled(
-                            if case == "size" { [2, 3] } else { pixels.size },
+                            if case == "size" {
+                                [2, 3]
+                            } else {
+                                pixels.resolution()
+                            },
                             egui::Color32::WHITE,
                         ),
                         if case == "options" {
@@ -57878,7 +58265,7 @@ mod pipeline_cache_refactor_tests {
             assert_ne!(final_tex.id(), id, "{case}");
             assert_eq!(app.current_edit_result_texture(idx).unwrap().id(), id);
             assert_eq!(
-                app.current_raw_source_pixels(idx).unwrap().pixels[0],
+                app.current_raw_source_pixels(idx).unwrap().pixels()[0],
                 egui::Color32::from_rgb(60, 120, 180)
             );
             let expected_options = if case == "nearest" {
@@ -57948,7 +58335,7 @@ mod pipeline_cache_refactor_tests {
                     occurrence: crate::ui_fullscreen::SpreadPageOccurrence::navigation(
                         page_idx, target_idx,
                     ),
-                    layout_size: texture.size_vec2(),
+                    layout_size: texture.resolution_vec2(),
                     post_filter: crate::adjustment::PostFilter::None,
                     trace_key: None,
                     trace_load_seq: 0,
@@ -58037,7 +58424,7 @@ mod pipeline_cache_refactor_tests {
         let source_size = app
             .current_raw_source_pixels(idx)
             .expect("pano final fixture requires raw pixels")
-            .size;
+            .resolution();
         let edit_key = dummy_edit_key(app, idx);
         let params = app.effective_params(idx).clone();
         let final_key = app.final_composite_key_for_pixels(edit_key, source_size, &params);
@@ -58059,7 +58446,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                pixels.size,
+                pixels.resolution(),
                 Arc::clone(&pixels),
                 texture,
                 egui::TextureOptions::LINEAR,
@@ -58194,7 +58581,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                pixels.size,
+                pixels.resolution(),
                 pixels,
                 final_tex,
                 egui::TextureOptions::LINEAR,
@@ -59067,9 +59454,10 @@ mod pipeline_cache_refactor_tests {
         params.upscale_model = Some("realesr_general_v3".to_string());
         app.adjustment_page_params.insert(idx, params.clone());
         let ai_key = app
-            .final_ai_key_for_pixels(edit_key, edit_pixels.size, &params)
+            .final_ai_key_for_pixels(edit_key, edit_pixels.resolution(), &params)
             .expect("AI-enabled params must produce a final AI key");
-        let final_key = app.final_composite_key_for_pixels(edit_key, edit_pixels.size, &params);
+        let final_key =
+            app.final_composite_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
         let provisional_pixels = Arc::new(egui::ColorImage::filled(
             [2, 2],
             egui::Color32::from_rgb(120, 100, 80),
@@ -59084,7 +59472,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                edit_pixels.size,
+                edit_pixels.resolution(),
                 Arc::clone(&provisional_pixels),
                 provisional,
                 egui::TextureOptions::LINEAR,
@@ -59107,7 +59495,7 @@ mod pipeline_cache_refactor_tests {
                 key: ai_key,
                 retained_key: None,
                 retained_epoch: 0,
-                source_size: edit_pixels.size,
+                source_size: edit_pixels.resolution(),
                 image: egui::ColorImage::filled([4, 4], egui::Color32::from_rgb(140, 130, 120)),
                 used_upscale: true,
             })
@@ -59167,7 +59555,7 @@ mod pipeline_cache_refactor_tests {
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
-                source_size: edit_pixels.size,
+                source_size: edit_pixels.resolution(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(final_effect_rx)),
                 items_generation,
@@ -59213,14 +59601,14 @@ mod pipeline_cache_refactor_tests {
         ));
         let mut params = crate::adjustment::AdjustParams::default();
         params.colorize.mode = ColorizeMode::AllImages;
-        let final_key = app.final_composite_key_for_pixels(edit_key, source.size, &params);
+        let final_key = app.final_composite_key_for_pixels(edit_key, source.resolution(), &params);
 
         let first = app.start_final_effect_worker(
             &ctx,
             final_key,
             &params,
             Arc::clone(&source),
-            source.size,
+            source.resolution(),
             false,
             None,
         );
@@ -59248,7 +59636,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                cached_pixels.size,
+                cached_pixels.resolution(),
                 cached_pixels,
                 cached_texture,
                 egui::TextureOptions::LINEAR,
@@ -59261,7 +59649,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             &params,
             Arc::clone(&source),
-            source.size,
+            source.resolution(),
             true,
             None,
         );
@@ -59283,7 +59671,7 @@ mod pipeline_cache_refactor_tests {
                 diagnostic: None,
                 pdf_metadata: None,
                 canonical_dims: None,
-                source_size: source.size,
+                source_size: source.resolution(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(prefetch_rx)),
                 items_generation,
@@ -59299,7 +59687,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             &params,
             Arc::clone(&source),
-            source.size,
+            source.resolution(),
             true,
             None,
         );
@@ -59347,7 +59735,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                provisional_pixels.size,
+                provisional_pixels.resolution(),
                 Arc::clone(&provisional_pixels),
                 provisional,
                 egui::TextureOptions::LINEAR,
@@ -59425,7 +59813,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                complete_pixels.size,
+                complete_pixels.resolution(),
                 complete_pixels,
                 complete,
                 egui::TextureOptions::LINEAR,
@@ -59786,8 +60174,8 @@ mod pipeline_cache_refactor_tests {
         let raw_rgba = crate::capture::color_image_to_rgba(&raw);
         let edited = local_adjust_core::apply_layers(
             local_adjust_core::RgbaImageRef {
-                width: raw.size[0],
-                height: raw.size[1],
+                width: raw.resolution()[0],
+                height: raw.resolution()[1],
                 pixels: &raw_rgba,
             },
             std::slice::from_ref(&layer),
@@ -60531,9 +60919,9 @@ mod pipeline_cache_refactor_tests {
         assert!(app.conceal_cache.contains_key(&idx));
         let mask_shape = &app.conceal_cache[&idx];
 
-        assert_ne!(opaque.pixels, mask_shape.pixels.pixels);
+        assert_ne!(opaque.pixels(), mask_shape.pixels.pixels());
         assert_eq!(
-            mask_shape.pixels.pixels[1],
+            mask_shape.pixels.pixels()[1],
             egui::Color32::GREEN,
             "マスク外は新しい MaskShape 境界で元画素を維持する"
         );
@@ -60625,12 +61013,14 @@ mod pipeline_cache_refactor_tests {
         let expected = crate::post_filter::apply(&raw_pixels, crate::adjustment::PostFilter::Sepia);
 
         assert_eq!(
-            edit_pixels.pixels[0], raw_color,
+            edit_pixels.pixels()[0],
+            raw_color,
             "edit cache must stay in source-resolution, pre-post-filter space"
         );
-        assert_eq!(final_pixels.pixels[0], expected.pixels[0]);
+        assert_eq!(final_pixels.pixels()[0], expected.pixels()[0]);
         assert_ne!(
-            final_pixels.pixels[0], edit_pixels.pixels[0],
+            final_pixels.pixels()[0],
+            edit_pixels.pixels()[0],
             "post_filter should be visible only at the final composite stage"
         );
         assert_eq!(
@@ -60638,7 +61028,7 @@ mod pipeline_cache_refactor_tests {
                 .get(&edit_key)
                 .expect("edit cache entry should remain")
                 .pixels
-                .pixels[0],
+                .pixels()[0],
             raw_color
         );
     }
@@ -62948,7 +63338,7 @@ mod pipeline_cache_refactor_tests {
             let Some(FsCacheEntry::Static { pixels, .. }) = app.fs_cache.get(&idx) else {
                 panic!("static PDF fixture");
             };
-            assert!((pixels.size[0].max(pixels.size[1]) as f32) < fit as f32 * 0.9);
+            assert!((pixels.resolution()[0].max(pixels.resolution()[1]) as f32) < fit as f32 * 0.9);
             let pending = app.fs_pending.get(&idx).unwrap();
             assert_eq!(pending.pdf_rerender.as_ref().unwrap().target_px, fit * 2);
             let cancel = Arc::clone(&pending.cancel);
@@ -63082,7 +63472,7 @@ mod pipeline_cache_refactor_tests {
         assert!(!app.fs_pending.contains_key(&partner));
         assert!(
             matches!(app.fs_cache.get(&partner), Some(FsCacheEntry::Static { pixels, .. })
-            if pixels.size == [110, 120])
+            if pixels.resolution() == [110, 120])
         );
         app.ensure_pdf_display_resolution(partner, None);
         assert!(
@@ -63095,7 +63485,7 @@ mod pipeline_cache_refactor_tests {
         assert!(!app.fs_upload_backlog_contains(partner));
         assert!(
             matches!(app.fs_cache.get(&partner), Some(FsCacheEntry::Static { pixels, .. })
-            if pixels.size == size)
+            if pixels.resolution() == size)
         );
         app.ensure_pdf_display_resolution(partner, None);
         assert!(
@@ -63144,7 +63534,7 @@ mod pipeline_cache_refactor_tests {
         assert!(!app.fs_upload_backlog_contains(partner));
         assert!(
             matches!(app.fs_cache.get(&partner), Some(FsCacheEntry::Static { pixels, .. })
-            if pixels.size == [110, 120])
+            if pixels.resolution() == [110, 120])
         );
         let fit = app
             .pdf_display_render_long_edge_for_idx(
@@ -63190,7 +63580,7 @@ mod pipeline_cache_refactor_tests {
         assert!(!app.fs_upload_backlog_contains(current));
         assert!(
             matches!(app.fs_cache.get(&current), Some(FsCacheEntry::Static { pixels, .. })
-            if pixels.size == size)
+            if pixels.resolution() == size)
         );
         app.ensure_pdf_display_resolution(current, None);
         assert!(probe.take_requests().is_empty());
@@ -64278,7 +64668,8 @@ mod pipeline_cache_refactor_tests {
             },
         );
 
-        app.defer_page_turn_full_resolution_work();
+        let target_idx = app.fullscreen_idx.unwrap_or(0);
+        app.defer_page_turn_full_resolution_work(target_idx);
 
         assert!(fs_cancel.load(Ordering::Relaxed));
         assert!(ai_cancel.load(Ordering::Relaxed));
@@ -64860,7 +65251,7 @@ mod pipeline_cache_refactor_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                monochrome.size,
+                monochrome.resolution(),
                 Arc::clone(&monochrome),
                 final_texture,
                 egui::TextureOptions::LINEAR,
@@ -65178,7 +65569,8 @@ ar{n}.png"
         );
     }
 
-    /// `poll_prefetch` の二つのループは、相方を要素ごとに解き直さない。
+    /// `poll_prefetch` はループ前に `animation_display_set` を一度だけ解き、
+    /// pending drain / 完了 / 切断は `animation_displayed.contains` を共有する。
     #[test]
     fn poll_prefetch_resolves_the_displayed_spread_once_before_its_loops() {
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -65192,7 +65584,23 @@ ar{n}.png"
             .expect("function after poll_prefetch")
             .0;
 
-        assert_eq!(body.matches("displayed_spread_partner(").count(), 1);
+        assert_eq!(
+            body.matches("animation_display_set(").count(),
+            1,
+            "animation_display_set はループ前に一度だけ解く"
+        );
+        assert!(
+            body.find("animation_display_set(").unwrap()
+                < body
+                    .find("for (&key, items_generation, pending)")
+                    .expect("pending drain loop"),
+            "animation_display_set の解決は pending drain ループより前に置く"
+        );
+        assert_eq!(
+            body.matches("displayed_spread_partner(").count(),
+            0,
+            "相方を直接解かず animation_display_set を使う"
+        );
         assert_eq!(
             body.matches("page_is_displayed_now(").count(),
             0,
@@ -65200,8 +65608,13 @@ ar{n}.png"
         );
         assert_eq!(
             body.matches("Self::page_is_displayed(").count(),
+            0,
+            "旧述語ではなく animation_displayed.contains を使う"
+        );
+        assert_eq!(
+            body.matches("animation_displayed.contains(").count(),
             3,
-            "pending drain / 完了 / 切断の全経路が唯一の共有述語を使う"
+            "pending drain / 完了 / 切断の全経路が animation_displayed.contains を使う"
         );
     }
 
@@ -65246,7 +65659,10 @@ ar{n}.png"
                     || window.contains("== Some(key)")
                     || window.contains("fullscreen_idx == Some")
                     || window.contains("fullscreen_idx != Some");
-                if compares_directly && !window.contains("page_is_displayed") {
+                if compares_directly
+                    && !window.contains("page_is_displayed")
+                    && !window.contains("animation_displayed.contains")
+                {
                     offenders.push(format!("{relative}:{}: {}", index + 1, line.trim()));
                 }
             }
@@ -65367,18 +65783,23 @@ ar{n}.png"
         assert!(cancel.load(Ordering::Relaxed));
         assert!(!app.fs_pending.contains_key(&old));
 
-        app.fs_upload_backlog.push(FsUploadResult::new(
-            old,
-            FsLoadResult::Animated(vec![(
-                egui::ColorImage::filled([2, 2], egui::Color32::RED),
-                0.1,
-            )]),
-            input_seq,
-            FsLoadPurpose::AnimationPromotion {
-                target_idx: old,
-                started_at,
-            },
-        ));
+        app.fs_upload_backlog.push(
+            FsUploadResult::new(
+                old,
+                FsLoadResult::from_animation_frames(
+                    vec![(egui::ColorImage::filled([2, 2], egui::Color32::RED), 0.1)],
+                    crate::canonical_image_loader::CanonicalAnimatedFormat::Gif,
+                    [2, 2],
+                    None,
+                ),
+                input_seq,
+                FsLoadPurpose::AnimationPromotion {
+                    target_idx: old,
+                    started_at,
+                },
+            )
+            .with_animation_ticket_for_test(),
+        );
         app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
 
         assert!(app.fs_upload_backlog.is_empty());
@@ -65584,7 +66005,8 @@ ar{n}.png"
         pending.animation_expansion_started_at = Some(std::time::Instant::now());
         app.fs_pending.insert(idx, pending);
 
-        app.defer_page_turn_full_resolution_work();
+        let target_idx = app.fullscreen_idx.unwrap_or(0);
+        app.defer_page_turn_full_resolution_work(target_idx);
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(!app.fs_pending.contains_key(&idx));
@@ -65871,7 +66293,7 @@ ar{n}.png"
         assert!(
             app.final_composite_cache
                 .values()
-                .any(|entry| entry.complete && entry.pixels.size == [8, 8]),
+                .any(|entry| entry.complete && entry.pixels.resolution() == [8, 8]),
             "direct restore should build a complete final composite from retained AI pixels"
         );
     }
@@ -66550,7 +66972,7 @@ ar{n}.png"
         let mut params = crate::adjustment::AdjustParams::default();
         params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
         app.adjustment_page_params.insert(target, params.clone());
-        let final_key = app.final_composite_key_for_pixels(edit_key, source.size, &params);
+        let final_key = app.final_composite_key_for_pixels(edit_key, source.resolution(), &params);
 
         app.prefetch_final_effects(&ctx, current, None);
         assert!(
@@ -66596,7 +67018,7 @@ ar{n}.png"
             .get(&final_key)
             .expect("completed prefetched composite");
         assert!(entry.complete);
-        let color = entry.pixels.pixels[0];
+        let color = entry.pixels.pixels()[0];
         assert!(
             color.r() != color.g() || color.g() != color.b(),
             "prefetched result must already be colorized"
@@ -66624,7 +67046,7 @@ ar{n}.png"
         let mut params = crate::adjustment::AdjustParams::default();
         params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
         app.adjustment_page_params.insert(target, params.clone());
-        let final_key = app.final_composite_key_for_pixels(edit_key, source.size, &params);
+        let final_key = app.final_composite_key_for_pixels(edit_key, source.resolution(), &params);
 
         app.prefetch_final_effects(&ctx, current, None);
         let original_cancel = Arc::clone(
@@ -66639,7 +67061,7 @@ ar{n}.png"
             final_key,
             &params,
             Arc::clone(&source),
-            source.size,
+            source.resolution(),
             true,
             None,
         );
@@ -66691,7 +67113,7 @@ ar{n}.png"
             current_key,
             FinalCompositeEntry::raster(
                 None,
-                current_pixels.size,
+                current_pixels.resolution(),
                 current_pixels,
                 current_texture,
                 egui::TextureOptions::LINEAR,
@@ -66716,7 +67138,7 @@ ar{n}.png"
                 pdf_metadata: None,
                 tex: target_texture,
                 pixels: Arc::clone(&target_pixels),
-                source_dims: Some(target_pixels.size),
+                source_dims: Some(target_pixels.resolution()),
                 load_seq: 0,
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
@@ -66725,8 +67147,11 @@ ar{n}.png"
             target_edit_key,
             EditResultEntry::raster(Arc::clone(&target_pixels), None),
         );
-        let target_final_key =
-            app.final_composite_key_for_pixels(target_edit_key, target_pixels.size, &params);
+        let target_final_key = app.final_composite_key_for_pixels(
+            target_edit_key,
+            target_pixels.resolution(),
+            &params,
+        );
         let prefetched_pixels = Arc::new(egui::ColorImage::filled(
             [8, 8],
             egui::Color32::from_rgb(125, 105, 85),
@@ -66740,7 +67165,7 @@ ar{n}.png"
             target_final_key,
             FinalCompositeEntry::raster(
                 None,
-                prefetched_pixels.size,
+                prefetched_pixels.resolution(),
                 prefetched_pixels,
                 prefetched_texture,
                 egui::TextureOptions::LINEAR,
@@ -67066,7 +67491,8 @@ ar{n}.png"
         };
         let expected = crate::adjustment::apply_adjustments_fast(&source, &params);
         assert_eq!(
-            pixels.pixels, expected.pixels,
+            pixels.pixels(),
+            expected.pixels(),
             "legacy adjustment_cache must not bake final-stage smart sharpen"
         );
     }
@@ -67510,9 +67936,10 @@ ar{n}.png"
             .ensure_final_composite_texture(&ctx, idx)
             .expect("composite with upscaled AI result");
         let skipped = composite_pixels(&app);
-        assert_eq!(skipped.size, [4, 1], "AI 結果のサイズで合成される");
+        assert_eq!(skipped.resolution(), [4, 1], "AI 結果のサイズで合成される");
         assert_eq!(
-            skipped.pixels, ai_image.pixels,
+            skipped.pixels(),
+            ai_image.pixels(),
             "同サイズへ着地した AI アップスケール出力にもシャープを掛けない (固定動作)"
         );
 
@@ -67552,9 +67979,10 @@ ar{n}.png"
             .ensure_final_composite_texture(&ctx, idx)
             .expect("composite with denoise-only AI result");
         let sharpened = composite_pixels(&app);
-        assert_eq!(sharpened.size, [4, 1]);
+        assert_eq!(sharpened.resolution(), [4, 1]);
         assert_ne!(
-            sharpened.pixels, dn_image.pixels,
+            sharpened.pixels(),
+            dn_image.pixels(),
             "サイズ不変の AI 結果 (デノイズのみ) には通常どおりシャープが掛かる"
         );
     }
@@ -67940,8 +68368,8 @@ mod pipeline_display_edit_split_tests {
         );
         let flattened = app.black_flatten_erase_source_if_needed(idx, Arc::clone(&raw));
         assert!(!Arc::ptr_eq(&flattened, &raw));
-        assert_eq!(flattened.pixels[0].a(), 255);
-        assert_eq!(raw.pixels[0].a(), 100);
+        assert_eq!(flattened.pixels()[0].a(), 255);
+        assert_eq!(raw.pixels()[0].a(), 100);
         assert!(
             app.shared_source_texture_for_edit(&ctx, &app.current_edit_result_key(idx), &flattened)
                 .is_none()
@@ -67954,8 +68382,8 @@ mod pipeline_display_edit_split_tests {
         assert!(app.ensure_final_composite_texture(&ctx, idx).is_none());
         assert!(!app.current_final_composite_is_complete(idx));
         assert_eq!(
-            app.current_raw_source_pixels(idx).unwrap().pixels,
-            raw.pixels
+            app.current_raw_source_pixels(idx).unwrap().pixels(),
+            raw.pixels()
         );
 
         let edited =
@@ -67967,10 +68395,10 @@ mod pipeline_display_edit_split_tests {
             app.edit_result_cache[&key].texture.as_ref().unwrap().id(),
             id
         );
-        assert_eq!(raw.pixels[0].a(), 100);
+        assert_eq!(raw.pixels()[0].a(), 100);
         assert_eq!(
-            app.current_raw_source_pixels(idx).unwrap().pixels,
-            raw.pixels
+            app.current_raw_source_pixels(idx).unwrap().pixels(),
+            raw.pixels()
         );
     }
 
@@ -68033,7 +68461,7 @@ mod pipeline_display_edit_split_tests {
             final_key,
             FinalCompositeEntry::raster(
                 None,
-                image.size,
+                image.resolution(),
                 Arc::new(image),
                 texture,
                 egui::TextureOptions::LINEAR,
@@ -68110,13 +68538,13 @@ mod pipeline_display_edit_split_tests {
         let local_source = app
             .current_local_adjust_source_pixels(idx)
             .expect("raw fs source should be available for local adjust");
-        assert_eq!(local_source.pixels[0], raw.pixels[0]);
+        assert_eq!(local_source.pixels()[0], raw.pixels()[0]);
 
         let (conceal_source, kind) = app
             .current_conceal_source_pixels(idx)
             .expect("raw fs source should be available for conceal");
         assert_eq!(kind, "fs");
-        assert_eq!(conceal_source.pixels[0], raw.pixels[0]);
+        assert_eq!(conceal_source.pixels()[0], raw.pixels()[0]);
     }
 
     #[test]
@@ -68158,8 +68586,8 @@ mod pipeline_display_edit_split_tests {
             .current_local_adjust_source_pixels(idx)
             .expect("erase result should be the local-adjust source");
 
-        assert_eq!(local_source.size, [1, 1]);
-        assert_eq!(local_source.pixels[0], erase.pixels[0]);
+        assert_eq!(local_source.resolution(), [1, 1]);
+        assert_eq!(local_source.pixels()[0], erase.pixels()[0]);
     }
 
     #[test]
@@ -68194,7 +68622,7 @@ mod pipeline_display_edit_split_tests {
             .expect("completed local-adjust result should feed conceal");
 
         assert_eq!(kind, "local_adjust");
-        assert_eq!(conceal_source.pixels[0], local.pixels[0]);
+        assert_eq!(conceal_source.pixels()[0], local.pixels()[0]);
     }
 }
 
@@ -69579,7 +70007,7 @@ mod native_video_rating_key_tests {
     }
 
     #[test]
-    fn apply_video_presentation_switched_binds_before_naming_detached_session() {
+    fn apply_video_session_switched_binds_before_naming_detached_session() {
         let mut app = setup_app();
         let idx = push_video(&mut app, PathBuf::from(r"C:\clips\movie.mp4"));
         app.fullscreen_idx = Some(idx);
@@ -69587,7 +70015,7 @@ mod native_video_rating_key_tests {
         app.native_video_in_window_active = true;
         app.viewer_presentation = ViewerPresentation::MainWindow;
 
-        app.apply_video_presentation_switched(ViewerPresentation::DetachedWindow);
+        app.apply_video_session_switched(ViewerPresentation::DetachedWindow, false);
 
         assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
         let session = app
@@ -69611,13 +70039,13 @@ mod native_video_rating_key_tests {
             ViewerPresentation::MainWindow
         );
 
-        app.apply_video_presentation_switched(ViewerPresentation::Fullscreen);
+        app.apply_video_session_switched(ViewerPresentation::Fullscreen, false);
         assert!(
             !app.settings.video_in_window_mode,
             "real F11 transition to Fullscreen should still persist"
         );
         // Killing mutation: remove ensure_mounted_detached_session_binding from
-        // apply_video_presentation_switched; the session remains set but the binding assertion
+        // apply_video_session_switched; the session remains set but the binding assertion
         // above observes None.
     }
 
@@ -74966,7 +75394,7 @@ mod still_window_mode_key_tests {
         app.transition_detached_window_state(123, DetachedWindowState::Opening, "test");
         app.set_detached_window_binding_for_test(Some(123));
 
-        app.apply_video_presentation_switched(ViewerPresentation::DetachedWindow);
+        app.apply_video_session_switched(ViewerPresentation::DetachedWindow, false);
 
         let session = app
             .active_detached_session
@@ -75087,7 +75515,7 @@ mod still_window_mode_key_tests {
         app.fullscreen_idx = Some(video);
         app.transition_detached_window_state(window_id, DetachedWindowState::Opening, "test");
         app.set_detached_window_binding_for_test(Some(window_id));
-        app.apply_video_presentation_switched(ViewerPresentation::DetachedWindow);
+        app.apply_video_session_switched(ViewerPresentation::DetachedWindow, false);
         app.detached_window_hwnd_set(window_id, 0x1000 + window_id);
         app.mark_active_detached_viewport_rendered(&egui::Context::default());
 
@@ -77830,7 +78258,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             pending_nav,
             pending_direct_nav,
             allow_direct_read: format == ArchiveFormat::Rar,
-            completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(
+            completion: crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(app.locate_window_context(window_id).unwrap().0,
                 owner.clone(),
             ),
             pending_sibling_output: None,
@@ -78005,7 +78433,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .expect("candidate must retain main-owned probe state");
         assert!(matches!(
             &state.completion,
-            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(owner)
+            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(_, owner)
                 if owner.source_path == source
         ));
         assert_eq!(
@@ -78459,13 +78887,109 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
+    fn section1078_visible_detached_grid_archive_refuses_normal_navigation_and_preserves_owner() {
+        // 統括の判断 2026-12-15: CLAUDE.md's long-modal rule and
+        // archive-auto-cache-1078-plan.md §4.2 Q5 reject opens/navigation/history/
+        // window switches while the dialog is visible, including sibling windows.
+        let mut app = setup_app();
+        let source = app.tmp.path().join("visible-owner.7z");
+        std::fs::write(&source, b"source").unwrap();
+        let (main_folder, items_generation) =
+            install_convertible_archive_main_grid(&mut app, source.clone(), ArchiveFormat::SevenZ);
+        let (owner, tx, cancel) = install_detached_grid_archive_completion(
+            &mut app,
+            source.clone(),
+            ArchiveFormat::SevenZ,
+            None,
+            None,
+        );
+        let owner_context = app.active_viewer_context_id().unwrap();
+        let owner_window = app.active_detached_window_id().unwrap();
+        let window_before = app.detached_window_state(owner_window);
+        app.with_window_context_for_test(owner_context, |old| {
+            old.fs_nav_locked_gen = Some(old.items_generation);
+        });
+        let sibling = app.build_window_context_for_test(10787, |other| {
+            other.items_generation = 10787;
+            other.fs_nav_locked_gen = Some(10787);
+            other.slideshow_playing = true;
+        });
+        let request_before = app.detached_grid_archive_open_request_seq;
+        let destination = app.tmp.path().join("refused-normal-destination");
+        std::fs::create_dir_all(&destination).unwrap();
+        assert!(app.archive_convert_dialog_visible());
+        crate::app::tests::assert_archive_modal_rejection_has_no_navigation_effects(&app);
+        let rejecting_context = app.projected_viewer_context_id().serial();
+        let capture = crate::perf::close_nav::TestCapture::begin(None);
+
+        let append_revision = app.book_append_undo_revision;
+        app.load_folder_and_finish_for_test(destination);
+        assert_eq!(app.book_append_undo_revision, append_revision);
+
+        assert!(
+            capture
+                .events()
+                .contains(&crate::perf::close_nav::TestEvent::ModalRefused {
+                    entry: "load_folder",
+                    reason: "archive_convert",
+                    context: rejecting_context,
+                })
+        );
+        assert!(
+            !capture
+                .events()
+                .iter()
+                .any(|event| matches!(event, crate::perf::close_nav::TestEvent::Acquired(_))),
+            "refusal must precede synchronous acquisition: {:?}",
+            capture.events()
+        );
+        crate::app::tests::assert_archive_modal_rejection_has_no_navigation_effects(&app);
+        assert_convertible_archive_main_grid_unchanged(
+            &app,
+            &main_folder,
+            &source,
+            items_generation,
+        );
+        assert_eq!(app.detached_grid_archive_open_request_seq, request_before);
+        assert_eq!(app.active_viewer_context_id(), Some(owner_context));
+        assert_eq!(app.active_detached_window_id(), Some(owner_window));
+        assert_eq!(app.detached_window_state(owner_window), window_before);
+        assert!(app.detached_grid_archive_open_owner_is_current(&owner));
+        let state = app
+            .archive_convert
+            .as_ref()
+            .expect("visible A keeps its receiver");
+        assert_eq!(state.src_path, source);
+        assert!(Arc::ptr_eq(&state.cancel, &cancel));
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(matches!(&state.completion,
+            crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::DetachedGridArchive(id, current)
+                if *id == owner_context && current.request_id == owner.request_id));
+        app.with_window_context_for_test(owner_context, |old| {
+            assert_eq!(old.fs_nav_locked_gen, Some(old.items_generation));
+        });
+        app.with_window_context_for_test(sibling, |other| {
+            assert_eq!(other.items_generation, 10787);
+            assert_eq!(other.fs_nav_locked_gen, Some(10787));
+            assert!(other.slideshow_playing);
+        });
+        tx.send(
+            crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Err(
+                crate::archive_converter::ConvertError::Cancelled,
+            )),
+        )
+        .expect("A's accepted continuation remains deliverable after refusal");
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn normal_navigation_explicitly_cancels_stale_detached_grid_archive_request() {
         let mut app = setup_app();
         let source = app.tmp.path().join("stale.7z");
         std::fs::write(&source, b"source").unwrap();
         let (_main_folder, _items_generation) =
             install_convertible_archive_main_grid(&mut app, source.clone(), ArchiveFormat::SevenZ);
-        let (owner, _tx, cancel) = install_detached_grid_archive_completion(
+        let (owner, tx, cancel) = install_detached_grid_archive_completion(
             &mut app,
             source,
             ArchiveFormat::SevenZ,
@@ -78475,10 +78999,24 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let destination = app.tmp.path().join("normal-destination");
         std::fs::create_dir_all(&destination).unwrap();
 
+        // 統括の判断 2026-12-15: preserve replacement during hidden Scanning;
+        // visible Scanning is covered separately under CLAUDE.md's long-modal
+        // rule and archive-auto-cache-1078-plan.md §4.2 Q5 (including siblings).
+        app.archive_convert.as_mut().unwrap().suppress_confirm = true;
+        assert!(!app.archive_convert_dialog_visible());
         app.load_folder_and_finish_for_test(destination.clone());
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.archive_convert.is_none());
+        assert!(
+            tx.send(
+                crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Err(
+                    crate::archive_converter::ConvertError::Cancelled,
+                ))
+            )
+            .is_err(),
+            "late A completion cannot revive the replaced request"
+        );
         assert!(!app.detached_grid_archive_open_owner_is_current(&owner));
         assert_eq!(app.current_folder, Some(destination));
         run_active_detached_frame_for_test(&mut app, &egui::Context::default());
@@ -80227,11 +80765,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     #[cfg(windows)]
     fn detached_folder_pending_requests_are_cancelled_on_pause_and_drop() {
-        fn nav_pending(cancel: Arc<AtomicBool>) -> FolderNavPending {
+        fn nav_pending(app: &App, cancel: Arc<AtomicBool>) -> FolderNavPending {
             let (_tx, rx) = mpsc::channel::<FolderNavThreadResult>();
             FolderNavPending {
-                cancel,
-                rx,
+                owner: app.capture_folder_nav_request_owner_with_cancel(cancel),
+                rx: rx.into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             }
@@ -80255,7 +80793,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let pause_scan_cancel = Arc::new(AtomicBool::new(false));
         let mut paused = setup_app();
         paused.navigation_scope = ViewerNavigationScope::DetachedPhysical;
-        paused.folder_nav_pending = Some(nav_pending(Arc::clone(&pause_nav_cancel)));
+        paused.folder_nav_pending = Some(nav_pending(&paused, Arc::clone(&pause_nav_cancel)));
         paused.folder_pane_open_pending =
             Some(Box::new(scan_pending(Arc::clone(&pause_scan_cancel))));
         paused.pending_folder_nav_steps = 3;
@@ -80274,7 +80812,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let drop_scan_cancel = Arc::new(AtomicBool::new(false));
         paused.build_active_context_for_test(None, DetachedSource::Image, |context| {
             context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
-            context.folder_nav_pending = Some(nav_pending(Arc::clone(&drop_nav_cancel)));
+            context.folder_nav_pending = Some(nav_pending(context, Arc::clone(&drop_nav_cancel)));
             context.folder_pane_open_pending =
                 Some(Box::new(scan_pending(Arc::clone(&drop_scan_cancel))));
         });
@@ -80297,8 +80835,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let main_cancel = Arc::new(AtomicBool::new(false));
         let (_main_tx, main_rx) = mpsc::channel::<FolderNavThreadResult>();
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::clone(&main_cancel),
-            rx: main_rx,
+            owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&main_cancel)),
+            rx: (main_rx).into(),
             forward: false,
             mode: FolderNavMode::Grid,
         });
@@ -80319,8 +80857,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             context.visible_indices = vec![0];
             context.fullscreen_idx = Some(0);
             context.folder_nav_pending = Some(FolderNavPending {
-                cancel: Arc::clone(&detached_cancel),
-                rx: detached_rx,
+                owner: context
+                    .capture_folder_nav_request_owner_with_cancel(Arc::clone(&detached_cancel)),
+                rx: (detached_rx).into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             });
@@ -80556,7 +81095,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     msg.items_gen,
                     msg.pixels()
                         .map(|pixels| &pixels.image)
-                        .map(|image| image.size),
+                        .map(|image| image.resolution()),
                 )
             })
             .collect::<Vec<_>>();
@@ -80612,7 +81151,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     msg.items_gen,
                     msg.pixels()
                         .map(|pixels| &pixels.image)
-                        .map(|image| image.size),
+                        .map(|image| image.resolution()),
                 )
             })
             .collect::<Vec<_>>();
@@ -80629,7 +81168,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 ThumbnailState::Loaded { .. }
             ));
             assert_eq!(
-                detached.thumb_pixels.get(&0).map(|pixels| pixels.size),
+                detached
+                    .thumb_pixels
+                    .get(&0)
+                    .map(|pixels| pixels.resolution()),
                 Some([4, 6]),
                 "the owner context must retain CPU pixels for pass-through rendition"
             );
@@ -80738,7 +81280,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 "a main font-setting update must not defer a detached owner's ready texture"
             );
             assert_eq!(
-                detached.thumb_pixels.get(&0).map(|pixels| pixels.size),
+                detached
+                    .thumb_pixels
+                    .get(&0)
+                    .map(|pixels| pixels.resolution()),
                 Some([5, 7])
             );
         })
@@ -81088,8 +81633,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             context.visible_indices = vec![0];
             context.fullscreen_idx = Some(0);
             context.folder_nav_pending = Some(FolderNavPending {
-                cancel,
-                rx: result_rx,
+                owner: context.capture_folder_nav_request_owner_with_cancel(cancel),
+                rx: (result_rx).into(),
                 forward: true,
                 mode: FolderNavMode::Fullscreen,
             });
@@ -81603,6 +82148,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fs_cache.insert(
             animated,
             FsCacheEntry::Animated {
+                stream: None,
+                source_dims: None,
                 frames: vec![(texture, 0.1)],
                 frame_pixels: vec![std::sync::Arc::new(pixels)],
                 current_frame: 0,
@@ -82318,7 +82865,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 pending_direct_nav: direct.then(|| target.clone()),
                 allow_direct_read: direct,
                 completion:
-                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::Navigation(crate::app::ViewerContextId::for_test(0)),
                 pending_sibling_output: None,
                 auto_fullscreen: true,
                 deferred_fullscreen: None,
@@ -83580,7 +84127,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         });
 
         app.fullscreen_idx = Some(first);
-        app.prepare_viewer_presentation_close();
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert_eq!(
             app.with_active_viewer_context(|active| active
                 .vst3_deferred_media_open
@@ -90766,7 +91318,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "folder-nav must not park the active detached window; it is reused in place"
         );
 
-        app.prepare_viewer_presentation_close();
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert_eq!(
             app.detached_viewer_window_id(),
             Some(42),
@@ -90783,7 +91340,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.finish_active_detached_session_close("test");
         app.fs_nav_locked_gen = None;
         app.detached_viewer_folder_nav_reuse_window_once = false;
-        app.prepare_viewer_presentation_close();
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert_eq!(
             app.detached_viewer_window_id(),
             None,
@@ -90814,7 +91376,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         // close_fullscreen が先に fullscreen_idx=None にしてから prepare を呼ぶ状況を再現。
         app.fullscreen_idx = None;
-        app.prepare_viewer_presentation_close();
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert!(
             app.detached_viewer_borderless_fullscreen,
             "F11 borderless must survive the intermediate folder-nav close (no revert to maximized)"
@@ -90823,7 +91390,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // 真の close (session を畳んでから) では borderless もクリアする。
         app.begin_active_detached_session_close("test");
         app.finish_active_detached_session_close("test");
-        app.prepare_viewer_presentation_close();
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         assert!(
             !app.detached_viewer_borderless_fullscreen,
             "a genuine close (session ended) clears borderless state"
@@ -90851,7 +91423,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(app.last_active_detached_window_id, Some(first));
 
         // フォルダナビの close 相当で window_id が None になる。
-        app.prepare_viewer_presentation_close();
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
 
         // folder-nav reopen (grid 由来でない) は同じ window_id を再利用 → ViewportId 不変。
         app.fs_open_intent_from_grid = false.into();
@@ -94524,8 +95101,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let nav_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (_nav_tx, nav_rx) = std::sync::mpsc::channel::<FolderNavThreadResult>();
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: std::sync::Arc::clone(&nav_cancel),
-            rx: nav_rx,
+            owner: app
+                .capture_folder_nav_request_owner_with_cancel(std::sync::Arc::clone(&nav_cancel)),
+            rx: (nav_rx).into(),
             forward: true,
             mode: FolderNavMode::Fullscreen,
         });
@@ -100182,7 +100760,7 @@ mod ai_upscale_livelock_tests {
         );
     }
 
-    /// Static な fs_cache エントリを作るテストヘルパ (`pixels.size` = w×h)。
+    /// Static な fs_cache エントリを作るテストヘルパ (`pixels.resolution()` = w×h)。
     fn static_fs_entry(ctx: &egui::Context, w: usize, h: usize) -> FsCacheEntry {
         let tex = ctx.load_texture(
             "test_dummy",
@@ -100347,13 +100925,13 @@ mod pano_settle_size_tests {
         // テキストプレビュー解像度の縮小: 1/N で寸法が w/N, h/N になる。
         let ci = egui::ColorImage::new([800, 400], vec![egui::Color32::RED; 800 * 400]);
         assert_eq!(
-            downsample_color_image(&ci, 1).size,
+            downsample_color_image(&ci, 1).resolution(),
             [800, 400],
             "原寸は素通し"
         );
-        assert_eq!(downsample_color_image(&ci, 2).size, [400, 200]);
-        assert_eq!(downsample_color_image(&ci, 4).size, [200, 100]);
-        assert_eq!(downsample_color_image(&ci, 8).size, [100, 50]);
+        assert_eq!(downsample_color_image(&ci, 2).resolution(), [400, 200]);
+        assert_eq!(downsample_color_image(&ci, 4).resolution(), [200, 100]);
+        assert_eq!(downsample_color_image(&ci, 8).resolution(), [100, 50]);
     }
 
     #[test]
@@ -100361,7 +100939,11 @@ mod pano_settle_size_tests {
         // 極小画像でも 0 寸法にならず最低 1px を保つ (panic 防止)。
         let ci = egui::ColorImage::new([3, 1], vec![egui::Color32::WHITE; 3]);
         let out = downsample_color_image(&ci, 8);
-        assert!(out.size[0] >= 1 && out.size[1] >= 1, "got {:?}", out.size);
+        assert!(
+            out.resolution()[0] >= 1 && out.resolution()[1] >= 1,
+            "got {:?}",
+            out.resolution()
+        );
     }
 }
 #[test]
@@ -101907,7 +102489,10 @@ mod smart_folder_transition_tests {
         let ctx = egui::Context::default();
         app.open_smart_folder_staged(id, false);
         wait_for_smart_folder_idle(&mut app, &ctx, id);
-        let make_result = |state| super::FolderNavResult {
+        let make_result = |app: &App, state| super::FolderNavResult {
+            resolution: super::FolderNavResolution::Resolved(
+                app.capture_folder_nav_request_owner(),
+            ),
             target: Some(super::FolderNavTarget {
                 route: super::FolderNavRoute::FullFeature(second.clone()),
                 smart_kind: Some(super::smart_folder::SmartChildKind::Pdf),
@@ -101928,13 +102513,15 @@ mod smart_folder_transition_tests {
             .smart_folder_mut()
             .unwrap()
             .refresh_navigation_entries(reversed);
-        app.apply_folder_nav_result(&ctx, make_result(captured));
+        let result = make_result(&app, captured);
+        app.apply_folder_nav_result(&ctx, result);
         assert!(app.smart_folder_transition.is_none());
         assert!(app.items_are_smart_folder_view);
 
         let captured = app.top_level_grid_view.smart_folder().unwrap().clone();
         app.remove_paths_from_smart_folder_snapshots(std::slice::from_ref(&second));
-        app.apply_folder_nav_result(&ctx, make_result(captured));
+        let result = make_result(&app, captured);
+        app.apply_folder_nav_result(&ctx, result);
         assert!(
             app.smart_folder_transition.is_none(),
             "a deleted row must not be staged while the visible order is still resident"
@@ -102951,6 +103538,7 @@ mod smart_folder_transition_tests {
             source,
             with_deferred_fullscreen,
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                app.archive_convert_context_id(),
                 MainGridArchiveTransitionIntent {
                     source_path: source.to_path_buf(),
                     reading_history_return_from: None,
@@ -102959,7 +103547,6 @@ mod smart_folder_transition_tests {
                     smart_folder_owner: SmartGridArchiveOwner::None,
                     rating_grid_owner: None,
                     collection_grid_owner: None,
-                    collection_navigation_continuation: None,
                 },
             ),
         )
@@ -103049,6 +103636,7 @@ mod smart_folder_transition_tests {
             source,
             false,
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                app.archive_convert_context_id(),
                 request_id,
             ),
         );
@@ -103388,7 +103976,7 @@ mod smart_folder_transition_tests {
             MainHistoryOperation::SameLocation
         ));
         assert!(
-            matches!(app.archive_convert.as_ref().map(|state| &state.completion), Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id)) if *id == request.request_id)
+            matches!(app.archive_convert.as_ref().map(|state| &state.completion), Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id)) if *id == request.request_id)
         );
         let cancel = std::sync::Arc::clone(&app.archive_convert.as_ref().unwrap().cancel);
         assert_eq!(app.current_folder.as_ref(), Some(&logical_zip));
@@ -103463,7 +104051,7 @@ mod smart_folder_transition_tests {
         assert!(matches!(
             app.archive_convert.as_ref().map(|state| &state.completion),
             Some(
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(_,
                     intent
                 )
             ) if matches!(intent.smart_folder_owner, SmartGridArchiveOwner::Transition(_))
@@ -103594,6 +104182,104 @@ mod smart_folder_transition_tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn section1078_visible_same_source_smart_archive_refuses_new_open_and_preserves_owner() {
+        // 統括の判断 2026-12-15: CLAUDE.md's long-modal rule and §4.2 Q5
+        // reject new opens/navigation/history/window switches, including siblings.
+        // Cache availability must not turn a visible A into a replacement request.
+        let mut app = setup_app();
+        let (source, before) = install_convertible_archive_main_grid(&mut app);
+        let cached = app.tmp.path().join("visible-smart-archive-reopen.zip");
+        write_convert_completion_zip(&cached);
+        let ctx = egui::Context::default();
+        assert!(app.handle_gamepad_grid_accept(&ctx).is_none());
+        app.settle_open_path_classification_for_test();
+        assert!(app.archive_convert_dialog_visible());
+        let state = app.archive_convert.as_mut().unwrap();
+        state.cancel.store(true, Ordering::Relaxed);
+        state.cancel = Arc::new(AtomicBool::new(false));
+        let (original_sender, original_receiver) = mpsc::channel();
+        state.rx = original_receiver;
+        let old_owner = format!("{:?}", state.completion);
+        let cancel = Arc::clone(&state.cancel);
+        let owner_context = state.completion.context();
+        let input_seq = state.input_seq;
+        let old_request = app.smart_folder_transition_sequence;
+        let transition_before = app.smart_folder_transition.is_some();
+        let sibling = app.build_window_context_for_test(10788, |other| {
+            other.items_generation = 10788;
+            other.fs_nav_locked_gen = Some(10788);
+            other.slideshow_playing = true;
+        });
+        record_convertible_archive_cache(&mut app, &source, &cached);
+        // This is A's existing lock in the same context, not a lock for rejected B.
+        app.fs_nav_locked_gen = Some(app.items_generation);
+        let navigation_before = (
+            app.fs_nav_locked_gen,
+            app.fs_holdover_tex.is_some(),
+            app.fs_nav_after_pdf_enumerate.is_some(),
+            app.pending_auto_fs_open,
+            app.slideshow_playing,
+        );
+        let rejecting_context = app.projected_viewer_context_id().serial();
+        let capture = crate::perf::close_nav::TestCapture::begin(None);
+
+        assert!(app.handle_gamepad_grid_accept(&ctx).is_none());
+        app.settle_open_path_classification_for_test();
+
+        assert!(
+            capture
+                .events()
+                .contains(&crate::perf::close_nav::TestEvent::ModalRefused {
+                    entry: "gamepad_grid_accept",
+                    reason: "archive_convert",
+                    context: rejecting_context,
+                })
+        );
+        assert!(
+            !capture
+                .events()
+                .iter()
+                .any(|event| matches!(event, crate::perf::close_nav::TestEvent::Acquired(_)))
+        );
+        assert_eq!(
+            (
+                app.fs_nav_locked_gen,
+                app.fs_holdover_tex.is_some(),
+                app.fs_nav_after_pdf_enumerate.is_some(),
+                app.pending_auto_fs_open,
+                app.slideshow_playing
+            ),
+            navigation_before
+        );
+        assert_eq!(convertible_archive_main_state(&app), before);
+        assert_eq!(app.smart_folder_transition_sequence, old_request);
+        assert_eq!(app.smart_folder_transition.is_some(), transition_before);
+        let state = app
+            .archive_convert
+            .as_ref()
+            .expect("visible A is not replaced by cache hit B");
+        assert_eq!(state.src_path, source);
+        assert_eq!(format!("{:?}", state.completion), old_owner);
+        assert_eq!(state.completion.context(), owner_context);
+        assert_eq!(state.input_seq, input_seq);
+        assert!(Arc::ptr_eq(&state.cancel, &cancel));
+        assert!(!cancel.load(Ordering::Relaxed));
+        app.with_window_context_for_test(sibling, |other| {
+            assert_eq!(other.items_generation, 10788);
+            assert_eq!(other.fs_nav_locked_gen, Some(10788));
+            assert!(other.slideshow_playing);
+        });
+        original_sender
+            .send(
+                crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Err(
+                    crate::archive_converter::ConvertError::Cancelled,
+                )),
+            )
+            .expect("refused B must preserve A's original receiver");
+    }
+
+    #[test]
     fn stale_same_source_archive_dialog_cannot_cancel_new_smart_zip_request() {
         let mut app = setup_app();
         let (source, before) = install_convertible_archive_main_grid(&mut app);
@@ -103604,16 +104290,39 @@ mod smart_folder_transition_tests {
         app.settle_open_path_classification_for_test();
         let old_owner = match &app.archive_convert.as_ref().unwrap().completion {
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                _,
                 intent,
             ) => super::OpenRequestOwner::MainGridArchive(intent.clone()),
             other => panic!("expected main archive conversion, got {other:?}"),
         };
+        // 統括の判断 2026-12-15: CLAUDE.md's long-modal rule and §4.2 Q5
+        // forbid a new open only while visible (also across sibling windows).
+        // Keep the original replacement/stale-owner assertions in hidden Scanning.
+        app.archive_convert.as_mut().unwrap().suppress_confirm = true;
+        assert!(!app.archive_convert_dialog_visible());
         let old_request = app.smart_folder_transition_sequence;
+        let state = app.archive_convert.as_mut().unwrap();
+        state.cancel.store(true, Ordering::Relaxed);
+        state.cancel = Arc::new(AtomicBool::new(false));
+        let original_cancel = Arc::clone(&state.cancel);
+        let (original_sender, original_receiver) = mpsc::channel();
+        state.rx = original_receiver;
         record_convertible_archive_cache(&mut app, &source, &cached);
 
         assert!(app.handle_gamepad_grid_accept(&ctx).is_none());
         app.settle_open_path_classification_for_test();
         assert!(app.archive_convert.is_none());
+        assert!(original_cancel.load(Ordering::Relaxed));
+        assert!(
+            original_sender
+                .send(
+                    crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Err(
+                        crate::archive_converter::ConvertError::Cancelled,
+                    )),
+                )
+                .is_err(),
+            "late A completion must lose its receiver after replacement"
+        );
         assert!(app.smart_folder_transition.is_some());
         assert!(app.smart_folder_transition_sequence > old_request);
         assert_eq!(convertible_archive_main_state(&app), before);
@@ -104399,7 +105108,7 @@ mod smart_folder_transition_tests {
         assert!(matches!(
             app.archive_convert.as_ref().map(|state| &state.completion),
             Some(
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(_,
                     intent
                 )
             ) if intent.collection_grid_owner.is_some()
@@ -104622,7 +105331,7 @@ mod smart_folder_transition_tests {
         assert_eq!(app.current_folder, source_folder);
         assert!(matches!(
             app.archive_convert.as_ref().map(|state| &state.completion),
-            Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id))
+            Some(crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id))
                 if *id == request_id
         ));
 
@@ -116827,9 +117536,19 @@ mod background_click_scroll_regression_tests {
         size: egui::Vec2,
         step_dt: f32,
     ) -> Harness<'static, State> {
+        harness_with_size_step_dt_and_native_scale(app, size, step_dt, 1.0)
+    }
+
+    fn harness_with_size_step_dt_and_native_scale(
+        app: AppTestEnvForTest,
+        size: egui::Vec2,
+        step_dt: f32,
+        native_ppp: f32,
+    ) -> Harness<'static, State> {
         let mut fonts_set = false;
-        crate::test_ui::builder()
+        let harness = crate::test_ui::builder()
             .with_size(size)
+            .with_pixels_per_point(native_ppp)
             .with_step_dt(step_dt)
             .build_ui_state(
                 move |root_ui, state| {
@@ -116839,6 +117558,9 @@ mod background_click_scroll_regression_tests {
                     state.root_ui_origin = root_ui.available_rect_before_wrap().min;
 
                     if !fonts_set {
+                        // Construction owns this fixed geometry. Later callers
+                        // may resize; they check their new input at that stage.
+                        crate::test_ui::assert_logical_viewport(ctx, size, native_ppp);
                         crate::ui_fonts::configure_fonts(ctx);
                         fonts_set = true;
                         ctx.request_repaint();
@@ -116889,7 +117611,11 @@ mod background_click_scroll_regression_tests {
                     parent_return_scroll: Vec::new(),
                     root_ui_origin: egui::Pos2::ZERO,
                 },
-            )
+            );
+        // build_ui_state consumes the first RawInput synchronously. Check its
+        // resulting geometry too, before the caller can issue a later resize.
+        crate::test_ui::assert_logical_viewport(&harness.ctx, size, native_ppp);
+        harness
     }
 
     fn click(harness: &mut Harness<'_, State>, pos: egui::Pos2) {
@@ -117308,6 +118034,13 @@ mod background_click_scroll_regression_tests {
     }
 
     fn letterbox_harness(size: [usize; 2]) -> Harness<'static, State> {
+        letterbox_harness_at_native_scale(size, 1.0)
+    }
+
+    fn letterbox_harness_at_native_scale(
+        size: [usize; 2],
+        native_ppp: f32,
+    ) -> Harness<'static, State> {
         let mut app = setup_app_for_test();
         let child = app.tmp.path().join("child");
         install_items(&mut app, &child, 1);
@@ -117316,7 +118049,12 @@ mod background_click_scroll_regression_tests {
         app.selected = Some(0);
         // A square four-column row at this width is taller than the old 480pt viewport.
         // Keep the complete painted cell, including its bottom badges/caption, visible.
-        let mut harness = harness_with_size(app, egui::vec2(2000.0, 720.0));
+        let mut harness = harness_with_size_step_dt_and_native_scale(
+            app,
+            egui::vec2(2000.0, 720.0) / native_ppp,
+            0.01,
+            native_ppp,
+        );
         harness.run_steps(6);
         let tex = harness.ctx.load_texture(
             "letterbox-test",
@@ -117613,8 +118351,7 @@ mod background_click_scroll_regression_tests {
     #[test]
     fn letterbox_real_grid_rotation_and_dpi_follow_drawn_image() {
         for ppp in [1.0, 1.25, 2.0] {
-            let mut harness = letterbox_harness([40, 120]);
-            harness.ctx.set_pixels_per_point(ppp);
+            let mut harness = letterbox_harness_at_native_scale([40, 120], ppp);
             let app = &mut harness.state_mut().app;
             let GridItem::ZipFile(path) = &app.items[0] else {
                 panic!("letterbox fixture must be a book tile");
@@ -117633,7 +118370,14 @@ mod background_click_scroll_regression_tests {
                 app.grid_tile_rotation(0),
                 crate::rotation_db::Rotation::Cw90
             );
-            harness.run_steps(6);
+            for _ in 0..6 {
+                harness.run_steps(1);
+                crate::test_ui::assert_logical_viewport(
+                    &harness.ctx,
+                    egui::vec2(2000.0, 720.0) / ppp,
+                    ppp,
+                );
+            }
             let rect = cell_rect(&harness);
             // Rotated landscape texture leaves a top letterbox rather than a side letterbox.
             let background = rect.min + egui::vec2(rect.width() * 0.5, 5.0);
@@ -117701,8 +118445,15 @@ mod background_click_scroll_regression_tests {
     fn audio_art_harness(
         indicator: crate::settings::AudioThumbnailIndicator,
     ) -> Harness<'static, State> {
+        audio_art_harness_at_native_scale(indicator, 1.0)
+    }
+
+    fn audio_art_harness_at_native_scale(
+        indicator: crate::settings::AudioThumbnailIndicator,
+        native_ppp: f32,
+    ) -> Harness<'static, State> {
         // Deliberately narrow: some of the drawn music mark is outside the art.
-        let mut harness = letterbox_harness([4, 120]);
+        let mut harness = letterbox_harness_at_native_scale([4, 120], native_ppp);
         harness.state_mut().app.items[0] = GridItem::Audio("song.mp3".into());
         harness.state_mut().app.settings.audio_thumbnail_indicator = indicator;
         harness.run_steps(4);
@@ -117757,9 +118508,15 @@ mod background_click_scroll_regression_tests {
     fn letterbox_real_grid_audio_art_letterbox_is_background_for_every_indicator_and_dpi() {
         for &indicator in crate::settings::AudioThumbnailIndicator::all() {
             for ppp in [1.0, 1.25, 2.0] {
-                let mut harness = audio_art_harness(indicator);
-                harness.ctx.set_pixels_per_point(ppp);
-                harness.run_steps(4);
+                let mut harness = audio_art_harness_at_native_scale(indicator, ppp);
+                for _ in 0..4 {
+                    harness.run_steps(1);
+                    crate::test_ui::assert_logical_viewport(
+                        &harness.ctx,
+                        egui::vec2(2000.0, 720.0) / ppp,
+                        ppp,
+                    );
+                }
                 let cell = cell_rect(&harness);
                 let pos = cell.min + egui::vec2(5.0, cell.height() * 0.5);
                 click(&mut harness, pos);
@@ -118305,13 +119062,15 @@ mod background_click_scroll_regression_tests {
 
     fn small_cell_harness(item: GridItem, thumb: ThumbnailState) -> Harness<'static, State> {
         let mut harness = letterbox_harness([40, 120]);
-        harness.set_size(egui::vec2(640.0, 480.0));
+        let logical_size = egui::vec2(640.0, 480.0);
+        harness.set_size(logical_size);
         let app = &mut harness.state_mut().app;
         app.settings.grid_cols = crate::settings::MAX_GRID_COLS;
         app.settings.thumb_show_resume_meter = false;
         app.items[0] = item;
         app.thumbnails[0] = thumb;
         harness.run_steps(4);
+        crate::test_ui::assert_logical_viewport(&harness.ctx, logical_size, 1.0);
         assert!(cell_rect(&harness).width() < 40.0);
         harness
     }
@@ -118589,7 +119348,7 @@ fn front_popup_presentation_open_keeps_page_owner_until_the_display_target_chang
     assert_eq!(app.viewer_presentation, ViewerPresentation::MainWindow);
     assert!(!app.fs_front_pointer.is_active());
     app.fs_front_pointer = crate::ui_fullscreen::FsFrontPointerOwnership::primary_for_test();
-    app.apply_video_presentation_switched(ViewerPresentation::Fullscreen);
+    app.apply_video_session_switched(ViewerPresentation::Fullscreen, false);
     assert!(
         !app.fs_front_pointer.is_active(),
         "native commit transfers the presentation owner too"
@@ -119215,8 +119974,8 @@ mod ring_saved_group_fullscreen_tests {
                 assert!(app.is_snapshot_active());
             } else {
                 app.folder_nav_pending = Some(FolderNavPending {
-                    cancel: Arc::clone(&cancel),
-                    rx,
+                    owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&cancel)),
+                    rx: rx.into(),
                     forward: true,
                     mode: FolderNavMode::Grid,
                 });

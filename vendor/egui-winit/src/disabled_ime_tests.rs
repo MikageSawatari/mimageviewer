@@ -3,6 +3,54 @@
 use super::*;
 use winit::event::Ime;
 
+#[test]
+fn ime_cursor_area_reset_is_owned_by_the_focused_or_enabled_state() {
+    let ctx = egui::Context::default();
+    let mut root = State::new(ctx.clone(), ViewportId::ROOT, &NoDisplay, None, None, None);
+    let mut child = State::new(
+        ctx,
+        ViewportId::from_hash_of("cursor-area-child"),
+        &NoDisplay,
+        None,
+        None,
+        None,
+    );
+    let area = egui::Rect::from_min_size(egui::pos2(12.0, 34.0), egui::vec2(5.0, 18.0));
+    root.ime_cursor_rect_px = Some(area);
+    child.ime_cursor_rect_px = Some(area);
+
+    root.on_focused(false);
+    assert_eq!(root.ime_cursor_rect_px, Some(area));
+    root.on_focused(true);
+    assert_eq!(root.ime_cursor_rect_px, None);
+    assert_eq!(child.ime_cursor_rect_px, Some(area));
+
+    root.ime_cursor_rect_px = Some(area);
+    child.on_ime(&Ime::Enabled);
+    assert_eq!(child.ime_cursor_rect_px, None);
+    assert_eq!(root.ime_cursor_rect_px, Some(area));
+    #[expect(deprecated, reason = "mIV's normalizer requires real Enabled delivery")]
+    if !cfg!(target_os = "linux") {
+        assert!(matches!(
+            child.egui_input.events.last(),
+            Some(egui::Event::Ime(egui::ImeEvent::Enabled))
+        ));
+    }
+
+    child.on_ime(&Ime::Disabled);
+    #[expect(
+        deprecated,
+        reason = "mIV's normalizer requires real Disabled delivery"
+    )]
+    {
+        assert!(matches!(
+            child.egui_input.events.last(),
+            Some(egui::Event::Ime(egui::ImeEvent::Disabled))
+        ));
+    }
+    assert_eq!(root.ime_cursor_rect_px, Some(area));
+}
+
 struct NoDisplay;
 impl HasDisplayHandle for NoDisplay {
     fn display_handle(

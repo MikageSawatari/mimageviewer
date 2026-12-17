@@ -763,10 +763,16 @@ impl EngineActor {
                 // 状態遷移は state=Loading のときだけ行う。
                 // A seek issued before metadata keeps ownership of its target.
                 if !matches!(self.state, EngineState::Loading) {
+                    self.try_transition_from_buffering();
                     return;
                 }
                 // Saved resume is resolved and issued only by VideoPlayer after VideoInfo.
+                let latch = self.latch.clone();
                 self.transition_to_buffering(0.0);
+                if latch.epoch == self.current_seek_epoch() {
+                    self.latch = latch;
+                }
+                self.try_transition_from_buffering();
             }
             DecoderEvent::SeekCompleted { epoch, actual_pts } => {
                 if epoch < self.current_seek_epoch() {
@@ -775,6 +781,7 @@ impl EngineActor {
                 // Seeking → Buffering (preroll、READY を待つ)
                 // **epoch++ しない** (= handle_seek_request で既に進めた値、設計 v4)
                 self.transition_to_buffering(actual_pts);
+                self.try_transition_from_buffering();
             }
             DecoderEvent::FirstFrameReady { epoch, pts } => {
                 if epoch < self.current_seek_epoch() {
@@ -802,6 +809,11 @@ impl EngineActor {
                     // 通常 EOF
                     self.transition_to_eof(duration_secs);
                 }
+            }
+            DecoderEvent::AudioLaneFailed { kind } => {
+                self.handle_decoder_event(DecoderEvent::Failed {
+                    reason: kind.message().to_owned(),
+                });
             }
             DecoderEvent::Failed { reason } => {
                 self.discard_playback_start();
@@ -883,6 +895,7 @@ impl EngineActor {
                     // AudioRendered 配線未完の compat shim)。
                     let pts = self.av_clock.now_secs();
                     self.transition_to_buffering(pts);
+                    self.try_transition_from_buffering();
                 }
             }
             AudioEvent::AudioInactive => {
@@ -973,6 +986,119 @@ mod tests {
 
     fn fresh_actor() -> EngineActor {
         fresh_actor_with_opts(OpenOptions::default())
+    }
+
+    #[test]
+    fn seek_completed_rechecks_both_orders_of_video_ready_and_audio_loss() {
+        for inactive_first in [false, true] {
+            for from_eof in [false, true] {
+                let mut actor = fresh_actor();
+                actor.has_audio = true;
+                actor.has_video = true;
+                if from_eof {
+                    actor.state = EngineState::Eof;
+                }
+                actor.handle_seek_request(2.0);
+                let epoch = actor.current_seek_epoch();
+                if inactive_first {
+                    actor.handle_audio_event(AudioEvent::AudioInactive);
+                }
+                actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 2.0 });
+                if !inactive_first {
+                    actor.handle_audio_event(AudioEvent::AudioInactive);
+                }
+                actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+                    epoch,
+                    actual_pts: 2.0,
+                });
+                assert_eq!(actor.state, EngineState::Playing);
+            }
+        }
+    }
+    #[test]
+    fn video_only_buffer_starved_rechecks_retained_first_frame() {
+        let mut actor = fresh_actor();
+        actor.has_audio = false;
+        actor.has_video = true;
+        actor.transition_to_buffering(0.0);
+        let epoch = actor.current_seek_epoch();
+        actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 0.0 });
+        assert_eq!(actor.state, EngineState::Playing);
+        actor.handle_audio_event(AudioEvent::BufferStarved { epoch });
+        assert_eq!(actor.state, EngineState::Playing);
+    }
+    fn assert_seek_discards_early_audio_readiness(has_video: bool) {
+        let mut actor = fresh_actor();
+        actor.has_audio = true;
+        actor.has_video = has_video;
+        actor.handle_seek_request(3.0);
+        let epoch = actor.current_seek_epoch();
+        if has_video {
+            actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 3.0 });
+        }
+        actor.handle_audio_event(AudioEvent::BufferReady {
+            epoch,
+            pts: 0.0,
+            wall_now: Instant::now(),
+        });
+        actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+            epoch,
+            actual_pts: 3.0,
+        });
+        assert_eq!(actor.state, EngineState::Buffering);
+        actor.handle_audio_event(AudioEvent::BufferReady {
+            epoch,
+            pts: 3.0,
+            wall_now: Instant::now(),
+        });
+        assert_eq!(actor.state, EngineState::Playing);
+    }
+    #[test]
+    fn seek_completed_discards_early_audio_readiness_with_video() {
+        assert_seek_discards_early_audio_readiness(true);
+    }
+    #[test]
+    fn seek_completed_discards_early_audio_readiness_audio_only() {
+        assert_seek_discards_early_audio_readiness(false);
+    }
+
+    #[test]
+    fn first_frame_before_no_audio_metadata_rechecks_current_readiness() {
+        let mut actor = fresh_actor_with_opts(OpenOptions {
+            autoplay: false,
+            ..Default::default()
+        });
+        actor.begin_loading();
+        actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 });
+        actor.handle_decoder_event(DecoderEvent::InfoReceived {
+            epoch: 0,
+            duration_secs: 10.0,
+            has_audio: false,
+            has_video: true,
+        });
+        assert_eq!(actor.state, EngineState::Paused);
+    }
+
+    #[test]
+    fn audio_buffer_before_audio_only_metadata_keeps_readiness_latch() {
+        let mut actor = fresh_actor_with_opts(OpenOptions {
+            autoplay: false,
+            ..Default::default()
+        });
+        actor.begin_loading();
+        actor.handle_audio_event(AudioEvent::BufferReady {
+            epoch: 0,
+            pts: 0.0,
+            wall_now: Instant::now(),
+        });
+        actor.handle_decoder_event(DecoderEvent::InfoReceived {
+            epoch: 0,
+            duration_secs: 10.0,
+            has_audio: true,
+            has_video: false,
+        });
+        assert_eq!(actor.state, EngineState::Paused);
+        assert!(actor.latch.buffer_ready);
     }
 
     fn playback_start_gate(enabled: bool) -> Arc<crate::effetune::gui_gate::GuiGate> {

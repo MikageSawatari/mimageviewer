@@ -852,7 +852,7 @@ fn plane_tilt_front_and_back_snapshots_capture_and_export_the_same_board() {
         };
         assert!(
             pixels
-                .pixels
+                .pixels()
                 .iter()
                 .all(|pixel| pixel.to_array() == source_rgba)
         );

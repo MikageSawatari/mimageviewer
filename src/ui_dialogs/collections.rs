@@ -455,8 +455,12 @@ struct CollectionReorderTexture {
 
 impl CollectionReorderTexture {
     fn fit_size(&self, bounds: egui::Vec2, max_upscale: f32) -> egui::Vec2 {
-        self.view
-            .fit_texture(self.texture.size(), self.rotation, bounds, max_upscale)
+        self.view.fit_texture(
+            self.texture.resolution(),
+            self.rotation,
+            bounds,
+            max_upscale,
+        )
     }
 
     fn paint(&self, painter: &egui::Painter, rect: egui::Rect) {

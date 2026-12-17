@@ -1839,6 +1839,21 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["変更履歴", "release", "バージョン"]
     ),
     entry!(
+        "video/audio-output",
+        Video,
+        "音声の出力",
+        [
+            "出力機器",
+            "オーディオ",
+            "WASAPI",
+            "排他",
+            "サンプルレート",
+            "スピーカー",
+            "ヘッドホン",
+            "Windows の共有"
+        ]
+    ),
+    entry!(
         "video/hardware-decode",
         Video,
         "ハードウェアデコードを有効にする",
@@ -2085,6 +2100,29 @@ pub(super) fn search_preferences(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn audio_output_terms_reach_the_video_audio_output_anchor() {
+        for query in [
+            "音声の出力",
+            "出力機器",
+            "オーディオ",
+            "WASAPI",
+            "排他",
+            "サンプルレート",
+            "スピーカー",
+            "ヘッドホン",
+        ] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::Video
+                        && entry.anchor == "video/audio-output"),
+                "{query}"
+            );
+        }
+        assert!(anchors_in_pages_source(PAGES_SOURCE).contains(&"video/audio-output"));
+    }
 
     #[test]
     fn folder_thumb_layout_search_uses_folder_layout_anchor() {
@@ -2345,6 +2383,25 @@ mod tests {
     }
 
     #[test]
+    fn page_anchor_calls_are_unique_across_preferences_sources() {
+        let mut placed = HashSet::new();
+        let mut duplicates = Vec::new();
+        for anchor in anchors_in_pages_source(PAGES_SOURCE)
+            .into_iter()
+            .chain(anchors_in_pages_source(BROWSER_INTEGRATION_SOURCE))
+            .chain(anchors_in_pages_source(OPERATION_SCRIPT_SOURCE))
+        {
+            if !placed.insert(anchor) {
+                duplicates.push(anchor);
+            }
+        }
+        assert!(
+            duplicates.is_empty(),
+            "環境設定の anchor 呼び出しが重複しています: {duplicates:?}"
+        );
+    }
+
+    #[test]
     fn index_entries_are_unique_valid_and_placed_in_pages() {
         let mut anchors = HashSet::new();
         let placed: HashSet<_> = anchors_in_pages_source(PAGES_SOURCE)
@@ -2430,6 +2487,11 @@ mod tests {
                     assert_eq!(entry.title, PreferencesPage::FileTypeVisibility.label());
                     assert!(PREFERENCES_SOURCE.contains("ui.heading(state.selected.label())"));
                     PREFERENCES_SOURCE
+                } else if entry.anchor == "video/audio-output" {
+                    assert!(PAGES_SOURCE.contains(
+                        "super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices)"
+                    ));
+                    include_str!("audio_output.rs")
                 } else if entry.anchor == "thumbnail/folder-background" {
                     assert!(PAGES_SOURCE.contains(
                         "super::folder_background::draw_settings(ui, &mut state.settings)"

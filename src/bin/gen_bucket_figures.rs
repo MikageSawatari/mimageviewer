@@ -39,17 +39,17 @@ impl Source {
     }
 
     fn width(&self) -> usize {
-        self.image.size[0]
+        self.image.resolution()[0]
     }
 
     fn height(&self) -> usize {
-        self.image.size[1]
+        self.image.resolution()[1]
     }
 
     fn set(&mut self, x: usize, y: usize, color: Color32) {
         if x < self.width() && y < self.height() {
             let width = self.width();
-            self.image.pixels[y * width + x] = color;
+            self.image.pixels_mut()[y * width + x] = color;
         }
     }
 
@@ -58,7 +58,7 @@ impl Source {
         let x1 = x1.min(width);
         let y1 = y1.min(self.height());
         for y in y0.min(y1)..y1 {
-            self.image.pixels[y * width + x0.min(x1)..y * width + x1].fill(color);
+            self.image.pixels_mut()[y * width + x0.min(x1)..y * width + x1].fill(color);
         }
     }
 
@@ -377,7 +377,7 @@ fn render_bucket(
     }
 
     let mut logical_rgb = Vec::with_capacity(mask.len() * 3);
-    for (source_pixel, inside) in source.image.pixels.iter().zip(&mask) {
+    for (source_pixel, inside) in source.image.pixels().iter().zip(&mask) {
         let base = [source_pixel.r(), source_pixel.g(), source_pixel.b()];
         let out = if *inside {
             blend_rgb(base, MASK_RGB, MASK_ALPHA)

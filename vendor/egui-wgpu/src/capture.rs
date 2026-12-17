@@ -385,8 +385,8 @@ mod tests {
                 .expect("readback callbacks complete");
             for _ in 0..2 {
                 let image = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-                assert_eq!(image.size, [5, 3]);
-                assert_eq!(image.pixels, vec![epaint::Color32::RED; 15]);
+                assert_eq!(image.resolution(), [5, 3]);
+                assert_eq!(image.pixels(), vec![epaint::Color32::RED; 15]);
             }
             assert!(rx.try_recv().is_err(), "a cloned callback remains one-shot");
         }

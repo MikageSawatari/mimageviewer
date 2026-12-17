@@ -4286,7 +4286,7 @@ impl App {
                 .cloned()
         };
         if let Some(tex) = tex {
-            let sz = tex.size_vec2();
+            let sz = tex.resolution_vec2();
             if sz.x > 0.0 && sz.y > 0.0 {
                 let scale = (sample_area.width() / sz.x)
                     .min(sample_area.height() / sz.y)
@@ -6777,7 +6777,7 @@ fn draw_onomatopoeia_card(
     );
     painter.rect_filled(preview_area, 3.0, egui::Color32::from_rgb(34, 34, 38));
     if let Some(tex) = tex {
-        let sz = tex.size_vec2();
+        let sz = tex.resolution_vec2();
         if sz.x > 0.0 && sz.y > 0.0 {
             let scale = (preview_area.width() / sz.x)
                 .min(preview_area.height() / sz.y)

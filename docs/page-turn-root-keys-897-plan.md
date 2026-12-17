@@ -1768,3 +1768,121 @@ r1・r2 (退けた版) の要約:
 - fixture は wheel の実全体 update の直後に target=1・子の描画・Offered・tracker Offered を厳密検査し、その tracker を保持する。次の **1 回の空入力の全体 update** で incoming を描き、子の描画・Turning・同じ Arc の tracker・Started・固定時計での origin を要求する。until-Started の loop、retry、sleep、演出時間の延長は追加しない。素材の seed の時点、準備した 4 ページ、実 TextEdit の所有、演出中のクリックと全キー / Esc / barrier / 同じ Started の検査も維持する。
 - cargo・commit・修正後の実行 / 独立レビューは未実施。受領済み判定は ACCEPT WITH CHANGES (08eda063a) のまま。製品の入力順・述語・viewport 経路・公開範囲は未変更。再実行: `test(page_turn_root_897_update_temporary_search_text_and_escape_match_ordinary)`。
 - 静的確認: 変更した Rust 1 ファイルへの直接の rustfmt --check と git diff --check は成功。Started の発行まで producer / consumer の順を照合し、既存の子 → ROOT → 次の子の回帰と clock 回帰を参照した。新たに読む started_at / presentation_now と既存の tracker の可視性・返り値、Offered の借用を越えて保持する Arc clone と次の Turning の同一性比較を宣言へ照合した。製品 Rust の差分は無し。backlog は §1.897 の既存 3 行の置換以外のバイト・改行を保持。コンパイラ検査と修正後の成功は未確認。
+
+### 10.13 §1.1003 受理済みの移動の識別と共通 barrier (段2・段3・段5、2026-12-16)
+
+段1の案 B を `fix/small-bugs-next` へ実装した。この作業では cargo・ビルド・テスト・コミット・アプリ起動を行っていない。
+設計レビュー (GPT-6.1 Sol / xhigh、会話 `01a27b72-55df-7f11-ade6-5980819d2032`) REVISE、構造的修正への合意あり。実装レビューは未実施。
+設計担当の共有実行枠で、最初は8件中7件成功・R2 が ROOT harness の `assert!(handled)` で失敗した。
+段3の harness 修正後は9件中8件成功し、replay の無い R2 と `page_turn_script_1003` の7件は成功。
+初回の子 pass の replay は専用テストだけが失敗し、実在を確認した。修正は後続の件とし、今回のブランチには入れない。
+専用の再現・対照テストコードは本ブランチの回帰群に含めず、後続の件の調査ノートで扱う。
+
+#### 受理済みの移動の識別
+
+- 不変条件: 有効な from / target の binding を持つ解決済み要求を、空いている presentation barrier が引き受けたなら、
+  物理入力の attribution が無いことを理由に continuation を失わない。
+- `page_turn_defer_navigation_intent` は明示 operation があれば従来の一致 fact / 明示 ID からの fact 作成を保つ。
+  operation が None のときも従来の同じ destination の非キー fact の選択を保つ。それでも fact が無い場合だけ、
+  `UnattributedNavigation(next_operation_batch())` / `Press` / `unidentified_navigation` の fact を作る。
+  destination・source viewport・diagnostic_input_seq は受理した所有 context / pass の値。
+- 生成した fact は `ResolvedPageTurnNavigation.fact` 内だけに保持する。observer、transaction の facts、演出候補へ入れない。
+  `merge_script_action` の None と、無関係な入力 ID をスクリプトへ継承しない規則は維持する。
+- 既存 continuation と採用済み receipt は後の要求 / replay で置き換えない。target / slice / contract / binding と1枠の予算は従来どおり。
+  flat 採用より前や採用した同じ frame に commit せず、後の所有 frame で既存の取り出し・着地を一度だけ通す。
+- 初めから演出 OFF / barrier なしの移動、通常の演出候補、複数 B/C の事前拒否、閉じる優先は変えない。
+  新しいスクリプトの実行待ちや再評価を作らず、既存の同期評価と最後の移動の1枠へ集約する。
+  演出中をモーダルにして入力を止める案は、既存の割り込み移動を制限するため採らない。
+- 変更範囲は共通 barrier とコメント。detached の専用述語・viewport 配送・mount・placement は不変。
+  BA-7 の所有境界を直す理由と設計の合意は detached-rework-plan.md §11 に記録した。
+
+#### 残件と ON→OFF の調べ
+
+設計レビュー P2: 単ページで `["FsReadingDirectionToggle", "FsPageNext"]` のように、演出中に読み方向を変えてから移動すると、
+command が保存されても、旧 incoming の `reading_rtl` と現在値が一致せず、`PageTurnUnitBinding::matches_layout` / `matches_current`、
+`page_turn_take_continuation` の既存検査で破棄され得る。今回の B が作る退行ではない。**binding の検査は緩めない**。
+この状態で移動しないことをテストで固定せず、演出の既提示単位と切替後の移動の所有を設計する残件として返す。
+
+`["FsPageTurnAnimationToggle", "FsPageNext"]` の ON→OFF は、コード上は同じ種類の残件ではない。
+`toggle_page_turn_animation` → `adopt_page_turn_animation_settings` → `cancel_all_page_turn_effects_for_settings` → `cancel_for_settings` は、
+Turning を Completing にし、旧 pending ready / transaction を退役させ、incoming に新しい採用証拠を与えて NeedFlat へ戻す。
+その後のスクリプトの移動は今回の command-local fact で保持できる。enabled は `PageTurnUnitBinding` の一致条件に含まれず、
+OFF 後も Completing があれば `page_turn_pre_draw` / navigation handler は mandatory flat を処理する。
+これを主回帰と同じ実キー・通常描画・flat 採用の経路で検査する正対照を追加した。
+`page_turn_script_1003_toggle_off_then_navigation_keeps_canonical_completion` は設計担当の共有実行で成功した。実機確認は未実施。
+
+#### 段3: R2 の handled 失敗の原因 (テストの前提)
+
+元の R2 は replay=false → true、それぞれ子フォーカス → ROOT の順に実行していた。
+コード上、最初の replay=false / 子フォーカスの組で、初回の native・egui twin、repeat、flat 未採用の空 frame、
+flat 採用 frame、commit frame を経た後、**commit 後の最後の空 frame** に `shared.root` を呼んでいた。
+その直前に idx=2・barrier=false を検査済みで、ROOT の egui / native の入力も空である。
+
+`fullscreen_root_input_for_frame` は barrier がある間は専用経路で handled=true を返すが、
+barrier が無い場合は `handle_fullscreen_root_key_input_staged` へ進む。
+非 embedded の全画面で modal / overview / キーも無ければ、shortcut summary が None なので正当に false を返す。
+`root_observe_d` は全 frame に true を要求していたため、製品の処理結果ではなく harness の適用条件が誤っていた。
+提示ログにはループ値や段の表示は無いが、最初の組だけでもこの呼出しは必ず assertion 違反になり、後の ROOT / replay=true 条件を検証する前に止まる。
+
+段3では `SharedImmediateFrame::idle_root` を追加し、idxあり・barrierなし・ROOT入力なしの通常 frame では **handled=false かつ root_turn=None** を要求する。
+従来の `root` / `root_observe` は引き続き handled=true を要求し、既存の期待は緩めない。
+R2 と専用テストの最後の空 frame だけを idle_root に変更した。製品の入力経路は変更していない。
+
+#### 初回の子 pass の replay による要求消失 (実在を確認・修正は後続の件)
+
+**実在を専用テストで確認 (設計担当が実行、失敗)。修正は後続の件で行い、今回のブランチでは入れない。**
+段3の harness 修正後、設計担当の共有実行は9件中8件成功。
+`operation_script_media_child_script_navigation_survives_initial_pass_replay` だけが、
+`operation_script_media_tests.rs:115` の `expect("script navigation must retain its resolved continuation")` で失敗した。
+子フォーカスで紙めくり中に script の移動を受け、その初回 pass を forced discard / replay すると、continuation に移動が残らない。
+replay の無い R2 と関連7件の成功とは分けて扱う。
+
+コードでは、初回子 pass の FsPageNext が action を作って外側 page_nav へ戻る一方、共通 navigation handler は show_viewport_immediate の後で実行する。
+第2 pass では slot の押下と `finish_fs_script_frame` の request が既に消費され、空の key_action.page_nav が初回の移動要求を上書きする経路がある。
+段4で検討した評価済み結果の replay への再投影も含め、修正の設計・実装は後続の件へ引き継ぐ。binding の検査を緩めたり、移動しない結果を正解にしたりしない。
+
+再現に使った専用テストは、実際に2 pass が実行され、continuation を保存し、flat の採用後に目標へ一度だけ進むという正しい結果を要求した。
+この再現コードは本ブランチの回帰対象には含めず、調査ノートへ残す。
+通常キーにも同じ問題があるかを判定するため、段5で同じ harness の `→` 対照
+(`operation_script_media_child_arrow_navigation_survives_initial_pass_replay`) の採取コードを用意した。対照の実行結果は未確認。
+対照も後続調査の資料として扱い、通常キーが成功する／失敗するとは現時点では断定しない。
+
+#### 回帰と実行担当への引継ぎ
+
+- 強化: `operation_script_media_same_context_root_keys_run_script_after_viewer_pass`。
+  forced replay を含めず、子 / ROOT の双方へ native・egui twin と repeat を配送する。
+  両経路で評価1回、Unattributed continuation target=2、未採用 flat 中は idx=1 を保持し、
+  採用 frame は idx=1、次の所有 frame に idx=2 へ一度だけ着地する。sequence 作成・実 open・履歴投入も各1回を確認する。
+  物理 listing は AppTestEnv の一時画像、履歴 writer は一時 DB。実設定や実データを使わない。
+- 追加 (すべて `page_turn/input_regression_tests.rs`):
+  - `page_turn_script_1003_arrow_then_y_commits_after_adopted_flat_once`: 実 → で P01→P02 の演出中に実 y の FsPageNext を受け、P03 へ一度だけ進む。egui / native twin、同 frame の commit 拒否、生成 fact が演出候補に入らないこと。
+  - `page_turn_script_1003_toggle_off_then_navigation_keeps_canonical_completion`: 上記のスクリプトを ON→OFF→FsPageNext にした正対照。
+  - `page_turn_script_1003_fact_selection_keeps_synthetic_identity_command_local`: Turning / Completing の空枠 × fact なし / キーだけ / 非キー混在。混在時は既存非キー fact を保持し、transaction の facts を増やさない。
+  - `page_turn_script_1003_empty_and_occupied_slots_preserve_adopted_receipt`: Completing の空枠と既存枠を分け、後の要求が最初の command / 採用済み receipt の共有証拠を置換しない。
+  - `page_turn_script_1003_off_or_no_barrier_and_multiple_moves_keep_existing_rules`: OFF / ON かつ barrier なしの従来移動と、複数移動列の全体事前拒否 (非移動の prefix も実行しない)。
+  - `page_turn_script_1003_close_wins_before_saved_navigation`: flat 採用後も次の close が保存済み移動より先に解決され、sequence / open を起こさない。
+  - `page_turn_script_1003_owner_navigation_does_not_change_sibling_context`: 別 context の位置・generation・presentation・継続・pending / facts を変えない。
+- cfg(test) の補助: `hold_submission_acceptance_for_test` は指定 viewport の output の採用だけを保留する。
+  入力処理・描画・discard / replay は通常経路。解除後には新しい実出力の receipt が必要で、古い output を遡って採用しない。
+  `continuation_flat_accepted_for_test` は実 receipt の状態を読むだけ。実 sequence 代入直後の probe は明示的な
+  `capture_with_page_sequences` 内だけで記録し、既存の effect capture の期待を変えない。いずれも製品ビルドに存在しない。
+  R2 は既存 TestClock を固定し、演出の自然な時間切れに依存しない。
+
+共有実行枠へ渡す nextest filter (この作業では実行しない):
+
+```text
+test(page_turn_script_1003) | test(operation_script_media_same_context_root_keys_run_script_after_viewer_pass)
+```
+
+関連回帰を含む次の範囲は、上の focused の後に実行担当が判断する:
+
+```text
+test(page_turn_root_897) | test(operation_script_) | test(page_turn_actual_) | test(accepted_native_key_continuation) | test(accepted_slideshow_continuation) | test(manual_nav_wrap_barrier)
+```
+
+共有 barrier の変更なので、最終の全体 gate・確認用 build と実装レビューは別途必要。
+設計担当から共有された R2 と関連7件の成功、および後続の件の専用 replay 再現の失敗を区別する。実機確認は未実施。
+静的確認: 段2で変更した Rust 6 ファイルの直接の rustfmt --edition 2024 --config skip_children=true --check と git diff --check は成功。
+binding.rs・vendor/・next-release-backlog.md に差分が無いことも確認した。コンパイラによる型・借用検査は未実施。
+段3も変更したテスト2ファイルの直接の rustfmt --edition 2024 --config skip_children=true --check と git diff --check は成功。
+段3・段5では製品コードを変更していない。段5の通常キー対照の採取・実行結果は、後続の件の調査ノートへ引き継ぐ。

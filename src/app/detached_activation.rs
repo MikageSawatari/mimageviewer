@@ -210,6 +210,11 @@ impl App {
         request: DetachedActivationRequest,
     ) -> DetachedActivationDecision {
         let mut decision = self.detached_activation_admission(ctx, &request);
+        if decision == DetachedActivationDecision::ModalOwned
+            && self.document_open_modal_admission_blocked()
+        {
+            self.record_document_open_modal_refusal("detached_activation_input");
+        }
         if decision == DetachedActivationDecision::Accepted {
             if !self
                 .detached_window_manager
@@ -825,7 +830,7 @@ mod tests {
         let _allocation =
             crate::key_input::register_test_native_input_allocation(registration, 0x7559);
         app.sync_detached_native_input_targets(&ctx);
-        let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump, _pump_rx) = native_window_event_route(16, Arc::clone(&fault));
         pump.publish_native_input_epoch(31);
         let (render, render_rx) = native_window_event_route(16, fault);
@@ -998,8 +1003,8 @@ mod tests {
         let mut current = old.clone();
         current.context_id = Some(ViewerContextId::for_test(2));
         capture.set_scope(current.clone());
-        let old_id = egui::Id::new("old-native-press");
-        let fresh_id = egui::Id::new("new-native-press");
+        let old_id = egui::Id::unique("old-native-press");
+        let fresh_id = egui::Id::unique("new-native-press");
         for (origin, operation, boundary) in [
             (old.clone(), old_id, Pressed),
             (old, old_id, Released),

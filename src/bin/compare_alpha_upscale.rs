@@ -142,8 +142,8 @@ fn main() {
             &cancel,
         )
         .expect("upscale A failed");
-        let out_w = upscaled_a.size[0] as u32;
-        let out_h = upscaled_a.size[1] as u32;
+        let out_w = upscaled_a.resolution()[0] as u32;
+        let out_h = upscaled_a.resolution()[1] as u32;
 
         for bg in bgs {
             // A: 既存方式: AI 出力 RGBA を背景に合成
@@ -198,12 +198,12 @@ fn make_bg(kind: &str, w: u32, h: u32) -> RgbImage {
 fn composite_color_image_over(fg: &egui::ColorImage, bg: &RgbImage) -> RgbImage {
     let w = bg.width();
     let h = bg.height();
-    assert_eq!(fg.size, [w as usize, h as usize]);
+    assert_eq!(fg.resolution(), [w as usize, h as usize]);
     let mut out = RgbImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
             let bg_px = bg.get_pixel(x, y);
-            let fg_px = fg.pixels[(y as usize) * (w as usize) + (x as usize)];
+            let fg_px = fg.pixels()[(y as usize) * (w as usize) + (x as usize)];
             let a = fg_px.a() as f32 / 255.0;
             let inv = 1.0 - a;
             // fg は premultiplied なので加算合成
@@ -238,12 +238,12 @@ fn composite_rgba_over(fg: &RgbaImage, bg: &RgbImage) -> RgbImage {
 }
 
 fn color_image_to_rgb(ci: &egui::ColorImage) -> RgbImage {
-    let w = ci.size[0] as u32;
-    let h = ci.size[1] as u32;
+    let w = ci.resolution()[0] as u32;
+    let h = ci.resolution()[1] as u32;
     let mut out = RgbImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
-            let c = ci.pixels[(y as usize) * (w as usize) + (x as usize)];
+            let c = ci.pixels()[(y as usize) * (w as usize) + (x as usize)];
             out.put_pixel(x, y, image::Rgb([c.r(), c.g(), c.b()]));
         }
     }

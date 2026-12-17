@@ -71,12 +71,16 @@ pub(super) fn draw_notification_duration_setting(
     );
 }
 
-fn draw_ai_feature_modes(ui: &mut egui::Ui, selected: &mut AiFeatureMode) {
+fn draw_ai_feature_modes(
+    ui: &mut egui::Ui,
+    selected: &mut AiFeatureMode,
+    hq_admission: crate::hq_model_addon::Admission,
+) {
     for &mode in AiFeatureMode::all() {
         let response = ui.radio_value(
             selected,
             mode,
-            crate::hq_model_addon::mode_choice_label(mode),
+            crate::hq_model_addon::mode_choice_label(mode, hq_admission),
         );
         crate::ai::model_footprint::tooltip(
             response,
@@ -182,7 +186,7 @@ mod app_icon_color_tests {
     fn app_icon_color_samples_keep_one_small_texture_per_context() {
         let ctx = egui::Context::default();
         let first = app_icon_sample_texture(&ctx);
-        assert_eq!(first.size(), [32 * AppIconColor::ALL.len(), 32]);
+        assert_eq!(first.resolution(), [32 * AppIconColor::ALL.len(), 32]);
         for _ in 0..3 {
             assert_eq!(app_icon_sample_texture(&ctx).id(), first.id());
         }
@@ -229,6 +233,29 @@ mod app_icon_color_tests {
                 }
             }
         }
+    }
+}
+
+fn draw_image_folder_book_setting(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    multi_window_row: bool,
+) {
+    let current_mode_row = state.settings.detached_viewer_open_images_in_window == multi_window_row;
+    let enabled = current_mode_row && (multi_window_row || state.settings.auto_fullscreen_zip_pdf);
+    let draw = |ui: &mut egui::Ui, state: &mut PreferencesState| {
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.checkbox(
+                &mut state.settings.auto_fullscreen_image_folders,
+                "画像のみのフォルダは、PDF/ZIP のように本として扱う",
+            );
+        });
+    };
+    if current_mode_row {
+        anchored(ui, state, "general/image-folder-book", draw);
+    } else {
+        // Keep the same row layout, but only the current mode owns the search target.
+        ui.scope(|ui| draw(ui, state));
     }
 }
 
@@ -314,7 +341,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "general/ai-processing", |ui, state| {
         ui.label(egui::RichText::new("表示時の AI 処理 (アップスケール / ノイズ除去)").strong());
         ui.add_space(4.0);
-        draw_ai_feature_modes(ui, &mut state.settings.ai_feature_mode);
+        draw_ai_feature_modes(ui, &mut state.settings.ai_feature_mode, state.hq_admission);
         ui.label(
             egui::RichText::new(
                 "画像を見るときの自動アップスケール・ノイズ除去と、白黒漫画モデル・AI 着色に効きます。\n\
@@ -373,14 +400,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             );
         });
         });
-        anchored(ui, state, "general/image-folder-book", |ui, state| {
-        ui.add_enabled_ui(full_mode && state.settings.auto_fullscreen_zip_pdf, |ui| {
-            ui.checkbox(
-                &mut state.settings.auto_fullscreen_image_folders,
-                "画像のみのフォルダは、PDF/ZIP のように本として扱う",
-            );
-        });
-        });
+        draw_image_folder_book_setting(ui, state, false);
         ui.add_space(4.0);
         anchored(ui, state, "general/media-window", |ui, state| {
         ui.add_enabled_ui(full_mode, |ui| {
@@ -412,14 +432,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .weak(),
         );
         ui.add_space(4.0);
-        anchored(ui, state, "general/image-folder-book", |ui, state| {
-        ui.add_enabled_ui(state.settings.detached_viewer_open_images_in_window, |ui| {
-            ui.checkbox(
-                &mut state.settings.auto_fullscreen_image_folders,
-                "画像のみのフォルダは、PDF/ZIP のように本として扱う",
-            );
-        });
-        });
+        draw_image_folder_book_setting(ui, state, true);
     });
 
         ui.label(
@@ -441,6 +454,96 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         .weak(),
     );
     });
+}
+
+#[cfg(test)]
+mod general_anchor_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn image_folder_book_search_scrolls_and_highlights_only_the_current_mode_row() {
+        fn collect_highlights(
+            shape: &egui::Shape,
+            stroke: egui::Stroke,
+            rects: &mut Vec<egui::Rect>,
+        ) {
+            match shape {
+                egui::Shape::Rect(rect) if rect.stroke == stroke => rects.push(rect.rect),
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        collect_highlights(child, stroke, rects);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let anchor = "general/image-folder-book";
+        let label = "画像のみのフォルダは、PDF/ZIP のように本として扱う";
+        let highlight_stroke = egui::Stroke::new(3.0, egui::Color32::from_rgb(1, 2, 3));
+        for multi_window in [false, true] {
+            let settings = Settings {
+                detached_viewer_open_images_in_window: multi_window,
+                auto_fullscreen_zip_pdf: true,
+                ..Settings::default()
+            };
+            let draft = PreferencesState::for_commit(
+                &settings,
+                #[cfg(windows)]
+                &[],
+            );
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(720.0, 300.0))
+                .build_ui_state(
+                    move |root_ui, state| {
+                        root_ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
+                        root_ui.visuals_mut().selection.stroke = highlight_stroke;
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            let output = egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    page_general(ui, &mut state.0);
+                                    // Allow either row to land at the viewport center.
+                                    ui.add_space(400.0);
+                                });
+                            state.1 = output.inner_rect;
+                            state.2 = output.state.clamped_offset().y;
+                        });
+                    },
+                    (draft, egui::Rect::NOTHING, 0.0_f32),
+                );
+            harness.run_steps(3);
+            assert_eq!(harness.state().2, 0.0);
+            harness.state_mut().0.pending_anchor = Some(anchor);
+            harness.run_steps(3);
+            assert_eq!(harness.state().0.pending_anchor, None);
+            assert_eq!(
+                harness.state().0.highlight.map(|value| value.0),
+                Some(anchor)
+            );
+            assert!(harness.state().2 > 0.0);
+
+            let mut rows = harness.query_all_by_label(label).collect::<Vec<_>>();
+            rows.sort_by(|left, right| left.rect().top().total_cmp(&right.rect().top()));
+            assert_eq!(rows.len(), 2);
+            let active = &rows[usize::from(multi_window)];
+            let inactive = &rows[usize::from(!multi_window)];
+            assert!(!active.accesskit_node().is_disabled());
+            assert!(inactive.accesskit_node().is_disabled());
+            assert!(harness.state().1.contains_rect(active.rect()));
+            assert!((active.rect().center().y - harness.state().1.center().y).abs() < 8.0);
+
+            let mut highlights = Vec::new();
+            for clipped in &harness.output().shapes {
+                collect_highlights(&clipped.shape, highlight_stroke, &mut highlights);
+            }
+            assert_eq!(highlights.len(), 1, "multi_window={multi_window}");
+            assert!(highlights[0].contains_rect(active.rect()));
+            assert!(!highlights[0].intersects(inactive.rect()));
+        }
+    }
 }
 
 pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -579,10 +682,10 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
             // width must still fit the page when the preferences window is narrow.
             ui.set_min_width(420.0_f32.min(ui.available_width()));
             if let Some(texture) = &state.ui_font_preview_texture {
-                let available = ui.available_width().min(texture.size_vec2().x);
+                let available = ui.available_width().min(texture.resolution_vec2().x);
                 let size = egui::vec2(
                     available,
-                    texture.size_vec2().y * available / texture.size_vec2().x,
+                    texture.resolution_vec2().y * available / texture.resolution_vec2().x,
                 );
                 ui.image((texture.id(), size));
             } else if state.ui_font_preview_error.is_none() {
@@ -2671,6 +2774,33 @@ pub(super) fn draw_video_normal_wheel_action_settings(
         })
         .response
         .labelled_by(label.id);
+    if *wheel_action == crate::ring_shortcut::VideoNormalWheelActionId::Seek {
+        for (label, seconds) in [
+            (
+                "ホイール:",
+                &mut settings.ring_shortcuts.video_normal_wheel_seek_secs,
+            ),
+            (
+                "Alt+ホイール:",
+                &mut settings.ring_shortcuts.video_normal_wheel_alt_seek_secs,
+            ),
+        ] {
+            ui.horizontal(|ui| {
+                let label = ui.label(label);
+                ui.add(
+                    egui::DragValue::new(seconds)
+                        .range(
+                            crate::settings::VIDEO_SEEK_SECONDS_MIN
+                                ..=crate::settings::VIDEO_SEEK_SECONDS_MAX,
+                        )
+                        .clamp_existing_to_range(false)
+                        .suffix(" 秒"),
+                )
+                .labelled_by(label.id);
+            });
+        }
+        ui.small("下へ回すと進み、上へ回すと戻ります。Shift や Ctrl を押したホイールは今までどおりです。");
+    }
     ui.small("端パネル、シークストリップ、360度表示、拡大表示、タイル表示が使うホイールはこの割り当ての対象外です。");
 }
 
@@ -3953,6 +4083,20 @@ fn draw_operation_assignment_editor_body(
     }
 }
 
+fn draw_command_context_assignment(
+    ui: &mut egui::Ui,
+    action: KeyAction,
+) -> egui::InnerResponse<egui::Response> {
+    crate::ui_helpers::indented_wrapped(ui, 12.0, |ui| {
+        ui.label(format!(
+            "{}: {}",
+            key_action_context_label(action),
+            compact_key_action_label(action)
+        ))
+        .on_hover_text(action.description())
+    })
+}
+
 fn command_editor_source_chord_section(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
@@ -4004,15 +4148,7 @@ fn command_editor_source_chord_section(
             // 読みにくい、実機 FB)。各行は「場所: 操作」で、場所名ぶん軽くインデントする。
             ui.label("現在の割り当て:");
             for action in matches {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(format!(
-                        "{}: {}",
-                        key_action_context_label(action),
-                        compact_key_action_label(action)
-                    ))
-                    .on_hover_text(action.description());
-                });
+                draw_command_context_assignment(ui, action);
             }
         } else {
             // 特定の場所では横並び。複数文脈を含む編集モードは候補と同じ場所名を添える。
@@ -6011,8 +6147,8 @@ pub(super) fn draw_context_menu_layout_settings(
                                 .map(|candidate| candidate.label())
                                 .collect::<Vec<_>>()
                                 .join("、");
-                            // Start at the Grid cursor, so the recorded cell rect
-                            // spans all wrapped content without a centered offset.
+                            // Start at the Grid's content origin, so the recorded
+                            // cell spans all wrapped content without a centered offset.
                             let changed = ui
                                 .scope_builder(
                                     egui::UiBuilder::new()
@@ -6382,14 +6518,18 @@ pub(super) fn draw_context_menu_layout_settings(
     }
 }
 
-// Only single-line controls use this frame. Growable item content starts at the Grid cursor directly.
+// Only single-line controls use this frame. Use the same Grid content origin as
+// the growable item cell; the raw cursor is outside the cell margin in egui 0.38.
 fn context_menu_control_cell<R>(
     ui: &mut egui::Ui,
     width: f32,
     first_line_height: f32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, first_line_height));
+    let rect = egui::Rect::from_min_size(
+        ui.available_rect_before_wrap().min,
+        egui::vec2(width, first_line_height),
+    );
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -9402,6 +9542,9 @@ pub(super) fn draw_video_bar_visibility_settings(
 }
 
 pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "video/audio-output", |ui, state| {
+        super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices);
+    });
     {
         anchored(ui, state, "video/hardware-decode", |ui, state| {
             let s = &mut state.settings;
@@ -9980,16 +10123,30 @@ pub(super) fn page_vst3(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(8.0);
 
     // ポータブル配布物の host が欠けている場合も、起動時の能力判定に合わせる。
-    if !crate::video::dsp::vst3_supported() {
+    let supported = crate::video::dsp::vst3_supported();
+    if !supported {
         state.settings.vst3_enabled = false;
-        anchored(ui, state, "vst3/enabled", |ui, _state| {
+    }
+    anchored(ui, state, "vst3/enabled", |ui, state| {
+        if supported {
+            ui.checkbox(
+                &mut state.settings.vst3_enabled,
+                "VST3 プラグイン処理を有効にする",
+            )
+            .on_hover_text(
+                "ON: 動画再生時に下のチェーンのプラグインを順番に通します。\n\
+         OFF (既定): プラグイン処理なし (= 通常再生)。",
+            );
+        } else {
             let mut off = false;
             ui.add_enabled(
                 false,
                 egui::Checkbox::new(&mut off, "VST3 プラグイン処理を有効にする"),
             )
             .on_hover_text("VST3 ホストのファイルが見つかりません");
-        });
+        }
+    });
+    if !supported {
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(
@@ -10001,17 +10158,6 @@ pub(super) fn page_vst3(ui: &mut egui::Ui, state: &mut PreferencesState) {
         );
         return;
     }
-
-    anchored(ui, state, "vst3/enabled", |ui, state| {
-        ui.checkbox(
-            &mut state.settings.vst3_enabled,
-            "VST3 プラグイン処理を有効にする",
-        )
-        .on_hover_text(
-            "ON: 動画再生時に下のチェーンのプラグインを順番に通します。\n\
-         OFF (既定): プラグイン処理なし (= 通常再生)。",
-        );
-    });
 
     if !state.settings.vst3_enabled {
         ui.add_space(4.0);
@@ -12401,6 +12547,126 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
 }
 
 #[cfg(test)]
+mod video_normal_wheel_setting_tests {
+    use super::*;
+    use crate::ring_shortcut::{
+        VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS, VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS,
+        VideoNormalWheelActionId,
+    };
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn video_normal_wheel_seek_controls_only_appear_for_seek_and_keep_settings() {
+        for action in VideoNormalWheelActionId::available() {
+            let mut settings = Settings::default();
+            settings.ring_shortcuts.video_normal_wheel_action = *action;
+            let expected = settings.ring_shortcuts.video_normal_wheel_settings();
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(480.0, 220.0))
+                .build_ui_state(draw_video_normal_wheel_action_settings, settings);
+            harness.run();
+            let controls: Vec<_> = harness
+                .query_all_by_role(egui::accesskit::Role::SpinButton)
+                .collect();
+            if *action == VideoNormalWheelActionId::Seek {
+                assert_eq!(controls.len(), 2);
+                for (label, seconds) in [
+                    ("ホイール:", VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS),
+                    ("Alt+ホイール:", VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS),
+                ] {
+                    let label = harness.get_by_role_and_label(egui::accesskit::Role::Label, label);
+                    let control = harness.get_by(|node| {
+                        node.role() == egui::accesskit::Role::SpinButton
+                            && node
+                                .labelled_by()
+                                .any(|node| node.id() == label.accesskit_node().id())
+                    });
+                    assert_eq!(
+                        control.accesskit_node().numeric_value(),
+                        Some(f64::from(seconds))
+                    );
+                    assert_eq!(
+                        control.accesskit_node().min_numeric_value(),
+                        Some(f64::from(crate::settings::VIDEO_SEEK_SECONDS_MIN))
+                    );
+                    assert_eq!(
+                        control.accesskit_node().max_numeric_value(),
+                        Some(f64::from(crate::settings::VIDEO_SEEK_SECONDS_MAX))
+                    );
+                }
+                harness.get_by_label("下へ回すと進み、上へ回すと戻ります。Shift や Ctrl を押したホイールは今までどおりです。");
+            } else {
+                assert!(controls.is_empty());
+            }
+            assert_eq!(
+                harness.state().ring_shortcuts.video_normal_wheel_settings(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn video_normal_wheel_seek_controls_edit_both_values_and_preserve_unedited_raw_values() {
+        let mut settings = Settings::default();
+        settings.ring_shortcuts.video_normal_wheel_action = VideoNormalWheelActionId::Seek;
+        settings.ring_shortcuts.video_normal_wheel_seek_secs = 0;
+        settings.ring_shortcuts.video_normal_wheel_alt_seek_secs = u32::MAX;
+        let expected = settings.ring_shortcuts.video_normal_wheel_settings();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(480.0, 220.0))
+            .build_ui_state(draw_video_normal_wheel_action_settings, settings);
+        harness.run();
+        assert_eq!(
+            harness.state().ring_shortcuts.video_normal_wheel_settings(),
+            expected
+        );
+        for (label, text) in [("ホイール:", "17"), ("Alt+ホイール:", "83")] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+                .focus();
+            harness.run();
+            harness.get_by_label(label).type_text(text);
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+        }
+        assert_eq!(
+            harness.state().ring_shortcuts.video_normal_wheel_seek_secs,
+            17
+        );
+        assert_eq!(
+            harness
+                .state()
+                .ring_shortcuts
+                .video_normal_wheel_alt_seek_secs,
+            83
+        );
+    }
+
+    /// Renders through the GPU snapshot harness, so it lives in the nextest `gpu` group.
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        fn video_normal_wheel_seek_settings_snapshot_dark() {
+            let mut settings = Settings::default();
+            settings.ring_shortcuts.video_normal_wheel_action = VideoNormalWheelActionId::Seek;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                    crate::ui_fonts::configure_fonts(ctx);
+                })
+                .with_size(egui::vec2(480.0, 200.0))
+                .build_ui_state(draw_video_normal_wheel_action_settings, settings);
+            harness.run();
+            harness.snapshot("video_normal_wheel_seek_settings_dark");
+        }
+    }
+}
+
+#[cfg(test)]
 mod fullscreen_in_page_scroll_setting_tests {
     use super::*;
 
@@ -14130,6 +14396,37 @@ mod ai_model_info_tests {
         }
     }
 
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        fn hq_preferences_mode_choices_available_snapshot_dark() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(620.0, 110.0))
+                .build_ui_state(
+                    |root_ui, selected| {
+                        crate::os_theme::apply_resolved(
+                            root_ui.ctx(),
+                            crate::os_theme::ResolvedTheme::Dark,
+                        );
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                draw_ai_feature_modes(
+                                    ui,
+                                    selected,
+                                    crate::hq_model_addon::Admission::Downloaded,
+                                );
+                            });
+                        });
+                    },
+                    AiFeatureMode::HighQuality,
+                );
+            harness.run();
+            harness.snapshot("hq_preferences_mode_choices_available_dark");
+        }
+    }
+
     #[test]
     fn mode_radios_read_the_table_and_preserve_the_selected_mode() {
         use crate::ai::model_footprint::{
@@ -14147,11 +14444,20 @@ mod ai_model_info_tests {
                         })
                         .with_size(egui::vec2(1093.0, 900.0))
                         .build_ui_state(
-                            |ui, selected| draw_ai_feature_modes(ui, selected),
+                            |ui, selected| {
+                                draw_ai_feature_modes(
+                                    ui,
+                                    selected,
+                                    crate::hq_model_addon::Admission::Missing,
+                                )
+                            },
                             AiFeatureMode::Disabled,
                         );
                     harness.run();
-                    let label = crate::hq_model_addon::mode_choice_label(mode);
+                    let label = crate::hq_model_addon::mode_choice_label(
+                        mode,
+                        crate::hq_model_addon::Admission::Missing,
+                    );
                     harness.get_by_label(&label).hover();
                     harness.run();
                     let tooltip = mode_tooltip(mode);
@@ -14178,12 +14484,21 @@ mod ai_model_info_tests {
                     })
                     .with_size(size)
                     .build_ui_state(
-                        |ui, selected| draw_ai_feature_modes(ui, selected),
+                        |ui, selected| {
+                            draw_ai_feature_modes(
+                                ui,
+                                selected,
+                                crate::hq_model_addon::Admission::Missing,
+                            )
+                        },
                         AiFeatureMode::Disabled,
                     );
                 harness.run();
                 harness
-                    .get_by_label(&crate::hq_model_addon::mode_choice_label(mode))
+                    .get_by_label(&crate::hq_model_addon::mode_choice_label(
+                        mode,
+                        crate::hq_model_addon::Admission::Missing,
+                    ))
                     .hover();
                 harness.run();
                 let rect = harness.get_by_label(&mode_tooltip(mode)).rect();
@@ -14287,6 +14602,42 @@ mod ai_size_limit_preferences_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn command_assignment_1095_all_context_long_label_wraps_inside_inset() {
+        let action = *KeyAction::all()
+            .iter()
+            .filter(|action| action.is_user_facing())
+            .max_by_key(|&&action| compact_key_action_label(action).chars().count())
+            .unwrap();
+        for width in [120.0, 160.0] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(width, 400.0))
+                .build_ui_state(
+                    move |ui, state: &mut (egui::Rect, egui::Rect, egui::Rect)| {
+                        state.0 = ui.available_rect_before_wrap();
+                        // The exact renderer used by place "all"; omit the
+                        // independent key picker and assignment-candidate list.
+                        state.1 = super::draw_command_context_assignment(ui, action)
+                            .inner
+                            .rect;
+                        assert!(state.1.height() > ui.spacing().interact_size.y);
+                        state.2 = ui.label("after").rect;
+                    },
+                    (
+                        egui::Rect::NOTHING,
+                        egui::Rect::NOTHING,
+                        egui::Rect::NOTHING,
+                    ),
+                );
+            harness.run();
+            let (parent, label, after) = *harness.state();
+            assert!((label.left() - parent.left() - 12.0).abs() <= 0.5);
+            assert!(label.right() <= parent.right() + 0.5);
+            assert!(after.top() > label.bottom());
+        }
+    }
+
     use super::{
         AI_SIZE_LIMIT_OPTIONS, KeyboardPickerCell, OperationAssignmentTab,
         OperationAssignmentTarget, PreferencesState, apply_command_editor, bake_stage_rows,
@@ -16845,20 +17196,21 @@ mod tests {
     fn command_chords_keep_one_line_and_reserve_measured_column_width() {
         use egui_kittest::kittest::Queryable;
 
-        for (width, zoom, font_size) in [(760.0, 1.0, 13.0), (300.0, 1.0, 20.0), (760.0, 2.0, 17.0)]
+        for (width, scale, font_size) in
+            [(760.0, 1.0, 13.0), (300.0, 1.0, 20.0), (760.0, 2.0, 17.0)]
         {
             let state = command_chord_layout_state();
             let mut harness = crate::test_ui::builder()
-                .with_size(egui::vec2(width, 720.0))
+                .with_size(egui::vec2(width, 720.0) / scale)
+                .with_pixels_per_point(scale)
+                .with_context_setup(crate::ui_fonts::configure_fonts)
                 .build_ui_state(
-                    move |ui, (state, expected, fonts_ready)| {
-                        if !*fonts_ready {
-                            crate::ui_fonts::configure_fonts(ui.ctx());
-                            ui.ctx().set_zoom_factor(zoom);
-                            *fonts_ready = true;
-                            ui.ctx().request_repaint();
-                            return;
-                        }
+                    move |ui, (state, expected)| {
+                        crate::test_ui::assert_logical_viewport(
+                            ui.ctx(),
+                            egui::vec2(width, 720.0) / scale,
+                            scale,
+                        );
                         ui.style_mut().text_styles.insert(
                             egui::TextStyle::Monospace,
                             egui::FontId::monospace(font_size),
@@ -16880,7 +17232,7 @@ mod tests {
                         }
                         super::command_list(ui, state, &keymap);
                     },
-                    (state, Vec::<(String, egui::Vec2)>::new(), false),
+                    (state, Vec::<(String, egui::Vec2)>::new()),
                 );
             harness.run();
             let expected = &harness.state().1;

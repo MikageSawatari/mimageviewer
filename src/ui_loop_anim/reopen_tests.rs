@@ -401,7 +401,7 @@ pub(super) mod gpu_tests {
         };
         assert_eq!(edit.doc.work_size, [4, 4]);
         assert_eq!(edit.doc.period_s, 7.);
-        assert_eq!(edit.source.size, [4, 4]);
+        assert_eq!(edit.source.resolution(), [4, 4]);
         assert_eq!(edit.revision, 1);
         assert_ne!(edit.doc.basis.composed_hash, recipe.doc.basis.composed_hash);
         assert_eq!(edit.doc.basis.composed_size, [8, 8]);
@@ -512,7 +512,7 @@ pub(super) mod gpu_tests {
             unreachable!()
         };
         assert_eq!(edit.doc.work_size, [8, 8]);
-        assert_eq!(edit.source.size, [8, 8]);
+        assert_eq!(edit.source.resolution(), [8, 8]);
         assert_eq!(edit.doc.basis.composed_size, [16, 16]);
         assert_eq!(
             edit.doc.basis.composed_hash,

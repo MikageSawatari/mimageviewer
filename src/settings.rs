@@ -44,6 +44,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use uuid::Uuid;
 
+use crate::version_highlights::UpgradeOrigin;
+
 pub use mimageviewer_agent_ipc::{AgentLevel, PermissionSnapshot};
 
 pub const MAX_FAVORITES: usize = 100;
@@ -1487,6 +1489,123 @@ impl FacetTagSort {
     }
 }
 
+/// Which endpoint is being edited. Bounds constrain only that endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FacetRangeSide {
+    Lower,
+    Upper,
+}
+
+fn facet_edit_range<T: Ord + Copy>(
+    absolute_min: T,
+    absolute_max: T,
+    sibling: Option<T>,
+    side: FacetRangeSide,
+) -> Option<std::ops::RangeInclusive<T>> {
+    let (min, max) = match side {
+        FacetRangeSide::Lower => (
+            absolute_min,
+            sibling.map_or(absolute_max, |v| v.min(absolute_max)),
+        ),
+        FacetRangeSide::Upper => (
+            sibling.map_or(absolute_min, |v| v.max(absolute_min)),
+            absolute_max,
+        ),
+    };
+    (min <= max).then_some(min..=max)
+}
+
+pub(crate) fn facet_date_edit_range(
+    sibling: Option<FacetCalendarDate>,
+    side: FacetRangeSide,
+) -> Option<std::ops::RangeInclusive<FacetCalendarDate>> {
+    facet_edit_range(
+        FacetCalendarDate::new(1970, 1, 1),
+        FacetCalendarDate::new(9999, 12, 31),
+        sibling,
+        side,
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FacetDateComponent {
+    Year,
+    Month,
+    Day,
+}
+
+/// Change only the requested component (apart from month-length sanitation).
+/// Sanitized dates are monotonic in each component, so two binary searches
+/// find the nonempty component interval without scanning thousands of years.
+pub(crate) fn facet_date_component_edit(
+    current: FacetCalendarDate,
+    component: FacetDateComponent,
+    requested: i32,
+    sibling: Option<FacetCalendarDate>,
+    side: FacetRangeSide,
+) -> Option<FacetCalendarDate> {
+    let range = facet_date_edit_range(sibling, side)?;
+    let (min, max) = match component {
+        FacetDateComponent::Year => (1970, 9999),
+        FacetDateComponent::Month => (1, 12),
+        FacetDateComponent::Day => (1, 31),
+    };
+    let candidate = |value: i32| {
+        let mut date = current;
+        match component {
+            FacetDateComponent::Year => date.year = value,
+            FacetDateComponent::Month => date.month = value as u8,
+            FacetDateComponent::Day => date.day = value as u8,
+        }
+        date.sanitize();
+        date
+    };
+    let first_true = |predicate: &dyn Fn(i32) -> bool| {
+        let (mut low, mut high) = (min, max + 1);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if predicate(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        low
+    };
+    let first = first_true(&|value| candidate(value) >= *range.start());
+    let after_last = first_true(&|value| candidate(value) > *range.end());
+    (first < after_last).then(|| candidate(requested.clamp(first, after_last - 1)))
+}
+
+/// Duration keeps zero as an actual bound.
+pub(crate) fn facet_integer_edit_range(
+    sibling: Option<u32>,
+    side: FacetRangeSide,
+) -> std::ops::RangeInclusive<u32> {
+    facet_edit_range(0, u32::MAX, sibling, side).expect("u32 endpoint has a representable range")
+}
+
+pub(crate) fn facet_page_count_edit_range(
+    sibling: Option<u32>,
+    side: FacetRangeSide,
+) -> std::ops::RangeInclusive<u32> {
+    facet_integer_edit_range(sibling.filter(|value| *value > 0), side)
+}
+
+pub(crate) fn facet_size_edit_range(
+    unit: FacetSizeUnit,
+    sibling_bytes: Option<u64>,
+    side: FacetRangeSide,
+) -> Option<std::ops::RangeInclusive<u32>> {
+    let scale = unit.bytes_per_unit();
+    let sibling = sibling_bytes.map(|bytes| match side {
+        FacetRangeSide::Lower => bytes / scale,
+        FacetRangeSide::Upper => bytes.div_ceil(scale),
+    });
+    let range = facet_edit_range(0_u64, u64::from(u32::MAX), sibling, side)?;
+    Some(*range.start() as u32..=*range.end() as u32)
+}
+
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
 )]
@@ -1619,7 +1738,7 @@ pub enum FacetDatePreset {
 
 impl FacetDatePreset {
     pub fn label(self) -> String {
-        match self {
+        match self.sanitized() {
             Self::Today => "今日".to_string(),
             Self::Last3Days => "3日以内".to_string(),
             Self::Last7Days => "7日以内".to_string(),
@@ -1683,15 +1802,16 @@ impl FacetDatePreset {
     }
 
     pub fn matches_mtime(self, mtime: i64, now: i64) -> bool {
+        let preset = self.sanitized();
         if mtime <= 0 {
             return false;
         }
         let modified = local_calendar_date_from_unix(mtime).ordinal();
-        if let Some(days) = self.days() {
+        if let Some(days) = preset.days() {
             let today = local_calendar_date_from_unix(now).ordinal();
             return modified >= today.saturating_sub(days.saturating_sub(1));
         }
-        match self {
+        match preset {
             Self::Range { start, end } => {
                 start.is_none_or(|start| modified >= start.ordinal())
                     && end.is_none_or(|end| modified <= end.ordinal())
@@ -5343,9 +5463,69 @@ pub(crate) struct FavoriteViewOverlay {
     pub(crate) common: FavoriteViewState,
 }
 
+/// Physical audio routing is local to this PC and is not transferred.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AudioOutputMode {
+    #[default]
+    Shared,
+    WasapiExclusive,
+    Asio,
+}
+
+#[cfg(test)]
+mod audio_output_settings_tests {
+    use super::{AudioOutputMode, Settings};
+
+    #[test]
+    fn old_settings_default_to_shared_windows_default_output() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.audio_output_mode, AudioOutputMode::Shared);
+        assert!(settings.audio_output_device_id.is_none());
+        assert!(settings.audio_output_device_label.is_empty());
+        assert!(settings.audio_output_sample_rate.is_none());
+    }
+
+    #[test]
+    fn audio_output_settings_roundtrip_including_unavailable_asio() {
+        for mode in [
+            AudioOutputMode::Shared,
+            AudioOutputMode::WasapiExclusive,
+            AudioOutputMode::Asio,
+        ] {
+            let settings = Settings {
+                audio_output_mode: mode,
+                audio_output_device_id: Some("endpoint-or-driver".to_owned()),
+                audio_output_device_label: "output".to_owned(),
+                audio_output_sample_rate: Some(96_000),
+                ..Settings::default()
+            };
+            let loaded: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(loaded.audio_output_mode, mode);
+            assert_eq!(
+                loaded.audio_output_device_id,
+                settings.audio_output_device_id
+            );
+            assert_eq!(
+                loaded.audio_output_device_label,
+                settings.audio_output_device_label
+            );
+            assert_eq!(loaded.audio_output_sample_rate, Some(96_000));
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(remote = "Settings")]
 pub struct Settings {
+    #[serde(default)]
+    pub audio_output_mode: AudioOutputMode,
+    #[serde(default)]
+    pub audio_output_device_id: Option<String>,
+    #[serde(default)]
+    pub audio_output_device_label: String,
+    #[serde(default)]
+    pub audio_output_sample_rate: Option<u32>,
     /// OS-global board shortcuts are preferences, separate from the application keymap.
     #[serde(default)]
     pub(crate) ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
@@ -7332,7 +7512,8 @@ pub struct Settings {
     #[serde(default)]
     pub last_seen_version: Option<String>,
     /// 最後に利用者が「重要な変更点」を閉じた版。起動しただけでは進めない。
-    /// 旧設定の欠落値は load 時に前回起動版 (新規なら現行版) へ移行・保存する。
+    /// 欠落値は load 時に前回起動版へ初期化する。版記録のない保存済み設定は
+    /// 書庫の告知直前の区切り、新規は現行版とし、保存を抑止した起動では初期化しない。
     #[serde(default)]
     pub whats_new_acknowledged_version: Option<String>,
 }
@@ -8886,6 +9067,10 @@ fn sanitize_optional_details_column_width(width: &mut Option<f32>) {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            audio_output_mode: AudioOutputMode::Shared,
+            audio_output_device_id: None,
+            audio_output_device_label: String::new(),
+            audio_output_sample_rate: None,
             ref_board_hotkeys: Default::default(),
             ref_board_history_enabled: true,
             ref_board_border_enabled: true,
@@ -9021,9 +9206,9 @@ impl Default for Settings {
             edit_preview_cache_enabled: true,
             edit_preview_cache_max_bytes: default_edit_preview_cache_max_bytes(),
             archive_cache_max_bytes: default_archive_cache_max_bytes(),
-            archive_file_handling: ArchiveFileHandling::Ask,
+            archive_file_handling: ArchiveFileHandling::Convert,
             epub_file_handling: EpubFileHandling::Ask,
-            archive_convert_without_dialog: false,
+            archive_convert_without_dialog: true,
             batch_cache_zip_contents: false,
             batch_cache_pdf_contents: false,
             search_index_checks: Vec::new(),
@@ -10745,15 +10930,15 @@ impl Settings {
         Self::load_with_meta().settings
     }
 
-    /// v2.9.0 の「重要な変更点」が表示対象になる更新で、クリック選択方式を一度だけ
-    /// Explorer へ切り替える。判定は告知エントリ集合から導出し、独自の版比較を持たない。
+    /// v2.9.0 の告知の版をまたぐ更新で、クリック選択方式を一度だけ Explorer へ切り替える。
+    /// 判定は移行用の来歴と告知エントリ集合から導出し、独自の版比較を持たない。
     fn migrate_grid_click_selection_to_explorer(
         &mut self,
-        previous_last_seen_version: Option<&str>,
+        origin: UpgradeOrigin<'_>,
         current_version: &str,
     ) -> bool {
         if !crate::version_highlights::grid_click_selection_explorer_upgrade_required(
-            previous_last_seen_version,
+            origin,
             current_version,
         ) {
             return false;
@@ -10770,7 +10955,7 @@ impl Settings {
     /// thereafter. The backward value is deliberately never migrated.
     fn migrate_ai_prefetch_forward_for_spreads(
         &mut self,
-        previous_last_seen_version: Option<&str>,
+        origin: UpgradeOrigin<'_>,
         current_version: &str,
     ) -> bool {
         if self.ai_upscale_prefetch_forward != AI_PREFETCH_FORWARD_LEGACY_DEFAULT {
@@ -10778,13 +10963,31 @@ impl Settings {
         }
 
         if !crate::version_highlights::ai_prefetch_spread_default_upgrade_required(
-            previous_last_seen_version,
+            origin,
             current_version,
         ) {
             return false;
         }
 
         self.ai_upscale_prefetch_forward = default_ai_upscale_prefetch_forward();
+        true
+    }
+
+    /// v6.3.0 の告知と同じ境界で、解決済みの Ask だけを一度 Convert へ移す。
+    fn migrate_archive_auto_convert_default(
+        &mut self,
+        origin: UpgradeOrigin<'_>,
+        current_version: &str,
+    ) -> bool {
+        if self.archive_file_handling_resolved() != ArchiveFileHandling::Ask
+            || !crate::version_highlights::archive_auto_convert_default_upgrade_required(
+                origin,
+                current_version,
+            )
+        {
+            return false;
+        }
+        self.set_archive_file_handling(ArchiveFileHandling::Convert);
         true
     }
 
@@ -11013,6 +11216,8 @@ impl Settings {
         }
         let mut settings = outcome.settings;
         let previous_last_seen_version = settings.last_seen_version.clone();
+        let upgrade_origin =
+            UpgradeOrigin::from_boot_source(source, previous_last_seen_version.as_deref());
 
         // SQLite 化で「文字列のままディスク上にいる外部編集 settings.json」のパスは
         // 消えているが、scheme migration が将来追加される可能性は残るので、`Settings::load`
@@ -11128,14 +11333,12 @@ impl Settings {
         // バージョン跨ぎの安全網 (#4) を SQLite 版に置換:
         // - 旧版は `settings.json` を `settings.json.preupgrade-v<old>` に std::fs::copy
         // - 新版は `settings.db` を `settings.db.preupgrade-v<old>` に `VACUUM INTO` snapshot
-        let grid_click_selection_mode_migrated = settings.migrate_grid_click_selection_to_explorer(
-            previous_last_seen_version.as_deref(),
-            current_version,
-        );
-        let ai_prefetch_forward_migrated = settings.migrate_ai_prefetch_forward_for_spreads(
-            previous_last_seen_version.as_deref(),
-            current_version,
-        );
+        let grid_click_selection_mode_migrated =
+            settings.migrate_grid_click_selection_to_explorer(upgrade_origin, current_version);
+        let ai_prefetch_forward_migrated =
+            settings.migrate_ai_prefetch_forward_for_spreads(upgrade_origin, current_version);
+        let archive_auto_convert_default_migrated =
+            settings.migrate_archive_auto_convert_default(upgrade_origin, current_version);
         let prev_version = settings.last_seen_version.clone();
         let version_marker_changed = prev_version.as_deref() != Some(current_version);
         let actual_version_change = prev_version
@@ -11177,9 +11380,8 @@ impl Settings {
         let whats_new_acknowledgement_migrated = settings.whats_new_acknowledged_version.is_none();
         if whats_new_acknowledgement_migrated && db_loaded {
             settings.whats_new_acknowledged_version = Some(
-                previous_last_seen_version
-                    .as_deref()
-                    .unwrap_or(current_version)
+                upgrade_origin
+                    .notice_acknowledgement_baseline(current_version)
                     .to_owned(),
             );
         }
@@ -11217,6 +11419,7 @@ impl Settings {
             || mouse_nav_clean_install_defaulted
             || grid_click_selection_mode_migrated
             || ai_prefetch_forward_migrated
+            || archive_auto_convert_default_migrated
             || toolbar_sort_size_options_migrated
             || toolbar_sort_name_numeric_desc_options_migrated
             || toolbar_sort_rating_options_migrated
@@ -12273,8 +12476,10 @@ impl Settings {
         // ── 操作カスタマイズ (設定メニューの専用ダイアログで編集) ──
         // 環境設定を開いたままキー / 右ドラッグ / リング / ジェスチャ設定を変更して OK した場合、
         // 環境設定側の古い snapshot で巻き戻らないよう live 値を引き継ぐ。
-        self.keymap = src.keymap.clone();
-        self.ring_shortcuts = src.ring_shortcuts.clone();
+        // 共通編集の値は prepare_preferences_edited_settings_for_commit で三者解決する。
+        crate::operation_customize_share::OperationCustomizeBundle::from_settings(src)
+            .with_preferences_owned_settings(self)
+            .apply_to(self);
         // SNS 分割パネルでライブ更新する直前値。環境設定側の古い snapshot で
         // 投稿先・枚数・継ぎ目・枠比率を巻き戻さない。
         self.sns_split_target = src.sns_split_target.take();
@@ -12574,6 +12779,340 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    // §1.1078 段2: released DB/JSON を実際の bootstrap 経路で読む回帰。
+    mod archive_auto_1078 {
+        use super::*;
+        use crate::settings_db::{BootSource, SettingsDb};
+        use crate::version_highlights::{self, ARCHIVE_AUTO_CONVERT_DEFAULT_VERSION as CURRENT};
+
+        fn stored() -> Settings {
+            crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap()
+        }
+
+        fn notices(settings: &Settings) -> Vec<&'static str> {
+            notices_at(settings, CURRENT)
+        }
+
+        fn notices_at(settings: &Settings, current: &str) -> Vec<&'static str> {
+            version_highlights::highlights_to_show(
+                settings.whats_new_acknowledged_version.as_deref(),
+                current,
+                version_highlights::table(),
+            )
+            .iter()
+            .map(|entry| entry.version)
+            .collect()
+        }
+
+        fn released(handling: ArchiveFileHandling, version: Option<&str>) -> Settings {
+            let mut settings = Settings::default();
+            settings.set_archive_file_handling(handling);
+            settings.last_seen_version = version.map(str::to_owned);
+            settings.whats_new_acknowledged_version = None;
+            settings.grid_click_selection_mode = GridClickSelectionMode::Check;
+            settings.ai_upscale_prefetch_forward = 2;
+            settings
+        }
+
+        fn save_db(settings: &Settings) {
+            SettingsDb::create_new(&crate::data_dir::get())
+                .unwrap()
+                .save_full(settings)
+                .unwrap();
+        }
+
+        fn assert_handling(settings: &Settings, expected: ArchiveFileHandling) {
+            assert_eq!(settings.archive_file_handling, expected);
+            assert_eq!(
+                settings.archive_convert_without_dialog,
+                expected == ArchiveFileHandling::Convert
+            );
+        }
+
+        #[test]
+        fn clean_install_and_second_boot_keep_current_acknowledgement_without_migrations() {
+            let _env = setup_backup_env();
+            assert_handling(&Settings::default(), ArchiveFileHandling::Convert);
+            // serde defaults still describe an older file, independently of new installs.
+            let legacy: Settings = serde_json::from_str("{}").unwrap();
+            assert_eq!(legacy.archive_file_handling, ArchiveFileHandling::Legacy);
+            assert!(!legacy.archive_convert_without_dialog);
+            let first = Settings::load_with_meta_for_version(CURRENT);
+            assert_eq!(first.meta.boot_source, BootSource::CleanInstall);
+            assert_handling(&first.settings, ArchiveFileHandling::Convert);
+            assert_eq!(first.settings.last_seen_version.as_deref(), Some(CURRENT));
+            assert_eq!(
+                first.settings.whats_new_acknowledged_version.as_deref(),
+                Some(CURRENT)
+            );
+            assert!(notices(&first.settings).is_empty());
+            assert_handling(&stored(), ArchiveFileHandling::Convert);
+            reset_backup_state_for_test();
+            let unchanged = Settings::load_with_meta_for_version(CURRENT);
+            assert_eq!(unchanged.meta.boot_source, BootSource::LoadedExistingDb);
+            assert_handling(&unchanged.settings, ArchiveFileHandling::Convert);
+            assert_eq!(
+                unchanged.settings.whats_new_acknowledged_version.as_deref(),
+                Some(CURRENT)
+            );
+            assert!(notices(&unchanged.settings).is_empty());
+            // These choices expose an accidental UnknownSaved classification on the next boot.
+            let mut choices = first.settings;
+            choices.set_archive_file_handling(ArchiveFileHandling::Ask);
+            choices.grid_click_selection_mode = GridClickSelectionMode::Check;
+            choices.ai_upscale_prefetch_forward = 2;
+            assert!(choices.save_checked());
+            reset_backup_state_for_test();
+            let second = Settings::load_with_meta_for_version(CURRENT);
+            assert_eq!(second.meta.boot_source, BootSource::LoadedExistingDb);
+            assert_eq!(
+                second.meta.previous_last_seen_version.as_deref(),
+                Some(CURRENT)
+            );
+            assert_handling(&second.settings, ArchiveFileHandling::Ask);
+            assert_eq!(
+                second.settings.grid_click_selection_mode,
+                GridClickSelectionMode::Check
+            );
+            assert_eq!(second.settings.ai_upscale_prefetch_forward, 2);
+            assert_eq!(
+                second.settings.whats_new_acknowledged_version.as_deref(),
+                Some(CURRENT)
+            );
+            assert!(notices(&second.settings).is_empty());
+        }
+
+        #[test]
+        fn released_db_migrates_ask_only_and_persists_legacy_bool() {
+            for previous in ["0.9.0", "6.2.0", "6.2.9"] {
+                for handling in [
+                    ArchiveFileHandling::Ask,
+                    ArchiveFileHandling::Ignore,
+                    ArchiveFileHandling::Convert,
+                ] {
+                    let _env = setup_backup_env();
+                    save_db(&released(handling, Some(previous)));
+                    let loaded = Settings::load_with_meta_for_version(CURRENT);
+                    assert_eq!(loaded.meta.boot_source, BootSource::LoadedExistingDb);
+                    let expected = if handling == ArchiveFileHandling::Ask {
+                        ArchiveFileHandling::Convert
+                    } else {
+                        handling
+                    };
+                    assert_handling(&loaded.settings, expected);
+                    assert_handling(&stored(), expected);
+                    assert_eq!(stored().last_seen_version.as_deref(), Some(CURRENT));
+                    assert!(notices(&loaded.settings).contains(&CURRENT));
+                    // All three migrations are one-time even if the user restores the old choices.
+                    let mut choices = loaded.settings;
+                    choices.set_archive_file_handling(ArchiveFileHandling::Ask);
+                    choices.grid_click_selection_mode = GridClickSelectionMode::Check;
+                    choices.ai_upscale_prefetch_forward = 2;
+                    assert!(choices.save_checked());
+                    reset_backup_state_for_test();
+                    let reloaded = Settings::load_with_meta_for_version(CURRENT).settings;
+                    assert_handling(&reloaded, ArchiveFileHandling::Ask);
+                    assert_eq!(
+                        reloaded.grid_click_selection_mode,
+                        GridClickSelectionMode::Check,
+                    );
+                    assert_eq!(reloaded.ai_upscale_prefetch_forward, 2);
+                }
+            }
+        }
+
+        #[test]
+        fn released_db_with_legacy_bool_only_resolves_before_boundary_migration() {
+            let _env = setup_backup_env();
+            save_db(&released(ArchiveFileHandling::Ask, Some("6.2.0")));
+            let conn =
+                rusqlite::Connection::open(crate::data_dir::get().join("settings.db")).unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key = 'archive_file_handling'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            let loaded = Settings::load_with_meta_for_version(CURRENT);
+            assert_handling(&loaded.settings, ArchiveFileHandling::Convert);
+            assert_handling(&stored(), ArchiveFileHandling::Convert);
+        }
+
+        #[test]
+        fn v6_3_or_newer_saved_ask_survives_same_version_upgrade_and_downgrade() {
+            for (previous, current) in [
+                ("6.3.0", "6.3.0"),
+                ("6.3.0", "6.3.1"),
+                ("6.3.0", "6.4.0"),
+                ("6.4.0", "6.3.0"),
+                ("6.2.0", "6.2.1"),
+            ] {
+                let _env = setup_backup_env();
+                save_db(&released(ArchiveFileHandling::Ask, Some(previous)));
+                assert_handling(
+                    &Settings::load_with_meta_for_version(current).settings,
+                    ArchiveFileHandling::Ask,
+                );
+                assert_handling(&stored(), ArchiveFileHandling::Ask);
+            }
+        }
+
+        #[test]
+        fn unknown_saved_db_json_and_recovered_backup_migrate_once_and_keep_unread_range() {
+            for (source, current) in [
+                BootSource::LoadedExistingDb,
+                BootSource::MigratedFromJson,
+                BootSource::RestoredFromDbBackup,
+            ]
+            .into_iter()
+            .flat_map(|source| [CURRENT, "6.4.0"].map(|current| (source, current)))
+            {
+                let _env = setup_backup_env();
+                let dir = crate::data_dir::get();
+                if source == BootSource::MigratedFromJson {
+                    // v0.8.2-shaped legacy fields; no version, acknowledgement or new enum.
+                    std::fs::write(dir.join("settings.json"), br#"{"archive_convert_without_dialog":false,"ai_upscale_prefetch_forward":2}"#).unwrap();
+                } else {
+                    save_db(&released(ArchiveFileHandling::Ask, None));
+                    let conn = rusqlite::Connection::open(dir.join("settings.db")).unwrap();
+                    conn.execute("DELETE FROM settings_kv WHERE key IN ('last_seen_version', 'whats_new_acknowledged_version')", []).unwrap();
+                    drop(conn);
+                    if source == BootSource::RestoredFromDbBackup {
+                        let db = SettingsDb::open(&dir).unwrap();
+                        db.backup_to(&dir.join("settings.db.bak1")).unwrap();
+                        drop(db);
+                        std::fs::remove_file(dir.join("settings.db")).unwrap();
+                        std::fs::write(dir.join("settings.db"), b"GARBAGE").unwrap();
+                        let _ = std::fs::remove_file(dir.join("settings.db-wal"));
+                        let _ = std::fs::remove_file(dir.join("settings.db-shm"));
+                    }
+                }
+                let first = Settings::load_with_meta_for_version(current);
+                assert_eq!(first.meta.boot_source, source);
+                assert_eq!(first.meta.previous_last_seen_version, None);
+                assert_handling(&first.settings, ArchiveFileHandling::Convert);
+                assert_eq!(
+                    first.settings.grid_click_selection_mode,
+                    GridClickSelectionMode::Explorer
+                );
+                assert_eq!(first.settings.ai_upscale_prefetch_forward, 3);
+                assert_eq!(
+                    first.settings.whats_new_acknowledged_version.as_deref(),
+                    Some(UpgradeOrigin::UnknownSaved.notice_acknowledgement_baseline(current))
+                );
+                let unread = notices_at(&first.settings, current);
+                assert!(unread.contains(&CURRENT));
+                assert!(
+                    !unread.contains(&version_highlights::GRID_CLICK_SELECTION_EXPLORER_VERSION)
+                );
+                assert!(!unread.contains(&version_highlights::AI_PREFETCH_SPREAD_DEFAULT_VERSION));
+                if current == CURRENT {
+                    assert_eq!(unread, [CURRENT]);
+                }
+                let persisted = stored();
+                assert_handling(&persisted, ArchiveFileHandling::Convert);
+                assert_eq!(
+                    persisted.whats_new_acknowledged_version.as_deref(),
+                    Some(UpgradeOrigin::UnknownSaved.notice_acknowledgement_baseline(current))
+                );
+                assert_eq!(persisted.last_seen_version.as_deref(), Some(current));
+                reset_backup_state_for_test();
+                let undismissed = Settings::load_with_meta_for_version(current);
+                assert_eq!(undismissed.meta.boot_source, BootSource::LoadedExistingDb);
+                assert_eq!(
+                    undismissed.meta.previous_last_seen_version.as_deref(),
+                    Some(current)
+                );
+                assert_eq!(notices_at(&undismissed.settings, current), unread);
+                // No acknowledgement: restore old choices but retain the pending notice range.
+                let mut choices = first.settings;
+                choices.set_archive_file_handling(ArchiveFileHandling::Ask);
+                choices.grid_click_selection_mode = GridClickSelectionMode::Check;
+                choices.ai_upscale_prefetch_forward = 2;
+                assert!(choices.save_checked());
+                reset_backup_state_for_test();
+                let mut second = Settings::load_with_meta_for_version(current).settings;
+                assert_handling(&second, ArchiveFileHandling::Ask);
+                assert_eq!(
+                    second.grid_click_selection_mode,
+                    GridClickSelectionMode::Check
+                );
+                assert_eq!(second.ai_upscale_prefetch_forward, 2);
+                assert_eq!(notices_at(&second, current), unread);
+                // Model the existing dialog-close save; no UI or product process is launched.
+                second.whats_new_acknowledged_version = Some(current.to_owned());
+                assert!(second.save_checked());
+                reset_backup_state_for_test();
+                let third = Settings::load_with_meta_for_version(current).settings;
+                assert!(notices_at(&third, current).is_empty());
+                assert_handling(&third, ArchiveFileHandling::Ask);
+            }
+        }
+
+        #[test]
+        fn failed_and_incompatible_boots_do_not_rewrite_version_or_acknowledgement() {
+            for incompatible in [false, true] {
+                let _env = setup_backup_env();
+                let dir = crate::data_dir::get();
+                if incompatible {
+                    save_db(&released(ArchiveFileHandling::Ask, Some("6.2.0")));
+                    let conn = rusqlite::Connection::open(dir.join("settings.db")).unwrap();
+                    conn.execute("UPDATE settings_kv SET value = '\"FutureEncoder\"' WHERE key = 'remote_video_encoder'", []).unwrap();
+                } else {
+                    std::fs::write(dir.join("settings.db"), b"GARBAGE").unwrap();
+                }
+                let loaded = Settings::load_with_meta_for_version(CURRENT);
+                assert_eq!(
+                    loaded.meta.boot_source,
+                    if incompatible {
+                        BootSource::IncompatibleSettings
+                    } else {
+                        BootSource::FailedFallbackDefault
+                    }
+                );
+                assert!(!loaded.meta.db_loaded);
+                assert_eq!(loaded.settings.last_seen_version, None);
+                assert_eq!(loaded.settings.whats_new_acknowledged_version, None);
+                let origin =
+                    UpgradeOrigin::from_boot_source(loaded.meta.boot_source, Some("0.8.2"));
+                let mut probe = released(ArchiveFileHandling::Ask, None);
+                assert!(!probe.migrate_archive_auto_convert_default(origin, CURRENT));
+                assert!(!probe.migrate_grid_click_selection_to_explorer(origin, CURRENT));
+                assert!(!probe.migrate_ai_prefetch_forward_for_spreads(origin, CURRENT));
+                assert!(
+                    version_highlights::highlights_to_show(
+                        origin.previous_version(),
+                        CURRENT,
+                        version_highlights::table()
+                    )
+                    .is_empty()
+                );
+                assert!(!loaded.settings.save_checked());
+                if incompatible {
+                    let conn = rusqlite::Connection::open(dir.join("settings.db")).unwrap();
+                    let version: String = conn
+                        .query_row(
+                            "SELECT value FROM settings_kv WHERE key = 'last_seen_version'",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(version, "\"6.2.0\"");
+                    let handling: String = conn
+                        .query_row(
+                            "SELECT value FROM settings_kv WHERE key = 'archive_file_handling'",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(handling, "\"Ask\"");
+                    let acknowledged: String = conn.query_row("SELECT value FROM settings_kv WHERE key = 'whats_new_acknowledged_version'", [], |row| row.get(0)).unwrap();
+                    assert_eq!(acknowledged, "null");
+                }
+            }
+        }
+    }
+
     #[test]
     fn board_border_defaults_on_when_absent_and_round_trips() {
         let mut value = serde_json::to_value(Settings::default()).unwrap();
@@ -15171,7 +15710,10 @@ mod tests {
         let mut settings = Settings::default();
         settings.grid_click_selection_mode = GridClickSelectionMode::Check;
 
-        assert!(settings.migrate_grid_click_selection_to_explorer(Some("2.8.9"), "2.9.0"));
+        assert!(
+            settings
+                .migrate_grid_click_selection_to_explorer(UpgradeOrigin::Version("2.8.9"), "2.9.0")
+        );
         assert_eq!(
             settings.grid_click_selection_mode,
             GridClickSelectionMode::Explorer
@@ -15184,7 +15726,10 @@ mod tests {
             let mut settings = Settings::default();
             settings.grid_click_selection_mode = GridClickSelectionMode::Check;
 
-            assert!(!settings.migrate_grid_click_selection_to_explorer(Some(previous), current));
+            assert!(!settings.migrate_grid_click_selection_to_explorer(
+                UpgradeOrigin::Version(previous),
+                current
+            ));
             assert_eq!(
                 settings.grid_click_selection_mode,
                 GridClickSelectionMode::Check,
@@ -15211,7 +15756,7 @@ mod tests {
         settings.ai_upscale_prefetch_back = 1;
 
         assert!(settings.migrate_ai_prefetch_forward_for_spreads(
-            Some("3.6.0"),
+            UpgradeOrigin::Version("3.6.0"),
             crate::version_highlights::AI_PREFETCH_SPREAD_DEFAULT_VERSION,
         ));
         assert_eq!(settings.ai_upscale_prefetch_forward, 3);
@@ -15234,7 +15779,10 @@ mod tests {
             settings.ai_upscale_prefetch_forward = AI_PREFETCH_FORWARD_LEGACY_DEFAULT;
 
             assert!(
-                !settings.migrate_ai_prefetch_forward_for_spreads(previous, current),
+                !settings.migrate_ai_prefetch_forward_for_spreads(
+                    previous.map_or(UpgradeOrigin::CleanInstall, UpgradeOrigin::Version),
+                    current
+                ),
                 "previous={previous:?}, current={current}"
             );
             assert_eq!(
@@ -15245,7 +15793,10 @@ mod tests {
 
         let mut skipped_release = Settings::default();
         skipped_release.ai_upscale_prefetch_forward = AI_PREFETCH_FORWARD_LEGACY_DEFAULT;
-        assert!(skipped_release.migrate_ai_prefetch_forward_for_spreads(Some("3.6.4"), "3.8.0",));
+        assert!(
+            skipped_release
+                .migrate_ai_prefetch_forward_for_spreads(UpgradeOrigin::Version("3.6.4"), "3.8.0",)
+        );
         assert_eq!(skipped_release.ai_upscale_prefetch_forward, 3);
     }
 
@@ -15256,7 +15807,7 @@ mod tests {
             settings.ai_upscale_prefetch_forward = stored;
 
             assert!(!settings.migrate_ai_prefetch_forward_for_spreads(
-                Some("3.6.0"),
+                UpgradeOrigin::Version("3.6.0"),
                 crate::version_highlights::AI_PREFETCH_SPREAD_DEFAULT_VERSION,
             ));
             assert_eq!(settings.ai_upscale_prefetch_forward, stored);
@@ -15426,10 +15977,16 @@ mod tests {
     fn grid_selection_upgrade_runs_only_once_after_user_restores_check_mode() {
         let mut settings = Settings::default();
         settings.grid_click_selection_mode = GridClickSelectionMode::Check;
-        assert!(settings.migrate_grid_click_selection_to_explorer(Some("2.8.0"), "2.9.0"));
+        assert!(
+            settings
+                .migrate_grid_click_selection_to_explorer(UpgradeOrigin::Version("2.8.0"), "2.9.0")
+        );
 
         settings.grid_click_selection_mode = GridClickSelectionMode::Check;
-        assert!(!settings.migrate_grid_click_selection_to_explorer(Some("2.9.0"), "2.9.0"));
+        assert!(
+            !settings
+                .migrate_grid_click_selection_to_explorer(UpgradeOrigin::Version("2.9.0"), "2.9.0")
+        );
         assert_eq!(
             settings.grid_click_selection_mode,
             GridClickSelectionMode::Check
@@ -15457,7 +16014,10 @@ mod tests {
             });
             let mut settings = Settings::default();
             settings.grid_click_selection_mode = GridClickSelectionMode::Check;
-            let migrated = settings.migrate_grid_click_selection_to_explorer(previous, current);
+            let migrated = settings.migrate_grid_click_selection_to_explorer(
+                previous.map_or(UpgradeOrigin::CleanInstall, UpgradeOrigin::Version),
+                current,
+            );
             assert_eq!(
                 migrated, highlight_selected,
                 "previous={previous:?}, current={current}"
@@ -17964,9 +18524,9 @@ mod tests {
             crate::edit_preview_cache::DEFAULT_MAX_BYTES
         );
         assert_eq!(s.archive_cache_max_bytes, 20_000 * 1_000_000);
-        assert_eq!(s.archive_file_handling, ArchiveFileHandling::Ask);
+        assert_eq!(s.archive_file_handling, ArchiveFileHandling::Convert);
         assert_eq!(s.epub_file_handling, EpubFileHandling::Ask);
-        assert!(!s.archive_convert_without_dialog);
+        assert!(s.archive_convert_without_dialog);
         assert_eq!(s.thumb_prev_pages, 2);
         assert_eq!(s.thumb_next_pages, 4);
         assert_eq!(s.gpu_memory_percent, 50);
@@ -24918,6 +25478,159 @@ mod label_margin_settings_tests {
                 "fullscreen_video_margin_color": [1, 2, 3, 4]
             }))
             .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod numeric_1031_filter_range_tests {
+    use super::*;
+    use FacetRangeSide::{Lower, Upper};
+
+    #[test]
+    fn numeric_1031_date_component_empty_range_and_month_length() {
+        use FacetDateComponent::{Month, Year};
+        assert_eq!(
+            facet_date_component_edit(
+                FacetCalendarDate::new(2027, 8, 20),
+                Month,
+                1,
+                Some(FacetCalendarDate::new(2026, 6, 15)),
+                Lower
+            ),
+            None
+        );
+        assert_eq!(
+            facet_date_component_edit(FacetCalendarDate::new(2024, 2, 29), Year, 2025, None, Lower),
+            Some(FacetCalendarDate::new(2025, 2, 28))
+        );
+        assert_eq!(facet_page_count_edit_range(Some(0), Lower), 0..=u32::MAX);
+        assert_eq!(facet_integer_edit_range(Some(0), Lower), 0..=0);
+    }
+
+    #[test]
+    fn numeric_1031_reversed_date_label_matches_read_normalization() {
+        let reversed = FacetDatePreset::Range {
+            start: Some(FacetCalendarDate::new(2027, 8, 20)),
+            end: Some(FacetCalendarDate::new(2026, 6, 15)),
+        };
+        assert_eq!(reversed.label(), "2026-06-15〜2027-08-20");
+        assert_eq!(reversed.label(), reversed.sanitized().label());
+    }
+
+    #[test]
+    fn size_edit_range_rounds_each_endpoint_in_its_own_unit() {
+        assert_eq!(
+            facet_size_edit_range(FacetSizeUnit::KB, Some(1024 * 1024), Lower),
+            Some(0..=1024)
+        );
+        assert_eq!(
+            facet_size_edit_range(FacetSizeUnit::MB, Some(1025 * 1024), Upper),
+            Some(2..=u32::MAX)
+        );
+        assert_eq!(
+            facet_size_edit_range(FacetSizeUnit::KB, Some(u64::MAX), Upper),
+            None
+        );
+        assert_eq!(
+            facet_size_edit_range(FacetSizeUnit::GB, None, Upper),
+            Some(0..=u32::MAX)
+        );
+    }
+
+    #[test]
+    fn bounded_filter_edits_are_unchanged_by_read_normalization() {
+        for side in [Lower, Upper] {
+            let sibling = FacetCalendarDate::new(2026, 6, 15);
+            let range = facet_date_edit_range(Some(sibling), side).unwrap();
+            for requested in [
+                FacetCalendarDate::new(2025, 1, 1),
+                FacetCalendarDate::new(2027, 1, 1),
+            ] {
+                let edited = requested.clamp(*range.start(), *range.end());
+                let (start, end) = if side == Lower {
+                    (edited, sibling)
+                } else {
+                    (sibling, edited)
+                };
+                let preset = FacetDatePreset::Range {
+                    start: Some(start),
+                    end: Some(end),
+                };
+                assert_eq!(preset.sanitized(), preset);
+            }
+            let range = facet_integer_edit_range(Some(30), side);
+            for requested in [0, 25, 99, u32::MAX] {
+                let edited = requested.clamp(*range.start(), *range.end());
+                let (min, max) = if side == Lower {
+                    (edited, 30)
+                } else {
+                    (30, edited)
+                };
+                let duration = FacetDurationPreset::Range {
+                    min: Some(min),
+                    max: Some(max),
+                };
+                let pages = FacetPageCountPreset::Range {
+                    min: Some(min),
+                    max: Some(max),
+                };
+                assert_eq!(duration.sanitized(), duration);
+                // Page count uses zero as "unspecified", unlike duration.
+                // Keep that existing reader rule and check the effective filter,
+                // rather than requiring the stored Option representation to match.
+                let expected_pages = FacetPageCountPreset::Range {
+                    min: (min > 0).then_some(min),
+                    max: (max > 0).then_some(max),
+                };
+                assert_eq!(pages.sanitized(), expected_pages);
+                assert_eq!(expected_pages.sanitized(), expected_pages);
+                assert_eq!(pages.range_pages(), (min.max(1), Some(max)));
+                for count in [0, 1, 29, 30, 31, u32::MAX] {
+                    let expected = count > 0 && count >= min.max(1) && count <= max;
+                    assert_eq!(pages.matches_pages(count), expected);
+                    assert_eq!(expected_pages.matches_pages(count), expected);
+                }
+            }
+            let range = facet_size_edit_range(FacetSizeUnit::KB, Some(1024 * 1024), side).unwrap();
+            let edited = FacetSizeValue::new(
+                2048_u32.clamp(*range.start(), *range.end()),
+                FacetSizeUnit::KB,
+            );
+            let sibling = FacetSizeValue::new(1, FacetSizeUnit::MB);
+            let (min, max) = if side == Lower {
+                (edited, sibling)
+            } else {
+                (sibling, edited)
+            };
+            let size = FacetSizePreset::Range {
+                min: Some(min),
+                max: Some(max),
+            };
+            assert_eq!(size.sanitized(), size);
+        }
+    }
+
+    #[test]
+    fn date_evaluation_sanitizes_imported_reversed_dates() {
+        let now = 1_767_268_800;
+        let today = local_calendar_date_from_unix(now);
+        let preset = FacetDatePreset::Range {
+            start: Some(FacetCalendarDate::new(
+                today.year + 1,
+                today.month,
+                today.day,
+            )),
+            end: Some(FacetCalendarDate::new(
+                today.year - 1,
+                today.month,
+                today.day,
+            )),
+        };
+        assert!(preset.matches_mtime(now, now));
+        assert_eq!(
+            preset.matches_mtime(now, now),
+            preset.sanitized().matches_mtime(now, now)
         );
     }
 }

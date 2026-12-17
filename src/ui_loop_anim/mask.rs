@@ -211,8 +211,8 @@ pub(super) struct Stroke {
 // Match sample_local_adjust_rgb_with_radius(..., 0): the released edge
 // brush and color picker round and use Color32's stored RGB channels.
 pub(super) fn sample(source: &egui::ColorImage, uv: [f32; 2]) -> [u8; 3] {
-    let p = local_adjust_norm_to_pixel(uv, source.size[0], source.size[1]);
-    let c = source.pixels[p.1.round() as usize * source.size[0] + p.0.round() as usize];
+    let p = local_adjust_norm_to_pixel(uv, source.resolution()[0], source.resolution()[1]);
+    let c = source.pixels()[p.1.round() as usize * source.resolution()[0] + p.0.round() as usize];
     [c.r(), c.g(), c.b()]
 }
 fn pixel(uv: [f32; 2], size: [u32; 2]) -> [f32; 2] {
@@ -1197,7 +1197,7 @@ pub(super) fn polygon_vertex(
 ) -> Option<Operation> {
     let (p, _, _) = local_adjust_polygon_candidate_point(
         uv,
-        (source.size[0], source.size[1]),
+        (source.resolution()[0], source.resolution()[1]),
         Some(source),
         scale,
         ctrl,

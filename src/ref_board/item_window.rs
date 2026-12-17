@@ -73,6 +73,8 @@ pub(crate) struct PresentedItem {
     pub shown: ShownItem,
     pub preview: Option<NormRect>,
     pub border: bool,
+    pub mark_preview: Option<super::marks::Mark>,
+    pub toolbar: Option<super::marks::ToolbarView>,
 }
 #[derive(Default)]
 pub(crate) struct WindowModel {
@@ -111,6 +113,11 @@ impl WindowModel {
             item: id,
             image_hash: current.shown.image_hash,
             memo: current.shown.memo.clone(),
+            marks: current.shown.marks.clone(),
+            revision: current.shown.revision,
+            image_size: current.shown.image_size,
+            mark_preview: current.mark_preview.clone(),
+            toolbar: current.toolbar,
             view: current.shown.view.clone(),
             preview: current.preview,
             border: current.border,
@@ -189,6 +196,8 @@ impl WindowModel {
                         shown,
                         preview: None,
                         border: false,
+                        mark_preview: None,
+                        toolbar: None,
                     },
                 );
                 created.push(item);
@@ -269,6 +278,38 @@ impl WindowModel {
     }
     pub fn effect(&mut self, effect: &Effect) -> Vec<WindowOp> {
         match effect {
+            Effect::ApplyMarks {
+                item,
+                marks,
+                revision,
+            } => {
+                if let Some(current) = self.items.get_mut(item) {
+                    current.shown.marks = marks.clone();
+                    current.shown.revision = *revision;
+                    vec![WindowOp::Redraw(*item)]
+                } else {
+                    vec![]
+                }
+            }
+            Effect::PreviewMark { item, mark } => {
+                if let Some(current) = self.items.get_mut(item) {
+                    current.mark_preview = mark.clone();
+                    vec![WindowOp::Redraw(*item)]
+                } else {
+                    vec![]
+                }
+            }
+            Effect::SetToolbar { item, toolbar } => {
+                if let Some(current) = self.items.get_mut(item) {
+                    if current.toolbar == *toolbar {
+                        return vec![];
+                    }
+                    current.toolbar = *toolbar;
+                    vec![WindowOp::Redraw(*item)]
+                } else {
+                    vec![]
+                }
+            }
             Effect::BeginMemoEdit { .. } => {
                 unreachable!("Driver resolves memo monitor before projection")
             }
@@ -494,6 +535,7 @@ mod tests {
     fn row(id: i64) -> ItemRow {
         ItemRow {
             memo: String::new(),
+            marks: Vec::new(),
             id: ItemId(id),
             workspace_id: WorkspaceId(1),
             image_hash: ImageHash([1; 32]),

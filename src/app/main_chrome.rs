@@ -90,7 +90,9 @@ mod tests {
                     pending_nav: None,
                     pending_direct_nav: None,
                     allow_direct_read: false,
-                    completion: ArchiveConvertCompletionPolicy::Navigation,
+                    completion: ArchiveConvertCompletionPolicy::Navigation(
+                        crate::app::ViewerContextId::for_test(0),
+                    ),
                     restore_intent: super::super::StartupListIntent::ExplicitList,
                     pending_sibling_output: None,
                     auto_fullscreen: false,

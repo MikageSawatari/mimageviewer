@@ -870,7 +870,7 @@ impl App {
                             .position(|page| page.matching_key() == key);
                         if let Some(id) = id {
                             session.view.pages[id].thumbnail =
-                                Some((texture.id(), texture.size_vec2()));
+                                Some((texture.id(), texture.resolution_vec2()));
                         }
                         session.textures.insert(key, texture);
                         while session.textures.len() > 128 {
@@ -1140,7 +1140,7 @@ fn editor_view(session: &EditorSession) -> ui::EditorView {
                 thumbnail: session
                     .textures
                     .get(&page.matching_key())
-                    .map(|texture| (texture.id(), texture.size_vec2())),
+                    .map(|texture| (texture.id(), texture.resolution_vec2())),
             }
         })
         .collect();

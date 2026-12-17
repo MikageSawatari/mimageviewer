@@ -1177,7 +1177,7 @@ fn book_resume_meter_same_raw_index_updates_denominator_and_null() {
         assert_eq!(app.book_resume_meters.get(&book), meter(1, 2));
     }
 
-    // 共通入口のNULL記録 (Remoteもこの入口) は同idxでも旧meterを消す。
+    // An explicit NULL record through the shared entry clears the old meter at the same index.
     app.persist_book_resume(book.clone(), 0, None);
     assert_eq!(app.book_resume_meters.get(&book), None);
     settle(&mut app);

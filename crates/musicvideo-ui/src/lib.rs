@@ -25,6 +25,7 @@ mod history;
 mod keyframes;
 mod lyrics_editing;
 mod modulators;
+mod numeric_edit;
 mod preview;
 mod resources;
 mod text_style;
@@ -474,7 +475,7 @@ impl EditorState {
         let mut response = EditorResponse::default();
         if let Some((id, name, conflict)) = pending {
             let mut action = None;
-            egui::Modal::new(egui::Id::new("musicvideo-pending-lyrics")).show(context, |ui| {
+            egui::Modal::new(egui::Id::unique("musicvideo-pending-lyrics")).show(context, |ui| {
                 ui.heading(name);
                 action = draw_lyrics_resolution(ui, &conflict);
             });
@@ -1218,7 +1219,7 @@ fn panel_scroll(
     id: impl std::hash::Hash + std::fmt::Debug,
     draw: impl FnOnce(&mut egui::Ui),
 ) {
-    let id = egui::Id::new(id);
+    let id = egui::Id::unique(id);
     let size = ui.available_size().max(egui::Vec2::ZERO);
     ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::LEFT), |ui| {
         ui.set_min_size(size);
@@ -1337,7 +1338,7 @@ fn draw_layer_delete_confirmation(
     let layer_name = layer.name.clone();
     let mut confirmed = false;
     let mut cancelled = false;
-    let response = egui::Modal::new(egui::Id::new("musicvideo-delete-layer-confirmation")).show(
+    let response = egui::Modal::new(egui::Id::unique("musicvideo-delete-layer-confirmation")).show(
         context,
         |ui| {
             ui.set_min_width(320.0);
@@ -2377,12 +2378,14 @@ fn edit_gradient_stops(ui: &mut egui::Ui, stops: &mut GradientStops) -> bool {
     let mut changed = false;
     let mut remove = None;
     let can_remove = values.len() > 1;
-    for (index, stop) in values.iter_mut().enumerate() {
+    for index in 0..values.len() {
+        let bounds = GradientStops::position_edit_range_in(&values, index);
+        let stop = &mut values[index];
         ui.push_id(index, |ui| {
             ui.horizontal(|ui| {
                 changed |= ui
                     .add(
-                        egui::DragValue::new(&mut stop.position)
+                        numeric_edit::drag_value(&mut stop.position, bounds)
                             .range(0.0..=1.0)
                             .speed(0.01),
                     )
@@ -3478,7 +3481,7 @@ mod tests {
                 checkpoint,
                 true,
                 false,
-                Some(egui::Id::new("layer-name")),
+                Some(egui::Id::unique("layer-name")),
             );
         }
         let focus_lost = state.begin_external_edit(&project);
@@ -3510,7 +3513,7 @@ mod tests {
             text_start,
             true,
             false,
-            Some(egui::Id::new("layer-name")),
+            Some(egui::Id::unique("layer-name")),
         );
         let after_text = project.clone();
 
@@ -3746,7 +3749,7 @@ mod tests {
         });
         let edited = project.clone();
         let context = test_context();
-        let text_id = egui::Id::new("undo-owned-by-text-edit");
+        let text_id = egui::Id::unique("undo-owned-by-text-edit");
         let mut text = "入力中".to_owned();
         let _ = crate::headless_paint_output(context.run_ui(Default::default(), |context| {
             egui::CentralPanel::default().show(context, |ui| {
@@ -3794,4 +3797,114 @@ pub(crate) fn headless_paint_output(mut output: egui::FullOutput) -> egui::FullO
     }
     .drop_without_applying_deltas();
     output
+}
+
+#[cfg(test)]
+mod gradient_numeric_handler_tests {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context,
+        stops: &mut GradientStops,
+        events: Vec<egui::Event>,
+    ) -> (bool, Vec<(String, egui::Rect)>) {
+        let mut changed = false;
+        let output = headless_paint_output(ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 300.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    changed = edit_gradient_stops(ui, stops);
+                });
+            },
+        ));
+        fn collect(shape: &egui::epaint::Shape, text: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(shape) => text.push((
+                    shape.galley.text().to_owned(),
+                    shape.galley.rect.translate(shape.pos.to_vec2()),
+                )),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut text = vec![];
+        for shape in output.shapes {
+            collect(&shape.shape, &mut text);
+        }
+        (changed, text)
+    }
+
+    #[test]
+    fn gradient_editor_typing_stops_at_neighbor_without_reordering_rows() {
+        let ctx = test_context();
+        let mut stops = GradientStops::new(vec![
+            GradientStop {
+                position: 0.1,
+                color: Rgba8::BLACK,
+            },
+            GradientStop {
+                position: 0.8,
+                color: Rgba8::WHITE,
+            },
+        ])
+        .unwrap();
+        let (_, text) = frame(&ctx, &mut stops, vec![]);
+        let pos = text
+            .iter()
+            .find(|(text, _)| text.parse::<f32>() == Ok(0.1))
+            .expect("first position")
+            .1
+            .center();
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut stops,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        frame(&ctx, &mut stops, vec![]);
+        let id = ctx.memory(|memory| memory.focused()).unwrap();
+        let mut state = egui::text_edit::TextEditState::load(&ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(100),
+            )));
+        state.store(&ctx, id);
+        let mut partial = String::new();
+        for character in "0.9".chars() {
+            partial.push(character);
+            frame(
+                &ctx,
+                &mut stops,
+                vec![egui::Event::Text(character.to_string())],
+            );
+            let (_, text) = frame(&ctx, &mut stops, vec![]);
+            assert!(text.iter().any(|(text, _)| text == &partial), "{text:?}");
+            assert_eq!(stops.as_slice()[0].color, Rgba8::BLACK);
+            assert_eq!(stops.as_slice()[1].color, Rgba8::WHITE);
+            assert_eq!(stops.as_slice()[1].position, 0.8);
+        }
+        assert_eq!(stops.as_slice()[0].position, 0.8);
+    }
 }

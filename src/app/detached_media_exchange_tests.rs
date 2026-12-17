@@ -1,4 +1,5 @@
 //! Headless tests of the real open, navigation, activation and close handlers.
+use super::presentation_transition::{DetachedTargetLease, PresentationRequest};
 use super::*;
 use crate::detached_window_geometry::{PhysicalRect, PhysicalWindowPlacement};
 
@@ -331,7 +332,31 @@ fn independent_media_exchange_f12_commits_independence_even_on_same_host() {
         let (a, c) = activate_independent_media(&mut app, &ctx);
         app.with_viewer_context(c, |owner| {
             if !audio {
-                owner.apply_video_presentation_switched(ViewerPresentation::DetachedWindow);
+                // A maintenance commit has no explicit F12 independence. Exercise
+                // the production effect's fallback to the owning session instead
+                // of inferring independence again from the current preferences.
+                let request = PresentationRequest {
+                    id: 1,
+                    current: ViewerPresentation::DetachedWindow,
+                    target: ViewerPresentation::DetachedWindow,
+                    target_independent: None,
+                    activate: false,
+                    announce_main_hint: false,
+                    outgoing_presenter_hwnd: 0,
+                    outgoing_detached: None,
+                    target_detached: DetachedTargetLease::KeepLive(
+                        owner.detached_host_lease_for_window_id(a),
+                    ),
+                };
+                let result = owner.execute_video_presentation_host_effect_owned(
+                    &ctx,
+                    PresentationTransitionEffect::ApplyPresentation {
+                        request,
+                        candidate_generation: 0,
+                    },
+                );
+                assert_eq!(result.outcome, PresentationEffectsOutcome::DidNotClose);
+                assert!(result.detached_close_owner.is_none());
             }
             assert!(
                 owner.detached_viewer_independent_active,

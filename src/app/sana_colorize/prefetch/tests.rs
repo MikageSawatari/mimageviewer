@@ -36,12 +36,12 @@ fn install(
     app.bind_display_texture_identity(&texture, app.item_id(idx));
     let key = app.final_composite_key_for_pixels(
         app.current_edit_result_key(idx),
-        pixels.size,
+        pixels.resolution(),
         app.effective_params(idx),
     );
     let mut entry = FinalCompositeEntry::raster(
         None,
-        pixels.size,
+        pixels.resolution(),
         pixels,
         texture,
         DISPLAY_IMAGE_TEXTURE_OPTIONS,
@@ -327,7 +327,7 @@ fn prepare_producer(app: &mut App) {
         params.colorize.mode = ColorizeMode::MonochromeOnly;
         app.adjustment_page_params.insert(idx, params);
         let size = match app.fs_cache.get(&idx) {
-            Some(FsCacheEntry::Static { pixels, .. }) => pixels.size,
+            Some(FsCacheEntry::Static { pixels, .. }) => pixels.resolution(),
             _ => panic!("fixture requires resident sources"),
         };
         // Four non-collinear hues in blocks (8px at 32x32), also keeping
@@ -783,10 +783,10 @@ fn retained_pdf_fixture(
             (method == ColorizeMethod::Ai).then(|| Arc::new(SanaInput::from_edit_result(&pixels)));
         let edit_key = app.current_edit_result_key(idx);
         let ai_key = app
-            .final_ai_key_for_pixels(edit_key, pixels.size, &params)
+            .final_ai_key_for_pixels(edit_key, pixels.resolution(), &params)
             .unwrap();
         let retained = app
-            .retained_final_ai_key_for(idx, ai_key, pixels.size)
+            .retained_final_ai_key_for(idx, ai_key, pixels.resolution())
             .unwrap();
         let canonical = app.canonical_source_dimensions(idx);
         assert!(app.insert_retained_pdf_final_ai_with_dimensions_and_sana(

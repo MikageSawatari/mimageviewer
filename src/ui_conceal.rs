@@ -216,7 +216,7 @@ impl App {
             self.enter_page_edit_single_view(target_idx);
         }
         let fs_idx = target_idx;
-        let [w, h] = pixels.size;
+        let [w, h] = pixels.resolution();
 
         // Entry/navigation checks and material acceptance above must succeed before
         // stopping playback or replacing this tool's detection/edit session.
@@ -280,7 +280,7 @@ impl App {
         // 通常の release 前キャンセルとして破棄される。
         self.cancel_conceal_tool_operation();
         if let Some((pixels, _)) = self.current_conceal_source_pixels(idx) {
-            self.rescale_active_conceal_edit_to_size(idx, pixels.size, reason);
+            self.rescale_active_conceal_edit_to_size(idx, pixels.resolution(), reason);
         }
         let [w, h] = self.conceal_mask_size;
         if let Some(mask) = self.conceal_mask.clone() {
@@ -1125,7 +1125,7 @@ impl App {
             return;
         };
         let [w, h] = self.conceal_mask_size;
-        if source.size != [w, h] {
+        if source.resolution() != [w, h] {
             self.show_feedback_warning(
                 "バケツに使う画像の準備が完了していません。もう一度クリックしてください。"
                     .to_string(),
@@ -1244,7 +1244,7 @@ impl App {
         if self
             .conceal_mask_texture
             .as_ref()
-            .is_some_and(|tex| tex.size() != [w, h])
+            .is_some_and(|tex| tex.resolution() != [w, h])
         {
             self.conceal_mask_texture = None;
             self.conceal_mask_texture_dirty_rect = None;

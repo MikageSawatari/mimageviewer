@@ -134,8 +134,8 @@ pub(crate) fn spawn(
                     let loaded = materializer.load(item, cancel)?;
                     let pixels = loaded.pixels;
                     let image = RgbaImage::from_raw(
-                        pixels.size[0] as u32,
-                        pixels.size[1] as u32,
+                        pixels.resolution()[0] as u32,
+                        pixels.resolution()[1] as u32,
                         crate::save_with_metadata::color_image_to_rgba(&pixels),
                     )
                     .ok_or("画像の寸法が無効です")?;

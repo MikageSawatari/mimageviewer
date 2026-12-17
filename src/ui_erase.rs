@@ -301,15 +301,15 @@ fn erase_panel_outer_height(full_rect: egui::Rect, panel_pos: egui::Pos2) -> f32
 
 /// 透明部を黒背景へ合成して全面不透明にする消しゴム入力の共通変換。
 pub(crate) fn black_flatten_if_transparent(img: &egui::ColorImage) -> Option<egui::ColorImage> {
-    if img.pixels.iter().all(|pixel| pixel.a() == 255) {
+    if img.pixels().iter().all(|pixel| pixel.a() == 255) {
         return None;
     }
     let pixels = img
-        .pixels
+        .pixels()
         .iter()
         .map(|pixel| egui::Color32::from_rgba_premultiplied(pixel.r(), pixel.g(), pixel.b(), 255))
         .collect();
-    Some(egui::ColorImage::new(img.size, pixels))
+    Some(egui::ColorImage::new(img.resolution(), pixels))
 }
 
 /// Undo スタックの最大エントリ数。
@@ -403,7 +403,7 @@ impl App {
             self.enter_page_edit_single_view(target_idx);
         }
         let fs_idx = target_idx;
-        let [w, h] = self.erase_working_size(fs_idx, pixels.size);
+        let [w, h] = self.erase_working_size(fs_idx, pixels.resolution());
         self.stop_projected_slideshow_playback();
         self.mask_detect.context.erase_session =
             self.mask_detect.context.erase_session.wrapping_add(1);
@@ -1275,7 +1275,7 @@ impl App {
             return;
         };
         let [w, h] = self.erase_mask_size;
-        if source.size != [w, h] {
+        if source.resolution() != [w, h] {
             self.show_feedback_warning(
                 "バケツに使う画像の準備が完了していません。もう一度クリックしてください。"
                     .to_string(),
@@ -1394,7 +1394,7 @@ impl App {
         if self
             .erase_mask_texture
             .as_ref()
-            .is_some_and(|tex| tex.size() != [w, h])
+            .is_some_and(|tex| tex.resolution() != [w, h])
         {
             self.erase_mask_texture = None;
             self.erase_mask_texture_dirty_rect = None;
@@ -3185,7 +3185,7 @@ impl App {
 
     fn erase_working_size(&self, fs_idx: usize, raw_size: [usize; 2]) -> [usize; 2] {
         if let Some(pixels) = self.current_raw_source_pixels(fs_idx) {
-            return pixels.size;
+            return pixels.resolution();
         }
         raw_size
     }
@@ -3199,8 +3199,9 @@ impl App {
         fs_idx: usize,
         expected_size: Option<[usize; 2]>,
     ) -> Option<(crate::app::EraseBaseSource, &'static str)> {
-        let size_ok =
-            |pixels: &Arc<egui::ColorImage>| expected_size.map_or(true, |size| pixels.size == size);
+        let size_ok = |pixels: &Arc<egui::ColorImage>| {
+            expected_size.map_or(true, |size| pixels.resolution() == size)
+        };
         let mut source =
             if let Some(pixels) = self.current_raw_source_pixels(fs_idx).filter(size_ok) {
                 self.capture_erase_base_source(fs_idx, pixels)
@@ -3259,7 +3260,7 @@ impl App {
         }
 
         let source = self.resolve_erase_input_source(fs_idx)?;
-        let [w, h] = source.size;
+        let [w, h] = source.resolution();
         if w == 0 || h == 0 {
             return None;
         }
@@ -3301,7 +3302,7 @@ impl App {
         let preview_result = self
             .erase_preview_cache
             .get(&fs_idx)
-            .filter(|entry| entry.pixels.size == [w, h])
+            .filter(|entry| entry.pixels.resolution() == [w, h])
             .map(|entry| {
                 (
                     Arc::clone(&entry.pixels),
@@ -3333,13 +3334,16 @@ impl App {
         let Some(original) = self.resolve_erase_input_source(fs_idx) else {
             return ApplyInpaintOutcome::Deferred;
         };
-        if original.size != [w, h] {
+        if original.resolution() != [w, h] {
             // 消しゴム入場後に AI 完了などで入力解像度が変わった場合は、ここで
             // 無理に古いサイズの source を流さず、保存済みマスクから通常表示側の
             // ensure_erase_result_texture に再生成させる。
             crate::logger::log(format!(
                 "erase: commit deferred (size mismatch: source={}x{} mask={}x{})",
-                original.size[0], original.size[1], w, h
+                original.resolution()[0],
+                original.resolution()[1],
+                w,
+                h
             ));
             self.clear_erase_result_caches_for_idx(fs_idx);
             return ApplyInpaintOutcome::Deferred;
@@ -3464,7 +3468,7 @@ impl App {
         let pixels = self
             .current_raw_source_pixels(idx)
             .ok_or(Skip::SourceUnavailable)?;
-        if pixels.size.contains(&0) {
+        if pixels.resolution().contains(&0) {
             return Err(Skip::InvalidDimensions);
         }
         self.page_path_key(idx)
@@ -3508,7 +3512,7 @@ impl App {
                 return;
             }
         };
-        let [w, h] = pixels.size;
+        let [w, h] = pixels.resolution();
 
         // スロットのマスクとベクタを取得
         let slot_data = self
@@ -3529,7 +3533,7 @@ impl App {
         let need_update = self
             .erase_base_cache
             .get(&fs_idx)
-            .map(|old| old.size != pixels.size)
+            .map(|old| old.resolution() != pixels.resolution())
             .unwrap_or(true);
         if need_update {
             self.erase_base_cache.insert(fs_idx, pixels.clone());
@@ -3621,11 +3625,11 @@ impl App {
         let Some(page_key) = self.page_path_key(idx) else {
             return false;
         };
-        let [w, h] = source.size;
+        let [w, h] = source.resolution();
         if self
             .erase_base_cache
             .get(&idx)
-            .is_none_or(|old| old.size != source.size)
+            .is_none_or(|old| old.resolution() != source.resolution())
         {
             self.erase_base_cache.insert(idx, source.clone());
         }
@@ -3920,7 +3924,7 @@ impl App {
             self.display_texture_options(idx),
         );
         let display_basis =
-            Self::accept_comic_material_display_basis(pending.display_basis, tex.size());
+            Self::accept_comic_material_display_basis(pending.display_basis, tex.resolution());
         if pending.purpose.is_preview() {
             // **Preview 経路**: fs_cache を一切触らず、preview_cache だけを更新する
             // (Codex P1 R4 #1)。ESC / 全削除 / mask 変更で preview_cache を捨てれば
@@ -4122,7 +4126,7 @@ pub(crate) fn erase_from_saved_mask(
     cancel: &Arc<AtomicBool>,
     log_prefix: &str,
 ) -> Result<InpaintOutcome, String> {
-    let [w, h] = base.size;
+    let [w, h] = base.resolution();
     if bitmap.len() != w.saturating_mul(h) {
         return Err(format!(
             "消しゴムマスクのサイズが一致しません: mask={}, expected={}",
@@ -4414,7 +4418,7 @@ fn inpaint_migan_single_pass(
         let tile_rgb = runtime.with_session(crate::ai::ModelKind::InpaintMiGan, |session| {
             let outputs = session
                 .run(ort::inputs!["input" => input_tensor])
-                .map_err(|e| crate::ai::AiError::Ort(format!("MI-GAN run: {e}")))?;
+                .map_err(|e| crate::ai::AiError::ort_status(&e, format!("MI-GAN run: {e}")))?;
             let (_shape, raw) = outputs[0]
                 .try_extract_tensor::<f32>()
                 .map_err(|e| crate::ai::AiError::Ort(format!("MI-GAN extract: {e}")))?;
@@ -4520,7 +4524,7 @@ fn inpaint_migan_single_pass(
     );
 
     // 元画像にマスク部分のみ累積結果を合成
-    let mut pixels = original.pixels.clone();
+    let mut pixels = original.pixels().to_vec();
     for ry in 0..region_h {
         for rx in 0..region_w {
             let gx = region_x0 + rx;
@@ -4546,7 +4550,7 @@ fn inpaint_migan_single_pass(
             // 元画素の alpha を保持する。from_rgb は alpha=255 固定なので、透過 PNG の
             // マスク域が不透明化し diffusion fallback (alpha 保持) と非一貫になる
             // (v1.0.0 安定性レビュー P3-8)。MI-GAN は RGB 出力なので alpha は元画像由来。
-            let a = original.pixels[src_idx].a();
+            let a = original.pixels()[src_idx].a();
             pixels[src_idx] = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
         }
     }
@@ -4668,7 +4672,7 @@ fn build_migan_input(
             } else {
                 1.0
             };
-            let color = original.pixels[source];
+            let color = original.pixels()[source];
             let iy = canvas_y + ty;
             let ix = canvas_x + tx;
             input[[0, 0, iy, ix]] = m - 0.5;
@@ -4766,7 +4770,7 @@ pub(crate) fn inpaint_diffuse(
     let by1 = (by1 + 1).min(h);
 
     let mut pixels: Vec<[f32; 4]> = original
-        .pixels
+        .pixels()
         .iter()
         .map(|c| [c.r() as f32, c.g() as f32, c.b() as f32, c.a() as f32])
         .collect();
@@ -6012,9 +6016,9 @@ mod book_erase_tests {
         .unwrap();
 
         assert!(result.used_diffusion_fallback);
-        assert_ne!(result.image.pixels[1], base.pixels[1]);
-        assert_eq!(result.image.pixels[0], base.pixels[0]);
-        assert_eq!(result.image.pixels[2], base.pixels[2]);
+        assert_ne!(result.image.pixels()[1], base.pixels()[1]);
+        assert_eq!(result.image.pixels()[0], base.pixels()[0]);
+        assert_eq!(result.image.pixels()[2], base.pixels()[2]);
     }
 }
 

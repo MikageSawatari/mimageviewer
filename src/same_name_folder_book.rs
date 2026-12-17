@@ -131,15 +131,22 @@ mod tests {
     #[test]
     fn same_name_folder_book_radio_input_retains_all_three_choices() {
         use egui_kittest::kittest::Queryable;
+        let fixture_clip = std::cell::Cell::new(egui::Rect::NOTHING);
         let mut harness = crate::test_ui::builder()
-            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Light);
+            })
             .with_size(egui::vec2(260.0, 120.0))
             .build_ui_state(
-                |ctx, policy| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        crate::ui_dialogs::preferences::draw_same_name_folder_book_settings(
-                            ui, policy,
-                        );
+                |root_ui, policy| {
+                    crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            fixture_clip.set(ui.clip_rect());
+                            crate::ui_dialogs::preferences::draw_same_name_folder_book_settings(
+                                ui, policy,
+                            );
+                        });
                     });
                 },
                 SameNameFolderBookPolicy::default(),
@@ -150,7 +157,15 @@ mod tests {
             ("両方表示", SameNameFolderBookPolicy::ShowBoth),
             ("本を表示", SameNameFolderBookPolicy::PreferBook),
         ] {
-            harness.get_by_label(label).click();
+            let choice = harness.get_by_label(label);
+            assert!(
+                fixture_clip.get().contains_rect(choice.rect()),
+                "radio choice must fit the actual panel clip before clicking: \
+                 {label}, rect={:?}, clip={:?}",
+                choice.rect(),
+                fixture_clip.get()
+            );
+            choice.click();
             harness.run();
             assert_eq!(*harness.state(), expected);
         }

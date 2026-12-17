@@ -23,6 +23,7 @@ log = result.stdout.decode("utf-8", errors="replace")
 counts = re.search(r"test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored", log)
 files = ["src/audio_album_art.rs", "src/audio_album_art/tests.rs", "src/audio_album_art/fuzz.rs",
          "src/audio_thumbnail/metadata.rs", "src/audio_thumbnail/metadata_tests.rs",
+         "src/exif_orientation.rs",
          "scripts/audio-art-rust-gate/src/main.rs", "scripts/audio-art-rust-gate/Cargo.lock"]
 report = {
     "command": command, "exit_code": result.returncode,

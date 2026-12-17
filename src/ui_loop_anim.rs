@@ -793,7 +793,10 @@ impl Session {
                         LoopAnimDoc::new(
                             plan.request.source.clone(),
                             prepared.basis,
-                            [prepared.image.size[0] as u32, prepared.image.size[1] as u32],
+                            [
+                                prepared.image.resolution()[0] as u32,
+                                prepared.image.resolution()[1] as u32,
+                            ],
                             self.underlay,
                         )
                     });

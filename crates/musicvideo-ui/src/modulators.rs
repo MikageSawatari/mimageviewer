@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 
+use crate::numeric_edit;
+use musicvideo_core::{ModulatorPair, PairSide};
+
 use musicvideo_core::{
     BAND_ENERGY_CALIBRATION_HIGH_PERCENTILE, BAND_ENERGY_CALIBRATION_LOW_PERCENTILE,
     BandCalibration, BandRange, BandWeighting, KICK_CALIBRATION_HIGH_PERCENTILE,
@@ -184,25 +187,27 @@ fn edit_source(
             ui.horizontal(|ui| {
                 changed |= ui
                     .add(
-                        egui::DragValue::new(low_hz)
-                            .range(1.0..=24_000.0)
-                            .speed(1.0)
-                            .suffix(" Hz 下限"),
+                        numeric_edit::drag_value(
+                            low_hz,
+                            ModulatorPair::Hertz.edit_range(PairSide::Low, *high_hz),
+                        )
+                        .range(1.0..=24_000.0)
+                        .speed(1.0)
+                        .suffix(" Hz 下限"),
                     )
                     .changed();
                 changed |= ui
                     .add(
-                        egui::DragValue::new(high_hz)
-                            .range(1.0..=24_000.0)
-                            .speed(1.0)
-                            .suffix(" Hz 上限"),
+                        numeric_edit::drag_value(
+                            high_hz,
+                            ModulatorPair::Hertz.edit_range(PairSide::High, *low_hz),
+                        )
+                        .range(1.0..=24_000.0)
+                        .speed(1.0)
+                        .suffix(" Hz 上限"),
                     )
                     .changed();
             });
-            if changed {
-                *low_hz = low_hz.clamp(1.0, 23_999.0);
-                *high_hz = high_hz.clamp(*low_hz + 0.01, 24_000.0);
-            }
         }
         BandRange::Semitone {
             low_midi,
@@ -298,10 +303,24 @@ fn edit_source(
         BandCalibration::Manual => {
             ui.horizontal(|ui| {
                 changed |= ui
-                    .add(egui::Slider::new(floor, 0.0..=0.999).text("弱い側"))
+                    .add(
+                        numeric_edit::slider(
+                            floor,
+                            ModulatorPair::Manual.edit_range(PairSide::Low, *ceiling),
+                            0.0..=0.999,
+                        )
+                        .text("弱い側"),
+                    )
                     .changed();
                 changed |= ui
-                    .add(egui::Slider::new(ceiling, 0.001..=1.0).text("強い側"))
+                    .add(
+                        numeric_edit::slider(
+                            ceiling,
+                            ModulatorPair::Manual.edit_range(PairSide::High, *floor),
+                            0.001..=1.0,
+                        )
+                        .text("強い側"),
+                    )
                     .changed();
             });
             ui.weak("手動調整中");
@@ -313,24 +332,27 @@ fn edit_source(
             ui.horizontal(|ui| {
                 changed |= ui
                     .add(
-                        egui::DragValue::new(low_percentile)
-                            .range(0.0..=99.0)
-                            .speed(0.1)
-                            .suffix("% 下限"),
+                        numeric_edit::drag_value(
+                            low_percentile,
+                            ModulatorPair::Percentile.edit_range(PairSide::Low, *high_percentile),
+                        )
+                        .range(0.0..=99.0)
+                        .speed(0.1)
+                        .suffix("% 下限"),
                     )
                     .changed();
                 changed |= ui
                     .add(
-                        egui::DragValue::new(high_percentile)
-                            .range(1.0..=100.0)
-                            .speed(0.1)
-                            .suffix("% 上限"),
+                        numeric_edit::drag_value(
+                            high_percentile,
+                            ModulatorPair::Percentile.edit_range(PairSide::High, *low_percentile),
+                        )
+                        .range(1.0..=100.0)
+                        .speed(0.1)
+                        .suffix("% 上限"),
                     )
                     .changed();
             });
-            if *high_percentile <= *low_percentile {
-                *high_percentile = (*low_percentile + 0.1).min(100.0);
-            }
             if let Some(value) = current_calibration {
                 ui.label(format!(
                     "この曲では {:.3}〜{:.3} を 0〜1 に割り当てました",
@@ -350,8 +372,6 @@ fn edit_source(
         .on_hover_text("この値より弱い入力は無音として扱います")
         .changed();
     if changed {
-        *floor = floor.clamp(0.0, 0.999);
-        *ceiling = ceiling.clamp(*floor + 0.001, 1.0);
         *threshold = threshold.clamp(0.0, 1.0);
     }
     changed
@@ -820,6 +840,7 @@ fn hz_to_midi_position(hz: f32) -> f32 {
 }
 
 fn hz_range_to_midi(low_hz: f32, high_hz: f32) -> (u8, u8) {
+    let (low_hz, high_hz) = musicvideo_core::normalized_modulator_pair(low_hz, high_hz);
     let low = hz_to_midi_position(low_hz).ceil() as u8;
     let high = hz_to_midi_position(high_hz).floor() as u8;
     if low <= high {
@@ -833,6 +854,10 @@ fn hz_range_to_midi(low_hz: f32, high_hz: f32) -> (u8, u8) {
 fn midi_edge_hz(midi: u8, half_step: f32) -> f32 {
     440.0 * 2.0_f32.powf((midi as f32 + half_step * 0.5 - 69.0) / 12.0)
 }
+
+#[cfg(test)]
+#[path = "modulators_numeric_tests.rs"]
+mod numeric_tests;
 
 #[cfg(test)]
 mod tests {

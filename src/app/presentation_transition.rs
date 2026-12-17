@@ -170,6 +170,26 @@ pub(crate) enum PresentationTransitionState {
     },
 }
 
+impl PresentationTransitionState {
+    /// NativeCommitted transfers display ownership before ApplyPresentation is
+    /// executed. A successor waiting for that retire cannot change this fact.
+    fn last_committed_presentation(self) -> ViewerPresentation {
+        match self {
+            Self::Stable { current } => current,
+            Self::Committing {
+                request,
+                progress: CommittingProgress::AwaitingRetire,
+                ..
+            } => request.target,
+            Self::Preparing {
+                progress: PreparingProgress::RetiringCommitted { retiring, .. },
+                ..
+            } => retiring.target,
+            _ => request_from_state(self).unwrap().current,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PresentationTransitionEvent {
     Drive,
@@ -343,20 +363,11 @@ impl PresentationTransitionOwner {
     /// 来た要求は target を起点にする**。退場側を返すと、後継が持つ `current` が最初から
     /// 誤りになり、host の始末先も分岐も狂う (Codex Q1)。
     pub(crate) fn current(&self) -> ViewerPresentation {
-        if let PresentationTransitionState::Committing {
-            request,
-            progress: CommittingProgress::AwaitingRetire,
-            ..
-        } = self.state
-        {
-            return request.target;
-        }
-        request_from_state(self.state)
-            .map(|request| request.current)
-            .unwrap_or_else(|| match self.state {
-                PresentationTransitionState::Stable { current } => current,
-                _ => unreachable!(),
-            })
+        self.last_committed_presentation()
+    }
+
+    pub(crate) fn last_committed_presentation(&self) -> ViewerPresentation {
+        self.state.last_committed_presentation()
     }
 
     pub(crate) fn target(&self) -> ViewerPresentation {
@@ -423,7 +434,19 @@ impl PresentationTransitionOwner {
     }
 
     pub(crate) fn sync_stable(&mut self, current: ViewerPresentation) {
-        if matches!(self.state, PresentationTransitionState::Stable { .. }) {
+        // A queued publication or terminal effect still owns the display fact.
+        // In particular, poll may observe a stale App projection after a same-
+        // batch TerminalClose discarded ApplyPresentation. It cannot publish
+        // that projection back over the committed display before close runs.
+        let owns_display_effect = self.effects.iter().any(|effect| {
+            matches!(
+                effect,
+                PresentationTransitionEffect::ApplyPresentation { .. }
+                    | PresentationTransitionEffect::TerminalSessionClose { .. }
+            )
+        });
+        if matches!(self.state, PresentationTransitionState::Stable { .. }) && !owns_display_effect
+        {
             self.state = PresentationTransitionState::Stable { current };
         }
     }
@@ -1298,19 +1321,7 @@ fn terminal_close(
         }
         PresentationTransitionState::Stable { .. } => {}
     }
-    let current = match state {
-        PresentationTransitionState::Stable { current } => current,
-        PresentationTransitionState::Committing {
-            request,
-            progress: CommittingProgress::AwaitingRetire,
-            ..
-        } => request.target,
-        PresentationTransitionState::Preparing {
-            progress: PreparingProgress::RetiringCommitted { retiring, .. },
-            ..
-        } => retiring.target,
-        _ => request.unwrap().current,
-    };
+    let current = state.last_committed_presentation();
     let target = request.map_or(current, |request| request.target);
     effects.push(PresentationTransitionEffect::TerminalSessionClose {
         request_id,
@@ -1488,6 +1499,52 @@ mod tests {
             owner.take_effects().as_slice(),
             [PresentationTransitionEffect::PublishNative { .. }]
         ));
+    }
+
+    #[test]
+    fn section1463_stale_projection_cannot_replace_queued_committed_or_terminal_display() {
+        for (from, target, host) in [
+            (
+                ViewerPresentation::DetachedWindow,
+                ViewerPresentation::Fullscreen,
+                MAIN_HOST,
+            ),
+            (
+                ViewerPresentation::Fullscreen,
+                ViewerPresentation::DetachedWindow,
+                CANDIDATE_HOST,
+            ),
+        ] {
+            for requires_retire in [false, true] {
+                let mut owner = PresentationTransitionOwner::stable(from);
+                let request_id = request(&mut owner, target, host);
+                drive_to_native_wait(&mut owner);
+                owner.dispatch(PresentationTransitionEvent::NativeReady {
+                    request_id,
+                    candidate: PresentationCandidate {
+                        requires_retire,
+                        ..candidate(host)
+                    },
+                });
+                owner.drive();
+                owner.take_effects();
+                owner.dispatch(PresentationTransitionEvent::NativeCommitted {
+                    request_id,
+                    candidate_generation: GENERATION,
+                });
+                owner.sync_stable(from);
+                assert_eq!(owner.last_committed_presentation(), target);
+                owner.dispatch(PresentationTransitionEvent::TerminalClose);
+                owner.sync_stable(from);
+                assert_eq!(owner.last_committed_presentation(), target);
+                assert_eq!(owner.current(), target);
+                assert!(owner.has_pending_terminal_close());
+                assert!(!owner.take_effects().iter().any(|effect| matches!(
+                    effect,
+                    PresentationTransitionEffect::ApplyPresentation { .. }
+                )));
+            }
+        }
     }
 
     fn explicit_request(

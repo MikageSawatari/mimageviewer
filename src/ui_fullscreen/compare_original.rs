@@ -19,7 +19,7 @@ impl App {
         match self.current_raw_source_pixels(idx) {
             Some(pixels) => PinnedOriginalSource::Raw {
                 pixels,
-                processed_source_size: job.source.size,
+                processed_source_size: job.source.resolution(),
                 crop: job.crop,
                 rotation: job.rotation,
             },
@@ -195,17 +195,21 @@ pub(super) fn original_pixel_job(
     let [width, height] = geometry.processed_source_size;
     if width == 0
         || height == 0
-        || pixels.size.contains(&0)
-        || pixels.pixels.len() != pixels.size[0].saturating_mul(pixels.size[1])
+        || pixels.resolution().contains(&0)
+        || pixels.pixels().len() != pixels.resolution()[0].saturating_mul(pixels.resolution()[1])
     {
         return Err("比較元画像のサイズが不正です".to_string());
     }
-    let source = if pixels.size == geometry.processed_source_size {
+    let source = if pixels.resolution() == geometry.processed_source_size {
         pixels
     } else {
         let rgba = crate::capture::color_image_to_rgba(pixels.as_ref());
-        let source = image::RgbaImage::from_raw(pixels.size[0] as u32, pixels.size[1] as u32, rgba)
-            .ok_or_else(|| "比較元画像の RGBA サイズが不正です".to_string())?;
+        let source = image::RgbaImage::from_raw(
+            pixels.resolution()[0] as u32,
+            pixels.resolution()[1] as u32,
+            rgba,
+        )
+        .ok_or_else(|| "比較元画像の RGBA サイズが不正です".to_string())?;
         let resized = crate::fast_resize::resize_rgba8_exact(
             &source,
             width as u32,

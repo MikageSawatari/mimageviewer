@@ -753,7 +753,6 @@ mod tests {
             ] {
                 for pixels_per_point in [1.0, 1.5] {
                     let ctx = egui::Context::default();
-                    ctx.set_pixels_per_point(pixels_per_point);
                     crate::ui_fonts::configure_fonts(&ctx);
                     ctx.add_plugin(crate::app::CvdSimIndicatorPlugin);
                     ctx.data_mut(|data| {
@@ -769,38 +768,45 @@ mod tests {
                     let mut indicator_rows = Vec::new();
                     let mut down_arrow_drawn = false;
                     for _ in 0..3 {
-                        let output = ctx.run_ui(
-                            egui::RawInput {
-                                screen_rect: Some(Rect::from_min_size(
-                                    Pos2::ZERO,
-                                    egui::vec2(640.0, 480.0),
-                                )),
-                                ..Default::default()
-                            },
-                            |root_ui| {
-                                egui::CentralPanel::default().frame(egui::Frame::NONE).show(
-                                    root_ui,
-                                    |ui| {
-                                        let drawn = draw_page_overview(
-                                            ui,
-                                            PageOverviewRenderInput {
-                                                view: &view,
-                                                title: "ページ一覧",
-                                                current_items_indices: &[0],
-                                                thumbnails: None,
-                                                direction,
-                                                input_enabled,
-                                            },
-                                        );
-                                        geometry = Some(page_overview_geometry(
-                                            drawn.surface_rect,
-                                            &view,
+                        // The contract is a 640pt logical viewport at either monitor DPI.
+                        let logical = egui::vec2(640.0, 480.0);
+                        let mut input = egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, logical)),
+                            ..Default::default()
+                        };
+                        input
+                            .viewports
+                            .get_mut(&egui::ViewportId::ROOT)
+                            .unwrap()
+                            .native_pixels_per_point = Some(pixels_per_point);
+                        let output = ctx.run_ui(input, |root_ui| {
+                            crate::test_ui::assert_logical_viewport(
+                                root_ui.ctx(),
+                                logical,
+                                pixels_per_point,
+                            );
+                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                                root_ui,
+                                |ui| {
+                                    let drawn = draw_page_overview(
+                                        ui,
+                                        PageOverviewRenderInput {
+                                            view: &view,
+                                            title: "ページ一覧",
+                                            current_items_indices: &[0],
+                                            thumbnails: None,
                                             direction,
-                                        ));
-                                    },
-                                );
-                            },
-                        );
+                                            input_enabled,
+                                        },
+                                    );
+                                    geometry = Some(page_overview_geometry(
+                                        drawn.surface_rect,
+                                        &view,
+                                        direction,
+                                    ));
+                                },
+                            );
+                        });
                         indicator_rows.clear();
                         down_arrow_drawn = false;
                         let indicator = probe.lock().unwrap().indicator;

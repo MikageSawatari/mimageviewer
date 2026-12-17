@@ -51,6 +51,8 @@ mod gpu_startup_diagnostics;
 mod previous_run_diagnostics;
 mod render_failure_diagnostics;
 mod run_native_failure;
+#[cfg(all(test, windows))]
+mod startup_scale_parity_tests;
 mod ui_previous_run_notice;
 pub use run_native_failure::PreparedRunExit;
 #[cfg(test)]
@@ -284,6 +286,9 @@ pub mod effetune;
 pub mod egui_focus_policy;
 pub mod epub_cache;
 pub mod epub_convert;
+mod exif_orientation;
+#[cfg(test)]
+mod exif_orientation_tests;
 pub mod exif_reader;
 pub mod explorer_integration;
 pub mod export_batch;
@@ -1802,11 +1807,6 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         }
     }
 
-    // WASAPI can take over a second to create the first output stream on a cold
-    // boot. Warm it in the background so the first video open does not freeze
-    // the UI long enough for queued fullscreen-close inputs/focus checks to win.
-    video::audio::warm_up_default_output_device();
-
     if let Some(config) = &play_test_config {
         if !config.path.is_file() {
             eprintln!("--play-test path is not a file: {}", config.path.display());
@@ -1999,6 +1999,11 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         perf::init_with_path(true, Some(prog_start), None);
     }
 
+    video::audio_device::initialize_running_rate((&saved).into());
+    if saved.audio_output_mode == settings::AudioOutputMode::Shared {
+        video::audio::warm_up_default_output_device();
+    }
+
     // Susie プラグインワーカープール: バックグラウンドで初期化する
     // (プラグインが多いと handshake に数百ms かかる可能性があるため、
     //  起動 UI をブロックしないようスレッドに逃がす)。
@@ -2157,6 +2162,8 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     }
 
     let options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         system_font_fallback: false,
         viewport,
         wgpu_options,

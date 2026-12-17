@@ -149,7 +149,7 @@ pub(crate) fn select_final_ai_models(
     let stages = final_ai_stages_in_range(
         mode,
         params,
-        source.size,
+        source.resolution(),
         upscale_limit,
         manga_upscale_limit,
         denoise_limit,
@@ -212,7 +212,7 @@ pub(crate) fn execute_selected_final_ai(
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
     }
-    let source_size = request.source.size;
+    let source_size = request.source.resolution();
     let trt_source = request.upscale_kind.and_then(|kind| {
         kind.builtin().and_then(|kind| {
             super::trt_model_source::TrtModelSource::from_admitted(kind, &request.snapshot)
@@ -223,24 +223,42 @@ pub(crate) fn execute_selected_final_ai(
         manager,
         request.denoise_kind.map(Into::into),
         &request.snapshot.models,
-        request.upscale_snapshot.as_deref(),
+        None,
         cancel,
         progress,
         None,
     );
+    let denoise_load = preparation_result(denoise_load)?;
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
     }
+    let user_model = match request.upscale_kind {
+        Some(UpscaleModelRef::User(id)) => Some(
+            request
+                .upscale_snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.user_model(id))
+                .ok_or_else(|| {
+                    FinalAiExecutionError::Failed(
+                        super::failure::FinalAiFailure::model_unavailable(
+                            "Registered upscale model is missing from the admitted snapshot",
+                        ),
+                    )
+                })?,
+        ),
+        _ => None,
+    };
     let upscale_load = load_requested_model(
         runtime,
         manager,
         request.upscale_kind,
         &request.snapshot.models,
-        request.upscale_snapshot.as_deref(),
+        user_model,
         cancel,
         progress,
         trt_source.as_ref(),
     );
+    let upscale_load = preparation_result(upscale_load)?;
     if cancel.load(Ordering::Acquire) {
         return Err(FinalAiExecutionError::Cancelled);
     }
@@ -349,7 +367,7 @@ pub(crate) fn execute_selected_final_ai(
             Err(_error) if cancel.load(Ordering::Relaxed) => {
                 return Err(FinalAiExecutionError::Cancelled);
             }
-            Err(error) if upscale_model.is_none() => {
+            Err(error) if upscale_model.is_none() || super::failed_due_to_device_loss(&error) => {
                 return Err(FinalAiExecutionError::Failed(error.into()));
             }
             Err(error) => {
@@ -411,7 +429,10 @@ fn apply_manga_levels(
     }
     let started = crate::perf::is_enabled().then(std::time::Instant::now);
     let mut rgb = image.to_rgb8();
-    debug_assert_eq!(source.size, [rgb.width() as usize, rgb.height() as usize]);
+    debug_assert_eq!(
+        source.resolution(),
+        [rgb.width() as usize, rgb.height() as usize]
+    );
     let luma: Vec<u8> = rgb
         .as_raw()
         .par_chunks_exact(3)
@@ -427,7 +448,7 @@ fn apply_manga_levels(
         return None;
     }
     let bounds =
-        crate::colorize::density_bounds_from_luma(&luma, |index| source.pixels[index].a() >= 16);
+        crate::colorize::density_bounds_from_luma(&luma, |index| source.pixels()[index].a() >= 16);
     let mix = f32::from(strength) / 100.0;
     rgb.as_mut()
         .par_chunks_exact_mut(3)
@@ -512,27 +533,20 @@ fn load_requested_model(
     manager: &ModelManager,
     kind: Option<UpscaleModelRef>,
     snapshot: &crate::mangajanai_addon::Snapshot,
-    upscale_snapshot: Option<&super::upscale_slots::UpscaleSelectionSnapshot>,
+    user_model: Option<&super::user_upscale_registry::UserUpscaleModel>,
     cancel: &AtomicBool,
     progress: &dyn FinalAiProgressSink,
     trt_source: Option<&super::trt_model_source::TrtModelSource>,
-) -> Result<Option<PreparedModel>, super::failure::FinalAiFailure> {
-    let user_model = match kind {
-        Some(UpscaleModelRef::User(id)) => Some(
-            upscale_snapshot
-                .and_then(|snapshot| snapshot.user_model(id))
-                .ok_or_else(|| {
-                    super::failure::FinalAiFailure::model_unavailable(
-                        "Registered upscale model is missing from the admitted snapshot",
-                    )
-                })?,
-        ),
-        _ => None,
-    };
+) -> Result<Option<PreparedModel>, super::AiError> {
     load_requested_model_with(
         kind,
         progress,
-        |kind| upscale_model_path_for_request(manager, kind, snapshot, upscale_snapshot),
+        |kind| match kind {
+            UpscaleModelRef::Builtin(kind) => model_path_for_request(manager, kind, snapshot),
+            UpscaleModelRef::User(_) => {
+                Some(user_model.expect("validated user request").path.clone())
+            }
+        },
         |kind, path| match kind {
             UpscaleModelRef::Builtin(kind) => {
                 PreparedModel::prepare_with_source(runtime, kind, path, trt_source, cancel)
@@ -551,7 +565,7 @@ fn load_requested_model_with<K: Copy + Into<UpscaleModelRef> + std::fmt::Debug>(
     progress: &dyn FinalAiProgressSink,
     resolve: impl FnOnce(K) -> Option<std::path::PathBuf>,
     prepare: impl FnOnce(K, std::path::PathBuf) -> Result<PreparedModel, super::AiError>,
-) -> Result<Option<PreparedModel>, super::failure::FinalAiFailure> {
+) -> Result<Option<PreparedModel>, super::AiError> {
     let Some(kind) = kind else {
         return Ok(None);
     };
@@ -559,13 +573,34 @@ fn load_requested_model_with<K: Copy + Into<UpscaleModelRef> + std::fmt::Debug>(
     let Some(path) = resolve(kind) else {
         return Ok(None);
     };
-    prepare(kind, path).map(Some).map_err(|error| {
+    let result = (|| {
+        #[cfg(test)]
+        preparation_failure_tests::inject_preparation_error(kind.into())?;
+        prepare(kind, path)
+    })();
+    result.map(Some).map_err(|error| {
         crate::logger::log(format!(
             "[AI] Final model load failed kind={kind:?}: {error}"
         ));
-        super::failure::FinalAiFailure::model_load(error)
+        error
     })
 }
+
+/// Device-loss preparation failures end the request before optional-stage fallback.
+fn preparation_result<T>(
+    result: Result<T, super::AiError>,
+) -> Result<Result<T, super::failure::FinalAiFailure>, FinalAiExecutionError> {
+    match result {
+        Err(error) if super::failed_due_to_device_loss(&error) => {
+            Err(FinalAiExecutionError::Failed(error.into()))
+        }
+        result => Ok(result.map_err(super::failure::FinalAiFailure::model_load)),
+    }
+}
+
+#[cfg(test)]
+#[path = "preparation_failure_tests.rs"]
+mod preparation_failure_tests;
 
 #[cfg(test)]
 #[path = "first_request_950_tests.rs"]
@@ -878,7 +913,7 @@ mod manga_levels_tests {
     fn manga_levels_runtime_denoise_only_preserves_pixels_and_transparency() {
         let (_directory, manager, admitted) = fixture();
         let mut source = source(true);
-        source.pixels[0] = Color32::from_rgba_unmultiplied(100, 150, 200, 128);
+        source.pixels_mut()[0] = Color32::from_rgba_unmultiplied(100, 150, 200, 128);
         let mut outputs = Vec::new();
         for strength in [0, 100] {
             let pipeline = test_support::fake_pipeline();
@@ -892,11 +927,16 @@ mod manga_levels_tests {
             )
             .unwrap_or_else(|_| panic!("denoise-only inference failed"));
             assert!(!output.used_upscale);
-            assert_eq!(output.image.pixels[0].a(), 128);
+            assert_eq!(output.image.pixels()[0].a(), 128);
             outputs.push(output.image);
         }
         assert_eq!(outputs[0], outputs[1]);
-        assert!(outputs[0].pixels.iter().any(|pixel| pixel.r() != pixel.g()));
+        assert!(
+            outputs[0]
+                .pixels()
+                .iter()
+                .any(|pixel| pixel.r() != pixel.g())
+        );
     }
 
     #[test]
@@ -904,7 +944,7 @@ mod manga_levels_tests {
         let (_directory, manager, admitted) = fixture();
         for background_mode in [0, 1] {
             let mut source = source(false);
-            source.pixels[..256].fill(Color32::TRANSPARENT);
+            source.pixels_mut()[..256].fill(Color32::TRANSPARENT);
             let observed = Arc::new(Mutex::new(Vec::new()));
             let captured = observed.clone();
             let pipeline = test_support::observed_pipeline(move |kind, input, _, shape| {

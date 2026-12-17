@@ -1,6 +1,6 @@
 # Script-only regression checks for the unattended distribution-build switches.
 # This script does not run Cargo, build product binaries, sign files, launch
-# mImageViewer, stop processes, or touch APPDATA. A temporary native cargo stub
+# mImageViewer, stop processes, or touch APPDATA. A temporary native Cargo/Python stub
 # validates the process-local Windows error mode and test-full.ps1 exit behavior.
 
 [CmdletBinding()]
@@ -350,6 +350,9 @@ Assert-OrderedText $testFull @(
     'public static extern uint GetErrorMode();',
     '$effectiveMode = [MivTestErrorMode]::GetErrorMode()',
     '& cargo nextest --version',
+    '& cargo clippy --locked --all-targets',
+    "`$warningResult = Invoke-MivTool `$pythonCommand (`$pythonPrefix + @('scripts/check_rust_warnings.py')) `$repoRoot",
+    '& cargo check --locked --bin mimageviewer-core --features portable',
     '& cargo nextest run --workspace --features pack-build-tools @nextestArgs',
     '& cargo test --workspace --features pack-build-tools --doc --no-fail-fast',
     '& cargo nextest run --manifest-path vendor/egui/Cargo.toml --lib @nextestArgs',
@@ -383,6 +386,22 @@ public static class MivFakeCargo
 
     public static int Main(string[] args)
     {
+        string interpreter = Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0]);
+        if (interpreter != "cargo")
+        {
+            bool launcher = interpreter == "py";
+            if (launcher != (args.Length > 0 && args[0] == "-3")) return 98;
+            int offset = launcher ? 1 : 0;
+            if (args.Length > offset && args[offset] == "-c")
+            {
+                if (args.Length != offset + 2 || args[offset + 1] != "import sys; sys.exit(sys.version_info < (3, 10))") return 97;
+                if (Environment.GetEnvironmentVariable("MIV_FAKE_PYTHON_STDERR") == "1") Console.Error.WriteLine("Python probe warning");
+                File.AppendAllText(Environment.GetEnvironmentVariable("MIV_FAKE_PYTHON_LOG"), interpreter + Environment.NewLine);
+                return interpreter == Environment.GetEnvironmentVariable("MIV_FAKE_PYTHON_AVAILABLE") ? 0 : 127;
+            }
+            if (interpreter != Environment.GetEnvironmentVariable("MIV_FAKE_PYTHON_AVAILABLE")) return 96;
+            if (args.Length != offset + 1 || args[offset] != "scripts/check_rust_warnings.py") return 99;
+        }
         // DLL staging needs metadata, but only test-gate children belong in
         // the stage log and failure indices checked below.
         if (args.Length > 0 && args[0] == "metadata")
@@ -394,7 +413,7 @@ public static class MivFakeCargo
         string log = Environment.GetEnvironmentVariable("MIV_FAKE_CARGO_LOG");
         int call = File.Exists(log) ? File.ReadAllLines(log).Length + 1 : 1;
         uint mode = GetErrorMode();
-        File.AppendAllText(log, String.Format("call={0};mode=0x{1:X8};jobs={2};args={3}{4}", call, mode, Environment.GetEnvironmentVariable("CARGO_BUILD_JOBS"), String.Join(" ", args), Environment.NewLine));
+        File.AppendAllText(log, String.Format("call={0};mode=0x{1:X8};jobs={2};tool={5};args={3}{4}", call, mode, Environment.GetEnvironmentVariable("CARGO_BUILD_JOBS"), String.Join(" ", args), Environment.NewLine, interpreter));
         int failCall;
         int failCode;
         Int32.TryParse(Environment.GetEnvironmentVariable("MIV_FAKE_CARGO_FAIL_CALL"), out failCall);
@@ -413,6 +432,10 @@ public static class MivFakeCargo
     & $csc /nologo /target:exe "/out:$fakeCargo" $fakeCargoSourcePath
     Assert-True ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $fakeCargo -PathType Leaf)) 'failed to compile the native child stub'
 
+    foreach ($name in @('python3', 'python', 'py')) {
+        Copy-Item -LiteralPath $fakeCargo -Destination (Join-Path $testRootFull ($name + '.exe'))
+    }
+
     $stubRunner = Join-Path $testRootFull 'run-test-full-with-stub.ps1'
     $stubRunnerSource = @'
 [CmdletBinding()]
@@ -422,13 +445,30 @@ param(
     [string] $CargoLog,
     [int] $FailCall,
     [int] $FailCode,
+    [string] $PythonAvailable = 'python3',
+    [switch] $MissingPython3,
+    [switch] $PythonStderr,
     [AllowEmptyString()] [string] $BuildJobs = '',
     [switch] $SuppressCrashDialogs
 )
 
 $ErrorActionPreference = 'Stop'
 $stubDir = Split-Path -Parent $FakeCargo
+if ($MissingPython3) {
+    # Truly absent command, not an executable returning 127. PATH stays isolated.
+    $commandDir = Join-Path $stubDir ('missing-python-' + [guid]::NewGuid().ToString('N'))
+    [void] [IO.Directory]::CreateDirectory($commandDir)
+    foreach ($name in @('cargo', 'python', 'py')) {
+        Copy-Item -LiteralPath (Join-Path $stubDir ($name + '.exe')) -Destination $commandDir
+    }
+    $FakeCargo = Join-Path $commandDir 'cargo.exe'
+    $stubDir = $commandDir
+}
 $env:PATH = $stubDir
+# Functions/aliases must never be used as Python applications or reuse stale exits.
+function python3 { throw 'Python function must not run' }
+Set-Alias python python3
+$env:MIV_FAKE_PYTHON_STDERR = if ($PythonStderr) { '1' } else { '0' }
 $expectedCargo = [System.IO.Path]::GetFullPath($FakeCargo)
 $cargoCommands = @(Get-Command cargo -CommandType Application -ErrorAction Stop)
 if ($cargoCommands.Count -ne 1) {
@@ -440,6 +480,8 @@ if (-not $resolvedCargo.Equals($expectedCargo, [System.StringComparison]::Ordina
 }
 Write-Host "[stub-runner] cargo=$resolvedCargo"
 
+$env:MIV_FAKE_PYTHON_AVAILABLE = $PythonAvailable
+$env:MIV_FAKE_PYTHON_LOG = $CargoLog + '.python'
 $env:MIV_FAKE_CARGO_LOG = $CargoLog
 $env:MIV_FAKE_CARGO_METADATA = @{
     target_directory = [System.IO.Path]::GetFullPath((Join-Path $stubDir 'target'))
@@ -468,7 +510,7 @@ exit $gateExit
     $baselineExit = $LASTEXITCODE
     Assert-True ($baselineExit -eq 0) "test-full default success stub returned $baselineExit; output: $($baselineOutput -join ' | ')"
     $baselineCalls = @(Get-Content -LiteralPath $baselineLog -Encoding UTF8)
-    Assert-True ($baselineCalls.Count -eq 11) "test-full default path invoked cargo $($baselineCalls.Count) times"
+    Assert-True ($baselineCalls.Count -eq 14) "test-full default path invoked cargo $($baselineCalls.Count) times"
     Assert-True (($baselineOutput -join "`n").Contains('[stub-runner] CARGO_BUILD_JOBS restored after direct invocation')) 'unset build jobs did not survive direct invocation'
     Assert-True (-not (($baselineOutput -join "`n").Contains('crash-dialog suppression active'))) 'test-full default path enabled crash-dialog suppression'
 
@@ -477,11 +519,11 @@ exit $gateExit
     $successExit = $LASTEXITCODE
     Assert-True ($successExit -eq 0) "test-full success stub returned $successExit; output: $($successOutput -join ' | ')"
     $successCalls = @(Get-Content -LiteralPath $successLog -Encoding UTF8)
-    Assert-True ($successCalls.Count -eq 11) "test-full success path invoked cargo $($successCalls.Count) times"
+    Assert-True ($successCalls.Count -eq 14) "test-full success path invoked cargo $($successCalls.Count) times"
     Assert-True ((@($successCalls | Where-Object { $_ -notmatch 'mode=0x[0-9A-Fa-f]{7}[37BFbf];' })).Count -eq 0) 'a success-path cargo child did not inherit both error-mode bits'
     Assert-True (($successOutput -join "`n").Contains('[test-full] process error mode restored:')) 'test-full success path did not report error-mode restoration'
 
-    # Real gate, fake Cargo only: every stage inherits the bounded value, and
+    # Real gate, fake Cargo/Python only: every stage inherits the bounded value, and
     # direct & invocation restores the caller's original value after exit.
     for ($caseIndex = 0; $caseIndex -lt $buildJobsCases.Count; $caseIndex++) {
         $case = $buildJobsCases[$caseIndex]
@@ -497,7 +539,7 @@ exit $gateExit
         $jobsText = $jobsOutput -join "`n"
         Assert-True ($jobsExit -eq 0) "build jobs '$($case.Value)' failed: $jobsText"
         $jobsCalls = @(Get-Content -LiteralPath $jobsLog -Encoding UTF8)
-        Assert-True ($jobsCalls.Count -eq 11) "build jobs '$($case.Value)' omitted a gate stage"
+        Assert-True ($jobsCalls.Count -eq 14) "build jobs '$($case.Value)' omitted a gate stage"
         foreach ($call in $jobsCalls) {
             Assert-True ($call.Contains(";jobs=$($case.Expected);")) "wrong child build jobs: $call"
         }
@@ -510,6 +552,9 @@ exit $gateExit
 
     $expectedStages = @(
         'nextest --version',
+        'clippy --locked --all-targets',
+        'scripts/check_rust_warnings.py',
+        'check --locked --bin mimageviewer-core --features portable',
         'test --locked -p viewer_context_audit',
         'run --locked -p viewer_context_audit',
         'nextest run --workspace --features pack-build-tools',
@@ -523,13 +568,40 @@ exit $gateExit
     )
     for ($i = 0; $i -lt $expectedStages.Count; $i++) {
         Assert-True ($successCalls[$i].Contains('args=' + $expectedStages[$i])) "wrong gate stage $i"
-        if ($i -notin @(0, 1, 2, 4)) {
+        if ($expectedStages[$i].StartsWith('nextest run ')) {
             Assert-True ($successCalls[$i].Contains('--config-file ' + (Join-Path $repoRoot '.config/nextest.toml'))) "stage $i does not use root nextest config"
             Assert-True ($successCalls[$i].EndsWith('--profile default --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast --no-tests fail')) "stage $i can omit tests or retry"
         }
     }
+    # Probe order and py -3 fallback, including missing/old/Store-alias Python.
+    foreach ($pythonCase in @(
+        @{ Name = 'python3'; Available = 'python3'; Flags = @(); Probes = 'python3' },
+        @{ Name = 'python'; Available = 'python'; Flags = @(); Probes = 'python3,python' },
+        @{ Name = 'py'; Available = 'py'; Flags = @(); Probes = 'python3,python,py' },
+        @{ Name = 'none'; Available = 'none'; Flags = @(); Probes = 'python3,python,py' },
+        @{ Name = 'missing'; Available = 'python'; Flags = @('-MissingPython3'); Probes = 'python' },
+        @{ Name = 'stderr'; Available = 'python3'; Flags = @('-PythonStderr'); Probes = 'python3' }
+    )) {
+        $available = $pythonCase.Available
+        $pythonFlags = $pythonCase.Flags
+        $probeLog = Join-Path $testRootFull ("probe-$($pythonCase.Name).log")
+        $probeOutput = @(& powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $stubRunner -TestFull $testFullPath -FakeCargo $fakeCargo -CargoLog $probeLog -FailCall 0 -FailCode 0 -PythonAvailable $available -SuppressCrashDialogs @pythonFlags 2>&1)
+        $probeExit = $LASTEXITCODE
+        $probeCalls = @(Get-Content -LiteralPath $probeLog -Encoding UTF8)
+        $probes = @(Get-Content -LiteralPath ($probeLog + '.python') -Encoding UTF8)
+        Assert-True (($probes -join ',') -eq $pythonCase.Probes) "wrong Python probe order: $probes"
+        if ($available -eq 'none') {
+            Assert-True ($probeExit -eq 1 -and $probeCalls.Count -eq 2) 'missing Python did not stop before portable/tests'
+            Assert-True (($probeOutput -join "`n").Contains('Python 3.10+ is required')) 'missing Python diagnostic absent'
+        } else {
+            Assert-True ($probeExit -eq 0 -and $probeCalls.Count -eq 14) "Python fallback failed: $available"
+            Assert-True ($probeCalls[2].Contains(";tool=$available;")) 'warning gate did not use the selected Python executable'
+            $expectedPythonArgs = if ($available -eq 'py') { '-3 scripts/check_rust_warnings.py' } else { 'scripts/check_rust_warnings.py' }
+            Assert-True ($probeCalls[2].EndsWith('args=' + $expectedPythonArgs)) 'warning gate Python arguments changed'
+        }
+    }
     # Every stage, including missing nextest and doctests, must stop the gate.
-    foreach ($failCall in 1..11) {
+    foreach ($failCall in 1..14) {
         $failureLog = Join-Path $testRootFull "failure-$failCall.log"
         $failureOutput = @(& powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $stubRunner -TestFull $testFullPath -FakeCargo $fakeCargo -CargoLog $failureLog -FailCall $failCall -FailCode 37 -BuildJobs '24' -SuppressCrashDialogs 2>&1)
         $failureExit = $LASTEXITCODE
@@ -555,7 +627,7 @@ exit $gateExit
     }
 }
 
-Write-Host '[release-build-safety-test] caller/ordering/stub checks PASS'
+Write-Host '[release-build-safety-test] caller/ordering/stub checks PASS (9 jobs selector cases; 31 gate runs: 2 success, 9 jobs, 6 Python, 14 stage failures)'
 & (Join-Path $PSScriptRoot 'test-build-process-policy.ps1') -PowerShellOnly:$PowerShellOnly
 
 Write-Host '[release-build-safety-test] PASS'

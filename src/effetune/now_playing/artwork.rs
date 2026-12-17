@@ -1,6 +1,7 @@
 //! All source discovery, disk access, first-frame decode, encoding, and base64 run here.
 use super::{NowPlayingArtworkSource, NowPlayingInput};
 use crate::audio_thumbnail::metadata;
+use crate::exif_orientation::inline_tiff_orientation;
 use base64::Engine;
 use image::{DynamicImage, ImageDecoder, ImageFormat};
 use std::{
@@ -325,14 +326,14 @@ fn image_file(
     Ok(art)
 }
 fn color_image(image: egui::ColorImage) -> Result<DynamicImage, String> {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     if w.checked_mul(h)
         .and_then(|n| n.checked_mul(4))
         .is_none_or(|n| n as u64 > metadata::DECODE_BUDGET)
     {
         return Err("raster exceeds decode budget".into());
     }
-    let bytes = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+    let bytes = image.pixels().iter().flat_map(|p| p.to_array()).collect();
     image::RgbaImage::from_raw(w as u32, h as u32, bytes)
         .map(DynamicImage::ImageRgba8)
         .ok_or("invalid raster".into())
@@ -343,7 +344,7 @@ fn orientation(
 ) -> Result<u16, crate::audio_album_art::Error> {
     if bytes.starts_with(b"II") || bytes.starts_with(b"MM") {
         return Ok(
-            metadata::tiff_orientation(&bytes[..bytes.len().min(64 * 1024)], check)?.unwrap_or(1),
+            inline_tiff_orientation(&bytes[..bytes.len().min(64 * 1024)], check)?.unwrap_or(1),
         );
     }
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
@@ -358,7 +359,7 @@ fn orientation(
             if &header[..4] == b"EXIF" {
                 let data = &bytes[start..end];
                 let data = data.strip_prefix(b"Exif\0\0").unwrap_or(data);
-                return Ok(metadata::tiff_orientation(data, check)?.unwrap_or(1));
+                return Ok(inline_tiff_orientation(data, check)?.unwrap_or(1));
             }
             pos = end
                 .checked_add(len % 2)

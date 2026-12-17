@@ -36,10 +36,21 @@
     <script>
       (function () {
         var failedUrls = [];
+        var windowErrorSeen = false;
+        var errorName = "other";
         addEventListener(
           "error",
           function (event) {
             var target = event && event.target;
+            if (target === window) {
+              windowErrorSeen = true;
+              // app.js の起動失敗と同じ許可リスト。本文・stack・URL は記録しない。
+              var name = event.error && event.error.name;
+              errorName = [
+                "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError",
+                "TypeError", "URIError", "AggregateError",
+              ].indexOf(name) >= 0 ? name : "other";
+            }
             var url = target && (target.src || target.href);
             if (url && failedUrls.indexOf(String(url)) < 0) {
               failedUrls.push(String(url));
@@ -97,6 +108,19 @@
           });
           card.appendChild(reload);
           app.appendChild(card);
+          // 認証 cookie が有効なときだけ記録される。失敗は捨て、再送しない。
+          try {
+            navigator.sendBeacon("/api/telemetry", new Blob([JSON.stringify({
+              client_timestamp_ms: Date.now(),
+              events: [{
+                type: "error",
+                category: "boot_fallback",
+                failed_file_count: failedUrls.length,
+                window_error_seen: windowErrorSeen,
+                error_name: errorName,
+              }],
+            })], { type: "application/json" }));
+          } catch (error) {}
         }, 8000);
       })();
     </script>

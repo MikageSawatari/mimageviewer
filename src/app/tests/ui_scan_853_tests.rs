@@ -28,6 +28,9 @@ fn mount_pdf_reader(app: &mut App, book: &Path) {
     app.settings.auto_fullscreen_zip_pdf = true;
     app.settings.detached_viewer_open_images_in_window = false;
     app.viewer_presentation = ViewerPresentation::Fullscreen;
+    // Match the stable owner installed by prepare_viewer_presentation_open.
+    app.video_presentation_transition
+        .reset_stable(ViewerPresentation::Fullscreen);
     app.address = book.to_string_lossy().into_owned();
 }
 
@@ -390,7 +393,9 @@ fn section1853_created_sibling_zip_completion_keeps_output_selection_with_worker
         pending_nav: None,
         pending_direct_nav: None,
         allow_direct_read: false,
-        completion: ArchiveConvertCompletionPolicy::SiblingZip,
+        completion: ArchiveConvertCompletionPolicy::SiblingZip(
+            crate::app::ViewerContextId::for_test(0),
+        ),
         restore_intent: StartupListIntent::PreservePresentation,
         pending_sibling_output: Some(output.clone()),
         auto_fullscreen: false,

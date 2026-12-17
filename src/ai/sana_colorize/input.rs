@@ -12,12 +12,12 @@ pub struct SanaInput {
 
 impl SanaInput {
     pub fn from_edit_result(source: &ColorImage) -> Self {
-        let [width, height] = source.size;
-        if width == 0 || height == 0 || width.checked_mul(height) != Some(source.pixels.len()) {
+        let [width, height] = source.resolution();
+        if width == 0 || height == 0 || width.checked_mul(height) != Some(source.pixels().len()) {
             return Self::from_luma(0, 0, Vec::new());
         }
         let mut luma: Vec<u8> = source
-            .pixels
+            .pixels()
             .iter()
             .map(|pixel| {
                 let [r, g, b, _] = pixel.to_srgba_unmultiplied();
@@ -28,9 +28,9 @@ impl SanaInput {
             .collect();
         // Same sampling, alpha eligibility, clipping and 100% levels formula as
         // MangaJaNai's final_pipeline::apply_manga_levels. Sana uses BT.709.
-        if let Some((black, white)) =
-            crate::colorize::density_bounds_from_luma(&luma, |index| source.pixels[index].a() >= 16)
-        {
+        if let Some((black, white)) = crate::colorize::density_bounds_from_luma(&luma, |index| {
+            source.pixels()[index].a() >= 16
+        }) {
             for value in &mut luma {
                 *value = (((f32::from(*value) - f32::from(black)) / f32::from(white - black))
                     .clamp(0.0, 1.0)
@@ -204,7 +204,7 @@ mod sana_colorize_input_tests {
             SanaInput::from_luma(
                 512,
                 736,
-                source.pixels.iter().map(|pixel| pixel.r()).collect(),
+                source.pixels().iter().map(|pixel| pixel.r()).collect(),
             )
             .digest
         );
@@ -235,7 +235,7 @@ mod sana_colorize_input_tests {
                 .all(|(i, v)| *v == if i % 2 == 0 { 0 } else { 255 })
         );
         let mut transparent = source.clone();
-        transparent.pixels[0] = Color32::TRANSPARENT;
+        transparent.pixels_mut()[0] = Color32::TRANSPARENT;
         assert_eq!(SanaInput::from_edit_result(&transparent).luma[1], 255);
     }
 

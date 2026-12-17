@@ -15,6 +15,7 @@ use crate::ring_shortcut::{
     RingShortcutContext,
 };
 use crate::settings::{Parallelism, Settings};
+mod audio_output;
 
 // The design owner's 620 px measurement is the narrowest measured baseline;
 // allow another 4 px for the preferences pages.
@@ -177,6 +178,8 @@ pub(crate) fn draw_fullscreen_specified_scale_max_controls(
 
 mod folder_background;
 mod name_colors;
+#[cfg(test)]
+mod operation_customize_commit_tests;
 mod operation_script;
 
 #[cfg(test)]
@@ -1350,6 +1353,8 @@ pub(crate) enum CommandAssignmentFilter {
 pub(crate) struct PreferencesState {
     /// 編集用の Settings 一時コピー
     pub settings: Settings,
+    /// Display-only projection, refreshed from HqSetup before each draw.
+    hq_admission: crate::hq_model_addon::Admission,
     /// One-shot command from the model picker; values remain in the OK/Cancel draft.
     hq_model_setup_requested: bool,
     pub(crate) user_models: super::user_upscale_models::ModelManagementView,
@@ -1367,7 +1372,14 @@ pub(crate) struct PreferencesState {
     /// `ring_shortcuts` の他項目は操作カスタマイズが所有するため、OK 前に live から
     /// 取り込む。同じ項目を両ダイアログで編集できるため、現在のダイアログで実際に
     /// 変更したかを区別し、未変更なら他方の新しい値を保つ編集 session の基準値。
-    initial_video_normal_wheel_action: crate::ring_shortcut::VideoNormalWheelActionId,
+    initial_video_normal_wheel_settings: crate::ring_shortcut::VideoNormalWheelSettings,
+    /// 取り込み・AI の編集と、操作カスタマイズ側の live 更新を区別する基準値。
+    initial_fullscreen_primary_click: crate::settings::FullscreenPrimaryClickMode,
+    /// 操作カスタマイズ表示中の共有取り込み・初期値への復元も live を更新する。
+    /// 未編集のグループを古い写しで巻き戻さないための開始時の値。
+    initial_keymap: crate::keymap::KeymapSettings,
+    initial_ring_shortcuts: crate::ring_shortcut::RingShortcutSettings,
+    initial_gamepad_enabled: bool,
     /// 現在選択中のページ
     pub selected: PreferencesPage,
     /// 拡張子の追加欄。入力途中の値は永続設定へ混ぜない。
@@ -1506,6 +1518,7 @@ pub(crate) struct PreferencesState {
     // ── 動画ページ用の一時状態 ─────────────────────────────────
     /// `audio_normalize.db` を開けているか。開けていない場合は削除ボタンを出さない。
     pub audio_normalize_db_available: bool,
+    audio_output_devices: audio_output::DeviceState,
     /// 環境設定を開いた時点 / 削除後の音量ノーマライズ測定値件数。
     pub audio_normalize_entry_count: usize,
     /// 音量ノーマライズ測定値削除の確認ダイアログ表示中フラグ。
@@ -2000,6 +2013,7 @@ impl PreferencesState {
     ) -> Self {
         Self {
             settings: s.preferences_snapshot(),
+            hq_admission: Default::default(),
             hq_model_setup_requested: false,
             user_models: Default::default(),
             transfer_feedback: None,
@@ -2009,7 +2023,11 @@ impl PreferencesState {
             operation_script_committed_enabled: false,
             operation_script_actions: Default::default(),
             video_media_memory_clear_requested: false,
-            initial_video_normal_wheel_action: s.ring_shortcuts.video_normal_wheel_action,
+            initial_video_normal_wheel_settings: s.ring_shortcuts.video_normal_wheel_settings(),
+            initial_fullscreen_primary_click: s.fullscreen_primary_click,
+            initial_keymap: s.keymap.clone(),
+            initial_ring_shortcuts: s.ring_shortcuts.clone(),
+            initial_gamepad_enabled: s.gamepad_enabled,
             selected: PreferencesPage::General,
             file_type_extension_input: String::new(),
             file_type_extension_error: None,
@@ -2119,6 +2137,7 @@ impl PreferencesState {
             auto_thread_count: 1,
             vram_mib: None,
             audio_normalize_db_available: false,
+            audio_output_devices: Default::default(),
             audio_normalize_entry_count: 0,
             audio_normalize_clear_confirm_open: false,
             audio_normalize_clear_requested: false,
@@ -2880,22 +2899,32 @@ pub(crate) fn prepare_preferences_settings_for_commit(
 
 pub(crate) fn prepare_preferences_edited_settings_for_commit(
     edited: &mut crate::settings::Settings,
-    initial_video_normal_wheel_action: crate::ring_shortcut::VideoNormalWheelActionId,
+    initial_video_normal_wheel_settings: crate::ring_shortcut::VideoNormalWheelSettings,
+    initial_fullscreen_primary_click: crate::settings::FullscreenPrimaryClickMode,
     live: &mut crate::settings::Settings,
 ) {
-    let edited_normal_wheel_action = edited.ring_shortcuts.video_normal_wheel_action;
-    let resolved_normal_wheel_action = resolve_dialog_edited_value(
-        initial_video_normal_wheel_action,
-        edited_normal_wheel_action,
-        live.ring_shortcuts.video_normal_wheel_action,
+    let resolved_normal_wheel_settings = resolve_dialog_edited_value(
+        initial_video_normal_wheel_settings,
+        edited.ring_shortcuts.video_normal_wheel_settings(),
+        live.ring_shortcuts.video_normal_wheel_settings(),
+    );
+    let resolved_primary_click = resolve_dialog_edited_value(
+        initial_fullscreen_primary_click,
+        edited.fullscreen_primary_click,
+        live.fullscreen_primary_click,
     );
 
     prepare_preferences_settings_for_commit(edited, live);
 
     // `overwrite_non_preferences_from` は、別ダイアログで編集する ring_shortcuts 全体を
-    // live から取り込む。Video ページでこの一項目を変更した場合は編集値、変更して
-    // いない場合は操作カスタマイズ側の新しい値を採用する。
-    edited.ring_shortcuts.video_normal_wheel_action = resolved_normal_wheel_action;
+    // live から取り込む。Video ページで選択か秒数を変更した場合は三値すべてを
+    // 編集値から採り、未変更なら操作カスタマイズ側の新しい三値を採用する。
+    edited
+        .ring_shortcuts
+        .set_video_normal_wheel_settings(resolved_normal_wheel_settings);
+    // 取り込み・AI で draft を変更した場合はその値を優先する。
+    // 未変更なら、操作カスタマイズで確定した live 値を保つ。
+    edited.fullscreen_primary_click = resolved_primary_click;
 }
 
 fn resolve_dialog_edited_value<T: Copy + Eq>(initial: T, edited: T, live: T) -> T {
@@ -2908,7 +2937,8 @@ fn prepare_preferences_state_settings_for_commit(
 ) {
     prepare_preferences_edited_settings_for_commit(
         &mut state.settings,
-        state.initial_video_normal_wheel_action,
+        state.initial_video_normal_wheel_settings,
+        state.initial_fullscreen_primary_click,
         live,
     );
     merge_video_media_memory_for_preferences(
@@ -2969,6 +2999,12 @@ impl App {
                 }
             }
         }
+    }
+
+    pub(crate) fn next_audio_output_selection(
+        &self,
+    ) -> crate::video::audio_device::OutputSelection {
+        crate::video::audio_device::OutputSelection::from(&*self.settings)
     }
 
     pub(crate) fn install_preferences_settings(&mut self, mut settings: Settings) {
@@ -3115,7 +3151,8 @@ impl App {
         let mut live = (*self.settings).clone();
         prepare_preferences_edited_settings_for_commit(
             &mut edited,
-            state.initial_video_normal_wheel_action,
+            state.initial_video_normal_wheel_settings,
+            state.initial_fullscreen_primary_click,
             &mut live,
         );
         merge_video_media_memory_for_preferences(
@@ -3329,7 +3366,8 @@ impl App {
             let mut live = (*self.settings).clone();
             prepare_preferences_edited_settings_for_commit(
                 &mut edited,
-                state.initial_video_normal_wheel_action,
+                state.initial_video_normal_wheel_settings,
+                state.initial_fullscreen_primary_click,
                 &mut live,
             );
             if preferences_change_book_append_write_settings(&self.settings, &edited) {
@@ -3805,6 +3843,7 @@ impl App {
         let clipboard_capture_startup_failed = self.clipboard_capture_startup_failed();
         if let Some(state) = self.pref_state.as_mut() {
             state.diag_export_view = self.diagnostics_export.view();
+            state.hq_admission = self.hq_setup.admission();
             state.operation_script_view =
                 operation_script::OperationScriptView::from_loader(&self.operation_script.state);
             state.operation_script_committed_enabled = self.settings.operation_script_enabled;
@@ -3855,6 +3894,7 @@ impl App {
 
         let registration_dialog_open = self.agent_registration_dialog_open();
         let user_models_dialog_open = self.user_upscale_modal_open();
+        let user_models_block_keys = self.user_upscale_blocks_preferences_keys(ctx);
         let vlm_dialog_open = self.vlm_setup.modal_open();
         let tagger_dialog_open = self.tagger_setup.modal_open();
         let mut open = true;
@@ -3889,7 +3929,7 @@ impl App {
         let safe_rect = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::Vec2::ZERO);
         let enter_pressed = !transfer_dialog_open
-            && !user_models_dialog_open
+            && !user_models_block_keys
             && !operation_script_confirm_open
             && !folder_background_confirm_open
             && !registration_dialog_open
@@ -3897,7 +3937,7 @@ impl App {
             && !tagger_dialog_open
             && self.dialog_enter_pressed(ctx);
         let escape_pressed = !transfer_dialog_open
-            && !user_models_dialog_open
+            && !user_models_block_keys
             && !operation_script_confirm_open
             && !folder_background_confirm_open
             && !registration_dialog_open
@@ -3911,7 +3951,6 @@ impl App {
             .drag_area(egui::WindowDrag::Anywhere)
             .enabled(
                 !transfer_dialog_open
-                    && !user_models_dialog_open
                     && !operation_script_confirm_open
                     && !registration_dialog_open
                     && !vlm_dialog_open
@@ -4642,15 +4681,41 @@ impl App {
     ) -> crate::operation_customize_share::OperationCustomizeBundle {
         let mut bundle = crate::operation_customize_share::OperationCustomizeBundle::from_settings(
             &state.settings,
+        )
+        .with_preferences_owned_settings(&self.settings);
+        bundle.fullscreen_primary_click = resolve_dialog_edited_value(
+            state.initial_fullscreen_primary_click,
+            bundle.fullscreen_primary_click,
+            self.settings.fullscreen_primary_click,
         );
-        // Menu layouts belong to Preferences, not this dialog's draft.
-        bundle.menu_layout = self.settings.menu_layout.clone();
-        bundle.context_menu_layout = self.settings.context_menu_layout.clone();
-        bundle.ring_shortcuts.video_normal_wheel_action = resolve_dialog_edited_value(
-            state.initial_video_normal_wheel_action,
-            bundle.ring_shortcuts.video_normal_wheel_action,
-            self.settings.ring_shortcuts.video_normal_wheel_action,
+        bundle.gamepad_enabled = resolve_dialog_edited_value(
+            state.initial_gamepad_enabled,
+            bundle.gamepad_enabled,
+            self.settings.gamepad_enabled,
         );
+        bundle.keymap = resolve_dialog_edited_value(
+            &state.initial_keymap,
+            &bundle.keymap,
+            &self.settings.keymap,
+        )
+        .clone();
+        let wheel_settings = resolve_dialog_edited_value(
+            state.initial_video_normal_wheel_settings,
+            bundle.ring_shortcuts.video_normal_wheel_settings(),
+            self.settings.ring_shortcuts.video_normal_wheel_settings(),
+        );
+        // Resolve the shared wheel triple separately from the remaining ring
+        // group. Editing only the wheel must not discard an imported ring map.
+        let mut edited_ring = bundle.ring_shortcuts.clone();
+        let mut live_ring = self.settings.ring_shortcuts.clone();
+        edited_ring.set_video_normal_wheel_settings(state.initial_video_normal_wheel_settings);
+        live_ring.set_video_normal_wheel_settings(state.initial_video_normal_wheel_settings);
+        bundle.ring_shortcuts =
+            resolve_dialog_edited_value(&state.initial_ring_shortcuts, &edited_ring, &live_ring)
+                .clone();
+        bundle
+            .ring_shortcuts
+            .set_video_normal_wheel_settings(wheel_settings);
         bundle
     }
 
@@ -5345,7 +5410,7 @@ mod tests {
         assert_eq!(FavoriteViewState::from_settings(&state.settings), common);
         assert_eq!(state.settings.active_favorite_view_id(), None);
         assert_eq!(
-            state.initial_video_normal_wheel_action,
+            state.initial_video_normal_wheel_settings.action,
             crate::ring_shortcut::VideoNormalWheelActionId::AdjustVolume
         );
         assert!(!state.video_media_memory_clear_requested);
@@ -5376,7 +5441,7 @@ mod tests {
         let state = app.pref_state.as_ref().unwrap();
         assert_eq!(serde_json::to_value(&state.settings).unwrap(), expected);
         assert_eq!(
-            state.initial_video_normal_wheel_action,
+            state.initial_video_normal_wheel_settings.action,
             crate::ring_shortcut::VideoNormalWheelActionId::NavigateItems
         );
         assert!(!state.video_media_memory_clear_requested);
@@ -5504,7 +5569,7 @@ mod tests {
         assert_eq!(state.reading_history_entry_count, 19);
         assert_eq!(state.selected, PreferencesPage::General);
         assert_eq!(
-            state.initial_video_normal_wheel_action,
+            state.initial_video_normal_wheel_settings.action,
             crate::ring_shortcut::VideoNormalWheelActionId::AdjustVolume
         );
         assert!(!state.video_media_memory_clear_requested);
@@ -10022,6 +10087,198 @@ mod tests {
     }
 
     #[test]
+    fn normal_wheel_three_values_merge_as_one_group_in_both_dialogs() {
+        use crate::ring_shortcut::{VideoNormalWheelActionId, VideoNormalWheelSettings};
+
+        let initial = VideoNormalWheelSettings {
+            action: VideoNormalWheelActionId::NavigateItems,
+            seek_secs: 11,
+            alt_seek_secs: 41,
+        };
+        let live = VideoNormalWheelSettings {
+            action: VideoNormalWheelActionId::Seek,
+            seek_secs: 23,
+            alt_seek_secs: 83,
+        };
+        for preferences in [false, true] {
+            // Changing any member selects the whole edited group; untouched and
+            // fully reverted drafts select the whole live group.
+            for member in ["untouched", "reverted", "action", "seek", "alt_seek"] {
+                let mut app = crate::app::setup_app_for_test();
+                app.settings
+                    .ring_shortcuts
+                    .set_video_normal_wheel_settings(initial);
+                let mut state = preferences_state_for_test(&app.settings);
+                assert_eq!(state.initial_video_normal_wheel_settings, initial);
+                let mut edited = initial;
+                match member {
+                    "action" => edited.action = VideoNormalWheelActionId::AdjustVolume,
+                    "seek" => edited.seek_secs = 17,
+                    "alt_seek" => edited.alt_seek_secs = 67,
+                    "reverted" => {
+                        state
+                            .settings
+                            .ring_shortcuts
+                            .set_video_normal_wheel_settings(live);
+                    }
+                    _ => {}
+                }
+                state
+                    .settings
+                    .ring_shortcuts
+                    .set_video_normal_wheel_settings(edited);
+                app.settings
+                    .ring_shortcuts
+                    .set_video_normal_wheel_settings(live);
+                let expected = if edited == initial { live } else { edited };
+                if preferences {
+                    app.pref_state = Some(Box::new(state));
+                    assert_eq!(
+                        app.preferences_dialog_has_unsaved_changes(),
+                        edited != initial,
+                        "{member}"
+                    );
+                    let mut state = app.pref_state.take().unwrap();
+                    prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
+                    assert_eq!(
+                        state.settings.ring_shortcuts.video_normal_wheel_settings(),
+                        expected,
+                        "{member}"
+                    );
+                } else {
+                    app.operation_customize_state = Some(Box::new(state));
+                    assert_eq!(
+                        app.operation_customize_dialog_has_unsaved_changes(),
+                        edited != initial,
+                        "{member}"
+                    );
+                    let state = app.operation_customize_state.take().unwrap();
+                    app.apply_operation_customize_state(state);
+                    assert_eq!(
+                        app.settings.ring_shortcuts.video_normal_wheel_settings(),
+                        expected,
+                        "{member}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normal_wheel_group_cancel_and_reopen_keep_both_seek_amounts() {
+        use crate::ring_shortcut::{VideoNormalWheelActionId, VideoNormalWheelSettings};
+        use egui_kittest::kittest::Queryable;
+        for preferences in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let initial = VideoNormalWheelSettings {
+                action: VideoNormalWheelActionId::Seek,
+                seek_secs: 11,
+                alt_seek_secs: 41,
+            };
+            app.settings
+                .ring_shortcuts
+                .set_video_normal_wheel_settings(initial);
+            if preferences {
+                app.open_preferences_page(PreferencesPage::Video);
+            } else {
+                app.show_operation_customize = true;
+            }
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1200.0, 950.0))
+                .build_ui_state(
+                    move |root_ui, app| {
+                        if preferences {
+                            app.show_preferences_dialog(root_ui.ctx());
+                        } else {
+                            app.show_operation_customize_dialog(root_ui.ctx());
+                        }
+                    },
+                    app,
+                );
+            harness.run();
+            if !preferences {
+                harness.get_by_label("マウスボタン").click();
+                harness.run();
+            }
+            let draft = if preferences {
+                harness.state_mut().pref_state.as_mut().unwrap()
+            } else {
+                harness
+                    .state_mut()
+                    .operation_customize_state
+                    .as_mut()
+                    .unwrap()
+            };
+            draft
+                .settings
+                .ring_shortcuts
+                .set_video_normal_wheel_settings(VideoNormalWheelSettings {
+                    action: VideoNormalWheelActionId::AdjustVolume,
+                    seek_secs: 19,
+                    alt_seek_secs: 79,
+                });
+            harness.run();
+            harness.get_by_label("キャンセル").click();
+            harness.run();
+            assert!(if preferences {
+                harness.state().show_preferences_discard_confirm
+            } else {
+                harness.state().show_operation_customize_discard_confirm
+            });
+            harness.get_by_label("破棄して閉じる").click();
+            harness.run();
+            assert!(if preferences {
+                !harness.state().show_preferences && harness.state().pref_state.is_none()
+            } else {
+                !harness.state().show_operation_customize
+                    && harness.state().operation_customize_state.is_none()
+            });
+            assert_eq!(
+                harness
+                    .state()
+                    .settings
+                    .ring_shortcuts
+                    .video_normal_wheel_settings(),
+                initial
+            );
+            if preferences {
+                harness
+                    .state_mut()
+                    .open_preferences_page(PreferencesPage::Video);
+            } else {
+                harness.state_mut().show_operation_customize = true;
+            }
+            harness.run();
+            if !preferences {
+                harness.get_by_label("マウスボタン").click();
+                harness.run();
+            }
+            let reopened = if preferences {
+                harness.state().pref_state.as_ref().unwrap()
+            } else {
+                harness.state().operation_customize_state.as_ref().unwrap()
+            };
+            assert_eq!(reopened.initial_video_normal_wheel_settings, initial);
+            assert_eq!(
+                reopened
+                    .settings
+                    .ring_shortcuts
+                    .video_normal_wheel_settings(),
+                initial
+            );
+            assert_eq!(
+                harness
+                    .state()
+                    .settings
+                    .ring_shortcuts
+                    .video_normal_wheel_settings(),
+                initial
+            );
+        }
+    }
+
+    #[test]
     fn video_normal_wheel_setting_survives_both_settings_dialog_commit_paths() {
         use crate::ring_shortcut::VideoNormalWheelActionId;
 
@@ -10079,6 +10336,248 @@ mod tests {
                 .video_normal_wheel_action,
             VideoNormalWheelActionId::AdjustVolume,
             "Videoページで未変更なら、操作カスタマイズ側の新しい値を巻き戻さない"
+        );
+    }
+
+    #[test]
+    fn audio_device_selection_ok_save_reload_reaches_next_open() {
+        audio_output_selection_ok_save_reload(false);
+    }
+    #[test]
+    fn exclusive_selection_ok_save_reload_keeps_running_rate_for_next_open() {
+        audio_output_selection_ok_save_reload(true);
+    }
+    #[test]
+    fn exclusive_rate_auto_reset_ok_persists_and_cancel_preserves_saved_selection() {
+        use crate::video::audio_device::{OutputDeviceInfo, RunningOutput};
+        use egui_kittest::kittest::Queryable;
+        for save in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.audio_output_mode = crate::settings::AudioOutputMode::WasapiExclusive;
+            app.settings.audio_output_device_id = Some("wide".into());
+            app.settings.audio_output_device_label = "wide".into();
+            app.settings.audio_output_sample_rate = Some(48_000);
+            let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+            db.save_full(&app.settings).unwrap();
+            let devices = vec![
+                OutputDeviceInfo {
+                    id: "wide".into(),
+                    label: "wide".into(),
+                    mix_rate: Some(48_000),
+                    exclusive_default_rate: Some(48_000),
+                    exclusive_rates: vec![48_000],
+                    is_default: true,
+                },
+                OutputDeviceInfo {
+                    id: "narrow".into(),
+                    label: "narrow".into(),
+                    mix_rate: Some(44_100),
+                    exclusive_default_rate: Some(44_100),
+                    exclusive_rates: vec![44_100],
+                    is_default: false,
+                },
+            ];
+            let notice = "48 kHz を排他で使えない機器が選ばれたため、「機器の既定」に戻しました。";
+            let mut state = preferences_state_for_test(&app.settings);
+            state.audio_output_devices.list = audio_output::DeviceList::Ready(devices.clone());
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(700.0, 700.0))
+                .build_ui(|ui| {
+                    audio_output::draw_with_rate(
+                        ui,
+                        &mut state.settings,
+                        &mut state.audio_output_devices,
+                        Some(RunningOutput::default()),
+                    );
+                });
+            harness.run();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+                .click();
+            harness.run();
+            harness.get_by_label("narrow").click();
+            harness.run();
+            assert!(harness.query_by_label(notice).is_some());
+            drop(harness);
+            assert_eq!(state.settings.audio_output_sample_rate, None);
+            app.pref_state = Some(Box::new(state));
+            if save {
+                app.commit_preferences_dialog(&egui::Context::default());
+            } else {
+                app.discard_preferences_dialog();
+            }
+            let restored = db.load_into_settings().unwrap();
+            assert_eq!(
+                restored.audio_output_sample_rate,
+                if save { None } else { Some(48_000) }
+            );
+            assert_eq!(
+                restored.audio_output_device_id.as_deref(),
+                Some(if save { "narrow" } else { "wide" })
+            );
+            assert_eq!(
+                app.settings.audio_output_sample_rate,
+                restored.audio_output_sample_rate
+            );
+            assert_eq!(
+                app.settings.audio_output_device_id,
+                restored.audio_output_device_id
+            );
+            let mut reopened = preferences_state_for_test(&restored);
+            reopened.audio_output_devices.list = audio_output::DeviceList::Ready(devices);
+            let mut display = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(700.0, 700.0))
+                .build_ui(|ui| {
+                    audio_output::draw_with_rate(
+                        ui,
+                        &mut reopened.settings,
+                        &mut reopened.audio_output_devices,
+                        Some(RunningOutput::default()),
+                    );
+                });
+            display.run();
+            assert!(display.query_by_label(notice).is_none());
+        }
+    }
+
+    fn audio_output_selection_ok_save_reload(exclusive: bool) {
+        use crate::video::audio_device::*;
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::app::setup_app_for_test();
+        let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+        let mut state = preferences_state_for_test(&app.settings);
+        state.settings.audio_output_sample_rate = Some(192_000);
+        state.audio_output_devices.list = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+            exclusive_rates: vec![44_100, 48_000, 96_000],
+            exclusive_default_rate: Some(44_100),
+            id: "fake-device".into(),
+            label: "Fake output".into(),
+            mix_rate: Some(44_100),
+            is_default: false,
+        }]);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(620.0, 600.0))
+            .build_ui(|ui| {
+                audio_output::draw_with_rate(
+                    ui,
+                    &mut state.settings,
+                    &mut state.audio_output_devices,
+                    Some(RunningOutput {
+                        sample_rate: 96_000,
+                        endpoint: None,
+                    }),
+                );
+            });
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+            .click();
+        harness.run();
+        harness.get_by_label("Fake output").click();
+        harness.run();
+        if exclusive {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::RadioButton, "WASAPI 排他")
+                .click();
+            harness.run();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "サンプルレート:")
+                .click();
+            harness.run();
+            harness.get_by_label("44.1 kHz").click();
+            harness.run();
+        }
+        drop(harness);
+        app.pref_state = Some(Box::new(state));
+        app.commit_preferences_dialog(&egui::Context::default());
+        let restored = db.load_into_settings().unwrap();
+        assert_eq!(
+            restored.audio_output_device_id.as_deref(),
+            Some("fake-device")
+        );
+        assert_eq!(restored.audio_output_device_label, "Fake output");
+        assert_eq!(
+            restored.audio_output_sample_rate,
+            Some(if exclusive { 44_100 } else { 192_000 })
+        );
+        assert_eq!(
+            restored.audio_output_mode,
+            if exclusive {
+                crate::settings::AudioOutputMode::WasapiExclusive
+            } else {
+                crate::settings::AudioOutputMode::Shared
+            }
+        );
+        let mut reopened = preferences_state_for_test(&restored);
+        reopened.audio_output_devices.list =
+            audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+                exclusive_rates: vec![44_100, 48_000, 96_000],
+                exclusive_default_rate: Some(44_100),
+                id: "fake-device".into(),
+                label: "Fake output".into(),
+                mix_rate: Some(44_100),
+                is_default: false,
+            }]);
+        let mut display = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(620.0, 600.0))
+            .build_ui(|ui| {
+                audio_output::draw_with_rate(
+                    ui,
+                    &mut reopened.settings,
+                    &mut reopened.audio_output_devices,
+                    Some(RunningOutput {
+                        sample_rate: 96_000,
+                        endpoint: None,
+                    }),
+                );
+            });
+        display.run();
+        assert_eq!(
+            display
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+                .value()
+                .as_deref(),
+            Some("Fake output")
+        );
+        assert!(
+            display
+                .query_by_label("いま動いているレート: 96 kHz (mIV の起動のときに決まります)")
+                .is_some()
+        );
+        assert!(
+            display
+                .query_by_label("サンプルレートは、mIV を再起動すると反映されます")
+                .is_some()
+        );
+        assert!(
+            display
+                .query_by_label(if exclusive {
+                    "次のレート: 44.1 kHz"
+                } else {
+                    "次の起動時の機器の既定 (今は 44.1 kHz)"
+                })
+                .is_some()
+        );
+        drop(display);
+        app.install_preferences_settings(restored);
+        let opened = open_selected_fake_for_test(app.next_audio_output_selection(), 96_000);
+        let OutputState::Ready { format, .. } = opened else {
+            panic!("fake open failed")
+        };
+        assert_eq!(format.sample_rate, 96_000);
+        assert_eq!(format.endpoint_id, "fake-device");
+        assert_eq!(format.label, "Fake output");
+        assert_eq!(
+            format.backend,
+            if exclusive {
+                BackendKind::WasapiExclusive
+            } else {
+                BackendKind::SharedCpal
+            }
         );
     }
 
@@ -10183,7 +10682,9 @@ mod tests {
 
         let reopened_preferences = preferences_state_for_test(&app.settings);
         assert_eq!(
-            reopened_preferences.initial_video_normal_wheel_action,
+            reopened_preferences
+                .initial_video_normal_wheel_settings
+                .action,
             VideoNormalWheelActionId::AdjustVolume,
             "開き直した編集 session は現在の live 値を基準にする"
         );
@@ -11165,7 +11666,10 @@ mod tests {
     fn video_seek_strip_height_settings_snapshot(size: egui::Vec2, name: &str) {
         let mut settings = crate::settings::Settings::default();
         let mut harness = crate::test_ui::builder()
-            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+            })
             .with_size(size)
             .build_ui(|root_ui| {
                 crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
@@ -11306,7 +11810,10 @@ mod tests {
     ) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
         app.open_preferences_page(page);
         let mut harness = crate::test_ui::builder()
-            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+            })
             .with_size(egui::vec2(1093.0, 614.0))
             .build_ui_state(
                 move |root_ui, app| {
@@ -13891,6 +14398,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
 
         let mut state = preferences_state_for_test(&crate::settings::Settings::default());
+        state
+            .settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ignore);
         state.selected = PreferencesPage::Cache;
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -13921,7 +14431,7 @@ mod tests {
         );
         assert_eq!(
             harness.state().settings.archive_file_handling,
-            crate::settings::ArchiveFileHandling::Ask
+            crate::settings::ArchiveFileHandling::Ignore
         );
         harness.get_by_label("既定値に戻す").scroll_to_me();
         harness.run();
@@ -13930,6 +14440,10 @@ mod tests {
         assert_eq!(
             harness.state().settings.epub_file_handling,
             crate::settings::EpubFileHandling::Ask
+        );
+        assert_eq!(
+            harness.state().settings.archive_file_handling,
+            crate::settings::ArchiveFileHandling::Ignore
         );
     }
 
@@ -13966,6 +14480,57 @@ mod tests {
         let mut changed_live = live.clone();
         prepare_preferences_settings_for_commit(&mut changed, &mut changed_live);
         assert!(!settings_equal_for_close_prompt(&changed, &live));
+    }
+
+    #[test]
+    fn hq_preferences_labels_refresh_while_open_without_changing_the_draft() {
+        use crate::hq_model_addon::{Admission, InstalledModels, Source, StartupCheck};
+        use crate::settings::AiFeatureMode;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.ai_feature_mode = AiFeatureMode::Light;
+        app.open_preferences_request(PreferencesOpenRequest {
+            page: PreferencesPage::General,
+            anchor: Some("general/ai-processing"),
+        });
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1100.0, 1000.0))
+            .build_ui_state(
+                |root_ui, app| app.show_preferences_dialog(&root_ui.ctx().clone()),
+                app,
+            );
+        for check in [
+            StartupCheck::Missing,
+            StartupCheck::Incomplete("injected verification failure".into()),
+            StartupCheck::Available(InstalledModels {
+                source: Source::Local,
+                root: "unused".into(),
+            }),
+            StartupCheck::Available(InstalledModels {
+                source: Source::Downloaded,
+                root: "unused".into(),
+            }),
+        ] {
+            let admission = check.admission();
+            harness.state_mut().install_hq_startup(&check, None);
+            harness.run_steps(2);
+            let state = harness.state().pref_state.as_ref().unwrap();
+            assert_eq!(state.hq_admission, admission);
+            assert_eq!(state.settings.ai_feature_mode, AiFeatureMode::Light);
+            assert_eq!(
+                harness.state().settings.ai_feature_mode,
+                AiFeatureMode::Light
+            );
+            for &mode in AiFeatureMode::all() {
+                harness.get_by_label(&crate::hq_model_addon::mode_choice_label(mode, admission));
+            }
+        }
+        assert_eq!(
+            harness.state().pref_state.as_ref().unwrap().hq_admission,
+            Admission::Downloaded,
+        );
     }
 
     #[test]

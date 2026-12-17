@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::native_channel_fault::{
+    NativeChannelFaultKind, NativeChannelFaultSnapshot, NativeChannelFaults, NativeChannelRoute,
+};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
 
 use super::native_cursor::{
@@ -344,7 +347,7 @@ pub(crate) struct NativeWindowPumpRenderClient {
     lifecycle_rx: Receiver<PumpLifecycleEvent>,
     render_events: NativeWindowEventReceiver,
     latest: Arc<LatestPumpValues>,
-    channel_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
 }
 
 impl NativeWindowPumpRenderClient {
@@ -366,7 +369,10 @@ impl NativeWindowPumpRenderClient {
         match self.command_tx.try_send(command) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {
-                self.channel_fault.store(true, Ordering::Release);
+                self.channel_fault.record(
+                    NativeChannelRoute::PumpControl,
+                    NativeChannelFaultKind::Overflow,
+                );
                 Err(PumpBoundaryError::ControlQueueFull)
             }
             // There is no pump left to consume channel_fault. Its wrapper has
@@ -582,7 +588,7 @@ pub(crate) struct NativeWindowPumpSpawn {
     pub(crate) source_epoch: Arc<AtomicU64>,
     pub(crate) ui_event_tx: NativeOutputEventSender,
     pub(crate) init_error: Arc<Mutex<Option<String>>>,
-    pub(crate) channel_fault: Arc<AtomicBool>,
+    pub(crate) channel_fault: Arc<NativeChannelFaults>,
     pub(crate) health: Arc<super::native_window_health::NativeWindowHealth>,
     #[cfg(feature = "test-script")]
     pub(crate) ui_smoke_output_id: super::native_ui_smoke::NativeUiSmokeOutputId,
@@ -649,7 +655,7 @@ struct PumpRuntime {
     source_epoch: Arc<AtomicU64>,
     ui_event_tx: NativeOutputEventSender,
     init_error: Arc<Mutex<Option<String>>>,
-    channel_fault: Arc<AtomicBool>,
+    channel_fault: Arc<NativeChannelFaults>,
     health: Arc<super::native_window_health::NativeWindowHealth>,
     command_rx: Receiver<PumpCommand>,
     lifecycle_tx: Sender<PumpLifecycleEvent>,
@@ -742,15 +748,43 @@ impl PumpRuntime {
     }
 
     fn run(&mut self) -> Result<(), String> {
+        let result = self.run_iterations();
+        // Shutdown can publish a final lifecycle/window fault after the last loop check.
+        let faults = self.channel_fault.take();
+        self.classify_channel_faults(faults);
+        result
+    }
+
+    fn shutdown_started(&self) -> bool {
+        self.cancel.load(Ordering::Acquire) || self.shutdown_request != 0 || self.quitting
+    }
+
+    fn classify_channel_faults(&mut self, faults: NativeChannelFaultSnapshot) {
+        // Read cancel after taking the faults: Drop publishes cancel before dropping receivers.
+        if let Some(message) = faults.quarantine_message(self.shutdown_started()) {
+            self.quarantine(message);
+        }
+    }
+
+    fn run_iterations(&mut self) -> Result<(), String> {
         while !self.quitting {
             if self.cancel.load(Ordering::Acquire) {
                 self.begin_shutdown(self.shutdown_request.saturating_add(1));
             }
-            if self.channel_fault.swap(false, Ordering::AcqRel) {
-                self.quarantine("native video bounded event route overflow".to_string());
+            let mut faults = self.channel_fault.take();
+            // Full/poison retain their existing priority over command processing.
+            // Defer disconnect until this iteration's Shutdown command is known.
+            if let Some(message) = faults.quarantine_message(true) {
+                self.quarantine(message);
+                faults = NativeChannelFaultSnapshot::default();
             }
             let iter_t0 = Instant::now();
             self.drain_commands()?;
+            let faults = faults.merge(self.channel_fault.take());
+            if self.cancel.load(Ordering::Acquire) {
+                self.begin_shutdown(self.shutdown_request.saturating_add(1));
+            }
+            self.classify_channel_faults(faults);
             let commands_ms = iter_t0.elapsed().as_secs_f64() * 1000.0;
             // A typed Shutdown reducer posts the one final WM_QUIT only after every
             // owned HWND has been destroyed. Do not consume that expected quit as an
@@ -1645,7 +1679,11 @@ impl PumpRuntime {
         if let Err(err) = self.dispatch(WindowHostInput::Command(WindowHostCommand::Shutdown {
             request: WindowRequestId(self.shutdown_request),
         })) {
-            self.record_fault(&err);
+            let faults = self.channel_fault.take();
+            let message = faults
+                .quarantine_message(self.shutdown_started())
+                .unwrap_or(err);
+            self.record_fault(&message);
             let hosts: Vec<_> = self.hosts.keys().copied().collect();
             for epoch in hosts {
                 if let Some(mut window) = self.hosts.remove(&epoch) {
@@ -1735,12 +1773,22 @@ impl PumpRuntime {
         match self.lifecycle_tx.try_send(event) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {
-                self.channel_fault.store(true, Ordering::Release);
+                self.channel_fault.record(
+                    NativeChannelRoute::Lifecycle,
+                    NativeChannelFaultKind::Overflow,
+                );
                 Err("native window lifecycle queue is full".to_string())
             }
             Err(TrySendError::Disconnected(_)) => {
-                self.channel_fault.store(true, Ordering::Release);
-                Err("native window lifecycle queue disconnected".to_string())
+                self.channel_fault.record(
+                    NativeChannelRoute::Lifecycle,
+                    NativeChannelFaultKind::Disconnected,
+                );
+                if self.shutdown_started() {
+                    Ok(())
+                } else {
+                    Err("native window lifecycle queue disconnected".to_string())
+                }
             }
         }
     }
@@ -2507,7 +2555,8 @@ mod tests {
 
         let (command_tx, command_rx) = crossbeam_channel::bounded(8);
         let (_, lifecycle_rx) = crossbeam_channel::bounded(8);
-        let channel_fault = Arc::new(AtomicBool::new(false));
+        let channel_fault =
+            Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (_, render_events) = native_window_event_route(8, Arc::clone(&channel_fault));
         let latest = Arc::new(LatestPumpValues::default());
         let client = NativeWindowPumpRenderClient {
@@ -2569,7 +2618,7 @@ mod tests {
         });
         assert_eq!(successor_only[&WindowEpoch(8)].get(), 0);
         assert!(command_rx.try_recv().is_err());
-        assert!(!channel_fault.load(Ordering::Acquire));
+        assert!(channel_fault.snapshot().is_empty());
 
         // Delivery does not make the next actual run emit the old pulse again.
         let output = context.run_ui(raw(), |ui| {
@@ -2588,7 +2637,7 @@ mod tests {
     const HUD_FOCUS_CHILD_ENV: &str = "MIV_HUD_FOCUS_TEST_CHILD";
 
     fn fault_test_runtime() -> (PumpRuntime, Receiver<PumpLifecycleEvent>) {
-        let fault = Arc::new(AtomicBool::new(false));
+        let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_events) = native_window_event_route(64, Arc::clone(&fault));
         let (render_route, _render_events) = native_window_event_route(64, Arc::clone(&fault));
         let (_command_tx, command_rx) = crossbeam_channel::bounded(64);
@@ -2636,7 +2685,8 @@ mod tests {
     ) -> (NativeWindowPumpRenderClient, Receiver<PumpCommand>) {
         let (command_tx, command_rx) = crossbeam_channel::bounded(capacity);
         let (_lifecycle_tx, lifecycle_rx) = crossbeam_channel::bounded(8);
-        let channel_fault = Arc::new(AtomicBool::new(false));
+        let channel_fault =
+            Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (_, render_events) = native_window_event_route(8, Arc::clone(&channel_fault));
         (
             NativeWindowPumpRenderClient {
@@ -2656,7 +2706,10 @@ mod tests {
         client.mark_cursor_activity(7).unwrap();
         let error = client.mark_cursor_activity(7).unwrap_err();
         assert_eq!(error, PumpBoundaryError::ControlQueueFull);
-        assert!(client.channel_fault.load(Ordering::Acquire));
+        assert!(client.channel_fault.snapshot().contains(
+            NativeChannelRoute::PumpControl,
+            NativeChannelFaultKind::Overflow
+        ));
         assert_eq!(
             super::super::NativeOutputExit::from(error),
             super::super::NativeOutputExit::Failed(
@@ -2669,7 +2722,7 @@ mod tests {
         drop(commands);
         let error = client.mark_cursor_activity(7).unwrap_err();
         assert_eq!(error, PumpBoundaryError::PumpTerminated);
-        assert!(!client.channel_fault.load(Ordering::Acquire));
+        assert!(client.channel_fault.snapshot().is_empty());
         assert_eq!(
             super::super::NativeOutputExit::from(error),
             super::super::NativeOutputExit::Stopped
@@ -2701,7 +2754,7 @@ mod tests {
         );
         assert_eq!(result, Ok(None));
         assert!(!readiness);
-        assert!(!client.channel_fault.load(Ordering::Acquire));
+        assert!(client.channel_fault.snapshot().is_empty());
         assert_eq!(
             *order.lock().unwrap(),
             vec!["ready_sent", "shutdown", "detach"]
@@ -2747,7 +2800,7 @@ mod tests {
                 "current_detach",
             ]
         );
-        assert!(!client.channel_fault.load(Ordering::Acquire));
+        assert!(client.channel_fault.snapshot().is_empty());
     }
 
     #[test]
@@ -2837,6 +2890,108 @@ mod tests {
         runtime.record_fault("another report cannot clear the fault");
         assert!(output.faulted.load(Ordering::Acquire));
         assert!(!output.reusable_for_swap());
+    }
+
+    #[test]
+    fn native_channel_fault_pump_disconnect_respects_each_existing_stop_signal() {
+        for stop in 0..4 {
+            let (mut runtime, _events) = fault_test_runtime();
+            // Suppress USER32 effects while exercising the real fault publication path.
+            runtime.state = WindowHostState::Closed;
+            match stop {
+                1 => runtime.cancel.store(true, Ordering::Release),
+                2 => runtime.shutdown_request = 1,
+                3 => runtime.quitting = true,
+                _ => {}
+            }
+            runtime.channel_fault.record(
+                NativeChannelRoute::OutputEvent,
+                NativeChannelFaultKind::Disconnected,
+            );
+            let faults = runtime.channel_fault.take();
+            runtime.classify_channel_faults(faults);
+            assert_eq!(runtime.faulted.load(Ordering::Acquire), stop == 0);
+            assert_eq!(runtime.init_error.lock().unwrap().is_some(), stop == 0);
+        }
+    }
+
+    #[test]
+    fn native_channel_fault_lifecycle_sender_distinguishes_active_and_stopping_disconnect() {
+        for stop in 0..4 {
+            let (mut runtime, events) = fault_test_runtime();
+            drop(events);
+            match stop {
+                1 => runtime.cancel.store(true, Ordering::Release),
+                2 => runtime.shutdown_request = 1,
+                3 => runtime.quitting = true,
+                _ => {}
+            }
+            let result = runtime.send_lifecycle(PumpLifecycleEvent::Shutdown);
+            if stop == 0 {
+                assert_eq!(
+                    result.unwrap_err(),
+                    "native window lifecycle queue disconnected"
+                );
+            } else {
+                assert!(result.is_ok());
+            }
+            let fault = runtime.channel_fault.take();
+            assert!(fault.contains(
+                NativeChannelRoute::Lifecycle,
+                NativeChannelFaultKind::Disconnected
+            ));
+            assert!(!fault.contains(
+                NativeChannelRoute::Lifecycle,
+                NativeChannelFaultKind::Overflow
+            ));
+        }
+    }
+
+    #[test]
+    fn native_channel_fault_queued_shutdown_precedes_same_iteration_disconnect_classification() {
+        std::thread::spawn(|| {
+            let (mut runtime, events) = fault_test_runtime();
+            drop(events); // Simulate the render client's lifecycle receiver retiring first.
+            let (commands, receiver) = crossbeam_channel::bounded(1);
+            runtime.command_rx = receiver;
+            commands
+                .try_send(PumpCommand::Shutdown { request: 1 })
+                .unwrap();
+            runtime.channel_fault.record(
+                NativeChannelRoute::WindowEvent,
+                NativeChannelFaultKind::Disconnected,
+            );
+            assert!(runtime.run().is_ok());
+            assert!(runtime.quitting);
+            assert!(!runtime.faulted.load(Ordering::Acquire));
+            assert!(runtime.init_error.lock().unwrap().is_none());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn native_channel_fault_run_exit_still_quarantines_shutdown_lifecycle_full() {
+        let (mut runtime, _events) = fault_test_runtime();
+        let (sender, _receiver) = crossbeam_channel::bounded(1);
+        runtime.lifecycle_tx = sender;
+        runtime
+            .send_lifecycle(PumpLifecycleEvent::Shutdown)
+            .unwrap();
+        runtime.quitting = true;
+        assert_eq!(
+            runtime
+                .send_lifecycle(PumpLifecycleEvent::Shutdown)
+                .unwrap_err(),
+            "native window lifecycle queue is full"
+        );
+        assert!(runtime.channel_fault.snapshot().contains(
+            NativeChannelRoute::Lifecycle,
+            NativeChannelFaultKind::Overflow
+        ));
+        assert!(runtime.run().is_ok());
+        assert!(runtime.faulted.load(Ordering::Acquire));
+        assert!(runtime.init_error.lock().unwrap().is_some());
     }
 
     #[test]
@@ -3085,7 +3240,7 @@ mod tests {
             runtime.hosts[&WindowEpoch(9)].hud_geometry_attempts_for_test(),
             4
         );
-        assert!(!runtime.channel_fault.load(Ordering::Acquire));
+        assert!(runtime.channel_fault.snapshot().is_empty());
     }
 
     #[test]
@@ -3130,7 +3285,7 @@ mod tests {
 
     #[test]
     fn hud_raise_burst_is_finite_and_preserves_offsets_and_permit() {
-        let fault = Arc::new(AtomicBool::new(false));
+        let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_events) = native_window_event_route(16, Arc::clone(&fault));
         let (render_route, _render_events) = native_window_event_route(16, Arc::clone(&fault));
         let (_command_tx, command_rx) = crossbeam_channel::bounded(4);
@@ -3238,7 +3393,7 @@ mod tests {
             3,
             "normal recovery resumes"
         );
-        assert!(!fault.load(Ordering::Acquire));
+        assert!(fault.snapshot().is_empty());
     }
 
     #[test]
@@ -3251,7 +3406,7 @@ mod tests {
     }
 
     fn run_hud_focus_case() {
-        let fault = Arc::new(AtomicBool::new(false));
+        let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump_route, pump_events) = native_window_event_route(16, Arc::clone(&fault));
         let (render_route, render_events) = native_window_event_route(16, Arc::clone(&fault));
         let hud_sink = super::super::native_window::NativeVideoWindowEventSink::new(
@@ -3811,7 +3966,8 @@ mod tests {
             NativePresenterVisibility::new(NativeVideoInitialVisibility::Visible);
         let source_epoch = Arc::new(AtomicU64::new(0));
         let init_error = Arc::new(Mutex::new(None));
-        let channel_fault = Arc::new(AtomicBool::new(false));
+        let channel_fault =
+            Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let health = super::super::native_window_health::NativeWindowHealth::new_registered();
         let (ui_tx, _ui_rx) = super::super::native_output_event_bus(
             32,

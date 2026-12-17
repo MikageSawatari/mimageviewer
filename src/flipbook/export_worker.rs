@@ -341,7 +341,11 @@ mod tests {
         let runner = crate::books::BookAiSnapshot {
             run: Box::new(move |image, _| {
                 assert_eq!(runner_active.load(Ordering::SeqCst), 1);
-                assert_eq!(image.size, [2, 1], "AI must see the unrotated source");
+                assert_eq!(
+                    image.resolution(),
+                    [2, 1],
+                    "AI must see the unrotated source"
+                );
                 let thread = std::thread::current().id();
                 let mut first = runner_thread.lock().unwrap();
                 assert_eq!(*first.get_or_insert(thread), thread, "AI decode is serial");
@@ -352,7 +356,7 @@ mod tests {
                 let mut image = egui::ColorImage::new([4, 2], vec![egui::Color32::RED; 8]);
                 for y in 0..2 {
                     for x in 2..4 {
-                        image.pixels[y * 4 + x] = egui::Color32::GREEN;
+                        image.pixels_mut()[y * 4 + x] = egui::Color32::GREEN;
                     }
                 }
                 Ok(crate::books::BookAiResult {

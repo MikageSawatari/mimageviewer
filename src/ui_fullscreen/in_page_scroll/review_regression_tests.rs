@@ -175,7 +175,7 @@ fn detached_raw_auto_trim_uses_the_painted_pixel_cache_and_keeps_runtime_priorit
     let mut image = egui::ColorImage::filled([80, 120], egui::Color32::WHITE);
     for y in 12..108 {
         for x in 8..72 {
-            image.pixels[y * 80 + x] = egui::Color32::BLACK;
+            image.pixels_mut()[y * 80 + x] = egui::Color32::BLACK;
         }
     }
     let pixels = Arc::new(image);
@@ -440,6 +440,8 @@ fn animated_auto_trim_retains_the_known_untrimmed_value_without_analysis() {
     app.fs_cache.insert(
         0,
         FsCacheEntry::Animated {
+            stream: None,
+            source_dims: None,
             frames: vec![(tex.clone(), 1.0), (tex, 1.0)],
             frame_pixels: vec![pixels.clone(), pixels],
             current_frame: 0,

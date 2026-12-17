@@ -8959,6 +8959,10 @@ impl App {
         forward: bool,
         source: &'static str,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_tree_folder_navigation");
+            return;
+        }
         self.bump_input_seq(
             source,
             Some(if forward { "tree_forward" } else { "tree_back" }),
@@ -8993,6 +8997,10 @@ impl App {
         forward: bool,
         source: &'static str,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("sibling_folder_navigation");
+            return;
+        }
         if let Some(fs_idx) = self.fullscreen_idx {
             self.bump_input_seq(
                 source,
@@ -10796,6 +10804,10 @@ impl App {
     }
 
     fn handle_gamepad_grid_folder_nav(&mut self, ctx: &egui::Context, forward: bool) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("gamepad_grid_folder_navigation");
+            return;
+        }
         if self.block_gamepad_grid_folder_nav_for_detached_foreground(
             "gamepad_grid_folder_nav",
             if forward { "forward" } else { "backward" },
@@ -10835,6 +10847,10 @@ impl App {
         &mut self,
         ctx: &egui::Context,
     ) -> Option<AddressBarNav> {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("gamepad_grid_accept");
+            return None;
+        }
         if self.folder_pane_blocks_grid_keyboard() {
             if let Some(FolderPaneCommand::Open(path)) =
                 self.folder_pane.handle_tree_key(FolderPaneTreeKey::Enter)
@@ -12260,19 +12276,59 @@ impl App {
         &mut self,
         action: impl FnOnce(&mut Self),
     ) -> (Vec<usize>, u32, &'static str) {
+        self.capture_manual_media_request_with_result_for_test(None, action)
+    }
+
+    /// Exercise same-frame resolver completion through production navigation.
+    pub(crate) fn capture_manual_media_request_with_ready_target_for_test(
+        &mut self,
+        target_idx: usize,
+        action: impl FnOnce(&mut Self),
+    ) -> (Vec<usize>, u32, &'static str) {
+        self.capture_manual_media_request_with_result_for_test(Some(target_idx), action)
+    }
+
+    fn capture_manual_media_request_with_result_for_test(
+        &mut self,
+        target_idx: Option<usize>,
+        action: impl FnOnce(&mut Self),
+    ) -> (Vec<usize>, u32, &'static str) {
         assert!(self.media_navigation_resolver.is_none());
         assert!(self.media_navigation_pending.is_none());
         let (request_tx, request_rx) = std::sync::mpsc::channel();
-        let (_result_tx, result_rx) = std::sync::mpsc::channel();
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        if let Some(target_idx) = target_idx {
+            result_tx
+                .send(super::MediaNavigationResolverResponse {
+                    request_id: 1,
+                    result: super::MediaNavigationResolveResult {
+                        target_idx: Some(target_idx),
+                        missing: vec![],
+                    },
+                })
+                .unwrap();
+        }
         self.media_navigation_resolver = Some(super::MediaNavigationResolver {
             request_tx,
             result_rx,
-            next_request_id: 1,
+            // Match spawn(): allocate_request_id increments before returning,
+            // so the prequeued response above belongs to the first request (1).
+            next_request_id: 0,
         });
         action(self);
         let request = request_rx
             .try_recv()
             .expect("the handler sends one media request");
+        if target_idx.is_some() {
+            assert_eq!(
+                request.request_id, 1,
+                "the ready response must match the real request"
+            );
+            assert!(
+                self.media_navigation_pending.is_none(),
+                "the matching ready response is consumed in this frame"
+            );
+        }
         assert!(request_rx.try_recv().is_err(), "one request per input");
         self.media_navigation_pending = None;
         self.media_navigation_resolver = None;

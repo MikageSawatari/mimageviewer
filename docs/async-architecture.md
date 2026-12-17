@@ -1529,7 +1529,8 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | サイドカー復元確認 / parse 再利用 | `std::thread` (`sidecar-restore-recheck`) + mpsc + `Arc<AtomicBool>` | App-global restore request ごとに最大 1 | `Quiescing` 後の strict flush / writer idle、全 bytes SHA-256、edit/tag marker、source revalidation を worker が所有する。同一 raw folder path・data directory・family・disk token の clean parse だけを `SidecarProbeReuseCache`（4 folder、単体 192 MiB、合計 256 MiB）から再利用する。正規化 folder key は marker 用で、`App.sidecars` の writable owner identity は raw `PathBuf` 完全一致。worker は pending/failed writer を最優先し、その後の長さまたは mtime 不一致だけを hash 前の miss にする。一致時は全 bytes hash と strict fallback を省略しない。warm hit が遅着・取消で未採用なら既存 proof を LRU 昇格なしで維持し、cold 未採用候補は publish しない。dirty/warning/failed は proof を失効し、大きな候補・退役 Arc は既存 payload drop worker へ渡す |
 | 明示メタ情報転送 | `std::thread` (`metadata-export` / `metadata-import-preview` / `metadata-import` / `metadata-import-refresh`) + mpsc + `AtomicBool` | 完全モーダル中にimport本体と終端refreshを直列で最大 1 | `mimageviewer.meta.miv` の再帰列挙、JSON / media-kind / file-size検証・原子的exportと、評価 / タグ / ブックマーク / 見開き / 表示トリム / 回転 / ページ編集 / サムネピンDBのimportをUI thread外で行う。変換archiveはsource containerとcache ZIP pageのaliasをportable identityへ変換する。列挙は`read_dir`を逐次消費し、メタ情報DBは一時scope表とpath indexで列挙済み項目だけを読む。開始前にpending view-trimをメモリsnapshotとしてworkerへ渡す。main / active detached / paused detachedのXMP rating readerは取消し、既存metadata writer / rename migrationとともにdrainする。転送完了・開始失敗・待機cancel後はrating readerを全contextへ再生成する。dirtyな`mimageviewer.dat`群とAppのTagsDb connectionも所有権ごとimport workerへ移してflush / journal-mode handoff / 再openを行い、いずれかのflush失敗時はDB更新を開始しない。importは15ストアをattached connectionへまとめ、256項目 / 実record 64 MiB / 500 msの外側transactionと項目SAVEPOINTを使う。target照合はファイル本体を読まず相対path / kind / sizeを使う。family削除はindex range seek、sidecar syncはfolder / section単位、file種別外storeはskipする。異常終了では現在batch、項目エラーでは当該SAVEPOINTだけをrollbackし、明示cancelでは現在batchもcommitする。動画ピン変更はitem成功後もbatch内に留め、外側COMMIT成功分だけを`ImportSummary`の確定件数へ加える。UIが最初のImport結果を受理した時だけApp-globalなCollection thumbnail-source epochを進め、終端refreshの再試行では進めない。epochはprepare再利用keyに含め、全viewer contextのReady / Empty presentationと旧epochのPreparingだけを失効する。RequestNeeded / Snapshotのleaseとreceiver、Failed / Deleted、項目binding、物理child、player、navigation ownerは保持する。DB更新中は既存UI cacheを変更しない。終端時だけ影響viewer contextの現在キーとfolder-pin identityを3 ms / 2048項目ずつcompact snapshot化し、refresh workerがDBを一括再取得し、folder pin の FS／cascade／catalog／動画 seed の準備も共通 pin materialization 境界で行う。UI は準備済み private cache と scalar owner identity のみ受け取り、live cache を worker に変更させない。タグcacheは未タグキーも空Vecの読込済みsentinelとして含める。page-state importは永続edit-preview cacheのclear ACKを待ち、main / active detached / paused detachedへ失効を伝播し、旧/新編集状態の和に当たるmaterialized thumbnailを再要求する。UIは要求構築時に焼き込んだViewerContextIdのresidenceがMounted / AtRestで、かつitems generation一致後、各contextをmount中にcache swapとvisible/facet/details/selection再計算、およびXMP rating hydrationの再生成を行う。旧XMPタグ自動seedのworker・context owner・待機は2026-09-12に撤去した。mainも適用時のbindingではなく要求時のregistry.main()をidentityとして保持する。Retiredへの遅延結果はdebug記録だけで破棄し、Unknown / Building / Retiringは不変条件違反として診断して破棄する。外部snapshotによる表示再計算はApp-globalなfacet scope / suppressionを同期せず、不一致ならモーダル中に再取得する。video pin削除も全対象動画の再生成として表現する。終端refreshはimport本体と別cancel tokenを持ち、終了・破棄時はcontext/DB chunk境界で中断して巨大な途中結果をworker側でdropする。本体と終端refreshの段階時間は常時logと任意の構造化perf logへ記録する |
 | テキスト注釈ベイク | `std::thread` (`comic-bake`) + mpsc | 閲覧時最大 2 | Ctrl+T 注釈を final composite 上へ焼き込む。閲覧時は stamp 画像の cache miss デコードも worker 側で行い、完了時に `comic_stamp_cache` へ merge する。編集中はライブ追従を優先し、プレビュー解像度で同期ベイクする |
-| 音声出力 warm-up | `std::thread` (`cpal-warmup`) | 起動時 1 本 | WASAPI の初回 audio session 確立をバックグラウンドで済ませる。小さな無音 cpal stream を短時間だけ開いて閉じ、初回動画 open の UI スレッド停止を避ける |
+| 音声出力 service / warm-up | `std::thread` (`audio-device`) + FIFO | プロセスに 1 本 | endpoint の解決・形式取得・物理 stream の作成と破棄・環境設定の Enumerate を所有する。共有・排他は設定の機器 ID または開く時点の既定 endpoint ID に固定する。Enumerate の排他形式問い合わせは機器を占有しない。R は一度だけ公開し、service 内からの参照は待機せず未公開ならその場で解決する。UI は公開済み R と一覧の受信結果だけを読む。warm-up も同じ所有者で開き、150ms の保持中も後続 Open を処理する。demux が初回の出力を待ち、UI は待たない。player の失効は FIFO を待たず source lock 内で行う |
+| WASAPI 排他の描画 | `std::thread` (`audio-exclusive`) + 音声 event / 停止 event | 排他 stream ごとに 1 本 | COM・endpoint/client の取得・alignment 再初期化・初回書き込み・開始・解放は描画スレッドで完結する。MMCSS Pro Audio。音声 event の待ちは最大 2 周期 + 200 ms、途絶・HRESULT の失敗は既存の出力喪失へ合流。service が停止 event と join を所有し、UI は待たない。service の endpoint 台帳は共有本数と排他の有無を数え、先行 player を止めずに新要求の方式を決める。物理 stream を解放してから台帳の所有を外す |
 | 動画サムネイル | `std::thread` | 1 | Windows Shell API を逐次呼び出し |
 | シークサムネイル | `std::thread` (`video-thumb`) | 動画 1 つにつき 1 本 | desktop / mIV Remote の seek hover preview と左 jump panel warmup のサムネイル抽出。要求ごとの許容値で実 PTS cache を range 検索し、backward seek の着地点が範囲内なら採用、範囲外なら target まで進める。pending / in-flight は typed latest-wins state が所有する。初回 cache miss で同じ動画ファイルを別 `Input` と長寿命の補助 video decoder で開く。HW decode 有効時は FFmpeg-owned D3D11VA を優先し、RGBA 生成は CPU readback + swscale。失敗時は worker 内で SW decode にフォールバックし、本編 fast-swap の `LIVE_VIDEO_DECODE_THREADS` には入れない |
 | 動画シークストリップ画像 | `std::thread` (`video-seek-strip-thumbs`) | 開いている strip session につき最大 1 本 | サムネイルモードの索引解決、窓の SQLite/WebP 読み込み、未取得画像の抽出を latest-wins で行う。動画ごとに補助 decoder を長寿命化し、閉じる・動画切替・fullscreen 終了で session owner が cancel する。窓は 30 秒で未決着セルを typed timeout failure に確定し、UI / batch が同じ理由を表示する |
@@ -1550,7 +1551,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | VST3 plugin GUI worker | bridge 内 per-slot STA thread (lazy) | editor を生成した slot ごと。表示した plugin 数まで増え得る | C++ bridge の plugin loader が slot ごとに STA message thread を lazy 生成し、bridge-owned editor surface と `IPlugView::attached()` を管理する。Rust 側に単一 `vst3-plugin-gui` thread はない |
 | 動画音声 RT 出力 | `cpal::Stream` 内部スレッド | 動画 1 つにつき 1 本 | WASAPI Shared モード。コールバックで ring buffer から f32 stereo を pop し、**実消費サンプル数 (= `real_consumed`) 分のみ** `next_pts_secs` を進めて `AvClock::set_audio_pts` でマスタークロックを更新。silence 出力中 (= `real_consumed=0`) は pts 進行 skip。`!clock.is_playing()` (= 一時停止 / EOF) と `pump_seek_serial < clock_serial` (= pre-seek サンプル全消去) は早期 return。`AvClock::set_audio_pts` 側に defensive wall-rate cap (= `wall_dt + 5ms` で pts 進行を頭打ち) を保持し、buffer 非空 pre-fill burst の異常前進への保険にしている (Phase 9 後の cleanup refactor、詳細は [docs/video-engine-redesign.md](video-engine-redesign.md) の「Phase 9 後の Post-cleanup refactor」節) |
 | 起動 / activation / 既定先の解決と走査 | `std::thread` (`startup-open-resolve`) | 既存 resolver pending ごとに最大 1 本 | 解決と main の実フォルダ走査を同じ worker で済ませ、UI は `pre_scan` を採用する (§1.853、上記)。400ms のパス確認通知は解決中だけ。設定不一致では同じ pending の受信口だけ交換して走査を続ける。明示 activation としおり行は共通の main 受付で先行の未採用要求を退役し、分類・走査・resolver の完了は継続として扱う（§1.419）。snapshot 中の activation は範囲判定まで先行要求を保留し、その間に開始した BookmarkRow 継続の resolver も同じ held 側へ置く。範囲内なら受付して load、拒否なら同じ receiver を再開し、しおりの各時計へ min(保留時間, その時計の経過時間) を補償する。独立 detached context のページ・動画待ちは取消しない。Remote 取得時は既存の旧 pending 終了を保ち、操作権を持つ間の二重起動パスはログ・toast とともに拒否して返却後へ持ち越さない |
-| RAR / 7z / LZH / ZIP スキャン・変換 | `std::thread` (scan / convert ごとの使い捨て) + mpsc | `ArchiveConvertState` 1 件 | 直接 RAR 判定、画像 inventory、パスワード再試行、キャッシュ ZIP 変換を行う。閲覧RARのscanはsecretなしのheaderが後続巻と示したら`Rejected`で先頭ファイルを案内する。許可された先頭巻／単巻は`ArchiveScanOutcome::Direct` / `CachedZip` / `NeedsConversion`のどれか一つを返し、password後の0画像・入れ子なしも案内付き`Rejected`とする。UI側のclicked-volume cache lookup／`fallback_cached_zip`は持たず、Directに確定したRAR backingを履歴のZip-kind prepareでcacheへ再振替しない。`ArchiveConvertState.cancel` は事前 scan から変換完了までの単一 owner で、RAR / 7z / LZH / ZIP の各 entry 境界が同じ token を確認する。`OpenRequestOwner::Navigation` はarchive種別判定より前にvisible-open lifecycleを取得し、archive Aのscan中にarchive Bを開く場合もAのtokenとreceiverを終了してからBのstateを作る。state drop、Esc / cancel、activation、競合する通常 navigation、後続 bookmark、Remote 取得も同じ規約で古いworkerとlate resultを無効化する。Remote 取得では閲覧を開く completion だけを終了し、閲覧を開かない sibling ZIP の出力は続ける。ブックマーク起点では`completion`がrequest IDとtarget identityも保持し、直接RARまたは元アーカイブ→キャッシュZIPのmount後に同じownerでページ待機へ進める。確認・パスワード・変換中は通常の45秒resolve timeoutを適用せず、完了はownerが現在値と一致する場合だけ表示へ適用する |
+| RAR / 7z / LZH / ZIP スキャン・変換 | `std::thread` (scan / convert ごとの使い捨て) + mpsc | `ArchiveConvertState` 1 件 | 直接 RAR 判定、画像 inventory、パスワード再試行、キャッシュ ZIP 変換を行う。閲覧RARのscanはsecretなしのheaderが後続巻と示したら`Rejected`で先頭ファイルを案内する。許可された先頭巻／単巻は`ArchiveScanOutcome::Direct` / `CachedZip` / `NeedsConversion`のどれか一つを返し、password後の0画像・入れ子なしも案内付き`Rejected`とする。UI側のclicked-volume cache lookup／`fallback_cached_zip`は持たず、Directに確定したRAR backingを履歴のZip-kind prepareでcacheへ再振替しない。`ArchiveConvertState.cancel` は事前 scan から変換完了までの単一 owner で、RAR / 7z / LZH / ZIP の各 entry 境界が同じ token を確認する。`OpenRequestOwner::Navigation` はarchive種別判定より前にvisible-open lifecycleを取得し、見えないarchive Aのscan中にarchive Bを受理した場合もAのtokenとreceiverを終了してからBのstateを作る。state drop、Esc / cancel、非表示相で受理された activation・競合 navigation・後続 bookmark、Remote 取得も同じ規約で古いworkerとlate resultを無効化する。可視相の間の新しい開く操作は共通 admission で断り、同じ所有者の終端は下記 §1.1078 の規約に従う。Remote 取得では閲覧を開く completion だけを終了し、閲覧を開かない sibling ZIP の出力は続ける。ブックマーク起点では`completion`がrequest IDとtarget identityも保持し、直接RARまたは元アーカイブ→キャッシュZIPのmount後に同じownerでページ待機へ進める。確認・パスワード・変換中は通常の45秒resolve timeoutを適用せず、完了はownerが現在値と一致する場合だけ表示へ適用する |
 | EPUB → PDF 変換 (S2a、呼出元は S2b) | 背景 worker + 子プロセス + Job Object + mpsc | 変換 1 冊につき子プロセス 1 本 | `epub_convert` が書き込み排除した元ファイルから一時コピーを作る。子を suspended で生成し `KILL_ON_JOB_CLOSE` の Job に割り当ててから再開する。stdout の JSON 進捗は channel へ、stderr は別スレッドでログへ流す。cancel event または timeout で Job を停止し、一時フォルダと `.part` を回収する。公開前の PDF 検証器は必須注入で、S2b 接続時に PDFium を使う。成功時の世代ファイルは不変で、廃止分と未完了予約だけを `epub_cache` の次回起動ゲートで掃除し、完了予約行を削除する。ファイル削除は root と各親ディレクトリを再解析ポイントを辿らずに開いて確認した後、対象ハンドルから行う |
 | フォルダ一覧の変換アーカイブ読み取り元判定 | `std::thread` (`archive-cache-peek`) + mpsc | viewer context / items generation ごとに最大 1 | 全候補を UI 側で `Pending` 登録するが、worker へは visible + keep + その item の pin 依存先だけを渡す。RAR は volume header 解決 → cache DB peek → miss 時だけ full inspection の順。候補ごとに `Direct` / `CachedZip` / `Unavailable` を逐次送信し、UI は通知ごとに `items_generation` を照合する。range 移動時は共有 scope を差し替え、既に開始済みの 1 冊だけを完了可として旧 range の queued 候補を skip する。現 batch 終了後に新 range の未解決候補を追加する。folder 切替・再読込・drop は cancel token を立てる。rollup edit filter 時だけ folder 全体 scope。batch 完了時は `nav/archive_cache_peek`、各候補は `nav/archive_cache_candidate` を記録する |
 | フォルダナビゲーション | `std::thread` | 1 (常時 ≤ 1 本) | 深さ優先で次フォルダを検索。連打は `pending_folder_nav_steps` に累積され、完了ごとに連鎖実行する (並行 DFS による FS 競合を避ける) |
@@ -1728,6 +1729,7 @@ ZIP 自動/pin 代表を `process_load_request` の `RawThumbHandoff::DedicatedW
 | `ContentIdentityBackfillPending.cancel` | `Arc<AtomicBool>` | UI (フォルダ切替、設定 OFF、App drop) | content identity backfill worker | Low permit 待ち、物理ファイル境界、hash chunk 境界で既存編集の遡り記録を中断する |
 | `NativeVideoOutput.source_epoch` | `Arc<AtomicU64>` | UI / native presenter | UI / native presenter | native presenter 再利用時の stale event 防止。`SwitchSource` ごとに epoch を進め、presenter から UI へ送る `NativeVideoOutputEvent` に付与する。UI は現在の player epoch と一致しない event を破棄する |
 | `NativeVideoOutput.faulted` | `Arc<AtomicBool>` | native render / window pump | UI / window pump | output lifetime の一方向故障印 (§1.135)。詳細ログ・init_error の lock より先に公開し、closed 公開前の source swap を拒否する。通知の take や source switch で下ろさず、通常 open の新 output だけが false から始まる。詳細は [動画ライフサイクル](video-architecture.md#ライフサイクル管理) |
+| native output の `channel_fault` | `Arc<NativeChannelFaults>` (`AtomicU32`) | output／command／window／pump-control／lifecycle の各 route | window pump | セッション単位の route＋Full／Disconnected／poison を fetch_or で記録し、swap で snapshot を回収する。停止中の切断だけを正常扱いとする観測順は [動画設計 §1.1011](video-architecture.md) を参照。実装済み・関連テスト成功・実機未確認 |
 | `VideoDynamicState.present_path` | `Arc<AtomicU8>` | native-video-presenter (= `record_present`) | UI (右パネル overlay 描画) | per-frame のプレゼン経路 (Pending / GPU / CPU)。`d3d11_shared` なら GPU、`cpu_upload` なら CPU を store。デインターレース ON で CPU 経路に落ちた場合の右パネル「フレーム表示」表示根拠 |
 | `VideoDynamicState.deinterlace_status` | `Arc<AtomicU8>` | video-decode (`run_video_decode`) | UI (右パネル overlay 描画) | bwdif フィルタの動的状態 (Pending / Inactive / Active / Failed)。フィルタ初期化成功 → Active、失敗 → Failed、Auto モードで素材プログレッシブ判定 → Inactive、seek 直後 → Pending。Settings = Off は decode 開始時に Inactive |
 | `VideoDynamicState.interlace_detected` | `Arc<AtomicBool>` | video-decode (`run_video_decode`) | UI (右パネル overlay 描画) | `stream_interlaced || frame_interlaced` の latched 検出。一度 true になったら同 source 再生中は維持 (= 微小な interlaced フレーム混入でも表示安定)。`VideoPlayer::open` ごとに新 Arc 生成で false 初期化 |
@@ -2086,6 +2088,20 @@ TensorRT worker も同じ表と上限を使い、本体とは別に数える。�
 実在確認と再取得を行い、各 Infer の終了まで保持する。動画の本体側 lease は従来どおり 1 フレームの全タイル・仕上げまで。
 TRT の `LoadModel` は上限も送り、worker はモデルの準備前に自身の atomic へ適用する。親の source cache は最後に送った上限も保持し、
 上限が変わった後は source が同じでも次の要求で `LoadModel` を送る。通常のタイルごとの冗長な LoadModel は増やさない。
+worker のコマンドは Mutex で直列化し、`WorkerRequest { seq, command }` の連番と応答の `seq` を照合する。
+起動の連番は 0、通常の要求は 1 から増やす。stdout はバイト列の行で読み、`@miv-trt-resp ` の枠付き行だけを
+応答へ渡し、枠のない行 (空行・非 UTF-8 を含む) は長さを制限してログへ流す。
+書込・flush・受信・時間切れ・解析・連番・応答形式の失敗は型付きの exchange 境界から同じ破棄入口を通す。
+Infer の成功は checked 演算による容量と実入力寸法に合わせた `TileTensorContract` の形・要素数を検証してから共有メモリを読む。
+`DeviceLost` も worker を破棄する。一致した `CommandRejected` は保持する。
+退役 pool の共有メモリは新しい pool と別名なので、古い worker の遅延書込は次の要求へ届かない。
+既存のタイル単位の DirectML 切り替え・再作成の上限と通知は維持する。
+
+`AiRuntime` の device 喪失は共通述語で判定し、観測したセッション置き場のロック内で `device_epoch` を進める。
+本体・外部モデルの各入口は自身のロック内で世代を同期し、pin と LRU を含む古いセッションを解放する。
+観測元のロックを離した後にも両置き場を順に同期する。lease は使用時に世代を照合し、古い lease の返却は新しい pin を減らさない。
+Sana は単一 worker が推論失敗直後に自身のセッションを解放する。所有者間の解放や再試行は追加しない。
+詳細と回復の限界は [応答ずれ・device 喪失設計](ai-worker-desync-and-device-loss-1125-1126-plan.md) を参照。
 外した際のログは `[AI] session evicted <kind> group=<group> (kept: ...)` に統一する。
 CPU の倍率検証は直接作った CPU セッションを使うテスト専用入口に限る。
 lease はセッションの callback の中で drop せず、drop 時のロックが poison でも中身を回収して返す。
@@ -2103,6 +2119,9 @@ request 内の最大 4 本の受け取りバッファで渡し、変換と blend
 ORT 出力から推論スレッドで変換する従来の形を維持する。送信は `sync_channel(2)`、返却は容量 4 の
 待たない送信で、blender の失敗時には返却側も閉じて producer の空き待ちを解除する。
 fallback では raw pool を退役し、DirectML のキューと不要な raw の保持を重ねない。
+blender は blend の直前に診断だけの出力検査を行う (推論スレッドの時間には加えない)。崩れの疑いがあった要求だけ、
+タイルの処理の後にセッションのロックの外で `GetDeviceRemovedReason` を 1 回照会してログへ残す。挙動は変えない。
+詳細は [出力の崩れの計装](ai-output-suspect-1128-plan.md)。
 blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 Rayon pool で処理する。本数は
 `max(1, min(4, 論理コア数 / 2))`、タイル間の加算順は直列のまま。UI・サムネイルの pool は使わない。
 作成できないまれな失敗は一度だけログと既存の AI 通知 poll から Warning feedback を出し、直列で続ける。
@@ -2365,6 +2384,25 @@ owner へ調停し、完成 backlog 中は採用を待つ。画面外への取�
 の記憶だけで再入場を止めない。新しい retry state / timer / repaint は追加しない。
 
 要求自体は viewer context ごとの `fs_pending` が `FsPageLoadTicket` を所有する。
+アニメーション (§1.1082) はfs_pendingの終端 `AnimatedStream` を受けたときだけ ticket を disarm せず、
+同contextの upload backlog の頭へ、採用後は `FsCacheEntry::Animated.stream` へ移す。
+stream は受信口・開始可否・総コマ数・進行表示の起点を一緒に所有し、End で ticket を disarm して消える。
+背景serviceのTopLevel pollだけが1ストリームにつき1通を受け取り、Frameなら1枚登録する。
+両pollで同じ冪等な寿命判定を行い、表示外の未完をFirstFrameOnlyへ戻す。取消・失敗の別の所有表は作らない。
+退避時はそのcontextの頭とstreamを停止し、FullscreenDecodeのpending判定にも両方を含める。
+ページめくり開始時は移動先の表示unitに属するstreamと頭を保持し、追記には既存backlogと同じadmissionを使う。
+詳細は [アニメーション計画 §4](anim-webp-progressive-plan.md#4-受け渡しの形-段-1段-2-共通)。
+段2のWebP/APNGは総数が分かれば2コマ目でStartを1回と2コマ目のFrameを受信口に積んでから頭を送り、残りのFrame、Endの順に送る (案S)。
+開始の速度予測は使わず、受信側は各passで1通の規則を保つ。頭をTopLevelで採用した場合は先頭のStartで再生可能になり、
+FullscreenViewportで採用した場合は次のTopLevelでStartを受ける。追いつかなければ末尾で待ち、コマを飛ばさない。
+総数のあるstreamの進行表示は再生・一時停止によらずEndまで同じexpansion_started_atを使い、最初の150msの表示ゲートを引き継ぐ。
+起点が表示外で捨てられていた既知総数のstreamはUIでの頭採用時刻head_created_atを使う。
+表示集合の全ページのpending・backlog・streamの表示候補は起点のもっとも古いものを選び、同じなら現在ページ、idxの順にする。
+GIFなど総数不明のstreamは開始後の末尾待ちが150msを超えたPlaying中だけ表示する従来の規則を保つ。
+permitは頭の送信では返さず、同じ同期decode呼出の終端までworkerが保持する。
+受信口の破棄でsendが失敗すればそこで終了する。頭を送った後のdecode失敗はFailedで閉じ、静止画への再decodeはしない。
+総数不明のGIF/APNGは全コマを収集しStart先頭の送り方を維持する。通常canonical読取・Remoteは収集のまま。
+頭の採用でcurrent_loadingが解除され隣の先読みが始まる既存述語は変更しない。
 context の破棄、世代切り替え、書庫移動、close は既存の discard hook を通じて ticket を
 cancel する。待機中なら permit を取らずに消え、実行中なら `Cancelling` のまま実終了まで
 permit を保持する。cancel だけで枠を返さないため、取消済み worker を新規 worker が追い越して
@@ -3415,6 +3453,52 @@ viewのページ名/状態/unitの投影はdraft変更時に更新し、静止�
 poll、context退避／復帰、変換終端は同じBoxを移し、owner、modal、receiver、lease、
 取消・Dropの境界は変更しない。新しいpending stateや受付の排他は追加しない。
 Appサイズ上限と通常stackでのcapture回帰を維持し、poll／context移譲のallocation保持も検査する。
+
+### 書庫変換のモーダルと viewer context（§1.1078 段1・§1.1065）
+
+App 全体で一つの `ArchiveConvertState` が scan / password retry / conversion の worker と token を所有する。
+completion は採用先の viewer context と受理済み要求を持ち、ROOT service はその所有 context で検査・採用・終端を行う。
+独立 Collection は `PreparedCollectionPhysicalNavigation` の source・世代・sequence・revision・採用権限を最後まで運ぶ。
+主一覧の投影で独立窓の stamp を検査せず、既存の最終採用検査は維持する。
+backing の Direct / Cached / Converted も型で運び、Direct / Cached の列挙待ちを新しい modal にしない。
+確認・password などの前面化も所有者へ配送し、独立窓の応答待ちで main をトレイや最小化から復帰させない。
+
+`archive_convert_dialog_visible()` を開く操作の共通 admission に加え、可視の走査・確認・パスワード・変換・エラー中は新しい開く操作を拒む。
+確認省略時や直読み判定中の非表示 Scanning は門の外で、既存の入口別の queue / 拒否 / 置換を保つ。
+可視相を生成・遷移する前に、同じ UI service で所有者と先に受理された未解決の競合候補を照合する。
+満たさなければ同じ要求の非表示待機相に留め、候補の受理・拒否の終端後に再判定する。時間待ちや再開 queue は作らない。
+これにより、書庫完了が activation resolver を待ち、resolver が modal の解除を待つ循環を作らない。
+snapshot 範囲外の activation の拒否は先行書庫を取消さない。
+
+別 context の受理済み継続は request / context の照合 → 既存 modal と変換枠の保護 → 副作用の順。
+変換や PDF の password など新しい modal が要る継続は、枠を取れなければ旧表示を保って拒否終端へ進む。
+新しい modal が不要なら所有 context に採用する。`MainListRequestStage::Continuation` 単独を受理の証明にしない。
+Smart の再読込・DFS・root/history prepare は grid wrapper を通らず変換の共通開始処理へ入るので、
+Smart transition の置換による archive 取消より前にも同じ所有保護を適用する。
+slideshow timer・連続 scroll・動画 / 音声 EOF も、新しく開く先を探す時点では新規受付である。
+共通の門を holdover・sequence・EOF 消費・旧 resolver の破棄より前に確認し、拒否を別経路への fallback にしない。
+slideshow timer・連続 scroll・進捗 ring の再描画予約も同じ門で止め、期限や表示は保持する。
+可視書庫 modal の終端、password 再走査などの非表示相への遷移では、ROOT を一回起こし、既存の実 viewer 更新で期限を再評価する。
+待つための timer や新しい pending は持たない。
+描画 holdover を既に取得した snapshot helper caller の拒否は、既存 §1.913 の終端（holdover / lock の解放と再生中の通常期限の再設定）へ通す。
+これは拒否された試行の終了であり、門の前で止めた timer の期限維持とは別の所有境界である。
+hidden Book の permission / index 完了は、照合済み所有者の型付き証明を運ぶ継続として扱う。
+独立 Collection が確認・password・error の応答待ちに入るときは、準備済み owner の採用権限を残し、
+全画面復帰・slideshow・累積送りの権限を退役させる。確認を省略して変換へ進む場合の予約は保持する。
+root delivery が欠ける Prepared owner は、独立・main staged・outer のどの採用でも履歴・表示の変更前に拒否し、panic にしない。
+
+成功・取消・失敗画面の close・所有窓の close・Remote の終端は state を take してから completion に配送する。
+通常の viewer presentation だけを閉じる場合は、同じ context の復帰予約（移管済み Collection の slideshow・累積送りも含む）だけを退役し、
+worker と一覧採用の権限を保つ。実際の owner context / window の破棄では state 全体を取消す。
+Collection は typed terminal で presentation 終了と要求取消を選び、content teardown 自体は要求を取り消さない。
+close 用の slideshow 停止は timer / playback だけを終え、移管済み archive owner の一覧採用を保持する。
+staged owner の stale 判定は completion の context と投影 context の一致を先に確認し、兄弟の履歴では判定しない。
+新規 open / bookmark / gamepad / DFS の拒否は受付境界から logger と perf の `nav/document_open_modal_refused` に
+入口・理由・操作側 context を記録する。modal の read-only 照会や timer の各 pass では出さず、拒否された要求の待機状態は作らない。
+lock と復帰予約の解放は所有 context だけに作用する。Remote は閲覧を開く completion を取消し、SiblingZip の出力は継続する。
+起動引数・二重起動の新しい要求は modal 解除後の最後1件保留を使い、MCP の開く要求は拒否で返す。
+サムネイル等の背景読み取りと兄弟の再生は継続する。段1では設定の既定 `Ask` を変えない。
+全入口・取消の相・戻り先は [設計 §8](archive-auto-cache-1078-plan.md#8-段-1-の実装前入口監査-2026-12-14) に記録する。
 
 ### 変換再開予約の所有と照会（§1.1067 r2、2026-12-13）
 

@@ -41,6 +41,7 @@ fn receive(app: &mut App) -> FolderNavResult {
         .recv_timeout(std::time::Duration::from_secs(15))
         .expect("worker result");
     FolderNavResult {
+        resolution: super::FolderNavResolution::Resolved(pending.owner),
         target: result.target,
         hit_image_folder: result.hit_image_folder,
         forward: pending.forward,
@@ -56,8 +57,8 @@ fn fake_pending(
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     app.folder_nav_pending = Some(FolderNavPending {
-        cancel: cancel.clone(),
-        rx,
+        owner: app.capture_folder_nav_request_owner_with_cancel(cancel.clone()),
+        rx: rx.into(),
         forward: true,
         mode,
     });
@@ -501,9 +502,11 @@ fn list_order_boundary_keeps_viewer_and_snapshot_and_releases_gate() {
     let order = app.list_order.clone().unwrap();
     for forward in [false, true] {
         app.begin_fs_folder_navigation_sequence(&ctx, 0);
+        let owner = app.capture_folder_nav_request_owner();
         app.apply_folder_nav_result(
             &ctx,
             FolderNavResult {
+                resolution: super::FolderNavResolution::Resolved(owner),
                 target: None,
                 hit_image_folder: false,
                 forward,

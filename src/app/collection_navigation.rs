@@ -4,10 +4,12 @@
 //! immutable revision away from the UI thread, resolves against that prepared order, and
 //! preflights the finite candidate set before replacing the current presentation.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::book_composition_permission::BookDfsAdmission;
 use super::folder_scan::ScannedDir;
 use super::top_level_grid_view::{
     CollectionGridIdentity, CollectionGridLoadState, CollectionGridNavigationSources,
@@ -239,35 +241,76 @@ pub(in crate::app) struct CollectionNavigationRequest {
 
 /// Native Collection request transferred intact into the ordinary physical/EPUB phases.
 /// A transparent return-origin has the same native proof even before a Collection session exists.
-pub(in crate::app) struct PreparedCollectionPhysicalNavigation {
+pub(crate) struct PreparedCollectionPhysicalNavigation {
     request: CollectionNavigationRequest,
     watch: CollectionRevisionWatch,
     root: Arc<CollectionPreparedSnapshot>,
     target: CollectionPreparedNavigationTarget,
-    restore_video_tile: bool,
+    presentation: PreparedCollectionPresentation,
+}
+
+/// The source request remains intact for origin/revision validation. Only this
+/// phase grants its automatic reopen and queued-navigation authority.
+enum PreparedCollectionPresentation {
+    Continuing { restore_video_tile: bool },
+    Retired,
+}
+
+/// A viewer can end its presentation while its accepted target still owns list adoption.
+#[derive(Clone, Copy)]
+pub(in crate::app) enum CollectionNavigationEnd {
+    CancelRequest,
+    PresentationClosed,
 }
 
 impl PreparedCollectionPhysicalNavigation {
+    pub(crate) fn context(&self) -> super::ViewerContextId {
+        self.request.origin.context_id
+    }
+
+    pub(crate) fn cancel(&self, app: &mut App) {
+        if matches!(
+            self.presentation,
+            PreparedCollectionPresentation::Continuing { .. }
+        ) {
+            app.finish_collection_navigation_without_target_no_context(&self.request.action);
+        }
+    }
+
+    /// Retire automatic presentation once (response wait or viewer close),
+    /// retaining every source proof needed for the accepted list adoption.
+    pub(crate) fn retire_fullscreen_reopen(&mut self) -> bool {
+        let owned_lock = self.owns_fs_navigation_lock();
+        self.presentation = PreparedCollectionPresentation::Retired;
+        owned_lock
+    }
     pub(in crate::app) fn reopens_fullscreen(&self) -> bool {
-        self.request.action.reopens_fullscreen()
+        matches!(
+            self.presentation,
+            PreparedCollectionPresentation::Continuing { .. }
+        ) && self.request.action.reopens_fullscreen()
     }
 
     pub(in crate::app) fn owns_fs_navigation_lock(&self) -> bool {
-        self.request.action.owns_fs_navigation_lock()
+        matches!(
+            self.presentation,
+            PreparedCollectionPresentation::Continuing { .. }
+        ) && self.request.action.owns_fs_navigation_lock()
     }
 
     pub(in crate::app) fn path(&self) -> &std::path::Path {
         &self.target.source_path
     }
 
-    pub(in crate::app) fn is_current(&self, app: &App) -> bool {
+    pub(crate) fn is_current(&self, app: &App) -> bool {
         // Transfer accepted an exact target, so its continuation no longer
         // depends on the old player's fullscreen_idx/slideshow presentation.
-        // Explicit close/supersession still invalidates the origin sequence.
+        // Request cancellation/supersession still invalidates the origin sequence.
         app.collection_navigation_prepared_target_is_current(
             &self.request,
             &self.root,
             &self.target,
+            &self.presentation,
         ) && match observe_revision(&self.watch, self.request.origin.collection_id) {
             RevisionObservation::Unchanged => true,
             RevisionObservation::Revision(revision) => revision <= self.root.collection_revision,
@@ -313,23 +356,30 @@ impl PreparedCollectionPhysicalNavigation {
         &mut self,
         app: &mut App,
         return_to: Option<super::top_level_grid_view::TopLevelGridOrigin>,
-    ) {
-        if !matches!(
+    ) -> bool {
+        let close_fullscreen = !matches!(
             self.request.action,
             CollectionNavigationAction::OuterGrid { .. }
-        ) {
-            app.notify_depth_slideshow_folder_nav_exit(self.resume_slideshow());
-            app.close_fullscreen_for_folder_nav_reopen();
+        );
+        let resume_slideshow = self.resume_slideshow();
+        if app
+            .install_collection_navigation_root_with_origin(
+                &mut self.request,
+                Arc::clone(&self.root),
+                &self.target,
+                false,
+                return_to,
+                |app, _| {
+                    if close_fullscreen {
+                        app.notify_depth_slideshow_folder_nav_exit(resume_slideshow);
+                        app.close_fullscreen_for_folder_nav_reopen();
+                    }
+                },
+            )
+            .is_none()
+        {
+            return false;
         }
-        app.install_collection_navigation_root_with_origin(
-            &mut self.request,
-            Arc::clone(&self.root),
-            &self.target,
-            false,
-            return_to,
-            |_, _| {},
-        )
-        .expect("prepared immutable physical target cannot reject at install");
         app.commit_collection_grid_source_open(
             CollectionGridViewportAnchor {
                 entry_id: self.target.entry_id,
@@ -337,22 +387,38 @@ impl PreparedCollectionPhysicalNavigation {
             },
             self.target.source_path.clone(),
         );
-        if let Some(deferred) = app.collection_pdf_fullscreen_reopen(
+        if matches!(
+            self.presentation,
+            PreparedCollectionPresentation::Continuing { .. }
+        ) && let Some(deferred) = app.collection_pdf_fullscreen_reopen(
             &self.request.action,
             self.target.resolved_kind,
             self.continuation(),
         ) {
             app.fs_nav_after_pdf_enumerate = Some(deferred);
         }
+        true
+    }
+
+    /// Preparation is optional while resolving a request, but is mandatory at
+    /// physical adoption. Refuse before the caller commits history or presentation.
+    pub(crate) fn root_install_ready(&self) -> bool {
+        self.request.root_thumbnail_sources.is_some()
+            && collection_navigation_root_target_index(&self.root, &self.target).is_some()
     }
 
     pub(in crate::app) fn finish(&self, app: &mut App, ctx: &egui::Context) {
+        let PreparedCollectionPresentation::Continuing { restore_video_tile } = &self.presentation
+        else {
+            ctx.request_repaint();
+            return;
+        };
         app.finish_collection_fullscreen_navigation(
             ctx,
             &self.request.action,
             self.target.resolved_kind,
             FolderOpenOutcome::Loaded,
-            self.restore_video_tile,
+            *restore_video_tile,
         );
         if !self.deferred_pdf()
             && let Some(continuation) = self.continuation()
@@ -363,16 +429,26 @@ impl PreparedCollectionPhysicalNavigation {
     }
 
     fn deferred_pdf(&self) -> bool {
-        self.request
+        matches!(
+            self.presentation,
+            PreparedCollectionPresentation::Continuing { .. }
+        ) && self
+            .request
             .action
             .defers_pdf_fullscreen(self.target.resolved_kind)
     }
 
     fn resume_slideshow(&self) -> bool {
-        self.request.action.resume_slideshow()
+        matches!(
+            self.presentation,
+            PreparedCollectionPresentation::Continuing { .. }
+        ) && self.request.action.resume_slideshow()
     }
 
     fn continuation(&self) -> Option<super::CollectionArchiveNavigationContinuation> {
+        if matches!(self.presentation, PreparedCollectionPresentation::Retired) {
+            return None;
+        }
         match &self.request.action {
             CollectionNavigationAction::OuterGrid { queued_steps, .. } if *queued_steps != 0 => {
                 Some(super::CollectionArchiveNavigationContinuation {
@@ -419,6 +495,7 @@ fn collection_navigation_return_origin(
 }
 
 enum CollectionNavigationPreflightPayload {
+    InspectedArchive(Box<PhysicalHistoryPreflightPayload>),
     Media,
     Folder(ScannedDir),
     Zip(crate::zip_loader::PreparedZipEnumeration),
@@ -433,6 +510,8 @@ enum CollectionNavigationPreflightPayload {
 /// Offscreen physical destination probe shared by Collection child replay, Rating child replay,
 /// and A/B switches. The result still requires a caller-owned visible adoption transaction.
 pub(crate) enum PhysicalHistoryPreflightPayload {
+    /// Positive proof from the shared archive scan, retained by the accepted owner.
+    InspectedArchive(Box<PhysicalHistoryPreflightPayload>),
     Folder(ScannedDir),
     Zip(crate::zip_loader::PreparedZipEnumeration),
     ZipCached {
@@ -442,13 +521,7 @@ pub(crate) enum PhysicalHistoryPreflightPayload {
     PdfPages(crate::pdf_loader::PdfEnumerateResult),
     PdfPasswordRequired,
     PdfOpenFailure(super::PdfOpenFailure),
-    ConvertibleArchive(
-        #[expect(
-            dead_code,
-            reason = "Conversion lifecycle retains the preflight scan result; adoption currently matches only the outcome, pending separate handoff validation review"
-        )]
-        crate::archive_converter::ArchiveImageSummary,
-    ),
+    ConvertibleArchive(crate::archive_converter::ArchiveImageSummary),
     ConvertiblePasswordRequired,
     RarOpen,
 }
@@ -460,8 +533,19 @@ pub(crate) enum PhysicalHistoryPreflightPoll {
 }
 
 pub(crate) struct PhysicalHistoryPreflight {
-    cancel: Arc<crate::pdf_loader::NavigationPreflightCancel>,
-    receiver: std::sync::mpsc::Receiver<Result<PhysicalHistoryPreflightPayload, String>>,
+    source: PhysicalHistoryPreflightSource,
+}
+
+enum PhysicalHistoryPreflightSource {
+    Enumerating {
+        cancel: Arc<crate::pdf_loader::NavigationPreflightCancel>,
+        receiver: std::sync::mpsc::Receiver<Result<PhysicalHistoryPreflightPayload, String>>,
+    },
+    InspectingAcceptedArchive {
+        cancel: Arc<AtomicBool>,
+        receiver: std::sync::mpsc::Receiver<crate::ui_dialogs::archive_convert::ArchiveConvertMsg>,
+        visibility: crate::file_type_visibility::FileTypeVisibility,
+    },
 }
 
 impl PhysicalHistoryPreflight {
@@ -470,8 +554,10 @@ impl PhysicalHistoryPreflight {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         sender.send(Ok(payload)).expect("seed physical preflight");
         Self {
-            cancel: Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
-            receiver,
+            source: PhysicalHistoryPreflightSource::Enumerating {
+                cancel: Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
+                receiver,
+            },
         }
     }
 
@@ -488,15 +574,100 @@ impl PhysicalHistoryPreflight {
         let (sender, receiver) = std::sync::mpsc::channel();
         (
             Self {
-                cancel: Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
-                receiver,
+                source: PhysicalHistoryPreflightSource::Enumerating {
+                    cancel: Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
+                    receiver,
+                },
             },
             sender,
         )
     }
 
+    #[cfg(test)]
+    fn controlled_archive_inspection_for_test(
+        visibility: crate::file_type_visibility::FileTypeVisibility,
+    ) -> (
+        Self,
+        std::sync::mpsc::Sender<crate::ui_dialogs::archive_convert::ArchiveConvertMsg>,
+        Arc<AtomicBool>,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        (
+            Self {
+                source: PhysicalHistoryPreflightSource::InspectingAcceptedArchive {
+                    cancel: Arc::clone(&cancel),
+                    receiver,
+                    visibility,
+                },
+            },
+            sender,
+            cancel,
+        )
+    }
+
+    #[cfg(test)]
+    fn enumeration_cancel_for_test(&self) -> &Arc<crate::pdf_loader::NavigationPreflightCancel> {
+        match &self.source {
+            PhysicalHistoryPreflightSource::Enumerating { cancel, .. } => cancel,
+            _ => panic!("expected enumeration owner"),
+        }
+    }
+
     pub(crate) fn poll(&mut self) -> PhysicalHistoryPreflightPoll {
-        match self.receiver.try_recv() {
+        use crate::ui_dialogs::archive_convert::{ArchiveConvertMsg, ArchiveScanOutcome};
+        if let PhysicalHistoryPreflightSource::InspectingAcceptedArchive {
+            receiver,
+            visibility,
+            ..
+        } = &self.source
+        {
+            let payload = match receiver.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    return PhysicalHistoryPreflightPoll::Pending;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    return PhysicalHistoryPreflightPoll::Failed(
+                        "書庫の準備結果が失われました".into(),
+                    );
+                }
+                Ok(ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::Direct { source }))) => {
+                    self.source = Self::enumerate_inspected_archive(source, visibility.clone());
+                    return PhysicalHistoryPreflightPoll::Pending;
+                }
+                Ok(ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::CachedZip {
+                    path, ..
+                }))) => {
+                    self.source = Self::enumerate_inspected_archive(path, visibility.clone());
+                    return PhysicalHistoryPreflightPoll::Pending;
+                }
+                Ok(ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::NeedsConversion {
+                    summary,
+                    ..
+                }))) => PhysicalHistoryPreflightPayload::ConvertibleArchive(summary),
+                Ok(ArchiveConvertMsg::ScanDone(Ok(ArchiveScanOutcome::Rejected { message }))) => {
+                    return PhysicalHistoryPreflightPoll::Failed(message);
+                }
+                Ok(ArchiveConvertMsg::ScanDone(Err(
+                    crate::archive_converter::ConvertError::PasswordRequired,
+                ))) => PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired,
+                Ok(ArchiveConvertMsg::ScanDone(Err(error))) => {
+                    return PhysicalHistoryPreflightPoll::Failed(error.to_string());
+                }
+                Ok(_) => {
+                    return PhysicalHistoryPreflightPoll::Failed(
+                        "書庫の準備結果が一致しません".into(),
+                    );
+                }
+            };
+            return PhysicalHistoryPreflightPoll::Ready(
+                PhysicalHistoryPreflightPayload::InspectedArchive(Box::new(payload)),
+            );
+        }
+        let PhysicalHistoryPreflightSource::Enumerating { receiver, .. } = &self.source else {
+            unreachable!()
+        };
+        match receiver.try_recv() {
             Ok(Ok(payload)) => PhysicalHistoryPreflightPoll::Ready(payload),
             Ok(Err(message)) => PhysicalHistoryPreflightPoll::Failed(message),
             Err(std::sync::mpsc::TryRecvError::Empty) => PhysicalHistoryPreflightPoll::Pending,
@@ -505,11 +676,78 @@ impl PhysicalHistoryPreflight {
             }
         }
     }
+
+    fn enumerate_inspected_archive(
+        path: PathBuf,
+        visibility: crate::file_type_visibility::FileTypeVisibility,
+    ) -> PhysicalHistoryPreflightSource {
+        let cancel = Arc::new(crate::pdf_loader::NavigationPreflightCancel::new());
+        let worker_cancel = Arc::clone(&cancel);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let payload = crate::zip_loader::enumerate_image_entries_detailed_with_cancel(
+                &path,
+                Some(worker_cancel.flag()),
+            )
+            .map(|raw| {
+                PhysicalHistoryPreflightPayload::InspectedArchive(Box::new(
+                    PhysicalHistoryPreflightPayload::ZipCached {
+                        enumeration: crate::zip_loader::PreparedZipEnumeration::prepare(
+                            path.clone(),
+                            raw,
+                            visibility,
+                        ),
+                        backing_path: path,
+                    },
+                ))
+            })
+            .map_err(|error| format!("書庫を読み込めません: {error}"));
+            let _ = sender.send(payload);
+        });
+        PhysicalHistoryPreflightSource::Enumerating { cancel, receiver }
+    }
+
+    pub(crate) fn inspect_accepted_archive(app: &App, path: PathBuf) -> Option<Self> {
+        use crate::ui_dialogs::archive_convert::{ArchiveScanPurpose, spawn_archive_scan};
+        let format = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(crate::archive_converter::ArchiveFormat::from_extension)?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let visibility = app.settings.file_type_visibility.clone();
+        let receiver = spawn_archive_scan(
+            path,
+            format,
+            None,
+            ArchiveScanPurpose::Open {
+                cache_db: app.archive_cache_db.clone(),
+                visibility: visibility.clone(),
+            },
+            app.input_seq,
+            Arc::clone(&cancel),
+        );
+        Some(Self {
+            source: PhysicalHistoryPreflightSource::InspectingAcceptedArchive {
+                cancel,
+                receiver,
+                visibility,
+            },
+        })
+    }
+
+    pub(crate) fn cancel(&self) {
+        match &self.source {
+            PhysicalHistoryPreflightSource::Enumerating { cancel, .. } => cancel.cancel(),
+            PhysicalHistoryPreflightSource::InspectingAcceptedArchive { cancel, .. } => {
+                cancel.store(true, Ordering::Release)
+            }
+        }
+    }
 }
 
 impl Drop for PhysicalHistoryPreflight {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        self.cancel();
     }
 }
 
@@ -548,6 +786,22 @@ struct CollectionNavigationRootLanding {
     target_idx: usize,
     remapped_origin_idx: Option<usize>,
     transient_origin: bool,
+}
+
+fn collection_navigation_root_target_index(
+    prepared: &CollectionPreparedSnapshot,
+    target: &CollectionPreparedNavigationTarget,
+) -> Option<usize> {
+    prepared
+        .entries
+        .iter()
+        .position(|entry| entry.entry_id == target.entry_id)
+        .or_else(|| {
+            prepared
+                .entries
+                .iter()
+                .position(|entry| entry.source_key == target.source_key)
+        })
 }
 
 /// Wakes the UI for revision notices while the navigation lease is paused for password input.
@@ -637,6 +891,13 @@ pub(in crate::app) enum CollectionNavigationPending {
             Result<Option<CollectionNavigationPreflightReady>, CollectionPrepareError>,
         >,
     },
+    InspectingAcceptedArchive {
+        request: CollectionNavigationRequest,
+        watch: CollectionRevisionWatch,
+        prepared: Arc<CollectionPreparedSnapshot>,
+        ready: CollectionNavigationPreflightReady,
+        preflight: PhysicalHistoryPreflight,
+    },
     AwaitingPdfPassword {
         request: CollectionNavigationRequest,
         watch: CollectionRevisionWatch,
@@ -678,6 +939,7 @@ impl CollectionNavigationPending {
             | Self::Snapshot { request, .. }
             | Self::Preparing { request, .. }
             | Self::Preflighting { request, .. }
+            | Self::InspectingAcceptedArchive { request, .. }
             | Self::AwaitingPdfPassword { request, .. }
             | Self::PdfPasswordPreflighting { request, .. } => Some(request),
             Self::AwaitingOuterContinuation { .. } | Self::AwaitingManualContinuation { .. } => {
@@ -704,6 +966,7 @@ impl CollectionNavigationPending {
             Self::Snapshot { request, .. }
             | Self::Preparing { request, .. }
             | Self::Preflighting { request, .. }
+            | Self::InspectingAcceptedArchive { request, .. }
             | Self::PdfPasswordPreflighting { request, .. } => {
                 request.lease.completion_poll_delay()
             }
@@ -720,6 +983,7 @@ impl CollectionNavigationPending {
             | Self::Snapshot { request, .. }
             | Self::Preparing { request, .. }
             | Self::Preflighting { request, .. }
+            | Self::InspectingAcceptedArchive { request, .. }
             | Self::AwaitingPdfPassword { request, .. }
             | Self::PdfPasswordPreflighting { request, .. } => Some(&request.action),
             Self::AwaitingOuterContinuation { .. } | Self::AwaitingManualContinuation { .. } => {
@@ -747,6 +1011,7 @@ impl CollectionNavigationPending {
 
     pub(crate) fn cancel(&self) {
         match self {
+            Self::InspectingAcceptedArchive { preflight, .. } => preflight.cancel(),
             Self::Preparing { cancel, .. } => {
                 cancel.store(true, Ordering::Release);
             }
@@ -766,6 +1031,7 @@ impl CollectionNavigationPending {
             | Self::Snapshot { request, .. }
             | Self::Preparing { request, .. }
             | Self::Preflighting { request, .. }
+            | Self::InspectingAcceptedArchive { request, .. }
             | Self::AwaitingPdfPassword { request, .. }
             | Self::PdfPasswordPreflighting { request, .. } => &request.action,
             Self::AwaitingOuterContinuation { fullscreen, .. } => return *fullscreen,
@@ -829,6 +1095,7 @@ impl CollectionNavigationPending {
             | Self::Snapshot { request, .. }
             | Self::Preparing { request, .. }
             | Self::Preflighting { request, .. }
+            | Self::InspectingAcceptedArchive { request, .. }
             | Self::AwaitingPdfPassword { request, .. }
             | Self::PdfPasswordPreflighting { request, .. } => &mut request.action,
             _ => return false,
@@ -865,6 +1132,7 @@ impl CollectionNavigationPending {
             | Self::Snapshot { request, .. }
             | Self::Preparing { request, .. }
             | Self::Preflighting { request, .. }
+            | Self::InspectingAcceptedArchive { request, .. }
             | Self::AwaitingPdfPassword { request, .. }
             | Self::PdfPasswordPreflighting { request, .. } => {
                 request.origin.intent_sequence = sequence;
@@ -886,6 +1154,7 @@ impl CollectionNavigationPending {
             | Self::Snapshot { request, .. }
             | Self::Preparing { request, .. }
             | Self::Preflighting { request, .. }
+            | Self::InspectingAcceptedArchive { request, .. }
             | Self::AwaitingPdfPassword { request, .. }
             | Self::PdfPasswordPreflighting { request, .. } => &mut request.action,
             Self::AwaitingOuterContinuation {
@@ -918,6 +1187,7 @@ impl CollectionNavigationPending {
             | Self::Snapshot { request, .. }
             | Self::Preparing { request, .. }
             | Self::Preflighting { request, .. }
+            | Self::InspectingAcceptedArchive { request, .. }
             | Self::AwaitingPdfPassword { request, .. }
             | Self::PdfPasswordPreflighting { request, .. } => &request.action,
             Self::AwaitingOuterContinuation {
@@ -936,6 +1206,7 @@ impl CollectionNavigationPending {
             | Self::Snapshot { request, .. }
             | Self::Preparing { request, .. }
             | Self::Preflighting { request, .. }
+            | Self::InspectingAcceptedArchive { request, .. }
             | Self::AwaitingPdfPassword { request, .. }
             | Self::PdfPasswordPreflighting { request, .. } => &mut request.action,
             Self::AwaitingOuterContinuation { steps: pending, .. } => {
@@ -1225,6 +1496,78 @@ enum CollectionFullscreenCompletion {
 }
 
 impl App {
+    pub(crate) fn adopt_collection_archive_navigation(
+        &mut self,
+        mut owner: Box<PreparedCollectionPhysicalNavigation>,
+        backing: PathBuf,
+        payload: PhysicalHistoryPreflightPayload,
+        ctx: &egui::Context,
+    ) {
+        if !owner.is_current(self) || !owner.root_install_ready() {
+            owner.cancel(self);
+            self.show_open_admission_refusal(super::OpenAdmissionRefusal::DocumentOpenBusy);
+            return;
+        }
+        let source = owner.path().to_path_buf();
+        let intent = owner.request.action.startup_list_intent().for_book();
+        let policy = super::external_open::ViewerOpenDisplayPolicy::preferences(&self.settings);
+        let Some(listing) = self.prepare_physical_listing(
+            source.clone(),
+            payload,
+            Some(&backing),
+            None,
+            intent.clone(),
+            false,
+            false,
+            TopLevelGridSurface::Collection(CollectionGridIdentity {
+                collection_id: owner.request.origin.collection_id,
+            }),
+            policy,
+        ) else {
+            owner.cancel(self);
+            return;
+        };
+        let token = match self.prepare_visible_install(
+            listing.source_path(),
+            listing.items(),
+            Some(&source),
+        ) {
+            Ok(token) => token,
+            Err(reason) => {
+                self.show_open_admission_refusal(reason);
+                owner.cancel(self);
+                return;
+            }
+        };
+        // All current-source / revision / item-generation checks and preparation precede close.
+        if !owner.is_current(self) {
+            owner.cancel(self);
+            return;
+        }
+        if !owner.install(self, None) {
+            owner.cancel(self);
+            self.show_open_admission_refusal(super::OpenAdmissionRefusal::DocumentOpenBusy);
+            return;
+        }
+        let mut hydration = self.install_prepared_physical_listing(
+            listing,
+            super::VisibleInstallAuthority::StagedArchive {
+                logical_source: &source,
+            },
+            intent,
+            token,
+        );
+        if let Some((continuation, _)) = hydration.as_mut() {
+            continuation.navigation_after_hydration =
+                Some(super::MainListAfterHydration::CollectionNavigation {
+                    owner,
+                    ctx: ctx.clone(),
+                });
+        } else {
+            owner.finish(self, ctx);
+        }
+        self.hydrate_installed_main_list(hydration);
+    }
     fn collection_pdf_fullscreen_reopen(
         &self,
         action: &CollectionNavigationAction,
@@ -1541,12 +1884,51 @@ impl App {
                 }
             });
         match spawn {
-            Ok(_) => Ok(PhysicalHistoryPreflight { cancel, receiver }),
+            Ok(_) => Ok(PhysicalHistoryPreflight {
+                source: PhysicalHistoryPreflightSource::Enumerating { cancel, receiver },
+            }),
             Err(error) => Err(format!("移動先の準備を開始できません: {error}")),
         }
     }
 
     pub(crate) fn cancel_collection_navigation_intent(&mut self) {
+        self.finish_collection_navigation_intent(CollectionNavigationEnd::CancelRequest);
+    }
+
+    pub(in crate::app) fn finish_collection_navigation_intent(
+        &mut self,
+        end: CollectionNavigationEnd,
+    ) {
+        let context = self.collection_grid_context_id();
+        if let CollectionNavigationEnd::PresentationClosed = end {
+            // The physical request and its native sequence are the accepted adoption proof.
+            // Closing pixels must not invalidate that proof or disconnect its worker.
+            let physical = match self.top_level_grid_view.history_navigation_transition_mut() {
+                Some(super::HistoryNavigationTransition::Physical(request)) => {
+                    match &mut request.intent {
+                        super::PhysicalHistoryIntent::CollectionNavigation { owner }
+                            if owner.context() == context
+                                && owner.target.resolved_kind
+                                    == CollectionResolvedKind::ConvertibleArchive =>
+                        {
+                            owner.retire_fullscreen_reopen();
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            let transferred = self.archive_convert.as_ref().is_some_and(|state| {
+                matches!(&state.completion,
+                    crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::CollectionNavigation(owner)
+                        if owner.context() == context)
+            });
+            self.retire_archive_convert_viewer_reopen_for_context(context);
+            if physical || transferred {
+                return;
+            }
+        }
         self.cancel_transferred_collection_archive_navigation("collection_navigation_cancelled");
         // A transferred request has no Collection pending left. End that unique physical
         // owner before advancing the native sequence or admitting a replacement lock.
@@ -1583,16 +1965,9 @@ impl App {
     fn cancel_transferred_collection_archive_navigation(&mut self, reason: &'static str) -> bool {
         let context_id = self.collection_grid_context_id();
         let transferred = self.archive_convert.as_ref().is_some_and(|state| {
-            matches!(
-                &state.completion,
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
-                    intent
-                ) if intent.collection_grid_owner.as_ref().is_some_and(|owner| {
-                    owner.navigation_request.as_ref().is_some_and(|request| {
-                        request.origin.context_id == context_id
-                    })
-                })
-            )
+            matches!(&state.completion,
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::CollectionNavigation(owner)
+                    if owner.context() == context_id)
         });
         transferred && self.cancel_archive_convert_for_navigation(reason)
     }
@@ -1600,16 +1975,9 @@ impl App {
     pub(crate) fn cancel_collection_slideshow_navigation_intent(&mut self) {
         let context_id = self.collection_grid_context_id();
         let transferred_slideshow = self.archive_convert.as_ref().is_some_and(|state| {
-            matches!(
-                &state.completion,
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::MainGridArchive(
-                    intent
-                ) if intent.collection_grid_owner.as_ref().and_then(|owner| {
-                    owner.navigation_request.as_ref()
-                }).is_some_and(|request| {
-                    request.origin.context_id == context_id && request.is_slideshow()
-                })
-            )
+            matches!(&state.completion,
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::CollectionNavigation(owner)
+                    if owner.context() == context_id && owner.request.is_slideshow())
         });
         let is_slideshow = self
             .top_level_grid_view
@@ -1627,6 +1995,15 @@ impl App {
     }
 
     pub(crate) fn cancel_collection_media_eof_navigation_intent(&mut self) {
+        let transferred = self.archive_convert.as_ref().is_some_and(|state|
+            matches!(&state.completion,
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::CollectionNavigation(owner)
+                    if owner.context() == self.collection_grid_context_id() && owner.request.action.is_media_eof()));
+        if transferred {
+            self.cancel_collection_navigation_intent();
+            return;
+        }
+
         let is_media_eof = self
             .top_level_grid_view
             .take_collection_navigation_pending()
@@ -2065,6 +2442,12 @@ impl App {
         wrap: bool,
         page_landing: Option<crate::ui_fullscreen::FsPageLanding>,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            if delta != 0 {
+                self.record_document_open_modal_refusal("collection_manual_navigation");
+            }
+            return false;
+        }
         if delta == 0 {
             return false;
         }
@@ -2189,6 +2572,9 @@ impl App {
         mut origin: CollectionNavigationOrigin,
         action: CollectionNavigationAction,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            return false;
+        }
         if let Some(pending) = self
             .top_level_grid_view
             .take_collection_navigation_pending()
@@ -2249,6 +2635,10 @@ impl App {
         forward: bool,
         sibling: bool,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("list_origin_grid_navigation");
+            return true;
+        }
         if sibling
             && self
                 .top_level_grid_view
@@ -2310,13 +2700,39 @@ impl App {
         native_toast: bool,
         sibling: bool,
     ) -> bool {
+        self.start_list_origin_fullscreen_navigation_with_admission(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            sibling,
+            &BookDfsAdmission::NewRequest,
+        )
+    }
+
+    pub(crate) fn start_list_origin_fullscreen_navigation_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        native_toast: bool,
+        sibling: bool,
+        admission: &BookDfsAdmission,
+    ) -> bool {
+        if !admission.allows(self) {
+            if matches!(admission, BookDfsAdmission::NewRequest) {
+                self.record_document_open_modal_refusal("list_origin_fullscreen_navigation");
+            }
+            return true;
+        }
         if (!sibling || self.collection_sibling_navigation_origin_available())
-            && self.start_collection_outer_fullscreen_navigation(
+            && self.start_collection_outer_fullscreen_navigation_with_admission(
                 ctx,
                 fs_idx,
                 forward,
                 false,
                 native_toast,
+                admission,
             )
         {
             return true;
@@ -2325,7 +2741,7 @@ impl App {
             && (!sibling || self.smart_folder_book_navigation_available())
         {
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            return self.start_smart_folder_scope_nav(forward, true);
+            return self.start_smart_folder_scope_nav_with_admission(forward, true, admission);
         }
         false
     }
@@ -2350,6 +2766,10 @@ impl App {
         forward: bool,
         sibling: bool,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("accumulate_list_origin_fullscreen_navigation");
+            return true;
+        }
         if (!sibling || self.collection_sibling_navigation_origin_available())
             && self
                 .top_level_grid_view
@@ -2379,6 +2799,10 @@ impl App {
         ctx: &egui::Context,
         forward: bool,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("collection_outer_grid_navigation");
+            return false;
+        }
         if self
             .top_level_grid_view
             .accumulate_collection_outer_navigation(false, forward)
@@ -2421,6 +2845,31 @@ impl App {
         resume_slideshow: bool,
         native_toast: bool,
     ) -> bool {
+        self.start_collection_outer_fullscreen_navigation_with_admission(
+            ctx,
+            fs_idx,
+            forward,
+            resume_slideshow,
+            native_toast,
+            &BookDfsAdmission::NewRequest,
+        )
+    }
+
+    pub(crate) fn start_collection_outer_fullscreen_navigation_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        resume_slideshow: bool,
+        native_toast: bool,
+        admission: &BookDfsAdmission,
+    ) -> bool {
+        if !admission.allows(self) {
+            if !resume_slideshow && matches!(admission, BookDfsAdmission::NewRequest) {
+                self.record_document_open_modal_refusal("collection_outer_fullscreen_navigation");
+            }
+            return false;
+        }
         if self
             .top_level_grid_view
             .accumulate_collection_outer_navigation(true, forward)
@@ -3207,6 +3656,56 @@ impl App {
                     }
                 },
             },
+            CollectionNavigationPending::InspectingAcceptedArchive {
+                request,
+                watch,
+                prepared,
+                mut ready,
+                mut preflight,
+            } => {
+                if !self.collection_navigation_request_is_current(&request) {
+                    self.finish_collection_navigation_rejected_request(ctx, &request);
+                    return;
+                }
+                match observe_revision(&watch, request.origin.collection_id) {
+                    RevisionObservation::Deleted => {
+                        self.finish_collection_navigation_request_without_target(ctx, &request);
+                        return;
+                    }
+                    RevisionObservation::Revision(revision)
+                        if revision > prepared.collection_revision =>
+                    {
+                        self.restart_collection_navigation(ctx, request);
+                        return;
+                    }
+                    _ => {}
+                }
+                match preflight.poll() {
+                    PhysicalHistoryPreflightPoll::Pending => {
+                        self.top_level_grid_view
+                            .set_collection_navigation_pending(Some(
+                                CollectionNavigationPending::InspectingAcceptedArchive {
+                                    request,
+                                    watch,
+                                    prepared,
+                                    ready,
+                                    preflight,
+                                },
+                            ));
+                        ctx.request_repaint();
+                    }
+                    PhysicalHistoryPreflightPoll::Failed(error) => {
+                        self.show_feedback_warning(error);
+                        self.finish_collection_navigation_request_without_target(ctx, &request);
+                    }
+                    PhysicalHistoryPreflightPoll::Ready(payload) => {
+                        ready.payload = CollectionNavigationPreflightPayload::InspectedArchive(
+                            Box::new(payload),
+                        );
+                        self.commit_collection_navigation(ctx, request, watch, prepared, ready);
+                    }
+                }
+            }
             CollectionNavigationPending::AwaitingPdfPassword {
                 mut request,
                 watch,
@@ -3435,7 +3934,11 @@ impl App {
                         if let CollectionNavigationPending::RequestNeeded { request, .. }
                         | CollectionNavigationPending::Snapshot { request, .. }
                         | CollectionNavigationPending::Preparing { request, .. }
-                        | CollectionNavigationPending::Preflighting { request, .. } = &mut next
+                        | CollectionNavigationPending::Preflighting { request, .. }
+                        | CollectionNavigationPending::InspectingAcceptedArchive {
+                            request,
+                            ..
+                        } = &mut next
                             && let CollectionNavigationAction::Manual { queued_steps, .. } =
                                 &mut request.action
                         {
@@ -3648,102 +4151,6 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn collection_navigation_source_owner_is_current(
-        &self,
-        owner: &super::top_level_grid_view::CollectionGridSourceOpenOwner,
-    ) -> bool {
-        let (Some(request), Some(watch), Some(prepared)) = (
-            owner.navigation_request.as_ref(),
-            owner.navigation_watch.as_ref(),
-            owner.navigation_prepared.as_ref(),
-        ) else {
-            return owner.navigation_request.is_none()
-                && owner.navigation_watch.is_none()
-                && owner.navigation_prepared.is_none();
-        };
-        if !self.collection_navigation_request_is_current(request) {
-            return false;
-        }
-        if request
-            .root_thumbnail_sources
-            .as_ref()
-            .is_some_and(|owner| {
-                owner.page_edit_revision != self.page_edit_revision
-                    || owner.reuse_key
-                        != self.collection_grid_prepare_reuse_key(
-                            request.origin.collection_id,
-                            prepared.collection_revision,
-                        )
-            })
-        {
-            return false;
-        }
-        let revision_is_current = match observe_revision(watch, request.origin.collection_id) {
-            RevisionObservation::Unchanged => true,
-            RevisionObservation::Revision(revision) => revision <= prepared.collection_revision,
-            RevisionObservation::Deleted => false,
-        };
-        if !revision_is_current {
-            return false;
-        }
-        prepared.collection_id == request.origin.collection_id
-            && prepared.entries.iter().any(|entry| {
-                entry.entry_id == owner.physical.anchor.entry_id
-                    && entry.source_key == owner.physical.anchor.source_key
-            })
-    }
-
-    pub(in crate::app) fn collection_navigation_source_owner_landed_is_current(
-        &self,
-        owner: &super::top_level_grid_view::CollectionGridSourceOpenOwner,
-    ) -> bool {
-        let (Some(request), Some(watch), Some(prepared)) = (
-            owner.navigation_request.as_ref(),
-            owner.navigation_watch.as_ref(),
-            owner.navigation_prepared.as_ref(),
-        ) else {
-            return owner.navigation_request.is_none()
-                && owner.navigation_watch.is_none()
-                && owner.navigation_prepared.is_none();
-        };
-        if self.collection_grid_context_id() != request.origin.context_id
-            || self.top_level_grid_view.generation() != request.origin.surface_generation
-            || !matches!(
-                self.top_level_grid_view.collection_navigation_sequence(),
-                sequence if sequence == request.origin.intent_sequence
-                    || sequence == request.origin.intent_sequence.wrapping_add(1)
-            )
-        {
-            return false;
-        }
-        if request
-            .root_thumbnail_sources
-            .as_ref()
-            .is_some_and(|owner| {
-                owner.reuse_key
-                    != self.collection_grid_prepare_reuse_key(
-                        request.origin.collection_id,
-                        prepared.collection_revision,
-                    )
-            })
-        {
-            return false;
-        }
-        let revision_is_current = match observe_revision(watch, request.origin.collection_id) {
-            RevisionObservation::Unchanged => true,
-            RevisionObservation::Revision(revision) => revision <= prepared.collection_revision,
-            RevisionObservation::Deleted => false,
-        };
-        if !revision_is_current {
-            return false;
-        }
-        prepared.collection_id == request.origin.collection_id
-            && prepared.entries.iter().any(|entry| {
-                entry.entry_id == owner.physical.anchor.entry_id
-                    && entry.source_key == owner.physical.anchor.source_key
-            })
-    }
-
     fn collection_navigation_exact_target_is_current(
         &self,
         request: &CollectionNavigationRequest,
@@ -3765,10 +4172,13 @@ impl App {
         request: &CollectionNavigationRequest,
         prepared: &CollectionPreparedSnapshot,
         target: &CollectionPreparedNavigationTarget,
+        presentation: &PreparedCollectionPresentation,
     ) -> bool {
-        // Only MAIN's native archive dialog retires its presentation before
-        // adoption. Other context owners keep their existing action contract.
-        if request.origin.context_id != self.viewer_context_main() {
+        // Continuing independent requests still validate their displayed action. Once the
+        // accepted owner retires presentation, source authority remains in this typed owner.
+        if request.origin.context_id != self.viewer_context_main()
+            && !matches!(presentation, PreparedCollectionPresentation::Retired)
+        {
             return self.collection_navigation_exact_target_is_current(request, prepared, target);
         }
         let origin_current = !self
@@ -3776,11 +4186,12 @@ impl App {
             .collection_session()
             .is_some_and(|session| matches!(session.load, CollectionGridLoadState::Deleted { .. }))
             && self.collection_navigation_origin_is_current(request);
-        let action_current = match request.action {
-            CollectionNavigationAction::OuterFullscreen { .. }
-            | CollectionNavigationAction::Slideshow { .. } => true,
-            _ => self.collection_navigation_action_is_current(request),
-        };
+        let action_current = matches!(presentation, PreparedCollectionPresentation::Retired)
+            || match request.action {
+                CollectionNavigationAction::OuterFullscreen { .. }
+                | CollectionNavigationAction::Slideshow { .. } => true,
+                _ => self.collection_navigation_action_is_current(request),
+            };
         origin_current
             && action_current
             && self.collection_navigation_target_membership_is_current(request, prepared, target)
@@ -3894,16 +4305,7 @@ impl App {
         let owner = request.root_thumbnail_sources.as_ref()?;
         let page_identity_index = Arc::clone(&owner.page_identity_index);
         let prepared_thumbnail_source_identity = owner.identity();
-        let target_idx = prepared
-            .entries
-            .iter()
-            .position(|entry| entry.entry_id == target.entry_id)
-            .or_else(|| {
-                prepared
-                    .entries
-                    .iter()
-                    .position(|entry| entry.source_key == target.source_key)
-            })?;
+        let target_idx = collection_navigation_root_target_index(&prepared, target)?;
         // Keep root preparation refusals above this acceptance boundary. The
         // caller can now retire its viewer immediately before root mutation.
         // Neither this hook nor the immutable prepared root can change request.
@@ -4096,51 +4498,6 @@ impl App {
         })
     }
 
-    fn collection_navigation_source_open_owner(
-        &self,
-        request: &CollectionNavigationRequest,
-        watch: &CollectionRevisionWatch,
-        prepared: Arc<CollectionPreparedSnapshot>,
-        target: &CollectionPreparedNavigationTarget,
-    ) -> Option<super::top_level_grid_view::CollectionGridSourceOpenOwner> {
-        let session = self.top_level_grid_view.collection_session()?;
-        if session.identity.collection_id != request.origin.collection_id {
-            return None;
-        }
-        let mut native_request = request.clone();
-        native_request.navigation = None;
-        Some(super::top_level_grid_view::CollectionGridSourceOpenOwner {
-            physical: super::top_level_grid_view::CollectionGridPhysicalLoadOwner {
-                stamp: super::top_level_grid_view::CollectionGridRequestStamp {
-                    context_id: request.origin.context_id,
-                    surface_generation: request.origin.surface_generation,
-                    collection_id: request.origin.collection_id,
-                },
-                accepted_revision: session.accepted_revision,
-                wanted_revision: session.wanted_revision,
-                anchor: CollectionGridViewportAnchor {
-                    entry_id: target.entry_id,
-                    source_key: target.source_key.clone(),
-                },
-                root_source_path: target.source_path.clone(),
-                target_path: target.source_path.clone(),
-                origin: super::top_level_grid_view::CollectionGridPhysicalLoadOrigin::Root {
-                    items_generation: self.items_generation,
-                },
-                intent: super::top_level_grid_view::CollectionGridPhysicalLoadIntent::Playback,
-            },
-            navigation_prepared: Some(prepared),
-            navigation_origin: request.origin.anchor.as_ref().map(|anchor| {
-                CollectionGridViewportAnchor {
-                    entry_id: anchor.primary.entry_id,
-                    source_key: anchor.primary.source_key.clone(),
-                }
-            }),
-            navigation_request: Some(native_request),
-            navigation_watch: Some(watch.clone()),
-        })
-    }
-
     pub(in crate::app) fn resume_collection_archive_navigation(
         &mut self,
         continuation: super::CollectionArchiveNavigationContinuation,
@@ -4169,12 +4526,12 @@ impl App {
     ) -> Option<PreparedCollectionOuterAdoption> {
         #[cfg(all(windows, feature = "test-script"))]
         let count_intent = restore_intent.clone();
-        // This immutable membership also proves every target lookup in the outer root installer.
-        // Its preserved-player/EPUB admission branch is excluded by preserve_active_media=false.
-        if !root
-            .entries
-            .iter()
-            .any(|entry| entry.entry_id == target.entry_id && entry.source_key == target.source_key)
+        // Both the root owner and immutable membership are needed before adoption.
+        // The preserved-player/EPUB branch is excluded by preserve_active_media=false.
+        if request.root_thumbnail_sources.is_none()
+            || !root.entries.iter().any(|entry| {
+                entry.entry_id == target.entry_id && entry.source_key == target.source_key
+            })
         {
             return None;
         }
@@ -4348,6 +4705,112 @@ impl App {
             self.finish_collection_navigation_request_without_target(ctx, &request);
             return;
         }
+        if matches!(
+            ready.payload,
+            CollectionNavigationPreflightPayload::InspectedArchive(_)
+        ) {
+            let CollectionNavigationPreflightPayload::InspectedArchive(payload) = std::mem::replace(
+                &mut ready.payload,
+                CollectionNavigationPreflightPayload::Media,
+            ) else {
+                unreachable!()
+            };
+            let payload =
+                match self.prepare_accepted_archive_payload(&ready.target.source_path, *payload) {
+                    Ok(payload) => payload,
+                    Err(_) => unreachable!("shared scan returns inspected archive authority"),
+                };
+            match payload {
+                PhysicalHistoryPreflightPayload::ZipCached {
+                    enumeration,
+                    backing_path,
+                } => {
+                    let navigation = request.navigation.take();
+                    let action = request.action.clone();
+                    request.book_owner = Some(ready.owner);
+                    #[cfg(windows)]
+                    let restore_video_tile = self.video_tile_mode_active;
+                    #[cfg(not(windows))]
+                    let restore_video_tile = false;
+                    let owner = Box::new(PreparedCollectionPhysicalNavigation {
+                        request,
+                        watch,
+                        root: prepared,
+                        target: ready.target,
+                        presentation: PreparedCollectionPresentation::Continuing {
+                            restore_video_tile,
+                        },
+                    });
+                    if let Some(navigation) = navigation {
+                        if !self.start_prepared_collection_physical_navigation(
+                            owner,
+                            navigation,
+                            PhysicalHistoryPreflightPayload::ZipCached {
+                                enumeration,
+                                backing_path,
+                            },
+                            restore_intent,
+                            ctx,
+                        ) {
+                            self.finish_collection_navigation_without_target(ctx, &action);
+                        }
+                    } else {
+                        self.adopt_collection_archive_navigation(
+                            owner,
+                            backing_path,
+                            PhysicalHistoryPreflightPayload::Zip(enumeration),
+                            ctx,
+                        );
+                    }
+                    return;
+                }
+                PhysicalHistoryPreflightPayload::ConvertibleArchive(summary) => {
+                    ready.payload =
+                        CollectionNavigationPreflightPayload::ConvertibleArchive(summary)
+                }
+                PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired => {
+                    ready.payload =
+                        CollectionNavigationPreflightPayload::ConvertiblePasswordRequired
+                }
+                _ => unreachable!("archive scan returns readable backing or a conversion decision"),
+            }
+        } else if self.archive_convert_dialog_visible()
+            && matches!(
+                ready.payload,
+                CollectionNavigationPreflightPayload::ConvertibleArchive(_)
+                    | CollectionNavigationPreflightPayload::ConvertiblePasswordRequired
+                    | CollectionNavigationPreflightPayload::RarOpen
+            )
+            && let Some(preflight) = PhysicalHistoryPreflight::inspect_accepted_archive(
+                self,
+                ready.target.source_path.clone(),
+            )
+        {
+            self.top_level_grid_view
+                .set_collection_navigation_pending(Some(
+                    CollectionNavigationPending::InspectingAcceptedArchive {
+                        request,
+                        watch,
+                        prepared,
+                        ready,
+                        preflight,
+                    },
+                ));
+            ctx.request_repaint();
+            return;
+        }
+        let needs_modal = matches!(
+            ready.payload,
+            CollectionNavigationPreflightPayload::ConvertibleArchive(_)
+                | CollectionNavigationPreflightPayload::ConvertiblePasswordRequired
+                | CollectionNavigationPreflightPayload::RarOpen
+                | CollectionNavigationPreflightPayload::PdfPasswordRequired
+                | CollectionNavigationPreflightPayload::PdfOpenFailure(_)
+        );
+        if self.archive_modal_refuses_new_child(needs_modal) {
+            self.finish_collection_navigation_request_without_target(ctx, &request);
+            return;
+        }
         #[cfg(windows)]
         if matches!(request.action, CollectionNavigationAction::Manual { .. })
             && prepared
@@ -4416,6 +4879,9 @@ impl App {
             ));
         }
         let payload_description = match &ready.payload {
+            CollectionNavigationPreflightPayload::InspectedArchive(_) => {
+                unreachable!("inspection is consumed before commit")
+            }
             CollectionNavigationPreflightPayload::RarOpen => "rar-open".into(),
             CollectionNavigationPreflightPayload::Media => "media".to_string(),
             CollectionNavigationPreflightPayload::Folder(scan) => format!(
@@ -4533,7 +4999,7 @@ impl App {
                 watch,
                 root: prepared,
                 target: ready.target,
-                restore_video_tile,
+                presentation: PreparedCollectionPresentation::Continuing { restore_video_tile },
             });
             if !self.start_prepared_collection_physical_navigation(
                 owner,
@@ -4548,71 +5014,33 @@ impl App {
         }
 
         if ready.target.resolved_kind == CollectionResolvedKind::ConvertibleArchive {
-            let Some(collection_owner) = self.collection_navigation_source_open_owner(
-                &request,
-                &watch,
-                Arc::clone(&prepared),
-                &ready.target,
-            ) else {
+            if self.archive_modal_refuses_new_child(true) {
                 self.finish_collection_navigation_without_target(ctx, &action);
                 return;
-            };
-            let continuation =
-                outer_continuation.map(|(steps, fullscreen, resume_slideshow, native_toast)| {
-                    super::CollectionArchiveNavigationContinuation {
-                        steps,
-                        fullscreen,
-                        resume_slideshow,
-                        native_toast,
-                    }
-                });
-            let owner = self.collection_archive_open_owner(
-                &ready.target.source_path,
-                collection_owner,
-                continuation,
-            );
-            let outcome = self
-                .load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
-                    ready.target.source_path,
-                    false,
-                    owner,
-                    Some(super::OpenPathKind::File),
-                    None,
-                    restore_intent.clone(),
-                    request.navigation.take(),
-                    super::MainListRequestStage::Continuation,
-                    super::DirectoryScanRoute::MainWorker,
-                );
-            match &action {
-                CollectionNavigationAction::OuterFullscreen { .. }
-                | CollectionNavigationAction::Slideshow { .. } => match outcome {
-                    FolderOpenOutcome::Loaded => {
-                        let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
-                            ctx,
-                            restore_video_tile,
-                            action.resume_slideshow(),
-                            history_trigger,
-                            super::ViewerOpenAdoption::ContextContinuation,
-                        );
-                    }
-                    FolderOpenOutcome::Classifying | FolderOpenOutcome::ConversionDialogOpened => {
-                        let attached = self.attach_archive_convert_deferred_fullscreen(
-                            restore_video_tile,
-                            action.resume_slideshow(),
-                            history_trigger,
-                        );
-                        // Confirmation owns no deferred reopen. Use the same terminal
-                        // release as Ignored / Refused.
-                        if !attached {
-                            self.release_fs_nav_lock();
-                        }
-                    }
-                    FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_) => {
-                        self.release_fs_nav_lock();
-                    }
-                },
-                CollectionNavigationAction::OuterGrid { .. } => {}
-                _ => {}
+            }
+            if self.archive_convert.is_some() {
+                self.cancel_archive_convert_for_navigation("collection_archive_scan_superseded");
+            }
+            let path = ready.target.source_path.clone();
+            let format = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .and_then(crate::archive_converter::ArchiveFormat::from_extension);
+            request.book_owner = Some(ready.owner);
+            let owner = Box::new(PreparedCollectionPhysicalNavigation {
+                request,
+                watch,
+                root: prepared,
+                target: ready.target,
+                presentation: PreparedCollectionPresentation::Continuing { restore_video_tile },
+            });
+            let started = format.is_some_and(|format| self.request_archive_open_with_completion(
+                path, format, false,
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::CollectionNavigation(owner),
+                restore_intent,
+            ));
+            if !started {
+                self.finish_collection_navigation_without_target(ctx, &action);
             }
             ctx.request_repaint();
             return;
@@ -5256,7 +5684,8 @@ mod pdf_navigation_1067_tests;
 mod tests {
     use super::*;
     use crate::app::{AppTestEnvForTest, setup_app_for_test};
-    use std::path::PathBuf;
+    use crate::grid_item::GridItem;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     mod scroll_landing_tests {
@@ -5486,9 +5915,6 @@ mod tests {
         Arc<AtomicBool>,
         std::sync::mpsc::Sender<crate::ui_dialogs::archive_convert::ArchiveConvertMsg>,
     ) {
-        use crate::app::top_level_grid_view::{
-            CollectionGridRequestStamp, CollectionGridSourceOpenOwner,
-        };
         use crate::ui_dialogs::archive_convert::{
             ArchiveConvertCompletionPolicy, ArchiveConvertPhase, ArchiveConvertState,
         };
@@ -5500,32 +5926,45 @@ mod tests {
         .unwrap()
         .source_key()
         .clone();
-        let owner = CollectionGridSourceOpenOwner {
-            physical: super::super::top_level_grid_view::CollectionGridPhysicalLoadOwner {
-                stamp: CollectionGridRequestStamp {
-                    context_id: request.origin.context_id,
-                    surface_generation: request.origin.surface_generation,
-                    collection_id: request.origin.collection_id,
-                },
-                accepted_revision: 1,
-                wanted_revision: 1,
-                anchor: CollectionGridViewportAnchor {
-                    entry_id: CollectionEntryId::new(),
-                    source_key,
-                },
-                root_source_path: path.clone(),
-                target_path: path.clone(),
-                origin: super::super::top_level_grid_view::CollectionGridPhysicalLoadOrigin::Root {
-                    items_generation: app.items_generation,
-                },
-                intent:
-                    super::super::top_level_grid_view::CollectionGridPhysicalLoadIntent::Playback,
+        // Cancellation reads the completion's request/context, independent of
+        // snapshot validity. Only a revision watch needs a disposable runtime.
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = crate::collection_store::CollectionStoreRuntime::start_at(
+            temp.path().join("cancellation-collection.db"),
+        )
+        .unwrap();
+        assert!(matches!(
+            runtime
+                .recv_event_timeout_for_test(Duration::from_secs(3))
+                .unwrap(),
+            crate::collection_store::CollectionRuntimeEvent::Ready(_)
+        ));
+        let watch = runtime.client().subscribe().unwrap();
+        let owner = PreparedCollectionPhysicalNavigation {
+            root: Arc::new(CollectionPreparedSnapshot {
+                collection_id: request.origin.collection_id,
+                collection_revision: 1,
+                collection_name: "cancellation".into(),
+                order_mode: Default::default(),
+                standard_sort: app.settings.sort_order,
+                auto_aspect_eligible_total: 0,
+                registered_total: 0,
+                removable_missing: Arc::from([]),
+                entries: Arc::from([]),
+            }),
+            request,
+            watch,
+            target: CollectionPreparedNavigationTarget {
+                entry_id: CollectionEntryId::new(),
+                source_key,
+                source_path: path.clone(),
+                resolved_kind: CollectionResolvedKind::ConvertibleArchive,
             },
-            navigation_prepared: None,
-            navigation_origin: None,
-            navigation_request: Some(request),
-            navigation_watch: None,
+            presentation: PreparedCollectionPresentation::Continuing {
+                restore_video_tile: false,
+            },
         };
+        runtime.shutdown_and_join();
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         app.archive_convert = Some(Box::new(ArchiveConvertState {
@@ -5540,18 +5979,7 @@ mod tests {
             pending_nav: None,
             pending_direct_nav: None,
             allow_direct_read: false,
-            completion: ArchiveConvertCompletionPolicy::MainGridArchive(
-                crate::app::MainGridArchiveTransitionIntent {
-                    source_path: path,
-                    reading_history_return_from: None,
-                    suppress_rating_filter: false,
-                    suppress_facet_filter: false,
-                    smart_folder_owner: crate::app::SmartGridArchiveOwner::None,
-                    rating_grid_owner: None,
-                    collection_grid_owner: Some(owner),
-                    collection_navigation_continuation: None,
-                },
-            ),
+            completion: ArchiveConvertCompletionPolicy::CollectionNavigation(Box::new(owner)),
             restore_intent: crate::app::StartupListIntent::PageContinuation,
             pending_sibling_output: None,
             auto_fullscreen: true,
@@ -5573,17 +6001,12 @@ mod tests {
             .as_ref()
             .expect("foreign archive owner survives");
         assert!(Arc::ptr_eq(&state.cancel, cancel));
+        assert_eq!(state.completion.context(), context_id);
         assert!(!cancel.load(Ordering::Acquire));
-        let ArchiveConvertCompletionPolicy::MainGridArchive(intent) = &state.completion else {
+        let ArchiveConvertCompletionPolicy::CollectionNavigation(owner) = &state.completion else {
             panic!("the same transferred completion owner must remain installed");
         };
-        let request = intent
-            .collection_grid_owner
-            .as_ref()
-            .unwrap()
-            .navigation_request
-            .as_ref()
-            .unwrap();
+        let request = &owner.request;
         assert_eq!(request.origin.context_id, context_id);
         assert!(request.is_slideshow());
     }
@@ -5841,7 +6264,7 @@ mod tests {
             assert!(matches!(&payload, PhysicalHistoryPreflightPayload::Zip(_)));
             // Requeue the real worker result in the same request, so readiness is deterministic.
             *preflight = PhysicalHistoryPreflight::ready_for_test(payload);
-            let cancel = Arc::clone(&preflight.cancel);
+            let cancel = Arc::clone(preflight.enumeration_cancel_for_test());
             let request_id = request.request_id;
             let navigation = request.navigation.clone();
             app.top_level_grid_view
@@ -5868,7 +6291,10 @@ mod tests {
                 else {
                     panic!("busy index preparation consumed the child result");
                 };
-                assert!(Arc::ptr_eq(&preflight.cancel, &cancel));
+                assert!(Arc::ptr_eq(
+                    preflight.enumeration_cancel_for_test(),
+                    &cancel
+                ));
                 assert!(!cancel.load(Ordering::Acquire));
                 assert!(app.sidecar_restore_active());
                 assert_eq!(app.current_folder.as_deref(), Some(source.as_path()));
@@ -7009,135 +7435,183 @@ mod tests {
 
     #[test]
     fn external_page_write_prevents_retained_collection_navigation_reuse() {
-        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
-        let temp = tempfile::tempdir().unwrap();
-        let first = temp.path().join("first.jpg");
-        let second = temp.path().join("second.jpg");
-        std::fs::write(&first, b"first").unwrap();
-        std::fs::write(&second, b"second").unwrap();
-        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
-        let created = recv(client.create_collection("edit-stamp".into()).unwrap());
-        let added = recv(
-            client
-                .add_batch(
-                    created.collection_id(),
-                    created.revision(),
-                    [&first, &second]
-                        .into_iter()
-                        .map(|path| {
-                            crate::collection_store::CollectionRegistration::from_trusted_path(
-                                path,
-                                CollectionResolvedKind::Image,
-                            )
-                            .unwrap()
-                        })
-                        .collect(),
-                )
-                .unwrap(),
-        );
-        let prepared = prepare_snapshot(&added.snapshot);
-        app.top_level_grid_view.begin(
-            TopLevelGridSurface::Collection(CollectionGridIdentity {
-                collection_id: prepared.collection_id,
-            }),
-            None,
-        );
-        let mut edit_snapshot = super::super::page_edit_snapshot::PageEditSnapshot::default();
-        edit_snapshot.stamp = Some(crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample());
-        let reuse_key = app.collection_grid_prepare_reuse_key(
-            prepared.collection_id,
-            prepared.collection_revision,
-        );
-        let page_edit_revision = app.page_edit_revision;
-        let page_identity_index =
-            super::super::collection_grid::prepare_collection_page_identity_index(
-                &prepared,
+        use crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy;
+        // The same adoptable payload must succeed before testing stale-owner refusal.
+        for external_edit in [false, true] {
+            let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+            let temp = tempfile::tempdir().unwrap();
+            let first = temp.path().join("first.png");
+            let second = temp.path().join("second.7z");
+            image::RgbImage::new(1, 1).save(&first).unwrap();
+            std::fs::write(&second, b"second").unwrap();
+            let backing = temp.path().join("converted.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&backing).unwrap());
+            zip.start_file("adopted.png", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, &std::fs::read(&first).unwrap()).unwrap();
+            zip.finish().unwrap();
+            let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+            let enumeration = crate::zip_loader::PreparedZipEnumeration::prepare(
+                backing.clone(),
+                crate::zip_loader::enumerate_image_entries_detailed(&backing).unwrap(),
                 app.settings.file_type_visibility.clone(),
             );
-        app.apply_collection_grid_prepared_install(
-            CollectionGridPreparedInstall {
-                page_identity_index,
-                page_edits: None,
-                retained_page_edits: Some(Arc::new(edit_snapshot)),
-                page_edit_revision,
-                prepared: (*prepared).clone(),
-                thumbnail_sources: prepared_thumbnail_sources(
-                    CollectionGridThumbnailSources::default(),
-                ),
-                auto_aspect_lookup: None,
-                reuse_key,
-            },
-            None,
-        );
-        let installed = app
-            .top_level_grid_view
-            .collection_session()
-            .and_then(CollectionGridSession::installed_presentation)
-            .unwrap()
-            .clone();
-        app.fullscreen_idx = Some(0);
-        let mut in_flight = manual_navigation_request(&mut app, 0);
-        in_flight.origin.intent_sequence = app
-            .top_level_grid_view
-            .advance_collection_navigation_sequence();
-        let mut sources = CollectionGridNavigationSources::new(
-            installed.reuse_key.clone(),
-            app.page_edit_revision,
-            installed.sources.clone(),
-            None,
-            Arc::clone(&installed.page_identity_index),
-        );
-        sources.retained_edit_snapshot = installed.page_edit_snapshot.clone();
-        in_flight.root_thumbnail_sources = Some(Arc::new(sources));
-        let target = prepared_target(&prepared.entries[1], CollectionResolvedKind::Image);
-        let landed_owner = app
-            .collection_navigation_source_open_owner(
-                &in_flight,
-                &client.subscribe().unwrap(),
-                Arc::clone(&installed.prepared),
-                &target,
-            )
-            .unwrap();
-        assert!(app.collection_navigation_source_owner_is_current(&landed_owner));
-        let key = crate::adjustment_db::normalize_path(&second);
-        app.mask_db
-            .as_ref()
-            .unwrap()
-            .set(&key, &[true], &[], 1, 1)
-            .unwrap();
-        assert!(
-            app.collection_navigation_source_owner_landed_is_current(&landed_owner),
-            "an edit write must not cancel an otherwise valid physical source open"
-        );
-        assert!(
-            !landed_owner
-                .navigation_request
-                .as_ref()
-                .unwrap()
-                .root_thumbnail_sources
-                .as_ref()
-                .unwrap()
-                .page_edit_stamp_is_current()
-        );
-        app.current_folder = Some(second.clone());
-        assert!(app.commit_collection_grid_source_open_owned(&landed_owner, second.clone()));
-        assert!(
-            app.top_level_grid_view
+            assert_eq!(enumeration.entries.len(), 1);
+            let created = recv(client.create_collection("edit-stamp".into()).unwrap());
+            let added = recv(
+                client
+                    .add_batch(
+                        created.collection_id(),
+                        created.revision(),
+                        [&first, &second]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, path)| {
+                                crate::collection_store::CollectionRegistration::from_trusted_path(
+                                    path,
+                                    if index == 0 {
+                                        CollectionResolvedKind::Image
+                                    } else {
+                                        CollectionResolvedKind::ConvertibleArchive
+                                    },
+                                )
+                                .unwrap()
+                            })
+                            .collect(),
+                    )
+                    .unwrap(),
+            );
+            let prepared = prepare_snapshot(&added.snapshot);
+            app.top_level_grid_view.begin(
+                TopLevelGridSurface::Collection(CollectionGridIdentity {
+                    collection_id: prepared.collection_id,
+                }),
+                None,
+            );
+            let mut edit_snapshot = super::super::page_edit_snapshot::PageEditSnapshot::default();
+            edit_snapshot.stamp = Some(crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample());
+            let reuse_key = app.collection_grid_prepare_reuse_key(
+                prepared.collection_id,
+                prepared.collection_revision,
+            );
+            let page_edit_revision = app.page_edit_revision;
+            let page_identity_index =
+                super::super::collection_grid::prepare_collection_page_identity_index(
+                    &prepared,
+                    app.settings.file_type_visibility.clone(),
+                );
+            app.apply_collection_grid_prepared_install(
+                CollectionGridPreparedInstall {
+                    page_identity_index,
+                    page_edits: None,
+                    retained_page_edits: Some(Arc::new(edit_snapshot)),
+                    page_edit_revision,
+                    prepared: (*prepared).clone(),
+                    thumbnail_sources: prepared_thumbnail_sources(
+                        CollectionGridThumbnailSources::default(),
+                    ),
+                    auto_aspect_lookup: None,
+                    reuse_key,
+                },
+                None,
+            );
+            let installed = app
+                .top_level_grid_view
                 .collection_session()
                 .and_then(CollectionGridSession::installed_presentation)
                 .unwrap()
-                .page_edit_snapshot
-                .is_none(),
-            "the final landing must discard the stale retained projection"
-        );
-        assert!(
-            app.top_level_grid_view
-                .collection_session()
-                .is_some_and(|session| session.installed_items_generation.is_none()),
-            "the physical child must request a fresh root installation on return"
-        );
-        app.cancel_collection_navigation_intent();
-        app.shutdown_collection_runtime_for_exit();
+                .clone();
+            app.fullscreen_idx = Some(0);
+            let mut in_flight = manual_navigation_request(&mut app, 0);
+            in_flight.origin.intent_sequence = app
+                .top_level_grid_view
+                .advance_collection_navigation_sequence();
+            let mut sources = CollectionGridNavigationSources::new(
+                installed.reuse_key.clone(),
+                app.page_edit_revision,
+                installed.sources.clone(),
+                None,
+                Arc::clone(&installed.page_identity_index),
+            );
+            sources.retained_edit_snapshot = installed.page_edit_snapshot.clone();
+            in_flight.root_thumbnail_sources = Some(Arc::new(sources));
+            let target = prepared_target(
+                &prepared.entries[1],
+                CollectionResolvedKind::ConvertibleArchive,
+            );
+            let completion = ArchiveConvertCompletionPolicy::CollectionNavigation(Box::new(
+                PreparedCollectionPhysicalNavigation {
+                    request: in_flight,
+                    watch: client.subscribe().unwrap(),
+                    root: Arc::clone(&installed.prepared),
+                    target,
+                    presentation: PreparedCollectionPresentation::Continuing {
+                        restore_video_tile: false,
+                    },
+                },
+            ));
+            let ArchiveConvertCompletionPolicy::CollectionNavigation(owner) = completion else {
+                unreachable!();
+            };
+            assert!(owner.is_current(&app));
+            assert!(owner.root_install_ready());
+            let rows = app.items.clone();
+            let generation = app.items_generation;
+            if external_edit {
+                let key = crate::adjustment_db::normalize_path(&second);
+                app.mask_db
+                    .as_ref()
+                    .unwrap()
+                    .set(&key, &[true], &[], 1, 1)
+                    .unwrap();
+                assert!(
+                    !owner.is_current(&app),
+                    "an external edit invalidates the retained completion before adoption"
+                );
+                assert!(
+                    !owner
+                        .request
+                        .root_thumbnail_sources
+                        .as_ref()
+                        .unwrap()
+                        .page_edit_stamp_is_current()
+                );
+            }
+            app.adopt_collection_archive_navigation(
+                owner,
+                backing.clone(),
+                PhysicalHistoryPreflightPayload::Zip(enumeration),
+                &egui::Context::default(),
+            );
+            if external_edit {
+                assert_eq!(app.items, rows);
+                assert_eq!(app.items_generation, generation);
+                assert!(
+                    Arc::ptr_eq(
+                        app.top_level_grid_view
+                            .collection_session()
+                            .and_then(CollectionGridSession::installed_presentation)
+                            .unwrap(),
+                        &installed,
+                    ),
+                    "a stale completion cannot publish a replacement root presentation"
+                );
+            } else {
+                assert_ne!(
+                    app.items, rows,
+                    "the unedited control must adopt the ZIP page"
+                );
+                assert_ne!(app.items_generation, generation);
+                assert_eq!(app.current_folder.as_ref(), Some(&backing));
+                assert!(matches!(
+                    app.items.as_slice(),
+                    [crate::grid_item::GridItem::ZipImage { zip_path, entry_name, .. }]
+                        if zip_path == &backing && entry_name == "adopted.png"
+                ));
+            }
+            app.cancel_collection_navigation_intent();
+            app.shutdown_collection_runtime_for_exit();
+        }
     }
 
     #[test]
@@ -7388,29 +7862,26 @@ mod tests {
                 forward: true,
                 queued_steps: 0,
             },
-            root_thumbnail_sources: Some(Arc::new(CollectionGridNavigationSources::new(
-                installed.reuse_key.clone(),
-                app.page_edit_revision,
-                CollectionGridPresentationSources::Retained(retained),
-                None,
-                Arc::clone(&installed.page_identity_index),
-            ))),
+            root_thumbnail_sources: Some(installed_navigation_sources(&app)),
             perf_started_at: None,
             lease: navigation_test_lease(),
             book_owner: None,
             navigation: None,
         };
         let target = prepared_target(&prepared.entries[0], CollectionResolvedKind::Folder);
-        let owner = app
-            .collection_navigation_source_open_owner(
-                &request,
-                &client.subscribe().unwrap(),
-                Arc::clone(&installed.prepared),
-                &target,
-            )
-            .unwrap();
-        app.current_folder = Some(folder.clone());
-        assert!(app.commit_collection_grid_source_open_owned(&owner, folder));
+        let mut owner = PreparedCollectionPhysicalNavigation {
+            request,
+            watch: client.subscribe().unwrap(),
+            root: Arc::clone(&installed.prepared),
+            target,
+            presentation: PreparedCollectionPresentation::Continuing {
+                restore_video_tile: false,
+            },
+        };
+        assert!(owner.is_current(&app));
+        assert!(owner.root_install_ready());
+        assert!(owner.install(&mut app, None));
+        app.current_folder = Some(folder);
         let child_presentation = app
             .top_level_grid_view
             .collection_session()
@@ -7590,7 +8061,7 @@ mod tests {
         );
     }
 
-    fn manual_navigation_request(app: &mut App, origin_idx: usize) -> CollectionNavigationRequest {
+    fn installed_navigation_sources(app: &App) -> Arc<CollectionGridNavigationSources> {
         let installed = app
             .top_level_grid_view
             .collection_session()
@@ -7605,6 +8076,11 @@ mod tests {
             Arc::clone(&installed.page_identity_index),
         );
         owner.retained_edit_snapshot = installed.page_edit_snapshot.clone();
+        Arc::new(owner)
+    }
+
+    fn manual_navigation_request(app: &mut App, origin_idx: usize) -> CollectionNavigationRequest {
+        let root_thumbnail_sources = installed_navigation_sources(app);
         CollectionNavigationRequest {
             origin: app
                 .collection_root_navigation_origin(origin_idx, false)
@@ -7619,7 +8095,7 @@ mod tests {
                 still_only: false,
                 wrap: false,
             },
-            root_thumbnail_sources: Some(Arc::new(owner)),
+            root_thumbnail_sources: Some(root_thumbnail_sources),
             perf_started_at: None,
             lease: navigation_test_lease(),
             book_owner: None,
@@ -7687,6 +8163,1103 @@ mod tests {
         assert_eq!(app.items_generation, generation);
         assert!(Arc::ptr_eq(&app.page_identity_index, &index));
         app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1078_main_collection_staged_archive_true_close_keeps_list_adoption() {
+        use crate::ui_dialogs::archive_convert::{
+            ArchiveConvertCompletionPolicy, ArchiveConvertMsg,
+        };
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+                let temp = tempfile::tempdir().unwrap();
+                let page = temp.path().join("source.png");
+                image::RgbImage::new(2, 3).save(&page).unwrap();
+                let archive = temp.path().join("target.7z");
+                std::fs::write(&archive, b"controlled scan").unwrap();
+                let backing = temp.path().join("prepared.zip");
+                write_single_page_zip(&backing, "page.png");
+                let (mut env, client) = start_ready_app(&temp.path().join("collection.db"));
+                let app = &mut env.app;
+                app.indexer_init.mark_unavailable_if_not_ready();
+                app.settings.sidecar_backup_enabled = false;
+                app.settings.tag_sidecar_backup_enabled = false;
+                app.settings.auto_fullscreen_zip_pdf = false;
+                app.settings.page_turn_animation_enabled = false;
+                app.settings
+                    .set_archive_file_handling(crate::settings::ArchiveFileHandling::Convert);
+                let created = recv(client.create_collection("close staged".into()).unwrap());
+                let added =
+                    recv(
+                        client
+                            .add_batch(
+                                created.collection_id(),
+                                created.revision(),
+                                vec![
+                    crate::collection_store::CollectionRegistration::from_trusted_path(
+                        &page, CollectionResolvedKind::Image,
+                    ).unwrap(),
+                    crate::collection_store::CollectionRegistration::from_trusted_path(
+                        &archive, CollectionResolvedKind::ConvertibleArchive,
+                    ).unwrap(),
+                ],
+                            )
+                            .unwrap(),
+                    );
+                let ctx = egui::Context::default();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !app.collection_catalog_contains(added.snapshot.collection_id()) {
+                    assert!(Instant::now() < deadline);
+                    app.poll_collection_ui(&ctx);
+                    std::thread::yield_now();
+                }
+                let root = prepare_snapshot(&added.snapshot);
+                app.top_level_grid_view.begin(
+                    TopLevelGridSurface::Collection(CollectionGridIdentity {
+                        collection_id: root.collection_id,
+                    }),
+                    None,
+                );
+                app.apply_collection_grid_prepared(Arc::clone(&root), None);
+                app.finish_page_identity_preparation_for_test();
+                app.fullscreen_idx = Some(0);
+                app.selected = Some(0);
+                crate::app::source_texture_test_support::seed(app, &ctx, 0);
+                app.capture_fs_nav_holdover(0);
+                app.fs_nav_locked_gen = Some(app.items_generation);
+                let sibling = app.build_window_context_for_test(10793, |owner| {
+                    owner.items = vec![GridItem::Image(page.clone())];
+                    owner.selected = Some(0);
+                    owner.fs_nav_locked_gen = Some(owner.items_generation);
+                });
+                let foreign_state = |owner: &mut App| {
+                    (
+                        owner.items.clone(),
+                        owner.items_generation,
+                        owner.selected,
+                        owner.fullscreen_idx,
+                        owner.fs_nav_locked_gen,
+                    )
+                };
+                let sibling_before = app.with_window_context_for_test(sibling, foreign_state);
+                let mut request = manual_navigation_request(app, 0);
+                request.action = CollectionNavigationAction::OuterFullscreen {
+                    fs_idx: 0,
+                    forward: true,
+                    resume_slideshow: true,
+                    native_toast: false,
+                    queued_steps: 2,
+                };
+                request.navigation = Some(app.capture_main_list_navigation(
+                    crate::app::MainHistoryOperation::Restore { route: None },
+                    crate::app::MainListSourceProof::Row,
+                ));
+                let source_proof = request.clone();
+                let source_generation = app.items_generation;
+                app.commit_collection_navigation(
+                    &ctx,
+                    request,
+                    client.subscribe().unwrap(),
+                    Arc::clone(&root),
+                    CollectionNavigationPreflightReady {
+                        target: prepared_target(
+                            &root.entries[1],
+                            CollectionResolvedKind::ConvertibleArchive,
+                        ),
+                        owner: crate::pdf_loader::LeasedEpubPath::try_new(archive.clone()).unwrap(),
+                        payload: CollectionNavigationPreflightPayload::ConvertibleArchive(
+                            crate::archive_converter::ArchiveImageSummary {
+                                image_count: 1,
+                                total_uncompressed_bytes: 1,
+                                nested_archive_count: 0,
+                            },
+                        ),
+                        rejected: Vec::new(),
+                    },
+                );
+                let state = app.archive_convert.as_mut().unwrap();
+                let ArchiveConvertCompletionPolicy::StagedHistory(context, id) = state.completion
+                else {
+                    panic!("main Collection retains staged history owner");
+                };
+                state.cancel.store(true, Ordering::Relaxed);
+                let cancel = Arc::new(AtomicBool::new(false));
+                state.cancel = Arc::clone(&cancel);
+                let (tx, rx) = std::sync::mpsc::channel();
+                state.rx = rx;
+                state.phase = crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting {
+                    progress: Arc::new(
+                        crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
+                    ),
+                };
+                app.close_fullscreen();
+                assert!(app.fullscreen_idx.is_none(), "actual content teardown");
+                assert!(!cancel.load(Ordering::Relaxed));
+                let Some(crate::app::HistoryNavigationTransition::Physical(physical)) =
+                    app.top_level_grid_view.history_navigation_transition()
+                else {
+                    panic!("physical adoption survives viewer close");
+                };
+                assert_eq!(physical.request_id, id);
+                assert_eq!(physical.source_context, context);
+                let crate::app::PhysicalHistoryIntent::CollectionNavigation { owner } =
+                    &physical.intent
+                else {
+                    panic!("same typed Collection adoption owner");
+                };
+                // Navigation and the target lease moved at transfer; the original source
+                // stamp and action must remain exact through the presentation close.
+                assert_eq!(owner.request.origin, source_proof.origin);
+                assert_eq!(owner.request.action, source_proof.action);
+                assert_eq!(
+                    owner.request.root_thumbnail_sources,
+                    source_proof.root_thumbnail_sources
+                );
+                assert_eq!(owner.request.lease, source_proof.lease);
+                assert!(owner.request.navigation.is_none());
+                assert!(Arc::ptr_eq(&owner.root, &root));
+                assert!(owner.is_current(app));
+                assert!(app.physical_history_source_is_current(physical));
+                assert!(!owner.reopens_fullscreen());
+                assert!(!owner.resume_slideshow());
+                assert!(owner.continuation().is_none());
+                assert_eq!(app.items_generation, source_generation);
+                assert!(!app.fs_nav_is_locked());
+                tx.send(ArchiveConvertMsg::ConvertDone(Ok((
+                    crate::archive_converter::ArchiveImageSummary {
+                        image_count: 1,
+                        total_uncompressed_bytes: 1,
+                        nested_archive_count: 0,
+                    },
+                    backing,
+                    1,
+                ))))
+                .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while app.archive_convert.is_some()
+                    || app
+                        .top_level_grid_view
+                        .history_navigation_transition()
+                        .is_some()
+                {
+                    assert!(Instant::now() < deadline, "accepted archive list adoption");
+                    app.service_archive_convert(&ctx);
+                    app.poll_history_navigation_transition_for_test(&ctx);
+                    std::thread::yield_now();
+                }
+                app.finish_page_identity_preparation_for_test();
+                assert_eq!(app.effective_folder().as_ref(), Some(&archive));
+                assert!(app.fullscreen_idx.is_none());
+                assert!(!app.slideshow_playing);
+                assert!(!app.top_level_grid_view.collection_navigation_pending());
+                assert!(app.fs_nav_after_pdf_enumerate.is_none());
+                assert!(!app.pending_auto_fs_open);
+                assert!(!app.fs_nav_deferred_reopen_wait_active());
+                assert_eq!(
+                    app.with_window_context_for_test(sibling, foreign_state),
+                    sibling_before
+                );
+                app.shutdown_collection_runtime_for_exit();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1078_collection_archive_response_wait_retires_only_automatic_presentation() {
+        use crate::ui_dialogs::archive_convert::{
+            ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase,
+            ArchiveScanOutcome, CollectionArchiveBacking,
+        };
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                for response in [
+                    "confirm",
+                    "password",
+                    "error",
+                    "opening_error",
+                    "convert",
+                    "viewer_close",
+                    "viewer_close_slideshow",
+                ] {
+                    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+                    let temp = tempfile::tempdir().unwrap();
+                    let page = temp.path().join("source.png");
+                    image::RgbImage::new(2, 3).save(&page).unwrap();
+                    let archive = temp.path().join("target.7z");
+                    std::fs::write(&archive, b"controlled shared scan").unwrap();
+                    let backing = temp.path().join("prepared.zip");
+                    write_single_page_zip(&backing, "page.png");
+                    let (mut env, client) = start_ready_app(&temp.path().join("collection.db"));
+                    let app = &mut env.app;
+                    app.indexer_init.mark_unavailable_if_not_ready();
+                    app.settings.sidecar_backup_enabled = false;
+                    app.settings.tag_sidecar_backup_enabled = false;
+                    app.settings.auto_fullscreen_zip_pdf = false;
+                    app.settings.page_turn_animation_enabled = false;
+                    app.settings.set_archive_file_handling(
+                        if matches!(
+                            response,
+                            "convert" | "opening_error" | "viewer_close" | "viewer_close_slideshow"
+                        ) {
+                            crate::settings::ArchiveFileHandling::Convert
+                        } else {
+                            crate::settings::ArchiveFileHandling::Ask
+                        },
+                    );
+                    let created = recv(client.create_collection("response wait".into()).unwrap());
+                    let added = recv(
+                        client
+                            .add_batch(
+                                created.collection_id(),
+                                created.revision(),
+                                vec![
+                            crate::collection_store::CollectionRegistration::from_trusted_path(
+                                &page,
+                                CollectionResolvedKind::Image,
+                            )
+                            .unwrap(),
+                            crate::collection_store::CollectionRegistration::from_trusted_path(
+                                &archive,
+                                CollectionResolvedKind::ConvertibleArchive,
+                            )
+                            .unwrap(),
+                        ],
+                            )
+                            .unwrap(),
+                    );
+                    let ctx = egui::Context::default();
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !app.collection_catalog_contains(added.snapshot.collection_id()) {
+                        assert!(Instant::now() < deadline, "Collection catalog");
+                        app.poll_collection_ui(&ctx);
+                        std::thread::yield_now();
+                    }
+                    let root = prepare_snapshot(&added.snapshot);
+                    let sibling = app.build_window_context_for_test(10791, |owner| {
+                        owner.items = vec![GridItem::Image(page.clone())];
+                        owner.selected = Some(0);
+                        owner.fs_nav_locked_gen = Some(owner.items_generation);
+                    });
+                    let context = app.build_window_context_for_test(10792, |owner| {
+                        owner.navigation_scope = crate::app::ViewerNavigationScope::CollectionRoot;
+                        owner.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+                        owner.top_level_grid_view.begin(
+                            TopLevelGridSurface::Collection(CollectionGridIdentity {
+                                collection_id: root.collection_id,
+                            }),
+                            None,
+                        );
+                        owner.apply_collection_grid_prepared(Arc::clone(&root), None);
+                        owner.finish_page_identity_preparation_for_test();
+                        owner.fullscreen_idx = Some(0);
+                        owner.selected = Some(0);
+                        crate::app::source_texture_test_support::seed(owner, &ctx, 0);
+                        owner.capture_fs_nav_holdover(0);
+                        owner.fs_nav_locked_gen = Some(owner.items_generation);
+                    });
+                    let foreign_state = |owner: &mut App| {
+                        (
+                            owner.items.clone(),
+                            owner.items_generation,
+                            owner.selected,
+                            owner.fullscreen_idx,
+                            owner.fs_nav_locked_gen,
+                        )
+                    };
+                    let main_before = foreign_state(app);
+                    let sibling_before = app.with_window_context_for_test(sibling, foreign_state);
+                    let summary = crate::archive_converter::ArchiveImageSummary {
+                        image_count: 1,
+                        total_uncompressed_bytes: 1,
+                        nested_archive_count: 0,
+                    };
+                    let (tx, source_request, source_generation, accepted_revision) = app
+                        .with_window_context_for_test(context, |owner| {
+                            let mut request = manual_navigation_request(owner, 0);
+                            request.action = CollectionNavigationAction::OuterFullscreen {
+                                fs_idx: 0,
+                                forward: true,
+                                resume_slideshow: true,
+                                native_toast: true,
+                                queued_steps: 2,
+                            };
+                            if response == "viewer_close_slideshow" {
+                                owner.slideshow_playing = true;
+                                request.action = CollectionNavigationAction::Slideshow {
+                                    fs_idx: 0,
+                                    end_action: owner.settings.slideshow_end_action,
+                                    outer: true,
+                                };
+                            }
+                            owner.commit_collection_navigation(
+                                &ctx,
+                                request,
+                                client.subscribe().unwrap(),
+                                Arc::clone(&root),
+                                CollectionNavigationPreflightReady {
+                                    target: prepared_target(
+                                        &root.entries[1],
+                                        CollectionResolvedKind::ConvertibleArchive,
+                                    ),
+                                    owner: crate::pdf_loader::LeasedEpubPath::try_new(
+                                        archive.clone(),
+                                    )
+                                    .unwrap(),
+                                    payload:
+                                        CollectionNavigationPreflightPayload::ConvertibleArchive(
+                                            summary.clone(),
+                                        ),
+                                    rejected: Vec::new(),
+                                },
+                            );
+                            let state = owner.archive_convert.as_mut().unwrap();
+                            state.cancel.store(true, Ordering::Relaxed);
+                            state.cancel = Arc::new(AtomicBool::new(false));
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            state.rx = rx;
+                            let ArchiveConvertCompletionPolicy::CollectionNavigation(prepared) =
+                                &state.completion
+                            else {
+                                panic!("native Collection owner")
+                            };
+                            assert!(prepared.reopens_fullscreen());
+                            assert!(prepared.resume_slideshow());
+                            if response != "viewer_close_slideshow" {
+                                assert_eq!(prepared.continuation().unwrap().steps, 2);
+                            }
+                            (
+                                tx,
+                                prepared.request.clone(),
+                                owner.items_generation,
+                                prepared.root.collection_revision,
+                            )
+                        });
+                    let outcome = match response {
+                        "password" => Err(crate::archive_converter::ConvertError::PasswordRequired),
+                        "error" => Err(crate::archive_converter::ConvertError::Archive(
+                            "controlled failure".into(),
+                        )),
+                        "confirm"
+                        | "convert"
+                        | "opening_error"
+                        | "viewer_close"
+                        | "viewer_close_slideshow" => Ok(ArchiveScanOutcome::NeedsConversion {
+                            source: archive.clone(),
+                            summary,
+                        }),
+                        _ => unreachable!(),
+                    };
+                    tx.send(ArchiveConvertMsg::ScanDone(outcome)).unwrap();
+                    app.service_archive_convert(&ctx);
+                    let viewer_closed = response.starts_with("viewer_close");
+                    if viewer_closed {
+                        app.with_window_context_for_test(context, |owner| {
+                            owner.close_fullscreen();
+                            assert!(owner.fullscreen_idx.is_none(), "actual content teardown");
+                            assert!(
+                                !owner
+                                    .archive_convert
+                                    .as_ref()
+                                    .unwrap()
+                                    .cancel
+                                    .load(Ordering::Relaxed)
+                            );
+                        });
+                    }
+                    if response == "opening_error" {
+                        app.with_window_context_for_test(context, |owner| {
+                            let state = owner.archive_convert.as_mut().unwrap();
+                            state.cancel.store(true, Ordering::Relaxed);
+                            state.cancel = Arc::new(AtomicBool::new(false));
+                            let (_tx, rx) = std::sync::mpsc::channel();
+                            state.rx = rx;
+                            let (preflight, failed) =
+                                PhysicalHistoryPreflight::controlled_for_test();
+                            failed
+                                .send(Err("controlled backing failure".into()))
+                                .unwrap();
+                            state.phase = ArchiveConvertPhase::OpeningCollection {
+                                backing: CollectionArchiveBacking::Converted(backing.clone()),
+                                preflight,
+                            };
+                        });
+                        app.service_archive_convert(&ctx);
+                    }
+                    app.with_window_context_for_test(context, |owner| {
+                        let state = owner.archive_convert.as_ref().unwrap();
+                        let ArchiveConvertCompletionPolicy::CollectionNavigation(prepared) =
+                            &state.completion
+                        else {
+                            panic!("native Collection owner")
+                        };
+                        assert_eq!(
+                            prepared.request, source_request,
+                            "source proof survives {response}"
+                        );
+                        assert_eq!(prepared.root.collection_revision, accepted_revision);
+                        assert!(Arc::ptr_eq(&prepared.root, &root));
+                        assert!(prepared.is_current(owner));
+                        assert_eq!(owner.items_generation, source_generation);
+                        let continuing = response == "convert";
+                        assert_eq!(prepared.reopens_fullscreen(), continuing);
+                        assert_eq!(prepared.owns_fs_navigation_lock(), continuing);
+                        assert_eq!(prepared.resume_slideshow(), continuing);
+                        assert_eq!(prepared.continuation().is_some(), continuing);
+                        assert_eq!(owner.fs_nav_is_locked(), continuing);
+                        assert_eq!(owner.fullscreen_idx, (!viewer_closed).then_some(0));
+                        if continuing || viewer_closed {
+                            assert!(matches!(
+                                state.phase,
+                                ArchiveConvertPhase::Converting { .. }
+                            ));
+                        }
+                        if response == "confirm" {
+                            assert!(matches!(state.phase, ArchiveConvertPhase::Confirm { .. }));
+                        }
+                        if response == "password" {
+                            assert!(matches!(
+                                state.phase,
+                                ArchiveConvertPhase::PasswordRequired { .. }
+                            ));
+                        }
+                        if matches!(response, "error" | "opening_error") {
+                            assert!(matches!(state.phase, ArchiveConvertPhase::Error { .. }));
+                        }
+                    });
+                    // Repeating the response-wait boundary from ROOT is harmless to either sibling.
+                    app.clear_archive_convert_deferred_fullscreen();
+                    if matches!(response, "error" | "opening_error") {
+                        app.cancel_archive_convert_for_navigation("response_error_closed");
+                        app.with_window_context_for_test(context, |owner| {
+                            assert!(owner.archive_convert.is_none());
+                            assert!(!owner.fs_nav_is_locked());
+                            assert_eq!(owner.fullscreen_idx, Some(0));
+                            assert_eq!(owner.items_generation, source_generation);
+                        });
+                    } else {
+                        app.with_window_context_for_test(context, |owner| {
+                            if response == "password" {
+                                let state = owner.archive_convert.as_mut().unwrap();
+                                let (next, rx) = std::sync::mpsc::channel();
+                                state.rx = rx;
+                                state.phase = ArchiveConvertPhase::Scanning;
+                                next.send(ArchiveConvertMsg::ScanDone(Ok(
+                                    ArchiveScanOutcome::NeedsConversion {
+                                        source: archive.clone(),
+                                        summary: crate::archive_converter::ArchiveImageSummary {
+                                            image_count: 1,
+                                            total_uncompressed_bytes: 1,
+                                            nested_archive_count: 0,
+                                        },
+                                    },
+                                )))
+                                .unwrap();
+                                owner.service_archive_convert(&ctx);
+                            }
+                            if response != "convert" && !viewer_closed {
+                                owner.confirm_archive_convert_for_test();
+                            }
+                            let state = owner.archive_convert.as_mut().unwrap();
+                            state.cancel.store(true, Ordering::Relaxed);
+                            state.cancel = Arc::new(AtomicBool::new(false));
+                            let (_sender, receiver) = std::sync::mpsc::channel();
+                            state.rx = receiver;
+                            state.phase = ArchiveConvertPhase::OpeningCollection {
+                                backing: CollectionArchiveBacking::Converted(backing.clone()),
+                                preflight: PhysicalHistoryPreflight::prepared(
+                                    PhysicalHistoryPreflightPayload::Zip(
+                                        crate::zip_loader::PreparedZipEnumeration::prepare(
+                                            backing.clone(),
+                                            crate::zip_loader::ZipEnumeration {
+                                                entries: vec![crate::zip_loader::ZipImageEntry {
+                                                    entry_name: "page.png".into(),
+                                                    uncompressed_size: 4,
+                                                    mtime: 0,
+                                                    container_ancestry: Vec::new(),
+                                                }],
+                                                has_foreign_archives: false,
+                                                legacy_renames: Vec::new(),
+                                            },
+                                            owner.settings.file_type_visibility.clone(),
+                                        ),
+                                    ),
+                                ),
+                            };
+                        });
+                        app.service_archive_convert(&ctx);
+                        app.with_window_context_for_test(context, |owner| {
+                            owner.finish_page_identity_preparation_for_test();
+                            assert!(owner.archive_convert.is_none());
+                            assert_eq!(owner.effective_folder().as_ref(), Some(&archive));
+                            if response == "convert" {
+                                assert!(owner.fullscreen_idx.is_some());
+                                assert!(owner.slideshow_playing);
+                                assert!(owner.top_level_grid_view.collection_navigation_pending());
+                            } else {
+                                assert!(owner.fullscreen_idx.is_none());
+                                assert!(!owner.slideshow_playing);
+                                assert!(!owner.top_level_grid_view.collection_navigation_pending());
+                                assert!(owner.fs_nav_after_pdf_enumerate.is_none());
+                                assert!(!owner.pending_auto_fs_open);
+                                assert!(!owner.fs_nav_deferred_reopen_wait_active());
+                            }
+                        });
+                    }
+                    assert_eq!(foreign_state(app), main_before);
+                    assert_eq!(
+                        app.with_window_context_for_test(sibling, foreign_state),
+                        sibling_before
+                    );
+                    app.shutdown_collection_runtime_for_exit();
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1078_independent_collection_archive_keeps_owner_backing_visibility_and_terminal() {
+        use crate::ui_dialogs::archive_convert::{
+            ArchiveConvertCompletionPolicy, ArchiveConvertPhase, CollectionArchiveBacking,
+        };
+        for backing_kind in ["direct", "cached", "converted"] {
+            for cancel in [true, false] {
+                let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+                let temp = tempfile::tempdir().unwrap();
+                let image = temp.path().join("first.png");
+                image::RgbImage::from_pixel(2, 3, image::Rgb([30, 40, 50]))
+                    .save(&image)
+                    .unwrap();
+                let archive = temp.path().join("second.rar");
+                std::fs::write(&archive, b"controlled archive preflight").unwrap();
+                let backing_path = temp.path().join("controlled-backing.zip");
+                let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+                app.settings.sidecar_backup_enabled = false;
+                app.settings.tag_sidecar_backup_enabled = false;
+                app.settings.auto_fullscreen_zip_pdf = false;
+                let created = recv(client.create_collection("section1078".into()).unwrap());
+                let added = recv(
+                    client
+                        .add_batch(
+                            created.collection_id(),
+                            created.revision(),
+                            vec![
+                                crate::collection_store::CollectionRegistration::from_trusted_path(
+                                    &image,
+                                    CollectionResolvedKind::Image,
+                                )
+                                .unwrap(),
+                                crate::collection_store::CollectionRegistration::from_trusted_path(
+                                    &archive,
+                                    CollectionResolvedKind::ConvertibleArchive,
+                                )
+                                .unwrap(),
+                            ],
+                        )
+                        .unwrap(),
+                );
+                let prepared = prepare_snapshot(&added.snapshot);
+                let ctx = egui::Context::default();
+                let sibling = app.build_window_context_for_test(10782, |app| {
+                    app.items = vec![GridItem::Image(PathBuf::from("C:/sibling/unchanged.jpg"))];
+                    app.selected = Some(0);
+                    app.fs_nav_locked_gen = Some(app.items_generation);
+                });
+                let owner_context = app.build_window_context_for_test(10781, |app| {
+                    app.navigation_scope = crate::app::ViewerNavigationScope::CollectionRoot;
+                    app.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+                    app.top_level_grid_view.begin(
+                        TopLevelGridSurface::Collection(CollectionGridIdentity {
+                            collection_id: prepared.collection_id,
+                        }),
+                        None,
+                    );
+                    app.apply_collection_grid_prepared(Arc::clone(&prepared), None);
+                    app.fullscreen_idx = Some(0);
+                    app.selected = Some(0);
+                    app.fs_nav_locked_gen = Some(app.items_generation);
+                });
+                let main_before = (
+                    app.items.clone(),
+                    app.items_generation,
+                    app.selected,
+                    app.fs_nav_locked_gen,
+                );
+                let sibling_before = app.with_window_context_for_test(sibling, |app| {
+                    (
+                        app.items.clone(),
+                        app.items_generation,
+                        app.selected,
+                        app.fs_nav_locked_gen,
+                    )
+                });
+                let tx = app.with_window_context_for_test(owner_context, |app| {
+                    let mut request = manual_navigation_request(app, 0);
+                    request.action = CollectionNavigationAction::OuterFullscreen {
+                        fs_idx: 0,
+                        forward: true,
+                        resume_slideshow: false,
+                        native_toast: false,
+                        queued_steps: 0,
+                    };
+                    let ready = CollectionNavigationPreflightReady {
+                        target: prepared_target(
+                            &prepared.entries[1],
+                            CollectionResolvedKind::ConvertibleArchive,
+                        ),
+                        owner: crate::pdf_loader::LeasedEpubPath::try_new(archive.clone()).unwrap(),
+                        payload: CollectionNavigationPreflightPayload::RarOpen,
+                        rejected: Vec::new(),
+                    };
+                    app.commit_collection_navigation(
+                        &ctx,
+                        request,
+                        client.subscribe().unwrap(),
+                        Arc::clone(&prepared),
+                        ready,
+                    );
+                    let state = app
+                        .archive_convert
+                        .as_mut()
+                        .expect("independent Collection transfers its native owner");
+                    assert!(matches!(
+                        state.completion,
+                        ArchiveConvertCompletionPolicy::CollectionNavigation(_)
+                    ));
+                    assert_eq!(state.completion.context(), owner_context);
+                    state.cancel.store(true, Ordering::Relaxed);
+                    state.cancel = Arc::new(AtomicBool::new(false));
+                    let (_scan_tx, scan_rx) = std::sync::mpsc::channel();
+                    state.rx = scan_rx;
+                    let (preflight, tx) = PhysicalHistoryPreflight::controlled_for_test();
+                    let backing = match backing_kind {
+                        "direct" => CollectionArchiveBacking::Direct(backing_path.clone()),
+                        "cached" => CollectionArchiveBacking::Cached(backing_path.clone()),
+                        _ => CollectionArchiveBacking::Converted(backing_path.clone()),
+                    };
+                    state.phase = ArchiveConvertPhase::OpeningCollection { backing, preflight };
+                    tx
+                });
+                for _ in 0..4 {
+                    app.service_archive_convert(&ctx);
+                    app.prepare_archive_convert_dialog_presentation();
+                    assert_eq!(
+                        app.archive_convert.as_ref().unwrap().completion.context(),
+                        owner_context
+                    );
+                    assert_eq!(
+                        app.archive_convert_dialog_viewport(),
+                        Some(App::detached_image_window_viewport_id(10781))
+                    );
+                    assert_eq!(
+                        app.archive_convert_dialog_visible(),
+                        backing_kind == "converted"
+                    );
+                    assert_eq!(
+                        app.document_open_modal_admission_blocked(),
+                        backing_kind == "converted"
+                    );
+                }
+                if cancel {
+                    assert!(app.cancel_archive_convert_for_navigation("section1078_cancel"));
+                    app.with_window_context_for_test(owner_context, |app| {
+                        assert!(!app.fs_nav_is_locked());
+                        assert_eq!(app.fullscreen_idx, Some(0));
+                        assert!(app.start_collection_outer_fullscreen_navigation(
+                            &ctx, 0, true, false, false
+                        ));
+                        app.cancel_collection_navigation_intent();
+                    });
+                } else {
+                    let enumeration = crate::zip_loader::PreparedZipEnumeration::prepare(
+                        backing_path.clone(),
+                        crate::zip_loader::ZipEnumeration {
+                            entries: vec![crate::zip_loader::ZipImageEntry {
+                                entry_name: "prepared.jpg".into(),
+                                uncompressed_size: 1,
+                                mtime: 0,
+                                container_ancestry: Vec::new(),
+                            }],
+                            has_foreign_archives: false,
+                            legacy_renames: Vec::new(),
+                        },
+                        app.settings.file_type_visibility.clone(),
+                    );
+                    tx.send(Ok(PhysicalHistoryPreflightPayload::Zip(enumeration)))
+                        .unwrap();
+                    app.service_archive_convert(&ctx);
+                    assert!(app.archive_convert.is_none());
+                    app.with_window_context_for_test(owner_context, |app| {
+                        assert_eq!(app.current_folder.as_ref(), Some(&backing_path));
+                        assert_eq!(app.effective_folder().as_ref(), Some(&archive));
+                        assert!(app.items.iter().any(|item| item.name() == "prepared.jpg"));
+                        assert!(app.zip_enumerate_pending.is_none());
+                    });
+                }
+                assert_eq!(
+                    (
+                        app.items.clone(),
+                        app.items_generation,
+                        app.selected,
+                        app.fs_nav_locked_gen
+                    ),
+                    main_before
+                );
+                assert_eq!(
+                    app.with_window_context_for_test(sibling, |app| (
+                        app.items.clone(),
+                        app.items_generation,
+                        app.selected,
+                        app.fs_nav_locked_gen
+                    )),
+                    sibling_before
+                );
+                app.shutdown_collection_runtime_for_exit();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1078_accepted_collection_child_protects_modal_owner_and_adopts_readable_backing() {
+        for outcome in [
+            "password",
+            "conversion",
+            "direct",
+            "cached",
+            "missing_sources",
+            "cancel",
+            "slideshow_stop",
+            "eof_stop",
+            "true_close",
+        ] {
+            let password = outcome == "password";
+            let readable = matches!(outcome, "direct" | "cached" | "missing_sources");
+            let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join(if password {
+                "next.pdf"
+            } else if outcome == "direct" {
+                "next.rar"
+            } else {
+                "next.7z"
+            });
+            let backing = temp.path().join("missing-prepared-backing.zip");
+            std::fs::write(&path, b"controlled preflight").unwrap();
+            let kind = if password {
+                CollectionResolvedKind::Pdf
+            } else {
+                CollectionResolvedKind::ConvertibleArchive
+            };
+            let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+            let created = recv(client.create_collection("accepted child".into()).unwrap());
+            let added = recv(
+                client
+                    .add_batch(
+                        created.collection_id(),
+                        created.revision(),
+                        vec![
+                            crate::collection_store::CollectionRegistration::from_trusted_path(
+                                &path, kind,
+                            )
+                            .unwrap(),
+                        ],
+                    )
+                    .unwrap(),
+            );
+            let prepared = prepare_snapshot(&added.snapshot);
+            let context = app.build_window_context_for_test(10783, |app| {
+                app.navigation_scope = crate::app::ViewerNavigationScope::CollectionRoot;
+                app.top_level_grid_view.begin(
+                    TopLevelGridSurface::Collection(CollectionGridIdentity {
+                        collection_id: prepared.collection_id,
+                    }),
+                    None,
+                );
+                app.apply_collection_grid_prepared(Arc::clone(&prepared), None);
+                app.selected = Some(0);
+                app.fullscreen_idx = Some(0);
+                app.fs_nav_locked_gen = Some(app.items_generation);
+            });
+            let archive_cancel = crate::app::archive_modal_1078_tests::hidden_rar_scan(&mut app);
+            app.archive_convert.as_mut().unwrap().phase =
+                crate::ui_dialogs::archive_convert::ArchiveConvertPhase::Converting {
+                    progress: Arc::new(
+                        crate::ui_dialogs::archive_convert::ArchiveConvertProgressShared::new(),
+                    ),
+                };
+            let main_rows = app.items.clone();
+            app.with_window_context_for_test(context, |app| {
+                let rows = app.items.clone();
+                let generation = app.items_generation;
+                let root_thumbnail_sources = if outcome == "missing_sources" {
+                    None
+                } else {
+                    Some(installed_navigation_sources(app))
+                };
+                let request = CollectionNavigationRequest {
+                    origin: app.collection_outer_navigation_origin(Some(0)).unwrap(),
+                    action: CollectionNavigationAction::OuterFullscreen {
+                        fs_idx: 0,
+                        forward: true,
+                        resume_slideshow: false,
+                        native_toast: false,
+                        queued_steps: 0,
+                    },
+                    root_thumbnail_sources,
+                    perf_started_at: None,
+                    lease: navigation_test_lease(),
+                    book_owner: Some(
+                        crate::pdf_loader::LeasedEpubPath::try_new(path.clone()).unwrap(),
+                    ),
+                    navigation: None,
+                };
+                if outcome == "missing_sources" {
+                    let mut incomplete = PreparedCollectionPhysicalNavigation {
+                        request: request.clone(),
+                        watch: client.subscribe().unwrap(),
+                        root: Arc::clone(&prepared),
+                        target: prepared_target(&prepared.entries[0], kind),
+                        presentation: PreparedCollectionPresentation::Continuing {
+                            restore_video_tile: false,
+                        },
+                    };
+                    assert!(!incomplete.root_install_ready());
+                    assert!(!incomplete.install(app, None));
+                    assert_eq!(app.items, rows);
+                    assert_eq!(app.items_generation, generation);
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                    assert!(app.fs_nav_is_locked());
+                }
+                let ready = CollectionNavigationPreflightReady {
+                    target: prepared_target(&prepared.entries[0], kind),
+                    owner: crate::pdf_loader::LeasedEpubPath::try_new(path.clone()).unwrap(),
+                    payload: if password {
+                        CollectionNavigationPreflightPayload::PdfPasswordRequired
+                    } else if outcome == "direct" {
+                        CollectionNavigationPreflightPayload::RarOpen
+                    } else {
+                        CollectionNavigationPreflightPayload::ConvertibleArchive(
+                            crate::archive_converter::ArchiveImageSummary {
+                                image_count: 1,
+                                total_uncompressed_bytes: 1,
+                                nested_archive_count: 0,
+                            },
+                        )
+                    },
+                    rejected: Vec::new(),
+                };
+                app.commit_collection_navigation(
+                    &egui::Context::default(),
+                    request,
+                    client.subscribe().unwrap(),
+                    Arc::clone(&prepared),
+                    ready,
+                );
+                if matches!(
+                    outcome,
+                    "cancel" | "slideshow_stop" | "eof_stop" | "true_close"
+                ) {
+                    let mut pending = app
+                        .top_level_grid_view
+                        .take_collection_navigation_pending()
+                        .unwrap();
+                    let CollectionNavigationPending::InspectingAcceptedArchive {
+                        request,
+                        preflight,
+                        ..
+                    } = &mut pending
+                    else {
+                        panic!("accepted inspection owns the Collection lifecycle")
+                    };
+                    if outcome == "slideshow_stop" {
+                        request.action = CollectionNavigationAction::Slideshow {
+                            fs_idx: 0,
+                            end_action: crate::settings::SlideshowEndAction::NextFolder,
+                            outer: true,
+                        };
+                    } else if outcome == "eof_stop" {
+                        request.action = CollectionNavigationAction::MusicContinuousEof {
+                            fs_idx: 0,
+                            seek_serial: 1,
+                            player_identity: 1,
+                            wraps: false,
+                        };
+                        app.fs_nav_locked_gen = None;
+                    }
+                    let (controlled, late, cancel) =
+                        PhysicalHistoryPreflight::controlled_archive_inspection_for_test(
+                            app.settings.file_type_visibility.clone(),
+                        );
+                    *preflight = controlled;
+                    app.top_level_grid_view
+                        .set_collection_navigation_pending(Some(pending));
+                    match outcome {
+                        "cancel" => app.cancel_collection_navigation_intent(),
+                        "slideshow_stop" => app.cancel_collection_slideshow_navigation_intent(),
+                        "eof_stop" => app.cancel_collection_media_eof_navigation_intent(),
+                        "true_close" => {
+                            app.close_fullscreen();
+                        }
+                        _ => unreachable!(),
+                    }
+                    assert!(cancel.load(Ordering::Relaxed), "{outcome}");
+                    assert!(
+                        late.send(
+                            crate::ui_dialogs::archive_convert::ArchiveConvertMsg::ScanDone(Err(
+                                crate::archive_converter::ConvertError::PasswordRequired
+                            ))
+                        )
+                        .is_err()
+                    );
+                    assert!(!app.top_level_grid_view.collection_navigation_pending());
+                    assert_eq!(app.items, rows);
+                    assert_eq!(app.items_generation, generation);
+                    assert_eq!(
+                        app.fullscreen_idx,
+                        if outcome == "true_close" {
+                            None
+                        } else {
+                            Some(0)
+                        }
+                    );
+                    return;
+                }
+                if !password {
+                    let mut pending = app
+                        .top_level_grid_view
+                        .take_collection_navigation_pending()
+                        .unwrap();
+                    let CollectionNavigationPending::InspectingAcceptedArchive {
+                        preflight, ..
+                    } = &mut pending
+                    else {
+                        panic!("accepted archive remains owned during inspection")
+                    };
+                    *preflight = PhysicalHistoryPreflight::prepared(
+                        PhysicalHistoryPreflightPayload::InspectedArchive(Box::new(if readable {
+                            PhysicalHistoryPreflightPayload::ZipCached {
+                                enumeration: crate::zip_loader::PreparedZipEnumeration::prepare(
+                                    backing.clone(),
+                                    crate::zip_loader::ZipEnumeration {
+                                        entries: vec![crate::zip_loader::ZipImageEntry {
+                                            entry_name: "prepared.jpg".into(),
+                                            uncompressed_size: 1,
+                                            mtime: 0,
+                                            container_ancestry: Vec::new(),
+                                        }],
+                                        has_foreign_archives: false,
+                                        legacy_renames: Vec::new(),
+                                    },
+                                    app.settings.file_type_visibility.clone(),
+                                ),
+                                backing_path: backing.clone(),
+                            }
+                        } else {
+                            PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
+                        })),
+                    );
+                    app.top_level_grid_view
+                        .set_collection_navigation_pending(Some(pending));
+                    app.poll_collection_navigation(&egui::Context::default());
+                }
+                assert!(app.pdf_password_request.is_none());
+                assert!(!app.top_level_grid_view.collection_navigation_pending());
+                if readable && outcome != "missing_sources" {
+                    assert_eq!(app.current_folder.as_ref(), Some(&backing));
+                    assert_eq!(app.effective_folder().as_ref(), Some(&path));
+                    assert!(app.items.iter().any(|item| item.name() == "prepared.jpg"));
+                    assert!(
+                        app.zip_enumerate_pending.is_none(),
+                        "readable payload is adopted without reopening the backing"
+                    );
+                } else {
+                    assert_eq!(app.items, rows);
+                    assert_eq!(app.items_generation, generation);
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                    assert!(!app.fs_nav_is_locked());
+                }
+            });
+            assert_eq!(app.items, main_rows);
+            assert!(!archive_cancel.load(Ordering::Relaxed));
+            assert!(app.archive_convert.is_some());
+            app.shutdown_collection_runtime_for_exit();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1078_shared_scan_outcomes_keep_inspection_and_enumeration_cancel_owners() {
+        use crate::ui_dialogs::archive_convert::{ArchiveConvertMsg, ArchiveScanOutcome};
+        let app = setup_app_for_test();
+        let temp = tempfile::tempdir().unwrap();
+        let cached = temp.path().join("cached.zip");
+        write_single_page_zip(&cached, "prepared.jpg");
+        let direct = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/archives/multiwindow-rar-nav/01-direct.rar");
+        for (path, cached_outcome) in [(direct, false), (cached, true)] {
+            let (mut preflight, tx, scan_cancel) =
+                PhysicalHistoryPreflight::controlled_archive_inspection_for_test(
+                    app.settings.file_type_visibility.clone(),
+                );
+            let outcome = if cached_outcome {
+                ArchiveScanOutcome::CachedZip {
+                    source: temp.path().join("source.7z"),
+                    path: path.clone(),
+                }
+            } else {
+                ArchiveScanOutcome::Direct {
+                    source: path.clone(),
+                }
+            };
+            tx.send(ArchiveConvertMsg::ScanDone(Ok(outcome))).unwrap();
+            assert!(matches!(
+                preflight.poll(),
+                PhysicalHistoryPreflightPoll::Pending
+            ));
+            assert!(!scan_cancel.load(Ordering::Relaxed));
+            let PhysicalHistoryPreflightSource::Enumerating { cancel, .. } = &preflight.source
+            else {
+                panic!("shared scan hands its readable backing to enumeration")
+            };
+            let enumeration_cancel = Arc::clone(cancel);
+            assert!(!enumeration_cancel.load(Ordering::Relaxed));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let payload = loop {
+                match preflight.poll() {
+                    PhysicalHistoryPreflightPoll::Pending => {
+                        assert!(Instant::now() < deadline);
+                        std::thread::yield_now();
+                    }
+                    PhysicalHistoryPreflightPoll::Failed(error) => panic!("{error}"),
+                    PhysicalHistoryPreflightPoll::Ready(payload) => break payload,
+                }
+            };
+            let PhysicalHistoryPreflightPayload::InspectedArchive(payload) = payload else {
+                panic!("shared worker proof must survive enumeration")
+            };
+            assert!(
+                matches!(*payload, PhysicalHistoryPreflightPayload::ZipCached { ref backing_path, .. } if backing_path == &path)
+            );
+            assert!(!enumeration_cancel.load(Ordering::Relaxed));
+            drop(preflight);
+            assert!(enumeration_cancel.load(Ordering::Relaxed));
+        }
+        let (preflight, _tx, cancel) =
+            PhysicalHistoryPreflight::controlled_archive_inspection_for_test(
+                app.settings.file_type_visibility.clone(),
+            );
+        drop(preflight);
+        assert!(cancel.load(Ordering::Relaxed));
     }
 
     fn prepared_target(
@@ -7798,7 +9371,9 @@ mod tests {
                 watch: client.subscribe().unwrap(),
                 root: Arc::clone(&prepared),
                 target,
-                restore_video_tile: false,
+                presentation: PreparedCollectionPresentation::Continuing {
+                    restore_video_tile: false,
+                },
             };
             // The accepted physical installer has materialized its destination; this is
             // its real post-hydration tail, while the original viewer still owns the open.
@@ -9024,15 +10599,11 @@ mod tests {
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
         let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
         let (app, _) = start_ready_app(&temp.path().join("collection.db"));
-        let preflight = app.start_physical_history_preflight(path, None).unwrap();
+        let mut preflight = app.start_physical_history_preflight(path, None).unwrap();
         let job = pool.take();
         let priority = job.priority();
         job.complete(1);
-        let result = preflight
-            .receiver
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
+        let result = await_physical_preflight(&mut preflight);
         assert!(matches!(
             result,
             PhysicalHistoryPreflightPayload::PdfPages(_)
@@ -9100,17 +10671,13 @@ mod tests {
                 reason: Arc::from("test"),
             },
         ] {
-            let preflight = app
+            let mut preflight = app
                 .start_physical_history_preflight(path.clone(), None)
                 .unwrap();
             let job = pool.take();
             assert_eq!(job.priority(), crate::pdf_loader::JobPriority::Critical);
             job.fail(failure.clone());
-            let payload = preflight
-                .receiver
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
+            let payload = await_physical_preflight(&mut preflight);
             assert!(matches!(
                 (&failure, payload),
                 (
@@ -9161,17 +10728,22 @@ mod tests {
                 )
             ));
         }
-        let preflight = app.start_physical_history_preflight(path, None).unwrap();
+        let mut preflight = app.start_physical_history_preflight(path, None).unwrap();
         pool.take().complete(0);
-        assert!(
-            preflight
-                .receiver
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .err()
-                .unwrap()
-                .contains("ページがありません")
-        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match preflight.poll() {
+                PhysicalHistoryPreflightPoll::Pending => {
+                    assert!(Instant::now() < deadline, "physical preflight timed out");
+                    std::thread::yield_now();
+                }
+                PhysicalHistoryPreflightPoll::Failed(error) => {
+                    assert!(error.contains("ページがありません"));
+                    break;
+                }
+                PhysicalHistoryPreflightPoll::Ready(_) => panic!("empty PDF must fail preflight"),
+            }
+        }
     }
 
     #[test]
@@ -11146,13 +12718,12 @@ mod tests {
                 forward: true,
                 queued_steps: 0,
             },
-            root_thumbnail_sources: None,
+            root_thumbnail_sources: Some(installed_navigation_sources(&app)),
             perf_started_at: None,
             lease: navigation_test_lease(),
             book_owner: None,
             navigation: None,
         };
-        let watch = client.subscribe().unwrap();
         let target_entry = &prepared.entries[1];
         let target = CollectionPreparedNavigationTarget {
             entry_id: target_entry.entry_id,
@@ -11160,18 +12731,20 @@ mod tests {
             source_path: target_entry.source_path.clone(),
             resolved_kind: CollectionResolvedKind::ConvertibleArchive,
         };
-        let owner = app
-            .collection_navigation_source_open_owner(
-                &request,
-                &watch,
-                Arc::clone(&prepared),
-                &target,
-            )
-            .unwrap();
-        assert!(app.collection_navigation_source_owner_is_current(&owner));
+        let owner = PreparedCollectionPhysicalNavigation {
+            request,
+            watch: client.subscribe().unwrap(),
+            root: Arc::clone(&prepared),
+            target,
+            presentation: PreparedCollectionPresentation::Continuing {
+                restore_video_tile: false,
+            },
+        };
+        assert!(owner.root_install_ready());
+        assert!(owner.is_current(&app));
 
         app.cancel_collection_navigation_intent();
-        assert!(!app.collection_navigation_source_owner_is_current(&owner));
+        assert!(!owner.is_current(&app));
         app.shutdown_collection_runtime_for_exit();
     }
 
@@ -11231,7 +12804,7 @@ mod tests {
                 forward: true,
                 queued_steps: 0,
             },
-            root_thumbnail_sources: None,
+            root_thumbnail_sources: Some(installed_navigation_sources(&app)),
             perf_started_at: None,
             lease: navigation_test_lease(),
             book_owner: None,
@@ -11244,29 +12817,28 @@ mod tests {
             source_path: target_entry.source_path.clone(),
             resolved_kind: CollectionResolvedKind::ConvertibleArchive,
         };
-        let owner = app
-            .collection_navigation_source_open_owner(
-                &request,
-                &client.subscribe().unwrap(),
-                Arc::clone(&prepared),
-                &target,
-            )
-            .unwrap();
+        let owner = PreparedCollectionPhysicalNavigation {
+            request,
+            watch: client.subscribe().unwrap(),
+            root: Arc::clone(&prepared),
+            target,
+            presentation: PreparedCollectionPresentation::Continuing {
+                restore_video_tile: false,
+            },
+        };
+        assert!(owner.root_install_ready());
 
         app.top_level_grid_view
             .collection_session_mut()
             .unwrap()
             .wanted_revision = prepared.collection_revision;
-        assert!(app.collection_grid_source_open_owner_is_current(&owner, &second));
-        app.current_folder = Some(second.clone());
-        assert!(app.collection_grid_source_open_owner_landed_is_current(&owner, &second));
+        assert!(owner.is_current(&app));
 
         app.top_level_grid_view
             .collection_session_mut()
             .unwrap()
             .wanted_revision = prepared.collection_revision + 1;
-        assert!(!app.collection_grid_source_open_owner_is_current(&owner, &second));
-        assert!(!app.collection_grid_source_open_owner_landed_is_current(&owner, &second));
+        assert!(!owner.is_current(&app));
         app.shutdown_collection_runtime_for_exit();
     }
 

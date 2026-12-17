@@ -73,7 +73,7 @@ import {
   seekRangeAbsoluteValue,
   seekRangePointerGestureDecision,
   appUpdateNotice,
-  resolveGridReturnViewport,
+  resolveGridInitialViewport,
   sessionOwnerBadge,
   sessionOwnerBadgeTransition,
   snappedGridOffset,
@@ -146,10 +146,6 @@ import { ViewerPositionOwner } from "./viewer-position.mjs";
 
 export { ADJUSTMENT_PANEL_TABS };
 
-// index.html の受け皿への合図。ここまで来たということは、必要なファイルが全部読めて
-// このモジュールが実行され始めたということ。この後の遅さはアプリ自身が画面で伝える。
-if (typeof window !== "undefined") window.__mivRemoteAppStarted = true;
-
 // Keep this in sync with remote-ipc. A progress POST must attest that its
 // context_address is the requested raw book scope, even from an already-open tab.
 const REMOTE_PROTOCOL_VERSION = 76;
@@ -215,7 +211,7 @@ export const ViewerPositionApplyFailureReason = Object.freeze({
   OPEN: "open_position_failed",
 });
 const SESSION_PING_INTERVAL_MS = 30_000;
-const READING_PROGRESS_INTERVAL_MS = 30_000;
+export const READING_PROGRESS_INTERVAL_MS = 5_000;
 const AI_FOREGROUND_POLL_MS = 500;
 const ARCHIVE_FOREGROUND_POLL_MS = 500;
 const AI_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 5000]);
@@ -1730,9 +1726,13 @@ function safeMatches(element, selector) {
   }
 }
 
-async function boot() {
-  renderLoading("接続を確認しています");
+export async function boot() {
+  let stage = "initial_render";
   try {
+    renderLoading("接続を確認しています");
+    // index.html の受け皿は、最初の画面を実際に描けた後にだけ抑止する。
+    window.__mivRemoteAppStarted = true;
+    stage = "auth_status";
     const response = await fetch("/api/auth/status", {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
@@ -1740,13 +1740,38 @@ async function boot() {
     if (!response.ok) throw new Error(`認証状態を確認できません (HTTP ${response.status})。`);
     const status = await response.json();
     if (!status.authenticated) {
+      stage = "pin_login";
       renderPinLogin(status.lockout_remaining_seconds ?? 0);
       return;
     }
+    stage = "authenticated_startup";
     await enterAuthenticatedApp();
   } catch (error) {
-    renderError(error);
+    handleBootFailure(stage, error);
   }
+}
+
+function handleBootFailure(stage, error) {
+  sendBootFailureTelemetry(stage, error);
+  renderError(error);
+}
+
+function sendBootFailureTelemetry(stage, error) {
+  // PIN cookie が有効なら認証確認前でも届く。詳細記録の設定に関わらず固定分類だけを送り、
+  // 送信失敗・401 は捨てる。通常の telemetry queue や再送には載せない。
+  try {
+    // index.html の受け皿と同じ許可リストを維持する。
+    const name = error?.name;
+    const errorName = [
+      "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError",
+      "TypeError", "URIError", "AggregateError",
+    ].includes(name) ? name : "other";
+    const body = JSON.stringify({
+      client_timestamp_ms: Date.now(),
+      events: [{ type: "error", category: "boot_error", stage, error_name: errorName }],
+    });
+    navigator.sendBeacon("/api/telemetry", new Blob([body], { type: "application/json" }));
+  } catch {}
 }
 
 async function enterAuthenticatedApp() {
@@ -1910,6 +1935,7 @@ export function applyRemoteSessionId(
   // Identity is the admission boundary. Publish its revocation before invoking an optional
   // image-viewer hook; video owns no pending page fetch and intentionally has no such method.
   state.remoteSessionId = next;
+  discardReadingProgressForSessionChange();
   rawPrefetchPublisher.setSession(next);
   activateVideoProgressWriter(next, state.viewer?.progressRemoteSessionId);
   state.remoteSessionCorrelation = "";
@@ -2629,6 +2655,7 @@ function renderPinLogin(initialRemainingSeconds = 0) {
     message.classList.remove("error");
     const candidate = pin.value;
     pin.value = "";
+    let stage = "pin_auth";
     try {
       const response = await fetch("/api/auth/pin", {
         method: "POST",
@@ -2638,6 +2665,8 @@ function renderPinLogin(initialRemainingSeconds = 0) {
       });
       const result = await response.json().catch(() => ({}));
       if (response.ok && result.authenticated) {
+        // ここから先は PIN フォームが外れるため、起動失敗の表示・記録を boot と共有する。
+        stage = "authenticated_startup";
         clearInterval(state.authCountdownTimer);
         state.authCountdownTimer = 0;
         updateHud();
@@ -2655,7 +2684,11 @@ function renderPinLogin(initialRemainingSeconds = 0) {
         submit.disabled = false;
         pin.focus();
       }
-    } catch {
+    } catch (error) {
+      if (stage === "authenticated_startup") {
+        handleBootFailure(stage, error);
+        return;
+      }
       message.textContent = "サーバーに接続できませんでした。";
       message.classList.add("error");
       submit.disabled = false;
@@ -4821,6 +4854,11 @@ export function containerRuntimeStateForTest() {
     seekPageGroups: state.seekPageGroups.map((group) => [...group]),
     pageGroupIndex: state.pageGroupIndex,
     imageIndex: state.imageIndex,
+    gridIndex: state.gridIndex,
+    gridScrollTop: state.virtualGrid?.scroller?.scrollTop ?? null,
+    gridColumns: state.virtualGrid?.columns ?? null,
+    gridRowHeight: state.virtualGrid?.rowHeight ?? null,
+    gridViewportHeight: state.virtualGrid?.scroller?.clientHeight ?? null,
     position: {
       requested: positionIdentity(position.requested),
       displayed: positionIdentity(position.displayed),
@@ -5879,6 +5917,17 @@ let readingProgressBatch = createReadingProgressBatch();
 let readingProgressContextIdentity = "";
 let readingProgressTimer = 0;
 let readingProgressWriteTail = Promise.resolve();
+
+function discardReadingProgressForSessionChange() {
+  if (readingProgressBatch.latest &&
+      readingProgressBatch.latest.identity !== readingProgressBatch.lastEmittedIdentity) {
+    recordClientError("reading_progress_session_mismatch", new Error("Unsent reading progress session changed; dropped"));
+  }
+  clearTimeout(readingProgressTimer);
+  readingProgressTimer = 0;
+  readingProgressBatch = createReadingProgressBatch();
+  readingProgressContextIdentity = "";
+}
 const videoProgressWriters = new Map();
 
 function activateVideoProgressWriter(sessionId, viewerSessionId = "") {
@@ -5963,8 +6012,11 @@ function readingProgressValue() {
   const imageIndex = state.images.findIndex(
     (entry) => addressIdentity(entryAddress(entry)) === addressIdentity(target.address)
   );
-  const contextIdentity = addressIdentity(contextAddress);
+  const sessionId = state.remoteSessionId;
+  if (!sessionId) return null;
+  const contextIdentity = `${sessionId}\n${addressIdentity(contextAddress)}`;
   return {
+    sessionId,
     contextIdentity,
     identity: `${contextIdentity}\n${addressIdentity(target.address)}`,
     request: {
@@ -5980,11 +6032,28 @@ function readingProgressValue() {
   };
 }
 
-function enqueueReadingProgress(effect) {
+export function enqueueReadingProgress(effect) {
   if (!effect?.request) return readingProgressWriteTail;
   readingProgressWriteTail = readingProgressWriteTail
     .catch(() => {})
-    .then(() => apiAddressPostJson("/api/write", effect.request))
+    .then(async () => {
+      if (!effect.sessionId || state.remoteSessionId !== effect.sessionId) {
+        recordClientError("reading_progress_session_mismatch", new Error("Reading progress session changed; dropped"));
+        return;
+      }
+      const request = addressedPostRequest("/api/write", effect.request);
+      const headers = remoteHeaders({ Accept: "application/json", "Content-Type": "application/json" });
+      headers.set("X-mIV-Remote-Session", effect.sessionId);
+      // Progress never acquires control or enters observedFetch's recovery/resend path.
+      const response = await fetch(request.url, {
+        method: "POST",
+        credentials: "same-origin",
+        keepalive: true,
+        headers,
+        body: JSON.stringify(request.body),
+      });
+      if (!response.ok) throw new Error(`Reading progress write failed (HTTP ${response.status})`);
+    })
     .catch((error) => {
       recordClientError("reading_progress_write_error", error);
     });
@@ -6013,7 +6082,7 @@ function scheduleReadingProgressTick() {
   }, delay);
 }
 
-function observeReadingProgress() {
+export function observeReadingProgress() {
   const value = readingProgressValue();
   if (!value) return;
   if (
@@ -6170,7 +6239,7 @@ async function openRemoteBookBookmarkTarget(target) {
   return true;
 }
 
-async function flushReadingProgress(reset = true) {
+export async function flushReadingProgress(reset = true) {
   clearTimeout(readingProgressTimer);
   readingProgressTimer = 0;
   const transition = readingProgressBatchTransition(
@@ -6178,13 +6247,24 @@ async function flushReadingProgress(reset = true) {
     { type: "flush", now: performance.now() },
     READING_PROGRESS_INTERVAL_MS
   );
-  readingProgressBatch = transition.state;
+  // A no-op lifecycle flush does not supersede a route flush's pending reset.
+  if (transition.effect) readingProgressBatch = transition.state;
+  const flushedBatch = readingProgressBatch;
   enqueueReadingProgress(transition.effect);
   await readingProgressWriteTail;
-  if (reset) {
+  // A session change or a newer observation owns a different reducer snapshot.
+  // Completion of this old flush must not clear that newer batch.
+  if (reset && readingProgressBatch === flushedBatch) {
     readingProgressBatch = createReadingProgressBatch();
     readingProgressContextIdentity = "";
   }
+}
+
+export function installReadingProgressLifecycleHandlers() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") void flushReadingProgress(false);
+  });
+  window.addEventListener("pagehide", () => { void flushReadingProgress(false); });
 }
 
 /// 戻り先は `state.gridHash` として分かっている。履歴を遡るのは、ブラウザの戻る
@@ -6967,8 +7047,7 @@ export function renderFolder(listMetrics = null, preserveRequestController = nul
     }
   );
   const gridViewport = state.gridViewportMemory.recall(state.gridHash);
-  const returnViewport = resolveGridReturnViewport({
-    ...gridViewport,
+  const returnViewport = resolveGridInitialViewport(gridViewport, {
     itemIdentities: state.virtualGrid.itemIdentities,
     columns: state.virtualGrid.columns,
     rowPitch: state.virtualGrid.rowHeight,
@@ -16708,6 +16787,10 @@ export function setRuntimeTestErrorObserver(observer) {
   runtimeTestErrorObserver = typeof observer === "function" ? observer : null;
 }
 
+export function setRuntimeTestUserActive(active) {
+  if (RUNTIME_TEST_MODE) state.remoteSessionUserActive = Boolean(active);
+}
+
 function normalizeError(error) {
   const message =
     error instanceof Error ? error.message : typeof error === "string" ? error : String(error);
@@ -16898,6 +16981,7 @@ function median(values) {
 // throughout this file. Running it earlier hits their temporal dead zone (ReferenceError)
 // before any request or telemetry is sent, and the page stays blank.
 if (!RUNTIME_TEST_MODE) {
+  installReadingProgressLifecycleHandlers();
   installDocumentDoubleTapOwner(document, {
     onDecision: recordBrowserDoubleTapDecision,
   });

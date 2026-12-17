@@ -33,7 +33,7 @@ impl PreviewFrame<'_> {
 /// Draws only editor decorations over an already-composited texture.
 pub fn draw_preview(ui: &mut egui::Ui, frame: Option<PreviewFrame<'_>>, state: &mut EditorState) {
     if let Some(frame) = frame {
-        let source = frame.texture.size_vec2();
+        let source = frame.texture.resolution_vec2();
         let available = ui.available_size().max(Vec2::ZERO);
         let (area, _) = ui.allocate_exact_size(available, egui::Sense::hover());
         let scale = (area.width() / source.x).min(area.height() / source.y);

@@ -347,7 +347,11 @@ pub fn draw_startup_dialog_snapshot_fixture(ui: &mut eframe::egui::Ui, kind: &st
     let mut open = true;
     match kind {
         "first_setup" => {
-            draw_first_setup_dialog(ctx, &mut crate::settings::Settings::default());
+            draw_first_setup_dialog(
+                ctx,
+                &mut crate::settings::Settings::default(),
+                crate::hq_model_addon::Admission::Missing,
+            );
         }
         "boot_incompatible" | "boot_unreadable" => {
             settings_incompatible::draw_boot_problem_snapshot_fixture(
@@ -437,43 +441,46 @@ mod tests {
         for size in [egui::vec2(1093.0, 614.0), egui::vec2(1920.0, 1440.0)] {
             for scale in [1.0, 2.0] {
                 for long in [false, true] {
-                    let mut harness = crate::test_ui::builder().with_size(size).build_ui_state(
-                        move |root_ui, rects: &mut Option<(f32, f32, egui::Rect)>| {
-                            let ctx = &root_ui.ctx().clone();
-                            crate::settings::apply_ui_scale_factor(ctx, scale);
-                            egui::Modal::new(egui::Id::unique("body_sizing")).show(ctx, |ui| {
-                                ui.set_width(480.0_f32.min(ctx.content_rect().width() - 48.0));
-                                ui.heading("Heading");
-                                ui.add_space(8.0);
-                                ui.label("Choose the initial settings.");
-                                let footer =
-                                    super::startup_dialog_footer_height(ui, &["Start"], 26.0);
-                                let body = super::startup_dialog_scroll_body(
-                                    ui,
-                                    "sizing_body",
-                                    footer,
-                                    |ui| {
-                                        ui.label(if long {
-                                            "Long message\n".repeat(120)
-                                        } else {
-                                            "Short message".to_owned()
-                                        });
-                                    },
-                                );
-                                // ScrollAreaOutput.inner_rect precedes auto_shrink.
-                                // Measure the actual allocation before drawing the footer.
-                                let body_height = ui.cursor().top()
-                                    - body.inner_rect.top()
-                                    - ui.spacing().item_spacing.y;
-                                ui.add_space(14.0);
-                                ui.separator();
-                                ui.add_space(6.0);
-                                let button = ui.button("Start");
-                                *rects = Some((body_height, body.content_size.y, button.rect));
-                            });
-                        },
-                        None,
-                    );
+                    let mut harness = crate::test_ui::builder()
+                        .with_size(size / scale)
+                        .with_pixels_per_point(scale)
+                        .build_ui_state(
+                            move |root_ui, rects: &mut Option<(f32, f32, egui::Rect)>| {
+                                let ctx = &root_ui.ctx().clone();
+                                crate::test_ui::assert_logical_viewport(ctx, size / scale, scale);
+                                egui::Modal::new(egui::Id::unique("body_sizing")).show(ctx, |ui| {
+                                    ui.set_width(480.0_f32.min(ctx.content_rect().width() - 48.0));
+                                    ui.heading("Heading");
+                                    ui.add_space(8.0);
+                                    ui.label("Choose the initial settings.");
+                                    let footer =
+                                        super::startup_dialog_footer_height(ui, &["Start"], 26.0);
+                                    let body = super::startup_dialog_scroll_body(
+                                        ui,
+                                        "sizing_body",
+                                        footer,
+                                        |ui| {
+                                            ui.label(if long {
+                                                "Long message\n".repeat(120)
+                                            } else {
+                                                "Short message".to_owned()
+                                            });
+                                        },
+                                    );
+                                    // ScrollAreaOutput.inner_rect precedes auto_shrink.
+                                    // Measure the actual allocation before drawing the footer.
+                                    let body_height = ui.cursor().top()
+                                        - body.inner_rect.top()
+                                        - ui.spacing().item_spacing.y;
+                                    ui.add_space(14.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    let button = ui.button("Start");
+                                    *rects = Some((body_height, body.content_size.y, button.rect));
+                                });
+                            },
+                            None,
+                        );
                     harness.run_steps(12);
                     let (body_height, content_height, button) = harness.state().unwrap();
                     let viewport = harness.ctx.content_rect();
@@ -501,33 +508,36 @@ mod tests {
         use eframe::egui;
         for size in [egui::vec2(1093.0, 614.0), egui::vec2(1920.0, 1440.0)] {
             for scale in [1.0, 2.0] {
-                let mut harness = crate::test_ui::builder().with_size(size).build_ui_state(
-                    move |root_ui, height: &mut Option<f32>| {
-                        let ctx = &root_ui.ctx().clone();
-                        crate::settings::apply_ui_scale_factor(ctx, scale);
-                        let response = egui::Window::new("Short startup notice")
-                            .drag_area(egui::WindowDrag::Anywhere)
-                            .default_width(460.0)
-                            .default_height(ctx.content_rect().height() - 80.0)
-                            .default_pos(egui::pos2(60.0, 40.0))
-                            .show(ctx, |ui| {
-                                let footer =
-                                    super::startup_dialog_footer_height(ui, &["Close"], 0.0);
-                                super::startup_dialog_scroll_body(
-                                    ui,
-                                    "short_window_body",
-                                    footer,
-                                    |ui| {
-                                        ui.label("Short message");
-                                    },
-                                );
-                                assert!(!ui.button("Close").clicked());
-                            })
-                            .unwrap();
-                        *height = Some(response.response.rect.height());
-                    },
-                    None,
-                );
+                let mut harness = crate::test_ui::builder()
+                    .with_size(size / scale)
+                    .with_pixels_per_point(scale)
+                    .build_ui_state(
+                        move |root_ui, height: &mut Option<f32>| {
+                            let ctx = &root_ui.ctx().clone();
+                            crate::test_ui::assert_logical_viewport(ctx, size / scale, scale);
+                            let response = egui::Window::new("Short startup notice")
+                                .drag_area(egui::WindowDrag::Anywhere)
+                                .default_width(460.0)
+                                .default_height(ctx.content_rect().height() - 80.0)
+                                .default_pos(egui::pos2(60.0, 40.0))
+                                .show(ctx, |ui| {
+                                    let footer =
+                                        super::startup_dialog_footer_height(ui, &["Close"], 0.0);
+                                    super::startup_dialog_scroll_body(
+                                        ui,
+                                        "short_window_body",
+                                        footer,
+                                        |ui| {
+                                            ui.label("Short message");
+                                        },
+                                    );
+                                    assert!(!ui.button("Close").clicked());
+                                })
+                                .unwrap();
+                            *height = Some(response.response.rect.height());
+                        },
+                        None,
+                    );
                 harness.run_steps(12);
                 assert!(
                     harness.state().unwrap() < 110.0,
@@ -543,11 +553,12 @@ mod tests {
         use eframe::egui;
         for scale in [1.0, 2.0] {
             let mut harness = crate::test_ui::builder()
-                .with_size(egui::vec2(1093.0, 614.0))
+                .with_size(egui::vec2(1093.0, 614.0) / scale)
+                .with_pixels_per_point(scale)
                 .build_ui_state(
                     move |root_ui, rects: &mut Option<(egui::Rect, egui::Rect)>| {
 let ctx = &root_ui.ctx().clone();
-                        crate::settings::apply_ui_scale_factor(ctx, scale);
+                        crate::test_ui::assert_logical_viewport(ctx, egui::vec2(1093.0, 614.0) / scale, scale);
                         egui::Window::new("Narrow startup notice").drag_area(egui::WindowDrag::Anywhere)
                             .fixed_size(egui::vec2(200.0, ctx.content_rect().height() - 80.0))
                             .default_pos(egui::pos2(60.0, 40.0))

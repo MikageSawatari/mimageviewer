@@ -117,12 +117,46 @@ pub enum ColorScanMessage {
 }
 
 #[derive(Debug)]
+pub struct HslInputState {
+    pub values: [i32; 3],
+    pub source_rgb: [u8; 3],
+}
+
+impl HslInputState {
+    pub fn from_rgb(rgb: [u8; 3]) -> Self {
+        let (h, s, l) = rgb_to_hsl(rgb);
+        Self {
+            values: [
+                h.round() as i32,
+                (s * 100.0).round() as i32,
+                (l * 100.0).round() as i32,
+            ],
+            source_rgb: rgb,
+        }
+    }
+
+    pub fn sync_rgb(&mut self, rgb: [u8; 3]) {
+        if self.source_rgb != rgb {
+            *self = Self::from_rgb(rgb);
+        }
+    }
+
+    pub fn edited_rgb(&mut self) -> [u8; 3] {
+        let [h, s, l] = self.values;
+        let rgb = hsl_to_rgb(h as f32, s as f32 / 100.0, l as f32 / 100.0);
+        self.source_rgb = rgb;
+        rgb
+    }
+}
+
+#[derive(Debug)]
 pub struct ColorFilterState {
     pub enabled: bool,
     pub query_rgb: [u8; 3],
     pub tolerance: f32,
     pub input_mode: ColorInputMode,
     pub hex_input: String,
+    pub hsl_input: HslInputState,
     pub input_has_focus: bool,
     pub picker_hue_degrees: f32,
     pub palettes: ScanPalettes,
@@ -142,6 +176,7 @@ impl Default for ColorFilterState {
             tolerance: DEFAULT_TOLERANCE,
             input_mode: ColorInputMode::default(),
             hex_input: hex_rgb(DEFAULT_QUERY_RGB),
+            hsl_input: HslInputState::from_rgb(DEFAULT_QUERY_RGB),
             input_has_focus: false,
             picker_hue_degrees: hue,
             palettes: ScanPalettes::default(),
@@ -297,8 +332,8 @@ pub fn srgb_to_lab(rgb: [u8; 3]) -> [f32; 3] {
 }
 
 pub fn extract_palette_from_color_image(image: &egui::ColorImage) -> Palette {
-    let [w, h] = image.size;
-    if w == 0 || h == 0 || image.pixels.is_empty() {
+    let [w, h] = image.resolution();
+    if w == 0 || h == 0 || image.pixels().is_empty() {
         return Palette::default();
     }
 
@@ -307,7 +342,7 @@ pub fn extract_palette_from_color_image(image: &egui::ColorImage) -> Palette {
     let mut samples: Vec<[u8; 3]> = Vec::with_capacity((total / stride).min(MAX_SAMPLE_PIXELS));
     for y in (0..h).step_by(stride) {
         for x in (0..w).step_by(stride) {
-            let p = image.pixels[y * w + x];
+            let p = image.pixels()[y * w + x];
             if p.a() < 16 {
                 continue;
             }

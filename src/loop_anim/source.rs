@@ -165,7 +165,7 @@ fn prepare(
         .map(|check| check.identity().clone());
     drop(item);
     let pixels = loaded.pixels;
-    let size = [pixels.size[0] as u32, pixels.size[1] as u32];
+    let size = [pixels.resolution()[0] as u32, pixels.resolution()[1] as u32];
     let rgba = image::RgbaImage::from_raw(
         size[0],
         size[1],
@@ -229,10 +229,10 @@ fn prepare_pixels_at(
 /// RGBA8 pixels. Interpret the first eight SHA-256 bytes as u64 LE.
 fn composed_hash(image: &egui::ColorImage) -> u64 {
     let mut hash = Sha256::new();
-    for dimension in image.size {
+    for dimension in image.resolution() {
         hash.update((dimension as u64).to_le_bytes());
     }
-    hash.update(bytemuck::cast_slice::<_, u8>(&image.pixels));
+    hash.update(bytemuck::cast_slice::<_, u8>(image.pixels()));
     let digest = hash.finalize();
     u64::from_le_bytes(digest[..8].try_into().expect("SHA-256 has eight bytes"))
 }
@@ -260,7 +260,7 @@ mod tests {
         let prepared = prepare_pixels(make([0, 0, 0, 0]), [8, 2], 4).unwrap();
         let garbage = prepare_pixels(make([255, 0, 255, 0]), [8, 2], 4).unwrap();
         assert_eq!(prepared.basis.composed_size, [8, 2]);
-        assert_eq!(prepared.image.size, [4, 1]);
+        assert_eq!(prepared.image.resolution(), [4, 1]);
         assert_eq!(prepared.mask_image, garbage.mask_image);
         assert_eq!(prepared.image, garbage.image);
         let mut translucent = 0;
@@ -268,7 +268,7 @@ mod tests {
             .mask_image
             .pixels
             .chunks_exact(4)
-            .zip(&prepared.image.pixels)
+            .zip(prepared.image.pixels())
         {
             assert_eq!(
                 *preview,
@@ -290,11 +290,10 @@ mod tests {
         // SHA-256: 9ec5ce24c0d328261ebb2733563f7a21745aa6ee7a78fe462b7eb05679359420.
         assert_eq!(prepared.basis.composed_hash, 0x2628_d3c0_24ce_c59e);
         assert_eq!(prepared.basis.composed_size, [200, 100]);
-        let mut changed = prepared.image.clone();
-        changed.size = [1, 2];
+        let changed = egui::ColorImage::new([1, 2], prepared.image.pixels().to_vec());
         assert_ne!(composed_hash(&changed), prepared.basis.composed_hash);
-        changed.size = [2, 1];
-        changed.pixels.swap(0, 1);
+        let mut changed = prepared.image.clone();
+        changed.pixels_mut().swap(0, 1);
         assert_ne!(composed_hash(&changed), prepared.basis.composed_hash);
     }
 
@@ -382,7 +381,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(prepared.basis.composed_size, [4, 8]);
-        assert_eq!(prepared.image.size, [4, 8]);
+        assert_eq!(prepared.image.resolution(), [4, 8]);
         assert_ne!(
             prepared.mask_image.pixels[0], 40,
             "saved brightness is part of the material"

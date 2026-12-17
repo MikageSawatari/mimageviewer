@@ -332,7 +332,7 @@ fn c2_absent_source_uses_the_shared_resolver_then_materializes_on_worker() {
         .recv_timeout(std::time::Duration::from_secs(30))
         .unwrap()
         .unwrap();
-    assert_eq!(prepared.image.size, [8, 8]);
+    assert_eq!(prepared.image.resolution(), [8, 8]);
     assert_eq!(source.source, doc.source.source);
     drop(modal);
     owner.shutdown_and_join();

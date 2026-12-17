@@ -7019,7 +7019,7 @@ mod native_detached_tests {
         MediaTouchReceivers,
     ) {
         use crate::video::native_window::*;
-        let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fault = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump, pump_rx) = native_window_event_route(32, Arc::clone(&fault));
         pump.publish_native_input_epoch(41);
         let (render, render_rx) = native_window_event_route(32, fault);

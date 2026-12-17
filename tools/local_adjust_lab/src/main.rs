@@ -101,6 +101,8 @@ const LAB_CURSOR_FALLBACK_EXTENT: f32 = 34.0;
 fn main() -> eframe::Result<()> {
     let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
     let mut options = eframe::NativeOptions {
+        // Preserve the pre-0.38 timer dispatch order for native windows.
+        dispatch_timers_before_paint: false,
         system_font_fallback: false,
         viewport: egui::ViewportBuilder::default()
             .with_title("mIV Local Adjust Lab")
@@ -25041,9 +25043,9 @@ mod tests {
             1,
         );
 
-        assert_eq!(image.pixels[0], Color32::TRANSPARENT);
-        assert_eq!(image.pixels[1], Color32::TRANSPARENT);
-        assert_eq!(image.pixels[2], Color32::TRANSPARENT);
+        assert_eq!(image.pixels()[0], Color32::TRANSPARENT);
+        assert_eq!(image.pixels()[1], Color32::TRANSPARENT);
+        assert_eq!(image.pixels()[2], Color32::TRANSPARENT);
     }
 
     #[test]
@@ -25073,12 +25075,12 @@ mod tests {
         );
 
         assert_eq!(
-            image.pixels[0],
+            image.pixels()[0],
             Color32::from_rgba_unmultiplied(255, 48, 84, 155)
         );
-        assert_eq!(image.pixels[1], Color32::TRANSPARENT);
+        assert_eq!(image.pixels()[1], Color32::TRANSPARENT);
         assert_eq!(
-            image.pixels[2],
+            image.pixels()[2],
             Color32::from_rgba_unmultiplied(255, 48, 84, 78)
         );
     }
@@ -25110,15 +25112,15 @@ mod tests {
         );
 
         assert_eq!(
-            image.pixels[0],
+            image.pixels()[0],
             Color32::from_rgba_unmultiplied(255, 48, 84, 155)
         );
         assert_eq!(
-            image.pixels[1],
+            image.pixels()[1],
             Color32::from_rgba_unmultiplied(64, 190, 255, 225)
         );
         assert_eq!(
-            image.pixels[2],
+            image.pixels()[2],
             Color32::from_rgba_unmultiplied(255, 48, 84, 78)
         );
     }
@@ -25150,11 +25152,11 @@ mod tests {
         );
 
         assert_eq!(
-            image.pixels[0],
+            image.pixels()[0],
             Color32::from_rgba_unmultiplied(255, 150, 40, 225)
         );
         assert_eq!(
-            image.pixels[1],
+            image.pixels()[1],
             Color32::from_rgba_unmultiplied(0, 205, 255, 116)
         );
     }

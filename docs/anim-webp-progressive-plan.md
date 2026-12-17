@@ -1,6 +1,6 @@
 # アニメーション画像を全コマを読み終える前から再生する (§1.1082) — 計測と設計
 
-- 状態: **設計 (第 4 版、2026-12-14。独立レビュー 1 回目 REVISE [P1 なし・P2 4 件・P3 1 件]、2 回目 REVISE [P1 なし・P2 3 件・P3 1 件]、3 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映し、4 回目 ACCEPT。2026-12-14 朝の利用者の判断 [§8] で B が変わったので、段 2 の開始の時点と待つ間の表示を直した第 5 版、その独立レビュー 5 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映した第 6 版。6 回目 ACCEPT_WITH_CHANGES [P3 1 件: B′ の書き方] を反映。§8 の B′ は 2026-12-14 に利用者が (b) を選んだ)。実装は未着手 (v6.2 の公開の後)、収録版は v6.3 予定**。agy への第 3 の意見は統括の判断で頼まない (2026-12-14)。§4.7 の detached の境界の統括側の合意と [detached-rework-plan.md](detached-rework-plan.md) §11 への記録は、段 1 の実装に入る前に統括が行う。
+- 状態: **設計 (第 4 版、2026-12-14。独立レビュー 1 回目 REVISE [P1 なし・P2 4 件・P3 1 件]、2 回目 REVISE [P1 なし・P2 3 件・P3 1 件]、3 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映し、4 回目 ACCEPT。2026-12-14 朝の利用者の判断 [§8] で B が変わったので、段 2 の開始の時点と待つ間の表示を直した第 5 版、その独立レビュー 5 回目 REVISE [P1 なし・P2 2 件・P3 1 件] を反映した第 6 版。6 回目 ACCEPT_WITH_CHANGES [P3 1 件: B′ の書き方] を反映。§8 の B′ は 2026-12-14 に利用者が (b) を選んだ)。段1は設計担当の共有runnerで関連1246件・新規38件成功との報告を受け、a5d21ef3fへコミット済み。段2は実装済み・共有runnerでの検証待ち (末尾の実装記録)、収録版は v6.3 予定**。設計時のagyへの第3の意見は統括の判断で頼まなかった (2026-12-14)。§4.7 の detached の境界は、統括と独立レビュー (Sol xhigh) の双方が 2026-12-15 に合意し、設計担当が [detached-rework-plan.md](detached-rework-plan.md) §11 へ記録した (`965372a7e`)。 **2026-12-15 夜、利用者の決定で WebP・APNG の開始を案 S (2 コマ目で始め、追いつかなければ末尾で待つ) に置き換えた (§8 の S)。GIF は今どおり (§9)。**
 - 担当: 計測・設計 = ClaudeCode Opus 5.5。計測の区間と計測テストの実装 = Codex GPT-6.1 Sol / high。
 - 出どころ: 5ch 新スレ >>150 (>>151 も追認)。バックログ [§1.1082](next-release-backlog.md)。
 - 対象: アニメーション WebP。GIF・APNG も同じ経路を通るので同じ形で扱う (§6)。
@@ -106,9 +106,10 @@
 - **段 1: UI の止まりをなくす。** 受け取った全コマを 1 フレームで作らず、1 フレーム 1 枚ずつ作って追記する。複製もやめる。
   開始の時点は今と同じ (全コマのデコードの後) だが、作成の 1 フレームの止まり (4K×120 で約 0.83 秒) が消える。
 - **段 2: 間に合う時点で再生を始める。** worker は 2 コマ目ができた時点で受け渡しを始め、残りはデコードしたものから送る。
-  再生は、残りのデコードが普通の速さの再生に間に合うと worker が判断した時点で始める (§5)。デコードがコマの間隔に追いつくアニメは
-  2 コマ目のデコードの後に始まり、追いつかない重いアニメは待ってから普通の速さで始まる。1 周目をゆっくり再生する形にはしない (§8 の B)。
-  待つ間は 1 コマ目と進み具合を見せる (§4.8)。
+  WebP・APNG は、頭と一緒に `Start` を送り、2 コマ目がそろった時点で再生を始める (案 S、§8 の S、2026-12-15 の利用者の決定)。
+  デコードが追いつかない重いアニメは、末尾で次のコマを待ちながら進むので 1 周目がゆっくりになり、全コマがそろった 2 周目から
+  普通の速さになる (コマは飛ばさない)。1 周目の読み込みが終わるまで進み具合を出し続ける (§4.8)。
+  第 6 版の「間に合うと見込めた時点で始める」(§8 の B′ の (b)) は段 2 で一度実装し (`980f6c041`)、案 S で置き換えた。
 
 段 1 を先に出す理由: 段 2 と同じ UI の仕組み (未完のアニメの再生・追記・取消) をそのまま使い、worker 側の変更が無いぶん、
 取消・失敗の組み合わせが少ない状態で UI の仕組みだけを先に確かめられる。段 2 は worker の送る時点と、再生を始める合図を送る時点を変えるだけになる。
@@ -266,20 +267,26 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
 
 ### 4.8 待つ間の表示 (「アニメーションを読み込み中…」)
 
-利用者の判断 (§8 の C) で、表示は「再生が次のコマを待っている間だけ」。B の変更で、待つのは次の 3 つの間になる。
+利用者の判断 (§8 の C) で、表示は「再生が次のコマを待っている間だけ」だった。2026-12-15 の S で、WebP・APNG は「1 周目の読み込みが
+終わるまで出し続ける」に変わった (GIF は C のまま)。表示が出るのは次の 3 つの間。
 
 1. 頭が届く前 (worker が 1・2 コマ目をデコードしている間、fs_pending の `animation_expansion_started_at`)。今と同じ。
-2. 頭が届いて、`playable` になるまで (重いアニメを始められる時点を待つ間)。画面には 1 コマ目を出したままにする。
-3. 再生を始めた後、末尾で次のコマを待っている間 (§5 の見込みが外れたときだけ起きる)。
+2. 頭が届いてから、1 周目の読み込みが終わる (`End`) まで。総コマ数のあるストリーム (WebP・APNG) は、再生しながらでも
+   進み具合を出し続ける (2026-12-15 の利用者の決定、§8 の S。スローなのが読み込み中だからと分かるように。150 ms の閾値で
+   出たり消えたりさせない)。
+3. 総コマ数の無いストリーム (GIF。段 1 の送り方) は今どおり、再生を始めた後に末尾で次のコマを待っている間だけ出す。
 
 - 今の表示 (`draw_animation_expansion_progress`、`src/ui_fullscreen.rs` 61612) を 3 つで共有する。表示の判定は、今の
   `current_animation_expansion_started_at` (`src/app.rs` 97004) を「待つ間の表示に要るもの」を返す 1 つの helper に広げ、
-  fs_pending → upload backlog → 表示中のエントリのストリームの順に見る。描く側は helper の結果だけを使う。
+  fs_pending・upload backlog・表示中のエントリのストリームの各候補を見る。描く側は helper の結果だけを使う。
+- 候補が複数のときは起点のもっとも古いものを出す。同じ起点なら現在のページを先、次にidxの順とする。
 - 2 の間は進み具合を出す。総コマ数がある (WebP・APNG) ときは「アニメーションを読み込み中… 86 / 120」と、割合の帯
   (取り込んだコマ数 `frames.len()` / `total_frames`)。総コマ数の無い GIF は、今と同じ流れる帯とコマ数だけ。
-  再生は 100% の前に始まる (残りが間に合う時点で始まるため)。始まった時点で表示は消える。
+  WebP・APNG は 2 コマ目で再生が始まり、再生しながら `End` まで出し続ける (案 S)。`End` で stream が消えた時点で表示は消える。
+  一時停止中も、読み込みが続いていれば出す (読み込みの進み具合なので、再生の状態には依らない)。
 - 1・2 は同じ起点 (`expansion_started_at`、§4.2 の実効の起点) を使い、今の 150 ms の表示の遅らせ (`animation_expansion_progress_visible`) もそのまま。
-  1 から 2 へ移るときに表示が消えたり出直したりしない。3 は、期限 (`next_frame_at`) を 150 ms 過ぎても次のコマが無いときだけ出す
+  起点が固定なので、一度出たら `End` まで消えない。1 から 2 へ移るときに表示が消えたり出直したりしない。
+  3 (GIF だけ) は、期限 (`next_frame_at`) を 150 ms 過ぎても次のコマが無いときだけ出す
   (短い待ちでちらつかせない)。起点は期限から求めるので、新しい時刻の状態は足さない。`Playing` のときだけ判定し、一時停止中の
   古い期限では出さない。
 - 描き直しは §4.3 のとおり、未完のストリームがある間は毎フレーム。
@@ -291,8 +298,11 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
   1 コマまでしか進まない [`advance_animation` は最短 20 ms の delay で 1 コマずつ] ので、再生が取り込みを追い越さない)。
   fs.decode_end は今と同じ時点に出る。
 - **段 2**: 2 コマ目ができた時点で `AnimatedStream` (1 コマ目と受信口) を送り、2 コマ目以降は 1 枚ごとに `Frame` を送る。
-  1 コマできるたびに開始の条件 (下) を確かめ、満たした最初の時点で `Start` を 1 回送る。終わりに `End`、途中の失敗で `Failed`。
-  - **開始の条件**: デコードしたコマ数を n (コマ 0〜n−1)、総コマ数を N、デコードしたコマの delay の合計を D (各コマ
+  `Start` を 1 回、次に2 コマ目の `Frame` を受信口に積んでから頭を送る (案 S、§8 の S)。受信口の先頭が既に `Start` なので、背景の service で
+  頭を採用した pass の受信 (1 回 1 通、§4.3) で再生できる状態になる (段 1 の送り方の `Start` を先頭に積むのと同じ形)。
+  2 コマ目は次の pass で追記され、それまでに 1 コマ目の delay が過ぎれば末尾で待つ (2026-12-15、実装担当の指摘で `Frame` の後から前へ直した)。
+  終わりに `End`、途中の失敗で `Failed`。
+  - **開始の条件 (第 6 版。2026-12-15 に案 S で置き換え、以下は経緯)**: デコードしたコマ数を n (コマ 0〜n−1)、総コマ数を N、デコードしたコマの delay の合計を D (各コマ
     `advance_animation` と同じく 20 ms 未満は 20 ms とみなす)、1 コマ当たりのデコードと変換の時間の平均を d (worker が測る。
     1 コマ目は準備を含むので 2 コマ目から)、余裕の係数を m (固定の 1.25)、再生の最短の delay を f (20 ms、`advance_animation` と同じ) とする。
     今コマ 0 から再生を始めると、コマ k (k ≥ n) が要るのは開始から D + (コマ n〜k−1 の delay) 後で、まだ読んでいないコマの delay は
@@ -310,9 +320,11 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
     段 1 の送り方なら、開始は今と同じデコードの終わりで、取り込みの途中から再生できる。
     GIF の総コマ数を前もって数える走査は足さない (別の検討。デコードの速さの §1.1089 と一緒に見る)。
     WebP の N は `image-webp` の `num_frames`、APNG は `acTL` の `num_frames` から取る (取り出し方は実装時にコードで確かめる)。
-  - 見込みが外れたとき (後半のコマのデコードが 25% を超えて重い、ほかの処理と CPU を取り合うなど) は、再生が末尾で次のコマを待ち、
-    §4.8 の 3 の表示が出る。始めた後に止めて待ち直す・速さを変える仕組みは足さない。この外れを許すか、重いものは読み終わるまで
-    待つ (外れない) かは、利用者が (b) を選んだ (この外れを許す。§8 の B′、2026-12-14)。
+  - (第 6 版の経緯) 見込みが外れたときは再生が末尾で次のコマを待ち、§4.8 の 3 の表示が出る形で、利用者は (b) を選んでいた (§8 の B′、2026-12-14)。
+  - **案 S (2026-12-15 から)**: WebP・APNG は頭と一緒に `Start` を送るので、上の開始の条件の関数は使わない (段 2 の実装 `980f6c041` から外す)。
+    デコードがコマの間隔に追いつかないものは、再生が末尾で次のコマを待ちながら進む (`advance_animation` の今の待ち方、§4.4。コマは飛ばさない)。
+    1 周目は、待った分だけゆっくりになり、速さはコマごとのデコードの重さで揺れる。全コマがそろった 2 周目から普通の速さ。
+    待つ間は §4.8 の 2 のとおり進み具合を出し続ける。始めた後に止めて待ち直す・速さを変える仕組みは足さない。
   - 2 コマ目を待つ理由: GIF は 2 コマ目でアニメと確定する (今の `on_animation_confirmed` と同じ)。1 コマしか無いものは今どおり
     静止画への fallback に流す。WebP・APNG はヘッダで確定するが、規則を 1 つにするため同じ時点にそろえる (待つのは 1 コマぶん)。
   - デコード関数 (`decode_*_frames_from_reader`) は、コマを返す先を引数で受ける形にする (段 1 は Vec に積む、段 2 は送る)。
@@ -320,16 +332,20 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
   - worker は送り始めた後もデコードの permit を持ち続ける (今の全コマのデコードと同じ長さ)。
   - 送り始めると表示中のページが表示可能になり、隣の先読み (1 コマ目だけの静止画、20〜80 ms) が始まる。今は全コマのデコード中は
     隣の先読みを止めている (`current_loading`)。先読みは 1 コマ目だけなので、デコードとぶつかっても小さい見込み (未計測)。
-- **実行時の状態で挙動を変えない方針との関係**: 開始の時点はデコードの速さ (PC と画像で変わる) で決まるが、今も開始は全コマの
-  デコードの終わりで、同じくデコードの速さで決まっている。再生するコマ・順番・速さは速さに左右されない。どのアニメが重いかは
-  デコードしてみないと分からないので、B (重いものは待つ) を満たすには開始の時点を速さから決めるしかない。係数 m は固定の値にし、
-  空きメモリなどの資源の状態は見ない。
+- **実行時の状態で挙動を変えない方針との関係**: 案 S では開始の時点は「2 コマ目がそろったとき」に固定され、速さの見込みを使わない
+  (第 6 版より単純になる)。1 周目の進む速さはデコードの速さ (PC と画像で変わる) で決まるが、これは今も全コマのデコードの終わりが
+  デコードの速さで決まるのと同じ性質で、再生するコマ・順番は変わらない。空きメモリなどの資源の状態は見ない。
 
 ## 6. GIF・APNG
 
 - 3 つのデコーダは同じ形 (`into_frames()` のループ、毎コマの縮小と変換) なので、§4・§5 をそのまま使う。
-- 通常のファイルの GIF / APNG と、通常のファイル・ZIP 内の WebP がアニメになる。ZIP 内の GIF / APNG は今どおり 1 コマ目の静止画で、
-  この変更の範囲外 ([表示の設計](display-pipeline.md) のアニメーションの節)。
+- 通常のファイルと ZIP 内の GIF / APNG / WebP が、どれもアニメになる (§1.90 [`0940ff1e5`] から。`src/app.rs` の全画面の読み込みが ZIP を
+  `CanonicalImageSource::ArchiveEntry` で渡し、`Display` では全コマを指定する。既存のテスト `full_frames_returns_animated_for_all_archive_entry_formats`)。
+  6 つとも同じストリームの経路に移し、今の挙動を残す。第 6 版までは「ZIP 内の GIF / APNG は 1 コマ目の静止画」と書いていたが、
+  これは [表示の設計](display-pipeline.md) のアニメーションの節の古い記述を写したもので、コードと食い違っていた (段 1 の実装担当の指摘、2026-12-15)。
+  表示の設計の記述も、段 1 の実装で直す。
+- 総コマ数 `total_frames` は、`image` の公開の wrapper からは取れない。WebP は `image-webp` の `num_frames`、APNG は `png` の
+  `animation_control` を、デコードに使うのと同じ bytes / reader から読む (どちらも今の依存に含まれる crate。取り出し方は実装でコードを確かめる)。
 - GIF・APNG の速さは未計測。計測テストは拡張子で GIF・APNG も読めるので、試験画像を足せば同じ形で測れる。
 
 ## 7. 状態を減らす工夫 (検討した結果)
@@ -349,9 +365,9 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
 | 全コマ数を先に知る | ヘッダにあるものだけ使う (WebP・APNG)。GIF は前もって数えず、読み終わってから始める (§5)。「未完か」は `stream` だけで決まる |
 | テクスチャを 1 枚にしてコマごとに書き換える (agy の案 2) | 不採用。ループのたびに転送が続き、読み手 16 か所の形が変わる。VRAM の節約は別の課題 (§9) |
 | 動画と同じ先読みリング (agy の案 3) | 不採用。4K はデコードがコマの間隔に追いつかず (§2.3 の 5)、ループのたびに落ちる |
-| 重いアニメもすぐ始め、1 周目はゆっくり | 不採用 (利用者の判断、§8 の B) |
+| 重いアニメもすぐ始め、1 周目はゆっくり | 12-14 は不採用 (§8 の B)。**2026-12-15 に WebP・APNG で採用 (§8 の S、案 S)**。開始の条件も時刻の状態も要らず、`Start` を頭と一緒に送るだけになる。GIF は今回は変えない (§9) |
 | 軽いものも含めて全部、読み終わるまで待つ | 不採用 (利用者の判断、§8 の B′ の (a))。いちばん単純 (`Start` も条件も要らない) だが、追いつく軽いアニメも待つことになり、§1.1082 の目的 (待たずに始める) が軽いものでも失われる。段 1 だけで止めればこの形になる |
-| 間に合う時点で始める (§5) | **採用 (利用者の判断、§8 の B′ の (b))**。重いものは待って普通の速さ、軽いものはすぐ始まる。条件は worker の中の純粋な関数で、UI は `Start` を受けるだけ。読んでいないコマの delay は見込まず下限 20 ms を使う |
+| 間に合う時点で始める (§5) | 12-14 に採用 (利用者の判断、§8 の B′ の (b))、段 2 で実装 (`980f6c041`)。2026-12-15 に案 S で置き換え。重いものは待って普通の速さ、軽いものはすぐ始まる。条件は worker の中の純粋な関数で、UI は `Start` を受けるだけ。読んでいないコマの delay は見込まず下限 20 ms を使う |
 | 2 コマ目で条件を満たせば始め、満たさなければ読み終わるまで | 不採用 (利用者の判断、§8 の B′ の (c))。待つ側は途中で止まらないが、待ちが長い (4K×120 で約 8.2 秒に対し約 11 秒)。2 コマ目で始めたものの止まり方は (b) と同じ |
 | N の分からない GIF も 2 コマ目で頭を送り `End` で始める | 不採用。`End` が全コマの後ろに来るので開始がコマ数に比例して遅れる。段 1 の送り方にする (§5) |
 | 始める時点を UI が決める (取り込みの速さを UI で測る) | 不採用。UI に時刻の状態が増える。取り込みは再生より遅れない (§5 の段 1) ので、worker のデコードの速さだけで足りる |
@@ -383,6 +399,19 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
   示したうえでの選択。**
 - **C. 「アニメーションを読み込み中…」の表示**: 今は全コマのデコード中に出る。段 2 では再生しながら読み続けるので、
   (a) 未完の間はずっと出す、(b) 再生が末尾で次のコマを待っている間だけ出す、のどちらか。おすすめは (b)。
+  → 2026-12-15 の S で、WebP・APNG は (a) に変わった (下)。GIF は (b) のまま。
+- **S. B と B′ の見直し (2026-12-15 夜、統括経由の利用者の決定)**: 5ch 新スレ >>173 の「内蔵グラボだと負荷が高い」を受け、利用者は
+  「GIF のように時間の流れが重要でないなら、すぐ見られるスロー再生の方が嬉しいかも」と考え、次を決めた (統括の伝えた言葉:
+  「WebP・APNG で S」)。
+  - 対象は WebP と APNG (通常のファイルと ZIP 内の両方)。2 コマ目がそろった時点で頭と一緒に `Start` を送り、再生を始める。
+    「開いてから 1 秒」の待ちは足さない。追いつかないときは末尾で次のコマを待つ (コマは飛ばさない)。全コマがそろった 2 周目から普通の速さ。
+  - GIF は今回は変えない (全コマを読み終えてから再生)。v6.4 で案 S に乗せる候補 (§9)。
+  - 待つ間の表示は、1 周目の読み込みが終わるまでコマ数の進み具合を出し続ける (150 ms の閾値で出たり消えたりさせない)。
+    スローなのが読み込み中だからと分かるようにするため。位置・見た目は今の「アニメーションを読み込み中…」に合わせ、新しい部品は足さない。
+  - 見積もりの時点で伝えた困る場面: 表示から外れると 1 コマ目に戻して全コマを捨てる (A) ので、重いものは開くたびに 1 周目がスローになり、
+    2 周目の前に閉じると毎回スローしか見ない。時間の流れが意味を持つアニメは 1 周目が崩れ、速さもコマごとに揺れる。負荷 (デコードと
+    GPU への転送の総量) そのものは下がらない。メモリの上限 (§1.1090) で全コマを持てなくなると、重いものは 2 周目もスローのままになる
+    (上限の設計で扱いを決める)。
 
 ## 9. 範囲の外 (別の項目)
 
@@ -391,6 +420,13 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
 - **メモリの上限** (バックログ [§1.1090](next-release-backlog.md)): 全コマを CPU (`frame_pixels`) と VRAM の両方に持つのは今と同じ。4K×120 で 4 GB ずつ。
   コマの保持の上限・CPU 側を持たない形は、読み手 (分析・パイプラインの表示・比較) の扱いを決めてから別に設計する。
 - リモート (mIV Remote) のアニメは別の経路 (`src/remote_ipc/container.rs`) で、この変更の範囲外。
+- **GIF を案 S に乗せる** (v6.4 の候補、2026-12-15 の利用者の決定で今回は見送り): 案 S は総コマ数を使わないので、GIF も 2 コマ目で頭と
+  `Start` を送れる (`src/fs_animation.rs` の頭を送る条件 `total_frames.is_some_and(|total| total > 1)` を外す)。通常のファイルと ZIP 内、
+  1 コマだけの GIF の静止画への fallback、2 コマ目でアニメと確定する `on_animation_confirmed` の経路に触れるので、試験の手直しが増える。
+  待つ間の表示は総コマ数の無い形 (コマ数だけ) になる。
+- **読み込み中の毎フレームの描き直し**: 未完のストリームがある間は毎フレーム描き直す (§4.3、§7 の「worker から UI を起こす」は不採用)。
+  案 S で 1 周目の再生中も読み込みが続くので、この間の描画の負荷が内蔵 GPU で目立つかもしれない (未計測)。追記を受け取った pass だけ
+  描き直す形などは別に検討する。
 
 ## 10. 確かめる範囲と試験 (実装時)
 
@@ -413,17 +449,239 @@ fs_pending だけを止めている境界は、頭を受け取った後のスト
   - 同じフレームで egui が pass を再実行しても、1 回の pass でストリームごとに 1 枚であること。
   - 連結読みの分割表示で同じ元画像の左右 2 段が見えているときも、1 回の service で 1 枚だけ追記されること。
   - エントリの破棄 (先読みの範囲の外・世代の更新) で取消が立つこと。同じ idx の新しい読み込みが来たとき古いストリームが残らないこと。
-  - 開始の条件の関数: 計測の値 (§5) で 720p・1080p lossless が n = 2、1080p×60 lossy が n ≈ 15、4K×120 が n ≈ 90 になること。
-    端の 2 つの条件のどちらかだけ満たす場合に始めないこと。1 コマ目だけ delay が長い画像 (独立レビュー 5 回目の反例) で早く始めないこと。
-    N が分からないときは段 1 の送り方になり、`Start` が先頭に来ること。
+  - 開始 (案 S): WebP・APNG (通常のファイルと ZIP 内) は、頭の直後に `Start` が来て、頭を採用した時点で再生できること
+    (`Start` と `Frame`(2 コマ目) は頭の送信前に積んでおく。UIの受取順は頭 → `Start` → `Frame`(2 コマ目) → 残りの `Frame` → `End`。TopLevel の service で頭を採用した pass で再生できる状態になる)。デコードが追いつかないときは末尾で待ち、
+    次のコマが届いた pass で 1 コマだけ進むこと (コマを飛ばさない)。`End` の後の 2 周目は delay どおりに進むこと。
+    N が分からないとき (GIF) は今どおり段 1 の送り方になり、`Start` が先頭に来ること (GIF が今どおりであることを 1 本で固定する)。
+    第 6 版の開始の条件の関数とその試験は外す。
   - 再生の合図: `playable` でない間は `advance_animation` が進めず 1 コマ目のままであること。`Start` (または `Start` の無い `End`) で
     `next_frame_at` が置き直され、待った時間で 1 コマ目を飛ばさないこと。一時停止中に `Start` が来ても進まないこと。段 1 で `Start` が
     先頭に来て、取り込みの途中でも再生が始まること。
-  - 待つ間の表示: §4.8 の 1→2 で表示が途切れないこと (通常の `Display` と昇格の両方で、150 ms をまたいで引き継ぐ場合)、2 で進み具合 (総コマ数のあるとき) が出ること、始めたら消えること、
-    3 は `Playing` で期限から 150 ms 過ぎてだけ出ること (一時停止中は出ないこと)。GIF は流れる帯のままであること。
+  - 待つ間の表示: §4.8 の 1→2 で表示が途切れないこと (通常の `Display` と昇格の両方で、150 ms をまたいで引き継ぐ場合)、
+    WebP・APNG は 2 で再生中も `End` まで進み具合 (コマ数 / 総コマ数) が出続け、末尾の待ちが 150 ms より短くても長くても消えたり出直したりしないこと、
+    一時停止中も読み込み中なら出ること、`End` で消えること。GIF の 3 は `Playing` で期限から 150 ms 過ぎてだけ出ること (一時停止中は出ないこと)、流れる帯のままであること。
   - 段 2: worker が 2 コマ目で頭を送ること、受信口を落とすと残りをデコードせずに止まること (デコードしたコマ数で確かめる)、
     途中の失敗で `PromotionFailed` になること。
   - テクスチャの名前・順番・delay・画素が今と同じこと (`load_animation_textures` のテストを引き継ぐ)。
 - perf: 頭を作った時点の `fs.ready` (今回足した項目、`frames` は 1)、全コマがそろった時点の `fs.anim_complete` (コマ数・頭からの時間)。
   段ごとに、この計測テストと perf ログで開始までの時間と UI の止まり (`analyze_perf.py hitches`) を比べる。
 - 公開文書: 挙動が変わる段で、マニュアルのアニメの説明 (読み込み中の表示) と表示の設計の文書を更新する。
+
+## 実装の記録 (段 1)
+
+2026-12-15。段1のコードと回帰テストを追加。ビルド・check・test・clippy・実機・性能測定は、
+利用者の指示により実装担当では実行せず、設計担当の共有runnerへ引き継ぐ。段2は未実装。
+
+- `src/fs_animation.rs` の `FsLoadResult::from_animation_frames` は、従来どおり全コマを読んだ後で
+  頭と `Start` / 残りの `Frame` / `End` を作る。`AnimationDecodeStats::total_frames` は、同じreaderを
+  一時的に借用し、WebPは `image-webp 0.2.5` の `WebPDecoder::num_frames`、APNGは既存 `png` の
+  `Reader::info().animation_control().num_frames` から得てreaderを元位置へ戻す。GIFはNone。
+  `image` wrapperが内部decoderを公開しないため、利用者が許可した同版の直接依存を1件追加した。
+- ZIP内GIF/APNGを静止画扱いにする前提は、既存コードと
+  `full_frames_returns_animated_for_all_archive_entry_formats` に反していた。設計担当の078dae268と
+  利用者の訂正に従い、通常ファイル・ZIP内の3形式、合計6経路の再生を保持する。
+- `src/app.rs::poll_prefetch` はticketをpendingからbacklog、採用後はstreamへ移し、
+  upload→寿命判定→背景pollだけの1通追記の順にする。`End`でdisarmし、失敗・切断は既存のPromotionFailedへ戻す。
+  `FsCacheEntry::Animated` は、静止画へ戻す際に原寸を保つため `source_dims` も保持する。
+  `load_animation_textures`と追記は画素のArcを共有し、テクスチャの名前・順序・delayを保持する。
+- `src/ui_fullscreen.rs::animation_display_set_at` と `src/app.rs::animation_display_set` は、昇格の
+  受付・取消・採用・stream寿命で共有する。連結読みは従来どおり現在unitの元画像集合であり、
+  viewportの全可視ページへ広げない。分割中は元画像1件、見開きは同じcompositionの両側を使う。
+  全unitを毎poll組み直さず、既存の現在compositionを解決する。新しいファイル・DB読取は追加しない。
+  ページ一覧中の集合は空で、従来の `page_is_displayed_now` に無かった一覧中の昇格抑止が加わる。
+- §4.7の「全部戻す」は、利用者と統括の2026-12-15の合意を優先し、ページめくり開始時に限り
+  **移動先unitに属さない**頭・streamを停止する。`defer_page_turn_full_resolution_work(target_idx)` の
+  呼出元はland-openの既存idxを渡す。保持したstreamの追記も、確定前は通常backlogと同じadmissionで止める。
+  退避では既存 `FullscreenDecode::terminate_on_park` が所有contextの全streamを止める。
+  `is_pending`はMounted/AtRestともstreamとbacklog頭を含む。snapshot・snapshot専用park・viewport lifecycleは変更しない。
+- 進行表示は `current_animation_expansion_progress` に集約し、pending→backlog→表示entryを調べる。
+  既存テスト用の `current_animation_expansion_started_at` は、このhelperへ委譲するcfg(test)の互換入口にした。
+  再生前は実効の起点を保ち、総数があれば「n / N」と割合、GIFはコマ数と流れる帯を使う。
+  再生後の末尾待ちはPlayingかつ期限150ms経過だけ。UI文字列の変更は `scripts/check_ui_glyphs.py` の確認対象。
+- perfは頭の `fs.ready` のframesを1とし、Endで `fs.anim_complete` にframes / since_head_msを記録する。
+- test-scriptの安定判定をソースで確認した。`src/app/test_script_support/stability.rs::test_script_surface_observation`
+  はFullscreenDecodeを除外し、`ContextRef::test_script_stability` 自身はfs_pending/streamを読まない。
+  画面のpage_load判定は既存の `fs_page_load_state` を使い、頭の採用後はDisplayReadyである。
+  is_pending拡張によって新たにblockerとなる既存シナリオは見つからなかった。回帰対象は既存
+  `test_script_stability_reads_root_and_at_rest_pending_without_mount_or_drain` と、新規のstream所有境界テスト。
+- 既存テストは削除しない。完成済みAnimated fixtureへstream=None/source_dims=Noneを補い、
+  旧Animated結果fixtureをticket付き頭へ移す。ページめくりの既存呼出テストにはtarget idxを渡す。
+  `promotion_only_asks_one_predicate_whether_a_page_is_displayed` は、共有helperの結果である
+  `animation_displayed.contains` も認識するよう更新する (単一の表示述語を使う検査の目的は維持)。
+- 新規テストはすべて `anim_stream_1082_` で始まる。fs_animationの7本とcanonicalの1本は
+  メッセージ順序、Arc共有、開始/完了/一時停止、失敗/切断、取消所有、ヘッダreader復元と6経路の総数を検証する。
+  appの24本は頭の移譲、両pollの予算・寿命冪等性、各表示入口、ページめくりadmission、退避・兄弟不変、
+  進行表示とtest-script安定判定を検証する。ui_fullscreenの5本は実advance handlerと、縦/横・見開き・分割・
+  動画混在・末尾表紙での表示集合と実continuous unitとの一致を検証する。未実行のため成功証拠には含めない。
+- 一覧を閉じた後の昇格テストは、元ページへのCancelと別アニメページへのSelectの2ケースを
+  本番の `handle_page_overview_command` で確定し、次の表示フレームが使う
+  `ensure_fs_display_page_load` → `ensure_fs_page_load_with_priority` を通して昇格pendingを確認する。
+  昇格helperの直接呼出による再開確認は使わない。共有runnerで報告されたテストの借用エラー3件は、
+  ページめくり先idxを呼出前のローカル変数に取り出す形で修正した。今回のcargo検証はfmtのみ。
+
+## 実装の記録 (段 2)
+
+この節は第6版の開始条件を実装した時点の記録。現在の開始規則は末尾の「実装の記録 (案S)」を参照。
+
+2026-12-15。段1のa5d21ef3fから実装。今回の実装担当はcargo・ビルド・テスト・agy・独立レビューを実行していない。
+コンパイルと試験の成功証拠は、設計担当の共有runnerへ引き継ぐ。設計の前提とコードの追加の食い違いは見つからなかった。
+
+- `src/fs_animation.rs` の `decode_*_frames_from_reader` はコマの返却先 `AnimationFrameTarget` を受け、
+  3形式が共通の `decode_animation_frames` を使う。従来の公開APIはCollectを選び、追加した6本の
+  `*_cancellable_to` APIは表示workerからStreamを選べる。GIFの2枚目の確認通知、APNG/WebPのヘッダ確認、
+  WebPの背景色、nextの直後と結果確認後の取消チェックは保つ。
+- Buffered/Streamingの単一ownerで、既知N>1のWebP/APNGは2コマ目に頭、その後Frameを順に送る。
+  `animation_stream_can_start` は純粋関数で、Dはdelayを各20ms以上にして合計し、dは2コマ目からの
+  nextと変換の時間合計/(n−1)。固定m=1.25・f=20msで§5の両端条件を評価し、n=Nは計算せず開始する。
+  Startは1回だけ。送信失敗・取消はCancelledで閉じ、途中のdecode失敗はFailedを送り、静止画fallbackへ戻らない。
+  未知NのGIF/APNGは全コマ収集を維持し、1コマのみ・頭より前の失敗は既存の静止画fallbackへ進む。
+- `src/canonical_image_loader.rs::decode_canonical_resolved_streaming` を表示worker用に追加。
+  `CanonicalDecodeCompletion` のImageとAnimationStreamedで、すでに頭を送った終端を型で区別する。
+  既存の `decode_canonical_image` / `decode_canonical_resolved` はCollectのまま。同じsource・fallback・EXIF経路を共有し、
+  Remoteや分析用の読取にstreamの終端を持ち込まない。`CanonicalDecodeOptions` と既存結果型は変更しない。
+- `src/app.rs::decode_fullscreen_resolved_with_permit` は同期decodeの終端までpermitを保持し、頭の通知では返さない。
+  RAW Fullの既存permit移譲は維持する。fullscreen workerは頭の送信用callbackとStartのperf用callbackを渡し、
+  既送信streamに頭を重複送信しない。全コマ収集時の既存fs.decode_endは同じ終端で発行し、stream経路も同じ形式で出す。
+  `fs.anim_start` にn / elapsed_ms (worker開始から)を出す。総数不明の経路でも頭の送信時に開始を記録する。
+  段1のUIにあるfs.ready(frames=1)とEnd受信時のfs.anim_complete(frames / since_head_ms)はそのまま使う。
+- 頭の採用後にcurrent_loadingが解除され隣のFirstFrameOnly先読みが始まる既存経路を維持する。
+  UIの寿命・追記・再生・detached述語・viewport経路・snapshot・§11は変更しない。新しいUIスレッドI/Oも足さない。
+- `docs/display-pipeline.md`・`docs/async-architecture.md`を段2へ更新。
+  `htdocs/mimageviewer/manual/fullscreen.html` のアニメーション説明に、途中からの開始、開始待ちと次コマ待ちの表示を追記。
+  版番号や内部の受渡し用語は使わない。
+- 新規試験は20本。名前は全て `anim_stream_1082_` から始まる。
+  `src/fs_animation/stage2_tests.rs` の15本は開始条件の計測値、両端条件、長い初回delay、n=N、2コマ目の頭、
+  デコード数による送信停止、Startの一度だけの送信、既存位置での取消、未知N、静止fallback、PromotionFailed、
+  各形式の実ファイル/bytesと確認通知を検証する。
+  `src/canonical_image_loader.rs` の2本は通常/ZIPの6経路と検証済みbytesの画素・delay・順序・開始位置、および1コマの静止fallback。
+  `src/app/anim_stream_1082_stage2_tests.rs` の3本は頭/Start/終端までのpermit、受信口の取消、
+  実Appの頭採用→追記→Endと未完中の隣先読みを検証する。既存の全形式archiveテストとtextureの名前/順序/delay/画素検証は維持する。
+  eguiを使う追加試験はrun_pass出力を明示破棄し、末尾でtake_delta().clear()を呼ぶ。
+
+### 段1・段2のレビュー指摘への対応
+
+2026-12-15、980f6c041からの修正。以下は設計担当がコード照合して採用した指摘への対応であり、
+今回の実装担当はcargo・テスト・agy・独立レビューを実行していない。
+
+- 第3の意見の指摘: 一覧中の表示集合は空になるが、現在ページが既に表示可能でkeep範囲も変わらないと、
+  `reconcile_paged_prefetch_window` は `update_prefetch_window` を呼ばない。連結読み側にも既存の昇格取消はあるが、
+  一覧中はその描画・先読み更新を必ず通るわけではない。このため、頭の前のAnimationPromotionが残っていた。
+  `reconcile_animation_stream_lifetimes` が表示集合外の昇格pendingも取り消すよう修正した。
+  Displayのpendingと未採用のDisplay頭の寿命は変更しない。
+- pending取消の判定は `cancel_animation_promotions_outside` にまとめた。
+  pollの冪等な寿命判定、`update_prefetch_window` と連結読みの既存の即時取消経路が同じ関数を使う。
+  既存の先読み更新直後の取消保証を維持するため、呼出箇所は残す。
+- ページめくりのdeferは従来どおり全pendingを退役し、移動先の頭・streamを保持する。
+  land-openは同期して進み、`open_fullscreen_with_metadata_boundary_inner` がfullscreen_idxを移動先へ
+  採用してからそのページのload/promotionを受け付ける。旧idxの期間に新しい移動先昇格を作らない。
+  この順序と、移動先のpresentation確定待ち中に両pollが同じ昇格ticketを保つことを試験で固定する。
+  新しい時間窓・例外用フラグ・detached経路は追加しない。
+- 独立実装レビュー (1回目) のP3: 直接pollを2回呼ぶ試験に加え、既存のHeadlessEpiIntegrationから実App更新を
+  実行し、既存のDiscardFirst pluginでrequest_discardを起こす試験を追加。
+  App::ui→update_frame→FullscreenDecodeの背景serviceという本番の配線を通し、
+  同じフレームのpass 0/1で見開き両streamのコマ数が1枚ずつ増えることを既存の観測点で調べる。
+  この試験のための製品コードの変更はない。
+- 寿命判定は、未完streamも昇格pendingも無ければ表示集合の作成前にreturnする。
+  未キャッシュの見開きunitのbuild counterで、不要な表示集合の解決をしないことを検証する。
+- 追加試験:
+  - `anim_stream_1082_overview_cancels_pre_head_promotions_and_reopens_via_display_owner`
+    (GIF/WebPの頭前、両pollの冪等性、Cancelで元ページ・Selectで別アニメへ戻る本番経路)。
+  - `anim_stream_1082_overview_keeps_display_pending_across_both_poll_origins`
+    (Displayのpendingを保持)。
+  - `anim_stream_1082_page_turn_landing_keeps_target_promotion_during_presentation`
+    (defer→本番landing→表示確定待ちで同じ移動先ticketを保持)。
+  - `anim_stream_1082_idle_lifetime_check_skips_display_set_resolution`
+    (静止画のみなら表示集合を作らない)。
+  - `anim_stream_1082_real_full_discard_services_each_stream_once_per_pass`
+    (実際のegui再passと本番の背景service経路、2ページ各1枚/pass)。
+
+## 実装の記録 (案S)
+
+- 2026-12-15夜の利用者の決定と、送信順の訂正 (`87538ee59`、§5・§10) を反映。
+  `src/fs_animation.rs::decode_animation_frames` は既知NのWebP/APNGで2コマ目ができると、
+  頭→Start→2コマ目のFrame→残りのFrame→Endの順に送る。
+  `animation_stream_can_start`、`AnimationStreamStart`、delay合計と2コマ目以降の平均時間の計測を削除。
+  `on_start` はStart送信の直後にn=2で呼び、既存の `fs.anim_start` を維持する。
+  通常ファイル・ZIPは同じdecode経路。GIF/未知NのAPNGの収集、1コマfallback、取消位置、permitの寿命は維持。
+- `src/app.rs::current_animation_expansion_progress` は総数のあるstreamをEndまで進行表示の対象にする。
+  Playing/Paused、末尾の待ちの長さによらず同じ `expansion_started_at` と150msの表示ゲートを引き継ぐ。
+  総数不明のstreamの開始後は従来のPlayingかつ末尾の期限超過150msの判定を保つ。
+  `advance_animation`、1通/passの受信規則、detachedの述語・viewport経路の製品コード変更はない。
+- 文書は `docs/display-pipeline.md` のアニメーション節、`docs/async-architecture.md` のstream受渡し、
+  `htdocs/mimageviewer/manual/fullscreen.html` のアニメーション説明を更新。UI文字列・表示部品は追加しない。
+- 追加試験:
+  - `src/app/anim_stream_1082_tests.rs`:
+    - `anim_stream_1082_s_head_start_is_consumed_only_by_background_service`
+      (TopLevelでの頭採用passはStartのみ受信、viewport採用は次のTopLevelで開始、次passから1枚ずつ)。
+    - `anim_stream_1082_s_known_total_progress_stays_until_end_while_playing_or_paused`
+      (WebP/APNG、各コマ数、末尾/途中、短い/長い待ち、一時停止、固定起点と初回150ms、Endで消える)。
+  - `src/ui_fullscreen/anim_stream_1082_tests.rs`:
+    - `anim_stream_1082_s_slow_first_loop_waits_without_skipping_then_obeys_second_loop_delays`
+      (両形式、背景serviceとviewport pollを通すpass、末尾待ち、1枚ずつの取り込み/再生、End後の各delay)。
+- 改名して送り方も合わせて検証する試験:
+  `anim_stream_1082_playing_stall_progress_uses_deadline_and_excludes_paused_or_buffered` を
+  `anim_stream_1082_gif_collects_before_start_and_only_reports_playing_tail_stalls` に変更。
+  実GIFを全コマ収集してからStart先頭で渡し、Playingでの150ms境界・Paused/後続コマありで非表示・流れる帯用の値を固定する。
+- 更新した既存試験:
+  - `src/fs_animation/stage2_tests.rs`:
+    `anim_stream_1082_head_is_sent_at_second_decode_and_messages_are_ordered`、
+    `anim_stream_1082_start_is_sent_once_before_end_with_later_frames`、
+    `anim_stream_1082_stream_cancellation_stops_at_existing_frame_boundary`、
+    `anim_stream_1082_midstream_failure_polls_to_promotion_failed` はStart先頭の厳密な順序へ変更。
+  - `src/canonical_image_loader.rs`:
+    `anim_stream_1082_stage2_canonical_six_sources_preserve_frames_and_start_order` はWebP/APNGを3コマにし、
+    通常ファイル/ZIP/verified bytesで頭→Start→後続各Frame→Endと既存収集経路との画素/delay一致を検証。
+    既存2コマfixtureは保持し、fixture helperだけ3コマにも対応させた。
+  - `src/app/anim_stream_1082_stage2_tests.rs`:
+    `anim_stream_1082_stage2_callbacks_keep_decode_permit_through_completion`、
+    `anim_stream_1082_stage2_live_head_adoption_allows_prefetch_before_decode_ends` はn=2のStartと先頭受信を検証。
+  - `src/app/anim_stream_1082_tests.rs`:
+    `anim_stream_1082_progress_preserves_decode_and_promotion_start_through_head_adoption` はStart後も同じ起点の進捗が続きEndで消えることへ変更。
+    `anim_stream_1082_progress_backlog_and_gif_keep_existing_origin_and_unknown_total` は内容を維持してtexture deltaの後片付けを追加。
+- 削除した試験 (開始条件そのものの撤去に伴う):
+  `anim_stream_1082_start_thresholds_match_measurements`、`anim_stream_1082_start_requires_both_endpoints`、
+  `anim_stream_1082_long_first_delay_does_not_predict_unread_delays`、`anim_stream_1082_complete_starts_without_unsigned_underflow`。
+  汎用のStart待ち/Paused/Start無しEndのプロトコル試験、texture名/順序/delay/画素の既存試験は維持。
+- 設計との差異はない。cargo・ビルド・試験は実行せず、検証は設計担当のrunner待ち。
+  Rustはrustfmtを直接実行して整形する。変更したegui試験は終了時に未適用のtexture deltaを破棄する。
+
+## 実装の記録 (案Sの起点・候補選択・頭の公開)
+
+- 独立実装レビュー (再レビュー) の指摘、第 3 の意見の指摘への対応。
+  `src/app.rs::current_animation_expansion_progress` は既知Nのstreamで `expansion_started_at` が無い場合、
+  `head_created_at` を起点にする。後者はworkerのデコード時刻ではなく、同ファイルの頭採用時の `Instant::now()`。
+  一覧中や表示外の通知を捨てる処理は変更せず、再入場後の頭採用から150msの表示ゲートを適用する。
+- 同helperは全表示ページのpending・backlog・stream・GIFの末尾待ちを比較して、最も古い起点の候補を返す。
+  同時刻の候補は現在ページ→idxの順を保持する。新しい相方のpendingで既に出ている進捗が消えず、
+  その候補のEnd/表示離脱後に次の候補へ移る。描画helperとdetachedの述語・viewport経路は変更しない。
+- `src/fs_animation.rs::decode_animation_frames` はStartと2コマ目のFrameを先積みしてから `send_head` を呼ぶ。
+  `on_start` は頭の送信が成功した後。受信口の公開直後のTopLevel採用でも先頭のStartを受信できる。
+  送信失敗でCancelledを返す規則は維持する。
+- 追加試験:
+  - `src/app/anim_stream_1082_tests.rs`:
+    - `anim_stream_1082_known_total_recovers_origin_after_overview_discards_confirmation`
+      (一覧で確認通知を捨て、本番のCancel処理で閉じ、既知Nの頭を採用。WebP/APNGの採用時刻・150ms・n/N・End)。
+    - `anim_stream_1082_known_total_recovers_origin_after_page_round_trip_discards_confirmation`
+      (本番のopen/prefetch更新で隣へ移動して戻る。離脱前に記録済み/表示外で通知受信の両方。
+      補完起点はテストで設定せず、UIの採用時に生成された時刻を検証)。
+    - `anim_stream_1082_spread_oldest_progress_survives_companion_promotion_until_end`
+      (Aの表示中に本番のB昇格を開始し、Aの起点・コマ数を保持。AのEnd後にBへ切替)。
+    - `anim_stream_1082_oldest_progress_compares_backlog_stream_pending_and_gif_tail`
+      (異なる種類の候補間の最古選択、同時刻の現在ページ優先、backlogからstreamの起点継承、GIF末尾待ち)。
+  - `src/fs_animation/stage2_tests.rs`:
+    - `anim_stream_1082_head_callback_already_contains_start_and_second_frame`
+      (WebP/APNGのcallback内でStart→2コマ目を受信、n=2のon_startは成功したcallback後に1回)。
+- 更新した既存試験:
+  `anim_stream_1082_stage2_live_head_adoption_allows_prefetch_before_decode_ends` は、decoderの `send_head` の中で
+  本番のTopLevel pollを通し、その採用passのplayableと、次passの2コマ目の追記を確認する形へ変更。
+  既存のFullscreenViewportでの採用経路も同じ試験のループで維持し、次のTopLevelがStartだけを受けることを確認する。
+  `anim_stream_1082_stage2_callbacks_keep_decode_permit_through_completion` は公開時に受信口が空という旧前提を外し、
+  既存のpermit・全メッセージ順序・画素/delayの検証を保持する。
+  `anim_stream_1082_rejected_head_stops_at_second_frame` に拒否時のon_start禁止を追加。
+  `anim_stream_1082_receiver_drop_stops_without_decoding_remaining_frames` は、callbackが受信口だけを捨てた場合、
+  次の3コマ目のFrame送信で切断を検出して止まることを正確な枚数で検証する形へ変更。
+  先積み済みのStart/2コマ目は公開前には切断せず、callbackの受理成功後にon_startを呼ぶため、
+  `anim_stream_1082_stage2_dropped_head_receiver_cancels_without_another_result` も開始通知は1回とする。
+  既存の `anim_stream_1082_s_known_total_progress_stays_until_end_while_playing_or_paused` は維持。
+- 設計担当の今回の指示とコードの追加の食い違いはない。cargo・ビルド・試験は未実行でrunnerへ引き継ぐ。
+  rustfmtの直接実行と差分の形式検査だけを行い、変更したegui試験は終了時にtexture deltaを破棄する。

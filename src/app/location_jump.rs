@@ -62,9 +62,13 @@ impl App {
     }
 
     pub(super) fn location_jump_admission_blocked(&mut self) -> bool {
-        self.location_jump_snapshot_blocked()
+        let blocked = self.location_jump_snapshot_blocked()
             || self.main_chrome_pointer_blocked()
-            || self.document_open_modal_admission_blocked()
+            || self.document_open_modal_admission_blocked();
+        if blocked && self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("location_jump");
+        }
+        blocked
     }
 
     pub(crate) fn dispatch_address_input(&mut self, target: LocationJumpTarget) {
@@ -1443,8 +1447,10 @@ mod tests {
                 })
                 .unwrap();
                 app.folder_nav_pending = Some(super::super::FolderNavPending {
-                    cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    rx,
+                    owner: app.capture_folder_nav_request_owner_with_cancel(std::sync::Arc::new(
+                        std::sync::atomic::AtomicBool::new(false),
+                    )),
+                    rx: rx.into(),
                     forward: true,
                     mode: super::super::FolderNavMode::Grid,
                 });

@@ -1,6 +1,18 @@
-# eframe 0.37.0 のローカル変更（段2c-1）
+# eframe 0.38.0 のローカル変更（段2c-1）
+
+更新基準: [egui 0.38 更新計画](../../docs/egui-0.38-update-plan.md) §1・§3・§4（2026-12-15）。
+原本: crates.io `eframe` 0.38.0、archive SHA-256 `3b97e2e4b2c3b6322927d71869d13046eccaf0e7c8dd6f41da503a4d5aca5278`。
+上流 commit: `21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67`（`crates/eframe`）。
+原本ファイル inventory は [upstream-provenance.json](../upstream-provenance.json)。
+再取り込みは `python vendor/import-upstream.py --version 0.38.0 eframe`（既存の配置先は上書きしない）。
+
+各節の「0.38.0 判定」が今回の採否。既存 mIV 差分は上流と重なる箇所も含めて維持し、
+採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
+それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
 
 ## 起動固定費: Renderer-independent App::on_exit (2026-12-09)
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 本体が glow を有効にしなくなった後も、workspace の feature 統合では glow が有効になる。
 `-p mimageviewer` と `--workspace` で署名が変わらないよう、`App::on_exit` を
@@ -10,6 +22,8 @@ workspace 内で使っていない。設計は [test-speed-report.md](../../docs
 ワイルドカード腕で扱えるようにする（feature 統合の有無による到達不能腕の警告も避ける）。
 
 ## §1.919: Native input timestamp lifetime and pass clock (2026-11-27)
+
+0.38.0 判定: 移植。時計・native 登録を残し、about_to_wait 全体の event loop context は上流 #8832 と同等でも mIV 側を維持する。
 
 Windows の内部 msg hook は利用者の event_loop_builder より先に設定する。
 既存 NativeWindowAllocationLease が timestamp subclass の設置・退役も所有する。
@@ -23,6 +37,8 @@ web は Windows 入力注釈を生成しないため input_clock=None の既定�
 以下は**実装担当の内部確認**であり、正式な独立レビュー・受入れではない。
 
 ## 範囲と分類
+
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
 
 | 項目 | 分類 | 変更・維持する契約 |
 | --- | --- | --- |
@@ -53,6 +69,8 @@ README.md、Cargo.toml.orig、同梱Cargo.lockは0.37原本のまま残す。
 
 ## deltaの所有境界
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 各viewportのUI出力は、対象が存続するかを調べる前に共有pending ownerへ一度だけappendする。
 通常paintは同じmut deltaを段2b consumerへ渡し、非描画／消滅時も同consumerへ渡す。
 同ID内のwhole→partial列を維持し、set drain→upload／submit→free drainは段2b側が完結する。
@@ -66,6 +84,8 @@ eframe回帰はrenderer未準備時の共有owner保持・子消滅と兄弟不�
 
 ## 後続へ残す境界
 
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
+
 - 2c-2: アプリ共通pending_raw_inputのviewport移管、childのtake前skip判断。
 - 2c-3: 案BのWindows最小化UI継続、UI／surface描画分離、描画なしaction完結、immediate子自身の描画資格。
 - 2c-4: 子Close受付・消費・非描画退役、root logic-only Close確定の追加回帰。
@@ -77,6 +97,8 @@ Screenshot前倒し取り込みも2c-3へ残し、既存保留Screenshotの移�
 実行command・件数・exit code・未実施・handoff境界は[段2検証台帳](../../docs/egui-0.37-stage2-verification.md)。
 
 ## 段2c-2: 保留RawInputのviewport所有（2026-10-17）
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 `d9a28e0f3`上で上記2c-1の未実装項目のうち入力所有・skip保持を実装した。
 以下は**実装担当の内部確認**。正式な独立レビュー・ACCEPTではない。
@@ -105,6 +127,8 @@ Screenshot前倒し取り込みも2c-3へ残し、既存保留Screenshotの移�
 実window／live試験は実行しない。検証件数・変異試験は段2台帳を参照。
 
 ## 段2c-3a: 案Bのroot／deferred Fullとsurface分離（2026-10-17）
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 `1034d4ea4`上へ、合意済み案Bの主経路だけを実装した（b・新規）。
 以下は**実装担当の内部確認**であり、正式な独立レビュー・ACCEPTではない。
@@ -140,6 +164,8 @@ immediate子の描画資格と非描画出力・当該子UI action完結は2c-3b
 
 ## 段2c-3b: immediate子自身の描画資格と出力完結（2026-10-17）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 `fb43c743f`上へ合意済み案Bのimmediate部分を実装した（b・新規）。
 以下は**実装担当の内部確認**であり、正式な独立レビュー・ACCEPTではない。
 
@@ -167,6 +193,8 @@ native/run.rs・scheduler・root製品graph・双方のlockは不変。追加rep
 
 ## 段2c-4a: 子Closeの非描画受付・消費・退役（2026-10-17）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 `41ec02184`上へ、合意済みの子Close lifecycleを実装した（b・新規）。
 以下は**実装担当の内部確認**であり、正式な独立レビュー・ACCEPTではない。
 
@@ -192,6 +220,8 @@ rootの終了／tray契約と製品graphは変更せず、root logic-only Close�
 
 ## 段2c-4b: root logic-only Close確定回帰（2026-10-17）
 
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
+
 `19fc1e55a`上へ案B15の回帰を追加した（b・新規）。**実装担当の内部確認**であり、独立ACCEPTではない。
 wgpu／glowのfeature別2件が、共通の実EpiIntegration::update_logic_onlyをfake Appと実行する。
 App::uiはpanic、commandsはlogicだけから返す。root Close入りRawInputで、logic直後・native効果前に
@@ -206,6 +236,8 @@ tray・保存・settings-family・ZIPの製品policy、新pending bool・queue�
 
 
 ## Stage 3: approved viewport retirement (design revision 4.5, 2026-10-17)
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 Implementation record only; independent acceptance and execution evidence belong
 in the stage-3 verification ledger.
@@ -260,6 +292,8 @@ exactly-once transfer.
 
 ## Stage 3: formal vendor graph
 
+0.38.0 判定: 判断変更。正式 vendor と root / standalone graph を0.38へそろえる。以下の準備 graph の記述・結果は履歴。
+
 Earlier descriptions of vendor-next/preparation-only graphs are historical.
 Stage 3 uses the formal vendor/ crates from the root Cargo.toml and Cargo.lock.
 Each normalized vendor manifest has its own [workspace] and [patch.crates-io]
@@ -275,6 +309,8 @@ that runtime checks or release gates have passed.
 
 
 ## Stage 3: discard texture delivery (design revision 4.6, 2026-10-17)
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 Implementation record and implementer internal inspection only. Independent
 acceptance and command results belong in the stage-3 verification ledger.
@@ -297,6 +333,8 @@ acceptance and command results belong in the stage-3 verification ledger.
 
 ### Review A: idle retirement resource delivery
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 Both native finish_retirement adapters collect Context cleanup deltas through
 the shared finish_retirement_texture_delta dispatcher. Only a nonempty shared
 batch enters the lazy resource consumer; free-only remains nonempty. Ordinary
@@ -311,7 +349,9 @@ empty repeated delivery, manager-generated sets and free-only cleanup without a
 UI pass, and no duplicate consumer entry. This is dispatcher/resource evidence,
 not an end-to-end native WindowEvent or real-GL test. A missing GPU adapter fails
 the wgpu regression. Execution/mutation results belong in the stage-3 ledger.
-# Stage 5 Rust warning cleanup (2026-10-17)
+## Stage 5 Rust warning cleanup (2026-10-17)
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 The mIV window-witness serial counter uses `AtomicU64::try_update` instead of
 the deprecated `fetch_update` alias, with identical arguments, orderings and
@@ -319,6 +359,8 @@ closure. Local Rust standard-library rustdoc metadata confirms stabilization
 in Rust 1.95.0, matching this crate's MSRV. See the stage-5 verification ledger.
 
 ## Stage 7: startup retirement publication regression (2026-10-17)
+
+0.38.0 判定: 移植。上流のフォント遅延生成と合わせ、未公開 atlas の予約保持・初回 Full 公開境界と回帰を残す。
 
 The WGPU idle-retirement regression now enters the actual child-close dispatcher
 32 times before any Full pass, with a real offscreen Renderer/device/queue. It
@@ -336,6 +378,8 @@ regressions reproduced InvalidDimension(Zero(X)); details are in
 `docs/egui-0.37-stage7-startup-atlas-verification.md`.
 
 ## 実機50 C: native allocation と入力登録の所有（2026-11-14）
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 全child版の承認範囲で `native_window_input` を追加。`Context` に属する共有registryから、
 `NativeWindowAllocation { viewport_id, registration, window_id, windows_hwnd }` を参照する。
@@ -388,6 +432,8 @@ Cargo実行・独立レビュー・受入結果は
 
 ## 依頼55 独立レビュー: 診断の製品sink（2026-11-15）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 native allocation入力診断のInfo targetを`eframe::native_window_input::diagnostic`へ固定する。
 製品のlog facadeは正確なこのtargetとegui-winitのpointer診断だけを通常sinkへ通す。
 vendor全体のInfo、近似target、毎frameログは許可しない。上流へ戻す際は製品側の
@@ -398,8 +444,22 @@ allocation leaseや配送対応の寿命をこの判定で変更しない。根�
 
 ## 依頼55: 反復するmain fullscreen退役のheadless対照（2026-11-15）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 既存Wgpu／Glow lifecycle adapterでchildのImmediate／Deferred切替と、別main viewerの
 Immediate生成・明示退役を3往復し、生存child／兄弟のnative leaseとWindowId配送対応が
 保たれることを検査する。backend製品lifecycleは変更していない。実配送mapにないprimary押下だけは
 共通の型付き `UnmappedWindowId` 診断を出し、State以前の欠落を区別する（配送先は推定しない）。App層の反復試験と
 State変換の試験を分け、実OSイベント到達の証明とは扱わない。
+
+## 0.38: dispatch_timers_before_paint と event loop context（2026-12-15）
+
+0.38.0 判定: 判断変更。上流 #8938 の option と引き回しを取り込み、mIV の NativeOptions は明示的に false にする（更新計画 §3.1）。
+
+上流の既定 true は RedrawRequested の前にスレッド全窓の WM_TIMER を最大16件 dispatch する。
+mIV の独自窓の SetTimer と native 入力時刻の所有へ再入の順序を増やさないため、0.37 と同じ
+false を指定する。vendor の上流既定を変えるものではない。慣性スクロールの改善は、
+再入の監査と touchpad の実機確認を伴う別項目として扱う。
+`about_to_wait` 全体を `with_event_loop_context` で包む mIV 差分は、上流 #8832 と同等でも残す。
+viewport の生成・退役・非描画の所有を保ち、embedded_views、output_hook、transparent、
+present_with_transaction、immediate Screenshot の上流追加も両 backend へ合わせる。

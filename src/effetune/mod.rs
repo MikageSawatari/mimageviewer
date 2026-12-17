@@ -1951,26 +1951,27 @@ fn load_worker(
     let state = saved
         .as_ref()
         .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
-    let sample_rate = crate::video::audio::default_output_sample_rate().unwrap_or(48_000);
     let path_string = bundle.to_string_lossy();
-    bridge
-        .add_plugin(
-            &path_string,
-            sample_rate,
-            480,
-            false,
-            true,
-            state.as_deref(),
-            pos,
-            size,
-        )
-        .map_err(|error| {
-            if state.is_some() && error.contains("restore_state") {
-                EffetuneFailure::RestoreFailed(error)
-            } else {
-                EffetuneFailure::LoadFailed(error)
-            }
-        })?;
+    crate::video::audio_device::load_running_plugin(
+        crate::video::audio_device::PluginLoadEntry::Effetune,
+        &*bridge,
+        crate::video::audio_device::PluginLoad {
+            path: &path_string,
+            block_size: 480,
+            bypass: false,
+            hidden: true,
+            state: state.as_deref(),
+            position: pos,
+            size: size,
+        },
+    )
+    .map_err(|error| {
+        if state.is_some() && error.contains("restore_state") {
+            EffetuneFailure::RestoreFailed(error)
+        } else {
+            EffetuneFailure::LoadFailed(error)
+        }
+    })?;
     bridge
         .try_reset_plugins_sync()
         .map_err(EffetuneFailure::ProcessFailed)?;

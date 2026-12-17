@@ -13,6 +13,68 @@ const X: ModelKind = ModelKind::UpscaleMangaJaNai2x1200p;
 const Y: ModelKind = ModelKind::UpscaleMangaJaNai2x1300p;
 const Z: ModelKind = ModelKind::UpscaleMangaJaNai2x1400p;
 
+struct InjectedTileFailure {
+    runtime: *const AiRuntime,
+    kind: UpscaleModelRef,
+    error: AiError,
+}
+
+thread_local! {
+    // Inference runs on the caller's thread; the blender alone is spawned.
+    // Match the runtime and model so unrelated inference cannot consume this.
+    static TILE_FAILURE: std::cell::RefCell<Option<InjectedTileFailure>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+pub(super) fn injected_tile_failure(
+    runtime: &AiRuntime,
+    kind: UpscaleModelRef,
+) -> Result<(), AiError> {
+    TILE_FAILURE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_some_and(|injected| {
+            std::ptr::eq(injected.runtime, runtime) && injected.kind == kind
+        }) {
+            Err(slot.take().unwrap().error)
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn with_tile_failure<T>(
+    runtime: &AiRuntime,
+    kind: ModelKind,
+    error: AiError,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            TILE_FAILURE.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    TILE_FAILURE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        assert!(slot.is_none(), "tile failure injection must not nest");
+        *slot = Some(InjectedTileFailure {
+            runtime,
+            kind: kind.into(),
+            error,
+        });
+    });
+    let _clear = Clear;
+    let result = run();
+    TILE_FAILURE.with(|slot| {
+        assert!(
+            slot.borrow().is_none(),
+            "inference must consume the failure"
+        );
+    });
+    result
+}
+
 fn environment() -> ort::environment::Environment {
     crate::ai::runtime::build_ort_environment(
         ort::init_from(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll"))
@@ -201,7 +263,7 @@ fn nomosuni_fixture_produces_two_times_dimensions_without_trt() {
         &|_, _| panic!("fixture must retain its acquired lease"),
     )
     .unwrap();
-    assert_eq!(output.image.size, [140, 130]);
+    assert_eq!(output.image.resolution(), [140, 130]);
     assert_eq!(
         runtime.model_lease_count_for_test(ModelKind::UpscaleNomosUni2x),
         0
@@ -243,9 +305,9 @@ fn prepared_request_is_pinned_before_inference_and_through_last_tile() {
         timings.tiles.len() + 1
     );
     assert_eq!(runtime.model_lease_count_for_test(X), 0);
-    assert_eq!(output.image.size, [80, 74]);
+    assert_eq!(output.image.resolution(), [80, 74]);
     let expected = egui::Color32::from_rgba_unmultiplied(51, 102, 153, 127).to_array();
-    assert!(output.image.pixels.iter().all(|pixel| {
+    assert!(output.image.pixels().iter().all(|pixel| {
         pixel
             .to_array()
             .iter()
@@ -283,7 +345,7 @@ fn cpu_session_does_not_start_gpu_pressure_monitor_with_directml_or_trt_runtime(
             pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None)
         });
         let (output, timings) = result.unwrap();
-        assert_eq!(output.image.size, [80, 74]);
+        assert_eq!(output.image.resolution(), [80, 74]);
         assert!(!timings.tiles.is_empty());
         assert_eq!(starts, 0, "actual CPU session must not query DXGI");
         assert_eq!(runtime.model_lease_count_for_test(X), 0);
@@ -326,7 +388,7 @@ fn another_thread_can_evict_between_tiles_without_removing_request_model() {
     assert_eq!(runtime.model_lease_count_for_test(X), 1);
     resume_tx.send(()).unwrap();
     let (output, timings) = request.join().unwrap().unwrap();
-    assert_eq!(output.image.size, [80, 74]);
+    assert_eq!(output.image.resolution(), [80, 74]);
     assert!(timings.tiles.len() > 1);
     assert_eq!(runtime.model_lease_count_for_test(X), 0);
 }
@@ -653,7 +715,7 @@ fn ordinary_video_frame_continues_tiles_and_finish_under_still_image_eviction_pr
     resume_tx.send(()).unwrap();
     let (output, timings) = frame.join().unwrap().unwrap();
     assert!(timings.tiles.len() > 1);
-    assert_eq!(output.image.size, [80, 74]);
+    assert_eq!(output.image.resolution(), [80, 74]);
     assert_eq!(runtime.model_lease_count_for_test(video), 0);
     assert!(
         !runtime.is_loaded(video),
@@ -867,4 +929,201 @@ fn isolated(name: &str) -> bool {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn ai_1126_upscale_stale_lease_stops_before_borrowing_recreated_session() {
+    if isolated("ai_1126_upscale_stale_lease_stops_before_borrowing_recreated_session") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let prepared = prepare(&runtime, &environment, X, model_path(&directory));
+    let recreated = Mutex::new(None);
+    let result = pipeline(
+        &runtime,
+        prepared,
+        &Arc::new(AtomicBool::new(false)),
+        Some(&|done, total| {
+            if done == 0 {
+                return;
+            }
+            assert!(total > 1);
+            assert_eq!(done, 1, "a stale request must not finish another tile");
+            let error = runtime.with_session(X, |_| {
+                Err::<(), _>(AiError::OrtStatus {
+                    code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+                    detail: "injected device loss between tiles".into(),
+                })
+            });
+            assert!(error.is_err());
+            *recreated.lock().unwrap() = Some(acquire(&runtime, &environment, X));
+        }),
+    );
+    assert!(matches!(
+        result,
+        Err(AiError::SessionDiscardedAfterDeviceLoss)
+    ));
+    assert_eq!(runtime.model_lease_count_for_test(X), 1);
+    drop(recreated);
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+}
+
+#[test]
+fn ai_1126_final_denoise_device_loss_does_not_continue_upscale() {
+    if isolated("ai_1126_final_denoise_device_loss_does_not_continue_upscale") {
+        return;
+    }
+    use crate::ai::final_pipeline::*;
+    use crate::mangajanai_addon::{MangaAdmitted, Snapshot};
+    use crate::mangajanai_trt_addon::TrtEngineSnapshot;
+    const DENOISE: ModelKind = ModelKind::DenoiseRealplksr;
+    const UPSCALE: ModelKind = ModelKind::UpscaleRealEsrganAnime6B;
+    struct Progress<'a>(&'a AiRuntime);
+    impl FinalAiProgressSink for Progress<'_> {
+        fn denoising(&self, done: usize, total: usize) {
+            if done == 0 {
+                return;
+            }
+            assert!(total > 1);
+            assert_eq!(done, 1);
+            self.0
+                .with_session(DENOISE, |_| {
+                    Err::<(), _>(AiError::OrtStatus {
+                        code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+                        detail: "injected device loss after denoise tile".into(),
+                    })
+                })
+                .unwrap_err();
+        }
+        fn upscaling(&self, _: usize, _: usize) {
+            panic!("device-lost denoise must stop before upscale");
+        }
+    }
+    let environment = environment();
+    let runtime = AiRuntime::cpu_with_session_for_test(
+        DENOISE,
+        SessionExecutionProviders::WithoutDirectMl,
+        session(&environment, 1),
+    );
+    runtime.insert_session_for_test(
+        UPSCALE,
+        SessionExecutionProviders::WithoutDirectMl,
+        session(&environment, 4),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let manager = crate::hq_model_addon::test_support::manager(directory.path().to_owned());
+    let result = execute_selected_final_ai(
+        &runtime,
+        &manager,
+        FinalAiExecutionRequest {
+            source: Arc::new(egui::ColorImage::filled([300, 300], egui::Color32::GRAY)),
+            denoise_kind: Some(DENOISE),
+            upscale_kind: Some(UPSCALE.into()),
+            background_mode: 0,
+            manga_levels_strength: 0,
+            snapshot: MangaAdmitted {
+                models: Arc::new(Snapshot::installed_at_for_test(3, directory.path())),
+                engines: Arc::new(TrtEngineSnapshot::usable_for_test(4)),
+            },
+            info: Default::default(),
+            upscale_snapshot: None,
+        },
+        &Arc::new(AtomicBool::new(false)),
+        &Progress(&runtime),
+    );
+    let Err(FinalAiExecutionError::Failed(error)) = result else {
+        panic!("device-lost denoise must fail the final request");
+    };
+    assert_eq!(
+        error.diagnostic().kind,
+        crate::ai::failure::FailureKind::Inference
+    );
+    assert_eq!(error.diagnostic().ort_code, None);
+    assert_eq!(
+        error.to_string(),
+        AiError::SessionDiscardedAfterDeviceLoss.to_string()
+    );
+    assert!(!runtime.is_loaded(UPSCALE));
+}
+
+#[test]
+fn ai_1126_final_denoise_inference_device_loss_preserves_original_failure() {
+    if isolated("ai_1126_final_denoise_inference_device_loss_preserves_original_failure") {
+        return;
+    }
+    use crate::ai::final_pipeline::*;
+    use crate::mangajanai_addon::{MangaAdmitted, Snapshot};
+    use crate::mangajanai_trt_addon::TrtEngineSnapshot;
+    const DENOISE: ModelKind = ModelKind::DenoiseRealplksr;
+    const UPSCALE: ModelKind = ModelKind::UpscaleRealEsrganAnime6B;
+    const DETAIL: &str = "denoise-original-failure-1126: DML HRESULT 887A0005";
+    struct Progress(AtomicUsize);
+    impl FinalAiProgressSink for Progress {
+        fn denoising(&self, done: usize, _: usize) {
+            assert_eq!(done, 0, "the first denoise tile must fail inference");
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn upscaling(&self, _: usize, _: usize) {
+            panic!("device-lost denoise must stop before upscale");
+        }
+    }
+    let environment = environment();
+    let runtime = AiRuntime::cpu_with_session_for_test(
+        DENOISE,
+        SessionExecutionProviders::WithoutDirectMl,
+        session(&environment, 1),
+    );
+    runtime.insert_session_for_test(
+        UPSCALE,
+        SessionExecutionProviders::WithoutDirectMl,
+        session(&environment, 4),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let manager = crate::hq_model_addon::test_support::manager(directory.path().to_owned());
+    let original_error = AiError::OrtStatus {
+        code: ort::sys::OrtErrorCode::ORT_EP_FAIL as i32,
+        detail: DETAIL.into(),
+    };
+    let original_detail = original_error.to_string();
+    let progress = Progress(AtomicUsize::new(0));
+    let result = with_tile_failure(&runtime, DENOISE, original_error, || {
+        execute_selected_final_ai(
+            &runtime,
+            &manager,
+            FinalAiExecutionRequest {
+                source: Arc::new(egui::ColorImage::filled([300, 300], egui::Color32::GRAY)),
+                denoise_kind: Some(DENOISE),
+                upscale_kind: Some(UPSCALE.into()),
+                background_mode: 0,
+                manga_levels_strength: 0,
+                snapshot: MangaAdmitted {
+                    models: Arc::new(Snapshot::installed_at_for_test(3, directory.path())),
+                    engines: Arc::new(TrtEngineSnapshot::usable_for_test(4)),
+                },
+                info: Default::default(),
+                upscale_snapshot: None,
+            },
+            &Arc::new(AtomicBool::new(false)),
+            &progress,
+        )
+    });
+    let Err(FinalAiExecutionError::Failed(error)) = result else {
+        panic!("device-lost denoise must fail the final request");
+    };
+    assert_eq!(progress.0.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        error.diagnostic().kind,
+        crate::ai::failure::FailureKind::Inference
+    );
+    assert_eq!(
+        error.diagnostic().ort_code,
+        Some(ort::sys::OrtErrorCode::ORT_EP_FAIL as i32)
+    );
+    assert_eq!(error.to_string(), original_detail);
+    assert!(error.to_string().contains(DETAIL));
+    // The actual failing inference callback reached runtime invalidation.
+    assert!(!runtime.is_loaded(DENOISE));
+    assert!(!runtime.is_loaded(UPSCALE));
 }

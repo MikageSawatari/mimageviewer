@@ -12,13 +12,13 @@ const MAX_BLACK_BRIGHTENING: f64 = 16.0;
 /// to fit AI chroma, then shrink chroma uniformly to the largest in-gamut scale.
 /// A zero mix emits base luma; white and black may shift within the bounds above.
 pub fn compose(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> ColorImage {
-    let [w, h] = base.size;
+    let [w, h] = base.resolution();
     if w == 0 || h == 0 {
         return base.clone();
     }
     assert_eq!(
         w.checked_mul(h),
-        Some(base.pixels.len()),
+        Some(base.pixels().len()),
         "invalid base image"
     );
     assert!(
@@ -33,7 +33,7 @@ pub fn compose(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> ColorIm
     );
     let mix = f64::from(mix.min(200)) / 100.0;
     let pixels = base
-        .pixels
+        .pixels()
         .par_iter()
         .enumerate()
         .map(|(index, pixel)| {
@@ -59,7 +59,7 @@ pub fn compose(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> ColorIm
             Color32::from_rgba_unmultiplied(out[0], out[1], out[2], a)
         })
         .collect();
-    ColorImage::new(base.size, pixels)
+    ColorImage::new(base.resolution(), pixels)
 }
 
 fn chroma_luminance(y: f64, d: [f64; 3]) -> f64 {
@@ -132,11 +132,11 @@ mod sana_colorize_compose_tests {
     }
 
     fn old_compose(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> ColorImage {
-        let [w, h] = base.size;
+        let [w, h] = base.resolution();
         let mix = f64::from(mix.min(200)) / 100.0;
         ColorImage::new(
-            base.size,
-            base.pixels
+            base.resolution(),
+            base.pixels()
                 .par_iter()
                 .enumerate()
                 .map(|(index, pixel)| {
@@ -189,13 +189,13 @@ mod sana_colorize_compose_tests {
         for mix in [0, 1, 33, 100, 137, 200] {
             let old = old_compose(&base, &result, mix);
             let new = compose(&base, &result, mix);
-            for (i, pixel) in base.pixels.iter().enumerate() {
+            for (i, pixel) in base.pixels().iter().enumerate() {
                 let color = bilinear(&result, i % 257, i / 257, 257, 37);
                 if fits_unchanged(*pixel, color, mix) {
-                    assert_eq!(new.pixels[i], old.pixels[i], "index={i}, mix={mix}");
+                    assert_eq!(new.pixels()[i], old.pixels()[i], "index={i}, mix={mix}");
                     checked += 1;
                 }
-                assert_eq!(new.pixels[i].a(), pixel.a());
+                assert_eq!(new.pixels()[i].a(), pixel.a());
             }
         }
         assert!(checked > 30_000);
@@ -217,10 +217,10 @@ mod sana_colorize_compose_tests {
                     let color = [r.into(), g.into(), b.into()];
                     for mix in 0..=200 {
                         let output = compose(&base, &result, mix);
-                        for (i, pixel) in base.pixels.iter().enumerate() {
+                        for (i, pixel) in base.pixels().iter().enumerate() {
                             if fits_unchanged(*pixel, color, mix) {
                                 assert_eq!(
-                                    output.pixels[i],
+                                    output.pixels()[i],
                                     old_pixel(*pixel, color, f64::from(mix) / 100.0),
                                     "rgb={r},{g},{b}, gray={i}, mix={mix}"
                                 );
@@ -253,7 +253,7 @@ mod sana_colorize_compose_tests {
                         rgb: rgb.to_vec(),
                     };
                     assert_eq!(
-                        compose(&base, &result, 100).pixels[0],
+                        compose(&base, &result, 100).pixels()[0],
                         old_pixel(pixel, color, 1.0)
                     );
                     checked += 1;
@@ -275,7 +275,7 @@ mod sana_colorize_compose_tests {
             };
             for mix in [1, 25, 100, 200] {
                 let output = compose(&base, &result, mix);
-                for (index, pixel) in output.pixels.iter().enumerate() {
+                for (index, pixel) in output.pixels().iter().enumerate() {
                     let [r, g, b, a] = pixel.to_array();
                     assert!(r.max(g).max(b) > r.min(g).min(b));
                     let y = luminance([r.into(), g.into(), b.into()]);
@@ -351,17 +351,17 @@ mod sana_colorize_compose_tests {
             let target = chroma_luminance(0.0, d);
             assert!(target > 0.0 && target <= MAX_BLACK_BRIGHTENING);
             assert_eq!(
-                output.pixels[0],
+                output.pixels()[0],
                 Color32::from_rgb(black[0], black[1], black[2])
             );
             let black_y = luminance(black.map(f64::from));
             assert!(black_y > 0.0 && black_y <= MAX_BLACK_BRIGHTENING + 0.5);
             assert_eq!(
-                output.pixels[1],
+                output.pixels()[1],
                 Color32::from_rgb(middle[0], middle[1], middle[2])
             );
             assert_eq!(
-                output.pixels[2],
+                output.pixels()[2],
                 Color32::from_rgb(white[0], white[1], white[2])
             );
         }
@@ -414,7 +414,7 @@ mod sana_colorize_compose_tests {
             h: 1,
             rgb: vec![0, 255, 0],
         };
-        let pixel = compose(&base, &result, 100).pixels[0].to_array();
+        let pixel = compose(&base, &result, 100).pixels()[0].to_array();
         assert_eq!(pixel, [30, 255, 30, 255]);
         let darkening = 255.0 - luminance([pixel[0].into(), pixel[1].into(), pixel[2].into()]);
         assert!(darkening > MAX_WHITE_DARKENING);
@@ -471,7 +471,7 @@ mod sana_colorize_compose_tests {
                 black_box(&output);
                 eprintln!(
                     "stage_i_compose pixels={} threads={} iteration={iteration} implementation={} elapsed_ms={:.3}",
-                    base.pixels.len(),
+                    base.pixels().len(),
                     rayon::current_num_threads(),
                     if old { "old_reference" } else { "stage_i" },
                     elapsed.as_secs_f64() * 1000.0,
@@ -492,10 +492,10 @@ mod sana_colorize_compose_tests {
         // This fixture fits unchanged at both mixes (rule 1), so keeping
         // luminance is still required even though other fixtures may move it.
         for mix in [100, 200] {
-            assert!(fits_unchanged(base.pixels[0], [150.0, 100.0, 110.0], mix));
+            assert!(fits_unchanged(base.pixels()[0], [150.0, 100.0, 110.0], mix));
         }
-        let full = compose(&base, &result, 100).pixels[0].to_array();
-        let double = compose(&base, &result, 200).pixels[0].to_array();
+        let full = compose(&base, &result, 100).pixels()[0].to_array();
+        let double = compose(&base, &result, 200).pixels()[0].to_array();
         let chroma = |rgb: &[u8]| rgb.iter().max().unwrap() - rgb.iter().min().unwrap();
         assert!(chroma(&double[..3]) > chroma(&full[..3]));
         for pixel in [full, double] {
@@ -524,7 +524,7 @@ mod sana_colorize_compose_tests {
         // hi=10.116 (rule 0). The optimal Y'=106.320428... lies within
         // the allowed luminance interval, and one common scale 255/420 maps
         // red/blue to 255/0.
-        let pixel = compose(&base, &result, 200).pixels[0].to_array();
+        let pixel = compose(&base, &result, 200).pixels()[0].to_array();
         assert_eq!(pixel, [255, 73, 0, 255]);
         let darkening = 128.0 - luminance([pixel[0].into(), pixel[1].into(), pixel[2].into()]);
         assert!(darkening > 0.0 && darkening <= MAX_WHITE_DARKENING + 0.5);
@@ -533,9 +533,9 @@ mod sana_colorize_compose_tests {
         // Y=128 happens to round to the same RGB as clipping at the old Y.
         // Y=191 is budget-limited to Y'=127 and distinguishes uniform scaling
         // from per-channel clipping, which would instead give [255,72,0].
-        assert_eq!(output.pixels[191].to_array(), [255, 98, 35, 255]);
+        assert_eq!(output.pixels()[191].to_array(), [255, 98, 35, 255]);
         let optimal_target: f64 = 255.0 * 175.116 / 420.0;
-        for (gray, pixel) in output.pixels.iter().enumerate() {
+        for (gray, pixel) in output.pixels().iter().enumerate() {
             let [r, g, b, a] = pixel.to_array();
             let change = luminance([r.into(), g.into(), b.into()]) - gray as f64;
             assert!((-MAX_WHITE_DARKENING - 0.5..=MAX_BLACK_BRIGHTENING + 0.5).contains(&change));
@@ -575,15 +575,15 @@ mod sana_colorize_compose_tests {
             for mix in [0, 1, 25, 50, 100] {
                 let output = compose(&source, &result, mix);
                 if mix == 0 {
-                    assert_eq!(output.pixels[0], Color32::BLACK);
-                    assert_eq!(output.pixels[255], Color32::WHITE);
+                    assert_eq!(output.pixels()[0], Color32::BLACK);
+                    assert_eq!(output.pixels()[255], Color32::WHITE);
                 } else {
                     for index in [0, 255] {
-                        let [r, g, b, _] = output.pixels[index].to_array();
+                        let [r, g, b, _] = output.pixels()[index].to_array();
                         assert!(r.max(g).max(b) > r.min(g).min(b));
                     }
                 }
-                for (index, pixel) in output.pixels.iter().enumerate() {
+                for (index, pixel) in output.pixels().iter().enumerate() {
                     let [r, g, b, _] = pixel.to_srgba_unmultiplied();
                     let change = luminance([r as f64, g as f64, b as f64]) - index as f64;
                     assert!(
@@ -612,14 +612,14 @@ mod sana_colorize_compose_tests {
         };
         let zero = compose(&source, &result, 0);
         // BT.709(20,120,200) = 104.516, rounded to 105 in every channel.
-        assert_eq!(zero.pixels[0], Color32::from_gray(105));
-        for pixel in &zero.pixels {
+        assert_eq!(zero.pixels()[0], Color32::from_gray(105));
+        for pixel in zero.pixels() {
             let [r, g, b, _] = pixel.to_array();
             assert_eq!((r, g), (g, b));
         }
         for mix in [0, 1, 100] {
             let output = compose(&source, &result, mix);
-            for (base, out) in source.pixels.iter().zip(&output.pixels) {
+            for (base, out) in source.pixels().iter().zip(output.pixels()) {
                 assert_eq!(base.a(), out.a());
             }
         }
@@ -634,9 +634,9 @@ mod sana_colorize_compose_tests {
                 h: 1,
                 rgb: rgb.to_vec(),
             };
-            let zero = compose(&base, &result, 0).pixels[0];
+            let zero = compose(&base, &result, 0).pixels()[0];
             assert_eq!(zero, Color32::from_gray(105));
-            let one = compose(&base, &result, 1).pixels[0];
+            let one = compose(&base, &result, 1).pixels()[0];
             for channel in 0..3 {
                 assert!(zero.to_array()[channel].abs_diff(one.to_array()[channel]) <= 3);
             }
@@ -661,8 +661,8 @@ mod sana_colorize_compose_tests {
             rgb: vec![150, 100, 110],
         };
         let base = ColorImage::filled([1, 1], Color32::from_gray(128));
-        let full = compose(&base, &result, 100).pixels[0];
-        let half = compose(&base, &result, 50).pixels[0];
+        let full = compose(&base, &result, 100).pixels()[0];
+        let half = compose(&base, &result, 50).pixels()[0];
         for (a, b) in full.to_array()[..3].iter().zip(&half.to_array()[..3]) {
             assert!((f64::from(*b) - (128.0 + f64::from(*a)) * 0.5).abs() <= 1.0);
         }
@@ -684,7 +684,7 @@ mod sana_colorize_compose_tests {
                 h: 1,
                 rgb: rgb.to_vec(),
             };
-            let output = compose(&base, &result, 100).pixels[0].to_array();
+            let output = compose(&base, &result, 100).pixels()[0].to_array();
             for channel in 0..3 {
                 assert!((f64::from(output[channel]) - exact[channel]).abs() <= 0.5);
                 assert!((0.0..=255.0).contains(&exact[channel]));

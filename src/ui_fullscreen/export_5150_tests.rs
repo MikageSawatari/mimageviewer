@@ -101,6 +101,7 @@ mod export_5150_tests {
                 edits: item.edits,
                 pdf_render_long_edge: 4096,
                 predicted_size: [8, 8],
+                source_size_before_ai: [8, 8],
                 has_conceal_mask: false,
             }),
             original_selection: [true, false, false, false, false],

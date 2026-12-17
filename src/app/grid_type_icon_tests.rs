@@ -483,7 +483,8 @@ fn thumbnail_type_icon_preserves_small_primary_markers() {
                                                 egui::Vec2::splat(radius * 2.0)
                                             ),
                                             cell,
-                                            &protected
+                                            &protected,
+                                            ui.ctx().pixels_per_point(),
                                         )
                                     ));
                                 }
@@ -503,7 +504,10 @@ fn thumbnail_type_icon_preserves_small_primary_markers() {
                                     assert!(
                                         !icon.rect.intersects(
                                             crate::thumb_overlay_layout::fit_content_marker(
-                                                obstacle, cell, &protected
+                                                obstacle,
+                                                cell,
+                                                &protected,
+                                                ui.ctx().pixels_per_point(),
                                             )
                                         ),
                                         "{item:?}, side={side}"
@@ -517,6 +521,218 @@ fn thumbnail_type_icon_preserves_small_primary_markers() {
         }
     });
     let _ = crate::test_ui::headless_paint_output(output);
+}
+
+/// Preserve the loaded search-folder placement in the default 174x132 preview.
+/// Read the production paint result: recomputing fit_content_marker here would
+/// accept the same right-versus-below regression as the implementation.
+#[test]
+fn thumbnail_type_icon_loaded_search_marker_stays_right_of_type_slot() {
+    let mut observed = Vec::new();
+    for theme in [
+        crate::os_theme::ResolvedTheme::Dark,
+        crate::os_theme::ResolvedTheme::Light,
+    ] {
+        let ctx = egui::Context::default();
+        crate::os_theme::apply_resolved(&ctx, theme);
+        crate::ui_fonts::configure_fonts(&ctx);
+        let preview = Preview::default();
+        let item = items().remove(12).1;
+        assert!(matches!(
+            item,
+            GridItem::SearchContainer {
+                kind: crate::grid_item::SearchContainerKind::Folder,
+                representative: Some(_),
+                ..
+            }
+        ));
+        let mut output = None;
+        let mut measured = None;
+        // Fonts are installed before the first input. The second production
+        // paint pass is the observation, matching the existing fixture warmup.
+        for _ in 0..2 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 260.0),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(1.0);
+            output = Some(crate::test_ui::headless_paint_output(ctx.run_ui(
+                input,
+                |ui| {
+                    let cell = egui::Rect::from_min_size(
+                        egui::pos2(20.0, 20.0),
+                        egui::vec2(preview.width, preview.height),
+                    );
+                    let thumb = thumbnail(ui.ctx(), true);
+                    // These are draw(Preview::default())'s parameters for item 12.
+                    let layout = layout_cell_overlays(
+                        ui.painter(),
+                        cell,
+                        EditBadgeFlags::default(),
+                        if item.accepts_rating() { 4 } else { 0 },
+                        &item,
+                        &thumb,
+                        &[],
+                        None,
+                        None,
+                        false,
+                        VideoThumbnailIndicator::BottomLeftBadge,
+                        AudioThumbnailIndicator::BottomLeftBadge,
+                        false,
+                        Some(12),
+                        None,
+                        None,
+                        true,
+                        ThumbnailNameStyle {
+                            font_scale: preview.font,
+                            max_lines: preview.lines,
+                            prioritize_width: preview.prioritize,
+                            include_image_names: false,
+                        },
+                        preview.show_type_icon,
+                        false,
+                    );
+                    let slot = layout.type_icon.as_ref().expect("default type slot").rect;
+                    let inner = cell.shrink(4.0);
+                    let geometry = search_caption_geometry(
+                        inner,
+                        true,
+                        egui::vec2(0.0, -crate::thumb_overlay_layout::BOOK_RESUME_METER_RESERVE),
+                    );
+                    let color = crate::folder_cell_background::search_folder_path_color(
+                        ui.visuals().dark_mode,
+                    );
+                    let galley = ui.painter().layout_no_wrap(
+                        "\u{1F4C1}".into(),
+                        egui::FontId::proportional(geometry.marker_font),
+                        color,
+                    );
+                    let origin = egui::Align2::LEFT_TOP
+                        .anchor_size(geometry.marker, galley.size())
+                        .min;
+                    let pre_fit =
+                        egui::Shape::galley(origin, galley.clone(), color).visual_bounding_rect();
+                    let protected: Vec<_> = layout
+                        .badge_placements()
+                        .map(|badge| badge.rect)
+                        .chain(layout.check)
+                        .chain(layout.book_resume_meter)
+                        .chain(std::iter::once(geometry.label))
+                        .collect();
+                    // Diagnostics only: full-size axis shifts past the expanded
+                    // slot, not an expected placement or another call to the fitter.
+                    let right = pre_fit.translate(egui::vec2(
+                        (slot.right() + 0.5 - pre_fit.left()).max(0.0),
+                        0.0,
+                    ));
+                    let below = pre_fit.translate(egui::vec2(
+                        0.0,
+                        (slot.bottom() + 0.5 - pre_fit.top()).max(0.0),
+                    ));
+                    let hits = paint_cell(
+                        ui,
+                        cell,
+                        false,
+                        false,
+                        false,
+                        &layout,
+                        &item,
+                        &thumb,
+                        crate::rotation_db::Rotation::None,
+                        None,
+                        false,
+                        VideoThumbnailIndicator::BottomLeftBadge,
+                        AudioThumbnailIndicator::BottomLeftBadge,
+                        false,
+                        Some(0.42),
+                        true,
+                        &crate::folder_cell_background::FolderCellBackground::default(),
+                        None,
+                    );
+                    assert!(hits.contains(slot.center()));
+                    measured = Some((
+                        cell,
+                        slot,
+                        geometry.label,
+                        geometry.marker_font,
+                        galley,
+                        pre_fit,
+                        right,
+                        below,
+                        protected,
+                    ));
+                },
+            )));
+        }
+        let output = output.unwrap();
+        let marker = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "\u{1F4C1}" => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("loaded search-folder marker must be painted");
+        let (cell, slot, label, font_size, galley, pre_fit, right, below, protected) =
+            measured.unwrap();
+        // Emitted measurements have not been executed/confirmed by the author.
+        // Preserve both themes' diagnostics before reporting either failure.
+        eprintln!(
+            "loaded-search-marker theme={theme:?} cell={cell:?} font_size={font_size} ppp={} galley_size={:?} mesh_bounds={:?} pre_fit={pre_fit:?} actual={marker:?} slot={slot:?} label={label:?} protected={protected:?}",
+            ctx.pixels_per_point(),
+            galley.size(),
+            galley.mesh_bounds,
+        );
+        for (name, candidate) in [("right", right), ("below", below)] {
+            let distance_sq = candidate.center().distance_sq(pre_fit.center());
+            let fits = cell.shrink(4.0).contains_rect(candidate)
+                && protected
+                    .iter()
+                    .all(|rect| !rect.expand(0.5).intersect(candidate).is_positive());
+            eprintln!(
+                "loaded-search-marker {theme:?} slot-axis-{name}={candidate:?} distance_sq={distance_sq} fits_all_reservations={fits}"
+            );
+        }
+        for row in &galley.rows {
+            for glyph in &row.row.glyphs {
+                eprintln!(
+                    "loaded-search-marker {theme:?} glyph={:?} row_pos={:?} glyph_pos={:?} font_height={} face_ascent={} face_height={} uv_offset={:?} uv_size={:?} is_color={}",
+                    glyph.chr,
+                    row.pos,
+                    glyph.pos,
+                    glyph.font_height,
+                    glyph.font_face_ascent,
+                    glyph.font_face_height,
+                    glyph.uv_rect.offset,
+                    glyph.uv_rect.size,
+                    glyph.is_color,
+                );
+            }
+        }
+        observed.push((theme, slot, label, marker));
+    }
+    for (theme, slot, label, marker) in observed {
+        assert!(
+            marker.left() >= slot.right()
+                && marker.top() < slot.bottom()
+                && slot.top() < marker.bottom(),
+            "loaded search marker must stay beside the type slot on its right: {theme:?}: marker={marker:?}, slot={slot:?}",
+        );
+        assert!(!marker.intersects(slot), "{theme:?}: {marker:?} / {slot:?}");
+        assert!(
+            !marker.intersects(label),
+            "{theme:?}: {marker:?} / {label:?}"
+        );
+    }
 }
 
 #[test]
@@ -822,17 +1038,26 @@ fn thumbnail_type_icon_all_states_contexts_and_hit_regions() {
     ] {
         for dpi in [1.0, 2.0] {
             let ctx = egui::Context::default();
-            ctx.set_pixels_per_point(dpi);
             crate::os_theme::apply_resolved(&ctx, theme);
             crate::ui_fonts::configure_fonts(&ctx);
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 800.0),
-                )),
+            // The old single pass queued zoom before any input: at DPI 2,
+            // egui replaced its requested rect with the default 10000pt rect / DPI.
+            let screen_size = if dpi == 1.0 {
+                egui::vec2(1200.0, 800.0)
+            } else {
+                egui::vec2(10000.0, 10000.0) / dpi
+            };
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen_size)),
                 ..Default::default()
             };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(dpi);
             let output = ctx.run_ui(input, |ui| {
+                crate::test_ui::assert_logical_viewport(ui.ctx(), screen_size, dpi);
                 let loaded = thumbnail(ui.ctx(), true);
                 let mut cached = loaded.clone();
                 if let ThumbnailState::Loaded { origin, .. } = &mut cached {
@@ -959,7 +1184,6 @@ fn container_type_icon_loaded_projection_matches_no_art_paint_layout_and_hits() 
     ] {
         for dpi in [1.0, 2.0] {
             let ctx = egui::Context::default();
-            ctx.set_pixels_per_point(dpi);
             crate::os_theme::apply_resolved(&ctx, theme);
             crate::ui_fonts::configure_fonts(&ctx);
             let loaded = thumbnail(&ctx, true);
@@ -980,6 +1204,7 @@ fn container_type_icon_loaded_projection_matches_no_art_paint_layout_and_hits() 
                         assert!(matches!(projected, ThumbnailState::NoArt));
                         let expected = container_projection_paint(
                             &ctx,
+                            dpi,
                             &item,
                             &ThumbnailState::NoArt,
                             drive,
@@ -988,6 +1213,7 @@ fn container_type_icon_loaded_projection_matches_no_art_paint_layout_and_hits() 
                         );
                         let actual = container_projection_paint(
                             &ctx,
+                            dpi,
                             &item,
                             projected,
                             drive,
@@ -1032,8 +1258,8 @@ fn container_type_icon_preserves_loaded_image_and_book_page_paint() {
         let projected =
             effective_thumbnail_state(&item, &loaded, crate::grid_item::ContainerIconKinds::ALL);
         assert!(std::ptr::eq(projected, &loaded));
-        let off = container_projection_paint(&ctx, &item, &loaded, false, true, false);
-        let on = container_projection_paint(&ctx, &item, projected, false, true, false);
+        let off = container_projection_paint(&ctx, 1.0, &item, &loaded, false, true, false);
+        let on = container_projection_paint(&ctx, 1.0, &item, projected, false, true, false);
         assert_eq!(on, off, "{item:?}");
         assert!(
             on.2.iter().any(|shape| matches!(
@@ -1047,6 +1273,7 @@ fn container_type_icon_preserves_loaded_image_and_book_page_paint() {
 
 fn container_projection_paint(
     ctx: &egui::Context,
+    native_pixels_per_point: f32,
     item: &GridItem,
     thumb: &ThumbnailState,
     drive: bool,
@@ -1061,63 +1288,70 @@ fn container_projection_paint(
     // Warm font/layout caches once, then retain only the final paint pass.
     for _ in 0..2 {
         let mut geometry = None;
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(320.0, 260.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let rect =
-                    egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(174.0, 132.0));
-                let layout = layout_cell_overlays(
-                    ui.painter(),
-                    rect,
-                    EditBadgeFlags::default(),
-                    4,
-                    item,
-                    thumb,
-                    &["旅行".to_owned()],
-                    None,
-                    None,
-                    drive,
-                    VideoThumbnailIndicator::BottomLeftBadge,
-                    AudioThumbnailIndicator::BottomLeftBadge,
-                    true,
-                    Some(12),
-                    None,
-                    None,
-                    true,
-                    ThumbnailNameStyle {
-                        prioritize_width,
-                        ..Default::default()
-                    },
-                    show_type_icon,
-                    false,
-                );
-                let hits = draw_cell_with_hit_areas(
-                    ui,
-                    rect,
-                    true,
-                    true,
-                    false,
-                    &layout,
-                    item,
-                    thumb,
-                    crate::rotation_db::Rotation::None,
-                    None,
-                    drive,
-                    VideoThumbnailIndicator::BottomLeftBadge,
-                    AudioThumbnailIndicator::BottomLeftBadge,
-                    false,
-                    Some(0.4),
-                    &crate::folder_cell_background::FolderCellBackground::default(),
-                );
-                geometry = Some((layout, hits.rects().to_vec()));
-            },
-        );
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(320.0, 260.0),
+            )),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(native_pixels_per_point);
+        let output = ctx.run_ui(input, |ui| {
+            crate::test_ui::assert_logical_viewport(
+                ui.ctx(),
+                egui::vec2(320.0, 260.0),
+                native_pixels_per_point,
+            );
+            let rect = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(174.0, 132.0));
+            let layout = layout_cell_overlays(
+                ui.painter(),
+                rect,
+                EditBadgeFlags::default(),
+                4,
+                item,
+                thumb,
+                &["旅行".to_owned()],
+                None,
+                None,
+                drive,
+                VideoThumbnailIndicator::BottomLeftBadge,
+                AudioThumbnailIndicator::BottomLeftBadge,
+                true,
+                Some(12),
+                None,
+                None,
+                true,
+                ThumbnailNameStyle {
+                    prioritize_width,
+                    ..Default::default()
+                },
+                show_type_icon,
+                false,
+            );
+            let hits = draw_cell_with_hit_areas(
+                ui,
+                rect,
+                true,
+                true,
+                false,
+                &layout,
+                item,
+                thumb,
+                crate::rotation_db::Rotation::None,
+                None,
+                drive,
+                VideoThumbnailIndicator::BottomLeftBadge,
+                AudioThumbnailIndicator::BottomLeftBadge,
+                false,
+                Some(0.4),
+                &crate::folder_cell_background::FolderCellBackground::default(),
+            );
+            geometry = Some((layout, hits.rects().to_vec()));
+        });
         let output = crate::test_ui::headless_paint_output(output);
         let (layout, hits) = geometry.unwrap();
         result = Some((layout, hits, output.shapes));

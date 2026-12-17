@@ -42,6 +42,10 @@ fn capture(
         .filter_map(|primitive| match primitive.primitive {
             egui::epaint::Primitive::Mesh(mesh) => Some((primitive.clip_rect, mesh)),
             egui::epaint::Primitive::Callback(_) => None,
+            // A clear changes visibility; it cannot be omitted from this mesh-only receipt.
+            egui::epaint::Primitive::Clear(rect) => {
+                panic!("unexpected clear in page turn receipt: {rect:?}")
+            }
         })
         .collect();
     let frame = CapturedFrame {

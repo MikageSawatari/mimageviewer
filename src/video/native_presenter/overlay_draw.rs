@@ -6146,8 +6146,7 @@ fn draw_native_tag_panel(
     ui.add_space(4.0);
 
     if !visible_tags.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(14.0);
+        crate::ui_helpers::indented_wrapped(ui, 14.0, |ui| {
             for def in &visible_tags {
                 let with_hash = format!("#{}", def.name);
                 let is_on = native_tag_is_on(&metadata.current_tags, &def.tag_key);
@@ -6742,6 +6741,14 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 );
             let mut rows = vec![
+                (
+                    "出力",
+                    metadata
+                        .audio_output_status
+                        .strip_prefix("出力: ")
+                        .unwrap_or(&metadata.audio_output_status)
+                        .to_owned(),
+                ),
                 (
                     "文字起こし",
                     crate::transcript_panel::summary_value(transcript),
@@ -8403,6 +8410,94 @@ pub(super) fn layout_truncated_to_width(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use egui_kittest::kittest::Queryable;
+
+    fn tag_wrap_1095_harness() -> egui_kittest::Harness<'static, Vec<NativeOverlayCommand>> {
+        let mut metadata = test_overlay_metadata(
+            String::new(),
+            Ok(crate::video::spherical_metadata::VideoPanoramaTrigger::Auto),
+        );
+        metadata.shortcut_tags = (1..=10)
+            .map(|index| NativeOverlayTagDef {
+                name: format!("tag{index:02}"),
+                tag_key: format!("tag{index:02}"),
+                count: 0,
+                pinned: false,
+                last_applied_at: 0,
+            })
+            .collect::<Vec<_>>()
+            .into();
+        metadata.current_tags = (1..=10)
+            .filter(|index| index % 2 == 0)
+            .map(|index| format!("tag{index:02}"))
+            .collect();
+        crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
+            .with_size(egui::vec2(260.0, 160.0))
+            .build_ui_state(
+                move |ui, commands| {
+                    crate::test_ui::full_viewport_ui(ui, |ui| {
+                        crate::os_theme::apply_dark_ui(ui);
+                        ui.painter().rect_filled(
+                            ui.max_rect(),
+                            0.0,
+                            egui::Color32::from_rgba_unmultiplied(14, 14, 18, 232),
+                        );
+                        draw_native_tag_panel(
+                            ui,
+                            &metadata,
+                            &mut false,
+                            &mut String::new(),
+                            &mut false,
+                            &mut false,
+                            &mut None,
+                            &mut Vec::new(),
+                            commands,
+                        );
+                    });
+                },
+                Vec::new(),
+            )
+    }
+
+    fn assert_tag_wrap_1095_layout(harness: &egui_kittest::Harness<'_, Vec<NativeOverlayCommand>>) {
+        let rects: Vec<_> = (1..=10)
+            .map(|index| harness.get_by_label(&format!("#tag{index:02}")).rect())
+            .collect();
+        crate::ui_helpers::wrapped_layout_tests::assert_wrapped_rows(
+            &rects,
+            harness.ctx.content_rect(),
+            14.0,
+        );
+    }
+
+    #[test]
+    fn native_tag_panel_1095_wrapped_rows_and_toggle_click() {
+        let mut harness = tag_wrap_1095_harness();
+        harness.run();
+        assert_tag_wrap_1095_layout(&harness);
+        harness.get_by_label("#tag10").click();
+        harness.run();
+        assert_eq!(harness.state().len(), 1);
+        assert!(matches!(
+            &harness.state()[0],
+            NativeOverlayCommand::ToggleTag { name } if name == "tag10"
+        ));
+    }
+
+    mod gpu_tests {
+        #[test]
+        fn native_tag_panel_1095_wrapped_snapshot() {
+            let mut harness = super::tag_wrap_1095_harness();
+            harness.run();
+            super::assert_tag_wrap_1095_layout(&harness);
+            harness.snapshot("native_tag_panel_1095_wrapped");
+        }
+    }
+
     #[test]
     fn chrome_suppression_native_info_close_draws_hit_and_emits_explicit_close() {
         use std::sync::{Arc, Mutex};
@@ -8727,6 +8822,7 @@ pub(crate) mod tests {
         >,
     ) -> NativeOverlayMetadata {
         NativeOverlayMetadata {
+            audio_output_status: "出力: 共有 / テスト機器 / 48 kHz 32 bit float".into(),
             item_key: "test-video".to_owned(),
             file_name: "test-video.mp4".to_owned(),
             title: Some(title),

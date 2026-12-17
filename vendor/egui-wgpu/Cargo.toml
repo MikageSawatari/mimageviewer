@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "egui-wgpu"
-version = "0.37.0"
+version = "0.38.0"
 authors = [
     "Nils Hasenbanck <nils@hasenbanck.de>",
     "embotech <opensource@embotech.com>",
@@ -98,17 +98,17 @@ version = "1.25"
 version = "0.2.12"
 
 [dependencies.egui]
-version = "0.37.0"
+version = "0.38.0"
 optional = true
 default-features = false
 
 [dependencies.epaint]
-version = "0.37.0"
+version = "0.38.0"
 features = ["bytemuck"]
 default-features = false
 
 [dependencies.log]
-version = "0.4.34"
+version = "0.4.35"
 features = ["std"]
 
 [dependencies.profiling]
@@ -129,6 +129,7 @@ version = "30.0"
 features = [
     "std",
     "wgsl",
+    "web",
 ]
 default-features = false
 
@@ -259,11 +260,21 @@ level = "warn"
 priority = -1
 
 [lints.rust]
+ambiguous_negative_literals = "warn"
+deprecated_in_future = "warn"
+impl_trait_redundant_captures = "warn"
+macro_use_extern_crate = "warn"
+meta_variable_misuse = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
 trivial_casts = "allow"
 trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unnameable_types = "warn"
 unsafe_code = "deny"
 unused_import_braces = "warn"
 unused_lifetimes = "warn"
+unused_macro_rules = "warn"
 unused_qualifications = "allow"
 
 [lints.rust.future_incompatible]
@@ -293,3 +304,4 @@ egui = { path = "../egui" }
 egui-winit = { path = "../egui-winit" }
 egui-wgpu = { path = "." }
 eframe = { path = "../eframe" }
+epaint = { path = "../epaint" }

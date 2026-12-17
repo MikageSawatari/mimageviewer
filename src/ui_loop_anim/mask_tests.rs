@@ -20,10 +20,10 @@ fn source() -> egui::ColorImage {
 }
 fn raw_source(source: &egui::ColorImage) -> local_adjust_core::RgbaImageBuf {
     local_adjust_core::RgbaImageBuf::new(
-        source.size[0],
-        source.size[1],
+        source.resolution()[0],
+        source.resolution()[1],
         source
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|c| c.to_srgba_unmultiplied())
             .collect(),

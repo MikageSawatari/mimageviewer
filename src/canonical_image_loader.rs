@@ -22,10 +22,10 @@ use crate::raw::{
 };
 
 use crate::fs_animation::{
-    AnimationDecodeResult, AnimationDecodeStats, decode_apng_frames_cancellable,
-    decode_apng_frames_from_bytes_cancellable, decode_gif_frames_cancellable,
-    decode_gif_frames_from_bytes_cancellable, decode_webp_frames_cancellable,
-    decode_webp_frames_from_bytes_cancellable,
+    AnimationDecodeResult, AnimationDecodeStats, AnimationFrameTarget, AnimationStreamCallbacks,
+    decode_apng_frames_cancellable_to, decode_apng_frames_from_bytes_cancellable_to,
+    decode_gif_frames_cancellable_to, decode_gif_frames_from_bytes_cancellable_to,
+    decode_webp_frames_cancellable_to, decode_webp_frames_from_bytes_cancellable_to,
 };
 #[cfg(test)]
 use crate::fs_animation::{
@@ -209,6 +209,16 @@ pub enum CanonicalImageDecode {
     Animated {
         format: CanonicalAnimatedFormat,
         frames: Vec<(egui::ColorImage, f64)>,
+        stats: AnimationDecodeStats,
+    },
+}
+
+/// Fullscreen may have already delivered the animation head while this synchronous
+/// decode call continues to own the worker's permit. Other canonical readers collect.
+pub(crate) enum CanonicalDecodeCompletion {
+    Image(CanonicalImageDecode),
+    AnimationStreamed {
+        format: CanonicalAnimatedFormat,
         stats: AnimationDecodeStats,
     },
 }
@@ -513,6 +523,19 @@ pub fn decode_canonical_resolved(
     decode_canonical_resolved_with_fallbacks(source, options, &SystemFallbackDecoder)
 }
 
+pub(crate) fn decode_canonical_resolved_streaming(
+    source: CanonicalResolvedSource<'_>,
+    options: CanonicalDecodeOptions<'_>,
+    callbacks: AnimationStreamCallbacks<'_>,
+) -> Result<CanonicalDecodeCompletion, CanonicalDecodeError> {
+    decode_canonical_resolved_to(
+        source,
+        options,
+        &SystemFallbackDecoder,
+        AnimationFrameTarget::Stream(callbacks),
+    )
+}
+
 #[cfg(test)]
 fn decode_canonical_image_with_fallbacks(
     source: CanonicalImageSource<'_>,
@@ -528,6 +551,20 @@ fn decode_canonical_resolved_with_fallbacks(
     options: CanonicalDecodeOptions<'_>,
     fallbacks: &impl FallbackDecoder,
 ) -> Result<CanonicalImageDecode, CanonicalDecodeError> {
+    match decode_canonical_resolved_to(source, options, fallbacks, AnimationFrameTarget::Collect)? {
+        CanonicalDecodeCompletion::Image(image) => Ok(image),
+        CanonicalDecodeCompletion::AnimationStreamed { .. } => {
+            unreachable!("collecting canonical readers cannot deliver a stream")
+        }
+    }
+}
+
+fn decode_canonical_resolved_to(
+    source: CanonicalResolvedSource<'_>,
+    options: CanonicalDecodeOptions<'_>,
+    fallbacks: &impl FallbackDecoder,
+    animation_target: AnimationFrameTarget<'_>,
+) -> Result<CanonicalDecodeCompletion, CanonicalDecodeError> {
     let cancel = options.cancel.map(Arc::as_ref);
     if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
         return Err(CanonicalDecodeError::Cancelled(
@@ -535,7 +572,7 @@ fn decode_canonical_resolved_with_fallbacks(
         ));
     }
     if crate::raw_format::is_raw_ext(&source.extension) {
-        return match options.raw_stage {
+        return (match options.raw_stage {
             RawStage::Preview => {
                 let info = source.raw_info().map_err(CanonicalDecodeError::Raw)?;
                 source
@@ -584,7 +621,8 @@ fn decode_canonical_resolved_with_fallbacks(
                     animation: CanonicalStaticAnimation::Still,
                 }))
             }
-        };
+        })
+        .map(CanonicalDecodeCompletion::Image);
     }
     let bytes = source.bytes.as_deref();
     let static_animation = if options.animation_policy == AnimationPolicy::FirstFrameOnly {
@@ -595,20 +633,32 @@ fn decode_canonical_resolved_with_fallbacks(
 
     if options.animation_policy == AnimationPolicy::FullFrames && source.extension == "gif" {
         let frames = match bytes {
-            Some(bytes) => decode_gif_frames_from_bytes_cancellable(
+            Some(bytes) => decode_gif_frames_from_bytes_cancellable_to(
                 bytes,
                 cancel,
                 options.on_animation_confirmed,
+                animation_target,
             ),
-            None => {
-                decode_gif_frames_cancellable(source.path, cancel, options.on_animation_confirmed)
-            }
+            None => decode_gif_frames_cancellable_to(
+                source.path,
+                cancel,
+                options.on_animation_confirmed,
+                animation_target,
+            ),
         };
         match frames {
             AnimationDecodeResult::Frames { frames, stats } => {
-                return Ok(CanonicalImageDecode::Animated {
+                return Ok(CanonicalDecodeCompletion::Image(
+                    CanonicalImageDecode::Animated {
+                        format: CanonicalAnimatedFormat::Gif,
+                        frames,
+                        stats,
+                    },
+                ));
+            }
+            AnimationDecodeResult::Streamed { stats } => {
+                return Ok(CanonicalDecodeCompletion::AnimationStreamed {
                     format: CanonicalAnimatedFormat::Gif,
-                    frames,
                     stats,
                 });
             }
@@ -623,20 +673,32 @@ fn decode_canonical_resolved_with_fallbacks(
 
     if options.animation_policy == AnimationPolicy::FullFrames && source.extension == "png" {
         let frames = match bytes {
-            Some(bytes) => decode_apng_frames_from_bytes_cancellable(
+            Some(bytes) => decode_apng_frames_from_bytes_cancellable_to(
                 bytes,
                 cancel,
                 options.on_animation_confirmed,
+                animation_target,
             ),
-            None => {
-                decode_apng_frames_cancellable(source.path, cancel, options.on_animation_confirmed)
-            }
+            None => decode_apng_frames_cancellable_to(
+                source.path,
+                cancel,
+                options.on_animation_confirmed,
+                animation_target,
+            ),
         };
         match frames {
             AnimationDecodeResult::Frames { frames, stats } => {
-                return Ok(CanonicalImageDecode::Animated {
+                return Ok(CanonicalDecodeCompletion::Image(
+                    CanonicalImageDecode::Animated {
+                        format: CanonicalAnimatedFormat::Apng,
+                        frames,
+                        stats,
+                    },
+                ));
+            }
+            AnimationDecodeResult::Streamed { stats } => {
+                return Ok(CanonicalDecodeCompletion::AnimationStreamed {
                     format: CanonicalAnimatedFormat::Apng,
-                    frames,
                     stats,
                 });
             }
@@ -651,20 +713,32 @@ fn decode_canonical_resolved_with_fallbacks(
 
     if options.animation_policy == AnimationPolicy::FullFrames && source.extension == "webp" {
         let frames = match bytes {
-            Some(bytes) => decode_webp_frames_from_bytes_cancellable(
+            Some(bytes) => decode_webp_frames_from_bytes_cancellable_to(
                 bytes,
                 cancel,
                 options.on_animation_confirmed,
+                animation_target,
             ),
-            None => {
-                decode_webp_frames_cancellable(source.path, cancel, options.on_animation_confirmed)
-            }
+            None => decode_webp_frames_cancellable_to(
+                source.path,
+                cancel,
+                options.on_animation_confirmed,
+                animation_target,
+            ),
         };
         match frames {
             AnimationDecodeResult::Frames { frames, stats } => {
-                return Ok(CanonicalImageDecode::Animated {
+                return Ok(CanonicalDecodeCompletion::Image(
+                    CanonicalImageDecode::Animated {
+                        format: CanonicalAnimatedFormat::WebP,
+                        frames,
+                        stats,
+                    },
+                ));
+            }
+            AnimationDecodeResult::Streamed { stats } => {
+                return Ok(CanonicalDecodeCompletion::AnimationStreamed {
                     format: CanonicalAnimatedFormat::WebP,
-                    frames,
                     stats,
                 });
             }
@@ -731,11 +805,13 @@ fn decode_canonical_resolved_with_fallbacks(
         CanonicalStaticAnimation::Still => decoded.oriented(raster_source),
     };
     let source_dims = [image.width() as usize, image.height() as usize];
-    Ok(CanonicalImageDecode::Static(CanonicalStaticImage {
-        image,
-        source_dims,
-        animation: static_animation,
-    }))
+    Ok(CanonicalDecodeCompletion::Image(
+        CanonicalImageDecode::Static(CanonicalStaticImage {
+            image,
+            source_dims,
+            animation: static_animation,
+        }),
+    ))
 }
 
 /// FirstFrameOnly の static fallback が「本当にアニメの第1フレーム」かを、画素展開せず
@@ -1046,8 +1122,8 @@ mod tests {
         for ((left_pixels, left_delay), (right_pixels, right_delay)) in
             left.iter().zip(right.iter())
         {
-            assert_eq!(left_pixels.size, right_pixels.size);
-            assert_eq!(left_pixels.pixels, right_pixels.pixels);
+            assert_eq!(left_pixels.resolution(), right_pixels.resolution());
+            assert_eq!(left_pixels.pixels(), right_pixels.pixels());
             assert_eq!(left_delay.to_bits(), right_delay.to_bits());
         }
     }
@@ -1164,6 +1240,10 @@ mod tests {
     }
 
     fn animated_apng_bytes() -> Vec<u8> {
+        apng_fixture_bytes(2)
+    }
+
+    fn apng_fixture_bytes(frame_count: u32) -> Vec<u8> {
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
         let mut ihdr = Vec::new();
         ihdr.extend_from_slice(&1_u32.to_be_bytes());
@@ -1171,12 +1251,20 @@ mod tests {
         ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
         png.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
         let mut actl = Vec::new();
-        actl.extend_from_slice(&2_u32.to_be_bytes());
+        actl.extend_from_slice(&frame_count.to_be_bytes());
         actl.extend_from_slice(&0_u32.to_be_bytes());
         png.extend_from_slice(&png_chunk(b"acTL", &actl));
 
-        for (frame, rgba) in [[255, 0, 0, 255], [0, 255, 0, 255]].into_iter().enumerate() {
-            let sequence = if frame == 0 { 0_u32 } else { 1_u32 };
+        for (frame, rgba) in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+            .into_iter()
+            .take(frame_count as usize)
+            .enumerate()
+        {
+            let sequence = if frame == 0 {
+                0_u32
+            } else {
+                2 * frame as u32 - 1
+            };
             let mut fctl = Vec::new();
             fctl.extend_from_slice(&sequence.to_be_bytes());
             for value in [1_u32, 1, 0, 0] {
@@ -1190,7 +1278,7 @@ mod tests {
             if frame == 0 {
                 png.extend_from_slice(&png_chunk(b"IDAT", &compressed));
             } else {
-                let mut fdat = 2_u32.to_be_bytes().to_vec();
+                let mut fdat = (2 * frame as u32).to_be_bytes().to_vec();
                 fdat.extend_from_slice(&compressed);
                 png.extend_from_slice(&png_chunk(b"fdAT", &fdat));
             }
@@ -1242,6 +1330,10 @@ mod tests {
     }
 
     fn animated_webp_bytes() -> Vec<u8> {
+        webp_fixture_bytes(2)
+    }
+
+    fn webp_fixture_bytes(frame_count: usize) -> Vec<u8> {
         let mut chunks = Vec::new();
         let mut vp8x = vec![0b0000_0010, 0, 0, 0];
         vp8x.extend_from_slice(&u24(0));
@@ -1251,7 +1343,14 @@ mod tests {
         let mut anim = vec![0, 0, 0, 0];
         anim.extend_from_slice(&0_u16.to_le_bytes());
         chunks.extend_from_slice(&riff_chunk(b"ANIM", &anim));
-        for (rgba, delay_ms) in [([255, 0, 0, 255], 40_u32), ([0, 255, 0, 255], 80)] {
+        for (rgba, delay_ms) in [
+            ([255, 0, 0, 255], 40_u32),
+            ([0, 255, 0, 255], 80),
+            ([0, 0, 255, 255], 120),
+        ]
+        .into_iter()
+        .take(frame_count)
+        {
             let mut frame = Vec::new();
             for value in [0_u32, 0, 0, 0, delay_ms] {
                 frame.extend_from_slice(&u24(value));
@@ -1434,8 +1533,8 @@ mod tests {
             CanonicalStaticAnimation::FirstFrameOnly(format)
         );
         let actual = dynamic_image_to_color_image(&image.image);
-        assert_eq!(actual.size, expected.size);
-        assert_eq!(actual.pixels, expected.pixels);
+        assert_eq!(actual.resolution(), expected.resolution());
+        assert_eq!(actual.pixels(), expected.pixels());
     }
 
     fn assert_full_frames(
@@ -1592,6 +1691,253 @@ mod tests {
     }
 
     #[test]
+    fn anim_stream_1082_canonical_metadata_matches_all_six_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("book.zip");
+        let fixtures = [
+            (
+                "animated.gif",
+                animated_gif_bytes(),
+                CanonicalAnimatedFormat::Gif,
+                None,
+            ),
+            (
+                "animated.png",
+                animated_apng_bytes(),
+                CanonicalAnimatedFormat::Apng,
+                Some(2),
+            ),
+            (
+                "animated.webp",
+                animated_webp_bytes(),
+                CanonicalAnimatedFormat::WebP,
+                Some(2),
+            ),
+        ];
+        let entries: Vec<_> = fixtures
+            .iter()
+            .map(|(name, bytes, _, _)| (*name, bytes.as_slice()))
+            .collect();
+        write_zip(&zip_path, &entries);
+        for (name, bytes, expected_format, expected_total) in fixtures {
+            let path = temp.path().join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let sources = [
+                CanonicalImageSource::File {
+                    path: &path,
+                    verified_bytes: None,
+                },
+                CanonicalImageSource::ArchiveEntry {
+                    archive_path: &zip_path,
+                    entry_name: name,
+                },
+                // Verified inputs use the same metadata reader without reopening the file.
+                CanonicalImageSource::File {
+                    path: Path::new(name),
+                    verified_bytes: Some(&bytes),
+                },
+            ];
+            for source in sources {
+                let decoded = decode_canonical_image(
+                    source,
+                    CanonicalDecodeOptions::fullscreen(AnimationPolicy::FullFrames, RawStage::Full),
+                )
+                .unwrap();
+                let CanonicalImageDecode::Animated {
+                    format,
+                    frames,
+                    stats,
+                } = decoded
+                else {
+                    panic!("{name} must keep all animated frames");
+                };
+                assert_eq!(format, expected_format);
+                assert_eq!(frames.len(), 2);
+                assert_eq!(stats.total_frames, expected_total, "{name}");
+                assert_eq!(stats.source_dims, Some([1, 1]));
+                assert_eq!(stats.frame_dims, Some([1, 1]));
+                let result = crate::fs_animation::FsLoadResult::from_animation_frames(
+                    frames,
+                    format,
+                    stats.source_dims.unwrap().map(|value| value as usize),
+                    stats.total_frames,
+                );
+                assert!(
+                    matches!(result, crate::fs_animation::FsLoadResult::AnimatedStream {
+                    format, source_dims: [1, 1], total_frames, ..
+                } if format == expected_format && total_frames == expected_total)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn anim_stream_1082_stage2_canonical_six_sources_preserve_frames_and_start_order() {
+        use crate::fs_animation::{AnimationStreamMessage, FsLoadResult};
+        use std::cell::{Cell, RefCell};
+
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("streaming.zip");
+        let fixtures = [
+            (
+                "animated.gif",
+                animated_gif_bytes(),
+                CanonicalAnimatedFormat::Gif,
+            ),
+            (
+                "animated.png",
+                apng_fixture_bytes(3),
+                CanonicalAnimatedFormat::Apng,
+            ),
+            (
+                "animated.webp",
+                webp_fixture_bytes(3),
+                CanonicalAnimatedFormat::WebP,
+            ),
+        ];
+        let entries: Vec<_> = fixtures
+            .iter()
+            .map(|(name, bytes, _)| (*name, bytes.as_slice()))
+            .collect();
+        write_zip(&zip_path, &entries);
+        for (name, bytes, format) in fixtures {
+            let path = temp.path().join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let expected = match format {
+                CanonicalAnimatedFormat::Gif => decode_gif_frames_from_bytes(&bytes).unwrap(),
+                CanonicalAnimatedFormat::Apng => decode_apng_frames_from_bytes(&bytes).unwrap(),
+                CanonicalAnimatedFormat::WebP => decode_webp_frames_from_bytes(&bytes).unwrap(),
+            };
+            for source in [
+                CanonicalImageSource::File {
+                    path: &path,
+                    verified_bytes: None,
+                },
+                CanonicalImageSource::ArchiveEntry {
+                    archive_path: &zip_path,
+                    entry_name: name,
+                },
+                CanonicalImageSource::File {
+                    path: &path,
+                    verified_bytes: Some(&bytes),
+                },
+            ] {
+                let heads = RefCell::new(Vec::new());
+                let starts = Cell::new(0);
+                let send_head = |head| {
+                    heads.borrow_mut().push(head);
+                    true
+                };
+                let on_start = |n| {
+                    assert_eq!(n, 2);
+                    assert_eq!(heads.borrow().len(), 1, "the head precedes Start");
+                    starts.set(starts.get() + 1);
+                };
+                let source = resolve_canonical_source(source, None).unwrap();
+                let completion = decode_canonical_resolved_streaming(
+                    source,
+                    CanonicalDecodeOptions::fullscreen(AnimationPolicy::FullFrames, RawStage::Full),
+                    AnimationStreamCallbacks {
+                        send_head: &send_head,
+                        on_start: Some(&on_start),
+                    },
+                )
+                .unwrap();
+                let head = match completion {
+                    CanonicalDecodeCompletion::AnimationStreamed {
+                        format: decoded_format,
+                        stats,
+                    } => {
+                        assert_ne!(format, CanonicalAnimatedFormat::Gif);
+                        assert_eq!(decoded_format, format);
+                        assert_eq!((stats.frames, stats.total_frames), (3, Some(3)));
+                        assert_eq!(starts.get(), 1);
+                        assert_eq!(heads.borrow().len(), 1);
+                        heads.borrow_mut().pop().unwrap()
+                    }
+                    CanonicalDecodeCompletion::Image(CanonicalImageDecode::Animated {
+                        frames,
+                        stats,
+                        ..
+                    }) => {
+                        assert_eq!(format, CanonicalAnimatedFormat::Gif);
+                        assert!(heads.borrow().is_empty());
+                        assert_eq!(starts.get(), 0);
+                        assert_eq!(stats.total_frames, None);
+                        FsLoadResult::from_animation_frames(frames, format, [1, 1], None)
+                    }
+                    _ => panic!("all six sources must remain animated"),
+                };
+                let FsLoadResult::AnimatedStream {
+                    first_frame,
+                    rx,
+                    format: head_format,
+                    ..
+                } = head
+                else {
+                    panic!("expected animation head");
+                };
+                assert_eq!(head_format, format);
+                assert_eq!(first_frame, expected[0]);
+                assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::Start)));
+                for expected_frame in &expected[1..] {
+                    let Ok(AnimationStreamMessage::Frame(ci, delay)) = rx.try_recv() else {
+                        panic!("all remaining frames must follow Start in source order");
+                    };
+                    assert_eq!(&(ci, delay), expected_frame);
+                }
+                assert!(matches!(rx.try_recv(), Ok(AnimationStreamMessage::End)));
+                assert!(matches!(
+                    rx.try_recv(),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn anim_stream_1082_stage2_single_frame_inputs_keep_static_fallback() {
+        let mut gif = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut gif)
+            .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([255, 0, 0, 255]),
+            )))
+            .unwrap();
+        for (name, bytes) in [
+            ("single.gif", gif),
+            ("single.png", apng_fixture_bytes(1)),
+            ("single.webp", static_webp_bytes([255, 0, 0, 255])),
+        ] {
+            let source = resolve_canonical_source(
+                CanonicalImageSource::File {
+                    path: Path::new(name),
+                    verified_bytes: Some(&bytes),
+                },
+                None,
+            )
+            .unwrap();
+            let completion = decode_canonical_resolved_streaming(
+                source,
+                CanonicalDecodeOptions::fullscreen(AnimationPolicy::FullFrames, RawStage::Full),
+                AnimationStreamCallbacks {
+                    send_head: &|_| panic!("one frame must not publish an animation head"),
+                    on_start: Some(&|_| panic!("one frame must not publish Start")),
+                },
+            )
+            .unwrap();
+            assert!(
+                matches!(
+                    completion,
+                    CanonicalDecodeCompletion::Image(CanonicalImageDecode::Static(_))
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn archive_reader_interrupt_is_a_canonical_cancel() {
         let temp = tempfile::tempdir().unwrap();
         let zip_path = temp.path().join("book.zip");
@@ -1682,8 +2028,8 @@ mod tests {
         let raster = decoded.into_gpu_raster();
 
         assert_eq!(raster.source_dims, [source_width as usize, 2]);
-        assert_eq!(raster.pixels.size, expected_pixels.size);
-        assert_eq!(raster.pixels.pixels, expected_pixels.pixels);
+        assert_eq!(raster.pixels.resolution(), expected_pixels.resolution());
+        assert_eq!(raster.pixels.pixels(), expected_pixels.pixels());
     }
 
     #[test]

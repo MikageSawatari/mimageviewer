@@ -5,6 +5,8 @@ mod drawing;
 mod grips;
 #[path = "board_history_contract_tests.rs"]
 mod histories;
+#[path = "board_marks_contract_tests.rs"]
+mod marks;
 #[path = "board_memo_contract_tests.rs"]
 mod memos;
 use super::*;
@@ -632,6 +634,10 @@ impl Trigger {
 
 #[derive(Default)]
 struct Trace {
+    mark_commands: RefCell<Vec<(ItemId, Vec<crate::ref_board::render_plan::MarkOp>)>>,
+    drawn_marks: RefCell<std::collections::HashMap<ItemId, crate::ref_board::marks::DrawnMarks>>,
+    mark_queries: RefCell<Vec<(ItemId, u64, u64, Option<usize>)>>,
+    toolbars: RefCell<Vec<(ItemId, Option<crate::ref_board::marks::ToolbarView>)>>,
     flashes: RefCell<
         std::collections::HashMap<ItemId, crate::ref_board::item_flash::Flash<RecordedFlash>>,
     >,
@@ -785,6 +791,7 @@ impl Host {
     fn present(&mut self, effect: &Effect, driver: Option<&Rc<Driver>>) {
         if matches!(effect, Effect::CloseAllItems | Effect::ResetRenderer) {
             self.0.memo_edit.set(None);
+            self.0.drawn_marks.borrow_mut().clear();
             self.0.flashes.borrow_mut().clear();
             self.2.clear();
         }
@@ -870,8 +877,31 @@ impl Target for RecordingPresentation<'_> {
                     .push(self.host.0.menu_finish.borrow().clone());
                 self.host.0.memo_edit.set(Some(*edit));
                 *self.host.0.memo_draft.borrow_mut() = text.clone();
-                let image = self.host.3[&edit.item].rect;
-                let height = (80.0 * f64::from(monitor.dpi) / 96.0).round() as i32;
+                let image_dpi = self
+                    .driver
+                    .and_then(|d| {
+                        d.engine.borrow().state.as_ref().and_then(|s| {
+                            s.shown_items()
+                                .iter()
+                                .find(|i| i.id == edit.item)
+                                .map(|i| i.monitor.dpi)
+                        })
+                    })
+                    .unwrap_or(monitor.dpi);
+                let dpi = edit.target.editor_dpi(image_dpi, monitor.dpi);
+                let image = crate::ref_board::memo::editor_image(
+                    edit.target,
+                    self.host.3[&edit.item].rect,
+                    &self.host.1.item(edit.item).unwrap().shown.view,
+                    dpi,
+                );
+                let height = (if matches!(edit.target, crate::ref_board::memo::Target::Memo) {
+                    80.0
+                } else {
+                    20.0
+                } * f64::from(dpi)
+                    / 96.0)
+                    .round() as i32;
                 let rect = crate::ref_board::memo::editor_rect(image, height, monitor.work_area());
                 self.host
                     .0
@@ -936,6 +966,7 @@ impl Target for RecordingPresentation<'_> {
                 self.host.3.insert(*item, draw_batch::physical(*window));
             }
             WindowOp::Destroy(item) => {
+                self.host.0.drawn_marks.borrow_mut().remove(item);
                 self.host.0.flashes.borrow_mut().remove(item);
                 self.host.3.remove(item);
                 self.host.0.memo_layouts.borrow_mut().remove(item);
@@ -950,6 +981,88 @@ impl Target for RecordingPresentation<'_> {
         Ok(())
     }
     fn draw(&mut self, frame: Frame) -> Result<(), RenderFailure> {
+        use crate::ref_board::{
+            marks::{DrawnMark, DrawnMarks, DrawnShape},
+            render_plan::{MarkOp, render_plan},
+        };
+        let mut drawn = DrawnMarks {
+            revision: frame.revision,
+            dpi: frame.dpi,
+            clip: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: frame.window.rect.width,
+                height: frame.window.rect.height,
+            },
+            shapes: Vec::new(),
+        };
+        if frame.status == MaterialStatus::Ready {
+            let plan = render_plan(
+                &frame.view,
+                frame.preview,
+                frame.window.rect.width as u32,
+                frame.window.rect.height as u32,
+            )
+            .unwrap();
+            self.host.0.mark_commands.borrow_mut().push((
+                frame.item,
+                plan.mark_ops(&frame.marks, frame.mark_preview.as_ref(), frame.image_size),
+            ));
+            drawn.shapes = plan
+                .mark_ops(&frame.marks, frame.mark_preview.as_ref(), frame.image_size)
+                .into_iter()
+                .filter_map(|op| match op {
+                    MarkOp::Ellipse {
+                        index: Some(index),
+                        rect,
+                    } => Some(DrawnMark {
+                        index,
+                        shape: DrawnShape::Ellipse(rect),
+                    }),
+                    MarkOp::Box {
+                        index: Some(index),
+                        rect,
+                    } => Some(DrawnMark {
+                        index,
+                        shape: DrawnShape::Box(rect),
+                    }),
+                    // A headless host cannot measure DirectWrite. Tests inject real-shaped
+                    // text bounds explicitly rather than guessing widths from strings.
+                    _ => None,
+                })
+                .collect();
+        }
+        if let Some(edit) = self
+            .host
+            .0
+            .memo_edit
+            .get()
+            .filter(|edit| edit.item == frame.item)
+        {
+            let monitor = match self.driver {
+                Some(driver) => driver.monitor_for_editor(edit, frame.window).unwrap(),
+                None => Screens.monitor_for(frame.window).unwrap(),
+            };
+            let dpi = edit.target.editor_dpi(frame.dpi, monitor.dpi);
+            let image = crate::ref_board::memo::editor_image(
+                edit.target,
+                frame.window.rect,
+                &frame.view,
+                dpi,
+            );
+            let height = (if matches!(edit.target, crate::ref_board::memo::Target::Memo) {
+                80.0
+            } else {
+                20.0
+            } * f64::from(dpi)
+                / 96.0)
+                .round() as i32;
+            self.host.0.memo_editor_rects.borrow_mut().push((
+                edit,
+                crate::ref_board::memo::editor_rect(image, height, monitor.work_area()),
+                monitor,
+            ));
+        }
         let flash_frame = (
             frame.item,
             frame.status,
@@ -1031,6 +1144,7 @@ impl Target for RecordingPresentation<'_> {
                 crate::logger::log(format!("[RefBoard] item flash: {error}"));
             }
         }
+        self.host.0.drawn_marks.borrow_mut().insert(item, drawn);
         Ok(())
     }
     fn commit(&mut self) -> Result<(), RenderFailure> {
@@ -1043,6 +1157,10 @@ impl Target for RecordingPresentation<'_> {
 }
 impl Host {
     fn record_effect(&mut self, effect: &Effect) {
+        if let Effect::SetToolbar { item, toolbar } = effect {
+            self.0.toolbars.borrow_mut().push((*item, *toolbar));
+            return;
+        }
         if let Effect::SetBorder { item, visible } = effect {
             self.0.borders.borrow_mut().push((*item, *visible));
             return;
@@ -1108,6 +1226,23 @@ impl Host {
     }
 }
 impl ItemWindowHost for Host {
+    fn hit_mark(&self, item: ItemId, point: Point, revision: u64) -> Option<usize> {
+        let drawn = self.0.drawn_marks.borrow();
+        let drawn = drawn.get(&item)?;
+        let rect = self.3.get(&item)?.rect;
+        let index = drawn.hit_revision(
+            revision,
+            Point {
+                x: point.x - rect.x,
+                y: point.y - rect.y,
+            },
+        );
+        self.0
+            .mark_queries
+            .borrow_mut()
+            .push((item, revision, drawn.revision, index));
+        index
+    }
     fn redraw_items(&mut self) {
         for item in self.3.keys() {
             self.2.mark(*item);

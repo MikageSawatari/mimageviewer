@@ -412,8 +412,8 @@ mod tests {
     #[test]
     fn preview_contains_visible_pixels() {
         let image = render_preview(&UiFontSettings::default()).expect("preview should render");
-        assert_eq!(image.size, [PREVIEW_WIDTH, PREVIEW_HEIGHT]);
-        assert!(image.pixels.iter().any(|pixel| pixel.a() != 0));
+        assert_eq!(image.resolution(), [PREVIEW_WIDTH, PREVIEW_HEIGHT]);
+        assert!(image.pixels().iter().any(|pixel| pixel.a() != 0));
     }
 
     #[test]

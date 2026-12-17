@@ -71,6 +71,7 @@ fn receive(app: &mut App) -> FolderNavResult {
         .recv_timeout(std::time::Duration::from_secs(15))
         .expect("tag list-order worker result");
     FolderNavResult {
+        resolution: super::FolderNavResolution::Resolved(pending.owner),
         target: result.target,
         hit_image_folder: result.hit_image_folder,
         forward: pending.forward,

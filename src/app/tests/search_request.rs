@@ -904,8 +904,8 @@ fn search_name_snapshot_preserves_captured_return_origin_and_cancels_old_navigat
         let nav_cancel = Arc::new(AtomicBool::new(false));
         let (_tx, rx) = std::sync::mpsc::channel();
         app.folder_nav_pending = Some(super::super::FolderNavPending {
-            cancel: nav_cancel.clone(),
-            rx,
+            owner: app.capture_folder_nav_request_owner_with_cancel(nav_cancel.clone()),
+            rx: rx.into(),
             forward: true,
             mode: super::super::FolderNavMode::Grid,
         });

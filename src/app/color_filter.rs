@@ -269,7 +269,7 @@ impl App {
                     (
                         "pixels",
                         serde_json::Value::from(
-                            pixels.size[0].saturating_mul(pixels.size[1]) as u64
+                            pixels.resolution()[0].saturating_mul(pixels.resolution()[1]) as u64,
                         ),
                     ),
                 ],

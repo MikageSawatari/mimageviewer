@@ -118,6 +118,9 @@ impl NoticeSource {
                 | Command::Raise(item)
                 | Command::Duplicate(item)
                 | Command::CopyItem(item)
+                | Command::MarkTool { item, .. }
+                | Command::RemoveLastMark(item)
+                | Command::ClearMarks(item)
                 | Command::EditMemo(item)
                 | Command::ClearMemo(item)
                 | Command::StartCrop(item)
@@ -175,7 +178,7 @@ impl NoticeSource {
                 | Command::Shutdown => Self::Board,
             },
             Event::Added { placement, .. } => Self::placement(&placement.request),
-            Event::DpiChanged { item, .. } => Self::Item(*item),
+            Event::DpiChanged { item, .. } | Event::MarkHit { item, .. } => Self::Item(*item),
             Event::CaptureReady { .. }
             | Event::CaptureDown { .. }
             | Event::CaptureMove { .. }

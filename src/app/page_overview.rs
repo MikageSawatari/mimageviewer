@@ -791,8 +791,10 @@ mod tests {
                 assert!(app.open_page_overview(viewport, Default::default()));
                 let (_sender, rx) = std::sync::mpsc::channel();
                 app.folder_nav_pending = Some(FolderNavPending {
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    rx,
+                    owner: app.capture_folder_nav_request_owner_with_cancel(Arc::new(
+                        AtomicBool::new(false),
+                    )),
+                    rx: rx.into(),
                     forward: true,
                     mode: mode.clone(),
                 });

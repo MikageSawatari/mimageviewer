@@ -35,12 +35,12 @@ fn fixture(
         app.bind_display_texture_identity(&texture, app.item_id(idx));
         let key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(idx),
-            pixels.size,
+            pixels.resolution(),
             app.effective_params(idx),
         );
         let mut entry = crate::app::FinalCompositeEntry::raster(
             None,
-            pixels.size,
+            pixels.resolution(),
             pixels.clone(),
             texture,
             egui::TextureOptions::LINEAR,

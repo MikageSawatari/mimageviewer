@@ -418,7 +418,7 @@ mod ai_size_limit_context_tests {
                     texture_options: DISPLAY_IMAGE_TEXTURE_OPTIONS,
                     base: base.clone(),
                     comic_gen: 0,
-                    dims: base.size,
+                    dims: base.resolution(),
                     preview_scale: 1,
                 },
             );
@@ -429,7 +429,7 @@ mod ai_size_limit_context_tests {
                     comic_gen: 0,
                     items_gen: bundle.items_generation,
                     base: base.clone(),
-                    dims: base.size,
+                    dims: base.resolution(),
                     preview_scale: 1,
                     started: std::time::Instant::now(),
                     cancel: comic_cancel.clone(),
@@ -903,6 +903,7 @@ impl App {
     /// Terminal ownership boundary, shared by accepted viewer closes and context retirement.
     /// Content-only close/reopen never comes here. Workers/list adoption remain alive.
     pub(super) fn retire_viewer_reopen_requests(&mut self, id: ViewerContextId) {
+        self.retire_archive_convert_viewer_reopen_for_context(id);
         if id == self.projected_viewer_context_id() {
             self.retire_book_deferred_open();
             if let Some(state) = self.epub_convert.as_mut() {
@@ -916,16 +917,6 @@ impl App {
                     state.retire_fullscreen_reopen();
                 }
             }
-        }
-        // This state is App-global, unlike the book permission in the context bundle.
-        // Do not release the currently projected sibling's navigation lock/holdover.
-        if self
-            .archive_convert
-            .as_ref()
-            .and_then(|state| state.deferred_fullscreen.as_ref())
-            .is_some_and(|deferred| deferred.owner_context == id)
-        {
-            self.archive_convert.as_mut().unwrap().deferred_fullscreen = None;
         }
     }
 }
@@ -3213,7 +3204,21 @@ impl ContextAsyncOwner {
                     Self::ZipEnumeration => $owner.zip_enumerate_pending.is_some(),
                     Self::EpubConversion => $owner.epub_convert.is_some(),
                     Self::PdfPassword => $owner.pdf_password_request.is_some(),
-                    Self::FullscreenDecode => $owner.fs_pending.iter().next().is_some(),
+                    Self::FullscreenDecode => {
+                        $owner.fs_pending.iter().next().is_some()
+                            || $owner.fs_cache.values().any(|entry| {
+                                matches!(
+                                    entry,
+                                    FsCacheEntry::Animated {
+                                        stream: Some(_),
+                                        ..
+                                    }
+                                )
+                            })
+                            || $owner.fs_upload_backlog.iter().any(|head| {
+                                matches!(head.result, FsLoadResult::AnimatedStream { .. })
+                            })
+                    }
                     Self::RawPages => $owner.raw_pages.has_pending(),
                     Self::FinalAi => !$owner.final_ai_pending.is_empty(),
                     Self::LocalAdjustment => !$owner.local_adjust_pending.is_empty(),
@@ -3389,6 +3394,7 @@ impl ContextAsyncOwner {
             }
             Self::RawPages => app.raw_pages.park(),
             Self::FullscreenDecode => {
+                app.stop_animation_streams_outside(&HashSet::new());
                 for (_, pending) in app.fs_pending.drain() {
                     pending.cancel();
                 }
@@ -3496,6 +3502,53 @@ impl<'a> ContextRef<'a> {
         match self.source {
             ContextRefSource::Mounted(app) => app.fullscreen_idx,
             ContextRefSource::AtRest(bundle) => bundle.fullscreen_idx,
+        }
+    }
+
+    pub(in crate::app) fn main_archive_dialog_viewport(
+        self,
+        viewport_generation: u64,
+    ) -> Option<egui::ViewportId> {
+        match self.source {
+            ContextRefSource::Mounted(app) => {
+                app.main_context_dialog_viewport(super::MainContextDialog::ArchiveConversion)
+            }
+            ContextRefSource::AtRest(bundle) => {
+                let idx = bundle.fullscreen_idx;
+                let music = idx.is_some_and(|idx| {
+                    bundle.video_audio_mode == Some(idx)
+                        || matches!(bundle.items.get(idx), Some(GridItem::Audio(_)))
+                });
+                if idx.is_some_and(|idx| matches!(bundle.items.get(idx), Some(GridItem::Video(_))))
+                    && !music
+                    && bundle.viewer_session.presentation == ViewerPresentation::Fullscreen
+                {
+                    return None;
+                }
+                let embedded = bundle.native_video_in_window_active
+                    && idx.is_some_and(|idx| {
+                        music
+                            || matches!(
+                                bundle.items.get(idx),
+                                Some(
+                                    GridItem::Image(_)
+                                        | GridItem::ZipImage { .. }
+                                        | GridItem::PdfPage { .. }
+                                )
+                            )
+                    });
+                if idx.is_some()
+                    && !embedded
+                    && bundle.viewer_session.presentation == ViewerPresentation::Fullscreen
+                {
+                    Some(egui::ViewportId::from_hash_of((
+                        "fullscreen_viewer",
+                        viewport_generation,
+                    )))
+                } else {
+                    Some(egui::ViewportId::ROOT)
+                }
+            }
         }
     }
 
@@ -7179,6 +7232,7 @@ impl App {
     ) -> Result<D, RetireError> {
         let reason = _reason;
         let retiring_window = self.viewer_contexts.table.window_for_context(id);
+        self.cancel_archive_convert_for_context(id, reason);
         self.close_composition_editor_for_context(id);
         self.cancel_image_folder_zip_for_context(id);
         self.viewer_contexts.table.begin_retire(id)?;
@@ -10508,8 +10562,8 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.folder_nav_pending = Some(FolderNavPending {
-            cancel: Arc::clone(&cancel),
-            rx: receiver,
+            owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&cancel)),
+            rx: (receiver).into(),
             forward: true,
             mode: FolderNavMode::Grid,
         });
@@ -11906,7 +11960,12 @@ mod tests {
         app.native_video_mouse_seek_holds
             .seed_for_test(context_id, MouseButtonSlot::Back);
 
-        app.prepare_viewer_presentation_close();
+        let closing_presentation = app
+            .video_presentation_transition
+            .last_committed_presentation();
+        let native_video_was_active =
+            app.native_video_close_active_for_main_backdrop(closing_presentation);
+        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
 
         assert!(
             !app.native_video_mouse_seek_holds

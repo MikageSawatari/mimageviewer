@@ -11,6 +11,11 @@ mod export_refresh_book_root_tests;
 mod preset_tests;
 mod watermark_tests;
 
+fn configure_ui_context(ctx: &egui::Context) {
+    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+    crate::ui_fonts::configure_fonts(ctx);
+}
+
 fn initial_folder(app: &App) -> std::path::PathBuf {
     let BatchDestination::Folder { path, .. } = app.batch_export_initial_options().destination
     else {
@@ -213,20 +218,16 @@ struct WindowState {
     saves: usize,
 }
 fn window_harness(size: egui::Vec2, scale: f32, expanded: bool) -> Harness<'static, WindowState> {
-    let mut ready = false;
     crate::test_ui::builder()
-        .with_size(size)
+        .with_size(size / scale)
+        .with_pixels_per_point(scale)
         .with_context_setup(|ctx| {
-            crate::ui_fonts::configure_fonts(ctx);
+            configure_ui_context(ctx);
             crate::ime_focus::install_ime_input_policy(ctx);
         })
         .build_ui_state(
             move |ui, state: &mut WindowState| {
-                if !ready {
-                    crate::settings::apply_ui_scale_factor(ui.ctx(), scale);
-                    ready = true;
-                    return;
-                }
+                crate::test_ui::assert_logical_viewport(ui.ctx(), size / scale, scale);
                 let ctx = ui.ctx();
                 let enter = !crate::ime_focus::ime_input_active(ctx)
                     && ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -493,17 +494,17 @@ fn batch_export_small_viewports_keep_actions_and_reach_last_setting() {
 #[test]
 fn batch_export_warning_small_viewports_scroll_both_lists_and_keep_close() {
     for scale in [1.0, 2.0] {
-        let mut ready = false;
         let mut h = crate::test_ui::builder()
-            .with_size(egui::vec2(1093.0, 614.0))
-            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0) / scale)
+            .with_pixels_per_point(scale)
+            .with_context_setup(configure_ui_context)
             .build_ui_state(
                 move |ui, state: &mut (ExportPending, bool)| {
-                    if !ready {
-                        crate::settings::apply_ui_scale_factor(ui.ctx(), scale);
-                        ready = true;
-                        return;
-                    }
+                    crate::test_ui::assert_logical_viewport(
+                        ui.ctx(),
+                        egui::vec2(1093.0, 614.0) / scale,
+                        scale,
+                    );
                     state.1 |= draw_progress_window(ui.ctx(), &state.0).0;
                 },
                 (warnings(), false),
@@ -578,7 +579,7 @@ fn batch_export_short_warning_body_and_progress_keep_natural_height() {
         }
         let mut h = crate::test_ui::builder()
             .with_size(egui::vec2(1093.0, 614.0))
-            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_context_setup(configure_ui_context)
             .build_ui_state(
                 |ui, state: &mut ExportPending| {
                     draw_progress_window(ui.ctx(), state);
@@ -777,7 +778,7 @@ fn app_harness(
     crate::test_ui::builder()
         .with_size(egui::vec2(1093.0, 1100.0))
         .with_context_setup(|ctx| {
-            crate::ui_fonts::configure_fonts(ctx);
+            configure_ui_context(ctx);
             crate::ime_focus::install_ime_input_policy(ctx);
         })
         .build_ui_state(
@@ -1067,7 +1068,7 @@ fn single_export_warning_list_shows_uninspectable_exif_label() {
         });
     let mut h = crate::test_ui::builder()
         .with_size(egui::vec2(1093.0, 614.0))
-        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_context_setup(configure_ui_context)
         .build_ui_state(
             |ui, p: &mut ExportPending| {
                 draw_progress_window(ui.ctx(), p);
@@ -1264,7 +1265,7 @@ fn batch_export_warning_is_only_shown_after_end_and_still_allows_cancel() {
     let mut state = warnings();
     state.end = None;
     let mut h = crate::test_ui::builder()
-        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_context_setup(configure_ui_context)
         .build_ui_state(
             |ui, state: &mut (ExportPending, bool)| {
                 state.1 |= draw_progress_window(ui.ctx(), &state.0).1;
@@ -1300,7 +1301,7 @@ mod gpu_tests {
     fn batch_export_snapshot_thumbnail_warning() {
         let mut h = crate::test_ui::builder()
             .with_size(egui::vec2(1093.0, 614.0))
-            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_context_setup(configure_ui_context)
             .build_ui_state(
                 |ui, p: &mut ExportPending| {
                     draw_progress_window(ui.ctx(), p);

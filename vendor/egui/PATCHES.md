@@ -1,6 +1,134 @@
-# egui 0.37.0 のローカル変更（段2a-1／2a-2／2a-3）
+# egui 0.38.0 のローカル変更（段2a-1／2a-2／2a-3）
+
+更新基準: [egui 0.38 更新計画](../../docs/egui-0.38-update-plan.md) §1・§3・§4（2026-12-15）。
+原本: crates.io `egui` 0.38.0、archive SHA-256 `e31ec8afef9124ff0d878187fc02023e61af8823e328bbefd4a4c2b112ca438b`。
+上流 commit: `21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67`（`crates/egui`）。
+原本ファイル inventory は [upstream-provenance.json](../upstream-provenance.json)。
+再取り込みは `python vendor/import-upstream.py --version 0.38.0 egui`（既存の配置先は上書きしない）。
+
+各節の「0.38.0 判定」が今回の採否。既存 mIV 差分は上流と重なる箇所も含めて維持し、
+採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
+それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
+
+## §1.1115: focus が続く1行欄の押下と入力を届いた順に処理する (2026-12-16)
+
+0.38.0 判定: 実装。上流の TextEdit は pass 全体の入力を押下より先に処理するため、
+クリック直後の文字が古い入力位置へ入り、hint の空の配置が入力位置を先頭へ戻していた。
+正本は [設計 r4 §4](../../docs/text-edit-press-order-1115-plan.md#4-直し方)。
+
+| ファイル / hunk | 変更と保持する規則 |
+| --- | --- |
+| `src/widgets/text_edit/builder.rs` / `press_order_plan` | handle_events 入口で共通条件1〜8を1回判定。押下先証跡、raw events、button_edges、drag snapshot と focus を使う。範囲外では部分1・2とも効かせない |
+| 同ファイル / `show_returning_text` | hint 描画用の空の配置を維持し、位置決めと後半の cursor 読み取りに適用済みの編集用配置を使う。条件9では raw 押下を境に個別にフィルタし、前半・押下・後半の順にする。後半前に focus filter を再設定。押下座標は layer 座標へ変換 |
+| 同ファイル / `events`・`EventsPhase`・`feed_event_state` | undo の feed は前後の2回だけ。prev_cursor_range は前半前、最終 cursor は押下・後半後、changed は OR、mark_changed は1か所。AccessKit の値設定は前半だけ。password の秘匿・pointer_interaction・IME 中断規則は維持 |
+
+回帰は `src/app/tests/typing/click_then_type.rs` と `src/ui_history_field.rs` の予約 focus テスト。
+既存11件 (ignore 1件と App のテストを含む) は保持。
+前後の文字と cursor、部分1の出力、範囲外のクリック・IME・欄切替・drag・capture、
+Undo/Redo・矢印・Tab/Enter・password・AccessKit と次 pass の自動幅を検査する。
+2026-12-16、レビュー修正前の run-heavy 経由の `click_then_type` 38 件 (`--run-ignored all`) で 37 件成功。失敗は §1.1116 へ回した
+`#[ignore]` の 1 件 (押下で focus を得る pass の文字、範囲外) だけ。上流の egui へは報告しない (利用者の判断)。実機確認は未実施。
+
+レビュー修正1: 分割する入力列は判定時の同じ `ui.input` 内で前後をフィルタして保存し、
+途中の layouter / atom が live events を消費しても境目がずれないようにした。
+後半の配置は `events` が更新したものをそのまま使い、重複配置を撤去。
+drag snapshot の取得は押下先証跡の適格性を確認した後だけにした。
+focus filter の次 pass、範囲外の旧結果、押下座標・フィルタ前の境目・入力列消費、
+タグ確定と予約 focus の回帰を追加・強化。2026-12-16、`click_then_type` 46 件で 45 件成功 (失敗は §1.1116 の ignore 1 件)。同じ 46 件を変更前の builder.rs (4e9771586) でも流し、変更前でも成功する 26 件 (範囲外の固定 24 件と対照 2 件) を確かめた。
+実装の 3 回目の独立レビューで ACCEPT。2026-12-17、ブランチの本体 lib 全件 26414 件成功 (run-heavy `-FullTest`)、UI スナップショット 317 件成功。
+
+## §1.1115 IME: 同じ pass のクリック後に始まる変換を押下の後に処理する (2026-12-17)
+
+正本は [IME 設計 r6 §9](../../docs/text-edit-press-order-1115-plan.md#9-ime-オンのとき-再開2026-12-17)。
+`src/widgets/text_edit/builder.rs` の既存 `press_order_plan` の条件8を8a〜8cへ狭め、
+押下後に IME がある場合は9a〜9e (入口の mutable な IME owner、最初の Enabled、同じ pass の単一クリックの離し、
+通常の編集・選択が混ざらない後半) を追加。離しの `PointerButtonTime` と
+`PointerInputProvenance` も許す。r5 では App が毎フレーム末尾へ追加する `ModifiersChanged` も値を問わず許す。
+Shift は従来どおり条件6 (押下時・pass 最終の修飾キー) で外す。IME の有無を条件9にも反映する。
+r6 は IME の9dをフィルタ前の列で検査し、9aに mutable buffer を追加。
+共通条件10は IME オン・オフとも focus_direction == None のみ (レビュー2後の統括決定)。
+IME オフの raw filtered-key 検査は撤去し、実際の移動要求がある場合に Whole に戻す。
+IME の raw 9d は維持し、フィルタで落ちる Tab/Escape を含む押されたキーを除外する (標準 singleline は矢印を通す)。
+plan が対象とした IME 経路だけ、押下自身の `interrupt_ime()` を省き、後半の変換を維持する。
+ほかの中断要求は消さず、IME オフの中断規則・範囲外の Whole 経路は従来どおり。
+
+回帰は `src/app/tests/typing/click_then_type.rs` に r5 まで21テスト、r6 修正で10テストを追加し、既存テストを強化。
+vendor の `press_order_tests.rs` は API を広げず、Tab policy と同じ callback 後の focus_direction == None と xabc を検査。
+文字列・caret・押下 pass の `platform_output.ime.should_interrupt_composition`、
+実時刻付き単一クリック、正規化後の取消イベント列、次 pass の候補窓位置、実 App のタグ下書きを検査する。
+範囲外の期待値は変更前のソースから導出し、実測値ではない (§9.8 に記録)。
+r4 の共有 runner 結果は Field-level IME テスト成功、App の中断要求の検査失敗と統括から受領。
+r5 で末尾 `ModifiersChanged(NONE)` の変換継続と `ModifiersChanged(SHIFT)` の従来結果・中断要求を検査する
+2テストを追加し、既存 App テストは維持。Shift の旧結果はソースから導出した期待値で、実測値ではない。
+実装担当は利用者の指示により cargo・ビルド・テストを実行しておらず、今回のコミットもしていない。
+r5 `2377edec2` の共有 runner click_then_type + ime は1217/1217成功、レビュー2全文には全 lib 26491件成功・151件スキップも記載。
+初回実装レビューは Astra REVISE (P2 1 / P3 2、製品コードは問題なし・r5 は安全と評価)、
+agy REVISE (P1 1 / P2 1 / P3 1)。r6 `ee3c7ba19` は絞り込み1225/1225成功、レビュー2は REVISE (P1なし / P2 2 / P3 3)。
+`75ded9841` (レビュー 2 の修正) は共有 runner で絞り込み1227/1227成功・vendor egui `press_order|text_edit` 5/5 成功。レビュー 3 は ACCEPT (P1・P2 なし、P3 2 件は文書の記録で、この記録で対応)。最終版の本体 lib 全件と実機確認は未実施。
+policy 無しの plain egui の第二欄 Tab テスト2件は旧 Whole を固定。旧欄の残存は既存 §1.1116 の範囲外の入力 owner 問題。
+実アプリは main eframe Context (ROOT・F12 detached・他 viewport) と native presenter Context の両方に Tab policy がある。
+実 policy 付きの追加テストでは IME オフは xabc / C(1,1)、IME オンは raw 9d により Whole の t / C(0,0)、いずれも第一欄 focus。
+
+## §1.1031: live の数値入力を focus 喪失後に再解析して書かない (2026-12-16)
+
+`src/widgets/drag_value.rs` の focus 喪失後の再解析による書き込みを
+`update_while_editing == false` の場合だけにした。live の欄では TextEdit の changed で
+最終の IME 確定も書くため、古い文字列を再解析すると変更後の相手の範囲で別の値を作ってしまう。
+文字列の除去、live 更新、確定時だけ書く欄の既存の経路は保持する。
+`src/widgets/drag_value_numeric_edit_tests.rs` に実 Context の headless 回帰を追加。
+範囲を戻した後の focus 喪失、custom parser、IME 確定と Enter/クリック、deferred の経路、
+矢印/AccessKit の setter 制約、表示のみでの保存値の保持を検査する。
+既存の `slider_tests` の §1.445 丸め回帰も引き続き対象。cargo・テスト実行は設計担当へ引き継ぐ。
+
+## §1.1074 P2: 押下の位置から click / drag の候補を決める（段2、2026-12-16）
+
+0.38.0 判定: 実装。押下と移動が同じ pass、離しが次の pass になると、
+上流の集約は pass 最後のポインタ位置を押下先として持ち越す。
+履歴行と × などの境界で押した側と違う操作になるため、押下位置の hit-test を共有する。
+設計の正本は [更新計画 §5](../../docs/egui-0.38-update-plan.md#5-段-2-11074-p2-の-egui-側の修正-押下先を押下の位置で決める)。
+
+| ファイル / hunk | 変更と保持する規則 |
+| --- | --- |
+| `src/context.rs` / `ContextImpl::begin_pass` の `viewport.hits` 計算直後 | raw `PointerButton { pressed: true }` ごとに押下位置の `WidgetHits` を押下順で1回だけ作る。既存の `pointer_button_targets` と `interact` が同じ pass-local 列を読み、証跡内の重複 hit-test は撤去する。最後の位置の `viewport.hits` は hover / drag 継続用に残す |
+| `src/interaction.rs` / `interact` の引数と `PointerEvent::Pressed` | n番目の押下は列のn番目の click / drag 候補を使う。候補が `None` のときだけ置く既存条件、Escape・long touch の前処理順、release、drag 継続・終端はそのまま。列長不一致は debug assertion、release は新しい候補を置かない。`InteractionState` の field は増やさない |
+| `src/context.rs` / test module 宣言、`src/context/press_position_tests.rs`、`src/interaction.rs` / `press_hit_count_tests` | 実 Context / RawInput の入力遷移と、候補列の長さの契約を検査する |
+
+証跡は focus 喪失で capture を外し、集約は外さない既存の違いを維持する。
+この不整合の統合は段2の範囲外であり、対照テストで今の結果を固定する。
+viewport の生成・退役や、本体の部品側に独自の押下保持は足さない。
+今回の cargo・コンパイル・テスト・製品起動は未実施。
+
+段2修正1 (2026-12-16): 親子viewportのテストはResponseをpass外で評価せず、
+`facts` 内でbutton別のclickと各flagを値へ固定する。`clicked_by` が現在のviewport入力を
+読むため、子pass終了後の評価は親の入力を混ぜていた。全9件の共通観測を修正し、
+親子の別buttonの非発火と、後続pass後の記録済み結果の保持も検査する。
+hit-test / captureの製品実装は変更しない。修正後のコンパイル・実行は未確認。
+
+## §1.1071: #8925 の再右クリックでの開き直しを戻す（2026-12-15）
+
+0.38.0 判定: **リリース済みの挙動を保つため、#8925 の再右クリックの開き直しを戻す (統括判断 2026-12-15)。** 開いているメニューの持ち主をもう一度右クリックすると、0.37 と同じく閉じる。上流の新しい挙動に合わせるかは、必要になったときに別件として相談する。
+
+pristine 0.37.0 と 0.38.0 の `src/containers/popup.rs` の差分は、`just_opened` の追加、
+Memory の `Bool(true)` での再設定、close 用の押下所有判定の置換の3点だけ。
+この3点だけを戻し、`was_open_last_frame` を押下所有の基準にする。
+開いているメニュー上／同じ owner の別位置への再右クリックは、既存の click close 処理で閉じる。
+初回のクリック／押下で開いたメニューを同じ click／release で閉じない既存処理は残す。
+
+変更は single-line TextEdit に限定されない。`Popup::context_menu`、`Response::context_menu`、
+`Response::container_context_menu` 等が通る `Popup::show` の Memory `Bool(true)` 全体が対象。
+他の上流修正、既存の sizing pass と mIV の retained popup ID getter、menu の項目実行、
+外側クリックと Escape の close、focus／IME policy は変更しない。
+mIV 側に guard・強制 close・遅延を追加しない。
+
+`src/containers/popup_tests.rs` に実 Context／RawInput の headless 回帰8件を追加。
+初回クリック、初回押下→release、同じ位置／同じ owner の別位置／owner 外の再右クリック、
+項目の左クリック実行、外側の左クリック、Escape を検査する。
+既存の本体 singleline context menu 回帰は変更しない。
+本修正では cargo を実行していないため、追加回帰を含むコンパイル・テスト結果は未確認。
 
 ## §1.1021: Opt-in tooltip in a layer with an open popup (2026-12-08)
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 `Tooltip::for_enabled_in_popup(response)` を追加。同じ layer に開いた popup がある場合の
 抑止だけを外し、サブメニューを開いた menu 行でも説明を表示できるようにする。
@@ -27,6 +155,8 @@ inventory／取り込み手順として変更しない。上流更新時は本 A
 
 ## §1.999: Opt-in sideways submenu placement (2026-12-08)
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 `SubMenu::side_popup(anchor, outer_width)` を追加。呼び出し側が内容高から下端overflow分だけ
 上へずらしたanchorを渡し、eguiはRIGHT_START／LEFT_STARTだけを横幅で選ぶ。
 前passの高さがリサイズ前のままでもside選択を妨げないよう、`RectAlign::find_best_align`
@@ -49,6 +179,8 @@ nativeと同じ行揃えには、呼出側が行anchorをframe上下余白の合
 `src/containers/menu.rs` に記録する。上流更新時にはopt-in APIと上記回帰を一緒に移す。
 
 ## §1.728: Resize grip hit area covers the painted grip (2026-12-07)
+
+0.38.0 判定: 判断変更。resize_corner_geometry を共有する規則を保ち、描画色は上流 resize_stroke (#8903) に合わせる。
 
 角の resize handle は角を中心とする ±10 pt の正方形だったが、描画する grip は
 角丸に合わせて内側へずらすため、その内側部分が hit area の外に出ていた。
@@ -73,6 +205,8 @@ egui の回帰は `section1728_painted_grip_resizes_drag_anywhere_window`、
 
 ## §1.748: Post-layout focus with an initial filter (2026-12-05)
 
+0.38.0 判定: 判断変更。初期 filter・viewport 別中断所有・集約を残し、同じ widget への再要求は3入口とも中断しない（追補参照）。
+
 `Memory::request_focus_with_filter` は、新しくフォーカスを取る widget と初期の
 `EventFilter` を同じ操作で設定する。既存の `set_focus_lock_filter` は前 pass でも
 フォーカスを持つ widget にだけ適用されるため、release 後の欄への要求では次の入力が
@@ -89,12 +223,16 @@ press 時点で取る案は、長押しでメニューを開く際にも欄へ�
 
 ## §1.919: Native button time (2026-11-27)
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 `PointerButtonTime` と `RawInput.input_clock` で入力時刻を pass の時計へ変換する。
 `EdgeTime::since` は両端に入力時刻があるときだけその差を使い、片端でも不明なら pass 差へ戻す。
 `PointerState::button_edges` は判定済みの押す・離す・位置・クリック回数を同じ内部記録から返す。
 時間注釈とボタンの間に許されるのは provenance だけ。cancel 後の edge は返さない。
 
 ## 依頼55 独立レビュー: 位置のない物理button終端（2026-11-15）
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 再レビューの規則を反映し、位置なし終端は保持だけを終え、click／tap／短押し／drop／seek／closeの
 認可にはしない。例外は本体のParked復帰だけ。`PointerEvent::Released.position: Option<Pos2>`を
@@ -129,6 +267,8 @@ Contextの順序付きbutton capture witnessも終端し、同frame後続press�
 
 ## §1.767 A: pointer開始の所有証跡（2026-11-14）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 `Event::PointerInputProvenance(Id)`は、直後のraw Touch Start／primary pressだけに属するopaqueな証跡で、
 単独ではpointer・キー・IME・focusを操作しない。egui-winitの実入力追加点で所有者が返したIDを付け、
 Appの既存gesture ownerが同じIDのscope付きproofと照合する。旧Active表示の蓄積済clickを新Parked callbackへ
@@ -149,6 +289,8 @@ keyboard操作が共存しても、pointer位置や`clicked_by`の否定から�
 上流へ戻す際は既存`clicked()`の意味を保ち、アプリ側のpointer command ownerと合わせて移す。
 
 ## §1.767: native入力所有者の正確なpointer取消（2026-11-14）
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 `Context::cancel_pointer_button_for(ViewportRegistration, PointerButton, Id)` は、
 integrationが継続して所有するsynthetic gestureだけを、通常入力を処理する前の
@@ -178,6 +320,8 @@ README、Cargo.toml.orig、同梱Cargo.lockは原本を保持する。
 
 ## 差分台帳
 
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
+
 分類は [更新計画 §4.8](../../docs/egui-0.37-update-plan.md#48-vendorパッチ台帳) に従う。
 
 | 項目 | 分類 | 変更と保証 |
@@ -196,6 +340,8 @@ README、Cargo.toml.orig、同梱Cargo.lockは原本を保持する。
 
 ## Wheel終端の境界
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 前面popup等の既存入力ownerが終了するpassの終端に呼ぶ。現在passのpublic deltaと
 wheel eventの消費は呼出側が行う。新WheelStateでは旧scroll／zoomの二つのqueueが一つに
 統合されているため、未配送deltaだけを破棄する。現在delta、pointer、focus、touch、
@@ -203,6 +349,8 @@ gestureのstatus・source・時刻・modifier latchは保持し、次passの新�
 開いている間の平滑化を毎pass消す用途や、汎用の非表示入力終端には使わない。
 
 ## 回帰と検証の扱い
+
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
 
 - 射影は旧2回帰を移植し、実`Context::run_ui`でdiscardを通す。検査後のFullOutputは
   `drop_without_applying_deltas`でheadless明示破棄する。
@@ -217,6 +365,8 @@ gestureのstatus・source・時刻・modifier latchは保持し、次passの新�
 
 ## ライセンス
 
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
+
 packageの`MIT OR Apache-2.0`宣言は維持する。原本crateには本文がないため、
 旧`vendor/egui`の同名本文をコピーする。
 
@@ -226,6 +376,8 @@ packageの`MIT OR Apache-2.0`宣言は維持する。原本crateには本文が�
 | `../../vendor/egui/LICENSE-APACHE` | `1ac50a5abd5cff5331d59928d83369b66b0099a88f0111dc2175526b3c666dec` |
 
 ## 段2a-2: IME中断要求の生成・集約（2026-10-17）
+
+0.38.0 判定: 判断変更。初期 filter・viewport 別中断所有・集約を残し、同じ widget への再要求は3入口とも中断しない（追補参照）。
 
 設計第4.4版§4.5と、detached計画§11で合意済みの所有境界を準備graphで実装した。
 対象HEADは`8023e4bdd`。以下は**実装担当の内部確認**であり、正式な独立レビュー・受入れではない。
@@ -259,6 +411,8 @@ egui-ime 26件が成功（各exit 0）。commandと証拠は[段2台帳](../../d
 
 ## 段2a-3: 承認済み子viewportの非描画退役（2026-10-17）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 開始HEAD `9c54f4f1d`。設計第4.4版§4.2・§4.8・段2a順序11と、detached計画§11の
 Close lifecycle構造合意に基づく。以下は**実装担当の内部確認**である。
 
@@ -286,6 +440,8 @@ eframeのClose受付・消費・backend window／surface／State終了は段2c�
 
 ## 段2c-4a: 処理済み子Closeのcached metadata消費（2026-10-17）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 `Context::consume_viewport_close`を限定追加した（b・新規）。**実装担当の内部確認**。
 eframeの子Close hookが承認／拒否した一回だけ、既存の全ViewportState.input.raw.viewportsから
 対象Closeを消費する。root／UI pass中は拒否し、通常input events・兄弟Close・他metadataは保つ。
@@ -297,6 +453,8 @@ public input_mut_forで未知IDを列挙すると登録を作るため、既存�
 
 
 ## Stage 3: approved viewport retirement (design revision 4.5, 2026-10-17)
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 Implementation record only; independent acceptance and execution evidence belong
 in the stage-3 verification ledger.
@@ -333,6 +491,8 @@ the design owner must decide that new ownership boundary before implementation.
 
 ## Stage 3: formal vendor graph
 
+0.38.0 判定: 判断変更。正式 vendor と root / standalone graph を0.38へそろえる。以下の準備 graph の記述・結果は履歴。
+
 Earlier descriptions of vendor-next/preparation-only graphs are historical.
 Stage 3 uses the formal vendor/ crates from the root Cargo.toml and Cargo.lock.
 Each normalized vendor manifest has its own [workspace] and [patch.crates-io]
@@ -348,6 +508,8 @@ that runtime checks or release gates have passed.
 
 
 ## Stage 3: discard texture delivery (design revision 4.6, 2026-10-17)
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 Implementation record and implementer internal inspection only. Independent
 acceptance and command results belong in the stage-3 verification ledger.
@@ -368,6 +530,8 @@ acceptance and command results belong in the stage-3 verification ledger.
 
 ## Stage 5: Rust 1.99 warning cleanup (2026-10-17)
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 - `src/containers/scene.rs`: remove the `core::f32` module import so
   `f32::EPSILON` resolves to the primitive associated constant instead of the
   deprecated module constant. The numeric value and scene behavior are unchanged.
@@ -375,6 +539,8 @@ acceptance and command results belong in the stage-3 verification ledger.
   focus/Text behavior was explicitly accepted by the mIV user.
 
 ## Stage 7: retain the unpublished font reservation (2026-10-17)
+
+0.38.0 判定: 移植。上流のフォント遅延生成と合わせ、未公開 atlas の予約保持・初回 Full 公開境界と回帰を残す。
 
 `Context::take_viewport_retirement_texture_delta` now checks the existing
 Managed(0) TextureManager metadata under the same write lock before taking any
@@ -394,6 +560,8 @@ The Context regression checks pre-Full whole/partial/free ownership, real font
 definition changes, and no duplicate delivery. See the stage-7 startup ledger.
 
 ## Section 1.445: preserve live Slider edits through normalization (2026-10-26)
+
+0.38.0 判定: 移植。live 値と編集文字の正規化を残し、上流の DragValue Escape 修正 (#8924) も取り込む。
 
 The deferred-edit patch in 4d7b1b0ea was rejected: callers rely on live values
 before changing adjustment scope, replacing a settings page, or painting a mask.
@@ -420,6 +588,8 @@ That change and its additional Escape cleanup have been withdrawn.
 Evidence: [docs/section445-stepped-slider-input.md](../../docs/section445-stepped-slider-input.md).
 
 ## Scroll #661: external vertical geometry and position, Stage B (2026-10-30)
+
+0.38.0 判定: 移植。外部 geometry・位置・入力寿命と順序の契約を残し、上流 scrollbar hover fade と合わせる。
 
 Implementation checkpoint for the accepted design in
 [docs/scroll-661-investigation.md](../../docs/scroll-661-investigation.md).
@@ -462,6 +632,8 @@ regressions, shared graphs, independent review and verification-build evidence
 belong to the application investigation ledger; no product was launched here.
 
 ## Scroll #661: stable transport and input lifetime, Stage C (2026-10-30)
+
+0.38.0 判定: 移植。外部 geometry・位置・入力寿命と順序の契約を残し、上流 scrollbar hover fade と合わせる。
 
 The same opt-in builder now requires `interaction_session: Id` (logical input
 lifetime) and `interaction_id: Id` (stable viewport transport). App-owned geometry
@@ -531,6 +703,8 @@ launch; the run after restoring the mutation probe is recorded in
 `target/scroll661-stage-c-vendor-final.log` (1.735 s) in the repository root.
 
 ## Scroll #661: Stage C review corrections (2026-10-30)
+
+0.38.0 判定: 移植。外部 geometry・位置・入力寿命と順序の契約を残し、上流 scrollbar hover fade と合わせる。
 
 Two opt-in boundary defects identified during independent review are corrected
 in `src/containers/scroll_area.rs`; the same file contains their regressions.
@@ -603,6 +777,8 @@ Evidence is `target/scroll661-revise-vendor-order-{red,green}.{log,json}`.
 Direct rustfmt and diff checks passed. No product or desktop session was started.
 
 ## §1.691: preserve selection on non-primary presses (2026-11-08)
+
+0.38.0 判定: 移植。選択保持と上流 TextEdit の新規押下時の明示 IME 中断・縦中央・pixel 吸着を両立させる。
 
 `TextCursorState::pointer_interaction` fixes the TextEdit selection collapse
 tracked by upstream [egui#4393](https://github.com/emilk/egui/issues/4393).
@@ -695,6 +871,8 @@ failure above, as directed by the designer; no verification binary was built.
 
 ## §1.768: 描画前の retained popup ID の readonly 射影（2026-11-16）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 | 項目 | 分類 | 変更と保証 |
 | --- | --- | --- |
 | `Popup::current_open_id_for(ctx, viewport_id)` | (b・新規) | `src/containers/popup.rs`。指定viewportについてMemoryが実際に保持するpopup IDを`Option<Id>`で返すpublic getter |
@@ -718,3 +896,15 @@ App側のclaim実装はvendor patchに含めず、保存形式・schemaも変更
   native twin・native-only、IME、修飾、兄弟viewport、layout retry、folder-paneのowner gateを維持する。
 
 これらは描画順や別viewportのMemoryに依存せず、同じpass開始時の対象メニューを親とclaimが共有する契約の回帰である。
+
+## 0.38: focus 再要求と IME 中断の規則（2026-12-15）
+
+0.38.0 判定: 判断変更。上流 #8885 の規則を mIV の全 focus 要求入口へ適用する（更新計画 §3.3）。
+
+`request_focus`・`request_focus_with_filter`・`request_focus_next_frame` は、既に focus を持つ
+同じ widget への再要求では IME を中断しない。filter の差し替えだけも中断の理由にしない。
+別 widget への要求と明示の `interrupt_ime` は従来どおり中断する。初期 filter と
+`FocusWidget::via` は両方保持し、中断要求の viewport 所有・discard 出力の OR 集約は変えない。
+TextEdit の新規押下での明示中断と、続く drag 中に中断しない上流の処理を取り込む。
+既存 IME 回帰は「同じ id の再要求は中断なし」と「別 id / 明示中断は親子で隔離」を分け、
+隔離の検査を残す。本体の全要求元の監査と実行結果は実装・検証担当の記録による。

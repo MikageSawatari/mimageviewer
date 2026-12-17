@@ -464,7 +464,7 @@ impl MusicVideoLabApp {
         // One decision at a time. Keep both Ready payloads; Project replacement already
         // invalidates LRC via the existing session boundary, whereas discard preserves it.
         if matches!(self.project_load, ProjectLoadState::Ready(_)) {
-            egui::Modal::new(egui::Id::new("musicvideo-project-load-choice")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("musicvideo-project-load-choice")).show(ctx, |ui| {
                 ui.heading("プロジェクトの読込確認");
                 ui.label("プロジェクト読込中に現在の編集内容が変わりました。");
                 ui.horizontal_wrapped(|ui| {
@@ -480,7 +480,7 @@ impl MusicVideoLabApp {
                 });
             });
         } else if matches!(self.lrc_load, LrcLoadState::Ready { .. }) {
-            egui::Modal::new(egui::Id::new("musicvideo-lrc-load-choice")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("musicvideo-lrc-load-choice")).show(ctx, |ui| {
                 ui.heading("LRC の読込確認");
                 ui.label("LRC 読込中に対象の歌詞が変更されました。");
                 ui.horizontal_wrapped(|ui| {

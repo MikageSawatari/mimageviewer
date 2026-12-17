@@ -51,9 +51,9 @@ fn image_combine_shared_material_preparation_matches_original_decode_compose_cha
             &mut |item, cancel| materializer.load(item, cancel),
         )
         .unwrap();
-        assert_eq!(actual.pixels.size, [5, 7]);
-        assert_eq!(actual.pixels.size, expected.size);
-        assert_eq!(actual.pixels.pixels, expected.pixels);
+        assert_eq!(actual.pixels.resolution(), [5, 7]);
+        assert_eq!(actual.pixels.resolution(), expected.resolution());
+        assert_eq!(actual.pixels.pixels(), expected.pixels());
         assert_eq!(actual.pixels.info, expected.info);
         assert_eq!(
             crate::save_with_metadata::color_image_to_rgba(&actual.pixels),
@@ -61,7 +61,7 @@ fn image_combine_shared_material_preparation_matches_original_decode_compose_cha
         );
         // Re-materialization keeps the accepted snapshot, with no PDF analysis.
         let reloaded = materializer.load(&item, &cancel).unwrap();
-        assert_eq!(reloaded.pixels.pixels, expected.pixels);
+        assert_eq!(reloaded.pixels.pixels(), expected.pixels());
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(
             materializer.load(&item, &cancel).unwrap_err().to_string(),

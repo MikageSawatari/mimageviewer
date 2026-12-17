@@ -238,7 +238,7 @@ fn stage_d_masks_freeze_loops_and_preview_export_bytes() {
             assert_rgba(a.try_into().unwrap(), b.try_into().unwrap());
         }
         let result = renderer.render(&doc, 0.25, FULL).unwrap();
-        assert_ne!(result, bytemuck::cast_slice::<_, u8>(&source.pixels));
+        assert_ne!(result, bytemuck::cast_slice::<_, u8>(source.pixels()));
         let shown = preview(&mut gpu, resources.clone(), &doc, 0.25, FULL);
         assert_eq!(result, bytemuck::cast_slice::<_, u8>(&shown));
 

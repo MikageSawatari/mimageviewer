@@ -112,6 +112,87 @@ fn undo(result: &OperationsWriteResult) -> OperationEdits {
 }
 
 #[test]
+fn operations_video_normal_wheel_seek_choices_integer_values_and_reset_round_trip() {
+    let before = OperationCustomizeBundle::defaults();
+    assert!(
+        Slot::Option(OptionSlot::VideoWheel)
+            .choices()
+            .iter()
+            .any(|choice| choice.value == json!("seek"))
+    );
+    for option in [OptionSlot::VideoWheelSeek, OptionSlot::VideoWheelAltSeek] {
+        let slot = Slot::Option(option);
+        let choices = slot.choices();
+        assert_eq!(
+            choices.len(),
+            (crate::settings::VIDEO_SEEK_SECONDS_MAX - crate::settings::VIDEO_SEEK_SECONDS_MIN + 1)
+                as usize
+        );
+        assert_eq!(
+            choices.first().unwrap().value,
+            json!(crate::settings::VIDEO_SEEK_SECONDS_MIN)
+        );
+        assert_eq!(
+            choices.last().unwrap().value,
+            json!(crate::settings::VIDEO_SEEK_SECONDS_MAX)
+        );
+        for seconds in [
+            crate::settings::VIDEO_SEEK_SECONDS_MIN,
+            17,
+            crate::settings::VIDEO_SEEK_SECONDS_MAX,
+        ] {
+            let (after, result) = prepare_edits(
+                &before,
+                &edits(json!({"inputs":{
+                    "option.video_normal_wheel_action":"seek", (slot.name()):seconds
+                }})),
+            )
+            .unwrap();
+            assert_eq!(slot.value(&after), json!(seconds));
+            assert_eq!(
+                slot.value_label(&slot.value(&after)),
+                json!(format!("{seconds} 秒"))
+            );
+            let (restored, _) = prepare_edits(&after, &undo(&result)).unwrap();
+            assert_eq!(public_values(&restored), public_values(&before));
+            let (reset, _) =
+                prepare_edits(&after, &edits(json!({"inputs":{(slot.name()):null}}))).unwrap();
+            assert_eq!(slot.value(&reset), slot.value(&before));
+        }
+    }
+}
+
+#[test]
+fn operations_video_normal_wheel_invalid_integer_refuses_the_entire_edit() {
+    let before = OperationCustomizeBundle::defaults();
+    let original = public_values(&before);
+    for option in [OptionSlot::VideoWheelSeek, OptionSlot::VideoWheelAltSeek] {
+        let name = Slot::Option(option).name();
+        for invalid in [
+            json!(0),
+            json!(601),
+            json!(-1),
+            json!(1.5),
+            json!(1.0),
+            json!(true),
+            json!("17"),
+            json!([]),
+            json!({}),
+            json!(u64::MAX),
+        ] {
+            let error = prepare_edits(&before, &edits(json!({
+                "keys":{"FsCopyImage":["F13"]}, "inputs":{
+                    "option.gamepad_enabled":false, "option.video_normal_wheel_action":"seek", (name.clone()):invalid
+                }
+            }))).unwrap_err();
+            assert_eq!(error.code, ErrorCode::BadRequest);
+            assert!(error.message.contains(&name));
+            assert_eq!(public_values(&before), original);
+        }
+    }
+}
+
+#[test]
 fn operations_slots_choices_match_ui_validators_and_reject_wrong_addresses() {
     let defaults = OperationCustomizeBundle::defaults();
     let slots = Slot::all();

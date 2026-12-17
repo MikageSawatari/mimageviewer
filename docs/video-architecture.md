@@ -259,6 +259,25 @@ mIV Remote の音声は headless player が開いた stream index で始まり�
 
 ### Native presenter の待ち・送信の取り消し (§1.1010)
 
+§1.1011（2026-12-16、実装済み・関連テスト成功・実機未確認）:
+セッション単位の `channel_fault` は `NativeChannelFaults` の atomic bitset とし、
+output-event／command／window-event／pump-control／lifecycle の route と、Full／Disconnected／poison を保持する。
+Full は従来の `native video bounded event route overflow`、poison は `lock poisoned`、
+稼働中の切断は `disconnected` として quarantine し、記録には route と理由を付ける。
+停止開始後の切断だけは正常終了とし、Full／poison は停止中も異常として扱う。
+停止開始は cancel の Acquire 観測、既存 `shutdown_request != 0`、quitting のいずれか。
+loop 先頭の cancel と Full／poison の優先順は保ち、切断は同じ周回の command drain 後に分類する。
+先行 snapshot と新 snapshot を合成してから cancel を再読し、queued Shutdown と同時に届いた切断を誤分類しない。
+loop 終了時も最後の snapshot を分類し、Shutdown の最終送信で立った Full を見落とさない。
+`send_lifecycle` の切断も同じ停止条件で正常終了とし、String エラー経由の再 quarantine を防ぐ。
+§1.1010 の pump-control Disconnected（既に読む pump が無い）は印を立てない規則を維持する。
+UI の `NativeVideoOutput::drop` は cancel を公開してから受信口を破棄し、join は既存 worker に任せる。
+render が先に lifecycle 受信口を落とすと pump の最終 Shutdown 送信で切断が起き得るが、
+サブ PC の観測を生んだ送信元の実機特定はできていない。全 route を分類し、推測で一経路だけを除外しない。
+各 placement は同じ output／pump／共有印を使う。detached 述語・viewport・停止の所有者は変更せず、
+既存テストの共有印の初期化だけを型へ追従させる。停止をモーダルに制限する案は既存操作を変えるため採らず、
+既存の停止条件と型付き理由の分類に集約した。
+
 実装 2026-12-07 (ブランチ `fix-1010-publish-wait-cancel`、3a096f61c)。関連 nextest 52 件が成功 (3a096f61c、設計担当が run-heavy で実行)、`cargo check --bin mimageviewer-core --features test-script` も成功。独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話 `01a24edf-c072-7ad3-92ab-c74a6f1a01b2`) は 1 往復目で ACCEPT (P1〜P3 なし)。実行時の観測はまだ無い (実機確認は未実施)。
 出力 thread の終了を `NativeOutputExit::{Stopped, Failed(String)}` に一般化した。
 `From<String>` は常に Failed。取消文字列や wrapper の cancel guard では判断しない。
@@ -2210,6 +2229,70 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
 
 #### `audio.rs`
 
+§1.1114 の共有・排他出力は、プロセス共通の `audio_device::AudioDeviceService` が持つ
+`audio-device` スレッドの FIFO で開閉する。UI は要求と source を作り、demux が音声トラックを
+見つけたところで `AudioOutputRequest` を開始し、初回結果を最大5秒待つ。音声なしでは機器を開かない。
+要求前の input 調査を待つ pump の `wait_for_begin()` と、期限付きの結果待ちを分ける。
+demux は `begin()` 前の入力エラー・panic を含む終了時に未確定の要求を NoAudio にするため、
+pump の要求前待機は UI の tick を必要とせず終了する。player の終了も Closed で同じ待機を起こす。
+demux は非 Ready の後に R を待ち直さない。Closed/cancel は準備を終え、音を出さない lane の
+metadata 用レートは公開済み R、未公開なら呼び出し元の既定値を使う。この値を R として公開しない。
+NoTrack/Closed は lane 喪失を発行しない。実際の喪失ではトラック選択を閉じてから時計へ公開する。
+UI の選択 snapshot と受付、DSP の予約は出力要求の Ready 境界に従い、保存用 snapshot は別に保持する。
+文字起こし・波形・Norm の適用済みトラック参照も保持中の snapshot を使い、出力喪失で open 時の値へ戻さない。
+SeekCompleted は同 epoch の先行映像 readiness を保ち、音声 readiness は seek 完了後の通知を待つ。
+BufferReady の channel 送信は buffer lock 内、UI の起床は unlock 後に行う。
+共有の既定 endpoint は開く時点に ID へ解決する。Ready が運ぶ形式のレートで decoder と pump を初期化する。
+起動時の方式・機器・レートを R の解決へ渡し、Open には方式・機器・表示名の snapshot だけを渡す。
+Remote headless の Open は共有・Windows の既定を使う。保存機器が無ければ音なしにし、別 endpoint へ移さない。
+排他は `audio_device/exclusive/native.rs` の stream ごとの `audio-exclusive` スレッドで開く。
+COM の初期化から endpoint/client の解放までをそのスレッドに閉じ込め、MMCSS Pro Audio と
+音声・停止の二つの event で動かす。最初の書き込みは Start 前、以後は周期ごとに全バッファへ書く。
+MMCSS の登録失敗はログに残して登録なしで続ける。`stream_open.mmcss` に登録の成否を記録し、成功した登録だけ終了時に解除する。
+音声 event の途絶は有界の待ちで喪失へ合流し、停止 event で解放できる。停止・join は service が行う。
+R の 2 ch で float32 / int32 / 24-in-32 / packed24 / int16 を順に問い合わせ、PCM は通常の WAVEFORMATEX も試す。
+変換と int16 の種固定 TPDF ディザ、alignment の client 再取得手順は `exclusive.rs` で fake と共有する。
+排他を開けなければ、最初に解決した同じ endpoint の共有へ R で戻り、理由を通知する。
+endpoint 解決後の調停は `audio_device/connection.rs` に集め、本番と fake は同じ台帳判定・source 初期化・共有への戻り・lease・喪失 callback を通る。
+差し替えるのは物理 open だけ。source の失効も AudioBuffer の共通関数で行う。
+COM エラーは COM の寿命内で String に変換して破棄し、喪失通知は機器・MMCSS・COM の解放後に一か所から出す。
+IsFormatSupported は S_OK だけを対応とし、S_FALSE・形式非対応以外のエラーは原因を保って返す。
+排他の既定レートは DEVICE_STATE_ACTIVE の機器だけから取る。render が全ゼロのブロックにはディザを加えず、種も進めない。
+開始前の失敗は exclusive_open_failed に理由を残し、stream_open に対応する stream だけ stream_end を出す。
+失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
+service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
+共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。
+warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
+設定値の Asio は保持し、保存されていた場合は音なしと通知。環境設定の無関係な編集ではその値を変更しない。
+通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
+(未解決なら保存機器 ID) と通知理由。テストは service ごとに履歴を分離する。
+環境設定の一覧は service の Enumerate で取り、UI は受信結果と公開済み R だけを読む。
+音声の出力の段は `video/audio-output` の検索 anchor で包み、方式を同じ行、一覧の更新を機器選択の隣に置く。
+排他の受けるレートは 44.1/48/88.2/96/176.4/192 kHz を IsFormatSupported だけで問い合わせ、Initialize は呼ばない。
+排他の機器の既定レートは PKEY_AudioEngine_DeviceFormat、取得できなければ GetMixFormat を使う。
+共有の mix rate とは分けて保持し、再起動時のレート表示と R の解決を同じ規則にする。
+機器の既定レートは列挙で取得できたときだけ表示し、取得中・失敗・機器不存在を内部の 48 kHz として表示しない。
+ASIO 無効ビルドでは選択肢を隠し、未操作の保存値を維持する。機器と方式は次の Open、レートは再起動で反映する。
+動作レート R は、設定と起動時 override の確定後に service の `ResolveRunningRate` で一度だけ解決し、
+`OnceLock` で公開する。bridge の起動時読み込み・chain rebuild・EffeTune の worker は R を待つ。
+3入口は `audio_device/plugin_loading.rs` を通り、レート指定の無い共通 API から R を loader へ渡す。
+startup と rebuild は R の取得後にも世代を確認してから追加する。
+service 内の読み手は待たず、未公開なら既定の設定でその場で一度だけ確定する。後続の解決要求は公開済みなら実行しない。
+共有 Open は開く時点の endpoint を R で要求し、mix rate が違えば cpal 0.18.2 の WASAPI 自動変換を使う。
+mix rate は表示用の `OpenedFormat.mix_sample_rate` に残す。warm-up は起動時の endpoint ID を 2 ch・R で開く。
+初回 DSP 取得は metadata と出力の確定の両方を待ち、Pending の間も再生の意図と seek 先を保持する。
+bridge は常に R で読み込むため、ローカルの段の適用判定へレート比較を追加しない。
+Remote の時計なし配信は適用可能な段があれば bridge の R、なければ従来の 48 kHz を使う。
+
+要求は NotRequested / Pending / Ready / NoAudio / Lost / Closed を所有する。
+player の終了・出力喪失では source の buffer lock 内で失効し、render の消費から時計更新までを同じ lock 内で完了する。
+物理 stream の停止・drop は FIFO へ渡す。demux・audio decoder は終了通知の切断または既存の短い待ちから喪失を観測する。
+demux が音声 routing と壁時計への移行を所有し、動画の packet / flush を保持したまま音声を外す。
+音声だけの終端は `AudioLaneFailure` でデコード終了と出力喪失を区別する。
+RemoteHeadless は出力だけの失敗ではエラーにせず、配信用の has_audio と opened_audio_stream_index を保持する。
+初回 metadata の採用では同 epoch の readiness latch を残して再評価する。
+warm-up の stream も service が所有し、150ms の保持期限を FIFO の受信待ちで管理するため、待機時間は後続 Open を塞がない。
+
 - EffeTune 適用時の DSP 順序は normalize → ユーザー VST3 → 任意の EffeTune 前段
   SafetyLimiter → EffeTune → 手動 boost → 常時有効の最終 SafetyLimiter → 出力音量。
   前段は別 instance の ceiling 0 dBFS / lookahead 5 ms / release 100 ms で、
@@ -2331,15 +2414,22 @@ park 中も `seek_serial` 変化は即時に検知し、stale packet を捨て�
   `ui_fonts::configure_fonts()` で登録する `miv-user-text` family を使う。通常 UI の
   proportional family は既存幅を保つため Windows fallback を egui 既定 font の後ろに置き、
   ユーザー由来の長文だけ Meiryo text symbols / Cambria Math / Segoe UI Emoji /
-  Segoe UI Historic / Segoe UI Symbol を優先する。絵文字の縦位置は ttf-parser で Yu Gothic の日本語 glyph と
-  Segoe UI Emoji の代表 glyph の中心を読み、egui の `FontTweak` に入れる補正量を
-  起動時に計算してベースラインずれを抑える。egui 0.33 は `ab_glyph` の outline
-  描画を使うため、計測も outline bbox を優先し、raster image bounds は bbox が
-  取れない場合の fallback にする。サンプルの外れ値は中央値で抑える。`✉` / `⋈`
+  Segoe UI Historic / Segoe UI Symbol を優先する。すべての fallback は 0.37 の補正後の
+  実位置を保つ (2026-12-15 統括判断、[0.38 更新計画 §3.6](egui-0.38-update-plan.md))。
+  絵文字・数学文字・CJK は旧サンプルと ttf-parser の outline bbox 優先 (無ければ
+  raster image bounds) で旧補正 `f37` を求め、旧式の段で ±0.24 に clamp する。
+  固定補正も含め `f38 = f37 + (s*A_f + (H_p - s*H_f)/2 - A_p)/s` へ換算し、
+  0.38 の primary 共通基準線への変更を打ち消す。`s` は fallback の scale、
+  `A_p` / `A_f` と `H_p` / `H_f` は primary / fallback の ascent と行高 (em 単位)。
+  換算後の clamp は行わない。カスタム primary 時の次順位の既定日本語も旧
+  `row_alignment_factor` の入力・式・clamp の後に換算する。COLR の 128 ppem
+  ラスタ計測、中心の process cache、`colr_center_measure` は撤去し、既存の
+  フォントファイル I/O と定義 build は `ui_fonts/font_definitions_build` で観測する。
+  サンプルの外れ値は中央値で抑える。`✉` / `⋈`
   のような text-presentation 記号は Cambria Math や Segoe UI Emoji より前の
   Meiryo fallback で拾わせ、数学英字は Cambria Math、色付き絵文字は
   Segoe UI Emoji へ回す。Cambria Math の数学英字も代表 glyph の中心から
-  `FontTweak` 補正を導出し、`…` など主フォント側の句読点と極端に上下ずれしないようにする。
+  `FontTweak` 補正を導出し、`…` など主フォント側の句読点との位置関係も 0.37 から保つ。
 - `fill_output` の bookkeeping (Phase 9 後の cleanup refactor):
   - **実消費サンプル数ベース**: `pop_front` で取り出した分 (= `real_consumed`) のみ
     `next_pts_secs` を進める。silence 出力中は pts 進行 0 (= 旧版の「常に full want
@@ -2555,14 +2645,33 @@ pool 上限を下回らないことを const assert で検査する。容量よ�
 
 #### 通常wheelの設定とイベント単位の消費（v3.7.0）
 
-修飾なしの動画・音声wheelは、上位のpanel / modal / seek strip / panorama / zoom / tile処理が
-所有しなかった場合に、`ring_shortcuts.video_normal_wheel_action` の前後ファイル移動（既定）か
-音量調整へ流す。native presenter / HUDで取得したAlt状態も運び、Shift / Altの従来経路は維持する。
-音量は既存dBフェーダーのstep helperとplayer / Settingsへ合流する。
+動画・音声wheelは、上位のpanel / modal / seek strip / panorama / zoom / tile処理が
+所有しなかった場合に、`ring_shortcuts.video_normal_wheel_action` の前後ファイル移動（既定）、
+音量調整、シークへ流す。§1.1098 のシーク選択時だけ、修飾なしは `video_normal_wheel_seek_secs`、
+Alt 単独は `video_normal_wheel_alt_seek_secs` を使い、下で進み、上で戻る。秒数はホイール専用で、
+既存の小・中・大シークとは独立する。読むときだけ 1〜600 秒へ丸め、保存値は書き換えない。
+Seek 以外の Alt 単独は従来どおり前後移動。Shift・Ctrl を含む入力は通常wheelの解決へ渡さず、
+既存経路を維持する（Shift 単独は native で前後移動、egui で何もしない。Shift+Alt は両方で前後移動）。
 
-native側は設定値をmetadataへ複製せず、量付き `NormalWheel` をAppへ渡す。Appが現在Settingsを
-一度だけ解決し、同じ実効操作をsource gateと実行に使う。連続ファイル送りに必要な既存
-Navigateのepoch不一致許可は保ち、Volumeにはsource epoch拒否を適用する。fs_idxの所有確認は維持する。
+native側は設定値をmetadataへ複製せず、量とAlt状態付き `NormalWheel { delta, alt }` をAppへ渡す。
+App / egui は唯一の `RingShortcutSettings::resolve_video_normal_wheel` を使い、native は同じ実効操作を
+source gateと実行に使う。連続ファイル送りに必要な既存Navigateのepoch不一致許可は保ち、
+Volume / Seekにはsource epoch拒否を適用する。fs_idxの所有確認と非アクティブ時のactivation分類も維持する。
+source swap保留中の `NormalWheel` は、AltでNavigateに解決した場合だけ従来どおり移動し、
+修飾なし・音量・シークは捨てる。Shiftを含む `NavigateItem` の前後移動は従来どおり通す。
+
+音量は既存dBフェーダーのstep helperとplayer / Settingsへ合流する。シークはキーと共通の
+surface別helperへ合流し、再生意図・端での丸め・ヒント・連続シークの保留先からの積み上げを引き継ぐ。
+正規化のモーダルな走査中はどのsurfaceでもシークを拒み、前後移動は通す。
+音量は従来どおりnativeでは拒み、eguiでは変更して保存する。この既存の差は変更しない。
+音声VSTシェルは従来どおりホイールを受けず、動画→音声モードのVSTホスト表示では通常の設定に従う。
+タイル中も修飾なし・Altは設定に従い、シークはタイルカーソルを動かさない。Ctrl+ホイールの列数変更は維持する。
+通常・ウィンドウ表示・F12別窓で同じhandlerを使い、Remoteと診断用overlay無効の生wheel経路は対象外。
+
+入力の単位も既存の音量と同じ。nativeはpresenterのwheelイベント1つで1段、eguiは修飾・phase・sourceが
+同じ連続イベントをまとめたsegmentの和の符号で1段とする（逆向きは打ち消し合う）。ノッチの積算は追加しない。
+環境設定と操作カスタマイズは選択と2つの秒数を `VideoNormalWheelSettings` の1単位として3者比較で確定し、
+MCPの設定投影にも同じ値を渡す。詳細・検証項目は [§1.1098 設計](video-wheel-seek-1098-plan.md) を参照。
 
 `run_native_event_batch` はraw event indexごとの `Command / OverlayRegion / AppRemainder` を
 outcomeへ持たせる。commandへ変換したwheelはrawで再転送せず、領域wheelは元座標のegui handlerへ
@@ -2589,7 +2698,7 @@ demux の先読み EOF はこの例外ではない。
 | --- | --- |
 | 通常シークバーのクリック・スクラブ | PreserveIntent（coalesce あり） |
 | サムネイル／波形シークストリップの確定 | PreserveIntent（即時 precise seek） |
-| 左右キー・リング・タッチ・ゲームパッドの相対シーク | PreserveIntent |
+| 左右キー・リング・タッチ・ゲームパッド・通常ホイールの相対シーク | PreserveIntent |
 | J/K・HUD・ゲームパッドのマーカー前後ジャンプ、前が無いときの先頭 | PreserveIntent |
 | 音楽ビューのバー・timeline・ブックマーク・相対シーク・マーカー移動 | PreserveIntent |
 | HUD「最初から再生」、W、音楽ビューの頭出し | StartPlayback |

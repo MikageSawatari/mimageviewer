@@ -43,10 +43,11 @@ pub use model::{
     Animatable, AudioRef, BandCalibration, BandRange, BandWeighting, Fill, Fit, Glow, GradientStop,
     GradientStops, GradientStopsError, ImageId, ImageRef, Interp, Keyframe, Layer, LayerId,
     LayerKind, LyricLine, LyricsLayer, ModulationBinding, ModulationCurve, ModulationTarget,
-    Modulator, ModulatorId, ModulatorSource, ModulatorValue, MusicColorMode, NormRect, Output,
-    PitchKeyboardLayer, ProgressBarLayer, Project, Rgba8, SpectrumDirection, SpectrumLayer,
-    SpectrumShape, StrokeStyle, TextAlign, TextBackgroundStyle, TextColor, TextEchoStyle,
-    TextLayer, TextShadowStyle, TextStyle, TimeFormat, TimeTextLayer, Track, TrackError,
+    Modulator, ModulatorId, ModulatorPair, ModulatorSource, ModulatorValue, MusicColorMode,
+    NormRect, Output, PairSide, PitchKeyboardLayer, ProgressBarLayer, Project, Rgba8,
+    SpectrumDirection, SpectrumLayer, SpectrumShape, StrokeStyle, TextAlign, TextBackgroundStyle,
+    TextColor, TextEchoStyle, TextLayer, TextShadowStyle, TextStyle, TimeFormat, TimeTextLayer,
+    Track, TrackError, normalized_modulator_pair,
 };
 pub use preset::{
     BAND_ENERGY_CALIBRATION_HIGH_PERCENTILE, BAND_ENERGY_CALIBRATION_LOW_PERCENTILE,

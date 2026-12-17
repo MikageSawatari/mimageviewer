@@ -38,6 +38,10 @@ impl Default for HqSetup {
 }
 
 impl HqSetup {
+    pub(crate) fn admission(&self) -> hq::Admission {
+        self.admission
+    }
+
     pub(crate) fn allows_high_quality(&self) -> bool {
         self.admission.allows_high_quality()
     }
@@ -420,6 +424,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hq_download_completion_refreshes_open_preferences_labels_without_enabling() {
+        use super::super::preferences::{PreferencesOpenRequest, PreferencesPage};
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = setup_app();
+        app.settings.ai_feature_mode = AiFeatureMode::Light;
+        app.install_hq_startup(&StartupCheck::Missing, None);
+        app.open_preferences_request(PreferencesOpenRequest {
+            page: PreferencesPage::General,
+            anchor: Some("general/ai-processing"),
+        });
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1100.0, 1000.0))
+            .build_ui_state(
+                |ui, app| app.show_preferences_dialog(&ui.ctx().clone()),
+                app,
+            );
+        harness.run_steps(2);
+        harness.get_by_label(&hq::mode_choice_label(
+            AiFeatureMode::HighQuality,
+            hq::Admission::Missing,
+        ));
+        let app = harness.state_mut();
+        app.hq_setup
+            .addon
+            .set_status_for_test(crate::addon::AddonStatus::Valid {
+                model_id: hq::MODEL_ID.into(),
+                bytes: hq::download_bytes(),
+                model_path: "unused/model.onnx".into(),
+                mmproj_path: None,
+            });
+        app.accept_hq_model_event(AddonEvent::Installed {
+            model_id: hq::MODEL_ID.into(),
+        });
+        harness.run_steps(2);
+        harness.get_by_label(&hq::mode_choice_label(
+            AiFeatureMode::HighQuality,
+            hq::Admission::Downloaded,
+        ));
+        assert_eq!(
+            harness.state().settings.ai_feature_mode,
+            AiFeatureMode::Light
+        );
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .ai_feature_mode,
+            AiFeatureMode::Light,
+        );
     }
 
     #[test]

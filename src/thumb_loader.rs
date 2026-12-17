@@ -2665,7 +2665,7 @@ fn read_exif_orientation(path: &std::path::Path) -> u16 {
 }
 
 /// The file display rule, shared with bounded folder-page sampling. A valid
-/// rexif value (including 1) wins; only an absent/invalid value queries WIC.
+/// EXIF value (including 1) wins; only an absent/invalid value queries WIC.
 pub(crate) fn file_orientation_or_wic(orientation: Option<u16>, path: &Path) -> u16 {
     orientation.unwrap_or_else(|| crate::wic_decoder::read_wic_orientation(path).unwrap_or(1))
 }
@@ -2675,18 +2675,11 @@ pub(crate) fn file_orientation_or_wic(orientation: Option<u16>, path: &Path) -> 
 /// **デコーダが既に 1 回読んだファイルを、タグ 1 個のためにもう 1 回丸ごと読まない。**
 /// `rexif::parse_file` はファイル全体をメモリへ載せるので、3 MB の JPEG を開くと
 /// 合計 6 MB 読んでいた。ページ送りのたびに起きる (バックログ §1.0n)。
-/// `read_rexif_from_path` は JPEG なら SOS の手前まで、TIFF 系 (CR2 / NEF などの RAW を
+/// `exif_orientation::from_path` は JPEG なら SOS の手前まで、TIFF 系 (CR2 / NEF などの RAW を
 /// 含む) は従来どおり全体を読む。どちらでもない形式では `None` を返し、呼び出し元が
 /// これまでどおり WIC へ回す。
 fn read_exif_orientation_from_file(path: &std::path::Path) -> Option<u16> {
-    crate::exif_reader::read_rexif_from_path(path)
-        .exif
-        .and_then(|exif| {
-            exif.entries
-                .iter()
-                .find(|e| e.ifd.tag == 274)
-                .and_then(orientation_from_rexif_entry)
-        })
+    crate::exif_orientation::from_path(path)
 }
 
 pub(crate) fn read_exif_orientation_from_bytes(bytes: &[u8]) -> u16 {
@@ -2694,15 +2687,12 @@ pub(crate) fn read_exif_orientation_from_bytes(bytes: &[u8]) -> u16 {
 }
 
 pub(crate) fn read_exif_orientation_from_bytes_if_present(bytes: &[u8]) -> Option<u16> {
-    rexif::parse_buffer(bytes).ok().and_then(|exif| {
-        exif.entries
-            .iter()
-            .find(|e| e.ifd.tag == 274)
-            .and_then(orientation_from_rexif_entry)
-    })
+    crate::exif_orientation::from_bytes(bytes)
 }
 
-fn orientation_from_rexif_entry(entry: &rexif::ExifEntry) -> Option<u16> {
+/// Convert an already-parsed rexif entry for metadata consumers.
+/// Keep the existing numeric and readable-text fallback rules.
+pub(crate) fn orientation_from_rexif_entry(entry: &rexif::ExifEntry) -> Option<u16> {
     entry
         .value
         .to_i64(0)
@@ -8193,7 +8183,7 @@ pub(crate) fn load_one_cached(
         Some(params) => crate::adjustment::apply_adjustments_fast(&display_ci, params),
         None => display_ci,
     };
-    let [display_output_width, display_output_height] = display_ci.size;
+    let [display_output_width, display_output_height] = display_ci.resolution();
     let display_ms = t_display.elapsed().as_secs_f64() * 1000.0;
     // SourcePixels explicitly requires the later Finalized signal, independent
     // of origin or the current display state. The owner retains both worker
@@ -9456,7 +9446,7 @@ mod tests {
             assert_eq!(message.pixels().unwrap().source_dims, Some((884, 444)));
             let pixels = message.into_pixels().unwrap();
             assert_eq!(pixels.layout_dims, Some((2000, 1000)));
-            assert_eq!(pixels.image.size, [2, 1]);
+            assert_eq!(pixels.image.resolution(), [2, 1]);
             assert_eq!(
                 pixels.origin,
                 ThumbLoadOrigin::SourceGenerated {
@@ -10274,7 +10264,7 @@ mod tests {
         );
         let image = display.into_pixels().unwrap().image;
         assert!(
-            image.size[1] > image.size[0],
+            image.resolution()[1] > image.resolution()[0],
             "LibRaw flip 5 keeps portrait orientation"
         );
         assert!(
@@ -10362,9 +10352,9 @@ mod tests {
         let sidecar = decode_image_for_thumb(&cr2, 2048, &executor)
             .unwrap()
             .unwrap();
-        assert!(sidecar.size[0].max(sidecar.size[1]) <= 2048);
+        assert!(sidecar.resolution()[0].max(sidecar.resolution()[1]) <= 2048);
         assert!(
-            sidecar.size[0].max(sidecar.size[1]) > 1536,
+            sidecar.resolution()[0].max(sidecar.resolution()[1]) > 1536,
             "the small CR2 preview must not win"
         );
 
@@ -11100,6 +11090,10 @@ mod tests {
         for orientation in 1..=8 {
             let bytes = jpeg_with_orientation(orientation);
             assert_eq!(super::read_exif_orientation_from_bytes(&bytes), orientation);
+            assert_eq!(
+                crate::exif_orientation_tests::legacy_from_bytes(&bytes),
+                Some(orientation)
+            );
         }
     }
 
@@ -11116,6 +11110,18 @@ mod tests {
 
             let path = dir.path().join(format!("o{orientation}.jpg"));
             std::fs::write(&path, &bytes).unwrap();
+            let old = crate::exif_reader::read_rexif_from_path(&path)
+                .exif
+                .unwrap();
+            assert_eq!(
+                old.entries
+                    .iter()
+                    .find(|e| e.ifd.tag == 274)
+                    .unwrap()
+                    .value
+                    .to_i64(0),
+                Some(i64::from(orientation))
+            );
             assert_eq!(
                 super::read_exif_orientation_from_file(&path),
                 Some(orientation),
@@ -11556,8 +11562,8 @@ mod tests {
 
         let pinned = run(true);
         let ordinary_parent = run(false);
-        assert_ne!(pinned.pixels[0], ordinary_parent.pixels[0]);
-        assert_eq!(ordinary_parent.pixels[0].to_srgba_unmultiplied()[0], 40);
+        assert_ne!(pinned.pixels()[0], ordinary_parent.pixels()[0]);
+        assert_eq!(ordinary_parent.pixels()[0].to_srgba_unmultiplied()[0], 40);
     }
 
     #[test]
@@ -12014,7 +12020,7 @@ mod tests {
         let dims = pixels.source_dims.unwrap();
         assert_eq!(dims, (892, 512));
         let material = pixels.auto_material;
-        auto_material_assert_roi(material, pixels.image.size, 64);
+        auto_material_assert_roi(material, pixels.image.resolution(), 64);
         assert_eq!(pixels.layout_dims, None);
         let key = cache_key_for_request(&request).unwrap().into_owned();
         let stored = catalog.load_one(&key).unwrap().unwrap();
@@ -12146,7 +12152,7 @@ mod tests {
         let messages: Vec<_> = rx.try_iter().collect();
         let pixels = messages.iter().find_map(ThumbMsg::pixels).unwrap();
         assert_eq!(pixels.source_dims, Some((1784, 1024)));
-        auto_material_assert_roi(pixels.auto_material, pixels.image.size, 256);
+        auto_material_assert_roi(pixels.auto_material, pixels.image.resolution(), 256);
         AUTO_CROP_PDF_FIXTURE
             .with(|current| assert!(current.borrow_mut().take().unwrap().renders.is_empty()));
         let observed = observed.lock().unwrap();
@@ -12235,8 +12241,8 @@ mod tests {
             let pixels = messages.iter().find_map(ThumbMsg::pixels).unwrap();
             assert_eq!(pixels.source_dims, Some((6, 8)));
             assert_eq!(pixels.layout_dims, None);
-            assert_eq!(pixels.image.size, [6, 8]);
-            assert!(pixels.image.pixels[0].b() > pixels.image.pixels[0].r());
+            assert_eq!(pixels.image.resolution(), [6, 8]);
+            assert!(pixels.image.pixels()[0].b() > pixels.image.pixels()[0].r());
             let key = cache_key_for_request(&req).unwrap();
             let row = catalog.load_one(&key).unwrap().unwrap();
             assert_eq!(row.source_dims, Some((6, 8)));
@@ -12992,7 +12998,7 @@ mod tests {
             if cropped {
                 assert!(!pixels.from_edit_preview);
                 assert_eq!(pixels.source_dims, Some((6, 8)));
-                let color = pixels.image.pixels[0];
+                let color = pixels.image.pixels()[0];
                 assert!(color.r() > 40);
                 assert_eq!(color.r(), color.g());
             } else {
@@ -14563,7 +14569,7 @@ mod tests {
             Some(FolderThumbResolution::CachedPinned(cached)) => {
                 assert_eq!(cached.cache_key, expected_key);
                 assert_eq!(cached.source_path, fixture.pdf);
-                assert_eq!(cached.image.size, [8, 8]);
+                assert_eq!(cached.image.resolution(), [8, 8]);
                 assert_eq!(cached.webp_data, webp);
             }
             Some(FolderThumbResolution::Image(path, _, _)) => {
@@ -16140,7 +16146,7 @@ mod avif_tests {
         let source_dims = (image.width(), image.height());
         assert_eq!(source_dims, (64, 32));
         let thumb = resize_to_display_color_image(&image, 64, Some(source_dims));
-        assert_eq!(thumb.size, [64, 32]);
+        assert_eq!(thumb.resolution(), [64, 32]);
     }
     #[test]
     fn avif_thumbnail_zip_chain_preserves_transform_alpha_and_source_dims() {
@@ -16162,12 +16168,12 @@ mod avif_tests {
             assert_eq!(orientation, crate::image_decode::Orientation::Applied);
             assert_eq!((image.width(), image.height()), (64, 64));
             let thumb = resize_to_display_color_image(&image, 64, Some((64, 64)));
-            assert_eq!(thumb.size, [64, 64]);
+            assert_eq!(thumb.resolution(), [64, 64]);
             if name == "quadrant_irot90cw" {
                 crate::avif_decoder::tests::assert_quadrants(&image, [2, 0, 3, 1]);
             } else {
-                assert_eq!(thumb.pixels[16 * 64 + 16].a(), 0);
-                assert_eq!(thumb.pixels[16 * 64 + 48].a(), 255);
+                assert_eq!(thumb.pixels()[16 * 64 + 16].a(), 0);
+                assert_eq!(thumb.pixels()[16 * 64 + 48].a(), 255);
             }
         }
     }

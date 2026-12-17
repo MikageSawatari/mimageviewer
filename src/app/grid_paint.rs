@@ -74,7 +74,12 @@ fn paint_marker_shapes(
     let source = shapes.iter().fold(egui::Rect::NOTHING, |rect, shape| {
         rect.union(shape.visual_bounding_rect())
     });
-    let target = crate::thumb_overlay_layout::fit_content_marker(source, cell, protected);
+    let target = crate::thumb_overlay_layout::fit_content_marker(
+        source,
+        cell,
+        protected,
+        painter.ctx().pixels_per_point(),
+    );
     if target != source && source.is_positive() && target.is_positive() {
         let scale = target.width() / source.width();
         let transform = egui::emath::TSTransform {
@@ -4043,7 +4048,7 @@ pub(crate) fn tq_draw_preview(
 
     match tex {
         Some(t) => {
-            let tex_size = t.size_vec2();
+            let tex_size = t.resolution_vec2();
             let scale = (inner.width() / tex_size.x).min(inner.height() / tex_size.y);
             let img_size = tex_size * scale;
             let img_rect = egui::Rect::from_center_size(inner.center(), img_size);

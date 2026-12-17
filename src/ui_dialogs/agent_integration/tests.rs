@@ -1852,16 +1852,17 @@ fn agent_integration_footer_close_stays_visible_after_scroll_and_preserves_saved
             let settings_before = serde_json::to_value(&app.settings).unwrap();
             let mut harness = crate::test_ui::builder()
                 .with_size(size)
-                .with_context_setup(move |ctx| {
-                    crate::ui_fonts::configure_fonts(ctx);
-                    crate::settings::apply_ui_scale_factor(ctx, scale);
-                })
+                .with_pixels_per_point(scale)
+                .with_context_setup(crate::ui_fonts::configure_fonts)
                 .build_ui_state(
-                    |root, app| app.show_agent_integration_dialog(&root.ctx().clone()),
+                    move |root, app| {
+                        crate::test_ui::assert_logical_viewport(root.ctx(), size, scale);
+                        app.show_agent_integration_dialog(&root.ctx().clone());
+                    },
                     app,
                 );
             harness.run_steps(8);
-            assert!((harness.ctx.pixels_per_point() - scale).abs() < 0.01);
+            crate::test_ui::assert_logical_viewport(&harness.ctx, size, scale);
             let read_scroll =
                 |harness: &egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>| {
                     harness
@@ -1977,12 +1978,17 @@ fn acceptance_b_registration_geometry_is_stable_across_frames() {
         state.confirm(AppTarget::ClaudeDesktop, Action::Register, 0);
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(1093.0, 614.0))
-            .with_context_setup(move |ctx| {
-                crate::ui_fonts::configure_fonts(ctx);
-                crate::settings::apply_ui_scale_factor(ctx, scale);
-            })
+            .with_pixels_per_point(scale)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui_state(
-                |root, state| draw_registration_dialog(root.ctx(), state, false, false, false),
+                move |root, state| {
+                    crate::test_ui::assert_logical_viewport(
+                        root.ctx(),
+                        egui::vec2(1093.0, 614.0),
+                        scale,
+                    );
+                    draw_registration_dialog(root.ctx(), state, false, false, false);
+                },
                 state,
             );
         harness.run_steps(3);
@@ -2046,12 +2052,17 @@ fn agent_registration_long_confirmation_controls_and_scroll_small_200_percent() 
         state.confirm(AppTarget::ClaudeDesktop, Action::Register, 0);
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(1093.0, 614.0))
-            .with_context_setup(move |ctx| {
-                crate::ui_fonts::configure_fonts(ctx);
-                crate::settings::apply_ui_scale_factor(ctx, scale);
-            })
+            .with_pixels_per_point(scale)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui_state(
-                |root, state| draw_registration_dialog(root.ctx(), state, false, false, false),
+                move |root, state| {
+                    crate::test_ui::assert_logical_viewport(
+                        root.ctx(),
+                        egui::vec2(1093.0, 614.0),
+                        scale,
+                    );
+                    draw_registration_dialog(root.ctx(), state, false, false, false);
+                },
                 state,
             );
         harness.run_steps(8);
@@ -2104,12 +2115,17 @@ fn agent_registration_long_confirmation_vertical_resize_stays_shrunk() {
         state.confirm(AppTarget::ClaudeDesktop, Action::Register, 0);
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(1093.0, 614.0))
-            .with_context_setup(move |ctx| {
-                crate::ui_fonts::configure_fonts(ctx);
-                crate::settings::apply_ui_scale_factor(ctx, scale);
-            })
+            .with_pixels_per_point(scale)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui_state(
-                |root, state| draw_registration_dialog(root.ctx(), state, false, false, false),
+                move |root, state| {
+                    crate::test_ui::assert_logical_viewport(
+                        root.ctx(),
+                        egui::vec2(1093.0, 614.0),
+                        scale,
+                    );
+                    draw_registration_dialog(root.ctx(), state, false, false, false);
+                },
                 state,
             );
         harness.run_steps(8);
@@ -2184,12 +2200,20 @@ fn agent_integration_window_small_200_percent_controls_and_end_reachable() {
         app.agent_integration_dialog = Some(Box::new(integration));
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(1093.0, 614.0))
-            .with_context_setup(move |ctx| {
+            .with_pixels_per_point(scale)
+            .with_context_setup(|ctx| {
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
                 crate::ui_fonts::configure_fonts(ctx);
-                crate::settings::apply_ui_scale_factor(ctx, scale);
             })
             .build_ui_state(
-                |root, app| app.show_agent_integration_dialog(&root.ctx().clone()),
+                move |root, app| {
+                    crate::test_ui::assert_logical_viewport(
+                        root.ctx(),
+                        egui::vec2(1093.0, 614.0),
+                        scale,
+                    );
+                    app.show_agent_integration_dialog(&root.ctx().clone());
+                },
                 app,
             );
         harness.run_steps(8);
@@ -2204,7 +2228,12 @@ fn agent_integration_window_small_200_percent_controls_and_end_reachable() {
             .unwrap();
         let caption_permission = harness.get_by_label("AI 説明文を AI に見せる").rect();
         assert!(viewport.contains_rect(caption_permission));
-        assert!(before.inner.contains_rect(caption_permission));
+        assert!(
+            before.inner.contains_rect(caption_permission),
+            "scale={scale}: caption permission {caption_permission:?} must be inside the page scroll {:?} (content {:?}, viewport {viewport:?})",
+            before.inner,
+            before.content
+        );
         before.assert_height(
             HeightExpectation::Scrolls,
             viewport,
@@ -2402,12 +2431,15 @@ fn agent_changes_max_rows_long_text_small_200_percent_reaches_last_copy() {
         let (state, id) = change_fixture(500);
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(1093.0, 614.0))
-            .with_context_setup(move |ctx| {
-                crate::ui_fonts::configure_fonts(ctx);
-                crate::settings::apply_ui_scale_factor(ctx, scale);
-            })
+            .with_pixels_per_point(scale)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui_state(
-                |root, state| {
+                move |root, state| {
+                    crate::test_ui::assert_logical_viewport(
+                        root.ctx(),
+                        egui::vec2(1093.0, 614.0),
+                        scale,
+                    );
                     root.spacing_mut().scroll = panel_scroll_style();
                     let output = egui::ScrollArea::vertical()
                         .auto_shrink([false, false])

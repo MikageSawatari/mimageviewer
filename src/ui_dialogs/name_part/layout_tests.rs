@@ -84,19 +84,18 @@ fn harness(name: String, scale: f32) -> Harness<'static, LayoutState> {
         open: true,
         action: None,
     };
-    let mut ready = false;
     let mut h = crate::test_ui::builder()
-        .with_size(egui::vec2(1093.0, 614.0))
+        .with_size(egui::vec2(1093.0, 614.0) / scale)
+        .with_pixels_per_point(scale)
+        .with_context_setup(crate::ui_fonts::configure_fonts)
         .build_ui_state(
             move |ui, state: &mut LayoutState| {
                 let ctx = ui.ctx();
-                if !ready {
-                    crate::ui_fonts::configure_fonts(ctx);
-                    crate::settings::apply_ui_scale_factor(ctx, scale);
-                    ready = true;
-                    ctx.request_repaint();
-                    return;
-                }
+                crate::test_ui::assert_logical_viewport(
+                    ctx,
+                    egui::vec2(1093.0, 614.0) / scale,
+                    scale,
+                );
                 if state.open && state.action.is_none() {
                     let (open, action) = draw_name_part_window(
                         ctx,
@@ -133,7 +132,7 @@ fn long_names() -> Vec<String> {
 
 fn assert_fixed_controls(h: &Harness<'_, LayoutState>, scale: f32) {
     let screen = h.ctx.content_rect();
-    assert!((screen.size() * scale - egui::vec2(1093.0, 614.0)).length() < 1.0);
+    crate::test_ui::assert_logical_viewport(&h.ctx, egui::vec2(1093.0, 614.0) / scale, scale);
     let field = h
         .ctx
         .read_response(NamePartDialog::input_id())

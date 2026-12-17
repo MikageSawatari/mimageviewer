@@ -349,6 +349,13 @@ ul li::marker { color: var(--pink-light); }
   text-decoration: none;
 }
 .page-toc ul ul a:hover { color: var(--accent); text-decoration: underline; }
+/* Long pages list only h2, in two columns. */
+.page-toc-columns > ul { columns: 2; column-gap: 2rem; }
+.page-toc-columns > ul > li { margin-bottom: 0.3rem; line-height: 1.5; break-inside: avoid; }
+.page-toc-columns > ul > li > a { font-weight: 400; font-size: 0.87rem; }
+@media (max-width: 768px) {
+  .page-toc-columns > ul { columns: 1; }
+}
 
 /* ── TOC cards (index page) ──────────────────── */
 .toc-grid {

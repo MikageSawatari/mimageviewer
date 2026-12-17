@@ -60,11 +60,11 @@ F3・F4 統合後のポータブル文言・Counter・説明書の照合記録�
   mIV Sound の保存先は `data/effetune`、旧 APPDATA の共有データは移行しない。
   任意のユーザー VST が独自に APPDATA 等を使うことはある。
   設計・保守方針 (CI guard 等) は [docs/portable-build-plan.md](portable-build-plan.md)。
-  `portable` feature の cfg 分岐は `.git/hooks/pre-push` の `cargo check --features portable` が番人。
-  pre-push は fmt → clippy → rustc warning の増加検査 (`test-script` 付きの本体とリポジトリ内 path 依存) → portable check の順。
+  `portable` feature の cfg 分岐は `scripts/test-full.ps1` の `cargo check --locked --bin mimageviewer-core --features portable` が番人。
+  test-full は既存テストの前に clippy → rustc warning の増加検査 (`test-script` 付きの本体とリポジトリ内 path 依存) → portable check の順で確認する。
   warning 検査には Python 3.10 以降が必要。`scripts/warning-baseline.txt` の初期生成・明示的に受け入れた警告の更新は
   `python scripts/check_rust_warnings.py --update` で行い、差分を確認して保持理由をコミットに残す
-  ([git-workflow.md](git-workflow.md#formatting))。警告を減らしただけなら push は止めない。
+  ([git-workflow.md](git-workflow.md#formatting))。警告を減らしただけなら全体テストは止めない。
 - **mIV Sound 配布境界**: 単体exe版／インストーラ版／ポータブル版は承認済み VERSION とbundle全体を
   `third_party/miv-sound/<ver>/manifest.sha256` に固定し、署名前とlauncher build時に欠落・追加・
   改変を拒否する。署名stageは固定target配下だけ許可し、PEのchecksum／証明書以外は原本と同一、
@@ -294,7 +294,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    あわせて「重要な変更点」の起動時ダイアログのスナップショット (`tests/snapshots/startup_whats_new_1093x614.png`・`_1366x728.png`) も変わるので、`UPDATE_SNAPSHOTS=1` で `ui_snapshot::startup_dialogs_small_viewport` だけを流して更新し、目で確かめて同じコミットに入れる (v5.15.0 で漏れ、build-dist の全体テストで止まった)。
 6. `htdocs/` 以下 — 新機能がマニュアル・製品ページに反映されていることを確認
    - 製品ページのカードの長さを `python scripts/check_site_cards.py` で検査する (「製品ページのカードは短く保つ」)。
-   - マニュアル左サイドバーを持つ通常ページ 35 ページでリンク一覧が揃っているか
+   - マニュアルのページ内の目次が見出しと揃っているかを `python scripts/check_manual_toc.py` で検査する
+     (目次のあるページで、見出しを足したのに目次へ載せていない・id が無い、を見つける。§1.1121)。
+   - マニュアル左サイドバーを持つ通常ページ 39 ページでリンク一覧が揃っているか (2026-12-17 時点)
      `htdocs/mimageviewer/manual/` 配下で一括確認:
      ```bash
      cd htdocs/mimageviewer/manual && for f in *.html; do
@@ -304,7 +306,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
          | grep -E 'href="[a-z-]+\.html"' | wc -l
      done
      ```
-     各ページが 35 以外 (= いずれかのページ名リンクが抜けている) なら同期を合わせる。
+     各ページが 39 以外 (= いずれかのページ名リンクが抜けている) なら同期を合わせる。
      ページを増減したらこの数も更新する (数そのものより、**全ページが同じ数で揃っている**ことが要件)。
      `tut-*.html` など `sidebar-section` を持たないチュートリアルページは別レイアウトなので対象外。
      新規の通常ページを追加した際はサイドバーを持つ全ページを更新すること
@@ -370,7 +372,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    - `cargo fmt --all --check` を、**配布ビルドの入力の作業場所で**流す (`.claude\worktrees\` の中でも通る。v5.10.1 は通らなかったため
      整形の崩れがビルドの後に見つかり、タグとビルドの入力が 1 ファイルずれた。§1.961)。
    - viewer context 監査 (`cargo test --locked -p viewer_context_audit` + `cargo run --locked -p viewer_context_audit`) は、
-     9.8 の `test-lib-full.ps1` と `test-full.ps1` が最初に同じ 2 つを同じ引数で流し、失敗ならテストへ進まずに止まる
+     9.8 の `test-lib-full.ps1` は最初に、`test-full.ps1` は nextest の事前確認と clippy・警告の増加・portable check の後に、同じ 2 つを同じ引数で流す。失敗なら後続のテストへ進まずに止まる
      (`scripts/test-tools-common.ps1` の `Invoke-MivViewerContextAudit`)。9.8 は毎リリース必須なので、ここで別に流さなくてよい。
      9.8 より前に確かめたいときだけ手で流す。
    v5.6.0 は公開後の CI で、v5.9.0 は公開前の手元の実行で、監査の許可リストに未登録の API が見つかった。
@@ -514,10 +516,12 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      (サブ PC のキット経路での first-ai は未確認。初めて使うときは結果の first-ai の行を確かめる)。
      UI／I/O経路変更版では普段のフォルダの短い手動確認も別に残す。生成fixtureの成功を
      実データ・配布版の厳密性能・native入力／IMEの確認へ読み替えない。
-   - サブ PC で流すことは、利用者がリリース前の手順として決めた (2026-11-21)。ただし**常設の実行了承ではない**。
-     統括は依頼を送る前に、対象のキット・サブ PC での事前確認と本番・見込み時間 (約 15 分)・使い捨て data を利用者へ示し、
-     「今サブ PC で流してよいか」の了承を毎回もらう ([実行確認](interactive-release-verification.md) の「サブ PC のキットで流す ReleaseChecks」)。
-     依頼文には了承した範囲 (事前確認 1 回と本番 1 回、再試行なし) を書く。キット内の使い捨て data・試験用 portable だけを使う決まりは同じ。
+   - サブ PC で流すことは、利用者がリリース前の手順として決めた (2026-11-21)。2026-12-16 から**常設の実行了承がある**:
+     サブ PC・サブ PC2 の Remote Control のセッションがつながっていて、利用者から「今は使う」などの特別な指示が無ければ、
+     統括は毎回の了承なしで依頼を送ってよい (利用者の言葉: 「ReleaseCheckやテストですが、許可なくサブPC・サブPC２で実行してOKのルールとしたいです。
+     リモで起動中で、特別な指示がされてない限り実施OKとしてください」)。送ったら、対象のキット・見込み時間 (約 15 分) を利用者へ一言伝える
+     ([実行確認](interactive-release-verification.md) の「サブ PC のキットで流す ReleaseChecks」)。
+     依頼文には範囲 (事前確認 1 回と本番 1 回、サブ PC 担当は再試行しない) と、この常設の了承によることを書く。キット内の使い捨て data・試験用 portable だけを使う決まりは同じ。
    - メイン PC で流す場合、採用は実行了承ではない。エージェント実行は [実行確認](interactive-release-verification.md)
      に従い対象・所要時間・desktop入力・使い捨てdata・AI有無への明示了承後だけ行う。
      `-InteractiveApproved` は了承済みの実行assertion。normal-profile起動禁止と
@@ -617,7 +621,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    .\scripts\test-full.ps1
    ```
    - `cargo nextest run --workspace --features pack-build-tools` で、workspace全体のlib・bin・integrationと
-     単体テストを持つ補助bin 2本を同じlib buildとして実行する。workspace外のvendor 4 crateも
+     単体テストを持つ補助bin 2本を同じlib buildとして実行する。workspace外のvendor 5 crateも
      従来と同じgraph・featureで無filterのlib testを実行する。
    - nextest対象外のdoctestは `cargo test --workspace --features pack-build-tools --doc --no-fail-fast`
      を別段で必ず実行する。各段失敗で後段を止め、retryは0、既存ignored以外の全件を実行する。
@@ -755,9 +759,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
       push の前の検査 (`.git/hooks/pre-push`) は push 1 回につき 1 回走るので、分けると同じ中身を 2 回検査する。
     - push は、**push する commit を checkout した作業場所から**流す (配布ビルドの入力の作業場所など)。今の hook は `git push` を
       実行した作業場所を検査する。導入済みの hook ([git-workflow.md](git-workflow.md#formatting)) は、push する commit の木が作業場所の HEAD と
-      違えば検査せずに止める (別の作業場所を検査していた v5.10.1 の経路を防ぐ)。warning 増加で止まったら
-      警告を直すか、設計担当が受け入れた項目だけ基準を更新して理由をコミットする。Python 不在も停止する。
-      緊急時の検査回避は `PUSH_SKIP_CHECKS=1 git push` (git-lfs は省かない)。
+      違えば検査せずに止める (別の作業場所を検査していた v5.10.1 の経路を防ぐ)。
+      push 前の検査は fmt と git-lfs だけなので、配布ビルド後に検査を省略する必要はない。
+      clippy・警告の増加・portable の確認は、配布ビルドが先に呼ぶ `test-full.ps1` で行う。
 14. GitHub Releases UI で新リリースを作成。**body の出所は Phase 0 で確定した版に従う**:
     - **通常 (CHANGELOG.md のセクションが 8KB 以内)**: CHANGELOG.md の該当 `### vX.Y.Z` セクション
       本文をそのままコピペ。
@@ -876,8 +880,8 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
    python tools/hq_model/build_hq_addon.py --verify-assets target/hq-addon
    ```
    ONNX の変換・最適化・量子化は行わない。登録表の名前・大きさ・SHA-256 と一致しなければ作成は失敗する。
-3. 現在の資産は 4 本の ONNX (`realesrgan_x4plus.onnx`、`realesrgan_x4plus_anime_6b.onnx`、
-   `4x_NMKD-Siax_200k.onnx`、`dejpg_realplksr_otf.onnx`) と `hq-model-index.json`・`LICENSE`・`NOTICE` の 7 件。
+3. 現在の資産は 5 本の ONNX (`realesrgan_x4plus.onnx`、`realesrgan_x4plus_anime_6b.onnx`、`2xNomosUni_esrgan_multijpg_fp32_opset17.onnx`、
+   `4x_NMKD-Siax_200k.onnx`、`dejpg_realplksr_otf.onnx`) と `hq-model-index.json`・`LICENSE`・`NOTICE` の 8 件 (2026-12-16 時点。§1.1072 で 2xNomosUni を足した)。
    LICENSE に BSD-3-Clause の著作権表示と全文が含まれること、NOTICE の作者・入手元・改名・
    ONNX 変換の説明と過去の変換の未確認範囲を確認する。追加モデルを足したら件数・資産も照合する。
 4. 公開担当が利用者の了承を得て、上記 prerelease に資産すべてを添付する。

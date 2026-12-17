@@ -10,6 +10,31 @@ use std::time::Instant;
 static START: OnceLock<Instant> = OnceLock::new();
 static CONFIGURED: OnceLock<()> = OnceLock::new();
 
+#[cfg(all(test, windows))]
+std::thread_local! {
+    static CAPTURED_LINES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Observe existing logger messages on this test thread without replacing the
+/// process writer, changing its configuration, or collecting another test's logs.
+#[cfg(all(test, windows))]
+pub(crate) fn capture_for_test<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CAPTURED_LINES.with_borrow_mut(|lines| *lines = None);
+        }
+    }
+    CAPTURED_LINES.with_borrow_mut(|lines| {
+        assert!(lines.is_none(), "nested logger capture");
+        *lines = Some(Vec::new());
+    });
+    let _reset = Reset;
+    let result = run();
+    let lines = CAPTURED_LINES.with_borrow_mut(|lines| lines.take().unwrap());
+    (result, lines)
+}
+
 /// Forward selected dependency diagnostics to the existing asynchronous sink.
 /// Keep Tantivy's normal segment activity and unrelated renderer diagnostics out of the log.
 struct ProductDiagnostics;
@@ -392,6 +417,12 @@ pub(crate) fn allow_live_log_reading(opts: &mut std::fs::OpenOptions) {
 
 #[track_caller]
 pub fn log(msg: impl AsRef<str>) {
+    #[cfg(all(test, windows))]
+    CAPTURED_LINES.with_borrow_mut(|lines| {
+        if let Some(lines) = lines {
+            lines.push(msg.as_ref().to_owned());
+        }
+    });
     let Some(publication) = crate::log_writer::publication(crate::log_writer::Sink::Normal) else {
         return;
     };

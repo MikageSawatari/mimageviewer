@@ -444,6 +444,8 @@ fn loop_anim_admission_counts_every_selected_item_without_expanding_stacks() {
             frame_pixels: Vec::new(),
             current_frame: 0,
             playback: crate::fs_animation::AnimationPlayback::Paused,
+            stream: None,
+            source_dims: None,
             load_seq: 0,
         },
     );

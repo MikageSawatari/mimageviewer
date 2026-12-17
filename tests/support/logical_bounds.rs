@@ -11,10 +11,12 @@ pub fn assert_node_inside(ctx: &egui::Context, rect: egui::Rect, detail: &str) {
 #[test]
 fn high_dpi_node_bounds_reject_a_control_outside_the_logical_viewport() {
     use egui_kittest::{Harness, kittest::Queryable};
+    let physical = egui::vec2(640.0, 480.0);
     let mut h = Harness::builder()
-        .with_size(egui::vec2(640.0, 480.0))
+        .with_size(physical / 2.0)
+        .with_pixels_per_point(2.0)
         .build_ui(|ui| {
-            ui.ctx().set_zoom_factor(2.0);
+            crate::test_ui::assert_logical_viewport(ui.ctx(), physical / 2.0, 2.0);
             // The original physical viewport would wrongly allow this button.
             ui.put(
                 egui::Rect::from_min_size(egui::pos2(400.0, 100.0), egui::vec2(80.0, 24.0)),

@@ -90,6 +90,8 @@ pub(crate) enum ViewerOperationId {
     },
     Slideshow(u64),
     /// Diagnostic identity at an accepted handler boundary with missing ingress.
+    /// Also owns an already-resolved barrier continuation when no input fact exists;
+    /// that command-local fact is never added to the input observation transaction.
     /// Never eligible to start an effect or invent a physical input edge.
     UnattributedNavigation(u64),
 }
@@ -623,6 +625,22 @@ struct SubmissionPlugin {
     canonical: std::collections::HashMap<egui::ViewportId, PendingSubmission>,
 }
 
+/// Withhold only output adoption, leaving real input, drawing and replay intact.
+/// A later real output must earn its own receipt; no old output is adopted later.
+#[cfg(test)]
+pub(super) fn hold_submission_acceptance_for_test(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    hold: bool,
+) {
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique(("page_turn_hold_acceptance", viewport)),
+            hold,
+        );
+    });
+}
+
 impl egui::Plugin for SubmissionPlugin {
     fn debug_name(&self) -> &'static str {
         "page_turn_submitted_output"
@@ -671,6 +689,13 @@ impl egui::Plugin for SubmissionPlugin {
             } else if !same_submitted_pages(&completion.receipt, &pending.receipt) {
                 cancel_pending_submission(completion, "canonical_source_changed");
             }
+        }
+        #[cfg(test)]
+        if _ctx.data(|data| {
+            data.get_temp::<bool>(egui::Id::unique(("page_turn_hold_acceptance", viewport)))
+        }) == Some(true)
+        {
+            return;
         }
         pending.receipt.accepted.accept();
         let Some(event) = pending.event else {
@@ -1525,6 +1550,17 @@ impl PageTurnPresentation {
     }
 
     #[cfg(test)]
+    pub(crate) fn continuation_flat_accepted_for_test(&self) -> Option<bool> {
+        match &self.state {
+            PresentationState::Completing { completion, .. } => Some(match completion {
+                FlatCompletion::NeedFlat => false,
+                FlatCompletion::Submitted(receipt) => receipt.was_accepted(),
+            }),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn continuation_operation_for_test(&self) -> Option<(ViewerOperationId, usize)> {
         match &self.state {
             PresentationState::Completing {
@@ -2255,7 +2291,7 @@ impl App {
             let comic = self.comic_cache.get(&idx).filter(|comic| {
                 comic.comic_gen == self.comic_generation
                     && comic.preview_scale == 1
-                    && comic.dims == entry.pixels.size
+                    && comic.dims == entry.pixels.resolution()
                     && Arc::ptr_eq(&comic.base, &entry.pixels)
             });
             if let Some(comic) = comic {
@@ -4389,7 +4425,7 @@ mod tests {
             let (payload, material) = app.resolve_fs_processed_payload_and_depth(&ctx, 0, false);
             if let DepthSourceMaterial::Ready { texture } = material {
                 assert_ne!(texture.id(), source_id);
-                assert_eq!(texture.size(), [4, 6]);
+                assert_eq!(texture.resolution(), [4, 6]);
                 assert_eq!(payload.unwrap().source_texture_id(), texture.id());
                 assert!(app.current_final_composite_is_complete(0));
                 break;
@@ -5623,14 +5659,14 @@ mod tests {
         assert_eq!(thumbnail.display_basis(), thumbnail_basis);
 
         let final_basis =
-            MaterialDisplayBasis::from_sampler(texture.size(), SourceCoverage::FullSource);
+            MaterialDisplayBasis::from_sampler(texture.resolution(), SourceCoverage::FullSource);
         assert_ne!(
             final_basis, thumbnail_basis,
             "logical producers retain their own accepted fit facts"
         );
         let key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(0),
-            pixels.size,
+            pixels.resolution(),
             app.effective_params(0),
         );
         app.final_composite_cache.insert(
@@ -5643,7 +5679,7 @@ mod tests {
                 has_transparency: false,
                 display_basis: final_basis,
                 canonical_dims: None,
-                source_size: pixels.size,
+                source_size: pixels.resolution(),
                 pixels,
                 texture: texture.clone(),
                 texture_options: egui::TextureOptions::LINEAR,

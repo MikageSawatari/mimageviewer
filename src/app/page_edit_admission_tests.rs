@@ -119,8 +119,10 @@ fn page_edit_admission_all_six_tools_wait_for_lock_and_folder_navigation() {
             let (_tx, rx) = mpsc::channel();
             if navigation != "lock" {
                 app.folder_nav_pending = Some(FolderNavPending {
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    rx,
+                    owner: app.capture_folder_nav_request_owner_with_cancel(Arc::new(
+                        AtomicBool::new(false),
+                    )),
+                    rx: rx.into(),
                     forward: true,
                     mode: if navigation == "manual_folder" {
                         FolderNavMode::Fullscreen

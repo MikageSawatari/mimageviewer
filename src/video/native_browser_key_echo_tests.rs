@@ -14,12 +14,12 @@ struct Fixture {
     host: NativeWindowHost,
     receiver: NativeWindowEventReceiver,
     _pump_receiver: NativeWindowEventReceiver,
-    overflow: Arc<AtomicBool>,
+    overflow: Arc<crate::video::native_channel_fault::NativeChannelFaults>,
 }
 
 impl Fixture {
     fn new(with_hud: bool) -> Self {
-        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
         let (pump, pump_receiver) = native_window_event_route(1024, Arc::clone(&overflow));
         let (render, receiver) = native_window_event_route(1024, Arc::clone(&overflow));
         let sink =
@@ -45,7 +45,7 @@ impl Fixture {
     }
 
     fn drain(&self) -> Vec<NativeVideoWindowEventEnvelope> {
-        assert!(!self.overflow.load(Ordering::Acquire), "test sink overflow");
+        assert!(self.overflow.snapshot().is_empty(), "test sink overflow");
         self.receiver.drain()
     }
 

@@ -261,6 +261,26 @@ impl Driver {
     ) -> Result<Monitor, String> {
         self.screens.borrow_mut().monitor_for(window)
     }
+    pub fn monitor_for_editor(
+        &self,
+        edit: super::super::memo::Edit,
+        window: super::super::geometry::WindowGeometry,
+    ) -> Result<Monitor, String> {
+        let point = {
+            let engine = self.engine.borrow();
+            let view = engine
+                .state
+                .as_ref()
+                .and_then(|state| state.shown_items().iter().find(|item| item.id == edit.item))
+                .map(|item| &item.view);
+            view.and_then(|view| super::super::memo::text_point(edit.target, window.rect, view))
+        };
+        match (edit.target, point) {
+            (super::super::memo::Target::Memo, _) => self.monitor_for(window),
+            (_, Some(point)) => self.monitor_at(point),
+            _ => Err("text mark image unavailable".into()),
+        }
+    }
     pub fn monitor_at(&self, point: super::super::geometry::Point) -> Result<Monitor, String> {
         self.screens
             .borrow_mut()
@@ -909,6 +929,18 @@ impl Driver {
             Action::Effect(Effect::EndCapture) => self.platform.end_capture(),
             Action::FlushDrawing => self.host.borrow_mut().flush_draws(self),
             Action::RedrawItems => self.host.borrow_mut().redraw_items(),
+            Action::Effect(Effect::HitMark {
+                item,
+                point,
+                revision,
+            }) => {
+                let index = self.host.borrow().hit_mark(item, point, revision);
+                self.effect_results.borrow_mut().push_back(Event::MarkHit {
+                    item,
+                    revision,
+                    index,
+                });
+            }
             Action::Effect(Effect::BeginMemoEdit { edit, text }) => {
                 let window = self
                     .host
@@ -918,7 +950,7 @@ impl Driver {
                     .find(|window| window.item == edit.item);
                 let monitor = window
                     .ok_or_else(|| "memo image window unavailable".to_string())
-                    .and_then(|window| self.monitor_for(window.window));
+                    .and_then(|window| self.monitor_for_editor(edit, window.window));
                 match monitor {
                     Ok(monitor) => self.host.borrow_mut().begin_memo(edit, text, monitor, self),
                     Err(error) => {

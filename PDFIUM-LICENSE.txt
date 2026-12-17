@@ -1,4 +1,4 @@
-Licenses and copyright notices for PDFium 160.0.8179.0 bundled with mImageViewer
+Licenses and copyright notices for PDFium 161.0.8206.0 bundled with mImageViewer
 Distribution: bblanchon/pdfium-binaries, pdfium-win-x64.tgz
 Includes PDFium and its internal components.
 This software is based in part on the work of the FreeType Team.
@@ -2686,7 +2686,7 @@ licenses/zlib.txt
 ==============================================================================
 
 /* zlib.h -- interface of the 'zlib' general purpose compression library
-  version 1.3.2.1, February xxth, 2026
+  version 1.4, November 4th, 2026
 
   Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
 

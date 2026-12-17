@@ -46,6 +46,7 @@ struct SessionUse {
 /// Ungrouped sessions remain until explicitly removed. All creation/destruction
 /// and bookkeeping use the runtime's existing sessions mutex; no extra lock.
 pub(super) struct ModelSessions<S> {
+    pub(super) seen_epoch: u64,
     sessions: HashMap<UpscaleModelRef, S>,
     group_lru: [VecDeque<SessionUse>; 2],
     upscale_resident_limit: Arc<AtomicU32>,
@@ -61,10 +62,32 @@ impl<S> ModelSessions<S> {
 
     pub(super) fn with_upscale_resident_limit(upscale_resident_limit: Arc<AtomicU32>) -> Self {
         Self {
+            seen_epoch: 0,
             upscale_resident_limit,
             sessions: HashMap::new(),
             group_lru: std::array::from_fn(|_| VecDeque::new()),
         }
+    }
+
+    pub(super) fn sync(&mut self, current: u64) {
+        if self.seen_epoch != current {
+            self.sessions.clear();
+            for lru in &mut self.group_lru {
+                lru.clear();
+            }
+            self.seen_epoch = current;
+        }
+    }
+
+    pub(super) fn release_epoch(&mut self, kind: impl Into<UpscaleModelRef>, epoch: u64) {
+        if self.seen_epoch == epoch {
+            self.release(kind);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len_for_test(&self) -> usize {
+        self.sessions.len()
     }
 
     pub(super) fn contains_key(&self, kind: &(impl Copy + Into<UpscaleModelRef>)) -> bool {
@@ -216,6 +239,34 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    #[test]
+    fn ai_1126_epoch_sync_drops_pinned_sessions_and_old_release_preserves_new_pin() {
+        let lifetime = Rc::default();
+        let mut sessions = ModelSessions::new();
+        acquire(&mut sessions, A, &lifetime);
+        cache(&mut sessions, COLOR, &lifetime);
+        sessions.sync(1);
+        assert_eq!(lifetime.borrow().live, 0);
+        assert!(sessions.group_lru.iter().all(VecDeque::is_empty));
+        assert!(!sessions.contains_key(&A));
+        acquire(&mut sessions, A, &lifetime);
+        sessions.release_epoch(A, 0);
+        assert_eq!(sessions.lease_count(A), 1);
+        sessions.sync(1);
+        assert_eq!(lifetime.borrow().live, 1);
+        sessions.release_epoch(A, 1);
+        assert_eq!(sessions.lease_count(A), 0);
+        assert_eq!(
+            lifetime
+                .borrow()
+                .events
+                .iter()
+                .filter(|(_, event)| *event == "create")
+                .count(),
+            3
+        );
+    }
 
     #[test]
     fn user_models_share_ordinary_lru_and_keep_request_pins_independent() {

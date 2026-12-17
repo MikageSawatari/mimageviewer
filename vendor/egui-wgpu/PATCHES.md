@@ -1,10 +1,22 @@
-# egui-wgpu 0.37.0 のローカル変更（段2b）
+# egui-wgpu 0.38.0 のローカル変更（段2b）
 
-0.37.0原本を配置した後に、旧vendorと0.33.3原本の実差分を項目別に付け直した。
+更新基準: [egui 0.38 更新計画](../../docs/egui-0.38-update-plan.md) §1・§3・§4（2026-12-15）。
+原本: crates.io `egui-wgpu` 0.38.0、archive SHA-256 `aa5855839e41b3c9728fe509daa35e0c4f765216d60f93eef9c5b48290eaf63e`。
+上流 commit: `21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67`（`crates/egui-wgpu`）。
+原本ファイル inventory は [upstream-provenance.json](../upstream-provenance.json)。
+再取り込みは `python vendor/import-upstream.py --version 0.38.0 egui-wgpu`（既存の配置先は上書きしない）。
+
+各節の「0.38.0 判定」が今回の採否。既存 mIV 差分は上流と重なる箇所も含めて維持し、
+採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
+それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
+
+0.37 導入時の記録: 0.37.0原本を配置した後に、旧vendorと0.33.3原本の実差分を項目別に付け直した。
 READMEだけを移植台帳にはしていない。以下は**実装担当の内部確認**である。
-root製品graph・依存切替・eframeの接続は対象外。
+root製品graph・依存切替・eframeの接続は当時の対象外。
 
-## 原本と境目
+## 原本と境目（0.37 導入時の履歴）
+
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
 
 - 元: ローカルregistryの`egui-wgpu-0.37.0`、依存wgpuは準備lockで30.0.1。
 - archive SHA-256: `0309cbe1febed48af5b974e4bcc424b35e9664863a4d402697147b57a488c864`。
@@ -17,6 +29,8 @@ root製品graph・依存切替・eframeの接続は対象外。
   適用後は同handoffの`patched/`。具体的な原本不変・変更・追加一覧はCHECKPOINT.jsonに記録する。
 
 ## 差分台帳
+
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
 
 - §1.464: `Queue::present` 返却直後だけ pass 番号を Context に保存し、`last_presented_pass` で公開する (capture-only・skip・Outdated は進めない)。
 
@@ -50,6 +64,8 @@ root製品graph・依存切替・eframeの接続は対象外。
 
 ## TexturesDeltaの所有・消費
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 公開Painter consumerは`&mut TexturesDelta`を受ける。各IDのdelta列を順にdrainし、
 upload／mipmap submitを完了してからfreeをdrainする。別IDのHashMap順序は規定しない。
 rendererが未準備ならset／freeをどちらも消費せず、既存の呼出元pending ownerへ残す。
@@ -65,6 +81,8 @@ headlessの未配送fixtureだけは、metadata検査後にTexturesDelta::clear�
 drop_without_applying_deltasで意図的に終端する。GPU upload試験は実consumerでdrainする。
 
 ## 回帰・検証
+
+0.38.0 判定: 移植。既存の差分・回帰・ライセンスの扱いを継承する。以下の旧版の実行結果・未実装記録は当時の履歴。
 
 回帰は実windowを作らない。offscreen GPUでwhole／partial／free・no-surface・mipmapと
 sampler・画像readback・callback・公開set_window(None)の対象限定attachment終了を検査する。
@@ -88,6 +106,8 @@ AutoVsync／latency 1・環境変数の製品設定を新WgpuConfiguration.surfa
 
 ## 段3: 正式vendorへの接続
 
+0.38.0 判定: 判断変更。正式 vendor と root / standalone graph を0.38へそろえる。以下の準備 graph の記述・結果は履歴。
+
 準備graphの内容を `vendor/egui-wgpu` へ正式配置し、rootのpatchと依存wgpu30へ接続した。
 原本記録は `vendor/upstream-provenance.json` / `vendor/import-upstream.py` に保持する。
 standalone検証用のmanifestは自身をworkspace rootとし、egui/egui-winit/eframeも正式vendorへpatchする。
@@ -99,6 +119,8 @@ native presenterが既存renderer ownerでtexture更新のGPU commandを提出�
 正式graphでの検証結果は [段3台帳](../../docs/egui-0.37-stage3-verification.md) に記録する。
 
 ## Windows surface窓寸法制約 (2026-10-18、§1.395)
+
+0.38.0 判定: 判断変更。上流 surface_size の結果へ既存の実窓寸法制約を適用し、drop-before-recreate と合わせる。
 
 `window_size_limit`のsubclassはHWND所有スレッドで登録し、値だけのdevice上限を保持する。
 WM_WINDOWPOSCHANGING／WM_GETMINMAXINFOではDefSubclassProcによるwinitの補正後に上限を適用する。
@@ -134,6 +156,8 @@ subclass迂回resize、status再configure、Lost再作成、depth／MSAAを検�
 
 ## Stage 3: discard texture delivery (design revision 4.6, 2026-10-17)
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 Implementation record and implementer internal inspection only. Independent
 acceptance and command results belong in the stage-3 verification ledger.
 
@@ -151,6 +175,8 @@ No OS window, application/profile, present, or snapshot PNG is involved.
 
 ## Stage 7: first-Full atlas publication regression (2026-10-17)
 
+0.38.0 判定: 移植。上流のフォント遅延生成と合わせ、未公開 atlas の予約保持・初回 Full 公開境界と回帰を残す。
+
 No production renderer change. A new offscreen regression uses the real ready
 Painter/TextureDelivery/Renderer on a pristine Context before any Full, then
 checks first empty/discard/immediate Full delivery, actual atlas dimensions,
@@ -160,6 +186,8 @@ zero-width create_texture validation error as the clean-install startup report.
 The initial reservation is retained by egui, not silently discarded by wgpu.
 
 ## Ordered native device candidates (2026-10-26, §1.448)
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 `WgpuSetupCreateNew::native_adapter_candidates` optionally returns an ordered
 adapter list and takes precedence over the existing native selector. The default
@@ -184,6 +212,8 @@ event order/history, selector compatibility, and callback Clone/Debug behavior.
 
 ## §1.429 surface の default configuration 失敗 (2026-10-27)
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 `winit.rs` の `get_default_config` のNoneを `UnsupportedSurface` Errにするのは、初回root installだけ。
 GPU名/backendとSurfaceCapabilitiesの失敗を既存run_native終了通知・保存ログへ渡す。
 初回rootがゼロ寸法でも対応確認だけ行い、configureはしない。
@@ -197,6 +227,8 @@ GPU不要のNone注入で初回rootのErrとGPU名/段階、child/再設置root�
 
 ## §1.482 段C: device生成直後の診断observer（2026-10-31）
 
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
+
 `WgpuConfiguration::on_device_created`は既定`None`の任意callbackで、Cloneは同じArcを共有し、Debugはcallbackを評価しない。
 `RenderState::create`のNew/Existing合流後、surface capabilities照会・renderer allocationより前に、選択済みdeviceを一度渡す。
 adapter候補の順序・request失敗/fallback・surface再生成・資源配送は変更しない。
@@ -207,6 +239,8 @@ headlessの任意設定/Clone/Debugと呼出し順序の2回帰を追加した�
 実device障害の検証やvendor全件gateを済ませた意味ではない。
 
 ## §1.931 表示の色変換（2026-11-28）
+
+0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。
 
 `DisplayColorTransform`（row-majorの2行列と分離面法線）をContextの一時dataへ渡し、
 Painterは各viewportのeguiを同形式・同寸法の中間テクスチャへ描いてから、共有

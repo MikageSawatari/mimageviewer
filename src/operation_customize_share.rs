@@ -103,6 +103,35 @@ impl OperationCustomizeBundle {
         settings.fullscreen_primary_click = self.fullscreen_primary_click;
     }
 
+    /// Classify every bundle field at the boundary between the two dialogs.
+    /// No `..`: adding a field must also decide which dialog owns it.
+    pub(crate) fn with_preferences_owned_settings(mut self, preferences: &Settings) -> Self {
+        let Self {
+            // Export metadata does not participate in dialog commits.
+            format: _,
+            format_version: _,
+            app_version: _,
+            exported_at: _,
+            label: _,
+            // Operation Customize owns these: Preferences inherits live values.
+            // On an Operation Customize commit, the caller resolves each group
+            // against its initial/live values (imports/reset can replace live).
+            // Ring's shared normal-wheel triple is resolved independently.
+            keymap: _,
+            ring_shortcuts: _,
+            gamepad_enabled: _,
+            // Shared with Preferences imports / AI: the caller resolves
+            // initial/edited/live before committing either dialog's draft.
+            fullscreen_primary_click: _,
+            // Preferences owns these even when Operation Customize commits.
+            menu_layout,
+            context_menu_layout,
+        } = &mut self;
+        menu_layout.clone_from(&preferences.menu_layout);
+        context_menu_layout.clone_from(&preferences.context_menu_layout);
+        self
+    }
+
     /// Compare all settings, excluding export metadata and normalization-only changes.
     pub(crate) fn settings_eq(&self, other: &Self) -> bool {
         let mut left = self.clone();
@@ -732,6 +761,63 @@ mod tests {
         let mut applied = Settings::default();
         restored.apply_to(&mut applied);
         assert!(!applied.gamepad_enabled);
+    }
+
+    #[test]
+    fn video_normal_wheel_seek_settings_survive_bundle_export_import() {
+        use crate::ring_shortcut::{VideoNormalWheelActionId, VideoNormalWheelSettings};
+
+        let wheel = VideoNormalWheelSettings {
+            action: VideoNormalWheelActionId::Seek,
+            seek_secs: 7,
+            alt_seek_secs: 43,
+        };
+        let mut settings = Settings::default();
+        settings
+            .ring_shortcuts
+            .set_video_normal_wheel_settings(wheel);
+        let bundle = OperationCustomizeBundle::from_settings(&settings);
+        let imported = parse_json(&to_json(&bundle).unwrap()).unwrap();
+        assert_eq!(imported.ignored_items, 0);
+        assert_eq!(
+            imported.bundle.ring_shortcuts.video_normal_wheel_settings(),
+            wheel
+        );
+        let mut applied = Settings::default();
+        imported.bundle.apply_to(&mut applied);
+        assert_eq!(applied.ring_shortcuts.video_normal_wheel_settings(), wheel);
+    }
+
+    #[test]
+    fn video_normal_wheel_old_bundle_keeps_action_and_defaults_both_seek_amounts() {
+        use crate::ring_shortcut::{
+            VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS, VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS,
+            VideoNormalWheelActionId, VideoNormalWheelSettings,
+        };
+
+        for action in [
+            VideoNormalWheelActionId::NavigateItems,
+            VideoNormalWheelActionId::AdjustVolume,
+        ] {
+            let mut json = serde_json::to_value(OperationCustomizeBundle::defaults()).unwrap();
+            let ring = json["ring_shortcuts"].as_object_mut().unwrap();
+            ring.insert(
+                "video_normal_wheel_action".into(),
+                serde_json::json!(action),
+            );
+            ring.remove("video_normal_wheel_seek_secs");
+            ring.remove("video_normal_wheel_alt_seek_secs");
+            let imported = parse_json(&serde_json::to_string(&json).unwrap()).unwrap();
+            assert_eq!(imported.ignored_items, 0);
+            assert_eq!(
+                imported.bundle.ring_shortcuts.video_normal_wheel_settings(),
+                VideoNormalWheelSettings {
+                    action,
+                    seek_secs: VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS,
+                    alt_seek_secs: VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS,
+                }
+            );
+        }
     }
 
     #[test]

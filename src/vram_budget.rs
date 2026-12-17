@@ -205,7 +205,7 @@ impl VramAccountant {
         texture: &egui::TextureHandle,
         mipmapped: bool,
     ) {
-        self.add_texture_id(subsystem, texture.id(), texture.size(), mipmapped);
+        self.add_texture_id(subsystem, texture.id(), texture.resolution(), mipmapped);
     }
 
     pub(crate) fn add_texture_id(

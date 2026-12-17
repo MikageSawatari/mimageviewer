@@ -733,8 +733,61 @@ pub(crate) use native_video::context_menu_tests as native_video_context_menu_tes
 mod presentation_transition;
 #[cfg(windows)]
 pub(crate) use native_video::{
-    VideoAdjustSlotInputSource, VideoAudioEnterSource, VideoKeyActionResult, VideoKeyActionSurface,
+    VideoAdjustSlotInputSource, VideoAudioEnterSource, VideoKeyActionResult,
 };
+
+/// Execution ownership is distinct from the HWND which happened to receive input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VideoKeyActionSurface {
+    #[cfg(windows)]
+    Native,
+    EguiVideo,
+    EguiMusic,
+}
+
+impl App {
+    pub(crate) fn show_video_key_seek_outcome(
+        &mut self,
+        outcome: crate::video::RelativeSeekOutcome,
+    ) {
+        match outcome {
+            crate::video::RelativeSeekOutcome::AtStart => {
+                self.show_feedback_toast("動画先頭です".to_string());
+            }
+            crate::video::RelativeSeekOutcome::AtEnd => {
+                self.show_feedback_toast("動画末尾です".to_string());
+            }
+            crate::video::RelativeSeekOutcome::Seeked => {}
+        }
+    }
+
+    /// Keep key and wheel seeks on the same surface-specific transport and hint path.
+    /// Egui video callers own presentation of the returned boundary outcome.
+    pub(crate) fn seek_media_relative_for_surface(
+        &mut self,
+        surface: VideoKeyActionSurface,
+        fs_idx: usize,
+        delta: f64,
+    ) -> Option<crate::video::RelativeSeekOutcome> {
+        match surface {
+            #[cfg(windows)]
+            VideoKeyActionSurface::Native => {
+                self.native_video_seek_relative_with_hint(fs_idx, delta);
+            }
+            VideoKeyActionSurface::EguiMusic => self.music_seek_relative(fs_idx, delta),
+            VideoKeyActionSurface::EguiVideo => {
+                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                    return Some(player.seek_relative(
+                        delta,
+                        crate::video::SeekPlayback::PreserveIntent,
+                        crate::video::SeekOrigin::User,
+                    ));
+                }
+            }
+        }
+        None
+    }
+}
 #[cfg(windows)]
 use presentation_transition::{
     DetachedHostLease, PresentationCandidate, PresentationEffectsOutcome,
@@ -783,6 +836,7 @@ pub(crate) use sidecar_restore::{
     SIDECAR_RESTORE_MODAL_GRACE, SidecarModalObservation, SidecarRestorePresentation,
 };
 use spread_shift_owner::{ViewerSpreadShift, retire_spread_step};
+mod archive_modal;
 pub(crate) mod collection_grid;
 pub(crate) mod collection_navigation;
 pub(crate) mod raw_page_store;
@@ -2276,7 +2330,6 @@ pub(crate) struct MainGridArchiveTransitionIntent {
     pub(crate) smart_folder_owner: SmartGridArchiveOwner,
     rating_grid_owner: Option<RatingPhysicalLoadOwner>,
     collection_grid_owner: Option<top_level_grid_view::CollectionGridSourceOpenOwner>,
-    collection_navigation_continuation: Option<CollectionArchiveNavigationContinuation>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3051,6 +3104,10 @@ impl App {
         use ActionAdmission::{Accepted, Rejected};
         use std::ops::ControlFlow::{Break, Continue};
         let result = |flow, admission| GridOpenSelectedResult { flow, admission };
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_open_selected");
+            return result(Break(None), Rejected);
+        }
         // Shift+Enter などに割り当てた専用コマンドで動画を外部プレイヤーで開く
         // (フルスクリーン中と
         // 同じ挙動をグリッドからも使えるようにする)。
@@ -4210,6 +4267,10 @@ impl App {
         {
             if let Some(binding) =
                 viewport_retirement::ViewportCommandBinding::capture(ctx, viewport_id)
+                && self
+                    .fullscreen_viewport_binding
+                    .as_ref()
+                    .is_none_or(|current| current.registration() != binding.registration())
             {
                 self.fullscreen_viewport_binding = Some(binding);
             }
@@ -4993,7 +5054,7 @@ pub(crate) enum DeferredFsTarget {
     CollectionNavigation(CollectionArchiveNavigationContinuation),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum DeferredFsOpenOutcome {
     Opened,
     // The existing preparation owner retains the whole deferred request, including
@@ -5003,7 +5064,7 @@ enum DeferredFsOpenOutcome {
     LastBookUnavailable,
     ArchiveBookList,
     ArchiveDfsNoPage,
-    ArchiveDfsContinue(book_composition_permission::BookDfsContinuation),
+    ArchiveDfsContinue(book_composition_permission::AcceptedBookDfsContinuation),
     StaleArchiveBook,
     RequiredTargetMissing,
     RequiredTargetHidden,
@@ -6008,7 +6069,7 @@ pub(crate) struct CompareSourceGeometry {
 impl CompareSourceGeometry {
     pub(crate) fn from_job(job: &crate::capture::CapturePixelJob) -> Self {
         Self {
-            processed_source_size: job.source.size,
+            processed_source_size: job.source.resolution(),
             crop: job.crop,
             rotation: job.rotation,
         }
@@ -6498,7 +6559,7 @@ fn run_local_adjust_render(
     if cancel.load(Ordering::Relaxed) {
         return LocalAdjustRenderResult::Cancelled;
     }
-    let [width, height] = source.size;
+    let [width, height] = source.resolution();
     let rgba = crate::capture::color_image_to_rgba(&source);
     let src = local_adjust_core::RgbaImageRef {
         width,
@@ -6682,7 +6743,7 @@ fn run_conceal_materialize(
     preset: Option<crate::conceal::ConcealPreset>,
     cancel: Arc<AtomicBool>,
 ) -> EditMaterializeResult {
-    let [w, h] = source.size;
+    let [w, h] = source.resolution();
     let perf_key = match &mask_source {
         ConcealMaterializeMask::Database { page_key, .. } => Some(page_key.clone()),
         ConcealMaterializeMask::Memory { .. } => None,
@@ -6932,7 +6993,8 @@ impl ComparePreparedPixels {
     pub(crate) fn allocated_bytes(&self) -> u64 {
         let rgba_bytes = |rgba: &Arc<Vec<u8>>| rgba.capacity() as u64;
         let color_bytes = |pixels: &Arc<egui::ColorImage>| {
-            (pixels.pixels.capacity() * std::mem::size_of::<egui::Color32>()) as u64
+            // ColorImage exposes pixel length, not Vec capacity; count initialized pixels.
+            (pixels.pixels().len() * std::mem::size_of::<egui::Color32>()) as u64
         };
         match self {
             Self::ShaderPair {
@@ -6961,7 +7023,7 @@ impl ComparePreparedPixels {
         };
         let rgba_valid = |rgba: &Arc<Vec<u8>>| rgba.len() == expected_rgba;
         let color_valid = |pixels: &Arc<egui::ColorImage>| {
-            pixels.size == size && pixels.pixels.len() == expected_pixels
+            pixels.resolution() == size && pixels.pixels().len() == expected_pixels
         };
         match self {
             Self::ShaderPair {
@@ -7191,7 +7253,6 @@ fn run_vst3_startup_load(
     if plugins.is_empty() {
         return;
     }
-    let sample_rate = crate::video::audio::default_output_sample_rate().unwrap_or(48_000);
     let total = plugins.len();
     for (idx, entry) in plugins.into_iter().enumerate() {
         if bridge.is_chain_rebuild_stale(my_gen) {
@@ -7211,48 +7272,135 @@ fn run_vst3_startup_load(
             total,
             entry.path
         ));
-        if let Err(e) = bridge.add_plugin(
-            &entry.path,
-            sample_rate,
-            480,
-            entry.bypass,
-            entry.user_hidden,
-            entry.state.as_deref(),
-            entry.gui_pos,
-            entry.gui_size,
-        ) {
-            crate::logger::log(format!(
-                "vst3 startup add_plugin {} failed: {e} (このプラグインのみスキップ)",
-                entry.path
-            ));
-            if !bridge.is_enabled() {
-                crate::logger::log(
+        let result = crate::video::audio_device::load_running_plugin_if_current(
+            crate::video::audio_device::PluginLoadEntry::Startup,
+            &*bridge,
+            crate::video::audio_device::PluginLoad {
+                path: &entry.path,
+                block_size: 480,
+                bypass: entry.bypass,
+                hidden: entry.user_hidden,
+                state: entry.state.as_deref(),
+                position: entry.gui_pos,
+                size: entry.gui_size,
+            },
+            || !bridge.is_chain_rebuild_stale(my_gen),
+        );
+        if !crate::video::audio_device::finish_startup_load(
+            result,
+            || {
+                crate::logger::log(format!(
+                    "[VST3 startup] loaded {}/{}: {}",
+                    idx + 1,
+                    total,
+                    entry.path
+                ));
+            },
+            |e| {
+                crate::logger::log(format!(
+                    "vst3 startup add_plugin {} failed: {e} (このプラグインのみスキップ)",
+                    entry.path
+                ));
+                if !bridge.is_enabled() {
+                    crate::logger::log(
                     "[VST3 startup] stopped because the bridge was disabled after a plugin timeout"
                         .to_string(),
                 );
-                break;
-            }
-        } else {
-            crate::logger::log(format!(
-                "[VST3 startup] loaded {}/{}: {}",
-                idx + 1,
-                total,
-                entry.path
-            ));
+                    return false;
+                }
+
+                true
+            },
+        ) {
+            return;
         }
     }
 }
 
 /// 非同期で走っている `navigate_folder_with_skip` ワーカーの状態。
 pub(crate) struct FolderNavPending {
-    /// DFS キャンセル用トークン。連打の累積・モード切替・フォルダ強制切替で立てる。
-    cancel: Arc<AtomicBool>,
     /// DFS スレッドからの結果チャネル。
-    rx: mpsc::Receiver<FolderNavThreadResult>,
+    rx: FolderNavWork,
+    owner: FolderNavRequestOwner,
     /// この DFS ステップの方向 (forward=↓, backward=↑)。結果の後処理に使う。
     forward: bool,
     /// この DFS が発火された起点モード。結果の後処理に使う。
     mode: FolderNavMode,
+}
+
+pub(crate) struct FolderNavRequestOwner {
+    context: ViewerContextId,
+    request_id: u64,
+    items_generation: u64,
+    surface_generation: u64,
+    /// The same request token is moved from the accepted receiver into its result.
+    cancel: Arc<AtomicBool>,
+}
+
+impl std::ops::Deref for FolderNavPending {
+    type Target = FolderNavRequestOwner;
+    fn deref(&self) -> &Self::Target {
+        &self.owner
+    }
+}
+
+#[cfg(test)]
+impl FolderNavPending {
+    fn replace_search_receiver_for_test(&mut self, rx: mpsc::Receiver<FolderNavThreadResult>) {
+        if self.owner.cancel.load(Ordering::Relaxed) {
+            self.owner.cancel = Arc::new(AtomicBool::new(false));
+        }
+        self.rx = FolderNavWork::Searching(rx);
+    }
+}
+
+enum FolderNavWork {
+    Searching(mpsc::Receiver<FolderNavThreadResult>),
+    PreflightingTarget {
+        target: FolderNavTarget,
+        queued_steps: i32,
+        preflight: collection_navigation::PhysicalHistoryPreflight,
+        backing: PathBuf,
+        navigation: Option<MainListNavigation>,
+        hit_image_folder: bool,
+    },
+}
+
+impl From<mpsc::Receiver<FolderNavThreadResult>> for FolderNavWork {
+    fn from(rx: mpsc::Receiver<FolderNavThreadResult>) -> Self {
+        Self::Searching(rx)
+    }
+}
+
+impl FolderNavWork {
+    #[cfg(test)]
+    fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<FolderNavThreadResult, mpsc::RecvTimeoutError> {
+        match self {
+            Self::Searching(rx) => rx.recv_timeout(timeout),
+            _ => panic!("test receiver is preparing a target"),
+        }
+    }
+}
+
+enum FolderNavResolution {
+    Resolved(FolderNavRequestOwner),
+    Prepared {
+        owner: FolderNavRequestOwner,
+        payload: collection_navigation::PhysicalHistoryPreflightPayload,
+        backing: PathBuf,
+        navigation: Option<MainListNavigation>,
+    },
+}
+
+impl FolderNavResolution {
+    fn owner(&self) -> &FolderNavRequestOwner {
+        match self {
+            Self::Resolved(owner) | Self::Prepared { owner, .. } => owner,
+        }
+    }
 }
 
 /// 1 本の DFS が進行している間に受け付ける追加移動数の上限。
@@ -7954,6 +8102,7 @@ fn resolve_converted_archive_candidate_with(
 
 /// `poll_folder_nav` がワーカー完了を検知したときに返す情報。
 pub(crate) struct FolderNavResult {
+    resolution: FolderNavResolution,
     /// DFS が見つけた次フォルダ (None なら DFS が尽きた)。
     pub target: Option<FolderNavTarget>,
     /// `folder_should_stop` をパスしたフォルダ (= 画像/動画/ZIP/PDF あり) か。
@@ -9207,10 +9356,10 @@ pub(crate) use crate::thumb_loader::{
 };
 
 use crate::canonical_image_loader::{
-    AnimationPolicy, CanonicalAnimatedFormat, CanonicalDecodeError, CanonicalDecodeOptions,
-    CanonicalImageDecode, CanonicalImageSource, CanonicalResolvedSource, CanonicalStaticAnimation,
-    CanonicalStaticImage, RawDecodeRuntime, RawStage, decode_canonical_resolved,
-    resolve_canonical_source,
+    AnimationPolicy, CanonicalAnimatedFormat, CanonicalDecodeCompletion, CanonicalDecodeError,
+    CanonicalDecodeOptions, CanonicalImageDecode, CanonicalImageSource, CanonicalResolvedSource,
+    CanonicalStaticAnimation, CanonicalStaticImage, RawDecodeRuntime, RawStage,
+    decode_canonical_resolved_streaming, resolve_canonical_source,
 };
 use crate::fs_animation::{AnimationPlayback, FsCacheEntry, FsLoadResult, StaticAnimationState};
 
@@ -9454,12 +9603,14 @@ fn decode_fullscreen_resolved_with_permit(
     source: CanonicalResolvedSource<'_>,
     options: CanonicalDecodeOptions<'_>,
     permit: &mut Option<FsPageLoadPermit>,
-) -> Result<CanonicalImageDecode, CanonicalDecodeError> {
+    callbacks: crate::fs_animation::AnimationStreamCallbacks<'_>,
+) -> Result<CanonicalDecodeCompletion, CanonicalDecodeError> {
     if source.needs_raw_development(options.raw_stage) {
         // RAW plan §9: archive read is complete; development uses its own budget.
         permit.take();
     }
-    decode_canonical_resolved(source, options)
+    // Sending a head does not end this call or release its decoder permit.
+    decode_canonical_resolved_streaming(source, options, callbacks)
 }
 
 fn finish_out_of_keep_thumbnail_request(
@@ -9723,7 +9874,15 @@ mod raw_fullscreen_permit_tests {
                 on_submitted: None,
             });
             let mut permit = Some(permit);
-            let result = decode_fullscreen_resolved_with_permit(source, options, &mut permit);
+            let result = decode_fullscreen_resolved_with_permit(
+                source,
+                options,
+                &mut permit,
+                crate::fs_animation::AnimationStreamCallbacks {
+                    send_head: &|_| panic!("RAW must not deliver an animation head"),
+                    on_start: None,
+                },
+            );
             result_tx.send(result).unwrap();
         });
         resolved_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -9958,6 +10117,13 @@ pub(crate) fn animation_expansion_progress_visible(
     })
 }
 
+/// One projection for decode, frame loading, and unknown-total tail waits.
+pub(crate) struct AnimationExpansionProgress {
+    pub(crate) started_at: std::time::Instant,
+    pub(crate) frames: Option<usize>,
+    pub(crate) total_frames: Option<u32>,
+}
+
 /// Identity belongs to the same owner as cancellation and result reception.
 /// A Critical request covers Normal demand; the reverse requires one replacement.
 #[derive(Debug, PartialEq, Eq)]
@@ -10121,9 +10287,25 @@ pub(crate) struct FsUploadResult {
     pub(crate) load_seq: u64,
     pub(crate) purpose: FsLoadPurpose,
     animation_expansion_started_at: Option<std::time::Instant>,
+    // The stream head owns cancellation while awaiting texture admission.
+    animation_ticket: Option<FsPageLoadTicket>,
 }
 
 impl FsUploadResult {
+    #[cfg(test)]
+    fn with_animation_ticket_for_test(mut self) -> Self {
+        assert!(matches!(self.result, FsLoadResult::AnimatedStream { .. }));
+        self.animation_ticket = Some(FsPageLoadScheduler::new().request(
+            0,
+            self.idx,
+            FsPageLoadPriority::High,
+            FsPageLoadContract::Sequential,
+            None,
+            self.load_seq,
+        ));
+        self
+    }
+
     pub(crate) fn new(
         idx: usize,
         result: FsLoadResult,
@@ -10136,6 +10318,7 @@ impl FsUploadResult {
             load_seq,
             purpose,
             animation_expansion_started_at: None,
+            animation_ticket: None,
         }
     }
 }
@@ -11128,7 +11311,7 @@ fn composite_comic_objects_for_export(
     fonts: &comic_core::FontSet,
     stamps: &comic_core::StampImages,
 ) -> egui::ColorImage {
-    let [w, h] = base.size;
+    let [w, h] = base.resolution();
     let layers = comic_core::bake_annotation_layers(objects, w, h, fonts, stamps);
     crate::comic_overlay::composite_annotation_layers(base, &layers)
 }
@@ -11279,8 +11462,8 @@ impl std::ops::Deref for EraseBaseSource {
 impl EraseBaseSource {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>) -> Self {
         let display_basis = normal_raster_material_basis(
-            material_sampler_size(pixels.size),
-            pixels.size,
+            material_sampler_size(pixels.resolution()),
+            pixels.resolution(),
             None,
             false,
         );
@@ -12736,6 +12919,7 @@ pub(crate) enum FinalAiJobState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotAppliedReason {
     SizeLimit,
+    Unselected(crate::ai::upscale_slots::UnselectedReason),
     Failed,
     Unavailable,
     Animated,
@@ -12834,13 +13018,13 @@ impl FinalCompositeEntry {
         complete: bool,
     ) -> Self {
         let display_basis =
-            normal_raster_material_basis(texture.size(), source_size, canonical_dims, true);
+            normal_raster_material_basis(texture.resolution(), source_size, canonical_dims, true);
         Self {
             canonical_dims,
             colorize_applicability: None,
             colorize_stats: None,
             source_size,
-            has_transparency: pixels.pixels.iter().any(|pixel| pixel.a() != 255),
+            has_transparency: pixels.pixels().iter().any(|pixel| pixel.a() != 255),
             ai_colorize_fade: None,
             pixels,
             texture,
@@ -12861,9 +13045,9 @@ impl EditResultEntry {
     ) -> Self {
         let sampler = texture
             .as_ref()
-            .map(|texture| texture.size())
-            .unwrap_or_else(|| material_sampler_size(pixels.size));
-        let display_basis = normal_raster_material_basis(sampler, pixels.size, None, false);
+            .map(|texture| texture.resolution())
+            .unwrap_or_else(|| material_sampler_size(pixels.resolution()));
+        let display_basis = normal_raster_material_basis(sampler, pixels.resolution(), None, false);
         Self {
             pixels,
             texture,
@@ -12875,7 +13059,8 @@ impl EditResultEntry {
 #[cfg(test)]
 impl LocalAdjustCacheEntry {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>, texture: egui::TextureHandle) -> Self {
-        let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
+        let display_basis =
+            normal_raster_material_basis(texture.resolution(), pixels.resolution(), None, false);
         Self {
             texture_options: DISPLAY_IMAGE_TEXTURE_OPTIONS,
             pixels,
@@ -12892,7 +13077,8 @@ impl ConcealCacheEntry {
         texture: egui::TextureHandle,
         generation: u64,
     ) -> Self {
-        let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
+        let display_basis =
+            normal_raster_material_basis(texture.resolution(), pixels.resolution(), None, false);
         Self {
             texture_options: DISPLAY_IMAGE_TEXTURE_OPTIONS,
             pixels,
@@ -12906,7 +13092,8 @@ impl ConcealCacheEntry {
 #[cfg(test)]
 impl EraseResultCacheEntry {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>, texture: egui::TextureHandle) -> Self {
-        let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
+        let display_basis =
+            normal_raster_material_basis(texture.resolution(), pixels.resolution(), None, false);
         Self {
             texture_options: DISPLAY_IMAGE_TEXTURE_OPTIONS,
             pixels,
@@ -12919,7 +13106,8 @@ impl EraseResultCacheEntry {
 #[cfg(test)]
 impl ErasePreviewCacheEntry {
     pub(crate) fn raster(pixels: Arc<egui::ColorImage>, texture: egui::TextureHandle) -> Self {
-        let display_basis = normal_raster_material_basis(texture.size(), pixels.size, None, false);
+        let display_basis =
+            normal_raster_material_basis(texture.resolution(), pixels.resolution(), None, false);
         Self {
             pixels,
             texture,
@@ -24033,10 +24221,10 @@ impl App {
             crate::material_display_basis::MaterialLegacyBasis::SourceLayout { basis } => {
                 basis.reference_size
             }
-            _ => egui::vec2(tex.size()[0] as f32, tex.size()[1] as f32),
+            _ => egui::vec2(tex.resolution()[0] as f32, tex.resolution()[1] as f32),
         };
         let basis = Self::accept_pdf_display_basis(
-            tex.size(),
+            tex.resolution(),
             reference_size,
             Some(metadata.layout_dims),
             Some(metadata.content_type),
@@ -24083,7 +24271,7 @@ impl App {
         let layout_dims = *layout_dims;
         let basis = self.accept_thumbnail_display_basis(
             idx,
-            tex.size(),
+            tex.resolution(),
             *source_coverage,
             *source_dims,
             layout_dims,
@@ -24398,7 +24586,7 @@ impl App {
                 ..
             } = state
             {
-                let size = tex.size();
+                let size = tex.resolution();
                 let view = crate::cover_auto_material::auto_crop_view(
                     source_dims.unwrap_or((size[0] as u32, size[1] as u32)),
                     if *from_edit_preview {
@@ -25605,6 +25793,13 @@ impl App {
             .is_some()
     }
 
+    /// Shared dialog-entry admission, excluding only the calling menu.
+    /// Keep the same blockers (including sidecar restore and omitted entries)
+    /// as the menu bar / toolbar; a menu must not block its own command.
+    pub(crate) fn dialog_entry_allowed(&self) -> bool {
+        !self.main_chrome_pointer_blocked()
+    }
+
     pub(crate) fn modal_dialog_block_reason(&self) -> Option<&'static str> {
         self.modal_dialog_block_reason_including_menus(true)
     }
@@ -26344,25 +26539,6 @@ impl App {
             smart_folder_owner: self.smart_grid_archive_owner_for_source(source_path),
             rating_grid_owner: self.rating_view_physical_load_owner(source_path),
             collection_grid_owner: self.collection_grid_source_open_owner(idx, source_path),
-            collection_navigation_continuation: None,
-        })
-    }
-
-    pub(in crate::app) fn collection_archive_open_owner(
-        &self,
-        source_path: &Path,
-        collection_grid_owner: top_level_grid_view::CollectionGridSourceOpenOwner,
-        continuation: Option<CollectionArchiveNavigationContinuation>,
-    ) -> OpenRequestOwner {
-        OpenRequestOwner::MainGridArchive(MainGridArchiveTransitionIntent {
-            source_path: source_path.to_path_buf(),
-            reading_history_return_from: None,
-            suppress_rating_filter: false,
-            suppress_facet_filter: false,
-            smart_folder_owner: SmartGridArchiveOwner::None,
-            rating_grid_owner: None,
-            collection_grid_owner: Some(collection_grid_owner),
-            collection_navigation_continuation: continuation,
         })
     }
 
@@ -26432,19 +26608,8 @@ impl App {
         if intent.suppress_rating_filter {
             self.maybe_suppress_rating_filter_for_opened_container_path(&intent.source_path);
         }
-        let collection_committed = intent
-            .collection_grid_owner
-            .as_ref()
-            .is_none_or(|collection| {
-                self.commit_collection_grid_source_open_owned(
-                    collection,
-                    intent.source_path.clone(),
-                )
-            });
-        if collection_committed
-            && let Some(continuation) = intent.collection_navigation_continuation.clone()
-        {
-            self.resume_collection_archive_navigation(continuation);
+        if let Some(collection) = intent.collection_grid_owner.as_ref() {
+            self.commit_collection_grid_source_open_owned(collection, intent.source_path.clone());
         }
     }
 
@@ -26995,6 +27160,9 @@ impl App {
         direction: FolderHistoryDirection,
     ) -> Option<crate::ui_main::AddressBarNav> {
         if let Err(reason) = self.history_nav_availability() {
+            if self.document_open_modal_admission_blocked() {
+                self.record_document_open_modal_refusal("history_key_navigation");
+            }
             self.show_feedback_result(reason.into(), crate::feedback::FeedbackKind::Info);
             return None;
         }
@@ -28769,6 +28937,9 @@ impl App {
         direction: FolderHistoryDirection,
     ) -> Option<PathBuf> {
         if let Err(reason) = self.history_nav_availability() {
+            if self.document_open_modal_admission_blocked() {
+                self.record_document_open_modal_refusal("history_navigation_input");
+            }
             self.show_feedback_result(reason.into(), crate::feedback::FeedbackKind::Info);
             return None;
         }
@@ -30472,6 +30643,21 @@ impl App {
     }
 
     fn reload_current_view_in_place(&mut self, refresh: CurrentViewRefresh) {
+        self.reload_current_view_in_place_with_intent(refresh, None);
+    }
+
+    pub(crate) fn reload_current_folder_preserving_override_with_intent(
+        &mut self,
+        intent: StartupListIntent,
+    ) {
+        self.reload_current_view_in_place_with_intent(CurrentViewRefresh::Full, Some(intent));
+    }
+
+    fn reload_current_view_in_place_with_intent(
+        &mut self,
+        refresh: CurrentViewRefresh,
+        intent: Option<StartupListIntent>,
+    ) {
         if self.zip_nav.is_some() && matches!(refresh, CurrentViewRefresh::Pins { .. }) {
             self.refresh_current_zip_level_preserving_position();
             return;
@@ -30501,7 +30687,11 @@ impl App {
             self.refresh_current_view_pin_thumbnails(refresh);
             return;
         }
-        self.reload_current_physical_list();
+        if let Some(intent) = intent {
+            self.reload_current_physical_list_with_intent(intent);
+        } else {
+            self.reload_current_physical_list();
+        }
     }
 
     fn reload_current_physical_list(&mut self) {
@@ -30885,6 +31075,7 @@ impl App {
         let policy_changed = self.page_identity_index.policy != self.settings.file_type_visibility;
         if !self.pending_reload
             || self.sidecar_restore_active()
+            || self.document_open_modal_admission_blocked()
             || (self.fullscreen_idx.is_some() && policy_changed)
         {
             return;
@@ -31674,6 +31865,7 @@ impl App {
     /// メニュー / BS / 場所アクションからドライブ一覧を開き、直前の場所を ← 履歴へ積む。
     pub(crate) fn enter_drive_list_from_navigation(&mut self, origin: Option<PathBuf>) {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("drive_list_navigation");
             return;
         }
         self.adopt_synthetic_surface(
@@ -32083,6 +32275,9 @@ impl App {
             return OpenAdmission::Refused(OpenAdmissionRefusal::RemoteControl);
         }
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("classify_open_path");
+            }
             return OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy);
         }
         let candidate_source = match crate::pdf_loader::LeasedEpubPath::try_new(path) {
@@ -32237,6 +32432,9 @@ impl App {
         file_proof: Option<PdfFileOpenProof>,
     ) -> OpenAdmission {
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("classify_open_path");
+            }
             return OpenAdmission::Refused(OpenAdmissionRefusal::DocumentOpenBusy);
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -33395,6 +33593,17 @@ impl App {
         source_kind: Option<OpenPathKind>,
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenAdmission);
+        let blocked = {
+            let _span = CloseNavSpan::new(CloseNavStage::ModalAdmission);
+            self.document_open_modal_admission_blocked()
+        };
+        if blocked {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("open_folder_or_archive");
+            }
+            span.outcome(CloseNavOutcome::ModalBlocked);
+            return FolderOpenOutcome::Ignored;
+        }
         let path = {
             let _span = CloseNavSpan::new(CloseNavStage::NormalizePath);
             crate::path_key::normalize_input_path(&path)
@@ -33406,14 +33615,6 @@ impl App {
             }
         }
 
-        let blocked = {
-            let _span = CloseNavSpan::new(CloseNavStage::ModalAdmission);
-            self.document_open_modal_admission_blocked()
-        };
-        if blocked {
-            span.outcome(CloseNavOutcome::ModalBlocked);
-            return FolderOpenOutcome::Ignored;
-        }
         let allowed = {
             let _span = CloseNavSpan::new(CloseNavStage::SnapshotAdmission);
             self.snapshot_scope_allows_open(&path, &owner)
@@ -33634,6 +33835,9 @@ impl App {
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenClassified);
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("open_folder_or_archive");
+            }
             return FolderOpenOutcome::Ignored;
         }
         let classified_kind = if pre_scan.is_some() {
@@ -34047,6 +34251,13 @@ impl App {
         root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
         source_kind: Option<OpenPathKind>,
     ) -> FolderOpenOutcome {
+        if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("load_folder");
+            }
+            return FolderOpenOutcome::Ignored;
+        }
+
         if restore_intent
             .book_append_refresh()
             .is_some_and(|refresh| !self.book_append_refresh_is_current(refresh))
@@ -34065,9 +34276,6 @@ impl App {
             self.capture_main_list_restore_cursor();
         }
 
-        if self.document_open_modal_admission_blocked() {
-            return FolderOpenOutcome::Ignored;
-        }
         if !self.snapshot_scope_allows_open(&path, &owner) {
             self.show_snapshot_out_of_scope_open_feedback();
             return FolderOpenOutcome::Ignored;
@@ -34405,6 +34613,9 @@ impl App {
         // A document dialog owns its entire open until its typed retry/cancel continuation.
         // This must precede the cancellations below, including detached and bookmark owners.
         if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("claim_open_owner");
+            }
             span.outcome(CloseNavOutcome::ModalBlocked);
             return false;
         }
@@ -39604,6 +39815,10 @@ impl App {
     }
 
     fn enter_rating_view_with_history(&mut self, stars: u8, history: MainHistoryOperation) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("rating_navigation");
+            return;
+        }
         self.capture_main_list_restore_cursor();
         let stars = stars.clamp(1, 5);
         let cause = if matches!(
@@ -40309,6 +40524,13 @@ impl App {
         search_origin: Option<crate::global_search_ui::SearchOpenOrigin>,
         search_admission: SearchNavigationAdmission,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("physical_history_navigation");
+            }
+            return false;
+        }
+
         let path = crate::path_key::normalize_input_path(&path);
         let restore_intent = if matches!(intent, PhysicalHistoryIntent::RequiredFullscreen { .. })
             || dfs_continuation
@@ -40324,9 +40546,6 @@ impl App {
             self.capture_main_list_restore_cursor();
         }
 
-        if self.document_open_modal_admission_blocked() {
-            return false;
-        }
         if !self.main_folder_history_available() {
             return false;
         }
@@ -40510,7 +40729,6 @@ impl App {
             smart_folder_owner: SmartGridArchiveOwner::None,
             rating_grid_owner: None,
             collection_grid_owner: None,
-            collection_navigation_continuation: None,
         };
         let restore_intent = if dfs_continuation.is_some() {
             StartupListIntent::PageContinuation
@@ -41165,10 +41383,42 @@ impl App {
                         );
                     }
                     collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
-                        let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
                         if !self.collection_history_source_is_current(&request) {
                             return;
                         }
+                        let path = match &request.phase {
+                            CollectionHistoryPhase::ChildPreflighting { target, .. } => {
+                                target.visible_path.clone()
+                            }
+                            _ => unreachable!(),
+                        };
+                        let payload = match self.prepare_accepted_archive_payload(&path, payload) {
+                            Ok(payload) => payload,
+                            Err(inspection) => {
+                                if let CollectionHistoryPhase::ChildPreflighting {
+                                    preflight, ..
+                                } = &mut request.phase
+                                {
+                                    *preflight = inspection;
+                                }
+                                self.top_level_grid_view
+                                    .set_history_navigation_transition(Some(
+                                        HistoryNavigationTransition::Collection(request),
+                                    ));
+                                return;
+                            }
+                        };
+                        let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
+                        let needs_modal = matches!(payload,
+                            collection_navigation::PhysicalHistoryPreflightPayload::PdfPasswordRequired
+                            | collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(_)
+                            | collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(_)
+                            | collection_navigation::PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
+                            | collection_navigation::PhysicalHistoryPreflightPayload::RarOpen);
+                        if self.archive_modal_refuses_new_child(needs_modal) {
+                            return;
+                        }
+
                         if let collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(failure) = &payload {
                             let path = match &request.phase {
                                 CollectionHistoryPhase::ChildPreflighting { target, .. } =>
@@ -41494,8 +41744,35 @@ impl App {
                 self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             }
             collection_navigation::PhysicalHistoryPreflightPoll::Ready(payload) => {
-                let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
                 if self.physical_history_source_is_current(&request) {
+                    let payload =
+                        match self.prepare_accepted_archive_payload(&request.path, payload) {
+                            Ok(payload) => payload,
+                            Err(preflight) => {
+                                request.phase = PhysicalHistoryPhase::Preflighting {
+                                    preflight,
+                                    pdf_password_submission: None,
+                                };
+                                self.top_level_grid_view
+                                    .set_history_navigation_transition(Some(
+                                        HistoryNavigationTransition::Physical(request),
+                                    ));
+                                return;
+                            }
+                        };
+                    let (payload, cached_backing) = Self::split_cached_zip_preflight(payload);
+                    let needs_modal = matches!(payload,
+                        collection_navigation::PhysicalHistoryPreflightPayload::PdfPasswordRequired
+                        | collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(_)
+                        | collection_navigation::PhysicalHistoryPreflightPayload::ConvertibleArchive(_)
+                        | collection_navigation::PhysicalHistoryPreflightPayload::ConvertiblePasswordRequired
+                        | collection_navigation::PhysicalHistoryPreflightPayload::RarOpen);
+                    if self.archive_modal_refuses_new_child(needs_modal) {
+                        self.release_failed_physical_navigation_lock(
+                            request.fs_navigation_lock_owner(),
+                        );
+                        return;
+                    }
                     if let collection_navigation::PhysicalHistoryPreflightPayload::PdfOpenFailure(
                         failure,
                     ) = &payload
@@ -41615,16 +41892,20 @@ impl App {
     fn staged_archive_conversion_is_current(&self, request_id: u64) -> bool {
         self.archive_convert.as_ref().is_some_and(|state| {
             matches!(state.completion,
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id)
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(_, id)
                     if id == request_id)
         })
     }
 
     fn cancel_replaced_staged_archive_conversion(&mut self) {
+        if self.archive_convert_dialog_visible() {
+            return;
+        }
         if self.archive_convert.as_ref().is_some_and(|state| {
             matches!(
                 state.completion,
                 crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                    _,
                     _
                 )
             )
@@ -41634,15 +41915,20 @@ impl App {
     }
 
     pub(crate) fn discard_stale_staged_history_archive_conversion(&mut self) -> bool {
-        let request_id = self.archive_convert.as_ref().and_then(|state| {
+        let request = self.archive_convert.as_ref().and_then(|state| {
             match state.completion {
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(id) => Some(id),
+                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(context, id) => Some((context, id)),
                 _ => None,
             }
         });
-        let Some(request_id) = request_id else {
+        let Some((context, request_id)) = request else {
             return false;
         };
+        // A sibling cancelling its own transition cannot declare this owner's
+        // staged request stale using the sibling's projected history.
+        if context != self.archive_convert_context_id() {
+            return false;
+        }
         let current = match self.top_level_grid_view.history_navigation_transition() {
             Some(HistoryNavigationTransition::Physical(request)) => {
                 request.request_id == request_id && self.physical_history_source_is_current(request)
@@ -41689,6 +41975,7 @@ impl App {
             format,
             false,
             crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::StagedHistory(
+                self.archive_convert_context_id(),
                 request_id,
             ),
             restore_intent,
@@ -41946,6 +42233,15 @@ impl App {
         let fs_navigation_owner = request.fs_navigation_lock_owner();
         if !self.physical_history_source_is_current(&request) || self.sidecar_restore_active() {
             self.release_failed_physical_navigation_lock(fs_navigation_owner);
+            return;
+        }
+        if let PhysicalHistoryIntent::CollectionNavigation { owner } = &request.intent
+            && !owner.root_install_ready()
+        {
+            // The optional root delivery and immutable target must be accepted before
+            // history, presentation or the physical listing can be changed.
+            owner.cancel(self);
+            self.show_open_admission_refusal(OpenAdmissionRefusal::DocumentOpenBusy);
             return;
         }
         let auto_fullscreen = match &request.intent {
@@ -42229,7 +42525,13 @@ impl App {
                 app.pdf_password_pending_save = save.then(|| (path.clone(), password));
             }
             if let Some(native) = collection_navigation.as_mut() {
-                native.install(app, collection_return_to);
+                // Readiness was checked before main-list adoption; this same owned
+                // request and immutable root have not changed in the interval.
+                if !native.install(app, collection_return_to) {
+                    native.cancel(app);
+                    app.show_open_admission_refusal(OpenAdmissionRefusal::DocumentOpenBusy);
+                    return None;
+                }
             } else {
                 app.install_admitted_physical_surface(&path, &owner, rating_destination.as_ref());
             }
@@ -43356,6 +43658,10 @@ impl App {
         intent: RatingNavigationIntent,
         return_to: Option<Box<top_level_grid_view::TopLevelGridOrigin>>,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("rating_navigation");
+            return;
+        }
         let history = match &intent {
             RatingNavigationIntent::Direct => {
                 MainHistoryOperation::Direct(crate::app::DirectNavigationPurpose::Navigation)
@@ -45569,12 +45875,32 @@ impl App {
     /// 変わらず lock が永久に残り、以降のフルスクリーン Ctrl+↑↓ が無視される (Codex P1)。
     /// 探索は clone した nav 上で行い items は触らないので、着地確定後
     /// `zip_nav_show_current_level` の前に capture すれば旧ページの holdover を正しく取れる。
+    #[cfg(test)]
     pub(crate) fn zip_nav_dfs_fullscreen(
         &mut self,
         sequence_ctx: Option<&egui::Context>,
         fs_idx: usize,
         forward: bool,
     ) -> bool {
+        self.zip_nav_dfs_fullscreen_with_admission(
+            sequence_ctx,
+            fs_idx,
+            forward,
+            &book_composition_permission::BookDfsAdmission::NewRequest,
+        )
+    }
+
+    pub(crate) fn zip_nav_dfs_fullscreen_with_admission(
+        &mut self,
+        sequence_ctx: Option<&egui::Context>,
+        fs_idx: usize,
+        forward: bool,
+        admission: &book_composition_permission::BookDfsAdmission,
+    ) -> bool {
+        if !admission.allows(self) {
+            // A refusal is handled; only a real tree boundary allows outer DFS.
+            return true;
+        }
         let sort = BOOK_READING_PAGE_ORDER;
         let Some(nav) = self.zip_nav.as_ref() else {
             return false;
@@ -45885,6 +46211,10 @@ impl App {
 
         restore_intent: crate::app::StartupListIntent,
     ) -> FolderOpenOutcome {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("load_pdf");
+            return FolderOpenOutcome::Ignored;
+        }
         self.load_pdf_as_folder_owned_with_source_kind(pdf_path, owner, restore_intent, None)
     }
 
@@ -46798,7 +47128,9 @@ impl App {
                     .composed_book_layout()
                     .is_some_and(|layout| layout.visible_pages.is_empty())
                 {
-                    DeferredFsOpenOutcome::ArchiveDfsContinue(continuation)
+                    DeferredFsOpenOutcome::ArchiveDfsContinue(
+                        self.accepted_book_dfs_continuation(continuation),
+                    )
                 } else {
                     DeferredFsOpenOutcome::ArchiveDfsNoPage
                 }
@@ -47562,6 +47894,21 @@ impl App {
             },
             Err(e) => {
                 let failure = PdfOpenFailure::from(e.clone());
+                let needs_modal = matches!(
+                    failure,
+                    PdfOpenFailure::PasswordRequired
+                        | PdfOpenFailure::NotConverted
+                        | PdfOpenFailure::EpubUnavailable(_)
+                );
+                if self.archive_modal_refuses_new_child(needs_modal) {
+                    if let Some(restore) = open_restore {
+                        self.restore_epub_open(restore);
+                    }
+                    self.resume_retained_pdf_source(phase);
+                    self.fs_nav_after_pdf_enumerate = None;
+                    self.finish_visible_container_fs_nav_failed();
+                    return;
+                }
                 let route = self.route_pdf_open_failure(
                     owner.as_ref().clone(),
                     &pdf_path,
@@ -47797,6 +48144,11 @@ impl App {
     }
 
     pub(crate) fn document_open_modal_admission_blocked(&self) -> bool {
+        self.document_open_nonarchive_modal_admission_blocked()
+            || self.archive_convert_dialog_visible()
+    }
+
+    fn document_open_nonarchive_modal_admission_blocked(&self) -> bool {
         #[cfg(windows)]
         if self.folder_target_request.is_some() {
             return true;
@@ -57716,7 +58068,7 @@ impl App {
                 );
                 self.pinned_compare_slot = Some(PinnedCompareSlot {
                     original_source,
-                    source_size: pixels.size,
+                    source_size: pixels.resolution(),
                     pixels: Arc::new(pixels),
                     indicator_pixels: Arc::new(indicator_pixels),
                     indicator_texture: None,
@@ -59396,7 +59748,7 @@ impl App {
             .enumerate()
             .filter_map(|(idx, row)| row.marker_thumbnail.as_ref().map(|image| (idx, image)))
         {
-            let [width, height] = image.size;
+            let [width, height] = image.resolution();
             let Some(id) = self.requested.begin(
                 idx,
                 self.items_generation,
@@ -59545,6 +59897,7 @@ impl App {
             return ActionAdmission::Rejected;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("bookmark_row");
             return ActionAdmission::Rejected;
         }
         #[cfg(windows)]
@@ -62335,7 +62688,7 @@ impl App {
             let treat_as_in_range = self.keep_set.contains(&i)
                 || (is_video && consumption.keeps_out_of_range_video_texture());
             if treat_as_in_range {
-                let [w, h] = color_image.size;
+                let [w, h] = color_image.resolution();
                 let rendered_at_px = w.max(h) as u32;
                 let prev_state_was_loaded =
                     matches!(self.thumbnails[i], ThumbnailState::Loaded { .. });
@@ -62385,7 +62738,7 @@ impl App {
                 }
                 let display_basis = self.accept_thumbnail_display_basis(
                     i,
-                    handle.size(),
+                    handle.resolution(),
                     source_coverage,
                     source_dims,
                     layout_dims,
@@ -64244,7 +64597,7 @@ impl App {
                         auto_material,
                         crate::cover_auto_material::AutoMaterial::Automatic(_)
                     ) {
-                        let [w, h] = tex.size();
+                        let [w, h] = tex.resolution();
                         let (w, h) = crate::cover_auto_material::auto_crop_view(
                             (w as u32, h as u32),
                             None,
@@ -65406,6 +65759,10 @@ impl App {
         forward: bool,
         mode: FolderNavMode,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_refresh_book_navigation");
+            return;
+        }
         if self.is_snapshot_active() {
             let _ = self.snapshot_navigate_grid(forward);
         } else if self.route_tag_view_grid_book_navigation(ctx, forward) {
@@ -65426,6 +65783,14 @@ impl App {
         ctrl_page_down: bool,
         ctrl_page_up: bool,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            for pressed in [ctrl_down, ctrl_up, ctrl_page_down, ctrl_page_up] {
+                if pressed {
+                    self.record_document_open_modal_refusal("grid_book_navigation_keys");
+                }
+            }
+            return;
+        }
         let in_favsearch = self.favsearch.active;
         // Ctrl+↓: 深さ優先で次のフォルダへ（画像なしはスキップ）
         // バックグラウンドスレッドで navigate_folder_with_skip を実行し、
@@ -65627,7 +65992,33 @@ impl App {
         forward: bool,
         mode: FolderNavMode,
     ) {
-        if self.viewer_mutation_modal_active() {
+        self.start_folder_nav_with_admission(
+            current,
+            forward,
+            mode,
+            &book_composition_permission::BookDfsAdmission::NewRequest,
+        );
+    }
+
+    pub(crate) fn start_folder_nav_with_admission(
+        &mut self,
+        current: PathBuf,
+        forward: bool,
+        mode: FolderNavMode,
+        admission: &book_composition_permission::BookDfsAdmission,
+    ) {
+        // New inputs, including additions to an existing burst, are admitted before
+        // cancellation or pending-state changes. Accepted Hidden-book work retains
+        // its original permission/index owner instead of being admitted again.
+        if !admission.allows(self) || self.viewer_mutation_modal_active() {
+            if matches!(
+                admission,
+                book_composition_permission::BookDfsAdmission::NewRequest
+            ) && !matches!(mode, FolderNavMode::SlideshowNext)
+                && self.document_open_modal_admission_blocked()
+            {
+                self.record_document_open_modal_refusal("start_folder_navigation");
+            }
             return;
         }
         if let FolderNavMode::ListOrder {
@@ -66099,8 +66490,8 @@ impl App {
         });
 
         self.folder_nav_pending = Some(FolderNavPending {
-            cancel,
-            rx,
+            owner: self.capture_folder_nav_request_owner_with_cancel(cancel),
+            rx: rx.into(),
             forward,
             mode,
         });
@@ -66575,6 +66966,9 @@ impl App {
             FolderOpenScanPurpose::CurrentViewOrderRefresh { .. }
         ) && self.document_open_modal_admission_blocked()
         {
+            if stage == MainListRequestStage::Admission {
+                self.record_document_open_modal_refusal("folder_open_scan");
+            }
             return FolderOpenScanAdmission::Refused;
         }
         // A pane click is an independent main-context open even before its worker scan finishes.
@@ -67726,37 +68120,7 @@ impl App {
     }
 
     fn poll_folder_nav(&mut self) -> Option<FolderNavResult> {
-        if self.sidecar_restore_active() {
-            return None;
-        }
-        let pending = self.folder_nav_pending.as_ref()?;
-        match pending.rx.try_recv() {
-            Ok(thread_result) => {
-                let pending = self.folder_nav_pending.take().unwrap();
-                let queued_steps = std::mem::take(&mut self.pending_folder_nav_steps);
-                self.pending_folder_nav_mode = FolderNavMode::Grid;
-                Some(FolderNavResult {
-                    target: thread_result.target,
-                    hit_image_folder: thread_result.hit_image_folder,
-                    forward: pending.forward,
-                    mode: pending.mode,
-                    queued_steps,
-                })
-            }
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                let pending = self.folder_nav_pending.take().unwrap();
-                let queued_steps = std::mem::take(&mut self.pending_folder_nav_steps);
-                self.pending_folder_nav_mode = FolderNavMode::Grid;
-                Some(FolderNavResult {
-                    target: None,
-                    hit_image_folder: false,
-                    forward: pending.forward,
-                    mode: pending.mode,
-                    queued_steps,
-                })
-            }
-        }
+        self.poll_owned_folder_navigation()
     }
 
     pub(crate) fn should_auto_fullscreen_grid_container(&self, idx: usize) -> bool {
@@ -68339,6 +68703,17 @@ impl App {
     /// DFS 完了時の後処理。モードに応じて load_folder / open_fullscreen /
     /// favsearch の stack push や sibling fallback を使い分ける。
     fn apply_folder_nav_result(&mut self, ctx: &egui::Context, result: FolderNavResult) {
+        if !self.folder_nav_request_is_current(result.resolution.owner()) {
+            self.finish_folder_nav_request(result.resolution.owner());
+            return;
+        }
+        if matches!(result.resolution, FolderNavResolution::Prepared { .. }) {
+            self.apply_prepared_folder_navigation(ctx, result);
+            return;
+        }
+        let Some(result) = self.prepare_competing_folder_navigation(result) else {
+            return;
+        };
         let restore_intent = StartupListIntent::folder_navigation(&result.mode);
 
         // perf: DFS 結果を UI スレッドで適用する区間 (close_fullscreen + load_folder +
@@ -70480,7 +70855,16 @@ impl App {
         //
         // Keep the active detached *sibling* context out of this current-session predicate: the main
         // context can own its own fullscreen while a media window is mounted separately.
-        self.fullscreen_idx.is_some() && !self.current_viewer_session_is_detached_or_switching()
+        self.viewer_session_blocks_main_window_for_detached_state(
+            self.current_viewer_session_is_detached_or_switching(),
+        )
+    }
+
+    fn viewer_session_blocks_main_window_for_detached_state(
+        &self,
+        detached_or_switching: bool,
+    ) -> bool {
+        self.fullscreen_idx.is_some() && !detached_or_switching
     }
 
     pub(crate) fn fullscreen_opened_at(&self) -> Option<std::time::Instant> {
@@ -73483,6 +73867,7 @@ impl App {
             return false;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("activate_parked_media_window");
             return false;
         }
         let Some(pos) = self
@@ -73766,6 +74151,7 @@ impl App {
         preserve_fullfeature_linked_still: bool,
     ) -> bool {
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("park_detached_handoff");
             return false;
         }
         let source_at_rest =
@@ -74841,6 +75227,7 @@ impl App {
             return ActionRouteResult::new(false, ActionAdmission::Rejected);
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("grid_detached_open");
             return ActionRouteResult::new(true, ActionAdmission::Rejected);
         }
         // Resolve the accepted row's meaning before an asynchronous classifier
@@ -74945,6 +75332,10 @@ impl App {
         plan: DetachedGridItemOpenPlan,
         classified_kind: Option<OpenPathKind>,
     ) -> bool {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("detached_grid_open_plan");
+            return false;
+        }
         self.execute_detached_grid_item_open_plan_with_admission(ctx, plan, classified_kind)
             .handled
     }
@@ -75411,6 +75802,7 @@ impl App {
             return false;
         }
         if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("activate_detached_window");
             return false;
         }
         if self.detached_window_state_is_parked_live(id) {
@@ -87299,6 +87691,7 @@ impl App {
                 Some(self.local_audio_dsp_chain())
             },
             output_consumer,
+            self.next_audio_output_selection(),
             #[cfg(windows)]
             native_output_config,
         );
@@ -87763,6 +88156,7 @@ impl App {
             #[cfg(windows)]
             Some(self.local_audio_dsp_chain()),
             crate::video::VideoOutputConsumer::Presentation,
+            self.next_audio_output_selection(),
             #[cfg(windows)]
             None, // native_output_config (headless = 音楽ビューは egui 描画)
         );
@@ -88891,12 +89285,37 @@ impl App {
                 decode_options =
                     decode_options.with_animation_confirmation(&notify_animation_confirmed);
             }
+            let send_animation_head = |head| tx.send(head).is_ok();
+            let record_animation_start = |n: usize| {
+                crate::perf::event(
+                    "fs",
+                    "anim_start",
+                    perf_key_worker.as_deref(),
+                    perf_seq,
+                    &[
+                        ("idx", serde_json::Value::from(idx)),
+                        ("n", serde_json::Value::from(n)),
+                        (
+                            "elapsed_ms",
+                            serde_json::Value::from(t.elapsed().as_secs_f64() * 1000.0),
+                        ),
+                    ],
+                );
+            };
             let canonical_decode = match resolve_canonical_source(canonical_source, Some(&cancel)) {
                 Ok(source) => {
                     if let Some(source_dims) = fullscreen_raw_source_dims(&source) {
                         let _ = tx.send(FsLoadResult::DimsOnly { source_dims });
                     }
-                    decode_fullscreen_resolved_with_permit(source, decode_options, &mut permit)
+                    decode_fullscreen_resolved_with_permit(
+                        source,
+                        decode_options,
+                        &mut permit,
+                        crate::fs_animation::AnimationStreamCallbacks {
+                            send_head: &send_animation_head,
+                            on_start: Some(&record_animation_start),
+                        },
+                    )
                 }
                 Err(error) => Err(error),
             };
@@ -88905,26 +89324,20 @@ impl App {
                 return;
             }
 
-            match canonical_decode {
-                Ok(CanonicalImageDecode::RawPreview { .. }) => {
-                    unreachable!("RAW uses its page owner")
-                }
-                Ok(CanonicalImageDecode::Animated {
-                    format,
-                    frames,
-                    stats,
-                }) => {
+            let report_animation_decode_end =
+                |format: CanonicalAnimatedFormat,
+                 stats: &crate::fs_animation::AnimationDecodeStats| {
                     let elapsed = t.elapsed().as_secs_f64() * 1000.0;
                     crate::logger::log(format!(
                         "  fs load {}: {elapsed:.0}ms  idx={idx}  {name}  {} frames",
                         format.log_label(),
-                        frames.len()
+                        stats.frames
                     ));
                     if crate::perf::is_enabled() {
                         let mut fields = vec![
                             ("ms", serde_json::Value::from(elapsed)),
                             ("format", serde_json::Value::from(format.perf_name())),
-                            ("frames", serde_json::Value::from(frames.len())),
+                            ("frames", serde_json::Value::from(stats.frames)),
                             (
                                 "decode_iter_ms",
                                 serde_json::Value::from(stats.decode_iter.as_secs_f64() * 1000.0),
@@ -88969,7 +89382,41 @@ impl App {
                             &fields,
                         );
                     }
-                    let _ = tx.send(FsLoadResult::Animated(frames));
+                };
+            let canonical_decode = match canonical_decode {
+                Ok(CanonicalDecodeCompletion::AnimationStreamed { format, stats }) => {
+                    report_animation_decode_end(format, &stats);
+                    emit_exit(format.exit_reason());
+                    return;
+                }
+                Ok(CanonicalDecodeCompletion::Image(image)) => Ok(image),
+                Err(error) => Err(error),
+            };
+            match canonical_decode {
+                Ok(CanonicalImageDecode::RawPreview { .. }) => {
+                    unreachable!("RAW uses its page owner")
+                }
+                Ok(CanonicalImageDecode::Animated {
+                    format,
+                    frames,
+                    stats,
+                }) => {
+                    report_animation_decode_end(format, &stats);
+                    let source_dims = stats
+                        .source_dims
+                        .map(|[w, h]| [w as usize, h as usize])
+                        .expect("animated decoder records source dimensions");
+                    if tx
+                        .send(FsLoadResult::from_animation_frames(
+                            frames,
+                            format,
+                            source_dims,
+                            stats.total_frames,
+                        ))
+                        .is_ok()
+                    {
+                        record_animation_start(stats.frames);
+                    }
                     emit_exit(format.exit_reason());
                     return;
                 }
@@ -89079,7 +89526,7 @@ impl App {
                         animation,
                     }
                     .into_gpu_raster();
-                    let (w, h) = (raster.pixels.size[0], raster.pixels.size[1]);
+                    let (w, h) = (raster.pixels.resolution()[0], raster.pixels.resolution()[1]);
                     let ci = raster.pixels;
                     let source_dims = raster.source_dims;
                     let elapsed = t.elapsed().as_secs_f64() * 1000.0;
@@ -89180,7 +89627,7 @@ impl App {
             Some(crate::pdf_loader::PdfPageContentType::Raster { w, h }) => (w as f32, h as f32),
             _ => match self.fs_cache.get(&idx) {
                 Some(FsCacheEntry::Static { pixels, .. }) => {
-                    (pixels.size[0] as f32, pixels.size[1] as f32)
+                    (pixels.resolution()[0] as f32, pixels.resolution()[1] as f32)
                 }
                 _ => return None,
             },
@@ -89367,10 +89814,10 @@ impl App {
             };
         if continuous
             && let Some(FsCacheEntry::Static { pixels, .. }) = self.fs_cache.get(&idx)
-            && (pixels.size[0].max(pixels.size[1]) as f32 >= target as f32 * 0.9
+            && (pixels.resolution()[0].max(pixels.resolution()[1]) as f32 >= target as f32 * 0.9
                 || self.pdf_raster_matches_target(
                     idx,
-                    pixels.size[0].max(pixels.size[1]) as u32,
+                    pixels.resolution()[0].max(pixels.resolution()[1]) as u32,
                     target,
                 ))
         {
@@ -89461,7 +89908,9 @@ impl App {
             _ => return,
         };
         let cached_long = match self.fs_cache.get(&idx) {
-            Some(FsCacheEntry::Static { pixels, .. }) => pixels.size[0].max(pixels.size[1]) as u32,
+            Some(FsCacheEntry::Static { pixels, .. }) => {
+                pixels.resolution()[0].max(pixels.resolution()[1]) as u32
+            }
             _ => return,
         };
         let Some(target_px) =
@@ -89588,7 +90037,7 @@ impl App {
 
         // 既に同じ解像度のキャッシュがあれば不要
         if let Some(FsCacheEntry::Static { pixels, .. }) = self.fs_cache.get(&idx) {
-            let cached_long = pixels.size[0].max(pixels.size[1]) as u32;
+            let cached_long = pixels.resolution()[0].max(pixels.resolution()[1]) as u32;
             if self.pdf_raster_matches_target(idx, cached_long, target_px) {
                 return;
             }
@@ -89902,22 +90351,12 @@ impl App {
             current_idx,
             displayed_partner,
         );
-        let stale_promotions: Vec<usize> = self
-            .fs_pending
-            .iter()
-            .filter_map(|(&idx, pending)| {
-                (!Self::page_is_displayed(idx, current_idx, displayed_partner)
-                    && pending.purpose.promotion_started_at_for(idx).is_some())
-                .then_some(idx)
-            })
-            .collect();
-        for idx in stale_promotions {
-            self.cancel_fs_page_load(idx);
-        }
+        let animation_displayed = self.animation_display_set();
+        self.cancel_animation_promotions_outside(&animation_displayed);
         // 昇格の upload も、表示中のページのぶんだけ残す。
         self.fs_upload_backlog.retain(|entry| {
             entry.purpose.promotion_started_at_for(entry.idx).is_none()
-                || Self::page_is_displayed(entry.idx, current_idx, displayed_partner)
+                || animation_displayed.contains(&entry.idx)
         });
 
         self.start_animation_promotion_if_needed(current_idx);
@@ -89939,18 +90378,15 @@ impl App {
 
         let to_cancel: Vec<usize> = self
             .fs_pending
-            .iter()
-            .filter_map(|(&k, pending)| {
+            .keys()
+            .filter_map(|&k| {
                 if k == current_idx {
                     return None;
                 }
                 // 現在画像がロード中なら全 pending をキャンセル。そうでなければ KEEP 範囲外のみ。
-                // 昇格は表示中のページのぶんだけ生かす。ここを「current 以外は全部」に
-                // すると、見開きの相方が開始と同時にキャンセルされ続ける (§1.157)。
+                // 表示から外れた昇格は、上の共通の取消処理で既に除いている。
                 ((current_loading && !self.raw_pages.demand.contains_key(&k))
-                    || !keep_set.contains(&k)
-                    || (pending.purpose.promotion_started_at_for(k).is_some()
-                        && !Self::page_is_displayed(k, current_idx, displayed_partner)))
+                    || !keep_set.contains(&k))
                 .then_some(k)
             })
             .collect();
@@ -90142,7 +90578,11 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn prepare_viewer_presentation_close(&mut self) {
+    fn prepare_viewer_presentation_close(
+        &mut self,
+        native_video_was_active: bool,
+        closing_presentation: ViewerPresentation,
+    ) {
         self.clear_native_video_mouse_seek_holds("presentation_close");
         // A content close does not release the context's window binding. The registry
         // retains identity through initial book construction, reload and folder navigation.
@@ -90188,7 +90628,6 @@ impl App {
         self.native_video_secondary_press_start = None;
         self.native_video_middle_press_start = None;
         self.schedule_native_video_main_chrome_restore();
-        let native_video_was_active = self.native_video_fullscreen_active_for_main_backdrop();
         if native_video_was_active || self.native_video_main_cloaked {
             // SetForegroundWindow cannot reliably target a cloaked HWND. Bring
             // the main window back into DWM composition before scheduling the
@@ -90207,7 +90646,10 @@ impl App {
         // in-window モードでは presenter は main の子で、close 時も main が
         // foreground のまま。fullscreen 用の foreground 奪還は不要なのでスキップ
         // (Codex P2)。
-        if native_video_was_active && foreground_is_ours && !self.native_video_in_window_active {
+        if native_video_was_active
+            && foreground_is_ours
+            && closing_presentation == ViewerPresentation::Fullscreen
+        {
             self.pending_main_foreground_reclaim = true;
             self.pending_main_foreground_reclaim_after_hwnd =
                 self.native_video_presenter_hwnd().unwrap_or(0);
@@ -90321,8 +90763,8 @@ impl App {
     }
 
     /// End only the native presentation of an accepted archive-open request.
-    /// Smart/Collection already own its continuation; an explicit viewer close
-    /// still goes through close_fullscreen_content and cancels those owners.
+    /// Smart/Collection already own its continuation. An explicit presentation
+    /// close retires reopen authority at the true-close boundary, before teardown.
     #[cfg(windows)]
     fn close_native_presentation_for_archive_dialog(&mut self) {
         self.retire_book_presentation_permission();
@@ -90349,7 +90791,8 @@ impl App {
         // A staged Ctrl traversal still leaves the old fullscreen visible. If that fullscreen
         // is explicitly closed before adoption, it no longer authorizes a deferred reopen.
         self.retire_staged_smart_fullscreen_nav_for_close();
-        self.cancel_collection_navigation_intent();
+        // Navigation ownership ends at admission, explicit cancellation, or the
+        // true-close boundary. Pixel teardown must not cancel an accepted open.
         #[cfg(windows)]
         if self.video_presentation_transition.is_transitioning() {
             self.video_presentation_transition
@@ -90526,6 +90969,17 @@ impl App {
         boundary: FsMetadataBoundary,
         destination: FullscreenCloseDestination,
     ) {
+        // The transition owner records native commit even if a same-batch close
+        // discarded ApplyPresentation and left the App projection stale. Read
+        // that display for terminal effects and direct teardown alike, before
+        // clearing music mode or replacing the projected presentation below.
+        #[cfg(windows)]
+        let closing_presentation = self
+            .video_presentation_transition
+            .last_committed_presentation();
+        #[cfg(windows)]
+        let native_video_was_active =
+            self.native_video_close_active_for_main_backdrop(closing_presentation);
         retire_spread_step(&mut self.spread_step);
         self.clear_fs_initial_placement_request();
         self.fs_page_scroll_animation = None;
@@ -90633,7 +91087,7 @@ impl App {
         #[cfg(windows)]
         {
             self.video_presentation_transition
-                .sync_stable(self.viewer_presentation);
+                .sync_stable(closing_presentation);
             let fs_idxs: Vec<usize> = self
                 .normalize_ui_states
                 .keys()
@@ -90644,7 +91098,7 @@ impl App {
             }
         }
         #[cfg(windows)]
-        self.prepare_viewer_presentation_close();
+        self.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
         #[cfg(windows)]
         if self.show_vst3_manager || self.settings.vst3_gui_visible {
             self.native_video_owner_synced_hwnd = 0;
@@ -90756,7 +91210,7 @@ impl App {
                 self.fs_viewport_presentation,
                 Some(ViewerPresentation::Fullscreen | ViewerPresentation::DetachedWindow)
             )
-            && !self.native_video_fullscreen_active_for_main_backdrop();
+            && !native_video_was_active;
         #[cfg(not(windows))]
         let preserve_viewport_for_folder_nav_reopen =
             closing_for_folder_nav_reopen && self.fs_viewport_shown;
@@ -91119,7 +91573,9 @@ impl App {
     /// fs_cache の Static 元画像が透過 (alpha<255) を含むか。
     pub(crate) fn fs_static_has_alpha(&self, idx: usize) -> bool {
         match self.fs_cache.get(&idx) {
-            Some(FsCacheEntry::Static { pixels, .. }) => pixels.pixels.iter().any(|p| p.a() < 255),
+            Some(FsCacheEntry::Static { pixels, .. }) => {
+                pixels.pixels().iter().any(|p| p.a() < 255)
+            }
             _ => false,
         }
     }
@@ -91143,7 +91599,7 @@ impl App {
         idx: usize,
         pixels: Arc<egui::ColorImage>,
     ) -> Arc<egui::ColorImage> {
-        if self.fs_static_has_alpha(idx) || pixels.pixels.iter().any(|p| p.a() < 255) {
+        if self.fs_static_has_alpha(idx) || pixels.pixels().iter().any(|p| p.a() < 255) {
             match Self::black_flatten_if_transparent(&pixels) {
                 Some(flat) => Arc::new(flat),
                 None => pixels,
@@ -91556,7 +92012,7 @@ impl App {
             self.ai_upscale_pending.remove(&key);
             let pixels = std::sync::Arc::new(result.image);
             let upload = clamp_for_gpu(&pixels);
-            let [w, h] = pixels.size;
+            let [w, h] = pixels.resolution();
             let upload_t0 = std::time::Instant::now();
             self.speculative_gpu_frame.note_ordinary_upload();
             let handle = ctx.load_texture(
@@ -91655,7 +92111,10 @@ impl App {
             _ => return,
         };
 
-        let (w, h) = (source_image.size[0] as u32, source_image.size[1] as u32);
+        let (w, h) = (
+            source_image.resolution()[0] as u32,
+            source_image.resolution()[1] as u32,
+        );
         let upscale_in_range =
             crate::ai::upscale::should_process_rect(w, h, self.settings.ai_upscale_limit());
         let denoise_in_range =
@@ -91774,36 +92233,26 @@ impl App {
         std::thread::spawn(move || {
             let _local_ai_activity = local_ai_activity;
             let prepare = |kind: Option<crate::ai::ModelKind>| {
-                kind.and_then(|kind| {
-                    let path = manager.model_path(kind)?;
-                    match crate::ai::upscale::PreparedModel::prepare(
-                        &runtime,
-                        kind,
-                        path,
-                        &cancel_clone,
-                    ) {
-                        Ok(model) => Some(model),
-                        Err(error) => {
-                            crate::logger::log(format!(
-                                "[AI] Model preparation failed {kind:?}: {error}"
-                            ));
-                            None
-                        }
-                    }
+                prepare_legacy_ai_model(kind, |kind| {
+                    manager.model_path(kind).map(|path| {
+                        crate::ai::upscale::PreparedModel::prepare(
+                            &runtime,
+                            kind,
+                            path,
+                            &cancel_clone,
+                        )
+                    })
                 })
             };
-            let denoise_requested = denoise_model.is_some();
-            let denoise_model = prepare(denoise_model);
-            if denoise_requested && denoise_model.is_none() {
-                return;
-            }
-            if cancel_clone.load(Ordering::Acquire) {
-                return;
-            }
-            let upscale_model = prepare(upscale_model);
-            if cancel_clone.load(Ordering::Acquire) {
-                return;
-            }
+            let (denoise_model, upscale_model) = match prepare_legacy_ai_models(
+                denoise_model,
+                upscale_model,
+                &cancel_clone,
+                prepare,
+            ) {
+                Ok(Some(models)) => models,
+                Ok(None) | Err(_) => return,
+            };
             let composite_first = upscale_model.is_some();
             // composite-first: アップスケールあり時のみ bg 単色に合成してから AI に渡す。
             // これにより AI モデルがアルファ境界の RGB ガベージに引きずられず、
@@ -91834,8 +92283,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        crate::logger::log(format!("[AI] Denoise failed for idx={idx}: {e}"));
-                        if upscale_model.is_none() {
+                        if abort_after_denoise_failure(idx, &e, upscale_model.is_some()) {
                             return;
                         }
                     }
@@ -92124,7 +92572,7 @@ impl App {
         if self.upscale_selection_pending(idx, params) {
             return FinalAiJobState::Waiting;
         }
-        let Some(key) = self.final_ai_key_for_pixels(edit_key, pixels.size, params) else {
+        let Some(key) = self.final_ai_key_for_pixels(edit_key, pixels.resolution(), params) else {
             return if !self.upscale_candidate(params)
                 && self.effective_denoise_request(params).is_none()
             {
@@ -92134,7 +92582,7 @@ impl App {
             };
         };
         if self.final_ai_cache.contains_key(&key)
-            || self.has_retained_final_ai(idx, key, pixels.size)
+            || self.has_retained_final_ai(idx, key, pixels.resolution())
         {
             FinalAiJobState::Ready
         } else if self.final_ai_failed.contains(&key) {
@@ -92173,10 +92621,15 @@ impl App {
         }
         if let Some((_, entry)) = self.exact_complete_final_composite_entry(idx) {
             if let Some(stages) = entry.ai_applied {
-                if !stages.upscale && !stages.denoise && stages.info.upscale_size_limited {
-                    return D::NotApplied(R::SizeLimit);
+                if !stages.upscale && !stages.denoise {
+                    if stages.info.upscale_size_limited {
+                        return D::NotApplied(R::SizeLimit);
+                    }
+                    if let Some(reason) = stages.info.upscale_unselected {
+                        return D::NotApplied(R::Unselected(reason));
+                    }
                 }
-                let [width, height] = entry.texture.size();
+                let [width, height] = entry.texture.resolution();
                 return D::Applied {
                     width: width as u32,
                     height: height as u32,
@@ -92195,6 +92648,22 @@ impl App {
             J::OutOfRange => D::NotApplied(R::SizeLimit),
             J::SourcePending | J::Waiting => D::Waiting,
             J::NotRequested => D::NotRequested,
+        }
+    }
+
+    /// Completed no-op results still own annotations (including MangaJaNai warnings).
+    /// Only the exact displayed material supplies them; bypassed/pending pages do not.
+    pub(crate) fn displayed_final_ai_stages(
+        &self,
+        idx: usize,
+        displayed: DisplayedFinalAiState,
+    ) -> Option<FinalAiStages> {
+        match displayed {
+            DisplayedFinalAiState::Applied { stages, .. } => Some(stages),
+            DisplayedFinalAiState::NotApplied(NotAppliedReason::Unselected(_)) => self
+                .exact_complete_final_composite_entry(idx)
+                .and_then(|(_, entry)| entry.ai_applied),
+            _ => None,
         }
     }
 
@@ -92473,7 +92942,7 @@ impl App {
                 continue;
             };
             let final_key =
-                self.final_composite_key_for_pixels(edit_key, edit_pixels.size, &params);
+                self.final_composite_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
             if self
                 .final_composite_cache
                 .get(&final_key)
@@ -92483,7 +92952,7 @@ impl App {
                 continue;
             }
 
-            let ai_key = self.final_ai_key_for_pixels(edit_key, edit_pixels.size, &params);
+            let ai_key = self.final_ai_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
             let ai_disabled = ai_key.is_none();
             let (source, used_upscale, adjust_before_effect, ai_applied) = match ai_key {
                 Some(key) => {
@@ -92536,7 +93005,7 @@ impl App {
                 ctx,
                 final_key,
                 source,
-                edit_pixels.size,
+                edit_pixels.resolution(),
                 plan,
                 true,
                 true,
@@ -92659,12 +93128,14 @@ impl App {
             let Some((edit_key, edit_pixels)) = self.ensure_edit_result_pixels_cpu(ctx, idx) else {
                 continue;
             };
-            let Some(key) = self.final_ai_key_for_pixels(edit_key, edit_pixels.size, &params)
+            let Some(key) =
+                self.final_ai_key_for_pixels(edit_key, edit_pixels.resolution(), &params)
             else {
                 continue;
             };
             if !self.final_ai_cache.contains_key(&key)
-                && let Some(entry) = self.lookup_retained_final_ai(idx, key, edit_pixels.size)
+                && let Some(entry) =
+                    self.lookup_retained_final_ai(idx, key, edit_pixels.resolution())
             {
                 self.final_ai_cache.insert(key, entry);
                 continue;
@@ -92696,10 +93167,10 @@ impl App {
     ) -> Option<[usize; 2]> {
         let edit_key = self.current_edit_result_key(idx);
         if let Some(entry) = self.edit_result_cache.get(&edit_key) {
-            return Some(entry.pixels.size);
+            return Some(entry.pixels.resolution());
         }
         if let Some(pixels) = self.current_raw_source_pixels(idx) {
-            return Some(pixels.size);
+            return Some(pixels.resolution());
         }
         if let Some(size) = self
             .final_ai_cache
@@ -92961,14 +93432,14 @@ impl App {
         let pixels = Arc::clone(&entry.pixels);
         let coordinate_dims = self.canonical_source_dimensions(idx).unwrap_or_else(|| {
             crate::page_dims::CanonicalPageDimensions::new(
-                pixels.size[0].max(1) as u32,
-                pixels.size[1].max(1) as u32,
+                pixels.resolution()[0].max(1) as u32,
+                pixels.resolution()[1].max(1) as u32,
             )
         });
         let layout_dims = matches!(self.items.get(idx), Some(GridItem::PdfPage { .. }))
             .then(|| self.page_dims_cache.get_layout(self.items_generation, idx))
             .flatten();
-        let crop = self.export_crop_rect_for_pixels(idx, pixels.size);
+        let crop = self.export_crop_rect_for_pixels(idx, pixels.resolution());
         let annotations = if let Some(objects) = annotation_objects {
             // fullscreen の comic 表示時に解決済みの FontSet を Arc clone する。close / page
             // navigation 境界で新しいフォント列挙やファイル読み込みを同期実行しない。
@@ -92984,7 +93455,7 @@ impl App {
             };
             let (source_w, source_h) = self
                 .source_dims_for_idx(idx)
-                .unwrap_or((pixels.size[0] as f32, pixels.size[1] as f32));
+                .unwrap_or((pixels.resolution()[0] as f32, pixels.resolution()[1] as f32));
             Some(crate::edit_preview_cache::EditPreviewAnnotations {
                 objects,
                 fonts,
@@ -93981,7 +94452,7 @@ impl App {
         let Some(source) = self.current_local_adjust_source_pixels(idx) else {
             return false;
         };
-        let [width, height] = source.size;
+        let [width, height] = source.resolution();
         let width = width.max(1);
         let height = height.max(1);
         let needs_resize = self
@@ -94158,7 +94629,7 @@ impl App {
                     resource.source_coverage(),
                     crate::source_coverage::SourceCoverage::FullSource
                 )
-                .then(|| resource.source_texture().size())
+                .then(|| resource.source_texture().resolution())
             })
     }
 
@@ -94545,9 +95016,10 @@ impl App {
             return !self.local_adjust_pages.contains(&idx);
         };
         if let Some(source) = self.current_local_adjust_source_pixels(idx)
-            && layers
-                .iter()
-                .any(|layer| !layer.masks_match_dims(source.size[0].max(1), source.size[1].max(1)))
+            && layers.iter().any(|layer| {
+                !layer
+                    .masks_match_dims(source.resolution()[0].max(1), source.resolution()[1].max(1))
+            })
         {
             return false;
         }
@@ -94797,7 +95269,7 @@ impl App {
             }
             return;
         };
-        let [width, height] = source.size;
+        let [width, height] = source.resolution();
         let masks_need_resize = self
             .local_adjust_page_layers
             .get(&idx)
@@ -95109,8 +95581,8 @@ impl App {
                             texture_options: Self::resident_texture_options(ctx, &texture),
                             display_basis: self.accept_current_producer_display_basis(
                                 key.idx,
-                                texture.size(),
-                                pixels.size,
+                                texture.resolution(),
+                                pixels.resolution(),
                                 false,
                             ),
                             pixels,
@@ -95209,8 +95681,8 @@ impl App {
                             texture_options: Self::resident_texture_options(ctx, &texture),
                             display_basis: self.accept_current_producer_display_basis(
                                 idx,
-                                texture.size(),
-                                pixels.size,
+                                texture.resolution(),
+                                pixels.resolution(),
                                 false,
                             ),
                             pixels,
@@ -95248,8 +95720,8 @@ impl App {
                         EditResultEntry {
                             display_basis: self.accept_current_producer_display_basis(
                                 idx,
-                                material_sampler_size(source.size),
-                                source.size,
+                                material_sampler_size(source.resolution()),
+                                source.resolution(),
                                 false,
                             ),
                             pixels: source,
@@ -95361,8 +95833,8 @@ impl App {
                         texture_options: Self::resident_texture_options(ctx, &texture),
                         display_basis: self.accept_current_producer_display_basis(
                             key.idx,
-                            texture.size(),
-                            pixels.size,
+                            texture.resolution(),
+                            pixels.resolution(),
                             false,
                         ),
                         pixels,
@@ -95443,8 +95915,8 @@ impl App {
                         texture_options: Self::resident_texture_options(ctx, &texture),
                         display_basis: self.accept_current_producer_display_basis(
                             key.idx,
-                            texture.size(),
-                            pixels.size,
+                            texture.resolution(),
+                            pixels.resolution(),
                             false,
                         ),
                         pixels,
@@ -95862,7 +96334,8 @@ impl App {
             pixels.as_ref().clone(),
             self.display_texture_options(idx),
         );
-        let basis = Self::accept_comic_material_display_basis(source.display_basis, texture.size());
+        let basis =
+            Self::accept_comic_material_display_basis(source.display_basis, texture.resolution());
         let material = self.fs_resource_for_accepted_texture(
             idx,
             texture,
@@ -95889,9 +96362,9 @@ impl App {
                 .map(|[w, h]| crate::page_dims::CanonicalPageDimensions::new(w as u32, h as u32));
             self.accept_raster_display_basis(
                 idx,
-                material_sampler_size(pixels.size),
+                material_sampler_size(pixels.resolution()),
                 canonical,
-                pixels.size,
+                pixels.resolution(),
                 None,
                 false,
             )
@@ -95905,9 +96378,9 @@ impl App {
                 .map(|[w, h]| crate::page_dims::CanonicalPageDimensions::new(w as u32, h as u32));
             self.accept_raster_display_basis(
                 idx,
-                material_sampler_size(pixels.size),
+                material_sampler_size(pixels.resolution()),
                 canonical,
-                pixels.size,
+                pixels.resolution(),
                 *pdf_metadata,
                 false,
             )
@@ -96070,7 +96543,7 @@ impl App {
             }
             return;
         };
-        let [w, h] = source.size;
+        let [w, h] = source.resolution();
         if w == 0 || h == 0 {
             return;
         }
@@ -96248,8 +96721,8 @@ impl App {
         let edit_key = self.current_edit_result_key(idx);
         if let Some(entry) = self.edit_result_cache.get(&edit_key) {
             return Some(egui::vec2(
-                entry.pixels.size[0] as f32,
-                entry.pixels.size[1] as f32,
+                entry.pixels.resolution()[0] as f32,
+                entry.pixels.resolution()[1] as f32,
             ));
         }
         let params = self.effective_params(idx);
@@ -96349,7 +96822,8 @@ impl App {
         let tex = candidate.source_texture();
         // Release the manager read lock before retaining the allocation.
         let matches = ctx.tex_manager().read().meta(tex.id()).is_some_and(|meta| {
-            meta.size == edit_pixels.size && meta.options == DISPLAY_IMAGE_TEXTURE_OPTIONS
+            meta.resolution == edit_pixels.resolution()
+                && meta.options == DISPLAY_IMAGE_TEXTURE_OPTIONS
         });
         if matches && self.display_texture_matches_page(tex, key.idx) {
             Some(candidate)
@@ -96425,8 +96899,8 @@ impl App {
             .unwrap_or_else(|| {
                 self.accept_current_producer_display_basis(
                     idx,
-                    material_sampler_size(pixels.size),
-                    pixels.size,
+                    material_sampler_size(pixels.resolution()),
+                    pixels.resolution(),
                     false,
                 )
             });
@@ -96488,8 +96962,8 @@ impl App {
                     .unwrap_or_else(|| {
                         self.accept_current_producer_display_basis(
                             idx,
-                            material_sampler_size(pixels.size),
-                            pixels.size,
+                            material_sampler_size(pixels.resolution()),
+                            pixels.resolution(),
                             false,
                         )
                     }),
@@ -96752,12 +97226,16 @@ impl App {
             crate::logger::log(format!(
                 "[PDF] Retained page keep final-ai idx={idx} item={} raster={}x{} \
                  source={}x{} reason=raster_store_after_matching_final_ai",
-                key.item_key, pixels.size[0], pixels.size[1], source_dims[0], source_dims[1],
+                key.item_key,
+                pixels.resolution()[0],
+                pixels.resolution()[1],
+                source_dims[0],
+                source_dims[1],
             ));
             return true;
         }
         let bytes = Self::retained_pdf_page_image_bytes(&pixels);
-        let render_long_edge = pixels.size[0].max(pixels.size[1]) as u32;
+        let render_long_edge = pixels.resolution()[0].max(pixels.resolution()[1]) as u32;
         if render_long_edge == 0 {
             return false;
         }
@@ -96765,14 +97243,18 @@ impl App {
             crate::logger::log(format!(
                 "[PDF] Retained page skip idx={idx} item={} kind=raster raster={}x{} \
                  source={}x{} bytes={bytes} max_bytes={max_bytes} reason=too_large",
-                key.item_key, pixels.size[0], pixels.size[1], source_dims[0], source_dims[1],
+                key.item_key,
+                pixels.resolution()[0],
+                pixels.resolution()[1],
+                source_dims[0],
+                source_dims[1],
             ));
             return false;
         }
 
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
         let key_log = key.clone();
-        let raster_size = pixels.size;
+        let raster_size = pixels.resolution();
         let replaced_kind = self
             .retained_pdf_page_cache
             .get(&key_log)
@@ -96837,7 +97319,7 @@ impl App {
             .and_then(|key| self.retained_pdf_page_cache.get(&key))
             .and_then(|entry| match &entry.kind {
                 RetainedPdfPageCacheKind::Raster { pixels, .. } => {
-                    Some((pixels.size[0] as f32, pixels.size[1] as f32))
+                    Some((pixels.resolution()[0] as f32, pixels.resolution()[1] as f32))
                 }
                 RetainedPdfPageCacheKind::FinalAi { .. } => None,
             });
@@ -96915,7 +97397,7 @@ impl App {
                     );
                     return None;
                 }
-                (*render_long_edge, pixels.size, *source_dims)
+                (*render_long_edge, pixels.resolution(), *source_dims)
             }
             RetainedPdfPageCacheKind::FinalAi { .. } => {
                 self.log_retained_pdf_page_raster_miss(
@@ -96987,7 +97469,7 @@ impl App {
                 sana_input.clone(),
                 *edit_size,
                 entry.bytes,
-                pixels.size,
+                pixels.resolution(),
             )
         };
         crate::logger::log(format!(
@@ -97041,7 +97523,7 @@ impl App {
                 color_ai_hash,
                 bg,
                 ..
-            } => (*edit_size, *color_ai_hash, *bg, pixels.size),
+            } => (*edit_size, *color_ai_hash, *bg, pixels.resolution()),
             RetainedPdfPageCacheKind::Raster { .. } => return None,
         };
         if entry_edit_size != edit_size || color_ai_hash != key.color_ai_hash || bg != key.bg {
@@ -97198,8 +97680,8 @@ impl App {
                 key.item_key,
                 retained_key.edit_size[0],
                 retained_key.edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 retained_key.color_ai_hash,
                 retained_key.bg,
             ));
@@ -97215,7 +97697,7 @@ impl App {
             })
             .unwrap_or("none");
         let key_log = key.clone();
-        let output_size = pixels.size;
+        let output_size = pixels.resolution();
         // Orphan AI jobs retain the metadata already filed under their computed
         // source key; they never borrow metadata from the current index's new page.
         let metadata = if self.retained_pdf_page_key_for(idx).as_ref() == Some(&key) {
@@ -97326,19 +97808,28 @@ impl App {
         purpose: FsLoadPurpose,
         animation_expansion_started_at: Option<std::time::Instant>,
     ) -> bool {
+        let mut entry = FsUploadResult::new(idx, result, load_seq, purpose);
+        entry.animation_expansion_started_at = animation_expansion_started_at;
+        self.enqueue_fs_upload_for_generation(items_generation, entry)
+    }
+
+    fn enqueue_fs_upload_for_generation(
+        &mut self,
+        items_generation: u64,
+        entry: FsUploadResult,
+    ) -> bool {
+        let idx = entry.idx;
         if !self
             .fs_upload_backlog
             .accepts_generation(idx, items_generation)
         {
             return false;
         }
-        let backlog_pos = self.fs_upload_backlog.iter().position(|entry| {
-            entry.idx == idx
+        let backlog_pos = self.fs_upload_backlog.iter().position(|old| {
+            old.idx == idx
+                && !matches!(old.result, FsLoadResult::Raw { .. })
                 && !matches!(entry.result, FsLoadResult::Raw { .. })
-                && !matches!(result, FsLoadResult::Raw { .. })
         });
-        let mut entry = FsUploadResult::new(idx, result, load_seq, purpose);
-        entry.animation_expansion_started_at = animation_expansion_started_at;
         if let Some(pos) = backlog_pos {
             self.fs_upload_backlog
                 .replace_for_generation(pos, items_generation, entry)
@@ -97442,7 +97933,7 @@ impl App {
     }
 
     fn start_animation_promotion_if_needed(&mut self, idx: usize) -> bool {
-        if !self.page_is_displayed_now(idx)
+        if !self.animation_display_set().contains(&idx)
             || self
                 .fs_cache
                 .get(&idx)
@@ -97485,29 +97976,160 @@ impl App {
         })
     }
 
-    pub(crate) fn current_animation_expansion_started_at(&self) -> Option<std::time::Instant> {
-        let idx = self.fullscreen_idx?;
-        if !self.item_may_expand_animation(idx) {
-            return None;
+    #[cfg(test)]
+    pub(crate) fn current_animation_expansion_started_at(&mut self) -> Option<std::time::Instant> {
+        self.current_animation_expansion_progress(std::time::Instant::now(), f64::NEG_INFINITY)
+            .map(|progress| progress.started_at)
+    }
+
+    pub(crate) fn animation_display_set(&mut self) -> HashSet<usize> {
+        self.fullscreen_idx
+            .map(|idx| self.animation_display_set_at(idx))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn cancel_animation_promotions_outside(&mut self, displayed: &HashSet<usize>) {
+        let stale = self
+            .fs_pending
+            .iter()
+            .filter_map(|(&idx, pending)| {
+                (pending.purpose.promotion_started_at_for(idx).is_some()
+                    && !displayed.contains(&idx))
+                .then_some(idx)
+            })
+            .collect::<Vec<_>>();
+        for idx in stale {
+            self.cancel_fs_page_load(idx);
         }
-        self.fs_pending
-            .get(&idx)
-            .and_then(|pending| {
+    }
+
+    /// Both poll origins enforce the same idempotent lifetime for pre-head
+    /// promotions and resident streams. Display loads and backlog heads keep
+    /// their existing lifetime; a head is checked after adoption.
+    pub(crate) fn reconcile_animation_stream_lifetimes(&mut self) {
+        if !self.fs_cache.values().any(|entry| {
+            matches!(
+                entry,
+                FsCacheEntry::Animated {
+                    stream: Some(_),
+                    ..
+                }
+            )
+        }) && !self
+            .fs_pending
+            .iter()
+            .any(|(&idx, pending)| pending.purpose.promotion_started_at_for(idx).is_some())
+        {
+            return;
+        }
+        let displayed = self.animation_display_set();
+        self.cancel_animation_promotions_outside(&displayed);
+        for (&idx, entry) in self.fs_cache.iter_mut() {
+            if !displayed.contains(&idx) {
+                entry.demote_animation_stream(false);
+            }
+        }
+    }
+
+    /// The existing cancellation boundaries must also own already-delivered heads.
+    pub(crate) fn stop_animation_streams_outside(&mut self, retained: &HashSet<usize>) {
+        for (&idx, entry) in self.fs_cache.iter_mut() {
+            if !retained.contains(&idx) {
+                entry.demote_animation_stream(false);
+            }
+        }
+        self.fs_upload_backlog.retain(|head| {
+            !matches!(head.result, FsLoadResult::AnimatedStream { .. })
+                || retained.contains(&head.idx)
+        });
+    }
+
+    pub(crate) fn current_animation_expansion_progress(
+        &mut self,
+        now: std::time::Instant,
+        animation_now: f64,
+    ) -> Option<AnimationExpansionProgress> {
+        let current = self.fullscreen_idx?;
+        let displayed = self.animation_display_set();
+        // Keep the current page first, then its companion, without depending on hash order.
+        let mut pages = displayed.into_iter().collect::<Vec<_>>();
+        pages.retain(|idx| self.item_may_expand_animation(*idx));
+        pages.sort_unstable_by_key(|idx| (*idx != current, *idx));
+        let mut oldest: Option<AnimationExpansionProgress> = None;
+        let mut consider = |candidate: AnimationExpansionProgress| {
+            // Strict replacement preserves current-page / idx order for equal origins.
+            if oldest
+                .as_ref()
+                .is_none_or(|oldest| candidate.started_at < oldest.started_at)
+            {
+                oldest = Some(candidate);
+            }
+        };
+        for idx in pages {
+            if let Some(started_at) = self.fs_pending.get(&idx).and_then(|pending| {
                 pending
                     .purpose
                     .animation_expansion_started_at_for(idx)
                     .or(pending.animation_expansion_started_at)
-            })
-            .or_else(|| {
-                self.fs_upload_backlog.iter().find_map(|entry| {
-                    (entry.idx == idx).then_some(
-                        entry
-                            .purpose
-                            .animation_expansion_started_at_for(idx)
-                            .or(entry.animation_expansion_started_at),
-                    )?
-                })
-            })
+            }) {
+                consider(AnimationExpansionProgress {
+                    started_at,
+                    frames: None,
+                    total_frames: None,
+                });
+            }
+            if let Some(head) = self.fs_upload_backlog.iter().find(|head| head.idx == idx)
+                && let Some(started_at) = head
+                    .purpose
+                    .animation_expansion_started_at_for(idx)
+                    .or(head.animation_expansion_started_at)
+            {
+                consider(AnimationExpansionProgress {
+                    started_at,
+                    frames: None,
+                    total_frames: None,
+                });
+            }
+            if let Some(FsCacheEntry::Animated {
+                frames,
+                current_frame,
+                playback,
+                stream: Some(stream),
+                ..
+            }) = self.fs_cache.get(&idx)
+            {
+                if stream.total_frames.is_some() || !stream.playable {
+                    // Known totals report loading until End, including while playing or paused.
+                    // Keep the inherited origin so tail waits cannot restart the visibility gate.
+                    let started_at = stream
+                        .expansion_started_at
+                        .or_else(|| stream.total_frames.map(|_| stream.head_created_at));
+                    if let Some(started_at) = started_at {
+                        consider(AnimationExpansionProgress {
+                            started_at,
+                            frames: Some(frames.len()),
+                            total_frames: stream.total_frames,
+                        });
+                    }
+                } else if *current_frame + 1 == frames.len()
+                    && let AnimationPlayback::Playing { next_frame_at } = playback
+                    && animation_now - *next_frame_at
+                        >= ANIMATION_EXPANSION_PROGRESS_DELAY.as_secs_f64()
+                {
+                    // Derive the start from the existing deadline; no stall timer is stored.
+                    let elapsed =
+                        std::time::Duration::from_secs_f64(animation_now - *next_frame_at);
+                    if let Some(started_at) = now.checked_sub(elapsed) {
+                        consider(AnimationExpansionProgress {
+                            started_at,
+                            frames: None,
+                            total_frames: None,
+                        });
+                    }
+                }
+            }
+        }
+        oldest
     }
 
     /// フルスクリーン表示側が参照するページロード状態の正本。
@@ -97928,7 +98550,9 @@ impl App {
     /// Cancel producers whose outputs cannot be admitted while a physical page-turn
     /// level is held. Resident caches and completed upload backlog entries are kept;
     /// only in-flight full-resolution decode/effect/AI work is stopped.
-    pub(crate) fn defer_page_turn_full_resolution_work(&mut self) {
+    pub(crate) fn defer_page_turn_full_resolution_work(&mut self, target_idx: usize) {
+        let retained = self.animation_display_set_at(target_idx);
+        self.stop_animation_streams_outside(&retained);
         let pending = self.fs_pending.keys().copied().collect::<Vec<_>>();
         for idx in pending {
             self.cancel_fs_page_load(idx);
@@ -97972,8 +98596,8 @@ impl App {
                  bytes={} reason=index_no_longer_means_the_requested_page requested={} now={}",
                 edit_size[0],
                 edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 Self::retained_final_ai_image_bytes(&pixels),
                 key.edit_key.item_id,
                 self.item_id(idx),
@@ -97986,8 +98610,8 @@ impl App {
                  bytes={} reason=no_item_key",
                 edit_size[0],
                 edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 Self::retained_final_ai_image_bytes(&pixels),
             ));
             return false;
@@ -98078,8 +98702,8 @@ impl App {
                 retained_key.item_key,
                 edit_size[0],
                 edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 Self::retained_final_ai_image_bytes(&pixels),
                 retained_epoch,
                 self.retained_final_ai_epoch,
@@ -98113,8 +98737,8 @@ impl App {
                 retained_key.item_key,
                 edit_size[0],
                 edit_size[1],
-                pixels.size[0],
-                pixels.size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
                 Self::retained_final_ai_image_bytes(&pixels),
                 self.settings.retained_final_ai_cache_max_entries,
                 self.settings.retained_final_ai_cache_max_mib,
@@ -98126,12 +98750,16 @@ impl App {
             crate::logger::log(format!(
                 "[AI] Retained final AI skip idx={idx} item={} source={}x{} output={}x{} \
                 bytes={bytes} max_bytes={max_bytes} reason=too_large",
-                retained_key.item_key, edit_size[0], edit_size[1], pixels.size[0], pixels.size[1],
+                retained_key.item_key,
+                edit_size[0],
+                edit_size[1],
+                pixels.resolution()[0],
+                pixels.resolution()[1],
             ));
             return false;
         }
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let output_size = pixels.size;
+        let output_size = pixels.resolution();
         let retained_key_log = retained_key.clone();
         let replaced = self
             .retained_final_ai_cache
@@ -98200,7 +98828,7 @@ impl App {
                 entry.info,
                 entry.sana_input.clone(),
                 entry.bytes,
-                entry.pixels.size,
+                entry.pixels.resolution(),
             )
         };
         crate::logger::log(format!(
@@ -98613,7 +99241,12 @@ impl App {
         if self.final_ai_failed.contains(&key) {
             return false;
         }
-        self.log_retained_final_ai_miss(idx, key, source_image.size, "queue_after_retained_lookup");
+        self.log_retained_final_ai_miss(
+            idx,
+            key,
+            source_image.resolution(),
+            "queue_after_retained_lookup",
+        );
 
         if self.fullscreen_idx == Some(idx) {
             // display 経路: 編集が進んだ同じ idx の古い key (= stale request) のみ
@@ -98683,7 +99316,7 @@ impl App {
             }
             return true;
         }
-        let stages = self.final_ai_stages_in_range(&params, source_image.size);
+        let stages = self.final_ai_stages_in_range(&params, source_image.resolution());
         if !stages.upscale && !stages.denoise {
             return false;
         }
@@ -98712,7 +99345,7 @@ impl App {
         } else {
             AiJobPriority::Prefetch
         };
-        let retained_key = self.retained_final_ai_key_for(idx, key, source_image.size);
+        let retained_key = self.retained_final_ai_key_for(idx, key, source_image.resolution());
         let allow_retained_orphan = matches!(self.items.get(idx), Some(GridItem::PdfPage { .. }))
             && priority == AiJobPriority::Display
             && retained_key.is_some()
@@ -98730,7 +99363,7 @@ impl App {
             FinalAiPending {
                 feedback_request: FinalAiFeedbackRequest {
                     priority,
-                    source: source_image.size,
+                    source: source_image.resolution(),
                 },
                 job_id,
                 cancel: Arc::clone(&cancel),
@@ -98745,7 +99378,7 @@ impl App {
                 self.diagnostic_job_metadata(
                     job_id,
                     key,
-                    source_image.size,
+                    source_image.resolution(),
                     upscale_model,
                     denoise_model,
                 ),
@@ -99010,11 +99643,11 @@ impl App {
                 }
                 let upload_size = match &pending.state {
                     FinalEffectState::CpuReady(FinalEffectReady::Prepared(ready)) => {
-                        ready.upload.size
+                        ready.upload.resolution()
                     }
                     FinalEffectState::CpuReady(FinalEffectReady::Legacy(
                         FinalCompositeResult::Ready { pixels, .. },
-                    )) => gpu_clamped_dimensions(pixels.size),
+                    )) => gpu_clamped_dimensions(pixels.resolution()),
                     _ => continue,
                 };
                 let options = if pending.nearest_sampler {
@@ -99134,7 +99767,7 @@ impl App {
                     });
                     let load_texture_ms = load_texture_started.elapsed().as_secs_f64() * 1000.0;
                     let upload_ms = upload_started.elapsed().as_secs_f64() * 1000.0;
-                    let [width, height] = pixels.size;
+                    let [width, height] = pixels.resolution();
                     // Identity comes from the key the work was *requested* with, not from whatever
                     // sits at this index now. A composite that started under one document and
                     // landed after the switch to the next is a fresh upload, so first sight at the
@@ -99143,7 +99776,7 @@ impl App {
                     self.bind_display_texture_identity(&texture, key.edit_key.item_id);
                     let display_basis = self.accept_raster_display_basis(
                         key.edit_key.idx,
-                        texture.size(),
+                        texture.resolution(),
                         pending.canonical_dims,
                         pending.source_size,
                         pending.pdf_metadata,
@@ -99261,7 +99894,7 @@ impl App {
                                     "bytes",
                                     crate::vram_budget::rgba8_texels_to_bytes(
                                         crate::vram_budget::texture_size_texels(
-                                            texture.size(),
+                                            texture.resolution(),
                                             !pending.nearest_sampler
                                                 && DISPLAY_IMAGE_TEXTURE_OPTIONS
                                                     .mipmap_mode
@@ -99575,7 +100208,7 @@ impl App {
                                 key.edit_key.idx,
                                 finish_display,
                                 *elapsed_ms,
-                                pixels.pixels.len(),
+                                pixels.pixels().len(),
                             ),
                         );
                     }
@@ -99734,7 +100367,7 @@ impl App {
         } else {
             DISPLAY_IMAGE_TEXTURE_OPTIONS
         };
-        let [fc_w, fc_h] = post_filtered.size;
+        let [fc_w, fc_h] = post_filtered.resolution();
         let t_up0 = perf_on.then(std::time::Instant::now);
         self.speculative_gpu_frame.note_ordinary_upload();
         let texture = ctx.load_texture(
@@ -99751,7 +100384,7 @@ impl App {
         let fc_upload_ms = t_up0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         let canonical_dims = self.canonical_source_dimensions(idx);
         let display_basis =
-            self.accept_current_producer_display_basis(idx, texture.size(), edit_size, true);
+            self.accept_current_producer_display_basis(idx, texture.resolution(), edit_size, true);
         let ai_applied =
             Some(self.final_ai_result_stages(params, edit_size, base_used_upscale, info));
         self.final_composite_cache.insert(
@@ -99896,12 +100529,15 @@ impl App {
         let (edit_key, edit_pixels) = self.ensure_edit_result_pixels(ctx, idx)?;
         let fc_edit_ms = fc_build_start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         let params = self.effective_params(idx).clone();
-        let final_key = self.final_composite_key_for_pixels(edit_key, edit_pixels.size, &params);
-        let ai_key = self.final_ai_key_for_pixels(edit_key, edit_pixels.size, &params);
+        let final_key =
+            self.final_composite_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
+        let ai_key = self.final_ai_key_for_pixels(edit_key, edit_pixels.resolution(), &params);
         let ai_ready = if let Some(key) = ai_key {
             if let Some(entry) = self.final_ai_cache.get(&key).cloned() {
                 Some(entry)
-            } else if let Some(entry) = self.lookup_retained_final_ai(idx, key, edit_pixels.size) {
+            } else if let Some(entry) =
+                self.lookup_retained_final_ai(idx, key, edit_pixels.resolution())
+            {
                 self.final_ai_cache.insert(key, entry.clone());
                 Some(entry)
             } else {
@@ -99943,7 +100579,7 @@ impl App {
         let diagnostic = ai_ready.as_ref().and_then(|_| {
             self.diagnostic_post_ai(
                 final_key,
-                edit_pixels.size,
+                edit_pixels.resolution(),
                 Arc::new(AtomicBool::new(false)),
             )
         });
@@ -100045,7 +100681,7 @@ impl App {
                 final_key,
                 &params,
                 sharpened,
-                edit_pixels.size,
+                edit_pixels.resolution(),
                 complete,
                 ai_applied,
                 sana_input,
@@ -100060,7 +100696,7 @@ impl App {
         } else {
             DISPLAY_IMAGE_TEXTURE_OPTIONS
         };
-        let [fc_w, fc_h] = post_filtered.size;
+        let [fc_w, fc_h] = post_filtered.resolution();
         // 二重 GPU アップロード回避: 色補正/AI/シャープ/ポストフィルタがすべて無変換のとき、
         // post_filtered は edit_pixels と同一 Arc。その場合は既にアップロード済みの edit-result
         // テクスチャ (LINEAR) をそのまま再利用し、同じ画素の再アップロード (~45MP で 50-88ms) を
@@ -100098,8 +100734,12 @@ impl App {
         };
         diagnostic_stage(&diagnostic, JobStage::Completed);
         let canonical_dims = self.canonical_source_dimensions(idx);
-        let display_basis =
-            self.accept_current_producer_display_basis(idx, texture.size(), edit_pixels.size, true);
+        let display_basis = self.accept_current_producer_display_basis(
+            idx,
+            texture.resolution(),
+            edit_pixels.resolution(),
+            true,
+        );
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
@@ -100111,7 +100751,7 @@ impl App {
                 display_basis,
                 texture_options: tex_opts,
                 canonical_dims,
-                source_size: edit_pixels.size,
+                source_size: edit_pixels.resolution(),
                 pixels: post_filtered,
                 texture: texture.clone(),
                 complete,
@@ -100503,8 +101143,8 @@ impl App {
             }) => {
                 // `source_dims` は GPU 上限 (8192) clamp **前** のデコード寸法。注釈は
                 // canonical ソース px で持つ (D8) ので、>8K 画像でも clamp 後の
-                // `pixels.size` ではなく真のソース寸法を使う (Codex P1)。
-                let [w, h] = source_dims.unwrap_or(pixels.size);
+                // `pixels.resolution()` ではなく真のソース寸法を使う (Codex P1)。
+                let [w, h] = source_dims.unwrap_or(pixels.resolution());
                 Some(CanonicalPageDimensions::new(
                     w.max(1) as u32,
                     h.max(1) as u32,
@@ -100689,7 +101329,7 @@ impl App {
         // 下地は AI 完了済み (complete) の最終 composite。AI 待ちの間は None が返るので
         // comic はまだ出ない (= comic は AI より後段、正しい)。
         let (_, base, base_display_basis) = self.ensure_final_composite_input(ctx, idx)?;
-        let [w, h] = base.size;
+        let [w, h] = base.resolution();
         let comic_gen = self.comic_generation;
         // テキスト編集中のみプレビュー解像度を下げる (R2 perf)。ツールを閉じると 1 に戻り、
         // キャッシュ miss → フル解像度で焼き直す (= 閉じたタイミングで鮮明化)。
@@ -100800,7 +101440,7 @@ impl App {
             self.comic_preview_base = None;
             Arc::clone(&base)
         };
-        let [bw, bh] = bake_base.size;
+        let [bw, bh] = bake_base.resolution();
         // ベイク + 合成は CPU 重め (テキスト効果) なので worker スレッドへ投入する (B)。
         // UI は下地 (注釈なし) を表示し続け、完了したら `poll_comic_bake` が GPU upload して
         // `comic_cache` に挿入する。進行中は `draw_comic_bake_overlay` が中央トーストを出す。
@@ -100839,7 +101479,7 @@ impl App {
                 ComicCacheEntry {
                     display_basis: Self::accept_comic_material_display_basis(
                         base_display_basis,
-                        texture.size(),
+                        texture.resolution(),
                     ),
                     pixels: composed,
                     texture: texture.clone(),
@@ -100986,7 +101626,7 @@ impl App {
             return None;
         }
         let base = self.ensure_final_composite_pixels(ctx, idx)?;
-        let [w, h] = base.size;
+        let [w, h] = base.resolution();
         let key = self.page_path_key(idx)?;
         self.ensure_comic_doc_loaded(&key);
         let objects = self.comic_docs.get(&key).cloned().unwrap_or_default();
@@ -101389,11 +102029,11 @@ impl App {
         else {
             return None;
         };
-        // 現在レンダ済みのピクセル寸法 (final AI ゲートが見る pixels.size と同じ)。
+        // 現在レンダ済みのピクセル寸法 (final AI ゲートが見る pixels.resolution() と同じ)。
         let FsCacheEntry::Static { pixels, .. } = self.fs_cache.get(&idx)? else {
             return None;
         };
-        let (cur_w, cur_h) = (pixels.size[0] as u32, pixels.size[1] as u32);
+        let (cur_w, cur_h) = (pixels.resolution()[0] as u32, pixels.resolution()[1] as u32);
         let params = self.effective_params(idx);
         let upscale_on = self.upscale_candidate(params);
         let denoise_on = self.effective_denoise_request(params).is_some();
@@ -101724,6 +102364,10 @@ impl App {
     }
 
     pub(crate) fn toggle_detached_viewer_mode(&mut self) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("toggle_detached_viewer");
+            return;
+        }
         #[cfg(windows)]
         if self.browser_view_blocks_detached_toggle() {
             self.show_feedback_warning(self.browser_view_detached_toggle_warning());
@@ -103931,7 +104575,7 @@ impl App {
         }
         let apply_ms = build_started.map(|started| started.elapsed().as_secs_f64() * 1000.0);
         let texture_started = build_started.map(|_| std::time::Instant::now());
-        let image_size = adjusted.size;
+        let image_size = adjusted.resolution();
         let handle = ctx.load_texture(
             format!("thumb_adj_{idx}"),
             adjusted,
@@ -104948,7 +105592,7 @@ impl App {
             return;
         }
         // 源解像度を取得。**`source_dims` のみを信頼**する (Codex P1 第 5、2026-05):
-        // `pixels.size` は GPU clamp 後 (= 通常 8192 cap) の縮小寸法なので、巨大 source を
+        // `pixels.resolution()` は GPU clamp 後 (= 通常 8192 cap) の縮小寸法なので、巨大 source を
         // 8K に縮小したケースで「実際は 1.25 GP の画像が 33 MP に見える」誤認が起きる。
         // 結果 SettleReady に化けて、後段の `start_pano_high_res_load` がフル解像度
         // RGBA をデコードして OOM 寸前に。`source_dims` が無いフレーム (= 動画 /
@@ -105335,7 +105979,7 @@ impl App {
         // **fs_cache が evict された / Animated / 未ロード**等で見つからない場合は
         // 他の cache 層 (adjustment_cache / ai_upscale_cache) からも探す (Codex P3 第 5、
         // 2026-05): cache が複数層に分散したフレームでも、360 のソース選択が AI の
-        // 実効有無を誤らないようにする。後段の cache 層は pixels.size しか持たない (= GPU clamp 後の
+        // 実効有無を誤らないようにする。後段の cache 層は pixels.resolution() しか持たない (= GPU clamp 後の
         // 8K cap dims) ので、AI 適用サイズ上限 (最大でも数 K) との比較なら問題ない。
         let bg = self.effective_upscale_bg_mode();
         let dims: Option<(u32, u32)> = match self.fs_cache.get(&fs_idx) {
@@ -105347,17 +105991,17 @@ impl App {
                 source_dims: None,
                 pixels,
                 ..
-            }) => Some((pixels.size[0] as u32, pixels.size[1] as u32)),
+            }) => Some((pixels.resolution()[0] as u32, pixels.resolution()[1] as u32)),
             _ => {
-                // fs_cache 不在: adjustment_cache / ai_upscale_cache から pixels.size を借用
+                // fs_cache 不在: adjustment_cache / ai_upscale_cache から pixels.resolution() を借用
                 if let Some(FsCacheEntry::Static { pixels, .. }) =
                     self.adjustment_cache.get(&fs_idx)
                 {
-                    Some((pixels.size[0] as u32, pixels.size[1] as u32))
+                    Some((pixels.resolution()[0] as u32, pixels.resolution()[1] as u32))
                 } else if let Some(FsCacheEntry::Static { pixels, .. }) =
                     self.ai_upscale_cache.get(&(fs_idx, bg))
                 {
-                    Some((pixels.size[0] as u32, pixels.size[1] as u32))
+                    Some((pixels.resolution()[0] as u32, pixels.resolution()[1] as u32))
                 } else {
                     None
                 }
@@ -105407,8 +106051,8 @@ impl App {
         }
         match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Static { pixels, .. }) => {
-                let w = pixels.size[0] as u32;
-                let h = pixels.size[1] as u32;
+                let w = pixels.resolution()[0] as u32;
+                let h = pixels.resolution()[1] as u32;
                 let upscale_active = self.ai_upscale_enabled
                     && crate::ai::upscale::should_process_rect(
                         w,
@@ -105675,7 +106319,7 @@ impl App {
         }
 
         // ColorImage → RGBA8 → wgpu::Texture (8K で 134 MB、~10-30 ms PCIe 転送)
-        let [w_usize, h_usize] = resolution.pixels.size;
+        let [w_usize, h_usize] = resolution.pixels.resolution();
         let w = w_usize as u32;
         let h = h_usize as u32;
         let t0 = std::time::Instant::now();
@@ -105897,7 +106541,7 @@ impl App {
             self.insert_retained_pdf_page_raster(key, source_dims, Arc::clone(&pixels));
         }
         let upload = clamp_for_gpu(&pixels);
-        let [w, h] = pixels.size;
+        let [w, h] = pixels.resolution();
         mark_poll_prefetch_perf(
             prefetch_perf,
             PollPrefetchPerfStage::BuildStaticFsCacheEntry,
@@ -106229,7 +106873,7 @@ impl App {
             }
         };
         if let Some(perf_call) = perf_call.as_deref_mut() {
-            let [source_width, source_height] = source_pixels.size;
+            let [source_width, source_height] = source_pixels.resolution();
             perf_call.source_width = Some(source_width);
             perf_call.source_height = Some(source_height);
             perf_call.from_edit_preview = Some(from_edit_preview);
@@ -106246,7 +106890,7 @@ impl App {
         }
         let key = self.final_composite_key_for_pixels(
             self.current_edit_result_key(idx),
-            source_pixels.size,
+            source_pixels.resolution(),
             &params,
         );
         let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
@@ -106344,7 +106988,7 @@ impl App {
                     ),
                     (
                         "source_pixels",
-                        serde_json::Value::from(source_pixels.pixels.len()),
+                        serde_json::Value::from(source_pixels.pixels().len()),
                     ),
                 ],
             );
@@ -106451,7 +107095,7 @@ impl App {
         let pixels = self.thumb_pixels.get(&idx)?;
         let key = self.final_composite_key_for_pixels(
             self.current_edit_result_key(idx),
-            pixels.size,
+            pixels.resolution(),
             self.effective_params(idx),
         );
         let ai_colorize_result = self.passthrough_ai_colorize_result(idx);
@@ -106516,10 +107160,7 @@ impl App {
             std::time::Instant::now,
         );
         // 完了 / 切断ループは同じ表示 snapshot と共有述語を使う。相方解決を要素ごとに繰り返さない。
-        let displayed_page = self.fullscreen_idx.map(|current| {
-            let partner = self.displayed_spread_partner(current);
-            (current, partner)
-        });
+        let animation_displayed = self.animation_display_set();
 
         // `DimsOnly` は非終端 (後続メッセージあり) なので fs_pending は維持して
         // drain を続ける。fs_early_dims への書き込みは fs_pending 借用中はできないので
@@ -106531,6 +107172,7 @@ impl App {
             u64,
             FsLoadPurpose,
             Option<std::time::Instant>,
+            Option<FsPageLoadTicket>,
         )> = Vec::new();
         let mut disconnected: Vec<(usize, FsLoadPurpose)> = Vec::new();
         let mut raw_info_updates = Vec::new();
@@ -106556,9 +107198,7 @@ impl App {
                         continue;
                     }
                     Ok(FsLoadResult::AnimationExpansionStarted { started_at }) => {
-                        let still_displayed = displayed_page.is_some_and(|(current, partner)| {
-                            Self::page_is_displayed(key, current, partner)
-                        });
+                        let still_displayed = animation_displayed.contains(&key);
                         if matches!(
                             pending.purpose,
                             FsLoadPurpose::Display
@@ -106582,6 +107222,7 @@ impl App {
                             items_generation,
                             pending.purpose,
                             animation_expansion_started_at,
+                            None,
                         ));
                         break;
                     }
@@ -106649,20 +107290,22 @@ impl App {
                 // しない終端状態なので、画面から外れて cancel した昇格をここへ落とすと、
                 // 戻ってきても二度と動かない (§1.157: 見開きの相方が止まったままになる)。
                 // 表示中のまま送信側が消えたときだけ、本当の失敗として扱う。
-                if displayed_page.is_some_and(|(current, partner)| {
-                    Self::page_is_displayed(key, current, partner)
-                }) {
+                if animation_displayed.contains(&key) {
                     self.mark_animation_promotion_failed(key);
                 }
             }
         }
         // fs_pending からは即座に除去 (「先読み中 / 完了」状態の重複を防ぐ)。
         // backlog に積まれた時点で fs_cache に載る手前の最終中継点として扱う。
-        completed.retain(|(key, result, _, generation, _, _)| {
+        completed.retain_mut(|(key, result, _, generation, _, _, animation_ticket)| {
             self.fs_early_dims.remove(key);
             if let Some(mut pending) = self.fs_pending.remove(key) {
                 let canceled = pending.ticket.cancel_token().load(Ordering::Relaxed);
-                pending.disarm_ticket();
+                if matches!(result, FsLoadResult::AnimatedStream { .. }) {
+                    *animation_ticket = Some(pending.ticket);
+                } else {
+                    pending.disarm_ticket();
+                }
                 if matches!(result, FsLoadResult::Failed)
                     && let Some(identity) = pending.pdf_rerender.take()
                     && (canceled || self.consume_failed_pdf_rerender(*key, *generation, identity))
@@ -106685,6 +107328,7 @@ impl App {
             items_generation,
             purpose,
             animation_expansion_started_at,
+            animation_ticket,
         ) in completed
         {
             if Some(key) != current_fs {
@@ -106702,13 +107346,16 @@ impl App {
                     };
                 }
             }
-            self.enqueue_fs_upload_result_for_generation(
+            self.enqueue_fs_upload_for_generation(
                 items_generation,
-                key,
-                result,
-                load_seq,
-                purpose,
-                animation_expansion_started_at,
+                FsUploadResult {
+                    idx: key,
+                    result,
+                    load_seq,
+                    purpose,
+                    animation_expansion_started_at,
+                    animation_ticket,
+                },
             );
         }
         mark_poll_prefetch_perf(
@@ -106798,6 +107445,7 @@ impl App {
                 load_seq,
                 purpose,
                 animation_expansion_started_at,
+                animation_ticket,
             } = upload;
             if !self.fs_cache.accepts_generation(key, items_generation) {
                 continue;
@@ -106853,12 +107501,10 @@ impl App {
             if purpose.promotion_started_at_for(key).is_some() {
                 // 見開きでは相方も表示中。ここで捨てると、昇格が完了しても
                 // 第 1 フレームのままになる (§1.157)。
-                if !displayed_page.is_some_and(|(current, partner)| {
-                    Self::page_is_displayed(key, current, partner)
-                }) {
+                if !animation_displayed.contains(&key) {
                     continue;
                 }
-                if !matches!(result, FsLoadResult::Animated(_)) {
+                if !matches!(result, FsLoadResult::AnimatedStream { .. }) {
                     self.mark_animation_promotion_failed(key);
                     continue;
                 }
@@ -106965,15 +107611,19 @@ impl App {
                     preserve_completed,
                     StaticAnimationState::Still,
                 ),
-                FsLoadResult::Animated(frames) => {
-                    if !frames.is_empty() {
-                        self.speculative_gpu_frame.note_ordinary_upload();
-                    }
+                FsLoadResult::AnimatedStream {
+                    first_frame,
+                    rx,
+                    format,
+                    source_dims,
+                    total_frames,
+                } => {
+                    self.speculative_gpu_frame.note_ordinary_upload();
                     let crate::fs_animation::LoadedAnimationTextures {
                         textures,
                         frame_pixels,
                         stats,
-                    } = crate::fs_animation::load_animation_textures(ctx, key, frames);
+                    } = crate::fs_animation::load_animation_textures(ctx, key, vec![first_frame]);
                     let upload_ms =
                         upload_t0.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
                     mark_poll_prefetch_perf(
@@ -107038,6 +107688,18 @@ impl App {
                         current_frame: 0,
                         playback,
                         load_seq,
+                        source_dims: Some(source_dims),
+                        stream: Some(crate::fs_animation::AnimationStream {
+                            rx,
+                            ticket: animation_ticket.expect("stream head retains its load ticket"),
+                            playable: false,
+                            total_frames,
+                            expansion_started_at: purpose
+                                .animation_expansion_started_at_for(key)
+                                .or(animation_expansion_started_at),
+                            head_created_at: std::time::Instant::now(),
+                            format,
+                        }),
                     }
                 }
                 FsLoadResult::StaticPanorama {
@@ -107052,7 +107714,7 @@ impl App {
                     // 3. pano_quality_state: SettleReady (≤200MP) or SettleApproved
                     let pixels = std::sync::Arc::new(ci);
                     let upload = clamp_for_gpu(&pixels);
-                    let [w, h] = pixels.size;
+                    let [w, h] = pixels.resolution();
                     self.speculative_gpu_frame.note_ordinary_upload();
                     let handle = ctx.load_texture(
                         format!("fs_{key}"),
@@ -107196,8 +107858,58 @@ impl App {
                 self.resume_original_material_entry(ctx, idx, entry);
             }
         }
+        // Both poll origins enforce ownership after adoption. Only the once-per-pass
+        // background service consumes stream messages; draw count cannot multiply uploads.
+        self.reconcile_animation_stream_lifetimes();
+        if origin == PollPrefetchOrigin::TopLevel {
+            let now = ctx.input(|input| input.time);
+            let mut finished = Vec::new();
+            for (&idx, entry) in self.fs_cache.iter_mut() {
+                if !upload_is_admitted(idx) {
+                    continue;
+                }
+                match entry.poll_animation_stream(ctx, idx, now) {
+                    crate::fs_animation::AnimationStreamPoll::Frame => {
+                        self.speculative_gpu_frame.note_ordinary_upload();
+                    }
+                    crate::fs_animation::AnimationStreamPoll::Completed { frames, elapsed } => {
+                        finished.push((idx, entry.load_seq(), frames, elapsed));
+                    }
+                    crate::fs_animation::AnimationStreamPoll::Failed => {
+                        crate::logger::log(format!("[fs] animation stream failed idx={idx}"));
+                    }
+                    _ => {}
+                }
+            }
+            for (idx, load_seq, frames, elapsed) in finished {
+                crate::perf::event(
+                    "fs",
+                    "anim_complete",
+                    self.perf_item_key(idx).as_deref(),
+                    load_seq,
+                    &[
+                        ("idx", serde_json::Value::from(idx)),
+                        ("frames", serde_json::Value::from(frames)),
+                        (
+                            "since_head_ms",
+                            serde_json::Value::from(elapsed.as_secs_f64() * 1000.0),
+                        ),
+                    ],
+                );
+            }
+        }
+        // Retained streams are display-owned after the idempotent lifetime check.
+        let animation_stream_loading = self.fs_cache.values().any(|entry| {
+            matches!(
+                entry,
+                FsCacheEntry::Animated {
+                    stream: Some(_),
+                    ..
+                }
+            )
+        });
         self.start_demanded_raw_development(ctx);
-        if repaint {
+        if repaint || animation_stream_loading {
             ctx.request_repaint();
         }
         if self.reconcile_colorize_mono_summaries() == COLORIZE_MONO_SUMMARY_BUDGET_PER_FRAME {
@@ -107827,6 +108539,9 @@ impl App {
         source: &'static str,
         action: MediaNavigationAction,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         self.discard_media_navigation_pending("superseded");
         if self.media_navigation_resolver.is_none() {
             self.media_navigation_resolver = MediaNavigationResolver::spawn();
@@ -107903,6 +108618,10 @@ impl App {
         source: &'static str,
         landing: ManualMediaNavigationLanding,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            self.record_document_open_modal_refusal("manual_media_navigation");
+            return;
+        }
         if self.start_collection_manual_navigation(ctx, fs_idx, delta, landing, wrap) {
             return;
         }
@@ -108234,6 +108953,9 @@ impl App {
         fs_idx: usize,
         seek_serial: u64,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let mode = self.video_continuous_mode;
         if !mode.is_enabled() || self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -108364,6 +109086,9 @@ impl App {
         fs_idx: usize,
         seek_serial: u64,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let mode = self.video_continuous_mode;
         if !mode.is_enabled() || self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -108702,6 +109427,9 @@ impl App {
         fs_idx: usize,
         seek_serial: u64,
     ) {
+        if self.document_open_modal_admission_blocked() {
+            return;
+        }
         let mode = self.video_continuous_mode;
         if !mode.is_enabled() || self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -114303,12 +115031,12 @@ fn gpu_clamped_dimensions([w, h]: [usize; 2]) -> [usize; 2] {
 /// `clamp_dynamic_for_gpu` を掛けているので、ここは通常 `Cow::Borrowed` のみを
 /// 辿る前提になっている。異常経路の安全網として残してある。
 pub(crate) fn clamp_for_gpu(ci: &egui::ColorImage) -> std::borrow::Cow<'_, egui::ColorImage> {
-    let [w, h] = ci.size;
+    let [w, h] = ci.resolution();
     if w <= MAX_TEXTURE_DIM && h <= MAX_TEXTURE_DIM {
         return std::borrow::Cow::Borrowed(ci);
     }
     // 長辺を MAX_TEXTURE_DIM に収めるスケール
-    let [new_w, new_h] = gpu_clamped_dimensions(ci.size);
+    let [new_w, new_h] = gpu_clamped_dimensions(ci.resolution());
     let t0 = std::time::Instant::now();
     let dynimg = color_image_to_dynamic(ci);
     let resized = dynimg.resize_exact(
@@ -114335,7 +115063,7 @@ pub(crate) fn clamp_for_gpu(ci: &egui::ColorImage) -> std::borrow::Cow<'_, egui:
 /// リサイズし、premultiplied のまま `ColorImage` に戻す (unmultiply 往復による
 /// 精度損失と余分な変換コストを避ける)。
 pub(crate) fn clamp_color_image_for_gpu(ci: egui::ColorImage) -> egui::ColorImage {
-    let [w, h] = ci.size;
+    let [w, h] = ci.resolution();
     if w <= MAX_TEXTURE_DIM && h <= MAX_TEXTURE_DIM {
         return ci;
     }
@@ -114505,6 +115233,241 @@ fn save_video_resume_position(
     true
 }
 
+/// Keep preparation order, cancellation and optional-stage policy in one place.
+fn prepare_legacy_ai_models<T>(
+    denoise: Option<crate::ai::ModelKind>,
+    upscale: Option<crate::ai::ModelKind>,
+    cancel: &AtomicBool,
+    mut prepare: impl FnMut(Option<crate::ai::ModelKind>) -> Result<Option<T>, crate::ai::AiError>,
+) -> Result<Option<(Option<T>, Option<T>)>, crate::ai::AiError> {
+    let denoise_model = prepare(denoise)?;
+    if denoise.is_some() && denoise_model.is_none() {
+        return Ok(None);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let upscale_model = prepare(upscale)?;
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    Ok(Some((denoise_model, upscale_model)))
+}
+
+/// Preserve device loss before the legacy worker's ordinary unavailable-model fallback.
+fn prepare_legacy_ai_model<T>(
+    kind: Option<crate::ai::ModelKind>,
+    prepare: impl FnOnce(crate::ai::ModelKind) -> Option<Result<T, crate::ai::AiError>>,
+) -> Result<Option<T>, crate::ai::AiError> {
+    let Some(kind) = kind else {
+        return Ok(None);
+    };
+    match prepare(kind) {
+        Some(Ok(model)) => Ok(Some(model)),
+        Some(Err(error)) => {
+            crate::logger::log(format!("[AI] Model preparation failed {kind:?}: {error}"));
+            if crate::ai::failed_due_to_device_loss(&error) {
+                Err(error)
+            } else {
+                Ok(None)
+            }
+        }
+        None => Ok(None),
+    }
+}
+
+/// Keep the original failure in the legacy worker's log before ending its channel.
+fn abort_after_denoise_failure(idx: usize, error: &crate::ai::AiError, has_upscale: bool) -> bool {
+    crate::logger::log(format!("[AI] Denoise failed for idx={idx}: {error}"));
+    !has_upscale || crate::ai::failed_due_to_device_loss(error)
+}
+
+#[cfg(all(test, windows))]
+mod ai_1126_denoise_tests {
+    use super::{abort_after_denoise_failure, prepare_legacy_ai_model, prepare_legacy_ai_models};
+    use crate::ai::{AiError, ModelKind};
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn ai_1126_legacy_preparation_preserves_device_loss_at_either_stage() {
+        for kind in [
+            ModelKind::DenoiseRealplksr,
+            ModelKind::UpscaleRealEsrganX4Plus,
+        ] {
+            for error in [
+                AiError::SessionDiscardedAfterDeviceLoss,
+                AiError::OrtStatus {
+                    code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+                    detail: "original preparation device loss".into(),
+                },
+                AiError::Ort("DXGI_ERROR_DEVICE_REMOVED in preparation".into()),
+            ] {
+                let detail = error.to_string();
+                let (result, logs) = crate::logger::capture_for_test(|| {
+                    prepare_legacy_ai_model::<()>(Some(kind), |_| Some(Err(error)))
+                });
+                let returned =
+                    result.expect_err("device loss must abort, not select a partial result");
+                assert!(crate::ai::failed_due_to_device_loss(&returned));
+                assert_eq!(returned.to_string(), detail);
+                assert_eq!(
+                    logs,
+                    vec![format!("[AI] Model preparation failed {kind:?}: {detail}")]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ai_1126_legacy_preparation_keeps_ordinary_and_missing_model_policy() {
+        for kind in [
+            ModelKind::DenoiseRealplksr,
+            ModelKind::UpscaleRealEsrganX4Plus,
+        ] {
+            let (result, logs) = crate::logger::capture_for_test(|| {
+                prepare_legacy_ai_model::<()>(Some(kind), |_| {
+                    Some(Err(AiError::Ort("ordinary preparation failure".into())))
+                })
+            });
+            assert!(result.unwrap().is_none());
+            assert_eq!(logs.len(), 1);
+            assert!(
+                prepare_legacy_ai_model::<()>(Some(kind), |_| None)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            prepare_legacy_ai_model::<()>(None, |_| panic!("unselected model"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ai_1126_legacy_preparation_does_not_publish_half_success_after_device_loss() {
+        fn prepare_request(
+            failed_kind: ModelKind,
+            failure: AiError,
+        ) -> Result<Option<(bool, bool)>, AiError> {
+            let mut failure = Some(failure);
+            prepare_legacy_ai_models(
+                Some(ModelKind::DenoiseRealplksr),
+                Some(ModelKind::UpscaleRealEsrganX4Plus),
+                &AtomicBool::new(false),
+                |kind| {
+                    prepare_legacy_ai_model(kind, |kind| {
+                        Some(if kind == failed_kind {
+                            Err(failure.take().unwrap())
+                        } else {
+                            Ok(())
+                        })
+                    })
+                },
+            )
+            .map(|models| models.map(|(denoise, upscale)| (denoise.is_some(), upscale.is_some())))
+        }
+
+        for failed_kind in [
+            ModelKind::DenoiseRealplksr,
+            ModelKind::UpscaleRealEsrganX4Plus,
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let result = prepare_request(failed_kind, AiError::SessionDiscardedAfterDeviceLoss);
+            if let Ok(Some(output)) = &result {
+                tx.send(*output).unwrap();
+            }
+            drop(tx);
+            assert!(matches!(
+                result,
+                Err(AiError::SessionDiscardedAfterDeviceLoss)
+            ));
+            assert_eq!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            );
+        }
+        assert_eq!(
+            prepare_request(
+                ModelKind::DenoiseRealplksr,
+                AiError::Ort("ordinary preparation failure".into()),
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            prepare_request(
+                ModelKind::UpscaleRealEsrganX4Plus,
+                AiError::Ort("ordinary preparation failure".into()),
+            )
+            .unwrap(),
+            Some((true, false)),
+            "ordinary upscale preparation failure still permits denoise-only output"
+        );
+    }
+
+    #[test]
+    fn ai_1126_legacy_preparation_order_and_cancellation_use_product_flow() {
+        use std::sync::atomic::Ordering;
+        let denoise = ModelKind::DenoiseRealplksr;
+        let upscale = ModelKind::UpscaleRealEsrganX4Plus;
+        for stop_after in [None, Some(denoise), Some(upscale)] {
+            let cancel = AtomicBool::new(false);
+            let mut visited = Vec::new();
+            let models = prepare_legacy_ai_models(Some(denoise), Some(upscale), &cancel, |kind| {
+                let kind = kind.unwrap();
+                visited.push(kind);
+                if stop_after == Some(kind) {
+                    cancel.store(true, Ordering::Release);
+                }
+                Ok(Some(()))
+            })
+            .unwrap();
+            assert_eq!(models.is_none(), stop_after.is_some());
+            assert_eq!(
+                visited,
+                if stop_after == Some(denoise) {
+                    vec![denoise]
+                } else {
+                    vec![denoise, upscale]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn ai_1126_app_denoise_failure_logs_original_and_stops_only_when_required() {
+        for (error, has_upscale, expected_abort) in [
+            (
+                AiError::OrtStatus {
+                    code: ort::sys::OrtErrorCode::ORT_DEVICE_RESET as i32,
+                    detail: "original denoise device loss".into(),
+                },
+                true,
+                true,
+            ),
+            (
+                AiError::Ort("DXGI_ERROR_DEVICE_REMOVED in denoise".into()),
+                true,
+                true,
+            ),
+            (AiError::Ort("ordinary denoise failure".into()), true, false),
+            (AiError::SessionDiscardedAfterDeviceLoss, true, true),
+            (AiError::Ort("ordinary denoise failure".into()), false, true),
+        ] {
+            let detail = error.to_string();
+            let (abort, logs) = crate::logger::capture_for_test(|| {
+                abort_after_denoise_failure(7, &error, has_upscale)
+            });
+            assert_eq!(abort, expected_abort);
+            assert_eq!(
+                logs,
+                vec![format!("[AI] Denoise failed for idx=7: {detail}")]
+            );
+        }
+    }
+}
+
 /// AI worker スレッド上で 1 ジョブ (denoise / upscale) を実行する。
 ///
 /// **モデルのロード (= `AiRuntime` の sessions Mutex を握る重い処理) はここで初めて
@@ -114540,7 +115503,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     };
     let execution = if models.denoise.is_none() && models.upscale.is_none() {
         Ok(crate::ai::final_pipeline::FinalAiExecutionOutput {
-            source_size: request.source.size,
+            source_size: request.source.resolution(),
             image: (*request.source).clone(),
             used_upscale: false,
             info: models.info,
@@ -114609,13 +115572,13 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
 /// egui::ColorImage → image::DynamicImage 変換ヘルパー。
 /// AI 推論の入力に使う。
 pub(crate) fn color_image_to_dynamic(ci: &egui::ColorImage) -> image::DynamicImage {
-    let w = ci.size[0] as u32;
-    let h = ci.size[1] as u32;
+    let w = ci.resolution()[0] as u32;
+    let h = ci.resolution()[1] as u32;
     // Color32 は premultiplied で格納されているため、unmultiply してから書き出す。
     let mut buf = image::RgbaImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
-            let c = ci.pixels[(y * w + x) as usize];
+            let c = ci.pixels()[(y * w + x) as usize];
             buf.put_pixel(x, y, image::Rgba(c.to_srgba_unmultiplied()));
         }
     }
@@ -114628,7 +115591,7 @@ pub(crate) fn downsample_color_image(ci: &egui::ColorImage, scale: u32) -> egui:
     if scale <= 1 {
         return ci.clone();
     }
-    let [w, h] = ci.size;
+    let [w, h] = ci.resolution();
     let nw = (w / scale as usize).max(1) as u32;
     let nh = (h / scale as usize).max(1) as u32;
     let dynimg = color_image_to_dynamic(ci);
@@ -114642,12 +115605,12 @@ pub(crate) fn color_image_to_dynamic_composited(
     ci: &egui::ColorImage,
     bg: [u8; 3],
 ) -> image::DynamicImage {
-    let w = ci.size[0] as u32;
-    let h = ci.size[1] as u32;
+    let w = ci.resolution()[0] as u32;
+    let h = ci.resolution()[1] as u32;
     let mut buf = image::RgbImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
-            let c = ci.pixels[(y * w + x) as usize];
+            let c = ci.pixels()[(y * w + x) as usize];
             // Color32 は premultiplied 格納。 result = fg_premul + bg * (1 - a)
             let a = c.a() as u32;
             let inv = 255 - a;
@@ -114793,6 +115756,10 @@ fn finite_video_target_secs(target_secs: f64, duration_secs: f64) -> f64 {
 
 // テスト専用。`ui_fullscreen` など兄弟モジュールのテストからも
 // `phase_c_support::setup_app` を使う (production 配線を通した回帰は App が要る)。
+#[cfg(test)]
+mod anim_stream_1082_stage2_tests;
+#[cfg(test)]
+mod anim_stream_1082_tests;
 #[cfg(test)]
 pub(crate) mod composite_pixels_revision_tests;
 #[cfg(test)]
@@ -117684,9 +118651,9 @@ impl App {
                 });
                 let basis = self.accept_raster_display_basis(
                     idx,
-                    tex.size(),
+                    tex.resolution(),
                     canonical,
-                    tex.size(),
+                    tex.resolution(),
                     *pdf_metadata,
                     false,
                 );
@@ -117708,9 +118675,9 @@ impl App {
                 ));
                 let basis = self.accept_raster_display_basis(
                     idx,
-                    preview.tex.size(),
+                    preview.tex.resolution(),
                     canonical,
-                    preview.pixels.size,
+                    preview.pixels.resolution(),
                     None,
                     false,
                 );
@@ -117729,9 +118696,9 @@ impl App {
                 let (texture, _) = frames.get(*current_frame)?;
                 let basis = self.accept_raster_display_basis(
                     idx,
-                    texture.size(),
+                    texture.resolution(),
                     None,
-                    texture.size(),
+                    texture.resolution(),
                     None,
                     false,
                 );
@@ -118096,11 +119063,15 @@ mod depth_slideshow_folder_tests {
     }
 
     fn folder_result(
+        app: &App,
         path: &Path,
         automatic: bool,
         scanned: FolderNavScanResult,
     ) -> FolderNavResult {
         FolderNavResult {
+            resolution: super::FolderNavResolution::Resolved(
+                app.capture_folder_nav_request_owner(),
+            ),
             target: Some(FolderNavTarget {
                 route: FolderNavRoute::FullFeature(path.to_path_buf()),
                 smart_kind: None,
@@ -118178,10 +119149,9 @@ mod depth_slideshow_folder_tests {
                     write_zip(&target);
                     None
                 };
-                app.apply_folder_nav_result(
-                    &ctx,
-                    folder_result(&target, automatic, FolderNavScanResult::NotNeeded),
-                );
+                let result =
+                    folder_result(&app, &target, automatic, FolderNavScanResult::NotNeeded);
+                app.apply_folder_nav_result(&ctx, result);
                 app.settle_open_path_classification_for_test();
                 assert_eq!(app.current_folder.as_ref(), Some(&source));
                 assert_eq!(app.fs_exclusive_view.is_depth(), depth);
@@ -118239,10 +119209,8 @@ mod depth_slideshow_folder_tests {
                 std::fs::write(&target, b"invalid ZIP").unwrap();
                 None
             };
-            app.apply_folder_nav_result(
-                &ctx,
-                folder_result(&target, true, FolderNavScanResult::NotNeeded),
-            );
+            let result = folder_result(&app, &target, true, FolderNavScanResult::NotNeeded);
+            app.apply_folder_nav_result(&ctx, result);
             app.settle_open_path_classification_for_test();
             assert!(matches!(
                 physical_request(&mut app).phase,
@@ -118301,10 +119269,8 @@ mod depth_slideshow_folder_tests {
         let target = folder.join("inner.zip");
         write_zip(&target);
         let scan = scan_directory_with_settings(&folder, &app.settings).unwrap();
-        app.apply_folder_nav_result(
-            &ctx,
-            folder_result(&folder, true, FolderNavScanResult::Ready(scan)),
-        );
+        let result = folder_result(&app, &folder, true, FolderNavScanResult::Ready(scan));
+        app.apply_folder_nav_result(&ctx, result);
         assert_eq!(
             exit_notice_count(&app),
             1,
@@ -118394,6 +119360,9 @@ mod depth_slideshow_folder_tests {
             app.slideshow_playing = automatic;
             app.feedback_toasts_for_test.clear();
             let make_result = |app: &App| FolderNavResult {
+                resolution: super::FolderNavResolution::Resolved(
+                    app.capture_folder_nav_request_owner(),
+                ),
                 target: Some(FolderNavTarget {
                     route: FolderNavRoute::FullFeature(destination.clone()),
                     smart_kind: None,
@@ -118709,3 +119678,5 @@ mod epub_cover_request_tests {
         }
     }
 }
+#[cfg(test)]
+mod archive_modal_1078_tests;

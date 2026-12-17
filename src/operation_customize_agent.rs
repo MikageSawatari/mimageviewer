@@ -66,6 +66,8 @@ enum OptionSlot {
     GestureToast,
     Gamepad,
     VideoWheel,
+    VideoWheelSeek,
+    VideoWheelAltSeek,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +112,8 @@ impl Slot {
                 OptionSlot::GestureToast,
                 OptionSlot::Gamepad,
                 OptionSlot::VideoWheel,
+                OptionSlot::VideoWheelSeek,
+                OptionSlot::VideoWheelAltSeek,
             ]
             .map(Self::Option),
         );
@@ -151,6 +155,8 @@ impl Slot {
                     OptionSlot::GestureToast => "mouse_gesture_result_toast_visible",
                     OptionSlot::Gamepad => "gamepad_enabled",
                     OptionSlot::VideoWheel => "video_normal_wheel_action",
+                    OptionSlot::VideoWheelSeek => "video_normal_wheel_seek_secs",
+                    OptionSlot::VideoWheelAltSeek => "video_normal_wheel_alt_seek_secs",
                 }
             ),
         }
@@ -174,6 +180,8 @@ impl Slot {
                 OptionSlot::GestureToast => "ジェスチャーの結果を通知",
                 OptionSlot::Gamepad => "ゲームパッドを使う",
                 OptionSlot::VideoWheel => "動画・音声のホイール",
+                OptionSlot::VideoWheelSeek => "動画・音声のホイールのシーク秒数",
+                OptionSlot::VideoWheelAltSeek => "動画・音声の Alt+ホイールのシーク秒数",
             }
             .into(),
         }
@@ -196,6 +204,8 @@ impl Slot {
                 OptionSlot::GestureToast => json!(ring.mouse_gesture_result_toast_visible),
                 OptionSlot::Gamepad => json!(bundle.gamepad_enabled),
                 OptionSlot::VideoWheel => json!(ring.video_normal_wheel_action),
+                OptionSlot::VideoWheelSeek => json!(ring.video_normal_wheel_seek_secs),
+                OptionSlot::VideoWheelAltSeek => json!(ring.video_normal_wheel_alt_seek_secs),
             },
         }
     }
@@ -255,6 +265,14 @@ impl Slot {
                     label: mode.label().into(),
                 })
                 .collect(),
+            Self::Option(OptionSlot::VideoWheelSeek | OptionSlot::VideoWheelAltSeek) => {
+                (crate::settings::VIDEO_SEEK_SECONDS_MIN..=crate::settings::VIDEO_SEEK_SECONDS_MAX)
+                    .map(|value| OperationChoice {
+                        value: json!(value),
+                        label: format!("{value} 秒"),
+                    })
+                    .collect()
+            }
             Self::Option(_) => [false, true]
                 .into_iter()
                 .map(|value| OperationChoice {
@@ -267,6 +285,12 @@ impl Slot {
     }
 
     fn value_label(self, value: &Value) -> Value {
+        if matches!(
+            self,
+            Self::Option(OptionSlot::VideoWheelSeek | OptionSlot::VideoWheelAltSeek)
+        ) {
+            return json!(format!("{value} 秒"));
+        }
         let choices = self.choices();
         let label = |value: &Value| {
             choices
@@ -377,6 +401,21 @@ impl Slot {
                 ring.video_normal_wheel_action =
                     serde_json::from_value(value.clone()).map_err(|_| invalid())?;
             }
+            Self::Option(option @ (OptionSlot::VideoWheelSeek | OptionSlot::VideoWheelAltSeek)) => {
+                let seconds = value
+                    .as_u64()
+                    .filter(|seconds| {
+                        (u64::from(crate::settings::VIDEO_SEEK_SECONDS_MIN)
+                            ..=u64::from(crate::settings::VIDEO_SEEK_SECONDS_MAX))
+                            .contains(seconds)
+                    })
+                    .ok_or_else(invalid)? as u32;
+                *match option {
+                    OptionSlot::VideoWheelSeek => &mut ring.video_normal_wheel_seek_secs,
+                    OptionSlot::VideoWheelAltSeek => &mut ring.video_normal_wheel_alt_seek_secs,
+                    _ => unreachable!(),
+                } = seconds;
+            }
             Self::Option(option) => {
                 let value = value.as_bool().ok_or_else(invalid)?;
                 *match option {
@@ -385,7 +424,9 @@ impl Slot {
                     OptionSlot::GestureHelp => &mut ring.mouse_gesture_help_visible,
                     OptionSlot::GestureToast => &mut ring.mouse_gesture_result_toast_visible,
                     OptionSlot::Gamepad => &mut bundle.gamepad_enabled,
-                    OptionSlot::VideoWheel => unreachable!(),
+                    OptionSlot::VideoWheel
+                    | OptionSlot::VideoWheelSeek
+                    | OptionSlot::VideoWheelAltSeek => unreachable!(),
                 } = value;
             }
         }

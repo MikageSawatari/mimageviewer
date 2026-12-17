@@ -67,7 +67,7 @@ fn install_pending_for_idx(
     ));
     let key = app.final_composite_key_for_pixels(
         app.current_edit_result_key(idx),
-        base.size,
+        base.resolution(),
         app.effective_params(idx),
     );
     let texture = ctx.load_texture(
@@ -78,7 +78,7 @@ fn install_pending_for_idx(
     let id = texture.id();
     let mut entry = FinalCompositeEntry::raster(
         None,
-        base.size,
+        base.resolution(),
         base.clone(),
         texture,
         egui::TextureOptions::LINEAR,
@@ -437,7 +437,7 @@ fn ai_colorize_waiting_scan_skips_heavy_checks_and_promotes_display_directly() {
         stale.edit_key.source_gen = generation;
         let mut entry = FinalCompositeEntry::raster(
             None,
-            base.size,
+            base.resolution(),
             base.clone(),
             texture.clone(),
             egui::TextureOptions::LINEAR,
@@ -1079,7 +1079,7 @@ fn ai_colorize_spread_partner_finish_bypasses_speculative_budgets_with_or_withou
         let entry = app.final_composite_cache.remove(&anchor_key).unwrap();
         let partner_key = app.final_composite_key_for_pixels(
             app.current_edit_result_key(1),
-            base.size,
+            base.resolution(),
             app.effective_params(1),
         );
         app.final_composite_cache.insert(partner_key, entry);
@@ -1089,7 +1089,7 @@ fn ai_colorize_spread_partner_finish_bypasses_speculative_budgets_with_or_withou
             .try_start(unit, 1024 * 1024 * 1024, app.final_prepare_wake(&ctx))
             .expect("reserve all speculative CPU capacity");
         assert!(matches!(
-            app.admit_final_prepare_registration(base.size, egui::TextureOptions::LINEAR),
+            app.admit_final_prepare_registration(base.resolution(), egui::TextureOptions::LINEAR),
             crate::app::final_prepare_budget::FinalPrepareGpuAdmission::OverBudget
         ));
         app.reconcile_ai_colorize_finishes(&ctx, 0, None);
@@ -1123,7 +1123,7 @@ fn ai_colorize_display_finish_bypasses_full_speculative_cpu_and_vram_budgets() {
         .expect("reserve the full CPU budget without allocating pixels");
     assert_eq!(app.final_prepare_cpu.reserved_bytes(), 1024 * 1024 * 1024);
     assert!(matches!(
-        app.admit_final_prepare_registration(base.size, egui::TextureOptions::LINEAR),
+        app.admit_final_prepare_registration(base.resolution(), egui::TextureOptions::LINEAR),
         crate::app::final_prepare_budget::FinalPrepareGpuAdmission::OverBudget
     ));
     app.reconcile_ai_colorize_finishes(&ctx, 0, None);
@@ -1156,14 +1156,23 @@ fn ai_colorize_prefetch_finish_promotes_before_complete_cache_early_return() {
                 &ctx,
                 key,
                 base.clone(),
-                base.size,
+                base.resolution(),
                 plan,
                 None,
                 unit,
                 &mut false,
             )
         } else {
-            app.spawn_final_effect_job(&ctx, key, base.clone(), base.size, plan, true, true, None)
+            app.spawn_final_effect_job(
+                &ctx,
+                key,
+                base.clone(),
+                base.resolution(),
+                plan,
+                true,
+                true,
+                None,
+            )
         };
         assert!(started);
         app.final_effect_pending
@@ -1189,7 +1198,7 @@ fn ai_colorize_prefetch_finish_promotes_before_complete_cache_early_return() {
                 key,
                 &params,
                 base.clone(),
-                base.size,
+                base.resolution(),
                 true,
                 None,
                 SanaInputSource::FromEditInWorker,
@@ -1251,7 +1260,7 @@ fn ai_colorize_admission_revision_prevents_high_low_high_old_key_reuse() {
     assert!(restored.revision > low.revision);
     let new_key = app.final_composite_key_for_pixels(
         app.current_edit_result_key(0),
-        base.size,
+        base.resolution(),
         app.effective_params(0),
     );
     assert_ne!(old_key, new_key);
@@ -1311,7 +1320,7 @@ fn ai_colorize_method_switch_rejects_inputless_resident_ai_and_uses_edit_route()
         .current_raw_source_pixels(0)
         .expect("resident edit input");
     let old_key = app
-        .final_ai_key_for_pixels(edit_key, raw.size, &params)
+        .final_ai_key_for_pixels(edit_key, raw.resolution(), &params)
         .unwrap();
     let ai_pixels = Arc::new(egui::ColorImage::filled([160, 240], egui::Color32::GRAY));
     app.final_ai_cache.insert(
@@ -1320,7 +1329,7 @@ fn ai_colorize_method_switch_rejects_inputless_resident_ai_and_uses_edit_route()
             sana_input: None,
             diagnostic_metadata: None,
             canonical_dims: None,
-            source_size: raw.size,
+            source_size: raw.resolution(),
             pixels: ai_pixels.clone(),
             used_upscale: true,
             info: Default::default(),
@@ -1330,7 +1339,7 @@ fn ai_colorize_method_switch_rejects_inputless_resident_ai_and_uses_edit_route()
         .final_prepare_plan_from_resident(0)
         .expect("LUT mode can reuse its exact resident final-AI output");
     assert!(Arc::ptr_eq(&selected, &ai_pixels));
-    assert_eq!(source_size, raw.size);
+    assert_eq!(source_size, raw.resolution());
     assert!(stages.is_some());
     assert!(matches!(
         old_plan.ai_colorize,
@@ -1340,7 +1349,7 @@ fn ai_colorize_method_switch_rejects_inputless_resident_ai_and_uses_edit_route()
     params.colorize.method = ColorizeMethod::Ai;
     app.adjustment_page_params.insert(0, params.clone());
     let new_key = app
-        .final_ai_key_for_pixels(edit_key, raw.size, &params)
+        .final_ai_key_for_pixels(edit_key, raw.resolution(), &params)
         .unwrap();
     assert_ne!(old_key, new_key);
     // The normal edit path first waits for the newly keyed final-AI producer.
@@ -1364,7 +1373,7 @@ fn ai_colorize_method_switch_rejects_inputless_resident_ai_and_uses_edit_route()
         .expect("edit route is available after the new final-AI request terminates");
     assert!(Arc::ptr_eq(&selected, &raw));
     assert!(!Arc::ptr_eq(&selected, &ai_pixels));
-    assert_eq!(source_size, raw.size);
+    assert_eq!(source_size, raw.resolution());
     assert!(stages.is_none());
     assert!(matches!(&plan.ai_colorize,
         AiColorizeStage::Run { input: SanaInputSource::FromEdit(input), .. }
