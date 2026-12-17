@@ -16,13 +16,13 @@ mod selection;
 pub(crate) use plugin_loading::intercept_plugin_addition_for_test;
 pub use plugin_loading::*;
 pub use running_rate::published_output;
-pub(crate) use running_rate::resolve_with;
 #[cfg(test)]
 pub(crate) use running_rate::with_running_rate_for_test;
 pub use running_rate::{
     RunningOutput, RunningRateSettings, initialize_running_rate, running_output,
     running_sample_rate,
 };
+pub(crate) use running_rate::{offered_exclusive_rate, resolve_with};
 #[cfg(test)]
 pub(crate) use selection::open_selected_fake_for_test;
 pub use selection::*;

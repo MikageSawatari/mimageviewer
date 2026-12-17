@@ -1518,7 +1518,7 @@ pub(crate) struct PreferencesState {
     // ── 動画ページ用の一時状態 ─────────────────────────────────
     /// `audio_normalize.db` を開けているか。開けていない場合は削除ボタンを出さない。
     pub audio_normalize_db_available: bool,
-    audio_output_devices: audio_output::DeviceList,
+    audio_output_devices: audio_output::DeviceState,
     /// 環境設定を開いた時点 / 削除後の音量ノーマライズ測定値件数。
     pub audio_normalize_entry_count: usize,
     /// 音量ノーマライズ測定値削除の確認ダイアログ表示中フラグ。
@@ -10354,7 +10354,7 @@ mod tests {
         let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
         let mut state = preferences_state_for_test(&app.settings);
         state.settings.audio_output_sample_rate = Some(192_000);
-        state.audio_output_devices = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+        state.audio_output_devices.list = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
             exclusive_rates: vec![44_100, 48_000, 96_000],
             exclusive_default_rate: Some(44_100),
             id: "fake-device".into(),
@@ -10417,14 +10417,15 @@ mod tests {
             }
         );
         let mut reopened = preferences_state_for_test(&restored);
-        reopened.audio_output_devices = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
-            exclusive_rates: vec![44_100, 48_000, 96_000],
-            exclusive_default_rate: Some(44_100),
-            id: "fake-device".into(),
-            label: "Fake output".into(),
-            mix_rate: Some(44_100),
-            is_default: false,
-        }]);
+        reopened.audio_output_devices.list =
+            audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+                exclusive_rates: vec![44_100, 48_000, 96_000],
+                exclusive_default_rate: Some(44_100),
+                id: "fake-device".into(),
+                label: "Fake output".into(),
+                mix_rate: Some(44_100),
+                is_default: false,
+            }]);
         let mut display = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(620.0, 600.0))

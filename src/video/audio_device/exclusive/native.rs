@@ -224,16 +224,6 @@ pub(in crate::video) fn device_info(id: &str) -> Result<(Option<u32>, Vec<u32>),
     }
     Ok((rate, rates))
 }
-// The production caller (running_rate) is `cfg(not(test))`.
-#[cfg_attr(test, allow(dead_code))]
-pub(in crate::video) fn default_device_rate(id: &str) -> Option<u32> {
-    let _com = Com::new(COINIT_APARTMENTTHREADED)
-        .map_err(|e| e.to_string())
-        .ok()?;
-    let device = endpoint(id).map_err(|e| e.to_string()).ok()?;
-    require_active(&device).map_err(|e| e.to_string()).ok()?;
-    default_rate(&device).map_err(|e| e.to_string()).ok()
-}
 pub(in crate::video) fn open(
     request_id: u64,
     id: String,
