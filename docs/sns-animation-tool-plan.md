@@ -504,6 +504,9 @@ CPUの履歴は通常の50手・512MiBに加え、直前のリセット1手の�
 
 ### 9.1 マスクの種類
 
+マスクの円形半径（横/縦・内/外）と輝度下限/上限の数値欄は§1.1031に従う。`from_get_set`のsetterで`local_adjust_core::radial_mask_edit_range` / `luma_range_edit_range`と既存の絶対範囲0〜1の共通部分へ収め、相手を押したり入れ替えたりしない。空の範囲なら書かない。PanelSliderはEditsとし、表示しただけでは保存値を書き換えない。キャンバスの円形作成/半径ハンドルも同じ範囲とRADIAL_MASK_GAP（0.0001）を使う。外部の保存値は従前どおり読む側で正規化する。
+
+
 補正レイヤーと同じ 8 種類にする (補正レイヤーの種類の名前は `src/ui_adjustment_panel.rs:721〜731`)。
 
 | 種類 | 型 | 操作 |
@@ -1524,3 +1527,16 @@ fixC7は統括により0e7b66fcaでコミットされた。Astraの再レビュ�
 5. §6の正規化座標の列挙から光の走りの向きを外し、保存はラジアン−π〜π、表示/入力は度と明記した。modelのANGLE範囲とstage_dのangle_knob/AngleControlを参照した。
 
 変更ファイルはmanual/loop-animation.htmlと本正本だけ。src/・crates/・テスト・PNGは変更しない。cargo・ビルド・テスト・製品起動・コミット・ブランチ切替は未実行。差分の静的確認のみ行う。
+
+
+### master取り込み後: マスクの数値欄を§1.1031へ統一
+
+数値欄はknobの後にouter_radius/maxを更新し、相手を押すとともに打ちかけの文字列を外部更新扱いにしていた。キャンバスも別の間隔0.001を持っていた。mask_pair_knobのsetterへcoreの組の範囲を渡し、ループ固有のrail（0〜1）との共通部分で編集中の側だけを収める。空の範囲は変更しない。IMEのnumeric_slider wrapper、履歴の所有と読む側の正規化は維持する。円形作成と半径ドラッグも同じcoreの範囲/間隔へ揃えた。補正パネル・core・vendorは変更しない。
+
+追加テスト（実装担当未実行）:
+
+- 非GPU `loop_anim_numeric_pair_1031_actual_editors_preserve_text_and_sibling`: 本番mask_controlsを描き、横/縦の内外半径・輝度の上下限へ1文字ずつ入力する。各passの文字列、範囲へ収まった保存値、相手の不変、focus離脱後の不変を検査する。
+- 非GPU `loop_anim_numeric_pair_1031_idle_and_empty_ranges_do_not_write_imported_pairs`: 本番mask_controlsで逆転値/絶対範囲外の組を表示しても変更しない。空の範囲へのAccessKit SetValueでも保存値/変更報告が変わらないことを検査する。
+- GPU（canvas_tests::gpu_tests）`loop_anim_numeric_pair_1031_actual_canvas_handles_stop_at_sibling`: 本番canvasへPress/Move/Releaseを送り、横/縦・内/外の半径が相手の位置で止まり、相手・別軸・中心は変更しないことを検査する。
+
+変更ファイル: src/ui_loop_anim.rs、src/ui_loop_anim/mask.rs、src/ui_loop_anim/canvas_tests.rs、新規src/ui_loop_anim/numeric_pair_tests.rs、本正本。cargo・ビルド・テスト・製品起動・git変更操作は行わない。他のレビュー担当/補助エージェントの呼び出しは行わない。統括向けfilter: `test(loop_anim_numeric_pair_1031)`。関連全体は`test(loop_anim) | test(numeric_pair_1031) | test(panel_slider)`。

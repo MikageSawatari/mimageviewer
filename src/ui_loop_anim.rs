@@ -1388,6 +1388,37 @@ fn knob(ui: &mut egui::Ui, label: &str, value: &mut f32, range: ParamRange) -> b
     .changed()
 }
 
+// Keep this tool's absolute rail while sharing the pair rule with adjustment masks.
+fn unit_mask_edit_range(
+    editable: Option<std::ops::RangeInclusive<f32>>,
+) -> Option<std::ops::RangeInclusive<f32>> {
+    let range = editable?;
+    let start = range.start().max(limits::UNIT.min);
+    let end = range.end().min(limits::UNIT.max);
+    (start <= end).then_some(start..=end)
+}
+
+fn mask_pair_knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    editable: Option<std::ops::RangeInclusive<f32>>,
+) -> bool {
+    let editable = unit_mask_edit_range(editable);
+    numeric_slider(
+        ui,
+        PanelSlider::from_get_set(0.0..=1.0, |new_value| {
+            if let (Some(new_value), Some(range)) = (new_value, editable.as_ref()) {
+                *value = (new_value as f32).clamp(*range.start(), *range.end());
+            }
+            f64::from(*value)
+        })
+        .clamping(egui::SliderClamping::Edits)
+        .text(label),
+    )
+    .changed()
+}
+
 fn cycles(ui: &mut egui::Ui, value: &mut u32, period: f32) -> bool {
     let changed = numeric_slider(
         ui,
@@ -1616,18 +1647,23 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool
         LocalMask::RadialGradient(p) => {
             changed |= knob(ui, "中心 X", &mut p.center[0], limits::UNIT);
             changed |= knob(ui, "中心 Y", &mut p.center[1], limits::UNIT);
-            changed |= knob(ui, "内側の横半径", &mut p.inner_radius, limits::UNIT);
-            changed |= knob(ui, "内側の縦半径", &mut p.inner_radius_y, limits::UNIT);
-            changed |= knob(ui, "外側の横半径", &mut p.outer_radius, limits::UNIT);
-            changed |= knob(ui, "外側の縦半径", &mut p.outer_radius_y, limits::UNIT);
-            p.outer_radius = p.outer_radius.max(p.inner_radius);
-            p.outer_radius_y = p.outer_radius_y.max(p.inner_radius_y);
+            use local_adjust_core::{PairEndpoint, radial_mask_edit_range};
+            let range = radial_mask_edit_range(p.outer_radius, PairEndpoint::Lower);
+            changed |= mask_pair_knob(ui, "内側の横半径", &mut p.inner_radius, range);
+            let range = radial_mask_edit_range(p.outer_radius_y, PairEndpoint::Lower);
+            changed |= mask_pair_knob(ui, "内側の縦半径", &mut p.inner_radius_y, range);
+            let range = radial_mask_edit_range(p.inner_radius, PairEndpoint::Upper);
+            changed |= mask_pair_knob(ui, "外側の横半径", &mut p.outer_radius, range);
+            let range = radial_mask_edit_range(p.inner_radius_y, PairEndpoint::Upper);
+            changed |= mask_pair_knob(ui, "外側の縦半径", &mut p.outer_radius_y, range);
         }
         LocalMask::LumaRange(p) => {
-            changed |= knob(ui, "明るさの下限", &mut p.min, limits::UNIT);
-            changed |= knob(ui, "明るさの上限", &mut p.max, limits::UNIT);
+            use local_adjust_core::{PairEndpoint, luma_range_edit_range};
+            let range = luma_range_edit_range(p.max, PairEndpoint::Lower);
+            changed |= mask_pair_knob(ui, "明るさの下限", &mut p.min, range);
+            let range = luma_range_edit_range(p.min, PairEndpoint::Upper);
+            changed |= mask_pair_knob(ui, "明るさの上限", &mut p.max, range);
             changed |= knob(ui, "明るさの幅のぼかし", &mut p.feather, limits::UNIT);
-            p.max = p.max.max(p.min);
         }
         LocalMask::ColorRange(p) => {
             ui.label("画像をクリックして色を選ぶ");
@@ -3302,3 +3338,6 @@ mod clear_fixed_tests;
 
 #[cfg(test)]
 mod preview_size_tests;
+
+#[cfg(test)]
+mod numeric_pair_tests;

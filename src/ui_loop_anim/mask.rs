@@ -661,8 +661,15 @@ pub(super) fn drag_input(
                 LocalMask::RadialGradient(m) => {
                     m.initialized = true;
                     m.center = *start;
-                    let radius = (uv[0] - start[0]).hypot(uv[1] - start[1]).max(0.001);
-                    let inner = (radius * 0.45).min(radius - 0.001).max(0.);
+                    let radius = (uv[0] - start[0])
+                        .hypot(uv[1] - start[1])
+                        .clamp(local_adjust_core::RADIAL_MASK_GAP, limits::UNIT.max);
+                    let range = unit_mask_edit_range(local_adjust_core::radial_mask_edit_range(
+                        radius,
+                        local_adjust_core::PairEndpoint::Lower,
+                    ))
+                    .unwrap();
+                    let inner = (radius * 0.45).clamp(*range.start(), *range.end());
                     m.inner_radius = inner;
                     m.inner_radius_y = inner;
                     m.outer_radius = radius;
@@ -682,23 +689,50 @@ pub(super) fn drag_input(
                         m.end = uv;
                     }
                 }
-                LocalMask::RadialGradient(m) => match *handle {
-                    0 => m.center = uv,
-                    1 => {
-                        m.inner_radius = (uv[0] - m.center[0])
-                            .abs()
-                            .min((m.outer_radius - 0.001).max(0.))
+                LocalMask::RadialGradient(m) => {
+                    use local_adjust_core::{PairEndpoint, radial_mask_edit_range};
+                    if *handle == 0 {
+                        m.center = uv;
+                    } else {
+                        let (value, sibling, coordinate, center, endpoint) = match *handle {
+                            1 => (
+                                &mut m.inner_radius,
+                                m.outer_radius,
+                                uv[0],
+                                m.center[0],
+                                PairEndpoint::Lower,
+                            ),
+                            2 => (
+                                &mut m.inner_radius_y,
+                                m.outer_radius_y,
+                                uv[1],
+                                m.center[1],
+                                PairEndpoint::Lower,
+                            ),
+                            3 => (
+                                &mut m.outer_radius,
+                                m.inner_radius,
+                                uv[0],
+                                m.center[0],
+                                PairEndpoint::Upper,
+                            ),
+                            _ => (
+                                &mut m.outer_radius_y,
+                                m.inner_radius_y,
+                                uv[1],
+                                m.center[1],
+                                PairEndpoint::Upper,
+                            ),
+                        };
+                        if let Some(range) =
+                            unit_mask_edit_range(radial_mask_edit_range(sibling, endpoint))
+                        {
+                            *value = (coordinate - center)
+                                .abs()
+                                .clamp(*range.start(), *range.end());
+                        }
                     }
-                    2 => {
-                        m.inner_radius_y = (uv[1] - m.center[1])
-                            .abs()
-                            .min((m.outer_radius_y - 0.001).max(0.))
-                    }
-                    3 => m.outer_radius = (uv[0] - m.center[0]).abs().max(m.inner_radius + 0.001),
-                    _ => {
-                        m.outer_radius_y = (uv[1] - m.center[1]).abs().max(m.inner_radius_y + 0.001)
-                    }
-                },
+                }
                 _ => {}
             }
             stroke.changed |= before != gradient_points(mask);

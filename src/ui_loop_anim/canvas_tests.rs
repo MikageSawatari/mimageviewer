@@ -563,6 +563,66 @@ pub(super) mod gpu_tests {
     }
 
     #[test]
+    fn loop_anim_numeric_pair_1031_actual_canvas_handles_stop_at_sibling() {
+        use local_adjust_core::{PairEndpoint, RadialGradientMask, radial_mask_edit_range};
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for y in [false, true] {
+            for lower in [false, true] {
+                let ctx = egui::Context::default();
+                let original = RadialGradientMask {
+                    initialized: true,
+                    center: [0.3, 0.3],
+                    inner_radius: 0.1,
+                    inner_radius_y: 0.1,
+                    outer_radius: 0.3,
+                    outer_radius_y: 0.3,
+                };
+                let mut s = fixture(
+                    &render,
+                    &ctx,
+                    AnimMask {
+                        source: LocalMask::RadialGradient(original.clone()),
+                        ..manual()
+                    },
+                    Tool::Brush,
+                );
+                let axis = usize::from(y);
+                let mut start = original.center;
+                start[axis] += if lower { 0.1 } else { 0.3 };
+                let mut end = original.center;
+                end[axis] += if lower { 0.5 } else { 0. };
+                frame(&ctx, &render, &mut s, vec![movement(start), press(start)]);
+                assert!(matches!(
+                    edit(&s).stroke.as_ref().unwrap().gesture,
+                    mask::Gesture::Gradient(_)
+                ));
+                frame(&ctx, &render, &mut s, vec![movement(end), release(end)]);
+                let LocalMask::RadialGradient(result) = &edit(&s).doc.layers[0].mask.source else {
+                    panic!()
+                };
+                let range = unit_mask_edit_range(radial_mask_edit_range(
+                    if lower { 0.3 } else { 0.1 },
+                    if lower {
+                        PairEndpoint::Lower
+                    } else {
+                        PairEndpoint::Upper
+                    },
+                ))
+                .unwrap();
+                let mut expected = original;
+                match (y, lower) {
+                    (false, true) => expected.inner_radius = *range.end(),
+                    (true, true) => expected.inner_radius_y = *range.end(),
+                    (false, false) => expected.outer_radius = *range.start(),
+                    (true, false) => expected.outer_radius_y = *range.start(),
+                }
+                assert_eq!(result, &expected);
+            }
+        }
+    }
+
+    #[test]
     fn actual_canvas_picker_and_gradient_handles_precede_bucket_and_polygon() {
         let _input = crate::key_input::lock_test_input();
         let render = render_state();
