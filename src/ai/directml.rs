@@ -244,24 +244,108 @@ pub fn last_registration_route() -> RegistrationRoute {
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static OUTPUT_CHECK_DEVICE_QUERY: std::cell::RefCell<Option<Box<dyn Fn() -> String>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static OUTPUT_CHECK_DEVICE_QUERY: std::cell::RefCell<Option<Box<dyn Fn(RegistrationRoute) -> String>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Request-end diagnostic only, outside the session lock and off the UI thread.
-pub(crate) fn output_check_device_removed_reason() -> String {
+pub(crate) fn output_check_device_removed_reason(target: RegistrationRoute) -> String {
+    if adapter_for_target(target) == OutputCheckAdapter::Cpu {
+        return "not_queried(cpu)".into();
+    }
     #[cfg(test)]
     {
         // CPU fixtures must never accidentally reach a real adapter.
         return OUTPUT_CHECK_DEVICE_QUERY.with(|slot| match slot.borrow().as_ref() {
-            Some(query) => query(),
+            Some(query) => single_line(&query(target)),
             None => "query_failed(test query not injected)".into(),
         });
     }
     #[cfg(not(test))]
-    match query_device_removed_reason() {
+    match query_device_removed_reason(target) {
         Ok(code) => format_device_removed_reason(code),
-        Err(reason) => format!("query_failed({reason})"),
+        Err(reason) => format_query_failure(&reason),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputCheckAdapter {
+    Selected,
+    OrtDefault,
+    Cpu,
+}
+
+fn adapter_for_target(target: RegistrationRoute) -> OutputCheckAdapter {
+    match target {
+        RegistrationRoute::Selected(_) => OutputCheckAdapter::Selected,
+        RegistrationRoute::OrtDefault => OutputCheckAdapter::OrtDefault,
+        RegistrationRoute::Cpu | RegistrationRoute::None => OutputCheckAdapter::Cpu,
+    }
+}
+
+fn single_line(message: &str) -> String {
+    message.replace(['\r', '\n'], " ")
+}
+
+fn query_api_failure(api: &str, code: i32) -> String {
+    format!(
+        "{} {}",
+        single_line(api),
+        format_device_removed_reason(code)
+    )
+}
+
+fn format_query_failure(reason: &str) -> String {
+    format!("query_failed({})", single_line(reason))
+}
+
+#[cfg(test)]
+#[test]
+fn ai_1128_session_targets_survive_later_creation() {
+    let mut selected = super::SessionIdentity::new(registration_target(Target::Selected(2)));
+    let mut default = super::SessionIdentity::new(registration_target(Target::Default));
+    let _later = super::SessionIdentity::new(registration_target(Target::Cpu));
+    assert_eq!(
+        selected.begin_run().registration_target,
+        RegistrationRoute::Selected(2)
+    );
+    assert_eq!(
+        default.begin_run().registration_target,
+        RegistrationRoute::OrtDefault
+    );
+    assert_eq!(
+        adapter_for_target(selected.registration_target),
+        OutputCheckAdapter::Selected
+    );
+    assert_eq!(
+        adapter_for_target(default.registration_target),
+        OutputCheckAdapter::OrtDefault
+    );
+    assert_eq!(
+        adapter_for_target(RegistrationRoute::Cpu),
+        OutputCheckAdapter::Cpu
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn ai_1128_query_failures_include_api_hresult_and_stay_single_line() {
+    assert_eq!(
+        format_query_failure(&query_api_failure(
+            "D3D12CreateDevice",
+            0x887A0005_u32 as i32
+        )),
+        "query_failed(D3D12CreateDevice 0x887A0005 DXGI_ERROR_DEVICE_REMOVED)"
+    );
+    for api in ["CreateDXGIFactory1", "EnumAdapterByLuid", "EnumAdapters1"] {
+        assert_eq!(
+            query_api_failure(api, 0x80004005_u32 as i32),
+            format!("{api} 0x80004005 UNKNOWN")
+        );
+    }
+    assert_eq!(
+        format_query_failure("detail\r\nnext"),
+        "query_failed(detail  next)"
+    );
 }
 
 fn format_device_removed_reason(code: i32) -> String {
@@ -297,42 +381,54 @@ fn ai_1128_device_removed_reason_names() {
 }
 
 #[cfg(all(not(test), not(windows)))]
-fn query_device_removed_reason() -> Result<i32, String> {
+fn query_device_removed_reason(_target: RegistrationRoute) -> Result<i32, String> {
     Err("D3D12 is only available on Windows".into())
 }
 
 #[cfg(all(not(test), windows))]
-fn query_device_removed_reason() -> Result<i32, String> {
+fn query_device_removed_reason(target: RegistrationRoute) -> Result<i32, String> {
     use windows::Win32::Foundation::LUID;
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device};
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
     unsafe {
-        let factory: IDXGIFactory4 = CreateDXGIFactory1().map_err(|e| e.to_string())?;
-        let adapter: IDXGIAdapter1 = match last_registration_route() {
-            RegistrationRoute::Selected(_) => {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1()
+            .map_err(|e| query_api_failure("CreateDXGIFactory1", e.code().0))?;
+        let adapter: IDXGIAdapter1 = match adapter_for_target(target) {
+            OutputCheckAdapter::Selected => {
                 let selected = SELECTED_ADAPTER
                     .get()
                     .ok_or_else(|| "selected adapter unavailable".to_owned())?
                     .as_ref()
                     .map_err(Clone::clone)?;
-                factory.EnumAdapterByLuid(LUID {
-                    LowPart: selected.luid.low,
-                    HighPart: selected.luid.high,
-                })
+                factory
+                    .EnumAdapterByLuid::<IDXGIAdapter1>(LUID {
+                        LowPart: selected.luid.low,
+                        HighPart: selected.luid.high,
+                    })
+                    .map_err(|e| query_api_failure("EnumAdapterByLuid", e.code().0))
             }
-            RegistrationRoute::OrtDefault => factory.EnumAdapters1(0),
-            route => return Err(format!("no registered DirectML adapter: {route:?}")),
-        }
-        .map_err(|e| e.to_string())?;
+            OutputCheckAdapter::OrtDefault => factory
+                .EnumAdapters1(0)
+                .map_err(|e| query_api_failure("EnumAdapters1", e.code().0)),
+            OutputCheckAdapter::Cpu => return Err("CPU session has no DirectML adapter".into()),
+        }?;
         let mut device: Option<ID3D12Device> = None;
         D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| query_api_failure("D3D12CreateDevice", e.code().0))?;
         let device = device.ok_or_else(|| "D3D12CreateDevice returned no device".to_owned())?;
         Ok(match device.GetDeviceRemovedReason() {
             Ok(()) => 0,
             Err(error) => error.code().0,
         })
+    }
+}
+
+fn registration_target(target: Target) -> RegistrationRoute {
+    match target {
+        Target::Selected(id) => RegistrationRoute::Selected(id),
+        Target::Default => RegistrationRoute::OrtDefault,
+        Target::Cpu => RegistrationRoute::Cpu,
     }
 }
 
@@ -631,7 +727,7 @@ pub(super) fn create_session(
     environment: &Environment,
     path: &Path,
     use_directml: bool,
-) -> Result<(Session, super::SessionExecutionProviders), AiError> {
+) -> Result<(Session, super::SessionExecutionProviders, RegistrationRoute), AiError> {
     let observed = std::cell::Cell::new(Target::Cpu);
     let result = create_with_fallback(
         use_directml,
@@ -670,7 +766,13 @@ pub(super) fn create_session(
     }
     // The successful attempt owns this fact. CPU fallback must not inherit the
     // runtime's DirectML preference, and another load cannot overwrite it.
-    result.map(|session| (session, observed.get().session_providers()))
+    result.map(|session| {
+        (
+            session,
+            observed.get().session_providers(),
+            registration_target(observed.get()),
+        )
+    })
 }
 
 /// A separate entry point for models which must never run in a CPU-only

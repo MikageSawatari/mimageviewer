@@ -50,7 +50,6 @@ fn ai_1128_session_runs_locked_and_recreation_changes_serial() {
             .unwrap(),
     );
     let kinds = [ModelKind::UpscaleMangaJaNai2x1200p.into(), user];
-    let mut serials = Vec::new();
     for kind in kinds {
         runtime.insert_session_for_test(
             kind,
@@ -92,44 +91,28 @@ fn ai_1128_session_runs_locked_and_recreation_changes_serial() {
             .unwrap();
         assert!(replacement.serial > first.serial);
         assert_eq!(replacement.runs, 1);
-        serials.extend([first.serial, replacement.serial]);
     }
 
+    // External detector/tagger sessions remain outside the identity inventory.
+    // This test runs alone in its child process, so the global serial is stable.
+    let next_serial = NEXT_SESSION_SERIAL.load(Ordering::Relaxed);
     let key = ExternalModelKey {
         path: PathBuf::from("identity-fixture.onnx"),
         size: 1,
         modified: SystemTime::UNIX_EPOCH,
     };
-    let invoke = || {
+    for _ in 0..2 {
         runtime
             .with_external_session_prepared(
                 key.clone(),
                 ExternalSessionPreparePerf::new("ai_1128"),
-                |_| {
-                    Ok(ModelSession::new(
-                        make_session(),
-                        SessionExecutionProviders::WithoutDirectMl,
-                    ))
-                },
+                |_| Ok(make_session()),
                 |_| {
                     assert!(runtime.external_sessions.try_lock().is_err());
                     Ok(())
                 },
             )
-            .unwrap()
-    };
-    invoke();
-    let first = runtime.lock_external_sessions().entries[0].1.identity;
-    assert_eq!(first.runs, 1);
-    invoke();
-    let second = runtime.lock_external_sessions().entries[0].1.identity;
-    assert_eq!(second.serial, first.serial);
-    assert_eq!(second.runs, 2);
-    runtime.lock_external_sessions().remove_path(&key.path);
-    invoke();
-    let replacement = runtime.lock_external_sessions().entries[0].1.identity;
-    assert!(replacement.serial > first.serial);
-    assert_eq!(replacement.runs, 1);
-    assert!(!serials.contains(&replacement.serial));
-    assert!(!serials.contains(&first.serial));
+            .unwrap();
+    }
+    assert_eq!(NEXT_SESSION_SERIAL.load(Ordering::Relaxed), next_serial);
 }

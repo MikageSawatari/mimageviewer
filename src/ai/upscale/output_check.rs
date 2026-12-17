@@ -1,4 +1,5 @@
 //! Diagnostic only: inspect cropped tiles on the blender, without changing pixels.
+use super::super::runtime::directml::RegistrationRoute;
 use super::{TileOutput, TileRect};
 
 const CELL_SIZE: usize = 8;
@@ -109,6 +110,8 @@ pub struct OutputCheckSummary {
     pub first_run: u64,
     pub last_run: u64,
     pub device_removed_reason: Option<String>,
+    #[serde(skip)]
+    pub query_target: Option<RegistrationRoute>,
 }
 
 impl OutputCheckSummary {
@@ -128,7 +131,6 @@ impl OutputCheckSummary {
 
     /// Collect provenance; return whether the caller should query DirectML.
     pub(super) fn finish(&mut self, timings: &[super::TileTiming]) -> bool {
-        let mut directml = false;
         for timing in timings {
             // Preserve the fallback label for the rest of the request.
             if self.route != "trt_fallback_dml" {
@@ -140,18 +142,24 @@ impl OutputCheckSummary {
                     self.first_run = timing.session_run;
                 }
                 self.last_run = timing.session_run;
-                directml = timing.session_directml;
             }
         }
         if self.suspect == 0 {
             return false;
         }
-        if self.route == "trt" {
+        // If sessions/targets were mixed, diagnose the session that produced
+        // the first suspect tile, never a later session or process-global route.
+        let first = &timings[self.first_tile.unwrap()];
+        if first.route == "trt" {
             self.device_removed_reason = Some("not_queried(trt)".into());
-        } else if !directml {
-            self.device_removed_reason = Some("not_queried(cpu)".into());
         } else {
-            return true;
+            match first.session_target {
+                Some(target @ (RegistrationRoute::Selected(_) | RegistrationRoute::OrtDefault)) => {
+                    self.query_target = Some(target);
+                    return true;
+                }
+                _ => self.device_removed_reason = Some("not_queried(cpu)".into()),
+            }
         }
         false
     }
@@ -164,9 +172,9 @@ impl OutputCheckSummary {
         }
     }
 
-    pub(super) fn complete_line(&self, scale: u32) -> String {
+    pub(super) fn complete_line(&self, scale: u32, model: &str) -> String {
         format!(
-            "[AI] Upscale complete: {} tiles, {}x scale, route={}, session={}, output_check: suspect={}/{} max_cell_diff={:.1} max_rough={:.1}/{:.1} nan={}",
+            "[AI] Upscale complete: {} tiles, {}x scale, route={}, session={}, output_check: suspect={}/{} max_cell_diff={:.1} max_rough={:.1}/{:.1} nan={} model={}",
             self.tiles,
             scale,
             self.route,
@@ -176,7 +184,8 @@ impl OutputCheckSummary {
             self.max_cell_diff,
             self.max_out_rough,
             self.paired_in_rough,
-            self.nan
+            self.nan,
+            model
         )
     }
 
@@ -305,15 +314,43 @@ mod tests {
             first_run: 41,
             last_run: 52,
             device_removed_reason: Some("0x887A0006 DXGI_ERROR_DEVICE_HUNG".into()),
+            query_target: None,
         };
         assert_eq!(
-            summary.complete_line(4),
-            "[AI] Upscale complete: 12 tiles, 4x scale, route=dml, session=#3 runs=41..52, output_check: suspect=12/12 max_cell_diff=87.3 max_rough=84.0/3.1 nan=0"
+            summary.complete_line(4, "MangaJaNai"),
+            "[AI] Upscale complete: 12 tiles, 4x scale, route=dml, session=#3 runs=41..52, output_check: suspect=12/12 max_cell_diff=87.3 max_rough=84.0/3.1 nan=0 model=MangaJaNai"
         );
         assert_eq!(
             summary.suspect_line("MangaJaNai").unwrap(),
             "[AI] ai_output_suspect: model=MangaJaNai, route=dml, tiles=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, device_removed_reason=0x887A0006 DXGI_ERROR_DEVICE_HUNG"
         );
+    }
+
+    #[test]
+    fn ai_1128_model_names_are_single_tokens() {
+        use crate::ai::model_catalog::{UpscaleModelRef, UserModelId};
+        for kind in [
+            UpscaleModelRef::Builtin(crate::ai::ModelKind::UpscaleRealEsrganAnime6B),
+            UpscaleModelRef::User(UserModelId([1; 16])),
+        ] {
+            let model = kind.as_saved();
+            assert!(!model.chars().any(|c| c == ',' || c.is_whitespace()));
+            let summary = OutputCheckSummary {
+                device_removed_reason: Some("not_queried(cpu)".into()),
+                ..Default::default()
+            };
+            assert!(
+                summary
+                    .complete_line(2, &model)
+                    .contains(&format!("model={model}"))
+            );
+            assert!(
+                summary
+                    .suspect_line(&model)
+                    .unwrap()
+                    .contains(&format!("model={model},"))
+            );
+        }
     }
 
     #[test]

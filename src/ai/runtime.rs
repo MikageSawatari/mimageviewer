@@ -796,13 +796,15 @@ static NEXT_SESSION_SERIAL: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct SessionIdentity {
     pub serial: u64,
     pub runs: u64,
+    pub registration_target: directml::RegistrationRoute,
 }
 
 impl SessionIdentity {
-    fn new() -> Self {
+    fn new(registration_target: directml::RegistrationRoute) -> Self {
         Self {
             serial: NEXT_SESSION_SERIAL.fetch_add(1, Ordering::Relaxed),
             runs: 0,
+            registration_target,
         }
     }
 
@@ -822,6 +824,14 @@ struct ModelSession {
 
 impl ModelSession {
     fn new(session: Session, providers: SessionExecutionProviders) -> Self {
+        Self::with_target(session, providers, directml::RegistrationRoute::None)
+    }
+
+    fn with_target(
+        session: Session,
+        providers: SessionExecutionProviders,
+        target: directml::RegistrationRoute,
+    ) -> Self {
         let input_element_type = session
             .inputs()
             .first()
@@ -831,7 +841,7 @@ impl ModelSession {
             });
         Self {
             session,
-            identity: SessionIdentity::new(),
+            identity: SessionIdentity::new(target),
             providers,
             input_element_type,
         }
@@ -873,7 +883,7 @@ pub struct AiRuntime {
     /// ModelKind → Session のキャッシュ (DirectML ローカルセッション)。
     /// Session::run() は &mut self なので Mutex が必要。
     sessions: Arc<Mutex<ModelSessions<ModelSession>>>,
-    external_sessions: Mutex<ExternalModelCache<ModelSession>>,
+    external_sessions: Mutex<ExternalModelCache<Session>>,
     /// Covers one matte session creation, inference and destruction. Never used by the UI.
     subject_matte_lock: Mutex<()>,
     /// 現プロセスで実際にロードされたバックエンド情報。
@@ -890,7 +900,7 @@ impl AiRuntime {
         sessions
     }
 
-    fn lock_external_sessions(&self) -> MutexGuard<'_, ExternalModelCache<ModelSession>> {
+    fn lock_external_sessions(&self) -> MutexGuard<'_, ExternalModelCache<Session>> {
         let mut sessions = self.external_sessions.lock().unwrap();
         sessions.sync(self.device_epoch.load(Ordering::Acquire));
         sessions
@@ -1381,10 +1391,11 @@ impl AiRuntime {
             backend_label
         ));
 
-        let (session, providers) = self.create_session(model_path, force_cpu, kind.builtin())?;
+        let (session, providers, target) =
+            self.create_session(model_path, force_cpu, kind.builtin())?;
 
         crate::logger::log(format!("[AI] Model {:?} loaded successfully", kind));
-        Ok(ModelSession::new(session, providers))
+        Ok(ModelSession::with_target(session, providers, target))
     }
 
     /// Share optimization, provider registration and loading with fixed models.
@@ -1394,7 +1405,14 @@ impl AiRuntime {
         model_path: &Path,
         force_cpu: bool,
         kind: Option<ModelKind>,
-    ) -> Result<(Session, SessionExecutionProviders), AiError> {
+    ) -> Result<
+        (
+            Session,
+            SessionExecutionProviders,
+            directml::RegistrationRoute,
+        ),
+        AiError,
+    > {
         let initialized = ensure_ort_initialized(self.backend.effective)?;
         let use_directml = !force_cpu
             && match self.backend.effective {
@@ -1413,6 +1431,7 @@ impl AiRuntime {
             (
                 session,
                 SessionExecutionProviders::from_registered_backend(AiBackend::TensorRt),
+                directml::RegistrationRoute::None,
             )
         })
     }
@@ -1479,9 +1498,9 @@ impl AiRuntime {
                     model_path.display(),
                     backend
                 ));
-                let (session, providers) = self.create_session(&model_path, false, None)?;
+                let (session, _, _) = self.create_session(&model_path, false, None)?;
                 prepare.cache = "loaded";
-                Ok::<_, AiError>(ModelSession::new(session, providers))
+                Ok::<_, AiError>(session)
             },
             f,
         )
@@ -1491,7 +1510,7 @@ impl AiRuntime {
         &self,
         key: ExternalModelKey,
         mut prepare: ExternalSessionPreparePerf,
-        create: impl FnOnce(&mut ExternalSessionPreparePerf) -> Result<ModelSession, AiError>,
+        create: impl FnOnce(&mut ExternalSessionPreparePerf) -> Result<Session, AiError>,
         f: F,
     ) -> Result<R, AiError>
     where
@@ -1510,8 +1529,7 @@ impl AiRuntime {
             self.sync_all_stores();
             return Err(AiError::SessionDiscardedAfterDeviceLoss);
         }
-        session.identity.begin_run();
-        let result = f(&mut session.session);
+        let result = f(session);
         self.finish_inference(&result);
         drop(sessions);
         if self.device_epoch.load(Ordering::Acquire) != epoch {

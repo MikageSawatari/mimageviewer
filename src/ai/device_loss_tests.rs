@@ -187,12 +187,7 @@ fn ai_1126_cpu_wrappers_invalidate_both_stores_reject_old_leases_and_keep_errors
     let seed_external = || {
         runtime
             .lock_external_sessions()
-            .get_or_load(key.clone(), || {
-                Ok::<_, AiError>(ModelSession::new(
-                    make_session(),
-                    SessionExecutionProviders::WithoutDirectMl,
-                ))
-            })
+            .get_or_load(key.clone(), || Ok::<_, AiError>(make_session()))
             .unwrap();
     };
     seed_external();
@@ -286,10 +281,7 @@ fn ai_1126_cpu_wrappers_invalidate_both_stores_reject_old_leases_and_keep_errors
     runtime
         .lock_external_sessions()
         .get_or_load(ExternalModelKey::read(&second_path).unwrap(), || {
-            Ok::<_, AiError>(ModelSession::new(
-                make_session(),
-                SessionExecutionProviders::WithoutDirectMl,
-            ))
+            Ok::<_, AiError>(make_session())
         })
         .unwrap();
     assert_eq!(runtime.store_epochs_and_counts_for_test().1.1, 2);
@@ -341,10 +333,7 @@ fn ai_1126_cpu_wrappers_invalidate_both_stores_reject_old_leases_and_keep_errors
             let session = make_session();
             let _other_store = runtime.lock_sessions();
             assert!(runtime.note_inference_failure(&lost()));
-            Ok(ModelSession::new(
-                session,
-                SessionExecutionProviders::WithoutDirectMl,
-            ))
+            Ok(session)
         },
         |_| {
             called.store(true, Ordering::Release);

@@ -76,7 +76,7 @@ blend が既に 1 回なめているのと同じ量。測った時間は `TileTi
 既存の `[AI] Upscale complete: {N} tiles, {S}x scale` の後ろに足す (先頭は変えない)。
 
 ```
-[AI] Upscale complete: 12 tiles, 4x scale, route=dml, session=#3 runs=41..52, output_check: suspect=0/12 max_cell_diff=1.8 max_rough=6.2/5.9 nan=0
+[AI] Upscale complete: 12 tiles, 4x scale, route=dml, session=#3 runs=41..52, output_check: suspect=0/12 max_cell_diff=1.8 max_rough=6.2/5.9 nan=0 model=mangajanai_4x_1200p
 ```
 
 - `route`: 最後に使った経路 (`dml` / `trt` / `trt_fallback_dml`)。
@@ -84,6 +84,7 @@ blend が既に 1 回なめているのと同じ量。測った時間は `TileTi
   (CPU を含む mIV 本体内の ORT) のセッションだけ。TRT worker の経路では `session=trt`。
   途中で TRT から DirectML へ落ちた場合は DirectML 側の値を出す。
 - `max_rough=<out_rough>/<in_rough>`: out_rough が最大のタイルの組。
+- `model`: 完了行・疑いの行とも保存用 ID (`as_saved()`、ユーザーモデルは `user:<hex ID>`) を使い、空白やカンマを含めない。
 
 ### 3.2 崩れの疑いの行 (疑いがあった要求だけ、1 要求 1 行)
 
@@ -97,9 +98,9 @@ blend が既に 1 回なめているのと同じ量。測った時間は `TileTi
 ## 4. セッションの作成番号と実行回数
 
 - `ModelSession` に `serial: u64` (プロセス全体の `AtomicU64` から作成時に払い出す、1 始まり) と
-  `runs: u64` (このセッションでの実行回数) を持たせる。組み込みモデルのストアと登録モデル
-  (external) のストアの両方。
-- `runs` は `with_session_inner` (と external 側の同等の入口) で、同じロックを持ったまま `f` を呼ぶ
+  `runs: u64` (このセッションでの実行回数) を持たせる。組み込みモデルと登録ユーザーモデルは
+  同じ `sessions` ストアにある。検出器・タグ付け用の `external_sessions` は対象外で、番号も消費しない。
+- `runs` は `with_session_inner` で、同じロックを持ったまま `f` を呼ぶ
   直前に 1 増やす。番号は閉包の外へ別の lookup で取らず、同じロック区間から渡す (取り違えない)。
 - 渡し方 (閉包の引数を増やすか、`InferBreakdown` に詰めて返すか) は実装で決めてよいが、
   タイル推論以外の呼び出し元 (着色・消しゴム等) の挙動は変えない。
@@ -109,12 +110,19 @@ blend が既に 1 回なめているのと同じ量。測った時間は `TileTi
 
 - 疑いがあった要求の完了時に 1 回だけ、ローカル DirectML 経路 (`dml` / `trt_fallback_dml`) のときに
   照会する。照会は推論スレッドの上で、セッションのロックの外で行う (UI スレッドではない)。
-- 対象のアダプタは DirectML の登録に使ったもの (`SELECTED_ADAPTER` の LUID。OrtDefault の経路では
-  `EnumAdapters1(0)`)。`EnumAdapterByLuid` → `D3D12CreateDevice` (D3D12 の device はアダプタごとに
+- 対象のアダプタは疑いを出したセッション自身の作成時の登録先を使う。登録先は identity と共に
+  実行と同じロック内からタイルの記録へ渡し、最新の `LAST_ROUTE` は参照しない。
+  複数の登録先が混じった要求では、最初に疑いが出たタイルの登録先を選ぶ。
+  TRT のタイルだけが疑いなら、後続が DirectML へ切り替わっていても照会しない。
+  Selected は `SELECTED_ADAPTER` の LUID。OrtDefault の経路では
+  `EnumAdapters1(0)`。`EnumAdapterByLuid` → `D3D12CreateDevice` (D3D12 の device はアダプタごとに
   プロセスで 1 つなので、既存の device が返る) → `GetDeviceRemovedReason`。
 - 結果は HRESULT の 16 進と既知の名前 (`S_OK`、`DXGI_ERROR_DEVICE_HUNG`、`DXGI_ERROR_DEVICE_REMOVED`、
   `DXGI_ERROR_DEVICE_RESET`、`DXGI_ERROR_DRIVER_INTERNAL_ERROR`、`DXGI_ERROR_INVALID_CALL`)。
-  照会そのものが失敗したら `query_failed(<理由>)` を出す (それも手がかりになる)。
+  照会そのものが失敗したら API 名と HRESULT を含む
+  `query_failed(D3D12CreateDevice 0x887A0005 DXGI_ERROR_DEVICE_REMOVED)` 等を出す。
+  メッセージの CR/LF は除き、1 行に保つ。既に device が外れている場合は作成自体が失敗し、
+  `GetDeviceRemovedReason` まで届かず HUNG / RESET 等の詳細理由を得られないことがある。
 - 照会の後も device・セッションには何もしない (挙動を変えない)。
 - テストでは実 GPU に触れないよう、照会関数を差し替えられるようにする (`#[cfg(test)]` の注入点)。
   実 GPU を使う確認を足すなら `gpu_tests` のグループに入れる。

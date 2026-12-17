@@ -76,7 +76,7 @@ fn tensor_element_type(precision: ModelPrecision) -> ort::value::TensorElementTy
 mod output_check;
 mod tensor_contract;
 pub use output_check::OutputCheckSummary;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[path = "upscale/output_check_pipeline_tests.rs"]
 mod output_check_pipeline_tests;
 pub(crate) use tensor_contract::validate_tile_output_shape;
@@ -387,7 +387,7 @@ pub struct TileTiming {
     #[serde(skip)]
     pub session_run: u64,
     #[serde(skip)]
-    pub session_directml: bool,
+    pub session_target: Option<super::runtime::directml::RegistrationRoute>,
     /// Diagnostic work on the concurrent blender, excluded from inference time.
     pub output_check_ms: f64,
     pub ms: f64,
@@ -899,7 +899,7 @@ fn run_tiled_pipeline(
     let used_upscale = scale > 1;
 
     crate::logger::log(format!(
-        "[AI] Upscaling {}x{} → model {}x{} ({}x) → target {}x{} with {:?}, tile={}px overlap={}px",
+        "[AI] Upscaling {}x{} → model {}x{} ({}x) → target {}x{} with {}, tile={}px overlap={}px",
         in_w,
         in_h,
         full_out_w,
@@ -907,7 +907,7 @@ fn run_tiled_pipeline(
         scale,
         out_w,
         out_h,
-        model_kind,
+        model_kind.as_saved(),
         tile_size,
         TILE_OVERLAP
     ));
@@ -1188,11 +1188,14 @@ fn run_tiled_pipeline(
     // The inference callbacks have returned; no session lock is held here.
     let query_device = output_check.finish(&timing_slots.lock().unwrap());
     if query_device {
-        output_check.device_removed_reason =
-            Some(super::runtime::directml::output_check_device_removed_reason());
+        output_check.device_removed_reason = Some(
+            super::runtime::directml::output_check_device_removed_reason(
+                output_check.query_target.unwrap(),
+            ),
+        );
     }
-    crate::logger::log(output_check.complete_line(scale));
-    if let Some(line) = output_check.suspect_line(&format!("{model_kind:?}")) {
+    crate::logger::log(output_check.complete_line(scale, &model_kind.as_saved()));
+    if let Some(line) = output_check.suspect_line(&model_kind.as_saved()) {
         crate::logger::log(line);
     }
     if perf_enabled {
@@ -1718,8 +1721,7 @@ fn run_tile_inference(
                 InferBreakdown {
                     session_serial: Some(identity.serial),
                     session_run: identity.runs,
-                    session_directml: providers
-                        == super::runtime::SessionExecutionProviders::DirectMl,
+                    session_target: Some(identity.registration_target),
                     tensor_build_ms,
                     session_run_ms,
                     tensor_extract_ms,
