@@ -64,7 +64,7 @@ r5 で末尾 `ModifiersChanged(NONE)` の変換継続と `ModifiersChanged(SHIFT
 r5 `2377edec2` の共有 runner click_then_type + ime は1217/1217成功、レビュー2全文には全 lib 26491件成功・151件スキップも記載。
 初回実装レビューは Astra REVISE (P2 1 / P3 2、製品コードは問題なし・r5 は安全と評価)、
 agy REVISE (P1 1 / P2 1 / P3 1)。r6 `ee3c7ba19` は絞り込み1225/1225成功、レビュー2は REVISE (P1なし / P2 2 / P3 3)。
-今回の修正後の実行・再レビュー・実機確認結果は未受領。
+`75ded9841` (レビュー 2 の修正) は共有 runner で絞り込み1227/1227成功・vendor egui `press_order|text_edit` 5/5 成功。レビュー 3 は ACCEPT (P1・P2 なし、P3 2 件は文書の記録で、この記録で対応)。最終版の本体 lib 全件と実機確認は未実施。
 policy 無しの plain egui の第二欄 Tab テスト2件は旧 Whole を固定。旧欄の残存は既存 §1.1116 の範囲外の入力 owner 問題。
 実アプリは main eframe Context (ROOT・F12 detached・他 viewport) と native presenter Context の両方に Tab policy がある。
 実 policy 付きの追加テストでは IME オフは xabc / C(1,1)、IME オンは raw 9d により Whole の t / C(0,0)、いずれも第一欄 focus。
