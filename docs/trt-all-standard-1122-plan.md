@@ -469,7 +469,7 @@
 - テスト (P2-8):
   - 述語: 7 種 × `engine_set` (無し / 2 / 知らない値) × ファイル (ある / エンジンが無い / profile が無い) × パックの状態 × バックエンド。
   - エンジンの組が 2 つを含まないとき、2 つで worker を起動しない (`request_route` が `model outside pack` 相当で DirectML を返し、lifecycle が
-    `Starting` にならない)。`Eligible` で cache が空のとき、`request_route` が `inner` を取る前に計算する。
+    `Starting` にならない)。`Eligible` で組み込みの worker 対象モデルの cache が空のとき、`request_route` が `inner` を離して計算し、取り直してから `Starting` への遷移を判定する (終端の状態・DirectML の利用者・組み込みでないモデルでは計算しない)。
   - cache: epoch が変わった後の古い結果を入れない。`Attached` のとき `route_generation` の答えが `request_route` と食い違わない。
     更新の完了で worker の状態と保存されたバックエンドが変わらない。lifecycle の偽の factory にエンジンの状態を注入できるようにする。
   - worker の確認: 表のファイルが無いとき、ORT のセッションを作る前に型つきの失敗を返す。
@@ -528,6 +528,19 @@
   開発用の in-process 経路にはこの確認を追加していない。
 - 組合せ・epoch・待機中の置換・背景計算の一本化・worker の型付き失敗・Remote の経路世代の
   回帰テストを追加した。cargo / 製品 exe / bench / GPU の実行、コミットは実施していない。
+
+### 段 1・段 2a のレビュー記録 (2026-12-18)
+
+- 段 1 (`d8d1086b5` と修正 `5453f796d`・`0809f26f4`・`88bfb46e8`): 独立レビュー (Astra) の 4 回目で ACCEPT。途中で直したもの: `--same-runtime-as` の必須化、
+  検査をすべて書き出しの前に済ませる、build-summary のタイルと ONNX の照合、エンジンの出力の場所の検査、PE の検査へのパスを JSON の環境変数で渡す
+  (Windows PowerShell 5.1 の `@(ConvertFrom-Json ...)` が配列を 1 要素に包むことは設計担当がメイン PC で文字列だけで確かめた)、portable の feature での
+  テストの扱い。第 3 の意見 (agy) は 6 件 (P2 3・P3 3)、うち Astra と重ならない P2 2 件 (タイル・ONNX の照合、書き出しの順) はどちらも事実。
+- 段 2a (`a79240af1` と修正 `2fb146b89`・`a9261cb0f`・`0535807f6`): 独立レビューの 1 回目で ACCEPT (P3 3 件)、再レビューで ACCEPT (P3 1 件は文書の記述で、
+  この記録と同時に直した)。第 3 の意見 (agy) は P2 2・P3 2 で、`request_route` が状態を見る前に計算していた点・明示の再起動で cache を空にしない点・
+  `PackUnavailable` の回帰テストが無くなった点・`pack_updated` の起こし漏れはどれも事実と判断して直した。
+- パックが無いときの振る舞いの変化: 組み込みのモデルの遅い要求は `Disabled(PackUnavailable)` にせず `Eligible` のまま DirectML を返す (判定の結果が空)。
+  環境設定の表示・通知・Remote・パックの取得の後の遷移に利用者に見える変化は無い (独立レビューの判断)。明示の選択と MangaJaNai の要求では今までどおり
+  `Disabled(PackUnavailable)` になる。
 
 ## 9. 範囲外で見つけたもの (統括へ報告し、この項目では直さない)
 
