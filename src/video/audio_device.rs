@@ -151,6 +151,7 @@ impl AudioOutputRequest {
         assert!(matches!(inner.state, OutputState::NotRequested));
         inner.job = Some(job);
     }
+    #[cfg(test)]
     pub(super) fn new(wake: super::EngineEventSender, notify: bool) -> Arc<Self> {
         Self::with_service(wake, notify, Arc::clone(service()))
     }
@@ -161,6 +162,7 @@ impl AudioOutputRequest {
     ) -> Arc<Self> {
         Self::with_selection(wake, notify, Arc::clone(service()), selection)
     }
+    #[cfg(test)]
     fn with_service(
         wake: super::EngineEventSender,
         notify: bool,
