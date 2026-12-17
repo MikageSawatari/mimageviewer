@@ -74,6 +74,13 @@
   働くので、窓ごとに最小幅や位置の補正で回避しない。つまみの位置に他の部品を重ねない。
 - **閉じるボタン**: `.open(&mut open)` でタイトルバーに × ボタンが付く。
   `open` が `false` になったら `show_*` フラグを落とす。
+- **親の窓の上に子のダイアログを出すとき** (§1.1120): 親の Window に `.enabled(false)` を付けない
+  (egui は窓を枠ごと半透明に描き、後ろが透ける)。親の中身は、Window の closure の先頭で
+  `ui_dialogs::modal_backdrop::disable_without_fade(ui)` を呼んで止める (見た目は変えず、子が
+  要求された次の pass から止まる)。タイトルバーの × は `close_button_enabled(..)` で止める。
+  子は `egui::Modal`、大きさを変えられる子の Window は `modal_backdrop::ModalWindow`
+  (backdrop と `set_sublayer`) を使う。生の Enter / Escape で確定する子は
+  `ModalWindow::is_top_modal` で、自分が最上位の modal のときだけ受ける。
 - **背面への wheel / key 伝播防止**: モーダル相当の表示状態は `App::common_modal_dialog_open`
   へ追加し、main / fullscreen で別々の一覧を持たない。`App::process_scroll` は描画済みの
   `Order::Middle` / `Foreground` layer がポインタ直下にある場合も背面グリッドの wheel を
