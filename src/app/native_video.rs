@@ -7709,16 +7709,16 @@ impl App {
     /// CH/BM 段階は当該動画にデータが無いとき自動でスキップする。
     /// 設定保存 → effective mode を再計算して player に反映 → トースト → HUD activity 更新。
     pub(crate) fn cycle_native_video_loop_common(&mut self, ctx: &egui::Context, fs_idx: usize) {
+        if self.video_continuous_mode.is_enabled() {
+            self.show_native_video_overlay_warning("連続再生中はループ無効".to_string(), false);
+            self.mark_native_video_hud_activity(ctx);
+            return;
+        }
         if !self.player_ab_repeat(fs_idx).is_off() {
             self.show_native_video_overlay_warning(
                 "A-B リピート中はループを切り替えられません".into(),
                 false,
             );
-            self.mark_native_video_hud_activity(ctx);
-            return;
-        }
-        if self.video_continuous_mode.is_enabled() {
-            self.show_native_video_overlay_warning("連続再生中はループ無効".to_string(), false);
             self.mark_native_video_hud_activity(ctx);
             return;
         }
@@ -7776,6 +7776,7 @@ impl App {
                 if let Some(a) = playback.ab_target {
                     player.set_loop_target_secs(a);
                 }
+                player.set_native_ab_repeat(ab);
                 player.set_native_loop_enabled(playback.enabled);
                 player.set_native_loop_mode(self.settings.video_loop_mode);
                 player.set_native_continuous_mode(self.video_continuous_mode);
@@ -7825,6 +7826,7 @@ impl App {
 
         // Phase 3: 再度 player を借りて状態を push
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            player.set_native_ab_repeat(ab);
             player.set_loop_enabled(enabled);
             player.set_loop_target_secs(target);
             #[cfg(windows)]

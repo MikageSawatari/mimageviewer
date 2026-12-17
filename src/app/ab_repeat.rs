@@ -40,6 +40,7 @@ impl App {
             self.ab_repeat_feedback(fs_idx, "再生の準備中です".into());
             return false;
         };
+        let was_active = matches!(player.ab_repeat(), AbRepeatState::Active { .. });
         let advance = player
             .ab_repeat()
             .advance(player.user_seek_base_secs(), info.duration_secs);
@@ -66,6 +67,9 @@ impl App {
             }
             AbRepeatAdvance::Cleared => {
                 player.clear_ab_repeat();
+                if was_active {
+                    self.apply_current_media_loop_mode(fs_idx);
+                }
                 "A-B リピートを解除".into()
             }
             AbRepeatAdvance::RejectedNearEnd => {
@@ -73,7 +77,6 @@ impl App {
                 return false;
             }
         };
-        self.apply_current_media_loop_mode(fs_idx);
         self.ab_repeat_feedback(fs_idx, message);
         true
     }

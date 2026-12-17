@@ -2044,7 +2044,9 @@ impl App {
             &painter,
             bar_rect,
             dur,
-            chrome.ab_repeat,
+            chrome
+                .ab_repeat
+                .for_display(chrome.continuous_mode.is_enabled()),
         );
         if dur > 0.0 {
             let marker_color = egui::Color32::from_rgb(255, 220, 82);
@@ -2353,6 +2355,7 @@ fn draw_music_playback_row(
     let muted = chrome.muted;
     let speed = chrome.playback_speed;
     let continuous_mode = chrome.continuous_mode;
+    let ab_repeat = chrome.ab_repeat.for_display(continuous_mode.is_enabled());
     let marker_secs = &chrome.bookmark_secs;
     let loop_eff = crate::settings::effective_loop_mode(
         chrome.loop_mode,
@@ -2455,7 +2458,7 @@ fn draw_music_playback_row(
         // 配色は動画 HUD (native_presenter) と揃える: 連続再生中は淡色 + no-op、mode_active は
         // 水色、ブックマークモードは「ブックマークアイコン + 小さめループアイコン」の合成表示。
         use crate::settings::VideoLoopMode;
-        let continuous_active = continuous_mode.is_enabled() || !chrome.ab_repeat.is_off();
+        let continuous_active = continuous_mode.is_enabled() || !ab_repeat.is_off();
         let mode_active = !continuous_active && !matches!(loop_eff, VideoLoopMode::Off);
         let loop_icon_color = if continuous_active {
             egui::Color32::from_gray(120)
@@ -2464,10 +2467,10 @@ fn draw_music_playback_row(
         } else {
             egui::Color32::from_rgb(238, 238, 238)
         };
-        let loop_tooltip = if !chrome.ab_repeat.is_off() {
-            "A-B リピート中はループを切り替えられません"
-        } else if continuous_active {
+        let loop_tooltip = if continuous_mode.is_enabled() {
             "連続再生中はループ無効"
+        } else if !ab_repeat.is_off() {
+            "A-B リピート中はループを切り替えられません"
         } else {
             match loop_eff {
                 VideoLoopMode::Off => "ループ再生",
@@ -2505,7 +2508,11 @@ fn draw_music_playback_row(
                     &painter,
                     egui::pos2(ic.x, ic.y - ir * 0.55),
                     ir * 0.32,
-                    egui::Color32::from_rgb(255, 220, 82),
+                    if continuous_active {
+                        loop_icon_color
+                    } else {
+                        egui::Color32::from_rgb(255, 220, 82)
+                    },
                 );
             }
             _ => {
@@ -2521,7 +2528,7 @@ fn draw_music_playback_row(
         let tooltip = if continuous_mode.is_enabled() {
             "連続再生中は A-B リピート無効".into()
         } else {
-            crate::video::native_presenter::overlay_draw::ab_repeat_tooltip(chrome.ab_repeat)
+            crate::video::native_presenter::overlay_draw::ab_repeat_tooltip(ab_repeat)
         };
         let resp = ui
             .interact(
@@ -2538,7 +2545,7 @@ fn draw_music_playback_row(
         crate::video::native_presenter::overlay_draw::draw_ab_repeat_button(
             &painter,
             r,
-            chrome.ab_repeat,
+            ab_repeat,
             continuous_mode.is_enabled(),
             resp.hovered(),
         );

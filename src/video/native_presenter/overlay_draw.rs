@@ -8243,11 +8243,45 @@ pub(crate) fn draw_ab_repeat_range(
     for secs in std::iter::once(a).chain(b) {
         painter.line_segment(
             [
-                egui::pos2(x(secs), bar.top() - 4.0),
-                egui::pos2(x(secs), bar.bottom() + 4.0),
+                egui::pos2(x(secs), bar.top() - 7.0),
+                egui::pos2(x(secs), bar.bottom() + 7.0),
             ],
             egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 158, 64)),
         );
+    }
+}
+
+#[cfg(test)]
+mod ab_repeat_overlap_tests {
+    use super::*;
+
+    #[test]
+    fn ab_pending_line_extends_beyond_coincident_bookmark_drawn_after_it() {
+        let ctx = egui::Context::default();
+        let bar = egui::Rect::from_min_max(egui::pos2(10.0, 30.0), egui::pos2(110.0, 38.0));
+        let output = ctx.run_ui(Default::default(), |ui| {
+            draw_ab_repeat_range(
+                ui.painter(),
+                bar,
+                10.0,
+                crate::video::AbRepeatState::APending { a: 5.0 },
+            );
+            // Same order and geometry as the music seek row: bookmark on top.
+            ui.painter().line_segment(
+                [
+                    egui::pos2(60.0, bar.top() - 4.0),
+                    egui::pos2(60.0, bar.bottom() + 4.0),
+                ],
+                egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 220, 82)),
+            );
+        });
+        let orange = egui::Color32::from_rgb(255, 158, 64);
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::LineSegment { points, stroke }
+                if stroke.color == orange && points[0] == egui::pos2(60.0, 23.0)
+                    && points[1] == egui::pos2(60.0, 45.0))
+        }));
+        crate::egui_output::discard_headless_output(output);
     }
 }
 

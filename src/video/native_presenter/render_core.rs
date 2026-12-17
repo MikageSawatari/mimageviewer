@@ -15751,7 +15751,9 @@ impl NativeEguiOverlayState {
         let playback_speed = self.video_playback_speed;
         let checked = self.video_checked;
         let loop_mode = self.video_loop_mode;
-        let ab_repeat = self.ab_repeat;
+        let ab_repeat = self
+            .ab_repeat
+            .for_display(self.video_continuous_mode.is_enabled());
         let continuous_mode = self.video_continuous_mode;
         let first_frame_presented = self.first_frame_presented;
         let video_error = self.video_error.clone();
@@ -18457,6 +18459,7 @@ fn draw_native_bottom_controls(
     let base_painter = painter;
     let btn_size = layout.get(HudItem::Play).unwrap().height();
     let continuous_active = continuous_mode.is_enabled();
+    let ab_repeat = ab_repeat.for_display(continuous_active);
     let volume = finite_video_volume(volume);
     let center_y = layout.navigation()[0].center().y;
     let text_center_y = center_y + 4.0;
@@ -18566,7 +18569,11 @@ fn draw_native_bottom_controls(
                         egui::Align2::CENTER_CENTER,
                         "CH",
                         crate::ui_fonts::hud_text_font(11.0),
-                        egui::Color32::from_rgb(115, 210, 255),
+                        if loop_blocked {
+                            icon_color
+                        } else {
+                            egui::Color32::from_rgb(115, 210, 255)
+                        },
                     );
                 }
                 VideoLoopMode::Bookmark => {
@@ -18582,14 +18589,18 @@ fn draw_native_bottom_controls(
                         painter,
                         egui::pos2(c.x, c.y - r * 0.55),
                         r * 0.32,
-                        egui::Color32::from_rgb(255, 220, 82),
+                        if loop_blocked {
+                            icon_color
+                        } else {
+                            egui::Color32::from_rgb(255, 220, 82)
+                        },
                     );
                 }
             }
-            let hover_text = if !ab_repeat.is_off() {
-                "A-B リピート中はループを切り替えられません".to_owned()
-            } else if continuous_active {
+            let hover_text = if continuous_active {
                 "連続再生中はループ無効".to_owned()
+            } else if !ab_repeat.is_off() {
+                "A-B リピート中はループを切り替えられません".to_owned()
             } else {
                 native_label_with_shortcut(
                     match loop_mode {

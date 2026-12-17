@@ -72899,7 +72899,8 @@ impl App {
             ab_repeat: match context.fs_cache().get(&idx) {
                 Some(FsCacheEntry::Video { player, .. }) => player.ab_repeat(),
                 _ => crate::video::AbRepeatState::Off,
-            },
+            }
+            .for_display(self.video_continuous_mode.is_enabled()),
             continuous_mode: self.video_continuous_mode,
             row_secs: self.music_timeline_row_secs,
             normalize_ui_state: context.normalize_ui_state(idx).unwrap_or_default(),
@@ -109399,12 +109400,12 @@ impl App {
         if self.fullscreen_idx != Some(fs_idx) {
             return;
         }
-        if !self.player_ab_repeat(fs_idx).is_off() {
-            self.show_feedback_warning("A-B リピート中はループを切り替えられません".into());
-            return;
-        }
         if self.video_continuous_mode.is_enabled() {
             self.show_feedback_warning("連続再生中はループ無効".to_string());
+            return;
+        }
+        if !self.player_ab_repeat(fs_idx).is_off() {
+            self.show_feedback_warning("A-B リピート中はループを切り替えられません".into());
             return;
         }
         let has_bm = !self.music_bookmark_starts_for(fs_idx).is_empty();
@@ -109819,6 +109820,9 @@ impl App {
                         .map(|c| !c.bookmarks.is_empty())
                         .unwrap_or(false)
                 };
+                if continuous_enabled && !player.ab_repeat().is_off() {
+                    player.clear_ab_repeat();
+                }
                 let enabled = crate::video::ab_repeat::effective_loop_playback(
                     continuous_enabled,
                     player.ab_repeat(),

@@ -8159,6 +8159,40 @@ fn recreated_native_render_config(
     }
 }
 
+// A reused output must discard transient display state before the new player is installed.
+fn reset_ab_repeat_on_source_switch(current: &mut Option<AbRepeatState>) -> AbRepeatState {
+    *current = Some(AbRepeatState::Off);
+    AbRepeatState::Off
+}
+
+#[cfg(test)]
+mod ab_repeat_source_switch_tests {
+    use super::*;
+    #[test]
+    fn source_switch_discards_pending_and_active_ab_display() {
+        for old in [
+            AbRepeatState::APending { a: 2.0 },
+            AbRepeatState::Active { a: 2.0, b: 8.0 },
+        ] {
+            let mut current = Some(old);
+            assert_ne!(current, Some(AbRepeatState::Off));
+            let display = reset_ab_repeat_on_source_switch(&mut current);
+            assert_eq!(display, AbRepeatState::Off);
+            assert_eq!(current, Some(AbRepeatState::Off));
+        }
+        let source = include_str!("mod.rs");
+        let arm = source
+            .split("NativeVideoOutputCommand::SwitchSource { payload } => {")
+            .last()
+            .unwrap()
+            .split("NativeVideoOutputCommand::SwitchPlacement")
+            .next()
+            .unwrap();
+        assert!(arm.contains("reset_ab_repeat_on_source_switch(&mut cur_ab_repeat)"));
+        assert!(arm.contains("presenter.set_overlay_ab_repeat(ab_repeat)"));
+    }
+}
+
 #[cfg(windows)]
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
@@ -9221,6 +9255,8 @@ fn run_native_video_output(
                         );
                         presenter.set_overlay_fallback_file_name(cur_fallback_file_name.clone());
                         presenter.set_overlay_metadata(None);
+                        let ab_repeat = reset_ab_repeat_on_source_switch(&mut cur_ab_repeat);
+                        presenter.set_overlay_ab_repeat(ab_repeat);
                         presenter.set_overlay_timeline_markers(Vec::new());
                         presenter.set_overlay_jump_entries(Vec::new());
                         cur_transcript_snapshot = Default::default();

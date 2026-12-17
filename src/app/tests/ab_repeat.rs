@@ -16,6 +16,9 @@ fn setup(music: bool, pos: f64, playing: bool) -> (phase_c_support::AppTestEnv, 
     let idx = install_native_deadline_player(&mut app, path.clone(), pos, 30.0, playing);
     if music {
         app.items[idx] = GridItem::Audio(path);
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.set_has_video_for_test(false);
+        }
     }
     app.fullscreen_idx = Some(idx);
     app.fs_video_player(idx)
@@ -29,6 +32,198 @@ fn surface(music: bool) -> VideoKeyActionSurface {
         VideoKeyActionSurface::EguiMusic
     } else {
         VideoKeyActionSurface::Native
+    }
+}
+
+fn install_boundaries(app: &mut App, idx: usize, music: bool) {
+    let path = app.fs_video_player(idx).unwrap().path().clone();
+    let bookmarks = [0.0, 5.0, 10.0]
+        .into_iter()
+        .enumerate()
+        .map(|(id, pts_secs)| crate::video_bookmarks::VideoBookmarkMeta {
+            id: id as i64,
+            pts_secs,
+            title: None,
+        })
+        .collect::<Vec<_>>();
+    if music {
+        app.settings.video_loop_mode = crate::settings::VideoLoopMode::Bookmark;
+        app.music_bookmarks_loaded_for = Some(path);
+        app.music_bookmarks = bookmarks;
+    } else {
+        app.settings.video_loop_mode = crate::settings::VideoLoopMode::Chapter;
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.set_chapters_for_test(&[0.0, 5.0, 10.0]);
+        }
+        app.fullscreen_video_marker_cache = Some(FullscreenVideoMarkerCache {
+            fs_idx: idx,
+            path,
+            pin_pts: None,
+            pin_thumbnail: None,
+            pin_thumb_current: false,
+            bookmarks,
+            bookmark_thumbnails: Default::default(),
+            chapter_thumbnails: Default::default(),
+        });
+    }
+}
+
+#[test]
+fn ab_pending_and_cancel_preserve_chapter_and_music_bookmark_crossing() {
+    for music in [false, true] {
+        for presses in [0, 1, 2] {
+            let (mut app, idx) = setup(music, 4.9, true);
+            install_boundaries(&mut app, idx, music);
+            app.apply_current_media_loop_mode(idx);
+            let player = app.fs_video_player(idx).unwrap();
+            let serial = player.current_seek_serial();
+            let baseline = app.last_loop_pos[&idx];
+            player.set_position_for_test(5.01);
+            for _ in 0..presses {
+                assert!(app.advance_ab_repeat(&egui::Context::default(), idx, surface(music)));
+                assert_eq!(app.last_loop_pos[&idx], baseline);
+                assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), 0.0);
+            }
+            if music {
+                app.tick_music_loop_boundary(idx);
+            } else {
+                app.tick_native_video_loop_boundary(idx);
+            }
+            let player = app.fs_video_player(idx).unwrap();
+            assert!(player.current_seek_serial() > serial);
+            assert_eq!(player.user_seek_base_secs(), 0.0);
+        }
+    }
+}
+
+#[test]
+fn ab_repeat_global_continuous_clears_other_registry_context_without_revival() {
+    let (mut app, idx) = setup(false, 3.0, false);
+    let ctx = egui::Context::default();
+    let active = AbRepeatState::Active { a: 2.0, b: 8.0 };
+    app.fs_video_player(idx).unwrap().set_ab_repeat(active);
+    let other = app.push_window_context_for_test(&ctx, 1143, |owner| {
+        let path = PathBuf::from("other.mp4");
+        owner.items = (0..=idx).map(|_| GridItem::Video(path.clone())).collect();
+        owner.fullscreen_idx = Some(idx);
+        let player = VideoPlayer::stream_ready_disconnected_for_test(path);
+        player.set_ab_repeat(active);
+        player.set_loop_target_secs(2.0);
+        owner.fs_cache.insert(
+            idx,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+    });
+    app.set_video_continuous_mode_common(&ctx, idx, VideoContinuousMode::Continuous);
+    assert_eq!(app.player_ab_repeat(idx), AbRepeatState::Off);
+    app.with_viewer_context(other, |owner| {
+        assert_eq!(owner.player_ab_repeat(idx), active);
+        owner.poll_video(&ctx);
+        let player = owner.fs_video_player(idx).unwrap();
+        assert_eq!(player.ab_repeat(), AbRepeatState::Off);
+        assert_eq!(player.loop_target_secs(), 0.0);
+        owner.set_video_continuous_mode_common(&ctx, idx, VideoContinuousMode::Off);
+        owner.poll_video(&ctx);
+        assert_eq!(owner.player_ab_repeat(idx), AbRepeatState::Off);
+    })
+    .unwrap();
+    assert_eq!(app.player_ab_repeat(idx), AbRepeatState::Off);
+}
+
+#[test]
+fn ab_repeat_other_context_open_does_not_clear_same_index_owner() {
+    let (mut app, idx) = setup(false, 3.0, false);
+    let ctx = egui::Context::default();
+    let active = AbRepeatState::Active { a: 2.0, b: 8.0 };
+    app.fs_video_player(idx).unwrap().set_ab_repeat(active);
+    let other = app.push_window_context_for_test(&ctx, 1144, |owner| {
+        owner.items = (0..=idx + 1)
+            .map(|_| GridItem::Image(PathBuf::new()))
+            .collect();
+        owner.fullscreen_idx = Some(idx);
+        owner.fs_cache.insert(
+            idx,
+            FsCacheEntry::Video {
+                player: Box::new(VideoPlayer::stream_ready_disconnected_for_test(
+                    "other.mp4".into(),
+                )),
+                load_seq: 0,
+            },
+        );
+        owner.fs_video_player(idx).unwrap().set_ab_repeat(active);
+    });
+    app.with_viewer_context(other, |owner| {
+        owner.open_fullscreen(idx + 1, HistoryTrigger::UserChosen);
+        assert_eq!(owner.fullscreen_idx, Some(idx + 1));
+        assert_eq!(owner.player_ab_repeat(idx), AbRepeatState::Off);
+    })
+    .unwrap();
+    assert_eq!(app.player_ab_repeat(idx), active);
+}
+
+#[test]
+fn ab_repeat_mode_roundtrip_preserves_player_state_and_active_target() {
+    for state in [
+        AbRepeatState::APending { a: 2.0 },
+        AbRepeatState::Active { a: 2.0, b: 8.0 },
+    ] {
+        let (mut app, idx) = setup(false, 3.0, false);
+        app.fs_video_player(idx).unwrap().set_ab_repeat(state);
+        app.apply_current_media_loop_mode(idx);
+        for audio_mode in [Some(idx), None] {
+            app.video_audio_mode = audio_mode;
+            app.apply_current_media_loop_mode(idx);
+            app.poll_video(&egui::Context::default());
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.ab_repeat(), state);
+            assert_eq!(
+                player.loop_target_secs(),
+                if matches!(state, AbRepeatState::Active { .. }) {
+                    2.0
+                } else {
+                    0.0
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn ab_repeat_handlers_swap_cancel_without_seek_and_ring_loop_is_excluded() {
+    for music in [false, true] {
+        for b in [4.0, 8.1] {
+            let (mut app, idx) = setup(music, 8.0, false);
+            let ctx = egui::Context::default();
+            assert!(app.advance_ab_repeat(&ctx, idx, surface(music)));
+            if music {
+                app.music_seek_to(idx, b);
+            } else {
+                app.handle_native_video_seek_command(&ctx, idx, b);
+            }
+            let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+            assert!(app.advance_ab_repeat(&ctx, idx, surface(music)));
+            let player = app.fs_video_player(idx).unwrap();
+            if b < 8.0 {
+                assert_eq!(player.ab_repeat(), AbRepeatState::Active { a: 4.0, b: 8.0 });
+                assert_eq!(player.user_seek_base_secs(), 4.0);
+            } else {
+                assert_eq!(player.ab_repeat(), AbRepeatState::Off);
+                assert_eq!(player.current_seek_serial(), serial);
+            }
+            assert!(!player.intent_playing());
+            player.set_ab_repeat(AbRepeatState::APending { a: 2.0 });
+            let before = app.settings.video_loop_mode;
+            app.apply_ring_action(
+                &ctx,
+                crate::ring_shortcut::RingShortcutContext::VideoFullscreen,
+                crate::ring_shortcut::RingActionId::VideoLoop,
+                "ab_repeat_test",
+            );
+            assert_eq!(app.settings.video_loop_mode, before);
+        }
     }
 }
 
@@ -319,6 +514,9 @@ fn ab_repeat_admitted_open_clears_old_cached_player_but_refresh_keeps_it() {
             },
         );
     }
+    app.settings.video_loop_mode = crate::settings::VideoLoopMode::Full;
+    app.items[first + 1] = GridItem::Image(PathBuf::new());
+    app.fs_cache.remove(&(first + 1));
     app.fullscreen_idx = Some(first);
     let ab = AbRepeatState::Active { a: 2.0, b: 8.0 };
     app.fs_video_player(first).unwrap().set_ab_repeat(ab);
@@ -336,5 +534,11 @@ fn ab_repeat_admitted_open_clears_old_cached_player_but_refresh_keeps_it() {
         .fs_video_player(first)
         .expect("neighbor remains cached without a native source handoff");
     assert_eq!(player.ab_repeat(), AbRepeatState::Off);
+    assert_eq!(player.loop_target_secs(), 0.0);
+    app.open_fullscreen(first, HistoryTrigger::UserChosen);
+    app.poll_video(&egui::Context::default());
+    let player = app.fs_video_player(first).unwrap();
+    assert_eq!(player.ab_repeat(), AbRepeatState::Off);
+    assert!(player.loop_enabled_for_test());
     assert_eq!(player.loop_target_secs(), 0.0);
 }

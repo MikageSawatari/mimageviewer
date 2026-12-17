@@ -25,6 +25,11 @@ pub enum AbRepeatAdvance {
 }
 
 impl AbRepeatState {
+    /// Continuous playback is global; snapshots can precede this context's next poll.
+    pub fn for_display(self, continuous: bool) -> Self {
+        if continuous { Self::Off } else { self }
+    }
+
     pub fn is_off(self) -> bool {
         matches!(self, Self::Off)
     }
@@ -98,6 +103,18 @@ pub fn effective_loop_playback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuous_display_masks_pending_and_active_before_context_poll() {
+        for state in [
+            AbRepeatState::Off,
+            AbRepeatState::APending { a: 2.0 },
+            AbRepeatState::Active { a: 2.0, b: 8.0 },
+        ] {
+            assert_eq!(state.for_display(true), AbRepeatState::Off);
+            assert_eq!(state.for_display(false), state);
+        }
+    }
 
     #[test]
     fn ab_repeat_advance_transitions_and_swapped_endpoints() {
