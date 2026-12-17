@@ -308,24 +308,20 @@ pub(in crate::video) fn open(
                         let mut samples = vec![0.0; frames as usize * 2];
                         let mut converter = Converter::default();
                         let mut write = || -> windows::core::Result<()> {
-                            let data = unsafe { output.GetBuffer(frames)? };
-                            let bytes = unsafe {
-                                std::slice::from_raw_parts_mut(
-                                    data,
-                                    samples.len() * candidate.encoding.bytes(),
-                                )
-                            };
-                            render_bytes(
-                                &mut render,
-                                &mut samples,
-                                &mut converter,
-                                candidate.encoding,
-                                bytes,
-                            );
-                            unsafe {
-                                output.ReleaseBuffer(frames, 0)?;
-                            }
-                            Ok(())
+                            render_to_device(&mut render, &mut samples, |samples| {
+                                let data = unsafe { output.GetBuffer(frames)? };
+                                let bytes = unsafe {
+                                    std::slice::from_raw_parts_mut(
+                                        data,
+                                        samples.len() * candidate.encoding.bytes(),
+                                    )
+                                };
+                                render_bytes(samples, &mut converter, candidate.encoding, bytes);
+                                unsafe {
+                                    output.ReleaseBuffer(frames, 0)?;
+                                }
+                                Ok(())
+                            })
                         };
                         let _started = Started(client.clone());
                         let mut opened = OpenedFormat::shared(rate, id, label);

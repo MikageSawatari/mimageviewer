@@ -45,19 +45,21 @@ fn stream_end_if_started(started: bool, emit: impl FnOnce()) {
         emit();
     }
 }
-fn render_bytes(
-    mut render: impl FnMut(&mut [f32]),
-    samples: &mut [f32],
-    converter: &mut Converter,
-    encoding: Encoding,
-    out: &mut [u8],
-) {
-    render(samples);
+fn render_bytes(samples: &[f32], converter: &mut Converter, encoding: Encoding, out: &mut [u8]) {
     if samples.iter().all(|sample| *sample == 0.0) {
         out.fill(0);
     } else {
         converter.write(samples, encoding, out);
     }
+}
+fn render_to_device<T, E>(
+    render: impl FnOnce(&mut [f32]),
+    samples: &mut [f32],
+    device: impl FnOnce(&[f32]) -> Result<T, E>,
+) -> Result<T, E> {
+    // Finish source locks and clock updates before acquiring the device buffer.
+    render(samples);
+    device(samples)
 }
 fn optional_mmcss<T, E>(result: Result<T, E>, failed: impl FnOnce(E)) -> Option<T> {
     match result {
@@ -267,25 +269,69 @@ mod tests {
         let mut samples = [0.5; 16];
         let mut bytes = [255; 32];
         for _ in 0..4 {
-            render_bytes(
+            render_to_device(
                 |out| out.fill(0.0),
                 &mut samples,
-                &mut converter,
-                Encoding::Int16,
-                &mut bytes,
-            );
+                |samples| {
+                    render_bytes(samples, &mut converter, Encoding::Int16, &mut bytes);
+                    Ok::<_, ()>(())
+                },
+            )
+            .unwrap();
             assert_eq!(bytes, [0; 32]);
             assert_eq!(converter.0, seed);
         }
-        render_bytes(
+        render_to_device(
             |out| out.fill(0.25),
             &mut samples,
-            &mut converter,
-            Encoding::Int16,
-            &mut bytes,
-        );
+            |samples| {
+                render_bytes(samples, &mut converter, Encoding::Int16, &mut bytes);
+                Ok::<_, ()>(())
+            },
+        )
+        .unwrap();
         assert_ne!(converter.0, seed);
         assert_ne!(bytes, [0; 32]);
+    }
+    #[test]
+    fn render_precedes_device_acquisition_and_panic_never_acquires() {
+        use std::cell::{Cell, RefCell};
+        let events = RefCell::new(Vec::new());
+        let mut samples = [0.0; 2];
+        let mut converter = Converter::default();
+        render_to_device(
+            |out| {
+                events.borrow_mut().push("render");
+                out.fill(0.25);
+            },
+            &mut samples,
+            |samples| {
+                events.borrow_mut().push("GetBuffer");
+                assert_eq!(samples, &[0.25; 2]);
+                render_bytes(samples, &mut converter, Encoding::Int16, &mut [0; 4]);
+                events.borrow_mut().push("convert");
+                events.borrow_mut().push("ReleaseBuffer");
+                Ok::<_, ()>(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            *events.borrow(),
+            vec!["render", "GetBuffer", "convert", "ReleaseBuffer"]
+        );
+        let acquired = Cell::new(false);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: Result<(), ()> = render_to_device(
+                |_| panic!("render failed"),
+                &mut samples,
+                |_| {
+                    acquired.set(true);
+                    Ok(())
+                },
+            );
+        }));
+        assert!(result.is_err());
+        assert!(!acquired.get());
     }
     #[test]
     fn only_active_endpoint_can_supply_exclusive_default_rate() {
