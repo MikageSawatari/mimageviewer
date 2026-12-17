@@ -117,11 +117,14 @@ fn first_request_950_updated_pack_routes_nomosuni_with_worker_tile_and_scale() {
     owner.pack_updated(crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(Some(
         2,
     )));
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("nomosuni.onnx");
+    std::fs::write(&path, b"route fixture only").unwrap();
     let progress = LoadingProgress::default();
     let local_loads = Mutex::new(Vec::new());
     let prepared = prepare_selected(
         ModelKind::UpscaleNomosUni2x,
-        "nomosuni.onnx".into(),
+        path,
         &owner,
         &progress,
         &local_loads,
