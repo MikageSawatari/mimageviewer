@@ -472,7 +472,7 @@ struct SourceBasis {
 ### 7.7 寸法と縦横比 (第 1 回レビュー #11)
 
 - 書き出しの縦横比: 素材に合わせる / 16:9 / 9:16 / 1:1 / 4:5 (パラパラ再生 §22.3 と同じ選択肢)。素材に合わせる以外は、中央を切り取る固定の枠で画像を切り取る。カメラがあるときはcamera.aspectが正本で、出力設定もその値を使う。
-- **書き出しに使える寸法**: 作業の寸法とcamera.aspect（カメラが無いときは出力のaspect）から画素単位の基準cropの辺長を直接計算し、`max(start.zoom, middle.zoom)`で割った寸法を `E` とする（カメラが無ければ拡大率は1）。生成した矩形のmax−minを画素へ戻す計算は使わず、centerの位置で候補寸法が変わらないようにする。整数への切り捨ては共通helperで行い、f32で保存したzoomの表現誤差に由来する差だけを考慮する。候補・validate・preview・available_sizeはこの同じhelperを通す。誤差予算は`MAX_WORK_EDGE × u / (1-u)`（`u = f32::EPSILON / 2`）。f32の単位丸め誤差が`u`、zoomが1以上、使える辺がMAX_WORK_EDGE以下であることから、除算への伝播を含む画素寸法への誤差はこの上限内となる。MAX_WORK_EDGE=2560では約0.000152588pxで、1pxより十分小さい。新しい一般的な画像一致の許容差ではなく、保存したf32のzoomを整数寸法へ変える一箇所だけの規則とする。長辺の候補は、この規則で求めた使える整数長辺以下のものだけ出す。候補が1つも残らないときは、その長辺を「実寸」として1つだけ出す。
+- **書き出しに使える寸法**: 作業の寸法とcamera.aspect（カメラが無いときは出力のaspect）から画素単位の基準cropの辺長を直接計算し、`max(start.zoom, middle.zoom)`で割った寸法を `E` とする（カメラが無ければ拡大率は1）。生成した矩形のmax−minを画素へ戻す計算は使わず、centerの位置で候補寸法が変わらないようにする。整数への切り捨ては共通helperで行い、f32で保存したzoomの表現誤差に由来する差だけを考慮する。候補・validate・preview・available_sizeはこの同じhelperを通す。誤差予算は各辺の`E × u / (1-u)`（`u = f32::EPSILON / 2`）。保存zoomが意図したzoomの`1+d`倍（`|d|≤u`）なら、計算した辺Eと意図した辺`E×(1+d)`の差は高々`E×u`であり、除算の相対誤差の保守的な上限として上式を使う。画像全体の上限から一律に許容を与えず、小さい辺にはその辺だけの予算を使う。1080pxでは約0.000064373px。zoomが1以上で辺がMAX_WORK_EDGE以下なので、最大でも2560pxで約0.000152588pxとなり、1pxより十分小さい。新しい一般的な画像一致の許容差ではなく、保存したf32のzoomを整数寸法へ変える一箇所だけの規則とする。長辺の候補は、この規則で求めた使える整数長辺以下のものだけ出す。候補が1つも残らないときは、その長辺を「実寸」として1つだけ出す。
 - 丸め: 短辺 = round(長辺 × 比)。MP4 は各辺を偶数に切り下げ、最低 2。GIF は各辺を最低 1。編集中の「書き出しの枠で見る」とマスクjobを受け付けたフレームの背景表示は、設定が未確定なので同じEから求める最大の整数長辺を使う。書き出し画面は選択中のdialog設定、書き出し中はoperationの設定のcanvas_size、完了画面は実際に書き出したsummary.sizeを使う。選択済みの長辺を最大値へ置き換えない。描画用のcrop矩形を整数へ切り捨てて表示の比を作らない。パラパラ再生の寸法の規則 (`src/flipbook/export_model.rs:377` の `canvas_size`) と同じ考え方。
 - 例: 2560×1440 の素材を 9:16 で切ると、枠は 810×1440。1.3 倍のカメラなら `E` は約 623×1108 で、MP4 の候補は 720 と 1080 だけになる。
 
@@ -1476,3 +1476,19 @@ fixC6実装の引き継ぎ:
 変更ファイルは`src/loop_anim/model.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/exporting.rs`、`src/ui_loop_anim/reopen_tests.rs`、新規`src/ui_loop_anim/preview_size_tests.rs`、本正本。直接rustfmtとgit diff --checkのみ実施。cargo/ビルド/テスト/製品起動/コミット/ブランチ切替は未実行。
 
 統括向けfilterは`test(camera_zoom) | test(preview_size) | test(c3_reopen_cancel_decode_failure_and_aspect_mismatch_preserve_previous_source_draft)`。関連全体は従前の`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。
+
+
+#### カメラの値保持・再レビュー3回目への対応（fixC7）
+
+統括報告ではプレビューのGPU回帰が168件中唯一失敗し、callback数が0だった。実装担当はテストを実行していない。ソースで以下の原因と前提を照合した。
+
+| 指摘 | 原因・対応 | テスト |
+| --- | --- | --- |
+| 初回非表示passの検査 | vendorのAreaは状態未登録ならsizing passとなり（area.rs）、そのUiをinvisibleにする。Painter::addは非表示のcallbackをShape::Noopへ置き換える。既存のモーダル入力テストも最初に空入力で描画を済ませてから次の入力を送っており、共通の2-pass helperは無い。新規GPU回帰も同じContext/sessionで初回を描き、2回目の可視passだけからcallbackを採る。件数・出力比のassertは維持する | 変更・GPU: `fixed_export_phases_preview_selected_output_size_instead_of_available_size` |
+| 小さい辺への過大な誤差予算 | fixC6のMAX_WORK_EDGE基準の一律予算は、1188×660のnext_up(1.1)で不足約0.00014045pxも吸収していた。共通floor_available_edgeの一箇所だけを各辺E基準の`E × u / (1-u)`へ変更する。1080付近では約0.000064373pxなので、1.1f32は1080を含み、直上のf32は含めない。保存poseの検査には流用しない | 変更・非GPU: `camera_zoom_f32_integer_boundary_rounding_is_shared_by_size_consumers` |
+
+非GPU回帰へ1188×660/1080境界を追加した。従前の1408×792/1.1と1536×864/1.2の1280境界、それぞれの直上のf32、左右/中央のcenter、候補・validate・available_size・previewの照合は維持する。§7.7の現仕様も辺ごとの予算へ更新した。上記fixC6のMAX_WORK_EDGE一律予算の記載は当時の履歴であり、このfixC7で置き換える。
+
+変更ファイル: `src/loop_anim/model.rs`、`src/ui_loop_anim/preview_size_tests.rs`、本正本。製品の描画経路・GPU uniform・通知文言は変更しない。PNGの追加/更新は行わない。cargo（fmt/checkを含む）・ビルド・テスト・製品起動・コミット・ブランチ切替は実行しない。直接rustfmtとgit diff --checkの静的検査だけを行う。
+
+統括向けfilter: `test(camera_zoom_f32_integer_boundary_rounding_is_shared_by_size_consumers) | test(fixed_export_phases_preview_selected_output_size_instead_of_available_size)`。関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。

@@ -1973,12 +1973,16 @@ mod tests {
     }
     #[test]
     fn camera_zoom_f32_integer_boundary_rounding_is_shared_by_size_consumers() {
-        for (size, zoom) in [([1408, 792], 1.1_f32), ([1536, 864], 1.2_f32)] {
-            // The decimal knob values undershoot 1280 by ~0.000028/0.000051 px,
-            // inside the f32 rounding budget. Their next representable zooms
-            // undershoot by ~0.000166/0.000178 px, outside that budget: those
-            // deliberately smaller frames must exclude 1280, without tolerance
-            // growing to swallow each successive representable zoom.
+        for (size, zoom, boundary) in [
+            ([1408, 792], 1.1_f32, 1280),
+            ([1536, 864], 1.2_f32, 1280),
+            ([1188, 660], 1.1_f32, 1080),
+        ] {
+            // The decimal knob values are inside each edge's f32 rounding
+            // budget, but their next representable zooms are outside it.
+            // In particular, 1188/next_up(1.1) undershoots 1080 by ~0.000140px:
+            // below the old MAX_WORK_EDGE budget, above this edge's ~0.000064px.
+            // A small frame must not inherit the error budget of a larger one.
             for (zoom, accepted) in [(zoom, true), (f32::from_bits(zoom.to_bits() + 1), false)] {
                 for x in [0., 0.5, 1.] {
                     let mut doc = doc();
@@ -1992,18 +1996,21 @@ mod tests {
                     doc.validate().unwrap();
                     let options = LoopAnimExportOptions {
                         aspect: AspectRatio::Source,
-                        long_edge: 1280,
+                        long_edge: boundary,
                         ..Default::default()
                     };
-                    assert_eq!(options.long_edge_candidates(&doc).contains(&1280), accepted);
+                    assert_eq!(
+                        options.long_edge_candidates(&doc).contains(&boundary),
+                        accepted
+                    );
                     assert_eq!(options.validate(&doc).is_ok(), accepted);
                     assert_eq!(
                         options.available_size(&doc)[0],
-                        if accepted { 1280. } else { 1279. }
+                        (if accepted { boundary } else { boundary - 1 }) as f32
                     );
                     assert_eq!(
                         options.preview_size(&doc)[0],
-                        if accepted { 1280 } else { 1278 }
+                        if accepted { boundary } else { boundary - 2 }
                     );
                 }
             }
@@ -2081,13 +2088,16 @@ mod tests {
 }
 
 /// An f32 zoom in [1, 1.3] has relative representation error at most
-/// u = EPSILON/2. For an edge <= MAX_WORK_EDGE, division by that zoom can
-/// undershoot an integer by at most MAX_WORK_EDGE*u/(1-u). At 2560 this is
-/// about 0.000153 pixels (over 6500 times smaller than 1 pixel). This budget
-/// belongs only to quantizing pixel extents, never to pose validation.
+/// u = EPSILON/2. If the stored zoom is z*(1+d), |d| <= u, the computed edge
+/// E differs from the intended edge E*(1+d) by at most E*u. Use E*u/(1-u)
+/// as a conservative division-error bound, local to this edge rather than
+/// MAX_WORK_EDGE: a small frame must not absorb a different f32 zoom using a
+/// larger frame's budget. The bound is ~0.000064px at 1080, and at most
+/// ~0.000153px for MAX_WORK_EDGE=2560 (over 6500 times smaller than 1 pixel).
+/// This belongs only to quantizing pixel extents, never to pose validation.
 fn floor_available_edge(edge: f64) -> u32 {
     let u = f64::from(f32::EPSILON) * 0.5;
-    let allowance = f64::from(limits::MAX_WORK_EDGE) * u / (1. - u);
+    let allowance = edge * u / (1. - u);
     (edge + allowance).floor().max(0.) as u32
 }
 

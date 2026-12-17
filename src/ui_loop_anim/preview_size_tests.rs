@@ -107,30 +107,37 @@ mod gpu_tests {
                 export_options: options,
             };
             let mut rects = Vec::new();
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1093., 614.),
-                    )),
-                    focused: true,
-                    ..Default::default()
-                },
-                |ui| {
-                    let (close, job, _) = draw_session_with_input(
-                        ui.ctx(),
-                        &mut session,
-                        Instant::now(),
-                        &app.keymap,
-                        Some(&render),
-                        false,
-                    )
-                    .unwrap();
-                    assert!(!close && job.is_none());
-                    rects = callback_rects(ui.ctx());
-                },
-            )
-            .drop_without_applying_deltas();
+            // Area's first pass measures its size with an invisible painter
+            // (callbacks become Noop). Keep the same Context/session and inspect
+            // the following visible pass, as other modal fixtures warm up first.
+            for pass in 0..2 {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1093., 614.),
+                        )),
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let (close, job, _) = draw_session_with_input(
+                            ui.ctx(),
+                            &mut session,
+                            Instant::now(),
+                            &app.keymap,
+                            Some(&render),
+                            false,
+                        )
+                        .unwrap();
+                        assert!(!close && job.is_none());
+                        if pass == 1 {
+                            rects = callback_rects(ui.ctx());
+                        }
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
             assert_eq!(rects.len(), 1, "one production preview callback");
             let shown = rects[0];
             let output_ratio = output[0] as f32 / output[1] as f32;
