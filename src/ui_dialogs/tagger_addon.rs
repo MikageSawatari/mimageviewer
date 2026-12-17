@@ -359,6 +359,7 @@ impl App {
             self.tagger_setup.addon.progress(),
             self.tagger_setup.addon.operation(),
             self.tagger_setup.addon.root(),
+            self.show_preferences,
         );
         match action {
             Action::Download => match self.tagger_setup.addon.start_install() {
@@ -413,13 +414,14 @@ fn draw_dialog(
     progress: &InstallProgress,
     operation: AddonOperation,
     root: &std::path::Path,
+    preferences_open: bool,
 ) -> Action {
     let mut open = true;
     let mut action = Action::None;
     let screen = ctx.content_rect();
     let margin = 16.0;
     let modal = super::modal_backdrop::ModalWindow::new(egui::Id::unique("tagger_model_dialog"));
-    if dialog.is_modal() {
+    if super::modal_backdrop::preferences_model_backdrop(preferences_open, dialog.is_modal()) {
         modal.show_backdrop(ctx, egui::Id::unique("tagger_model_dialog_backdrop"));
     }
     modal.window("AI タグ付けの追加モデル")
@@ -715,6 +717,7 @@ mod tests {
                                 &InstallProgress::Idle,
                                 operation,
                                 std::path::Path::new("C:/disposable/addons/tagger"),
+                                true,
                             );
                             if result != Action::None {
                                 *action = result;
@@ -751,6 +754,7 @@ mod footprint_tests {
                 &InstallProgress::Idle,
                 AddonOperation::None,
                 std::path::Path::new("C:/disposable/tagger"),
+                true,
             );
         });
     }
@@ -767,6 +771,14 @@ mod footprint_tests {
 mod backdrop_tests {
     use super::*;
     use crate::ui_dialogs::modal_backdrop::test_support::check_child;
+
+    #[test]
+    fn tagger_confirmation_without_preferences_keeps_progress_peer_clickable() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_model_confirmation_without_preferences(
+            |app| app.tagger_setup.dialog = Some(Dialog::Confirm),
+            |app, ctx| app.show_tagger_setup_dialog(ctx),
+        );
+    }
 
     #[test]
     fn tagger_setup_modal_keeps_preferences_opaque_and_blocks_pointer_until_cancel() {
@@ -830,6 +842,7 @@ mod backdrop_tests {
                             &progress,
                             AddonOperation::None,
                             std::path::Path::new("test-model"),
+                            true,
                         );
                         if !expected {
                             egui::Window::new("peer")

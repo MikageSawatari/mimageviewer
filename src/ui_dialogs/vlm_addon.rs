@@ -484,6 +484,7 @@ impl App {
             warning,
             progress,
             self.vlm_setup.addon.operation(),
+            self.show_preferences,
         );
         match action {
             Action::Download if self.vlm_caption_job_running() => return,
@@ -542,12 +543,13 @@ fn draw_dialog(
     warning: bool,
     progress: &InstallProgress,
     operation: AddonOperation,
+    preferences_open: bool,
 ) -> Action {
     let mut action = Action::None;
     let mut open = true;
     let content = ctx.content_rect();
     let modal = super::modal_backdrop::ModalWindow::new(egui::Id::unique("vlm_model_dialog"));
-    if dialog.is_modal() {
+    if super::modal_backdrop::preferences_model_backdrop(preferences_open, dialog.is_modal()) {
         modal.show_backdrop(ctx, egui::Id::unique("vlm_model_dialog_backdrop"));
     }
     modal.window("AI 説明文のモデル")
@@ -990,6 +992,7 @@ mod tests {
                                     bytes_total: 1000,
                                 },
                                 operation,
+                                true,
                             );
                             if result != Action::None {
                                 *action = result;
@@ -1051,6 +1054,7 @@ mod tests {
                     true,
                     &InstallProgress::Idle,
                     AddonOperation::None,
+                    true,
                 );
             });
         harness.run();
@@ -1105,6 +1109,7 @@ mod footprint_tests {
                 false,
                 &InstallProgress::Idle,
                 AddonOperation::None,
+                true,
             );
         });
     }
@@ -1121,6 +1126,14 @@ mod footprint_tests {
 mod backdrop_tests {
     use super::*;
     use crate::ui_dialogs::modal_backdrop::test_support::check_child;
+
+    #[test]
+    fn vlm_confirmation_without_preferences_keeps_progress_peer_clickable() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_model_confirmation_without_preferences(
+            |app| app.vlm_setup.dialog = Some(Dialog::Confirm(Vec::new().into())),
+            |app, ctx| app.show_vlm_addon_dialog(ctx),
+        );
+    }
 
     #[test]
     fn vlm_setup_modal_keeps_preferences_opaque_and_blocks_pointer_until_cancel() {
@@ -1180,7 +1193,8 @@ mod backdrop_tests {
                     },
                     |ui| {
                         let ctx = ui.ctx();
-                        let _ = draw_dialog(ctx, &dialog, false, &progress, AddonOperation::None);
+                        let _ =
+                            draw_dialog(ctx, &dialog, false, &progress, AddonOperation::None, true);
                         if !expected {
                             egui::Window::new("peer")
                                 .id(other.id)

@@ -1,4 +1,8 @@
 //! Native modal input boundary for resizable foreground windows.
+pub(super) fn preferences_model_backdrop(preferences_open: bool, modal_open: bool) -> bool {
+    preferences_open && modal_open
+}
+
 pub(super) struct ModalWindow {
     id: egui::Id,
 }
@@ -13,7 +17,9 @@ impl ModalWindow {
         let layer = backdrop.area.layer();
         // Areas drains sublayer registrations at end_pass: call only in modal phases.
         ctx.set_sublayer(layer, self.layer());
-        ctx.move_to_top(layer);
+        // Area::begin raises a newly visible backdrop. Raising it every pass
+        // would overtake later modals/popups. set_sublayer preserves adjacency
+        // even when the child Window already existed before this backdrop.
         backdrop.show(ctx, |_| {});
     }
 
@@ -29,8 +35,156 @@ impl ModalWindow {
 }
 
 #[cfg(test)]
+mod stacking_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn later_modal_keeps_top_layer_and_pointer_input_in_both_orders() {
+        for (first_window, later_window) in [(true, false), (false, true), (true, true)] {
+            let later_id = egui::Id::unique("later-backdrop");
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(1800.0, 1200.0))
+                .build_ui_state(
+                    move |ui, state: &mut (bool, usize)| {
+                        let ctx = ui.ctx();
+                        for (later, window, active) in
+                            [(false, first_window, true), (true, later_window, state.0)]
+                        {
+                            let backdrop_id = if later {
+                                later_id
+                            } else {
+                                egui::Id::unique("first-backdrop")
+                            };
+                            let mut body = |ui: &mut egui::Ui| {
+                                if ui
+                                    .button(if later {
+                                        "later action"
+                                    } else {
+                                        "first action"
+                                    })
+                                    .clicked()
+                                    && later
+                                {
+                                    state.1 += 1;
+                                }
+                            };
+                            if window {
+                                let modal = ModalWindow::new(egui::Id::unique(if later {
+                                    "later-window"
+                                } else {
+                                    "first-window"
+                                }));
+                                if active {
+                                    modal.show_backdrop(ctx, backdrop_id);
+                                }
+                                // The later Window already exists before its backdrop.
+                                modal
+                                    .window(if later { "later" } else { "first" })
+                                    .default_pos(egui::pos2(
+                                        if later { 1000.0 } else { 40.0 },
+                                        40.0,
+                                    ))
+                                    .show(ctx, &mut body);
+                            } else if active {
+                                egui::Modal::new(backdrop_id).show(ctx, &mut body);
+                            }
+                        }
+                    },
+                    (false, 0),
+                );
+            harness.run_steps(12);
+            harness.state_mut().0 = true;
+            harness.run_steps(20);
+            let later_layer = egui::LayerId::new(egui::Order::Foreground, later_id);
+            assert_eq!(
+                harness.ctx.memory(|m| m.top_modal_layer()),
+                Some(later_layer)
+            );
+            if later_window {
+                let layers: Vec<_> = harness.ctx.memory(|m| m.layer_ids().collect());
+                let at = layers.iter().position(|l| *l == later_layer).unwrap();
+                assert_eq!(layers[at + 1].id, egui::Id::unique("later-window"));
+            }
+            let pos = harness.get_by_label("later action").rect().center();
+            harness.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(1);
+            }
+            assert_eq!(harness.state().1, 1);
+            harness.run_steps(12);
+            assert_eq!(
+                harness.ctx.memory(|m| m.top_modal_layer()),
+                Some(later_layer)
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod test_support {
     use egui_kittest::kittest::Queryable;
+
+    pub(crate) fn check_model_confirmation_without_preferences(
+        init: impl Fn(&mut crate::app::App),
+        draw: impl Fn(&mut crate::app::App, &egui::Context),
+    ) {
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            assert!(!app.show_preferences);
+            init(&mut app);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(move |ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, theme);
+                })
+                .with_size(egui::vec2(1800.0, 1200.0))
+                .build_ui_state(
+                    |ui, state: &mut (crate::app::AppTestEnvForTest, usize)| {
+                        egui::Window::new("progress peer")
+                            .default_pos(egui::pos2(1100.0, 40.0))
+                            .show(ui.ctx(), |ui| {
+                                if ui.button("stop peer").clicked() {
+                                    state.1 += 1;
+                                }
+                            });
+                        draw(&mut state.0, ui.ctx());
+                    },
+                    (app, 0),
+                );
+            harness.run_steps(20);
+            let peer = window_layer("progress peer");
+            assert!(harness.ctx.memory(|m| m.top_modal_layer()).is_none());
+            assert!(harness.ctx.memory(|m| m.allows_interaction(peer)));
+            let color = egui::Modal::new(egui::Id::unique("unused")).backdrop_color;
+            assert!(
+                !painted_rects(harness.output())
+                    .iter()
+                    .any(|r| r.rect == harness.ctx.content_rect() && r.fill == color)
+            );
+            let pos = harness.get_by_label("stop peer").rect().center();
+            harness.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(1);
+            }
+            assert_eq!(harness.state().1, 1);
+        }
+    }
 
     pub(crate) fn window_layer(title: &str) -> egui::LayerId {
         egui::LayerId::new(

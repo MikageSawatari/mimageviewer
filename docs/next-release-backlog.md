@@ -121,10 +121,12 @@
 - 原因 (コードから): `src/ui_dialogs/preferences.rs` の「環境設定」の Window を `.enabled(false)` で止めていて、egui は枠ごと不透明度を下げる。設定の書き出し (transfer)・操作スクリプトの確認・登録 (registration)・VLM・タグ付け・フォルダ背景の確認の 6 つは v6.2.0 から同じ作り。`settings_restore.rs` の `.enabled(!preferences_transfer_open)` も同型。
 - 直し方: AI 連携の登録確認 (9a762799b) と同じく、背面を disabled にせず `egui::Modal` の backdrop の上にダイアログを `set_sublayer` で載せる。v6.3 のユーザーモデルのダイアログの直しと同じ形にそろえる。
 - 実装: 大きさを変えられる子の Window は `ui_dialogs/modal_backdrop.rs` の `ModalWindow` (Window の ID・層と backdrop をまとめる) を使う。AI 連携の登録確認・ユーザーモデル・VLM・タグ付けの 4 つ。「環境設定」と「設定の復元」の Window から `.enabled(...)` を外した。すでに `egui::Modal` の子 (書き出し/取り込み・操作スクリプトの確認・フォルダの背景色の確認) は自前の backdrop で背面を止める。書き出し/取り込みの入口は「設定の復元」で、開いている環境設定もその背面になる。
-- VLM・タグ付けは、`modal_open()` の状態 (確認・確かめ中・削除の確認など) だけ backdrop を出す。取得中・完了・エラーは今までどおりモデルレス (背面を止めない)。これらの modal の状態は app.rs の共通の modal の理由に前から入っていて、どの入口から開いても背面の入力は止まっていた。backdrop を足しても入力の挙動は変わらず、背面が暗くなるだけ (設計担当の判断、2026-12-17)。
+- VLM・タグ付けの backdrop は、環境設定が開いていて、かつ `modal_open()` の状態 (確認・確かめ中・削除の確認など) のときだけ出す (判定は `modal_backdrop::preferences_model_backdrop`)。環境設定が閉じていれば今までどおり backdrop なしで、別の進捗窓 (説明文の作成・自動タグ付け) の「中止」も押せる。取得中・完了・エラーはモデルレスのまま。環境設定・進捗窓・モデルの確認が同時に開いている間だけは進捗窓も止まる (統括へ報告、設計担当の判断 2026-12-17)。
+- 層の順: `ModalWindow` は毎 pass の `move_to_top` をしない。新しく見えた backdrop は `Area::begin` が前面へ出し、子の Window は `set_sublayer` で backdrop の真上に置く。後から開いた別の modal が下へ沈まない (テスト `later_modal_keeps_top_layer_and_pointer_input_in_both_orders`)。
+- 既知の制約: egui の modal は前の pass の登録で背面の入力を止めるので、子を開く要求が子の描画より後に来る入口 (タグ付け・書き出し/取り込み・VLM の再試行) では、子が初めて描かれる pass だけ親の入力が止まらない。mIV のほかの egui::Modal の確認と同じ遅れ。1 本のマウスでここに届くのは、子を開いたボタンを同じ pass にもう一度押した場合で、どの入口でも同じ子が開き直すだけで親の設定・ページ・適用・閉じるは変わらない (コードの読み、2026-12-17)。VLM の再試行だけは、2 回目が子の「閉じる」に重なれば子が閉じる。仕組みは足さない。
 - 操作スクリプトの確認とフォルダの背景色の確認は、egui::Modal の既定どおり背面のクリックで子をキャンセルする今の挙動を保つ (設計担当の判断、2026-12-17)。親の OK・キャンセル・ツリーには届かない。
 - 親の入力: 親のボタン・ツリー・TextEdit/IME・ScrollArea は、modal の層の入力の止め方 (`allows_interaction`、vendor の egui の 9a762799b の変更) で止まる。親が直接拾う Enter/Escape の今の gate と、子を開くときの `Popup::close_all` はそのまま。
-- テスト: 6 つの子 (+ 設定の復元から開く書き出し/取り込み) について、Light/Dark で、親の枠が不透明・全画面の backdrop・modal の層・生の pointer で押した親の OK/キャンセル/ツリーが効かない・子を閉じた後は効く、を確かめる。VLM・タグ付けは modal ↔ モデルレスの移り変わりも。「環境設定」「設定の復元」の Window に `.enabled(` を戻さない source の検査 (`modal_parents_must_not_disable_the_window_frame`)。
+- テスト: 6 つの子 (+ 設定の復元から開く書き出し/取り込み) について、Light/Dark で、親の枠が不透明・全画面の backdrop・modal の層・生の pointer で押した親の OK/キャンセル/ツリーが効かない・子を閉じた後は効く、を確かめる。VLM・タグ付けは modal ↔ モデルレスの移り変わりも。「環境設定」「設定の復元」の Window に `.enabled(` を戻さない source の検査 (`modal_parents_must_not_disable_the_window_frame`)。 環境設定が閉じているときの VLM・タグ付けの確認は、別の窓のボタンを止めない (`*_confirmation_without_preferences_keeps_progress_peer_clickable`)。
 - 同じ形の残り (範囲外): `src/ui_composition_editor.rs` の本の構成の編集の Window の `.enabled(...)`。
 
 ### 1.1119 最小化していたメインの窓を、外部から開いた閲覧の窓 (`--view`・ブラウザ連携) の間も最小化のまま保つ — 利用者の要望 (2026-12-16)
