@@ -52,7 +52,7 @@ impl FsProgressLine {
             &painter,
             rect,
             self,
-            ctx.input(|i| (i.time as f32 * 0.8).fract()),
+            ctx.input(|i| (i.time * 0.8).fract() as f32),
         );
         ctx.move_to_top(layer);
         if self == Self::Indeterminate {
@@ -122,6 +122,28 @@ pub(crate) fn paint_at_phase(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_and_seek_label_independently_default_when_missing() {
+        let mut payload = serde_json::to_value(crate::settings::Settings::default()).unwrap();
+        payload
+            .as_object_mut()
+            .unwrap()
+            .remove("fullscreen_progress_style");
+        payload
+            .as_object_mut()
+            .unwrap()
+            .remove("fullscreen_seek_page_label_position");
+        let settings: crate::settings::Settings = serde_json::from_value(payload).unwrap();
+        assert_eq!(
+            settings.fullscreen_progress_style,
+            FullscreenProgressStyle::Standard
+        );
+        assert_eq!(
+            settings.fullscreen_seek_page_label_position,
+            crate::settings::FullscreenSeekPageLabelPosition::FollowBar
+        );
+    }
 
     #[test]
     fn progress_style_serde_default_and_unknown() {

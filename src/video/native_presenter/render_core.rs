@@ -22076,6 +22076,182 @@ mod chrome_suppression_interaction_tests {
         }
     }
 
+    fn native_seek_shape_any(
+        shape: &egui::Shape,
+        predicate: &impl Fn(&egui::Shape) -> bool,
+    ) -> bool {
+        predicate(shape)
+            || match shape {
+                egui::Shape::Vec(children) => children
+                    .iter()
+                    .any(|child| native_seek_shape_any(child, predicate)),
+                _ => false,
+            }
+    }
+
+    fn assert_native_seek_frame(
+        overlay: &NativeEguiOverlayState,
+        output: &NativeOverlayLogicalOutput,
+        presentation: FsProgressStyle,
+        box_visible: bool,
+        line_visible: bool,
+    ) {
+        assert_eq!(overlay.native_seek_presentation, presentation);
+        let width = overlay.width as f32 / overlay.pixels_per_point;
+        let height = overlay.height as f32 / overlay.pixels_per_point;
+        let center = crate::video::native_presenter::overlay_draw::native_center_status_rect(
+            width,
+            height,
+            "シーク中...",
+            false,
+        );
+        let contains = |predicate: &dyn Fn(&egui::Shape) -> bool| {
+            output
+                .full_output
+                .shapes
+                .iter()
+                .any(|clipped| native_seek_shape_any(&clipped.shape, &predicate))
+        };
+        assert_eq!(
+            contains(
+                &|shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == "シーク中...")
+            ),
+            box_visible,
+            "seek title: presentation={presentation:?}"
+        );
+        assert_eq!(
+            contains(
+                &|shape| matches!(shape, egui::Shape::Rect(r) if r.rect == center && r.fill.a() > 0)
+            ),
+            box_visible,
+            "seek background: presentation={presentation:?}"
+        );
+        let track = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 3.0));
+        assert_eq!(
+            contains(
+                &|shape| matches!(shape, egui::Shape::Rect(r) if r.rect == track && r.fill == egui::Color32::from_white_alpha(40))
+            ),
+            line_visible,
+            "progress track: presentation={presentation:?}"
+        );
+        // Inspect regions immediately after this output, before any following render.
+        let regions = overlay.compute_hud_regions();
+        let px = |v: f32| (v * overlay.pixels_per_point).round() as i32;
+        assert_eq!(
+            regions.iter().any(|r| r.left == px(center.left())
+                && r.top == px(center.top())
+                && r.right == px(center.right())
+                && r.bottom == px(center.bottom())),
+            box_visible,
+            "seek box region: presentation={presentation:?}"
+        );
+        assert_eq!(
+            regions.iter().any(|r| r.left == 0
+                && r.top == 0
+                && r.right == overlay.width as i32
+                && r.bottom == px(3.0)),
+            line_visible && !overlay.top_bar_drawn_visible,
+            "a separate line band is present only when the top bar does not cover it"
+        );
+        if line_visible {
+            assert!(
+                regions.iter().any(|r| r.left == 0
+                    && r.top == 0
+                    && r.right == overlay.width as i32
+                    && r.bottom >= px(3.0)),
+                "the drawn line must be covered by this frame's HUD region"
+            );
+        }
+    }
+
+    fn prepare_native_seek_status_area(overlay: &mut NativeEguiOverlayState) {
+        assert!(overlay.first_frame_presented && overlay.video_error.is_none());
+        assert!(overlay.video_is_seeking);
+        let id = egui::Id::unique("native_video_center_status");
+        assert!(
+            overlay.egui_ctx.memory(|m| m.area_rect(id)).is_none(),
+            "fixture must not have drawn the status Area yet"
+        );
+        // Reveal through the normal input/render path. A newly created egui Area
+        // first runs an invisible sizing pass (area.rs), requesting another paint.
+        // Fixture warmup only sized the bars, since no seek was active then.
+        pointer(overlay, egui::pos2(640.0, 20.0));
+        let sizing_output = frame(overlay);
+        assert!(overlay.seek_status_visible);
+        assert!(overlay.egui_ctx.memory(|m| m.area_rect(id)).is_some());
+        assert_eq!(
+            sizing_output.full_output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            Duration::ZERO
+        );
+        drop(sizing_output);
+        let output = frame(overlay);
+        let presentation = FsProgressStyle::presentation(overlay.progress_style, true);
+        assert_native_seek_frame(
+            overlay,
+            &output,
+            presentation,
+            true,
+            presentation != FsProgressStyle::Standard,
+        );
+    }
+
+    #[test]
+    fn native_seek_status_initial_sizing_frame_requests_next_paint() {
+        let (mut overlay, mut chrome) = fixture(false);
+        chrome.policy.bars = Default::default();
+        overlay.set_chrome_state(chrome);
+        overlay.video_is_seeking = true;
+        overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
+        pointer(&mut overlay, egui::pos2(640.0, 360.0));
+        assert!(overlay.first_frame_presented && overlay.video_error.is_none());
+        assert!(overlay.tile_overlay.is_none() && overlay.navigation_preview.is_none());
+        let id = egui::Id::unique("native_video_center_status");
+        assert!(overlay.egui_ctx.memory(|m| m.area_rect(id)).is_none());
+        let first = frame(&mut overlay);
+        assert!(
+            overlay.seek_status_visible,
+            "the 150 ms seek gate has already elapsed"
+        );
+        assert_eq!(overlay.native_seek_presentation, FsProgressStyle::Standard);
+        assert!(
+            overlay.egui_ctx.memory(|m| m.area_rect(id)).is_some(),
+            "production did run the status Area"
+        );
+        assert!(!first.full_output.shapes.iter().any(|clipped| native_seek_shape_any(&clipped.shape, &|shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == "シーク中..."))), "the first Area pass only measures its size");
+        assert_eq!(
+            first.full_output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            Duration::ZERO
+        );
+        drop(first);
+        let visible = frame(&mut overlay);
+        assert_native_seek_frame(&overlay, &visible, FsProgressStyle::Standard, true, false);
+    }
+
+    #[test]
+    fn native_seek_observer_finds_nested_text_shapes() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                "シーク中...".into(),
+                egui::FontId::proportional(20.0),
+                egui::Color32::WHITE,
+            );
+            ui.painter()
+                .add(egui::Shape::Vec(vec![egui::Shape::Vec(vec![
+                    egui::Shape::Text(egui::epaint::TextShape::new(
+                        egui::pos2(10.0, 10.0),
+                        galley,
+                        egui::Color32::WHITE,
+                    )),
+                ])]));
+        });
+        assert!(output.shapes.iter().any(|clipped| native_seek_shape_any(
+            &clipped.shape,
+            &|shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == "シーク中...")
+        )));
+        output.drop_without_applying_deltas();
+    }
+
     #[test]
     fn progress_native_draw_snapshot_hover_lock_cursor_tile_and_preview() {
         let (mut overlay, mut chrome) = fixture(false);
@@ -22084,12 +22260,14 @@ mod chrome_suppression_interaction_tests {
         overlay.set_chrome_state(chrome);
         overlay.video_is_seeking = true;
         overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
+        prepare_native_seek_status_area(&mut overlay);
         pointer(&mut overlay, egui::pos2(640.0, 360.0));
         for _ in 0..4 {
             frame(&mut overlay);
         }
         let output = frame(&mut overlay);
         assert!(output.overlay_visible);
+        assert_native_seek_frame(&overlay, &output, FsProgressStyle::LineOnly, false, true);
         assert_eq!(overlay.native_seek_presentation, FsProgressStyle::LineOnly);
         assert!(output.window_intents.iter().any(|intent| matches!(
             intent,
@@ -22101,7 +22279,14 @@ mod chrome_suppression_interaction_tests {
         drop(output);
         chrome.policy.bars.top_locked = true;
         overlay.set_chrome_state(chrome);
-        frame(&mut overlay);
+        let locked_output = frame(&mut overlay);
+        assert_native_seek_frame(
+            &overlay,
+            &locked_output,
+            FsProgressStyle::LineOnly,
+            false,
+            true,
+        );
         assert_eq!(
             overlay.native_seek_presentation,
             FsProgressStyle::LineOnly,
@@ -22115,13 +22300,27 @@ mod chrome_suppression_interaction_tests {
                 .any(|r| r.top == 0 && r.bottom == 3)
         );
         pointer(&mut overlay, egui::pos2(640.0, 20.0));
-        frame(&mut overlay);
+        let details_output = frame(&mut overlay);
+        assert_native_seek_frame(
+            &overlay,
+            &details_output,
+            FsProgressStyle::LineAndDetails,
+            true,
+            true,
+        );
         assert_eq!(
             overlay.native_seek_presentation,
             FsProgressStyle::LineAndDetails
         );
         overlay.tile_overlay = Some(NativeOverlayTileOverlay::preparing());
-        frame(&mut overlay);
+        let tile_output = frame(&mut overlay);
+        assert_native_seek_frame(
+            &overlay,
+            &tile_output,
+            FsProgressStyle::LineAndDetails,
+            false,
+            false,
+        );
         assert!(
             !overlay
                 .compute_hud_regions()
@@ -22134,7 +22333,14 @@ mod chrome_suppression_interaction_tests {
             subtitle: String::new(),
             thumbnail: None,
         });
-        frame(&mut overlay);
+        let preview_output = frame(&mut overlay);
+        assert_native_seek_frame(
+            &overlay,
+            &preview_output,
+            overlay.native_seek_presentation,
+            false,
+            false,
+        );
         assert!(
             !overlay
                 .compute_hud_regions()
@@ -22144,8 +22350,15 @@ mod chrome_suppression_interaction_tests {
         overlay.navigation_preview = None;
         overlay.video_is_seeking = false;
         overlay.seek_status_visible_since = None;
-        frame(&mut overlay);
+        let completed_output = frame(&mut overlay);
         assert!(!overlay.seek_status_visible);
+        assert_native_seek_frame(
+            &overlay,
+            &completed_output,
+            overlay.native_seek_presentation,
+            false,
+            false,
+        );
     }
 
     #[test]
@@ -22157,7 +22370,9 @@ mod chrome_suppression_interaction_tests {
         overlay.video_is_seeking = true;
         overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
         pointer(&mut overlay, egui::pos2(640.0, 360.0));
-        frame(&mut overlay);
+        let output = frame(&mut overlay);
+        assert_native_seek_frame(&overlay, &output, FsProgressStyle::LineOnly, false, true);
+        drop(output);
         assert_eq!(overlay.native_seek_presentation, FsProgressStyle::LineOnly);
         touch(
             &mut overlay,
@@ -22177,63 +22392,39 @@ mod chrome_suppression_interaction_tests {
 
     #[test]
     fn progress_style_native_policy_dirty_and_seek_regions() {
-        for (style, revealed, expected) in [
-            (
-                crate::settings::FullscreenProgressStyle::Standard,
-                false,
-                FsProgressStyle::Standard,
-            ),
-            (
-                crate::settings::FullscreenProgressStyle::Subtle,
-                false,
-                FsProgressStyle::LineOnly,
-            ),
-            (
-                crate::settings::FullscreenProgressStyle::Subtle,
-                true,
-                FsProgressStyle::LineAndDetails,
-            ),
+        for style in [
+            crate::settings::FullscreenProgressStyle::Standard,
+            crate::settings::FullscreenProgressStyle::Subtle,
         ] {
             let (mut overlay, mut chrome) = fixture(false);
             overlay.dirty = false;
             chrome.policy.progress_style = style;
+            chrome.policy.bars = Default::default();
             overlay.set_chrome_state(chrome);
             if style == crate::settings::FullscreenProgressStyle::Subtle {
                 assert!(overlay.dirty);
             }
-            overlay.first_frame_presented = true;
             overlay.video_is_seeking = true;
             overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
-            overlay.seek_status_visible = true;
-            overlay.native_seek_presentation = FsProgressStyle::presentation(style, revealed);
-            assert_eq!(overlay.native_seek_presentation, expected);
-            overlay.top_bar_drawn_visible = false;
-            overlay.bottom_hud_visible = false;
-            let regions = overlay.compute_hud_regions();
-            let has_line = regions.iter().any(|r| {
-                r.left == 0
-                    && r.top == 0
-                    && r.right == overlay.width as i32
-                    && r.bottom == (3.0 * overlay.pixels_per_point).round() as i32
-            });
-            let has_center = regions.iter().any(|r| {
-                r.left > 0
-                    && r.top > 0
-                    && r.top < overlay.height as i32 / 2
-                    && r.bottom > overlay.height as i32 / 2
-            });
-            assert_eq!(
-                has_line,
-                style == crate::settings::FullscreenProgressStyle::Subtle
-            );
-            assert_eq!(has_center, expected != FsProgressStyle::LineOnly);
-            overlay.seek_status_visible = false;
-            assert!(!overlay.compute_hud_regions().iter().any(|r| r.left == 0
-                && r.top == 0
-                && r.bottom == (3.0 * overlay.pixels_per_point).round() as i32));
+            prepare_native_seek_status_area(&mut overlay);
+            for y in [360.0, 20.0, 360.0] {
+                pointer(&mut overlay, egui::pos2(640.0, y));
+                let output = frame(&mut overlay);
+                let expected = FsProgressStyle::presentation(style, y == 20.0);
+                assert_native_seek_frame(
+                    &overlay,
+                    &output,
+                    expected,
+                    expected != FsProgressStyle::LineOnly,
+                    style == crate::settings::FullscreenProgressStyle::Subtle,
+                );
+            }
+            overlay.video_is_seeking = false;
+            overlay.seek_status_visible_since = None;
+            frame(&mut overlay);
+            assert!(!overlay.seek_status_visible);
         }
     }
-
     #[test]
     fn progress_seek_minimum_holds_from_last_display_and_reseek() {
         let now = Instant::now();

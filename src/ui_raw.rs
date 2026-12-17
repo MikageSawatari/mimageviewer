@@ -87,6 +87,14 @@ pub(crate) fn paint_processing_status_overlay(
         egui::FontId::proportional(13.0),
         egui::Color32::WHITE,
     );
+    paint_processing_status_galley(painter, pos, galley)
+}
+
+fn paint_processing_status_galley(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+) -> egui::Rect {
     let text_rect = egui::Align2::LEFT_BOTTOM.anchor_size(pos, galley.size());
     let bg = text_rect.expand(4.0);
     painter.rect_filled(bg, 4.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 200));
@@ -110,15 +118,25 @@ pub(crate) fn paint_progress_status_overlay(
     if !progress.map_or(true, |fraction| presentation.register(line, fraction)) {
         return None;
     }
-    if presentation == FsProgressStyle::LineAndDetails {
+    let label = raw.map_or_else(|| fallback.to_owned(), |status| status.label());
+    let galley = painter.layout_no_wrap(
+        label,
+        egui::FontId::proportional(13.0),
+        egui::Color32::WHITE,
+    );
+    if presentation != FsProgressStyle::Standard {
         if let Some(top) = seek_top {
-            image_rect.max.y = image_rect.max.y.min(top);
+            let bottom = image_rect.bottom().min(top);
+            let box_top = bottom - 12.0 - galley.size().y - 4.0;
+            if box_top >= image_rect.top() {
+                image_rect.max.y = bottom;
+            }
         }
     }
-    Some(paint_processing_status_overlay(
+    Some(paint_processing_status_galley(
         painter,
-        image_rect,
-        &raw.map_or_else(|| fallback.to_owned(), |status| status.label()),
+        egui::pos2(image_rect.left() + 12.0, image_rect.bottom() - 12.0),
+        galley,
     ))
 }
 
@@ -126,6 +144,54 @@ pub(crate) fn paint_progress_status_overlay(
 mod progress_style_tests {
     use super::*;
     use crate::ui_fullscreen::progress_style::{FsProgressLine, FsProgressStyle};
+
+    #[test]
+    fn raw_status_only_moves_above_seek_when_measured_box_fits() {
+        let ctx = egui::Context::default();
+        let image = egui::Rect::from_min_size(egui::pos2(0.0, 10.0), egui::vec2(320.0, 180.0));
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for raw in [
+                None,
+                Some(RawLoadingStatus::Developing(40)),
+                Some(RawLoadingStatus::Unsupported),
+                Some(RawLoadingStatus::BlockedPreview),
+                Some(RawLoadingStatus::Failed),
+            ] {
+                for style in [
+                    FsProgressStyle::Standard,
+                    FsProgressStyle::LineOnly,
+                    FsProgressStyle::LineAndDetails,
+                ] {
+                    for seek_top in [11.0, 120.0] {
+                        let mut line = FsProgressLine::Empty;
+                        let bg = paint_progress_status_overlay(
+                            ui.painter(),
+                            image,
+                            raw,
+                            "PDF 再レンダリング中...",
+                            style,
+                            &mut line,
+                            Some(seek_top),
+                        );
+                        if style == FsProgressStyle::LineOnly
+                            && raw.map_or(true, |r| r.progress().is_some())
+                        {
+                            assert!(bg.is_none());
+                            continue;
+                        }
+                        let bg = bg.unwrap();
+                        assert!(bg.top() >= image.top());
+                        if style != FsProgressStyle::Standard && seek_top == 120.0 {
+                            assert!(bg.bottom() < seek_top);
+                        } else {
+                            assert_eq!(bg.bottom(), image.bottom() - 8.0);
+                        }
+                    }
+                }
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
 
     #[test]
     fn raw_results_never_schedule_progress_animation() {

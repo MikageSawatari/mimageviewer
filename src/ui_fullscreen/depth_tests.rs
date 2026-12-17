@@ -174,6 +174,50 @@ fn progress_depth_handler_presentation_and_surface_admission() {
     }
 }
 
+#[test]
+fn progress_depth_small_window_keeps_line_without_box() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    install_depth(&mut app);
+    app.window_visible = true;
+    let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
+        unreachable!()
+    };
+    state.wait_started_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    for presentation in [FsProgressStyle::LineOnly, FsProgressStyle::LineAndDetails] {
+        let mut line = FsProgressLine::Empty;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 90.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.draw_depth_wait_indicator_progress(
+                    ui,
+                    ui.max_rect(),
+                    &ctx,
+                    crate::app::ActionSurface::Viewer,
+                    presentation,
+                    &mut line,
+                    None,
+                );
+                line.paint(&ctx, ui.max_rect());
+            },
+        );
+        assert_eq!(line, FsProgressLine::Indeterminate);
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(_)))
+        );
+        output.drop_without_applying_deltas();
+    }
+}
+
 fn install_depth(app: &mut App) {
     app.items = vec![GridItem::Image("depth-input.jpg".into())];
     app.fullscreen_idx = Some(0);

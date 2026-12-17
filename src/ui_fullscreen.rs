@@ -5057,6 +5057,51 @@ fn colorize_wait_indicator_visible(holdover: Option<&FsHoldover>, now: std::time
 /// The navigation sequence is retired only after every target page was painted live in canonical
 /// flat output. This pass's turn/landing submission can already show that unit while the sequence
 /// remains active. Otherwise its lifetime supplies the UX-delay anchor, independent of decode readiness.
+fn paint_fs_page_wait_status(
+    ui: &egui::Ui,
+    full: egui::Rect,
+    enabled: bool,
+    presented: bool,
+    holdover: Option<&FsHoldover>,
+    idx: usize,
+    generation: u64,
+    now: std::time::Instant,
+    presentation: FsProgressStyle,
+    line: &mut FsProgressLine,
+) {
+    if fs_page_wait_indicator_visible(enabled, presented, holdover, idx, generation, now)
+        && presentation.register(line, None)
+    {
+        paint_centered_dark_status_overlay(ui, full, "読み込み中");
+    }
+}
+
+fn paint_fs_high_resolution_status(
+    ui: &egui::Ui,
+    full: egui::Rect,
+    image: egui::Rect,
+    visible: bool,
+    presentation: FsProgressStyle,
+    line: &mut FsProgressLine,
+    bar: Option<egui::Rect>,
+) {
+    if !visible || !presentation.register(line, None) {
+        return;
+    }
+    let top = if presentation == FsProgressStyle::LineAndDetails {
+        progress_style::detail_top(image.top() + 16.0, 18.0, full, bar)
+    } else {
+        image.top() + 16.0
+    };
+    ui.painter().text(
+        egui::pos2(image.left() + 16.0, top),
+        egui::Align2::LEFT_TOP,
+        "高解像度 読込中...",
+        egui::FontId::proportional(14.0),
+        egui::Color32::from_rgba_unmultiplied(220, 220, 220, 180),
+    );
+}
+
 fn fs_page_wait_indicator_visible(
     processing_status_visible: bool,
     target_presented_by_page_turn: bool,
@@ -31695,16 +31740,11 @@ impl App {
                         // frame で上の emit_fs_page_turn_ready_for_display_unit が破棄する。したがって
                         // この pass で演出 owner の target unit を描いていれば表示しない。それ以外は
                         // sequence の未 retire 時間で判定する。decode pending の有無には結び付けない。
-                        if similar_preview_presentation.is_none()
-                            && fs_page_wait_indicator_visible(
-                            self.settings.fullscreen_processing_status_visible,
-                            self.fs_navigation_target_presented_by_page_turn(ctx, &navigator_texture_sources),
-                            self.fs_holdover_tex.as_deref(),
-                            paint_idx,
-                            self.items_generation,
-                            std::time::Instant::now(),
-                        ) {
-                            if progress_presentation.register(&mut progress_line, None) { paint_centered_dark_status_overlay(ui, full_rect, "読み込み中"); }
+                        if similar_preview_presentation.is_none() {
+                            paint_fs_page_wait_status(ui, full_rect, self.settings.fullscreen_processing_status_visible,
+                                self.fs_navigation_target_presented_by_page_turn(ctx, &navigator_texture_sources),
+                                self.fs_holdover_tex.as_deref(), paint_idx, self.items_generation,
+                                std::time::Instant::now(), progress_presentation, &mut progress_line);
                         }
 
                         // ── 高解像度読込中インジケーター ──
@@ -31726,9 +31766,7 @@ impl App {
                                 pdf_rerendering || raw_label.is_some(),
                             );
                         if progress_presentation == FsProgressStyle::Standard {
-                            if high_resolution_progress_visible {
-                                ui.painter().text(image_rect.min + egui::vec2(16.0, 16.0), egui::Align2::LEFT_TOP, "高解像度 読込中...", egui::FontId::proportional(14.0), egui::Color32::from_rgba_unmultiplied(220, 220, 220, 180));
-                            }
+                            paint_fs_high_resolution_status(ui, full_rect, image_rect, high_resolution_progress_visible, progress_presentation, &mut progress_line, None);
                             if loading_status_visible {
                                 let label = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) { "PDF 再レンダリング中..." } else { "読込中..." };
                                 let bg = crate::ui_raw::paint_processing_status_overlay(ui.painter(), image_rect, raw_label.as_deref().unwrap_or(label));
@@ -32065,20 +32103,13 @@ impl App {
                             let mut overflow_request = None;
                             let mut side_panel_mode_pressed = false;
                             let mut top_bar_lock_pressed = false;
-                            let navigator_exclusion =
-                                self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
+                            let navigator_exclusion = progress_navigator_exclusion;
                             let touch_chrome_latched = still_touch_chrome_latched(
                                 ctx,
                                 fs_idx,
                                 self.fullscreen_opened_at(),
                             );
-                            let hover_in_top = ctx.input(|i| {
-                                !self.cursor_hidden()
-                                    && i.pointer.hover_pos().is_some_and(|p| {
-                                        p.y < TOP_BAR_HOVER_Y
-                                            && fullscreen_edge_hover_allowed(p, navigator_exclusion)
-                                    })
-                            });
+                            let hover_in_top = progress_style::hover_in_top(self.cursor_hidden(), ctx.input(|i| i.pointer.hover_pos()), navigator_exclusion);
                             let top_bar_visible =
                                 still_top_bar_visible_from_inputs(StillTopBarVisibilityInputs {
                                     locked: self.resolved_still_chrome().top_locked,
@@ -32383,9 +32414,8 @@ impl App {
                             state.is_video, self.fs_seek_overlay_visible,
                             full_rect, still_seek_geometry,
                         );
-                        if progress_presentation != FsProgressStyle::Standard && high_resolution_progress_visible && progress_presentation.register(&mut progress_line, None) {
-                            let top = if progress_presentation == FsProgressStyle::LineAndDetails { progress_style::detail_top(image_rect.top() + 16.0, 18.0, full_rect, progress_top_bar) } else { image_rect.top() + 16.0 };
-                            ui.painter().text(egui::pos2(image_rect.left() + 16.0, top), egui::Align2::LEFT_TOP, "高解像度 読込中...", egui::FontId::proportional(14.0), egui::Color32::from_rgba_unmultiplied(220, 220, 220, 180));
+                        if progress_presentation != FsProgressStyle::Standard {
+                            paint_fs_high_resolution_status(ui, full_rect, image_rect, high_resolution_progress_visible, progress_presentation, &mut progress_line, progress_top_bar);
                         }
                         if progress_presentation != FsProgressStyle::Standard && loading_status_visible {
                             let label = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) { "PDF 再レンダリング中..." } else { "読込中..." };
@@ -62269,6 +62299,7 @@ impl App {
             );
             return;
         }
+        presentation.register(line, None);
         let image_region = self
             .fullscreen_page_layout
             .single_page()
@@ -62302,7 +62333,6 @@ impl App {
         )
         .is_some()
         {
-            presentation.register(line, None);
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
     }
@@ -73247,6 +73277,50 @@ mod tests {
     }
 
     #[test]
+    fn progress_raw_small_window_large_strip_uses_standard_box_position() {
+        let ctx = egui::Context::default();
+        let mut app = still_seek_edge_test_app();
+        app.settings.still_seek_strip_height = crate::settings::StillSeekStripHeight::Maximum;
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 90.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(full),
+                ..Default::default()
+            },
+            |ui| {
+                let geometry = app.still_seek_geometry_for_idx(full, 3, false);
+                let (front, _) = app.capture_fs_front_pointer_input(&ctx, full);
+                app.draw_fullscreen_seek_overlay_with_geometry(
+                    ui, &ctx, full, 3, geometry, false, false, front,
+                );
+                assert!(app.fs_seek_overlay_visible);
+                let top = geometry.panel_rect(full).top();
+                assert!(top < 25.0, "{top}");
+                for style in [FsProgressStyle::LineOnly, FsProgressStyle::LineAndDetails] {
+                    let label = crate::ui_raw::RawLoadingStatus::Unsupported.label();
+                    let standard =
+                        crate::ui_raw::paint_processing_status_overlay(ui.painter(), full, &label);
+                    let mut line = FsProgressLine::Empty;
+                    let actual = crate::ui_raw::paint_progress_status_overlay(
+                        ui.painter(),
+                        full,
+                        Some(crate::ui_raw::RawLoadingStatus::Unsupported),
+                        "",
+                        style,
+                        &mut line,
+                        Some(top),
+                    )
+                    .unwrap();
+                    assert_eq!(actual, standard);
+                    assert!(full.contains_rect(actual));
+                    assert_eq!(line, FsProgressLine::Empty);
+                }
+            },
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn progress_raw_detail_top_is_the_ai_avoidance_boundary() {
         let ctx = egui::Context::default();
         let image = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
@@ -73271,112 +73345,248 @@ mod tests {
 
     #[test]
     fn progress_prefetch_detail_rows_fit_narrow_viewports_above_seek_bar() {
-        let ctx = egui::Context::default();
+        use crate::ai::sana_colorize::service::{TicketState, test_ticket_for_test};
         for width in [320.0, 400.0] {
-            let indicator = FsPrefetchIndicator {
-                behind: vec![FsPrefetchPageState::Ready; 10],
-                ahead: vec![FsPrefetchPageState::Active; 10],
-                ready_count: 10,
-                active_count: 10,
-                missing_count: 0,
-            };
-            for _ in 0..4 {
-                let output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(width, 600.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |_| {
-                        let area = egui::Area::new(egui::Id::unique("progress_detail_geometry"))
-                            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -100.0))
-                            .show(&ctx, |ui| {
-                                ui.set_width(width - 48.0);
-                                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                    draw_progress_prefetch_details(
-                                        ui,
-                                        "先読み AI",
-                                        &indicator,
-                                        indicator.tooltip_text(),
-                                    );
-                                    draw_progress_prefetch_details(
-                                        ui,
-                                        "AI 着色",
-                                        &indicator,
-                                        ai_colorize_prefetch_tooltip(&indicator),
-                                    );
-                                    draw_progress_prefetch_details(
-                                        ui,
-                                        "RAW 現像",
-                                        &indicator,
-                                        indicator.tooltip_text(),
-                                    );
-                                });
-                            });
-                        assert!(ctx.content_rect().contains_rect(area.response.rect));
-                        assert!(area.response.rect.bottom() <= 500.0);
+            for style in [FsProgressStyle::Standard, FsProgressStyle::LineAndDetails] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let mut app = still_seek_edge_test_app();
+                app.items = (0..23)
+                    .map(|i| {
+                        GridItem::Image(PathBuf::from(format!(
+                            "c:/seek/page-{i}.{}",
+                            if i == 10 || i == 12 { "dng" } else { "png" }
+                        )))
+                    })
+                    .collect();
+                app.thumbnails = vec![ThumbnailState::Failed; 23];
+                app.image_metas = vec![Some((600, 900)); 23];
+                app.visible_indices = (0..23).collect();
+                app.fullscreen_idx = Some(11);
+                app.settings.page_turn_animation_enabled = false;
+                app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+                app.settings.ai_upscale_prefetch_forward = 10;
+                app.settings.ai_upscale_prefetch_back = 10;
+                app.settings.fullscreen_prefetch_status_visible = true;
+                app.settings.fullscreen_processing_status_visible = true;
+                app.settings.global_preset = Default::default();
+                app.settings.global_preset.upscale_model = Some("auto".into());
+                app.settings.global_preset.colorize.method = crate::colorize::ColorizeMethod::Ai;
+                app.settings.global_preset.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+                app.ai_upscale_enabled = true;
+                let (service, _) = test_ticket_for_test(TicketState::Waiting);
+                app.install_ai_colorize_service_for_draw_test(service);
+                app.adjustment_page_params.insert(3, Default::default());
+                insert_navigation_original_page(&mut app, &ctx, 2);
+                let key = app
+                    .final_ai_key_for_pixels(
+                        app.current_edit_result_key(2),
+                        [2, 2],
+                        app.effective_params(2),
+                    )
+                    .unwrap();
+                app.final_ai_pending.insert(
+                    key,
+                    crate::app::FinalAiPending {
+                        feedback_request: Default::default(),
+                        job_id: 77,
+                        cancel: Arc::new(AtomicBool::new(false)),
+                        retained_key: None,
+                        retained_epoch: 0,
+                        allow_retained_orphan: false,
+                        cancel_on_drop: false,
                     },
                 );
-                output.drop_without_applying_deltas();
+                let plan = app.ai_prefetch_plan(11).unwrap();
+                let ai = app.final_ai_prefetch_indicator(11, &plan).unwrap();
+                assert!(ai.active_count > 0 && ai.missing_count > 0);
+                assert!(!ai.behind_display().far_counts.is_empty());
+                let color = app.ai_colorize_prefetch_indicator(11, &plan).unwrap();
+                let raw = app.raw_prefetch_indicator(11).unwrap();
+                let expected = [
+                    ai.tooltip_text(),
+                    ai_colorize_prefetch_tooltip(&color),
+                    raw.tooltip_text(),
+                ];
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
+                for pass in 0..5 {
+                    let mut panel = egui::Rect::NOTHING;
+                    let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            ctx.root_ui(|root| {
+                                egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                                    root,
+                                    |ui| {
+                                        let full = ui.max_rect();
+                                        let geometry =
+                                            app.still_seek_geometry_for_idx(full, 11, false);
+                                        let (front, _) =
+                                            app.capture_fs_front_pointer_input(ctx, full);
+                                        app.draw_fullscreen_seek_overlay_with_geometry(
+                                            ui, ctx, full, 11, geometry, false, false, front,
+                                        );
+                                        assert!(app.fs_seek_overlay_visible);
+                                        panel = geometry.panel_rect(full);
+                                        app.fs_loading_label_top = Some(panel.top() - 45.0);
+                                        let visible = fs_ai_status_seek_avoidance(
+                                            false,
+                                            app.fs_seek_overlay_visible,
+                                            full,
+                                            geometry,
+                                        );
+                                        app.draw_fs_ai_status_if_needed_progress(
+                                            ui,
+                                            11,
+                                            FsDisplayStage::Final,
+                                            visible,
+                                            style,
+                                            &mut FsProgressLine::Empty,
+                                        );
+                                    },
+                                );
+                            });
+                        },
+                    ));
+                    if pass == 4 {
+                        let mut texts = Vec::new();
+                        for shape in &output.shapes {
+                            ai_status_text_lines(&shape.shape, &mut texts);
+                        }
+                        for label in ["先読み AI", "AI 着色", "RAW 現像"] {
+                            assert!(texts.iter().any(|s| s == label), "{texts:?}");
+                        }
+                        for text in &expected {
+                            assert_eq!(
+                                texts.contains(text),
+                                style == FsProgressStyle::LineAndDetails,
+                                "{texts:?}"
+                            );
+                            for clipped in &output.shapes {
+                                if let egui::Shape::Text(t) = &clipped.shape {
+                                    if t.galley.text() == text {
+                                        let rect =
+                                            egui::Rect::from_min_size(t.pos, t.galley.size());
+                                        assert!(screen.contains_rect(rect), "{rect:?}");
+                                        assert!(rect.bottom() < panel.top());
+                                    }
+                                }
+                            }
+                        }
+                        let area = ctx
+                            .memory(|m| m.area_rect(egui::Id::unique("fs_ai_status_overlay")))
+                            .unwrap();
+                        assert!(screen.contains_rect(area));
+                        assert!(area.bottom() < app.fs_loading_label_top.unwrap());
+                    }
+                    output.drop_without_applying_deltas();
+                }
             }
         }
     }
 
     #[test]
-    fn progress_ai_completion_clock_runs_without_details_and_does_not_restart() {
-        let now = std::time::Instant::now();
-        let mut done = None;
-        assert_eq!(fs_ai_status_opacity(&mut done, true, now), Some(1.0));
-        assert!(done.is_none());
-        assert_eq!(fs_ai_status_opacity(&mut done, false, now), Some(1.0));
-        assert_eq!(
-            fs_ai_status_opacity(
-                &mut done,
-                false,
-                now + std::time::Duration::from_millis(1500)
-            ),
-            Some(0.5)
+    fn progress_page_overview_does_not_inherit_navigator_exclusion() {
+        let ctx = egui::Context::default();
+        let mut app = setup_navigation_readiness_app(1);
+        app.settings.fullscreen_progress_style = crate::settings::FullscreenProgressStyle::Subtle;
+        app.settings.fullscreen_navigator_visible = true;
+        app.settings.fullscreen_navigator_corner = FullscreenNavigatorCorner::TopRight;
+        app.fs_zoom = 2.0;
+        app.text_mode = true;
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.stamp_embed_pending = Some(crate::app::StampEmbedPending {
+            fs_idx: 0,
+            key: "overview".into(),
+            src_dims: (1.0, 1.0),
+            replace_target: None,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(full),
+                events: vec![egui::Event::PointerMoved(egui::pos2(780.0, 20.0))],
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(
+                    app.fullscreen_progress_presentation(&ctx, Some(full)),
+                    FsProgressStyle::LineOnly
+                );
+                app.draw_page_overview_progress_overlays(ui, full, &ctx);
+            },
         );
-        assert_eq!(
-            fs_ai_status_opacity(&mut done, false, now + std::time::Duration::from_secs(3)),
-            None
-        );
-        // Revealing details later uses the same existing completion clock.
-        assert_eq!(
-            fs_ai_status_opacity(&mut done, false, now + std::time::Duration::from_secs(4)),
-            None
-        );
-        assert_eq!(done, Some(now));
-        assert_eq!(
-            fs_ai_status_opacity(&mut done, true, now + std::time::Duration::from_secs(5)),
-            Some(1.0)
-        );
-        assert!(done.is_none());
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            ai_status_text_lines(&shape.shape, &mut texts);
+        }
+        assert!(texts.iter().any(|t| t == "スタンプ読み込み中…"));
+        output.drop_without_applying_deltas();
     }
 
     #[test]
-    fn progress_processing_switch_suppresses_high_resolution_and_pdf_raw_lines() {
-        for active in [true, false] {
-            let mut high_resolution = FsProgressLine::Empty;
-            let mut pdf_raw = FsProgressLine::Empty;
-            if fullscreen_processing_status_visible(false, active) {
-                FsProgressStyle::LineOnly.register(&mut high_resolution, None);
-                FsProgressStyle::LineOnly.register(&mut pdf_raw, Some(0.4));
+    fn progress_ai_completion_clock_runs_without_details_and_does_not_restart() {
+        let ctx = egui::Context::default();
+        let mut app = still_seek_edge_test_app();
+        app.ai_upscale_enabled = true;
+        app.settings.fullscreen_prefetch_status_visible = false;
+        app.erase_base_cache.insert(
+            3,
+            crate::app::EraseBaseSource::raster(Arc::new(egui::ColorImage::filled(
+                [2, 2],
+                egui::Color32::WHITE,
+            ))),
+        );
+        app.mask_pages.insert(3);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.draw_fs_ai_status_if_needed_progress(
+                ui,
+                3,
+                FsDisplayStage::Final,
+                None,
+                FsProgressStyle::LineOnly,
+                &mut FsProgressLine::Empty,
+            )
+        });
+        assert!(app.ai_status_done_at.is_some());
+        output.drop_without_applying_deltas();
+        let completed = std::time::Instant::now() - std::time::Duration::from_secs(3);
+        app.ai_status_done_at = Some(completed);
+        for style in [FsProgressStyle::LineOnly, FsProgressStyle::LineAndDetails] {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.draw_fs_ai_status_if_needed_progress(
+                    ui,
+                    3,
+                    FsDisplayStage::Final,
+                    None,
+                    style,
+                    &mut FsProgressLine::Empty,
+                )
+            });
+            assert_eq!(app.ai_status_done_at, Some(completed));
+            let mut texts = Vec::new();
+            for shape in &output.shapes {
+                ai_status_text_lines(&shape.shape, &mut texts);
             }
-            assert_eq!(high_resolution, FsProgressLine::Empty);
-            assert_eq!(pdf_raw, FsProgressLine::Empty);
+            assert!(!texts.iter().any(|t| t == "消去補完済み"));
+            output.drop_without_applying_deltas();
         }
     }
 
     #[test]
     fn progress_page_wait_gate_setting_and_presentation() {
+        let ctx = egui::Context::default();
         let opened = std::time::Instant::now();
         let holdover =
             page_wait_navigation_sequence(opened, 3, vec![7], navigation_awaiting(vec![7]));
+        // No pending loader exists: the navigation sequence owns the 500 ms gate.
         for enabled in [false, true] {
-            for elapsed in [499, 501] {
+            for ms in [499, 501] {
                 for presented in [false, true] {
                     for presentation in [
                         FsProgressStyle::Standard,
@@ -73384,26 +73594,74 @@ mod tests {
                         FsProgressStyle::LineAndDetails,
                     ] {
                         let mut line = FsProgressLine::Empty;
-                        let admitted = fs_page_wait_indicator_visible(
-                            enabled,
-                            presented,
-                            Some(&holdover),
-                            7,
-                            3,
-                            opened + std::time::Duration::from_millis(elapsed),
-                        );
-                        let visible = admitted && presentation.register(&mut line, None);
-                        assert_eq!(admitted, enabled && !presented && elapsed >= 500);
-                        assert_eq!(
-                            visible,
-                            admitted && presentation != FsProgressStyle::LineOnly
-                        );
+                        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                            paint_fs_page_wait_status(
+                                ui,
+                                ui.max_rect(),
+                                enabled,
+                                presented,
+                                Some(&holdover),
+                                7,
+                                3,
+                                opened + std::time::Duration::from_millis(ms),
+                                presentation,
+                                &mut line,
+                            );
+                        });
+                        let admitted = enabled && !presented && ms >= 500;
                         assert_eq!(
                             line != FsProgressLine::Empty,
                             admitted && presentation != FsProgressStyle::Standard
                         );
+                        let mut texts = Vec::new();
+                        for shape in &output.shapes {
+                            ai_status_text_lines(&shape.shape, &mut texts);
+                        }
+                        assert_eq!(
+                            texts.iter().any(|t| t == "読み込み中"),
+                            admitted && presentation != FsProgressStyle::LineOnly
+                        );
+                        output.drop_without_applying_deltas();
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn progress_high_resolution_production_paint_registers_only_when_visible() {
+        let ctx = egui::Context::default();
+        for visible in [false, true] {
+            for presentation in [
+                FsProgressStyle::Standard,
+                FsProgressStyle::LineOnly,
+                FsProgressStyle::LineAndDetails,
+            ] {
+                let mut line = FsProgressLine::Empty;
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    paint_fs_high_resolution_status(
+                        ui,
+                        ui.max_rect(),
+                        ui.max_rect(),
+                        visible,
+                        presentation,
+                        &mut line,
+                        None,
+                    )
+                });
+                assert_eq!(
+                    line != FsProgressLine::Empty,
+                    visible && presentation != FsProgressStyle::Standard
+                );
+                let mut texts = Vec::new();
+                for shape in &output.shapes {
+                    ai_status_text_lines(&shape.shape, &mut texts);
+                }
+                assert_eq!(
+                    texts.iter().any(|t| t == "高解像度 読込中..."),
+                    visible && presentation != FsProgressStyle::LineOnly
+                );
+                output.drop_without_applying_deltas();
             }
         }
     }

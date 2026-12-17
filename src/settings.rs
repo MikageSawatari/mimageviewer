@@ -6669,9 +6669,11 @@ pub struct Settings {
     /// 静止画フルスクリーン下部のページシークバーの左右方向。
     #[serde(default)]
     pub fullscreen_seek_direction: FullscreenSeekDirection,
-    /// ページシークバー横のページ数の表示位置。
+    /// 全画面の進み具合の表示。
     #[serde(default)]
     pub fullscreen_progress_style: FullscreenProgressStyle,
+    /// ページシークバー横のページ数の表示位置。
+    #[serde(default)]
     pub fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition,
     /// 静止画フルスクリーンの通常の左右カーソルキーの方向。
     #[serde(default)]
