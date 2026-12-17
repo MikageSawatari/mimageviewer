@@ -3,7 +3,7 @@
 5ch >>194・>>195 の要望「再生中の音響調整効果の一括でのオンオフを UI やショートカットで」(2026-12-18)。
 利用者は 2026-12-18 に並行開発し、間に合う範囲で v6.4 に入れると決めた。
 
-状態: 設計 (2026-12-18、統括の依頼で ClaudeCode が作成)。独立設計レビュー前。
+状態: 設計 第 2 版 (2026-12-18、統括の依頼で ClaudeCode が作成)。独立設計レビュー r1 (GPT-6.3 Astra / high) は REVISE、指摘を §2.3・§2.4・§3 に反映。r2 待ち。
 
 ## 1. 今のコード (コードの読み)
 
@@ -14,12 +14,15 @@
   `EffectiveState` (窓を閉じた時点に取得した文書から判定、`src/effetune/mod.rs:41-55`) による。
 - ユーザー VST3 はプラグインごとの bypass だけ (動画 overlay の VST3 パネル `overlay_draw.rs` → `Vst3SetBypass` →
   `App::set_native_video_vst3_slot_bypass`、設定 `vst3_plugins[].bypass` に保存)。全体のスイッチは無い。
-- 音声経路で効果を通すかを決める箇所は、すべて `EffetuneAudioSlot` (アプリに 1 つ、ローカル再生とリモート配信の全 worker が
+- 音声経路で効果を通すかを決める箇所は `EffetuneAudioSlot` (アプリに 1 つ、ローカル再生とリモート配信の全 worker が
   ブロックごとに読む) と `DspBridge` の `is_enabled()` / `active_slot_count()` を見ている:
-  - ローカル再生の pump (`src/video/audio.rs`): ユーザー VST3 段 (2620 付近)、mIV Sound 段 (2744 付近)、
-    EOS の tail 排出 (`dsp_tail`、2917 付近)、終了時の `flush_silence` (3700 付近)
-  - DSP の受け渡し (`AudioDspChain::has_applicable_stage`、`LocalDspControl`、handoff の reset、`newly_applicable_dsp`)
-  - リモート配信の変換 (`src/video/clockless_transcode.rs` の `ClocklessAudioProcessing`、`SharedRemoteDsp`)
+  - ローカル再生の pump (`src/video/audio.rs`): 最初と seek のときの reset (2219-2299 付近)、ユーザー VST3 段 (2620 付近)、
+    mIV Sound 段と前段のピーク保護 (2744・2805-2887 付近)、EOS の tail 排出 (`dsp_tail`、2902-2983 付近)、終了時の `flush_silence` (3696-3715 付近)、
+    遅延の公開と出力時の時計補正 (3105-3109・4032-4045 付近)
+  - DSP の権利と受け渡し (`AudioDspChain::has_applicable_stage`、`LocalDspControl`、handoff の reset 373-410 付近、`newly_applicable_dsp`、
+    取得時に時計を止めて reset・再 seek する `src/video/mod.rs` 13152-13184・13389-13406 付近)
+  - リモート配信の変換 (`src/remote_ipc/ui.rs` 1454-1487 付近の段の採用、`src/video/clockless_transcode.rs` の `ClocklessAudioProcessing`・`SharedRemoteDsp`、
+    `src/video/stream/session.rs`)
 - `EffetuneAudioSlot` には既に、アプリが確定した設定を音声経路へ渡す host 側の値 `pre_limiter_enabled` がある
   (`set_pre_limiter_enabled` / `pre_limiter_enabled`、§1.324)。
 
@@ -38,14 +41,15 @@ mIV Sound の文書 (`masterBypass`) も、VST3 のプラグインごとの bypa
 - VST3 のプラグインごとの bypass を一括で立てる案は、戻すために「元はどれが ON だったか」を覚える
   別の状態が要り、設定 (`vst3_plugins[].bypass`) の保存と組み合わさる。途中で利用者がチェックを触ると食い違う。
 - host 側の値 1 つなら、文書・設定・lock・保存のどれにも触れない。mIV Sound の画面を開いている間も
-  AI が lock している間もそのまま効く (画面の編集や lock とは独立)。音声経路はこの値を読むだけで、
-  「効果の段が無い (VST3 が全部 bypass、mIV Sound が未起動)」ときと同じ既存の素通しの経路に乗る。
+  AI が lock している間もそのまま効く (画面の編集や lock とは独立)。DSP の権利と受け渡しにも触れず、
+  権利を持つ pump がブロックごとに段を通すかを決めるだけ (§2.3)。
 
 EffeTune 組み込み設計 §4 の「ON/OFF の正本は mIV Sound の状態の 1 か所にする」(host の電源ボタンを出さない理由) との関係:
 あの決定が避けたのは、**表示に出ない** bypass で「Running なのに素通し」の持ち主ができること。
 今回の値は mIV Sound の設定内容の ON/OFF ではなく、**mIV 全体で音響調整を聞き比べるための一時的なスイッチ**で、
 操作バーの FX ボタン・ツールバーの音響調整ボタンの点灯・ツールチップに常に出す (§2.4)。mIV Sound の設定内容の
-正本は今までどおり `masterBypass` だけ。
+正本は今までどおり `masterBypass` だけ。この区別 (保存される設定の正本と、保存しない一時的な出力の切り替え) を
+`docs/effetune-integration-plan.md` §4 にも 1 行足す。
 
 ### 2.2 保存しない (再起動で必ずオンに戻る)
 
@@ -54,64 +58,90 @@ EffeTune 組み込み設計 §4 の「ON/OFF の正本は mIV Sound の状態の
   保存しなければ移行もスキーマ変更も要らない (リリース済みの音の設定を一切変えない)。
 - 動画・曲を切り替えても、詳細表示や一覧へ戻っても、別窓 (detached) でも値はそのまま (アプリに 1 つ)。
 
-### 2.3 値の持ち主と音声経路
+### 2.3 値の持ち主と音声経路 (第 2 版、独立設計レビュー r1 の REVISE を反映)
 
-- 持ち主: `EffetuneAudioSlot` に `effects_bypassed: AtomicBool` (既定 false) を足す。
-  `set_effects_bypassed(bool)` / `effects_bypassed() -> bool`。`pre_limiter_enabled` と同じく、
-  ブリッジの寿命と無関係な host 側の値で、ローカル再生とリモート配信の全経路が既に持っている 1 つの共有物に置く
-  (新しい受け渡しを増やさない)。名前は EffeTune だが、この値は **両方の段** に効くことを doc comment に書く。
-- 書くのは App の UI thread だけ (`App::set_audio_effects_bypassed` / `toggle_audio_effects_bypassed`)。
-  音声側は読むだけ。
-- 値が立っている間の各経路 (実装者は下記以外の「段を適用するか」の判定が無いかを grep で確かめ、見つけたら同じ扱いにして報告する):
-  1. `AudioDspChain::has_applicable_stage()` は false を返す。→ 既存の `newly_applicable_dsp` が DSP の権利を返し
-     (`revoke_local`)、dsp_armed を下ろす。戻したときは true に戻り、既存の取得 (handoff、プラグインの reset 付き) が走る。
-     **オン/オフの遷移で新しい reset や待ちの仕組みを作らない** (VST3 を全部 bypass → 1 つ戻す、と同じ経路)。
-  2. ローカル pump のユーザー VST3 段: 既存の「active slot が無い」分岐と同じく素通し、PDC 0。失敗カウンタは触らない。
-  3. ローカル pump の mIV Sound 段: 適用しない (前段のピーク保護 `effetune_input_limiter` も通さない)。
-     `report_failure_once`・遅延上限の判定・`effetune_health` も動かさない。
-  4. EOS の tail 排出と終了時の `flush_silence`: 段が適用されていないので排出しない (値が立っている間に始まった tail は素通し)。
-  5. リモート配信 (`ClocklessAudioProcessing`・共有 DSP の lease): ユーザー VST3・mIV Sound の段を通さない。
-     リモートの状態表示 (`ClocklessVstStatusSnapshot`) は `active=false` にする (requested は変えない)。
-- 値に関係なく今までどおりのもの: 音量・ミュート、Norm (音量の正規化)、速度の時間伸縮、出力の最終リミッタ
-  (`final_limiter` / `safety_limiter`、HUD の Limiter 表示)。これらは「音響調整の効果」ではなく再生の基本機能。
-- 切り替えが音に出るまで: pump の先読み (`TARGET_PROCESSED_SECS` = 0.1 秒) と出力機器のバッファ分。
-  遅延 (PDC) が変わるので映像の時計は既存の VST3 の bypass 切り替えと同じく次のブロックから追従する。
-  先読み分の破棄・クロスフェードは足さない (VST3 の bypass 切り替えと同じ扱い)。
-- mIV Sound の画面は開いたままでよい。値が立っている間は mIV Sound に音を渡さないので、画面内のメーターや
-  Visualizer は止まる (マニュアルに書く)。
+第 1 版は「一時オフ中は `has_applicable_stage()` を false にして、既存の DSP の受け渡し (権利の返却と再取得) に乗せる」としたが、
+r1 の指摘で次が分かったので採らない: 再取得は時計と出力を止めて reset・再 seek してから再生する重い経路で (`src/video/mod.rs` の取得)、
+複数の player がいると最後に tick した窓が権利を取り得る。UI の tick と pump が別々に値を見るので、tick の間にオフ→オンすると
+reset されないまま戻る。EOF で止まっている player が再生を始め得る。
+
+**第 2 版: DSP の権利・受け渡し・`has_applicable_stage()` には一切触れない。一時オフは「権利を持って処理している pump が、
+そのブロックで効果の段を通すかどうか」だけを変える。戻すときの reset も、その pump が自分のスレッドで、seek のときと同じ reset で行う。**
+
+- 持ち主: App が `Arc<AtomicBool>` を 1 つ持つ (`App::audio_effects_bypass`、既定 false)。`App::local_audio_dsp_chain()` が作る
+  `AudioDspChain` に新しい欄 (`effects_bypass`) として渡す。メイン・parked・detached のローカル player は全部この関数で chain を受け取るので、
+  値はアプリに 1 つ。書くのは App の UI thread だけ (`App::toggle_audio_effects_bypass`)、pump は読むだけ。
+- **リモート配信には効かない (ローカル再生だけ)**。リモートの chain (`src/remote_ipc/ui.rs` の `ClocklessAudioProcessing`) には渡さないので、
+  `clockless_transcode.rs`・`video/stream/session.rs`・共有 DSP の lease は変えない。リモートが DSP を取るとローカルの再生は閉じられ、
+  ローカルの操作も止まる (`remote_ipc/ui.rs` の既存の抑止) ので、PC で聞いている音と配信の音が同時に別の扱いになることは無い。
+  配信中の切り替えを要件にすると配信世代ごとの取得・reset の設計が要るため、今回は対象外 (§2.5)。
+  このため r1 が勧めた `EffetuneAudioSlot` への配置はやめ、リモートの経路が構造上この値を持たない `AudioDspChain` に置く。
+- **pump の読み方**: ブロック (raw chunk 1 つ) の処理を始めるところで値を **1 回だけ** 読み、そのブロックのユーザー VST3 段と
+  mIV Sound 段の両方に同じ値を使う (片方だけ適用されるブロックを作らない)。pump は前のブロックで使った値を自分のローカル変数に持つ。
+  - 値が立っているブロック: ユーザー VST3 段は既存の「active slot が無い」分岐と同じ素通し (プラグインの PDC 0、失敗カウンタは触らない)。
+    mIV Sound 段は通さない (前段のピーク保護 `effetune_input_limiter` も通さない、遅延 0)。`report_failure_once`・遅延上限の判定・
+    `effetune_health` も動かさない。
+  - **オン→オフ**: 何もしない (次のブロックから素通し)。
+  - **オフ→オン**: そのブロックを処理する前に、seek の reset (`audio.rs` 2219-2299 付近、`should_reset_plugins`) と **同じ reset** を行う:
+    権利の permit (`local_permit`) を持つときだけ、両段の `try_reset_plugins_sync` と、前段のピーク保護の状態の reset。
+    失敗の扱いも seek の reset と同じ (ユーザー VST3 はログ、mIV Sound は `effetune_reset_failed_serial` と `report_failure_once`)。
+    seek の reset のコードは関数に切り出して 2 か所から呼ぶ (同じ処理を 2 か所に書かない)。時間伸縮・Norm・最終リミッタ・時計は reset しない。
+  - 権利を持たない pump (`dsp_allowed` が false) は元から素通しなので、値を読んでも何も変わらない。ローカル変数だけ更新し、reset はしない
+    (後で権利を取るときは既存の handoff の reset が走る)。
+  - 一時停止中はブロックを処理しないので遷移も起きない。再生を再開した最初のブロックで値を読み、必要なら reset する。
+    EOF で止まっている player も動かさない (権利・再生の意図に触れないため)。
+- **EOS の tail**: tail を始めた時点の値を tail の終わりまで使う (tail の途中では切り替えない)。値が立っていれば、プラグインと
+  前段のピーク保護の残りの排出だけをしない。**最終リミッタ (`AudioDspTail::next` の `final_limiter`) の排出と EOS 完了の遷移は今までどおり**行う。
+  終了時の `flush_silence` は、最後に処理したブロックで段を通していないなら行わない。
+- **PDC と時計**: 一時オフのブロックはプラグインと前段のピーク保護の遅延を 0 として、既存の chunk ごとの遅延の公開・出力時の時計補正
+  (`audio.rs` 3105-3109・4032-4045 付近) にそのまま渡す。遅延が変わる切り替えで時計が追従するのは、VST3 のスロットを bypass したときと同じ。
+  先読み分の破棄・クロスフェードは足さない。
+- 値に関係なく今までどおりのもの: 音量・ミュート、Norm、速度の時間伸縮、出力の最終リミッタ・安全リミッタ、DSP の権利と受け渡し。
+- 切り替えが音に出るまで: 先読み (`TARGET_PROCESSED_SECS` = 0.1 秒) と出力機器のバッファの分。戻すときは reset の分だけ遅れる
+  (seek と同じ。reset の時間は既存の上限のまま)。
+- 値を変えたら App は ROOT と HUD を出している面の再描画を要求する (atomic の書き込み自体には起床が無いため)。
+- mIV Sound の画面は開いたままでよい。値が立っている間は mIV Sound に音を渡さないので、画面内のメーターや Visualizer は止まる (マニュアルに書く)。
 
 ### 2.4 操作と表示
 
 - **KeyAction** `VideoAudioEffectsToggle` (ini 名同じ、context は `VideoMute` と同じ `[FsVideo]`、既定 <kbd>Shift</kbd>+<kbd>M</kbd>
   = ミュートの <kbd>M</kbd> の隣。`[FsVideo]` と重なる文脈で Shift+M が空いていることは keymap の既存の競合検査で確かめる)。
   名前「音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする」。動画フルスクリーン (native presenter の VK 経路と egui 経路)・
-  動画→音声モード・音楽ビューの全部で効く (ミュートと同じ入口を通す)。repeat は無視 (ミュートと同じ)。
+  動画→音声モード・音楽ビューの全部で効く。**repeat は無視する**: native の VK 経路は `!key.repeat && matches_vk_action`、
+  egui の経路は `consume_action_no_repeat` (ミュートの egui 経路は repeat を許す `consume_action` なので、そこは真似しない)。
+  実行は App の 1 つの入口 (`App::toggle_audio_effects_bypass`) に集め、native の共通実行部 (`app/native_video.rs` の KeyAction の分岐、
+  再描画対象の列挙) と egui の経路から呼ぶ。
   `ini_name()`・`context()`・`trigger()`・`default_chords()`・`ALL_ACTIONS`・呼び出し側 helper・`docs/keymap.ini.default`・
-  操作スクリプトやショートカット一覧など KeyAction を列挙する箇所をそろえる。ゲームパッドのリング (`RingActionId`) は今回足さない
+  操作スクリプトやショートカット一覧など KeyAction を列挙する箇所をそろえる。操作スクリプトでは通常の操作として扱い、
+  同期のイベント (`src/operation_script/contract.rs` のイベント許可) には新しく公開しない。ゲームパッドのリング (`RingActionId`) は今回足さない
   (要望に無い。列挙の網羅テストが要求する場合だけ足す)。
 - **操作バーの FX ボタン** (動画 HUD `src/video/native_presenter/bottom_hud.rs` と音楽・動画→音声モードの HUD
   `src/ui_music_panels.rs`): `Norm` の隣に「FX」ボタンを 1 つ足す。クリックで切り替え (キーと同じ App の入口)。
+  native の描画は `render_core.rs` の Norm (18825 付近) に倣い、`NativeOverlayCommand` を 1 つ足して `src/video/mod.rs` の 2 つの変換経路と
+  App 側 (`app/native_video.rs` の入力制限・処理・音楽 shell) をそろえる。下帯の全幅が既に入力 region なので、HWND の region は足さない。
   幅が足りないときに落とす順は **最初** (Limiter より前)。§1.1140 の「…」メニューが入ったら、落ちた FX もそこから選べるようにする
   (§1.1140 と同じ並びを触るので、取り込み時に統括が合わせる。§6)。
   表示は 3 通り (保存する状態ではなく、毎フレーム次から導く):
-  - 通している・効果がある (ユーザー VST3 に有効なスロットがある、または `effetune_toolbar_active()`): 点灯
+  - 通している・効果の設定を確認済み (ユーザー VST3 が `is_enabled() && active_slot_count() > 0`、または mIV Sound が `Running` で
+    `EffectiveState::Effective`): 点灯。「今その窓で実際に適用中」ではなく「有効な設定を確認済み」の意味 (ツールバーと同じ)
   - 一時オフ中: 消灯 + 「FX」に斜線 (HUD の文字色)。ツールチップ「音響調整を一時的にオフにしています」
   - 通しているが効果が無い: 消灯 (斜線なし)。押せば一時オフに切り替わる (効果が無くても値は変わる)
   ツールチップは実割り当てから作る: 「音響調整 (mIV Sound・VST3) を一時的にオン・オフします [Shift+M]」+ 今の状態。
-- **ツールバーの音響調整ボタン**: 一時オフ中は点灯しない (`effetune_toolbar_active` に `!effects_bypassed` を足す)。
-  ツールチップの末尾に「効果を一時的にオフにしています ([Shift+M] または操作バーの FX で戻します)」を足す。
+- **ツールバーの音響調整ボタン**: 一時オフ中は点灯しない (`effetune_toolbar_active` に一時オフでないことを足す)。
+  一時オフ中のツールチップは、`running_gui_tooltip` の「音響調整は有効です…」の行を
+  「音響調整の効果を一時的にオフにしています ([Shift+M] または操作バーの FX で戻します)」に**置き換える** (有効の行と並べない)。
   ボタンの動作 (窓の表示・前面化だけ、§17.12) は変えない。
 - **動画 overlay の VST3 パネル**: 一時オフ中は一覧の上に「音響調整を一時的にオフにしています」を 1 行出す
-  (チェックボックスの値は変えない)。
+  (チェックボックスの値は変えない)。パネルの高さの計算 (`overlay_draw.rs` 7327-7349 付近) にこの行を含める。
 - **切り替えの通知**: 既存の HUD トースト (`show_native_video_overlay_toast`、音楽側は同等の通知) で
   「音響調整: 一時オフ」/「音響調整: オン」。
-- リモート接続中もキーと FX は効く (値はアプリに 1 つで、リモートの音にも効く)。リモートの Web UI には今回ボタンを足さない。
+- リモート配信の音には効かない (§2.3)。リモート接続中にローカルの操作が止まる既存の抑止はそのまま。リモートの Web UI には今回ボタンを足さない。
 
 ### 2.5 範囲外 (今回やらない)
 
 - MCP `sound_chain` の結果に一時オフを載せる (agent IPC の版が変わる)。AI が「masterBypass は false なのに効果が出ない」と
   迷う可能性はあるので、後で要るか判断する (バックログに候補として記録)。
-- リモートの Web UI のボタン、ゲームパッドのリング、ツールバーの右クリック・メニュー。
+- リモート配信の音への適用 (配信世代ごとの取得・reset の設計が要る)、リモートの Web UI のボタン、ゲームパッドのリング、ツールバーの右クリック・メニュー。
 - 保存する選択肢。
 
 ### 2.6 まれな失敗
@@ -120,17 +150,23 @@ EffeTune 組み込み設計 §4 の「ON/OFF の正本は mIV Sound の状態の
 
 ## 3. テスト
 
-- `EffetuneAudioSlot`: 既定 false、set / get。
-- `AudioDspChain::has_applicable_stage`: 有効な VST3 スロットと mIV Sound があっても、一時オフ中は false、戻すと true。
-- ローカル pump (既存の fake transport / fake bridge のテストに倣う): 一時オフ中は出力が入力 (伸縮・Norm の後) と一致し、
-  VST3・mIV Sound の process が呼ばれず、PDC が 0。戻すと再び適用される (handoff の経路を通る)。tail 排出も呼ばれない。
-- リモート (`clockless_transcode` の既存テストに倣う): 一時オフ中は両段の processor が呼ばれず、status の active が false。
+- App: 既定 false、`toggle_audio_effects_bypass` で反転、`local_audio_dsp_chain()` の chain が同じ値を共有する (メイン・detached の両方)。
+  `has_applicable_stage()` と DSP の権利は一時オフで変わらない。
+- ローカル pump (既存の fake transport / fake bridge のテストに倣う):
+  - 一時オフ中は出力が入力 (伸縮・Norm の後) と一致し、VST3・mIV Sound の process が呼ばれず、プラグインの遅延 0 が公開される。
+  - 1 ブロックの中で両段が同じ値を使う (片方だけ適用されない)。
+  - オフ→オンの最初のブロックの前に両段の reset が 1 回ずつ呼ばれる。UI の tick を挟まずにオフ→オンしても (pump が一時オフのブロックを
+    1 つでも処理していれば) reset される。オン→オフでは reset しない。
+  - 権利を持たない pump は reset を呼ばない。
+  - tail を始めた時点の値を最後まで使い、一時オフなら最終リミッタの排出と EOS 完了だけが起きる。
+  - DSP の取得 (handoff) が起きない (時計の停止・再 seek が起きない)。
+- リモート: 既存の `clockless_transcode` のテストが変わらず通ること (経路を変えない)。
 - keymap: 既存の網羅テスト (ini 名の往復、既定 chord、`[FsVideo]` の競合検査、`docs/keymap.ini.default` の生成一致) が通ること。
 - 入力の handler-level テスト: native VK 経路・egui 経路 (動画フルスクリーン、音楽ビュー) で `VideoAudioEffectsToggle` が値を反転し、
   repeat では反転しない。FX ボタンのクリック (native の command / 音楽 HUD のクリック) が同じ入口を通る。
 - HUD の配置: 既存の全幅の詰め込みテスト (`native_tracks_hud_measured_layout_packs_every_width_and_keeps_essentials` と音楽側の同等) に
   FX を含めて重なりが無いこと、狭いとき最初に落ちること。
-- ツールバー: 一時オフ中は `effetune_toolbar_active()` が false、ツールチップに一文が入る。
+- ツールバー: 一時オフ中は `effetune_toolbar_active()` が false、ツールチップの有効の行が置き換わる。
 - UI スナップショット: HUD の見た目が変わるものは `UPDATE_SNAPSHOTS=1` で更新し、PNG を目で確かめる。
 
 ## 4. 文書
