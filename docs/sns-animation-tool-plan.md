@@ -1540,3 +1540,11 @@ fixC7は統括により0e7b66fcaでコミットされた。Astraの再レビュ�
 - GPU（canvas_tests::gpu_tests）`loop_anim_numeric_pair_1031_actual_canvas_handles_stop_at_sibling`: 本番canvasへPress/Move/Releaseを送り、横/縦・内/外の半径が相手の位置で止まり、相手・別軸・中心は変更しないことを検査する。
 
 変更ファイル: src/ui_loop_anim.rs、src/ui_loop_anim/mask.rs、src/ui_loop_anim/canvas_tests.rs、新規src/ui_loop_anim/numeric_pair_tests.rs、本正本。cargo・ビルド・テスト・製品起動・git変更操作は行わない。他のレビュー担当/補助エージェントの呼び出しは行わない。統括向けfilter: `test(loop_anim_numeric_pair_1031)`。関連全体は`test(loop_anim) | test(numeric_pair_1031) | test(panel_slider)`。
+
+
+### master取り込み後・再指摘: 書き出し画面のテストと円形ハンドル
+
+- 書き出しDialogのテストfixtureはos_theme::apply_resolved(Dark)を通し、製品と同じ縦item_spacing=3ptを使う。stage_dのsnapshotも同じテーマhelperを通る。フォント/IME設定は維持する。非GPU回帰`loop_anim_export_fixture_uses_product_theme_spacing`で両Themeの間隔を製品定数と照合する。撮り直し対象は`loop_anim_export_mp4_settings_small_screen`、`loop_anim_export_gif_settings_small_screen`、`loop_anim_export_replace_small_screen_200_percent`。PNGは実装担当が変更しない。
+- gradient_pointsは円形の横/縦をnormalize_radial_mask_radiiで別々に正規化し、共通の点列からoverlayとgradient_hitを作る。保存値に書き戻さない。非GPU回帰`radial_mask_equal_saved_radii_display_and_hit_use_evaluation_normalization`は内外が同じ保存値を持つ効果層/freezeで評価と同じ実効半径を照合する。拡大した座標系で0.0001の差をhit半径より大きくし、正規化後の外半径で本番resolve_pressが外側ハンドルを選ぶこと、元の位置では外側を選ばないこと、文書が不変であることを検査する。
+
+変更ファイル: src/ui_loop_anim/export_dialog/tests.rs、src/ui_loop_anim/mask.rs、本正本。cargo・ビルド・テスト・製品起動・git変更操作・レビュー担当や補助エージェントの呼び出し・PNG操作は行わない。直接rustfmtとgit diff --checkのみ実施する。統括向けfilterは`test(loop_anim_export) | test(radial_mask_equal_saved_radii)`。

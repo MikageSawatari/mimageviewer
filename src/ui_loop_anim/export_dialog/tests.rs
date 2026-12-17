@@ -55,6 +55,7 @@ fn harness(size: egui::Vec2, format: ExportFormat, reopened: bool) -> Harness<'s
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
             crate::ime_focus::install_ime_input_policy(ctx);
+            crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
         })
         .build_ui_state(
             |ui, state: &mut Fixture| {
@@ -82,6 +83,17 @@ fn harness(size: egui::Vec2, format: ExportFormat, reopened: bool) -> Harness<'s
 fn widget_id(node_id: impl Into<u128>) -> egui::Id {
     let local_id = (node_id.into() >> 64) as u64;
     unsafe { egui::Id::from_high_entropy_bits(local_id) }
+}
+
+#[test]
+fn loop_anim_export_fixture_uses_product_theme_spacing() {
+    let harness = harness(egui::vec2(1093., 614.), ExportFormat::Mp4, false);
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        assert_eq!(
+            harness.ctx.style_of(theme).spacing.item_spacing,
+            crate::os_theme::LEGACY_ITEM_SPACING
+        );
+    }
 }
 
 fn assert_control(harness: &Harness<'_, Fixture>, label: &str) -> egui::Pos2 {

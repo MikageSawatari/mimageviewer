@@ -318,19 +318,21 @@ pub(super) fn brush_segment(
 fn gradient_points(mask: &AnimMask) -> Vec<[f32; 2]> {
     match &mask.source {
         LocalMask::LinearGradient(m) if m.initialized => vec![m.start, m.end],
-        LocalMask::RadialGradient(m) if m.initialized => vec![
-            m.center,
-            [m.center[0] + m.inner_radius.max(0.), m.center[1]],
-            [m.center[0], m.center[1] + m.inner_radius_y.max(0.)],
-            [
-                m.center[0] + m.outer_radius.max(m.inner_radius),
-                m.center[1],
-            ],
-            [
-                m.center[0],
-                m.center[1] + m.outer_radius_y.max(m.inner_radius_y),
-            ],
-        ],
+        LocalMask::RadialGradient(m) if m.initialized => {
+            // Rendering and hit testing share the evaluator's effective radii;
+            // imported values remain untouched in the document.
+            let (inner_x, outer_x) =
+                local_adjust_core::normalize_radial_mask_radii(m.inner_radius, m.outer_radius);
+            let (inner_y, outer_y) =
+                local_adjust_core::normalize_radial_mask_radii(m.inner_radius_y, m.outer_radius_y);
+            vec![
+                m.center,
+                [m.center[0] + inner_x, m.center[1]],
+                [m.center[0], m.center[1] + inner_y],
+                [m.center[0] + outer_x, m.center[1]],
+                [m.center[0], m.center[1] + outer_y],
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -1248,5 +1250,86 @@ pub(super) fn polygon_vertex(
     } else {
         ui.polygon.push(p);
         None
+    }
+}
+
+#[cfg(test)]
+mod normalized_handle_tests {
+    use super::*;
+
+    #[test]
+    fn radial_mask_equal_saved_radii_display_and_hit_use_evaluation_normalization() {
+        let radial = local_adjust_core::RadialGradientMask {
+            initialized: true,
+            center: [0.2, 0.2],
+            inner_radius: 0.3,
+            outer_radius: 0.3,
+            inner_radius_y: 0.2,
+            outer_radius_y: 0.2,
+        };
+        let mask = AnimMask {
+            source: LocalMask::RadialGradient(radial),
+            ..Default::default()
+        };
+        let (inner_x, outer_x) = local_adjust_core::normalize_radial_mask_radii(
+            radial.inner_radius,
+            radial.outer_radius,
+        );
+        let (inner_y, outer_y) = local_adjust_core::normalize_radial_mask_radii(
+            radial.inner_radius_y,
+            radial.outer_radius_y,
+        );
+        let expected = vec![
+            radial.center,
+            [radial.center[0] + inner_x, radial.center[1]],
+            [radial.center[0], radial.center[1] + inner_y],
+            [radial.center[0] + outer_x, radial.center[1]],
+            [radial.center[0], radial.center[1] + outer_y],
+        ];
+        let mut doc = super::super::tests::document();
+        doc.work_size = [1000, 1000];
+        doc.layers[0].mask = mask.clone();
+        doc.freeze = Some(mask);
+        let before = doc.clone();
+        // Magnify the normalized gap beyond the 14pt hit radius. At ordinary
+        // zoom both old/new positions hit the outer handle, hiding the defect.
+        let transform = CanvasTransform::fit(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_000_000., 1_000_000.)),
+            doc.work_size,
+            1.,
+            egui::Vec2::ZERO,
+        );
+        let ui = MaskUi {
+            active: true,
+            target: Target::Base,
+            ..Default::default()
+        };
+        for slot in [SlotId::Layer(doc.layers[0].id), SlotId::Freeze] {
+            let mask = mask_ref(&doc, slot).unwrap();
+            assert_eq!(gradient_points(mask), expected);
+            for (outer_handle, inner_handle) in [(3, 1), (4, 2)] {
+                assert!(
+                    transform
+                        .point(expected[outer_handle])
+                        .distance(transform.point(expected[inner_handle]))
+                        > 14.
+                );
+                assert_eq!(
+                    gradient_hit(mask, &transform, expected[outer_handle]),
+                    Some(outer_handle)
+                );
+                assert_ne!(
+                    gradient_hit(mask, &transform, expected[inner_handle]),
+                    Some(outer_handle)
+                );
+                let press = resolve_press(&doc, slot, &ui, &transform, expected[outer_handle]);
+                assert!(matches!(press.action, MaskPressAction::MaskGradient));
+                assert_eq!(press.gradient, Some(outer_handle));
+            }
+        }
+        assert_eq!(
+            doc, before,
+            "display and hit testing must not rewrite saved radii"
+        );
     }
 }
