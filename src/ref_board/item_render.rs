@@ -77,7 +77,8 @@ pub(crate) struct Device {
     composition: IDCompositionDevice,
     text: IDWriteTextFormat,
     write: IDWriteFactory,
-    mark_red: ID2D1SolidColorBrush,
+    mark_ink: ID2D1SolidColorBrush,
+    mark_halo: ID2D1SolidColorBrush,
     toolbar_background: ID2D1SolidColorBrush,
     toolbar_selection: ID2D1SolidColorBrush,
     foreground: ID2D1SolidColorBrush,
@@ -166,7 +167,8 @@ impl Device {
             )?;
             let brush =
                 |r, g, b, a| context.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None);
-            let mark_red = brush(229.0 / 255.0, 38.0 / 255.0, 46.0 / 255.0, 1.0)?;
+            let mark_ink = brush(229.0 / 255.0, 38.0 / 255.0, 46.0 / 255.0, 1.0)?;
+            let mark_halo = brush(1.0, 1.0, 1.0, 1.0)?;
             let toolbar_background = brush(43.0 / 255.0, 43.0 / 255.0, 43.0 / 255.0, 0.85)?;
             let toolbar_selection = brush(0.42, 0.42, 0.42, 1.0)?;
             Ok(Self {
@@ -176,7 +178,8 @@ impl Device {
                 composition,
                 text,
                 write,
-                mark_red,
+                mark_ink,
+                mark_halo,
                 toolbar_background,
                 toolbar_selection,
                 foreground,
@@ -586,11 +589,33 @@ impl Device {
             Ok(drawn)
         }
     }
+    unsafe fn set_mark_colors(&self, color: super::marks::MarkColor) {
+        let native = |c: super::marks::MarkColor| D2D1_COLOR_F {
+            r: ((c.0 >> 16) & 255) as f32 / 255.0,
+            g: ((c.0 >> 8) & 255) as f32 / 255.0,
+            b: (c.0 & 255) as f32 / 255.0,
+            a: 1.0,
+        };
+        unsafe {
+            self.mark_ink.SetColor(&native(color));
+            self.mark_halo
+                .SetColor(&native(super::marks::halo_for(color)));
+        }
+    }
     unsafe fn draw_mark(&self, op: MarkOp, dpi: u32) -> Result<Option<DrawnMark>> {
         unsafe {
-            let stroke = 3.0 * dpi.max(1) as f32 / 96.0;
+            let color = match &op {
+                MarkOp::Ellipse { color, .. }
+                | MarkOp::Box { color, .. }
+                | MarkOp::Text { color, .. } => *color,
+            };
+            self.set_mark_colors(color);
+            let unit = dpi.max(1) as f32 / 96.0;
             let (index, shape) = match op {
-                MarkOp::Ellipse { index, rect } => {
+                MarkOp::Ellipse {
+                    index, rect, width, ..
+                } => {
+                    let stroke = width * unit;
                     let ellipse = D2D1_ELLIPSE {
                         point: native_point(Point {
                             x: rect.x + rect.width / 2.0,
@@ -600,27 +625,31 @@ impl Device {
                         radiusY: (rect.height / 2.0) as f32,
                     };
                     self.context
-                        .DrawEllipse(&ellipse, &self.foreground, stroke * 1.5, None);
+                        .DrawEllipse(&ellipse, &self.mark_halo, stroke * 1.5, None);
                     self.context
-                        .DrawEllipse(&ellipse, &self.mark_red, stroke, None);
-                    (index, DrawnShape::Ellipse(rect))
+                        .DrawEllipse(&ellipse, &self.mark_ink, stroke, None);
+                    (index, DrawnShape::Ellipse(rect, width))
                 }
-                MarkOp::Box { index, rect } => {
+                MarkOp::Box {
+                    index, rect, width, ..
+                } => {
+                    let stroke = width * unit;
                     self.context.DrawRectangle(
                         &native_rect(rect),
-                        &self.foreground,
+                        &self.mark_halo,
                         stroke * 1.5,
                         None,
                     );
                     self.context
-                        .DrawRectangle(&native_rect(rect), &self.mark_red, stroke, None);
-                    (index, DrawnShape::Box(rect))
+                        .DrawRectangle(&native_rect(rect), &self.mark_ink, stroke, None);
+                    (index, DrawnShape::Box(rect, width))
                 }
                 MarkOp::Text {
                     index,
                     at,
                     size,
                     text,
+                    ..
                 } => {
                     let format = self.write.CreateTextFormat(
                         w!("Yu Gothic UI"),
@@ -654,14 +683,14 @@ impl Device {
                                 y: at.y + y,
                             }),
                             &layout,
-                            &self.foreground,
+                            &self.mark_halo,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                         );
                     }
                     self.context.DrawTextLayout(
                         native_point(at),
                         &layout,
-                        &self.mark_red,
+                        &self.mark_ink,
                         D2D1_DRAW_TEXT_OPTIONS_NONE,
                     );
                     (
@@ -682,6 +711,33 @@ impl Device {
         unsafe {
             let u = dpi.max(1) as f32 / 96.0;
             match op {
+                ToolbarOp::Swatch { rect, color } => {
+                    self.set_mark_colors(color);
+                    let ellipse = D2D1_ELLIPSE {
+                        point: native_point(Point {
+                            x: rect.x + rect.width / 2.0,
+                            y: rect.y + rect.height / 2.0,
+                        }),
+                        radiusX: (rect.width / 2.0) as f32,
+                        radiusY: (rect.height / 2.0) as f32,
+                    };
+                    self.context.FillEllipse(&ellipse, &self.mark_ink);
+                    self.context.DrawEllipse(&ellipse, &self.mark_halo, u, None);
+                }
+                ToolbarOp::LineSample { rect, color, width } => {
+                    self.set_mark_colors(color);
+                    let a = native_point(Point {
+                        x: rect.x,
+                        y: rect.y + rect.height / 2.0,
+                    });
+                    let b = native_point(Point {
+                        x: rect.x + rect.width,
+                        y: rect.y + rect.height / 2.0,
+                    });
+                    self.context
+                        .DrawLine(a, b, &self.mark_halo, width * u * 1.5, None);
+                    self.context.DrawLine(a, b, &self.mark_ink, width * u, None);
+                }
                 ToolbarOp::Background(rect) => self.context.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: native_rect(rect),

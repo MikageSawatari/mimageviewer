@@ -163,16 +163,21 @@ pub(crate) enum MarkOp {
     Ellipse {
         index: Option<usize>,
         rect: Rect,
+        color: super::marks::MarkColor,
+        width: f32,
     },
     Box {
         index: Option<usize>,
         rect: Rect,
+        color: super::marks::MarkColor,
+        width: f32,
     },
     Text {
         index: Option<usize>,
         at: Point,
         size: f32,
         text: String,
+        color: super::marks::MarkColor,
     },
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -182,6 +187,15 @@ pub(crate) enum ToolbarOp {
     Ellipse(Rect),
     Box(Rect),
     Line(Point, Point),
+    Swatch {
+        rect: Rect,
+        color: super::marks::MarkColor,
+    },
+    LineSample {
+        rect: Rect,
+        color: super::marks::MarkColor,
+        width: f32,
+    },
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DecorationOp {
@@ -204,23 +218,29 @@ impl RenderPlan {
             .map(|(i, mark)| (Some(i), mark))
             .chain(preview.map(|mark| (None, mark)))
             .map(|(index, mark)| match mark {
-                Mark::Ellipse { rect } => MarkOp::Ellipse {
+                Mark::Ellipse { rect, color, width } => MarkOp::Ellipse {
                     index,
                     rect: marks::client_rect(self, *rect),
+                    color: *color,
+                    width: *width,
                 },
-                Mark::Box { rect } => MarkOp::Box {
+                Mark::Box { rect, color, width } => MarkOp::Box {
                     index,
                     rect: marks::client_rect(self, *rect),
+                    color: *color,
+                    width: *width,
                 },
                 Mark::Text {
                     at,
                     size: height,
                     text,
+                    color,
                 } => MarkOp::Text {
                     index,
                     at: marks::to_client(self, *at),
                     size: (f64::from(*height) * marks::image_scale(self, size)).max(8.0) as f32,
                     text: text.clone(),
+                    color: *color,
                 },
             })
             .collect()
@@ -281,6 +301,7 @@ pub(crate) fn toolbar_ops(
         },
         dpi,
         grips,
+        toolbar,
     ) else {
         return Vec::new();
     };
@@ -310,6 +331,53 @@ pub(crate) fn toolbar_ops(
                 ToolbarOp::Line(p(0.4, 1.0), p(0.0, 0.6)),
                 ToolbarOp::Line(p(0.25, 0.35), p(0.65, 0.75)),
             ]),
+        }
+    }
+    if let Some(rect) = layout.style_button {
+        if toolbar.style_open {
+            ops.push(ToolbarOp::Selected(rect));
+        }
+        ops.push(ToolbarOp::Swatch {
+            rect: inset(rect, 5.0 * u),
+            color: toolbar.style.color,
+        });
+    }
+    for (i, rect) in layout.colors.iter().copied().enumerate() {
+        let color = marks::COLORS[i].0;
+        if color == toolbar.style.color {
+            ops.push(ToolbarOp::Selected(rect));
+        }
+        ops.push(ToolbarOp::Swatch {
+            rect: inset(rect, 5.0 * u),
+            color,
+        });
+    }
+    for (i, rect) in layout.sizes.iter().copied().enumerate() {
+        if toolbar.selected == Some(Tool::Text) {
+            let size = marks::TEXT_SIZES[i].0;
+            if size == toolbar.style.text_size {
+                ops.push(ToolbarOp::Selected(rect));
+            }
+            let r = inset(rect, (22.0 - f64::from(size) * 0.7) * u / 2.0);
+            let p = |x, y| Point {
+                x: r.x + x * r.width,
+                y: r.y + y * r.height,
+            };
+            ops.extend([
+                ToolbarOp::Line(p(0.0, 1.0), p(0.5, 0.0)),
+                ToolbarOp::Line(p(0.5, 0.0), p(1.0, 1.0)),
+                ToolbarOp::Line(p(0.2, 0.65), p(0.8, 0.65)),
+            ]);
+        } else {
+            let width = marks::WIDTHS[i].0;
+            if width == toolbar.style.width {
+                ops.push(ToolbarOp::Selected(rect));
+            }
+            ops.push(ToolbarOp::LineSample {
+                rect: inset(rect, 4.0 * u),
+                color: toolbar.style.color,
+                width,
+            });
         }
     }
     ops
@@ -598,6 +666,177 @@ pub(crate) fn render_plan(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn open_style_button_and_preset_choices_have_selected_backgrounds() {
+        use crate::ref_board::marks::{self, MarkStyle, Tool, ToolbarView};
+        let grips = crate::ref_board::geometry::GripMetrics::assumed(96);
+        for tool in [Tool::Box, Tool::Text] {
+            let view = ToolbarView {
+                selected: Some(tool),
+                style_open: true,
+                style: MarkStyle {
+                    color: marks::COLORS[2].0,
+                    width: marks::WIDTHS[2].0,
+                    text_size: marks::TEXT_SIZES[0].0,
+                },
+            };
+            let band = marks::toolbar_layout(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 300.0,
+                    height: 180.0,
+                },
+                96,
+                grips,
+                view,
+            )
+            .unwrap();
+            let ops = toolbar_ops(Some(view), 300, 180, 96, grips);
+            assert!(ops.contains(&ToolbarOp::Selected(band.style_button.unwrap())));
+            for (i, rect) in band.colors.iter().enumerate() {
+                assert_eq!(ops.contains(&ToolbarOp::Selected(*rect)), i == 2);
+            }
+            for (i, rect) in band.sizes.iter().enumerate() {
+                assert_eq!(
+                    ops.contains(&ToolbarOp::Selected(*rect)),
+                    i == if tool == Tool::Text { 0 } else { 2 }
+                );
+            }
+            let ops = toolbar_ops(
+                Some(ToolbarView {
+                    style_open: false,
+                    ..view
+                }),
+                300,
+                180,
+                96,
+                grips,
+            );
+            assert!(!ops.contains(&ToolbarOp::Selected(band.style_button.unwrap())));
+        }
+    }
+
+    #[test]
+    fn styled_mark_ops_and_toolbar_samples_share_values_order_and_layout() {
+        use super::*;
+        use crate::ref_board::marks::{self, Mark, MarkColor, MarkStyle, Tool, ToolbarView};
+        let plan = render_plan(&ItemView::default(), None, 300, 180).unwrap();
+        let color = MarkColor(0x123456);
+        let mark = Mark::Box {
+            rect: NormRect::default(),
+            color,
+            width: 7.5,
+        };
+        let ops = plan.mark_ops(
+            &[mark],
+            None,
+            ImageSize {
+                width: 300,
+                height: 180,
+            },
+        );
+        assert!(matches!(ops[0],MarkOp::Box { color:c,width:7.5,.. } if c==color));
+        let marks = [
+            Mark::Ellipse {
+                rect: NormRect::default(),
+                color,
+                width: 5.0,
+            },
+            Mark::Text {
+                at: Point { x: 0.5, y: 0.5 },
+                size: 24.0,
+                text: "style".into(),
+                color,
+            },
+        ];
+        let ops = plan.mark_ops(
+            &marks,
+            None,
+            ImageSize {
+                width: 300,
+                height: 180,
+            },
+        );
+        assert!(matches!(ops[0],MarkOp::Ellipse { color:c,width:5.0,.. } if c==color));
+        assert!(matches!(ops[1],MarkOp::Text { color:c,size:24.0,.. } if c==color));
+        let grips = crate::ref_board::geometry::GripMetrics::assumed(96);
+        let view = ToolbarView {
+            selected: Some(Tool::Box),
+            style_open: true,
+            style: MarkStyle {
+                color,
+                width: 5.0,
+                text_size: 24.0,
+            },
+        };
+        let band = marks::toolbar_layout(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 300.0,
+                height: 180.0,
+            },
+            96,
+            grips,
+            view,
+        )
+        .unwrap();
+        let ops = toolbar_ops(Some(view), 300, 180, 96, grips);
+        assert_eq!(ops[0], ToolbarOp::Background(band.bounds));
+        let swatches: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                ToolbarOp::Swatch { rect, color } => Some((*rect, *color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(swatches.len(), 7);
+        for (i, r) in band.colors.iter().enumerate() {
+            assert_eq!(swatches[i + 1], (inset(*r, 5.0), marks::COLORS[i].0));
+            assert_eq!(
+                band.hit(Point {
+                    x: r.x + 11.0,
+                    y: r.y + 11.0
+                }),
+                Some(marks::ToolbarHit::Color(i))
+            );
+        }
+        let lines: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                ToolbarOp::LineSample { rect, color, width } => Some((*rect, *color, *width)),
+                _ => None,
+            })
+            .collect();
+        for i in 0..3 {
+            assert_eq!(
+                lines[i],
+                (inset(band.sizes[i], 4.0), color, marks::WIDTHS[i].0)
+            );
+        }
+        let ops = toolbar_ops(
+            Some(ToolbarView {
+                selected: Some(Tool::Text),
+                ..view
+            }),
+            300,
+            180,
+            96,
+            grips,
+        );
+        assert!(
+            !ops.iter()
+                .any(|op| matches!(op, ToolbarOp::LineSample { .. }))
+        );
+        assert_eq!(
+            ops.iter()
+                .filter(|op| matches!(op, ToolbarOp::Line(..)))
+                .count(),
+            // Tool row: text "A" 3 + eraser 5; size samples: three "A" x 3.
+            17
+        );
+    }
+    #[test]
     fn marks_follow_cropped_source_and_draw_before_overlays_then_toolbar() {
         use crate::ref_board::marks::{Mark, Tool, ToolbarView};
         let crop = NormRect {
@@ -617,11 +856,16 @@ mod tests {
         )
         .unwrap();
         let marks = vec![
-            Mark::Box { rect: crop },
+            Mark::Box {
+                rect: crop,
+                color: crate::ref_board::marks::LEGACY_COLOR,
+                width: crate::ref_board::marks::LEGACY_WIDTH,
+            },
             Mark::Text {
                 at: Point { x: 0.5, y: 0.5 },
                 size: 1.0,
                 text: "地点".into(),
+                color: crate::ref_board::marks::LEGACY_COLOR,
             },
         ];
         let ops = plan.decorations(
@@ -633,6 +877,8 @@ mod tests {
             },
             Some(ToolbarView {
                 selected: Some(Tool::Box),
+                style: crate::ref_board::marks::MarkStyle::default(),
+                style_open: false,
             }),
             200,
             100,
@@ -645,6 +891,8 @@ mod tests {
         assert_eq!(
             ops[0],
             DecorationOp::Mark(MarkOp::Box {
+                color: crate::ref_board::marks::LEGACY_COLOR,
+                width: crate::ref_board::marks::LEGACY_WIDTH,
                 index: Some(0),
                 rect: Rect {
                     x: 0.0,
@@ -657,6 +905,7 @@ mod tests {
         assert_eq!(
             ops[1],
             DecorationOp::Mark(MarkOp::Text {
+                color: crate::ref_board::marks::LEGACY_COLOR,
                 index: Some(1),
                 at: Point { x: 100.0, y: 50.0 },
                 size: 8.0,
@@ -683,6 +932,7 @@ mod tests {
                 at: Point { x: 0.5, y: 0.5 },
                 size: 32.0,
                 text: "x".into(),
+                color: crate::ref_board::marks::LEGACY_COLOR,
             }],
             None,
             ImageSize {
@@ -695,6 +945,8 @@ mod tests {
         let outside = plan.mark_ops(
             &[Mark::Ellipse {
                 rect: NormRect::default(),
+                color: crate::ref_board::marks::LEGACY_COLOR,
+                width: crate::ref_board::marks::LEGACY_WIDTH,
             }],
             None,
             ImageSize {
@@ -705,6 +957,8 @@ mod tests {
         assert_eq!(
             outside[0],
             MarkOp::Ellipse {
+                color: crate::ref_board::marks::LEGACY_COLOR,
+                width: crate::ref_board::marks::LEGACY_WIDTH,
                 index: Some(0),
                 rect: Rect {
                     x: -100.0,

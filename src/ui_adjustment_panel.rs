@@ -14,6 +14,8 @@
 //! - 保存スロット 10 個: パネルのクリックは選択中スコープへ、`Ctrl+数字` は常に現在の
 //!   ページへ、`Ctrl+Alt+数字` は常に場所の標準へ適用する
 
+use crate::app::{MainWindowDialogOpen, MainWindowDialogRequest};
+use crate::ui_dialogs::preferences::{PreferencesOpenRequest, PreferencesPage};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16107,7 +16109,7 @@ impl App {
         panel_rect: egui::Rect,
         image_dims: Option<(u32, u32)>,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
-    ) {
+    ) -> MainWindowDialogOpen {
         let cvd_sim_before = (
             self.cvd_sim.enabled,
             self.settings.cvd_sim_kind,
@@ -16115,7 +16117,7 @@ impl App {
         );
         // フルスクリーン対象のページ idx
         let Some(fs_root_idx) = self.fullscreen_idx else {
-            return;
+            return MainWindowDialogOpen::Refused;
         };
 
         // 見開き Double 表示中は adjust_spread_target に応じて左/右ページを編集対象に。
@@ -16245,7 +16247,7 @@ impl App {
             self.persist_pending_view_trim_state();
             self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
             child.ctx().request_repaint();
-            return;
+            return MainWindowDialogOpen::Refused;
         }
         if selected_tab == crate::settings::FullscreenLeftPanelTab::Adjustment {
             // 起動可能か (= 画像のみ。動画 / セパレータ / コンテナ は無効化)。
@@ -16442,7 +16444,7 @@ impl App {
                 && self.page_edit_tool_entry_allowed(PageEditTool::LocalAdjustment)
             {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
-                    return;
+                    return MainWindowDialogOpen::Refused;
                 }
                 crate::ime_focus::record_side_panel_close(
                     child.ctx(),
@@ -16450,11 +16452,11 @@ impl App {
                 );
                 self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
                 self.enter_local_adjust_mode(child.ctx());
-                return;
+                return MainWindowDialogOpen::Refused;
             }
             if activate_erase && self.page_edit_tool_entry_allowed(PageEditTool::Erase) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
-                    return;
+                    return MainWindowDialogOpen::Refused;
                 }
                 crate::ime_focus::record_side_panel_close(
                     child.ctx(),
@@ -16462,11 +16464,11 @@ impl App {
                 );
                 self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
                 self.enter_erase_mode(fs_root_idx);
-                return; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
+                return MainWindowDialogOpen::Refused; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
             }
             if activate_conceal && self.page_edit_tool_entry_allowed(PageEditTool::Conceal) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
-                    return;
+                    return MainWindowDialogOpen::Refused;
                 }
                 crate::ime_focus::record_side_panel_close(
                     child.ctx(),
@@ -16474,11 +16476,11 @@ impl App {
                 );
                 self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
                 self.enter_conceal_mode(child.ctx(), fs_root_idx);
-                return;
+                return MainWindowDialogOpen::Refused;
             }
             if activate_crop && self.page_edit_tool_entry_allowed(PageEditTool::Crop) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
-                    return;
+                    return MainWindowDialogOpen::Refused;
                 }
                 crate::ime_focus::record_side_panel_close(
                     child.ctx(),
@@ -16486,11 +16488,11 @@ impl App {
                 );
                 self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
                 self.enter_export_crop_mode(fs_root_idx);
-                return; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
+                return MainWindowDialogOpen::Refused; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
             }
             if activate_text && self.page_edit_tool_entry_allowed(PageEditTool::Text) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
-                    return;
+                    return MainWindowDialogOpen::Refused;
                 }
                 crate::ime_focus::record_side_panel_close(
                     child.ctx(),
@@ -16498,11 +16500,11 @@ impl App {
                 );
                 self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
                 self.enter_text_mode(fs_root_idx);
-                return; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
+                return MainWindowDialogOpen::Refused; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
             }
             if activate_sns_split && self.page_edit_tool_entry_allowed(PageEditTool::SnsSplit) {
                 if !self.raw_edit_target_entry_allowed(raw_edit_target) {
-                    return;
+                    return MainWindowDialogOpen::Refused;
                 }
                 match self.enter_sns_split_mode(fs_root_idx) {
                     Ok(()) => {
@@ -16511,7 +16513,7 @@ impl App {
                             "ui_adjustment_panel::draw_adjustment_panel:enter_sns_split",
                         );
                         self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
-                        return;
+                        return MainWindowDialogOpen::Refused;
                     }
                     Err(error) => self.show_feedback_error(error.message().to_string()),
                 }
@@ -16524,7 +16526,7 @@ impl App {
                 self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
                 let ctx = child.ctx().clone();
                 self.open_export_dialog_for_current(&ctx, fs_idx);
-                return; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
+                return MainWindowDialogOpen::Refused; // 同フレーム内でモード分岐が変わるため以降の描画はスキップ
             }
         }
 
@@ -16566,7 +16568,7 @@ impl App {
                     );
                 },
             );
-            return;
+            return MainWindowDialogOpen::Refused;
         }
 
         if selected_tab == crate::settings::FullscreenLeftPanelTab::ViewTrim {
@@ -16588,7 +16590,7 @@ impl App {
                     );
                 },
             );
-            return;
+            return MainWindowDialogOpen::Refused;
         }
 
         let mut copy_global_to_favorite_clicked = false;
@@ -16955,11 +16957,27 @@ impl App {
                 changed = true;
             }
         }
-        if manga_engine_preferences_requested {
-            self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::MangaAddon);
+        #[cfg(test)]
+        {
+            model_management_requested |= ui
+                .ctx()
+                .data_mut(|data| {
+                    data.remove_temp::<bool>(egui::Id::unique("section1129_adjustment_request"))
+                })
+                .unwrap_or(false);
         }
-        if model_management_requested {
-            self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::AiBackend);
+        let mut dialog_open = MainWindowDialogOpen::Refused;
+        if manga_engine_preferences_requested {
+            dialog_open =
+                self.request_main_window_dialog_from_viewer(MainWindowDialogRequest::Preferences(
+                    PreferencesOpenRequest::page(PreferencesPage::MangaAddon),
+                ));
+        }
+        if model_management_requested && !dialog_open.closes_viewer() {
+            dialog_open =
+                self.request_main_window_dialog_from_viewer(MainWindowDialogRequest::Preferences(
+                    PreferencesOpenRequest::page(PreferencesPage::AiBackend),
+                ));
         }
         if sana_setup_requested {
             self.request_sana_colorize_setup(ui.ctx(), Some(self.edit_request_owner_context()));
@@ -17074,6 +17092,7 @@ impl App {
         if let Some(slot_idx) = load_from_slot {
             self.load_slot_from_panel(slot_idx, fs_idx, effective_scope_selection_after);
         }
+        dialog_open
     }
 
     /// パネルのスロット名ボタンによる読み込み。
@@ -17295,7 +17314,7 @@ mod mangajanai_panel_tests {
             .build_ui_state(
                 |root_ui, app| {
                     crate::test_ui::full_viewport_ui(root_ui, |ui| {
-                        app.draw_adjustment_panel(
+                        let _ = app.draw_adjustment_panel(
                             ui,
                             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 1500.0)),
                             Some((100, 100)),
@@ -17391,7 +17410,7 @@ mod mangajanai_panel_tests {
             .build_ui_state(
                 |root_ui, app| {
                     crate::test_ui::full_viewport_ui(root_ui, |ui| {
-                        app.draw_adjustment_panel(
+                        let _ = app.draw_adjustment_panel(
                             ui,
                             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 1500.0)),
                             Some((100, 100)),
@@ -17487,7 +17506,7 @@ mod section1445_slider_tests {
             .build_ui_state(
                 |root_ui, app| {
                     crate::test_ui::full_viewport_ui(root_ui, |ui| {
-                        app.draw_adjustment_panel(
+                        let _ = app.draw_adjustment_panel(
                             ui,
                             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 1500.0)),
                             Some((100, 100)),
@@ -17577,7 +17596,7 @@ mod cvd_sim_ui_tests {
             .build_ui_state(
                 |root_ui, app| {
                     crate::test_ui::full_viewport_ui(root_ui, |ui| {
-                        app.draw_adjustment_panel(
+                        let _ = app.draw_adjustment_panel(
                             ui,
                             egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,

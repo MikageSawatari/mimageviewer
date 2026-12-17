@@ -58,6 +58,53 @@ impl BoardState {
             })
             .collect();
         marks_menu.push(MenuEntry::separator());
+        use crate::ref_board::marks::{COLORS, MarkStyleChoice, TEXT_SIZES, WIDTHS};
+        marks_menu.push(MenuEntry::submenu(
+            "色",
+            COLORS
+                .iter()
+                .enumerate()
+                .map(|(i, (value, label))| {
+                    leaf(
+                        211 + i as u32,
+                        label,
+                        self.mark_style.color == *value,
+                        Command::SetMarkStyle(MarkStyleChoice::Color(i)),
+                    )
+                })
+                .collect(),
+        ));
+        marks_menu.push(MenuEntry::submenu(
+            "線の太さ",
+            WIDTHS
+                .iter()
+                .enumerate()
+                .map(|(i, (value, label))| {
+                    leaf(
+                        221 + i as u32,
+                        label,
+                        self.mark_style.width == *value,
+                        Command::SetMarkStyle(MarkStyleChoice::Width(i)),
+                    )
+                })
+                .collect(),
+        ));
+        marks_menu.push(MenuEntry::submenu(
+            "文字の大きさ",
+            TEXT_SIZES
+                .iter()
+                .enumerate()
+                .map(|(i, (value, label))| {
+                    leaf(
+                        231 + i as u32,
+                        label,
+                        self.mark_style.text_size == *value,
+                        Command::SetMarkStyle(MarkStyleChoice::TextSize(i)),
+                    )
+                })
+                .collect(),
+        ));
+        marks_menu.push(MenuEntry::separator());
         marks_menu.push(MenuEntry::leaf(
             205,
             "最後の書き込みを消す",
@@ -149,6 +196,63 @@ impl BoardState {
 mod tests {
     use super::*;
     use crate::ref_board::hotkey_runtime::{MenuAction, menu_command};
+
+    #[test]
+    fn style_submenus_project_shared_options_checks_and_commands() {
+        use crate::ref_board::marks::{COLORS, MarkStyleChoice, TEXT_SIZES, WIDTHS};
+        let mut state = state();
+        state.mark_style.color = COLORS[2].0;
+        state.mark_style.width = WIDTHS[2].0;
+        state.mark_style.text_size = TEXT_SIZES[0].0;
+        let entries = state.item_menu_entries(ItemId(10), &[]);
+        let MenuAction::Submenu(marks) = &entries[0].action else {
+            panic!()
+        };
+        for (label, first, selected, choices) in [
+            (
+                "色",
+                211,
+                2,
+                (0..COLORS.len())
+                    .map(MarkStyleChoice::Color)
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "線の太さ",
+                221,
+                2,
+                (0..WIDTHS.len()).map(MarkStyleChoice::Width).collect(),
+            ),
+            (
+                "文字の大きさ",
+                231,
+                0,
+                (0..TEXT_SIZES.len())
+                    .map(MarkStyleChoice::TextSize)
+                    .collect(),
+            ),
+        ] {
+            let MenuAction::Submenu(children) =
+                &marks.iter().find(|m| m.label == label).unwrap().action
+            else {
+                panic!()
+            };
+            for (i, choice) in choices.into_iter().enumerate() {
+                assert_eq!(
+                    menu_command(&entries, first + i as u32),
+                    Some(Command::SetMarkStyle(choice))
+                );
+                assert_eq!(children[i].checked, i == selected);
+            }
+        }
+        let stopped = state
+            .reduce(Event::ChangesStopped)
+            .state
+            .item_menu_entries(ItemId(10), &[]);
+        for id in [211, 212, 213, 214, 215, 216, 221, 222, 223, 231, 232, 233] {
+            assert_eq!(menu_command(&stopped, id), None);
+        }
+    }
 
     fn state() -> BoardState {
         let mut state = BoardState::new(

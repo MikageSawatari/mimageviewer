@@ -6,6 +6,56 @@ use super::{
     render_plan::RenderPlan,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MarkColor(pub u32);
+pub(crate) const LEGACY_COLOR: MarkColor = MarkColor(0xE5262E);
+pub(crate) const LEGACY_WIDTH: f32 = 3.0;
+pub(crate) const COLORS: [(MarkColor, &str); 6] = [
+    (LEGACY_COLOR, "赤"),
+    (MarkColor(0x1E6FE0), "青"),
+    (MarkColor(0x1FA33A), "緑"),
+    (MarkColor(0xF5C400), "黄"),
+    (MarkColor(0xFFFFFF), "白"),
+    (MarkColor(0x1A1A1A), "黒"),
+];
+pub(crate) const WIDTHS: [(f32, &str); 3] = [(2.0, "細い"), (3.0, "ふつう"), (5.0, "太い")];
+pub(crate) const TEXT_SIZES: [(f32, &str); 3] = [(12.0, "小"), (16.0, "中"), (24.0, "大")];
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MarkStyle {
+    pub color: MarkColor,
+    pub width: f32,
+    pub text_size: f32,
+}
+impl Default for MarkStyle {
+    fn default() -> Self {
+        Self {
+            color: COLORS[0].0,
+            width: WIDTHS[1].0,
+            text_size: TEXT_SIZES[1].0,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarkStyleChoice {
+    Color(usize),
+    Width(usize),
+    TextSize(usize),
+}
+pub(crate) fn halo_for(color: MarkColor) -> MarkColor {
+    let linear = |shift: u32| {
+        let c = ((color.0 >> shift) & 255) as f64 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    if 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0) > 0.5 {
+        MarkColor(0x1A1A1A)
+    } else {
+        MarkColor(0xFFFFFF)
+    }
+}
 pub(crate) const LIMIT: usize = 300;
 pub(crate) const TEXT_LIMIT: usize = 100;
 // Eraser boundaries in physical client pixels, independent of DPI. Distances
@@ -43,14 +93,19 @@ pub(crate) type NormPoint = Point;
 pub(crate) enum Mark {
     Ellipse {
         rect: NormRect,
+        color: MarkColor,
+        width: f32,
     },
     Box {
         rect: NormRect,
+        color: MarkColor,
+        width: f32,
     },
     Text {
         at: NormPoint,
         size: f32,
         text: String,
+        color: MarkColor,
     },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,9 +124,11 @@ pub(crate) struct MarkDrag {
     pub physical_anchor: Point,
     pub physical_current: Point,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ToolbarView {
     pub selected: Option<Tool>,
+    pub style: MarkStyle,
+    pub style_open: bool,
 }
 
 pub(crate) fn valid_text(text: &str) -> bool {
@@ -81,9 +138,20 @@ pub(crate) fn valid_text(text: &str) -> bool {
 }
 pub(crate) fn valid(mark: &Mark) -> bool {
     match mark {
-        Mark::Ellipse { rect } | Mark::Box { rect } => rect.is_valid(),
-        Mark::Text { at, size, text } => {
-            at.x.is_finite()
+        Mark::Ellipse { rect, color, width } | Mark::Box { rect, color, width } => {
+            rect.is_valid()
+                && color.0 <= 0xFFFFFF
+                && width.is_finite()
+                && (1.0..=12.0).contains(width)
+        }
+        Mark::Text {
+            at,
+            size,
+            text,
+            color,
+        } => {
+            color.0 <= 0xFFFFFF
+                && at.x.is_finite()
                 && at.y.is_finite()
                 && (0.0..=1.0).contains(&at.x)
                 && (0.0..=1.0).contains(&at.y)
@@ -103,11 +171,20 @@ pub(crate) fn to_json(marks: &[Mark]) -> Result<String, &'static str> {
     let values: Vec<_> = marks
         .iter()
         .map(|mark| match mark {
-            Mark::Ellipse { rect } | Mark::Box { rect } => serde_json::json!({
-                "k": if matches!(mark, Mark::Ellipse { .. }) { "e" } else { "r" },
-                "l": rect.left, "t": rect.top, "r": rect.right, "b": rect.bottom,
-            }),
-            Mark::Text { at, size, text } => serde_json::json!({
+            Mark::Ellipse { rect, color, width } | Mark::Box { rect, color, width } => {
+                serde_json::json!({
+                    "k": if matches!(mark, Mark::Ellipse { .. }) { "e" } else { "r" },
+                    "c": format!("#{:06X}", color.0), "w": width,
+                    "l": rect.left, "t": rect.top, "r": rect.right, "b": rect.bottom,
+                })
+            }
+            Mark::Text {
+                at,
+                size,
+                text,
+                color,
+            } => serde_json::json!({
+                "c": format!("#{:06X}", color.0),
                 "k": "t", "x": at.x, "y": at.y, "s": size, "text": text,
             }),
         })
@@ -130,6 +207,19 @@ pub(crate) fn from_json(text: &str) -> Result<Vec<Mark>, &'static str> {
         .iter()
         .map(|v| {
             let number = |key: &str| v[key].as_f64().ok_or("invalid mark number");
+            let color = match v.get("c") {
+                None => LEGACY_COLOR,
+                Some(value) => {
+                    let s = value.as_str().ok_or("invalid mark color")?;
+                    if s.len() != 7
+                        || !s.starts_with('#')
+                        || !s.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+                    {
+                        return Err("invalid mark color");
+                    }
+                    MarkColor(u32::from_str_radix(&s[1..], 16).map_err(|_| "invalid mark color")?)
+                }
+            };
             let mark = match v["k"].as_str() {
                 Some(k @ ("e" | "r")) => {
                     let rect = NormRect {
@@ -138,10 +228,20 @@ pub(crate) fn from_json(text: &str) -> Result<Vec<Mark>, &'static str> {
                         right: number("r")?,
                         bottom: number("b")?,
                     };
+                    let width = match v.get("w") {
+                        None => LEGACY_WIDTH,
+                        Some(value) => {
+                            let n = value.as_f64().ok_or("invalid mark width")?;
+                            if !n.is_finite() || !(1.0..=12.0).contains(&n) {
+                                return Err("invalid mark width");
+                            }
+                            n as f32
+                        }
+                    };
                     if k == "e" {
-                        Mark::Ellipse { rect }
+                        Mark::Ellipse { rect, color, width }
                     } else {
-                        Mark::Box { rect }
+                        Mark::Box { rect, color, width }
                     }
                 }
                 Some("t") => Mark::Text {
@@ -149,6 +249,7 @@ pub(crate) fn from_json(text: &str) -> Result<Vec<Mark>, &'static str> {
                         x: number("x")?,
                         y: number("y")?,
                     },
+                    color,
                     size: number("s")? as f32,
                     text: v["text"].as_str().ok_or("invalid mark text")?.to_owned(),
                 },
@@ -241,6 +342,7 @@ mod review_tests {
                 height: 600,
             },
             96,
+            MarkStyle::default(),
         )
     }
     #[test]
@@ -271,7 +373,14 @@ mod review_tests {
                     let mark = make(&plan, a, b, None);
                     assert!(valid(&mark));
                     if extent == 1 {
-                        assert_eq!(mark, Mark::Box { rect: crop });
+                        assert_eq!(
+                            mark,
+                            Mark::Box {
+                                rect: crop,
+                                color: crate::ref_board::marks::LEGACY_COLOR,
+                                width: crate::ref_board::marks::LEGACY_WIDTH
+                            }
+                        );
                     }
                 }
             }
@@ -341,7 +450,7 @@ mod review_tests {
                             },
                         ),
                     ] {
-                        let Mark::Box { rect } = make(&plan, a, b, None) else {
+                        let Mark::Box { rect, .. } = make(&plan, a, b, None) else {
                             unreachable!()
                         };
                         for (x, y) in [
@@ -371,7 +480,7 @@ mod review_tests {
                         x: origin + delta,
                         y: 100.0,
                     };
-                    let Mark::Box { rect } = make(
+                    let Mark::Box { rect, .. } = make(
                         &plan,
                         from_client(&plan, a),
                         from_client(&plan, b),
@@ -393,7 +502,7 @@ mod review_tests {
         let plan = render_plan(&ItemView::default(), None, 100, 100).unwrap();
         let a = Point { x: 25.0, y: 14.0 };
         let b = Point { x: 75.0, y: 32.0 };
-        let Mark::Ellipse { rect } = shape(
+        let Mark::Ellipse { rect, .. } = shape(
             Tool::Ellipse,
             MarkDrag {
                 token: CaptureToken(1),
@@ -408,6 +517,7 @@ mod review_tests {
                 height: 100,
             },
             96,
+            MarkStyle::default(),
         ) else {
             unreachable!()
         };
@@ -423,7 +533,7 @@ mod review_tests {
             },
             shapes: vec![DrawnMark {
                 index: 0,
-                shape: DrawnShape::Ellipse(rect),
+                shape: DrawnShape::Ellipse(rect, 3.0),
             }],
         };
         for point in [
@@ -538,7 +648,7 @@ mod review_tests {
                 clip,
                 shapes: vec![DrawnMark {
                     index: 0,
-                    shape: DrawnShape::Box(rect),
+                    shape: DrawnShape::Box(rect, 3.0),
                 }],
             };
             assert_eq!(
@@ -573,7 +683,7 @@ mod review_tests {
                 clip,
                 shapes: vec![DrawnMark {
                     index: 0,
-                    shape: DrawnShape::Ellipse(rect),
+                    shape: DrawnShape::Ellipse(rect, 3.0),
                 }],
             };
             assert_eq!(
@@ -593,9 +703,9 @@ mod review_tests {
         for ellipse in [false, true] {
             let shape = |rect| {
                 if ellipse {
-                    DrawnShape::Ellipse(rect)
+                    DrawnShape::Ellipse(rect, 3.0)
                 } else {
-                    DrawnShape::Box(rect)
+                    DrawnShape::Box(rect, 3.0)
                 }
             };
             let drawn = DrawnMarks {
@@ -676,7 +786,7 @@ mod review_tests {
                         },
                         shapes: vec![DrawnMark {
                             index: 0,
-                            shape: DrawnShape::Ellipse(r),
+                            shape: DrawnShape::Ellipse(r, 3.0),
                         }],
                     };
                     assert_eq!(
@@ -720,7 +830,7 @@ mod review_tests {
                 clip,
                 shapes: vec![DrawnMark {
                     index: 0,
-                    shape: DrawnShape::Ellipse(rect),
+                    shape: DrawnShape::Ellipse(rect, 3.0),
                 }],
             };
             assert_eq!(
@@ -759,7 +869,7 @@ mod review_tests {
                 },
                 shapes: vec![DrawnMark {
                     index: 0,
-                    shape: DrawnShape::Ellipse(rect),
+                    shape: DrawnShape::Ellipse(rect, 3.0),
                 }],
             };
             for sign in [-1.0, 1.0] {
@@ -803,12 +913,15 @@ mod review_tests {
             clip,
             shapes: vec![DrawnMark {
                 index: 0,
-                shape: DrawnShape::Box(Rect {
-                    x: 20.0,
-                    y: 20.0,
-                    width: 100.0,
-                    height: 100.0,
-                }),
+                shape: DrawnShape::Box(
+                    Rect {
+                        x: 20.0,
+                        y: 20.0,
+                        width: 100.0,
+                        height: 100.0,
+                    },
+                    3.0,
+                ),
             }],
         };
         for edge in [20.0, 120.0] {
@@ -852,9 +965,9 @@ mod review_tests {
                     shapes: vec![DrawnMark {
                         index: 0,
                         shape: if ellipse {
-                            DrawnShape::Ellipse(rect)
+                            DrawnShape::Ellipse(rect, 3.0)
                         } else {
-                            DrawnShape::Box(rect)
+                            DrawnShape::Box(rect, 3.0)
                         },
                     }],
                 };
@@ -936,6 +1049,7 @@ pub(crate) fn shape(
     plan: &RenderPlan,
     size: ImageSize,
     dpi: u32,
+    style: MarkStyle,
 ) -> Mark {
     let unit = f64::from(dpi.max(1)) / 96.0;
     let lengths = axis_lengths(plan);
@@ -981,17 +1095,21 @@ pub(crate) fn shape(
         right,
         bottom,
     };
+    let MarkStyle { color, width, .. } = style;
     if tool == Tool::Ellipse {
-        Mark::Ellipse { rect }
+        Mark::Ellipse { rect, color, width }
     } else {
-        Mark::Box { rect }
+        Mark::Box { rect, color, width }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ToolbarLayout {
     pub bounds: Rect,
     pub buttons: [Rect; 4],
+    pub style_button: Option<Rect>,
+    pub colors: Vec<Rect>,
+    pub sizes: Vec<Rect>,
 }
 pub(crate) fn contains(rect: Rect, point: Point) -> bool {
     point.x >= rect.x
@@ -999,7 +1117,12 @@ pub(crate) fn contains(rect: Rect, point: Point) -> bool {
         && point.x < rect.x + rect.width
         && point.y < rect.y + rect.height
 }
-pub(crate) fn toolbar_layout(rect: Rect, dpi: u32, grips: GripMetrics) -> Option<ToolbarLayout> {
+pub(crate) fn toolbar_layout(
+    rect: Rect,
+    dpi: u32,
+    grips: GripMetrics,
+    view: ToolbarView,
+) -> Option<ToolbarLayout> {
     let u = f64::from(dpi.max(1)) / 96.0;
     let width = 100.0 * u; // 4*22 + 3*2 + 2*3
     let height = 28.0 * u;
@@ -1012,12 +1135,46 @@ pub(crate) fn toolbar_layout(rect: Rect, dpi: u32, grips: GripMetrics) -> Option
     {
         return None;
     }
+    let expanded_x = x - 63.0 * u;
+    let available = expanded_x >= rect.x + grips.corner.max(grips.x)
+        && expanded_x + 226.0 * u <= rect.x + rect.width - grips.corner.max(grips.x)
+        && y + 54.0 * u + 24.0 * u <= rect.y + rect.height;
+    let styles = available && matches!(view.selected, Some(Tool::Ellipse | Tool::Box | Tool::Text));
+    let open = styles && view.style_open;
+    let cell = |i: usize, offset: f64| Rect {
+        x: expanded_x + (3.0 + offset + 24.0 * i as f64) * u,
+        y: y + 29.0 * u,
+        width: 22.0 * u,
+        height: 22.0 * u,
+    };
     Some(ToolbarLayout {
         bounds: Rect {
-            x,
+            x: if open { expanded_x } else { x },
             y,
-            width,
-            height,
+            width: if open {
+                226.0 * u
+            } else if styles {
+                126.0 * u
+            } else {
+                width
+            },
+            height: if open { 54.0 * u } else { height },
+        },
+        style_button: styles.then_some(Rect {
+            x: x + 101.0 * u,
+            y: y + 3.0 * u,
+            width: 22.0 * u,
+            height: 22.0 * u,
+        }),
+        colors: if open {
+            (0..6).map(|i| cell(i, 0.0)).collect()
+        } else {
+            Vec::new()
+        },
+        sizes: if open {
+            (0..3).map(|i| cell(i, 150.0)).collect()
+        } else {
+            Vec::new()
         },
         buttons: std::array::from_fn(|i| Rect {
             x: x + (3.0 + 24.0 * i as f64) * u,
@@ -1027,8 +1184,35 @@ pub(crate) fn toolbar_layout(rect: Rect, dpi: u32, grips: GripMetrics) -> Option
         }),
     })
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolbarHit {
+    Tool(Tool),
+    StyleButton,
+    Color(usize),
+    Size(usize),
+    Background,
+}
 impl ToolbarLayout {
-    pub fn tool_at(self, point: Point) -> Option<Tool> {
+    pub fn hit(&self, point: Point) -> Option<ToolbarHit> {
+        if !contains(self.bounds, point) {
+            return None;
+        }
+        if let Some(tool) = self.tool_at(point) {
+            return Some(ToolbarHit::Tool(tool));
+        }
+        if self.style_button.is_some_and(|r| contains(r, point)) {
+            return Some(ToolbarHit::StyleButton);
+        }
+        if let Some(i) = self.colors.iter().position(|r| contains(*r, point)) {
+            return Some(ToolbarHit::Color(i));
+        }
+        if let Some(i) = self.sizes.iter().position(|r| contains(*r, point)) {
+            return Some(ToolbarHit::Size(i));
+        }
+        Some(ToolbarHit::Background)
+    }
+
+    pub fn tool_at(&self, point: Point) -> Option<Tool> {
         self.buttons
             .iter()
             .position(|rect| contains(*rect, point))
@@ -1038,8 +1222,8 @@ impl ToolbarLayout {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DrawnShape {
-    Ellipse(Rect),
-    Box(Rect),
+    Ellipse(Rect, f32),
+    Box(Rect, f32),
     Text(Rect),
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -1183,15 +1367,17 @@ pub(crate) fn hit(drawn: &DrawnMarks, point: Point, tolerance: f64) -> Option<us
         .iter()
         .rev()
         .find(|entry| {
-            let (rect, ellipse) = match entry.shape {
+            let (rect, ellipse, width) = match entry.shape {
                 DrawnShape::Text(rect) => {
                     return ink_overlaps(rect, drawn.clip) && contains_hit(rect, point);
                 }
-                DrawnShape::Box(rect) => (rect, false),
-                DrawnShape::Ellipse(rect) => (rect, true),
+                DrawnShape::Box(rect, width) => (rect, false, width),
+                DrawnShape::Ellipse(rect, width) => (rect, true, width),
             };
             let unit = f64::from(drawn.dpi.max(1)) / 96.0;
-            if !painted_visible(rect, ellipse, drawn.clip, 2.25 * unit) {
+            let half = 0.75 * f64::from(width) * unit;
+            let tolerance = tolerance.max(half);
+            if !painted_visible(rect, ellipse, drawn.clip, half) {
                 return false;
             }
             let small = boundary_crossed(rect.width.max(rect.height), 40.0 * unit);
@@ -1229,6 +1415,7 @@ mod tests {
             at: Point { x: 0.3, y: 0.6 },
             size: 32.0,
             text: "地図😀".into(),
+            color: crate::ref_board::marks::LEGACY_COLOR,
         }
     }
     #[test]
@@ -1236,9 +1423,13 @@ mod tests {
         let marks = vec![
             Mark::Ellipse {
                 rect: NormRect::default(),
+                color: crate::ref_board::marks::LEGACY_COLOR,
+                width: crate::ref_board::marks::LEGACY_WIDTH,
             },
             Mark::Box {
                 rect: NormRect::default(),
+                color: crate::ref_board::marks::LEGACY_COLOR,
+                width: crate::ref_board::marks::LEGACY_WIDTH,
             },
             text(),
         ];
@@ -1278,21 +1469,25 @@ mod tests {
                     rect: NormRect {
                         left: number,
                         ..NormRect::default()
-                    }
+                    },
+                    color: LEGACY_COLOR,
+                    width: LEGACY_WIDTH,
                 }])
                 .is_err()
             );
             assert!(!valid(&Mark::Text {
                 at: Point { x: number, y: 0.0 },
                 size: 16.0,
-                text: "x".into()
+                text: "x".into(),
+                color: crate::ref_board::marks::LEGACY_COLOR
             }));
         }
         for size in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
             assert!(!valid(&Mark::Text {
                 at: Point { x: 0.0, y: 0.0 },
                 size,
-                text: "x".into()
+                text: "x".into(),
+                color: crate::ref_board::marks::LEGACY_COLOR
             }));
         }
     }
@@ -1389,9 +1584,10 @@ mod tests {
                 &plan,
                 size,
                 dpi,
+                MarkStyle::default(),
             )
         };
-        let Mark::Ellipse { rect } = make(anchor, 96) else {
+        let Mark::Ellipse { rect, .. } = make(anchor, 96) else {
             unreachable!()
         };
         let client = client_rect(&plan, rect);
@@ -1402,7 +1598,7 @@ mod tests {
             Point { x: 0.1, y: 0.2 },
             Point { x: 2.0, y: 2.0 },
         ] {
-            let Mark::Ellipse { rect } = make(current, 192) else {
+            let Mark::Ellipse { rect, .. } = make(current, 192) else {
                 unreachable!()
             };
             assert!(rect.is_valid());
@@ -1416,7 +1612,7 @@ mod tests {
             assert!(client.width >= 8.0 - 1e-10 && client.height >= 8.0 - 1e-10);
         }
         let tiny_plan = render_plan(&ItemView::default(), None, 2000, 2000).unwrap();
-        let Mark::Box { rect } = shape(
+        let Mark::Box { rect, .. } = shape(
             Tool::Box,
             MarkDrag {
                 token: CaptureToken(2),
@@ -1431,6 +1627,7 @@ mod tests {
                 height: 10,
             },
             96,
+            MarkStyle::default(),
         ) else {
             unreachable!()
         };
@@ -1447,7 +1644,13 @@ mod tests {
                 height: 68.0 * u,
             };
             let grips = GripMetrics::assumed(dpi);
-            let band = toolbar_layout(rect, dpi, grips).unwrap();
+            let band = toolbar_layout(
+                rect,
+                dpi,
+                grips,
+                crate::ref_board::marks::ToolbarView::default(),
+            )
+            .unwrap();
             assert_eq!(band.bounds.y, rect.y + grips.y + 4.0 * u);
             assert_eq!(band.bounds.width, 100.0 * u);
             for (tool, button) in TOOLS.into_iter().zip(band.buttons) {
@@ -1473,7 +1676,8 @@ mod tests {
                         ..rect
                     },
                     dpi,
-                    grips
+                    grips,
+                    crate::ref_board::marks::ToolbarView::default(),
                 )
                 .is_none()
             );
@@ -1484,7 +1688,8 @@ mod tests {
                         ..rect
                     },
                     dpi,
-                    grips
+                    grips,
+                    crate::ref_board::marks::ToolbarView::default(),
                 )
                 .is_none()
             );
@@ -1509,7 +1714,7 @@ mod tests {
             },
             shapes: vec![DrawnMark {
                 index: 0,
-                shape: DrawnShape::Box(rect),
+                shape: DrawnShape::Box(rect, 3.0),
             }],
         };
         // A clipped edge is not a new outline. Original interior stays empty.
@@ -1519,12 +1724,15 @@ mod tests {
         assert_eq!(drawn.hit_revision(2, Point { x: -1.0, y: 2.0 }), None);
         drawn.shapes.push(DrawnMark {
             index: 1,
-            shape: DrawnShape::Ellipse(Rect {
-                x: 10.0,
-                y: 10.0,
-                width: 28.0,
-                height: 28.0,
-            }),
+            shape: DrawnShape::Ellipse(
+                Rect {
+                    x: 10.0,
+                    y: 10.0,
+                    width: 28.0,
+                    height: 28.0,
+                },
+                3.0,
+            ),
         });
         assert_eq!(drawn.hit_revision(2, Point { x: 24.0, y: 24.0 }), Some(1));
         drawn.shapes.push(DrawnMark {
@@ -1539,14 +1747,21 @@ mod tests {
         assert_eq!(drawn.hit_revision(2, Point { x: 24.0, y: 24.0 }), Some(2));
         drawn.shapes = vec![DrawnMark {
             index: 0,
-            shape: DrawnShape::Ellipse(Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 100.0,
-                height: 100.0,
-            }),
+            shape: DrawnShape::Ellipse(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 100.0,
+                    height: 100.0,
+                },
+                3.0,
+            ),
         }];
         assert_eq!(drawn.hit_revision(2, Point { x: 50.0, y: 50.0 }), None);
         assert_eq!(drawn.hit_revision(2, Point { x: 50.0, y: 2.0 }), Some(0));
     }
 }
+
+#[cfg(test)]
+#[path = "mark_styles_tests.rs"]
+mod styles_tests;

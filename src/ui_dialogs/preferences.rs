@@ -3129,18 +3129,19 @@ impl App {
         self.open_preferences_request(PreferencesOpenRequest::page(page));
     }
 
-    pub(crate) fn open_preferences_request(&mut self, request: PreferencesOpenRequest) {
+    pub(crate) fn open_preferences_request(&mut self, request: PreferencesOpenRequest) -> bool {
         if self.agent_registration_dialog_open() {
-            return;
+            return false;
         }
         if self.composition_editor_modal_active() {
-            return;
+            return false;
         }
         if self.preferences_transfer_busy() || self.collection_reorder_open() {
-            return;
+            return false;
         }
         self.preferences_requested_page = Some(request);
         self.show_preferences = true;
+        true
     }
 
     fn preferences_dialog_has_unsaved_changes(&self) -> bool {

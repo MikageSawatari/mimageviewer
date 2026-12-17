@@ -1,4 +1,6 @@
+mod main_window_dialog;
 pub(crate) use crate::ai::final_pipeline::FinalAiStages;
+pub(crate) use main_window_dialog::{MainWindowDialogOpen, MainWindowDialogRequest};
 mod ai_failure_feedback;
 mod converted_archive_sources;
 #[cfg(test)]

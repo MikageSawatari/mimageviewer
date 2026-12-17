@@ -1015,16 +1015,20 @@ impl Target for RecordingPresentation<'_> {
                     MarkOp::Ellipse {
                         index: Some(index),
                         rect,
+                        width,
+                        ..
                     } => Some(DrawnMark {
                         index,
-                        shape: DrawnShape::Ellipse(rect),
+                        shape: DrawnShape::Ellipse(rect, width),
                     }),
                     MarkOp::Box {
                         index: Some(index),
                         rect,
+                        width,
+                        ..
                     } => Some(DrawnMark {
                         index,
-                        shape: DrawnShape::Box(rect),
+                        shape: DrawnShape::Box(rect, width),
                     }),
                     // A headless host cannot measure DirectWrite. Tests inject real-shaped
                     // text bounds explicitly rather than guessing widths from strings.

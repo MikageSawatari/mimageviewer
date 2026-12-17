@@ -11,6 +11,7 @@ pub(crate) enum Target {
     TextMark {
         at: super::marks::NormPoint,
         size: f32,
+        color: super::marks::MarkColor,
     },
 }
 impl Target {
@@ -238,6 +239,7 @@ mod tests {
         let target = Target::TextMark {
             at: super::super::geometry::Point { x: 0.5, y: 0.5 },
             size: 16.0,
+            color: crate::ref_board::marks::LEGACY_COLOR,
         };
         for c in [13, 27] {
             assert!(consume_char(target, c, false));
@@ -253,6 +255,7 @@ mod tests {
         let target = Target::TextMark {
             at: super::super::geometry::Point { x: 0.4, y: 0.6 },
             size: 32.0,
+            color: crate::ref_board::marks::LEGACY_COLOR,
         };
         assert_eq!(target.lines(), 1);
         assert_eq!(target.text_limit(), 100);

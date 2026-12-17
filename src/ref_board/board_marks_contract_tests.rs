@@ -64,7 +64,7 @@ fn text_mark_edit_uses_production_driver_commit_focus_outside_empty_and_cancel_p
         assert_eq!(row.placement, before.placement);
         assert_eq!(row.view, before.view);
         if ending < 3 {
-            let memo::Target::TextMark { at, size } = edit.target else {
+            let memo::Target::TextMark { at, size, .. } = edit.target else {
                 unreachable!()
             };
             assert_eq!(
@@ -72,7 +72,8 @@ fn text_mark_edit_uses_production_driver_commit_focus_outside_empty_and_cancel_p
                 vec![Mark::Text {
                     at,
                     size,
-                    text: text.into()
+                    text: text.into(),
+                    color: crate::ref_board::marks::LEGACY_COLOR
                 }]
             );
             assert!(
@@ -175,9 +176,50 @@ fn eraser_second_queued_click_cannot_use_shapes_from_before_the_first_deletion()
 }
 
 #[test]
+fn eraser_removes_width_five_mark_through_recording_host() {
+    let f = Fixture::new();
+    f.command(Command::SetMarkStyle(
+        crate::ref_board::marks::MarkStyleChoice::Width(2),
+    ));
+    select(&f, Tool::Ellipse);
+    let point = Point { x: 140.0, y: 120.0 };
+    click(&f, point);
+    f.settle();
+    assert!(matches!(
+        f.saved().marks[0],
+        Mark::Ellipse { width: 5.0, .. }
+    ));
+    {
+        let drawn = f.trace.drawn_marks.borrow();
+        assert!(matches!(
+            drawn[&f.item].shapes[0].shape,
+            DrawnShape::Ellipse(_, 5.0)
+        ));
+    }
+    select(&f, Tool::Eraser);
+    f.trace.mark_queries.borrow_mut().clear();
+    click(&f, point);
+    f.settle();
+    assert!(
+        f.trace
+            .mark_queries
+            .borrow()
+            .iter()
+            .any(|(_, _, _, hit)| *hit == Some(0))
+    );
+    assert!(f.saved().marks.is_empty());
+}
+
+#[test]
 fn driver_moves_preview_without_saving_then_release_or_capture_loss_clears_it() {
     for lost in [false, true] {
         let f = Fixture::new();
+        f.command(Command::SetMarkStyle(
+            crate::ref_board::marks::MarkStyleChoice::Color(4),
+        ));
+        f.command(Command::SetMarkStyle(
+            crate::ref_board::marks::MarkStyleChoice::Width(2),
+        ));
         select(&f, Tool::Ellipse);
         f.down(Point { x: 140.0, y: 120.0 });
         let mut previews = Vec::new();
@@ -211,7 +253,7 @@ fn driver_moves_preview_without_saving_then_release_or_capture_loss_clears_it() 
                     .iter()
                     .any(|op| matches!(
                         op,
-                        crate::ref_board::render_plan::MarkOp::Ellipse { index: None, .. }
+                        crate::ref_board::render_plan::MarkOp::Ellipse { index: None, color, width:5.0, .. } if *color == crate::ref_board::marks::COLORS[4].0
                     ))
             );
         }
@@ -257,6 +299,7 @@ fn pointer_toolbar_double_clicks_and_text_and_menu_entry_raise_once() {
         f.shown().window.rect,
         96,
         geometry::GripMetrics::assumed(96),
+        crate::ref_board::marks::ToolbarView::default(),
     )
     .unwrap();
     let p = |i: usize| Point {
@@ -397,9 +440,18 @@ fn item_menu_mark_tools_and_clear_commands_are_enabled_from_current_marks() {
 #[test]
 fn marks_remain_in_view_only_and_roundtrip_hide_reload_and_duplicate() {
     let f = Fixture::new();
+    f.command(Command::SetMarkStyle(
+        crate::ref_board::marks::MarkStyleChoice::Color(1),
+    ));
+    f.command(Command::SetMarkStyle(
+        crate::ref_board::marks::MarkStyleChoice::Width(2),
+    ));
     select(&f, Tool::Ellipse);
     click(&f, Point { x: 140.0, y: 120.0 });
     let marks = f.saved().marks;
+    assert!(
+        matches!(marks[0],Mark::Ellipse {color,width:5.0,..} if color==crate::ref_board::marks::COLORS[1].0)
+    );
     f.command(Command::SetMode(OperationMode::ViewOnly));
     assert_eq!(f.shown().marks, marks);
     f.command(Command::Hide);

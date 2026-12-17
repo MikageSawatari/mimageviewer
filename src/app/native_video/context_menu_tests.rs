@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 thread_local! {
     static MENU_CAPTURE: RefCell<Option<CapturedMenu>> = const { RefCell::new(None) };
     static NATIVE_MENU_REQUESTS: RefCell<Option<Vec<NativeContextMenuRequest>>> = const { RefCell::new(None) };
+    static EXTERNAL_TOOLS_SELECTION: Cell<bool> = const { Cell::new(false) };
     static PRESS_NOW: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -99,7 +100,11 @@ pub(crate) fn intercept_native_context_menu_result(
     NATIVE_MENU_REQUESTS.with(|requests| {
         requests.borrow_mut().as_mut().map(|requests| {
             requests.push(request.clone());
-            NativeContextMenuResult::MivCommand(MenuCommand::ToggleDisplayMirror)
+            NativeContextMenuResult::MivCommand(if EXTERNAL_TOOLS_SELECTION.with(Cell::get) {
+                MenuCommand::OpenExternalToolSettings
+            } else {
+                MenuCommand::ToggleDisplayMirror
+            })
         })
     })
 }
@@ -125,14 +130,30 @@ impl Drop for MirrorMenuSelection {
     }
 }
 
-struct MenuCapture;
+pub(crate) struct ExternalToolsMenuSelection(MirrorMenuSelection);
+impl ExternalToolsMenuSelection {
+    pub(crate) fn new() -> Self {
+        EXTERNAL_TOOLS_SELECTION.with(|selected| selected.set(true));
+        Self(MirrorMenuSelection::new())
+    }
+    pub(crate) fn calls(&self) -> usize {
+        self.0.requests().len()
+    }
+}
+impl Drop for ExternalToolsMenuSelection {
+    fn drop(&mut self) {
+        EXTERNAL_TOOLS_SELECTION.with(|selected| selected.set(false));
+    }
+}
+
+pub(crate) struct MenuCapture;
 
 impl MenuCapture {
     fn new() -> Self {
         Self::with_result(FsContextMenuResult::default())
     }
 
-    fn with_result(result: FsContextMenuResult) -> Self {
+    pub(crate) fn with_result(result: FsContextMenuResult) -> Self {
         MENU_CAPTURE.with(|capture| {
             assert!(
                 capture
@@ -147,7 +168,7 @@ impl MenuCapture {
         Self
     }
 
-    fn calls(&self) -> Vec<(usize, egui::Pos2)> {
+    pub(crate) fn calls(&self) -> Vec<(usize, egui::Pos2)> {
         MENU_CAPTURE.with(|capture| capture.borrow().as_ref().unwrap().calls.clone())
     }
 }

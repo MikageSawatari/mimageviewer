@@ -22,7 +22,7 @@ fn panel_app() -> crate::app::AppTestEnvForTest {
 }
 
 fn draw_panel(ui: &mut egui::Ui, app: &mut App) {
-    app.draw_adjustment_panel(
+    let _ = app.draw_adjustment_panel(
         ui,
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 1700.0)),
         Some((100, 200)),

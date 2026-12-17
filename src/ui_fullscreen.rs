@@ -21423,6 +21423,22 @@ pub(crate) struct FsKeyAction {
     pub(crate) music_ctrl_wheel_gate_reached: bool,
 }
 
+/// Only frame-local candidates participate; App-global navigation has a separate owner.
+fn arbitrate_main_dialog_handoff(action: &mut FsKeyAction, handoff: bool) {
+    if handoff {
+        action.close = true;
+        action.close_to_page_list = false;
+        action.page_nav = FsPageNavRequest::default();
+        action.jump_to = None;
+        action.ctrl_nav = None;
+        action.book_nav = None;
+        action.mouse_nav = None;
+    }
+}
+
+#[cfg(test)]
+mod main_dialog_handoff_1129_tests;
+
 impl FsKeyAction {
     /// Test projection of an ordinary (non-Last) book move. Production code
     /// passes the typed request intact to the finisher.
@@ -29803,6 +29819,7 @@ impl App {
 
         let mut close_fs = false;
         let mut presentation_close_requested = false;
+        let mut main_dialog_handoff_close = false;
         let mut close_to_page_list = false;
         let mut page_nav = FsPageNavRequest::default();
         let mut ctrl_nav: Option<i32> = None;
@@ -31795,15 +31812,26 @@ impl App {
                                 full_rect,
                                 still_seek_height,
                             );
-                            self.draw_adjustment_panel(ui, panel_rect, state.image_dims, overflow_pointer_input.clone());
+                            let adjustment_output = self.draw_adjustment_panel(
+                                ui,
+                                panel_rect,
+                                state.image_dims,
+                                overflow_pointer_input.clone(),
+                            );
+                            main_dialog_handoff_close |= adjustment_output.closes_viewer();
+                            close_fs |= main_dialog_handoff_close;
                             metadata_panel_demand_checked = true;
-                            right_panel_visible = self.draw_metadata_panel(
+                            let metadata_output = self.draw_metadata_panel(
                                 ui,
                                 ctx,
                                 full_rect,
                                 info_panel_lock_effective,
                                 still_seek_height,
-                             overflow_pointer_input.clone(), );
+                                overflow_pointer_input.clone(),
+                            );
+                            main_dialog_handoff_close |= metadata_output.close_viewer;
+                            close_fs |= main_dialog_handoff_close;
+                            right_panel_visible = metadata_output.visible;
                             side_panel_visible |= right_panel_visible;
                         } else if self.fs_exclusive_view.is_depth() {
                             // The depth panel was painted before canvas input.
@@ -31824,13 +31852,17 @@ impl App {
                             // 低下を避けるためメタデータ右パネル全体を抑制する。
                             // ZipPla ズーム中も右パネルは抑止する (パン操作を邪魔しない)。
                             metadata_panel_demand_checked = true;
-                            right_panel_visible = self.draw_metadata_panel(
+                            let metadata_output = self.draw_metadata_panel(
                                 ui,
                                 ctx,
                                 full_rect,
                                 info_panel_lock_effective,
                                 still_seek_height,
-                             overflow_pointer_input.clone(), );
+                                overflow_pointer_input.clone(),
+                            );
+                            main_dialog_handoff_close |= metadata_output.close_viewer;
+                            close_fs |= main_dialog_handoff_close;
+                            right_panel_visible = metadata_output.visible;
                             side_panel_visible = right_panel_visible;
                         }
                         if !metadata_panel_demand_checked {
@@ -32990,8 +33022,7 @@ impl App {
                 close_fs = presentation_close_requested;
             }
         }
-        outcome.exit_accepted |= close_fs || close_to_page_list;
-        let footer_action = FsKeyAction {
+        let mut footer_action = FsKeyAction {
             close: close_fs,
             close_to_page_list,
             page_nav,
@@ -33001,19 +33032,20 @@ impl App {
             jump_to,
             ..Default::default()
         };
+        arbitrate_main_dialog_handoff(&mut footer_action, main_dialog_handoff_close);
+        outcome.exit_accepted |= footer_action.close || footer_action.close_to_page_list;
         outcome.navigation_accepted |=
             self.fs_frame_navigation_accepted(&footer_action, &script_frame, false);
-        mouse_nav = footer_action.mouse_nav;
         let navigation_idx = self.fullscreen_idx.unwrap_or(fs_idx);
         let close_results = self.handle_fs_navigation_with_render_perf(
             ctx,
-            close_fs,
-            close_to_page_list,
-            ctrl_nav,
+            footer_action.close,
+            footer_action.close_to_page_list,
+            footer_action.ctrl_nav,
             footer_action.book_nav,
-            mouse_nav,
-            page_nav,
-            jump_to,
+            footer_action.mouse_nav,
+            footer_action.page_nav,
+            footer_action.jump_to,
             navigation_idx,
             navigation_operation,
             slideshow_timer_pass,
@@ -68399,7 +68431,7 @@ mod tests {
                                         app.draw_fs_music_right_panel(ui, ctx, panel, 0);
                                     } else {
                                         let lock = app.resolved_still_chrome().info_locked;
-                                        app.draw_metadata_panel(
+                                        let _ = app.draw_metadata_panel(
                                             ui,
                                             ctx,
                                             rect,
@@ -84192,14 +84224,17 @@ mod tests {
             .run_pass(navigator_ordered_input(Vec::new(), 0.6), |ctx| {
                 ctx.root_ui(|root_ui| {
                     egui::CentralPanel::default().show(root_ui, |ui| {
-                        assert!(app.draw_metadata_panel(
-                            ui,
-                            ctx,
-                            full_rect,
-                            true,
-                            0.0,
-                            Default::default()
-                        ));
+                        assert!(
+                            app.draw_metadata_panel(
+                                ui,
+                                ctx,
+                                full_rect,
+                                true,
+                                0.0,
+                                Default::default()
+                            )
+                            .visible
+                        );
                     })
                 });
             })
