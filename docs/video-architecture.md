@@ -3837,8 +3837,9 @@ pub enum AbRepeatState { Off, APending { a: f64 }, Active { a: f64, b: f64 } }  
   押す (今の `set_native_loop_mode` と同じ所・同じやり方)。同値の判定は output 側でなく **render core 側**
   で行い (`set_loop_mode` と同じ)、output thread は `cur_loop_mode` と同じく最新値 `cur_ab_repeat` を持って
   placement の作り直し (F11 で同じ output の中の presenter だけが替わる場合) に適用し直す。再利用
-  presenter の `SwitchSource` で新しい player に替わったときは、新しい player の Off が次の tick で送られて
-  旧表示が消える。音楽 HUD は player から
+  presenter の `SwitchSource` で新しい player に替わったときは、`SwitchSource` の処理の中で `cur_ab_repeat`
+  と presenter の表示を Off に戻す (遅延 source swap の待機中は新しい player が `fs_cache` に入らず Phase 1 が
+  送らないため、次の tick を待たない)。音楽 HUD は player から
   直接読む。音楽の非操作表示 (chrome snapshot、`MusicChromeViewState` ほか) にも状態を載せる。
 - 複数ウィンドウ: player は viewer context ごとの `fs_cache` にあるので、状態も context ごとに分かれる。
   detached の述語・viewport 経路には触れない。
