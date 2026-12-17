@@ -109261,6 +109261,10 @@ impl App {
                 if let Some(a) = playback.ab_target {
                     player.set_loop_target_secs(a);
                 }
+                self.last_loop_pos.insert(
+                    fs_idx,
+                    (player.position_secs(), player.current_seek_serial()),
+                );
             }
             return;
         }
@@ -110157,6 +110161,14 @@ impl App {
                         let deadline = self.tick_native_video_loop_boundary(*idx);
                         merge_repaint_deadline(&mut next_repaint, deadline);
                     }
+                }
+            }
+        } else {
+            // Disabled boundary detection still owns a live position/serial baseline.
+            for idx in &active_video_indices {
+                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(idx) {
+                    self.last_loop_pos
+                        .insert(*idx, (player.position_secs(), player.current_seek_serial()));
                 }
             }
         }

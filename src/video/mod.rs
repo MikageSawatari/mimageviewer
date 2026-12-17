@@ -8185,9 +8185,9 @@ mod ab_repeat_source_switch_tests {
             .split("NativeVideoOutputCommand::SwitchSource { payload } => {")
             .last()
             .unwrap()
-            .split("NativeVideoOutputCommand::SwitchPlacement")
-            .next()
-            .unwrap();
+            .split_once("NativeVideoOutputCommand::SetZOrderRecoveryPermit")
+            .expect("the next command must bound the SwitchSource arm")
+            .0;
         assert!(arm.contains("reset_ab_repeat_on_source_switch(&mut cur_ab_repeat)"));
         assert!(arm.contains("presenter.set_overlay_ab_repeat(ab_repeat)"));
     }

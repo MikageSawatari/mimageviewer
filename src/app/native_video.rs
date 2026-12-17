@@ -7776,6 +7776,10 @@ impl App {
                 if let Some(a) = playback.ab_target {
                     player.set_loop_target_secs(a);
                 }
+                self.last_loop_pos.insert(
+                    fs_idx,
+                    (player.position_secs(), player.current_seek_serial()),
+                );
                 player.set_native_ab_repeat(ab);
                 player.set_native_loop_enabled(playback.enabled);
                 player.set_native_loop_mode(self.settings.video_loop_mode);

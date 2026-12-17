@@ -68,21 +68,149 @@ fn install_boundaries(app: &mut App, idx: usize, music: bool) {
     }
 }
 
-fn assert_active_boundary(app: &mut App, idx: usize, music: bool) {
+fn playing_position(app: &mut App, idx: usize, position: f64) {
     if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
-        player.configure_native_timing_for_test(8.01, 30.0, true, false);
-    }
-    let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
-    app.last_loop_pos.insert(idx, (7.9, serial));
-    if music {
-        app.tick_music_loop_boundary(idx);
+        player.configure_native_timing_for_test(position, 30.0, true, false);
     } else {
-        app.tick_native_video_loop_boundary(idx);
+        panic!("missing test player");
     }
+}
+
+fn poll_disabled_boundary_crossing(app: &mut App, idx: usize, ctx: &egui::Context) -> u64 {
+    let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+    for position in [6.0, 15.0] {
+        playing_position(app, idx, position);
+        app.poll_video(ctx);
+        let baseline = app.last_loop_pos[&idx];
+        assert!(baseline.0 >= position);
+        assert_eq!(baseline.1, serial);
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().current_seek_serial(),
+            serial
+        );
+    }
+    serial
+}
+
+fn assert_first_resumed_poll_does_not_seek(
+    app: &mut App,
+    idx: usize,
+    serial: u64,
+    ctx: &egui::Context,
+) {
+    app.poll_video(ctx);
+    let player = app.fs_video_player(idx).unwrap();
+    assert!(player.loop_enabled_for_test());
+    assert!(
+        player.is_playing(),
+        "the resumed boundary check must run while playing"
+    );
+    assert_eq!(player.current_seek_serial(), serial);
+    assert!(player.position_secs() >= 15.0);
+}
+
+fn assert_active_boundary(app: &mut App, idx: usize) {
+    let ctx = egui::Context::default();
+    // Poll a rewind baseline, then a fresh crossing. Never install a synthetic baseline.
+    playing_position(app, idx, 6.0);
+    app.poll_video(&ctx);
+    let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+    app.fs_video_player(idx)
+        .unwrap()
+        .set_position_for_test(8.01);
+    app.poll_video(&ctx);
     let player = app.fs_video_player(idx).unwrap();
     assert!(player.current_seek_serial() > serial);
     assert_eq!(player.user_seek_base_secs(), 2.0);
     assert_eq!(player.loop_target_secs(), 2.0);
+}
+
+#[test]
+fn ab_repeat_active_apply_refreshes_boundary_baseline_for_video_and_music() {
+    for music in [false, true] {
+        let (mut app, idx) = setup(music, 6.0, true);
+        app.fs_video_player(idx)
+            .unwrap()
+            .set_ab_repeat(AbRepeatState::Active { a: 2.0, b: 8.0 });
+        app.apply_current_media_loop_mode(idx);
+        app.poll_video(&egui::Context::default());
+        let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+        playing_position(&mut app, idx, 15.0);
+        app.apply_current_media_loop_mode(idx);
+        let (position, recorded_serial) = app.last_loop_pos[&idx];
+        assert!(position >= 15.0);
+        assert_eq!(recorded_serial, serial);
+        assert_first_resumed_poll_does_not_seek(&mut app, idx, serial, &egui::Context::default());
+        assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), 2.0);
+    }
+}
+
+#[test]
+fn regular_chapter_and_bookmark_resume_uses_other_contexts_live_baseline() {
+    for music in [false, true] {
+        let (mut app, idx) = setup(false, 6.0, false);
+        let ctx = egui::Context::default();
+        install_boundaries(&mut app, idx, false);
+        let other = app.push_window_context_for_test(&ctx, 1145, |owner| {
+            let path = PathBuf::from(if music { "other.flac" } else { "other.mp4" });
+            owner.items = (0..=idx)
+                .map(|_| {
+                    if music {
+                        GridItem::Audio(path.clone())
+                    } else {
+                        GridItem::Video(path.clone())
+                    }
+                })
+                .collect();
+            owner.fullscreen_idx = Some(idx);
+            let mut player = VideoPlayer::stream_ready_disconnected_for_test(path);
+            player.set_has_video_for_test(!music);
+            owner.fs_cache.insert(
+                idx,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            install_boundaries(owner, idx, music);
+            if music {
+                owner
+                    .music_bookmarks
+                    .push(crate::video_bookmarks::VideoBookmarkMeta {
+                        id: 3,
+                        pts_secs: 20.0,
+                        title: None,
+                    });
+            } else if let Some(FsCacheEntry::Video { player, .. }) = owner.fs_cache.get_mut(&idx) {
+                player.set_chapters_for_test(&[0.0, 5.0, 10.0, 20.0]);
+            }
+            playing_position(owner, idx, 6.0);
+            owner.apply_current_media_loop_mode(idx);
+            owner.poll_video(&ctx);
+        });
+        app.set_video_continuous_mode_common(&ctx, idx, VideoContinuousMode::Continuous);
+        let serial = app
+            .with_viewer_context(other, |owner| {
+                assert_eq!(owner.player_ab_repeat(idx), AbRepeatState::Off);
+                poll_disabled_boundary_crossing(owner, idx, &ctx)
+            })
+            .unwrap();
+        // Only the initiating context runs apply. The other context must rely on Phase 3.
+        app.set_video_continuous_mode_common(&ctx, idx, VideoContinuousMode::Off);
+        app.with_viewer_context(other, |owner| {
+            assert_first_resumed_poll_does_not_seek(owner, idx, serial, &ctx);
+            assert_eq!(owner.fs_video_player(idx).unwrap().loop_target_secs(), 10.0);
+            owner
+                .fs_video_player(idx)
+                .unwrap()
+                .set_position_for_test(20.01);
+            owner.poll_video(&ctx);
+            let player = owner.fs_video_player(idx).unwrap();
+            assert!(player.current_seek_serial() > serial);
+            assert_eq!(player.user_seek_base_secs(), 10.0);
+        })
+        .unwrap();
+    }
 }
 
 #[test]
@@ -139,24 +267,25 @@ fn ab_repeat_global_continuous_suspends_and_resumes_both_registry_contexts() {
     assert_eq!(app.player_ab_repeat(idx), active);
     assert!(!app.fs_video_player(idx).unwrap().loop_enabled_for_test());
     assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), 2.0);
+    let main_serial = poll_disabled_boundary_crossing(&mut app, idx, &ctx);
     app.with_viewer_context(other, |owner| {
         assert_eq!(owner.player_ab_repeat(idx), active);
-        owner.poll_video(&ctx);
+        let serial = poll_disabled_boundary_crossing(owner, idx, &ctx);
         let player = owner.fs_video_player(idx).unwrap();
         assert_eq!(player.ab_repeat(), active);
         assert!(!player.loop_enabled_for_test());
         assert_eq!(player.loop_target_secs(), 2.0);
         owner.set_video_continuous_mode_common(&ctx, idx, VideoContinuousMode::Off);
-        owner.poll_video(&ctx);
+        assert_first_resumed_poll_does_not_seek(owner, idx, serial, &ctx);
         assert_eq!(owner.player_ab_repeat(idx), active);
         assert!(owner.fs_video_player(idx).unwrap().loop_enabled_for_test());
-        assert_active_boundary(owner, idx, false);
+        assert_active_boundary(owner, idx);
     })
     .unwrap();
-    app.poll_video(&ctx);
+    assert_first_resumed_poll_does_not_seek(&mut app, idx, main_serial, &ctx);
     assert_eq!(app.player_ab_repeat(idx), active);
     assert!(app.fs_video_player(idx).unwrap().loop_enabled_for_test());
-    assert_active_boundary(&mut app, idx, false);
+    assert_active_boundary(&mut app, idx);
 }
 
 #[test]
@@ -404,15 +533,17 @@ fn ab_repeat_continuous_setters_preserve_pending_and_active_and_reject_advance()
                 assert!(!app.advance_ab_repeat(&ctx, idx, surface(music)));
                 assert!(!app.native_video_script_action_admitted(idx, KeyAction::VideoAbRepeat));
                 assert_eq!(app.player_ab_repeat(idx), ab);
+                let serial = poll_disabled_boundary_crossing(&mut app, idx, &ctx);
                 if video_setter {
                     app.set_video_continuous_mode_common(&ctx, idx, VideoContinuousMode::Off);
                 } else {
                     app.set_music_continuous_mode(&ctx, idx, VideoContinuousMode::Off);
                 }
+                assert_first_resumed_poll_does_not_seek(&mut app, idx, serial, &ctx);
                 assert!(app.fs_video_player(idx).unwrap().loop_enabled_for_test());
                 assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), target);
                 if matches!(ab, AbRepeatState::Active { .. }) {
-                    assert_active_boundary(&mut app, idx, music);
+                    assert_active_boundary(&mut app, idx);
                 }
             }
         }
