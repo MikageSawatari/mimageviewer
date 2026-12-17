@@ -8362,6 +8362,146 @@ fn draw_ai_gpu_info(
 /// The page owns the displayed title; the shared editor and fixtures reuse it.
 pub(super) const UPSCALE_SELECT_HEADING: &str = "条件でモデルを選ぶ";
 
+fn trt_pack_update_message(state: &PreferencesState) -> Option<&'static str> {
+    if !state.trt_pack_installed {
+        return None;
+    }
+    let engines = state.trt_builtin_engines.as_deref()?;
+    if crate::ai::model_catalog::TRT_WORKER_MODELS
+        .iter()
+        .all(|kind| engines.contains(*kind))
+    {
+        return None;
+    }
+    if engines.engine_set == Some(crate::ai::trt_engine_table::ENGINE_SET_ALL_STANDARD) {
+        Some(
+            "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります (最大 約 151 MB)",
+        )
+    } else {
+        Some(
+            "パックの更新があります。更新すると「高速汎用」と「写真 (2 倍)」も TensorRT で動きます (約 151 MB)",
+        )
+    }
+}
+
+fn draw_trt_pack_update(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    if let Some(message) = trt_pack_update_message(state) {
+        ui.label(message);
+        if ui.button("パックを更新").clicked() {
+            state.trt_install_requested =
+                Some(crate::ai::tensorrt_installer::InstallOperation::Update);
+        }
+    }
+}
+
+#[cfg(test)]
+mod trt_stage2c_preferences_tests {
+    use super::*;
+
+    fn state(engine_set: Option<u32>, missing: bool) -> PreferencesState {
+        let mut state = PreferencesState::for_trt_ui_test(&crate::settings::Settings::default());
+        state.trt_pack_installed = true;
+        let mut engines = crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(engine_set);
+        if missing {
+            engines.usable_kinds.pop();
+        }
+        state.trt_builtin_engines = Some(std::sync::Arc::new(engines));
+        state
+    }
+
+    #[test]
+    fn trt_update_guidance_distinguishes_legacy_missing_files_complete_and_pending() {
+        for engine_set in [None, Some(99)] {
+            assert_eq!(
+                trt_pack_update_message(&state(engine_set, false)),
+                Some(
+                    "パックの更新があります。更新すると「高速汎用」と「写真 (2 倍)」も TensorRT で動きます (約 151 MB)"
+                )
+            );
+        }
+        assert_eq!(
+            trt_pack_update_message(&state(Some(2), true)),
+            Some(
+                "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります (最大 約 151 MB)"
+            )
+        );
+        assert_eq!(trt_pack_update_message(&state(Some(2), false)), None);
+        let mut pending = state(None, false);
+        pending.trt_builtin_engines = None;
+        assert_eq!(trt_pack_update_message(&pending), None);
+        pending = state(None, false);
+        pending.trt_pack_installed = false;
+        assert_eq!(trt_pack_update_message(&pending), None);
+    }
+
+    #[test]
+    fn trt_update_button_requests_update_without_changing_draft() {
+        use egui_kittest::kittest::Queryable;
+        let mut draft = state(None, false);
+        draft.settings.ai_backend = Some("tensorrt".into());
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(560., 180.))
+            .build_ui_state(
+                |root, state| {
+                    egui::CentralPanel::default().show(root, |ui| draw_trt_pack_update(ui, state));
+                },
+                draft,
+            );
+        harness.run();
+        harness.get_by_label("パックを更新").click();
+        harness.run();
+        assert_eq!(
+            harness.state().trt_install_requested,
+            Some(crate::ai::tensorrt_installer::InstallOperation::Update)
+        );
+        assert_eq!(
+            harness.state().settings.ai_backend.as_deref(),
+            Some("tensorrt")
+        );
+    }
+
+    mod gpu_tests {
+        fn snapshot(name: &str, missing: bool, theme: crate::os_theme::ResolvedTheme) {
+            let mut state = super::state(if missing { Some(2) } else { None }, missing);
+            let mut ready = false;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(560., 180.))
+                .build_ui(move |root| {
+                    crate::test_ui::full_viewport_ui(root, |root| {
+                        crate::os_theme::apply_resolved(root.ctx(), theme);
+                        if !ready {
+                            crate::ui_fonts::configure_fonts(root.ctx());
+                            ready = true;
+                            root.ctx().request_repaint();
+                            return;
+                        }
+                        egui::CentralPanel::default()
+                            .show(root, |ui| super::draw_trt_pack_update(ui, &mut state));
+                    });
+                });
+            harness.run();
+            harness.snapshot(name);
+        }
+        #[test]
+        fn trt_stage2c_legacy_update_light() {
+            snapshot(
+                "trt_stage2c_legacy_update_light",
+                false,
+                crate::os_theme::ResolvedTheme::Light,
+            );
+        }
+        #[test]
+        fn trt_stage2c_missing_files_dark() {
+            snapshot(
+                "trt_stage2c_missing_files_dark",
+                true,
+                crate::os_theme::ResolvedTheme::Dark,
+            );
+        }
+    }
+}
+
 /// AI 推論バックエンド (DirectML / TensorRT) の選択ページ。
 ///
 /// Phase 3 アーキテクチャ:
@@ -8407,13 +8547,6 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
          (アップスケール 1.5-2.7x、ノイズ除去 2.6-2.8x)。",
     );
     ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new(
-            "※「高速汎用」と 2 倍の写真モデルは TensorRT を選択しても DirectML で動作します。",
-        )
-        .size(12.0)
-        .color(ui.visuals().weak_text_color()),
-    );
     ui.add_space(8.0);
 
     ui.separator();
@@ -8523,13 +8656,13 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
         if !state.trt_pack_installed {
             // pack 未インストール
             ui.colored_label(
-                egui::Color32::from_rgb(220, 100, 100),
+                ui.visuals().error_fg_color,
                 "❌ TensorRT パックが未インストールです",
             );
             ui.add_space(4.0);
             ui.label(
-                "TensorRT 高速化パック (約 1.97 GB) を GitHub からダウンロードします。\n\
-                 完了後、次回起動時に TensorRT が自動で有効になります。",
+                "TensorRT 高速化パック (約 2.36 GB) を GitHub からダウンロードします。\n\
+                 完了後、TensorRT がその場で自動的に有効になります。",
             );
             ui.add_space(8.0);
             if ui
@@ -8538,19 +8671,21 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     "押すとすぐダウンロードを開始します。\n\
                      OK / キャンセルとは無関係です。\n\n\
                      GitHub Releases から CUDA / cuDNN / TensorRT runtime と \
-                     事前ビルド済み AI エンジンをダウンロードします (約 1.97 GB)。\n\
+                     事前ビルド済み AI エンジンをダウンロードします (約 2.36 GB)。\n\
                      対応 GPU: RTX 30 / 40 / 50 シリーズ。",
                 )
                 .clicked()
             {
-                state.start_trt_install_requested = true;
+                state.trt_install_requested =
+                    Some(crate::ai::tensorrt_installer::InstallOperation::Install);
             }
         } else {
             // pack インストール済み
             ui.colored_label(
-                egui::Color32::from_rgb(100, 200, 100),
+                ui.visuals().text_color(),
                 format!("✓ パック展開済み ({} MiB)", state.trt_pack_size_mib),
             );
+            draw_trt_pack_update(ui, state);
             ui.add_space(8.0);
 
             // パック削除 / 再 DL 管理

@@ -870,6 +870,12 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+§1.1122 段2cのTensorRT更新案内はlifecycleの `builtin_engine_set()` だけを読む。
+空なら `request_builtin_engine_set()` を頼み、判定が届くまで案内を出さない。
+成功後のパック使用量は `trt-pack-sizes` が、UIで捕捉したパスを背景で数えて受信口へ返す。
+環境設定は非待機で結果を採用し、閉じる・削除で受信口を捨てる。終了threadの取得結果だけを回収し、
+UIで `INSTALL_OK`・エンジンの再確認や進捗待ちをしない。既存の環境設定初期化時の同期走査は本項の範囲外。
+
 音声出力の一覧は `audio-device` の Enumerate へ要求し、環境設定は結果を非同期で受け取る。
 現在の R の表示は公開済みの値だけを読み、UI で確定待ちをしない。service 内からの R 参照も待機しない。
 

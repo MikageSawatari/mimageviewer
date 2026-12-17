@@ -194,6 +194,33 @@ enum InstallWorker {
 }
 
 impl InstallHandle {
+    /// UI ownership tests inject progress/outcomes without files, HTTP or GPU work.
+    #[cfg(test)]
+    pub(crate) fn for_ui_test(
+        progress: Vec<InstallProgress>,
+        outcome: InstallOutcome,
+        finish: Option<mpsc::Receiver<()>>,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        for event in progress {
+            tx.send(event).unwrap();
+        }
+        drop(tx);
+        let worker = match finish {
+            Some(finish) => InstallWorker::Running(std::thread::spawn(move || {
+                finish.recv().unwrap();
+                outcome
+            })),
+            None => InstallWorker::Ready(outcome),
+        };
+        Self {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            worker,
+            last_progress: None,
+        }
+    }
+
     /// チャネルから 1 件 progress を取り出す。残っていなければ None。
     /// `Done` または `Error` を受け取ったら以降は新規 progress は来ない。
     pub fn poll(&mut self) -> Option<InstallProgress> {

@@ -1,83 +1,82 @@
-//! TensorRT pack インストール用のオンライン取得ダイアログ。
+//! TensorRT パックの新規取得・更新を表示するモデルレス画面。
 //!
-//! 環境設定の AI バックエンドページから「TensorRT パックをダウンロードする」を
-//! 押すと開く。この 1 つのダイアログで以下のフェーズを段階的に表示する:
-//!
-//! 1. **Confirm**: 容量・所要時間・対応 GPU の確認 → ユーザーが [開始] を押すと
-//!    Running へ
-//! 2. **Running**: manifest fetch → notices DL → common DLL DL × N → engine zip
-//!    DL → engine zip 展開 をプログレスバーで表示。途中 [キャンセル] でアボート
-//! 3. **Done**: 「次回起動時から TensorRT が有効になります」のメッセージ。
-//!    [閉じる] のみ (再起動は手動 or アプリ再起動時に AiRuntime が拾う)
-//! 4. **Error**: 失敗理由 + [再試行] [閉じる]
-//!
-//! ## アーキテクチャ
-//!
-//! - インストール処理本体は [`crate::ai::tensorrt_installer`] の worker thread。
-//!   このダイアログは UI からハンドルを保持して毎フレーム `poll` する役回り
-//! - `App` には `Option<TrtInstallState>` を持たせ、ダイアログを開いている間だけ
-//!   Some。閉じたら drop されて worker も自動停止 (Drop で cancel)
+//! 終了の正本は取得 thread の戻り値だけ。閉じる操作はキャンセルを依頼し、
+//! 残りの進捗と終了結果を回収・処理するまで App が状態を所有する。
+//! 新規取得はその場で TensorRT を有効化し、更新は backend と worker を変えない。
 
 use eframe::egui;
 
 use crate::ai::tensorrt_installer::{
-    InstallHandle, InstallOperation, InstallProgress, start_install,
+    InstallHandle, InstallOperation, InstallOutcome, InstallProgress, InstallSuccess, start_install,
 };
 use crate::app::App;
 
-/// インストールダイアログのフェーズ。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TrtInstallPhase {
-    /// 確認画面 (まだ DL 開始していない)。
+enum TrtInstallPhase {
     Confirm,
-    /// worker thread 動作中。
     Running,
-    /// 全完了 (INSTALL_OK 書き込み済み)。
+    Cancelling,
     Done,
-    /// 致命的エラー。
     Error(String),
+    Closed,
 }
 
-/// インストール状態。`App::trt_install_state` に保持される。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProgressStage {
+    Manifest,
+    Runtime,
+    Download,
+    Engines,
+    Extract,
+    Apply,
+}
+
+/// App が終了結果の処理まで保持する取得の所有者。
 pub struct TrtInstallState {
-    /// 現在のフェーズ。
     phase: TrtInstallPhase,
-    /// worker handle。Confirm/Done/Error フェーズでは None。
     handle: Option<InstallHandle>,
-    /// 検出済みユーザー GPU の SM × 10。
-    /// インストールダイアログを開くタイミングで gpu_info から取得。
+    operation: InstallOperation,
     target_sm_x10: Option<u32>,
-    /// 全 DL 量 (bytes)、ManifestFetched で更新。0 = 未取得。
+    stage: ProgressStage,
     total_bytes: u64,
-    /// 累積 DL 完了量 (bytes)。FileProgress で running 加算、完了ファイルは bytes_total を加算。
     bytes_done: u64,
-    /// 直近進捗ファイル名 (UI 表示用)。
     current_file: String,
-    /// 完了済みファイル数 / 総ファイル数。
     files_done: usize,
     files_total: usize,
-    /// engine zip 展開中の進捗。
     extract_done: usize,
     extract_total: usize,
-    /// 直前のファイル名と bytes_done を覚えておいて、次のファイルに移ったタイミングで
-    /// 「直前ファイルの完了分」を total に加算する (= sender 側で 50ms 間引きしている
-    /// ので最後の FileProgress が来ない可能性があるため)。
     last_file_bytes_done: u64,
+    last_file_bytes_total: u64,
     last_file_name: String,
-    /// Done フェーズに遷移後、まだ TensorRT バックエンドの自動有効化を行って
-    /// いないなら true。`take_backend_activation` で 1 回だけ消費される。
-    /// (App 側がこれを見て settings.ai_backend = "tensorrt" を書き、worker pool を
-    /// 起動する)。
-    needs_backend_activation: bool,
 }
 
 impl TrtInstallState {
-    /// 新規インストールセッションを開く。`Confirm` フェーズで開始。
+    #[cfg(test)]
+    pub(crate) fn for_ui_test(
+        handle: InstallHandle,
+        operation: InstallOperation,
+        close: bool,
+    ) -> Self {
+        let mut state = Self::for_operation(None, operation);
+        state.handle = Some(handle);
+        state.phase = TrtInstallPhase::Running;
+        if close {
+            state.request_close();
+        }
+        state
+    }
+
     pub fn new(target_sm_x10: Option<u32>) -> Self {
+        Self::for_operation(target_sm_x10, InstallOperation::Install)
+    }
+
+    pub(crate) fn for_operation(target_sm_x10: Option<u32>, operation: InstallOperation) -> Self {
         Self {
             phase: TrtInstallPhase::Confirm,
             handle: None,
+            operation,
             target_sm_x10,
+            stage: ProgressStage::Manifest,
             total_bytes: 0,
             bytes_done: 0,
             current_file: String::new(),
@@ -86,287 +85,324 @@ impl TrtInstallState {
             extract_done: 0,
             extract_total: 0,
             last_file_bytes_done: 0,
+            last_file_bytes_total: 0,
             last_file_name: String::new(),
-            needs_backend_activation: false,
         }
     }
 
-    /// Done 遷移後に呼び、TensorRT バックエンドの自動有効化フラグを 1 回消費する。
-    /// True を返した場合、App 側で settings.ai_backend = "tensorrt" + save +
-    /// apply_ai_backend_change を実行すべき。
-    pub fn take_backend_activation(&mut self) -> bool {
-        let v = self.needs_backend_activation;
-        self.needs_backend_activation = false;
-        v
-    }
-
-    /// Confirm 画面で [開始] が押された時に呼ぶ。worker を spawn して Running へ。
     fn start(&mut self) {
-        self.handle = Some(start_install(self.target_sm_x10, InstallOperation::Install));
+        self.handle = Some(start_install(self.target_sm_x10, self.operation));
         self.phase = TrtInstallPhase::Running;
     }
 
-    /// Running 中に [キャンセル] が押された時に呼ぶ。worker に通知 + dialog は閉じる。
-    fn cancel_and_close(&mut self) {
-        if let Some(h) = &self.handle {
-            h.cancel();
+    fn request_close(&mut self) {
+        if let Some(handle) = &self.handle {
+            handle.cancel();
+            self.phase = TrtInstallPhase::Cancelling;
+        } else {
+            self.phase = TrtInstallPhase::Closed;
         }
-        // ダイアログ閉じるのは呼び出し側が handle.take() + dialog 閉じ
     }
 
-    /// 1 フレーム分の進捗を吸い上げる。Running 中のみ呼ぶ。
-    /// Returns: フェーズ遷移したか (Done / Error に至ったか)。
-    fn pump_progress(&mut self) -> bool {
-        let Some(handle) = self.handle.as_mut() else {
-            return false;
-        };
-        let mut transitioned = false;
-        // 1 フレームに最大 64 イベント処理 (バーストでも UI が固まらない上限)
+    /// 動作中は64件まで。終了を観測したら全件読み切ってから結果を一度だけ回収する。
+    fn pump_progress(&mut self) -> Option<InstallOutcome> {
+        let mut handle = self.handle.take()?;
         for _ in 0..64 {
-            match handle.poll() {
-                Some(InstallProgress::FetchingManifest) => {
-                    self.current_file = "manifest.json".to_string();
-                }
-                Some(InstallProgress::ManifestFetched {
-                    total_files,
-                    total_bytes,
-                    ..
-                }) => {
-                    self.total_bytes = total_bytes;
-                    self.files_total = total_files;
-                }
-                Some(InstallProgress::StartingFile {
-                    name,
-                    file_index,
-                    total_files,
-                    bytes_total: _,
-                }) => {
-                    // 前のファイル分を累積に確定する (途中で 50ms 間引きで取りこぼした
-                    // 最終バイト数を補正)。
-                    if !self.last_file_name.is_empty() {
-                        // last_file_bytes_done は last_file_name の進捗値そのもの。
-                        // 完了したと仮定して total に加算済みのはずなので、ここでは差分のみ補正。
-                        // → シンプルに「ファイル境界で last をリセット」だけにする
-                    }
-                    self.current_file = name;
-                    self.last_file_name = self.current_file.clone();
-                    self.last_file_bytes_done = 0;
-                    self.files_done = file_index;
-                    self.files_total = total_files;
-                }
-                Some(InstallProgress::FileProgress {
-                    name,
-                    bytes_done,
-                    bytes_total,
-                }) => {
-                    if name == self.last_file_name {
-                        // 同一ファイル内の差分だけ加算
-                        let delta = bytes_done.saturating_sub(self.last_file_bytes_done);
-                        self.bytes_done = self.bytes_done.saturating_add(delta);
-                        self.last_file_bytes_done = bytes_done;
-                        // ファイル完了 (bytes_done == bytes_total) なら files_done を増やす。
-                        // ただし StartingFile が次に来ると files_done は上書きされるので
-                        // ここで増やす必要はない (= UI の "X / N 個目" 表示は StartingFile 起点)。
-                        let _ = bytes_total;
-                    } else {
-                        // ファイル切替、再同期 (StartingFile が来る前にこの分岐に入る可能性は低い)
-                        self.current_file = name.clone();
-                        self.last_file_name = name;
-                        self.last_file_bytes_done = bytes_done;
-                        self.bytes_done = self.bytes_done.saturating_add(bytes_done);
-                    }
-                }
-                Some(InstallProgress::VerifyingFile { name }) => {
-                    self.current_file = format!("{} (検証中)", name);
-                }
-                Some(InstallProgress::ExtractingEngine { entry_index, total }) => {
-                    self.extract_done = entry_index;
-                    self.extract_total = total;
-                    self.current_file = format!("エンジン展開中 ({}/{})", entry_index + 1, total);
-                }
-                Some(InstallProgress::Done) => {
-                    self.phase = TrtInstallPhase::Done;
-                    // App 側で 1 回だけ TensorRT 自動有効化を実行するためのフラグ。
-                    // Done 描画される最初のフレームで App が消費する。
-                    self.needs_backend_activation = true;
-                    transitioned = true;
-                    break;
-                }
-                Some(InstallProgress::Error { message }) => {
-                    self.phase = TrtInstallPhase::Error(message);
-                    transitioned = true;
-                    break;
-                }
-                Some(
-                    InstallProgress::CheckingRuntime
-                    | InstallProgress::CheckingEngines
-                    | InstallProgress::ApplyingUpdate,
-                ) => {}
-                None => break,
+            let Some(progress) = handle.poll() else { break };
+            self.apply_progress(progress);
+        }
+        if !handle.is_finished() {
+            self.handle = Some(handle);
+            return None;
+        }
+        while let Some(progress) = handle.poll() {
+            self.apply_progress(progress);
+        }
+        let outcome = handle
+            .take_result()
+            .expect("finished install has one outcome");
+        let close_requested = self.phase == TrtInstallPhase::Cancelling;
+        match &outcome {
+            InstallOutcome::Success(_) => {
+                self.phase = if close_requested {
+                    TrtInstallPhase::Closed
+                } else {
+                    TrtInstallPhase::Done
+                };
+            }
+            InstallOutcome::Cancelled => {
+                self.phase = TrtInstallPhase::Closed;
+            }
+            InstallOutcome::Failed(message) => {
+                crate::logger::log(format!("[TRT install] {message}"));
+                self.phase = if close_requested {
+                    TrtInstallPhase::Closed
+                } else {
+                    TrtInstallPhase::Error(message.clone())
+                };
             }
         }
-        // worker thread が外から見て finished かどうかも確認する (チャネル空 + thread 死亡時)
-        if !transitioned && handle.is_finished() && self.phase == TrtInstallPhase::Running {
-            // チャネルに最終 progress が無いまま thread が exit していれば、原因不明エラー扱い。
-            self.phase = TrtInstallPhase::Error(
-                "ワーカーが想定外に終了しました。ログを確認してください。".to_string(),
-            );
-            transitioned = true;
+        Some(outcome)
+    }
+
+    fn apply_progress(&mut self, progress: InstallProgress) {
+        match progress {
+            InstallProgress::FetchingManifest => self.stage = ProgressStage::Manifest,
+            InstallProgress::CheckingRuntime => self.stage = ProgressStage::Runtime,
+            InstallProgress::CheckingEngines => self.stage = ProgressStage::Engines,
+            InstallProgress::ApplyingUpdate => self.stage = ProgressStage::Apply,
+            InstallProgress::ManifestFetched {
+                total_files,
+                total_bytes,
+                ..
+            } => {
+                self.total_bytes = total_bytes;
+                self.files_total = total_files;
+                self.stage = if total_bytes == 0 {
+                    ProgressStage::Engines
+                } else {
+                    ProgressStage::Download
+                };
+            }
+            InstallProgress::StartingFile {
+                name,
+                file_index,
+                total_files,
+                bytes_total,
+            } => {
+                // 最後のFileProgressは間引かれ得るので、次のファイル境界で前の全量を確定。
+                self.bytes_done += self
+                    .last_file_bytes_total
+                    .saturating_sub(self.last_file_bytes_done);
+                self.last_file_name = name.clone();
+                self.current_file = name;
+                self.last_file_bytes_done = 0;
+                self.last_file_bytes_total = bytes_total;
+                self.files_done = file_index;
+                self.files_total = total_files;
+                self.stage = ProgressStage::Download;
+            }
+            InstallProgress::FileProgress {
+                name,
+                bytes_done,
+                bytes_total,
+            } => {
+                if name == self.last_file_name {
+                    self.bytes_done += bytes_done.saturating_sub(self.last_file_bytes_done);
+                } else {
+                    self.bytes_done += bytes_done;
+                    self.last_file_name = name.clone();
+                }
+                self.current_file = name;
+                self.last_file_bytes_done = bytes_done;
+                self.last_file_bytes_total = bytes_total;
+            }
+            InstallProgress::VerifyingFile { name } => {
+                self.current_file = format!("{name} (検証中)")
+            }
+            InstallProgress::ExtractingEngine { entry_index, total } => {
+                self.stage = ProgressStage::Extract;
+                self.extract_done = entry_index;
+                self.extract_total = total;
+            }
+            // 互換用の通知は終了の判定にも自動有効化にも使わない。
+            InstallProgress::Done | InstallProgress::Error { .. } => {}
         }
-        transitioned
+    }
+
+    fn running_label(&self) -> &'static str {
+        if self.phase == TrtInstallPhase::Cancelling {
+            return "キャンセルしています";
+        }
+        match self.stage {
+            ProgressStage::Manifest => "取得するファイルを確認しています",
+            ProgressStage::Runtime => "DLL を確認しています (読み取りのみ)",
+            ProgressStage::Download => "ダウンロード中...",
+            ProgressStage::Engines => "エンジンを確認しています",
+            ProgressStage::Extract => "エンジンを展開しています",
+            ProgressStage::Apply => "パックを更新しています",
+        }
     }
 }
 
 impl App {
-    /// install 完了直後に呼ばれ、TensorRT バックエンドを「保存 + ホットスイッチ」する。
-    ///
-    /// install completion は同版の再インストールでも lifecycle owner の明示 rearm とする。
-    /// owner が background で pack を再検査して start し、terminal failure は UI バナーへ
-    /// one-shot event として投影される。設定値変更を伴うので永続化もここで行う。
+    /// 新規の取得だけ保存値を変更し、その場で lifecycle を rearm する。
     fn activate_tensorrt_after_install(&mut self) {
         let prev = self.settings.ai_backend.clone();
         self.settings.ai_backend = Some("tensorrt".to_string());
         self.settings.save();
         crate::logger::log(format!(
-            "[AI] install 完了後、ai_backend を自動切替: {:?} -> tensorrt",
-            prev
+            "[AI] install 完了後、ai_backend を自動切替: {prev:?} -> tensorrt"
         ));
         self.trt_worker_notice = None;
-        // install completion is an explicit lifecycle rearm even when the saved backend was
-        // already TensorRT. The owner invalidates every older start before hot activation.
         self.ai_runtime_init.trt_worker_lifecycle().pack_installed();
     }
 
-    /// インストールダイアログ本体。`update()` から毎フレーム呼ぶ。
-    /// ダイアログを開いていない (= state が None) ときは即 return。
+    fn apply_trt_install_success(&mut self, success: InstallSuccess, ctx: &egui::Context) {
+        let installed = matches!(success, InstallSuccess::Installed);
+        match success {
+            InstallSuccess::Installed => self.activate_tensorrt_after_install(),
+            InstallSuccess::Updated(engines) => self
+                .ai_runtime_init
+                .trt_worker_lifecycle()
+                .pack_updated(engines),
+        }
+        let lifecycle = self.ai_runtime_init.trt_worker_lifecycle();
+        if let Some(preferences) = self.pref_state.as_mut() {
+            preferences.trt_install_succeeded(installed, self.settings.ai_backend.as_deref());
+            preferences.trt_builtin_engines = lifecycle.builtin_engine_set();
+            preferences.trt_worker_active = lifecycle.snapshot().is_attached();
+            if let Err(message) = preferences.refresh_trt_sizes(ctx) {
+                crate::logger::log(format!("[AI] {message}"));
+                self.show_feedback_warning(message);
+            }
+        }
+    }
+
     pub(crate) fn show_trt_install_dialog(&mut self, ctx: &egui::Context) {
-        // pump_progress と UI の借用が衝突するので state を一度 take する。
+        // 状態を取り出す前に終了結果を回収し、所有者がAppに残ったまま成功を処理する。
+        let outcome = self
+            .trt_install_state
+            .as_mut()
+            .and_then(TrtInstallState::pump_progress);
+        match outcome {
+            Some(InstallOutcome::Success(success)) => self.apply_trt_install_success(success, ctx),
+            Some(InstallOutcome::Failed(message)) => {
+                if self
+                    .trt_install_state
+                    .as_ref()
+                    .is_some_and(|state| state.phase == TrtInstallPhase::Closed)
+                {
+                    self.show_feedback_warning(message);
+                }
+            }
+            _ => {}
+        }
         let Some(mut state) = self.trt_install_state.take() else {
             return;
         };
-
-        // Running なら 1 フレーム分の進捗を吸う。
-        if state.phase == TrtInstallPhase::Running {
-            state.pump_progress();
+        if state.phase == TrtInstallPhase::Closed {
+            return;
         }
-
-        // Done に遷移したフレームで TensorRT を自動有効化 (= ホットスイッチ)。
-        // worker 分離アーキテクチャなのでアプリ再起動は不要。take_backend_activation
-        // は 1 回だけ true を返すので、Done 描画中の毎フレーム実行にはならない。
-        if matches!(state.phase, TrtInstallPhase::Done) && state.take_backend_activation() {
-            self.activate_tensorrt_after_install();
+        let mut open = true;
+        let mut close = false;
+        let mut retry = false;
+        let backend_is_trt = self.settings.ai_backend.as_deref() == Some("tensorrt");
+        draw_install_window(
+            ctx,
+            &mut state,
+            backend_is_trt,
+            &mut open,
+            &mut close,
+            &mut retry,
+        );
+        if retry {
+            state = TrtInstallState::for_operation(state.target_sm_x10, state.operation);
         }
-
-        let mut close_dialog = false;
-        let mut retry_clicked = false;
-
-        let content = ctx.content_rect();
-        let default_pos = content.min + egui::vec2(80.0, 60.0);
-
-        egui::Window::new("TensorRT 高速化パックのインストール")
-            .drag_area(egui::WindowDrag::Anywhere)
-            .id(egui::Id::unique("trt_install_dialog"))
-            .default_pos(default_pos)
-            .default_width(560.0)
-            .resizable(false)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-
-                match &state.phase {
-                    TrtInstallPhase::Confirm => {
-                        draw_confirm_phase(ui, &mut state, &mut close_dialog);
-                    }
-                    TrtInstallPhase::Running => {
-                        draw_running_phase(ui, &mut state, &mut close_dialog);
-                    }
-                    TrtInstallPhase::Done => {
-                        draw_done_phase(ui, &mut close_dialog);
-                    }
-                    TrtInstallPhase::Error(msg) => {
-                        let msg = msg.clone();
-                        draw_error_phase(ui, &msg, &mut close_dialog, &mut retry_clicked);
-                    }
-                }
-            });
-
-        if retry_clicked {
-            state.phase = TrtInstallPhase::Confirm;
-            state.handle = None;
-            state.total_bytes = 0;
-            state.bytes_done = 0;
-            state.files_done = 0;
-            state.files_total = 0;
-            state.current_file.clear();
-            state.last_file_name.clear();
-            state.last_file_bytes_done = 0;
-            state.extract_done = 0;
-            state.extract_total = 0;
+        if close || !open {
+            state.request_close();
         }
-
-        if close_dialog {
-            // ハンドルが残っていれば cancel 経由で worker を片付ける (Drop でも止まる)
-            state.cancel_and_close();
-            // state を保持し直さない = drop = worker 停止 + dialog 閉じる
-        } else {
-            // 表示続行
+        if state.phase != TrtInstallPhase::Closed {
+            if state.handle.is_some() {
+                ctx.request_repaint();
+            }
             self.trt_install_state = Some(state);
-            // Running 中は進捗が頻繁に更新されるのでフレームを進める。
-            // egui は requesting_repaint しない限り入力なしでフレームを止めるため。
-            ctx.request_repaint();
         }
     }
 }
 
+fn draw_install_window(
+    ctx: &egui::Context,
+    state: &mut TrtInstallState,
+    backend_is_trt: bool,
+    open: &mut bool,
+    close: &mut bool,
+    retry: &mut bool,
+) {
+    let title = match state.operation {
+        InstallOperation::Install => "TensorRT 高速化パックのインストール",
+        InstallOperation::Update => "TensorRT 高速化パックの更新",
+    };
+    egui::Window::new(title)
+        .drag_area(egui::WindowDrag::Anywhere)
+        .id(egui::Id::unique("trt_install_dialog"))
+        .default_pos(ctx.content_rect().min + egui::vec2(80.0, 60.0))
+        .default_width(560.0)
+        .resizable(false)
+        .collapsible(false)
+        .open(open)
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            match &state.phase {
+                TrtInstallPhase::Confirm => draw_confirm_phase(ui, state, close),
+                TrtInstallPhase::Running | TrtInstallPhase::Cancelling => {
+                    draw_running_phase(ui, state, close)
+                }
+                TrtInstallPhase::Done => {
+                    draw_done_phase(ui, state.operation, backend_is_trt, close)
+                }
+                TrtInstallPhase::Error(message) => {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        match state.operation {
+                            InstallOperation::Install => "✗ インストールに失敗しました",
+                            InstallOperation::Update => "✗ パックの更新に失敗しました",
+                        },
+                    );
+                    ui.label(message);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("再試行").clicked() {
+                            *retry = true;
+                        }
+                        if ui.button("閉じる").clicked() {
+                            *close = true;
+                        }
+                    });
+                }
+                TrtInstallPhase::Closed => {}
+            }
+        });
+}
+
 fn draw_confirm_phase(ui: &mut egui::Ui, state: &mut TrtInstallState, close: &mut bool) {
-    ui.label("TensorRT 高速化パックを GitHub からダウンロードします。");
-    ui.add_space(2.0);
-    ui.indent("trt_install_summary", |ui| {
-        ui.label("• ダウンロード容量: 約 1.97 GB");
-        ui.label("• 所要時間: 5〜15 分 (ネットワーク速度による)");
-        ui.label("• 対応 GPU: RTX 30 / 40 / 50 シリーズ (compute capability 8.0+)");
-        match state.target_sm_x10 {
-            Some(sm) if sm >= 80 => {
-                ui.colored_label(
-                    egui::Color32::from_rgb(120, 200, 120),
-                    format!(
+    match state.operation {
+        InstallOperation::Install => {
+            ui.label("TensorRT 高速化パックを GitHub からダウンロードします。");
+            ui.label("• ダウンロード容量: 約 2.36 GB");
+            ui.label("• 所要時間: 5〜15 分 (ネットワーク速度による)");
+            ui.label("• 対応 GPU: RTX 30 / 40 / 50 シリーズ (compute capability 8.0+)");
+            match state.target_sm_x10 {
+                Some(sm) if sm >= 80 => {
+                    ui.label(format!(
                         "✓ 検出された GPU は対応しています (compute capability {}.{})",
                         sm / 10,
                         sm % 10
-                    ),
-                );
+                    ));
+                }
+                Some(sm) => {
+                    ui.colored_label(ui.visuals().error_fg_color, format!("✗ 検出された GPU は対応していません (compute capability {}.{})。\nRTX 20 シリーズ以前は DirectML をご利用ください。", sm / 10, sm % 10));
+                }
+                None => {
+                    ui.colored_label(ui.visuals().warn_fg_color, "⚠ GPU の compute capability を判定できませんでした。インストールを試行することはできますが、対応外 GPU の場合は失敗します。");
+                }
             }
-            Some(sm) => {
-                ui.colored_label(
-                    egui::Color32::from_rgb(220, 100, 100),
-                    format!(
-                        "✗ 検出された GPU は対応していません (compute capability {}.{})。\n\
-                         RTX 20 シリーズ以前は DirectML をご利用ください。",
-                        sm / 10,
-                        sm % 10
-                    ),
-                );
-            }
-            None => {
-                ui.colored_label(
-                    egui::Color32::from_rgb(220, 180, 100),
-                    "⚠ GPU の compute capability を判定できませんでした。\
-                     インストールを試行することはできますが、対応外 GPU の場合は失敗します。",
-                );
-            }
+            ui.separator();
+            ui.label("ダウンロードは中断・再開できます。完了後、TensorRT がその場で自動的に有効になります。");
         }
-    });
-
-    ui.separator();
-    ui.label(
-        "ダウンロードは中断・再開できます。インストール後、TensorRT が次回起動時から \
-         自動的に有効になります。",
-    );
-
+        InstallOperation::Update => {
+            ui.label("TensorRT パックを更新します。");
+            ui.label("• ダウンロード容量: 最大 約 151 MB");
+            ui.label(
+                "初めに DLL を読み取って確認し、必要なファイルだけ GitHub からダウンロードします。",
+            );
+            ui.label("更新中も今のパックを使えます。バックエンドの選択は変わりません。");
+        }
+    }
     ui.separator();
     ui.horizontal(|ui| {
-        let can_start =
-            matches!(state.target_sm_x10, Some(sm) if sm >= 80) || state.target_sm_x10.is_none();
+        let can_start = state.operation == InstallOperation::Update
+            || state.target_sm_x10.is_none_or(|sm| sm >= 80);
         if ui
             .add_enabled(can_start, egui::Button::new("開始"))
             .clicked()
@@ -379,96 +415,248 @@ fn draw_confirm_phase(ui: &mut egui::Ui, state: &mut TrtInstallState, close: &mu
     });
 }
 
-fn draw_running_phase(ui: &mut egui::Ui, state: &mut TrtInstallState, close: &mut bool) {
-    ui.label("ダウンロード中...");
-
-    // 全体進捗 (bytes ベース)
-    let overall_ratio = if state.total_bytes > 0 {
-        (state.bytes_done as f32 / state.total_bytes as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let overall_text = if state.total_bytes > 0 {
-        format!(
-            "{:.1} / {:.1} MiB ({:.0}%)",
-            state.bytes_done as f64 / 1024.0 / 1024.0,
-            state.total_bytes as f64 / 1024.0 / 1024.0,
-            overall_ratio * 100.0
-        )
-    } else {
-        "manifest を取得中...".to_string()
-    };
-    ui.add(
-        egui::ProgressBar::new(overall_ratio)
-            .text(overall_text)
-            .desired_width(520.0),
-    );
-
-    ui.add_space(4.0);
-
-    // ファイル単位進捗
-    if state.files_total > 0 {
+fn draw_running_phase(ui: &mut egui::Ui, state: &TrtInstallState, close: &mut bool) {
+    ui.label(state.running_label());
+    if state.total_bytes > 0 && state.stage == ProgressStage::Download {
+        let ratio = (state.bytes_done as f32 / state.total_bytes as f32).clamp(0.0, 1.0);
+        ui.add(
+            egui::ProgressBar::new(ratio)
+                .text(format!(
+                    "{:.1} / {:.1} MB ({:.0}%)",
+                    state.bytes_done as f64 / 1_000_000.0,
+                    state.total_bytes as f64 / 1_000_000.0,
+                    ratio * 100.0
+                ))
+                .desired_width(520.0),
+        );
         ui.label(format!(
             "ファイル: {} ({} / {} 個目)",
             state.current_file,
             state.files_done + 1,
             state.files_total
         ));
-    } else {
-        ui.label(state.current_file.clone());
     }
-
-    if state.extract_total > 0 {
+    if state.stage == ProgressStage::Extract && state.extract_total > 0 {
         ui.label(format!(
             "エンジン展開: {} / {}",
             state.extract_done + 1,
             state.extract_total
         ));
     }
-
     ui.separator();
-    ui.horizontal(|ui| {
-        if ui.button("キャンセル").clicked() {
-            *close = true;
-        }
-    });
+    if ui
+        .add_enabled(
+            state.phase != TrtInstallPhase::Cancelling,
+            egui::Button::new("キャンセル"),
+        )
+        .clicked()
+    {
+        *close = true;
+    }
 }
 
-fn draw_done_phase(ui: &mut egui::Ui, close: &mut bool) {
-    ui.colored_label(
-        egui::Color32::from_rgb(120, 200, 120),
-        "✓ TensorRT パックのインストールが完了しました",
-    );
-    ui.add_space(4.0);
-    ui.label(
-        "TensorRT が有効になりました。アップスケール / デノイズはこれより \
-         TensorRT 経由で動作します (アプリ再起動は不要)。",
-    );
-    ui.add_space(2.0);
-    ui.label(
-        egui::RichText::new("※ ワーカープロセスの起動でエラーが出た場合は画面右上に通知が出ます。")
-            .small(),
-    );
+fn draw_done_phase(
+    ui: &mut egui::Ui,
+    operation: InstallOperation,
+    backend_is_trt: bool,
+    close: &mut bool,
+) {
+    match operation {
+        InstallOperation::Install => {
+            ui.label("✓ TensorRT パックのインストールが完了しました");
+            ui.label("TensorRT が有効になりました。アップスケール / デノイズはこれより TensorRT 経由で動作します (アプリ再起動は不要)。");
+            ui.label(
+                egui::RichText::new("※ 起動時にエラーが出た場合は画面右上に通知されます。").small(),
+            );
+        }
+        InstallOperation::Update => {
+            ui.label("✓ パックを更新しました");
+            ui.label(if backend_is_trt {
+                "「高速汎用」と「写真 (2 倍)」も TensorRT で動きます。"
+            } else {
+                "TensorRT を選ぶと「高速汎用」と「写真 (2 倍)」も TensorRT で動きます。"
+            });
+        }
+    }
     ui.separator();
     if ui.button("閉じる").clicked() {
         *close = true;
     }
 }
 
-fn draw_error_phase(ui: &mut egui::Ui, message: &str, close: &mut bool, retry: &mut bool) {
-    ui.colored_label(
-        egui::Color32::from_rgb(220, 100, 100),
-        "✗ インストールに失敗しました",
-    );
-    ui.add_space(4.0);
-    ui.label(message);
-    ui.separator();
-    ui.horizontal(|ui| {
-        if ui.button("再試行").clicked() {
-            *retry = true;
+#[cfg(test)]
+mod trt_stage2c_tests {
+    use super::*;
+
+    fn updated() -> InstallOutcome {
+        InstallOutcome::Success(InstallSuccess::Updated(
+            crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(Some(2)),
+        ))
+    }
+
+    #[test]
+    fn finished_worker_drains_more_than_64_progress_before_success_once() {
+        let mut progress: Vec<_> = (0..100)
+            .map(|entry_index| InstallProgress::ExtractingEngine {
+                entry_index,
+                total: 100,
+            })
+            .collect();
+        progress.push(InstallProgress::Error {
+            message: "互換通知を結果にしない".into(),
+        });
+        let mut state = TrtInstallState::for_ui_test(
+            InstallHandle::for_ui_test(progress, updated(), None),
+            InstallOperation::Update,
+            false,
+        );
+        assert!(matches!(
+            state.pump_progress(),
+            Some(InstallOutcome::Success(InstallSuccess::Updated(_)))
+        ));
+        assert_eq!(state.extract_done, 99);
+        assert_eq!(state.phase, TrtInstallPhase::Done);
+        assert!(state.handle.is_none());
+        assert_eq!(state.pump_progress(), None);
+    }
+
+    #[test]
+    fn close_requests_cancel_but_retains_worker_until_late_success() {
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let mut state = TrtInstallState::for_ui_test(
+            InstallHandle::for_ui_test(vec![InstallProgress::Done], updated(), Some(finish_rx)),
+            InstallOperation::Update,
+            true,
+        );
+        assert_eq!(state.phase, TrtInstallPhase::Cancelling);
+        assert_eq!(state.running_label(), "キャンセルしています");
+        assert_eq!(state.pump_progress(), None);
+        assert!(state.handle.is_some());
+        finish_tx.send(()).unwrap();
+        while !state.handle.as_mut().unwrap().is_finished() {
+            std::thread::yield_now();
         }
-        if ui.button("閉じる").clicked() {
-            *close = true;
+        assert!(matches!(
+            state.pump_progress(),
+            Some(InstallOutcome::Success(InstallSuccess::Updated(_)))
+        ));
+        assert_eq!(state.phase, TrtInstallPhase::Closed);
+    }
+
+    #[test]
+    fn progress_done_and_error_never_override_worker_failure_or_cancellation() {
+        for (outcome, expected) in [
+            (InstallOutcome::Cancelled, TrtInstallPhase::Closed),
+            (
+                InstallOutcome::Failed("戻り値の失敗".into()),
+                TrtInstallPhase::Error("戻り値の失敗".into()),
+            ),
+        ] {
+            let mut state = TrtInstallState::for_ui_test(
+                InstallHandle::for_ui_test(vec![InstallProgress::Done], outcome, None),
+                InstallOperation::Install,
+                false,
+            );
+            assert!(state.pump_progress().is_some());
+            assert_eq!(state.phase, expected);
         }
-    });
+    }
+
+    #[test]
+    fn zero_download_and_runtime_checks_have_separate_labels_and_actual_total() {
+        let mut state = TrtInstallState::for_operation(None, InstallOperation::Update);
+        state.apply_progress(InstallProgress::CheckingRuntime);
+        assert_eq!(state.running_label(), "DLL を確認しています (読み取りのみ)");
+        for total_bytes in [0, 150_700_903] {
+            state.apply_progress(InstallProgress::ManifestFetched {
+                pack_version: 3,
+                total_files: 1,
+                total_bytes,
+                engine_pack_label: "test".into(),
+            });
+            assert_eq!(state.total_bytes, total_bytes);
+            assert_eq!(
+                state.running_label(),
+                if total_bytes == 0 {
+                    "エンジンを確認しています"
+                } else {
+                    "ダウンロード中..."
+                }
+            );
+        }
+    }
+
+    mod gpu_tests {
+        fn snapshot(
+            name: &str,
+            operation: InstallOperation,
+            phase: TrtInstallPhase,
+            theme: crate::os_theme::ResolvedTheme,
+        ) {
+            let mut state = TrtInstallState::for_operation(Some(89), operation);
+            state.phase = phase;
+            state.stage = ProgressStage::Engines;
+            let mut ready = false;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(760., 520.))
+                .build_ui(move |root| {
+                    crate::test_ui::full_viewport_ui(root, |root| {
+                        crate::os_theme::apply_resolved(root.ctx(), theme);
+                        if !ready {
+                            crate::ui_fonts::configure_fonts(root.ctx());
+                            ready = true;
+                            root.ctx().request_repaint();
+                            return;
+                        }
+                        draw_install_window(
+                            root.ctx(),
+                            &mut state,
+                            true,
+                            &mut true,
+                            &mut false,
+                            &mut false,
+                        );
+                    });
+                });
+            harness.run();
+            harness.snapshot(name);
+        }
+
+        #[test]
+        fn trt_stage2c_install_confirm_light() {
+            snapshot(
+                "trt_stage2c_install_confirm_light",
+                InstallOperation::Install,
+                TrtInstallPhase::Confirm,
+                crate::os_theme::ResolvedTheme::Light,
+            );
+        }
+        #[test]
+        fn trt_stage2c_update_confirm_dark() {
+            snapshot(
+                "trt_stage2c_update_confirm_dark",
+                InstallOperation::Update,
+                TrtInstallPhase::Confirm,
+                crate::os_theme::ResolvedTheme::Dark,
+            );
+        }
+        #[test]
+        fn trt_stage2c_zero_download_light() {
+            snapshot(
+                "trt_stage2c_zero_download_light",
+                InstallOperation::Update,
+                TrtInstallPhase::Running,
+                crate::os_theme::ResolvedTheme::Light,
+            );
+        }
+        #[test]
+        fn trt_stage2c_update_done_dark() {
+            snapshot(
+                "trt_stage2c_update_done_dark",
+                InstallOperation::Update,
+                TrtInstallPhase::Done,
+                crate::os_theme::ResolvedTheme::Dark,
+            );
+        }
+    }
 }

@@ -328,6 +328,15 @@ local → Remote control handoff の barrier は `trt_restart_in_flight: AtomicB
   owner を disable する。
 - pack install 完了は App の stale banner も閉じ、保存 backend を TensorRT にして owner を rearm / hot start する。機能削減や
   app 再起動要求は追加しない。
+- §1.1122 の pack 更新完了は `Updated(BuiltinEngineSet)` を `pack_updated` に渡す。
+  cache の epoch だけを進めて置換し、backend・revision・既存poolは変えない。
+  UI は `builtin_engine_set` を読み、空なら `request_builtin_engine_set` を頼む。ファイル確認は背景threadだけ。
+- 取得画面は `Done/Error` の進捗通知を終端として扱わない。終了したthreadの進捗をすべて読み切り、
+  戻り値を一度だけ処理する。閉じる操作はキャンセル依頼とし、成功の処理が終わるまで画面のownerを保持する。
+  ownerが存在する間の削除・取得・更新は要求の印を消して拒否する。更新では環境設定を閉じない。
+  新規取得時だけ、環境設定のbackend編集値が開いた時点と同じならTensorRTへ追従させる。
+  パックの有無と案内は即時に更新し、使用量は環境設定が所有する `trt-pack-sizes` の受信口から反映する。
+  閉じる・削除・次の成功時に古い受信口を捨てる。UIで表示初期化や同期のファイル確認へ戻らない。
 
 設定画面の稼働表示は `has_worker_pool` ではなく owner snapshot の `Attached` を projection する。
 

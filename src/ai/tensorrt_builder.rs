@@ -11,6 +11,8 @@
 //! TensorRT SLA 上グレー」と判明したため、**ユーザー機での engine compile は
 //! 廃止し、配布物には事前 build した engine をそのまま入れる方針**に切り替えた。
 //! このバイナリ (= `--tensorrt-build` サブコマンド) はその事前 build 専用ツール。
+//! 標準7種 (高速汎用・写真2倍を含む) の能力はカタログに従う。
+//! 配布の対象は固定表 `trt_engine_table`。MangaJaNai は別アドオンで、この入口では拒否する。
 //!
 //! ## なぜ子プロセスか
 //!
@@ -65,7 +67,7 @@ fn run_worker_with_args(args: Vec<String>) -> ! {
     // Build capabilities follow the catalog, independently of installed engines.
     if !supports_model(kind) {
         eprintln!(
-            "[skip] {kind_str}: TRT pack v3 ではこのモデルは DirectML 専用です。\n\
+            "[skip] {kind_str}: このモデルは TensorRT パックの作成対象ではありません。\n\
              build をスキップします (engine cache は作成されません)。"
         );
         crate::exit_startup(0);

@@ -1,17 +1,16 @@
 //! TensorRT 高速化パックの管理。
 //!
 //! TensorRT EP に必要な NVIDIA ランタイム DLL 群 (CUDA Runtime / cuDNN /
-//! TensorRT / Microsoft.ML.OnnxRuntime.Gpu) は合計 ~1.5 GB あり、本体 exe に
+//! TensorRT / Microsoft.ML.OnnxRuntime.Gpu) と事前作成エンジンは取得量が約2.36 GBあり、本体 exe に
 //! 埋め込めない。ユーザーが設定で TensorRT を有効化したときに別途
 //! GitHub Releases からダウンロードして `%APPDATA%/mimageviewer/tensorrt/` に
 //! 展開する。
 //!
-//! Phase 1 ではこのスケルトンだけを提供し、Phase 2 で download / extract /
-//! verify の本実装を入れる。Phase 1 では `is_pack_installed()` が常に false を
-//! 返すため、TensorRT バックエンドが選択されても DirectML フォールバックする。
+//! パックの互換版の判定と、宣言・固定名のファイルから使える標準モデルを計算する。
+//! UIの標準モデルの対応案内は、lifecycleが背景で計算した結果を読む。
 //!
 //! 互換性のため、本モジュールで使う定数 (DLL 名一覧、sentinel ファイル名、
-//! ディレクトリ構造) はワーカープロセス側 (`bin/tensorrt_build.rs`) と
+//! ディレクトリ構造) はワーカープロセス側と
 //! ランタイム側 (`runtime.rs`) の両方から参照する。
 
 use std::path::PathBuf;
@@ -21,10 +20,9 @@ use std::path::PathBuf;
 ///
 /// - v1 (Apr 28): 取り下げ済 (DLL trim 過剰で CPU fallback、worker crash 多発)
 /// - v2 (Apr 29): trim test を `session_run min < 200ms` 判定に強化、4 個 DLL を REQUIRED へ
-/// - v3 (May 02): `UpscaleRealEsrGeneralV3` を pack 同梱対象から除外 (= in-process
-///   DirectML 経路に固定)。bench で TRT/DirectML がほぼ互角だったため worker IPC
-///   overhead を払う価値なしと判断。詳細は
-///   `docs/archive/ai/tensorrt-batching-feasibility.md` を参照。
+/// - v3: DLL の互換版。初期配布は5種のエンジン。
+///   trt-pack-v3-r2 はDLLを変えず標準7種を収録し、engine_set: 2 で区別する。
+///   旧パックでも従来5種は使える。経路はBuiltinEngineSetの宣言とファイルで決める。
 #[allow(dead_code)]
 pub const EXPECTED_TRT_PACK_VERSION: u32 = 3;
 

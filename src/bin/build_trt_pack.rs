@@ -14,6 +14,7 @@
 //! - `engines-ampere_plus.zip` - 7 モデル分の事前ビルド済み engine をまとめた zip
 //! - `NOTICE-NVIDIA.txt` - NVIDIA SDK SLA / 各 Supplement の attribution と利用条件抜粋
 //! - `LICENSE-onnxruntime.txt` - ONNX Runtime (Microsoft) の MIT ライセンス全文
+//! - `NOTICE-models.txt` / `LICENSE-models.txt` - 変換元7モデルの帰属・変更とライセンス
 //!
 //! ## 設計判断 (Apr 28 ライセンス調査結果反映)
 //!
@@ -26,8 +27,8 @@
 //!   低下は wall time 平均 +5.4%、最大 +8.8%。Turing (sm75) は将来別 engine pack で対応。
 //! - **per-DLL 配信** (vs 1 個の zip): GitHub Releases の 2 GiB / file 上限に収まる、
 //!   resume が file 単位で素直、必要なら部分更新できる。
-//! - Engine zip: seven standard engines and six profiles (13 files).
-//!   まとめる。ファイル単位で SHA-256 を取るより manifest シンプル + DL も 1 トランザクション。
+//! - Engine zip: 標準7種 (高速汎用・写真2倍を含む) と6 profiles (13 files)。
+//!   MangaJaNaiは別アドオンのため含めない。旧5種のバイト列は公開済みv3と照合する。
 //!
 //! ## 使い方
 //! ```sh

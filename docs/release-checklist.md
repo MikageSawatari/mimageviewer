@@ -941,6 +941,21 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
 5. 公開済みのタグ・資産は上書き・削除しない。変更が必要なら新しいタグで別Releaseを作り、
    本体の取得先・固定構成・クレジット・公開文書の変更を開発側へ戻す。
 
+#### 標準モデルの TensorRT パック更新 (§1.1122)
+
+- [ ] DLL の互換版は3のまま、`engine_set: 2` の標準7種・13ファイルを収録する。
+  公開済み5種、DLL17本、ORTライセンスのバイト列を変えない。
+- [ ] `NOTICE-models.txt` / `LICENSE-models.txt` を含む4文書、manifestと合わせて23資産。
+  新規取得 約2.36 GB、更新 最大約151 MBの表示と配布物の実測を照合する。
+  aboutと製品ページの帰属・変換の説明も照合する。
+- [ ] 隔離した新規取得・旧5種からの更新・ファイル不足の修復・キャンセル・ゼロ取得と、
+  環境設定の未保存編集を保つことを確認する。実機は承認済みの別セッションで行う。
+- [ ] r2の作成・公開の具体手順は [配布手順 §4〜7](tensorrt-pack-distribution.md) に段3で記入する。
+  公開担当が利用者の了承後に `trt-pack-v3-r2` をprerelease / latest=falseで公開する。
+  旧 `trt-pack-v3` は変更せず、公開後は別の空の場所へmanifestとzipを取り直して照合する。
+- [ ] `scripts/trim_dlls_v2.sh` のモデル一覧は旧6種のまま。今回はDLLを変えないので再trimしない。
+  次にDLLを更新するときは標準7種で改めて確認する。
+
 #### 白黒漫画モデルの TensorRT エンジンの公開（初回・エンジン更新時）
 
 `mangajanai-trt-v1` は `mangajanai-model-v1` と別の GitHub Release。**prerelease とし、latest にしない**。
