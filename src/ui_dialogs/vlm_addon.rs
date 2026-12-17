@@ -1128,6 +1128,20 @@ mod backdrop_tests {
     use crate::ui_dialogs::modal_backdrop::test_support::check_child;
 
     #[test]
+    fn vlm_retry_checking_blocks_held_parent_history_clear_release() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_held_history_clear_release_after_child_request(
+            Some(egui::Id::unique("vlm_model_dialog")),
+            |app| app.vlm_setup.dialog = Some(Dialog::Error("injected".into())),
+            |app| {
+                assert!(matches!(app.vlm_setup.dialog, Some(Dialog::Error(_))));
+                app.vlm_setup.dialog = Some(Dialog::Checking(CaptionTargets::default()));
+            },
+            |app, ctx| app.show_vlm_addon_dialog(ctx),
+            |app| app.vlm_setup.dialog = None,
+        );
+    }
+
+    #[test]
     fn vlm_child_request_discards_held_parent_ok_release() {
         crate::ui_dialogs::modal_backdrop::test_support::check_held_parent_ok_release_after_child_request(
             |app| app.vlm_setup.dialog = Some(Dialog::RemoveConfirm),

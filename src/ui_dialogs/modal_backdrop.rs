@@ -1,4 +1,9 @@
 //! Native modal input boundary for resizable foreground windows.
+pub(super) fn disable_without_fade(ui: &mut egui::Ui) {
+    ui.visuals_mut().disabled_alpha = 1.0;
+    ui.disable();
+}
+
 pub(super) fn preferences_model_backdrop(preferences_open: bool, modal_open: bool) -> bool {
     preferences_open && modal_open
 }
@@ -8,6 +13,12 @@ pub(super) struct ModalWindow {
 }
 
 impl ModalWindow {
+    pub(super) fn is_top_modal(&self, ctx: &egui::Context, backdrop_id: egui::Id) -> bool {
+        ctx.memory(|m| {
+            m.top_modal_layer() == Some(egui::LayerId::new(self.layer().order, backdrop_id))
+        })
+    }
+
     pub(super) fn new(id: egui::Id) -> Self {
         Self { id }
     }
@@ -39,6 +50,80 @@ impl ModalWindow {
 mod stacking_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn opaque_disabled_contents_preserves_widget_paint_and_local_style() {
+        #[derive(Default)]
+        struct State {
+            disabled: bool,
+            parent: Option<(bool, bool)>,
+            peer: Option<(bool, bool, bool, f32)>,
+            outer_alpha: Option<(f32, f32, f32)>,
+        }
+
+        fn assert_last_pass(state: &State) {
+            let (before, root_alpha, context_alpha) = state.outer_alpha.unwrap();
+            assert_eq!(state.parent, Some((!state.disabled, false)));
+            assert_eq!(state.peer, Some((true, true, false, before)));
+            assert_eq!(root_alpha, before);
+            assert_eq!(context_alpha, before);
+        }
+
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(move |ctx| crate::os_theme::apply_resolved(ctx, theme))
+                .build_ui_state(
+                    |ui, state: &mut State| {
+                        state.parent = None;
+                        state.peer = None;
+                        let before = ui.visuals().disabled_alpha;
+                        egui::Window::new("parent paint").show(ui.ctx(), |ui| {
+                            if state.disabled {
+                                disable_without_fade(ui);
+                            }
+                            ui.label("parent text");
+                            let button = ui.button("parent button");
+                            // A new Area's sizing pass is invisible and disabled.
+                            // Record every pass; assert only the final settled one.
+                            state.parent = Some((button.enabled(), ui.is_sizing_pass()));
+                            let mut checked = true;
+                            ui.checkbox(&mut checked, "parent checkbox");
+                        });
+                        // A different Window in the same pass retains its own
+                        // enabled state and the original disabled alpha.
+                        egui::Window::new("unaffected peer")
+                            .default_pos(egui::pos2(500.0, 40.0))
+                            .show(ui.ctx(), |ui| {
+                                ui.label("peer text");
+                                let button = ui.button("peer button");
+                                state.peer = Some((
+                                    ui.is_enabled(),
+                                    button.enabled(),
+                                    ui.is_sizing_pass(),
+                                    ui.visuals().disabled_alpha,
+                                ));
+                            });
+                        state.outer_alpha = Some((
+                            before,
+                            ui.visuals().disabled_alpha,
+                            ui.ctx().global_style().visuals.disabled_alpha,
+                        ));
+                    },
+                    State::default(),
+                );
+            harness.run_steps(20);
+            assert_last_pass(harness.state());
+            let painted = harness.output().shapes.clone();
+            harness.state_mut().disabled = true;
+            harness.run_steps(12);
+            assert_last_pass(harness.state());
+            // Compare all frame, text and widget shapes, including colors/alpha.
+            assert_eq!(harness.output().shapes, painted);
+        }
+    }
 
     #[test]
     fn active_modal_keeps_new_and_reopened_modeless_windows_below_backdrop() {
@@ -219,6 +304,115 @@ mod stacking_tests {
 #[cfg(test)]
 pub(crate) mod test_support {
     use egui_kittest::kittest::Queryable;
+
+    pub(crate) fn check_held_history_clear_release_after_child_request(
+        existing_child: Option<egui::Id>,
+        prepare: impl Fn(&mut crate::app::App),
+        request: impl Fn(&mut crate::app::App),
+        draw_child: impl Fn(&mut crate::app::App, &egui::Context),
+        close_child: impl Fn(&mut crate::app::App),
+    ) {
+        use crate::reading_history_db::{ReadingHistoryEntry, ReadingHistoryKind};
+        use crate::ui_dialogs::preferences::{PreferencesOpenRequest, PreferencesPage};
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.reading_history_db
+                .as_ref()
+                .unwrap()
+                .upsert(
+                    ReadingHistoryEntry::new(
+                        "C:/test-history/book.zip".into(),
+                        ReadingHistoryKind::Zip,
+                        None,
+                        "book.zip".into(),
+                        Some(1),
+                        Some(2),
+                    ),
+                    1000,
+                )
+                .unwrap();
+            app.open_preferences_request(PreferencesOpenRequest {
+                page: PreferencesPage::PlaybackResume,
+                anchor: Some("resume/history-enabled"),
+            });
+            prepare(&mut app);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(move |ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, theme);
+                })
+                .with_size(egui::vec2(2400.0, 1600.0))
+                .build_ui_state(
+                    |ui, app| {
+                        app.update_ime_state(ui.ctx());
+                        app.show_preferences_dialog(ui.ctx());
+                        draw_child(app, ui.ctx());
+                    },
+                    app,
+                );
+            harness.run_steps(20);
+            if let Some(id) = existing_child {
+                let layer = egui::LayerId::new(egui::Order::Foreground, id);
+                let mut area = egui::AreaState::load(&harness.ctx, id).unwrap();
+                area.set_left_top_pos(egui::pos2(1300.0, 40.0));
+                harness
+                    .ctx
+                    .memory_mut(|m| m.areas_mut().set_state(layer, area));
+                harness.run_steps(12);
+            }
+            let pos = harness
+                .get_by_label("閲覧履歴をすべてクリア")
+                .rect()
+                .center();
+            if let Some(id) = existing_child {
+                assert!(
+                    !harness
+                        .ctx
+                        .memory(|m| m.area_rect(id))
+                        .unwrap()
+                        .contains(pos)
+                );
+            }
+            harness.event(egui::Event::PointerMoved(pos));
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+            assert!(harness.ctx.memory(|m| m.top_modal_layer()).is_none());
+            request(harness.state_mut());
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+            let state = harness.state().pref_state.as_ref().unwrap();
+            assert!(!state.reading_history_clear_requested);
+            assert!(state.reading_history_clear_result.is_none());
+            assert_eq!(
+                harness.state().reading_history_db.as_ref().unwrap().count(),
+                1
+            );
+            close_child(harness.state_mut());
+            harness.run_steps(12);
+            let pos = harness
+                .get_by_label("閲覧履歴をすべてクリア")
+                .rect()
+                .center();
+            click_at(&mut harness, pos);
+            assert_eq!(
+                harness.state().reading_history_db.as_ref().unwrap().count(),
+                0
+            );
+        }
+    }
 
     pub(crate) fn check_held_parent_ok_release_after_child_request(
         request: impl Fn(&mut crate::app::App),

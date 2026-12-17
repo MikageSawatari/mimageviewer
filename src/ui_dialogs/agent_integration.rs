@@ -1212,7 +1212,10 @@ fn draw_registration_dialog(
     let modal = super::modal_backdrop::ModalWindow::new(egui::Id::unique(
         "agent_registration_confirmation",
     ));
-    modal.show_backdrop(ctx, egui::Id::unique("agent_registration_backdrop"));
+    let backdrop_id = egui::Id::unique("agent_registration_backdrop");
+    modal.show_backdrop(ctx, backdrop_id);
+    let enter = enter && modal.is_top_modal(ctx, backdrop_id);
+    let escape = escape && modal.is_top_modal(ctx, backdrop_id);
     let writing = matches!(operation, RegistrationOperation::Writing { .. });
     // A sizing/layout pass can show the new window again within the opening
     // frame. Its initiating key must never double as confirmation/cancellation.

@@ -4106,7 +4106,6 @@ impl App {
         }
 
         let registration_dialog_open = self.agent_registration_dialog_open();
-        let user_models_dialog_open = self.user_upscale_modal_open();
         let user_models_block_keys = self.user_upscale_blocks_preferences_keys(ctx);
         let vlm_dialog_open = self.vlm_setup.modal_open();
         let tagger_dialog_open = self.tagger_setup.modal_open();
@@ -4125,14 +4124,14 @@ impl App {
             .pref_state
             .as_ref()
             .is_some_and(|state| state.operation_script_confirmation.is_some());
-        if user_models_dialog_open
+        let child_blocks_parent = user_models_block_keys
             || transfer_dialog_open
             || registration_dialog_open
             || vlm_dialog_open
             || tagger_dialog_open
             || folder_background_confirm_open
-            || operation_script_confirm_open
-        {
+            || operation_script_confirm_open;
+        if child_blocks_parent {
             // Popups use independent UI layers. Close existing parent popups
             // before the child modal establishes its input boundary.
             egui::Popup::close_all(ctx);
@@ -4171,6 +4170,9 @@ impl App {
             .max_size(safe_size)
             .constrain_to(safe_rect)
             .show(ctx, |ui| {
+                if child_blocks_parent {
+                    super::modal_backdrop::disable_without_fade(ui);
+                }
                 let state = self.pref_state.as_mut().unwrap();
                 #[cfg(windows)]
                 {
@@ -4403,14 +4405,7 @@ impl App {
         // A child can be requested after its renderer ran on the previous
         // pass. Discard parent click/close results even before egui's retained
         // modal layer can block an already-held pointer's release.
-        if transfer_dialog_open
-            || user_models_block_keys
-            || operation_script_confirm_open
-            || folder_background_confirm_open
-            || registration_dialog_open
-            || vlm_dialog_open
-            || tagger_dialog_open
-        {
+        if child_blocks_parent {
             apply = false;
             cancel = false;
             open = true;

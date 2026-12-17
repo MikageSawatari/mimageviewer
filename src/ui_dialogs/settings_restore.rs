@@ -442,6 +442,9 @@ impl App {
             .default_width(860.0)
             .default_height((ctx.content_rect().height() - 80.0).max(1.0))
             .show(ctx, |ui| {
+                if preferences_transfer_open {
+                    super::modal_backdrop::disable_without_fade(ui);
+                }
                 draw_body(self, ui);
             });
 

@@ -773,6 +773,17 @@ mod backdrop_tests {
     use crate::ui_dialogs::modal_backdrop::test_support::check_child;
 
     #[test]
+    fn tagger_remove_confirmation_blocks_held_parent_history_clear_release() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_held_history_clear_release_after_child_request(
+            None,
+            |_| {},
+            |app| app.tagger_setup.dialog = Some(Dialog::RemoveConfirm),
+            |app, ctx| app.show_tagger_setup_dialog(ctx),
+            |app| app.tagger_setup.dialog = None,
+        );
+    }
+
+    #[test]
     fn tagger_child_request_discards_held_parent_ok_release() {
         crate::ui_dialogs::modal_backdrop::test_support::check_held_parent_ok_release_after_child_request(
             |app| app.tagger_setup.dialog = Some(Dialog::RemoveConfirm),
