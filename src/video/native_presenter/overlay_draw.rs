@@ -3042,13 +3042,13 @@ pub(super) fn draw_native_frame_step_button(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
     rect: egui::Rect,
-    id: &'static str,
+    id: egui::Id,
     direction: i32,
     tooltip: &str,
     hold: &mut Option<NativeFrameStepHold>,
     commands: &mut Vec<NativeOverlayCommand>,
 ) -> bool {
-    let resp = ui.interact(rect, egui::Id::unique(id), egui::Sense::click());
+    let resp = ui.interact(rect, id, egui::Sense::click());
     draw_overlay_button_bg(painter, rect, resp.hovered(), false);
     draw_overlay_frame_step_icon(painter, rect, direction);
     let resp = resp.hover_tip_dark(tooltip);

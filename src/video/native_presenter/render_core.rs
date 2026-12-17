@@ -2,6 +2,7 @@ use crate::video::gpu_renderer::OUTPUT_RING_SIZE;
 use crate::video::native_diagnostics::{
     DiagnosticClock, DiagnosticSample, DiagnosticSink, NativeDiagnostics,
 };
+use crate::video::playback_controls::{PlaybackPopup, finish_moved_control, overflow_panel_layout};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
     Arc,
@@ -2990,7 +2991,9 @@ struct NativeEguiOverlayState {
     seek_status_started_at: Option<Instant>,
     seek_status_visible_since: Option<Instant>,
     seek_status_visible: bool,
-    video_speed_popup_open: bool,
+    playback_popup: PlaybackPopup,
+    bottom_control_placements: NativeControlPlacements,
+    last_drawn_overflow_panel_rect: Option<egui::Rect>,
     panorama_projection_popup_open: bool,
     more_popup_open: bool,
     /// 右下のストリップボタンのメニューが開いているか。
@@ -12268,7 +12271,9 @@ impl NativeEguiOverlayState {
             seek_status_started_at: None,
             seek_status_visible_since: None,
             seek_status_visible: false,
-            video_speed_popup_open: false,
+            playback_popup: PlaybackPopup::Closed,
+            bottom_control_placements: NativeControlPlacements::default(),
+            last_drawn_overflow_panel_rect: None,
             panorama_projection_popup_open: false,
             more_popup_open: false,
             seek_strip_menu_open: false,
@@ -13668,6 +13673,18 @@ impl NativeEguiOverlayState {
         self.dirty = true;
     }
 
+    fn close_playback_popup(&mut self) {
+        self.playback_popup = PlaybackPopup::Closed;
+        self.last_drawn_overflow_panel_rect = None;
+        self.last_drawn_speed_popup_rect = None;
+        self.bottom_control_placements.clear(
+            &self.egui_ctx,
+            &mut self.last_volume_target,
+            &mut self.pending_overlay_commands,
+        );
+        self.frame_step_hold = None;
+    }
+
     fn set_metadata(&mut self, metadata: Option<NativeOverlayMetadata>) {
         let learned_snapshot = metadata
             .as_ref()
@@ -13682,6 +13699,7 @@ impl NativeEguiOverlayState {
         if self.video_metadata.as_ref().map(|old| &old.item_key)
             != metadata.as_ref().map(|new| &new.item_key)
         {
+            self.close_playback_popup();
             self.more_popup_open = false;
             self.last_drawn_more_popup_rect = None;
             reset_native_audio_track_menu_for_source_change(
@@ -13860,6 +13878,7 @@ impl NativeEguiOverlayState {
         self.transcript_panel_state.reset();
         // A fast source swap reuses the presenter, but this menu belongs to the old video.
         self.dirty |= self.more_popup_open;
+        self.close_playback_popup();
         self.more_popup_open = false;
         self.last_drawn_more_popup_rect = None;
         let touch_reset = self.native_touch.reset_for_source_swap();
@@ -13976,6 +13995,7 @@ impl NativeEguiOverlayState {
     fn set_audio_only(&mut self, audio_only: bool) {
         if audio_only {
             self.dirty |= self.more_popup_open;
+            self.close_playback_popup();
             self.more_popup_open = false;
             self.last_drawn_more_popup_rect = None;
         }
@@ -14248,6 +14268,7 @@ impl NativeEguiOverlayState {
             self.tile_textures.clear();
         } else {
             self.clear_seek_preview();
+            self.close_playback_popup();
             self.more_popup_open = false;
             self.last_drawn_more_popup_rect = None;
         }
@@ -14358,6 +14379,7 @@ impl NativeEguiOverlayState {
             self.clear_seek_preview();
         }
         if preview.is_some() {
+            self.close_playback_popup();
             self.more_popup_open = false;
             self.last_drawn_more_popup_rect = None;
         }
@@ -14618,7 +14640,7 @@ impl NativeEguiOverlayState {
                 || self.right_panel_visible()
                 || self.jump_panel_visible()
                 || self.vst3_panel_visible()
-                || self.video_speed_popup_open
+                || self.playback_popup.is_open()
                 || self.hover_preview_target_secs.is_some())
     }
 
@@ -14699,7 +14721,7 @@ impl NativeEguiOverlayState {
     /// - jump panel (`jump_panel_visible`): 画面下半分の jump rect
     /// - touch panel handles (touch chrome latch 中): 左右端の 48pt rect
     /// - VST3 panel (`vst3_panel_visible()`): center modal panel
-    /// - speed popup (`video_speed_popup_open`): 画面下端の popup
+    /// - speed popup (`PlaybackPopup`): 画面下端の popup
     /// - panorama projection popup: 上バーの投影ボタンから開く方式一覧
     /// - bookmark title editor (`bookmark_title_edit.is_some()`): center modal
     /// - normalize progress / scan UI (`normalize_state` の各 phase)
@@ -14996,7 +15018,7 @@ impl NativeEguiOverlayState {
             }
         }
 
-        if self.video_speed_popup_open {
+        if self.playback_popup.speed_open() {
             let rect = self.last_drawn_speed_popup_rect.unwrap_or_else(|| {
                 let popup_w = 356.0_f32.min((width_points - 16.0).max(180.0));
                 let popup_h = 74.0;
@@ -15281,7 +15303,7 @@ impl NativeEguiOverlayState {
         if native_bottom_chrome_interaction_visible(
             self.seek_strip_menu_open,
             self.audio_track_menu_open,
-            self.video_speed_popup_open,
+            self.playback_popup.is_open(),
             self.seek_row_gesture.is_some(),
             self.seek_strip_drag.is_some(),
         ) {
@@ -15409,7 +15431,7 @@ impl NativeEguiOverlayState {
             external_drag_in_progress: self.external_drag_in_progress,
             vst3_panel_visible: self.vst3_panel_visible(),
             metadata_available,
-            video_speed_popup_open: self.video_speed_popup_open,
+            video_speed_popup_open: self.playback_popup.is_open(),
             hover_preview_active: self.hover_preview_target_secs.is_some(),
             tag_picker_open: self.tag_picker_open,
             motion_view_active: self.side_panels_suppressed_by_motion_view(),
@@ -15440,7 +15462,7 @@ impl NativeEguiOverlayState {
         native_jump_panel_visible_from_inputs(NativeJumpPanelVisibilityInputs {
             shortcut_help_open: self.shortcut_help_open,
             vst3_panel_visible: self.vst3_panel_visible(),
-            video_speed_popup_open: self.video_speed_popup_open,
+            video_speed_popup_open: self.playback_popup.is_open(),
             hover_preview_active: self.hover_preview_target_secs.is_some(),
             pointer_in_hover_rect: self.jump_panel_hover_latched,
             motion_view_active: self.side_panels_suppressed_by_motion_view(),
@@ -15474,7 +15496,7 @@ impl NativeEguiOverlayState {
                     || self.external_drag_in_progress
                     || self.shortcut_help_open
                     || self.vst3_panel_visible()
-                    || self.video_speed_popup_open
+                    || self.playback_popup.is_open()
                     || self.hover_preview_target_secs.is_some()
                     || self.side_panels_suppressed_by_motion_view()
                     || self.tile_overlay.is_some()
@@ -15494,7 +15516,7 @@ impl NativeEguiOverlayState {
             || self.external_drag_in_progress
             || self.shortcut_help_open
             || self.vst3_panel_visible()
-            || self.video_speed_popup_open
+            || self.playback_popup.is_open()
             || self.hover_preview_target_secs.is_some()
             || self.tile_overlay.is_some()
             || (self.bottom_hud_visible && self.seek_strip.is_some())
@@ -15972,7 +15994,9 @@ impl NativeEguiOverlayState {
         let mut last_thumbnail_request_at = self.last_thumbnail_request_at;
         let mut hover_preview_target_secs = self.hover_preview_target_secs;
         let mut hover_preview_anchor_x = self.hover_preview_anchor_x;
-        let mut video_speed_popup_open = self.video_speed_popup_open;
+        let mut playback_popup = self.playback_popup;
+        let mut video_speed_popup_open = playback_popup.is_open();
+        let mut last_drawn_overflow_panel_rect = self.last_drawn_overflow_panel_rect;
         let mut panorama_projection_popup_open = self.panorama_projection_popup_open;
         let mut more_popup_open = self.more_popup_open;
         let mut seek_strip_menu_open = self.seek_strip_menu_open;
@@ -15995,7 +16019,7 @@ impl NativeEguiOverlayState {
         let mut last_drawn_vst3_panel_rect: Option<egui::Rect> = None;
         let mut last_drawn_vst_button_rect: Option<egui::Rect> = None;
         let mut last_drawn_toast_rect: Option<egui::Rect> = None;
-        let mut last_drawn_speed_popup_rect: Option<egui::Rect> = None;
+        let mut last_drawn_speed_popup_rect = self.last_drawn_speed_popup_rect;
         let mut last_drawn_panorama_projection_popup_rect: Option<egui::Rect> = None;
         let mut last_drawn_more_popup_rect: Option<egui::Rect> = None;
         let mut last_drawn_bookmark_editor_rect: Option<egui::Rect> = None;
@@ -16249,6 +16273,7 @@ impl NativeEguiOverlayState {
                         );
                     }
                     if panel_chrome_visible {
+                        let more_before = more_popup_open;
                         let top_layout = draw_native_top_bar(
                             ctx,
                             overlay_width_points,
@@ -16281,6 +16306,11 @@ impl NativeEguiOverlayState {
                         );
                         if record_draw_rects {
                             draw_facts.top_rect = top_layout.painted_rect;
+                        }
+                        if !more_before && more_popup_open {
+                            playback_popup = PlaybackPopup::Closed;
+                            last_drawn_overflow_panel_rect = None;
+                            last_drawn_speed_popup_rect = None;
                         }
                         last_drawn_vst_button_rect = top_layout.vst_button_rect;
                     }
@@ -16636,6 +16666,7 @@ impl NativeEguiOverlayState {
                             ui,
                             painter,
                             &row_layout,
+                            btn_size,
                             NativeBottomControls {
                                 hud_rect,
                                 is_playing,
@@ -16665,7 +16696,9 @@ impl NativeEguiOverlayState {
                                 text_cache: &mut self.bottom_hud_text,
                                 frame_step_hold: &mut frame_step_hold,
                                 last_volume_target: &mut self.last_volume_target,
-                                video_speed_popup_open: &mut video_speed_popup_open,
+                                playback_popup: &mut playback_popup,
+                                placements: &mut self.bottom_control_placements,
+                                last_drawn_overflow_panel_rect: &mut last_drawn_overflow_panel_rect,
                                 last_drawn_speed_popup_rect: &mut last_drawn_speed_popup_rect,
                                 audio_track_menu_open: &mut audio_track_menu_open,
                                 seek_strip_menu_open: &mut seek_strip_menu_open,
@@ -16674,6 +16707,11 @@ impl NativeEguiOverlayState {
                                 ui_smoke_audio_controls: &mut ui_smoke_audio_controls,
                             },
                         );
+                        video_speed_popup_open = playback_popup.is_open();
+                        if playback_popup.is_open() {
+                            more_popup_open = false;
+                            last_drawn_more_popup_rect = None;
+                        }
                         audio_track_button_rect = track_button;
                         seek_strip_menu_button_rect = strip_button;
                         let seek_row_geometry = native_seek_row_rects(seek_row_rect);
@@ -17300,7 +17338,24 @@ impl NativeEguiOverlayState {
         self.last_drawn_shortcut_help_rect = last_drawn_shortcut_help_rect;
         self.last_drawn_ring_picker_rect = last_drawn_ring_picker_rect;
         self.last_drawn_ring_guide_rect = last_drawn_ring_guide_rect;
-        self.video_speed_popup_open = video_speed_popup_open;
+        if !bottom_hud_visible
+            || !overlay_visible
+            || tile_overlay_visible
+            || navigation_preview_visible
+        {
+            playback_popup = PlaybackPopup::Closed;
+            last_drawn_overflow_panel_rect = None;
+            last_drawn_speed_popup_rect = None;
+            self.bottom_control_placements.clear(
+                &self.egui_ctx,
+                &mut self.last_volume_target,
+                &mut commands,
+            );
+            frame_step_hold = None;
+        }
+        self.playback_popup = playback_popup;
+        self.last_drawn_overflow_panel_rect = last_drawn_overflow_panel_rect;
+        self.last_drawn_speed_popup_rect = last_drawn_speed_popup_rect;
         // HUD が引っ込んだフレームではボタンごと消えるので、メニューも閉じる。
         if !bottom_hud_visible {
             seek_strip_menu_open = false;
@@ -18339,6 +18394,7 @@ fn native_bottom_chrome_interaction_visible(
     strip_menu || audio_menu || speed_menu || seek_owner || strip_owner
 }
 
+#[derive(Clone, Copy)]
 struct NativeBottomControls<'a> {
     hud_rect: egui::Rect,
     is_playing: bool,
@@ -18361,7 +18417,9 @@ struct NativeBottomControlOwners<'a> {
     text_cache: &'a mut super::bottom_hud::TextCache,
     frame_step_hold: &'a mut Option<NativeFrameStepHold>,
     last_volume_target: &'a mut Option<f64>,
-    video_speed_popup_open: &'a mut bool,
+    playback_popup: &'a mut PlaybackPopup,
+    placements: &'a mut NativeControlPlacements,
+    last_drawn_overflow_panel_rect: &'a mut Option<egui::Rect>,
     last_drawn_speed_popup_rect: &'a mut Option<egui::Rect>,
     audio_track_menu_open: &'a mut bool,
     seek_strip_menu_open: &'a mut bool,
@@ -18377,6 +18435,7 @@ fn draw_native_bottom_controls(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
     layout: &super::bottom_hud::Layout,
+    button_size: f32,
     view: NativeBottomControls<'_>,
     owners: NativeBottomControlOwners<'_>,
 ) -> (Option<egui::Rect>, Option<egui::Rect>) {
@@ -18384,13 +18443,13 @@ fn draw_native_bottom_controls(
     let NativeBottomControls {
         hud_rect,
         is_playing,
-        loop_mode,
-        continuous_mode,
-        markers_present,
-        volume,
-        playback_speed,
+        loop_mode: _,
+        continuous_mode: _,
+        markers_present: _,
+        volume: _,
+        playback_speed: _,
         muted,
-        limiter_ceiling_hit,
+        limiter_ceiling_hit: _,
         normalize_ui_state,
         bottom_lock,
         effective_bottom_lock,
@@ -18402,7 +18461,9 @@ fn draw_native_bottom_controls(
         text_cache,
         frame_step_hold,
         last_volume_target,
-        video_speed_popup_open,
+        playback_popup,
+        placements,
+        last_drawn_overflow_panel_rect,
         last_drawn_speed_popup_rect,
         audio_track_menu_open,
         seek_strip_menu_open,
@@ -18410,14 +18471,11 @@ fn draw_native_bottom_controls(
         #[cfg(feature = "test-script")]
         ui_smoke_audio_controls,
     } = owners;
-    let ctx = ui.ctx().clone();
     let base_painter = painter;
-    let btn_size = layout.get(HudItem::Play).unwrap().height();
-    let continuous_active = continuous_mode.is_enabled();
-    let volume = finite_video_volume(volume);
-    let center_y = layout.navigation()[0].center().y;
+    let btn_size = button_size;
+    let center_y =
+        hud_rect.bottom() - HUD_CONTROLS_ROW_HEIGHT.min(hud_rect.height().max(0.0)) * 0.5;
     let text_center_y = center_y + 4.0;
-    let overlay_width_points = hud_rect.width();
     let shortcut_labels = video_metadata.map(|metadata| &metadata.shortcuts);
     let normalize_scanning = matches!(
         normalize_ui_state,
@@ -18425,25 +18483,9 @@ fn draw_native_bottom_controls(
     );
     let mut audio_track_button_rect = None;
     let mut seek_strip_menu_button_rect = None;
+    let audio_before = *audio_track_menu_open;
+    let strip_before = *seek_strip_menu_open;
     ui.add_enabled_ui(!normalize_scanning, |ui| {
-        if let Some(replay_rect) = layout.get(HudItem::Replay) {
-            let painter = &base_painter.with_clip_rect(replay_rect);
-
-            let replay_resp = ui.interact(
-                replay_rect,
-                egui::Id::unique("native_video_replay"),
-                egui::Sense::click(),
-            );
-            draw_overlay_button_bg(painter, replay_rect, replay_resp.hovered(), false);
-            draw_overlay_replay_icon(painter, replay_rect.center(), btn_size * 0.36);
-            let replay_resp = replay_resp.hover_tip_dark(native_label_with_shortcut(
-                "最初から再生 (頭出し + 即再生)",
-                shortcut_labels.and_then(|s| s.seek_start.as_deref()),
-            ));
-            if replay_resp.clicked() {
-                commands.push(NativeOverlayCommand::SeekToStartAndPlay);
-            }
-        }
         if let Some(play_rect) = layout.get(HudItem::Play) {
             let painter = &base_painter.with_clip_rect(play_rect);
 
@@ -18467,12 +18509,510 @@ fn draw_native_bottom_controls(
             }
             // グループ境界: [W][▶] | [L][⤴][↑][↓]
         }
-        if let Some(loop_rect) = layout.get(HudItem::Loop) {
-            let painter = &base_painter.with_clip_rect(loop_rect);
+
+        let [prev_file_rect, next_file_rect] = layout.navigation();
+
+        if !normalize_scanning {
+            draw_native_file_navigation_ui(
+                ui,
+                [prev_file_rect, next_file_rect],
+                shortcut_labels,
+                commands,
+            );
+        }
+        // グループ境界: [L][⤴][↑][↓] | (次にマーカー or キャプチャ がある場合のみ)
+
+        if let Some(rect) = layout.get(HudItem::Track) {
+            let painter = &base_painter.with_clip_rect(rect);
+
+            let response = ui.interact(
+                rect,
+                egui::Id::unique("native_video_audio_track_button"),
+                egui::Sense::click(),
+            );
+            #[cfg(feature = "test-script")]
+            ui_smoke_audio_controls.push((
+                crate::video::native_ui_smoke::NativeUiSmokeAudioControl::Button,
+                crate::video::native_ui_smoke::NativeUiSmokeControlObservation {
+                    rect: response.rect,
+                    interact_rect: response.interact_rect,
+                    clip_rect: ui.clip_rect(),
+                    layer_id: response.layer_id,
+                    sense: response.sense,
+                    enabled: response.enabled(),
+                },
+            ));
+            draw_overlay_button_bg(painter, rect, response.hovered(), *audio_track_menu_open);
+            if let Some(label) = &layout.labels.track {
+                painter.galley_with_override_text_color(
+                    egui::pos2(rect.center().x, text_center_y) - label.size() * 0.5,
+                    label.clone(),
+                    egui::Color32::from_gray(226),
+                );
+            }
+            if response.clicked() {
+                *audio_track_menu_open = !*audio_track_menu_open;
+            }
+            audio_track_button_rect = Some(rect);
+        }
+
+        if let Some(mute_rect) = layout.get(HudItem::Mute) {
+            let painter = &base_painter.with_clip_rect(mute_rect);
+            let mute_resp = ui.interact(
+                mute_rect,
+                egui::Id::unique("native_video_mute"),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(painter, mute_rect, mute_resp.hovered(), muted);
+            draw_overlay_speaker_icon(painter, mute_rect.center(), btn_size * 0.46, muted);
+            let mute_resp = mute_resp.hover_tip_dark(native_label_with_shortcut(
+                if muted {
+                    "ミュート解除"
+                } else {
+                    "ミュート"
+                },
+                shortcut_labels.and_then(|s| s.mute.as_deref()),
+            ));
+            if mute_resp.clicked() {
+                commands.push(NativeOverlayCommand::ToggleMute);
+            }
+
+            // ── 音量ノーマライズボタン (mute と vol_slider の間) ──
+        }
+
+        if let Some(seek_strip_selector_rect) = layout.get(HudItem::Strip) {
+            let painter = &base_painter.with_clip_rect(seek_strip_selector_rect);
+
+            draw_native_seek_strip_menu_button(
+                ui,
+                painter,
+                seek_strip_selector_rect,
+                seek_strip_view,
+                seek_strip_menu_open,
+                seek_strip_unavailable_tooltip,
+            );
+            seek_strip_menu_button_rect = Some(seek_strip_selector_rect);
+        }
+        if let Some(seek_lock_rect) = layout.get(HudItem::Lock) {
+            let painter = &base_painter.with_clip_rect(seek_lock_rect);
+            draw_native_bar_lock_button(
+                ui,
+                painter,
+                seek_lock_rect,
+                "native_seek_bar_lock",
+                bottom_lock.bar_locked(),
+                &crate::ui_helpers::chrome_lock_hint(
+                    if bottom_lock.bar_locked() {
+                        "シークバー固定を解除"
+                    } else {
+                        "シークバーを固定表示"
+                    },
+                    bottom_lock.bar_locked() && !effective_bottom_lock.bar_locked(),
+                ),
+                crate::video::NativeVideoBar::Seek,
+                commands,
+            );
+        }
+    });
+    if (!audio_before && *audio_track_menu_open) || (!strip_before && *seek_strip_menu_open) {
+        *playback_popup = PlaybackPopup::Closed;
+    }
+    draw_native_falling_controls(
+        ui,
+        painter,
+        layout,
+        button_size,
+        view,
+        text_cache,
+        frame_step_hold,
+        last_volume_target,
+        playback_popup,
+        placements,
+        last_drawn_overflow_panel_rect,
+        last_drawn_speed_popup_rect,
+        audio_track_menu_open,
+        seek_strip_menu_open,
+        commands,
+    );
+    (audio_track_button_rect, seek_strip_menu_button_rect)
+}
+
+#[derive(Default)]
+struct NativeControlPlacements {
+    places: [Option<NativeControlPlace>; 23],
+    speed_button: Option<egui::Rect>,
+}
+
+impl NativeControlPlacements {
+    fn clear(
+        &mut self,
+        ctx: &egui::Context,
+        volume: &mut Option<f64>,
+        commands: &mut Vec<NativeOverlayCommand>,
+    ) {
+        for (index, old) in self.places.iter_mut().enumerate() {
+            if let Some(place) = old.take() {
+                if let Some(item) = NATIVE_FALLING_ITEMS
+                    .iter()
+                    .find(|item| **item as usize == index)
+                {
+                    finish_moved_control(ctx, native_falling_control_id(*item, place));
+                }
+            }
+        }
+        if let Some(value) = volume.take() {
+            commands.push(NativeOverlayCommand::SetVolume {
+                volume: value,
+                persist: true,
+            });
+        }
+        self.speed_button = None;
+    }
+}
+
+const NATIVE_FALLING_ITEMS: [super::bottom_hud::Item; 15] = {
+    use super::bottom_hud::Item::*;
+    [
+        Replay, Loop, Continuous, PrevMarker, NextMarker, PrevFrame, CopyFrame, SaveFrame,
+        NextFrame, Time, Speed, Norm, Volume, Db, Limiter,
+    ]
+};
+
+#[allow(clippy::too_many_arguments)]
+fn draw_native_falling_controls(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    layout: &super::bottom_hud::Layout,
+    button_size: f32,
+    view: NativeBottomControls<'_>,
+    text_cache: &mut super::bottom_hud::TextCache,
+    frame_step_hold: &mut Option<NativeFrameStepHold>,
+    last_volume_target: &mut Option<f64>,
+    popup: &mut PlaybackPopup,
+    placements: &mut NativeControlPlacements,
+    panel_rect: &mut Option<egui::Rect>,
+    speed_rect: &mut Option<egui::Rect>,
+    audio_menu: &mut bool,
+    strip_menu: &mut bool,
+    commands: &mut Vec<NativeOverlayCommand>,
+) {
+    use super::bottom_hud::Item::*;
+    let ctx = ui.ctx().clone();
+    let scanning = matches!(
+        view.normalize_ui_state,
+        crate::video::normalize_types::NormalizeUiState::Scanning
+    );
+    let more = layout.get(More);
+    if scanning {
+        placements.clear(&ctx, last_volume_target, commands);
+    }
+    if scanning || more.is_none() && popup.overflow_open() {
+        *popup = PlaybackPopup::Closed;
+    }
+    // Toggle buttons own their press/release pair. Outside dismissal uses press origin.
+    if popup.is_open()
+        && let Some(press) = ctx.input(crate::ui_helpers::any_button_press_origin)
+    {
+        let inside = more.is_some_and(|r| r.contains(press))
+            || layout.get(Speed).is_some_and(|r| r.contains(press))
+            || placements.speed_button.is_some_and(|r| r.contains(press))
+            || popup.overflow_open() && panel_rect.is_some_and(|r| r.contains(press))
+            || popup.speed_open() && speed_rect.is_some_and(|r| r.contains(press));
+        if !inside {
+            *popup = PlaybackPopup::Closed;
+        }
+    }
+    if let Some(rect) = more {
+        ui.add_enabled_ui(!scanning, |ui| {
+            let response = ui.interact(
+                rect,
+                egui::Id::unique("native_video_bottom_more"),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(painter, rect, response.hovered(), popup.overflow_open());
+            crate::ui_fullscreen::draw_icons::draw_more_icon(
+                painter,
+                rect.center(),
+                button_size * 0.28,
+            );
+            let response = response.hover_tip_dark("その他の機能");
+            if response.clicked() {
+                popup.toggle_more();
+            }
+        });
+    }
+    if !popup.overflow_open() {
+        *panel_rect = None;
+    }
+    if !popup.speed_open() {
+        *speed_rect = None;
+    }
+    let mut next_places = [None; 23];
+    for item in NATIVE_FALLING_ITEMS {
+        let index = item as usize;
+        next_places[index] = if layout.get(item).is_some() {
+            Some(NativeControlPlace::Bar)
+        } else if popup.overflow_open()
+            && layout.hidden.iter().any(|hidden| *hidden as usize == index)
+        {
+            Some(NativeControlPlace::Panel)
+        } else {
+            None
+        };
+        if placements.places[index] != next_places[index] {
+            if let Some(old) = placements.places[index] {
+                finish_moved_control(&ctx, native_falling_control_id(item, old));
+            }
+            match item {
+                Volume => {
+                    if let Some(volume) = last_volume_target.take() {
+                        commands.push(NativeOverlayCommand::SetVolume {
+                            volume,
+                            persist: true,
+                        });
+                    }
+                }
+                PrevFrame | NextFrame => *frame_step_hold = None,
+                Speed => popup.speed_moved(more.is_some()),
+                _ => {}
+            }
+        }
+    }
+    placements.places = next_places;
+    placements.speed_button = layout.get(Speed);
+    let mut any_frame_down = false;
+    ui.add_enabled_ui(!scanning, |ui| {
+        for item in NATIVE_FALLING_ITEMS {
+            if let Some(rect) = layout.get(item) {
+                any_frame_down |= draw_native_falling_control(
+                    ui,
+                    painter,
+                    item,
+                    rect,
+                    button_size,
+                    rect.center().y + 4.0,
+                    NativeControlPlace::Bar,
+                    view.hud_rect.top(),
+                    layout,
+                    view,
+                    text_cache,
+                    frame_step_hold,
+                    last_volume_target,
+                    popup,
+                    speed_rect,
+                    commands,
+                );
+            }
+        }
+    });
+    if popup.overflow_open()
+        && let Some(more) = more
+    {
+        let mut groups: Vec<Vec<(usize, f32)>> = Vec::new();
+        for item in &layout.hidden {
+            let index = *item as usize;
+            let member = (index, layout.nominal_widths[index].unwrap());
+            let grouped = matches!(item, NextMarker | CopyFrame | SaveFrame | NextFrame);
+            if grouped && let Some(group) = groups.last_mut() {
+                group.push(member);
+            } else {
+                groups.push(vec![member]);
+            }
+        }
+        let panel = overflow_panel_layout(&groups, more, ctx.content_rect(), view.hud_rect.top());
+        let response = egui::Area::new(egui::Id::unique("native_video_overflow_panel"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(panel.frame.min)
+            .show(&ctx, |ui| {
+                crate::os_theme::apply_dark_ui(ui);
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        let size =
+                            (panel.frame.size() - egui::vec2(12.0, 12.0)).max(egui::Vec2::ZERO);
+                        ui.allocate_ui_with_layout(
+                            size,
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("native_video_overflow_scroll")
+                                    .max_height(size.y)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        let origin = ui.cursor().min;
+                                        ui.set_min_size(panel.content_size);
+                                        for &(index, local) in &panel.items {
+                                            let item = *NATIVE_FALLING_ITEMS
+                                                .iter()
+                                                .find(|item| **item as usize == index)
+                                                .unwrap();
+                                            let rect = local.translate(origin.to_vec2());
+                                            let visible = rect.intersect(ui.clip_rect());
+                                            if matches!(item, Speed) {
+                                                placements.speed_button =
+                                                    visible.is_positive().then_some(visible);
+                                            }
+                                            if visible.is_positive() {
+                                                let painter = ui.painter().clone();
+                                                any_frame_down |= draw_native_falling_control(
+                                                    ui,
+                                                    &painter,
+                                                    item,
+                                                    rect,
+                                                    button_size,
+                                                    rect.center().y + 4.0,
+                                                    NativeControlPlace::Panel,
+                                                    panel.frame.top(),
+                                                    layout,
+                                                    view,
+                                                    text_cache,
+                                                    frame_step_hold,
+                                                    last_volume_target,
+                                                    popup,
+                                                    speed_rect,
+                                                    commands,
+                                                );
+                                            }
+                                        }
+                                    });
+                            },
+                        );
+                    });
+            });
+        *panel_rect = Some(response.response.rect);
+    }
+    if scanning || !any_frame_down {
+        *frame_step_hold = None;
+    }
+    if scanning || placements.places[Volume as usize].is_none() {
+        if let Some(volume) = last_volume_target.take() {
+            commands.push(NativeOverlayCommand::SetVolume {
+                volume,
+                persist: true,
+            });
+        }
+    }
+    if placements.places[Speed as usize].is_none() || placements.speed_button.is_none() {
+        popup.speed_moved(more.is_some());
+        *speed_rect = None;
+    }
+    if !popup.speed_open() {
+        *speed_rect = None;
+    }
+    if !popup.overflow_open() {
+        *panel_rect = None;
+    }
+    // Existing menu owners remain separate; opening the playback UI closes siblings.
+    if popup.is_open() {
+        *audio_menu = false;
+        *strip_menu = false;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeControlPlace {
+    Bar,
+    Panel,
+}
+
+fn native_falling_control_id(item: super::bottom_hud::Item, place: NativeControlPlace) -> egui::Id {
+    use super::bottom_hud::Item::*;
+    let name = match item {
+        Replay => "native_video_replay",
+        Loop => "native_video_loop",
+        Continuous => "native_video_continuous",
+        PrevMarker => "native_video_prev_marker",
+        NextMarker => "native_video_next_marker",
+        PrevFrame => "native_video_prev_frame",
+        CopyFrame => "native_video_screenshot",
+        SaveFrame => "native_video_save_frame",
+        NextFrame => "native_video_next_frame",
+        Time => "native_video_time",
+        Speed => "native_video_speed",
+        Norm => "native_video_normalize",
+        Volume => "native_video_volume",
+        Db => "native_video_db",
+        Limiter => "native_video_limiter_indicator",
+        _ => unreachable!("bar-only control"),
+    };
+    let id = egui::Id::unique(name);
+    if place == NativeControlPlace::Panel {
+        id.with("overflow_panel")
+    } else {
+        id
+    }
+}
+
+fn native_speed_popup_id(place: NativeControlPlace) -> egui::Id {
+    let id = egui::Id::unique("native_video_speed_popup");
+    if place == NativeControlPlace::Panel {
+        id.with("overflow_panel")
+    } else {
+        id
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_native_falling_control(
+    ui: &mut egui::Ui,
+    base_painter: &egui::Painter,
+    item: super::bottom_hud::Item,
+    rect: egui::Rect,
+    btn_size: f32,
+    text_center_y: f32,
+    place: NativeControlPlace,
+    popup_top: f32,
+    layout: &super::bottom_hud::Layout,
+    view: NativeBottomControls<'_>,
+    text_cache: &mut super::bottom_hud::TextCache,
+    frame_step_hold: &mut Option<NativeFrameStepHold>,
+    last_volume_target: &mut Option<f64>,
+    popup: &mut PlaybackPopup,
+    last_drawn_speed_popup_rect: &mut Option<egui::Rect>,
+    commands: &mut Vec<NativeOverlayCommand>,
+) -> bool {
+    use super::bottom_hud::Item as HudItem;
+    let ctx = ui.ctx().clone();
+    let painter = &base_painter.with_clip_rect(base_painter.clip_rect().intersect(rect));
+    let hud_rect = view.hud_rect;
+    let overlay_width_points = hud_rect.width();
+    let shortcut_labels = view.video_metadata.map(|m| &m.shortcuts);
+    let continuous_mode = view.continuous_mode;
+    let continuous_active = continuous_mode.is_enabled();
+    let loop_mode = view.loop_mode;
+    let markers_present = view.markers_present;
+    let volume = finite_video_volume(view.volume);
+    let playback_speed = view.playback_speed;
+    let normalize_ui_state = view.normalize_ui_state;
+    let limiter_ceiling_hit = view.limiter_ceiling_hit;
+    match item {
+        HudItem::Replay => {
+            let replay_rect = rect;
+
+            let replay_resp = ui.interact(
+                replay_rect,
+                native_falling_control_id(item, place),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(painter, replay_rect, replay_resp.hovered(), false);
+            draw_overlay_replay_icon(painter, replay_rect.center(), btn_size * 0.36);
+            let replay_resp = replay_resp.hover_tip_dark(native_label_with_shortcut(
+                "最初から再生 (頭出し + 即再生)",
+                shortcut_labels.and_then(|s| s.seek_start.as_deref()),
+            ));
+            if replay_resp.clicked() {
+                commands.push(NativeOverlayCommand::SeekToStartAndPlay);
+            }
+        }
+        HudItem::Loop => {
+            let loop_rect = rect;
 
             let loop_resp = ui.interact(
                 loop_rect,
-                egui::Id::unique("native_video_loop"),
+                native_falling_control_id(item, place),
                 egui::Sense::click(),
             );
             // 4 段階ループモード: Off / Full / Chapter / Bookmark
@@ -18560,12 +19100,12 @@ fn draw_native_bottom_controls(
                 commands.push(NativeOverlayCommand::ToggleLoop);
             }
         }
-        if let Some(continuous_rect) = layout.get(HudItem::Continuous) {
-            let painter = &base_painter.with_clip_rect(continuous_rect);
+        HudItem::Continuous => {
+            let continuous_rect = rect;
 
             let continuous_resp = ui.interact(
                 continuous_rect,
-                egui::Id::unique("native_video_continuous"),
+                native_falling_control_id(item, place),
                 egui::Sense::click(),
             );
             draw_overlay_button_bg(
@@ -18585,150 +19125,17 @@ fn draw_native_bottom_controls(
                 commands.push(NativeOverlayCommand::ToggleContinuous);
             }
         }
-        let [prev_file_rect, next_file_rect] = layout.navigation();
-
-        if !normalize_scanning {
-            draw_native_file_navigation_ui(
-                ui,
-                [prev_file_rect, next_file_rect],
-                shortcut_labels,
-                commands,
-            );
-        }
-        // グループ境界: [L][⤴][↑][↓] | (次にマーカー or キャプチャ がある場合のみ)
-        if let Some(prev_marker_rect) = layout.get(HudItem::PrevMarker) {
-            let next_marker_rect = layout.get(HudItem::NextMarker).unwrap();
-
-            let prev_marker_resp = if markers_present {
-                ui.interact(
-                    prev_marker_rect,
-                    egui::Id::unique("native_video_prev_marker"),
-                    egui::Sense::click(),
-                )
-            } else {
-                ui.interact(
-                    prev_marker_rect,
-                    egui::Id::unique("native_video_prev_marker"),
-                    egui::Sense::hover(),
-                )
-            };
-            draw_overlay_button_bg(
+        HudItem::Time => {
+            let time_text_rect = rect;
+            if let Some(galley) = text_cache.fit_time(
                 painter,
-                prev_marker_rect,
-                prev_marker_resp.hovered() && markers_present,
-                false,
-            );
-            draw_overlay_skip_to_marker_icon(painter, prev_marker_rect, -1, markers_present);
-            let prev_marker_resp = prev_marker_resp.hover_tip_dark(if markers_present {
-                native_label_with_shortcut(
-                    "前のマーカー (チャプター/ブックマーク/ピン)",
-                    shortcut_labels.and_then(|s| s.marker_prev.as_deref()),
-                )
-            } else {
-                "マーカーがありません".to_owned()
-            });
-            if markers_present && prev_marker_resp.clicked() {
-                commands.push(NativeOverlayCommand::JumpMarker { next: false });
-            }
-
-            let next_marker_resp = if markers_present {
-                ui.interact(
-                    next_marker_rect,
-                    egui::Id::unique("native_video_next_marker"),
-                    egui::Sense::click(),
-                )
-            } else {
-                ui.interact(
-                    next_marker_rect,
-                    egui::Id::unique("native_video_next_marker"),
-                    egui::Sense::hover(),
-                )
-            };
-            draw_overlay_button_bg(
-                painter,
-                next_marker_rect,
-                next_marker_resp.hovered() && markers_present,
-                false,
-            );
-            draw_overlay_skip_to_marker_icon(painter, next_marker_rect, 1, markers_present);
-            let next_marker_resp = next_marker_resp.hover_tip_dark(if markers_present {
-                native_label_with_shortcut(
-                    "次のマーカー (チャプター/ブックマーク/ピン)",
-                    shortcut_labels.and_then(|s| s.marker_next.as_deref()),
-                )
-            } else {
-                "マーカーがありません".to_owned()
-            });
-            if markers_present && next_marker_resp.clicked() {
-                commands.push(NativeOverlayCommand::JumpMarker { next: true });
-            }
-            // グループ境界: [|◀M][M▶|] | (キャプチャがある場合のみ)
-        }
-        let mut prev_down = false;
-        let mut next_down = false;
-        if let Some(prev_frame_rect) = layout.get(HudItem::PrevFrame) {
-            let screenshot_rect = layout.get(HudItem::CopyFrame).unwrap();
-            let save_rect = layout.get(HudItem::SaveFrame).unwrap();
-            let next_frame_rect = layout.get(HudItem::NextFrame).unwrap();
-            prev_down = draw_native_frame_step_button(
-                ui,
-                painter,
-                prev_frame_rect,
-                "native_video_prev_frame",
-                -1,
-                "前のフレーム [Ctrl+Shift+←]",
-                frame_step_hold,
-                commands,
-            );
-
-            let screenshot_resp = ui.interact(
-                screenshot_rect,
-                egui::Id::unique("native_video_screenshot"),
-                egui::Sense::click(),
-            );
-            draw_overlay_button_bg(painter, screenshot_rect, screenshot_resp.hovered(), false);
-            draw_overlay_camera_icon(painter, screenshot_rect);
-            let screenshot_resp =
-                screenshot_resp.hover_tip_dark("現在フレームをクリップボードにコピー");
-            if screenshot_resp.clicked() {
-                commands.push(NativeOverlayCommand::CopyFrameToClipboard);
-            }
-
-            let save_resp = ui.interact(
-                save_rect,
-                egui::Id::unique("native_video_save_frame"),
-                egui::Sense::click(),
-            );
-            draw_overlay_button_bg(painter, save_rect, save_resp.hovered(), false);
-            draw_overlay_save_icon(painter, save_rect);
-            let save_resp = save_resp.hover_tip_dark(native_label_with_shortcut(
-                "現在フレームをファイル保存",
-                shortcut_labels.and_then(|s| s.capture.as_deref()),
-            ));
-            if save_resp.clicked() {
-                commands.push(NativeOverlayCommand::SaveFrameToFile);
-            }
-
-            let next_inner_down = draw_native_frame_step_button(
-                ui,
-                painter,
-                next_frame_rect,
-                "native_video_next_frame",
-                1,
-                "次のフレーム [Ctrl+Shift+→]",
-                frame_step_hold,
-                commands,
-            );
-            next_down = next_inner_down;
-            // bar はシーク行に独立配置するため、末尾の x 更新は不要 (= 旧 1 段で
-            // bar_min_x = x として残空間を bar に割り当てていた名残)。
-        }
-        if !prev_down && !next_down {
-            *frame_step_hold = None;
-        }
-
-        if let Some(time_text_rect) = layout.get(HudItem::Time) {
-            if let Some(galley) = text_cache.fit_time(painter, time_text_rect, &layout.time) {
+                time_text_rect,
+                &if place == NativeControlPlace::Panel {
+                    layout.full_time.clone()
+                } else {
+                    layout.time.clone()
+                },
+            ) {
                 let pos = egui::pos2(
                     time_text_rect.left(),
                     (text_center_y - galley.size().y * 0.5).clamp(
@@ -18743,40 +19150,10 @@ fn draw_native_bottom_controls(
                 );
             }
         }
-        if let Some(rect) = layout.get(HudItem::Track) {
-            let painter = &base_painter.with_clip_rect(rect);
-
-            let response = ui.interact(
-                rect,
-                egui::Id::unique("native_video_audio_track_button"),
-                egui::Sense::click(),
-            );
-            #[cfg(feature = "test-script")]
-            ui_smoke_audio_controls.push((
-                crate::video::native_ui_smoke::NativeUiSmokeAudioControl::Button,
-                crate::video::native_ui_smoke::NativeUiSmokeControlObservation {
-                    rect: response.rect,
-                    interact_rect: response.interact_rect,
-                    clip_rect: ui.clip_rect(),
-                    layer_id: response.layer_id,
-                    sense: response.sense,
-                    enabled: response.enabled(),
-                },
-            ));
-            draw_overlay_button_bg(painter, rect, response.hovered(), *audio_track_menu_open);
-            if let Some(label) = &layout.labels.track {
-                painter.galley_with_override_text_color(
-                    egui::pos2(rect.center().x, text_center_y) - label.size() * 0.5,
-                    label.clone(),
-                    egui::Color32::from_gray(226),
-                );
-            }
-            if response.clicked() {
-                *audio_track_menu_open = !*audio_track_menu_open;
-            }
-            audio_track_button_rect = Some(rect);
-        }
-        if let Some(speed_rect) = layout.get(HudItem::Speed) {
+        HudItem::Speed => {
+            let speed_rect = rect;
+            let before = popup.speed_open();
+            let mut speed_open = before;
             if let Some(speed) = draw_overlay_speed_control(
                 &ctx,
                 ui,
@@ -18785,45 +19162,20 @@ fn draw_native_bottom_controls(
                 text_center_y,
                 playback_speed,
                 Some(&layout.labels.speed),
-                egui::Id::unique("native_video_speed"),
-                egui::Id::unique("native_video_speed_popup"),
+                native_falling_control_id(item, place),
+                native_speed_popup_id(place),
                 0.0,
                 overlay_width_points,
-                hud_rect.min.y,
-                video_speed_popup_open,
+                popup_top,
+                &mut speed_open,
                 last_drawn_speed_popup_rect,
             ) {
                 commands.push(NativeOverlayCommand::SetPlaybackSpeed { speed });
             }
-        } else {
-            *video_speed_popup_open = false;
-            *last_drawn_speed_popup_rect = None;
+            popup.write_speed(before, speed_open, place == NativeControlPlace::Panel);
         }
-        if let Some(mute_rect) = layout.get(HudItem::Mute) {
-            let painter = &base_painter.with_clip_rect(mute_rect);
-            let mute_resp = ui.interact(
-                mute_rect,
-                egui::Id::unique("native_video_mute"),
-                egui::Sense::click(),
-            );
-            draw_overlay_button_bg(painter, mute_rect, mute_resp.hovered(), muted);
-            draw_overlay_speaker_icon(painter, mute_rect.center(), btn_size * 0.46, muted);
-            let mute_resp = mute_resp.hover_tip_dark(native_label_with_shortcut(
-                if muted {
-                    "ミュート解除"
-                } else {
-                    "ミュート"
-                },
-                shortcut_labels.and_then(|s| s.mute.as_deref()),
-            ));
-            if mute_resp.clicked() {
-                commands.push(NativeOverlayCommand::ToggleMute);
-            }
-
-            // ── 音量ノーマライズボタン (mute と vol_slider の間) ──
-        }
-        if let Some(norm_rect) = layout.get(HudItem::Norm) {
-            let painter = &base_painter.with_clip_rect(norm_rect);
+        HudItem::Norm => {
+            let norm_rect = rect;
             use crate::video::normalize_types::NormalizeUiState;
             let norm_ui_state = normalize_ui_state;
             let is_scanning = matches!(norm_ui_state, NormalizeUiState::Scanning);
@@ -18834,7 +19186,7 @@ fn draw_native_bottom_controls(
             let norm_unmeasured = matches!(norm_ui_state, NormalizeUiState::OnUnmeasured);
             let norm_resp = ui.interact(
                 norm_rect,
-                egui::Id::unique("native_video_normalize"),
+                native_falling_control_id(item, place),
                 egui::Sense::CLICK | egui::Sense::HOVER,
             );
             let norm_hover_label = match norm_ui_state {
@@ -18890,7 +19242,8 @@ fn draw_native_bottom_controls(
             // `volume` を finite 化した値でシャドウし、後段の音量ラベル
             // (`format_video_volume_db_compact`) にも同じ値を渡す。
         }
-        if let Some(slot) = layout.get(HudItem::Volume) {
+        HudItem::Volume => {
+            let slot = rect;
             let vol_rect =
                 egui::Rect::from_center_size(slot.center(), egui::vec2(slot.width(), 8.0));
             let volume = finite_video_volume(volume);
@@ -18907,7 +19260,7 @@ fn draw_native_bottom_controls(
                 painter,
                 vol_rect,
                 volume,
-                egui::Id::unique("native_video_volume"),
+                native_falling_control_id(item, place),
                 Some(vol_tooltip),
                 last_volume_target,
             ) {
@@ -18915,17 +19268,13 @@ fn draw_native_bottom_controls(
                     volume: value,
                     persist,
                 });
-            }
-        } else if !normalize_scanning {
-            if let Some(volume) = last_volume_target.take() {
-                commands.push(NativeOverlayCommand::SetVolume {
-                    volume,
-                    persist: true,
-                });
+                if persist {
+                    *last_volume_target = None;
+                }
             }
         }
-        if let Some(rect) = layout.get(HudItem::Db) {
-            let painter = &base_painter.with_clip_rect(rect);
+        HudItem::Db => {
+            let rect = rect;
 
             let volume_label_color = if volume > 1.0 {
                 egui::Color32::from_rgb(255, 210, 80)
@@ -18941,13 +19290,13 @@ fn draw_native_bottom_controls(
                 volume_label_color,
             );
         }
-        if let Some(limiter_rect) = layout.get(HudItem::Limiter) {
-            let painter = &base_painter.with_clip_rect(limiter_rect);
+        HudItem::Limiter => {
+            let limiter_rect = rect;
 
             if limiter_ceiling_hit {
                 let limiter_resp = ui.interact(
                     limiter_rect,
-                    egui::Id::unique("native_video_limiter_indicator"),
+                    native_falling_control_id(item, place),
                     egui::Sense::hover(),
                 );
                 painter.circle_filled(
@@ -18958,41 +19307,136 @@ fn draw_native_bottom_controls(
                 limiter_resp.hover_tip_dark("出力リミッターが作動しました");
             }
         }
-        if let Some(seek_strip_selector_rect) = layout.get(HudItem::Strip) {
-            let painter = &base_painter.with_clip_rect(seek_strip_selector_rect);
-
-            draw_native_seek_strip_menu_button(
-                ui,
+        HudItem::PrevMarker => {
+            let prev_marker_rect = rect;
+            let prev_marker_resp = if markers_present {
+                ui.interact(
+                    prev_marker_rect,
+                    native_falling_control_id(item, place),
+                    egui::Sense::click(),
+                )
+            } else {
+                ui.interact(
+                    prev_marker_rect,
+                    native_falling_control_id(item, place),
+                    egui::Sense::hover(),
+                )
+            };
+            draw_overlay_button_bg(
                 painter,
-                seek_strip_selector_rect,
-                seek_strip_view,
-                seek_strip_menu_open,
-                seek_strip_unavailable_tooltip,
+                prev_marker_rect,
+                prev_marker_resp.hovered() && markers_present,
+                false,
             );
-            seek_strip_menu_button_rect = Some(seek_strip_selector_rect);
+            draw_overlay_skip_to_marker_icon(painter, prev_marker_rect, -1, markers_present);
+            let prev_marker_resp = prev_marker_resp.hover_tip_dark(if markers_present {
+                native_label_with_shortcut(
+                    "前のマーカー (チャプター/ブックマーク/ピン)",
+                    shortcut_labels.and_then(|s| s.marker_prev.as_deref()),
+                )
+            } else {
+                "マーカーがありません".to_owned()
+            });
+            if markers_present && prev_marker_resp.clicked() {
+                commands.push(NativeOverlayCommand::JumpMarker { next: false });
+            }
         }
-        if let Some(seek_lock_rect) = layout.get(HudItem::Lock) {
-            let painter = &base_painter.with_clip_rect(seek_lock_rect);
-            draw_native_bar_lock_button(
+        HudItem::NextMarker => {
+            let next_marker_rect = rect;
+            let next_marker_resp = if markers_present {
+                ui.interact(
+                    next_marker_rect,
+                    native_falling_control_id(item, place),
+                    egui::Sense::click(),
+                )
+            } else {
+                ui.interact(
+                    next_marker_rect,
+                    native_falling_control_id(item, place),
+                    egui::Sense::hover(),
+                )
+            };
+            draw_overlay_button_bg(
+                painter,
+                next_marker_rect,
+                next_marker_resp.hovered() && markers_present,
+                false,
+            );
+            draw_overlay_skip_to_marker_icon(painter, next_marker_rect, 1, markers_present);
+            let next_marker_resp = next_marker_resp.hover_tip_dark(if markers_present {
+                native_label_with_shortcut(
+                    "次のマーカー (チャプター/ブックマーク/ピン)",
+                    shortcut_labels.and_then(|s| s.marker_next.as_deref()),
+                )
+            } else {
+                "マーカーがありません".to_owned()
+            });
+            if markers_present && next_marker_resp.clicked() {
+                commands.push(NativeOverlayCommand::JumpMarker { next: true });
+            }
+            // グループ境界: [|◀M][M▶|] | (キャプチャがある場合のみ)
+        }
+        HudItem::PrevFrame => {
+            let prev_frame_rect = rect;
+            return draw_native_frame_step_button(
                 ui,
                 painter,
-                seek_lock_rect,
-                "native_seek_bar_lock",
-                bottom_lock.bar_locked(),
-                &crate::ui_helpers::chrome_lock_hint(
-                    if bottom_lock.bar_locked() {
-                        "シークバー固定を解除"
-                    } else {
-                        "シークバーを固定表示"
-                    },
-                    bottom_lock.bar_locked() && !effective_bottom_lock.bar_locked(),
-                ),
-                crate::video::NativeVideoBar::Seek,
+                prev_frame_rect,
+                native_falling_control_id(item, place),
+                -1,
+                "前のフレーム [Ctrl+Shift+←]",
+                frame_step_hold,
                 commands,
             );
         }
-    });
-    (audio_track_button_rect, seek_strip_menu_button_rect)
+        HudItem::CopyFrame => {
+            let screenshot_rect = rect;
+            let screenshot_resp = ui.interact(
+                screenshot_rect,
+                native_falling_control_id(item, place),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(painter, screenshot_rect, screenshot_resp.hovered(), false);
+            draw_overlay_camera_icon(painter, screenshot_rect);
+            let screenshot_resp =
+                screenshot_resp.hover_tip_dark("現在フレームをクリップボードにコピー");
+            if screenshot_resp.clicked() {
+                commands.push(NativeOverlayCommand::CopyFrameToClipboard);
+            }
+        }
+        HudItem::SaveFrame => {
+            let save_rect = rect;
+            let save_resp = ui.interact(
+                save_rect,
+                native_falling_control_id(item, place),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(painter, save_rect, save_resp.hovered(), false);
+            draw_overlay_save_icon(painter, save_rect);
+            let save_resp = save_resp.hover_tip_dark(native_label_with_shortcut(
+                "現在フレームをファイル保存",
+                shortcut_labels.and_then(|s| s.capture.as_deref()),
+            ));
+            if save_resp.clicked() {
+                commands.push(NativeOverlayCommand::SaveFrameToFile);
+            }
+        }
+        HudItem::NextFrame => {
+            let next_frame_rect = rect;
+            return draw_native_frame_step_button(
+                ui,
+                painter,
+                next_frame_rect,
+                native_falling_control_id(item, place),
+                1,
+                "次のフレーム [Ctrl+Shift+→]",
+                frame_step_hold,
+                commands,
+            );
+        }
+        _ => unreachable!("bar-only control"),
+    }
+    false
 }
 
 fn native_hud_multitrack_fixture_metadata() -> NativeOverlayMetadata {
@@ -19101,7 +19545,9 @@ fn draw_native_bottom_snapshot(ui: &mut egui::Ui, scan: bool) {
     let mut commands = Vec::new();
     let mut frame_hold = None;
     let mut volume_target = None;
-    let mut speed_open = false;
+    let mut speed_open = PlaybackPopup::Closed;
+    let mut placements = NativeControlPlacements::default();
+    let mut overflow_rect = None;
     let mut speed_rect = None;
     let mut track_open = false;
     let mut strip_open = false;
@@ -19112,6 +19558,7 @@ fn draw_native_bottom_snapshot(ui: &mut egui::Ui, scan: bool) {
         ui,
         &painter,
         &layout,
+        rows.button_size,
         NativeBottomControls {
             hud_rect: hud,
             is_playing: false,
@@ -19137,7 +19584,9 @@ fn draw_native_bottom_snapshot(ui: &mut egui::Ui, scan: bool) {
             text_cache: &mut text_cache,
             frame_step_hold: &mut frame_hold,
             last_volume_target: &mut volume_target,
-            video_speed_popup_open: &mut speed_open,
+            playback_popup: &mut speed_open,
+            placements: &mut placements,
+            last_drawn_overflow_panel_rect: &mut overflow_rect,
             last_drawn_speed_popup_rect: &mut speed_rect,
             audio_track_menu_open: &mut track_open,
             seek_strip_menu_open: &mut strip_open,
@@ -19870,7 +20319,7 @@ mod chrome_suppression_interaction_tests {
         fn seek_terminal_hud_menu_click_then_key_preserves_popup_and_shortcut_routing() {
             let mut target = target(false);
             let pos = press_focused_hud_control(&mut target, "native_video_speed");
-            assert!(!target.state.video_speed_popup_open);
+            assert!(!target.state.playback_popup.is_open());
             let outside = egui::pos2(640.0, 360.0);
             let mut key = native_clipboard_key(0x4B, false);
             key.ctrl = false;
@@ -19886,7 +20335,7 @@ mod chrome_suppression_interaction_tests {
                     "opening the menu does not set a playback speed"
                 );
                 assert!(
-                    state.video_speed_popup_open,
+                    state.playback_popup.is_open(),
                     "the click is applied before subsequent keyboard input"
                 );
                 assert!(state.last_drawn_speed_popup_rect.is_some());
@@ -19902,7 +20351,7 @@ mod chrome_suppression_interaction_tests {
             let run = run_native_event_batch(&mut target, &[up(pos), moved(outside), key.clone()])
                 .unwrap();
             assert!(run.commands.is_empty());
-            assert!(target.state.video_speed_popup_open);
+            assert!(target.state.playback_popup.is_open());
             assert_eq!(
                 run.event_dispositions,
                 [
@@ -23295,13 +23744,13 @@ mod chrome_suppression_interaction_tests {
         button(&mut overlay, pos, false);
         frame(&mut overlay);
         assert!(
-            overlay.video_speed_popup_open,
+            overlay.playback_popup.is_open(),
             "button input opens the actual popup"
         );
         suppress_and_resize(&mut overlay, chrome, true);
         overlay.push_native_event(NativeVideoWindowEvent::MouseLeave);
         frame(&mut overlay);
-        assert!(overlay.video_speed_popup_open);
+        assert!(overlay.playback_popup.is_open());
         assert!(overlay.bottom_hud_visible);
         let popup = overlay
             .last_drawn_speed_popup_rect
@@ -23323,7 +23772,7 @@ mod chrome_suppression_interaction_tests {
         button(&mut overlay, outside, false);
         frame(&mut overlay);
         assert!(
-            !overlay.video_speed_popup_open,
+            !overlay.playback_popup.is_open(),
             "outside click closes the actual popup"
         );
         frame(&mut overlay);
