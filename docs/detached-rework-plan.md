@@ -10111,7 +10111,7 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
 
 ### 2026-12-17: §1.1127・§1.1080 まとめ — F12 の窓の一覧の順と、複数ウィンドウの窓へ渡す読み取りだけの写し (設計案・合意待ち)
 
-- 正本: [browse-navigation-bundle-plan.md](browse-navigation-bundle-plan.md) §10。利用者の判断 (2026-12-17): F12 の窓はメインと連動して同じ動き、複数ウィンドウの窓は切り離した時点の
+- 正本: [browse-navigation-bundle-plan.md](browse-navigation-bundle-plan.md) §2 の R14・R15 と §16 (§10 は経緯)。利用者の判断 (2026-12-17): F12 の窓はメインと連動して同じ動き、複数ウィンドウの窓は切り離した時点の
   階層ごとの条件と一覧の列を覚えてその範囲で動く。窓の中で新しく絞り込めないのは仕様。
 - 案 A (フル機能ウィンドウの F12 の窓): 同じ context の凍結列をそのまま使う。利用資格の判定を、表示先 (`ViewerPresentation::MainWindow | Fullscreen`、
   `src/app/list_order_navigation.rs:165-168`) から、context がメイン・独立でない・`navigation_scope == Main` の所有の事実へ移す。新しい field・flag・写しは無い。
