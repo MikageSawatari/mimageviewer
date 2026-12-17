@@ -4,10 +4,6 @@ pub(super) fn disable_without_fade(ui: &mut egui::Ui) {
     ui.disable();
 }
 
-pub(super) fn preferences_model_backdrop(preferences_open: bool, modal_open: bool) -> bool {
-    preferences_open && modal_open
-}
-
 pub(super) struct ModalWindow {
     id: egui::Id,
 }
@@ -570,6 +566,88 @@ pub(crate) mod test_support {
         }
     }
 
+    // Production draw order is supplied by the caller. Workers use test channels
+    // kept alive by the owning test; no model or native inference is started.
+    pub(crate) fn check_real_progress_peer(
+        app: crate::app::AppTestEnvForTest,
+        draw: impl Fn(&mut crate::app::App, &egui::Context),
+        stopping: impl Fn(&crate::app::App) -> bool,
+        child: egui::Id,
+    ) {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(2400.0, 1600.0))
+            .build_ui_state(|ui, app| draw(app, ui.ctx()), app);
+        harness.run_steps(20);
+        let move_window = |id, order, pos| {
+            let mut area = egui::AreaState::load(&harness.ctx, id).unwrap();
+            area.set_left_top_pos(pos);
+            harness.ctx.memory_mut(|m| {
+                m.areas_mut().set_state(egui::LayerId::new(order, id), area);
+            });
+        };
+        move_window(child, egui::Order::Foreground, egui::pos2(1300.0, 40.0));
+        for id in ["caption_job_progress", "auto_tag_job_progress"] {
+            let id = egui::Id::unique(id);
+            if egui::AreaState::load(&harness.ctx, id).is_some() {
+                move_window(id, egui::Order::Middle, egui::pos2(1300.0, 650.0));
+            }
+        }
+        harness.run_steps(12);
+        assert!(harness.ctx.memory(|m| m.top_modal_layer()).is_none());
+        assert_opaque(&harness, window_layer("環境設定"));
+        for label in ["  OK  ", "キャンセル"] {
+            let parent = harness
+                .ctx
+                .memory(|m| m.area_rect(window_layer("環境設定").id))
+                .unwrap();
+            let pos = harness
+                .get_all_by_label(label)
+                .find(|n| parent.contains_rect(n.rect()))
+                .unwrap()
+                .rect()
+                .center();
+            click_at(&mut harness, pos);
+            assert!(harness.state().show_preferences);
+        }
+        let parent = harness
+            .ctx
+            .memory(|m| m.area_rect(window_layer("環境設定").id))
+            .unwrap();
+        let pos = harness
+            .get_all_by_label("Close window")
+            .find(|n| parent.contains_rect(n.rect()))
+            .unwrap()
+            .rect()
+            .center();
+        click_at(&mut harness, pos);
+        assert!(harness.state().show_preferences);
+        let pos = harness.get_by_label("中止").rect().center();
+        assert!(
+            !harness
+                .ctx
+                .memory(|m| m.area_rect(child))
+                .unwrap()
+                .contains(pos)
+        );
+        click_at(&mut harness, pos);
+        assert!(stopping(harness.state()));
+        // Cancelling the confirmation remains possible after stopping the peer.
+        let child_rect = harness.ctx.memory(|m| m.area_rect(child)).unwrap();
+        let pos = harness
+            .get_all_by_label("今はしない")
+            .chain(harness.get_all_by_label("キャンセル"))
+            .find(|n| child_rect.contains_rect(n.rect()))
+            .unwrap()
+            .rect()
+            .center();
+        click_at(&mut harness, pos);
+        harness.run_steps(4);
+        assert!(!harness.state().tagger_setup.modal_open());
+        assert!(!harness.state().vlm_setup.modal_open());
+        assert!(harness.state().show_preferences);
+    }
+
     pub(crate) fn window_layer(title: &str) -> egui::LayerId {
         egui::LayerId::new(
             egui::Order::Middle,
@@ -606,6 +684,49 @@ pub(crate) mod test_support {
         close_label: &str,
         restore: bool,
     ) {
+        check_child_impl(
+            init,
+            draw,
+            is_open,
+            modal,
+            child,
+            close_label,
+            restore,
+            false,
+        );
+    }
+
+    pub(crate) fn check_modeless_child(
+        init: impl Fn(&mut crate::app::App),
+        draw: impl Fn(&mut crate::app::App, &egui::Context) + 'static,
+        is_open: impl Fn(&crate::app::App) -> bool,
+        modal: egui::LayerId,
+        child: egui::LayerId,
+        close_label: &str,
+        restore: bool,
+    ) {
+        check_child_impl(
+            init,
+            draw,
+            is_open,
+            modal,
+            child,
+            close_label,
+            restore,
+            true,
+        );
+    }
+
+    fn check_child_impl(
+        init: impl Fn(&mut crate::app::App),
+        draw: impl Fn(&mut crate::app::App, &egui::Context) + 'static,
+        is_open: impl Fn(&crate::app::App) -> bool,
+        modal: egui::LayerId,
+        child: egui::LayerId,
+        close_label: &str,
+        restore: bool,
+        modeless: bool,
+    ) {
         use crate::ui_dialogs::preferences::{PreferencesOpenRequest, PreferencesPage};
         for theme in [
             crate::os_theme::ResolvedTheme::Light,
@@ -627,8 +748,13 @@ pub(crate) mod test_support {
                 .build_ui_state(
                     |ui, app| {
                         app.update_ime_state(ui.ctx());
-                        app.show_preferences_dialog(ui.ctx());
-                        draw(app, ui.ctx());
+                        if modeless && child.id == egui::Id::unique("tagger_model_dialog") {
+                            draw(app, ui.ctx());
+                            app.show_preferences_dialog(ui.ctx());
+                        } else {
+                            app.show_preferences_dialog(ui.ctx());
+                            draw(app, ui.ctx());
+                        }
                     },
                     app,
                 );
@@ -650,9 +776,15 @@ pub(crate) mod test_support {
                     .memory_mut(|m| m.areas_mut().set_state(child, area));
                 harness.run_steps(12);
             }
-            assert_eq!(harness.ctx.memory(|m| m.top_modal_layer()), Some(modal));
+            assert_eq!(
+                harness.ctx.memory(|m| m.top_modal_layer()),
+                (!modeless).then_some(modal)
+            );
             let parent = window_layer("環境設定");
-            assert!(!harness.ctx.memory(|m| m.allows_interaction(parent)));
+            assert_eq!(
+                harness.ctx.memory(|m| m.allows_interaction(parent)),
+                modeless
+            );
             assert_opaque(&harness, parent);
             if restore {
                 let layer = window_layer("設定の復元");
@@ -671,10 +803,11 @@ pub(crate) mod test_support {
                 assert!(close.accesskit_node().is_disabled());
             }
             let color = egui::Modal::new(modal.id).backdrop_color;
-            assert!(
+            assert_eq!(
                 painted_rects(harness.output())
                     .iter()
-                    .any(|r| r.rect == harness.ctx.content_rect() && r.fill == color)
+                    .any(|r| r.rect == harness.ctx.content_rect() && r.fill == color),
+                !modeless
             );
             let selected = harness.state().pref_state.as_ref().unwrap().selected;
             let parent_rect = harness.ctx.memory(|m| m.area_rect(parent.id)).unwrap();
@@ -801,15 +934,25 @@ pub(crate) mod test_support {
         harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
         pos: egui::Pos2,
     ) {
-        harness.event(egui::Event::PointerMoved(pos));
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.run_steps(1);
         for pressed in [true, false] {
-            harness.event(egui::Event::PointerButton {
+            if !pressed {
+                assert!(harness.ctx.input(|i| i.pointer.could_any_button_be_click()));
+            }
+            harness.input_mut().events.push(egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             });
             harness.run_steps(1);
+            if !pressed {
+                assert!(harness.ctx.input(|i| i.pointer.primary_clicked()));
+            }
         }
     }
 }

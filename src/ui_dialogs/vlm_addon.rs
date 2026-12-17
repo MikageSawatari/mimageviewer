@@ -66,6 +66,15 @@ pub(crate) struct VlmPreferencesView {
 
 impl VlmSetup {
     #[cfg(test)]
+    pub(super) fn set_confirmation_for_test(&mut self, remove: bool) {
+        self.dialog = Some(if remove {
+            Dialog::RemoveConfirm
+        } else {
+            Dialog::Confirm(Vec::new().into())
+        });
+    }
+
+    #[cfg(test)]
     pub(super) fn for_caption_menu_test(root: PathBuf) -> Self {
         Self {
             addon: VlmAddon::with_test_status(root, AddonStatus::Missing),
@@ -484,7 +493,6 @@ impl App {
             warning,
             progress,
             self.vlm_setup.addon.operation(),
-            self.show_preferences,
         );
         match action {
             Action::Download if self.vlm_caption_job_running() => return,
@@ -543,15 +551,12 @@ fn draw_dialog(
     warning: bool,
     progress: &InstallProgress,
     operation: AddonOperation,
-    preferences_open: bool,
 ) -> Action {
     let mut action = Action::None;
     let mut open = true;
     let content = ctx.content_rect();
     let modal = super::modal_backdrop::ModalWindow::new(egui::Id::unique("vlm_model_dialog"));
-    if super::modal_backdrop::preferences_model_backdrop(preferences_open, dialog.is_modal()) {
-        modal.show_backdrop(ctx, egui::Id::unique("vlm_model_dialog_backdrop"));
-    }
+
     modal.window("AI 説明文のモデル")
         .default_pos(content.min + egui::vec2(40.0, 30.0))
         .default_width(560.0_f32.min(content.width() - 100.0))
@@ -992,7 +997,6 @@ mod tests {
                                     bytes_total: 1000,
                                 },
                                 operation,
-                                true,
                             );
                             if result != Action::None {
                                 *action = result;
@@ -1054,7 +1058,6 @@ mod tests {
                     true,
                     &InstallProgress::Idle,
                     AddonOperation::None,
-                    true,
                 );
             });
         harness.run();
@@ -1109,7 +1112,6 @@ mod footprint_tests {
                 false,
                 &InstallProgress::Idle,
                 AddonOperation::None,
-                true,
             );
         });
     }
@@ -1125,7 +1127,7 @@ mod footprint_tests {
 #[cfg(test)]
 mod backdrop_tests {
     use super::*;
-    use crate::ui_dialogs::modal_backdrop::test_support::check_child;
+    use crate::ui_dialogs::modal_backdrop::test_support::check_modeless_child as check_child;
 
     #[test]
     fn vlm_retry_checking_blocks_held_parent_history_clear_release() {
@@ -1160,7 +1162,7 @@ mod backdrop_tests {
     }
 
     #[test]
-    fn vlm_setup_modal_keeps_preferences_opaque_and_blocks_pointer_until_cancel() {
+    fn vlm_setup_modeless_keeps_preferences_opaque_and_blocks_pointer_until_cancel() {
         check_child(
             |app| app.vlm_setup.dialog = Some(Dialog::Confirm(Vec::new().into())),
             |app, ctx| app.show_vlm_addon_dialog(ctx),
@@ -1179,7 +1181,7 @@ mod backdrop_tests {
     }
 
     #[test]
-    fn vlm_setup_backdrop_follows_modal_modeless_transitions() {
+    fn vlm_setup_stays_modeless_through_confirmation_transitions() {
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.0);
         let modal = egui::LayerId::new(
@@ -1204,9 +1206,8 @@ mod backdrop_tests {
             Dialog::GpuError("injected".into()),
             Dialog::Confirm(Vec::new().into()),
         ] {
-            let expected = dialog.is_modal();
             // Two frames account for egui's documented previous-frame modal memory.
-            for frame in 0..2 {
+            for _ in 0..2 {
                 let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -1217,48 +1218,35 @@ mod backdrop_tests {
                     },
                     |ui| {
                         let ctx = ui.ctx();
-                        let _ =
-                            draw_dialog(ctx, &dialog, false, &progress, AddonOperation::None, true);
-                        if !expected {
-                            egui::Window::new("peer")
-                                .id(other.id)
-                                .order(other.order)
-                                .show(ctx, |ui| {
-                                    ui.label("peer");
-                                });
-                            ctx.move_to_top(other);
-                        }
-                        assert_eq!(
-                            ctx.memory(|m| m.areas().parent_layer(child)),
-                            expected.then_some(modal)
-                        );
+                        let _ = draw_dialog(ctx, &dialog, false, &progress, AddonOperation::None);
+                        egui::Window::new("peer")
+                            .id(other.id)
+                            .order(other.order)
+                            .show(ctx, |ui| {
+                                ui.label("peer");
+                            });
+                        ctx.move_to_top(other);
+                        assert!(ctx.memory(|m| m.areas().parent_layer(child)).is_none());
                     },
                 );
                 // This CPU-only test has no renderer to apply texture deltas.
                 output.textures_delta.clear();
                 let color = egui::Modal::new(modal.id).backdrop_color;
-                if !expected || frame == 1 {
-                    assert_eq!(
-                        crate::ui_dialogs::modal_backdrop::test_support::painted_rects(&output)
-                            .iter()
-                            .any(|r| r.rect == ctx.content_rect() && r.fill == color),
-                        expected
-                    );
-                }
-            }
-            assert_eq!(
-                ctx.memory(|m| m.top_modal_layer()),
-                expected.then_some(modal)
-            );
-            if !expected {
-                assert!(ctx.memory(|m| m.allows_interaction(
-                    crate::ui_dialogs::modal_backdrop::test_support::window_layer("parent")
-                )));
                 assert_eq!(
-                    ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)),
-                    Some(other)
+                    crate::ui_dialogs::modal_backdrop::test_support::painted_rects(&output)
+                        .iter()
+                        .any(|r| r.rect == ctx.content_rect() && r.fill == color),
+                    false
                 );
             }
+            assert!(ctx.memory(|m| m.top_modal_layer()).is_none());
+            assert!(ctx.memory(|m| m.allows_interaction(
+                crate::ui_dialogs::modal_backdrop::test_support::window_layer("parent")
+            )));
+            assert_eq!(
+                ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)),
+                Some(other)
+            );
         }
     }
 }
