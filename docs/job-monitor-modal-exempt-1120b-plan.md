@@ -1,6 +1,6 @@
 # §1.1120 の続き: 進み具合の窓を、モデルの確認などの幕の上に出して操作できるようにする (設計)
 
-- 状態: 設計 第 3 版 (2026-12-18、設計担当 ClaudeCode Opus 5.5)。§1.1120 本体は master 8e5660177 に入っている。
+- 状態: 設計 第 4 版 (2026-12-18、設計担当 ClaudeCode Opus 5.5)。§1.1120 本体は master 8e5660177 に入っている。
 - 利用者の言葉 (統括経由、2026-12-18): 「3つが同時に開くケースはレアだとおもうので、一旦masterに取り込むで問題ないですが、このあとこの問題は改善できないでしょうか？ボタンがあるのに押せないのは困るので、修正はしたいです。」
 
 ## 1. 症状と原因
@@ -44,36 +44,52 @@
 
 該当: caption (`caption_job.rs`)、auto tag (`auto_tag_job.rs`)、transcript (`transcript_job.rs`)。
 
-## 4. 仕組み
+## 4. 仕組み (第 4 版、独立レビュー r3 の指摘を反映)
 
-### 4.1 幕の側 (1 か所): `ModalWindow::show_backdrop`
+### 4.1 どの幕が進み具合の窓を上に通すか (1 か所): `modal_backdrop.rs`
 
-- 幕が「進み具合の窓を上に通す幕」であることを、その pass の `ctx.data` に記録する (幕の LayerId)。
-- 対象は `ModalWindow` の幕だけ (環境設定の上の VLM・タグ付け・ユーザーモデル・AI 連携の登録確認)。
-  `egui::Modal` を直接使う確認 (設定の書き出し/取り込み・操作スクリプト・フォルダの背景色・フォルダを対象にする確認・
-  コレクションなど) やリモートの操作権の幕・処理全体を止める幕は今のまま止める (独立レビュー r2 P2-2)。
-  これらを通すかは、1 つずつ条件を確かめてから ModalWindow へ移す (別件)。
+- `App::job_monitor_lift(&self) -> Option<egui::LayerId>` がただ 1 か所の表。返すのは、App の状態で今開いている
+  「進み具合の窓を上に通す幕」の LayerId。
+  - VLM・タグ付けの確認: `preferences_model_backdrop(show_preferences, modal_open())` のとき、その幕。
+  - ユーザーモデル: `user_upscale_modal_open()` のとき。AI 連携の登録確認: `agent_registration_dialog_open()` のとき。
+  - 幕の ID は固定 (`vlm_model_dialog_backdrop` など) なので、ID を作る関数をこの表と `ModalWindow` の両方が使う。
+  - 2 つ以上が同時に開いていたら、前 pass の `top_modal_layer()` がそのうちの 1 つならそれ、そうでなければ
+    表の先頭の 1 つ。
+- 判断は **App の状態** で決める (描画の順に左右されない。進み具合の窓は幕より先に描かれることがある、r3 P1-1)。
+- **ほかの modal が開いていたら通さない** (r3 P1-2): vendor の修正 (4.3 の 2) で、前 pass に `set_modal_layer` を
+  呼んだ層の集合を Memory に残し、その中に表の幕以外の層があれば `None`。`egui::Modal` を直接使う確認・リモートの
+  操作権・処理全体の幕が 1 つでも開いていれば、今までどおり止める。
+- 対象外のまま (今回は変えない): `egui::Modal` を直接使う確認 (設定の書き出し/取り込み・操作スクリプト・
+  フォルダの背景色・フォルダを対象にする確認・コレクションなど)。
 
 ### 4.2 進み具合の窓の側: `JobMonitorWindow` (modal_backdrop.rs、仮名)
 
-- 描く前に `ctx.memory(|m| m.top_modal_layer())` (前 pass の最上位の modal) を見る。それが 4.1 で記録された幕なら、
-  Window を Order::Foreground にし、`set_sublayer_below_siblings(backdrop, monitor)` (下の 4.3) で幕のすぐ上・
-  確認の Window の下に置く。そうでなければ今までどおり Order::Middle。
-- 幕の上にいる間 (attached):
-  - ボタンは `Sense::CLICK` (focus を取らない) にする。Tab・Enter・Space で「中止」「閉じる」が動かない。
-    attached になった pass に、focus がこの窓の widget にあれば手放す。
-  - × (タイトルバーの閉じる) も focus を取らないことを確かめる (取るなら × を使わず「閉じる」だけにする)。
+- `job_monitor_lift()` が `Some(backdrop)` の pass (attached):
+  - Window を Order::Foreground にし、vendor の `set_sublayer_below_siblings(backdrop, monitor)` で幕のすぐ上・
+    確認の Window の下に置く。
+  - Window 全体をキーボード focus の対象から外す (vendor の修正 4.3 の 3)。× ・タイトルバー・本文のボタン・
+    Label を含む。マウスのクリック・ドラッグと AccessKit の Click は通す。× と「閉じる」はそのまま (操作を減らさない)。
+  - 文字の選択を止める (`selectable_labels = false`)。選択中の文字は層の切り替えで解除される (仕様)。
   - Escape は今のまま (`common_modal_dialog_open` で止まる。transcript には Escape の処理が無い)。
-- 幕が消えると次の pass から Order::Middle に戻る。LayerId が変わるので、egui はその窓を Middle の最前面に出す。
-- 1 pass の遅れ: 確認が開いた最初の pass は前 pass の modal を見るので Middle のまま (幕の下)。次の pass から上に出る。
-  確認が閉じた次の 1 pass は Foreground に残る (親の幕が無いので sublayer の並べ替えは何もしない)。どちらも入力の
-  所有者は変わらない (最初の pass は止まる側、最後の pass は操作できる側)。
+- `None` の pass: 今までどおり Order::Middle。sublayer も focus の除外も登録しない。
+- 3 つの進み具合の窓は `fade_in(false)` にする (Order が変わると LayerId が変わり、egui が新しい窓として
+  fade-in し直すため、r3 P2-2)。Order が変わった pass は egui がその窓を前面に出す。進み具合の窓が 2 つ以上あると、
+  切り替えのたびに描く順 (caption → auto tag → transcript) で重なる (受け入れる)。
+- 開く pass・閉じる pass (r3 P2-1): App の状態で決めるので、確認を開いた次の pass から attached、閉じた pass から
+  Middle。確認の最初の pass は egui の modal が前 pass の値で効くため、どの窓も止まらない (egui の modal 共通の
+  1 pass。今の §1.1120 と同じ)。閉じた pass は前 pass の modal が残り、Middle に戻った進み具合の窓は 1 pass 止まる
+  (止まる側にずれるだけ)。
 
-### 4.3 egui (vendor) の小さい修正 — `PATCHES.md` に記録する
+### 4.3 egui (vendor) の修正 — `PATCHES.md` に記録する
 
-`Areas::end_pass` は sublayer を「前の相対順」で親の直後に並べる。進み具合の窓を確認の Window より必ず下にするため、
-`Memory::set_sublayer_below_siblings(parent, child)` (名前は実装担当が決める) を足し、その pass にこれで登録した子を
-同じ親のほかの子より前に並べる。それ以外の並べ替えは変えない。
+1. `Memory::set_sublayer_below_siblings(parent, child)`: `Areas::end_pass` の sublayer の並べ替えで、同じ親の子を
+   「below で登録した子の群」「ほかの子の群」の 2 群に分け、各群の中は今の順序表の相対順を保って、親 → below 群 →
+   ほかの群の順に並べる (安定な 2 群分割、r3 P3-1)。それ以外の並べ替えは変えない。
+2. 前 pass に `set_modal_layer` を呼んだ層の集合 (今の pass の集合と前 pass の集合を持ち、`begin_pass` で入れ替える)。
+   読む関数を 1 つ公開する。
+3. 層をキーボード focus の対象から外す: `Memory::exclude_layer_from_focus(layer)` (その pass の登録)。
+   その層の widget は `Context::create_widget` で FOCUSABLE を外し、focus を持っていれば手放し、focus 候補にも
+   登録されない (`interested_in_focus`)。AccessKit の Focus も通らない。Click・Drag と AccessKit の Click は変えない。
 
 ## 5. 変わること・変わらないこと
 
@@ -84,18 +100,21 @@
 
 ## 6. テスト (handler-level)
 
-1. vendor: `set_sublayer_below_siblings` の子が、同じ親の通常の子より下に並ぶ (前の順・前面化の要求・新しい層の
-   すべての組み合わせ)。ほかの sublayer の並びは変わらない。
-2. mIV (本番の描画順、tagger の確認は auto tag の進み具合より先、VLM は後): 環境設定 + 本物の
+1. vendor: (1) below 群の子が同じ親のほかの子より下で、群の中の相対順が保たれる (前の順・前面化の要求・新しい層の
+   組み合わせ)。ほかの sublayer の並びは変わらない。(2) 前 pass の modal の層の集合。(3) focus の除外: Tab・
+   Shift+Tab・AccessKit の Focus で除外した層へ focus が移らない。除外の前から持っていた focus が手放される。
+   Enter/Space の擬似クリックが起きない。クリック・ドラッグ・AccessKit の Click は通る。
+2. mIV (本番の描画順、tagger の確認は auto tag の進み具合より先、VLM は 3 つの進み具合より後): 環境設定 + 本物の
    `show_caption_job_progress` / `show_auto_tag_job_progress` / `show_transcript_job_progress` + VLM・タグ付けの確認で、
    生の PointerButton の押下と解放で「中止」が押せ、job が Stopping になる。環境設定のボタン・× は押せないまま。
    確認のボタンは押せる。
-3. 層の順: 進み具合の窓が幕より上・確認の Window より下。進み具合の窓を押したあとも確認が上。確認と進み具合の窓が
-   重なった所のクリックは確認へ行く。
-4. focus: attached の間、Tab・Shift+Tab で進み具合の窓へ focus が移らない。attached 前に「中止」に focus があった
-   場合も、attached の後の Enter/Space で中止しない。AccessKit の Click は通る。
-5. `egui::Modal` の確認 (例: フォルダの背景色の確認) の下では、進み具合の窓は今までどおり押せない。
-6. 開閉: 確認を閉じた後、進み具合の窓が Middle に戻り、環境設定と通常どおり重なる。確認の最初の pass・最後の pass。
+3. 層の順: 進み具合の窓が幕より上・確認の Window より下。進み具合の窓を押したあとも確認が上。重なった所のクリックは
+   確認へ行く。caption と auto tag を同時に出し、片方を前面にしてから確認を開閉する。
+4. focus: attached の間、Tab で進み具合の窓 (× ・タイトルバー・ボタン) へ focus が移らない。attached 前に「中止」に
+   focus があった場合も、attached の後の Enter/Space で中止しない。確認の Enter/Escape は効く。
+5. ほかの modal: `ModalWindow` (A) の上に `egui::Modal` (B) を開くと進み具合の窓は止まる (A → A+B → A の遷移、
+   AccessKit の Click も)。`egui::Modal` だけの確認の下でも止まったまま。
+6. 開閉: 押下と解放の間に確認が開く・閉じる。確認を閉じた後、進み具合の窓が Middle に戻り、fade-in しない。
 7. 既存の §1.1120 のテストはそのまま通る。
 
 ## 7. まれな失敗
