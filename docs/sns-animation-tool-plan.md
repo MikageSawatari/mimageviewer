@@ -301,6 +301,7 @@ struct AnimMask {                      // 補正レイヤーのマスクの部�
 ```
 
 - **固定の行の削除**: freeze/cameraは有無だけを持つ。初ONは空の手動マスク（overrideなし、他のマスク設定は初期値）／現在の縦横比のcropを両枠に持つカメラを作る。チェックOFF時にその初期値と異なる場合だけConfirmClearFixedで確認し、削除確定でNoneにする。初期値そのものなら確認なしで削除。無効な保持値は持たない。未リリースのためDB移行・旧JSONの読み替えは加えない。
+- **カメラと編集の縦横比**: カメラの枠があるとき、Undo/Redoで採用した文書の両枠から編集用aspectを導き、つまみ・出力の基準を合わせる。camera無しのUI選択は残すが、同じ意味のaspectを履歴の別欄に保存しない。初期の枠、縦横比変更、つまみ入力は同じcamera_frame_atを使う。cropを基準にinset/shiftを計算し、拡大率1/中心0.5では両者が厳密に0となるのでcropと完全一致する。初期値の判定は許容差を持たない。
 - **座標** (第 1 回レビュー #8、第 2 回レビュー #9): 補正レイヤーの型は、型ごとの決まりのまま使う。
   - `work_size` の画素の座標: `RasterVectorMask` の画素と図形 `MaskShape`、`ManualMaskOverride`、被写体・領域の画素、`*_px`。
   - 0〜1 の正規化座標: 線形・円形のグラデーションの始点・終点・中心・半径 (既存の型の決まり。`crates/local-adjust-core/src/lib.rs:5815〜5857` の評価が正規化座標で読む)。
@@ -730,7 +731,7 @@ CREATE TABLE loop_anim_drafts (
 - 数値欄の文字編集も同じ順で保護する。段AのPanelSliderは画面内のwrapperで実際のDragValue応答を`track_drag_value_focus`へ渡す。描画前の所有を保持し、Escでfocus契約が消えた後もモーダルを閉じず、Spaceを再生へ取らない。レールだけのフォーカスは数値の文字編集として扱わない。
 - キーの押しっぱなし (repeat) で、道具の切り替えや再生の切り替えを繰り返さない。
 
-- 固定行の削除確認`ConfirmClearFixed`も子画面として入力を所有する。Spaceを消費し、Esc/×/「やめる」は削除取消でEditingへ戻る。Enterでの専用確定は設けない（ConfirmResetと同じ）。
+- 固定行の削除確認`ConfirmClearFixed`も子画面として入力を所有する。Spaceを消費し、Esc/×/「やめる」は削除取消でEditingへ戻る。Enterでの専用確定は設けない（ConfirmResetと同じ）。 Spaceの再生操作は押下と離上をともにEditingが所有した場合だけで、子画面ではshort_spaceを開始しない。
 
 ## 13. UI スレッドの I/O と GPU (ui-responsiveness §4)
 
@@ -1261,12 +1262,12 @@ plan Bは「無効だが設定を保持する」という新しい状態を加�
 
 - 型は従前の`freeze: Option<AnimMask>` / `camera: Option<CameraMotion>`。チェックOFFはNoneへの削除。freezeの初期値は空の手動マスクと初期のマスク設定（追加/削除のoverrideなし）、cameraは現在aspectのcropと等しいstart/middle。初期値と等しければ確認不要で削除する。
 - 変更があれば`ConfirmClearFixed { edit, target }`へ入る。ConfirmResetと同じ子画面として「この設定を消します。よろしいですか？」と「消す」「やめる」を出す。Spaceは子が消費し背面の再生へ渡さず、Esc/×は「やめる」。Enterの専用確定は設けず、ConfirmResetの扱いへ合わせる。popup→文字/数値/IME→子画面→キャンバスの所有順を維持する。
-- 「消す」だけを`edit.adopt`で1手として採用する。「やめる」/×/Escや確認を開くこと自体では文書・履歴を変えない。筆の途中は受付しない。削除をUndoできるのはセッションの履歴がある間で、画面を閉じれば消した構成が自動保存される。Undo上限は通常の1手として既存規則に従う。
+- 「消す」だけを`edit.adopt`で1手として採用する。「やめる」/×/Escや確認を開くこと自体では文書・履歴を変えない。筆の途中は受付しない。削除の直後はUndoで取り消せるが、通常の1手として50手/512MiBの上限で退去する。画面を閉じると履歴は消え、その時点の採用済み構成を自動保存する。
 - 状態/通知帯、派生poll、自動保存、再生、root終了・避けられない終了・Remote・closeの経路はConfirmResetと同じ所有へ登録する。確認中に実際にモーダル全体を閉じる場合は、未確定の削除を適用せず、採用済みdocを既存close手順で保存する。1093×614の固定パネル内に両ボタンを置く。
 
 #### 文書と検証の引き継ぎ
 
-manual/loop-animation.htmlは固定行の保持の説明を、内容があるときの削除確認・取消・画面を閉じるまでのUndoへ変更し、Escの説明にも削除確認を含めた。architecture-overview、async-architecture、keymap-spec、display-pipeline、preset-and-adjustment、virtual-foldersのplan Bの現仕様記述を削除し、Option/ConfirmClearFixedへ合わせた。正本の§5.1/§5.4/§6/§12.2/§12.3と本§28を更新。段Eの17項目の文書修正記録は当時の履歴として残すが、その5/17の保持仕様は本plan Cにより廃止する。
+manual/loop-animation.htmlは固定行の保持の説明を、内容があるときの削除確認・取消・削除直後のUndoと閉じる際の履歴破棄へ変更し、Escの説明にも削除確認を含めた。architecture-overview、async-architecture、keymap-spec、display-pipeline、preset-and-adjustment、virtual-foldersのplan Bの現仕様記述を削除し、Option/ConfirmClearFixedへ合わせた。正本の§5.1/§5.4/§6/§12.2/§12.3と本§28を更新。段Eの17項目の文書修正記録は当時の履歴として残すが、その5/17の保持仕様は本plan Cにより廃止する。
 
 実装担当はコードから前提を照合しただけで、cargo・ビルド・テスト・製品起動・PNG作成更新・コミット・ブランチ切替は行わない。検証は統括が行う。文書の検査は従前のcheck_site_cards.py、check_ui_glyphs.py、mimageviewer-mcpのhelp testsを引き継ぐ。
 
@@ -1301,3 +1302,35 @@ manual/loop-animation.htmlは固定行の保持の説明を、内容があると
 本番のpanel_bodyのチェック入力、ModalActionの採用、draw_session_with_inputの子画面、edit.adoptを通す。GPUはEditingの所有にGPU資源が必要なためで、すべてgpu_tests配下に置く。1093×614と546.5×307の実子画面のlabel/button boundsを照合するテストを書き、PNG追加は不要。直接rustfmtとgit diff --checkのみ実施。cargo/ビルド/テスト/製品起動/コミット/ブランチ切替は未実施。
 
 統括向けの追加分filterは`test(clear_fixed)`、関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。文書側は従来のcheck_site_cards.py、check_ui_glyphs.py、`cargo nextest run -p mimageviewer-mcp -E 'test(help)'`も引き継ぐ。
+
+
+#### plan C・1回目のレビュー指摘への対応
+
+統括が共有した独立レビュー（Astra、agyの第3の意見）の5項目を、実装担当がソースから追った。plan C自体は維持し、固定行の有無とは別の保持状態や復旧の状態は加えない。以下はコード上の原因と対応であり、実装担当は実行時の挙動やテスト成功を観測していない。
+
+| 項目 | 原因と対応 |
+| --- | --- |
+| 1: カメラ削除のUndoとaspect | `history_ui_boundary`は選択と未確定入力を合わせるがUIのaspectを合わせていなかった。camera無しで変えたaspectは文書履歴に入らず、古いcameraをUndoで戻した後の片方のつまみ編集が異なる比の枠を作る。cameraがある採用文書からaspectを導く同じ入口を履歴移動と書き出し設定の復元に使い、別の履歴値を持たせない。削除/リセット/SlowZoom/縦横比変更のUndo/Redoを同じ境界で扱う |
+| 2: 子画面をまたぐSpace | `handle_modal_keys`はperiod=Noneの子画面でもshort_spaceを開始していた。共通処理でEditingだけが開始・完了できる規則にする。子画面の押下は消費するが再生候補を作らず、確認から戻った離上で再生を切り替えない。ConfirmResetも同じ規則 |
+| 3: freeze削除後の未確定polygon | 頂点列はedit.strokeではなくUI状態にあり、削除のadoptでは対象の未確定入力を外していなかった。確認付き/初期値のみの即時削除とも、共通のretire_removed_mask_targetで選択中のfreezeがSome→Noneになる境界を扱い、mask_interruption_cleanup(true)を使う。別の効果層の入力は維持し、取消では変えない |
+| 4: 初期カメラの1ULP差 | initial_cameraの直接cropとrecrop/つまみのcamera_frame_atで計算順が異なっていた。生成をcamera_frame_atへ合わせ、crop相対のinset/shiftで枠を作る。拡大率1かつ中心0.5はinset=shift=0となり元のcropを保持する。特例guardや許容差を加えず、同じ値の初期枠は完全一致で判定する |
+| 5: 削除Undoの説明 | 固定行削除は通常のhistory.record/adoptで、protected_resetではない。50手/512MiBを超えると退去するため、manualは「消した直後は元に戻すで取り消せる。閉じると履歴は消える」に訂正。本§28も通常の上限を明記 |
+
+回帰は本番の描画→ModalActionの配線、checkboxの無効化、実ショートカット処理（選択cleanup/revision/派生要求）、子画面をまたぐ押下/離上と消費を通す。docの保存検査までつなぐカメラ履歴、freeze削除後のpolygon/選択、1200×800→1:1・1000×1000→4:5の初期値を対象にする。個々のテスト名とGPU区分は製品実装の回帰一覧に対応する。
+
+今回の文書変更はmanual/loop-animation.html、docs/keymap-spec.md、architecture-overview.md、本正本。製品ページのカード・画像・更新履歴は変更しない。実装担当はスクリプト/cargo/ビルド/テスト/製品起動/コミット/ブランチ切替を行わない。文書検査は従来の3つ（check_site_cards.py、check_ui_glyphs.py、mimageviewer-mcpのhelp tests）を統括へ引き継ぐ。
+
+
+今回の回帰一覧（実装担当は未実行）:
+
+- 非GPU新規: `clear_fixed_initial_camera_generation_recrop_and_slider_return_are_exact`。1200×800/Square、1000×1000/FourFiveで生成・recrop・1x中央の値が完全一致し、本番panelで確認を要求しないことを検査する。
+- GPU新規: `clear_fixed_real_history_camera_aspect_and_zoom_remain_saveable_after_delete_reset_and_preset`。本番の削除/縦横比/プリセット/リセットとUndo/Redo、開始枠だけの数値編集からdoc.validate/to_draft_jsonと出力設定の検査まで通す。
+- GPU新規: `clear_fixed_space_press_cannot_cross_clear_or_reset_child_into_playback`。実入力のSpace消費を検査し、両確認画面の確定/取消/×/Escをまたぐ離上で再生しないことを検査する。
+- GPU新規: `clear_fixed_freeze_delete_discards_only_its_selected_unconfirmed_input_before_real_undo`。確認付き/初期値の即時削除と実Undo、他の層の未確定入力の維持を検査する。
+- GPU新規: `clear_fixed_cancel_keeps_selected_freeze_unconfirmed_polygon`。取消で未確定入力と選択を保持する。
+
+既存clear_fixedテストのGPU Driverは、毎フレーム本番draw_session_with_input→返されたModalActionの適用までを通す形へ変更した。削除前のrequestはSome(target)と照合し、初期値削除も実配線のadoptを通す。他方の固定設定は残ることを検査。Undo/Redoは実キー配送で履歴後のcleanup/revisionを通し、変更があったときはworkerの同revision結果までpollする。strokeは実ポインタ押下で保持してcheckboxがdisabledであることを検査する。GPU区分はEditingのGPU資源が必要なためで、新規4件も既存4件もgpu_tests配下に置く。既存のGPUテスト名は`clear_fixed_real_confirmation_delete_adopts_one_undo_and_initial_delete_also_adopts`、`clear_fixed_cancel_button_title_cross_escape_and_space_preserve_document_and_history`、`clear_fixed_active_stroke_cannot_open_confirmation`、`clear_fixed_confirmation_user_exit_and_remote_close_flush_the_unchanged_settings`。
+
+aspectの全書き手も照合した。cameraが無いときの操作行の選択は自由な表示設定、cameraがあるときの操作行は両枠を同時にrecropする。新規/開き直しはfit_optionsで保存枠のaspectを復元し、履歴のUndo/Redoはhistory_ui_boundaryで同じdoc.camera_aspectを使う。書き出し画面のaspectは表示だけでそこで変更できないため、取消/開始による設定の受け戻しは新たな不一致を作らない。SourceとWide等が同じ比になる場合はcamera_aspectの既存候補順（Source優先）で導く。同じ意味を別の履歴欄へ保存しない。
+
+今回の変更ファイルは`src/loop_anim/model.rs`、`src/ui_loop_anim.rs`、`src/ui_loop_anim/{opening,exporting,clear_fixed_tests}.rs`、`htdocs/mimageviewer/manual/loop-animation.html`、`docs/{architecture-overview,keymap-spec,sns-animation-tool-plan}.md`。指摘の前提にコードと合わない点は見つからなかった。直接rustfmtとgit diff --checkだけを実施。PNG追加/更新・既存snapshot期待変更はない。追加/変更分のfilterは`test(clear_fixed)`、関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。

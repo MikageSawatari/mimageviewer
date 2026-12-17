@@ -349,11 +349,7 @@ pub(super) fn fit_options(
     if doc.camera.is_some() {
         let probe = LoopAnimExportOptions::for_document(doc, options.format, options.aspect);
         if probe.validate(doc).is_err() {
-            if let Some(aspect) = AspectRatio::ALL.into_iter().find(|&aspect| {
-                LoopAnimExportOptions::for_document(doc, options.format, aspect)
-                    .validate(doc)
-                    .is_ok()
-            }) {
+            if let Some(aspect) = doc.camera_aspect() {
                 options.aspect = aspect;
             }
         }

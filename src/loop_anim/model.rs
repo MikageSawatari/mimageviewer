@@ -925,6 +925,14 @@ fn validate_size(size: [u32; 2]) -> Result<()> {
 }
 
 impl LoopAnimDoc {
+    /// The camera frames own their aspect; UI/history never store a second
+    /// authoring aspect alongside them. Without a camera the UI is free to pick.
+    pub(crate) fn camera_aspect(&self) -> Option<AspectRatio> {
+        let camera = self.camera?;
+        AspectRatio::ALL
+            .into_iter()
+            .find(|&aspect| validate_camera(camera, self.work_size, Some(aspect)).is_ok())
+    }
     pub fn new(
         source: LoopAnimSource,
         basis: SourceBasis,

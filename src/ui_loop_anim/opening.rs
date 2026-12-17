@@ -471,6 +471,7 @@ impl App {
                             FixedTarget::Freeze => doc.freeze = None,
                             FixedTarget::Camera => doc.camera = None,
                         }
+                        edit.retire_removed_mask_target(&mut session.ui, &doc);
                         if let Err(error) = edit.adopt(doc, false) {
                             crate::logger::log(format!(
                                 "loop_anim: clear fixed setting failed: {error}"

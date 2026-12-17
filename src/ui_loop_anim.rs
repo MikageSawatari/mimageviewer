@@ -194,7 +194,7 @@ fn initial_freeze(size: [u32; 2]) -> AnimMask {
     }
 }
 fn initial_camera(size: [u32; 2], aspect: AspectRatio) -> CameraMotion {
-    let crop = aspect.crop(size);
+    let crop = camera_frame_at(aspect.crop(size), 1., [0.5, 0.5]);
     CameraMotion {
         start: crop,
         middle: crop,
@@ -952,6 +952,9 @@ impl Editing {
             state.mask.target = mask::effective_target(mask, state.mask.target)
                 .unwrap_or(crate::app::LocalAdjustMaskEditTarget::None);
         }
+        if let Some(aspect) = self.doc.camera_aspect() {
+            state.aspect = aspect;
+        }
         state.path.clear();
         state.ripple_drag = None;
         state.view_drag = None;
@@ -1009,6 +1012,14 @@ impl Editing {
     fn finish_parameters(&mut self) {
         if let Some(before) = self.parameter_before.take() {
             self.history.record(before, &self.doc);
+        }
+    }
+    fn retire_removed_mask_target(&mut self, state: &mut LoopAnimUiState, next: &LoopAnimDoc) {
+        if state.selected_layer.is_none() && self.doc.freeze.is_some() && next.freeze.is_none() {
+            self.apply_mask_cleanup(
+                &mut state.mask,
+                crate::mask_edit::mask_interruption_cleanup(true),
+            );
         }
     }
     fn adopt(&mut self, doc: LoopAnimDoc, grouped: bool) -> Result<(), String> {
@@ -1677,8 +1688,12 @@ fn camera_frame_at(crop: NormalizedRect, zoom: f32, center: [f32; 2]) -> Normali
     for axis in 0..2 {
         let half = size[axis] * 0.5;
         let center = center[axis].clamp(half, 1.0 - half);
-        frame.min[axis] = center - half;
-        frame.max[axis] = center + half;
+        // Construct relative to the base crop. At 1x and centered the
+        // shrink/translation are exactly zero, preserving its original bits.
+        let inset = (crop.size()[axis] - size[axis]) * 0.5;
+        let shift = center - 0.5;
+        frame.min[axis] = (crop.min[axis] + inset + shift).clamp(0., 1.);
+        frame.max[axis] = (crop.max[axis] - inset + shift).clamp(0., 1.);
     }
     frame
 }
@@ -3016,6 +3031,7 @@ fn draw_session_with_input(
                     edit.mask_ui_changed(&mut session.ui, &mask_before);
                     if changed && edit.stroke.is_none() {
                         let grouped = ctx.input(|i| i.pointer.primary_down());
+                        edit.retire_removed_mask_target(&mut session.ui, &next);
                         if let Err(message) = edit.adopt(next, grouped) {
                             failure = Some(message);
                         }
@@ -3206,6 +3222,10 @@ fn handle_modal_keys(
     let ModalKeyInput::Playback { pressed, released } = keys else {
         unreachable!("widget-owned keys returned above")
     };
+    if period.is_none() {
+        state.short_space = None;
+        return close;
+    }
     let pointer = ctx.input(|input| input.pointer.interact_pos());
     if pressed && state.view_drag.is_none() {
         state.short_space = Some((now, pointer));
