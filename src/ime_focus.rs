@@ -1447,6 +1447,12 @@ mod tests {
     const RAW_TEXT_EDIT_EXEMPTIONS: &[RawTextEditExemption] = &[
         RawTextEditExemption {
             path: "src/app/tests/typing/click_then_type.rs",
+            line_anchor: "singleline(&mut *second_text)",
+            expected_occurrences: 1,
+            reason: "§1.1115 r6 同じ pass のクリックと Tab の focus 移動を検査する第二欄",
+        },
+        RawTextEditExemption {
+            path: "src/app/tests/typing/click_then_type.rs",
             line_anchor: "multiline(&mut *text)",
             expected_occurrences: 1,
             reason: "§1.1115 vendor egui TextEdit の press と入力の順序を直接検証する低レベル test fixture",

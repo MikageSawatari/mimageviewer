@@ -139,14 +139,19 @@
 
 - 状態: 起票。v6.4 以降。§1.1115 の範囲外として残した、入力の持ち主を 1 か所で決める構造の課題。調査と再現のテスト (`#[ignore]`) はブランチ `claude/zen-archimedes-def920` の `docs/text-edit-press-order-1115-plan.md` と `src/app/tests/typing/click_then_type.rs`。
 - あわせて残す件 (§1.1115 の実装レビューで agy が指摘、変更前からある): 前の pass から focus を持つ欄を押した後、同じ pass のうちにポインタが欄の外へ出ると、入力位置が動かない。§1.1115 の前の版でも同じで、§1.1115 の範囲外として今のままにした。
+- あわせて記録 (§1.1115 r6、2026-12-17。コードの読みと headless のテスト): mIV 本体は Tab の focus 移動を毎 pass 打ち消す (`install_tab_shortcut_focus_policy`、v6.0.0 からあり v6.3.0 にもある。タグ欄の出る窓はすべて対象) ので、実アプリでは文字のある欄をクリックし同じ pass に文字と `Tab` が届いても focus は元の欄に残り、§1.1115 の修正どおり `xabc` になる。このポリシーの無い素の egui (テストの Context) では、`Tab` で付いた「次の欄へ渡す」印 (`give_to_next`) がクリックの `request_focus` の後も残り、focus はどの欄にも残らず、文字は `abcx` で focus の無い欄に残る (v6.3.0 の egui と同じ)。§1.1116 の同じ pass の入力の持ち主を直すときに、ポリシーの無い Context で同じ形が残らないかを見る。テスト `click_then_type_tab_with_second_field_whole_unchanged`・`click_then_type_ime_tab_with_second_field_whole_unchanged` (ポリシーなし)・`click_then_type_tab_policy_preserves_ime_off_press_order`・`click_then_type_tab_policy_ime_still_uses_whole` (ポリシーあり)。
 
 ### 1.1115 タグの欄をクリックした直後に入力すると、1 文字目が末尾へ回ることがある — サブ PC の確認 (2026-12-16)
 
-- 状態: 原因を特定、設計は独立レビューで ACCEPT (2026-12-16)、実装は統括の指示待ち。v6.3 には入れない (v6.2 の時期の egui 0.37 の版でも起きるので、egui 0.38 で入ったものではない)。v6.4 以降で直す (利用者の決定、2026-12-16)。
+- 状態: **再開 (2026-12-17)。IME オフは修正済み (master e3848401a)、IME オン (変換中の文字が先頭へ入る) が残り**。利用者から見て同じ不具合なので、新しい番号にせず §1.1115 で扱う (統括の決定、2026-12-17)。§1.1116 とは起きる契機が違うので一緒にしない。IME オンの原因と直し方は [設計](text-edit-press-order-1115-plan.md) に追記する。以下は IME オフの経緯: 設計は独立レビューで ACCEPT (2026-12-16)。v6.3 には入れない (v6.2 の時期の egui 0.37 の版でも起きるので、egui 0.38 で入ったものではない)。v6.4 以降で直す (利用者の決定、2026-12-16)。
 - 観測 (サブ PC の Claude、写真と tags.db): タグの欄をクリックし、待たずに画面操作ツールで文字列をまとめて入力すると、先頭の 1 文字が末尾に付く (例 `tag-echo-05` → `ag-echo-05t`)。0.37 の版で 4 件中 3 件、0.38 の版で 4 件中 2 件。クリックの後 0.5 秒待つと、どちらの版も 4 件中 0 件。写真では、入力位置が 1 文字目の後に欄の先頭へ戻ったように読める (戻る瞬間は写っていない)。
 - 原因 (コードの読みと headless のテスト、2026-12-16): egui の TextEdit (`vendor/egui/src/widgets/text_edit/builder.rs`) は、1 つの pass に届いた押下と文字を、届いた順ではなく「文字 → 押下」の順で処理する。空欄 + hint text では、押下の位置決めに文字を入れる前の空の配置を使うので、入力位置が 0 へ戻る。同じ原因で、文字のある欄では最初の文字が押す前の入力位置に入り、focus の無い欄では最初の文字が捨てられる。mIV の helper とタグのダイアログの自動 focus は原因ではない。今のコードで落ちるテストは `src/app/tests/typing/click_then_type.rs`。
 - 直し方 (設計 r4、GPT-6.3 Astra / high の r4 で ACCEPT): 1 行の欄で、前の pass から focus を持つ欄をふつうに 1 回押した pass に限り、TextEdit の中で押下より前の入力・押下・押下より後の入力を届いた順に処理し、空欄 + hint text では適用済みの配置で位置を決める。範囲外 (クリックで focus を得る欄・欄の切り替え・IME・二重クリック・Shift・複数行など) は今のまま。vendor の egui の変更なので、PATCHES と本体 lib 全件が要る。[設計](text-edit-press-order-1115-plan.md)。クリックで focus を得る pass の文字が捨てられる件は別項目にする (番号は未取得)。
 - 記録: サブ PC の報告 `results-subpc\k1216b\report-k1216b-add1.md`。
+- 修正後の確認 (サブ PC の Claude、DESKTOP-4060TI、2026-12-17 09:04〜09:13、master e3848401a の dev-runtime、隔離 data-dir)。報告は `results-subpc\r1115\report-1115.md`。
+  - IME オフ、空欄: クリックしてすぐ 8 件を入れ、8 件とも打ったとおりだった (写真と tags.db)。
+  - IME オフ、文字のある欄の途中をクリック: 3 回とも `abcZdef` だった (写真。3 枚はファイルの中身が同じ)。
+  - IME オン (記録のみ): クリックしてすぐ `t a g u` などを 1 キーずつ押すと、3 回ともずれた。tags.db の中身は `ぐた`・`あぎt`・`あごt` (期待は `たぐ`・`たぎ`・`たご`)。写真では、変換中の文字が半角の `t` より前に入っている。
 
 ### 1.1114 音声の出力先に ASIO と WASAPI の排他モードを選べるようにする — 利用者の要望 (2026-12-16)
 

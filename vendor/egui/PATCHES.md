@@ -37,6 +37,38 @@ focus filter の次 pass、範囲外の旧結果、押下座標・フィルタ�
 タグ確定と予約 focus の回帰を追加・強化。2026-12-16、`click_then_type` 46 件で 45 件成功 (失敗は §1.1116 の ignore 1 件)。同じ 46 件を変更前の builder.rs (4e9771586) でも流し、変更前でも成功する 26 件 (範囲外の固定 24 件と対照 2 件) を確かめた。
 実装の 3 回目の独立レビューで ACCEPT。2026-12-17、ブランチの本体 lib 全件 26414 件成功 (run-heavy `-FullTest`)、UI スナップショット 317 件成功。
 
+## §1.1115 IME: 同じ pass のクリック後に始まる変換を押下の後に処理する (2026-12-17)
+
+正本は [IME 設計 r6 §9](../../docs/text-edit-press-order-1115-plan.md#9-ime-オンのとき-再開2026-12-17)。
+`src/widgets/text_edit/builder.rs` の既存 `press_order_plan` の条件8を8a〜8cへ狭め、
+押下後に IME がある場合は9a〜9e (入口の mutable な IME owner、最初の Enabled、同じ pass の単一クリックの離し、
+通常の編集・選択が混ざらない後半) を追加。離しの `PointerButtonTime` と
+`PointerInputProvenance` も許す。r5 では App が毎フレーム末尾へ追加する `ModifiersChanged` も値を問わず許す。
+Shift は従来どおり条件6 (押下時・pass 最終の修飾キー) で外す。IME の有無を条件9にも反映する。
+r6 は IME の9dをフィルタ前の列で検査し、9aに mutable buffer を追加。
+共通条件10は IME オン・オフとも focus_direction == None のみ (レビュー2後の統括決定)。
+IME オフの raw filtered-key 検査は撤去し、実際の移動要求がある場合に Whole に戻す。
+IME の raw 9d は維持し、フィルタで落ちる Tab/Escape を含む押されたキーを除外する (標準 singleline は矢印を通す)。
+plan が対象とした IME 経路だけ、押下自身の `interrupt_ime()` を省き、後半の変換を維持する。
+ほかの中断要求は消さず、IME オフの中断規則・範囲外の Whole 経路は従来どおり。
+
+回帰は `src/app/tests/typing/click_then_type.rs` に r5 まで21テスト、r6 修正で10テストを追加し、既存テストを強化。
+vendor の `press_order_tests.rs` は API を広げず、Tab policy と同じ callback 後の focus_direction == None と xabc を検査。
+文字列・caret・押下 pass の `platform_output.ime.should_interrupt_composition`、
+実時刻付き単一クリック、正規化後の取消イベント列、次 pass の候補窓位置、実 App のタグ下書きを検査する。
+範囲外の期待値は変更前のソースから導出し、実測値ではない (§9.8 に記録)。
+r4 の共有 runner 結果は Field-level IME テスト成功、App の中断要求の検査失敗と統括から受領。
+r5 で末尾 `ModifiersChanged(NONE)` の変換継続と `ModifiersChanged(SHIFT)` の従来結果・中断要求を検査する
+2テストを追加し、既存 App テストは維持。Shift の旧結果はソースから導出した期待値で、実測値ではない。
+実装担当は利用者の指示により cargo・ビルド・テストを実行しておらず、今回のコミットもしていない。
+r5 `2377edec2` の共有 runner click_then_type + ime は1217/1217成功、レビュー2全文には全 lib 26491件成功・151件スキップも記載。
+初回実装レビューは Astra REVISE (P2 1 / P3 2、製品コードは問題なし・r5 は安全と評価)、
+agy REVISE (P1 1 / P2 1 / P3 1)。r6 `ee3c7ba19` は絞り込み1225/1225成功、レビュー2は REVISE (P1なし / P2 2 / P3 3)。
+`75ded9841` (レビュー 2 の修正) は共有 runner で絞り込み1227/1227成功・vendor egui `press_order|text_edit` 5/5 成功。レビュー 3 は ACCEPT (P1・P2 なし、P3 2 件は文書の記録で、この記録で対応)。最終版の本体 lib 全件と実機確認は未実施。
+policy 無しの plain egui の第二欄 Tab テスト2件は旧 Whole を固定。旧欄の残存は既存 §1.1116 の範囲外の入力 owner 問題。
+実アプリは main eframe Context (ROOT・F12 detached・他 viewport) と native presenter Context の両方に Tab policy がある。
+実 policy 付きの追加テストでは IME オフは xabc / C(1,1)、IME オンは raw 9d により Whole の t / C(0,0)、いずれも第一欄 focus。
+
 ## §1.1031: live の数値入力を focus 喪失後に再解析して書かない (2026-12-16)
 
 `src/widgets/drag_value.rs` の focus 喪失後の再解析による書き込みを
