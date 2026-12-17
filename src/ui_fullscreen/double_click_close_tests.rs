@@ -1244,37 +1244,60 @@ fn video_click_1147_handler_pure_audio_is_independent_of_setting() {
 fn video_click_1147_handler_touch_synthesized_primary_click_obeys_setting() {
     #[cfg(windows)]
     let _input = crate::key_input::lock_test_input();
-    // egui-winit emits primary PointerButton events alongside the Touch events.
+    let merge_touch = |canvas: &mut Canvas, events: Vec<egui::Event>, pressed: bool| {
+        canvas.merge_using(events, true, None, |app, ui| {
+            // Observe the exact backend signature without consuming input or
+            // claiming touch commands from the fullscreen handler.
+            let provenance = crate::touch_correlation::observe_primary_pointer_provenance(ui.ctx());
+            assert!(provenance.is_touch_primary(canvas_pos(), pressed));
+            assert!(!provenance.is_mouse_primary(canvas_pos(), pressed));
+            assert!(!provenance.touch_cancelled());
+            let (result, _) = super::wheel_frame_tests::actual_merge(app, ui, false);
+            (result.close, !result.page_nav.is_none())
+        })
+    };
+    // Match egui-winit's exact Start/move/press and End/release/gone signatures.
     for video_audio in [false, true] {
         for enabled in [false, true] {
-            let mut canvas = click_play_1147_canvas(true, video_audio, enabled, false);
-            let touch = |phase| egui::Event::Touch {
-                device_id: egui::TouchDeviceId(1147),
-                id: egui::TouchId(1),
-                phase,
-                pos: canvas_pos(),
-                force: None,
-            };
-            assert_eq!(
-                canvas.merge(vec![
-                    egui::Event::PointerMoved(canvas_pos()),
-                    touch(egui::TouchPhase::Start),
-                    button(canvas_pos(), true, egui::Modifiers::NONE),
-                ]),
-                (false, false)
-            );
-            assert_eq!(
-                canvas.merge(vec![
-                    touch(egui::TouchPhase::End),
-                    button(canvas_pos(), false, egui::Modifiers::NONE),
-                ]),
-                (false, false)
-            );
-            assert_eq!(canvas.app.fullscreen_idx, Some(0));
-            assert_eq!(
-                canvas.app.fs_video_player(0).unwrap().intent_playing(),
-                enabled
-            );
+            for playing in [false, true] {
+                let mut canvas = click_play_1147_canvas(true, video_audio, enabled, playing);
+                let touch = |phase| egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1147),
+                    id: egui::TouchId(1),
+                    phase,
+                    pos: canvas_pos(),
+                    force: None,
+                };
+                assert_eq!(
+                    merge_touch(
+                        &mut canvas,
+                        vec![
+                            touch(egui::TouchPhase::Start),
+                            egui::Event::PointerMoved(canvas_pos()),
+                            button(canvas_pos(), true, egui::Modifiers::NONE),
+                        ],
+                        true,
+                    ),
+                    (false, false)
+                );
+                assert_eq!(
+                    merge_touch(
+                        &mut canvas,
+                        vec![
+                            touch(egui::TouchPhase::End),
+                            button(canvas_pos(), false, egui::Modifiers::NONE),
+                            egui::Event::PointerGone,
+                        ],
+                        false,
+                    ),
+                    (false, false)
+                );
+                assert_eq!(canvas.app.fullscreen_idx, Some(0));
+                assert_eq!(
+                    canvas.app.fs_video_player(0).unwrap().intent_playing(),
+                    playing ^ enabled
+                );
+            }
         }
     }
 }

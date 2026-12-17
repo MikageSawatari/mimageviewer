@@ -586,6 +586,8 @@ pub use ui_dialogs::preferences::draw_favorite_view_state_settings_snapshot_fixt
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_video_bar_visibility_snapshot_fixture;
 #[doc(hidden)]
+pub use ui_dialogs::preferences::draw_video_click_play_pause_snapshot_fixture;
+#[doc(hidden)]
 pub use ui_dialogs::preferences::draw_video_thumbnail_indicator_settings_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::ref_board_settings::{

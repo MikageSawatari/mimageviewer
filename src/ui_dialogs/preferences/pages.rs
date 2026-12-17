@@ -9541,6 +9541,14 @@ pub(super) fn draw_video_bar_visibility_settings(
     });
 }
 
+pub(super) fn draw_video_click_play_pause_setting(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.checkbox(
+        &mut settings.video_click_toggles_playback,
+        "動画の画面のクリックで再生 / 一時停止する",
+    );
+    ui.small("OFF にすると、画面のクリック・タップでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。");
+}
+
 pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "video/audio-output", |ui, state| {
         super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices);
@@ -9598,11 +9606,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.label(egui::RichText::new("再生").strong());
         ui.add_space(4.0);
         anchored(ui, state, "video/click-play-pause", |ui, state| {
-            ui.checkbox(
-                &mut state.settings.video_click_toggles_playback,
-                "動画の画面のクリックで再生 / 一時停止する",
-            );
-            ui.small("OFF にすると、画面のクリック・タップでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。");
+            draw_video_click_play_pause_setting(ui, &mut state.settings);
         });
         ui.add_space(8.0);
         anchored(ui, state, "video/seek-steps", |ui, state| {
