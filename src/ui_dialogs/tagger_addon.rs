@@ -854,6 +854,7 @@ mod backdrop_tests {
         crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(2400.0, 1600.0))
+            .with_step_dt(1.0 / 60.0)
             .build_ui_state(
                 move |ui, app| {
                     app.update_ime_state(ui.ctx());
@@ -911,6 +912,7 @@ mod backdrop_tests {
                 assert_eq!(h.get_by_label(label).rect().center(), pos);
                 if !accesskit {
                     assert!(h.ctx.input(|i| i.pointer.primary_down()));
+                    assert!(h.ctx.input(|i| i.pointer.could_any_button_be_click()));
                 }
                 let cancel = click_request(&h.get_by_label("今はしない"));
                 // Both actions enter exactly one RawInput / closing pass. The
@@ -931,6 +933,9 @@ mod backdrop_tests {
                 }
                 h.input_mut().events.extend(events);
                 h.run_steps(1);
+                if !accesskit {
+                    assert!(h.ctx.input(|i| i.pointer.primary_clicked()));
+                }
                 assert!(!h.state().tagger_setup.modal_open());
                 assert!(h.state().tagger_modal_before_draw);
                 assert!(h.state().show_preferences);
@@ -963,7 +968,9 @@ mod backdrop_tests {
                 } else {
                     let pos = h.get_by_label(label).rect().center();
                     pointer(&mut h, pos, true);
+                    assert!(h.ctx.input(|i| i.pointer.could_any_button_be_click()));
                     pointer(&mut h, pos, false);
+                    assert!(h.ctx.input(|i| i.pointer.primary_clicked()));
                 }
                 if label == "閲覧履歴をすべてクリア" {
                     assert_eq!(h.state().reading_history_db.as_ref().unwrap().count(), 0);

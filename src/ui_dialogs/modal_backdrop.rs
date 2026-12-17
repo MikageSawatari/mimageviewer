@@ -940,6 +940,9 @@ pub(crate) mod test_support {
             .push(egui::Event::PointerMoved(pos));
         harness.run_steps(1);
         for pressed in [true, false] {
+            if !pressed {
+                assert!(harness.ctx.input(|i| i.pointer.could_any_button_be_click()));
+            }
             harness.input_mut().events.push(egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -947,6 +950,9 @@ pub(crate) mod test_support {
                 modifiers: egui::Modifiers::NONE,
             });
             harness.run_steps(1);
+            if !pressed {
+                assert!(harness.ctx.input(|i| i.pointer.primary_clicked()));
+            }
         }
     }
 }
