@@ -3509,13 +3509,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 567); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference.
+        assert_eq!(entries.len(), 568); // Includes video_speed_cycle (§1.1141).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            198 // Includes fullscreen_progress_style (§1.1132) and the §1.1147 video preference.
+            199 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style and the §1.1147 preference.
         );
         assert_eq!(
             entries
@@ -3601,7 +3601,9 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 196); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference.
+        // 199 transferable fields include three still-chrome fields grouped into one wire key.
+        assert_eq!(wire.len(), 197); // 199 - 3 + 1, including video_speed_cycle (§1.1141).
+        assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

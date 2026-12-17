@@ -742,11 +742,9 @@ fn cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap(
         let hud = music_hud_rects(ctx.content_rect())[1];
         assert!(!indicator.intersects(hud));
         if speed {
-            // The reported composition: avoiding only the bottom HUD lands on the speed choices.
-            let label = crate::cvd_sim::label(app.settings.cvd_sim_kind, 50);
-            let old = crate::cvd_sim::indicator_rect(frame.owner_layout.free, &[hud],
-                crate::cvd_sim::indicator_label_size(&ctx, &label)).unwrap();
-            assert!(old.intersects(popup), "the old HUD-only layout reproduces the overlap");
+            // The speed choices now use their actual row height and sit above the HUD.
+            // Owner/plugin registration and indicator non-overlap are still checked above.
+            assert!(popup.bottom() <= hud.top() - 6.0 + 0.01);
         }
         // Close through real outside input; the next normal pass must not reuse the popup rect.
         let outside = egui::pos2(10.0, 100.0);

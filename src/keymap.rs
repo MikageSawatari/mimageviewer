@@ -13269,6 +13269,24 @@ mod tests {
         );
         egui_actions.extend([KeyAction::VideoPrevFile, KeyAction::VideoNextFile]);
 
+        // These routes consume a selected array element rather than a literal action.
+        let speed_actions = "KeyAction::VideoSpeedUp,KeyAction::VideoSpeedDown,KeyAction::VideoSpeedReset,KeyAction::VideoSpeedCycle,";
+        assert!(
+            egui_compact.contains(&format!(
+                "foractionin[{speed_actions}]{{ifself.keymap.consume_action_no_repeat(ctx,action)"
+            )),
+            "music speed consume route changed"
+        );
+        assert!(egui_compact.contains(&format!(
+            "[KeyAction::VideoRotateCw,KeyAction::VideoRotateCcw,{speed_actions}].into_iter().find(|action|self.keymap.consume_action_no_repeat(ctx,*action))"
+        )), "egui video speed consume route changed");
+        egui_actions.extend([
+            KeyAction::VideoSpeedUp,
+            KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedReset,
+            KeyAction::VideoSpeedCycle,
+        ]);
+
         // Intentionally native-only actions belong here only with a reason explaining why the
         // main-window egui path must not support them. There are currently none.
         const INTENTIONAL_NATIVE_ONLY: &[(KeyAction, &str)] = &[];
