@@ -1717,6 +1717,7 @@ pub(crate) fn start(
                         let render_clock = clock.clone();
                         let render_state = engine_state.clone();
                         let render_diag = diagnostics.clone();
+                        let written_diag = diagnostics.clone();
                         let mut previous: Option<std::time::Instant> = None;
                         return super::audio_device::exclusive::open(
                             stream_id,
@@ -1751,6 +1752,11 @@ pub(crate) fn start(
                                     &render_diag,
                                     diagnostics_enabled.then_some(entry),
                                 );
+                            },
+                            move |frames| {
+                                written_diag
+                                    .exclusive_written_frames_total
+                                    .fetch_add(frames as u64, Ordering::Relaxed);
                             },
                             lost,
                         );
@@ -2154,6 +2160,7 @@ fn run_pump(
     let mut last_diag_log_at = std::time::Instant::now();
     let mut last_silence_total_logged: u64 = 0;
     let mut last_callback_count_logged: u64 = 0;
+    let mut last_exclusive_written_frames = 0;
     let mut last_callback_late_count_logged: u64 = 0;
     let mut last_underrun_begin_seq_logged: u64 = 0;
     let mut last_underrun_end_seq_logged: u64 = 0;
@@ -3308,115 +3315,126 @@ fn run_pump(
                 last_underrun_end_seq_logged = underrun_end_seq;
                 let (interval_max_ns, late_max_ns, lock_wait_max_ns, fill_max_ns) =
                     diagnostics.take_interval_maxima_ns();
-                crate::perf::event(
-                    "audio_out",
-                    "snapshot",
-                    None,
-                    0,
-                    &[
-                        ("underrun_active", serde_json::Value::from(cur_underrun)),
-                        (
-                            "silence_ms_last_sec",
-                            serde_json::Value::from(silence_delta_ms),
+                let mut fields = vec![
+                    ("underrun_active", serde_json::Value::from(cur_underrun)),
+                    (
+                        "silence_ms_last_sec",
+                        serde_json::Value::from(silence_delta_ms),
+                    ),
+                    ("processed_secs", serde_json::Value::from(processed_secs)),
+                    (
+                        "raw_pending_secs",
+                        serde_json::Value::from(clock.audio_raw_pending_secs()),
+                    ),
+                    (
+                        "audio_tx_queued_secs",
+                        serde_json::Value::from(clock.audio_tx_queued_secs()),
+                    ),
+                    ("callback_count", serde_json::Value::from(callback_count)),
+                    (
+                        "callback_count_delta",
+                        serde_json::Value::from(callback_count_delta),
+                    ),
+                    (
+                        "callback_late_count",
+                        serde_json::Value::from(callback_late_count),
+                    ),
+                    (
+                        "callback_late_count_delta",
+                        serde_json::Value::from(callback_late_count_delta),
+                    ),
+                    (
+                        "callback_expected_period_ms",
+                        serde_json::Value::from(
+                            diagnostics
+                                .callback_expected_period_ns
+                                .load(Ordering::Acquire) as f64
+                                / 1.0e6,
                         ),
-                        ("processed_secs", serde_json::Value::from(processed_secs)),
-                        (
-                            "raw_pending_secs",
-                            serde_json::Value::from(clock.audio_raw_pending_secs()),
+                    ),
+                    (
+                        "callback_interval_ms_latest",
+                        serde_json::Value::from(
+                            diagnostics
+                                .callback_interval_latest_ns
+                                .load(Ordering::Acquire) as f64
+                                / 1.0e6,
                         ),
-                        (
-                            "audio_tx_queued_secs",
-                            serde_json::Value::from(clock.audio_tx_queued_secs()),
+                    ),
+                    (
+                        "callback_latest_wall_ns",
+                        serde_json::Value::from(
+                            diagnostics.callback_latest_wall_ns.load(Ordering::Acquire),
                         ),
-                        ("callback_count", serde_json::Value::from(callback_count)),
-                        (
-                            "callback_count_delta",
-                            serde_json::Value::from(callback_count_delta),
+                    ),
+                    (
+                        "callback_interval_ms_max",
+                        serde_json::Value::from(interval_max_ns as f64 / 1.0e6),
+                    ),
+                    (
+                        "callback_late_ms_max",
+                        serde_json::Value::from(late_max_ns as f64 / 1.0e6),
+                    ),
+                    (
+                        "buffer_lock_wait_ms_max",
+                        serde_json::Value::from(lock_wait_max_ns as f64 / 1.0e6),
+                    ),
+                    (
+                        "fill_ms_max",
+                        serde_json::Value::from(fill_max_ns as f64 / 1.0e6),
+                    ),
+                    (
+                        "seek_serial",
+                        serde_json::Value::from(
+                            diagnostics.callback_seek_serial.load(Ordering::Acquire),
                         ),
-                        (
-                            "callback_late_count",
-                            serde_json::Value::from(callback_late_count),
+                    ),
+                    (
+                        "engine_state",
+                        serde_json::Value::from(
+                            diagnostics.callback_engine_state.load(Ordering::Acquire),
                         ),
-                        (
-                            "callback_late_count_delta",
-                            serde_json::Value::from(callback_late_count_delta),
+                    ),
+                    (
+                        "stream_id",
+                        serde_json::Value::from(
+                            diagnostics.audio_stream_id.load(Ordering::Acquire),
                         ),
-                        (
-                            "callback_expected_period_ms",
-                            serde_json::Value::from(
-                                diagnostics
-                                    .callback_expected_period_ns
-                                    .load(Ordering::Acquire) as f64
-                                    / 1.0e6,
-                            ),
+                    ),
+                    (
+                        "underrun_begin_seq",
+                        serde_json::Value::from(underrun_begin_seq),
+                    ),
+                    (
+                        "underrun_begin_delta",
+                        serde_json::Value::from(underrun_begin_delta),
+                    ),
+                    (
+                        "underrun_end_seq",
+                        serde_json::Value::from(underrun_end_seq),
+                    ),
+                    (
+                        "underrun_end_delta",
+                        serde_json::Value::from(underrun_end_delta),
+                    ),
+                ];
+                let written = diagnostics
+                    .exclusive_written_frames_total
+                    .load(Ordering::Relaxed);
+                if clock.audio_output_request.get().is_some_and(|request| {
+                    matches!(request.state(),
+                    super::audio_device::OutputState::Ready { format, .. }
+                        if format.backend == super::audio_device::BackendKind::WasapiExclusive)
+                }) {
+                    fields.push((
+                        "written_frames_delta",
+                        serde_json::Value::from(
+                            written.saturating_sub(last_exclusive_written_frames),
                         ),
-                        (
-                            "callback_interval_ms_latest",
-                            serde_json::Value::from(
-                                diagnostics
-                                    .callback_interval_latest_ns
-                                    .load(Ordering::Acquire) as f64
-                                    / 1.0e6,
-                            ),
-                        ),
-                        (
-                            "callback_latest_wall_ns",
-                            serde_json::Value::from(
-                                diagnostics.callback_latest_wall_ns.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "callback_interval_ms_max",
-                            serde_json::Value::from(interval_max_ns as f64 / 1.0e6),
-                        ),
-                        (
-                            "callback_late_ms_max",
-                            serde_json::Value::from(late_max_ns as f64 / 1.0e6),
-                        ),
-                        (
-                            "buffer_lock_wait_ms_max",
-                            serde_json::Value::from(lock_wait_max_ns as f64 / 1.0e6),
-                        ),
-                        (
-                            "fill_ms_max",
-                            serde_json::Value::from(fill_max_ns as f64 / 1.0e6),
-                        ),
-                        (
-                            "seek_serial",
-                            serde_json::Value::from(
-                                diagnostics.callback_seek_serial.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "engine_state",
-                            serde_json::Value::from(
-                                diagnostics.callback_engine_state.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "stream_id",
-                            serde_json::Value::from(
-                                diagnostics.audio_stream_id.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "underrun_begin_seq",
-                            serde_json::Value::from(underrun_begin_seq),
-                        ),
-                        (
-                            "underrun_begin_delta",
-                            serde_json::Value::from(underrun_begin_delta),
-                        ),
-                        (
-                            "underrun_end_seq",
-                            serde_json::Value::from(underrun_end_seq),
-                        ),
-                        (
-                            "underrun_end_delta",
-                            serde_json::Value::from(underrun_end_delta),
-                        ),
-                    ],
-                );
+                    ));
+                }
+                last_exclusive_written_frames = written;
+                crate::perf::event("audio_out", "snapshot", None, 0, &fields);
                 last_diag_log_at = log_now;
             }
 
@@ -4777,6 +4795,112 @@ mod tests {
             seek_serial: 0,
             pdc_latency_secs_at_process: 0.0,
             effetune_generation: None,
+        }
+    }
+
+    #[test]
+    fn polled_variable_writes_fill_output_clock_tracks_real_device_rate_and_transport() {
+        use super::super::audio_device::exclusive::{Wake, render_loop};
+        use std::cell::Cell;
+        for quantum in [512u32, 441] {
+            for scenario in [
+                "continuous",
+                "initial_silence",
+                "pause_resume",
+                "queue_exhausted",
+            ] {
+                let clock = make_clock();
+                let buffer = make_buffer(44_100);
+                let diagnostics = make_diag();
+                let state = playing_state();
+                let start = std::time::Instant::now();
+                let elapsed = Cell::new(0u64);
+                let queued = Cell::new(0u32);
+                let device_consumed = Cell::new(0u64);
+                let writes = Cell::new(0u64);
+                let wakes = Cell::new(0usize);
+                render_loop(
+                    1764,
+                    std::time::Duration::from_millis(220),
+                    || Ok::<_, &str>(queued.get()),
+                    |frames| {
+                        let secs = elapsed.get() as f64 / 1e9;
+                        let silent = (scenario == "initial_silence" && secs < 1.0)
+                            || (scenario == "queue_exhausted" && secs > 50.0);
+                        let paused = scenario == "pause_resume" && (30.0..32.0).contains(&secs);
+                        state.store(
+                            if paused {
+                                state_code::PAUSED
+                            } else {
+                                state_code::PLAYING
+                            },
+                            Ordering::Release,
+                        );
+                        if !silent && !paused {
+                            let pts = diagnostics.output_frames_total.load(Ordering::Acquire)
+                                as f64
+                                / 44_100.0;
+                            buffer.lock().unwrap().processed.push_back(make_chunk(
+                                vec![0.25; frames as usize * 2],
+                                pts,
+                                88_200.0,
+                            ));
+                        }
+                        let mut out = vec![0.0; frames as usize * 2];
+                        super::super::clock::with_audio_output_wall_for_test(
+                            start + std::time::Duration::from_nanos(elapsed.get()),
+                            || fill_output(&mut out, &buffer, &clock, &state, &diagnostics, None),
+                        );
+                        if silent || paused {
+                            assert!(out.iter().all(|sample| *sample == 0.0));
+                        }
+                        writes.set(writes.get() + frames as u64);
+                        queued.set(queued.get() + frames);
+                        Ok(())
+                    },
+                    || Ok(()),
+                    || Ok(()),
+                    || {
+                        let n = wakes.get();
+                        if n == 20_000 {
+                            return Ok(Wake::Stop);
+                        }
+                        let ns = elapsed.get() + [3, 7, 4, 6, 5][n % 5] * 1_000_000;
+                        elapsed.set(ns);
+                        let target = ns * 44_100 / 1_000_000_000 / quantum as u64 * quantum as u64;
+                        let take = (target - device_consumed.get()) as u32;
+                        assert!(queued.get() > take);
+                        queued.set(queued.get() - take);
+                        device_consumed.set(target);
+                        wakes.set(n + 1);
+                        Ok(Wake::Audio)
+                    },
+                    || start + std::time::Duration::from_nanos(elapsed.get()),
+                    || "full timeout",
+                )
+                .unwrap();
+                assert_eq!(writes.get() - 1764, device_consumed.get());
+                let consumed_secs =
+                    diagnostics.output_frames_total.load(Ordering::Acquire) as f64 / 44_100.0;
+                // The clock reports written PCM, including the initial prefill. Its 1.02 cap
+                // can trail by one device quantum after a short wake, never cumulatively.
+                assert!(
+                    (clock.now_secs() - consumed_secs).abs() < 0.020,
+                    "{quantum} {scenario}: clock={} consumed={consumed_secs}",
+                    clock.now_secs()
+                );
+                let expected = match scenario {
+                    "initial_silence" => 99.04,
+                    "pause_resume" => 98.04,
+                    "queue_exhausted" => 50.04,
+                    _ => 100.04,
+                };
+                // 40ms prefill + <= one device quantum and one 7ms wake at each boundary.
+                assert!(
+                    (consumed_secs - expected).abs() < 0.040,
+                    "{scenario}: {consumed_secs}"
+                );
+            }
         }
     }
 

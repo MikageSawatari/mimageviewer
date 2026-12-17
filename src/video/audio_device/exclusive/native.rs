@@ -42,6 +42,33 @@ impl Drop for Event {
         }
     }
 }
+struct Timer(HANDLE);
+impl Timer {
+    fn new() -> windows::core::Result<Self> {
+        unsafe {
+            CreateWaitableTimerExW(
+                None,
+                PCWSTR::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+            .map(Self)
+        }
+    }
+    fn arm(&self, wake_100ns: i64) -> windows::core::Result<()> {
+        let due = -wake_100ns.max(1);
+        unsafe { SetWaitableTimer(self.0, &due, 0, None, None, false) }
+    }
+}
+impl Drop for Timer {
+    fn drop(&mut self) {
+        unsafe {
+            if let Err(error) = CloseHandle(self.0) {
+                crate::logger::log(format!("exclusive timer close: {error}"));
+            }
+        }
+    }
+}
 struct Mmcss(HANDLE);
 impl Drop for Mmcss {
     fn drop(&mut self) {
@@ -155,8 +182,8 @@ fn require_active(device: &IMMDevice) -> windows::core::Result<()> {
         ))
     }
 }
-fn wait_for_render(stop: &Event, audio: &Event, timeout: u32) -> windows::core::Result<Wake> {
-    let result = unsafe { WaitForMultipleObjects(&[stop.0, audio.0], false, timeout) };
+fn wait_for_render(stop: &Event, audio: HANDLE, timeout: u32) -> windows::core::Result<Wake> {
+    let result = unsafe { WaitForMultipleObjects(&[stop.0, audio], false, timeout) };
     if result == WAIT_OBJECT_0 {
         Ok(Wake::Stop)
     } else if result.0 == WAIT_OBJECT_0.0 + 1 {
@@ -247,6 +274,7 @@ pub(in crate::video) fn open(
     label: String,
     rate: u32,
     mut render: impl FnMut(&mut [f32]) + Send + 'static,
+    mut written: impl FnMut(u32) + Send + 'static,
     lost: impl Fn(String) + Send + 'static,
 ) -> Result<(PhysicalStream, OpenedFormat), String> {
     let stop = Arc::new(Event::new(true).map_err(|e| e.to_string())?);
@@ -270,7 +298,7 @@ pub(in crate::video) fn open(
                                 ))
                             },
                         );
-                        let audio = Event::new(false)?;
+                        let timer = Timer::new()?;
                         let device = endpoint(&id)?;
                         let client = client(&device)?;
                         let candidate = negotiate(&client, rate)?.ok_or_else(|| {
@@ -288,35 +316,25 @@ pub(in crate::video) fn open(
                             client.GetDevicePeriod(Some(&mut period), None)?;
                         }
                         period = period.max(1);
-                        let initialize = |client: &IAudioClient, period| unsafe {
-                            client.Initialize(
-                                AUDCLNT_SHAREMODE_EXCLUSIVE,
-                                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                                period,
-                                period,
-                                std::ptr::addr_of!(format.Format),
-                                None,
-                            )
-                        };
-                        let (client, period) = initialize_aligned(
-                            client,
-                            period,
-                            rate,
-                            initialize,
-                            |client| unsafe { client.GetBufferSize() },
-                            || self::client(&device),
-                            |error| error.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED,
-                        )?;
-                        unsafe {
-                            client.SetEventHandle(audio.0)?;
-                        }
+                        initialize_polled(period, |buffer, period| {
+                            let result = unsafe {
+                                client.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, 0, buffer, period,
+                                    std::ptr::addr_of!(format.Format), None)
+                            };
+                            if let Err(error) = &result {
+                                if error.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED {
+                                    crate::logger::log("exclusive timer initialization: buffer size not aligned; using shared output");
+                                }
+                            }
+                            result
+                        })?;
                         let frames = unsafe { client.GetBufferSize()? };
                         let output: IAudioRenderClient = unsafe { client.GetService()? };
                         let mut samples = vec![0.0; frames as usize * 2];
                         let mut converter = Converter::default();
-                        let mut write = || -> windows::core::Result<()> {
-                            render_to_device(&mut render, &mut samples, |samples| {
-                                let data = unsafe { output.GetBuffer(frames)? };
+                        let mut write = |available: u32| -> windows::core::Result<()> {
+                            render_to_device(&mut render, &mut samples[..available as usize * 2], |samples| {
+                                let data = unsafe { output.GetBuffer(available)? };
                                 let bytes = unsafe {
                                     std::slice::from_raw_parts_mut(
                                         data,
@@ -325,8 +343,9 @@ pub(in crate::video) fn open(
                                 };
                                 render_bytes(samples, &mut converter, candidate.encoding, bytes);
                                 unsafe {
-                                    output.ReleaseBuffer(frames, 0)?;
+                                    output.ReleaseBuffer(available, 0)?;
                                 }
+                                written(available);
                                 Ok(())
                             })
                         };
@@ -334,9 +353,14 @@ pub(in crate::video) fn open(
                         let mut opened = OpenedFormat::shared(rate, id, label);
                         opened.backend = BackendKind::WasapiExclusive;
                         opened.encoding = candidate.encoding.sample_encoding();
-                        let timeout = (period.saturating_mul(2) / 10_000 + 200)
-                            .clamp(1, u32::MAX as i64) as u32;
+                        opened.device_buffer_duration = Duration::from_secs_f64(frames as f64 / rate as f64);
+                        let wake_100ns = (period / 2).max(1);
+                        let timeout = Duration::from_nanos(period.saturating_mul(200) as u64)
+                            + Duration::from_millis(200);
                         let running = render_loop(
+                            frames,
+                            timeout,
+                            || unsafe { client.GetCurrentPadding() },
                             &mut write,
                             || {
                                 unsafe {
@@ -350,6 +374,8 @@ pub(in crate::video) fn open(
                                         ("backend", "WasapiExclusive".into()),
                                         ("sample_rate", rate.into()),
                                         ("period_100ns", period.into()),
+                                        ("buffer_frames", frames.into()),
+                                        ("wake_100ns", wake_100ns.into()),
                                         ("mmcss", mmcss.is_some().into()),
                                     ],
                                 );
@@ -357,7 +383,10 @@ pub(in crate::video) fn open(
                                 announced = true;
                                 Ok(())
                             },
-                            || wait_for_render(&worker_stop, &audio, timeout),
+                            || timer.arm(wake_100ns),
+                            || wait_for_render(&worker_stop, timer.0, INFINITE),
+                            Instant::now,
+                            || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full"),
                         );
                         running?;
                         Ok(())
@@ -453,7 +482,7 @@ mod tests {
         let signal = stop.clone();
         let worker = std::thread::spawn(move || {
             let audio = Event::new(false).unwrap();
-            matches!(wait_for_render(&stop, &audio, 1000).unwrap(), Wake::Stop)
+            matches!(wait_for_render(&stop, audio.0, 1000).unwrap(), Wake::Stop)
         });
         unsafe {
             SetEvent(signal.0).unwrap();
@@ -465,7 +494,7 @@ mod tests {
         let stop = Event::new(true).unwrap();
         let audio = Event::new(false).unwrap();
         assert_eq!(
-            wait_for_render(&stop, &audio, 1).err().unwrap().code(),
+            wait_for_render(&stop, audio.0, 1).err().unwrap().code(),
             AUDCLNT_E_DEVICE_INVALIDATED
         );
         unsafe {
@@ -473,10 +502,29 @@ mod tests {
             SetEvent(audio.0).unwrap();
         }
         assert!(matches!(
-            wait_for_render(&stop, &audio, 0).unwrap(),
+            wait_for_render(&stop, audio.0, 0).unwrap(),
             Wake::Stop
         ));
     }
+    #[test]
+    fn high_resolution_timer_wakes_and_stop_interrupts_next_wait() {
+        let stop = Event::new(true).unwrap();
+        let timer = Timer::new().unwrap();
+        timer.arm(1).unwrap();
+        assert!(matches!(
+            wait_for_render(&stop, timer.0, 1000).unwrap(),
+            Wake::Audio
+        ));
+        timer.arm(10_000_000).unwrap();
+        unsafe {
+            SetEvent(stop.0).unwrap();
+        }
+        assert!(matches!(
+            wait_for_render(&stop, timer.0, 0).unwrap(),
+            Wake::Stop
+        ));
+    }
+
     #[test]
     #[ignore = "probe: requires a real WASAPI endpoint"]
     fn probe_exclusive_default_device_capabilities() {
@@ -516,6 +564,7 @@ mod tests {
                 out.fill(0.0);
                 count.fetch_add(1, Ordering::AcqRel);
             },
+            |_| {},
             move |error| {
                 lost.lock().unwrap().push(error);
             },

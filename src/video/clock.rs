@@ -304,6 +304,41 @@ pub(crate) fn pts_clears_seek_override(frame_pts: f64, now: f64) -> bool {
 /// 固定マージン。60fps/120fps で未来フレームを過剰に拾わないよう 1ms に抑える。
 pub(crate) const DISPLAY_LEAD_TOLERANCE_SECS: f64 = 0.001;
 
+#[cfg(test)]
+thread_local! {
+    static AUDIO_OUTPUT_WALL_FOR_TEST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn audio_output_wall_now() -> Instant {
+    #[cfg(test)]
+    if let Some(wall) = AUDIO_OUTPUT_WALL_FOR_TEST.with(|cell| cell.get()) {
+        return wall;
+    }
+    Instant::now()
+}
+
+#[cfg(test)]
+pub(super) fn with_audio_output_wall_for_test<T>(wall: Instant, body: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AUDIO_OUTPUT_WALL_FOR_TEST.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(AUDIO_OUTPUT_WALL_FOR_TEST.with(|cell| cell.replace(Some(wall))));
+    body()
+}
+
+pub(crate) fn fallback_anchor_allowed(
+    pts: f64,
+    now: f64,
+    seeking: bool,
+    first_of_serial: bool,
+) -> bool {
+    pts_clears_seek_override(pts, now)
+        && (seeking || first_of_serial || pts <= now + DISPLAY_LEAD_TOLERANCE_SECS)
+}
+
 /// `clear_seek_target_override` の 4 通りの結果を 1 つの perf event で記録するヘルパ。
 /// `crate::perf::is_enabled()` が false なら何もせず即 return (= 引数の評価コスト
 /// だけ、JSON 値のアロケーションは発生しない)。
@@ -520,7 +555,7 @@ impl AvClock {
     /// 次のリファクタ機会に cap 撤去を再検討する。
     pub fn set_audio_pts(&self, pts_secs: f64) {
         let prev = self.master_clock.anchor();
-        let wall = Instant::now();
+        let wall = audio_output_wall_now();
         let prev_audio_pts = if matches!(prev.source, ClockSource::Audio) {
             prev.pts_secs
         } else {
@@ -589,7 +624,7 @@ impl AvClock {
     ///   その間は新 latency 基準で映像位置が表示される (= 厳密には 300ms 以内
     ///   ずれる可能性あり、許容)
     pub fn set_audio_pts_jump(&self, pts_secs: f64) {
-        let wall = Instant::now();
+        let wall = audio_output_wall_now();
         let pts = pts_secs.max(0.0);
         self.write_audio_anchor_at(pts, wall);
     }
@@ -1524,6 +1559,27 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
 
+    #[test]
+    fn fallback_anchor_allowed_table_preserves_seek_first_and_late_frames() {
+        for seeking in [false, true] {
+            for first in [false, true] {
+                for (pts, near, eligible) in [
+                    (11.0, false, true),
+                    (10.001, true, true),
+                    (10.0, true, true),
+                    (9.5, true, true),
+                    (9.25, true, true),
+                    (9.249, true, false),
+                ] {
+                    assert_eq!(
+                        fallback_anchor_allowed(pts, 10.0, seeking, first),
+                        eligible && (seeking || first || near),
+                        "pts={pts}, seeking={seeking}, first={first}"
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn seek_request_test_ownership_blocks_only_demux_consumption() {
         let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));

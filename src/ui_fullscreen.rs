@@ -11925,6 +11925,17 @@ pub(crate) struct MusicChromeViewState {
     pub(crate) show_close: bool,
 }
 
+impl MusicChromeViewState {
+    fn restrict_to_error_controls(&mut self) {
+        self.show_close = true;
+        self.show_window_toggle = false;
+        self.show_side_panel_mode = false;
+        self.show_back_to_video = false;
+        self.show_vst = false;
+        self.show_row_stepper = false;
+    }
+}
+
 #[cfg(windows)]
 fn draw_music_top_chrome_surface(
     ui: &mut egui::Ui,
@@ -66841,6 +66852,14 @@ impl App {
                 egui::FontId::proportional(20.0),
                 egui::Color32::from_rgb(255, 120, 120),
             );
+            let mut chrome =
+                self.active_music_chrome_view_state(fs_idx, name, pos, dur, playing, false);
+            chrome.restrict_to_error_controls();
+            let response =
+                self.draw_music_top_chrome(ui, top_rect, fs_idx, &chrome, fg, accent, true, false);
+            if response.close_clicked {
+                self.music_view_close_requested = true;
+            }
             return MusicViewFrameUiState::default();
         }
 
@@ -110666,6 +110685,52 @@ mod music_overflow_tests {
     }
 
     #[test]
+    fn music_error_top_chrome_snapshot() {
+        let mut fonts_ready = false;
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(820.0, 300.0))
+            .build_ui(move |root_ui| {
+                crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                    let ctx = root_ui.ctx().clone();
+                    crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Dark);
+                    if !fonts_ready {
+                        crate::ui_fonts::configure_fonts(&ctx);
+                        fonts_ready = true;
+                        ctx.request_repaint();
+                        return;
+                    }
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(root_ui, |ui| {
+                            let mut state = chrome();
+                            state.restrict_to_error_controls();
+                            let full = ui.max_rect();
+                            ui.painter().rect_filled(
+                                full,
+                                0.0,
+                                crate::ui_music_timeline::MUSIC_VIEW_BG,
+                            );
+                            draw_music_top_chrome_surface(
+                                ui,
+                                music_hud_rects(full)[0],
+                                0,
+                                &state,
+                                egui::Color32::from_gray(220),
+                                egui::Color32::from_rgb(90, 150, 220),
+                                true,
+                                false,
+                                false,
+                                crate::settings::FsSidePanelMode::ClickToShow,
+                                &crate::keymap::Keymap::from_settings(&Default::default()),
+                            );
+                        });
+                });
+            });
+        harness.run();
+        harness.snapshot("music_error_top_chrome");
+    }
+
+    #[test]
     fn music_overflow_snapshot_hud_normal() {
         snapshot("music_overflow_hud_normal", 820.0, false);
     }
@@ -111359,6 +111424,120 @@ mod music_overflow_tests {
                 "Escape retains its fullscreen-close operation"
             );
             assert_eq!(app.music_timeline_row_secs, before_row);
+        }
+    }
+
+    #[test]
+    fn music_error_top_bar_real_path_has_title_close_only_and_unlocks_scan() {
+        for video_audio in [false, true] {
+            for scanning in [false, true] {
+                let (mut app, ctx) = fixture();
+                if video_audio {
+                    app.video_audio_mode = Some(0);
+                }
+                let path = match app.fs_cache.get_mut(&0).unwrap() {
+                    FsCacheEntry::Video { player, .. } => {
+                        player.set_error_for_test("output lost".into());
+                        player.path().clone()
+                    }
+                    _ => unreachable!(),
+                };
+                if scanning {
+                    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                        owner_context_id: crate::app::ViewerContextId::for_test(0),
+                        fs_idx: 0,
+                        stream_index: 1,
+                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        progress: std::sync::Arc::new(
+                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                        ),
+                        rx: std::sync::mpsc::channel().1,
+                        was_playing: false,
+                        file_path: path,
+                        target_lufs_milli: -14_000,
+                        provisional_applied: false,
+                        provisional_result: None,
+                        _join: std::thread::spawn(|| {}),
+                    });
+                    assert!(
+                        app.music_normalize_modal_active(0),
+                        "video_audio={video_audio}, scanning={scanning}"
+                    );
+                }
+                // The embedded viewport's Window starts with an invisible sizing pass.
+                // Settle three frames as in `open`, but verify that the first error
+                // frame already releases the scan lock before reading painted text.
+                let _ = frame(&mut app, &ctx, vec![], egui::Modifiers::NONE);
+                assert!(
+                    !app.music_normalize_modal_active(0),
+                    "first error frame: video_audio={video_audio}, scanning={scanning}"
+                );
+                for _ in 0..2 {
+                    let _ = frame(&mut app, &ctx, vec![], egui::Modifiers::NONE);
+                }
+                let output = frame(&mut app, &ctx, vec![], egui::Modifiers::NONE);
+                assert!(
+                    !app.music_normalize_modal_active(0),
+                    "video_audio={video_audio}, scanning={scanning}"
+                );
+                let scope: egui::Id = ctx
+                    .data(|data| data.get_temp(egui::Id::unique("music_backing_drawn_ui_id")))
+                    .unwrap();
+                let close = ctx
+                    .read_response(scope.with(("music_top_close", 0usize)))
+                    .unwrap();
+                for name in [
+                    "music_top_window",
+                    "music_top_side_panel_mode",
+                    "music_top_back_to_video",
+                    "music_top_vst",
+                    "music_row_minus",
+                    "music_row_plus",
+                    "music_top_overflow",
+                    "music_hud_play",
+                    "music_hud_seek",
+                ] {
+                    assert!(
+                        ctx.read_response(scope.with((name, 0usize))).is_none(),
+                        "{name}: video_audio={video_audio}, scanning={scanning}"
+                    );
+                }
+                fn text(shape: &egui::epaint::Shape, result: &mut String) {
+                    match shape {
+                        egui::epaint::Shape::Text(t) => {
+                            result.push_str(t.galley.text());
+                        }
+                        egui::epaint::Shape::Vec(shapes) => {
+                            for shape in shapes {
+                                text(shape, result);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let mut painted = String::new();
+                for shape in &output.shapes {
+                    text(&shape.shape, &mut painted);
+                }
+                assert!(
+                    painted.contains("music-overflow.flac"),
+                    "video_audio={video_audio}, scanning={scanning}, painted={painted:?}"
+                );
+                assert!(
+                    painted.contains("音声を再生できません"),
+                    "video_audio={video_audio}, scanning={scanning}, painted={painted:?}"
+                );
+                frame(
+                    &mut app,
+                    &ctx,
+                    click(close.rect.center(), false),
+                    egui::Modifiers::NONE,
+                );
+                assert_eq!(
+                    app.fullscreen_idx, None,
+                    "close uses the normal fullscreen close path: video_audio={video_audio}, scanning={scanning}"
+                );
+            }
         }
     }
 

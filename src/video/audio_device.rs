@@ -52,6 +52,7 @@ pub struct OpenedFormat {
     pub endpoint_id: String,
     pub label: String,
     pub generation: u64,
+    pub device_buffer_duration: Duration,
 }
 impl OpenedFormat {
     pub(super) fn shared(sample_rate: u32, endpoint_id: String, label: String) -> Self {
@@ -65,6 +66,7 @@ impl OpenedFormat {
             endpoint_id,
             label,
             generation: 1,
+            device_buffer_duration: Duration::ZERO,
         }
     }
 }
@@ -217,6 +219,14 @@ impl AudioOutputRequest {
             .unwrap()
             .insert((endpoint, notice.clone()))
             .then_some(notice)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_ready_format_for_test(&self, format: OpenedFormat) {
+        self.inner.lock().unwrap().state = OutputState::Ready {
+            sample_rate: format.sample_rate,
+            format,
+        };
     }
 
     pub fn state(&self) -> OutputState {

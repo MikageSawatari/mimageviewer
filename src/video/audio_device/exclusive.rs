@@ -141,47 +141,49 @@ pub fn choose_format(mut supported: impl FnMut(Candidate) -> bool) -> Option<Can
     }
     None
 }
-pub fn aligned_period(frames: u32, rate: u32) -> i64 {
-    ((frames as u64 * 10_000_000 + rate as u64 / 2) / rate as u64).max(1) as i64
-}
-pub fn initialize_aligned<C, E>(
-    client: C,
+/// Initialize exactly once: timer-driven exclusive uses distinct buffer and period values.
+fn initialize_polled<E>(
     period: i64,
-    rate: u32,
-    mut initialize: impl FnMut(&C, i64) -> Result<(), E>,
-    size: impl FnOnce(&C) -> Result<u32, E>,
-    recreate: impl FnOnce() -> Result<C, E>,
-    alignment_error: impl FnOnce(&E) -> bool,
-) -> Result<(C, i64), E> {
-    match initialize(&client, period) {
-        Ok(()) => Ok((client, period)),
-        Err(error) => {
-            if !alignment_error(&error) {
-                return Err(error);
-            }
-            let period = aligned_period(size(&client)?, rate);
-            drop(client);
-            let client = recreate()?;
-            initialize(&client, period)?;
-            Ok((client, period))
-        }
-    }
+    initialize: impl FnOnce(i64, i64) -> Result<(), E>,
+) -> Result<(), E> {
+    initialize(period.saturating_mul(4), period)
 }
+
 pub enum Wake {
     Audio,
     Stop,
 }
-pub fn render_loop<E>(
-    mut write: impl FnMut() -> Result<(), E>,
+
+/// The same loop drives WASAPI and deterministic fake devices. `now` is Instant-based in
+/// production; injecting it lets tests advance device time without sleeping.
+pub(in crate::video) fn render_loop<E>(
+    frames: u32,
+    full_timeout: Duration,
+    mut padding: impl FnMut() -> Result<u32, E>,
+    mut write: impl FnMut(u32) -> Result<(), E>,
     start: impl FnOnce() -> Result<(), E>,
+    mut arm: impl FnMut() -> Result<(), E>,
     mut wait: impl FnMut() -> Result<Wake, E>,
+    mut now: impl FnMut() -> Instant,
+    stalled: impl Fn() -> E,
 ) -> Result<(), E> {
-    write()?;
+    write(frames)?;
+    arm()?; // A timer failure here is an open failure, before Start/Ready.
     start()?;
+    let mut last_write = now();
     loop {
         match wait()? {
             Wake::Stop => return Ok(()),
-            Wake::Audio => write()?,
+            Wake::Audio => {
+                let available = frames.saturating_sub(padding()?);
+                if available > 0 {
+                    write(available)?;
+                    last_write = now();
+                } else if now().saturating_duration_since(last_write) > full_timeout {
+                    return Err(stalled());
+                }
+                arm()?;
+            }
         }
     }
 }
@@ -506,81 +508,188 @@ mod tests {
         );
     }
     #[test]
-    fn alignment_rounds_to_nonzero_device_period() {
-        assert_eq!(aligned_period(480, 48_000), 100_000);
-        assert_eq!(aligned_period(0, 48_000), 1);
-    }
-    #[test]
-    fn alignment_drops_old_client_before_reactivation_and_never_retries_other_errors() {
-        use std::cell::RefCell;
-        let events = RefCell::new(Vec::new());
-        struct Client<'a>(&'a RefCell<Vec<&'static str>>);
-        impl Drop for Client<'_> {
-            fn drop(&mut self) {
-                self.0.borrow_mut().push("drop");
-            }
+    fn polled_initialize_uses_four_period_buffer_and_never_retries_not_aligned() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        for result in [Ok(()), Err("NOT_ALIGNED"), Err("other")] {
+            assert_eq!(
+                initialize_polled(100_000, |buffer, period| {
+                    calls.borrow_mut().push((buffer, period));
+                    result
+                }),
+                result
+            );
         }
-        let mut count = 0;
-        let (client, period) = initialize_aligned(
-            Client(&events),
-            10,
-            48_000,
-            |_, _| {
-                count += 1;
-                events.borrow_mut().push("initialize");
-                if count == 1 { Err(1) } else { Ok(()) }
-            },
-            |_| {
-                events.borrow_mut().push("size");
-                Ok(480)
-            },
-            || {
-                events.borrow_mut().push("activate");
-                Ok(Client(&events))
-            },
-            |e| *e == 1,
-        )
-        .unwrap();
-        assert_eq!(period, 100_000);
-        assert_eq!(
-            *events.borrow(),
-            vec!["initialize", "size", "drop", "activate", "initialize"]
-        );
-        drop(client);
-        assert!(
-            initialize_aligned(
-                (),
-                10,
-                48_000,
-                |_, _| Err(2),
-                |_| panic!("not alignment"),
-                || panic!("not retryable"),
-                |e| *e == 1
-            )
-            .is_err()
-        );
+        assert_eq!(*calls.borrow(), vec![(400_000, 100_000); 3]);
     }
+
     #[test]
-    fn initial_write_precedes_start_and_stop_or_timeout_exits_without_an_audio_event() {
-        let events = std::cell::RefCell::new(Vec::new());
-        render_loop(
-            || {
-                events.borrow_mut().push("write");
-                Ok::<_, ()>(())
-            },
-            || {
-                events.borrow_mut().push("start");
-                Ok(())
-            },
-            || Ok(Wake::Stop),
-        )
-        .unwrap();
-        assert_eq!(*events.borrow(), vec!["write", "start"]);
-        let result = render_loop(
-            || Ok::<_, &str>(()),
-            || Ok(()),
-            || Err("device event timeout"),
-        );
-        assert_eq!(result, Err("device event timeout"));
+    fn polled_device_refills_only_consumed_frames_with_jitter_and_never_empties() {
+        use std::cell::Cell;
+        for quantum in [512u32, 441] {
+            let start = Instant::now();
+            let elapsed = Cell::new(0u64);
+            let queued = Cell::new(0u32);
+            let consumed = Cell::new(0u64);
+            let written = Cell::new(0u64);
+            let wakes = Cell::new(0usize);
+            let started = Cell::new(false);
+            render_loop(
+                1764,
+                Duration::from_millis(220),
+                || Ok::<_, &str>(queued.get()),
+                |frames| {
+                    assert!(frames > 0);
+                    if !started.get() {
+                        assert_eq!(frames, 1764);
+                    }
+                    queued.set(queued.get() + frames);
+                    written.set(written.get() + frames as u64);
+                    Ok(())
+                },
+                || {
+                    assert_eq!(queued.get(), 1764);
+                    started.set(true);
+                    Ok(())
+                },
+                || Ok(()),
+                || {
+                    let n = wakes.get();
+                    if n == 20_000 {
+                        return Ok(Wake::Stop);
+                    }
+                    // Deterministic 3..7ms wake jitter, independent of device quantum.
+                    let ns = elapsed.get() + [3, 7, 4, 6, 5][n % 5] * 1_000_000;
+                    elapsed.set(ns);
+                    let target = (ns * 44_100 / 1_000_000_000 / quantum as u64) * quantum as u64;
+                    let take = (target - consumed.get()) as u32;
+                    assert!(queued.get() > take, "device ran empty at wake {n}");
+                    queued.set(queued.get() - take);
+                    consumed.set(target);
+                    wakes.set(n + 1);
+                    Ok(Wake::Audio)
+                },
+                || start + Duration::from_nanos(elapsed.get()),
+                || "full timeout",
+            )
+            .unwrap();
+            // Exclude the initial prefill, which is still queued when stopped.
+            assert_eq!(written.get() - 1764, consumed.get());
+            assert_eq!(queued.get(), 1764);
+        }
+    }
+
+    #[test]
+    fn polled_full_buffer_skips_render_times_out_and_resets_after_write() {
+        use std::cell::Cell;
+        for (steps, refill, expect_lost) in
+            [(22, false, false), (23, false, true), (40, true, false)]
+        {
+            let start = Instant::now();
+            let step = Cell::new(0);
+            let writes = Cell::new(0);
+            let result = render_loop(
+                1764,
+                Duration::from_millis(220),
+                || {
+                    Ok::<_, &str>(if refill && step.get() == 20 {
+                        1323
+                    } else {
+                        1764
+                    })
+                },
+                |frames| {
+                    assert_eq!(frames, if writes.get() == 0 { 1764 } else { 441 });
+                    writes.set(writes.get() + 1);
+                    Ok(())
+                },
+                || {
+                    assert_eq!(writes.get(), 1);
+                    Ok(())
+                },
+                || Ok(()),
+                || {
+                    step.set(step.get() + 1);
+                    Ok(if step.get() > steps {
+                        Wake::Stop
+                    } else {
+                        Wake::Audio
+                    })
+                },
+                || start + Duration::from_millis(step.get() * 10),
+                || "full timeout",
+            );
+            assert_eq!(result.is_err(), expect_lost);
+            assert_eq!(writes.get(), if refill { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn polled_timer_errors_before_start_and_after_start_are_propagated() {
+        use std::cell::Cell;
+        for fail_arm in [1, 2] {
+            let arms = Cell::new(0);
+            let started = Cell::new(false);
+            let result = render_loop(
+                100,
+                Duration::from_millis(220),
+                || Ok::<_, &str>(100),
+                |_| Ok(()),
+                || {
+                    started.set(true);
+                    Ok(())
+                },
+                || {
+                    arms.set(arms.get() + 1);
+                    if arms.get() == fail_arm {
+                        Err("timer")
+                    } else {
+                        Ok(())
+                    }
+                },
+                || Ok(Wake::Audio),
+                Instant::now,
+                || "full timeout",
+            );
+            assert_eq!(result, Err("timer"));
+            assert_eq!(started.get(), fail_arm == 2);
+        }
+    }
+
+    #[test]
+    fn polled_padding_and_device_write_failures_exit_without_retry() {
+        use std::cell::Cell;
+        for fail in ["padding", "write"] {
+            let writes = Cell::new(0);
+            let started = Cell::new(false);
+            let result = render_loop(
+                100,
+                Duration::from_millis(220),
+                || {
+                    if fail == "padding" {
+                        Err("device lost")
+                    } else {
+                        Ok(0)
+                    }
+                },
+                |_| {
+                    writes.set(writes.get() + 1);
+                    if started.get() {
+                        Err("device lost")
+                    } else {
+                        Ok(())
+                    }
+                },
+                || {
+                    started.set(true);
+                    Ok(())
+                },
+                || Ok(()),
+                || Ok(Wake::Audio),
+                Instant::now,
+                || "full timeout",
+            );
+            assert_eq!(result, Err("device lost"));
+            assert_eq!(writes.get(), if fail == "padding" { 1 } else { 2 });
+        }
     }
 }
